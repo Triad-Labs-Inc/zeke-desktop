@@ -9,11 +9,8 @@ import { type ReactNode, useState } from "react";
 import { studioPermissionLabel } from "../../lib/studioModels.ts";
 import { studioStore, useStudioStore } from "../../lib/studioStore.ts";
 import { draftKeyOf } from "../../lib/studioStoreTypes.ts";
-import {
-  focusStudioMessageBox,
-  isUntouchedStudioDraft,
-  studioStarterPrompts,
-} from "../../lib/studioThreadStart.ts";
+import { isUntouchedStudioDraft, studioStarterPrompts } from "../../lib/studioNewThreadDrafts.ts";
+import { focusStudioMessageBox } from "../../lib/studioThreadStart.ts";
 import { cn } from "../../lib/utils.ts";
 import { studioCardClass, studioCardDetailClass, studioCardTitleClass } from "./studio-card.tsx";
 import { studioColumnClass } from "./studio-chat-layout.ts";

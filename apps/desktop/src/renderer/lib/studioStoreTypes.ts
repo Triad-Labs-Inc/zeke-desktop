@@ -347,7 +347,17 @@ export interface StudioStoreActions {
   /** Installs what is missing, then signs in. Safe to call again after a failure. */
   readonly setUpProvider: (provider: StudioProvider) => Promise<void>;
   readonly cancelProviderSetup: (provider: StudioProvider) => void;
-  readonly sendPrompt: (prompt: string, targetOverride?: RunTarget) => Promise<boolean>;
+  readonly sendPrompt: (
+    prompt: string,
+    targetOverride?: RunTarget,
+    options?: {
+      /**
+       * `false` for words written elsewhere (the start page of Spaces): what
+       * waits in the message box is neither sent nor cleared. `true` when left out.
+       */
+      readonly fromMessageBox?: boolean;
+    },
+  ) => Promise<boolean>;
   readonly requestHandoffOrSend: (rawPrompt: string) => Promise<boolean>;
   readonly confirmHandoff: () => Promise<boolean>;
   readonly cancelHandoff: () => void;

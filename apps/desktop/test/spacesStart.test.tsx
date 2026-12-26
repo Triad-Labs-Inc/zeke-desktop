@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
+import type { RunnerProviderCapability } from "@zeke/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DocEncoded } from "../src/docsIpc.ts";
 import { App } from "../src/renderer/App.tsx";
 import { recordDocVisit } from "../src/renderer/lib/quickSwitcherRecents.ts";
 import { docPlaceName, editedLine } from "../src/renderer/lib/spaces.ts";
-import { studioStore } from "../src/renderer/lib/studioStore.ts";
+import { newChatDraftKey, studioStore } from "../src/renderer/lib/studioStore.ts";
 import {
   channelsView,
   engineDocs,
@@ -139,17 +140,143 @@ describe("the start page of Spaces (boards 9 and 10)", () => {
   });
 });
 
-describe("the agent line", () => {
-  it("opens a new Studio thread with the words in its message box, sending nothing", async () => {
-    const { zeke, user, main } = await start();
-    await user.type(agentLine(main), "  A plan for the offsite  {Enter}");
-    const box = await screen.findByRole("textbox", { name: "Message Studio" });
-    expect(box).toHaveProperty("value", "A plan for the offsite");
+const claude = (status: RunnerProviderCapability["status"]): RunnerProviderCapability => ({
+  provider: "claude-code",
+  driverKind: "claude-code",
+  providerInstanceId: "claude-code:default",
+  status,
+  binaryPath: "/usr/local/bin/claude",
+  version: "9.9.9",
+  minimumVersion: "1.0.0",
+  configDir: null,
+  models: ["claude-sonnet-4-6"],
+  installCommand: "install claude",
+  authCommand: "login claude",
+  detail: "Checked",
+});
+
+/** Studio already in use, with Claude as `status` says, or not checked yet. */
+const studioInUse = (status: RunnerProviderCapability["status"] | null = "ready") => ({
+  ...emptyStudioSnapshot(scope),
+  archivedChatCount: 1,
+  capabilities: status === null ? [] : [claude(status)],
+});
+type Zeke = Awaited<ReturnType<typeof start>>["zeke"];
+const studioArgs = (zeke: Zeke, name: string) =>
+  zeke.studioCalls.filter((call) => call.name === name).map((call) => call.args[0]);
+const messageBox = () => screen.findByRole("textbox", { name: "Message Studio" });
+/** Words and a file already in the new thread's message box, not sent. */
+const leaveWaiting = () =>
+  act(() => {
+    const { actions } = studioStore.getState();
+    actions.startNewChat(null);
+    actions.setDraft(null, "Half a thought");
+    studioStore.setState({
+      pendingAttachmentsByChat: {
+        [newChatDraftKey]: [
+          {
+            name: "notes.txt",
+            relativePath: "attachments/notes.txt",
+            mimeType: "text/plain",
+            sizeBytes: 5,
+          },
+        ],
+      },
+    });
+  });
+
+describe("the agent line, with Studio ready", () => {
+  it("starts one thread with the words and what a new thread preselects, and opens it", async () => {
+    const { zeke, user, main } = await start({ studioSnapshot: studioInUse() });
+    await user.type(agentLine(main), "  A plan for the offsite  {Enter}{Enter}");
+    await waitFor(() => expect(studioArgs(zeke, "startStudioRun")).toHaveLength(1));
+    const target = {
+      providerInstanceId: "claude-code:default",
+      provider: "claude-code",
+      model: "claude-sonnet-4-6",
+      options: { permissionMode: "supervised" },
+    };
+    expect(studioArgs(zeke, "createStudioChat")).toHaveLength(1);
+    expect(studioArgs(zeke, "createStudioChat")[0]).toMatchObject({
+      lastTarget: target,
+      projectId: null,
+      expectedScope: scope,
+    });
+    const [run] = studioArgs(zeke, "startStudioRun");
+    expect(run).toMatchObject({ prompt: "A plan for the offsite", target });
+    const opened = studioStore.getState().selectedChatId;
+    expect(opened).not.toBeNull();
+    expect(run).toMatchObject({ chatId: opened });
+    const box = await messageBox();
+    expect(box).toHaveProperty("value", "");
     await waitFor(() => expect(document.activeElement).toBe(box));
-    expect(studioStore.getState().newChatProjectId).toBeNull();
-    const names = zeke.studioCalls.map((call) => call.name);
-    expect(names).not.toContain("createStudioChat");
-    expect(names).not.toContain("startStudioRun");
+  });
+
+  it("neither sends nor clears what waits in the new thread's message box", async () => {
+    const { zeke, user, main } = await start({ studioSnapshot: studioInUse() });
+    leaveWaiting();
+    await user.type(agentLine(main), "A plan{Enter}");
+    await waitFor(() => expect(studioArgs(zeke, "startStudioRun")).toHaveLength(1));
+    const [run] = studioArgs(zeke, "startStudioRun");
+    expect(run).toMatchObject({ prompt: "A plan" });
+    expect(run).not.toHaveProperty("attachments");
+    expect(await messageBox()).toHaveProperty("value", "");
+    const { draftsByChat, pendingAttachmentsByChat } = studioStore.getState();
+    expect(draftsByChat[newChatDraftKey]).toBe("Half a thought");
+    expect(pendingAttachmentsByChat[newChatDraftKey]).toHaveLength(1);
+  });
+
+  it("keeps the words, under what waited, when the thread could not be made", async () => {
+    const { zeke, user, main } = await start({
+      studioSnapshot: studioInUse(),
+      studioHandlers: {
+        createStudioChat: () =>
+          Promise.resolve({ ok: false, error: "storage_error", message: "Studio is busy." }),
+      },
+    });
+    leaveWaiting();
+    await user.type(agentLine(main), "A plan{Enter}{Enter}");
+    expect(await screen.findByText("Studio is busy.")).toBeTruthy();
+    expect(await messageBox()).toHaveProperty("value", "Half a thought\n\nA plan");
+    expect(studioArgs(zeke, "createStudioChat")).toHaveLength(1);
+    expect(studioArgs(zeke, "startStudioRun")).toEqual([]);
+  });
+
+  it("keeps the words in the new thread when its agent could not start", async () => {
+    const { user, main } = await start({
+      studioSnapshot: studioInUse(),
+      studioHandlers: { startStudioRun: () => Promise.reject(new Error("gone")) },
+    });
+    leaveWaiting();
+    await user.type(agentLine(main), "A plan{Enter}");
+    expect(await screen.findByText("Could not send message. Try again.")).toBeTruthy();
+    expect(studioStore.getState().selectedChatId).not.toBeNull();
+    expect(await messageBox()).toHaveProperty("value", "A plan");
+    expect(studioStore.getState().draftsByChat[newChatDraftKey]).toBe("Half a thought");
+  });
+});
+
+describe("the agent line, when something comes first", () => {
+  it.each([
+    ["its AI is signed out", "signed_out" as const, 1],
+    ["its AI has not been checked yet", null, 0],
+  ])("puts the words in a new thread's message box while %s", async (_why, status, cards) => {
+    const { zeke, user, main } = await start({ studioSnapshot: studioInUse(status) });
+    await user.type(agentLine(main), "A plan{Enter}{Enter}");
+    const box = await messageBox();
+    expect(box).toHaveProperty("value", "A plan");
+    await waitFor(() => expect(document.activeElement).toBe(box));
+    expect(studioArgs(zeke, "createStudioChat")).toEqual([]);
+    // Why not, where the message box says it; nothing is known yet while unchecked.
+    expect(screen.queryAllByRole("region", { name: "Claude setup" })).toHaveLength(cards);
+  });
+
+  it("waits in the message box while another message is being sent", async () => {
+    const { zeke, user, main } = await start({ studioSnapshot: studioInUse() });
+    act(() => studioStore.setState({ sending: true }));
+    await user.type(agentLine(main), "A plan{Enter}");
+    expect(await messageBox()).toHaveProperty("value", "A plan");
+    expect(studioArgs(zeke, "createStudioChat")).toEqual([]);
   });
 
   it("shows setup first where Studio was never set up, and keeps the words through it", async () => {
@@ -167,10 +294,7 @@ describe("the agent line", () => {
 
   it("leaves words already waiting for a new thread above the new ones", async () => {
     const { user, main } = await start();
-    act(() => {
-      studioStore.getState().actions.startNewChat(null);
-      studioStore.getState().actions.setDraft(null, "Half a thought");
-    });
+    leaveWaiting();
     await user.type(agentLine(main), "A plan{Enter}");
     expect(await screen.findByRole("textbox", { name: "Message Studio" })).toHaveProperty(
       "value",

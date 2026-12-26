@@ -5,7 +5,7 @@ import type { DocEncoded } from "../../docsIpc.ts";
 import { docTitleOf } from "../lib/docsSidebar.ts";
 import { readQuickSwitcherRecents } from "../lib/quickSwitcherRecents.ts";
 import { docKindOf, docPlaceName, docsListViewOf, editedLine, kindLabel } from "../lib/spaces.ts";
-import { draftStudioThread } from "../lib/studioThreadStart.ts";
+import { startStudioThread } from "../lib/studioThreadStart.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import { useNow } from "../lib/useNow.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
@@ -102,7 +102,7 @@ export function SpacesStart({
   );
 }
 
-/** One line that says what to make: Enter takes it to a new Studio thread, ready to send. */
+/** One line that says what to make: Enter starts a Studio thread with it ({@link startStudioThread}). */
 function AgentLine({ onOpenStudio }: { onOpenStudio: () => void }) {
   const [text, setText] = useState("");
   const asked = text.trim();
@@ -110,7 +110,7 @@ function AgentLine({ onOpenStudio }: { onOpenStudio: () => void }) {
     event.preventDefault();
     if (asked !== "") {
       onOpenStudio();
-      draftStudioThread(asked);
+      void startStudioThread(asked);
     }
   };
   return (

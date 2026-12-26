@@ -56,6 +56,7 @@ import {
 } from "./studioModels.ts";
 import { findLastEligibleBaselineRun } from "./studioModelSwitch.ts";
 import { removeChatsFromState, settleChatsInState } from "./studioPatches.ts";
+import { withWordsAdded } from "./studioNewThreadDrafts.ts";
 import { activeProjectIdOf } from "./studioProjects.ts";
 import { createStudioPreviewAndSearchActions } from "./studioPreviewAndSearchActions.ts";
 import { createStudioStoreSync } from "./studioStoreSync.ts";
@@ -980,7 +981,7 @@ export const createStudioStore = (
         void get().actions.triggerProviderAction(provider, "cancel_setup");
       },
 
-      sendPrompt: async (rawPrompt, targetOverride) => {
+      sendPrompt: async (rawPrompt, targetOverride, { fromMessageBox = true } = {}) => {
         const prompt = rawPrompt.trim();
         const api = getApi();
         const state = get();
@@ -990,8 +991,12 @@ export const createStudioStore = (
         const gen = state.scopeGeneration;
         const expectedScope = state.scope;
         const sourceDraftKey = draftKeyOf(state.selectedChatId, state.newChatProjectId);
-        const submittedDraft = state.draftsByChat[sourceDraftKey] ?? rawPrompt;
-        const submittedAttachments = state.pendingAttachmentsByChat[sourceDraftKey] ?? [];
+        const submittedDraft = fromMessageBox
+          ? (state.draftsByChat[sourceDraftKey] ?? rawPrompt)
+          : rawPrompt;
+        const submittedAttachments = fromMessageBox
+          ? (state.pendingAttachmentsByChat[sourceDraftKey] ?? [])
+          : [];
         const target =
           targetOverride ??
           buildRunTarget(
@@ -1011,7 +1016,13 @@ export const createStudioStore = (
               chatId,
               activeProjectIdOf(state.newChatProjectId, prev.projects),
             );
-            const hasNewDraft = (prev.draftsByChat[targetKey] ?? "").length > 0;
+            const newDraft = prev.draftsByChat[targetKey] ?? "";
+            if (!fromMessageBox) {
+              // What waits there was never sent, so these words join it.
+              const joined = withWordsAdded(newDraft, submittedDraft);
+              return { draftsByChat: { ...prev.draftsByChat, [targetKey]: joined } };
+            }
+            const hasNewDraft = newDraft.length > 0;
             const hasNewAttachments = (prev.pendingAttachmentsByChat[targetKey] ?? []).length > 0;
             if (hasNewDraft && hasNewAttachments) {
               return prev;
@@ -1041,7 +1052,7 @@ export const createStudioStore = (
           actionError: null,
           lastModels,
           draftsByChat:
-            prev.draftsByChat[sourceDraftKey] === ""
+            !fromMessageBox || prev.draftsByChat[sourceDraftKey] === ""
               ? prev.draftsByChat
               : { ...prev.draftsByChat, [sourceDraftKey]: "" },
           ...(submittedAttachments.length > 0
@@ -1088,8 +1099,12 @@ export const createStudioStore = (
             createdNew = true;
             const nextChatId = activeChatId;
             set((prev) => {
-              const typedWhileCreating = prev.draftsByChat[sourceDraftKey] ?? "";
-              const attachedWhileCreating = prev.pendingAttachmentsByChat[sourceDraftKey] ?? [];
+              const typedWhileCreating = fromMessageBox
+                ? (prev.draftsByChat[sourceDraftKey] ?? "")
+                : "";
+              const attachedWhileCreating = fromMessageBox
+                ? (prev.pendingAttachmentsByChat[sourceDraftKey] ?? [])
+                : [];
               // Someone who went on to another thread or project meanwhile stays, and types, there.
               const isStillOpen =
                 prev.selectedChatId === null && prev.newChatProjectId === state.newChatProjectId;
@@ -1112,7 +1127,7 @@ export const createStudioStore = (
                     ],
                 draftsByChat: {
                   ...prev.draftsByChat,
-                  [sourceDraftKey]: "",
+                  ...(fromMessageBox ? { [sourceDraftKey]: "" } : {}),
                   ...(typedWhileCreating.length > 0 ? { [nextChatId]: typedWhileCreating } : {}),
                 },
                 ...(attachedWhileCreating.length > 0
