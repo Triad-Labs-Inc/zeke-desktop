@@ -1,6 +1,7 @@
 import {
   MessageNotFound,
   NotSignedIn,
+  type SavedItem,
   SavedItemNotFound,
   type SavedItemsView,
   type SavedItemStatus,
@@ -167,6 +168,12 @@ const makeSavedItems = Effect.gen(function* () {
       }
     });
 
+  /** Takes the reminder of `item`, as the server answered it, out of the Inbox unless it still stands there. */
+  const settleReminder = (accountId: string, workspaceId: string, item: SavedItem) =>
+    item.status === "in_progress" && item.remindedAt !== null
+      ? Effect.void
+      : inbox.reminderSettled(accountId, workspaceId, { savedItemId: item.id });
+
   const saveMessage = (
     key: ChannelKey,
     messageId: string,
@@ -196,6 +203,7 @@ const makeSavedItems = Effect.gen(function* () {
         withItemAnswered(current, answer.success),
       );
       yield* reloadIfHeld(key.accountId, key.workspaceId);
+      yield* settleReminder(key.accountId, key.workspaceId, answer.success);
       return done;
     });
 
@@ -230,6 +238,7 @@ const makeSavedItems = Effect.gen(function* () {
         return item === undefined ? current : withItemRemoved(current, item.id);
       });
       yield* reloadIfHeld(key.accountId, key.workspaceId);
+      yield* inbox.reminderSettled(key.accountId, key.workspaceId, { messageId });
       return done;
     });
 
@@ -254,7 +263,7 @@ const makeSavedItems = Effect.gen(function* () {
             withItemRemoved(current, savedItemId),
           );
           yield* reloadIfHeld(accountId, workspaceId);
-          yield* inbox.reminderSettled(accountId, workspaceId, savedItemId);
+          yield* inbox.reminderSettled(accountId, workspaceId, { savedItemId });
           return failed(savedItemsNotices.itemGone);
         }
         return failed(
@@ -267,9 +276,7 @@ const makeSavedItems = Effect.gen(function* () {
         withItemAnswered(current, answer.success),
       );
       yield* reloadIfHeld(accountId, workspaceId);
-      if (answer.success.status !== "in_progress" || answer.success.remindedAt === null) {
-        yield* inbox.reminderSettled(accountId, workspaceId, savedItemId);
-      }
+      yield* settleReminder(accountId, workspaceId, answer.success);
       return done;
     });
 
@@ -306,6 +313,7 @@ const makeSavedItems = Effect.gen(function* () {
         withItemRemoved(current, savedItemId),
       );
       yield* reloadIfHeld(accountId, workspaceId);
+      yield* inbox.reminderSettled(accountId, workspaceId, { savedItemId });
       return done;
     });
 

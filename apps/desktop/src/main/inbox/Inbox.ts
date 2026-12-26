@@ -15,6 +15,7 @@ import {
   isInboxOf,
   type MarkAnswered,
   noticeChangesInbox,
+  type SavedReminderRef,
   type StartedInboxLoad,
   startMarkAll,
   withFilter,
@@ -254,10 +255,10 @@ const makeInbox = Effect.gen(function* () {
       });
     });
 
-  const reminderSettled = (accountId: string, workspaceId: string, savedItemId: string) =>
+  const reminderSettled = (accountId: string, workspaceId: string, saved: SavedReminderRef) =>
     Effect.gen(function* () {
       yield* list.updateFor(accountId, workspaceId, (current) =>
-        withReminderSettled(current, savedItemId),
+        withReminderSettled(current, saved),
       );
       yield* list.reloadSoon(accountId, workspaceId);
     });
@@ -309,14 +310,14 @@ export class Inbox extends Context.Service<
     /** "Mark all read" (see the top of this file). */
     markAllRead(accountId: string, workspaceId: string): Effect.Effect<void>;
     /**
-     * The saved message `savedItemId` no longer has a reminder that fired
-     * (completed, snoozed, gone): its item goes now, and the list is read
-     * again a moment later.
+     * The saved message no longer has a reminder that fired (completed,
+     * snoozed, no longer saved): its item goes now, and the list is read again
+     * a moment later.
      */
     reminderSettled(
       accountId: string,
       workspaceId: string,
-      savedItemId: string,
+      saved: SavedReminderRef,
     ): Effect.Effect<void>;
     /**
      * Shows channel `key` and, there, the item's thread (with a

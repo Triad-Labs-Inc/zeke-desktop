@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { type LiveNotice, pinLimitRefusal, type SavedItemsView } from "@zeke/shared";
-import { Effect, Layer, Random } from "effect";
+import { DateTime, Effect, Layer, Random } from "effect";
 import { TestClock } from "effect/testing";
 import { afterEach } from "vitest";
 import type { PinsChange } from "../src/pinsIpc.ts";
@@ -458,6 +458,44 @@ describe("Saved for later", () => {
           }),
         );
       }),
+  );
+
+  it.effect("takes the reminder of a message removed, unsaved or saved anew out of the Inbox", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const reminder = (index: number) =>
+        savedReminderItem(savedId(index), setup.general.id, { savedItemId: savedId(index) });
+      setup.inboxRoutes.items = [reminder(1), reminder(2), reminder(3), reminder(4)];
+      // The third is saved no more on the server; this computer has not heard.
+      setup.pinsAndSaved.saved = [1, 2, 4].map((index) =>
+        savedItem(savedId(index), savedId(index), setup.general.id, {
+          remindAt: "2026-12-07T10:00:00.000Z",
+          remindedAt: "2026-12-07T10:00:30.000Z",
+        }),
+      );
+      yield* run(setup.world, setup.liveWorld, () =>
+        Effect.gen(function* () {
+          const inbox = yield* Inbox;
+          const saved = yield* SavedItems;
+          yield* waitUntil("the Inbox loaded", () => setup.inboxRoutes.listQueries.length > 0);
+          yield* settleALot;
+          const unread = Effect.map(inbox.view, (view) => view.workspace?.unreadCount);
+          assert.strictEqual(yield* unread, 4);
+          // Nothing else tells the Inbox: it can't be read, and no notice comes.
+          setup.inboxRoutes.fail = true;
+          yield* saved.deleteItem(ada.id, setup.engine, savedId(1));
+          assert.strictEqual(yield* unread, 3);
+          yield* saved.unsaveMessage(setup.key, savedId(2));
+          assert.strictEqual(yield* unread, 2);
+          yield* saved.unsaveMessage(setup.key, savedId(3));
+          assert.strictEqual(yield* unread, 1);
+          const later = DateTime.makeUnsafe("2026-12-09T10:00:00.000Z");
+          yield* saved.saveMessage(setup.key, savedId(4), later);
+          assert.strictEqual(yield* unread, 0);
+          assert.deepStrictEqual((yield* inbox.view).workspace?.items, []);
+        }),
+      );
+    }),
   );
 
   it.effect("shows the room's due count at once, then reads the list again", () =>

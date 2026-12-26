@@ -250,7 +250,8 @@ describe("Marking read", () => {
 describe("A reminder completed or snoozed here", () => {
   const encoded = savedReminderItem(inboxUuid(40), general);
   const reminder = decodeItem(encoded);
-  const settle = (state: InboxState) => withReminderSettled(state, encoded.savedItemId);
+  const { savedItemId, messageId } = encoded;
+  const settle = (state: InboxState) => withReminderSettled(state, { savedItemId });
 
   it("goes at once, off the count, and a load already out never brings it back", () => {
     const listed = loaded([reminder, mention]);
@@ -259,6 +260,8 @@ describe("A reminder completed or snoozed here", () => {
     expect(settled.items).toEqual([mention]);
     expect(settled).toMatchObject({ unreadCount: 1, loadingFirst: false });
     expect(withFirstPage(settled, reload.load, page([reminder, mention]))).toBe(settled);
+    // The message's own id finds it too.
+    expect(withReminderSettled(reloading, { messageId })).toEqual(settled);
     // One not listed changes nothing, and one read already is on no count.
     expect(settle(settled)).toBe(settled);
     expect(settle(withItemMarked(listed, reminder.itemKey).state).unreadCount).toBe(1);

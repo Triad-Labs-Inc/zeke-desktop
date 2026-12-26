@@ -338,15 +338,22 @@ export const withMarkAllFailed = (state: InboxState, sentence: string): InboxSta
   };
 };
 
+/** A saved message, by its own id or by the message's, whichever is at hand. */
+export type SavedReminderRef = { readonly savedItemId: string } | { readonly messageId: string };
+
 /**
- * The server took a change of the saved message `savedItemId` that ends its
+ * The server took a change of the saved message `saved` that ends its
  * reminder, or says it is gone: its item goes at once, off the count if it
  * was unread. A load already out may still hold it, so its answer is
  * dropped; the caller reads the list again.
  */
-export const withReminderSettled = (state: InboxState, savedItemId: string): InboxState => {
+export const withReminderSettled = (state: InboxState, saved: SavedReminderRef): InboxState => {
   const settled = state.items.find(
-    (item) => item["_tag"] === "InboxSavedReminder" && item.savedItemId === savedItemId,
+    (item) =>
+      item["_tag"] === "InboxSavedReminder" &&
+      ("savedItemId" in saved
+        ? item.savedItemId === saved.savedItemId
+        : item.messageId === saved.messageId),
   );
   return settled === undefined
     ? state
