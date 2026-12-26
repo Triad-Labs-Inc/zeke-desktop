@@ -397,4 +397,50 @@ describe("Taking back what an agent changed", () => {
       nodeOf(doc).toJSON(),
     );
   });
+
+  it("takes changes that belong together back together, though a moved sentence holds one", () => {
+    const doc = docOf([words("Intro. Send it."), picture("map"), words("End")]);
+    const [intro, map] = idsOf(doc);
+    const { doc: after, changes } = applied(
+      doc,
+      { op: "replace_blocks", blocks: [intro], markdown: "Intro." },
+      { op: "insert_blocks", after: map, markdown: `> Send it.\n>\n> ![](zeke:${map})` },
+    );
+    const since = edited(after, (fragment) => textAt(fragment, 0).insert(0, "My "));
+    const back = takeBackStudioDocChanges(since, [changes]);
+    expect(nodeOf(back.doc).toJSON()).toEqual(nodeOf(since).toJSON());
+    expect(back.restored).toBe(0);
+    expect(
+      Object.fromEntries(back.kept.map((change) => [change.kind, back.keptReasons.get(change)])),
+    ).toEqual({ changed: "edited", added: "onlyCopy", removed: "tied" });
+    expect(nodeOf(takeBackStudioDocChanges(after, [changes]).doc).toJSON()).toEqual(
+      nodeOf(doc).toJSON(),
+    );
+  });
+
+  it("keeps a sentence that only a change held back for another one has", () => {
+    // The edit holds the quote, the quote the picture's old list, and that the sentence moved out of it.
+    const doc = docOf([
+      words("Intro. Send it."),
+      list([words("Call Ann first."), picture("map")]),
+      words("End"),
+    ]);
+    const [intro, items, end] = idsOf(doc);
+    const inner = allBlocks(doc)[1]!.parts[0]!.id;
+    const { doc: after, changes } = applied(
+      doc,
+      { op: "replace_blocks", blocks: [intro], markdown: "Intro." },
+      {
+        op: "replace_blocks",
+        blocks: [items],
+        markdown: `- Later\n\n> Send it.\n>\n> ![](zeke:${inner})`,
+      },
+      { op: "insert_blocks", after: end, markdown: "Call Ann first." },
+    );
+    const since = edited(after, (fragment) => textAt(fragment, 0).insert(0, "My "));
+    const back = takeBackStudioDocChanges(since, [changes]);
+    expect(nodeOf(back.doc).toJSON()).toEqual(nodeOf(since).toJSON());
+    const reasons = back.kept.map((change) => back.keptReasons.get(change));
+    expect(reasons).toEqual(expect.arrayContaining(["edited", "onlyCopy", "tied", "onlyCopy"]));
+  });
 });

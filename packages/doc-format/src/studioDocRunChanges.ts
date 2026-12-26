@@ -245,17 +245,27 @@ export const takeBackStudioDocChanges = (
     };
 
     /**
-     * The agent may have moved a sentence from one block to another. Where one
-     * of the two stays as it is, taking the other back would lose the sentence,
-     * or have it there twice. Takes such changes out of `going`. A block may
-     * have stayed in a later call.
+     * Takes out of `going` what has to stay because another block of `blocks`,
+     * or of a later call, does. Each that stays may hold back more, so all is
+     * looked at again until nothing else has to.
+     *
+     * Tied changes stay together. And the agent may have moved a sentence from
+     * one block to another: where one of the two stays as it is, taking the
+     * other back would lose the sentence, or have it there twice.
      */
-    const keepMoved = (
+    const holdBack = (
       blocks: ReadonlyArray<StudioDocBlockChange>,
       going: Set<StudioDocBlockChange>,
     ) => {
       for (let count = -1; count !== going.size;) {
         count = going.size;
+        if (blocks.some((change) => change.isTied === true && !going.has(change))) {
+          for (const change of going) {
+            if (change.isTied !== true) continue;
+            going.delete(change);
+            keptReasons.set(change, "tied");
+          }
+        }
         const staying = [...kept, ...blocks.filter((change) => !going.has(change))];
         if (staying.length === 0) return;
 
@@ -287,14 +297,9 @@ export const takeBackStudioDocChanges = (
     };
 
     const takeBack = ({ blocks }: StudioDocChanges) => {
-      const tiesHold = blocks.every((change) => change.isTied !== true || isUntouched(change));
-      const isTakenBack = (change: StudioDocBlockChange) =>
-        change.isTied === true ? tiesHold : isUntouched(change);
-      const going = new Set(blocks.filter(isTakenBack));
-      for (const change of blocks) {
-        if (!going.has(change)) keptReasons.set(change, isUntouched(change) ? "tied" : "edited");
-      }
-      keepMoved(blocks, going);
+      const going = new Set(blocks.filter(isUntouched));
+      for (const change of blocks) if (!going.has(change)) keptReasons.set(change, "edited");
+      holdBack(blocks, going);
       const back = blocks.filter((change) => {
         const isBack = going.has(change);
         if (isBack) restored += 1;
