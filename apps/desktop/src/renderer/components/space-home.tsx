@@ -241,7 +241,10 @@ export function SpaceHome({
             action={
               canCreate ? (
                 <NewMenu creating={docs.creating}>
-                  <NewMenuItems onNew={(kind) => void create(kind)}>
+                  <NewMenuItems
+                    onNew={(kind) => void create(kind)}
+                    onChooseFiles={() => void added.choose(place)}
+                  >
                     <NewMenuAction
                       icon={ArrowRightIcon}
                       label="Move a document here…"

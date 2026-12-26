@@ -6,6 +6,7 @@ import {
   FolderOpenIcon,
   type LucideIcon,
   SearchIcon,
+  UploadIcon,
 } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
 import { type CreatableDocKind, creatableDocKinds } from "../../desktopDocKinds.ts";
@@ -384,7 +385,7 @@ export function NewMenu({ creating, children }: { creating: boolean; children: R
 }
 
 /** Each kind of document, as every New lists them: a home's, the sidebar's and a folder's. */
-export function NewKindItems({ onNew }: { onNew: (kind: CreatableDocKind) => void }) {
+function NewKindItems({ onNew }: { onNew: (kind: CreatableDocKind) => void }) {
   return creatableDocKinds.map((kind) => (
     <DropdownMenuItem
       key={kind}
@@ -401,19 +402,23 @@ export function NewKindItems({ onNew }: { onNew: (kind: CreatableDocKind) => voi
   ));
 }
 
-/** What New offers: each kind of document, then `children` under a separator. */
+/** What New offers: each kind of document, then files of the computer and `children` under a separator. */
 export function NewMenuItems({
   onNew,
-  children,
+  onChooseFiles,
+  children = null,
 }: {
   onNew: (kind: CreatableDocKind) => void;
+  /** Files of the computer made into documents, for who does not drag. */
+  onChooseFiles: () => void;
   /** What else New offers here ({@link NewMenuAction}). */
-  children: ReactNode;
+  children?: ReactNode;
 }) {
   return (
     <>
       <NewKindItems onNew={onNew} />
       <DropdownMenuSeparator className="my-1" />
+      <NewMenuAction icon={UploadIcon} label="Choose files…" onSelect={onChooseFiles} />
       {children}
     </>
   );
@@ -422,15 +427,17 @@ export function NewMenuItems({
 /** What New offers in Personal and at the sidebar's foot (board 9): the kinds, a folder, a Space. */
 export function PersonalNewItems({
   onNew,
+  onChooseFiles,
   onNewFolder,
   onNewSpace,
 }: {
   onNew: (kind: CreatableDocKind) => void;
+  onChooseFiles: () => void;
   onNewFolder: () => void;
   onNewSpace: () => void;
 }) {
   return (
-    <NewMenuItems onNew={onNew}>
+    <NewMenuItems onNew={onNew} onChooseFiles={onChooseFiles}>
       <NewMenuAction icon={FolderPlusIcon} label="New folder" onSelect={onNewFolder} />
       <NewMenuAction icon={SpaceIcon} label="New Space" onSelect={onNewSpace} />
     </NewMenuItems>

@@ -175,6 +175,7 @@ export function DocsSidebar({
     <PersonalNewItems
       // After the menu gave the focus back, which the new document's title then takes.
       onNew={(kind) => then(() => createDoc(kind))}
+      onChooseFiles={() => then(() => void docs.added.choose(personalTop))}
       onNewFolder={() => then(() => setDialog({ kind: "new-folder" }))}
       onNewSpace={() => then(createSpace)}
     />
@@ -236,6 +237,7 @@ export function DocsSidebar({
                 leaveSearch();
                 void createInFolder(docs, folder.id, kind, space?.id);
               }}
+              onChooseFiles={() => void docs.added.choose(inside)}
               ask={setDialog}
             />
           )

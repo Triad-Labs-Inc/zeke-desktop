@@ -25,7 +25,7 @@ import {
   useRefuses,
 } from "./arranging.tsx";
 import { useArrangingState } from "./arranging-context.ts";
-import { newMenuClass, NewKindItems } from "./documents-home.tsx";
+import { newMenuClass, NewMenuItems } from "./documents-home.tsx";
 import { HereNowBadge } from "./here-now-badge.tsx";
 import type { DocDialogRequest } from "./doc-dialogs.tsx";
 import { KindIcon } from "./doc-kind-mark.tsx";
@@ -510,12 +510,15 @@ export function FolderMenu({
   space,
   align,
   onCreate,
+  onChooseFiles,
   ask,
 }: {
   folder: AnyFolder;
   align?: "start" | "end";
   space?: { readonly id: string; readonly name: string };
   onCreate: (kind: CreatableDocKind) => void;
+  /** Files of the computer added to the folder. */
+  onChooseFiles: () => void;
   ask: (request: DocDialogRequest) => void;
 }) {
   const named = {
@@ -534,7 +537,10 @@ export function FolderMenu({
             <DropdownMenuSubTrigger>New</DropdownMenuSubTrigger>
             <DropdownMenuSubContent aria-label="New" className={newMenuClass}>
               {/* After the menu gave the focus back, which the new document's title then takes. */}
-              <NewKindItems onNew={(kind) => then(() => onCreate(kind))} />
+              <NewMenuItems
+                onNew={(kind) => then(() => onCreate(kind))}
+                onChooseFiles={() => then(onChooseFiles)}
+              />
             </DropdownMenuSubContent>
           </DropdownMenuSub>
           <DropdownMenuItem onSelect={() => then(() => ask({ kind: "rename-folder", ...named }))}>

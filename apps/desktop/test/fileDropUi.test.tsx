@@ -396,6 +396,36 @@ describe("Bringing files in", () => {
     expect(await screen.findByRole("main", { name: "Personal" })).toBeDefined();
   });
 
+  it("is there by key in every New: of a Space with documents, of Personal and of a folder", async () => {
+    const { user, zeke } = await open({ choosesFiles: true });
+    const chosen = () =>
+      zeke.addedFilesCalls
+        .filter(({ name }) => name === "chooseSpaceFiles")
+        .map(({ args }) => args[0]);
+    await user.click(row("Q1 planning"));
+    const home = screen.getByRole("main", { name: "Q1 planning" });
+    within(home).getByRole("button", { name: "New" }).focus();
+    await user.keyboard("{Enter}");
+    (await screen.findByRole("menuitem", { name: "Choose files…" })).focus();
+    await user.keyboard("{Enter}");
+    await vi.waitFor(() => expect(chosen()).toHaveLength(1));
+
+    await user.click(within(home).getByRole("button", { name: "Options for the folder Meetings" }));
+    await user.click(await screen.findByRole("menuitem", { name: "New" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Choose files…" }));
+    await vi.waitFor(() => expect(chosen()).toHaveLength(2));
+
+    // The sidebar's own, for Personal.
+    await user.click(screen.getAllByRole("button", { name: "New" })[0]!);
+    await user.click(await screen.findByRole("menuitem", { name: "Choose files…" }));
+    await vi.waitFor(() => expect(chosen()).toHaveLength(3));
+    expect(chosen()).toEqual([
+      to({ kind: "space", spaceId: team, folderId: null }),
+      to({ kind: "space", spaceId: team, folderId: meetings }),
+      to(personal),
+    ]);
+  });
+
   it("stays on the start page when nothing is chosen, and invites someone new by name", async () => {
     const { user } = await open({ docs: engineDocs([], []) });
     expect(screen.getByText("Bring in what you already have")).toBeDefined();
@@ -430,5 +460,26 @@ describe("What a file held besides", () => {
     expect(screen.queryByText(note)).toBeNull();
     await user.click(row("My notes"));
     expect(screen.queryByText(note)).toBeNull();
+  });
+
+  it("is said while pictures were still coming when the app quit, and never before they are in", async () => {
+    const file = fakeAddedFile("f-1", "a.docx", engineId, { docId: "d-notes", leftOut: note });
+    const first = await open();
+    act(() => first.zeke.pushAddedFiles([file]));
+    await first.user.click(row("My notes"));
+    // Still being added: they may yet all come.
+    expect(screen.queryByText(note)).toBeNull();
+    cleanup();
+    vi.unstubAllGlobals();
+    const second = await open();
+    await second.user.click(row("My notes"));
+    expect(await screen.findByText(note)).toBeDefined();
+    cleanup();
+    vi.unstubAllGlobals();
+
+    const third = await open();
+    act(() => third.zeke.pushAddedFiles([file]));
+    act(() => third.zeke.pushAddedFiles([{ ...file, status: "added", leftOut: null }]));
+    expect(addedFileNotes.of(adaAccount.id, engineId, "d-notes")).toBeNull();
   });
 });

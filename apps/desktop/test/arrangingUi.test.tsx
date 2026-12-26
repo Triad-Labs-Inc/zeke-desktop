@@ -831,7 +831,8 @@ describe("a home", () => {
     await user.click(row("Options for the folder Hiring"));
     await user.click(await screen.findByRole("menuitem", { name: "New" }));
     const kinds = within(await screen.findByRole("menu", { name: "New" }));
-    expect(kinds.getAllByRole("menuitem")).toHaveLength(4);
+    // The four kinds, and files of the computer.
+    expect(kinds.getAllByRole("menuitem")).toHaveLength(5);
     await user.click(kinds.getByRole("menuitem", { name: /^Whiteboard/ }));
     await vi.waitFor(() =>
       expect(callsOf(zeke, "createDoc")).toEqual([

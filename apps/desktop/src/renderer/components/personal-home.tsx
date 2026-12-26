@@ -100,6 +100,7 @@ export function PersonalHome({
     <NewMenu creating={docs.creating}>
       <PersonalNewItems
         onNew={(kind) => void docs.createDoc(null, kind)}
+        onChooseFiles={() => void added.choose(personalTop)}
         onNewFolder={newFolder}
         onNewSpace={() => docs.setCreateSpaceOpen(true)}
       />
