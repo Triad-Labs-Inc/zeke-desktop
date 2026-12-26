@@ -420,7 +420,7 @@ describe("Studio Shared Document Operations & Chart Data (#385)", () => {
                     const ops = getProp(patchSpec?.inputSchema.properties, "ops");
                     const items = getProp(ops, "items");
                     const oneOf = getProp(items, "oneOf");
-                    codexPatchHasOneOfVariants = Array.isArray(oneOf) && oneOf.length === 9;
+                    codexPatchHasOneOfVariants = Array.isArray(oneOf) && oneOf.length === 12;
                   }
                   send({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: activeThreadId } } });
                 } else if (msg.method === "turn/start") {

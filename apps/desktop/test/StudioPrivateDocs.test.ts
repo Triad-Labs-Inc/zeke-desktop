@@ -10,10 +10,7 @@ import {
 import {
   PublishToSpaceRequest,
   type StudioDocumentAssetRef,
-  type StudioDocumentOpResponse,
   type StudioDocumentPatchOp,
-  StudioDocumentOpResponseSchema,
-  studioDocumentToolSchemas,
 } from "@zeke/shared";
 import { studioDocBodyOf } from "@zeke/shared/studioDocs";
 import { Effect, Schema } from "effect";
@@ -43,7 +40,7 @@ afterEach(cleanupTempDirs);
 /**
  * Private prose docs in Studio (`.doc.json`): saved, reopened and restored
  * with their images, found by Studio's search by their words (never their
- * stored state), never created or edited by an agent, and published to a
+ * stored state), never taken from an agent's work folder, and published to a
  * Space and copied back with their content and images, with nothing of
  * this computer in what is sent and nothing of the Space's in the copy.
  */
@@ -275,6 +272,7 @@ describe("A private doc in Studio", () => {
           ],
         );
 
+        yield* docOps.readDocument({ scope: scopeA, caller: "agent" }, { fileId });
         const restored = yield* docOps.execute(
           { scope: scopeA, caller: "agent" },
           {
@@ -390,16 +388,6 @@ describe("A private doc in Studio", () => {
     }),
   );
 });
-
-/** An agent's title change of the doc `ref` names. */
-const patchOf = (ref: string) => ({
-  operation: "patch",
-  fileId: ref,
-  expectedBaseVersionNumber: 1,
-  ops: [{ op: "set_title", title: "Taken over" }],
-});
-
-const decodeDocOpResponses = Schema.decodeUnknownSync(Schema.Array(StudioDocumentOpResponseSchema));
 
 /** An editor's copy of a doc: what it opened, with `edit` made on it. */
 const editedFrom = (snapshot: string, edit: (fragment: Y.XmlFragment) => void) => {
@@ -605,6 +593,7 @@ describe("Saves of a private doc that were made apart", () => {
         const unsaved = editedFrom(Buffer.from(saved).toString("base64"), writeAt(1, " unsaved"));
 
         const created = (yield* history).at(-1)!;
+        yield* docOps.readDocument({ scope: scopeA, caller: "agent" }, { fileId });
         const restored = yield* docOps.restoreDocumentHistory(
           { scope: scopeA, caller: "agent" },
           { fileId, checkpointId: created.checkpointId },
@@ -786,122 +775,6 @@ describe("Saves of a private doc that were made apart", () => {
           ops: [mergeOf(docState([{ paragraph: "Words" }]))],
         });
         assert.strictEqual(wrongKind.ok ? "" : wrongKind.error, "invalid_payload");
-      }).pipe(Effect.provide(harness.layer));
-    }),
-  );
-});
-
-describe("Agents and private docs", () => {
-  it("are never offered the doc kind", () => {
-    const create = studioDocumentToolSchemas.find((tool) => tool.operation === "create");
-    const serialized = JSON.stringify(studioDocumentToolSchemas);
-    assert.isDefined(create);
-    assert.notInclude(serialized, '"doc"');
-    assert.notInclude(serialized, ".doc.json");
-  });
-
-  it.effect("cannot create a doc or patch one by file id, path or name", () =>
-    Effect.gen(function* () {
-      const harness = makeStudioHarness({
-        adapters: () => [makeFakeAdapter({ provider: "claude-code" })],
-      });
-      yield* Effect.gen(function* () {
-        const studio = yield* Studio;
-        const created = yield* createDoc({
-          title: "Private plan",
-          relativePath: "notes/Private-plan.doc.json",
-          body: bodyOf(docState([{ paragraph: "Mine alone" }])),
-        });
-        const fileId = created.file.fileId;
-        const steps = [
-          { operation: "create", kind: "doc", title: "Agent doc" },
-          {
-            operation: "create",
-            kind: "slides",
-            title: "Disguised",
-            initialDocument: {
-              schemaVersion: 1,
-              kind: "doc",
-              docId: "agent-doc",
-              title: "Disguised",
-              elements: [],
-              assets: [],
-              charts: [],
-              metadata: {},
-            },
-          },
-          patchOf(fileId),
-          patchOf("notes/Private-plan.doc.json"),
-          patchOf("Private-plan.doc.json"),
-          {
-            operation: "patch",
-            fileId,
-            expectedBaseVersionNumber: 1,
-            ops: [{ op: "replace_body", body: bodyOf(docState([{ paragraph: "Agent text" }])) }],
-          },
-          {
-            operation: "patch",
-            fileId,
-            expectedBaseVersionNumber: 1,
-            ops: [{ op: "merge_body", body: bodyOf(docState([{ paragraph: "Agent text" }])) }],
-          },
-        ];
-        const chat = yield* studio.createChat({ expectedScope: scopeA, title: "Agent" });
-        if (!chat.ok) throw new Error(chat.message);
-        const started = yield* studio.startRun({
-          chatId: chat.data.chatId,
-          clientRequestId: "req-agent-doc",
-          prompt: "Edit my private doc",
-          target: makeBaseTarget(
-            { fakeScenario: "document_ops_workflow", documentOpsSteps: steps },
-            "claude-code",
-            "fake-model-v1",
-          ),
-        });
-        if (!started.ok) throw new Error(started.message);
-        yield* waitForEffect(() =>
-          studio
-            .getChatPage(chat.data.chatId)
-            .pipe(
-              Effect.map(
-                (page) =>
-                  page.ok &&
-                  page.data.runs.some(
-                    (run) => run.runId === started.data.run.runId && run.status === "completed",
-                  ),
-              ),
-            ),
-        );
-        const page = yield* studio.getChatPage(chat.data.chatId);
-        if (!page.ok) throw new Error(page.message);
-        const reply = page.data.messages.find((message) => message.role === "assistant");
-        const responses: ReadonlyArray<StudioDocumentOpResponse> = decodeDocOpResponses(
-          JSON.parse(reply?.content ?? "[]"),
-        );
-        assert.strictEqual(responses.length, steps.length);
-        for (const response of responses) {
-          assert.isFalse(response.ok, JSON.stringify(response));
-          if (response.ok) continue;
-          assert.oneOf(response.error, ["unsupported_format", "invalid_payload"]);
-        }
-        assert.strictEqual(
-          responses[0]?.ok === false ? responses[0].error : "",
-          "unsupported_format",
-        );
-        for (const index of [2, 3, 4, 5, 6]) {
-          const response = responses[index];
-          assert.strictEqual(response?.ok === false ? response.error : "", "unsupported_format");
-        }
-
-        // The doc is as the user saved it, and the agent made nothing.
-        const versions = yield* studio.listLibraryFileVersions({ expectedScope: scopeA, fileId });
-        assert.deepStrictEqual(versions.ok ? versions.data.length : -1, 1);
-        const read = yield* studio.readDocument({ expectedScope: scopeA, fileId });
-        if (!read.ok) throw new Error(read.message);
-        assert.strictEqual(read.data.document.title, "Private plan");
-        assert.deepStrictEqual(read.data.document.body, created.document.body);
-        const files = yield* studio.listLibraryFiles({ expectedScope: scopeA });
-        assert.deepStrictEqual(files.ok ? files.data.map((file) => file.fileId) : [], [fileId]);
       }).pipe(Effect.provide(harness.layer));
     }),
   );

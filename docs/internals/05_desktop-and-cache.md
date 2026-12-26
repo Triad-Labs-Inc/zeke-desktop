@@ -70,7 +70,10 @@
   The revision number and `latest_version_id` stay the optimistic lock behind `version_conflict`,
   but the window never shows them; agents bring earlier states back with `document_history_*`,
   through the same serialized, non-clobbering restore a version uses, which saves `Before restore`
-  first. Reading or exporting an older revision number answers not found once a newer save exists.
+  first. A run's patches of a doc that follow one another keep one checkpoint, the last, or they would
+  push out the person's own; so nothing may hold on to a checkpoint's id. A restore, or a
+  point with somebody else's save after it, is never replaced that way. Reading or exporting an older
+  revision number answers not found once a newer save exists.
 - **No person is ever shown or given a Zeke file's own JSON:** every kind downloads in the formats
   people know, the same words and order in every menu
   ([downloadFormats.ts](../../apps/desktop/src/downloadFormats.ts)). Main refuses to open, reveal or
@@ -110,6 +113,20 @@
   only when both together are over the size limit, or the doc as it is does not read. They, like a
   file another app put in the doc's place, have nothing to merge with: an editor opens them afresh,
   and one with unsaved edits keeps what it had.
+- **Agents change a private doc by block, in Markdown, not by revision:** a patch applies to the
+  doc as it is now and is refused only when a block it changes, or the title, is not as that chat
+  last saw it ([studioDocAgents.ts](../../apps/desktop/src/main/studio/studioDocAgents.ts)).
+  Harnesses send several calls at once, so only a read and the agent's own writing count as seeing,
+  never a refusal that shows the block, and a call goes by what the chat had seen when it arrived.
+  Bringing back an earlier point takes the whole doc away and brings back what was deleted, so an
+  agent must have seen all of it as it stands: which blocks there are and their order too, not only
+  that those it finds are as it read them. A patch is applied at once in every
+  permission mode, without asking, but never in a thread that may only read. Agents never get or send
+  the doc's file: a raw state would bypass the block check and could name any picture. What Markdown cannot say reads as a line that moves or goes whole. The same call
+  sent again in one run changes nothing while what it made is still there, since an agent whose
+  answer never arrived tries again. So a run at work never forgets a call it saved, whatever other
+  runs do, and the call is noted when SQLite has the version, as saving can still fail after that. A
+  Space's doc has no agent path.
 - **A private whiteboard's file is JSON, not Yjs state:** unlike a prose doc's, so a person can read
   it and a small edit is a small difference
   ([whiteboardFile.ts](../../packages/doc-format/src/whiteboardFile.ts)). It holds a Space board's

@@ -1,5 +1,4 @@
 import {
-  canonicalJsonStringify,
   type StudioScope,
   type ZekeTool,
   zekeAnswerQuestionTool,
@@ -24,11 +23,11 @@ import {
   type ZekeToolResponse,
 } from "@zeke/shared";
 import { Effect, Schema } from "effect";
-import { createHash } from "node:crypto";
 import type { ZekeToolCaller, ZekeToolCallHandler } from "./runnerSupervisorTypes.ts";
 import type { StudioStoreError } from "./store/StudioStore.ts";
 import type { SendMessageArgs } from "./studioSendMessage.ts";
 import type { StudioQuestions } from "./studioQuestions.ts";
+import { callKeyOf } from "./studioCallKey.ts";
 import { makeListRepositories } from "./studioRepositories.ts";
 import { makeStudioThreadReading, type StudioThreadReadingDeps } from "./studioThreadReading.ts";
 import type { StartThreadArgs } from "./studioStartThread.ts";
@@ -87,11 +86,6 @@ const refuse = (error: ZekeToolFailureCode, message: string): ZekeToolResponse =
   error,
   message: message.slice(0, zekeMaxToolMessageLength),
 });
-
-const callKeyOf = (runId: string, tool: string, args: Readonly<Record<string, unknown>>): string =>
-  createHash("sha256")
-    .update(canonicalJsonStringify([runId, tool, args]))
-    .digest("hex");
 
 const jsonBytes = (value: unknown): number =>
   Buffer.byteLength(JSON.stringify(value) ?? "", "utf8");

@@ -1635,9 +1635,6 @@ export {
   type StudioDocumentHistoryListRequest,
   studioDocumentHistoryMaxLimit,
   type StudioDocumentHistoryRestoreRequest,
-  type StudioAgentDocumentKind,
-  isStudioAgentDocumentKind,
-  studioAgentDocumentKinds,
   type StudioDocumentKind,
   studioDocumentKinds,
   type StudioDocumentOpFailure,
@@ -1699,7 +1696,6 @@ export {
   studioDocExtension,
 } from "./studioDocs.ts";
 export {
-  StudioAgentDocumentKindSchema,
   StudioChartSeriesSchema,
   StudioChartSpecSchema,
   StudioChartValueAxisSchema,

@@ -1187,8 +1187,18 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
       readonly runId: string;
       readonly request: unknown;
       readonly isActive?: () => boolean;
-    }): Effect.Effect<StudioDocumentOpResponse> =>
-      Effect.suspend((): Effect.Effect<StudioDocumentOpResponse> => {
+    }): Effect.Effect<StudioDocumentOpResponse> => {
+      const call = docOps.execute(
+        {
+          scope: args.scope,
+          chatId: args.chatId,
+          runId: args.runId,
+          caller: "agent",
+          ...(args.isActive !== undefined ? { isActive: args.isActive } : {}),
+        },
+        args.request,
+      );
+      return Effect.suspend((): Effect.Effect<StudioDocumentOpResponse> => {
         if (!enabled || !isScopeOpen(scopeKeyOf(args.scope))) {
           return Effect.succeed({
             ok: false as const,
@@ -1196,17 +1206,9 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
             message: "Studio workspace scope is not currently open.",
           });
         }
-        return docOps.execute(
-          {
-            scope: args.scope,
-            chatId: args.chatId,
-            runId: args.runId,
-            caller: "agent",
-            ...(args.isActive !== undefined ? { isActive: args.isActive } : {}),
-          },
-          args.request,
-        );
-      }),
+        return call;
+      });
+    },
     externalWatcher,
     indexer,
     enqueueIndex: (

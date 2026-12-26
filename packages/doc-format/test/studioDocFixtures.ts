@@ -9,6 +9,7 @@ import {
 } from "../src/index.ts";
 import {
   applyStudioDocOps,
+  readStudioDocBlocks,
   type StudioDocBlock,
   type StudioDocOp,
   type StudioDocOpsAnswer,
@@ -73,6 +74,10 @@ export const markdownOf = (doc: StudioDocState) => allBlocks(doc).map(({ markdow
 export const seenOf = (doc: StudioDocState): StudioDocSeen => ({
   title: doc.title,
   blocks: new Map(allBlocks(doc).map(({ id, mark }) => [id, mark ?? ""])),
+  outline: {
+    mark: readStudioDocBlocks(doc).outline,
+    shownIds: new Set(allBlocks(doc).map(({ id }) => id)),
+  },
 });
 
 export const applied = (doc: StudioDocState, ...ops: ReadonlyArray<unknown>) => {

@@ -339,6 +339,8 @@ export interface PromoteFileVersionArgs {
    * (`Edited in Slides`, `Before restore`); a plain default when left out.
    */
   readonly checkpointSummary?: string;
+  /** The checkpoint takes the place of the newest one, if this run left that under the same summary. */
+  readonly onePointPerRun?: boolean;
   /**
    * Optional optimistic live-file guard: when set, verifies live `current/`
    * still hashes to `expectedLiveSha256` before committing. If live `current/`
@@ -1008,6 +1010,7 @@ export const promoteFileVersionToLibrary = (
             runId: args.runId ?? null,
           }),
         runId: args.runId ?? null,
+        ...(args.onePointPerRun === true ? { onePerRun: true } : {}),
       });
 
       const indexSourceAbs = shouldPublishCurrent ? currentAbs : snapshotAbs;
@@ -1041,7 +1044,14 @@ export const promoteFileVersionToLibrary = (
         (existingVersions.length + 1 > args.pruneMaxVersions ||
           args.preserveReplacedCurrent !== undefined ||
           preservedConcurrentBackup)
-          ? yield* pruneExcessVersions(store, directories, scope, fileId, args.pruneMaxVersions)
+          ? // The file is saved: old copies left behind must not say that it was not.
+            yield* pruneExcessVersions(
+              store,
+              directories,
+              scope,
+              fileId,
+              args.pruneMaxVersions,
+            ).pipe(Effect.orElseSucceed(() => 0))
           : 0;
 
       return {

@@ -116,6 +116,9 @@ export const docBlockContent = (node: ProseMirrorNode, withComments: boolean): u
 export const docBlockMark = (node: ProseMirrorNode): string =>
   contentMark(docBlockContent(node, false));
 
+/** What tells whether a block of a doc came, went or moved since: which ones there are, in their order. */
+export const docOutlineMark = (blockIds: ReadonlyArray<string>): string => contentMark(blockIds);
+
 /** The comments `node`'s text carries. */
 export const commentIdsIn = (node: ProseMirrorNode): ReadonlySet<string> => {
   const ids = new Set<string>();

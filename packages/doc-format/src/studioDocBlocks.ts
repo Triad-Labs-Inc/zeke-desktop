@@ -1,14 +1,19 @@
+import { studioMaxDocBlockLength } from "@zeke/shared/studioDocumentContracts";
 import { keepWholeCharacters } from "@zeke/shared/studioSlidesPlainText";
+import { renderDocBlockMarkdown } from "./docMarkdown.ts";
 import { decodeYDocFromUpdate } from "./docReading.ts";
 import {
+  agentDocSchema,
   commentIdsIn,
   docBlockMark,
   type DocModelBlock,
+  docOutlineMark,
   type DocPart,
   readDocModel,
   roughLength,
   type StudioDocPartKind,
 } from "./studioDocModel.ts";
+import type { StudioDocChanges } from "./studioDocRunChanges.ts";
 
 /** A private doc: its title, and its whole Yjs state as one update. */
 export interface StudioDocState {
@@ -50,7 +55,13 @@ export interface StudioDocBlocks {
   readonly blocks: ReadonlyArray<StudioDocBlock>;
   /** Of the ids asked for, those the doc does not hold. */
   readonly missingIds: ReadonlyArray<string>;
+  /** Tells whether a block of the doc, shown here or not, came, went or moved since. */
+  readonly outline: string;
 }
+
+/** How many characters an agent reads of `block`. */
+export const docBlockLength = ({ shown }: DocModelBlock): number =>
+  shown.parts.reduce((sum, { text }) => sum + text.length, shown.markdown.length);
 
 /** `block` as an agent reads it: in full, or its start when it is longer than `room`. */
 export const describeDocBlock = (block: DocModelBlock, room: number): StudioDocBlock => {
@@ -62,11 +73,11 @@ export const describeDocBlock = (block: DocModelBlock, room: number): StudioDocB
     text,
   }));
   const whole = { id, isPart, comments: commentIdsIn(node).size };
-  const length = parts.reduce((sum, { text }) => sum + text.length, markdown.length);
+  const length = docBlockLength(block);
   if (length <= room) {
     return { ...whole, markdown, parts, mark: docBlockMark(node) };
   }
-  let left = room;
+  let left = Math.min(room, docPageLength);
   const take = (text: string) => {
     const start = keepWholeCharacters(text, left);
     left -= start.length;
@@ -82,8 +93,8 @@ export const describeDocBlock = (block: DocModelBlock, room: number): StudioDocB
 };
 
 /**
- * The blocks of a doc in pages, or those named by `ids`, each in full (a
- * part's id brings the block it is in). Throws on content the schema cannot
+ * The blocks of a doc in pages, or those named by `ids`, each in full up to
+ * {@link studioMaxDocBlockLength} (a part's id brings the block it is in). Throws on content the schema cannot
  * read.
  */
 export const readStudioDocBlocks = (
@@ -114,11 +125,58 @@ export const readStudioDocBlocks = (
       page,
       pages: Math.max(1, pages.length),
       blocks: (pages[page - 1] ?? []).map((block) =>
-        describeDocBlock(block, chosen === null ? docPageLength : Infinity),
+        describeDocBlock(block, chosen === null ? docPageLength : studioMaxDocBlockLength),
       ),
       missingIds: (asked ?? []).flatMap(({ id, at }) => (at === undefined ? [id] : [])),
+      outline: docOutlineMark(model.blocks.map(({ id }) => id)),
     };
   } finally {
     ydoc.destroy();
   }
 };
+
+/** The marks of those of the blocks `ids` that the doc holds. Throws as {@link readStudioDocBlocks} does. */
+export const readDocBlockMarks = (
+  { update }: StudioDocState,
+  ids: ReadonlyArray<string>,
+): ReadonlyMap<string, string> => {
+  const wanted = new Set(ids);
+  const ydoc = decodeYDocFromUpdate(update);
+  try {
+    return new Map(
+      readDocModel(ydoc).blocks.flatMap(({ id, node }) =>
+        wanted.has(id) ? [[id, docBlockMark(node)] as const] : [],
+      ),
+    );
+  } finally {
+    ydoc.destroy();
+  }
+};
+
+/** A block an agent's own call wrote or moved: what it needs to go on with it. */
+export interface StudioDocWrittenBlock {
+  readonly id: string;
+  /** Its id before the call, when that is another. */
+  readonly wasId?: string;
+  readonly mark: string;
+  /** How its Markdown starts, to tell it by. */
+  readonly start: string;
+}
+
+const maxStart = 80;
+
+/** The blocks that `changes` left in the doc, read from the record alone. */
+export const writtenDocBlocks = (changes: StudioDocChanges): ReadonlyArray<StudioDocWrittenBlock> =>
+  changes.blocks.flatMap((change) => {
+    if (change.kind === "removed") return [];
+    const node = agentDocSchema().nodeFromJSON(change.after);
+    const [line = ""] = renderDocBlockMarkdown(node, () => null).split("\n", 1);
+    return [
+      {
+        id: change.id,
+        ...(change.kind === "added" || change.wasId === change.id ? {} : { wasId: change.wasId }),
+        mark: docBlockMark(node),
+        start: keepWholeCharacters(line, maxStart),
+      },
+    ];
+  });

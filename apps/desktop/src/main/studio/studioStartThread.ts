@@ -24,6 +24,7 @@ import {
   type StudioStoreService,
 } from "./store/StudioStore.ts";
 import { cleanAgentText } from "./studioAgentText.ts";
+import { uuidOfCall } from "./studioCallKey.ts";
 import type { makeStudioChatWorktree } from "./studioChatWorktree.ts";
 import {
   requireTrustedRepository,
@@ -137,13 +138,6 @@ const noRepository: Workplace = {
   start: { workplace: "no_repository", base: null, notes: [] },
   chat: { codebaseId: null, executionMode: "project_only" },
 };
-
-/** The thread a call makes, as a uuid because its link and its folders need one. */
-const threadIdOf = (callKey: string): string =>
-  callKey
-    .slice(0, 32)
-    .replace(/^(.{8})(.{4}).(.{3}).(.{3})(.{12})$/u, "$1-$2-4$3-8$4-$5")
-    .toLowerCase();
 
 const isLive = (chat: StudioChat | undefined): chat is StudioChat =>
   chat !== undefined && chat.deletedAt === null;
@@ -518,7 +512,7 @@ export const makeStartThread = (deps: StartThreadDeps) => {
   ): Effect.Effect<ZekeToolResponse, StudioStoreError> =>
     Effect.gen(function* () {
       const { scope, runId } = caller;
-      const chatId = threadIdOf(caller.callKey);
+      const chatId = uuidOfCall(caller.callKey);
       const made = yield* store.getChat(scope, chatId);
       if (made !== undefined && made.spawnedByRunId === runId) {
         return yield* answerAgain(scope, made);

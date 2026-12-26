@@ -5,7 +5,9 @@ import {
   applyStudioDocOps,
   docPageLength,
   readStudioDocBlocks,
+  type StudioDocState,
   takeBackStudioDocChanges,
+  unseenStudioDocBlocks,
 } from "../src/studioDocAgents.ts";
 import { maxNewDocBlocks } from "../src/studioDocOps.ts";
 import {
@@ -13,6 +15,7 @@ import {
   applied,
   commented,
   docOf,
+  edited,
   jsonById,
   list,
   markdownOf,
@@ -41,6 +44,9 @@ const replaceWith = (blocks: ReadonlyArray<unknown>, markdown: string) => ({
   blocks,
   markdown,
 });
+
+const paragraphOf = (blockId: string, ...content: unknown[]) =>
+  node("paragraph", { blockId }, ...content);
 
 /** The line that stands for a block or a part. */
 const lineOf = (id: string | undefined) => `![](zeke:${id})`;
@@ -191,9 +197,9 @@ describe("An agent's operations on a doc", () => {
     const doc = docOf([words("one"), words("two")]);
     const seen = seenOf(doc);
     const [one, two] = idsOf(doc);
-    const { doc: edited } = applied(doc, { op: "replace_blocks", blocks: [two], markdown: "two!" });
+    const { doc: now } = applied(doc, { op: "replace_blocks", blocks: [two], markdown: "two!" });
     const answer = refused(
-      edited,
+      now,
       [
         { op: "replace_blocks", blocks: [one], markdown: "ONE" },
         { op: "delete_blocks", blocks: [two] },
@@ -213,7 +219,7 @@ describe("An agent's operations on a doc", () => {
       { op: "insert_blocks", after: two, markdown: "below" },
       { op: "delete_blocks", blocks: [one] },
     ];
-    expect(applyStudioDocOps(edited, below, seen).ok).toBe(true);
+    expect(applyStudioDocOps(now, below, seen).ok).toBe(true);
 
     const { doc: without } = applied(doc, { op: "delete_blocks", blocks: [two] });
     expect(refused(without, below, seen).problems).toMatchObject([{ index: 0, code: "not_found" }]);
@@ -232,6 +238,93 @@ describe("An agent's operations on a doc", () => {
     expect(refused(now, [op]).problems).toMatchObject([{ code: "invalid_payload" }]);
   });
 
+  it("never changes a block too large to be read, and puts text beside it", () => {
+    const doc = docOf([words("one"), words("x".repeat(48_001))]);
+    const [one, huge] = idsOf(doc);
+    const seen = { title: "Plan", blocks: new Map([[one!, seenOf(doc).blocks.get(one!)!]]) };
+    for (const op of [
+      { op: "delete_blocks", blocks: [huge] },
+      { op: "replace_blocks", blocks: [huge], markdown: "short" },
+    ]) {
+      const answer = refused(doc, [op], seen);
+      expect(answer.problems).toMatchObject([{ code: "limit_exceeded" }]);
+      expect(answer.problems[0]!.message).toContain("before or after it");
+      expect(answer.blocks).toEqual([]);
+    }
+    const beside = [null, huge].map((after) => ({ op: "insert_blocks", after, markdown: "New" }));
+    expect(applyStudioDocOps(doc, beside, seen).ok).toBe(true);
+  });
+
+  it("tells which blocks an earlier version would take away unread", () => {
+    const huge = "x".repeat(48_001);
+    const doc = docOf([words("one"), words("two"), words(huge)]);
+    const [one] = idsOf(doc);
+    const seen = seenOf(doc);
+    const without = { title: "Plan", blocks: new Map([[one!, seen.blocks.get(one!)!]]) };
+    const unseen = (earlier: StudioDocState) =>
+      unseenStudioDocBlocks(doc, without, earlier.update).blocks;
+    expect(unseenStudioDocBlocks(doc, seen, docOf([words("x")]).update)).toEqual({
+      blocks: [],
+      isOutlineSeen: true,
+      isSame: false,
+    });
+    // What is too large to be read, and stays, is in nobody's way.
+    expect(unseen(docOf([words(huge)]))).toMatchObject([{ markdown: "two" }]);
+    expect(unseen(docOf([words("two")]))).toHaveLength(2);
+  });
+
+  it("tells what is gone, new or elsewhere since a doc was read, whatever is still there", () => {
+    const doc = docOf([words("one"), words("two"), words("three")]);
+    const seen = seenOf(doc);
+    const [one, two] = idsOf(doc);
+    const against = (now: StudioDocState, saw = seen) =>
+      unseenStudioDocBlocks(now, saw, doc.update);
+    expect(against(doc)).toEqual({ blocks: [], isOutlineSeen: true, isSame: true });
+
+    const without = edited(doc, (fragment) => fragment.delete(1, 1));
+    expect(against(without)).toEqual({ blocks: [], isOutlineSeen: false, isSame: false });
+    const moved = applied(doc, insertAfter(null, lineOf(two))).doc;
+    const all = new Map([...seen.blocks, ...seenOf(moved).blocks]);
+    expect(against(moved, { ...seen, blocks: all })).toEqual({
+      blocks: [],
+      isOutlineSeen: false,
+      isSame: false,
+    });
+    // Nor was all of it read when only some of it was shown as it stands now.
+    const some = { ...seen, outline: { ...seen.outline!, shownIds: new Set([one!]) } };
+    expect(against(doc, some).isOutlineSeen).toBe(false);
+  });
+
+  it("takes a doc for the same as before only when going back would change nothing", () => {
+    const doc = docOf([paragraphOf("a", text("one")), paragraphOf("b", text("two"))]);
+    const isSame = (now: StudioDocState) =>
+      unseenStudioDocBlocks(now, seenOf(now), doc.update).isSame;
+    expect(isSame(doc)).toBe(true);
+    // Deleted and typed again: the words are the same, the block is another.
+    expect(isSame(docOf([paragraphOf("a", text("one")), paragraphOf("c", text("two"))]))).toBe(
+      false,
+    );
+    // Going back would take the comment away.
+    expect(
+      isSame(docOf([paragraphOf("a", text("one")), paragraphOf("b", commented("two", "why"))])),
+    ).toBe(false);
+  });
+
+  it("says how the blocks stand before and after a change", () => {
+    const doc = docOf([words("one"), words("two")]);
+    const [one, two] = idsOf(doc);
+    const { outline } = readStudioDocBlocks(doc);
+    expect(readStudioDocBlocks(doc, { ids: [two!] }).outline).toBe(outline);
+    const rewritten = applied(doc, replaceWith([one], "1"));
+    expect(rewritten.outline).toEqual({ before: outline, after: outline });
+    const more = applied(doc, insertAfter(one));
+    expect(more.outline).toEqual({
+      before: outline,
+      after: readStudioDocBlocks(more.doc).outline,
+    });
+    expect(more.outline.after).not.toBe(outline);
+  });
+
   it("refuses a block, or a title, that was never read", () => {
     const doc = docOf([words("one"), words("x".repeat(30_000))]);
     const [one, long] = idsOf(doc);
@@ -247,8 +340,8 @@ describe("An agent's operations on a doc", () => {
     );
     const [first, second, third] = answer.problems;
     expect(new Set(answer.problems.map(({ code }) => code))).toEqual(new Set(["version_conflict"]));
-    expect(first!.message).toContain("not read block");
-    expect(second!.message).toContain("read it by its id first");
+    expect(first!.message).toContain("no record of you reading block");
+    expect(second!.message).toContain("read it by its id");
     expect(third!.message).toContain('Now: "Plan"');
     expect(answer.blocks.map(({ mark }) => mark === null)).toEqual([false, true]);
   });
@@ -307,7 +400,7 @@ describe("An agent's operations on a doc", () => {
       problem({ op: "insert_blocks", after: null, markdown: `see ![](zeke:${map})` }),
     ).toContain("line of its own");
     expect(problem({ op: "insert_blocks", after: null, markdown: "![](zeke:nope)" })).toContain(
-      'no block "nope" now',
+      'no block "nope"',
     );
     expect(
       problem({
@@ -781,13 +874,14 @@ describe("An agent's operations on a doc", () => {
         { op: "insert_blocks", markdown: "x" },
         { op: "insert_blocks", after: one, markdown: " " },
         { op: "insert_blocks", after: one, markdown: "\ud800" },
-        { op: "insert_blocks", after: one, markdown: "x".repeat(500_001) },
         { op: "set_title", title: "t".repeat(201) },
         { op: "set_title", title: " " },
       ),
-    ).toEqual(
-      Array.from({ length: 11 }, (_, at) => [at, at === 8 ? "limit_exceeded" : "invalid_payload"]),
-    );
+    ).toEqual(Array.from({ length: 10 }, (_, at) => [at, "invalid_payload"]));
+    const half = "x".repeat(50_001);
+    const inserts = [1, 2].map(() => ({ op: "insert_blocks", after: one, markdown: half }));
+    expect(problems(...inserts)).toEqual([[null, "limit_exceeded"]]);
+    expect(applied(doc, inserts[0]).ok).toBe(true);
     for (const ops of [
       [{ op: "replace_blocks", blocks: [one, three], markdown: "x" }],
       [{ op: "replace_blocks", blocks: [two, one], markdown: "x" }],

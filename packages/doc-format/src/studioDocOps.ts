@@ -1,14 +1,19 @@
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { normalizeDocTitle } from "@zeke/shared/docRules";
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
+import {
+  studioMaxDocBlockLength,
+  studioMaxDocMarkdownLength,
+} from "@zeke/shared/studioDocumentContracts";
 import { isWellFormedText } from "@zeke/shared/wellFormedText";
 import * as Y from "yjs";
 import { decodeYDocFromUpdate } from "./docReading.ts";
-import { maxMarkdownFileChars } from "./markdownDoc.ts";
+import { docYjsFragmentName } from "./docSchema.ts";
 import { docBlockAddress, type MarkdownLeftOut, parseAgentMarkdown } from "./markdownParse.ts";
 import { applyDocPlan, type DocPlan } from "./studioDocApply.ts";
 import {
   describeDocBlock,
+  docBlockLength,
   docPageLength,
   type StudioDocBlock,
   type StudioDocState,
@@ -18,7 +23,10 @@ import {
   docBlockMark,
   type DocModel,
   type DocModelBlock,
+  docOutlineMark,
   type DocPart,
+  elementId,
+  elementsOf,
   readDocModel,
 } from "./studioDocModel.ts";
 import type { StudioDocChanges } from "./studioDocRunChanges.ts";
@@ -61,8 +69,10 @@ export const docCapacityBytes = docMaxEncodedBytes - 30_000;
 export interface StudioDocSeen {
   /** `null` while it has not seen it. */
   readonly title: string | null;
-  /** Each block's `mark`, by its id. */
+  /** Each block's `mark`, by its id. One that is gone since may still be among them. */
   readonly blocks: ReadonlyMap<string, string>;
+  /** The doc's `outline`, and the ids of the blocks it was shown while that was the outline. */
+  readonly outline?: { readonly mark: string; readonly shownIds: ReadonlySet<string> } | null;
 }
 
 export interface StudioDocOpProblem {
@@ -85,6 +95,8 @@ export type StudioDocOpsAnswer =
       readonly leftOut: Readonly<MarkdownLeftOut>;
       /** The comments whose words are gone. */
       readonly lostCommentIds: ReadonlyArray<string>;
+      /** The doc's `outline` before the change and after it. */
+      readonly outline: { readonly before: string; readonly after: string };
     }
   | {
       readonly ok: false;
@@ -144,12 +156,6 @@ const readOp = (raw: unknown): StudioDocOp => {
   const markdownOf = (): string => {
     const markdown = textOf("markdown");
     if (markdown.trim() === "") throw wrong(`${op} needs markdown that says something.`);
-    if (markdown.length > maxMarkdownFileChars) {
-      throw new OpProblem(
-        "limit_exceeded",
-        `${op} takes at most ${maxMarkdownFileChars} characters of markdown.`,
-      );
-    }
     return markdown;
   };
   const blocksOf = (): ReadonlyArray<string> => {
@@ -236,13 +242,20 @@ const planOps = (
     const block = blocks[at]!;
     const mark = seen.blocks.get(block.id);
     if (mark === docBlockMark(block.node)) return;
+    const length = docBlockLength(block);
+    if (length > studioMaxDocBlockLength) {
+      throw new OpProblem(
+        "limit_exceeded",
+        `Block ${block.id} has ${length} characters, too many to read in full, so it can't be rewritten, moved or deleted here. New text can go before or after it with insert_blocks.`,
+      );
+    }
     const what =
       mark === undefined
-        ? `You have not read block ${block.id} in full yet.`
+        ? `There is no record of you reading block ${block.id} in full.`
         : `Block ${block.id} changed since you read it.`;
     throw new OpProblem(
       "version_conflict",
-      `${what} It is given here as it is now; where only its start or its id is, read it by its id first. If the operation still makes sense, send it again.`,
+      `${what} It is shown here as it is now, but that does not count as reading it: read it by its id, and if the operation still makes sense, send it again.`,
       [block],
     );
   };
@@ -251,7 +264,7 @@ const planOps = (
     if (found !== null) return found;
     throw new OpProblem(
       "not_found",
-      `The doc has no block ${JSON.stringify(id.slice(0, 40))} now: it was deleted, moved or turned into another kind. Read the doc again.`,
+      `The doc has no block ${JSON.stringify(id.slice(0, 40))}. One you read before was deleted, moved or turned into another kind since. Read the doc again.`,
     );
   };
   const isWhole = ({ node, at }: { readonly node: ProseMirrorNode; readonly at: number }) =>
@@ -268,7 +281,7 @@ const planOps = (
         if (seen.title !== title && op.title !== title) {
           throw new OpProblem(
             "version_conflict",
-            `${seen.title === null ? "You have not read the title yet" : "The title changed since you read it"}. Now: ${JSON.stringify(title)}. If yours still makes sense, send it again.`,
+            `${seen.title === null ? "There is no record of you reading the title" : "The title changed since you read it"}. Now: ${JSON.stringify(title)}. Read the doc again, and if yours still makes sense, send it again.`,
           );
         }
         plan.title = op.title;
@@ -286,7 +299,7 @@ const planOps = (
         if (between.length > 0) {
           throw new OpProblem(
             "version_conflict",
-            "Something new stands between these blocks since you read them. It is given here: name it too, or change the blocks around it one by one.",
+            "Something stands between these blocks that there is no record of you reading. It is shown here: read it by its id and name it too, or change the blocks around it one by one.",
             between.slice(0, maxProblems),
           );
         }
@@ -501,6 +514,13 @@ export const applyStudioDocOps = (
     attempt(index, name, () => read.push([index, readOp(raw)]));
   }
   if (problems.length > 0) return refusal();
+  const length = read.reduce((sum, [, op]) => sum + ("markdown" in op ? op.markdown.length : 0), 0);
+  if (length > studioMaxDocMarkdownLength) {
+    return whole(
+      "limit_exceeded",
+      `One call takes at most ${studioMaxDocMarkdownLength} characters of markdown, and this has ${length}. Send it in parts, each inserted after the last block of the one before.`,
+    );
+  }
 
   const ydoc = decodeYDocFromUpdate(doc.update);
   try {
@@ -531,6 +551,10 @@ export const applyStudioDocOps = (
       },
       leftOut: plan.leftOut,
       lostCommentIds,
+      outline: {
+        before: docOutlineMark(model.blocks.map(({ id }) => id)),
+        after: docOutlineMark(elementsOf(ydoc.getXmlFragment(docYjsFragmentName)).map(elementId)),
+      },
     };
   } catch (error) {
     // Yjs overflows the stack on a block of some hundred thousand parts.
@@ -538,5 +562,58 @@ export const applyStudioDocOps = (
     return whole("limit_exceeded", "This is too much for one doc. Send less at once.");
   } finally {
     ydoc.destroy();
+  }
+};
+
+/** What an agent has not seen of a doc that is to give way to an earlier state of it. */
+export interface StudioDocUnseen {
+  /** The first blocks that are not as it saw them. */
+  readonly blocks: ReadonlyArray<StudioDocBlock>;
+  /** Whether it was shown every block there is, with none gone, new or moved since. */
+  readonly isOutlineSeen: boolean;
+  /**
+   * Whether the doc holds just what the earlier state does, so that nothing
+   * would change: its comments and the ids of its blocks too, which a block's
+   * mark leaves out and going back would replace.
+   */
+  readonly isSame: boolean;
+}
+
+/**
+ * What of `doc` is not as `seen` has it, which bringing back `earlier` would
+ * undo unread: a block written since, and also one deleted or moved since. A
+ * block too large to be read does not count when `earlier` holds the same.
+ * Throws on a doc the schema cannot read.
+ */
+export const unseenStudioDocBlocks = (
+  doc: StudioDocState,
+  seen: StudioDocSeen,
+  earlier: Uint8Array,
+): StudioDocUnseen => {
+  const ydoc = decodeYDocFromUpdate(doc.update);
+  const before = decodeYDocFromUpdate(earlier);
+  try {
+    const { blocks } = readDocModel(ydoc);
+    const marks = blocks.map(({ node }) => docBlockMark(node));
+    const earlierNodes = readDocModel(before).blocks.map(({ node }) => node);
+    const kept = new Set(earlierNodes.map(docBlockMark));
+    const unseen = blocks.filter(
+      (block, at) =>
+        seen.blocks.get(block.id) !== marks[at] &&
+        !(kept.has(marks[at]!) && docBlockLength(block) > studioMaxDocBlockLength),
+    );
+    const { outline } = seen;
+    return {
+      blocks: describeWithin(docPageLength, unseen.slice(0, maxBlocksShown)),
+      isOutlineSeen:
+        outline?.mark === docOutlineMark(blocks.map(({ id }) => id)) &&
+        blocks.every(({ id }) => outline.shownIds.has(id)),
+      isSame:
+        blocks.length === earlierNodes.length &&
+        blocks.every(({ node }, at) => node.eq(earlierNodes[at]!)),
+    };
+  } finally {
+    ydoc.destroy();
+    before.destroy();
   }
 };
