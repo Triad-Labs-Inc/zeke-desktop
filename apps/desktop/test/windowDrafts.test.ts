@@ -238,34 +238,27 @@ describe("a message on its way", () => {
     drafts.setDraft(key, "Second");
     drafts.leave(key);
     await pass(5_000);
-    expect(textsOf(main)).toEqual(["First"]);
+    expect(textsOf(main)).toEqual([]);
     drafts.sent(key);
     await pass(tellPauseMillis);
-    expect(textsOf(main)).toEqual(["First", "Second"]);
+    expect(textsOf(main)).toEqual(["Second"]);
     expect(drafts.draftOf(key)).toBe("Second");
   });
 
-  it("is told up to its last word just before it is sent, as no draft to list or to save", async () => {
+  it("leaves the draft another device put in its place alone, also with one more key", async () => {
     const { main, drafts } = await start();
     drafts.open(key);
-    drafts.setDraft(key, "One line");
-    await pass(tellPauseMillis);
-    drafts.setDraft(key, "One line, and the last");
-    const draftId = drafts.handOver(key, false);
-    expect(main.keptCalls).toHaveLength(2);
-    expect(main.keptCalls[1]).toMatchObject({
-      draftId,
-      text: "One line, and the last",
-      isLeft: false,
-      goesOut: "now",
-    });
-    // Its draft was begun in this box: no row shows for the moment it takes.
-    await pass(0);
-    expect(drafts.kept()).toEqual([]);
+    drafts.setDraft(key, "Mine");
+    await pass(1_000);
+    const theirs = elsewhere("Theirs");
+    main.pushDrafts(general, theirs);
+    drafts.setDraft(key, "Mine!");
+    expect(drafts.handOver(key, false)).toBe(main.keptCalls[0]?.draftId);
     drafts.sent(key);
-    await pass(beingWrittenMillis * 2);
-    expect(drafts.kept()).toEqual([]);
-    expect(main.keptCalls).toHaveLength(2);
+    await pass(beingWrittenMillis);
+    expect(textsOf(main)).toEqual(["Mine"]);
+    expect(main.keptDrafts.get(key)?.draftId).toBe(theirs.draftId);
+    expect(drafts.draftOf(key)).toBe("Theirs");
   });
 
   it.each(["emptied", "sent again"])(

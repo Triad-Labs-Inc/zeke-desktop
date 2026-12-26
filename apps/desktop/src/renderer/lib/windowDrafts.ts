@@ -47,10 +47,9 @@ export interface WindowDrafts {
   readonly leave: (key: string) => void;
   /**
    * The box's text goes out as a message: it empties, until {@link sent} or
-   * {@link putBack}. Answers the id of its draft, for the send to name. The
-   * main process hears first of words it does not have: it keeps them until
-   * the message is on the disk. One that `waitsForFiles` may take minutes, so
-   * they are written at once.
+   * {@link putBack}. Answers the id of its draft, for the send to name. A
+   * message that `waitsForFiles` may take minutes, so its words are put on the
+   * disk as a draft first.
    */
   readonly handOver: (key: string, waitsForFiles: boolean) => string | null;
   /**
@@ -124,10 +123,10 @@ interface Box {
   isOnDisk: boolean;
   /**
    * The words that went out of it as a message, until that is queued or they
-   * are over: the draft they were, if any, and whether the list leaves it out
-   * still. Only while it is here can they be put back.
+   * are over: the draft they were, if any. Only while it is here can they be
+   * put back.
    */
-  goingOut: { readonly draftId: string | null; readonly isBegun: boolean } | null;
+  goingOut: { readonly draftId: string | null } | null;
   /** How often it is on screen, and the open questions about its words. */
   opens: number;
   holds: number;
@@ -255,7 +254,7 @@ export const makeWindowDrafts = (
   const tellMain = (
     box: Box,
     words: { draftId: string } & Pick<Box, "text" | "picked">,
-    how: Pick<KeepDraftRequest, "isLeft" | "goesOut">,
+    how: Pick<KeepDraftRequest, "isLeft" | "waitsForFiles">,
   ) => {
     box.telling += 1;
     return zeke
@@ -277,7 +276,7 @@ export const makeWindowDrafts = (
   const tell = async (
     key: string,
     box: Box,
-    how: Pick<KeepDraftRequest, "isLeft" | "goesOut">,
+    how: Pick<KeepDraftRequest, "isLeft" | "waitsForFiles">,
     isClosing = false,
   ): Promise<void> => {
     const { draftId, text, picked } = box;
@@ -314,7 +313,7 @@ export const makeWindowDrafts = (
         box.draftId = answer.draftId;
       }
       if (box.goingOut?.draftId === draftId) {
-        box.goingOut = { ...box.goingOut, draftId: answer.draftId };
+        box.goingOut = { draftId: answer.draftId };
       }
     }
     follow(key, box);
@@ -428,9 +427,11 @@ export const makeWindowDrafts = (
     handOver: (key, waitsForFiles) => {
       const box = boxAt(key);
       const { draftId } = box;
-      void tell(key, box, { isLeft: false, goesOut: waitsForFiles ? "with-files" : "now" });
+      if (waitsForFiles) {
+        void tell(key, box, { isLeft: false, waitsForFiles });
+      }
       nothingToTell(box);
-      box.goingOut = { draftId, isBegun: box.isBegun && !waitsForFiles };
+      box.goingOut = { draftId };
       box.draftId = null;
       box.isBegun = false;
       box.text = "";
@@ -481,8 +482,7 @@ export const makeWindowDrafts = (
       (keptList ??= [...kept]
         .filter(([key, { draftId }]) => {
           const box = boxes.get(key);
-          const isBegun = box?.isBegun === true && box.draftId === draftId;
-          return !isBegun && !(box?.goingOut?.isBegun === true && box.goingOut.draftId === draftId);
+          return box?.isBegun !== true || box.draftId !== draftId;
         })
         .map(([, draft]) => draft)
         .toSorted(newestFirst)),

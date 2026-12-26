@@ -56,8 +56,8 @@
   window gives a draft its id and names it, its box and what it read in every call, the send too, and
   main checks that they belong together: another device may have put another draft in the box
   meanwhile. Words leave the file only once they are safe elsewhere: written in the queue's file, or
-  ended by the person. Words typed just before a send are told first but stay in memory, so a send
-  costs no second write: they go to the file only if the queue's write fails. An end and what replaces it are one write.
+  ended by the person. While the queue's write fails, the drafts' file keeps the
+  queued messages too, and the next start puts them back. An end and what replaces it are one write.
 - **Schema migrations (`cacheMigrations.ts`):** Forward-only numbered layouts. Any cache query
   change should be verified against `pnpm --filter @zeke/desktop cache-benchmark`.
 

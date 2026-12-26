@@ -37,7 +37,7 @@ import type {
   ThreadCursor,
   ThreadStretch,
 } from "./messageRuns.ts";
-import { withoutDrafts } from "../drafts/draftBook.ts";
+import { withQueue } from "../drafts/draftBook.ts";
 import { type DraftKeeper, makeDraftKeeper } from "./draftKeeper.ts";
 import { disabledDocCache, type DocCacheMethods, makeDocCache } from "./docCache.ts";
 import { disabledSpaceCache, makeSpaceCache, type SpaceCacheMethods } from "./spaceCache.ts";
@@ -47,10 +47,10 @@ import { makePreviewStore, previewCacheMaxBytes } from "./previewFiles.ts";
 import { makeQueueKeeper, type SettleReport } from "./queueKeeper.ts";
 import { retentionPositionBelow } from "./retentionRuns.ts";
 import {
-  draftsOf,
   hasOlderExcerpt,
   isSavedIn,
   isUnsentIn,
+  mergeQueues,
   ownClientIds,
   type UnsentMessage,
   type UnsentProblem,
@@ -495,13 +495,29 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
     };
 
     /**
-     * The one place a draft leaves its file for the message it became: only
-     * when that message is on the queue's file, or a crash in between would
-     * lose the words. Asked again whenever the queue is read from its file, a
-     * crash after the queue's write included, before anything of it is sent.
+     * The one place a draft leaves its file for the message it became
+     * (`withQueue`). Asked whenever the queue changed, or was read from its
+     * file or written there, a crash just after its write included, before
+     * anything of it is sent.
      */
-    const dropQueuedDrafts = (accountId: string) =>
-      drafts.change(accountId, (book) => withoutDrafts(book, draftsOf(keeper.queueOf(accountId))));
+    const queueBesideDrafts = (accountId: string, isOnFile: boolean) =>
+      drafts.change(accountId, (book) => withQueue(book, keeper.queueOf(accountId), isOnFile));
+
+    /** The accounts whose messages an earlier run left beside the drafts are in the queue again. */
+    const putBack = new Set<string>();
+    const putBackMessages = (accountId: string) =>
+      Effect.gen(function* () {
+        if (putBack.has(accountId)) {
+          return;
+        }
+        putBack.add(accountId);
+        const { messages } = yield* drafts.of(accountId);
+        if (messages.length > 0) {
+          // As if queued just now: the queue's file, read next, may have some of them, older.
+          keeper.change(accountId, (queue) => mergeQueues(messages, queue));
+          keeper.markDirty(accountId);
+        }
+      });
 
     /**
      * Runs `work` on the account's file, after the queue is settled with
@@ -522,6 +538,7 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
       ) => A,
     ): Effect.Effect<A> =>
       Effect.gen(function* () {
+        yield* putBackMessages(accountId);
         const now = yield* Clock.currentTimeMillis;
         const problems: Problems = {
           lines: [],
@@ -611,7 +628,7 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
         }
         yield* retryIfPending(accountId);
         if (problems.queueOnFile) {
-          yield* dropQueuedDrafts(accountId);
+          yield* queueBesideDrafts(accountId, true);
         }
         yield* keeper.tell;
         return result;
@@ -1092,11 +1109,9 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
         if (!written) {
           keeper.markDirty(accountId);
           yield* retryIfPending(accountId);
-          // The words of a message sent just now are a draft in memory: on the disk until the queue is.
-          yield* drafts.write(accountId);
-        } else {
-          yield* dropQueuedDrafts(accountId);
         }
+        // Not `written` alone: the file may have taken this change and still lack earlier ones.
+        yield* queueBesideDrafts(accountId, !keeper.waitsForFile(accountId));
         yield* keeper.tell;
       });
 
@@ -2333,9 +2348,7 @@ export class Cache extends Context.Service<
         Effect.sync(() => keeper.change(accountId, update)).pipe(
           // Memory is all the disk there is.
           Effect.andThen(
-            drafts.change(accountId, (book) =>
-              withoutDrafts(book, draftsOf(keeper.queueOf(accountId))),
-            ),
+            drafts.change(accountId, (book) => withQueue(book, keeper.queueOf(accountId), true)),
           ),
           Effect.andThen(keeper.tell),
         );

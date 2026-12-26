@@ -1,5 +1,6 @@
 import { type DraftPlaceFields, draftKeyOf } from "@zeke/shared/draftKeys";
 import { beingWrittenMillis, type TypedWords } from "../../draftsIpc.ts";
+import { draftsOf, type UnsentMessage } from "../cache/unsentMessages.ts";
 
 /**
  * What one account typed in its message boxes and has not sent, as the main
@@ -38,9 +39,11 @@ export interface DraftBook {
   readonly drafts: ReadonlyMap<string, HeldDraft>;
   /** Drafts that are over here, to be deleted on the server, in the order it happened. */
   readonly ended: ReadonlyArray<NamedDraft>;
+  /** The queue of unsent messages while its own file does not have it ({@link withQueue}). */
+  readonly messages: ReadonlyArray<UnsentMessage>;
 }
 
-export const emptyDraftBook: DraftBook = { drafts: new Map(), ended: [] };
+export const emptyDraftBook: DraftBook = { drafts: new Map(), ended: [], messages: [] };
 
 /** A draft the server listed. */
 export interface ServerDraft extends TypedWords {
@@ -51,7 +54,7 @@ export interface ServerDraft extends TypedWords {
 }
 
 /** Whether `held` is the draft `draftId` names, by its id now or one it had before. */
-export const isDraft = (held: HeldDraft, draftId: string) =>
+const isDraft = (held: HeldDraft, draftId: string) =>
   held.draftId === draftId || held.formerIds.includes(draftId);
 
 const withDraft = (book: DraftBook, draft: HeldDraft): DraftBook => ({
@@ -60,7 +63,7 @@ const withDraft = (book: DraftBook, draft: HeldDraft): DraftBook => ({
 });
 
 /** `book` without the drafts `gone` names, by the ids they have now: words that went on under another stay. */
-export const withoutDrafts = (book: DraftBook, gone: ReadonlyArray<NamedDraft>): DraftBook => {
+const withoutDrafts = (book: DraftBook, gone: ReadonlyArray<NamedDraft>): DraftBook => {
   const drafts = new Map(book.drafts);
   for (const named of gone) {
     const key = draftKeyOf(named);
@@ -69,6 +72,24 @@ export const withoutDrafts = (book: DraftBook, gone: ReadonlyArray<NamedDraft>):
     }
   }
   return drafts.size === book.drafts.size ? book : { ...book, drafts };
+};
+
+/**
+ * The queue of unsent messages is `queue` now. The drafts its messages were
+ * written as are drafts no more. While the queue's own file does not have it
+ * (`isOnFile`), the messages are kept here instead, in the same write, so
+ * their words are in one file or the other at every moment.
+ */
+export const withQueue = (
+  book: DraftBook,
+  queue: ReadonlyArray<UnsentMessage>,
+  isOnFile: boolean,
+): DraftBook => {
+  const without = withoutDrafts(book, draftsOf(queue));
+  const messages = isOnFile ? [] : queue;
+  return messages === book.messages || messages.length + book.messages.length === 0
+    ? without
+    : { ...without, messages };
 };
 
 /** `book` without the drafts `over` names, which the server is to hear are over. */
@@ -294,5 +315,5 @@ export const withWorkspaces = (
   const ended = book.ended.filter(isKept);
   return drafts.size === book.drafts.size && ended.length === book.ended.length
     ? book
-    : { drafts, ended };
+    : { ...book, drafts, ended };
 };

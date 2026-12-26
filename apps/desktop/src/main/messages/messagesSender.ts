@@ -4,7 +4,7 @@ import type { Accounts, SignedInSession } from "../accounts/Accounts.ts";
 import { describeFailure } from "../accounts/accountSessions.ts";
 import type { Cache } from "../cache/Cache.ts";
 import { draftsOf, type UnsentMessage, type UnsentReply } from "../cache/unsentMessages.ts";
-import { idToSend, withEnded, withoutDrafts } from "../drafts/draftBook.ts";
+import { idToSend, withEnded } from "../drafts/draftBook.ts";
 import { type ChannelKey, isSameChannel } from "../channelKey.ts";
 import type { Channels } from "../channels/Channels.ts";
 import type { ServerApi } from "../ServerApi.ts";
@@ -198,11 +198,6 @@ export const makeMessagesSender = (deps: {
           unexpectedAnswers.delete(clientMessageId);
           failedOnce.delete(clientMessageId);
           const { message, latestPosition } = answer.success;
-          // On the server, its words are safe there too: a queue that never reached its file
-          // still held on to the draft (`Cache.drafts`).
-          yield* cache.drafts.change(key.accountId, (book) =>
-            withoutDrafts(book, draftsOf([entry])),
-          );
           if (message.deletedAt !== undefined && message.deletedAt !== null) {
             yield* sendControl.recordSavedAndDeleted(key, entry, message);
           } else {
@@ -657,7 +652,7 @@ export const makeMessagesSender = (deps: {
           return "queue-full";
         }
         // The draft goes out as this message: the one it was written as, never whatever its
-        // box holds by now. The cache takes it out of the drafts' file once the queue's has it.
+        // box holds by now. The cache takes it out of the drafts as it queues the message.
         const box = { ...key, parentMessageId: prepared.reply?.parentMessageId ?? null };
         const draftId =
           prepared.draftId === null

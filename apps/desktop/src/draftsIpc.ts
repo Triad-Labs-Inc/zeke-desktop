@@ -74,12 +74,10 @@ export interface KeepDraftRequest extends Omit<KeptDraft, "changedAt"> {
   /** The person left the box, so the server hears of it now, not after a pause. */
   readonly isLeft: boolean;
   /**
-   * The words go out as a message, which this call comes just before: the
-   * server hears of them with it, not as a draft. "now": it is queued at once,
-   * and they are kept in memory, for the disk to get if the queue's file does
-   * not take it. "with-files": it may wait for minutes, so they are written.
+   * The words go out as a message once its files are uploaded: the server
+   * hears of them with it, not as a draft.
    */
-  readonly goesOut?: "now" | "with-files";
+  readonly waitsForFiles?: true;
 }
 
 /** Whether what was kept is on this computer's disk, and so outlives the app. */
@@ -102,7 +100,7 @@ export interface DraftsZekeApi {
   getDrafts(): Promise<ReadonlyArray<KeptDraft>>;
   /**
    * Keeps what a box holds. `null`: not now, tell of it again a little later;
-   * the disk still has to do with what was in the box before.
+   * the disk still has to do with what an earlier sign-in left.
    */
   keepDraft(request: KeepDraftRequest): Promise<KeepDraftAnswer | null>;
   /** Deletes a draft, here and on every device, if it still reads as the person saw it: whether it did. */

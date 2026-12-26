@@ -31,7 +31,7 @@ const decodeKeep = Schema.decodeUnknownOption(
       }),
     ),
     isLeft: Schema.Boolean,
-    goesOut: Schema.optionalKey(Schema.Literals(["now", "with-files"])),
+    waitsForFiles: Schema.optionalKey(Schema.Literal(true)),
   }),
 );
 
