@@ -82,9 +82,13 @@ export const wordLeftOut = (leftOut: Readonly<DocxLeftOut>): string | null =>
       ...counted(leftOut.comments, "comment"),
       ...counted(leftOut.notes, "footnote"),
       ...counted(leftOut.headersAndFooters, "header or footer", "headers and footers"),
+      ...counted(leftOut.symbols, "symbol"),
+      ...counted(leftOut.filesInside, "file inside it", "files inside it"),
+      ...(leftOut.hiddenText ? ["hidden text"] : []),
       ...(leftOut.contents ? ["its table of contents"] : []),
       ...(leftOut.macros ? ["its macros"] : []),
     ]),
+    ...(leftOut.raised > 0 ? ["Some superscripts and subscripts are shown as ordinary text."] : []),
     ...(leftOut.trackedChanges > 0 ? ["Its tracked changes are shown as accepted."] : []),
   ]);
 

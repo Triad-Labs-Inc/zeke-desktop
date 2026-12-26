@@ -117,6 +117,9 @@ const convertWord = async (name: string, bytes: Uint8Array): Promise<Conversion>
       },
     });
   } catch (error) {
+    if (error instanceof DocxNotRead && error.reason === "only-inside") {
+      return refused(fileRefusals.onlyInside(name));
+    }
     const isTooMuch =
       (error instanceof DocxNotRead && error.reason === "too-long") ||
       (error instanceof OfficeParseError && isOfficeLimit(error)) ||

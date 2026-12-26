@@ -72,6 +72,10 @@ const nothingLeftOut = {
   macros: false,
   contents: false,
   trackedChanges: 0,
+  filesInside: 0,
+  hiddenText: false,
+  symbols: 0,
+  raised: 0,
 };
 
 const run = (properties: string, words: string) =>
@@ -372,6 +376,7 @@ describe("a Word file Word wrote", () => {
       headersAndFooters: 1,
       macros: true,
       contents: true,
+      hiddenText: true,
       trackedChanges: 2,
     });
   });
@@ -400,6 +405,91 @@ describe("a Word file Word wrote", () => {
       },
     };
     expect(contentOf(doc)).toEqual([{ paragraph: [{ text: "See" }] }, image, image]);
+  });
+});
+
+const runOf = (inside: string, properties = "") =>
+  `<w:r><w:rPr>${properties}</w:rPr>${inside}</w:r>`;
+
+const said = (value: string) => `<w:t xml:space="preserve">${value}</w:t>`;
+
+const mark = (type: string, inside = "") =>
+  `<w:fldChar w:fldCharType="${type}">${inside}</w:fldChar>`;
+
+const sign = (font: string, char: string) => `<w:sym w:font="${font}" w:char="${char}"/>`;
+
+const raised = (value: string, how = "superscript") =>
+  runOf(said(value), `<w:vertAlign w:val="${how}"/>`);
+
+const field = (data: string) =>
+  runOf(mark("begin", `<w:ffData>${data}</w:ffData>`)) +
+  runOf("<w:instrText>FORM</w:instrText>") +
+  runOf(mark("end"));
+
+const styled = (style: string, value = "x") =>
+  `<w:p><w:pPr><w:pStyle w:val="${style}"/></w:pPr><w:r><w:t>${value}</w:t></w:r></w:p>`;
+
+const indented = (left: string) =>
+  `<w:p><w:pPr><w:ind w:left="${left}"/></w:pPr><w:r><w:t>x</w:t></w:r></w:p>`;
+
+describe("words a Word file must not lose silently", () => {
+  it("goes on after a field that ends in a deletion, or never", async () => {
+    const { content, leftOut } = await lines(
+      `<w:p>${runOf(mark("begin"))}${runOf("<w:instrText>PAGE</w:instrText>")}<w:del>${runOf(mark("end"))}</w:del>${runOf(said("same line"))}</w:p>${words("after")}
+       <w:p>${runOf(mark("begin"))}${runOf("<w:instrText>PAGE</w:instrText>")}</w:p>${words("and after")}`,
+    );
+    expect(content).toEqual([one("same line"), one("after"), { paragraph: [] }, one("and after")]);
+    expect(leftOut.trackedChanges).toBe(1);
+  });
+
+  it("writes the signs of symbol fonts, and counts those it can't", async () => {
+    const { content, leftOut } = await lines(
+      `<w:p>${runOf(said("Done ") + sign("Wingdings", "F0FC") + sign("Wingdings", "00E0") + sign("Symbol", "F061") + sign("Symbol", "F057") + sign("Webdings", "F061"))}${runOf(said("\uF0AE\uF0B3"), '<w:rFonts w:ascii="Symbol"/>')}</w:p>`,
+    );
+    expect(content).toEqual([one("Done ✓→αΩ→≥")]);
+    expect(leftOut.symbols).toBe(1);
+  });
+
+  it("writes raised and lowered numbers as such, and says when it can't", async () => {
+    const { content, leftOut } = await lines(
+      `<w:p>${runOf(said("10"))}${raised("-6")}${runOf(said(" H"))}${raised("2", "subscript")}${runOf(said("O 1"))}${raised("st")}</w:p>`,
+    );
+    expect(content).toEqual([one("10⁻⁶ H₂O 1st")]);
+    expect(leftOut).toEqual(nothingLeftOut);
+    expect((await lines(`<w:p>${raised("note")}</w:p>`)).leftOut.raised).toBe(1);
+  });
+
+  it("shows an old form's boxes and choices", async () => {
+    const { content } = await lines(
+      `<w:p>${runOf(said("Agree "))}${field("<w:checkBox><w:checked/></w:checkBox>")}${field('<w:checkBox><w:default w:val="0"/></w:checkBox>')}${runOf(said(" "))}${field('<w:ddList><w:result w:val="1"/><w:listEntry w:val="No"/><w:listEntry w:val="Yes"/></w:ddList>')}</w:p>`,
+    );
+    expect(content).toEqual([one("Agree ☒☐ Yes")]);
+  });
+
+  it("counts files inside it, and is refused when there is nothing else", async () => {
+    const { content, leftOut } = await lines(`${words("Mine")}<w:altChunk r:id="x"/>`);
+    expect([content, leftOut.filesInside]).toEqual([[one("Mine")], 1]);
+    expect(await refusal(await wordFile('<w:altChunk r:id="x"/><w:p/>'))).toBe("only-inside");
+  });
+
+  it("finds cells however they are wrapped, and accepts a deleted row", async () => {
+    const { content, leftOut } = await lines(
+      `<w:tbl><w:tr><w:customXml>${cell(words("a"))}</w:customXml>${cell(words("b"))}</w:tr><w:tr><w:trPr><w:del/></w:trPr>${cell(words("gone"))}</w:tr></w:tbl>`,
+    );
+    expect(content).toEqual([
+      { table: [{ tableRow: [{ tableCell: [one("a")] }, { tableCell: [one("b")] }] }] },
+    ]);
+    expect(leftOut.trackedChanges).toBe(1);
+  });
+
+  it("keeps a title too long for a doc in its text", async () => {
+    const long = "Annual review of everything ".repeat(12).trim();
+    const { title, content } = await lines(
+      `<w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr>${runOf(said(long))}</w:p>`,
+      { styles: '<w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/></w:style>' },
+    );
+    expect(title).toBeNull();
+    expect(content).toEqual([{ heading: [{ text: long }], attrs: { level: 1 } }]);
   });
 });
 
@@ -448,6 +538,35 @@ describe("a Word file made to do harm, or none at all", () => {
       { paragraph: [{ text: "ab\uFFFD" }] },
       { paragraph: [{ text: "Huge" }] },
     ]);
+  });
+
+  it("does no more work for what its numbers say, or for how its parts are chained", async () => {
+    const ours =
+      '<w:style w:type="paragraph" w:styleId="Code"><w:name w:val="x"/></w:style><w:style w:type="paragraph" w:styleId="CaptionedPicture"><w:name w:val="y"/></w:style>';
+    const chain = Array.from(
+      { length: 4_000 },
+      (_, at) =>
+        `<w:style w:type="paragraph" w:styleId="s${at}"><w:name w:val="n${at}"/><w:basedOn w:val="s${at + 1}"/></w:style>`,
+    ).join("");
+    const begin = '<w:r><w:fldChar w:fldCharType="begin"/></w:r>';
+    const files = await Promise.all([
+      ...["400000000001", "1e300", String(360 * 3_000_000), "-5"].map((left) =>
+        wordFile(indented(left), { styles: ours }),
+      ),
+      wordFile(styled("s0").repeat(2_000), { styles: chain }),
+      wordFile(styled("K").repeat(20_000), {
+        styles: '<w:style w:type="paragraph" w:styleId="K"><w:name w:val="Code"/></w:style>',
+      }),
+      wordFile(`<w:p>${begin.repeat(40_000)}${"<w:r><w:t>x</w:t></w:r>".repeat(40_000)}</w:p>`),
+      wordFile(
+        `<w:p>${begin}${'<w:r><w:instrText xml:space="preserve">          </w:instrText></w:r>'.repeat(40_000)}</w:p>`,
+      ),
+    ]);
+    for (const [at, file] of files.entries()) {
+      const started = performance.now();
+      await readDocx(file);
+      expect(performance.now() - started, `file ${at}`).toBeLessThan(2_500);
+    }
   });
 
   it("reads a long report in good time", async () => {

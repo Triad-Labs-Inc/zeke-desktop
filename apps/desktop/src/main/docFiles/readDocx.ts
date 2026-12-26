@@ -7,6 +7,7 @@ import {
   docImageCaptionMaxLength,
   docImageProblem,
 } from "@zeke/shared/docImageRules";
+import { normalizeDocTitle } from "@zeke/shared/docRules";
 import { imageSizeOf } from "@zeke/shared/imageSizes";
 import { openSafeZip, type SafeZipArchive } from "../../office/ooxmlZip.ts";
 import {
@@ -43,6 +44,13 @@ export interface DocxLeftOut {
   contents: boolean;
   /** Not left out: read as accepted. */
   trackedChanges: number;
+  /** Other files put inside it, which Word shows as its own text. */
+  filesInside: number;
+  hiddenText: boolean;
+  /** Signs of a symbol font with no letter of their own. */
+  symbols: number;
+  /** Not left out: superscripts and subscripts read as ordinary text. */
+  raised: number;
 }
 
 export interface ReadDocx {
@@ -56,7 +64,7 @@ export interface ReadDocx {
 
 /** Why a file is no Word file this app reads. */
 export class DocxNotRead extends Error {
-  readonly reason: "not-word" | "too-long";
+  readonly reason: "not-word" | "too-long" | "only-inside";
   constructor(reason: DocxNotRead["reason"]) {
     super(reason);
     this.name = "DocxNotRead";
@@ -83,6 +91,17 @@ const maxTableCells = 5_000;
 const twipsPerPixel = 15;
 const emuPerPixel = 9_525;
 const emuPerTwip = 635;
+/**
+ * The file's own numbers never say how much work it is: the furthest indent
+ * is Word's own limit, and what lies in what goes only so deep.
+ */
+const furthestIndent = 31_680;
+const largestNumber = 2_147_483_647;
+const deepestQuote = 20;
+/** Word follows about half as many. */
+const longestStyleChain = 20;
+const deepestField = 20;
+const longestFieldCode = 5_000;
 /** The indents and marks `docDocx.ts` writes. */
 const own = { list: 425, quote: 360, quoteColor: "D9D9D6", headerFill: "F1F1EF" } as const;
 
@@ -107,8 +126,12 @@ const valOf = (node: XmlNode | undefined) =>
   node === undefined ? undefined : xmlNamespacedAttr(node, "val");
 const numberOf = (raw: string | undefined): number | null => {
   const value = raw === undefined ? Number.NaN : Number(raw);
-  return Number.isFinite(value) ? Math.round(value) : null;
+  return Number.isFinite(value)
+    ? Math.round(Math.max(-largestNumber, Math.min(value, largestNumber)))
+    : null;
 };
+const asIndent = (value: number | null): number | null =>
+  value === null ? null : Math.max(0, Math.min(value, furthestIndent));
 /** An on-off property: on by being there, unless it says otherwise; `null` when it is not. */
 const switchOf = (properties: XmlNode | undefined, name: string): boolean | null => {
   const node = properties === undefined ? undefined : xmlChild(properties, name);
@@ -171,7 +194,12 @@ interface OpenImage {
   readonly kind: "image";
   readonly attrs: Record<string, unknown>;
 }
-type Block = ProseMirrorNode | OpenQuote | OpenList | OpenImage;
+/** Code, which Word has one paragraph of for each line. */
+interface OpenCode {
+  readonly kind: "code";
+  readonly lines: Array<string>;
+}
+type Block = ProseMirrorNode | OpenQuote | OpenList | OpenImage | OpenCode;
 
 /** What a paragraph's runs hold, beside its text. */
 interface Inline {
@@ -217,7 +245,12 @@ class DocxReader {
     macros: false,
     contents: false,
     trackedChanges: 0,
+    filesInside: 0,
+    hiddenText: false,
+    symbols: 0,
+    raised: 0,
   };
+  readonly #chains = new Map<string, ReadonlyArray<Style>>();
   #styles = new Map<string, Style>();
   #defaultStyle: string | undefined;
   #numbering = new Map<string, ReadonlyArray<ListLevel>>();
@@ -228,6 +261,8 @@ class DocxReader {
   /** The quotes and lists the next paragraph may go on in, outermost first. */
   #open: Array<OpenQuote | OpenList> = [];
   #fields: Array<Field> = [];
+  /** Fields begun past {@link deepestField}, for their ends to be told apart. */
+  #fieldsPast = 0;
   #characters = 0;
   #textWidth = 9_026;
   /** Whether `docDocx.ts` wrote the file, whose indents then say exactly what each block is in. */
@@ -249,6 +284,13 @@ class DocxReader {
     const { title, content } = this.#splitTitle(body.children);
     this.#blocks(content);
     const blocks = this.#nodesOf(this.#root.blocks);
+    if (
+      this.#leftOut.filesInside > 0 &&
+      title === null &&
+      blocks.every((block) => block.textContent.trim() === "" && block.type.name !== "docImage")
+    ) {
+      throw new DocxNotRead("only-inside");
+    }
     const doc = this.#schema.node(
       "doc",
       null,
@@ -413,16 +455,29 @@ class DocxReader {
 
   /** The first of `read` over a style and those it is based on that is not `null`. */
   #fromStyle<Value>(id: string | undefined, read: (style: Style) => Value | null): Value | null {
-    const seen = new Set<string>();
-    for (let at = id; at !== undefined && !seen.has(at);) {
-      seen.add(at);
-      const style = this.#styles.get(at);
-      if (style === undefined) return null;
+    if (id === undefined) return null;
+    for (const style of this.#chainOf(id)) {
       const value = read(style);
       if (value !== null) return value;
-      at = style.basedOn;
     }
     return null;
+  }
+
+  /** A style and those it is based on, nearest first. */
+  #chainOf(id: string): ReadonlyArray<Style> {
+    const known = this.#chains.get(id);
+    if (known !== undefined) return known;
+    const chain = new Set<Style>();
+    for (
+      let style = this.#styles.get(id);
+      style !== undefined && !chain.has(style) && chain.size < longestStyleChain;
+      style = style.basedOn === undefined ? undefined : this.#styles.get(style.basedOn)
+    ) {
+      chain.add(style);
+    }
+    const found = [...chain];
+    this.#chains.set(id, found);
+    return found;
   }
 
   #styleOf(paragraph: XmlNode): string | undefined {
@@ -497,7 +552,8 @@ class DocxReader {
       .join("")
       .replace(/\s+/g, " ")
       .trim();
-    return title === ""
+    // One too long for a doc stays in its text, as a heading.
+    return title === "" || normalizeDocTitle(title) === null
       ? { title: null, content: children }
       : { title, content: children.toSpliced(at, 1) };
   }
@@ -536,6 +592,13 @@ class DocxReader {
         case "oMathPara":
         case "oMath":
           this.#leftOut.equations += 1;
+          break;
+        case "altChunk":
+          this.#leftOut.filesInside += 1;
+          break;
+        case "del":
+        case "moveFrom":
+          this.#deleted(node);
           break;
         default:
       }
@@ -614,15 +677,13 @@ class DocxReader {
 
   /** One block of code for each paragraph this app wrote; Word's own has one paragraph for each line. */
   #code(into: OpenBlocks, inline: ReadonlyArray<ProseMirrorNode>) {
-    const lines = inline.map((node) => (node.isText ? (node.text ?? "") : "\n")).join("");
+    const line = inline.map((node) => (node.isText ? (node.text ?? "") : "\n")).join("");
     const last = into.blocks.at(-1);
-    const goesOn =
-      !this.#isOurs && last !== undefined && !("kind" in last) && last.type.name === "codeBlock";
-    const code = goesOn ? `${last.textContent}\n${lines}` : lines;
-    if (goesOn) into.blocks.pop();
-    into.blocks.push(
-      this.#schema.node("codeBlock", null, code === "" ? [] : [this.#schema.text(code)]),
-    );
+    if (!this.#isOurs && last !== undefined && "kind" in last && last.kind === "code") {
+      last.lines.push(line);
+    } else {
+      into.blocks.push({ kind: "code", lines: [line] });
+    }
   }
 
   #isQuote(properties: XmlNode | undefined, style: string | undefined): boolean {
@@ -639,7 +700,9 @@ class DocxReader {
    */
   #quotesAt(indent: number, lists: number): number {
     const left = indent - lists * own.list;
-    return this.#isOurs && left > 0 && left % own.quote === 0 ? left / own.quote : 1;
+    return this.#isOurs && left > 0 && left % own.quote === 0
+      ? Math.min(left / own.quote, deepestQuote)
+      : 1;
   }
 
   /** The place of a paragraph with no sign: in the quotes and the list items its indent is still inside. */
@@ -650,7 +713,7 @@ class DocxReader {
       for (let count = 0; count * own.list <= indent; count += 1) {
         const left = indent - count * own.list;
         if (left % own.quote !== 0) continue;
-        [lists, quotes] = [count, left / own.quote];
+        [lists, quotes] = [count, Math.min(left / own.quote, deepestQuote)];
         break;
       }
     } else {
@@ -764,6 +827,10 @@ class DocxReader {
     return blocks.map((block) => {
       if (!("kind" in block)) return block;
       if (block.kind === "image") return this.#schema.node("docImage", block.attrs);
+      if (block.kind === "code") {
+        const code = block.lines.join("\n");
+        return this.#schema.node("codeBlock", null, code === "" ? [] : [this.#schema.text(code)]);
+      }
       if (block.kind === "quote") {
         return this.#schema.node("blockquote", null, this.#nodesOf(block.blocks));
       }
@@ -785,11 +852,15 @@ class DocxReader {
   // Tables.
 
   #table(table: XmlNode) {
-    const indent = numberOf(attrOf(child(xmlChild(table, "tblPr"), "tblInd"), "w"));
+    const indent = asIndent(numberOf(attrOf(child(xmlChild(table, "tblPr"), "tblInd"), "w")));
     const into = this.#placeAt(indent ?? 0, false);
-    const rows = rowsOf(table);
+    const rows = rowsOf(table).filter((row) => {
+      const isDeleted = child(xmlChild(row, "trPr"), "del") !== undefined;
+      if (isDeleted) this.#leftOut.trackedChanges += 1;
+      return !isDeleted;
+    });
     const grid = layOutRows(rows);
-    const columns = Math.max(0, ...grid.map((cells) => cells.at(-1)?.end ?? 0));
+    const columns = grid.reduce((most, cells) => Math.max(most, cells.at(-1)?.end ?? 0), 0);
     const images: Array<OpenImage> = [];
     const cellCount = grid.reduce((sum, cells) => sum + cells.length, 0);
     if (grid.length === 0 || columns === 0) return;
@@ -874,7 +945,7 @@ class DocxReader {
           }
         } else if (node.local === "tbl") {
           for (const row of rowsOf(node)) {
-            const words = xmlChildren(row, "tc").map((each) =>
+            const words = cellsOf(row.children).map((each) =>
               textOf(this.#cellLines(each, images).flat()),
             );
             const line = words.join("\t").trimEnd();
@@ -886,6 +957,8 @@ class DocxReader {
           visit(node.children);
         } else if (node.local === "AlternateContent") {
           visit(chosenOf(node));
+        } else if (node.local === "altChunk") {
+          this.#leftOut.filesInside += 1;
         }
       }
     };
@@ -915,6 +988,8 @@ class DocxReader {
       box: null,
     };
     this.#runs(paragraph.children, place, inline);
+    // A field's code ends with its paragraph at the latest: one left open would take all that follows.
+    for (const field of this.#fields) field.shows = true;
     if (inline.box !== null) trimStart(this.#schema, inline.nodes);
     return inline;
   }
@@ -943,7 +1018,7 @@ class DocxReader {
           break;
         case "del":
         case "moveFrom":
-          this.#leftOut.trackedChanges += 1;
+          this.#deleted(node);
           break;
         case "sdt":
           this.#control(node, place, into);
@@ -966,6 +1041,29 @@ class DocxReader {
     }
   }
 
+  /** What is not there once the change is accepted, but for the ends of fields that began before it. */
+  #deleted(node: XmlNode) {
+    this.#leftOut.trackedChanges += 1;
+    const visit = (each: XmlNode) => {
+      if (each.local === "fldChar") this.#fieldMark(each);
+      for (const inside of each.children) visit(inside);
+    };
+    visit(node);
+  }
+
+  #fieldMark(node: XmlNode) {
+    const type = xmlNamespacedAttr(node, "fldCharType");
+    if (type === "begin") {
+      if (this.#fields.length < deepestField) this.#fields.push({ code: "", shows: false });
+      else this.#fieldsPast += 1;
+    } else if (type === "end") {
+      if (this.#fieldsPast > 0) this.#fieldsPast -= 1;
+      else this.#fields.pop();
+    } else if (type === "separate" && this.#fieldsPast === 0 && this.#fields.length > 0) {
+      this.#fields.at(-1)!.shows = true;
+    }
+  }
+
   /** A content control: a box to tick at the start of a paragraph makes it an item, any other its text. */
   #control(node: XmlNode, place: RunPlace, into: Inline) {
     const box = child(xmlChild(node, "sdtPr"), "checkbox");
@@ -979,7 +1077,14 @@ class DocxReader {
   #run(run: XmlNode, place: RunPlace, into: Inline) {
     const properties = xmlChild(run, "rPr");
     const isHidden = this.#look(properties, place, "vanish");
-    const field = this.#fields.at(-1);
+    const raised =
+      valOf(child(properties, "vertAlign")) ??
+      this.#fromStyle(
+        valOf(child(properties, "rStyle")),
+        (style) => valOf(child(style.run, "vertAlign")) ?? null,
+      );
+    const fonts = child(properties, "rFonts");
+    const font = attrOf(fonts, "ascii") ?? attrOf(fonts, "hAnsi") ?? "";
     const href =
       place.href ??
       this.#fields.reduce<string | null>(
@@ -988,17 +1093,39 @@ class DocxReader {
       );
     let marks: ReadonlyArray<Mark> | undefined;
     const add = (text: string) => {
-      if (text === "" || isHidden || this.#fields.some((each) => !each.shows)) return;
+      if (text === "" || this.#fields.some((each) => !each.shows)) return;
+      if (isHidden) {
+        this.#leftOut.hiddenText ||= text.trim() !== "";
+        return;
+      }
       this.#characters += text.length;
       if (this.#characters > maxMarkdownFileChars) throw new DocxNotRead("too-long");
       marks ??= this.#marksOf(properties, place, href);
       into.nodes.push(this.#schema.text(text, marks));
     };
+    const addSign = (code: number, signFont: string) => {
+      const sign = signOf(code, signFont);
+      if (sign === null) this.#leftOut.symbols += 1;
+      else add(sign);
+    };
+    const addWords = (words: string) => {
+      if (raised !== "superscript" && raised !== "subscript") {
+        add(words);
+        return;
+      }
+      const written = raisedText(words, raised);
+      if (written === null && !ordinalEnd.test(words)) this.#leftOut.raised += 1;
+      add(written ?? words);
+    };
     const visit = (children: ReadonlyArray<XmlNode>) => {
       for (const node of children) {
         switch (node.local) {
           case "t":
-            add(storable(node.text));
+            // Older files write a symbol font's signs as letters only that font has.
+            for (const part of storable(node.text).split(/([\uF000-\uF0FF])/)) {
+              if (/^[\uF000-\uF0FF]$/.test(part)) addSign(part.charCodeAt(0), font);
+              else addWords(part);
+            }
             break;
           case "tab":
           case "ptab":
@@ -1008,7 +1135,10 @@ class DocxReader {
             add("\u2011");
             break;
           case "sym":
-            add(symbolOf(node));
+            addSign(
+              Number.parseInt(xmlNamespacedAttr(node, "char") ?? "", 16),
+              xmlNamespacedAttr(node, "font") ?? font,
+            );
             break;
           case "cr":
             into.nodes.push(this.#schema.node("hardBreak"));
@@ -1024,17 +1154,17 @@ class DocxReader {
             }
             break;
           }
-          case "fldChar": {
-            const type = xmlNamespacedAttr(node, "fldCharType");
-            if (type === "begin") this.#fields.push({ code: "", shows: false });
-            else if (type === "separate" && this.#fields.length > 0) {
-              this.#fields.at(-1)!.shows = true;
-            } else if (type === "end") this.#fields.pop();
+          case "fldChar":
+            add(formFieldText(node));
+            this.#fieldMark(node);
+            break;
+          case "instrText": {
+            const field = this.#fields.at(-1);
+            if (field !== undefined && !field.shows && this.#fieldsPast === 0) {
+              field.code = (field.code + node.text).slice(0, longestFieldCode);
+            }
             break;
           }
-          case "instrText":
-            if (field !== undefined && !field.shows) field.code += node.text;
-            break;
           case "commentReference":
             this.#leftOut.comments += 1;
             break;
@@ -1048,7 +1178,8 @@ class DocxReader {
           case "drawing":
           case "pict":
           case "object":
-            this.#drawing(node, into);
+            if (isHidden) this.#leftOut.hiddenText = true;
+            else this.#drawing(node, into);
             break;
           case "AlternateContent":
             visit(chosenOf(node));
@@ -1163,7 +1294,7 @@ const attrOf = (node: XmlNode | undefined, name: string) =>
 
 const leftOf = (properties: XmlNode | undefined): number | null => {
   const indent = child(properties, "ind");
-  return numberOf(attrOf(indent, "left") ?? attrOf(indent, "start"));
+  return asIndent(numberOf(attrOf(indent, "left") ?? attrOf(indent, "start")));
 };
 
 /** The heading level a paragraph's outline gives it; 10 for body text. */
@@ -1230,12 +1361,107 @@ const storable = (text: string) =>
   // oxlint-disable-next-line no-control-regex -- they are what is taken out
   text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "").toWellFormed();
 
-/** A sign of a symbol font, where its own number means the same in any font. */
-const symbolOf = (node: XmlNode): string => {
-  const code = Number.parseInt(xmlNamespacedAttr(node, "char") ?? "", 16);
-  return Number.isNaN(code) || code < 0x20 || (code >= 0xe000 && code <= 0xf8ff)
-    ? ""
+/** Greek as the Symbol font has it on the letters, small ones first. */
+const symbolGreek = "αβχδεφγηιϕκλμνοπθρστυϖωξψζΑΒΧΔΕΦΓΗΙϑΚΛΜΝΟΠΘΡΣΤΥςΩΞΨΖ";
+/** The signs people use of the two fonts Word puts them in, by their number there. */
+const symbolSigns: Readonly<Record<string, Readonly<Record<number, string>>>> = {
+  symbol: {
+    0xa3: "≤",
+    0xa5: "∞",
+    0xab: "↔",
+    0xac: "←",
+    0xad: "↑",
+    0xae: "→",
+    0xaf: "↓",
+    0xb0: "°",
+    0xb1: "±",
+    0xb3: "≥",
+    0xb4: "×",
+    0xb7: "•",
+    0xb8: "÷",
+    0xb9: "≠",
+    0xbb: "≈",
+    0xbc: "…",
+    0xd6: "√",
+    0xdb: "⇔",
+    0xdc: "⇐",
+    0xde: "⇒",
+    0xe5: "∑",
+    ...Object.fromEntries(
+      Array.from(symbolGreek, (letter, at) => [(at < 26 ? 0x61 : 0x41 - 26) + at, letter]),
+    ),
+    ...Object.fromEntries(
+      Array.from(" 0123456789!%&()+,./:;<=>?[]_{|}", (sign) => [sign.charCodeAt(0), sign]),
+    ),
+    0x2d: "−",
+  },
+  wingdings: {
+    0x20: " ",
+    0x4a: "☺",
+    0x4c: "☹",
+    0x6c: "●",
+    0x6e: "■",
+    0x6f: "☐",
+    0x71: "❑",
+    0x76: "❖",
+    0xa7: "▪",
+    0xa8: "☐",
+    0xab: "★",
+    0xd8: "➢",
+    0xdf: "←",
+    0xe0: "→",
+    0xe1: "↑",
+    0xe2: "↓",
+    0xe7: "←",
+    0xe8: "→",
+    0xe9: "↑",
+    0xea: "↓",
+    0xef: "⇦",
+    0xf0: "⇨",
+    0xfb: "✗",
+    0xfc: "✓",
+    0xfd: "☒",
+    0xfe: "☑",
+  },
+};
+
+/** The sign `code` of `font` as any font has it; `null` for one only that font has. */
+const signOf = (code: number, font: string): string | null => {
+  if (Number.isNaN(code) || code < 0x20) return null;
+  const signs = symbolSigns[font.trim().toLowerCase()];
+  if (signs !== undefined && (code <= 0xff || (code >= 0xf000 && code <= 0xf0ff))) {
+    return signs[code & 0xff] ?? null;
+  }
+  return code > 0xffff || (code >= 0xd800 && code <= 0xf8ff)
+    ? null
     : storable(String.fromCharCode(code));
+};
+
+/** What an old form's field shows by itself: a box, ticked or not, or the choice made. */
+const formFieldText = (mark: XmlNode): string => {
+  const data = xmlChild(mark, "ffData");
+  const box = child(data, "checkBox");
+  if (box !== undefined) {
+    return (switchOf(box, "checked") ?? switchOf(box, "default") ?? false) ? "☒" : "☐";
+  }
+  const list = child(data, "ddList");
+  if (list === undefined) return "";
+  const chosen = numberOf(valOf(xmlChild(list, "result")) ?? valOf(xmlChild(list, "default"))) ?? 0;
+  return storable(valOf(xmlChildren(list, "listEntry")[chosen]) ?? "");
+};
+
+const raisedSigns = {
+  superscript: ["0123456789+-−=()ni", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻⁼⁽⁾ⁿⁱ"],
+  subscript: ["0123456789+-−=()", "₀₁₂₃₄₅₆₇₈₉₊₋₋₌₍₎"],
+} as const;
+/** The end of "1st", which reads the same on the line. */
+const ordinalEnd = /^\s*(?:st|nd|rd|th|[aeoªº]|er|re|e?me)?\s*$/i;
+
+/** `text` in the raised or lowered letters every font has; `null` when it has others. */
+const raisedText = (text: string, how: keyof typeof raisedSigns): string | null => {
+  const [plain, raised] = raisedSigns[how];
+  const written = Array.from(text, (sign) => (sign === " " ? " " : raised[plain.indexOf(sign)]));
+  return written.includes(undefined) ? null : written.join("");
 };
 
 const boxSign = (checked: boolean | null) => (checked === null ? "" : checked ? "☒ " : "☐ ");
@@ -1268,6 +1494,18 @@ const rowsOf = (table: XmlNode): ReadonlyArray<XmlNode> =>
           : [],
   );
 
+/** A row's cells, those Word wraps in something else too. */
+const cellsOf = (nodes: ReadonlyArray<XmlNode>): ReadonlyArray<XmlNode> =>
+  nodes.flatMap((node) =>
+    node.local === "tc"
+      ? [node]
+      : node.local === "sdt"
+        ? cellsOf(xmlChild(node, "sdtContent")?.children ?? [])
+        : node.local === "customXml" || node.local === "ins"
+          ? cellsOf(node.children)
+          : [],
+  );
+
 interface GridCell {
   /** `null` where the row has no cell. */
   readonly node: XmlNode | null;
@@ -1296,15 +1534,7 @@ const layOutRows = (rows: ReadonlyArray<XmlNode>): ReadonlyArray<ReadonlyArray<G
       if (span > 0) add(null, Math.min(span, docTableMaxSpan + 1), null);
     };
     gap("gridBefore");
-    const cellNodes = (nodes: ReadonlyArray<XmlNode>): ReadonlyArray<XmlNode> =>
-      nodes.flatMap((node) =>
-        node.local === "tc"
-          ? [node]
-          : node.local === "sdt"
-            ? cellNodes(xmlChild(node, "sdtContent")?.children ?? [])
-            : [],
-      );
-    for (const cell of cellNodes(row.children)) {
+    for (const cell of cellsOf(row.children)) {
       const properties = xmlChild(cell, "tcPr");
       const span = numberOf(valOf(child(properties, "gridSpan"))) ?? 1;
       const merge = child(properties, "vMerge");
@@ -1358,8 +1588,9 @@ const columnWidths = (table: XmlNode, columns: number): ReadonlyArray<number> | 
   const widths = xmlChildren(xmlChild(table, "tblGrid") ?? table, "gridCol").map(
     (column) => numberOf(xmlNamespacedAttr(column, "w")) ?? 0,
   );
+  if (widths.length !== columns) return null;
   const [least, most] = [Math.min(...widths), Math.max(...widths)];
-  if (widths.length !== columns || least <= 0 || most > 100_000 || most - least < most / 50) {
+  if (least <= 0 || most > 100_000 || most - least < most / 50) {
     return null;
   }
   return widths.map((width) => Math.round(width / twipsPerPixel));
