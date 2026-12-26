@@ -78,27 +78,44 @@ type SaveStatus = "idle" | "saving" | "saved" | "unsaved";
 
 interface LocalImages {
   readonly src: (imageId: string) => string | null;
-  readonly set: (imageId: string, src: string) => void;
+  /** Shows `src`, read from the library file `libraryFileId`. */
+  readonly set: (imageId: string, src: string, libraryFileId: string) => void;
+  /** Takes the pictures of `payload`, and lets go of one whose id names another file by now. */
+  readonly take: (payload: DocPictures) => void;
   readonly subscribe: (imageId: string, onChange: () => void) => () => void;
 }
 
+type DocPictures = Pick<StudioLibraryFileDocPreviewPayload, "assets" | "resolvedAssets">;
+
 /** The doc's images by id, as `data:` addresses only; tells the editor when one arrives. */
-const createLocalImages = (
-  resolved: StudioLibraryFileDocPreviewPayload["resolvedAssets"],
-): LocalImages => {
-  const sources = new Map<string, string>();
-  for (const [assetId, asset] of Object.entries(resolved)) {
-    if (asset.dataUrl.startsWith("data:")) {
-      sources.set(assetId, asset.dataUrl);
-    }
-  }
+const createLocalImages = (payload: DocPictures): LocalImages => {
+  const sources = new Map<string, { readonly src: string; readonly libraryFileId: string }>();
   const listeners = new Map<string, Set<() => void>>();
+  const tell = (imageId: string) => {
+    for (const listener of listeners.get(imageId) ?? []) listener();
+  };
+  const set = (imageId: string, src: string, libraryFileId: string) => {
+    sources.set(imageId, { src, libraryFileId });
+    tell(imageId);
+  };
+  const take = ({ assets, resolvedAssets }: DocPictures) => {
+    for (const { assetId, libraryFileId } of assets) {
+      const held = sources.get(assetId);
+      const dataUrl = resolvedAssets[assetId]?.dataUrl;
+      if (dataUrl?.startsWith("data:") === true) {
+        if (held?.src !== dataUrl) set(assetId, dataUrl, libraryFileId);
+      } else if (held !== undefined && held.libraryFileId !== libraryFileId) {
+        // The file it names now can't be read: better none than another one's picture.
+        sources.delete(assetId);
+        tell(assetId);
+      }
+    }
+  };
+  take(payload);
   return {
-    src: (imageId) => sources.get(imageId) ?? null,
-    set: (imageId, src) => {
-      sources.set(imageId, src);
-      for (const listener of listeners.get(imageId) ?? []) listener();
-    },
+    src: (imageId) => sources.get(imageId)?.src ?? null,
+    set,
+    take,
     subscribe: (imageId, onChange) => {
       const held = listeners.get(imageId) ?? new Set();
       held.add(onChange);
@@ -114,7 +131,7 @@ const createLocalImages = (
 const openedFrom = (payload: StudioLibraryFileDocPreviewPayload) => {
   const ydoc = new Y.Doc();
   Y.applyUpdate(ydoc, base64ToBytes(payload.body.snapshot));
-  return { ydoc, images: createLocalImages(payload.resolvedAssets) };
+  return { ydoc, images: createLocalImages(payload) };
 };
 
 export const StudioDocEditor = memo(function StudioDocEditor({
@@ -401,13 +418,7 @@ export const StudioDocEditor = memo(function StudioDocEditor({
 
   // Pictures read since, such as one that came with a version saved elsewhere,
   // or whose id a restore gave back to another file.
-  useEffect(() => {
-    for (const [assetId, { dataUrl }] of Object.entries(payload.resolvedAssets)) {
-      if (images.src(assetId) !== dataUrl && dataUrl.startsWith("data:")) {
-        images.set(assetId, dataUrl);
-      }
-    }
-  }, [images, payload]);
+  useEffect(() => images.take(payload), [images, payload]);
 
   // A newer version saved elsewhere, once every save of ours has answered
   // (ours are never newer than the base they leave), is merged into what is
@@ -484,7 +495,7 @@ export const StudioDocEditor = memo(function StudioDocEditor({
         const { libraryFileId, mimeType, width, height } = answer.data;
         const assetId = crypto.randomUUID();
         newAssets.current.push({ assetId, libraryFileId, mimeType });
-        images.set(assetId, dataUrlOf(mimeType, file.bytes));
+        images.set(assetId, dataUrlOf(mimeType, file.bytes), libraryFileId);
         return { id: assetId, width, height };
       },
     };

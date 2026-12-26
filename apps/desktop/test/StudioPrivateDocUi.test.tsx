@@ -1429,7 +1429,9 @@ describe("A private doc in Studio", () => {
       });
       if (!imported.ok) throw new Error("The image was not imported.");
       pictures.push(`data:image/png;base64,${bytesToBase64(pngOf(width, 10))}`);
-      const { libraryFileId } = imported.data;
+      await bindToFile(imported.data.libraryFileId);
+    };
+    const bindToFile = async (libraryFileId: string) => {
       await library.handlers.patchStudioDocument!({
         fileId: "doc-1",
         expectedBaseVersionNumber: library.latestOf("doc-1").version.versionNumber,
@@ -1451,6 +1453,10 @@ describe("A private doc in Studio", () => {
     await user.keyboard(" mine");
     await leaveWindow();
     await waitFor(() => expect(body.querySelector("img")?.src).toBe(pictures[1]));
+    // A file that is gone: no picture, never the other file's.
+    await bindToFile("img-gone");
+    await hearOfIt();
+    await waitFor(() => expect(body.querySelector("img")?.src).not.toBe(pictures[1]));
   }, 20_000);
 
   it("finds a private doc by search and opens it in the editor", async () => {
