@@ -11,6 +11,7 @@ import { Effect, Layer, Schema } from "effect";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { vi } from "vitest";
 import {
   type RunnerProcessFactory,
   type RunnerProcessHandle,
@@ -86,6 +87,24 @@ export const waitFor = async (
     await new Promise((resolve) => setTimeout(resolve, 15));
   }
   throw new Error("Timed out waiting for condition.");
+};
+
+/** Only these are faked for {@link passTimeOnce}: what it watches goes on by itself. */
+export const timersToPass: Parameters<typeof vi.useFakeTimers>[0] = {
+  toFake: ["setTimeout", "clearTimeout"],
+};
+
+/** Lets `millis` pass on faked timers ({@link timersToPass}) once what is tested has come `there`. */
+export const passTimeOnce = async (there: () => boolean, millis: number): Promise<void> => {
+  // Neither faked: a test may hold `Date` still too.
+  const latest = performance.now() + 10_000;
+  while (!there()) {
+    if (performance.now() > latest) {
+      throw new Error("Timed out waiting for condition.");
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  vi.advanceTimersByTime(millis);
 };
 
 export const waitForEffect = <E, R>(
