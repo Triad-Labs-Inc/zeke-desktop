@@ -876,6 +876,47 @@ describe("keeping or taking back what a run changed", () => {
     ),
   );
 
+  it.effect("says so when it cannot save that the changes are settled, and loses none", () =>
+    atDesk(start, (desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        yield* agent.patch([{ op: "set_text", item: "a", text: "Agent" }]);
+        yield* agent.finish();
+        const full = makeTestDocumentOps(
+          {
+            ...desk.store,
+            forgetBoardRun: () =>
+              Effect.fail(new StudioStoreIOError({ dbPath: "x", operation: "forget_board_run" })),
+          },
+          yield* StudioDirectories,
+        );
+        const settleWhileFull = (action: "keep" | "discard") =>
+          full.settleBoardRun(
+            { scope: scopeA },
+            { fileId: desk.fileId, runId: agent.runId, action },
+          );
+        const kept = yield* settleWhileFull("keep");
+        assert.isTrue(!kept.ok && kept.error === "storage_error");
+        const left = yield* desk.store.listBoardRuns(scopeA, desk.fileId);
+        assert.deepStrictEqual(
+          left.map(({ runId }) => runId),
+          [agent.runId],
+        );
+        assert.strictEqual((yield* desk.board()).byId.get("a")!["text"], "Agent");
+
+        // The person put it all back themselves, so there is nothing left to take back but the note.
+        yield* desk.save((ydoc) =>
+          writeWhiteboardText(whiteboardItemText(ydoc, "a")!, "Slow setup"),
+        );
+        const discarded = yield* settleWhileFull("discard");
+        assert.isTrue(!discarded.ok && discarded.error === "storage_error");
+
+        assert.isTrue((yield* settle(desk, agent.runId, "keep")).ok);
+        assert.deepStrictEqual(yield* desk.store.listBoardRuns(scopeA, desk.fileId), []);
+      }),
+    ),
+  );
+
   it.effect("leaves the person's what they did to the same items in between", () =>
     atDesk(start, (desk) =>
       Effect.gen(function* () {

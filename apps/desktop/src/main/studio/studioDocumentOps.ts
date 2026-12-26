@@ -2316,12 +2316,20 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         if (run?.isActive === true) {
           return failDocOp("invalid_payload", "The agent is still working on this whiteboard.");
         }
-        const forget = store.forgetBoardRun(scope, runId, fileId).pipe(
-          Effect.catch((error) => {
-            onStoreError?.(scope, error);
-            return Effect.void;
-          }),
-        );
+        /** Settled with nothing to change on the board. Until that is saved, the choice stays open. */
+        const settled = (kept: number) =>
+          store.forgetBoardRun(scope, runId, fileId).pipe(
+            Effect.as({ ok: true as const, data: { kept } }),
+            Effect.catch((error) => {
+              onStoreError?.(scope, error);
+              return Effect.succeed(
+                failDocOp(
+                  "storage_error",
+                  "Your choice could not be saved, and nothing on the board changed. Try again.",
+                ),
+              );
+            }),
+          );
         if (run === undefined && request.action === "discard") {
           return failDocOp(
             "not_found",
@@ -2329,8 +2337,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
           );
         }
         if (request.action === "keep") {
-          yield* forget;
-          return { ok: true as const, data: { kept: 0 } };
+          return yield* settled(0);
         }
         const records = yield* boardRunRecords(scope, fileId);
         const changes = records?.find((record) => record.runId === runId)?.changes ?? null;
@@ -2351,8 +2358,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         }
         const { state, kept } = takeBackStudioBoardRunChanges(before, changes);
         if (sameStudioBoard(state.body, before.body) && state.title === before.title) {
-          yield* forget;
-          return { ok: true as const, data: { kept } };
+          return yield* settled(kept);
         }
         const handler = registry.get(base.kind);
         const next = { ...base, title: state.title, body: state.body, assets: state.assets };
