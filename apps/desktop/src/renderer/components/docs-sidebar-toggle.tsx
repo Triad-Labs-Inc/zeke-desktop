@@ -10,7 +10,7 @@ import { Notice } from "./notice.tsx";
 export interface DocsSidebarOverlay {
   readonly open: boolean;
   readonly toggle: () => void;
-  /** Closes it from a click beside it, giving the toggle focus back as Escape does. */
+  /** Closes it from a click beside it. */
   readonly close: () => void;
   readonly toggleRef: RefObject<HTMLButtonElement | null>;
 }
@@ -42,17 +42,22 @@ export function useDocsSidebarOverlay(
   }
   const shown = folded && open;
   const toggleRef = useRef<HTMLButtonElement>(null);
-  // The page under the open sidebar is inert (app shell), so the toggle can
-  // take focus back only once it has closed and rendered.
-  const focusToggle = useRef(false);
+  const wasShown = useRef(false);
   useEffect(() => {
     if (!shown) {
-      if (focusToggle.current) {
-        focusToggle.current = false;
+      // Once closed, the toggle takes the focus back, unless the page it led to took it.
+      const { activeElement } = document;
+      const isLost =
+        activeElement === null ||
+        activeElement === document.body ||
+        sidebar.current?.contains(activeElement) === true;
+      if (wasShown.current && isLost) {
         toggleRef.current?.focus();
       }
+      wasShown.current = false;
       return undefined;
     }
+    wasShown.current = true;
     sidebar.current?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
       // A menu or dialog over the sidebar takes its own Escape first.
@@ -62,7 +67,6 @@ export function useDocsSidebarOverlay(
       if (event.key !== "Escape" || event.defaultPrevented || inLayer) {
         return;
       }
-      focusToggle.current = true;
       setOpen(false);
     };
     document.addEventListener("keydown", onKeyDown);
@@ -74,10 +78,7 @@ export function useDocsSidebarOverlay(
         ? {
             open: shown,
             toggle: () => setOpen((was) => !was),
-            close: () => {
-              focusToggle.current = true;
-              setOpen(false);
-            },
+            close: () => setOpen(false),
             toggleRef,
           }
         : null,

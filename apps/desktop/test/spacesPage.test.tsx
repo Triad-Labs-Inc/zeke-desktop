@@ -695,8 +695,11 @@ describe("the title of the sidebar", () => {
     stubWindowWidth(900);
     const { user: again, main } = await startFolded({});
     await again.click(within(main).getByRole("button", { name: "Show Spaces sidebar" }));
-    await again.click(title());
-    expect(await within(main).findByRole("button", { name: "Show Spaces sidebar" })).toBeTruthy();
+    title().focus();
+    await again.keyboard("{Enter}");
+    const show = await within(main).findByRole("button", { name: "Show Spaces sidebar" });
+    // The page was there already, so nothing on it takes the focus.
+    await waitFor(() => expect(document.activeElement).toBe(show));
   });
 });
 
