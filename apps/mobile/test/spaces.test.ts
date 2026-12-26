@@ -46,7 +46,6 @@ import {
   type SpaceList,
   type SpaceSummary,
 } from "../src/lib/wire.ts";
-import type { DocsListSnapshot } from "../src/state/docsListController.ts";
 import { createSpacesController, type SpacesServices } from "../src/state/spacesController.ts";
 import type { WorkspaceBinding, WorkspaceParticipant } from "../src/state/workspaceController.ts";
 import { docIdOf, docOf, editedAt, folderIdOf } from "./docsSamples.ts";
@@ -391,15 +390,7 @@ const setup = async (listed: ReadonlyArray<SpaceSummary>) => {
   const cache = await openCacheDb(nodeSqliteDriver());
   const kept: Array<Doc> = [];
   let docsRefreshed = 0;
-  let docsList: DocsListSnapshot = {
-    status: "ready",
-    fromCache: false,
-    docs: [],
-    folders: [],
-    unsentDocIds: [],
-    problem: null,
-    creating: false,
-  };
+  let servedDoc: Doc | null = null;
   let participant: WorkspaceParticipant | null = null;
   const homes = new Map<string, ApiResult<SpaceDetails>>();
   const created: Array<unknown> = [];
@@ -452,6 +443,18 @@ const setup = async (listed: ReadonlyArray<SpaceSummary>) => {
       return Promise.resolve(ok({ _tag: "SpaceLeft", id }));
     },
     moveDocToSpace: unexpected,
+    getDocDetails: (_token, _workspaceId, docId) =>
+      Promise.resolve(
+        servedDoc?.id === docId
+          ? ok({
+              ...servedDoc,
+              _tag: "DocDetails",
+              ownerImage: null,
+              entries: [],
+              publicLink: null,
+            })
+          : { ok: false, error: { kind: "refused", tag: "DocNotFound", status: 404 } },
+      ),
     setDocSpaceFolder: (_token, _workspaceId, docId, folderId) =>
       Promise.resolve(
         folderId === null || folders.some(({ id }) => id === folderId)
@@ -486,7 +489,6 @@ const setup = async (listed: ReadonlyArray<SpaceSummary>) => {
       },
     },
     docsList: {
-      getSnapshot: () => docsList,
       keepDoc: (doc) => {
         kept.push(doc);
       },
@@ -515,9 +517,9 @@ const setup = async (listed: ReadonlyArray<SpaceSummary>) => {
       served = next;
     },
     docsRefreshed: () => docsRefreshed,
-    /** What the docs list holds from now on. */
-    listDocs: (change: Partial<DocsListSnapshot>) => {
-      docsList = { ...docsList, ...change };
+    /** The doc the server has from now on. */
+    serveDoc: (next: Doc) => {
+      servedDoc = next;
     },
   };
 };
@@ -672,47 +674,44 @@ describe("Spaces controller", () => {
     });
   });
 
-  it("asks about a move from the Spaces as they are now, not as the phone last heard", async () => {
+  it("asks about a move from the Spaces and the doc as they are now, not as last heard", async () => {
     const alone = summaryOf(spaceId, "Launch", { memberCount: 1 });
     const run = await setup([alone]);
     run.bind(acme);
     await settle();
     const doc = docOf(1);
-    run.listDocs({ docs: [doc] });
+    run.serveDoc(doc);
     expect(await run.spaces.questionOfMove(doc, spaceId)).toEqual({ ok: true, value: null });
-    // Someone joined, and no notice of it reached the phone.
+    // Shared since, and no notice of it reached the phone.
+    run.serveDoc({ ...doc, hasPublicLink: true });
+    const shared = await run.spaces.questionOfMove(doc, spaceId);
+    expect(shared.ok && shared.value?.message).toContain("Its own sharing ends: public link.");
+    // Someone joined the Space, unheard too.
+    run.serveDoc(doc);
     run.homes.set(spaceId, ok(detailsOf({ ...alone, memberCount: 2 })));
-    const asked = await run.spaces.questionOfMove(doc, spaceId);
-    expect(asked.ok && asked.value?.message).toContain("Only the 2 members of Launch");
+    const joined = await run.spaces.questionOfMove(doc, spaceId);
+    expect(joined.ok && joined.value?.message).toContain("Only the 2 members of Launch");
     expect(run.spaces.getSnapshot().spaces[0]?.memberCount).toBe(2);
   });
 
-  it("moves nothing when a Space cannot be read, the one it leaves included", async () => {
+  it("moves nothing when the doc or a Space cannot be read, or the doc has moved", async () => {
     const run = await setup([summaryOf(spaceId, "Launch"), summaryOf(otherSpaceId, "Design")]);
     run.bind(acme);
     await settle();
-    run.homes.set(spaceId, { ok: false, error: { kind: "offline", reason: "network" } });
-    expect((await run.spaces.questionOfMove(docOf(1), spaceId)).ok).toBe(false);
-    expect(
-      (await run.spaces.questionOfMove(docOf(1, { spaceId, isShared: true }), otherSpaceId)).ok,
-    ).toBe(false);
-  });
-
-  it("asks when the docs list is the phone's copy, or failed: its sharing is not known", async () => {
-    const alone = summaryOf(spaceId, "Launch", { memberCount: 1 });
-    const run = await setup([alone]);
-    run.bind(acme);
-    await settle();
     const doc = docOf(1);
-    for (const change of [{ fromCache: true }, { fromCache: false, problem: "Offline." }]) {
-      run.listDocs({ docs: [doc], ...change });
-      const asked = await run.spaces.questionOfMove(doc, spaceId);
-      expect(asked.ok && asked.value?.message).toContain("Any sharing of its own ends.");
-    }
-    // Shared since the menu opened: the list's word is the latest.
-    run.listDocs({ docs: [{ ...doc, hasPublicLink: true }], problem: null });
-    const asked = await run.spaces.questionOfMove(doc, spaceId);
-    expect(asked.ok && asked.value?.message).toContain("Its own sharing ends: public link.");
+    // The server answers no such doc.
+    expect((await run.spaces.questionOfMove(doc, spaceId)).ok).toBe(false);
+    run.serveDoc({ ...doc, spaceId: otherSpaceId });
+    expect(await run.spaces.questionOfMove(doc, spaceId)).toEqual({
+      ok: false,
+      problem: "This doc has moved since. Try again.",
+    });
+    run.homes.set(spaceId, { ok: false, error: { kind: "offline", reason: "network" } });
+    run.serveDoc(doc);
+    expect((await run.spaces.questionOfMove(doc, spaceId)).ok).toBe(false);
+    const inLaunch = docOf(1, { spaceId, isShared: true });
+    run.serveDoc(inLaunch);
+    expect((await run.spaces.questionOfMove(inLaunch, otherSpaceId)).ok).toBe(false);
   });
 
   it("counts a home as read only by this visit's answer, and not once a read failed", async () => {

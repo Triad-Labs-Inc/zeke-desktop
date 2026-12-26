@@ -1,4 +1,4 @@
-import { byOrder, type Ordered } from "@zeke/shared/docOrder";
+import { byOrder, hasOrder, type Ordered } from "@zeke/shared/docOrder";
 import {
   canDeleteSpaceDoc,
   firstNameOf,
@@ -6,6 +6,7 @@ import {
   isPersonalDoc,
   isSharedByYou,
   isSharedWithMe,
+  type PlacedDoc,
   sharedFromWords,
   sharedWithMeOf,
   type SharedWithMeTab,
@@ -50,13 +51,9 @@ import type { Doc, SpaceDetails, SpaceSummary, WorkspaceRole } from "./wire.ts";
 /* Order.                                                              */
 /* ------------------------------------------------------------------ */
 
-/** Whether a server that keeps the order sent every one of `items`. */
-const areOrdered = (items: ReadonlyArray<Pick<Ordered, "position">>) =>
-  items.every(({ position }) => position !== undefined);
-
 /** The Spaces in the person's own order, or by name from an older server. */
 export const spacesInOrder = (spaces: ReadonlyArray<SpaceSummary>): ReadonlyArray<SpaceSummary> =>
-  [...spaces].sort(areOrdered(spaces) ? byOrder : byNameThenId);
+  [...spaces].sort(hasOrder(spaces) ? byOrder : byNameThenId);
 
 /** A folder of Personal or of a Space, as a list shows it. */
 export interface PlaceFolder extends Ordered {
@@ -72,30 +69,37 @@ export type PlaceItem<Folder extends PlaceFolder = PlaceFolder> =
 export const folderIdOf = (doc: Pick<Doc, "spaceId" | "folderId" | "spaceFolderId">) =>
   doc.spaceId === null ? doc.folderId : (doc.spaceFolderId ?? null);
 
+/** `docs` of one place in its order; most recently changed first from an older server. */
+const docsInOrder = (docs: ReadonlyArray<Doc>) =>
+  hasOrder(docs) ? [...docs].sort(byOrder) : byChanged(docs);
+
 /**
  * What a place shows at its top, folders and docs mixed in the order
  * people arranged; from an older server the docs, most recently changed
  * first, then the folders by name. A doc whose folder is gone is at the
- * top.
+ * top. The desktop's `docsTree` (`arrangedPlaces.ts`) shows the same.
  */
 export function placeItems<Folder extends PlaceFolder>(
   docs: ReadonlyArray<Doc>,
   folders: ReadonlyArray<Folder>,
 ): ReadonlyArray<PlaceItem<Folder>> {
-  const ordered = areOrdered(docs) && areOrdered(folders);
   const inFolder = new Map<string, Array<Doc>>(folders.map(({ id }) => [id, []]));
   const loose: Array<Doc> = [];
-  for (const doc of ordered ? [...docs].sort(byOrder) : byChanged(docs)) {
+  for (const doc of docs) {
     (inFolder.get(folderIdOf(doc) ?? "") ?? loose).push(doc);
   }
   const items: ReadonlyArray<PlaceItem<Folder>> = [
-    ...loose.map((doc) => ({ kind: "doc" as const, doc })),
-    ...[...folders]
-      .sort(byNameThenId)
-      .map((folder) => ({ kind: "folder" as const, folder, docs: inFolder.get(folder.id) ?? [] })),
+    ...docsInOrder(loose).map((doc) => ({ kind: "doc" as const, doc })),
+    ...[...folders].sort(byNameThenId).map((folder) => ({
+      kind: "folder" as const,
+      folder,
+      docs: docsInOrder(inFolder.get(folder.id) ?? []),
+    })),
   ];
   const keyOf = (item: PlaceItem<Folder>) => (item.kind === "doc" ? item.doc : item.folder);
-  return ordered ? [...items].sort((a, b) => byOrder(keyOf(a), keyOf(b))) : items;
+  return hasOrder(items.map(keyOf))
+    ? [...items].sort((a, b) => byOrder(keyOf(a), keyOf(b)))
+    : items;
 }
 
 /* ------------------------------------------------------------------ */
@@ -476,27 +480,6 @@ export function peopleForSpace(
     .slice(0, peopleShown);
 }
 
-/**
- * The people a Space's pickers offer. For a guest only those they share a
- * channel with, as the server allows (`canShareDocWithPerson`): the people
- * they may message, less those only an old conversation reaches (an older
- * server doesn't say which), or nobody until those (`null`) or their role
- * are known.
- */
-export function peopleAddableToSpace(
-  people: ReadonlyArray<SharePerson>,
-  role: WorkspaceRole | null,
-  messageable: ReadonlyArray<{ readonly userId: string; readonly canShareWith?: boolean }> | null,
-): ReadonlyArray<SharePerson> {
-  if (role !== null && role !== "guest") {
-    return people;
-  }
-  const reachable = new Set(
-    messageable?.filter((each) => each.canShareWith !== false).map(({ userId }) => userId),
-  );
-  return people.filter(({ userId }) => reachable.has(userId));
-}
-
 /** Everyone who can be added beside those of `takenIds`, by name. */
 export const peopleAddable = (
   people: ReadonlyArray<SharePerson>,
@@ -585,12 +568,14 @@ export function moveTargetsOf(
   ];
 }
 
-/** The Spaces a doc of the person's own may move to: those they can edit, in their order. */
+/** The Spaces a doc of the person's own may move to: those they can edit, by name. */
 export const spacesToMoveTo = (
   doc: Pick<Doc, "isOwner" | "spaceId">,
   spaces: ReadonlyArray<SpaceSummary>,
 ): ReadonlyArray<SpaceSummary> =>
-  doc.isOwner ? spaces.filter(({ role, id }) => role === "edit" && id !== doc.spaceId) : [];
+  doc.isOwner
+    ? spaces.filter(({ role, id }) => role === "edit" && id !== doc.spaceId).sort(byNameThenId)
+    : [];
 
 /* ------------------------------------------------------------------ */
 /* What is asked first.                                                */
@@ -605,40 +590,35 @@ export interface AccessQuestion {
 /**
  * What moving `doc` into `target` asks, or `null` when nobody gains or
  * loses it: a doc only its owner has, into a Space with nobody else. A doc
- * shared by itself loses that sharing, and it says with whom. The Spaces are
+ * shared by itself loses that sharing, and it says with whom. All three are
  * as the server has them now, never as the phone last heard of them.
  */
 export function moveToSpaceQuestion(
-  doc: Doc,
+  doc: PlacedDoc & Pick<Doc, "title">,
   target: Pick<SpaceSummary, "name" | "memberCount">,
   /** The Space it is in, `null` outside one. */
   source: Pick<SpaceSummary, "name" | "memberCount"> | null,
-  /** Whether the docs list can say whom the doc is shared with (`isListKnown`). */
-  sharingKnown: boolean,
 ): AccessQuestion | null {
   const alone = target.memberCount <= 1;
   const shared = isSharedByYou(doc);
   const sharedWith = sharedWithOf(doc).map(sharedWithName);
-  // A document in a Space has no sharing of its own.
-  const mayBeShared = source === null && !sharingKnown;
   const leavesOthers = source !== null && source.memberCount > 1;
-  if (alone && !shared && !mayBeShared && !leavesOthers) {
+  if (alone && !shared && !leavesOthers) {
     return null;
   }
   const parts = [
     alone
       ? `Only you will be able to open it, until you add people to ${target.name}.`
       : `Only the ${target.memberCount} members of ${target.name} will be able to open it, each with their Space role.`,
-    ...(mayBeShared
-      ? ["Any sharing of its own ends."]
-      : shared
-        ? [
-            sharedWith.length === 0
-              ? "Its own sharing ends."
-              : `Its own sharing ends: ${sharedWith.join(", ")}.`,
-          ]
-        : []),
-    ...(leavesOthers ? [`Anyone in ${source.name} who isn't in ${target.name} loses it.`] : []),
+    ...(shared
+      ? [
+          sharedWith.length === 0
+            ? "Its own sharing ends."
+            : `Its own sharing ends: ${sharedWith.join(", ")}.`,
+        ]
+      : leavesOthers
+        ? [`Anyone in ${source.name} who isn't in ${target.name} loses it.`]
+        : ["Right now only you can open it."]),
   ];
   return { title: `Move “${docTitleOf(doc.title)}” to ${target.name}?`, message: parts.join(" ") };
 }
@@ -656,11 +636,13 @@ export type FolderPlace =
 
 const placeName = (place: FolderPlace) => (place.kind === "personal" ? "Personal" : place.name);
 
-/** Who sees a folder, as its name prompts say it. */
-export const folderPromptWords = (place: FolderPlace) =>
+/** Who sees a new folder, or a folder's new name, as the prompt for it says. */
+export const folderPromptWords = (place: FolderPlace, prompt: "new" | "rename") =>
   place.kind === "personal"
-    ? "Folders keep your docs in Personal together. Only you see them."
-    : `Everyone in ${place.name} sees its folders.`;
+    ? prompt === "new"
+      ? "Folders keep your docs in Personal together. Only you see them."
+      : "Only you see your folders."
+    : `Everyone in ${place.name} sees ${prompt === "new" ? "its folders" : "the new name"}.`;
 
 /** A folder goes; what is in it stays in its place. */
 export const deleteFolderWords = (folder: Pick<PlaceFolder, "name">, place: FolderPlace) => ({

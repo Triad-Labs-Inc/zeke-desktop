@@ -1,3 +1,4 @@
+import { peopleAddableToSpace } from "@zeke/shared/docPlaces";
 import { describe, expect, it } from "vitest";
 import { personalPath, spacePath } from "../src/lib/docsListModel.ts";
 import {
@@ -8,6 +9,7 @@ import {
   docPlaceLabel,
   firstPersonQuestion,
   folderLine,
+  folderPromptWords,
   hereNowChanged,
   hereNowOfOthers,
   hereNowSaid,
@@ -15,7 +17,6 @@ import {
   leaveSpaceWords,
   moveTargetsOf,
   moveToSpaceQuestion,
-  peopleAddableToSpace,
   peopleForSpace,
   personalLine,
   type PlaceItem,
@@ -451,8 +452,13 @@ describe("what a doc's menu offers", () => {
   });
 
   it("moves only one's own docs, to other Spaces where one edits", () => {
-    const spaces = [spaceOf(1, "Here"), spaceOf(2, "There"), spaceOf(3, "Seen", { role: "view" })];
-    expect(spacesToMoveTo(inSpace(1), spaces).map(({ name }) => name)).toEqual(["There"]);
+    const spaces = [
+      spaceOf(1, "Here"),
+      spaceOf(2, "There"),
+      spaceOf(4, "Again"),
+      spaceOf(3, "Seen", { role: "view" }),
+    ];
+    expect(spacesToMoveTo(inSpace(1), spaces).map(({ name }) => name)).toEqual(["Again", "There"]);
     expect(spacesToMoveTo(inSpace(1, { isOwner: false }), spaces)).toEqual([]);
   });
 });
@@ -462,8 +468,8 @@ describe("what is asked first", () => {
   const team = spaceOf(3, "Q1 planning", { memberCount: 6 });
 
   it("moves at once when nobody gains or loses the doc", () => {
-    expect(moveToSpaceQuestion(docOf(1), alone, null, true)).toBeNull();
-    expect(moveToSpaceQuestion(inSpace(1), alone, spaceOf(1, "Mine"), true)).toBeNull();
+    expect(moveToSpaceQuestion(docOf(1), alone, null)).toBeNull();
+    expect(moveToSpaceQuestion(inSpace(1), alone, spaceOf(1, "Mine"))).toBeNull();
   });
 
   it("says that a shared doc's own sharing ends, and with whom", () => {
@@ -474,38 +480,37 @@ describe("what is asked first", () => {
       sharedChannels: [channel(1, "launch")],
       hasPublicLink: true,
     });
-    expect(moveToSpaceQuestion(shared, alone, null, true)).toEqual({
+    expect(moveToSpaceQuestion(shared, alone, null)).toEqual({
       title: "Move “Launch checklist” to Side project?",
       message:
         "Only you will be able to open it, until you add people to Side project. Its own sharing ends: Grace Hopper, #launch, public link.",
     });
     // A public link alone is sharing too.
-    expect(
-      moveToSpaceQuestion(docOf(1, { hasPublicLink: true }), alone, null, true)?.message,
-    ).toContain("Its own sharing ends: public link.");
+    expect(moveToSpaceQuestion(docOf(1, { hasPublicLink: true }), alone, null)?.message).toContain(
+      "Its own sharing ends: public link.",
+    );
   });
 
   it("says who gets it in a Space with people, and who loses it from another one", () => {
-    expect(moveToSpaceQuestion(docOf(1), team, null, true)?.message).toBe(
-      "Only the 6 members of Q1 planning will be able to open it, each with their Space role.",
+    expect(moveToSpaceQuestion(docOf(1), team, null)?.message).toBe(
+      "Only the 6 members of Q1 planning will be able to open it, each with their Space role. Right now only you can open it.",
     );
     expect(
-      moveToSpaceQuestion(inSpace(1), alone, spaceOf(1, "Team", { memberCount: 4 }), true)?.message,
+      moveToSpaceQuestion(inSpace(1), alone, spaceOf(1, "Team", { memberCount: 4 }))?.message,
     ).toContain("Anyone in Team who isn't in Side project loses it.");
-  });
-
-  it("asks when nobody can say whom the doc is shared with", () => {
-    expect(moveToSpaceQuestion(docOf(1), alone, null, false)?.message).toContain(
-      "Any sharing of its own ends.",
-    );
-    // A document in a Space has none.
-    expect(moveToSpaceQuestion(inSpace(1), alone, spaceOf(1, "Mine"), false)).toBeNull();
   });
 
   it("says that leaving a Space takes what the person made there too", () => {
     const { message } = leaveSpaceWords({ name: "Team" });
     expect(message).toContain("including what you made");
     expect(message).toContain("can add you back");
+  });
+
+  it("says who sees a new folder, and a folder's new name", () => {
+    const place = { kind: "space", name: "Team" } as const;
+    expect(folderPromptWords(place, "new")).toBe("Everyone in Team sees its folders.");
+    expect(folderPromptWords(place, "rename")).toBe("Everyone in Team sees the new name.");
+    expect(folderPromptWords({ kind: "personal" }, "rename")).toBe("Only you see your folders.");
   });
 
   it("says a deleted folder's docs stay in their place", () => {
@@ -545,9 +550,9 @@ describe("a Space's people", () => {
       isYou: false,
       accessEnded: false,
     }));
-    const ids = (...args: [WorkspaceRole | null, Parameters<typeof peopleAddableToSpace>[2]]) =>
+    const ids = (...args: [WorkspaceRole, Parameters<typeof peopleAddableToSpace>[2]]) =>
       peopleAddableToSpace(people, ...args).map(({ userId }) => userId);
-    expect(ids("member", null)).toEqual(["u2", "u3"]);
+    expect(ids("member", undefined)).toEqual(["u2", "u3"]);
     expect(ids("guest", [{ userId: "u3" }, { userId: "u9" }])).toEqual(["u3"]);
     // Only an old conversation reaches u2: they may be messaged, not added.
     expect(
@@ -556,8 +561,7 @@ describe("a Space's people", () => {
         { userId: "u3", canShareWith: true },
       ]),
     ).toEqual(["u3"]);
-    expect(ids("guest", null)).toEqual([]);
-    expect(ids(null, null)).toEqual([]);
+    expect(ids("guest", undefined)).toEqual([]);
   });
 
   it("offers active people by name as one types, never the person or someone picked", () => {

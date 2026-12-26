@@ -1,7 +1,6 @@
 import type { DocRole, SpacesViewEncoded, WorkspaceRole } from "@zeke/shared";
 import {
   canDeleteSpaceDoc,
-  isPersonalDoc,
   sharedWithName,
   sharedWithNamed,
   sharedWithOf,
@@ -15,7 +14,6 @@ import { docPlaceActionsOf } from "./spaceAccess.ts";
 export {
   isPersonalDoc,
   isSharedByYou,
-  isSharedWithMe,
   personalAccessLine,
   sharedFromWords,
   type SharedWith,

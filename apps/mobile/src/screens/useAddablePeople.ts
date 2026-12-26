@@ -1,6 +1,6 @@
+import { peopleAddableToSpace } from "@zeke/shared/docPlaces";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type SharePerson, sharePeopleOf } from "../lib/docShareModel.ts";
-import { peopleAddableToSpace } from "../lib/spacesModel.ts";
 import type { ConversationCandidate } from "../lib/wire.ts";
 import { useWorkspace, useWorkspaceRole } from "../state/AppSessionProvider.tsx";
 
@@ -46,12 +46,13 @@ export const useAddablePeople = (open: boolean, now: number): AddablePeople => {
     };
   }, [asks, read]);
 
-  const messageable = answer.status === "ready" ? answer.people : null;
+  const messageable = answer.status === "ready" ? answer.people : undefined;
   const people = useMemo(
     () =>
       peopleAddableToSpace(
         sharePeopleOf(workspace.members, workspace.accountId, now),
-        role,
+        // Until the role is known, only who a guest could add.
+        role ?? "guest",
         messageable,
       ),
     [workspace.members, workspace.accountId, now, role, messageable],

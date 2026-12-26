@@ -101,7 +101,7 @@ export const useDocActions = () => {
   const newFolder = (place: DocPlace, then?: (folder: PlaceFolder) => void) => {
     askForText({
       title: "New folder",
-      message: folderPromptWords(folderPlaceOf(place)),
+      message: folderPromptWords(folderPlaceOf(place), "new"),
       submitLabel: "Create",
       onSubmit: (name) => {
         void report<PlaceFolder>(
@@ -188,7 +188,7 @@ export const useDocActions = () => {
   const renameFolder = (place: DocPlace, folder: PlaceFolder) =>
     askForText({
       title: "Rename folder",
-      message: folderPromptWords(folderPlaceOf(place)),
+      message: folderPromptWords(folderPlaceOf(place), "rename"),
       value: folder.name,
       submitLabel: "Rename",
       onSubmit: (name) => {

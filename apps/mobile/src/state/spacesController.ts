@@ -6,10 +6,9 @@ import {
 } from "@zeke/shared/docRules";
 import type { ApiClient, ApiFailure, ApiResult } from "../lib/apiClient.ts";
 import type { CacheDb } from "../lib/cacheDb.ts";
-import { failureSentence, spaceFailureSentence } from "../lib/failureCopy.ts";
+import { docFailureSentence, failureSentence, spaceFailureSentence } from "../lib/failureCopy.ts";
 import type { LiveNotice } from "../lib/liveNotices.ts";
 import type { LiveStatus } from "../lib/liveRoom.ts";
-import { isListKnown } from "../lib/docsListModel.ts";
 import {
   type AccessQuestion,
   type HereNow,
@@ -100,6 +99,7 @@ export interface SpacesServices {
     | "removeSpaceMember"
     | "leaveSpace"
     | "moveDocToSpace"
+    | "getDocDetails"
     | "setDocSpaceFolder"
     | "createSpaceFolder"
     | "renameSpaceFolder"
@@ -107,7 +107,7 @@ export interface SpacesServices {
   >;
   readonly cache: () => Pick<CacheDb, "loadSpaceList" | "saveSpaceList"> | null;
   readonly workspace: Pick<WorkspaceController, "attach">;
-  readonly docsList: Pick<DocsListController, "keepDoc" | "refresh" | "getSnapshot">;
+  readonly docsList: Pick<DocsListController, "keepDoc" | "refresh">;
   readonly now: () => number;
   readonly onSessionEnded: (accountId: string) => void;
 }
@@ -440,6 +440,24 @@ export const createSpacesController = (services: SpacesServices) => {
     return { ok: true, value: result.value };
   };
 
+  /** A doc with its own sharing, as the server has it now. */
+  const readDoc = async (docId: string): Promise<ActionResult<DocDetails>> => {
+    const startedPlace = placeVersion;
+    const bound = binding;
+    if (bound === null) {
+      return { ok: false, problem: notInWorkspace };
+    }
+    const result = await api.getDocDetails(bound.token, bound.workspaceId, docId);
+    if (placeVersion !== startedPlace) {
+      return { ok: false, problem: switchedProblem };
+    }
+    if (!result.ok) {
+      failed(bound, result.error);
+      return { ok: false, problem: docFailureSentence(result.error) };
+    }
+    return { ok: true, value: result.value };
+  };
+
   /** A doc the server answered: the docs list and its Space's home show it at once. */
   const keepSpaceDoc = (spaceId: string, doc: Doc) => {
     services.docsList.keepDoc(doc);
@@ -665,37 +683,34 @@ export const createSpacesController = (services: SpacesServices) => {
 
     /**
      * What moving `doc` into a Space asks first (`moveToSpaceQuestion`), from
-     * both Spaces read now: people may have joined since the phone last
-     * heard. A Space that cannot be read is a problem, and nothing moves.
+     * its own sharing and both Spaces, read now: the lists miss what a notice
+     * not heard would have said. What cannot be read is a problem, and
+     * nothing moves.
      */
     questionOfMove: async (
-      doc: Doc,
+      doc: Pick<Doc, "id" | "spaceId">,
       spaceId: string,
     ): Promise<ActionResult<AccessQuestion | null>> => {
-      const [target, source] = await Promise.all([
+      const [details, target, source] = await Promise.all([
+        readDoc(doc.id),
         readSpace(spaceId),
         doc.spaceId === null ? null : readSpace(doc.spaceId),
       ]);
+      if (!details.ok) {
+        return details;
+      }
       if (!target.ok) {
         return target;
       }
       if (source !== null && !source.ok) {
         return source;
       }
-      const docsList = services.docsList.getSnapshot();
-      const known = isListKnown(docsList);
-      const latest = known ? docsList.docs.find(({ id }) => id === doc.id) : undefined;
-      if (latest !== undefined && latest.spaceId !== doc.spaceId) {
+      if (details.value.spaceId !== doc.spaceId) {
         return { ok: false, problem: "This doc has moved since. Try again." };
       }
       return {
         ok: true,
-        value: moveToSpaceQuestion(
-          latest ?? doc,
-          target.value,
-          source === null ? null : source.value,
-          latest !== undefined,
-        ),
+        value: moveToSpaceQuestion(details.value, target.value, source?.value ?? null),
       };
     },
 

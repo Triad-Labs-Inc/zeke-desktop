@@ -1,4 +1,4 @@
-import type { DocKind, DocRole, WorkspaceRole } from "@zeke/shared";
+import type { DocKind, DocRole } from "@zeke/shared";
 import { byNameThenId } from "@zeke/shared/docRules";
 import type { DocEncoded } from "../../docsIpc.ts";
 import { windowLocale } from "./days.ts";
@@ -299,27 +299,6 @@ export interface SpacePickPerson {
   readonly name: string;
   readonly isYou: boolean;
   readonly accessEnded: boolean;
-}
-
-/**
- * The people a Space's pickers offer. For a guest only those they share a
- * channel with, as the server allows (`canShareDocWithPerson`): the people
- * they may message, less those only an old conversation reaches (an older
- * server doesn't say which), or nobody until those are known.
- */
-export function peopleAddableToSpace<Person extends SpacePickPerson>(
-  people: ReadonlyArray<Person>,
-  role: WorkspaceRole,
-  messageable:
-    ReadonlyArray<{ readonly userId: string; readonly canShareWith?: boolean }> | undefined,
-): ReadonlyArray<Person> {
-  if (role !== "guest") {
-    return people;
-  }
-  const reachable = new Set(
-    messageable?.filter((person) => person.canShareWith !== false).map((person) => person.userId),
-  );
-  return people.filter((person) => reachable.has(person.userId));
 }
 
 /** How many people the picker lists at once. */

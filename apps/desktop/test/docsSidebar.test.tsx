@@ -1,3 +1,4 @@
+import { notesAudience, peopleAddableToSpace } from "@zeke/shared/docPlaces";
 import { describe, expect, it } from "vitest";
 import {
   isSharedByYou,
@@ -8,13 +9,12 @@ import {
   spaceMarkOf,
 } from "../src/renderer/lib/docsSidebar.ts";
 import { docsTree } from "../src/renderer/lib/arrangedPlaces.ts";
-import { docsForNotesSpace, notesAudience } from "../src/renderer/lib/conversationDocs.ts";
+import { docsForNotesSpace } from "../src/renderer/lib/conversationDocs.ts";
 import { parseDocsSidebarPreferences } from "../src/renderer/lib/docsSidebarPreferences.ts";
 import {
   docsOfPersonalTab,
   firstPeopleQuestion,
   homeRows,
-  peopleAddableToSpace,
   personalTabs,
 } from "../src/renderer/lib/spaces.ts";
 import { fakeDoc, fakeFolder } from "./fakeDocs.ts";

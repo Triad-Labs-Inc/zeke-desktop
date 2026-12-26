@@ -1,4 +1,5 @@
 import type { DocAccessRole } from "./docRules.ts";
+import type { WorkspaceRole } from "./Workspaces.ts";
 
 /**
  * Where a doc is for the person looking, and what the apps say of it, free
@@ -69,6 +70,38 @@ export const sharedWithName = (target: SharedWith) =>
       ? `#${target.name}`
       : "public link";
 
+/**
+ * Who the person's own doc is shared with, in the notes' Docs tab: "Jonah",
+ * "Priya, #launch", "Priya, Jonah, #launch", "Priya, Jonah and 2 others",
+ * then its public link: "Priya, public link", or "Public link" alone.
+ */
+export function notesAudience(doc: PlacedDoc): string {
+  if (!doc.hasPublicLink) {
+    return listAudience(doc);
+  }
+  return doc.isShared ? `${listAudience(doc)}, public link` : "Public link";
+}
+
+/** Who is on the doc's own list, as {@link notesAudience} names them. */
+function listAudience(doc: PlacedDoc): string {
+  const names = [
+    ...doc.sharedPeople.map((person) => firstNameOf(person.name)),
+    ...doc.sharedChannels.map((channel) => `#${channel.name}`),
+  ];
+  if (names.length === 0) {
+    // Shared, but with nobody the list names (a channel since deleted).
+    return "Shared";
+  }
+  if (names.length <= 3) {
+    return names.join(", ");
+  }
+  return `${names.slice(0, 2).join(", ")} and ${names.length - 2} others`;
+}
+
+/** Whether anyone but the owner can open a doc: its list, its Space or its public link. */
+export const othersCanOpen = (doc: Pick<PlacedDoc, "isShared" | "hasPublicLink">) =>
+  doc.isShared || doc.hasPublicLink;
+
 /** How many of them a doc's row names before "+N". */
 export const sharedWithNamed = 2;
 
@@ -130,6 +163,32 @@ export function firstPeopleQuestion(
     title: `Add ${names.length === 1 ? first : `${names.length} people`} to ${spaceName}?`,
     description: `${who} will be able to open ${what} in ${spaceName}. Until now it was only you.`,
   };
+}
+
+/** Someone a guest may message, as the server says it (`ConversationCandidate`). */
+export interface MessageablePerson {
+  readonly userId: string;
+  readonly canShareWith?: boolean;
+}
+
+/**
+ * The people a Space's pickers offer. For a guest only those they share a
+ * channel with, as the server allows (`canShareDocWithPerson`): the people
+ * they may message, less those only an old conversation reaches (an older
+ * server doesn't say which), or nobody until those are known.
+ */
+export function peopleAddableToSpace<Person extends { readonly userId: string }>(
+  people: ReadonlyArray<Person>,
+  role: WorkspaceRole,
+  messageable: ReadonlyArray<MessageablePerson> | undefined,
+): ReadonlyArray<Person> {
+  if (role !== "guest") {
+    return people;
+  }
+  const reachable = new Set(
+    messageable?.filter((person) => person.canShareWith !== false).map((person) => person.userId),
+  );
+  return people.filter((person) => reachable.has(person.userId));
 }
 
 /** What the delete rule of a Space document needs to know of its Space. */

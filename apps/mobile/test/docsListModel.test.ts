@@ -1,3 +1,4 @@
+import { notesAudience } from "@zeke/shared/docPlaces";
 import { describe, expect, it } from "vitest";
 import {
   changedAgo,
@@ -8,7 +9,6 @@ import {
   docsTabHeading,
   docsTabPlaceOf,
   docTitleOf,
-  notesAudience,
   unsentMissingDocIds,
 } from "../src/lib/docsListModel.ts";
 import type { Conversation, ConversationPerson } from "../src/lib/wire.ts";
