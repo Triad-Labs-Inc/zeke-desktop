@@ -130,10 +130,27 @@ export const migrateKeepingRuns = (filePath: string) => {
 };
 
 /**
+ * Takes the cache file at `filePath` back to layout 30, as an app before
+ * drafts were kept (`draft_id` on queued messages) left it.
+ */
+export const toLayout30 = (filePath: string) => {
+  const database = new DatabaseSync(filePath);
+  try {
+    database.exec(`
+      ALTER TABLE unsent_messages DROP COLUMN draft_id;
+      PRAGMA user_version = 30;
+    `);
+  } finally {
+    database.close();
+  }
+};
+
+/**
  * Takes the cache file at `filePath` back to layout 29, as an app before
  * pins and saved messages (`pinned`, `is_saved` on messages) left it.
  */
 export const toLayout29 = (filePath: string) => {
+  toLayout30(filePath);
   const database = new DatabaseSync(filePath);
   try {
     database.exec(`

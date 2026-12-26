@@ -321,6 +321,7 @@ export function AppShell() {
                   threads={threads}
                   inbox={inbox}
                   savedItems={savedItems}
+                  drafts={messages.drafts}
                   docs={docs}
                   viewerName={accountNameOf(accounts.view, selectedEntry?.accountId)}
                   notificationSettings={notificationSettings}
@@ -343,7 +344,7 @@ export function AppShell() {
                   live={live}
                   updates={updates}
                   releaseNotes={releaseNotes}
-                  hasDrafts={messages.hasDrafts}
+                  drafts={messages.drafts}
                   onSeeWhatsNew={() => settings.open("updates", "release-notes")}
                   focusWhenGone={() =>
                     workspaceSidebar.current?.hidden === false

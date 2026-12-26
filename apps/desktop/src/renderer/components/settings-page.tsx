@@ -185,7 +185,7 @@ export function SettingsPage({
             <UpdatesSettings
               updates={updates}
               releaseNotes={releaseNotes}
-              hasDrafts={messages.hasDrafts}
+              drafts={messages.drafts}
               releaseNotesButton={releaseNotesButton}
               onOpenReleaseNotes={() => settings.showSubpage("release-notes")}
             />

@@ -685,6 +685,15 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
       ALTER TABLE messages ADD COLUMN is_saved INTEGER NOT NULL DEFAULT 0;
     `);
   },
+  (database) => {
+    // The draft a queued message was written as (`UnsentMessage.draftId`).
+    // A message queued by an app from before drafts were kept has none.
+    //
+    // Runs and the send queue are kept.
+    database.exec(`
+      ALTER TABLE unsent_messages ADD COLUMN draft_id TEXT;
+    `);
+  },
 ];
 
 /** The first layout with the doc tables (`cacheDocs.ts`), for reading a kept or reduced file. */
@@ -692,6 +701,9 @@ export const docsLayoutVersion = 27;
 
 /** The first layout whose unsent doc edits name their doc's kind (`cacheDocs.ts`). */
 export const docKindsLayoutVersion = 29;
+
+/** The first layout whose queued messages name the draft they were written as (`unsentRows.ts`). */
+export const unsentDraftsLayoutVersion = 31;
 
 /**
  * The layout of the tables, kept in SQLite's `user_version`: the number of

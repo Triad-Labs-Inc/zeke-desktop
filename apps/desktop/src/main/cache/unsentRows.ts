@@ -1,21 +1,44 @@
 import { MessageFile } from "@zeke/shared";
 import { Option, Schema } from "effect";
 import type { Row } from "./cacheSql.ts";
+import { unsentDraftsLayoutVersion } from "./cacheMigrations.ts";
 import { type UnsentMessage, unsentProblems } from "./unsentMessages.ts";
 
-const decodeFiles = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(MessageFile)));
+const FilesColumn = Schema.fromJsonString(Schema.Array(MessageFile));
+const decodeFiles = Schema.decodeUnknownOption(FilesColumn);
+const encodeFiles = Schema.encodeSync(FilesColumn);
 
 /**
- * Reading the send queue's rows (`unsent_messages`) of a cache file, of
- * any layout from 2 up: for `cacheDatabase.ts`, which reads the queue of
- * the account's open file, and of a file it only reads (`readCarriedFrom`).
+ * The send queue's rows (`unsent_messages`) of a cache file, read from any
+ * layout from 2 up: for `cacheDatabase.ts`, which reads the queue of the
+ * account's open file, and of a file it only reads (`readCarriedFrom`), and
+ * for `draftKeeper.ts`, which keeps the messages that file did not take.
  */
+
+/** A queued message as its row, by column: what {@link toUnsentMessages} reads back. */
+export const toUnsentRow = (message: UnsentMessage) => ({
+  client_message_id: message.clientMessageId,
+  workspace_id: message.workspaceId,
+  channel_id: message.channelId,
+  text: message.text,
+  status: message.status,
+  problem: message.problem,
+  workspace_name: message.workspaceName,
+  channel_name: message.channelName,
+  parent_message_id: message.reply?.parentMessageId ?? null,
+  parent_excerpt: message.reply?.parentExcerpt ?? "",
+  parent_excerpt_cut: message.reply?.parentExcerptCut === true ? 1 : 0,
+  also_in_channel: message.reply?.alsoInChannel === true ? 1 : 0,
+  files:
+    message.files === undefined || message.files.length === 0 ? null : encodeFiles(message.files),
+  draft_id: message.draftId ?? null,
+});
 
 /**
  * The query that reads the queue of a file of layout `version` (2 or
  * more), in the order written. Layout 2 has no names; they read as empty.
  * Before layout 5 no message is a reply; before layout 12 none carries a
- * file.
+ * file; before layout {@link unsentDraftsLayoutVersion} none names a draft.
  */
 export const unsentQueueQueryFor = (version: number) => {
   const names =
@@ -25,8 +48,9 @@ export const unsentQueueQueryFor = (version: number) => {
       ? "NULL AS parent_message_id, '' AS parent_excerpt, 0 AS parent_excerpt_cut, 0 AS also_in_channel"
       : "parent_message_id, parent_excerpt, parent_excerpt_cut, also_in_channel";
   const files = version < 12 ? "NULL AS files" : "files";
+  const draft = version < unsentDraftsLayoutVersion ? "NULL AS draft_id" : "draft_id";
   return `SELECT client_message_id, workspace_id, channel_id, text, status, problem, ${names},
-      ${reply}, ${files}
+      ${reply}, ${files}, ${draft}
     FROM unsent_messages ORDER BY position`;
 };
 
@@ -86,6 +110,7 @@ export const toUnsentMessages = (
     const channelName = row["channel_name"];
     const reply = unsentReplyOf(row);
     const files = unsentFilesOf(row);
+    const draftId = row["draft_id"];
     if (
       typeof clientMessageId !== "string" ||
       typeof workspaceId !== "string" ||
@@ -115,6 +140,7 @@ export const toUnsentMessages = (
         channelName: typeof channelName === "string" ? channelName : "",
         reply,
         ...(files.length === 0 ? {} : { files }),
+        ...(typeof draftId === "string" ? { draftId } : {}),
       },
     ];
   });

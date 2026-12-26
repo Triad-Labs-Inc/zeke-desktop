@@ -1,6 +1,7 @@
 import type { ChannelsViewEncoded } from "@zeke/shared";
 import { canInvitePeople } from "@zeke/shared/workspacePermissions";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { DraftPlaceFields } from "@zeke/shared/draftKeys";
 import type { SavedItemTarget } from "../../savedItemsIpc.ts";
 import type { SearchResultTarget } from "../../searchIpc.ts";
 import { isConversation } from "./conversations.ts";
@@ -12,6 +13,7 @@ import {
   currentLocation,
   forward,
   goTo,
+  isInHome,
   type Location,
   locationOn,
   type Navigation,
@@ -174,6 +176,8 @@ export interface WorkspacePageController {
   readonly openSearchResult: (opening: SearchOpening) => void;
   /** Shows a message where it was written, as a search hit does, from any page. */
   readonly openMessage: (opening: SearchOpening) => void;
+  /** Shows a draft's channel, and its thread for a thread's, from Drafts. */
+  readonly openDraft: (box: DraftPlaceFields) => void;
   /** Marks a search/pin jump started from a channel drawer so navigation cancels it. */
   readonly markSearchJump: () => void;
   /** Cancels any pending search/pin jump in the main process. */
@@ -275,8 +279,8 @@ const withNavigation = (state: PagesState, key: string, navigation: Navigation):
  * calls `onNavigate` first, which closes Settings, since it covers the
  * workspace's pages, and brings Home back to Chats.
  *
- * Saved is a place of its own in the history, inside Home: the rail's Home
- * and its sidebar stay, and Chats | Threads leads out of it.
+ * Drafts and Saved are places of their own in the history, inside Home: the
+ * rail's Home and its sidebar stay, and Chats | Threads leads out of them.
  *
  * Home's Threads view opens a picked thread by selecting its channel in
  * the main process, the one place a thread can open. The history is not
@@ -585,11 +589,10 @@ export function useWorkspacePage(
     locationOn(place, screen) ?? { place, channelId: null };
 
   const setHomeView = (view: HomeView) => {
-    const inHome = place === "home" || place === "saved";
-    if (key === null || !inHome || (view === "threads") === inThreads) {
+    if (key === null || !isInHome(place) || (view === "threads") === inThreads) {
       return;
     }
-    if (view === "threads" && place === "saved") {
+    if (view === "threads" && place !== "home") {
       // Home first, with its channel as the stop that Chats comes back to.
       leavePicks(null);
       setState((previous) => ({
@@ -718,6 +721,14 @@ export function useWorkspacePage(
     );
     searchJumpOut.current = true;
   };
+  const openDraft = (box: DraftPlaceFields) => {
+    if (accountId !== box.accountId || workspaceId !== box.workspaceId) {
+      return;
+    }
+    // Home first, as `openMessage` does: the history records the channel once it is on screen.
+    move((current) => ({ navigation: goTo(current, "home", screen), select: null }));
+    void startPickOpen(accountId, workspaceId, box.channelId, () => window.zeke.openDraft(box));
+  };
   const openSearchResult = (opening: SearchOpening) => {
     if (searching) {
       openMessage(opening);
@@ -788,6 +799,7 @@ export function useWorkspacePage(
     closeSearch,
     openSearchResult,
     openMessage,
+    openDraft,
     markSearchJump,
     stopSearchJump,
     startSearchConversation,

@@ -6,21 +6,21 @@ export interface StudioSavesIpcRenderer {
   send(channel: string, id: unknown): void;
 }
 
-/** Answers main at once while no editor has asked to be saved, so nothing waits for a page without one. */
+/** Answers main at once while nothing has asked to be saved, so nothing waits for a page without edits. */
 export const createStudioSavesPreloadApi = (
   ipcRenderer: StudioSavesIpcRenderer,
 ): StudioSavesZekeApi => {
-  let saveEdits: (() => Promise<unknown>) | null = null;
+  const saves = new Set<() => Promise<unknown>>();
   ipcRenderer.on(StudioSavesIpcChannel.saveStudioEdits, (_event, id) => {
     const done = () => ipcRenderer.send(StudioSavesIpcChannel.studioEditsSaved, id);
-    if (saveEdits === null) done();
-    else void saveEdits().then(done, done);
+    if (saves.size === 0) done();
+    else void Promise.allSettled([...saves].map((save) => save())).then(done);
   });
   return {
     onSaveStudioEdits: (save) => {
-      saveEdits = save;
+      saves.add(save);
       return () => {
-        if (saveEdits === save) saveEdits = null;
+        saves.delete(save);
       };
     },
   };

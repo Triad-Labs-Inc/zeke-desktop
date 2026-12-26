@@ -49,6 +49,9 @@ export function ThreadDeletedRescue({
   focusAfterDeleted: (closeButton: HTMLElement | null) => void;
 }) {
   const region = useRef<HTMLDivElement>(null);
+  // As it was when the thread was deleted: the server forgets the draft with
+  // the thread, and the words must stay here to copy.
+  const [keptDraft] = useState(draft);
   const discardedByUser = useRef(false);
   // A discarded card takes its focused button with it: the focus comes
   // here rather than falling to the page's body.
@@ -93,11 +96,11 @@ export function ThreadDeletedRescue({
             onDiscard={row.canDelete ? () => discard(row.clientMessageId) : null}
           />
         ))}
-        {draft === "" ? null : (
+        {keptDraft === "" ? null : (
           <RescueCard
             heading={keptDraftLine}
             problem={null}
-            text={draft}
+            text={keptDraft}
             fileNames={[]}
             copyLabel="Copy draft"
             onDiscard={null}

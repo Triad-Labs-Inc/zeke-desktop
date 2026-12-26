@@ -94,6 +94,14 @@ import path from "node:path";
  *   At start-up: kept for an account saved with a token; moved to
  *   deletion for any other, also when no other file of it is left
  *   ({@link previewsFolderNamesIn}).
+ * - `<hash>.drafts.json`, the account's drafts (`draftKeeper.ts`), with the
+ *   send queue while `<hash>.sqlite` could not take it, and
+ *   `<hash>.drafts.json.<id>.tmp`, one being written.
+ *   Words only this computer may have, so start-up leaves the file of an
+ *   account not saved: whether the person signed out or only lost the
+ *   sign-in cannot be told by then. Both are moved to deletion when the
+ *   person signs out or removes the account. A `.tmp` found at start-up is a
+ *   write that stopped, and is deleted.
  * - A newer layout's file, under the account's name or a kept name.
  *   Written by a newer version of the app, before a downgrade. That app
  *   reads it back once it runs again, so this app never deletes or changes
@@ -145,6 +153,13 @@ const keptNameParts = (fileName: string, name: string) => {
 
 /** The account's folder of image previews (see the top of this file and `previewFiles.ts`). */
 export const previewsFolderName = (fileName: string) => `${hashOf(fileName)}.previews`;
+
+/** The file of the account's drafts (see the top of this file and `draftKeeper.ts`). */
+export const draftFileName = (accountId: string) =>
+  `${hashOf(cacheFileName(accountId))}.drafts.json`;
+
+/** A drafts file, or one being written; the first group is the hash, the second the end of the latter's name. */
+const draftFilePattern = /^([0-9a-f]{32})\.drafts\.json(\..+\.tmp)?$/;
 
 /** An account's previews folder, as {@link previewsFolderName} names it. */
 const previewsFolderPattern = /^([0-9a-f]{32})\.previews$/;
@@ -354,8 +369,8 @@ export const moveToDeletion = (folder: string, fileName: string) => {
 
 /**
  * Moves every file of an account to deletion (its file, its queue-only
- * files, its kept files, newer layouts' included, and its previews
- * folder), with their side files:
+ * files, its kept files, newer layouts' included, its previews folder and
+ * its drafts), with their side files:
  * the person signed out, or removed the account.
  */
 export const moveAccountFilesToDeletion = (folder: string, fileName: string) => {
@@ -365,6 +380,11 @@ export const moveAccountFilesToDeletion = (folder: string, fileName: string) => 
   moveToDeletion(folder, queueFileName(fileName));
   for (const kept of keptCacheFiles(folder, fileName)) {
     moveToDeletion(folder, kept);
+  }
+  for (const name of namesIn(folder)) {
+    if (draftFilePattern.exec(name)?.[1] === hashOf(fileName)) {
+      moveToDeletion(folder, name);
+    }
   }
 };
 
@@ -398,7 +418,11 @@ export const previewsFolderNamesIn = (folder: string): ReadonlySet<string> => {
   return fileNames;
 };
 
-/** Deletes the files moved to deletion, without holding up the main process. */
+/**
+ * Deletes the files moved to deletion, and drafts files whose writing
+ * stopped, without holding up the main process. One that cannot be deleted
+ * does not keep the others; the first failure is thrown at the end.
+ */
 export const deleteFilesMovedToDeletion = async (folder: string) => {
   let names: ReadonlyArray<string>;
   try {
@@ -409,10 +433,17 @@ export const deleteFilesMovedToDeletion = async (folder: string) => {
     }
     throw error;
   }
+  const failures: Array<unknown> = [];
   for (const name of names) {
-    if (name.endsWith(asideSuffix)) {
+    // A drafts file is written in one step of the main process, so none seen here is still wanted.
+    if (name.endsWith(asideSuffix) || draftFilePattern.exec(name)?.[2] !== undefined) {
       // A previews folder moved to deletion is a folder.
-      await rm(path.join(folder, name), { force: true, recursive: true });
+      await rm(path.join(folder, name), { force: true, recursive: true }).catch((error: unknown) =>
+        failures.push(error),
+      );
     }
+  }
+  if (failures.length > 0) {
+    throw failures[0];
   }
 };

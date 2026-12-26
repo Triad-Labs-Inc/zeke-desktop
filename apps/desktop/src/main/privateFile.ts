@@ -1,4 +1,13 @@
 import { randomUUID } from "node:crypto";
+import {
+  closeSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { mkdir, open, rename, rm } from "node:fs/promises";
 import path from "node:path";
 
@@ -35,6 +44,30 @@ export const writePrivateFile = async (filePath: string, contents: string) => {
     if (created) {
       await rm(temporaryPath, { force: true }).catch(() => {});
     }
+    throw error;
+  }
+};
+
+/**
+ * {@link writePrivateFile}, done before it returns: for what must be on the
+ * disk by then, such as words typed just before the app quits. Only for
+ * small files.
+ */
+export const writePrivateFileSync = (filePath: string, contents: string) => {
+  mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
+  const temporaryPath = `${filePath}.${randomUUID()}.tmp`;
+  const file = openSync(temporaryPath, "wx", 0o600);
+  try {
+    try {
+      writeFileSync(file, contents, "utf8");
+      // Before the rename, or a power cut could leave an empty file in place of the old one.
+      fsyncSync(file);
+    } finally {
+      closeSync(file);
+    }
+    renameSync(temporaryPath, filePath);
+  } catch (error) {
+    rmSync(temporaryPath, { force: true });
     throw error;
   }
 };

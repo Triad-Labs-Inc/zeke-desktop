@@ -64,6 +64,7 @@ const placeTitles: Readonly<Record<Place, string | undefined>> = {
   home: undefined,
   dms: "Direct messages",
   inbox: "Inbox",
+  drafts: "Drafts",
   saved: "Saved",
   docs: "Spaces",
   studio: "Studio",

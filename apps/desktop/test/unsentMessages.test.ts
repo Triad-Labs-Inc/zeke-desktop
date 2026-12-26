@@ -2177,7 +2177,7 @@ describe("the queue and recovery", () => {
         workspace_name TEXT NOT NULL DEFAULT '', channel_name TEXT NOT NULL DEFAULT '',
         parent_message_id TEXT, parent_excerpt TEXT NOT NULL DEFAULT '',
         parent_excerpt_cut INTEGER NOT NULL DEFAULT 0, also_in_channel INTEGER NOT NULL DEFAULT 0,
-        files TEXT);
+        files TEXT, draft_id TEXT);
       INSERT INTO unsent_messages (client_message_id, workspace_id, channel_id, text, status)
         VALUES ('${uuid(1)}', '${engine}', '${generalId}', 'Only in the log', 'waiting');
       PRAGMA user_version = ${cacheLayoutVersion};
