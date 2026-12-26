@@ -1,6 +1,7 @@
 import { Extension } from "@tiptap/core";
 import { DOMSerializer, type Node as ProseMirrorNode, type Schema } from "@tiptap/pm/model";
 import { type EditorState, Plugin, PluginKey, type Transaction } from "@tiptap/pm/state";
+import { AddMarkStep, RemoveMarkStep, ReplaceStep } from "@tiptap/pm/transform";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { ySyncPluginKey } from "@tiptap/y-tiptap";
 import { elementId } from "@zeke/doc-format/docElementIds";
@@ -85,6 +86,21 @@ const placeMarks = (
     return [{ mark, pos }];
   });
 };
+
+/**
+ * Whether the doc still holds the same blocks after `transaction`, so nothing
+ * has to be drawn anew: words typed, deleted or styled within one of them.
+ */
+const keepsBlocks = ({ steps, docs }: Transaction): boolean =>
+  steps.every((step, index) => {
+    if (step instanceof AddMarkStep || step instanceof RemoveMarkStep) return true;
+    const before = docs[index];
+    if (!(step instanceof ReplaceStep) || before === undefined) return false;
+    const { content } = step.slice;
+    const isInline = content.firstChild === null || content.firstChild.isInline;
+    const $from = before.resolve(step.from);
+    return isInline && $from.parent.isTextblock && $from.sameParent(before.resolve(step.to));
+  });
 
 /** The marks after the person's own edit, each still at its block. */
 const mapMarks = (
@@ -262,9 +278,14 @@ const changeMarksPlugin = ({ fragment, read }: ChangeMarksOptions) => {
         if (transaction.getMeta(changeMarksKey) === true || comesThroughYjs(transaction)) {
           return found(state);
         }
-        return transaction.docChanged && previous.placed.length > 0
-          ? stateOf(state, mapMarks(previous.placed, transaction))
-          : previous;
+        if (!transaction.docChanged || previous.placed.length === 0) return previous;
+        const { mapping, doc } = transaction;
+        return keepsBlocks(transaction)
+          ? {
+              placed: previous.placed.map(({ mark, pos }) => ({ mark, pos: mapping.map(pos) })),
+              drawn: previous.drawn.map(mapping, doc),
+            }
+          : stateOf(state, mapMarks(previous.placed, transaction));
       },
     },
     props: {

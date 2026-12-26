@@ -1,6 +1,7 @@
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { elementId } from "@zeke/doc-format/docElementIds";
+import { Decoration } from "@tiptap/pm/view";
 import { StrictMode } from "react";
 import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
@@ -122,6 +123,46 @@ describe("the marks beside what an agent changed", () => {
     act(() => void editor().commands.selectAll());
     act(() => void editor().commands.deleteSelection());
     expect(marked(body())).toEqual([]);
+  });
+
+  it("draws nothing anew while the person types and styles, only once blocks change", () => {
+    const ydoc = threeLines();
+    const { body, editor } = renderDocEditor(ydoc, {
+      mode: "edit",
+      changeMarks: [
+        markOf({ blockId: idAt(ydoc, 1), isOpen: true }),
+        removed(ydoc, 1, { key: "gone" }),
+        markOf({ key: "third", blockId: idAt(ydoc, 2) }),
+      ],
+    });
+    // The editor gives each block an id with the first edit.
+    act(() => void editor().commands.insertContentAt(1, "x"));
+    const [node, widget] = [vi.spyOn(Decoration, "node"), vi.spyOn(Decoration, "widget")];
+    // ProseMirror and the placeholder draw through the same two.
+    const drawn = () => {
+      const lines = node.mock.calls.filter(([, , { class: name }]) => name?.includes("zeke-doc"));
+      return lines.length + widget.mock.calls.length;
+    };
+    const two = 1 + "xone".length + 1;
+    act(() => void editor().commands.insertContentAt(1, "typed "));
+    act(() => void editor().commands.insertContentAt(two + 6 + 2, "W"));
+    act(() => void editor().commands.deleteRange({ from: 1, to: 4 }));
+    act(() => void editor().chain().setTextSelection({ from: 1, to: 3 }).toggleBold().run());
+    expect(drawn()).toBe(0);
+    const note = "[1 paragraph removed by Claude Code]";
+    const before = "[Earlier wording: was this]";
+    expect(seen(body())).toEqual(["ed xone", before, "tWwo", note, "three"]);
+    expect(marked(body())).toEqual(["tWwo", "three"]);
+
+    // Joined to the one above, the third is no block any more.
+    act(() => {
+      const end = editor().state.doc.content.size;
+      editor().commands.setTextSelection(end - "three".length - 1);
+      editor().commands.joinBackward();
+    });
+    expect(drawn()).toBeGreaterThan(0);
+    expect(marked(body())).toEqual(["tWwothree"]);
+    vi.restoreAllMocks();
   });
 
   it("shows the earlier wording above the new, in place, and hides it again", () => {
