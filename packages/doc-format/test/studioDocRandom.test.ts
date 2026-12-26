@@ -6,6 +6,7 @@ import {
   readProseMirrorDocFromYDoc,
 } from "../src/index.ts";
 import {
+  applyStudioDocOps,
   renameStudioDocChanges,
   type StudioDocChanges,
   type StudioDocOp,
@@ -20,10 +21,13 @@ import {
   edited,
   jsonById,
   nodeOf,
+  list,
   paragraph,
+  picture,
   randomBlocks,
   randomOps,
   runsOf,
+  seenOf,
   text,
 } from "./studioDocFixtures.ts";
 
@@ -85,6 +89,64 @@ describe("Random docs and operations", { timeout: 20_000 }, () => {
       if (ops.length === 0) continue;
       expect(partsIn(applied(doc, ...ops).doc)).toEqual(partsIn(doc));
     }
+  });
+
+  it("puts a picture where its own line stands, in whatever Markdown, or refuses", () => {
+    const doc = docOf([paragraph(text("one")), picture("map"), paragraph(text("end"))]);
+    const line = allBlocks(doc)[1]!.markdown;
+    const around =
+      "text;- item;  - inner;1. one;10. ten;> quote;> - in;- [ ] task;-;- ```;  ```;```;~~~;| A | B |;| --- | --- |;| 1 | 2 |;---;===;;;# head;    code;<div>;<!--;[a]: https://zeke.example;[a];`open;**bold;\\;  more".split(
+        ";",
+      );
+    const before = [
+      "",
+      "",
+      "",
+      " ",
+      "   ",
+      "    ",
+      "      ",
+      "\t",
+      "> ",
+      "- ",
+      "  - ",
+      "1. ",
+      "| ",
+    ];
+    let placed = 0;
+    for (let seed = 0; seed < rounds * 10; seed += 1) {
+      const dice = new Dice(seed);
+      const lines = dice.list(0, 5, () => dice.pick(around));
+      const start = dice.pick(before);
+      lines.splice(dice.below(lines.length + 1), 0, `${start}${line}`);
+      const markdown = lines.join("\n");
+      const ops = [{ op: "insert_blocks", after: null, markdown }];
+      const answer = applyStudioDocOps(doc, ops, seenOf(doc));
+      if (!answer.ok) continue;
+      expect(partsIn(answer.doc)).toEqual(partsIn(doc));
+      const isPlaced = answer.changes.blocks.some(({ kind }) => kind !== "added");
+      let isCode = false;
+      let isOutside = false;
+      let atTop = 0;
+      nodeOf(answer.doc).descendants((node, _at, parent) => {
+        if (node.type.name === "docImage" && parent?.type.name === "doc") atTop += 1;
+        if (!node.isText || !node.text!.includes("zeke:")) return;
+        const inCode =
+          parent?.type.name === "codeBlock" || node.marks.some(({ type }) => type.name === "code");
+        if (inCode) isCode = true;
+        else isOutside = true;
+      });
+      expect({ markdown, isCode, isOutside }).toEqual({
+        markdown,
+        isCode: !isPlaced,
+        isOutside: false,
+      });
+      if (!isPlaced) continue;
+      placed += 1;
+      // Not moved in, it is in no list or quote above it.
+      expect({ markdown, isIn: start === "" && atTop === 0 }).toEqual({ markdown, isIn: false });
+    }
+    expect(placed).toBeGreaterThan(rounds);
   });
 
   it("takes everything back when nobody edited since, over several calls", () => {
@@ -176,7 +238,7 @@ describe("A person typing after an agent changed the doc", { timeout: 20_000 }, 
       const all = plainText(ydoc);
       for (const word of typed) expect(all).toContain(word);
       const left = partsIn(back.doc);
-      for (const picture of pictures) expect(left).toContain(picture);
+      for (const each of pictures) expect(left).toContain(each);
       expect(new Set(left).size).toBe(left.length);
       ydoc.destroy();
       open.destroy();
@@ -330,5 +392,52 @@ describe("Taking back what an agent did with whole sentences", { timeout: 20_000
       const left = blockTextsOf(back.doc).filter((each) => each !== "Mine");
       expect({ seed, left }).toEqual({ seed, left: texts });
     }
+  });
+
+  it("loses and doubles no picture that went from block to block along with sentences", () => {
+    let kept = 0;
+    for (let seed = 0; seed < rounds * 4; seed += 1) {
+      const dice = new Dice(seed);
+      let count = 0;
+      const sentence = () => `${sentenceOf(dice).slice(0, -1)} ${(count += 1)}.`;
+      const blocks = dice.list(3, 6, () => {
+        const block = dice.below(3);
+        if (block === 0) return picture(`${(count += 1)}`);
+        const said = paragraph(text(`${sentence()} ${sentence()}`));
+        return block === 1 ? said : list([said, picture(`${(count += 1)}`)]);
+      });
+      const doc = docOf([paragraph(text(sentence())), ...blocks]);
+      const [first, ...others] = allBlocks(doc);
+      // Every sentence and picture goes to any of the blocks.
+      const pieces = others.flatMap(({ markdown, parts, isPart }) => [
+        ...parts.map(({ id }) => `![](zeke:${id})`),
+        ...(isPart ? [] : (markdown.match(/[a-z][a-z ]+ \d+\./g) ?? [])),
+      ]);
+      const texts = others.map(() => "New here.");
+      for (const piece of pieces) {
+        const into = dice.below(texts.length);
+        const isAlone = piece.startsWith("!") || texts[into]!.endsWith(")") || dice.chance(0.5);
+        texts[into] += isAlone ? `\n\n> ${piece}` : ` ${piece}`;
+      }
+      const { doc: now, changes } = applied(
+        doc,
+        { op: "insert_blocks", after: first!.id, markdown: sentence() },
+        ...others.map(({ id }, at) => ({
+          op: "replace_blocks",
+          blocks: [id],
+          markdown: texts[at],
+        })),
+      );
+      const since = edited(now, (fragment) => {
+        dice.pick(textsOf(fragment)).insert(0, "Mine. ");
+      });
+      const back = takeBackStudioDocChanges(since, [changes]);
+      kept += back.kept.length;
+      expect({ seed, pictures: partsIn(back.doc) }).toEqual({ seed, pictures: partsIn(doc) });
+      const [was, is] = [blockTextsOf(doc).join("\n"), blockTextsOf(back.doc).join("\n")];
+      const lost = (was.match(/[a-z][a-z ]+ \d+\./g) ?? []).filter((each) => !is.includes(each));
+      expect({ seed, lost }).toEqual({ seed, lost: [] });
+    }
+    expect(kept).toBeGreaterThan(rounds);
   });
 });

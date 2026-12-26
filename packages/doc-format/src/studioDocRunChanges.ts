@@ -61,7 +61,7 @@ export interface StudioDocChanges {
  * - `edited`: someone edited or deleted the block since.
  * - `tied`: it shares a picture or such with a block that stays.
  * - `onlyCopy`: it alone has a sentence of a block that stays.
- * - `stillThere`: it is a removed block, whose words are in a block that stays.
+ * - `stillThere`: all it took out of the block is in one that stays, so nothing is missing.
  */
 export type StudioDocKeptReason = "edited" | "tied" | "onlyCopy" | "stillThere";
 
@@ -107,6 +107,9 @@ const nodeOf = (json: unknown) => agentDocSchema().nodeFromJSON(json);
 /** This many words in a row are the person's own wherever they stand; fewer may be the agent's. */
 const ownWords = 8;
 
+/** A sentence of fewer words, such as a cell that says "Done", may stand in two blocks by chance. */
+const tellingWords = 3;
+
 /** The words of each sentence in `nodes`. A line or a whole block without a full stop is one too. */
 const wordsOfSentences = (
   nodes: ReadonlyArray<ProseMirrorNode>,
@@ -136,15 +139,17 @@ const sentencesIn = (nodes: ReadonlyArray<ProseMirrorNode>): Set<string> => {
   return found;
 };
 
-const isMedia = ({ type }: ProseMirrorNode) =>
-  type.name === "docImage" || type.name === "docLinkPreview";
-const holdsMedia = (node: ProseMirrorNode): boolean => {
-  let holds = isMedia(node);
-  node.descendants((child) => {
-    holds ||= isMedia(child);
-    return !holds;
-  });
-  return holds;
+/** What tells the pictures and link previews in `nodes`, which have no sentences: one that moved keeps its `blockId`. */
+const mediaIn = (nodes: ReadonlyArray<ProseMirrorNode>): Set<string> => {
+  const found = new Set<string>();
+  const visit = (node: ProseMirrorNode) => {
+    const { blockId, imageId, url } = node.attrs;
+    if (node.type.name === "docImage" || node.type.name === "docLinkPreview") {
+      found.add(JSON.stringify([blockId, imageId, url]));
+    } else if (!node.isTextblock) node.forEach(visit);
+  };
+  nodes.forEach(visit);
+  return found;
 };
 
 /** `node` with a new id for each block whose id another block has by now. */
@@ -181,9 +186,12 @@ export const takeBackStudioDocChanges = (
     const rows: Array<{ readonly id: string; readonly node: ProseMirrorNode }> = [...model.blocks];
     /** The id a block has now that it was put back as a new element. */
     const renamed = new Map<string, string>();
+    /** The id a block got from a change that stays: an older call knows it by the one before. */
+    const stayedAs = new Map<string, string>();
+    const nextId = (id: string) => renamed.get(id) ?? stayedAs.get(id);
     const idNow = (id: string): string => {
       let now = id;
-      for (let next = renamed.get(now); next !== undefined; next = renamed.get(now)) now = next;
+      for (let next = nextId(now); next !== undefined; next = nextId(now)) now = next;
       return now;
     };
     const rowOf = (id: string) => {
@@ -284,12 +292,18 @@ export const takeBackStudioDocChanges = (
         }
 
         const brought = broughtInto(staying);
+        const media = mediaIn(rows.map(({ node }) => node));
         for (const change of going) {
-          if (change.kind !== "removed") continue;
+          if (change.kind !== "removed" && change.kind !== "changed") continue;
           const before = nodeOf(change.before);
-          const sentences = [...sentencesIn([before])];
-          const isThere = sentences.length > 0 && sentences.every((each) => brought.has(each));
-          if (!isThere || holdsMedia(before)) continue;
+          const own = sentencesIn("after" in change ? [nodeOf(change.after)] : []);
+          const gone = [...sentencesIn([before])].filter((sentence) => !own.has(sentence));
+          const isTelling =
+            change.kind === "removed" ||
+            gone.some((sentence) => sentence.split(" ").length >= tellingWords);
+          const isThere =
+            gone.length > 0 && isTelling && gone.every((sentence) => brought.has(sentence));
+          if (!isThere || [...mediaIn([before])].some((each) => !media.has(each))) continue;
           going.delete(change);
           keptReasons.set(change, "stillThere");
         }
@@ -306,6 +320,9 @@ export const takeBackStudioDocChanges = (
         else if (change.kind !== "added" || rowOf(change.id) !== -1) kept.push(change);
         // What the agent added and someone deleted is gone: nothing is left to say of it.
         else keptReasons.delete(change);
+        if (!isBack && (change.kind === "changed" || change.kind === "moved")) {
+          if (change.id !== change.wasId) stayedAs.set(change.wasId, change.id);
+        }
         return isBack;
       });
 

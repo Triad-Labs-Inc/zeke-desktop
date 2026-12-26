@@ -53,6 +53,20 @@ const blocksLeft = (second: unknown, markdown: string) => {
   return nodeOf(takeBackStudioDocChanges(since, [changes]).doc).childCount;
 };
 
+/** The doc once a second sentence was put in the first block, that edited, the second rewritten, and all taken back. */
+const joinedThenEdited = (moved: string, second: unknown, markdown: string) => {
+  const doc = docOf([words("Launch."), second, words("End")]);
+  const [first, other] = idsOf(doc);
+  const { doc: after, changes } = applied(
+    doc,
+    { op: "replace_blocks", blocks: [first], markdown: `Launch. ${moved}` },
+    { op: "replace_blocks", blocks: [other], markdown },
+  );
+  const since = edited(after, (fragment) => textAt(fragment, 0).insert(0, "So: "));
+  const { doc: now, kept, keptReasons } = takeBackStudioDocChanges(since, [changes]);
+  return { now: markdownOf(now), reasons: kept.map((change) => keptReasons.get(change)) };
+};
+
 describe("Taking back what an agent changed", () => {
   it("puts back only the blocks nobody edited since, and tells which it left", () => {
     const doc = docOf([words("one"), words("two"), words("three"), words("four")]);
@@ -442,5 +456,50 @@ describe("Taking back what an agent changed", () => {
     expect(nodeOf(back.doc).toJSON()).toEqual(nodeOf(since).toJSON());
     const reasons = back.kept.map((change) => back.keptReasons.get(change));
     expect(reasons).toEqual(expect.arrayContaining(["edited", "onlyCopy", "tied", "onlyCopy"]));
+  });
+
+  it("leaves a rewritten block as it is when all it lost is in one that stays", () => {
+    const bo = "Ask Bo first.";
+    const stays = { reasons: ["stillThere", "edited"] };
+    expect(joinedThenEdited(bo, words("Ask Bo first."), "Something new.")).toEqual({
+      now: ["So: Launch. Ask Bo first.", "Something new.", "End"],
+      ...stays,
+    });
+    expect(joinedThenEdited(bo, words("Ask Ann. Ask Bo first."), "Ask Ann.")).toEqual({
+      now: ["So: Launch. Ask Bo first.", "Ask Ann.", "End"],
+      ...stays,
+    });
+    // Another sentence of it is nowhere else.
+    expect(joinedThenEdited(bo, words("Ask Ann. Ask Bo first."), "Something new.")).toEqual({
+      now: ["So: Launch. Ask Bo first.", "Ask Ann. Ask Bo first.", "End"],
+      reasons: ["edited"],
+    });
+    // One or two words may be there by chance.
+    expect(joinedThenEdited("Done.", words("Done."), "Open.").now).toEqual([
+      "So: Launch. Done.",
+      "Done.",
+      "End",
+    ]);
+  });
+
+  it("brings no block back whose words a later call turned into another kind that stays", () => {
+    const doc = docOf(["Goals", "Scope", "End"].map(words));
+    const [goals, scope] = idsOf(doc);
+    const joined = applied(doc, {
+      op: "replace_blocks",
+      blocks: [goals, scope],
+      markdown: "- Goals\n- Scope",
+    });
+    const items = idsOf(joined.doc)[0];
+    const quoted = applied(joined.doc, {
+      op: "replace_blocks",
+      blocks: [items],
+      markdown: "> Goals\n>\n> Scope",
+    });
+    const since = edited(quoted.doc, (fragment) => textAt(fragment, 0, 0).insert(5, " of May"));
+    const back = takeBackStudioDocChanges(since, [joined.changes, quoted.changes]);
+    expect(nodeOf(back.doc).toJSON()).toEqual(nodeOf(since).toJSON());
+    expect(back.restored).toBe(0);
+    expect(takenBack(quoted.doc, [joined.changes, quoted.changes])).toEqual(markdownOf(doc));
   });
 });
