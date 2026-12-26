@@ -5,16 +5,25 @@ import {
   docYjsFragmentName,
   readProseMirrorDocFromYDoc,
 } from "../src/index.ts";
-import { type StudioDocState, takeBackStudioDocChanges } from "../src/studioDocAgents.ts";
 import {
+  type StudioDocChanges,
+  type StudioDocOp,
+  type StudioDocState,
+  takeBackStudioDocChanges,
+} from "../src/studioDocAgents.ts";
+import {
+  allBlocks,
   applied,
   Dice,
   docOf,
+  edited,
   jsonById,
   nodeOf,
+  paragraph,
   randomBlocks,
   randomOps,
   runsOf,
+  text,
 } from "./studioDocFixtures.ts";
 
 const rounds = 60;
@@ -98,7 +107,7 @@ describe("Random docs and operations", { timeout: 20_000 }, () => {
   });
 });
 
-const textsOf = (ydoc: Y.Doc): Array<Y.XmlText> => {
+const textsOf = (within: Y.XmlFragment): Array<Y.XmlText> => {
   const texts: Array<Y.XmlText> = [];
   const visit = (parent: Y.XmlFragment | Y.XmlElement) => {
     for (const child of parent.toArray()) {
@@ -106,12 +115,12 @@ const textsOf = (ydoc: Y.Doc): Array<Y.XmlText> => {
       else if (child instanceof Y.XmlElement) visit(child);
     }
   };
-  visit(ydoc.getXmlFragment(docYjsFragmentName));
+  visit(within);
   return texts;
 };
 
 const plainText = (ydoc: Y.Doc) =>
-  textsOf(ydoc)
+  textsOf(ydoc.getXmlFragment(docYjsFragmentName))
     .map((each) =>
       runsOf(each)
         .map((run) => run.text)
@@ -125,16 +134,16 @@ const typeAway = (dice: Dice, ydoc: Y.Doc, name: string): ReadonlySet<string> =>
   const fragment = ydoc.getXmlFragment(docYjsFragmentName);
   for (let step = 0; step < 1 + dice.below(5); step += 1) {
     const word = `${name}${step}x`;
-    const texts = textsOf(ydoc);
+    const texts = textsOf(fragment);
     const chance = dice.next();
     if (chance < 0.7 && texts.length > 0) {
       const into = dice.pick(texts);
       into.insert(dice.below(into.length + 1), word);
       typed.add(word);
     } else if (chance < 0.85) {
-      const paragraph = new Y.XmlElement("paragraph");
-      paragraph.insert(0, [new Y.XmlText(word)]);
-      fragment.insert(dice.below(fragment.length + 1), [paragraph]);
+      const added = new Y.XmlElement("paragraph");
+      added.insert(0, [new Y.XmlText(word)]);
+      fragment.insert(dice.below(fragment.length + 1), [added]);
       typed.add(word);
     } else if (fragment.length > 1) {
       fragment.delete(dice.below(fragment.length), 1);
@@ -172,5 +181,138 @@ describe("A person typing after an agent changed the doc", { timeout: 20_000 }, 
       open.destroy();
     }
     expect(kept).toBeGreaterThan(5);
+  });
+});
+
+const people = "the launch budget plan team is still open for may in june small to ideas and".split(
+  " ",
+);
+/** The sentences of a doc written with few words, so that each word and most pairs stand in many. */
+const sentenceOf = (dice: Dice) => `${dice.list(4, 7, () => dice.pick(people)).join(" ")}.`;
+
+/** What an agent does with whole sentences: it splits, joins, swaps, moves, deletes and turns into headings. */
+const sentenceOps = (dice: Dice, doc: StudioDocState): Array<StudioDocOp> => {
+  const blocks = allBlocks(doc);
+  const ops: Array<StudioDocOp> = [];
+  for (let at = 0; at < blocks.length;) {
+    const run = blocks.slice(at, at + 1 + dice.below(3));
+    at += run.length;
+    const ids = run.map(({ id }) => id);
+    const texts = run.map(({ markdown }) =>
+      markdown.replace(/^#+ |^- /gm, "").replaceAll("\n", " "),
+    );
+    // An earlier call may have deleted all there was.
+    if (texts.every((each) => each === "")) continue;
+    const sentences = texts.join(" ").split(/(?<=\.) /);
+    const replace = (markdown: string) => ops.push({ op: "replace_blocks", blocks: ids, markdown });
+    switch (dice.below(9)) {
+      case 0:
+        replace(sentences.join("\n\n"));
+        break;
+      case 1:
+        replace(sentences.join(" "));
+        break;
+      case 2:
+        replace(`- ${sentences.join("\n- ")}`);
+        break;
+      case 3:
+        replace(sentences.toReversed().join("\n\n"));
+        break;
+      case 4:
+        replace(texts.map((each) => `## ${each}`).join("\n\n"));
+        break;
+      case 5:
+        ops.push({ op: "delete_blocks", blocks: ids });
+        break;
+      case 6:
+        ops.push({ op: "insert_blocks", after: ids[0]!, markdown: sentenceOf(dice) });
+        break;
+      case 7:
+        if (blocks.length > 1) {
+          ops.push({ op: "insert_blocks", after: null, markdown: `![](zeke:${ids[0]})` });
+        }
+        break;
+      default:
+    }
+  }
+  return ops;
+};
+
+const blockTextsOf = (doc: StudioDocState): ReadonlyArray<string> => {
+  const texts: Array<string> = [];
+  nodeOf(doc).descendants((node) => {
+    if (node.isTextblock) texts.push(node.textContent);
+  });
+  return texts;
+};
+
+/** A doc of sentences, and what one to three calls of an agent made of it. */
+const story = (seed: number) => {
+  const dice = new Dice(seed);
+  const texts = dice.list(3, 7, () => dice.list(1, 3, () => sentenceOf(dice)).join(" "));
+  const doc = docOf(texts.map((each) => paragraph(text(each))));
+  let now = doc;
+  const calls: Array<StudioDocChanges> = [];
+  for (let call = 0; call < 1 + dice.below(3); call += 1) {
+    const ops = sentenceOps(dice, now);
+    if (ops.length === 0) continue;
+    const answer = applied(now, ...ops);
+    calls.push(answer.changes);
+    now = answer.doc;
+  }
+  return { dice, texts, now, calls };
+};
+
+describe("Taking back what an agent did with whole sentences", { timeout: 20_000 }, () => {
+  it("loses no sentence of the person's, whatever they edited or deleted since", () => {
+    let kept = 0;
+    for (let seed = 0; seed < rounds * 5; seed += 1) {
+      const { dice, texts, now, calls } = story(seed);
+      const since = edited(now, (fragment) => {
+        for (let step = 0; step < 1 + dice.below(3); step += 1) {
+          const at = dice.below(fragment.length);
+          if (fragment.length > 1 && dice.chance(0.25)) {
+            fragment.delete(at, 1);
+            continue;
+          }
+          const block = fragment.get(at);
+          const own = block instanceof Y.XmlElement ? textsOf(block) : [];
+          const into = own.length === 0 ? undefined : dice.pick(own);
+          into?.insert(
+            dice.chance(0.5) ? 0 : into.length,
+            dice.pick([" Or later.", " My words. "]),
+          );
+        }
+      });
+      const sentences = texts.flatMap((each) => each.split(/(?<=\.) /));
+      const before = blockTextsOf(since);
+      const back = takeBackStudioDocChanges(since, calls);
+      const after = blockTextsOf(back.doc);
+      const lost = sentences.filter(
+        (sentence) =>
+          before.some((each) => each.includes(sentence)) &&
+          !after.some((each) => each.includes(sentence)),
+      );
+      expect({ seed, lost }).toEqual({ seed, lost: [] });
+      kept += back.kept.length;
+    }
+    expect(kept).toBeGreaterThan(rounds);
+  });
+
+  it("puts every block back in its order around what the person added", () => {
+    for (let seed = 0; seed < rounds * 5; seed += 1) {
+      const { dice, texts, now, calls } = story(seed);
+      const since = edited(now, (fragment) => {
+        for (let step = 0; step < dice.below(4); step += 1) {
+          const added = new Y.XmlElement("paragraph");
+          added.insert(0, [new Y.XmlText("Mine")]);
+          fragment.insert(dice.below(fragment.length + 1), [added]);
+        }
+      });
+      const back = takeBackStudioDocChanges(since, calls);
+      expect(back.kept).toEqual([]);
+      const left = blockTextsOf(back.doc).filter((each) => each !== "Mine");
+      expect({ seed, left }).toEqual({ seed, left: texts });
+    }
   });
 });

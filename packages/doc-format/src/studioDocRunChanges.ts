@@ -91,12 +91,40 @@ const blockIdsIn = (node: ProseMirrorNode, into: Set<string>) => {
 
 const nodeOf = (json: unknown) => agentDocSchema().nodeFromJSON(json);
 
-const wordsIn = (nodes: ReadonlyArray<ProseMirrorNode>): Set<string> =>
-  new Set(
-    nodes.flatMap(
-      (node) => node.textBetween(0, node.content.size, " ", " ").match(/[\p{L}\p{N}]+/gu) ?? [],
-    ),
+/** How many words in a row are taken for something somebody wrote, not for words that any text has. */
+const phraseLength = 3;
+
+/** The words of each sentence in `nodes`. */
+const sentencesIn = (nodes: ReadonlyArray<ProseMirrorNode>): ReadonlyArray<ReadonlyArray<string>> =>
+  nodes.flatMap((node) =>
+    node.isTextblock
+      ? node
+          .textBetween(0, node.content.size, " ", " ")
+          .toLowerCase()
+          .split(/[.!?。！？]+(?=\s|$)/)
+          .map((sentence) => sentence.match(/[\p{L}\p{N}]+/gu) ?? [])
+      : sentencesIn(childrenOf(node)),
   );
+
+/** The runs of words in `nodes` as long as `lengths` says for a sentence of so many words. */
+const runsIn = (
+  nodes: ReadonlyArray<ProseMirrorNode>,
+  lengths: (count: number) => ReadonlyArray<number>,
+): Set<string> => {
+  const runs = new Set<string>();
+  for (const words of sentencesIn(nodes)) {
+    for (const length of words.length === 0 ? [] : lengths(words.length)) {
+      for (let at = 0; at + length <= words.length; at += 1) {
+        runs.add(words.slice(at, at + length).join(" "));
+      }
+    }
+  }
+  return runs;
+};
+/** What must not go: each word, and each phrase, or all of a sentence too short for one. */
+const phrases = (count: number) => [1, Math.min(count, phraseLength)];
+/** Where such a phrase can be found again. */
+const allRuns = () => Array.from({ length: phraseLength }, (_, at) => at + 1);
 
 /** `node` with a new id for each block whose id another block has by now. */
 const withFreeIds = (node: ProseMirrorNode, taken: ReadonlySet<string>): ProseMirrorNode => {
@@ -172,26 +200,30 @@ export const takeBackStudioDocChanges = (
     };
 
     /**
-     * The agent may have moved words from one block to another. Where the
-     * first stays as it is, the other must stay too if it alone still has them.
+     * The agent may have moved a sentence, or a word, from one block to
+     * another. Where the first stays as it is, the other must stay too if it
+     * alone still has that. A block may have stayed in a later call.
      */
     const keepOnlyCopies = (
       blocks: ReadonlyArray<StudioDocBlockChange>,
       going: Set<StudioDocBlockChange>,
     ) => {
+      const beforeOf = (changes: ReadonlyArray<StudioDocBlockChange>) =>
+        changes.flatMap((change) => ("before" in change ? [nodeOf(change.before)] : []));
       for (let isSettled = false; !isSettled;) {
-        const staying = blocks.filter((change) => "before" in change && !going.has(change));
+        const staying = beforeOf([...kept, ...blocks.filter((change) => !going.has(change))]);
         if (staying.length === 0) return;
-        const wordsBefore = (changes: Iterable<StudioDocBlockChange>) =>
-          wordsIn([...changes].flatMap((each) => ("before" in each ? [nodeOf(each.before)] : [])));
         const written = [...going].flatMap((change) => ("id" in change ? [change] : []));
         const ids = new Set(written.map(({ id }) => idNow(id)));
-        const moved = wordsBefore(staying);
-        const elsewhere = wordsIn(rows.flatMap(({ id, node }) => (ids.has(id) ? [] : [node])));
-        for (const word of [...elsewhere, ...wordsBefore(going)]) moved.delete(word);
-        const only = written.filter(({ after }) =>
-          [...wordsIn([nodeOf(after)])].some((word) => moved.has(word)),
+        const left = runsIn(
+          [...rows.flatMap(({ id, node }) => (ids.has(id) ? [] : [node])), ...beforeOf([...going])],
+          allRuns,
         );
+        const moved = [...runsIn(staying, phrases)].filter((phrase) => !left.has(phrase));
+        const only = written.filter(({ after }) => {
+          const runs = runsIn([nodeOf(after)], allRuns);
+          return moved.some((phrase) => runs.has(phrase));
+        });
         for (const change of only) going.delete(change);
         isSettled = only.length === 0;
       }
@@ -224,7 +256,8 @@ export const takeBackStudioDocChanges = (
         ]);
         const id = elementId(element!);
         rows[at] = { id, node: before };
-        if (id !== change.wasId) renamed.set(change.wasId, id);
+        // What stood beside it knows it by the id the agent's change gave it.
+        for (const known of [row.id, change.wasId]) if (known !== id) renamed.set(known, id);
       }
       const leaving = new Set(
         back.flatMap((change) => (change.kind === "added" ? [idNow(change.id)] : [])),

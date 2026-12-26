@@ -23,6 +23,9 @@ import {
 
 const idsOf = (doc: StudioDocState) => allBlocks(doc).map(({ id }) => id);
 
+const takenBack = (now: StudioDocState, calls: ReadonlyArray<StudioDocChanges>) =>
+  markdownOf(takeBackStudioDocChanges(now, calls).doc);
+
 describe("Taking back what an agent changed", () => {
   it("puts back only the blocks nobody edited since, and tells which it left", () => {
     const doc = docOf([words("one"), words("two"), words("three"), words("four")]);
@@ -135,6 +138,55 @@ describe("Taking back what an agent changed", () => {
       for (const word of ["my", "unusual"]) expect(back).toContain(word);
     }
     expect(markdownOf(takeBackStudioDocChanges(after, [changes]).doc)).toEqual(["unusual", "two"]);
+  });
+
+  it("keeps the half of a sentence the agent moved, though each of its words is elsewhere too", () => {
+    const doc = docOf([
+      words("The launch is in May. The budget is still open."),
+      words("The budget for May is small."),
+      words("The launch team is still open to ideas."),
+    ]);
+    const { doc: after, changes } = applied(doc, {
+      op: "replace_blocks",
+      blocks: [idsOf(doc)[0]],
+      markdown: "The launch is in May.\n\nThe budget is still open.",
+    });
+    const since = edited(after, (fragment) => {
+      const half = textAt(fragment, 0);
+      half.insert(half.length, " Or June.");
+    });
+    const back = takeBackStudioDocChanges(since, [changes]);
+    expect(markdownOf(back.doc).slice(0, 2)).toEqual([
+      "The launch is in May. Or June.",
+      "The budget is still open.",
+    ]);
+    expect(back.kept.map(({ kind }) => kind).toSorted()).toEqual(["added", "changed"]);
+  });
+
+  it("puts a deleted block back between neighbours that were another kind meanwhile", () => {
+    const doc = docOf(["Goals", "Old note", "Scope", "Last"].map(words));
+    const [goals, note, scope] = idsOf(doc);
+    const ops = [
+      { op: "replace_blocks", blocks: [goals], markdown: "## Goals" },
+      { op: "delete_blocks", blocks: [note] },
+      { op: "replace_blocks", blocks: [scope], markdown: "## Scope" },
+    ];
+    const once = applied(doc, ...ops);
+    expect(takenBack(once.doc, [once.changes])).toEqual(["Goals", "Old note", "Scope", "Last"]);
+    // One neighbour is enough, and it may have changed in a call of its own.
+    const first = applied(doc, ops[0], ops[2]);
+    const second = applied(first.doc, { op: "delete_blocks", blocks: [note] });
+    const third = applied(second.doc, {
+      op: "replace_blocks",
+      blocks: [idsOf(second.doc)[0]],
+      markdown: "- Goals",
+    });
+    const gone = edited(third.doc, (fragment) => fragment.delete(1, 1));
+    expect(takenBack(gone, [first.changes, second.changes, third.changes])).toEqual([
+      "Goals",
+      "Old note",
+      "Last",
+    ]);
   });
 
   it("never loses a picture that went from one block to another, one of them edited since", () => {
