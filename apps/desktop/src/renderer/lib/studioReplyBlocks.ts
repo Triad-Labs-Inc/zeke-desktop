@@ -94,7 +94,7 @@ const finishedLineOf = (block: MarkdownBlock, ended: number, isAtRest: boolean):
     case "heading":
       return startLine;
     default:
-      // Only an empty line ends it.
+      // Only an empty line ends it: also after a pause, another row could move a table's columns.
       return endLine < ended ? endLine : startLine;
   }
 };
@@ -115,13 +115,7 @@ export const studioReplyParts = (text: string, isAtRest = false): StudioReplyPar
   if (last === undefined) {
     return { blocksEnd: 0, sentencesEnd: 0, coming: "start" };
   }
-  // Its last row has its last cell, so only another row can follow.
-  const isWholeTable =
-    last.kind === "table" &&
-    isAtRest &&
-    text.trimEnd().endsWith("|") &&
-    Boolean(last.rows.at(-1)?.at(-1));
-  let line = isWholeTable ? last.endLine : finishedLineOf(last, ended, isAtRest);
+  let line = finishedLineOf(last, ended, isAtRest);
   const isOpen = line < last.endLine;
 
   // What the line that is being written can still make of the ones before it:

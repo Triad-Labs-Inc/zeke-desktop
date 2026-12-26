@@ -87,8 +87,8 @@ describe("what of a reply is finished", () => {
     ["- One item.", true],
     ["Here is the plan:", true],
     ["```\na\n```", true],
-    ["| a | b |\n| --- | --- |\n| 1 | 2 |", true],
-    // An address may come yet, a word may go on, and a name may head a table.
+    // An address may come yet, a word may go on, a table may get a row, a name may head one.
+    ["| a | b |\n| --- | --- |\n| 1 | 2 |", false],
     ["See [the notes.]", false],
     ["I will write the pa", false],
     ["Name | Value.", false],
