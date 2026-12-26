@@ -4,12 +4,13 @@ import { type SpacePickPerson, spaceMemberCandidates } from "../lib/spaces.ts";
 import { useComboboxActive } from "../lib/useComboboxActive.ts";
 import { cn } from "../lib/utils.ts";
 import { InitialAvatar } from "./person-avatar.tsx";
+import { Button } from "./ui/button.tsx";
 
 const personKey = (person: SpacePickPerson) => person.userId;
 
 /**
  * The chips of the people picked, then the field that finds more; its list
- * opens under it. Create a Space and a Space's Members (A5) share it.
+ * opens under it. New Space and a Space's Members (A5) share it.
  */
 export function MemberPicker({
   inputId,
@@ -113,6 +114,18 @@ export function MemberPicker({
           ))}
         </ul>
       ) : null}
+    </div>
+  );
+}
+
+/** Why the picker finds nobody: the people who can be added could not be read. */
+export function PeopleNotLoaded({ onTryAgain }: { onTryAgain: () => void }) {
+  return (
+    <div role="alert" className="flex flex-wrap items-center gap-x-2 text-detail">
+      <p className="text-muted-foreground">Zeke could not load the people you can add.</p>
+      <Button type="button" variant="link" size="inline" onClick={onTryAgain}>
+        Try again
+      </Button>
     </div>
   );
 }

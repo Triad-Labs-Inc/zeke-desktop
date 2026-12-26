@@ -1,5 +1,5 @@
 import type { WorkspaceRole } from "@zeke/shared";
-import { ChevronRightIcon, EllipsisIcon } from "lucide-react";
+import { EllipsisIcon, FolderIcon, FolderOpenIcon, UsersIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import type { DocEncoded, DocFolderEncoded } from "../../docsIpc.ts";
 import { docMenuOf, docTitleOf, spaceIdOf } from "../lib/docsSidebar.ts";
@@ -23,13 +23,14 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "./ui/dropdown-menu.tsx";
+import { UnsentMark } from "./unsent-mark.tsx";
 
 /**
- * The rows of the Docs sidebar, from the "Docs workspace" boards: 30 high
- * with 1 between them, 14 on 20, a 12 chevron and a 15 icon 6
- * apart. A doc row starts 26 in, so its icon lines up under a folder's or
- * a channel's. The board's greys map onto the sidebar's tokens; the open
- * doc takes the sidebar's selection colour, as a channel does in Home.
+ * The rows of the Spaces sidebar (board 14): 30 high with 1 between them,
+ * 14 on 20. Under a Space, a doc's or a folder's icon starts 28 in; a doc in
+ * a folder 21 further, under the folder's name. The board's greys map onto
+ * the sidebar's tokens; the open doc takes the sidebar's selection colour,
+ * as a channel does in Home.
  */
 const docRowClass = cn(
   "flex h-[30px] w-full min-w-0 items-center gap-1.5 rounded-sm pr-2 text-left text-sm font-normal text-sidebar-foreground",
@@ -39,8 +40,14 @@ const docRowClass = cn(
   "[&_svg]:shrink-0 [&_svg]:text-muted-foreground aria-[current=page]:[&_svg]:text-sidebar-foreground",
 );
 
+/** A row's icon under a Space, and one level further in a folder. */
+const rowIndentClass = { space: "pl-7", folder: "pl-[49px]" } as const;
+
+/** How deep a row sits: right under its Space, or in one of its folders. */
+export type RowIndent = keyof typeof rowIndentClass;
+
 /** The row's ⋯, shown on hover or focus, over the row's right end. */
-const rowMenuButtonClass = cn(
+export const rowMenuButtonClass = cn(
   "absolute top-1/2 right-1 -translate-y-1/2 text-muted-foreground",
   "opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100 aria-expanded:opacity-100",
 );
@@ -94,8 +101,8 @@ export function RowMenu({
 
 /**
  * A doc's actions, in its row's menu and the page bar's: Rename, Move to
- * folder (a Private doc: its owner's folders, and out of its own), Move
- * to a Space and Make private (its owner, boards A6a and A6b), and
+ * folder (a Personal doc: its owner's folders, and out of its own), Move
+ * to a Space and Move to Personal (its owner, boards A6a and A6b), and
  * Delete, each only for who may. The page bar's adds Version history,
  * for who may edit the doc. A doc in a Space whose members are not held
  * yet reads them, for the Space's delete rule.
@@ -173,10 +180,10 @@ export function DocMenuItems({
 
 /**
  * Where a document lives and whether it stays, in any of its menus: Move
- * to a Space (or another), Make private, then `children` (the page bar's
+ * to a Space (or another), Move to Personal, then `children` (the page bar's
  * Version history), then Delete after a separator, each only for who may
- * (`docMenuOf`). With `separated`, a separator goes above Move and Make
- * private too. A document in a Space whose members are not held yet reads
+ * (`docMenuOf`). With `separated`, a separator goes above the moves
+ * too. A document in a Space whose members are not held yet reads
  * them, for the Space's delete rule.
  */
 export function DocLifecycleItems({
@@ -217,7 +224,7 @@ export function DocLifecycleItems({
       ) : null}
       {canMakePrivate ? (
         <DropdownMenuItem onSelect={() => then(() => ask({ kind: "make-private", docId: doc.id }))}>
-          Make private
+          Move to Personal
         </DropdownMenuItem>
       ) : null}
       {children}
@@ -258,23 +265,30 @@ export const hasDocActions = (
 };
 
 /**
- * One doc: opens it. A quiet dot says edits made here have not reached
- * the server yet; a Space doc people have open says how many, as its
- * Space's home does (A2). `menu` is its ⋯, if it has any action.
+ * One doc: opens it. At its end, a people mark says the person shared it
+ * from Personal (board 18), and a quiet dot that edits made here have not
+ * reached the server yet; the ⋯ takes their place on hover. A Space doc
+ * people have open says how many, as its Space's home does (A2). `menu` is
+ * its ⋯, if it has any action.
  */
 export function DocRow({
   doc,
   current,
   unsent,
+  shared = false,
   hereNow = 0,
+  indent = "space",
   onOpen,
   menu,
 }: {
   doc: DocEncoded;
   current: boolean;
   unsent: boolean;
+  /** The person shared it from Personal. */
+  shared?: boolean;
   /** How many people have it open now ("here now"). */
   hereNow?: number;
+  indent?: RowIndent;
   onOpen: () => void;
   menu: ReactNode;
 }) {
@@ -285,7 +299,7 @@ export function DocRow({
         type="button"
         aria-current={current ? "page" : undefined}
         onClick={onOpen}
-        className={cn(docRowClass, "pl-[26px]", menu !== null && "pr-8")}
+        className={cn(docRowClass, rowIndentClass[indent], menu !== null && "pr-8")}
       >
         <KindIcon
           kind={kind}
@@ -295,19 +309,23 @@ export function DocRow({
         />
         <span className="min-w-0 flex-1 truncate">{docTitleOf(doc.title)}</span>
         <HereNowBadge count={hereNow} size="sidebar" />
-        {unsent ? (
-          <>
-            <span
-              aria-hidden="true"
-              data-unsent-dot=""
-              title="Not synced yet"
-              className={cn(
-                "size-1.5 shrink-0 rounded-full bg-muted-foreground",
-                menu !== null && "group-focus-within/row:opacity-0 group-hover/row:opacity-0",
-              )}
-            />
-            <span className="sr-only">, not synced yet</span>
-          </>
+        {shared || unsent ? (
+          <span
+            className={cn(
+              "flex shrink-0 items-center gap-1.5",
+              // Over the room kept for the ⋯, which takes its place.
+              menu !== null &&
+                "-mr-6 group-focus-within/row:opacity-0 group-hover/row:opacity-0 group-has-aria-expanded/row:opacity-0",
+            )}
+          >
+            {shared ? (
+              <>
+                <UsersIcon aria-hidden="true" strokeWidth={2} className="size-[13px]" />
+                <span className="sr-only">, shared</span>
+              </>
+            ) : null}
+            {unsent ? <UnsentMark /> : null}
+          </span>
         ) : null}
       </button>
       {menu}
@@ -315,35 +333,26 @@ export function DocRow({
   );
 }
 
-/**
- * A group that opens and closes: a folder, or a channel's docs. Its row is
- * the chevron, the icon and the name; `menu` sits at its right end.
- */
-export function GroupRow({
-  icon,
+/** One of the person's folders in Personal: its row opens and closes it. */
+export function FolderRow({
   name,
   open,
   onOpenChange,
   menu,
   children,
 }: {
-  icon: ReactNode;
   name: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  menu?: ReactNode;
+  menu: ReactNode;
   children: ReactNode;
 }) {
+  const Icon = open ? FolderOpenIcon : FolderIcon;
   return (
     <Collapsible render={<li />} open={open} onOpenChange={onOpenChange} className="gap-0">
       <div className="group/row relative">
-        <CollapsibleTrigger className={cn(docRowClass, "pl-2", menu !== undefined && "pr-8")}>
-          <ChevronRightIcon
-            aria-hidden="true"
-            strokeWidth={2.6}
-            className={cn("size-3 transition-transform", open && "rotate-90")}
-          />
-          {icon}
+        <CollapsibleTrigger className={cn(docRowClass, rowIndentClass.space, "pr-8")}>
+          <Icon aria-hidden="true" className="size-[15px]" strokeWidth={1.9} />
           <span className="min-w-0 flex-1 truncate">{name}</span>
         </CollapsibleTrigger>
         {menu}
@@ -354,7 +363,15 @@ export function GroupRow({
 }
 
 /** The quiet "N more" under a long list, 28 high, that shows the rest. */
-export function MoreRow({ count, onShow }: { count: number; onShow: () => void }) {
+export function MoreRow({
+  count,
+  indent = "space",
+  onShow,
+}: {
+  count: number;
+  indent?: RowIndent;
+  onShow: () => void;
+}) {
   if (count === 0) {
     return null;
   }
@@ -364,7 +381,8 @@ export function MoreRow({ count, onShow }: { count: number; onShow: () => void }
         type="button"
         onClick={onShow}
         className={cn(
-          "flex h-7 w-full items-center rounded-sm pr-2 pl-[26px] text-left text-detail text-muted-foreground",
+          "flex h-7 w-full items-center rounded-sm pr-2 text-left text-detail text-muted-foreground",
+          rowIndentClass[indent],
           "hover:bg-accent hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
         )}
       >

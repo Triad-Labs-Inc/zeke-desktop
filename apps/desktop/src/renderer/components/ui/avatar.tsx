@@ -17,6 +17,8 @@ const avatarVariants = cva(
   {
     variants: {
       size: {
+        // Personal's home, in place of a Space's tile.
+        home: "size-[52px] text-xl",
         // A Slack profile card's picture.
         profile: "size-11 text-[17px]",
         // The person's own row in Settings › Slack.
@@ -36,7 +38,7 @@ const avatarVariants = cva(
         quote: "size-6 text-[11px]",
         // The channel header's people.
         xs: "size-5 text-[10px]",
-        // A direct message in the sidebar.
+        // A direct message, and Personal, in the sidebar.
         "2xs": "size-[18px] text-[10px]",
         // One of the two stacked circles of a group direct message in the sidebar.
         stack: "size-3 text-[7px]",

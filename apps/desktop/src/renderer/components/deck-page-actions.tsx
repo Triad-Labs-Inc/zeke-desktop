@@ -151,7 +151,7 @@ export type DeckCommentsButtonState = CommentsButtonState;
  * The deck's own ⋯ items, after Download (the editor's): Take a private
  * copy to Studio, once it is open and readable (`onPrivateCopy`); then,
  * as the person may (`docMenuOf`, the doc menus' rules), Move to another
- * Space (or to a Space), Make private, and Delete (its owner, or its
+ * Space (or to a Space), Move to Personal, and Delete (its owner, or its
  * Space's creator).
  */
 export function DeckMenuItems({

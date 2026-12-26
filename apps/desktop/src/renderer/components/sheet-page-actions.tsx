@@ -32,7 +32,7 @@ import { DropdownMenuItem, DropdownMenuSeparator } from "./ui/dropdown-menu.tsx"
  * - The ⋯: Download (Excel, CSV) for everyone who can open it; Take a private
  *   copy to Studio, once it is open and readable (`onPrivateCopy`); then,
  *   as the person may (`docMenuOf`), Move to another Space (or to a
- *   Space), Make private, and Delete sheet.
+ *   Space), Move to Personal, and Delete sheet.
  */
 export function SheetHeaderActions({
   entry,

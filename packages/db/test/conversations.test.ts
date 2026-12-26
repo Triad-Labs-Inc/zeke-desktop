@@ -490,7 +490,9 @@ describe("the guest rule", () => {
             [team.owner, team.admin, team.member].toSorted(),
           );
           const first = (yield* listConversationCandidates(yield* team.memberOf(team.guest)))[0];
+          assert.isTrue(first?.canShareWith);
           assert.deepStrictEqual(Object.keys(first ?? {}).toSorted(), [
+            "canShareWith",
             "email",
             "image",
             "name",
@@ -669,6 +671,19 @@ describe("an existing conversation", () => {
             team.member,
           ]);
           assert.deepStrictEqual([reopened.conversation.id, reopened.created], [group, false]);
+          // Reaching them this way shares nothing with them: no channel is left in common.
+          for (const [asker, person, canShareWith] of [
+            [team.guest, team.owner, false],
+            [team.guest, team.member, false],
+            [team.member, team.guest, false],
+            [team.owner, team.guest, true],
+          ] as const) {
+            const found = yield* listConversationCandidates(yield* team.memberOf(asker));
+            assert.strictEqual(
+              found.find((candidate) => candidate.userId === person)?.canShareWith,
+              canShareWith,
+            );
+          }
           // Nobody else gains the guest.
           assert.notInclude(yield* candidatesOf(team.admin), team.guest);
           assert.notInclude(yield* candidatesOf(team.otherMember), team.guest);

@@ -97,7 +97,7 @@ export function DocsSidebarToggle() {
     <button
       ref={overlay.toggleRef}
       type="button"
-      aria-label={overlay.open ? "Hide Docs sidebar" : "Show Docs sidebar"}
+      aria-label={overlay.open ? "Hide Spaces sidebar" : "Show Spaces sidebar"}
       aria-expanded={overlay.open}
       onClick={overlay.toggle}
       className="flex size-7 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"

@@ -127,7 +127,7 @@ const launch = (
 
 const spacesList = () => within(docsNav()).getByRole("list", { name: "Spaces" });
 const openSpace = async (user: ReturnType<typeof userEvent.setup>, name: string) => {
-  await user.click(within(spacesList()).getByRole("button", { name }));
+  await user.click(within(spacesList()).getByRole("button", { name: new RegExp(`^${name}`) }));
   return screen.findByRole("main", { name });
 };
 const cell = (ref: string) => {
@@ -211,7 +211,7 @@ describe("Opening a document by its kind", () => {
     const user = userEvent.setup();
     const nav = await openDocsPlace(user);
     // The sidebar (A1): its Space's row.
-    await user.click(within(spacesList()).getByRole("button", { name: "Q1 planning" }));
+    await user.click(within(spacesList()).getByRole("button", { name: /^Q1 planning/ }));
     await user.click(within(nav).getByRole("button", { name: "FY27 revenue model" }));
     await sheetOpen("FY27 revenue model");
 
@@ -313,7 +313,7 @@ describe("The Docs sidebar's top rows (A1 to A3)", () => {
     const buttons = within(nav)
       .getAllByRole("button")
       .map((button) => button.textContent);
-    expect(buttons.slice(0, 2)).toEqual(["Search docs", "Recents"]);
+    expect(buttons.slice(0, 3)).toEqual(["Search docs", "Recents", "Shared with me"]);
     await user.click(within(nav).getByRole("button", { name: "Recents" }));
     const recents = await screen.findByRole("menu", { name: "Recents" });
     expect(within(recents).getByRole("menuitem").textContent).toBe("Documents you open show here.");

@@ -46,7 +46,7 @@ off, or turn public links off for the whole workspace.
   private channel gets its name only, never its people or their count; anyone else outside it, a
   workspace owner or admin included, gets no entry for that channel at all.
 - Only the owner changes the access list or the folder. Removing the last entry (or every entry at
-  once, "Move to Private") makes the doc Private again.
+  once, "Stop sharing") makes the doc Private again.
 - A new entry posts a doc card (`doc-shared` message) in the channel, or in the owner's one-to-one
   with the person. The card grants nothing: opening it still goes through `findDocAccess`. It
   rides on the wire as the optional `Message.docShared` key with a plain fallback `text`, never as
@@ -61,7 +61,7 @@ off, or turn public links off for the whole workspace.
 - A **public link** (`doc_public_links`) lets anyone with its address read the doc's latest text at
   `/p/<token>`, signed in or not. Owners and editors turn it on and off, and workspace owners and
   admins can turn it off from Settings without having the doc; each time it is turned on it gets a
-  new random token, so a link turned off never works again. "Move to Private" and deleting the doc
+  new random token, so a link turned off never works again. "Stop sharing" and deleting the doc
   remove it. Workspace owners and admins can turn public links off for the whole workspace: that
   deletes every link in the same write, so every address answers 404 at once, and none comes back
   when links are allowed again. The page is served before any session check, shows only the title, the text
@@ -103,7 +103,7 @@ trusted.
   a guest whose access ended. It never deletes: an expired guest keeps their row and role so an admin
   can extend them.
 - Only a document's owner moves it into a Space, or between Spaces, and only into one where they
-  edit. "Make private" takes it out of its Space.
+  edit. "Move to Personal" takes it out of its Space.
 - **Folders in a Space** (`space_folders`) are the Space's, one level: anyone who can edit in it
   makes, renames and deletes them and puts any of its documents in one, whoever owns it. A folder
   grants nothing. The composite foreign key keeps a document in a folder of its own Space, and the
@@ -148,7 +148,7 @@ trusted.
   live before a desktop or mobile build that asks for a new one. Without it —
   older desktop and mobile builds — lists, search, open-by-id (every doc route), and the doc room's
   connect answer prose docs only, and any other kind is the same not-found as a doc they cannot see.
-  A prose doc in a Space lists as shared there, and its "Make private" works as before. The Inbox's
+  A prose doc in a Space lists as shared there, and its "Move to Personal" works as before. The Inbox's
   doc comments and doc pushes follow the same rule: the Inbox reads `?kinds=` per request, and a
   phone's kinds are stored when it registers (`push_devices.doc_kinds`), so an older mobile build
   is never pushed a deck or workbook event.

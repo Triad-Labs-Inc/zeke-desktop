@@ -2,7 +2,7 @@ import { type KeyboardEvent, useState } from "react";
 
 /**
  * The active row of a search field's list (`role="combobox"` over a
- * `listbox`), as Share (`doc-share-menu.tsx`) and Create a Space
+ * `listbox`), as Share (`doc-share-menu.tsx`) and New Space
  * (`create-space-dialog.tsx`) pick from one: the first row until the
  * person moves; the arrow keys move round the rows, Enter picks the
  * active one while the list is open, and Escape clears the words before

@@ -1,18 +1,18 @@
 import { useStoredPreferences } from "./storedPreferences.ts";
 
 /**
- * Which folders and channel groups of the Docs sidebar the person closed,
- * in one workspace of one account, kept in the window's own `localStorage`
- * (`storedPreferences.ts`). Everything starts open.
+ * Whether the person closed Personal in the Spaces sidebar, and which of
+ * its folders, in one workspace of one account, kept in the window's own
+ * `localStorage` (`storedPreferences.ts`). Everything here starts open.
  */
 export interface DocsSidebarPreferences {
   readonly closedFolders: ReadonlyArray<string>;
-  readonly closedChannels: ReadonlyArray<string>;
+  readonly personalClosed: boolean;
 }
 
 const defaultDocsSidebarPreferences: DocsSidebarPreferences = {
   closedFolders: [],
-  closedChannels: [],
+  personalClosed: false,
 };
 
 export const docsSidebarStorageKey = (accountId: string, workspaceId: string) =>
@@ -39,7 +39,7 @@ export function parseDocsSidebarPreferences(raw: string | null): DocsSidebarPref
   }
   return {
     closedFolders: stringsOf("closedFolders" in parsed ? parsed.closedFolders : undefined),
-    closedChannels: stringsOf("closedChannels" in parsed ? parsed.closedChannels : undefined),
+    personalClosed: "personalClosed" in parsed && parsed.personalClosed === true,
   };
 }
 
@@ -49,12 +49,12 @@ const withClosed = (list: ReadonlyArray<string>, id: string, closed: boolean) =>
 
 interface DocsSidebarOpenState {
   readonly isFolderOpen: (folderId: string) => boolean;
-  readonly isChannelOpen: (channelId: string) => boolean;
   readonly setFolderOpen: (folderId: string, open: boolean) => void;
-  readonly setChannelOpen: (channelId: string, open: boolean) => void;
+  readonly personalOpen: boolean;
+  readonly setPersonalOpen: (open: boolean) => void;
 }
 
-/** The workspace's open folders and channel groups, saved at once as they change. */
+/** Whether Personal and each folder is open, saved at once as they change. */
 export function useDocsSidebarOpenState(
   accountId: string,
   workspaceId: string,
@@ -65,16 +65,12 @@ export function useDocsSidebarOpenState(
   );
   return {
     isFolderOpen: (folderId) => !preferences.closedFolders.includes(folderId),
-    isChannelOpen: (channelId) => !preferences.closedChannels.includes(channelId),
     setFolderOpen: (folderId, open) =>
       change({
         ...preferences,
         closedFolders: withClosed(preferences.closedFolders, folderId, !open),
       }),
-    setChannelOpen: (channelId, open) =>
-      change({
-        ...preferences,
-        closedChannels: withClosed(preferences.closedChannels, channelId, !open),
-      }),
+    personalOpen: !preferences.personalClosed,
+    setPersonalOpen: (open) => change({ ...preferences, personalClosed: !open }),
   };
 }

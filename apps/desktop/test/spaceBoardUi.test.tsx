@@ -215,7 +215,7 @@ const priya = { connectionId: "c-priya", userId: "u-priya", name: "Priya Raman" 
 const spaceHome = async (user: UserEvent) => {
   await openDocsPlace(user);
   const spaces = within(docsNav()).getByRole("list", { name: "Spaces" });
-  await user.click(within(spaces).getByRole("button", { name: "Q1 planning" }));
+  await user.click(within(spaces).getByRole("button", { name: /^Q1 planning/ }));
   return screen.findByRole("main", { name: "Q1 planning" });
 };
 
@@ -313,7 +313,7 @@ describe("A whiteboard's header", () => {
       "PDF.pdf",
       "Duplicate",
       "Take a private copy to Studio",
-      "Make private",
+      "Move to Personal",
       "Delete whiteboard",
     ]);
     await user.keyboard("{Escape}");
@@ -345,7 +345,7 @@ describe("A whiteboard's header", () => {
     await user.click(inSidebar(/Why new users leave/));
     const main = await screen.findByRole("main", { name: "Why new users leave" });
     await canvasOf(main);
-    expect(main.querySelector("header")!.textContent).toContain("Private to you");
+    expect(main.querySelector("header")!.textContent).toContain("Personal");
     expect(within(main).queryByRole("button", { name: "Share" })).toBeNull();
     await user.click(within(main).getByRole("button", { name: "Move to a Space" }));
     expect(await screen.findByRole("dialog")).toBeTruthy();

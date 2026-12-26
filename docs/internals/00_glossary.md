@@ -11,7 +11,8 @@ Shared domain vocabulary used across the codebase, docs, and UI.
 - **notes space**: A person's conversation with only themselves. Every active member has one.
 - **room**: One Cloudflare Durable Object per workspace holding connected members' WebSockets and short-lived presence/typing state.
 - **doc**: A collaborative document in a workspace with one owner — prose (`doc`), deck/Slides (`slides`), workbook/Sheets (`sheets`), or whiteboard (`whiteboard`). With no Space and no access list entries it is Private (only its owner, not even workspace owners or admins); prose docs outside a Space can also be shared per person or named channel as `view`, `comment`, or `edit`, or given a read-only public link.
-- **Space**: A shared collection of docs, decks, workbooks, and whiteboards in a workspace where each member's Space role (`view`, `comment`, `edit`) governs every document inside. Spaces are the only way to share anything but a prose doc.
+- **Space**: A shared collection of docs, decks, workbooks, and whiteboards in a workspace where each member's Space role (`view`, `comment`, `edit`) governs every document inside. It is just its creator's until they add people. Spaces are the only way to share anything but a prose doc.
+- **Personal**: How the desktop app shows a person's own docs outside any Space, the ones they shared one by one included: as the first Space in their list. It is not a `spaces` row, so it has no members, name, or role to change. **Private** describes who can open a doc, never where it is.
 - **doc room**: One Durable Object per doc (`DocRoom`) holding the doc's authoritative editing copy and its editors' WebSockets; separate from the workspace room.
 - **doc folder**: A person's own one-level folder for their own docs in one workspace, private to them.
 - **Space folder**: A one-level folder in a Space, shared by everyone in it and managed by its editors.

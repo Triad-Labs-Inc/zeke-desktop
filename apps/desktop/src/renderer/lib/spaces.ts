@@ -1,16 +1,18 @@
-import type { DocKind, DocRole } from "@zeke/shared";
+import type { DocKind, DocRole, WorkspaceRole } from "@zeke/shared";
 import { byNameThenId } from "@zeke/shared/docRules";
 import type { DocEncoded } from "../../docsIpc.ts";
 import { windowLocale } from "./days.ts";
 import { roleWords } from "./docShare.ts";
-import { docTitleOf } from "./docsSidebar.ts";
+import { docTitleOf, isSharedByYou } from "./docsSidebar.ts";
+import { firstNameOf } from "./roster.ts";
+import type { WorkspaceDocs } from "./useDocs.ts";
 import type { SpaceHomeEncoded, WorkspaceSpaces } from "./useSpaces.ts";
 
 /**
- * What the Spaces overview, a Space's home and the Spaces sidebar show,
- * plain and pure (boards A1 to A3): the role and kind words, what is
- * inside a Space, the home's tabs, sort and search, and when a document
- * was last edited.
+ * What the Spaces overview, the homes (a Space's, Personal's, Shared with
+ * me) and the Spaces sidebar show, plain and pure (boards A1 to A3): the
+ * role and kind words, what is inside a Space, the homes' tabs, sort and
+ * search, and when a document was last edited.
  */
 
 /** A doc's kind; one listed before kinds is a prose doc. */
@@ -78,6 +80,28 @@ export function spacesListViewOf(list: WorkspaceSpaces | undefined): {
   };
 }
 
+/**
+ * How the docs list stands, as {@link spacesListViewOf}. A list shown from
+ * this computer's cache, or whose latest load failed, may miss docs: only
+ * once `known` does an empty one say there is nothing.
+ */
+export function docsListViewOf(list: WorkspaceDocs | undefined): {
+  readonly loading: boolean;
+  readonly failed: boolean;
+  readonly known: boolean;
+} {
+  // A failed load keeps the list it had, and its status, with `error` beside it.
+  const failed = list !== undefined && (list.status === "error" || list.error !== null);
+  return {
+    loading:
+      list === undefined ||
+      list.status === "idle" ||
+      (list.status === "loading" && !list.fromCache),
+    failed,
+    known: list?.status === "loaded" && !list.fromCache && !failed,
+  };
+}
+
 /** A tab of a Space's home: everything, or one kind. */
 export type SpaceTab = "all" | DocKind;
 
@@ -94,31 +118,48 @@ export function tabCounts(docs: ReadonlyArray<Pick<DocEncoded, "kind">>): Record
   return { all: docs.length, ...kindCounts(docs) };
 }
 
-/** How the home orders its rows. */
-export type SpaceSort = "edited" | "name";
+/** The documents of a tab, in the list's order. */
+export const docsOfTab = (docs: ReadonlyArray<DocEncoded>, tab: SpaceTab) =>
+  tab === "all" ? docs : docs.filter((doc) => docKindOf(doc) === tab);
 
-export const spaceSorts: ReadonlyArray<{ readonly sort: SpaceSort; readonly label: string }> = [
-  { sort: "edited", label: "Last edited" },
-  { sort: "name", label: "Name" },
-];
+/** A tab of Personal's home: a Space's, or the docs the person shared from it. */
+export type PersonalTab = SpaceTab | "shared";
+
+/** Personal's tabs with their counts: Whiteboards only once there is one. */
+export function personalTabs(
+  docs: ReadonlyArray<DocEncoded>,
+): ReadonlyArray<{ readonly tab: PersonalTab; readonly label: string; readonly count: number }> {
+  const counts = tabCounts(docs);
+  return [
+    ...spaceTabs
+      .filter(({ tab }) => tab !== "whiteboard" || counts.whiteboard > 0)
+      .map((each) => ({ ...each, count: counts[each.tab] })),
+    { tab: "shared", label: "Shared by you", count: docs.filter(isSharedByYou).length },
+  ];
+}
+
+export const docsOfPersonalTab = (docs: ReadonlyArray<DocEncoded>, tab: PersonalTab) =>
+  tab === "shared" ? docs.filter(isSharedByYou) : docsOfTab(docs, tab);
+
+/** How a home orders its rows. */
+export type HomeSort = "edited" | "name";
 
 /** A doc as the Name sort orders it: by its title as people read it. */
 const named = (doc: DocEncoded) => ({ name: docTitleOf(doc.title), id: doc.id });
 
 /**
- * The rows a Space's home shows: the tab's kind, whose title holds
+ * The rows a home shows of its tab's `docs`: those whose title holds
  * `query` (any case), newest edit first or by name.
  */
-export function spaceHomeRows(
+export function homeRows(
   docs: ReadonlyArray<DocEncoded>,
-  options: { readonly tab: SpaceTab; readonly sort: SpaceSort; readonly query: string },
+  options: { readonly sort: HomeSort; readonly query: string },
 ): ReadonlyArray<DocEncoded> {
   const needle = options.query.trim().toLowerCase();
-  const kept = docs.filter(
-    (doc) =>
-      (options.tab === "all" || docKindOf(doc) === options.tab) &&
-      (needle === "" || docTitleOf(doc.title).toLowerCase().includes(needle)),
-  );
+  const kept =
+    needle === ""
+      ? docs
+      : docs.filter((doc) => docTitleOf(doc.title).toLowerCase().includes(needle));
   return options.sort === "name"
     ? kept.toSorted((a, b) => byNameThenId(named(a), named(b)))
     : kept.toSorted((a, b) => Date.parse(b.editedAt) - Date.parse(a.editedAt));
@@ -189,12 +230,33 @@ export function editedByName(doc: Pick<DocEncoded, "editedBy">, viewerId: string
 /** "6 members", "1 member". */
 export const memberCountLabel = (count: number) => `${count} ${count === 1 ? "member" : "members"}`;
 
-/** Someone the Create a Space picker can offer (as `SharePerson` in `docShare.ts`). */
+/** Someone the New Space picker can offer (as `SharePerson` in `docShare.ts`). */
 export interface SpacePickPerson {
   readonly userId: string;
   readonly name: string;
   readonly isYou: boolean;
   readonly accessEnded: boolean;
+}
+
+/**
+ * The people a Space's pickers offer. For a guest only those they share a
+ * channel with, as the server allows (`canShareDocWithPerson`): the people
+ * they may message, less those only an old conversation reaches (an older
+ * server doesn't say which), or nobody until those are known.
+ */
+export function peopleAddableToSpace<Person extends SpacePickPerson>(
+  people: ReadonlyArray<Person>,
+  role: WorkspaceRole,
+  messageable:
+    ReadonlyArray<{ readonly userId: string; readonly canShareWith?: boolean }> | undefined,
+): ReadonlyArray<Person> {
+  if (role !== "guest") {
+    return people;
+  }
+  const reachable = new Set(
+    messageable?.filter((person) => person.canShareWith !== false).map((person) => person.userId),
+  );
+  return people.filter((person) => reachable.has(person.userId));
 }
 
 /** How many people the picker lists at once. */
@@ -225,6 +287,35 @@ export function spaceMemberCandidates(
     )
     .toSorted((a, b) => byNameThenId({ ...a, id: a.userId }, { ...b, id: b.userId }))
     .slice(0, spacePickShown);
+}
+
+/**
+ * What adding the first other people to a Space that holds documents asks
+ * (board 15): "Priya will be able to open all 12 things in Side project."
+ * `documentCount` is `null` while nobody can say (`docsListViewOf`).
+ */
+export function firstPeopleQuestion(
+  names: ReadonlyArray<string>,
+  documentCount: number | null,
+  spaceName: string,
+): { readonly title: string; readonly description: string } {
+  const [first = "", second] = names;
+  const who =
+    names.length === 1
+      ? firstNameOf(first)
+      : names.length === 2 && second !== undefined
+        ? `${firstNameOf(first)} and ${firstNameOf(second)}`
+        : `These ${names.length} people`;
+  const what =
+    documentCount === null
+      ? "everything"
+      : documentCount === 1
+        ? "the 1 thing"
+        : `all ${documentCount} things`;
+  return {
+    title: `Add ${names.length === 1 ? first : `${names.length} people`} to ${spaceName}?`,
+    description: `${who} will be able to open ${what} in ${spaceName}. Until now it was only you.`,
+  };
 }
 
 /**

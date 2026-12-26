@@ -36,13 +36,14 @@ import { RadioGroup, RadioGroupItem } from "./ui/radio-group.tsx";
 
 /**
  * Moving a document into a Space or between Spaces (board A6a), and
- * making a Space document private (A6b): its owner only, from its ⋯.
+ * moving a Space document to Personal (A6b): its owner only, from its ⋯.
  * Each says by name who loses access before anything changes. Moving
- * replaces who can open it: from outside a Space, its channels and people
- * not in the chosen Space lose it and its public link stops working; from
+ * replaces who can open it: from Personal, the doc's own sharing ends, its
+ * channels and people not in the chosen Space lose it and its public link
+ * stops working; from
  * another Space, the old Space's members who are not in the new one. The
  * Spaces' members come from their homes, read here when not held yet.
- * Move and Make private wait until every list they need is read from the
+ * Both moves wait until every list they need is read from the
  * server (a cached list may be out of date): until then nobody can say who
  * loses access, and a list that fails to read says so instead.
  */
@@ -239,7 +240,11 @@ function MoveForm({
               Who can open it after the move
             </h3>
             {sourceId === null ? (
-              <IntoSpaceBox target={chosen} losses={intoSpace} />
+              <IntoSpaceBox
+                target={chosen}
+                shared={details !== null && (details.entries.length > 0 || details.hasPublicLink)}
+                losses={intoSpace}
+              />
             ) : (
               <BetweenSpacesBox source={source?.name ?? ""} target={chosen} lost={betweenSpaces} />
             )}
@@ -259,17 +264,26 @@ function MoveForm({
   );
 }
 
+/** Who can open a document in a Space whose one member is the person moving it there. */
+const onlyYouIn = (spaceName: string) => `Only you, until you add people to ${spaceName}.`;
+
 const boxText = "text-sm text-foreground/85";
 
 /** A document from outside a Space (A6a): who has it now and loses it, and the public link. */
 function IntoSpaceBox({
   target,
+  shared,
   losses,
 }: {
   target: { readonly name: string; readonly memberCount: number };
+  /** The doc is shared by itself now, which the move ends. */
+  shared: boolean;
   losses: Losses<ReadonlyArray<MoveLoss>>;
 }) {
-  const opening = `Only ${membersCount(target.memberCount)} of ${target.name}, each with their Space role.`;
+  const opening =
+    target.memberCount === 1
+      ? onlyYouIn(target.name)
+      : `Only ${membersCount(target.memberCount)} of ${target.name}, each with their Space role.`;
   if (losses.status === "checking") {
     return (
       <p role="status" className={boxText}>
@@ -285,12 +299,19 @@ function IntoSpaceBox({
       </>
     );
   }
-  if (losses.value.length === 0) {
+  if (!shared) {
     return <p className={boxText}>{opening}</p>;
+  }
+  if (losses.value.length === 0) {
+    return (
+      <p className={boxText}>
+        {opening} Its own sharing ends; everyone it is shared with is in the Space.
+      </p>
+    );
   }
   return (
     <>
-      <p className={boxText}>{opening} Its current sharing is replaced:</p>
+      <p className={boxText}>{opening} Its own sharing ends:</p>
       <ul aria-label="Who loses access" className="flex flex-col gap-1.5">
         {losses.value.map((loss) => (
           <LossRow key={lossKey(loss)} loss={loss} />
@@ -359,7 +380,10 @@ function BetweenSpacesBox({
   target: { readonly name: string; readonly memberCount: number };
   lost: Losses<ReadonlyArray<string>>;
 }) {
-  const gain = `The ${memberCountLabel(target.memberCount)} of ${target.name} gain access, each with their ${target.name} role.`;
+  const gain =
+    target.memberCount === 1
+      ? onlyYouIn(target.name)
+      : `The ${memberCountLabel(target.memberCount)} of ${target.name} gain access, each with their ${target.name} role.`;
   if (lost.status === "failed") {
     return (
       <>
@@ -397,7 +421,7 @@ function LossesFailed({ message }: { message: string }) {
   );
 }
 
-/** Make private (A6b): names each member of the Space, besides the owner, who loses access. */
+/** Move to Personal (A6b): names each member of the Space, besides the owner, who loses access. */
 function MakePrivateDialog({
   doc,
   docs,
@@ -421,12 +445,12 @@ function MakePrivateDialog({
         doc === null
           ? null
           : {
-              title: `Make “${docTitleOf(doc.title)}” private?`,
+              title: `Move “${docTitleOf(doc.title)}” to Personal?`,
               description: `You made this doc. It moves out of ${
                 space?.name ?? "its Space"
-              } into your Private docs, and only you will be able to open it.`,
+              } into Personal, and only you will be able to open it.`,
               body: <PrivateLosses lost={lost} />,
-              confirmLabel: "Make private",
+              confirmLabel: "Move to Personal",
               disabled: lost.status !== "known",
               onConfirm: () => docs.makeDocPrivate(doc.id),
             }

@@ -58,19 +58,19 @@ export interface DocsController {
   readonly spaces: SpacesController;
   /**
    * What the main column shows with no doc open: the Spaces overview, a
-   * Space's home, or `null` for the plain Docs page.
+   * home, Shared with me, or `null` for the plain Docs page.
    */
   readonly spacesPage: SpacesPage | null;
   /**
-   * Shows the Spaces overview or a Space's home, or with `null` the plain
-   * Docs page, closing the doc open.
+   * Shows one of the Spaces pages, or with `null` the plain Docs page,
+   * closing the doc open.
    */
   readonly showSpaces: (page: SpacesPage | null) => void;
   /** The Space whose Members dialog (board A5) is open, or `null`. */
   readonly spaceMembersOf: string | null;
   /** Opens a Space's Members dialog, or with `null` closes it. */
   readonly showSpaceMembers: (spaceId: string | null) => void;
-  /** Whether Create a Space (board A4) is open. */
+  /** Whether New Space (board 15) is open. */
   readonly createSpaceOpen: boolean;
   readonly setCreateSpaceOpen: (open: boolean) => void;
   /** Opens a doc in Docs with comment `commentId` selected (an Inbox doc comment). */
@@ -80,7 +80,7 @@ export interface DocsController {
    * opening the doc again later never shows that comment again.
    */
   readonly clearCommentFocus: (request: number) => void;
-  /** A new Private doc, optionally in a folder, opened with its title focused. */
+  /** A new doc in Personal, optionally in a folder, opened with its title focused. */
   readonly createDoc: (
     folderId?: string | null,
     options?: DocsActionOptions,
@@ -106,7 +106,7 @@ export interface DocsController {
   readonly moveDoc: (docId: string, folderId: string | null) => Promise<boolean>;
   /** Moves a doc of the person's own into a Space, or between Spaces (board A6a). */
   readonly moveDocToSpace: (docId: string, spaceId: string) => Promise<ActionError>;
-  /** Takes a doc of the person's own out of its Space, into their Private docs (A6b). */
+  /** Takes a doc of the person's own out of its Space, into Personal (A6b). */
   readonly makeDocPrivate: (docId: string) => Promise<ActionError>;
   readonly deleteDoc: (docId: string, options?: DocsActionOptions) => Promise<ActionError>;
   readonly createFolder: (name: string, options?: DocsActionOptions) => Promise<ActionError>;
@@ -115,9 +115,9 @@ export interface DocsController {
     name: string,
     options?: DocsActionOptions,
   ) => Promise<ActionError>;
-  /** Deletes a folder; its docs move to the top of Private. */
+  /** Deletes a folder; its docs move to the top of Personal. */
   readonly deleteFolder: (folderId: string, options?: DocsActionOptions) => Promise<ActionError>;
-  /** Saves the edits the doc's room never stored as a new Private doc, and opens it. */
+  /** Saves the edits the doc's room never stored as a new doc in Personal, and opens it. */
   readonly saveUnsentCopy: (docId: string, title: string) => Promise<boolean>;
   readonly discardUnsent: (docId: string) => Promise<boolean>;
   /**
