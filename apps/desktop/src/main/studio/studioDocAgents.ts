@@ -1,5 +1,6 @@
 import {
   applyStudioDocOps,
+  readDocBlockMarks,
   readStudioDocBlocks,
   type StudioDocBlock,
   type StudioDocChanges,
@@ -9,11 +10,7 @@ import {
   unseenStudioDocBlocks,
   writtenDocBlocks,
 } from "@zeke/doc-format/studioDocAgents";
-import type {
-  StudioDocumentOpFailureWire,
-  StudioDocumentPatchResult,
-  StudioDocumentReadRequest,
-} from "@zeke/shared";
+import type { StudioDocumentOpFailureWire, StudioDocumentReadRequest } from "@zeke/shared";
 import { docStartFormatVersion } from "@zeke/shared/docRules";
 import { extractStudioDocBodyFromEnvelope } from "@zeke/shared/studioDocs";
 import {
@@ -65,15 +62,18 @@ export type StudioDocAgentEdit =
       readonly changes: StudioDocChanges;
       readonly work: StudioDocAgentWork;
     }
-  /** The same call was saved before: `update` is the doc as it is. */
-  | { readonly ok: true; readonly update: Uint8Array; readonly answer: StudioDocumentPatchResult }
+  /** The same call was saved before: `update` is the doc as it is, and `again` what to tell of it. */
+  | { readonly ok: true; readonly update: Uint8Array; readonly again: StudioDocAgentWork }
   | StudioDocumentOpFailureWire;
 
 /** A call that was saved, in case it is sent again because its answer never arrived. */
 interface SavedCall {
-  readonly answer: StudioDocumentPatchResult;
+  readonly work: StudioDocAgentWork;
+  /** The title it gave, if any. */
+  readonly title: string | null;
   /** The blocks it made. Once all are gone, sending it again is meant. */
   readonly madeIds: ReadonlyArray<string>;
+  readonly hasRemoved: boolean;
 }
 
 /** How many saved calls are remembered, and how many blocks one answer names. */
@@ -86,6 +86,11 @@ const notRead = failDocOp(
 );
 const repeated =
   "This same call was saved before, so nothing was done again. To do it once more, change something in it.";
+const changedSince =
+  "Not all it wrote is as it left it: read the doc before you go on. `changed` names what is still there.";
+const repeatRefused =
+  "This same call was saved before, but the doc is no longer as it left it, so it was judged anew.";
+const alreadySo = "The doc read like this already, so nothing was changed.";
 
 /** What `call` answers, or a refusal for a doc whose content the schema cannot read. */
 const reading = <Answer>(call: () => Answer): Answer | typeof notRead => {
@@ -156,6 +161,7 @@ const withoutTitle = (markdown: string, title: string): string => {
 const refusalOf = (
   problems: Extract<StudioDocOpsAnswer, { ok: false }>["problems"],
   blocks: ReadonlyArray<StudioDocBlock>,
+  isRepeat: boolean,
 ): StudioDocumentOpFailureWire => {
   const issues = problems.map(({ index, op, code, message }) => ({
     path: index === null ? "ops" : `ops[${index}]${op === null ? "" : ` (${op})`}`,
@@ -166,6 +172,7 @@ const refusalOf = (
   const code = first?.code ?? "invalid_payload";
   const others = issues.length - 1;
   const message = [
+    ...(isRepeat ? [repeatRefused] : []),
     "Nothing was changed.",
     ...(first === undefined ? [] : [`${first.path}: ${first.message}`]),
     ...(others > 0 ? [`${others} more in validationIssues.`] : []),
@@ -310,13 +317,21 @@ export const makeStudioDocAgents = () => {
         const doc: StudioDocState = { title: document.title, update };
         const before = call.key === null ? undefined : savedCalls.get(call.key);
         if (before !== undefined) {
-          const { answer, madeIds: ids } = before;
-          const isThere =
-            ids.length === 0 || readStudioDocBlocks(doc, { ids }).missingIds.length < ids.length;
-          if (isThere) {
-            const { document: told } = answer;
-            const body = { ...told.body, notes: [repeated] };
-            return { ok: true, update, answer: { ...answer, document: { ...told, body } } };
+          const { work, madeIds, hasRemoved } = before;
+          const marks = readDocBlockMarks(
+            doc,
+            work.written.map(({ id }) => id),
+          );
+          const isAsLeft =
+            (before.title === null || before.title === doc.title) &&
+            work.written.every(({ id, mark }) => marks.get(id) === mark);
+          // What a call only rewrote may be meant once more after somebody changed it.
+          const isRepeat =
+            isAsLeft || (madeIds.length > 0 ? madeIds.some((id) => marks.has(id)) : hasRemoved);
+          if (isRepeat) {
+            const written = work.written.filter(({ id }) => marks.has(id));
+            const notes = [repeated, ...(isAsLeft ? [] : [changedSince]), ...work.notes];
+            return { ok: true, update, again: { written, notes } };
           }
         }
         const answer = applyStudioDocOps(doc, call.ops, call.seen(agent, fileId) ?? nothing);
@@ -325,7 +340,7 @@ export const makeStudioDocAgents = () => {
           const work = { written: writtenDocBlocks(changes), notes: notesOf(answer) };
           return { ok: true, update: answer.change, title: answer.doc.title, changes, work };
         }
-        return refusalOf(answer.problems, answer.blocks);
+        return refusalOf(answer.problems, answer.blocks, before !== undefined);
       }),
 
     /**
@@ -355,9 +370,9 @@ export const makeStudioDocAgents = () => {
           ({ fullLength = 0 }) => fullLength > studioMaxDocBlockLength,
         );
         const message = [
-          "Nothing was restored: it would take away what you have not read, or what somebody changed since.",
+          "Nothing was restored: it would take away what there is no record of you reading, or what was changed since you did.",
           ...(isTitleSeen ? [] : [`The title is now ${JSON.stringify(document.title)}.`]),
-          ...(blocks.length === 0 ? [] : ["The blocks shown here are not as you last read them."]),
+          ...(blocks.length === 0 ? [] : ["The blocks shown here are among it."]),
           "Read the doc, every page of it, and ask again if it still makes sense.",
           ...(isTooLarge
             ? ["One block is too large for you to read, so tell the person it stands in the way."]
@@ -372,18 +387,11 @@ export const makeStudioDocAgents = () => {
       }
     },
 
-    /**
-     * What an agent is told of its own change, once it is saved: the blocks it
-     * wrote, by their ids now. `title` is the one it gave, if any.
-     */
-    saved: (
-      agent: StudioDocumentAgent,
-      fileId: string,
+    /** What an agent is told of its own call: the blocks it wrote, by their ids now, and `document`'s title. */
+    tell: (
       document: StudioDocumentEnvelope,
       { written, notes }: StudioDocAgentWork,
-      title: string | null,
     ): StudioDocumentEnvelope => {
-      see(agent, fileId, title, written);
       const all = [
         ...notes,
         ...(written.length > maxNamedBlocks
@@ -396,22 +404,32 @@ export const makeStudioDocAgents = () => {
       });
     },
 
-    /** Remembers what a saved patch answered, unless doing it twice is the same as once. */
-    remember: (
-      callKey: string,
-      answer: StudioDocumentPatchResult,
-      { blocks }: StudioDocChanges,
-    ): void => {
+    /** Notes what an agent wrote, now that it is saved, as seen. `title` is the one it gave, if any. */
+    wrote: (
+      agent: StudioDocumentAgent,
+      fileId: string,
+      { written }: StudioDocAgentWork,
+      title: string | null,
+    ): void => see(agent, fileId, title, written),
+
+    /** Remembers a saved patch, in case it is sent again. */
+    remember: (callKey: string, work: StudioDocAgentWork, { blocks, title }: StudioDocChanges) => {
       const madeIds = blocks.flatMap((change) =>
         change.kind === "added" || (change.kind !== "removed" && change.id !== change.wasId)
           ? [change.id]
           : [],
       );
-      if (madeIds.length === 0 && !blocks.some(({ kind }) => kind === "removed")) return;
+      const hasRemoved = blocks.some(({ kind }) => kind === "removed");
       savedCalls.delete(callKey);
-      savedCalls.set(callKey, { answer, madeIds });
+      savedCalls.set(callKey, { work, title: title?.after ?? null, madeIds, hasRemoved });
       const [oldest] = savedCalls.keys();
       if (savedCalls.size > maxSavedCalls && oldest !== undefined) savedCalls.delete(oldest);
     },
+
+    /** What an agent is told when its call left the doc as it was. */
+    unchanged: ({ notes }: StudioDocAgentWork): StudioDocAgentWork => ({
+      written: [],
+      notes: [alreadySo, ...notes],
+    }),
   };
 };

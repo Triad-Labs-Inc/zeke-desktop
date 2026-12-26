@@ -84,6 +84,7 @@ import { callKeyOf, uuidOfCall } from "./studioCallKey.ts";
 import {
   makeStudioDocAgents,
   type StudioDocAgentEdit,
+  type StudioDocAgentWork,
   type StudioDocsSeen,
 } from "./studioDocAgents.ts";
 import { docEditsSaved, docReadingAs, type StudioDocChange } from "./studioDocChanges.ts";
@@ -1042,7 +1043,8 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
           }
           if (committed.ok && madeDoc !== null) {
             const { file, version } = committed.data;
-            const told = docAgents.saved(ctx, fileId, document, madeDoc.work, document.title);
+            docAgents.wrote(ctx, fileId, madeDoc.work, document.title);
+            const told = docAgents.tell(document, madeDoc.work);
             return { ok: true as const, data: { file, version, document: told } };
           }
           const diagnostics = kindHandler?.computeDiagnostics?.(document);
@@ -1338,21 +1340,22 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         if (!saved.ok || edit?.ok !== true) {
           return saved;
         }
-        if ("answer" in edit) {
-          return { ok: true as const, data: edit.answer };
+        const answer = (work: StudioDocAgentWork) => ({
+          ok: true as const,
+          data: { ...saved.data, document: docAgents.tell(saved.data.document, work) },
+        });
+        if ("again" in edit) {
+          return answer(edit.again);
         }
-        const document = docAgents.saved(
-          ctx,
-          fileId,
-          saved.data.document,
-          edit.work,
-          edit.changes.title?.after ?? null,
-        );
-        const answer = { ...saved.data, document };
+        const { work, changes } = edit;
+        if (saved.data.version.versionNumber === saved.data.previousVersionNumber) {
+          return answer(docAgents.unchanged(work));
+        }
+        docAgents.wrote(ctx, fileId, work, changes.title?.after ?? null);
         if (key !== null) {
-          docAgents.remember(key, answer, edit.changes);
+          docAgents.remember(key, work, changes);
         }
-        return { ok: true as const, data: answer };
+        return answer(work);
       }),
     );
 

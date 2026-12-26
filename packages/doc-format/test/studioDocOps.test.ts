@@ -279,7 +279,7 @@ describe("An agent's operations on a doc", () => {
     );
     const [first, second, third] = answer.problems;
     expect(new Set(answer.problems.map(({ code }) => code))).toEqual(new Set(["version_conflict"]));
-    expect(first!.message).toContain("not read block");
+    expect(first!.message).toContain("no record of you reading block");
     expect(second!.message).toContain("read it by its id");
     expect(third!.message).toContain('Now: "Plan"');
     expect(answer.blocks.map(({ mark }) => mark === null)).toEqual([false, true]);
@@ -339,7 +339,7 @@ describe("An agent's operations on a doc", () => {
       problem({ op: "insert_blocks", after: null, markdown: `see ![](zeke:${map})` }),
     ).toContain("line of its own");
     expect(problem({ op: "insert_blocks", after: null, markdown: "![](zeke:nope)" })).toContain(
-      'no block "nope" now',
+      'no block "nope"',
     );
     expect(
       problem({

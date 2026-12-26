@@ -243,7 +243,7 @@ const planOps = (
     }
     const what =
       mark === undefined
-        ? `You have not read block ${block.id} in full yet.`
+        ? `There is no record of you reading block ${block.id} in full.`
         : `Block ${block.id} changed since you read it.`;
     throw new OpProblem(
       "version_conflict",
@@ -256,7 +256,7 @@ const planOps = (
     if (found !== null) return found;
     throw new OpProblem(
       "not_found",
-      `The doc has no block ${JSON.stringify(id.slice(0, 40))} now: it was deleted, moved or turned into another kind. Read the doc again.`,
+      `The doc has no block ${JSON.stringify(id.slice(0, 40))}. One you read before was deleted, moved or turned into another kind since. Read the doc again.`,
     );
   };
   const isWhole = ({ node, at }: { readonly node: ProseMirrorNode; readonly at: number }) =>
@@ -273,7 +273,7 @@ const planOps = (
         if (seen.title !== title && op.title !== title) {
           throw new OpProblem(
             "version_conflict",
-            `${seen.title === null ? "You have not read the title yet" : "The title changed since you read it"}. Now: ${JSON.stringify(title)}. Read the doc again, and if yours still makes sense, send it again.`,
+            `${seen.title === null ? "There is no record of you reading the title" : "The title changed since you read it"}. Now: ${JSON.stringify(title)}. Read the doc again, and if yours still makes sense, send it again.`,
           );
         }
         plan.title = op.title;
@@ -291,7 +291,7 @@ const planOps = (
         if (between.length > 0) {
           throw new OpProblem(
             "version_conflict",
-            "Something new stands between these blocks since you read them. It is shown here: read it by its id and name it too, or change the blocks around it one by one.",
+            "Something stands between these blocks that there is no record of you reading. It is shown here: read it by its id and name it too, or change the blocks around it one by one.",
             between.slice(0, maxProblems),
           );
         }

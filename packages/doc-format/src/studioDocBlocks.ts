@@ -131,6 +131,24 @@ export const readStudioDocBlocks = (
   }
 };
 
+/** The marks of those of the blocks `ids` that the doc holds. Throws as {@link readStudioDocBlocks} does. */
+export const readDocBlockMarks = (
+  { update }: StudioDocState,
+  ids: ReadonlyArray<string>,
+): ReadonlyMap<string, string> => {
+  const wanted = new Set(ids);
+  const ydoc = decodeYDocFromUpdate(update);
+  try {
+    return new Map(
+      readDocModel(ydoc).blocks.flatMap(({ id, node }) =>
+        wanted.has(id) ? [[id, docBlockMark(node)] as const] : [],
+      ),
+    );
+  } finally {
+    ydoc.destroy();
+  }
+};
+
 /** A block an agent's own call wrote or moved: what it needs to go on with it. */
 export interface StudioDocWrittenBlock {
   readonly id: string;

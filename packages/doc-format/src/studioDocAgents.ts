@@ -1,6 +1,7 @@
 /** What agents read of, and change in, a private prose doc: for the desktop's main process. */
 export {
   docPageLength,
+  readDocBlockMarks,
   readStudioDocBlocks,
   type StudioDocBlock,
   type StudioDocBlocks,

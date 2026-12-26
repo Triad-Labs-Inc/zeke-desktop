@@ -535,7 +535,7 @@ describe("what somebody else changed", () => {
         // A look at an earlier version says nothing of the doc as it is.
         yield* agent.read(fileId, { versionNumber: 1 });
         const unread = refusalOf(yield* agent.patch(fileId, op));
-        assert.include(unread.message, "You have not read block");
+        assert.include(unread.message, "no record of you reading block");
         assert.deepStrictEqual(unread.blocks, [{ id: ids[2], markdown: "- one\n- two" }]);
         yield* agent.read(fileId, { itemIds: [ids[2]] });
         assert.isTrue((yield* agent.patch(fileId, op)).ok);
@@ -897,6 +897,75 @@ describe("a call sent again", () => {
         const next = yield* desk.startRun();
         yield* next.patch(fileId, insert);
         assert.deepStrictEqual(yield* desk.markdown(fileId), ["One", "New", "New"]);
+      }),
+    ),
+  );
+
+  it.effect("is told it was saved, for blocks and a title it only rewrote", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        const made = yield* agent.create("Plan", "One\n\nTwo");
+        const { fileId } = fileOf(made);
+        const [one, two] = writtenIn(made).map(({ id }) => id);
+        const twice = (...ops: ReadonlyArray<unknown>) =>
+          Effect.all([agent.patch(fileId, ...ops), agent.patch(fileId, ...ops)], {
+            concurrency: "unbounded",
+          });
+        const ops = [replace(one, "1 ![cat](cat.png)"), { op: "set_title", title: "Better" }];
+        for (const calls of [ops, [{ op: "set_title", title: "Best" }], [replace(two, "2")]]) {
+          const [first, second] = yield* twice(...calls);
+          assert.notInclude(notesIn(first), "saved before");
+          assert.include(notesIn(second), "saved before");
+          assert.notInclude(notesIn(second), "read the doc before");
+          assert.deepStrictEqual(writtenIn(second), writtenIn(first));
+        }
+        assert.strictEqual(yield* desk.versionOf(fileId), 4);
+        // Its other words of the first answer arrive too, and the doc's title is the one of now.
+        const [first] = ops;
+        const again = yield* agent.patch(fileId, first);
+        assert.include(notesIn(again), "read like this already");
+        assert.deepStrictEqual(writtenIn(again), []);
+
+        // Changed since, the same call is a new wish: refused unread, and done once read.
+        yield* desk.personTypes(fileId, "2", " typed");
+        const refused = refusalOf(yield* agent.patch(fileId, replace(two, "2")));
+        assert.strictEqual(refused.error, "version_conflict");
+        assert.match(
+          refused.message,
+          /^This same call was saved before, but .* Nothing was changed\./,
+        );
+        yield* agent.read(fileId);
+        const meant = yield* agent.patch(fileId, replace(two, "2"));
+        assert.strictEqual(notesIn(meant), "");
+        assert.strictEqual((yield* desk.markdown(fileId))[1], "2");
+      }),
+    ),
+  );
+
+  it.effect("is told how the doc is now, not how it was", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        const made = yield* agent.create("Plan", "One");
+        const { fileId } = fileOf(made);
+        const [one] = writtenIn(made).map(({ id }) => id);
+        const markdown = "A\n\nB ![cat](cat.png)";
+        const insert = { op: "insert_blocks", after: one, markdown };
+        const [a, b] = writtenIn(yield* agent.patch(fileId, insert));
+        yield* agent.patch(
+          fileId,
+          { op: "delete_blocks", blocks: [a?.id] },
+          { op: "set_title", title: "Renamed" },
+        );
+        const again = yield* agent.patch(fileId, insert);
+        assert.deepStrictEqual(writtenIn(again), [b!]);
+        assert.include(notesIn(again), "read the doc before you go on");
+        assert.include(notesIn(again), "agents can't add pictures");
+        assert.isTrue(again.ok && again.operation === "patch");
+        if (!again.ok || again.operation !== "patch") return;
+        assert.strictEqual(again.data.document.title, "Renamed");
+        assert.strictEqual(again.data.version.versionNumber, 3);
       }),
     ),
   );
