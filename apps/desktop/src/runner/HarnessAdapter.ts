@@ -1,4 +1,5 @@
 import type {
+  CliUpdateOffer,
   ProviderSetupResult,
   RunProviderLimit,
   ProviderSetupStep,
@@ -287,6 +288,14 @@ export interface ExecutionBackend {
   readonly startRun: (input: AdapterRunInput) => Promise<AdapterRunHandle>;
 }
 
+/** The browser side of a CLI's sign-in, which Main and the window stand in for. */
+export interface SignInBrowser {
+  /** Opens the vendor's page. `codeUrl` is one that ends in a code to paste, if there is one. */
+  readonly openPage: (page: { readonly url: string; readonly codeUrl?: string }) => void;
+  /** Hears a pasted code; answers why it can't be used, or `null` once the CLI has it. */
+  readonly onCode: (handler: (code: string) => Promise<string | null>) => void;
+}
+
 export interface HarnessAdapter extends ExecutionBackend {
   readonly descriptor: HarnessAdapterDescriptor;
   readonly provider: StudioProvider;
@@ -304,10 +313,16 @@ export interface HarnessAdapter extends ExecutionBackend {
    * on any failure; never throws for a provider error.
    */
   readonly generateTitle?: (input: AdapterTitleInput) => Promise<string | null>;
-  /** Installs or signs in to the CLI after a click. Optional: others copy a command instead. */
+  /**
+   * Installs, signs in to or signs out of the CLI after a click. Optional: others copy a
+   * command instead. A `sign_in` uses `browser` when the CLI leaves the page to its client;
+   * an `update` is for the install in `update` only.
+   */
   readonly runSetupStep?: (
     step: ProviderSetupStep,
     abortSignal: AbortSignal,
+    browser: SignInBrowser,
+    update?: CliUpdateOffer,
   ) => Promise<ProviderSetupResult>;
 }
 
