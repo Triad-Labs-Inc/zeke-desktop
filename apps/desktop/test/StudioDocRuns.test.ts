@@ -331,6 +331,26 @@ describe("taking back what a run changed", () => {
     ),
   );
 
+  it.effect("says of what the run only added that it is gone again", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        const a = yield* desk.startRun();
+        yield* a.add("New");
+        yield* a.finish;
+        assert.strictEqual(yield* desk.undoneWords(a.runId), "Removed 1 added paragraph.");
+        const b = yield* desk.startRun();
+        yield* b.add("Newer");
+        yield* b.remove("Two");
+        yield* b.finish;
+        assert.strictEqual(
+          yield* desk.undoneWords(b.runId),
+          "Put back 1 paragraph and removed 1 that was added.",
+        );
+        assert.deepStrictEqual(yield* desk.markdown, ["One", "Two", "Three", "Four"]);
+      }),
+    ),
+  );
+
   it.effect("says why a block nobody edited stays: its words are nowhere else", () =>
     atDesk(
       (desk) =>

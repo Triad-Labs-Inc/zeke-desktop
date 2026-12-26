@@ -174,6 +174,10 @@ export const closeStudioDocRun = (scope: StudioScope, fileId: string, runId: str
 export const canUndoStudioDocRun = ({ isActive, isMaker, limit, undone, summary }: StudioDocRun) =>
   !isActive && !isMaker && limit === null && undone === null && studioDocRunWords(summary) !== "";
 
+/** Whether an Undo took anything back. */
+export const hasUndone = ({ undone }: StudioDocRun): boolean =>
+  undone !== null && (undone.restored + undone.removed > 0 || undone.title === "restored");
+
 /** How many blocks stayed as they are after an Undo. */
 export const keptByUndo = ({ undone }: StudioDocRun): number =>
   undone === null ? 0 : undone.marks.length;
@@ -182,7 +186,7 @@ export const keptByUndo = ({ undone }: StudioDocRun): number =>
 export const studioDocRunLine = (run: StudioDocRun): string | null => {
   const name = studioProviderLabels[run.provider];
   if (run.isMaker) return null;
-  if (run.isActive) return `${name} is editing`;
+  if (run.isActive) return `${name} is ${run.isWaiting ? "waiting for you" : "editing"}`;
   if (run.undone !== null) return studioDocUndoWords(run.undone);
   const words = studioDocRunWords(run.summary, run.limit);
   if (words === "") return null;
@@ -215,17 +219,23 @@ export const studioDocChangeMarks = (view: StudioDocRunsView): ReadonlyArray<Doc
 
 /** What to know before publishing a doc that agents still work on. */
 export const studioDocPublishNotes = ({ runs }: StudioDocRunsView): ReadonlyArray<string> => {
-  const names = [
-    ...new Set(
-      runs.filter(({ isActive }) => isActive).map(({ provider }) => studioProviderLabels[provider]),
-    ),
+  const whoIs = (isWaiting: boolean, what: string): ReadonlyArray<string> => {
+    const names = new Set(
+      runs
+        .filter((run) => run.isActive && run.isWaiting === isWaiting)
+        .map(({ provider }) => studioProviderLabels[provider]),
+    );
+    return names.size === 0
+      ? []
+      : [`${[...names].join(" and ")} ${names.size === 1 ? "is" : "are"} ${what}.`];
+  };
+  const said = [
+    ...whoIs(false, "still editing this doc"),
+    ...whoIs(true, "waiting for you and not done with this doc"),
   ];
-  const [name] = names;
-  if (name === undefined) return [];
-  const who = names.length === 1 ? `${name} is` : `${names.join(" and ")} are`;
-  return [
-    `${who} still editing this doc. Wait for the finished version, or publish it as you see it now.`,
-  ];
+  return said.length === 0
+    ? []
+    : [`${said.join(" ")} Wait for the finished version, or publish it as you see it now.`];
 };
 
 /** "changed 2 paragraphs and removed 1" as a sentence of its own, under a run's reply. */

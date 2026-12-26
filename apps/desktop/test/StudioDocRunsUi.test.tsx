@@ -188,6 +188,24 @@ describe("an agent in the open doc", () => {
     expect(marked(body)).toEqual([]);
   });
 
+  it("is said to wait for the person while it does, also to who publishes meanwhile", async () => {
+    const opened = await open({ replyOf: "run-1" });
+    const { user } = opened;
+    const agent = await edit(opened);
+    act(() => agent.setWaiting(true));
+    await within(bar()).findByText("Claude Code is waiting for you");
+    expect(button("Stop")).toBeTruthy();
+    expect(reply().getByText(/Doc · Waiting for you/)).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Publish to a Space" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(
+      dialog.getByText(/Claude Code is waiting for you and not done with this doc\. Wait for/),
+    ).toBeTruthy();
+    act(() => agent.setWaiting(false));
+    await dialog.findByText(/Claude Code is still editing this doc/);
+    expect(bar().textContent).toContain("Claude Code is editing");
+  });
+
   it("has no line and no marks on a doc it is just making", async () => {
     const { doc, body, hearing } = await open();
     await hearing(() => doc.setMaker("chat-1"));
@@ -370,6 +388,52 @@ describe("Undo", () => {
     await within(bar()).findByText("Put back 1 paragraph.");
     expect(doc.markdown()).toEqual(["Goal", "Launch week", "Week two"]);
     expect(lines()[1]).toBe("Claude Code changed 1 paragraph and removed 1");
+  });
+});
+
+describe("two views of one doc", () => {
+  it("show the same line and marks, and one Undo counts what was typed in either", async () => {
+    const opened = await open();
+    const { doc, hearing, user } = opened;
+    await editAndFinish(opened);
+    const { container } = render(<StudioPreviewPane />);
+    const second = await waitFor(() => {
+      const element = container.querySelector<HTMLElement>(".ProseMirror");
+      if (!element?.textContent.includes("Week two")) throw new Error("Not drawn yet.");
+      return element;
+    });
+    const first = opened.body;
+    const barIn = (body: HTMLElement) =>
+      within(
+        within(body.closest<HTMLElement>("[data-testid=studio-doc-editor]")!).getByTestId(
+          "studio-doc-agent-bar",
+        ),
+      );
+    await waitFor(() => expect(marked(second)).toEqual(["Launch week"]));
+    await user.click(barIn(second).getByRole("button", { name: "Show changes" }));
+    for (const body of [first, second]) {
+      expect(body.querySelectorAll(".zeke-doc-earlier")).toHaveLength(2);
+    }
+
+    // Typed in the one, unsaved, and undone from the other.
+    const line = [...second.querySelectorAll("p")].find((p) => p.textContent === "Launch week")!;
+    await user.click(line);
+    act(() => {
+      document.getSelection()!.collapse(line.firstChild, "Launch week".length);
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    await user.keyboard(" of mine");
+    await user.click(barIn(first).getByRole("button", { name: "Undo" }));
+    const said = "Put back 1 paragraph. You edited 1 since, so it stays as you left it.";
+    for (const body of [first, second]) await barIn(body).findByText(said);
+    await hearing(() => undefined);
+    const words = ["Goal", "Launch week of mine", "Quotes", "Week two"];
+    expect(doc.markdown()).toEqual(words);
+    for (const body of [first, second]) {
+      await waitFor(() => expect(body.textContent).toBe(words.join("")));
+    }
+    await user.click(barIn(second).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByTestId("studio-doc-agent-bar")).toBeNull());
   });
 });
 

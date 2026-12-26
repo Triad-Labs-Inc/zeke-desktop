@@ -1393,6 +1393,8 @@ export interface StudioDocRun {
   readonly provider: StudioProvider;
   /** Whether it still works; what it changed can be taken back only after it ends. */
   readonly isActive: boolean;
+  /** Whether it has stopped for the person to allow something. */
+  readonly isWaiting: boolean;
   /** Whether it made this doc, all of which is new then: it has no line and no marks. */
   readonly isMaker: boolean;
   readonly summary: StudioDocRunSummary;

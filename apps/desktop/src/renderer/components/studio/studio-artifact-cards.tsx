@@ -6,6 +6,7 @@ import { ArrowRightIcon, FilesIcon } from "lucide-react";
 import { memo, type ReactNode, useRef } from "react";
 import {
   canUndoStudioDocRun,
+  hasUndone,
   keptByUndo,
   openStudioDocRun,
   showKeptWords,
@@ -147,8 +148,10 @@ function ArtifactCard({
   const title = studioDisplayTitle(file);
   const state =
     run?.isActive === true
-      ? "Editing now"
-      : (run?.undone?.restored ?? 0) > 0
+      ? run.isWaiting
+        ? "Waiting for you"
+        : "Editing now"
+      : run !== undefined && hasUndone(run)
         ? "Changes undone"
         : studioUpdatedLabel(file.updatedAt);
   return (

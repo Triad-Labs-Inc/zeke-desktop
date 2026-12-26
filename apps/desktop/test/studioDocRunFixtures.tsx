@@ -50,6 +50,8 @@ const begin = (runId: string, chatId: string, provider: StudioProvider): StudioR
   return { ...run, runId, target: { ...run.target, provider } };
 };
 
+const isAtWork = ({ status }: StudioRun) => status !== "completed";
+
 export const fakeAgentDoc = (markdown: string, title = "Plan") => {
   const now = new Date().toISOString();
   let doc = { title, update: markdownToDoc(markdown)!.update };
@@ -144,7 +146,7 @@ export const fakeAgentDoc = (markdown: string, title = "Plan") => {
         ...listed().map(({ run, calls, undone, isClosed }) =>
           docRunOf({
             run,
-            isActive: run.status === "running",
+            isActive: isAtWork(run),
             calls,
             limit: null,
             undone,
@@ -173,9 +175,7 @@ export const fakeAgentDoc = (markdown: string, title = "Plan") => {
   const showActive = () => {
     const working = [...runs.values()].map(({ run }) => run);
     studioStore.setState({
-      activeRuns: [...working, ...(maker === null ? [] : [maker])].filter(
-        ({ status }) => status === "running",
-      ),
+      activeRuns: [...working, ...(maker === null ? [] : [maker])].filter(isAtWork),
     });
   };
 
@@ -209,6 +209,12 @@ export const fakeAgentDoc = (markdown: string, title = "Plan") => {
           traces.push({ runId, steps: docTraceOf(answer.changes) });
           runs.delete(runId);
           runs.set(runId, known);
+          showActive();
+        },
+        /** Stops to ask the person for permission, or goes on. */
+        setWaiting: (isWaiting: boolean) => {
+          const known = runs.get(runId)!;
+          known.run = { ...known.run, status: isWaiting ? "waiting_approval" : "running" };
           showActive();
         },
         finish: () => {

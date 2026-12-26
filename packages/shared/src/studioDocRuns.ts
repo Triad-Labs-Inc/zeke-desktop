@@ -35,9 +35,12 @@ export const studioDocBlockNoun = (nodeNames: Iterable<string>): StudioDocBlockN
   return nouns.size === 1 && noun !== undefined ? noun : "block";
 };
 
+const nounFor = (count: number, noun: StudioDocBlockNoun): string =>
+  `${noun}${count === 1 ? "" : "s"}`;
+
 /** "1 paragraph", "3 lists". */
 export const studioDocBlockWords = (count: number, noun: StudioDocBlockNoun): string =>
-  `${count.toLocaleString("en")} ${noun}${count === 1 ? "" : "s"}`;
+  `${count.toLocaleString("en")} ${nounFor(count, noun)}`;
 
 /** "1 paragraph removed", where it was. */
 export const studioDocRemovedWords = (nodeNames: ReadonlyArray<string>): string =>
@@ -87,6 +90,8 @@ export const studioDocRunWords = (
 export interface StudioDocUndoSummary {
   /** How many blocks are as they were before the run. */
   readonly restored: number;
+  /** How many blocks the run had added are gone again. */
+  readonly removed: number;
   /** How many stay because the person edited or deleted them since. */
   readonly edited: number;
   /** How many stay because another agent changed them since. */
@@ -101,9 +106,10 @@ export interface StudioDocUndoSummary {
   readonly title: "restored" | "kept" | null;
 }
 
-/** "Put back 2 paragraphs. You edited 1 since, so it stays as you left it." */
+/** "Put back 2 paragraphs and removed 1 that was added. You edited 1 since, so it stays as you left it." */
 export const studioDocUndoWords = ({
   restored,
+  removed,
   edited,
   byOthers,
   unknown,
@@ -121,7 +127,17 @@ export const studioDocUndoWords = ({
     ...(restored > 0 ? [count(restored)] : []),
     ...(title === "restored" ? ["the doc’s name"] : []),
   ];
-  const sentences = back.length === 0 ? [] : [`Put back ${listed(back)}.`];
+  const sentences: Array<string> = [];
+  if (removed === 0) {
+    if (back.length > 0) sentences.push(`Put back ${listed(back)}.`);
+  } else if (back.length === 0) {
+    const added = nounFor(removed, noun);
+    isNamed = true;
+    sentences.push(`Removed ${removed.toLocaleString("en")} added ${added}.`);
+  } else {
+    const gone = `${count(removed)} that ${removed === 1 ? "was" : "were"} added`;
+    sentences.push(`Put back ${listed(back)}${back.length > 1 ? "," : ""} and removed ${gone}.`);
+  }
   if (edited > 0) {
     sentences.push(
       `You edited ${count(edited)} since, so ${edited === 1 ? "it stays as you left it" : "they stay as you left them"}.`,

@@ -149,10 +149,11 @@ const summaryOf = ({ blocks, isRenamed }: NetChanges): StudioDocRunSummary => {
   };
 };
 
-const runOf = ({ runId, chatId, target }: StudioRun) => ({
+const runOf = ({ runId, chatId, target, status }: StudioRun) => ({
   runId,
   chatId,
   provider: target.provider,
+  isWaiting: status === "waiting_approval",
 });
 
 /** A run that changed the doc, as the window shows it. */
@@ -272,21 +273,22 @@ export const takeBackDocRun = (
   const kept = net.blocks.filter(isKept);
   const reasons = kept.map(reasonFor);
   const count = (reason: KeptFor) => reasons.filter((each) => each === reason).length;
-  // A block it added that someone deleted is gone either way: there is nothing to say of it.
-  const restored = net.blocks.filter(
-    (each) => !isKept(each) && (each.kind !== "added" || marksNow.has(each.id ?? "")),
-  );
+  const undone = net.blocks.filter((each) => !isKept(each));
+  const restored = undone.filter(({ kind }) => kind !== "added");
+  // One that someone deleted is gone either way: there is nothing to say of it.
+  const removed = undone.filter(({ kind, id }) => kind === "added" && marksNow.has(id ?? ""));
   return {
     change: back.change,
     title: back.doc.title,
     standing: back.kept.map(traceOf),
     undone: {
       restored: restored.length,
+      removed: removed.length,
       edited: count("edited"),
       byOthers: count("byOthers"),
       unknown: count("unknown"),
       tied: count("tied"),
-      noun: studioDocBlockNoun(namesOf([...restored, ...kept])),
+      noun: studioDocBlockNoun(namesOf([...restored, ...removed, ...kept])),
       title: !net.isRenamed ? null : back.keepsTitle ? "kept" : "restored",
       marks: kept.map((each) => ({
         ...markOf(each, net.neighbours),

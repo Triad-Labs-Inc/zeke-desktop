@@ -18,6 +18,7 @@ const nothing: StudioDocRunSummary = {
 };
 const noUndo: StudioDocUndoSummary = {
   restored: 0,
+  removed: 0,
   edited: 0,
   byOthers: 0,
   unknown: 0,
@@ -79,6 +80,23 @@ describe("what Undo did, in words", () => {
       "Put back 1 paragraph. You edited 1 since, so it stays as you left it. 2 more stay, because they hold something that is nowhere else now.",
     ],
     [{ restored: 3, title: "restored", noun: "block" }, "Put back 3 blocks and the doc’s name."],
+    [{ removed: 1 }, "Removed 1 added paragraph."],
+    [
+      { removed: 2, edited: 1, noun: "list" },
+      "Removed 2 added lists. You edited 1 since, so it stays as you left it.",
+    ],
+    [
+      { restored: 2, removed: 1, edited: 1 },
+      "Put back 2 paragraphs and removed 1 that was added. You edited 1 since, so it stays as you left it.",
+    ],
+    [
+      { restored: 1, removed: 2, title: "restored" },
+      "Put back 1 paragraph and the doc’s name, and removed 2 that were added.",
+    ],
+    [
+      { removed: 2, title: "restored" },
+      "Put back the doc’s name and removed 2 paragraphs that were added.",
+    ],
     [{ title: "kept" }, "The doc’s name changed since, so it stays."],
     [{}, "Nothing was left to put back."],
   ] as const)("%o", (done, words) => {
