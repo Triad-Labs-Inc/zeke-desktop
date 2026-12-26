@@ -1098,7 +1098,15 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
       onFile: (database: CacheDatabase) => boolean,
     ) =>
       Effect.gen(function* () {
+        // Before the change, or it would miss what an earlier run left there.
+        yield* putBackMessages(accountId);
         keeper.change(accountId, update);
+        if ((yield* drafts.of(accountId)).messages.length > 0) {
+          // First there, or a crash after the queue's write would bring back a message the person
+          // discarded. It loses none: one just added is in it, and one taken out of it was
+          // discarded, or is on the server, which keeps it once should the queue's file send it again.
+          yield* queueBesideDrafts(accountId, false);
+        }
         let written = false;
         yield* write(accountId, options.create, (database) => {
           keeper.change(accountId, update);

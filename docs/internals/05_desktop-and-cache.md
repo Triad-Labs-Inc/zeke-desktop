@@ -48,16 +48,10 @@
 - **Offline send queue (`unsentMessages.ts`, `queueKeeper.ts`):** Persisted with `fullfsync`. When
   offline or paused by repeated server errors (`sendPauses.ts`), messages queue locally and send in
   order when back online (or on "Retry all"); sign-out warns about unsent messages.
-- **Drafts (`draftKeeper.ts`, `Drafts.ts`):** Not in the cache file but in a file of their own beside
-  it, since a draft can be words only this computer has, and a cache file may be thrown away. The
-  file is on the disk before the window's call answers; the server comes after. A key press costs
-  neither: the window keeps its own copy and tells main once the typing pauses
-  ([windowDrafts.ts](../../apps/desktop/src/renderer/lib/windowDrafts.ts)). The
-  window gives a draft its id and names it, its box and what it read in every call, the send too, and
-  main checks that they belong together: another device may have put another draft in the box
-  meanwhile. Words leave the file only once they are safe elsewhere: written in the queue's file, or
-  ended by the person. While the queue's write fails, the drafts' file keeps the
-  queued messages too, and the next start puts them back. An end and what replaces it are one write.
+- **Drafts (`draftKeeper.ts`, `Drafts.ts`):** Kept in a file of their own beside the cache file, which
+  may be thrown away, while a draft can be words only this computer has. Words leave that file only
+  once they are safe in the send queue's file, or ended by the person. While the queue's file cannot
+  be written, the drafts' file holds the queue too.
 - **Schema migrations (`cacheMigrations.ts`):** Forward-only numbered layouts. Any cache query
   change should be verified against `pnpm --filter @zeke/desktop cache-benchmark`.
 
