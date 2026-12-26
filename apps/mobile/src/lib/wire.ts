@@ -2275,8 +2275,30 @@ export interface InboxDocPublicLink {
   readonly enabledBy: MessageAuthor;
 }
 
+/** A message the person saved whose reminder has fired, at `activityAt`. */
+export interface InboxSavedReminder extends InboxItemFields {
+  readonly _tag: "InboxSavedReminder";
+  readonly savedItemId: string;
+  readonly messageId: string;
+  readonly sequence: number;
+  readonly parentMessageId: string | null;
+  readonly author: MessageAuthor | null;
+  readonly slackAuthor: SlackAuthor | null;
+  readonly excerpt: string;
+  readonly excerptCut: boolean;
+  readonly createdAt: string;
+  readonly fileCount: number;
+  /** A doc card, whose excerpt is empty; `null` for any other message. */
+  readonly docShared: DocSharedCard | null;
+}
+
 export type InboxItem =
-  InboxMention | InboxThread | InboxReaction | InboxDocComment | InboxDocPublicLink;
+  | InboxMention
+  | InboxThread
+  | InboxReaction
+  | InboxDocComment
+  | InboxDocPublicLink
+  | InboxSavedReminder;
 
 export interface InboxPage {
   readonly _tag: "InboxPage";
@@ -2356,19 +2378,16 @@ const readItemFields = (value: Record<string, unknown>): InboxItemFields | undef
   return typeof isUnread === "boolean" ? { ...place, itemKey, activityAt, isUnread } : undefined;
 };
 
-const readInboxMention = (value: Record<string, unknown>): InboxMention | undefined => {
-  const fields = readItemFields(value);
-  const { messageId, sequence, parentMessageId, mentionKind, excerpt, excerptCut } = value;
+/** The message of a mention or a saved reminder. */
+const readInboxMessage = (value: Record<string, unknown>) => {
+  const { messageId, sequence, parentMessageId, excerpt, excerptCut } = value;
   const { createdAt, fileCount } = value;
   const author = readMessageAuthor(value["author"]);
   const slackAuthor = readSlackAuthor(value["slackAuthor"]);
-  if (fields === undefined || !isUuid(messageId) || !isPositive(sequence)) {
+  if (!isUuid(messageId) || !isPositive(sequence)) {
     return undefined;
   }
   if (parentMessageId !== null && !isUuid(parentMessageId)) {
-    return undefined;
-  }
-  if (mentionKind !== "direct" && mentionKind !== "channel" && mentionKind !== "here") {
     return undefined;
   }
   if (author === undefined || slackAuthor === undefined || typeof excerpt !== "string") {
@@ -2378,12 +2397,9 @@ const readInboxMention = (value: Record<string, unknown>): InboxMention | undefi
     return undefined;
   }
   return {
-    _tag: "InboxMention",
-    ...fields,
     messageId,
     sequence,
     parentMessageId,
-    mentionKind,
     author,
     slackAuthor,
     excerpt,
@@ -2391,6 +2407,31 @@ const readInboxMention = (value: Record<string, unknown>): InboxMention | undefi
     createdAt,
     fileCount,
   };
+};
+
+const readInboxMention = (value: Record<string, unknown>): InboxMention | undefined => {
+  const fields = readItemFields(value);
+  const message = readInboxMessage(value);
+  const { mentionKind } = value;
+  if (mentionKind !== "direct" && mentionKind !== "channel" && mentionKind !== "here") {
+    return undefined;
+  }
+  return fields === undefined || message === undefined
+    ? undefined
+    : { _tag: "InboxMention", ...fields, ...message, mentionKind };
+};
+
+const readInboxSavedReminder = (value: Record<string, unknown>): InboxSavedReminder | undefined => {
+  const fields = readItemFields(value);
+  const message = readInboxMessage(value);
+  const { savedItemId } = value;
+  const docShared = value["docShared"] === null ? null : readDocSharedCard(value["docShared"]);
+  if (!isUuid(savedItemId) || docShared === undefined) {
+    return undefined;
+  }
+  return fields === undefined || message === undefined
+    ? undefined
+    : { _tag: "InboxSavedReminder", ...fields, ...message, savedItemId, docShared };
 };
 
 const readInboxThread = (value: Record<string, unknown>): InboxThread | undefined => {
@@ -2540,6 +2581,8 @@ export const readInboxItem = (value: unknown): InboxItem | undefined => {
       return readInboxDocComment(value);
     case "InboxDocPublicLink":
       return readInboxDocPublicLink(value);
+    case "InboxSavedReminder":
+      return readInboxSavedReminder(value);
     default:
       return undefined;
   }

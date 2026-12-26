@@ -987,7 +987,7 @@ describe("session controller", () => {
     const beyondLists = run.requests.filter(
       ({ url }) =>
         !url.endsWith(
-          "/inbox?includeDocs=1&includePublicDocLinks=1&kinds=doc,slides,sheets,whiteboard",
+          "/inbox?includeDocs=1&includePublicDocLinks=1&includeSavedReminders=1&kinds=doc,slides,sheets,whiteboard",
         ) &&
         !url.endsWith("/threads") &&
         !url.endsWith("/saved/due-count") &&

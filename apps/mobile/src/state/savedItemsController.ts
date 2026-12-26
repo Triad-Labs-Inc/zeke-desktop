@@ -449,7 +449,10 @@ export const createSavedItemsController = (services: ChatServices) => {
      * reminder (Remind, Snooze, Clear). An item that no longer belongs to
      * the tab leaves it; a refusal says why, above the list.
      */
-    updateItem: async (item: SavedItem, change: SavedItemChange): Promise<ActionResult> => {
+    updateItem: async (
+      item: Pick<SavedItem, "id">,
+      change: SavedItemChange,
+    ): Promise<ActionResult> => {
       const started = generation;
       const bound = binding;
       if (bound === null || snapshot.busyIds.includes(item.id)) {

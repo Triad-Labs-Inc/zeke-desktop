@@ -343,6 +343,83 @@ describe("doc public link rows", () => {
   });
 });
 
+const savedReminder = (change: Record<string, unknown> = {}): InboxItem => {
+  const { mentionKind: _mentionKind, ...message } = mention(1);
+  const read = readInboxItem({
+    ...message,
+    _tag: "InboxSavedReminder",
+    itemKey: `saved_reminder:${uuidOf(1, 4)}`,
+    savedItemId: uuidOf(1, 7),
+    excerpt: "Check the pricing page",
+    docShared: null,
+    ...change,
+  });
+  if (read === undefined) {
+    throw new Error("Not a saved reminder.");
+  }
+  return read;
+};
+
+describe("saved reminder rows", () => {
+  const context = { viewerId: ada.id, now: Date.parse(timeOf(0)), nameOf: () => undefined };
+
+  it("say whose message, where, its words and that it is a reminder", () => {
+    expect(inboxRowOf(savedReminder(), context)).toMatchObject({
+      actor: { name: "Bram" },
+      action: "in #general · Reminder",
+      excerpt: "Check the pricing page",
+      detail: null,
+      accessibilityLabel:
+        "Reminder about Bram's message, in #general, Check the pricing page, 1m, unread",
+    });
+    const card = savedReminder({
+      excerpt: "",
+      docShared: { docId: uuidOf(1, 9), title: "Launch plan", role: "view" },
+      parentMessageId: uuidOf(9, 4),
+    });
+    expect(inboxRowOf(card, context)).toMatchObject({
+      excerpt: "Shared a doc: Launch plan",
+      detail: "In a thread",
+    });
+  });
+
+  it("open at their message, however old, and are marked read by it", () => {
+    expect(inboxItemPath(savedReminder())).toBe(`/channel/${general}?messageId=${uuidOf(1, 4)}`);
+    expect(inboxItemPath(savedReminder({ parentMessageId: uuidOf(9, 4) }))).toBe(
+      `/channel/${general}/thread/${uuidOf(9, 4)}?messageId=${uuidOf(1, 4)}&sequence=2`,
+    );
+    expect(inboxReadTargetOf(savedReminder())).toEqual({
+      kind: "saved_reminder",
+      channelId: general,
+      messageId: uuidOf(1, 4),
+    });
+  });
+});
+
+describe("inbox controller and saved reminders", () => {
+  it("reads the Inbox again when a reminder fires, and lets one completed here go at once", async () => {
+    const { net, inbox, hub } = await setup(page([2]));
+    hub.emit({ _tag: "SavedItemsChanged", dueCount: 1, remindedItemId: uuidOf(1, 7) });
+    await settle();
+    net
+      .next(`GET ${inboxPath}`)
+      .answer(200, { ...page([2], { unreadCount: 2 }), items: [savedReminder(), mention(2)] });
+    await settle();
+    const [reminder] = inbox.getSnapshot().items;
+    expect(reminder?.["_tag"]).toBe("InboxSavedReminder");
+    expect(inbox.getSnapshot().unreadCount).toBe(2);
+
+    if (reminder !== undefined) {
+      inbox.reminderSettled(reminder);
+    }
+    expect(numbersOf(inbox.getSnapshot().items)).toEqual([2]);
+    await settle();
+    net.next(`GET ${inboxPath}`).answer(200, page([2]));
+    await settle();
+    expect(inbox.getSnapshot().unreadCount).toBe(1);
+  });
+});
+
 describe("inbox controller", () => {
   it("lists, filters, shows unread only, loads older pages and badges the unread count", async () => {
     const context = await setup(page(range(1, 10), { hasMore: true, unreadCount: 12 }));
@@ -383,6 +460,7 @@ describe("inbox controller", () => {
       messageId: uuidOf(1, 4),
       includeDocs: true,
       includePublicDocLinks: true,
+      includeSavedReminders: true,
     });
     // The newer answer first, then the older one with the count before the second read.
     readSecond?.answer(200, {

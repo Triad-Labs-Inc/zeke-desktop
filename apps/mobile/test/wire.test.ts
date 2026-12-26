@@ -1562,6 +1562,24 @@ describe("inbox, notification settings and push device wire contracts", () => {
     docTitle: "Board update",
     enabledBy: { _tag: "Person", userId: "bramUser02", name: "Bram", image: null },
   };
+  const savedReminder = {
+    _tag: "InboxSavedReminder",
+    itemKey: `saved_reminder:${messageId}`,
+    activityAt: "2026-12-09T11:00:00.000Z",
+    isUnread: true,
+    ...place,
+    savedItemId: uuidOf(3, 8),
+    messageId,
+    sequence: 4,
+    parentMessageId: null,
+    author,
+    slackAuthor: null,
+    excerpt: "Check the pricing page",
+    excerptCut: false,
+    createdAt: "2026-12-04T10:00:00.000Z",
+    fileCount: 0,
+    docShared: null,
+  };
   const inboxPage = {
     _tag: "InboxPage",
     items: [mention, thread, reaction],
@@ -1605,6 +1623,7 @@ describe("inbox, notification settings and push device wire contracts", () => {
       { filter: "mentions", unreadsOnly: true, includeDocs: true, before },
       { includeDocs: true, includePublicDocLinks: true },
       { includePublicDocLinks: true },
+      { includeDocs: true, includePublicDocLinks: true, includeSavedReminders: true },
     ] as const) {
       expect(apiPaths.inbox(workspaceId, options)).toBe(workspaceInboxPath(workspaceId, options));
     }
@@ -1614,6 +1633,7 @@ describe("inbox, notification settings and push device wire contracts", () => {
       { includeDocs: true },
       { includePublicDocLinks: true },
       { includeDocs: true, includePublicDocLinks: true },
+      { includeDocs: true, includePublicDocLinks: true, includeSavedReminders: true },
     ] as const) {
       expect(apiPaths.inboxMarkAllRead(workspaceId, options)).toBe(
         workspaceInboxMarkAllReadPath(workspaceId, options),
@@ -1696,6 +1716,7 @@ describe("inbox, notification settings and push device wire contracts", () => {
       messageId,
       includeDocs: true,
       includePublicDocLinks: true,
+      includeSavedReminders: true,
     });
     expect(bodies[1]).toEqual({
       kind: "thread",
@@ -1704,14 +1725,21 @@ describe("inbox, notification settings and push device wire contracts", () => {
       lastReplySequence: 7,
       includeDocs: true,
       includePublicDocLinks: true,
+      includeSavedReminders: true,
     });
     expect(bodies[2]).toEqual({
       kind: "doc_comment",
       docId,
       commentId,
       includePublicDocLinks: true,
+      includeSavedReminders: true,
     });
-    expect(bodies[3]).toEqual({ kind: "doc_public_link", docId, includeDocs: true });
+    expect(bodies[3]).toEqual({
+      kind: "doc_public_link",
+      docId,
+      includeDocs: true,
+      includeSavedReminders: true,
+    });
     expect(bodies[5]).toMatchObject({ futureField: 1, pausedUntil: null });
   });
 
@@ -1725,6 +1753,29 @@ describe("inbox, notification settings and push device wire contracts", () => {
     for (const body of [null, {}, { enabled: true }, { _tag: "AnalyticsPreference", enabled: 1 }]) {
       expect(readAnalyticsPreference(body)).toBeUndefined();
     }
+  });
+
+  it("asks an older server again without saved reminders, which refuses to be asked for them", async () => {
+    const { fetch, requests } = fakeFetch((request) =>
+      request.url.includes("includeSavedReminders")
+        ? json(400, { _tag: "InvalidWorkspaceRequest", message: "No." })
+        : request.method === "GET"
+          ? json(200, inboxPage)
+          : json(200, {
+              _tag: "InboxMarkedAllRead",
+              markedAllReadAt: "2026-12-09T10:00:00.000Z",
+              unreadCount: 0,
+            }),
+    );
+    const api = createApiClient({
+      serverOrigin: "https://work.zeke.so",
+      scheme: "zeke-mobile",
+      fetch,
+      getRetries: 0,
+    });
+    expect(await api.listInbox("t", workspaceId)).toMatchObject({ ok: true });
+    expect(await api.markAllInboxRead("t", workspaceId)).toMatchObject({ ok: true });
+    expect(requests).toHaveLength(4);
   });
 
   it("asks for doc comment and doc public link items, and counts them when marking read", async () => {
@@ -1746,8 +1797,8 @@ describe("inbox, notification settings and push device wire contracts", () => {
     await api.listInbox("t", workspaceId, { filter: "mentions" });
     await api.markAllInboxRead("t", workspaceId);
     expect(requests.map((request) => request.url)).toEqual([
-      `https://work.zeke.so${withDocKindsOnDocRoutes(workspaceInboxPath(workspaceId, { filter: "mentions", includeDocs: true, includePublicDocLinks: true }))}`,
-      `https://work.zeke.so${withDocKindsOnDocRoutes(workspaceInboxMarkAllReadPath(workspaceId, { includeDocs: true, includePublicDocLinks: true }))}`,
+      `https://work.zeke.so${withDocKindsOnDocRoutes(workspaceInboxPath(workspaceId, { filter: "mentions", includeDocs: true, includePublicDocLinks: true, includeSavedReminders: true }))}`,
+      `https://work.zeke.so${withDocKindsOnDocRoutes(workspaceInboxMarkAllReadPath(workspaceId, { includeDocs: true, includePublicDocLinks: true, includeSavedReminders: true }))}`,
     ]);
   });
 
@@ -1765,6 +1816,26 @@ describe("inbox, notification settings and push device wire contracts", () => {
         SharedInboxPage,
         { ...inboxPage, items: [docComment, { ...docComment, docTitle: "", reason: "reply" }] },
         readInboxPage,
+      ],
+      [
+        SharedInboxPage,
+        {
+          ...inboxPage,
+          items: [
+            savedReminder,
+            {
+              ...savedReminder,
+              excerpt: "",
+              docShared: { docId, title: "Launch plan", role: "view" },
+            },
+          ],
+        },
+        readInboxPage,
+      ],
+      [
+        SharedInboxItemRead,
+        { _tag: "InboxItemRead", kind: "saved_reminder", channelId, messageId, unreadCount: 1 },
+        readInboxItemRead,
       ],
       [
         SharedInboxItemRead,

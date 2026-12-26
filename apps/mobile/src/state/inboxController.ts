@@ -115,6 +115,8 @@ const changesLoadedItems = (notice: LiveNotice, items: ReadonlyArray<InboxItem>)
     case "MessagesChanged":
     case "ChannelsChanged":
     case "ChannelNotifyChanged":
+    // A reminder fired, or a message with one was completed, snoozed or removed.
+    case "SavedItemsChanged":
       return true;
     default:
       return false;
@@ -492,6 +494,15 @@ export const createInboxController = (services: InboxServices) => {
       return result.ok
         ? { ok: true, value: undefined }
         : { ok: false, problem: failureSentence(result.error) };
+    },
+
+    /**
+     * The saved message of a reminder was completed or snoozed here: its
+     * item goes at once, and the server's list and count follow.
+     */
+    reminderSettled: (item: InboxItem) => {
+      update({ items: snapshot.items.filter(({ itemKey }) => itemKey !== item.itemKey) });
+      fullRefresh();
     },
 
     /** Marks every item read at once; later activity is unread again. */

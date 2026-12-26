@@ -3,7 +3,7 @@ import { unreadCountWords } from "@zeke/shared/unreadCounts";
 import type { InboxReadTarget } from "./apiClient.ts";
 import { docTitleOf } from "./docsListModel.ts";
 import { authorTintKeyOf, excerptLine, replyCountLabel, threadPlaceLabel } from "./messageModel.ts";
-import { channelTargetPath, docTargetPath } from "./pushNotifications.ts";
+import { channelTargetPath, docTargetPath, messageTargetPath } from "./pushNotifications.ts";
 import { relativeTimeLabel } from "./sidebarModel.ts";
 import type { InboxItem } from "./wire.ts";
 
@@ -92,6 +92,8 @@ export const inboxReadTargetOf = (item: InboxItem): InboxReadTarget => {
       return { kind: "doc_comment", docId: item.docId, commentId: item.commentId };
     case "InboxDocPublicLink":
       return { kind: "doc_public_link", docId: item.docId };
+    case "InboxSavedReminder":
+      return { kind: "saved_reminder", channelId: item.channelId, messageId: item.messageId };
     default:
       return { kind: "reaction", channelId: item.channelId, messageId: item.messageId };
   }
@@ -100,7 +102,8 @@ export const inboxReadTargetOf = (item: InboxItem): InboxReadTarget => {
 /**
  * Where a tap on `item` goes: its thread when it is in one, else its
  * channel; a doc comment to its doc, with that comment's thread open; a
- * doc public link to its doc.
+ * doc public link to its doc; a saved reminder to its message, as the list
+ * of saved messages opens it.
  */
 export const inboxItemPath = (item: InboxItem): string => {
   switch (item["_tag"]) {
@@ -108,6 +111,8 @@ export const inboxItemPath = (item: InboxItem): string => {
       return docTargetPath({ docId: item.docId, commentId: item.commentId });
     case "InboxDocPublicLink":
       return docTargetPath({ docId: item.docId, commentId: null });
+    case "InboxSavedReminder":
+      return messageTargetPath(item);
     default:
       return channelTargetPath({
         channelId: item.channelId,
@@ -280,6 +285,18 @@ export const inboxRowOf = (
       excerpt = excerptLine(item.excerpt, item.excerptCut, 0, context.nameOf);
       detail = null;
       break;
+    case "InboxSavedReminder": {
+      const author = item.author?.name ?? item.slackAuthor?.name ?? "Unknown person";
+      headline = `Reminder about ${author}'s message`;
+      actor = { name: author, tintKey: authorTintKeyOf(item) };
+      action = `in ${place} · Reminder`;
+      excerpt =
+        item.docShared === null
+          ? excerptLine(item.excerpt, item.excerptCut, item.fileCount, context.nameOf)
+          : `Shared a doc: ${docTitleOf(item.docShared.title)}`;
+      detail = item.parentMessageId === null ? null : "In a thread";
+      break;
+    }
     case "InboxDocPublicLink":
       headline = `${item.enabledBy.name} turned on a public link`;
       actor = { name: item.enabledBy.name, tintKey: item.enabledBy.userId };
@@ -380,7 +397,7 @@ export const inboxEmptyText = (
     case "all":
       return {
         title: "Nothing here yet",
-        body: "Mentions, replies in threads you follow, reactions to your messages, and comments on your docs show here.",
+        body: "Mentions, replies in threads you follow, reactions to your messages, comments on your docs, and reminders you set show here.",
       };
     case "mentions":
       return {

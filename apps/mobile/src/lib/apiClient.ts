@@ -547,6 +547,9 @@ export const apiPaths = {
     if (options.includePublicDocLinks === true) {
       query.set("includePublicDocLinks", "1");
     }
+    if (options.includeSavedReminders === true) {
+      query.set("includeSavedReminders", "1");
+    }
     const text = query.toString();
     const path = `${workspacePath(workspaceId)}/inbox`;
     return text === "" ? path : `${path}?${text}`;
@@ -556,7 +559,10 @@ export const apiPaths = {
   /** `workspaceInboxMarkAllReadPath` in `Inbox.ts`. */
   inboxMarkAllRead: (
     workspaceId: string,
-    options: { readonly includeDocs?: boolean; readonly includePublicDocLinks?: boolean } = {},
+    options: Pick<
+      InboxQuery,
+      "includeDocs" | "includePublicDocLinks" | "includeSavedReminders"
+    > = {},
   ) => {
     const query = new URLSearchParams();
     if (options.includeDocs === true) {
@@ -564,6 +570,9 @@ export const apiPaths = {
     }
     if (options.includePublicDocLinks === true) {
       query.set("includePublicDocLinks", "1");
+    }
+    if (options.includeSavedReminders === true) {
+      query.set("includeSavedReminders", "1");
     }
     const text = query.toString();
     const path = `${workspacePath(workspaceId)}/inbox/mark-all-read`;
@@ -790,6 +799,8 @@ export interface InboxQuery {
   readonly includeDocs?: boolean;
   /** Doc public link items in the page and its unread count; `listInbox` always asks. */
   readonly includePublicDocLinks?: boolean;
+  /** Saved reminder items in the page and its unread count; `listInbox` asks first with them. */
+  readonly includeSavedReminders?: boolean;
   readonly before?: InboxCursor;
 }
 
@@ -1185,6 +1196,22 @@ const inviteNotFound: ApiFailure = {
   kind: "refused",
   tag: "InviteNotFound",
   status: refusalStatuses.InviteNotFound,
+};
+
+/**
+ * Asks for saved reminders too, and again without them when the server
+ * refuses the request: one from before they came to the Inbox refuses any
+ * query name it does not know, and did nothing with the first.
+ */
+const askingForSavedReminders = async <A>(
+  ask: (includeSavedReminders: boolean) => Promise<ApiResult<A>>,
+): Promise<ApiResult<A>> => {
+  const result = await ask(true);
+  return !result.ok &&
+    result.error.kind === "refused" &&
+    result.error.tag === "InvalidWorkspaceRequest"
+    ? ask(false)
+    : result;
 };
 
 interface Answer {
@@ -2346,19 +2373,22 @@ export const createApiClient = (options: ApiClientOptions) => {
       workspaceId: string,
       query: InboxQuery = {},
     ): Promise<ApiResult<InboxPage>> =>
-      call(
-        {
-          method: "GET",
-          // This build reads doc comment and doc public link items, so it asks for them.
-          path: apiPaths.inbox(workspaceId, {
-            ...query,
-            includeDocs: true,
-            includePublicDocLinks: true,
-          }),
-          token,
-        },
-        workspaceItemRefusals,
-        readInboxPage,
+      askingForSavedReminders((includeSavedReminders) =>
+        call(
+          {
+            method: "GET",
+            // This build reads doc comment and doc public link items, so it asks for them.
+            path: apiPaths.inbox(workspaceId, {
+              ...query,
+              includeDocs: true,
+              includePublicDocLinks: true,
+              includeSavedReminders,
+            }),
+            token,
+          },
+          workspaceItemRefusals,
+          readInboxPage,
+        ),
       ),
 
     /** One Inbox item read; answers the Inbox's unread count after it. */
@@ -2379,9 +2409,15 @@ export const createApiClient = (options: ApiClientOptions) => {
                   docId: item.docId,
                   commentId: item.commentId,
                   includePublicDocLinks: true,
+                  includeSavedReminders: true,
                 }
               : item.kind === "doc_public_link"
-                ? { kind: item.kind, docId: item.docId, includeDocs: true }
+                ? {
+                    kind: item.kind,
+                    docId: item.docId,
+                    includeDocs: true,
+                    includeSavedReminders: true,
+                  }
                 : {
                     kind: item.kind,
                     channelId: item.channelId,
@@ -2391,6 +2427,7 @@ export const createApiClient = (options: ApiClientOptions) => {
                       : { lastReplySequence: item.lastReplySequence }),
                     includeDocs: true,
                     includePublicDocLinks: true,
+                    includeSavedReminders: true,
                   },
           ),
         },
@@ -2403,17 +2440,20 @@ export const createApiClient = (options: ApiClientOptions) => {
       token: string,
       workspaceId: string,
     ): Promise<ApiResult<InboxMarkedAllRead>> =>
-      call(
-        {
-          method: "POST",
-          path: apiPaths.inboxMarkAllRead(workspaceId, {
-            includeDocs: true,
-            includePublicDocLinks: true,
-          }),
-          token,
-        },
-        workspaceItemRefusals,
-        readInboxMarkedAllRead,
+      askingForSavedReminders((includeSavedReminders) =>
+        call(
+          {
+            method: "POST",
+            path: apiPaths.inboxMarkAllRead(workspaceId, {
+              includeDocs: true,
+              includePublicDocLinks: true,
+              includeSavedReminders,
+            }),
+            token,
+          },
+          workspaceItemRefusals,
+          readInboxMarkedAllRead,
+        ),
       ),
 
     /** The person's own notification setting for one channel or conversation. */
