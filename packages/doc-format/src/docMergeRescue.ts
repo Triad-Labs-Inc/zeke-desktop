@@ -596,7 +596,7 @@ export const rescuedPlaceOf = (
 
 /** Words a repair wrote again. */
 export interface Rewritten {
-  /** Each character it wrote, and the one that is a copy of. */
+  /** Each character it wrote, and the one it is a copy of. */
   readonly copies: ReadonlyArray<{ readonly id: Y.ID; readonly of: Y.ID }>;
   /** The paragraph made for them and its run, of no use without them. */
   readonly holders: ReadonlyArray<Y.ID>;
