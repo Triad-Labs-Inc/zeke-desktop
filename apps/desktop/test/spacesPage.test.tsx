@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { type UserEvent, userEvent } from "@testing-library/user-event";
 import type { RunnerProviderCapability } from "@zeke/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -13,6 +13,7 @@ import {
 } from "../src/renderer/lib/agentLineDrafts.ts";
 import { recordDocVisit } from "../src/renderer/lib/quickSwitcherRecents.ts";
 import { docPlaceName, docsLine, editedLine, peopleLine } from "../src/renderer/lib/spaces.ts";
+import { useDocs } from "../src/renderer/lib/useDocs.ts";
 import { newChatDraftKey, studioStore } from "../src/renderer/lib/studioStore.ts";
 import type { AccountWorkspace } from "../src/renderer/lib/workspaces.ts";
 import {
@@ -140,7 +141,8 @@ describe("the cards", () => {
     expect(cardWords(main)).toEqual([
       ["Personal", "Only you", expect.stringMatching(/^1 doc · edited /)],
       ["Side project", "Only you", "No docs yet"],
-      ["Board materials", "4 people · you can view", "No docs yet"],
+      // Someone may have put docs there that this list does not have yet.
+      ["Board materials", "4 people · you can view"],
       ["Q1 planning", "6 people", expect.stringMatching(/^2 docs · Priya edited /)],
     ]);
     // The same order as the sidebar, and nothing asked for a card.
@@ -177,15 +179,30 @@ describe("the cards", () => {
     expect(zeke.spaceCalls.map((call) => call.name)).toContain("refreshSpaces");
   });
 
-  it("show a dozen of many, then all, with the button still there to fold them", async () => {
+  it("claim nothing of a Space listed before its docs are", async () => {
+    const { zeke, main } = await start({ docs: engineDocs([]) });
+    expect(cardWords(main)).toEqual([
+      ["Personal", "Only you", "No docs yet"],
+      ["Q1 planning", "6 people"],
+    ]);
+    act(() => zeke.pushDocs(engineDocs([review])));
+    await waitFor(() =>
+      expect(cardWords(main)[1]?.[2]).toEqual(expect.stringMatching(/^1 doc · edited /)),
+    );
+  });
+
+  it("show a dozen of many, then all, going on from the first that appeared", async () => {
     const { user, main } = await start({ spaces: adaSpaces(numbered(50)) });
     expect(cardsOf(main)).toHaveLength(12);
-    await user.click(within(main).getByRole("button", { name: "Show 39 more" }));
+    within(main).getByRole("button", { name: "Show 39 more" }).focus();
+    await user.keyboard("{Enter}");
     expect(cardsOf(main)).toHaveLength(51);
-    const fewer = within(main).getByRole("button", { name: "Show fewer" });
-    expect(document.activeElement).toBe(fewer);
-    await user.click(fewer);
+    // Personal and 11 Spaces were there.
+    expect(document.activeElement).toBe(within(main).getByRole("button", { name: "Space 12" }));
+    within(main).getByRole("button", { name: "Show fewer" }).focus();
+    await user.keyboard("{Enter}");
     expect(cardsOf(main)).toHaveLength(12);
+    expect(document.activeElement).toBe(within(main).getByRole("button", { name: "Show 39 more" }));
   });
 
   it("come first by key: New Space, the cards, the kinds, then the documents", async () => {
@@ -212,9 +229,10 @@ describe("the cards", () => {
 
 describe("with only Personal", () => {
   const nothingYet = "Make a Space for work you share";
+  const inPersonal = engineDocs([checklist]);
 
   it("offers the first Space, and suggests a name to type over", async () => {
-    const { zeke, user, main } = await start({ spaces: adaSpaces([]) });
+    const { zeke, user, main } = await start({ docs: inPersonal, spaces: adaSpaces([]) });
     const first = within(main).getByRole("region", { name: nothingYet });
     expect(within(main).getAllByRole("button", { name: "New Space" })).toHaveLength(1);
     await user.click(within(first).getByRole("button", { name: "A client" }));
@@ -236,8 +254,24 @@ describe("with only Personal", () => {
     expect(screen.queryByRole("region", { name: nothingYet })).toBeNull();
   });
 
+  it("offers no first Space while the docs already show one", async () => {
+    const { zeke, main } = await start({ docs: inPersonal, spaces: adaSpaces([]) });
+    expect(within(main).getByRole("region", { name: nothingYet })).toBeTruthy();
+    act(() => zeke.pushDocs(engineDocs([checklist, review])));
+    await waitFor(() =>
+      expect(within(main).queryByRole("region", { name: nothingYet })).toBeNull(),
+    );
+    expect(cardWords(main).map(([card]) => card)).toEqual(["Personal"]);
+    act(() =>
+      zeke.pushSpaces(adaSpaces([fakeSpaceSummary(q1, "Q1 planning", { memberCount: 6 })])),
+    );
+    await waitFor(() =>
+      expect(cardWords(main).map(([card]) => card)).toEqual(["Personal", "Q1 planning"]),
+    );
+  });
+
   it("suggests nothing from New Space itself, also after a suggestion", async () => {
-    const { user, main } = await start({ spaces: adaSpaces([]) });
+    const { user, main } = await start({ docs: inPersonal, spaces: adaSpaces([]) });
     await user.click(within(main).getByRole("button", { name: "A team" }));
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -252,7 +286,7 @@ describe("with only Personal", () => {
     ["could not load", { status: "error", error: unreachable }],
     ["were left by a failed refresh", { error: unreachable }],
   ] as const)("offers no first Space while the Spaces %s", async (_why, list) => {
-    const { zeke, main } = await start({ spaces: adaSpaces([], list) });
+    const { zeke, main } = await start({ docs: inPersonal, spaces: adaSpaces([], list) });
     expect(cardWords(main).map(([card]) => card)).toEqual(["Personal"]);
     expect(within(main).queryByRole("region", { name: nothingYet })).toBeNull();
     expect(within(main).getByRole("button", { name: "New Space" })).toBeTruthy();
@@ -666,6 +700,25 @@ describe("the title of the sidebar", () => {
   });
 });
 
+it("shown late in a workspace left meanwhile, asks nothing of the one on screen", () => {
+  stubZeke({});
+  const { result, rerender } = renderHook(({ entry }) => useDocs(entry), {
+    initialProps: { entry: entryOf("ada", "w1") },
+  });
+  act(() => result.current.showSpaces({ kind: "space", spaceId: q1 }));
+  const { showSpaces } = result.current;
+  rerender({ entry: entryOf("ada", "w2") });
+  act(() => result.current.open("d-ended"));
+  const { openRequest } = result.current;
+  act(() => showSpaces(null));
+  expect(result.current).toMatchObject({ openRequest, openDocId: "d-ended" });
+  // It did what it was asked, where it was asked.
+  rerender({ entry: entryOf("ada", "w1") });
+  expect(result.current.spacesPage).toBeNull();
+  act(() => result.current.showSpaces(null));
+  expect(result.current.openRequest).toBe(openRequest + 1);
+});
+
 it("is one stop of Back and Forward", async () => {
   const { user } = await start();
   await goTo(user, "Inbox");
@@ -681,12 +734,15 @@ describe("a card's words", () => {
   const now = new Date(2026, 11, 16, 12, 0);
   const ada = { userId: "u-ada", name: "Ada Lovelace" };
   const line = (editedBy: NonNullable<DocEncoded["editedBy"]> | null, alone: boolean) =>
-    docsLine([{ editedAt: now.toISOString(), editedBy }], {
-      known: false,
-      viewerId: "u-ada",
-      now,
-      alone,
-    });
+    docsLine(
+      { count: 1, latest: { editedAt: now.toISOString(), editedBy } },
+      {
+        known: false,
+        viewerId: "u-ada",
+        now,
+        alone,
+      },
+    );
 
   it("say who edited last, but not that it was you where you are alone", () => {
     expect(line(ada, true)).toBe("1 doc · edited just now");

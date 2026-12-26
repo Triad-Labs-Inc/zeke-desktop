@@ -429,8 +429,9 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
         return {
           ...previous,
           open: withOpen(previous.open, key, null),
-          // Chosen again, it still closes the sidebar folded over it.
-          openRequest: previous.openRequest + 1,
+          // Chosen again, it still closes the sidebar folded over it; not one
+          // of a workspace selected meanwhile, when an answer came late.
+          openRequest: previous.openRequest + (previous.key === key ? 1 : 0),
           spacesPages: page === null ? rest : { ...rest, [key]: page },
         };
       });

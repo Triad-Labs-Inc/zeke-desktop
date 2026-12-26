@@ -1,5 +1,5 @@
 import { ArrowUpIcon, PenLineIcon, PlusIcon } from "lucide-react";
-import { type FormEvent, type ReactNode, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { creatableDocKinds } from "../../desktopDocKinds.ts";
 import type { DocEncoded } from "../../docsIpc.ts";
 import {
@@ -15,10 +15,11 @@ import {
   docPlaceName,
   docsLine,
   docsListViewOf,
-  docsOfSpace,
+  docsSums,
   editedLine,
   kindLabel,
   peopleLine,
+  personalSum,
   spacesListViewOf,
 } from "../lib/spaces.ts";
 import { startStudioThread } from "../lib/studioThreadStart.ts";
@@ -39,6 +40,8 @@ const recentsShown = 4;
 
 /** How many cards show before the rest are asked for, so what is under them stays near. */
 const cardsShown = 12;
+
+const noDocs: ReadonlyArray<DocEncoded> = [];
 
 /** What the first Space may be for, and the name New Space then suggests. */
 const firstSpaces = [
@@ -68,14 +71,23 @@ export function SpacesPage({
   onOpenStudio: (() => void) | null;
   notices: ReactNode;
 }) {
-  const listed = docs.workspace?.docs ?? [];
+  const listed = docs.workspace?.docs ?? noDocs;
   const spaceList = docs.spaces.workspace;
   // A cached or failed list may miss something: only a known one says there is none.
   const { known: docsKnown, failed: docsFailed } = docsListViewOf(docs.workspace);
   const { known: spacesKnown, loading: spacesLoading } = spacesListViewOf(spaceList);
   const spaces = spacesInOrder(docs.lists.spaces);
+  const { sums, personalPeople } = useMemo(
+    () => ({
+      sums: docsSums(listed),
+      personalPeople: personalAccessLine(listed.filter(isPersonalDoc)),
+    }),
+    [listed],
+  );
   const firstTime = listed.length === 0 && docsKnown;
-  const onlyPersonal = spaces.length === 0 && spacesKnown;
+  // The two lists load apart: the docs may show a Space before its own list does.
+  const docsShowSpace = [...sums.keys()].some((place) => place !== personalSum);
+  const onlyPersonal = spaces.length === 0 && spacesKnown && !docsShowSpace;
   const problems = new Set([
     ...(docsFailed ? [docs.workspace?.error ?? "Zeke could not load your docs."] : []),
     ...(spaceList === undefined || (spaceList.status !== "error" && spaceList.error === null)
@@ -95,13 +107,16 @@ export function SpacesPage({
       docs.showSpaces({ kind: "personal" });
     }
   };
-  const personalDocs = listed.filter(isPersonalDoc);
   const personal = (
     <SpaceCard
       mark={<InitialAvatar userId={entry.accountId} name={viewerName} size="sm" />}
       name="Personal"
-      people={docsKnown || personalDocs.length > 0 ? personalAccessLine(personalDocs) : null}
-      contents={docsLine(personalDocs, { known: docsKnown, viewerId: entry.accountId, now })}
+      people={docsKnown || sums.has(personalSum) ? personalPeople : null}
+      contents={docsLine(sums.get(personalSum), {
+        known: docsKnown,
+        viewerId: entry.accountId,
+        now,
+      })}
       onOpen={() => docs.showSpaces({ kind: "personal" })}
     />
   );
@@ -149,7 +164,7 @@ export function SpacesPage({
                       mark={<SpaceTile name={space.name} size="card" />}
                       name={space.name}
                       people={peopleLine(space)}
-                      contents={docsLine(docsOfSpace(listed, space.id), {
+                      contents={docsLine(sums.get(space.id), {
                         known: docsKnown,
                         viewerId: entry.accountId,
                         now,
@@ -230,10 +245,19 @@ function NewSpaceButton({ onClick }: { onClick: () => void }) {
 /** The cards in rows; past {@link cardsShown} the rest are behind a button. */
 function SpaceCards({ cards }: { cards: ReadonlyArray<ReactNode> }) {
   const [all, setAll] = useState(false);
+  const list = useRef<HTMLUListElement>(null);
+  // On from where the keyboard was: the first card that appeared.
+  useEffect(() => {
+    if (all) list.current?.children.item(cardsShown)?.querySelector("button")?.focus();
+  }, [all]);
   const more = cards.length - cardsShown;
   return (
     <>
-      <ul aria-label="Your Spaces" className="grid gap-3 @[520px]:grid-cols-2 @[800px]:grid-cols-3">
+      <ul
+        ref={list}
+        aria-label="Your Spaces"
+        className="grid gap-3 @[520px]:grid-cols-2 @[800px]:grid-cols-3"
+      >
         {all ? cards : cards.slice(0, cardsShown)}
       </ul>
       {more <= 0 ? null : (

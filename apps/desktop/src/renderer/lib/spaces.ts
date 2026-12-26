@@ -289,13 +289,43 @@ export function peopleLine({
   return role === "edit" ? people : `${people} · you ${roleWords[role].toLowerCase()}`;
 }
 
+/** What the docs of one place come to, for its card. */
+export interface DocsSum {
+  readonly count: number;
+  readonly latest: Pick<DocEncoded, "editedAt" | "editedBy">;
+}
+
+/** Personal, among the Space ids of {@link docsSums}. */
+export const personalSum = "";
+
+/** The docs of each Space, by its id, and of {@link personalSum}; none for a place without docs. */
+export function docsSums(docs: ReadonlyArray<DocEncoded>): ReadonlyMap<string, DocsSum> {
+  const sums = new Map<string, DocsSum>();
+  for (const doc of docs) {
+    const place = spaceIdOf(doc) ?? (isPersonalDoc(doc) ? personalSum : null);
+    if (place === null) continue;
+    const sum = sums.get(place);
+    sums.set(place, {
+      count: (sum?.count ?? 0) + 1,
+      latest:
+        sum === undefined || Date.parse(doc.editedAt) > Date.parse(sum.latest.editedAt)
+          ? doc
+          : sum.latest,
+    });
+  }
+  return sums;
+}
+
 /**
  * How much is in a place and its latest edit, as its card says it: "8 docs ·
  * Priya edited just now", without "you" where nobody else is (`alone`).
- * `null` for none until the list is `known`: it may miss some.
+ *
+ * `null` for a place without docs, unless the list is `known` and the person
+ * is alone there: the docs and the Spaces load apart, so a Space someone was
+ * just added to may be listed before its docs are.
  */
 export function docsLine(
-  docs: ReadonlyArray<Pick<DocEncoded, "editedAt" | "editedBy">>,
+  sum: DocsSum | undefined,
   {
     known,
     viewerId,
@@ -308,20 +338,16 @@ export function docsLine(
     readonly alone?: boolean;
   },
 ): string | null {
-  const [first, ...others] = docs;
-  if (first === undefined) {
-    return known ? "No docs yet" : null;
+  if (sum === undefined) {
+    return known && alone ? "No docs yet" : null;
   }
-  const latest = others.reduce(
-    (newest, doc) => (Date.parse(doc.editedAt) > Date.parse(newest.editedAt) ? doc : newest),
-    first,
-  );
+  const { count, latest } = sum;
   const editor = latest.editedBy ?? null;
   const isYours = editor?.userId === viewerId;
   const who =
     editor === null || (isYours && alone) ? "" : isYours ? "you " : `${firstNameOf(editor.name)} `;
   return [
-    `${docs.length} ${docs.length === 1 ? "doc" : "docs"}`,
+    `${count} ${count === 1 ? "doc" : "docs"}`,
     `${who}edited ${editedMoment(latest.editedAt, now).after}`.trimEnd(),
   ].join(" · ");
 }
