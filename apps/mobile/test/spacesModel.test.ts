@@ -8,6 +8,7 @@ import {
   docPlaceLabel,
   folderLine,
   hereNowChanged,
+  hereNowOfOthers,
   hereNowSaid,
   itemsKept,
   leaveSpaceWords,
@@ -269,6 +270,28 @@ describe("here now", () => {
     expect(hereNowChanged(held, { ...here, spaceId: spaceIdOf(2), count: 0 })).toBe(held);
     expect(hereNowChanged(held, { ...here, count: 0 })).toEqual({});
     expect(hereNowChanged(held, { ...here, count: 3 })[docIdOf(1)]?.count).toBe(3);
+  });
+});
+
+describe("here now in a Space", () => {
+  const counts = hereNowSaid([
+    { spaceId: spaceIdOf(1), docId: docIdOf(1), count: 2 },
+    { spaceId: spaceIdOf(1), docId: docIdOf(2), count: 3 },
+    { spaceId: spaceIdOf(2), docId: docIdOf(3), count: 1 },
+  ]);
+  const team = spaceOf(1, "Team", { memberCount: 6 });
+  const mine = spaceOf(2, "Mine");
+  const hereNow = hereNowOfOthers(counts, [team, mine]);
+  const options = { filter: "all", docsKnown: true, hereNow } as const;
+
+  it("shows the largest count, as one person can have several documents open", () => {
+    expect(spaceLine(team, [inSpace(1), inSpace(2)], options).live).toBe("3 here now");
+  });
+
+  it("never counts the person alone in their own Space, on it or on its docs", () => {
+    const doc = docOf(3, { spaceId: spaceIdOf(2) });
+    expect(spaceLine(mine, [doc], options)).toEqual({ detail: "1 item · Only you", live: null });
+    expect(docLine(doc, "You", hereNow).live).toBeNull();
   });
 });
 

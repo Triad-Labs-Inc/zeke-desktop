@@ -20,6 +20,7 @@ import {
 } from "../../src/lib/docsListModel.ts";
 import {
   docPlaceLabel,
+  hereNowOfOthers,
   personalLine,
   type RowLine,
   sharedWithMeLine,
@@ -108,6 +109,8 @@ export default function Spaces() {
     void readAgain().finally(() => setRefreshing(false));
   };
 
+  const hereNow = hereNowOfOthers(spaces.hereNow, spaces.spaces);
+
   const docRow = (doc: Doc) => (
     <DocRow
       key={doc.id}
@@ -115,7 +118,7 @@ export default function Spaces() {
       note={docPlaceLabel(doc, spaces.spaces)}
       now={now}
       unsent={unsent}
-      hereNow={spaces.hereNow}
+      hereNow={hereNow}
       actions={docActions}
     />
   );
@@ -234,7 +237,7 @@ export default function Spaces() {
                     key={space.id}
                     leading={<PlaceTile Glyph={Layers} />}
                     name={space.name}
-                    line={spaceLine(space, docs, { filter, docsKnown, hereNow: spaces.hereNow })}
+                    line={spaceLine(space, docs, { filter, docsKnown, hereNow })}
                     onPress={() => router.push(spacePath(space.id))}
                   />
                 ))}

@@ -167,6 +167,18 @@ export const hereNowChanged = (held: HereNow, said: SpaceDocCount): HereNow => {
   return others;
 };
 
+/**
+ * The counts of Spaces with other people in them: in a Space of one's own
+ * the only one here is the person, on another device.
+ */
+export const hereNowOfOthers = (
+  held: HereNow,
+  spaces: ReadonlyArray<Pick<SpaceSummary, "id" | "memberCount">>,
+): HereNow => {
+  const shared = new Set(spaces.filter(({ memberCount }) => memberCount > 1).map(({ id }) => id));
+  return Object.fromEntries(Object.entries(held).filter(([, said]) => shared.has(said.spaceId)));
+};
+
 /** How many people have `doc` open now, in the Space it is in. */
 export const hereNowOf = (held: HereNow, doc: Pick<Doc, "id" | "spaceId">): number => {
   const said = held[doc.id];
@@ -242,7 +254,9 @@ export function spaceLine(
   },
 ): RowLine {
   const inSpace = docs.filter((doc) => doc.spaceId === space.id);
-  const here = inSpace.reduce((sum, doc) => sum + hereNowOf(options.hereNow, doc), 0);
+  // Someone with two documents open is in both counts, so the largest one is
+  // as many as are surely here.
+  const here = Math.max(0, ...inSpace.map((doc) => hereNowOf(options.hereNow, doc)));
   const who =
     space.role !== "edit"
       ? roleWords[space.role]

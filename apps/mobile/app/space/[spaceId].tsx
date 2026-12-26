@@ -11,6 +11,7 @@ import {
 } from "../../src/lib/docsListModel.ts";
 import { sharePeopleOf, shareRoles } from "../../src/lib/docShareModel.ts";
 import {
+  hereNowOfOthers,
   itemsKept,
   leaveSpaceWords,
   peopleAddable,
@@ -300,6 +301,8 @@ export default function SpaceScreen() {
   const listProblem = home?.problem ?? null;
   const loading = listProblem === null && home?.docs == null;
 
+  const hereNow = hereNowOfOthers(spaces.hereNow, [space]);
+
   const renderDoc = (doc: Doc) => (
     <DocRow
       key={doc.id}
@@ -307,7 +310,7 @@ export default function SpaceScreen() {
       note={doc.isOwner ? "You" : doc.ownerName}
       now={now}
       unsent={unsent}
-      hereNow={spaces.hereNow}
+      hereNow={hereNow}
       actions={docActions}
     />
   );
