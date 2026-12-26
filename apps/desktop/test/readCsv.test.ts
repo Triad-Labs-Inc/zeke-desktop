@@ -6,7 +6,9 @@ const read = (text: string) => {
   const csv = readCsv(text);
   return {
     delimiter: csv.delimiter,
-    of: (value: string) => csv.inputOf(value),
+    of: (value: string) => csv.inputOf(value, 0),
+    /** What a value of each column is read as. */
+    row: (...values: ReadonlyArray<string>) => values.map((value, at) => csv.inputOf(value, at)),
     kept: () => csv.keptAsText(),
   };
 };
@@ -20,6 +22,10 @@ describe("what parts the fields of a CSV file", () => {
     ["tabs, with commas in the text", "a, b\tc\nd, e\tf\n", "\t"],
     ["upright lines", "a|b\n1|2\n", "|"],
     ["marks in quotes, which say nothing", '"a;b;c",d\n"e;f;g",h\n', ","],
+    ["commas in a draw, where one is in the text", "a,b;c\nd,e;f\n", ","],
+    ["commas in a draw, where the first line has no other mark", "a1,2b\n1,2;3\n4,5|6;\n", ","],
+    ["the same with Windows' line ends", "a1,2b\r\n1,2;3\r\n4,5|6;\r\n", ","],
+    ["semicolons in a draw, where commas are all in numbers", "1,5;2\n3,5;4\n", ";"],
     ["one column of prices", "Price\n1,5\n12,75\n", ";"],
     ["nothing", "Name\nAda\n", ","],
   ])("is seen in the file: %s", (_name, text, delimiter) => {
@@ -55,7 +61,12 @@ describe("numbers in a CSV file", () => {
     expect(["1.234", "1,234"].map(silent.of)).toEqual(["'1.234", "'1,234"]);
     expect(silent.kept()).toBe(2);
     const both = read("a;b\n1,5;x\n1.5;y\n");
-    expect(["1,5", "1.5", "1.234"].map(both.of)).toEqual(["'1,5", null, "'1.234"]);
+    expect(["1,5", "1.5", "1.234", "-1.5%"].map(both.of)).toEqual([
+      "'1,5",
+      null,
+      "'1.234",
+      "-1.5%",
+    ]);
     const quoted = read('a,b\n"1,5",x\n"1,234",y\n');
     expect(quoted.of("1,234")).toBe("'1,234");
   });
@@ -65,6 +76,59 @@ describe("numbers in a CSV file", () => {
     expect(["1,234", "2.5", "$1,234.50"].map(usual.of)).toEqual([null, null, null]);
     expect(read("a;b\n1.5;2\n").of("1,234")).toBeNull();
     expect(read('a,b\n"1,234",2\n').of("1,234")).toBeNull();
+  });
+
+  it("are judged column by column, so an odd one says nothing of the others", () => {
+    const csv = read("price;weight;total\n1,5;2,5;1.234\n1.5;3,5;2.345\n");
+    // The weights are written one way; the prices two, and so is the file for the totals.
+    expect(csv.row("2,5", "4,5", "1.234")).toEqual(["'2,5", "4.5", "'1.234"]);
+    expect(csv.kept()).toBe(2);
+    // In a column of decimal commas a point is neither.
+    expect(read("a;b\n1.234,50;1\n2,5;1\n").row("1.5")).toEqual(["'1.5"]);
+  });
+
+  it("are settled by one with both marks, where commas part the fields too", () => {
+    const csv = read('a,b\n"1.234,56",x\n"2,5",y\n1.234,z\n');
+    expect(["1.234,56", "2,5", "1.234"].map(csv.of)).toEqual(["1234.56", "2.5", "1234"]);
+    // Such a one says itself how it is written.
+    const both = read("a;b\n1.234,56;x\n1,234.56;y\n");
+    expect(["1.234,56", "1,234.56", "1.234"].map(both.of)).toEqual(["1234.56", null, "'1.234"]);
+  });
+
+  it("are not the parts of an address, nor shown by one how they are written", () => {
+    const csv = read("host;size\n192.168.100.101;1.234\n");
+    expect(csv.row("192.168.100.101", "1.234")).toEqual(["'192.168.100.101", "'1.234"]);
+    expect(csv.kept()).toBe(1);
+    expect(csv.of("1.234.567.890")).toBe("'1.234.567.890");
+    expect(read("a;b\n1,5;x\n").of("1.234.567.890")).toBe("1234567890");
+  });
+
+  it("have their sign and currency, whichever way they are written", () => {
+    const shownAs = (input: string, numberFormat: string) => ({ input, numberFormat });
+    const comma = read("a;b\n1,5;x\n");
+    expect(["-5,00 €", "£3,20", "-1.234,5", "-5,5%", "£1.234"].map(comma.of)).toEqual([
+      shownAs("-5.00", '"€"#,##0.00'),
+      shownAs("3.20", '"£"#,##0.00'),
+      "-1234.5",
+      "-5.5%",
+      shownAs("1234", '"£"#,##0'),
+    ]);
+    const point = read("a;b\n1.5;x\n");
+    expect(["-$5.00", "£3.20", "-1,234.5", "-5.5%", "5.00 €", "-5.5"].map(point.of)).toEqual([
+      shownAs("-5.00", '"$"#,##0.00'),
+      shownAs("3.20", '"£"#,##0.00'),
+      "-1234.5",
+      "-5.5%",
+      "€5.00",
+      null,
+    ]);
+  });
+
+  it("may be two in one column with nothing else, and stay text", () => {
+    const csv = read("Points\n10,20\n30,40\n");
+    expect(["10,20", "30,40"].map(csv.of)).toEqual(["'10,20", "'30,40"]);
+    expect(csv.kept()).toBe(2);
+    expect(read("Price\n1.234,50\n10,20\n").of("10,20")).toBe("10.20");
   });
 
   it("are codes, kept as they are, when long or with a zero before them", () => {
@@ -115,6 +179,28 @@ describe("dates in a CSV file", () => {
     expect(["25/03/2024", "02/03/2024"].map(mixed.of)).toEqual(["2024-03-25", "'02/03/2024"]);
   });
 
+  it("stay text with a year of two digits that may come first, unless their column shows it", () => {
+    const csv = read("d;n\n24/12/25;1,5\n25/12/24;2,5\n");
+    expect(["24/12/25", "04/04/24", "25/12/98", "3/12/25"].map(csv.of)).toEqual([
+      "'24/12/25",
+      "'04/04/24",
+      "1998-12-25",
+      "2025-12-03",
+    ]);
+    expect(csv.kept()).toBe(2);
+    expect(read("d,e\n02/03/24,x\n03/25/24,y\n").of("02/03/24")).toBeNull();
+    expect(read("d,e\n24/12/25,x\n25/12/2024,y\n").of("24/12/25")).toBe("2025-12-24");
+  });
+
+  it("are judged column by column", () => {
+    const csv = read("sent,due,paid\n25/03/2024,03/25/2024,02/03/2024\n");
+    expect(csv.row("02/03/2024", "02/03/2024", "02/03/2024")).toEqual([
+      "2024-03-02",
+      null,
+      "'02/03/2024",
+    ]);
+  });
+
   it("are no dates when no month has the day", () => {
     const csv = read("d\n31/02/2024\n1-2\n1/2\n2024-01-02\n");
     expect(["31/02/2024", "1-2", "1/2", "2024-01-02"].map(csv.of)).toEqual([
@@ -132,6 +218,6 @@ it("reads a large file and very long cells in good time", () => {
   const csv = readCsv(
     `a;b\n${`1,5;${spaces}x\n`.repeat(200)}${"1.234,5;02/03/2024\n".repeat(20_000)}`,
   );
-  csv.inputOf(`1${",1".repeat(4_000)}`);
+  csv.inputOf(`1${",1".repeat(4_000)}`, 0);
   expect(performance.now() - started).toBeLessThan(2_000);
 });

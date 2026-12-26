@@ -121,8 +121,8 @@ export const csvKeptAsText = (count: number): string | null =>
   count === 0
     ? null
     : count === 1
-      ? "1 number or date that can be read two ways is kept as text."
-      : `${count} numbers and dates that can be read two ways are kept as text.`;
+      ? "1 number or date is kept as text: Zeke could not tell how it is written."
+      : `${count} numbers and dates are kept as text: Zeke could not tell how they are written.`;
 
 export const excelLeftOut = (
   report: XlsxFidelityReport,

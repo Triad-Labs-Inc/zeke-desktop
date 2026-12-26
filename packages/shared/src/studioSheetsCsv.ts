@@ -53,6 +53,9 @@ export type ParsedCsvResult =
       readonly message: string;
     };
 
+/** What a CSV cell becomes: its input, and how that is shown when the input does not say. */
+export type CsvCellInput = string | Pick<StudioSheetCell, "input" | "numberFormat">;
+
 export type CsvImportResult =
   | {
       readonly ok: true;
@@ -359,8 +362,8 @@ export const csvToStudioSheetsWorkbook = (
   options?: {
     readonly sheetName?: string;
     readonly parseOptions?: ParseCsvOptions;
-    /** A cell's input for its text, by a caller who knows more of the file; `null` for the usual one. */
-    readonly inputOf?: (text: string) => string | null;
+    /** A cell's input for its text and column (from 0), by a caller who knows more of the file; `null` for the usual one. */
+    readonly inputOf?: (text: string, column: number) => CsvCellInput | null;
   },
 ): CsvImportResult => {
   const parsed = parseCsvText(csvText, options?.parseOptions);
@@ -392,9 +395,10 @@ export const csvToStudioSheetsWorkbook = (
       const ref = formatA1Ref(r + 1, c + 1);
       let input = valueText;
       const trimmed = valueText.trim();
-      const known = options?.inputOf?.(valueText) ?? null;
+      const known = options?.inputOf?.(valueText, c) ?? null;
+      const numberFormat = typeof known === "string" ? undefined : known?.numberFormat;
       if (known !== null) {
-        input = known;
+        input = typeof known === "string" ? known : known.input;
       } else if (isFormulaLikeCsvText(valueText)) {
         // Prefix with a leading apostrophe so IronCalc stores and renders the
         // exact literal text without executing untrusted CSV formula expressions
@@ -419,7 +423,7 @@ export const csvToStudioSheetsWorkbook = (
         };
       }
 
-      cells[ref] = { input };
+      cells[ref] = { input, ...(numberFormat === undefined ? {} : { numberFormat }) };
     }
   }
 

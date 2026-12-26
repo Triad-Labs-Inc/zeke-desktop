@@ -376,9 +376,30 @@ describe("what a sheet must not show, or say wrongly", () => {
     const unclear = await converted(fileWith("a.csv", "a;b\n1.234;02/03/2024\n"));
     expect(inputsOf(unclear.update)[0]?.inputs).toMatchObject({ A2: "'1.234", B2: "'02/03/2024" });
     expect(unclear.leftOut(0)).toBe(
-      "2 numbers and dates that can be read two ways are kept as text.",
+      "2 numbers and dates are kept as text: Zeke could not tell how they are written.",
     );
   });
+});
+
+it("shows a price of a CSV file with its sign and currency, as a number", async () => {
+  const { update, leftOut } = await converted(
+    fileWith("ventas.csv", "Ref;Precio\na;12,50 €\nb;-5,00 €\nc;£3,20\nd;-1.234,50\n"),
+  );
+  const { cells } = workbookFromYjsUpdate(update).sheets[0]!;
+  const evaluated = await Effect.runPromise(
+    Effect.gen(function* () {
+      return yield* (yield* WorkbookCalc).evaluate(workbookFromYjsUpdate(update));
+    }).pipe(Effect.provide(WorkbookCalc.layer())),
+  );
+  const shown = evaluated.sheets[0]!.cells;
+  expect(["B2", "B3", "B4", "B5"].map((at) => shown[at]?.value)).toEqual([12.5, -5, 3.2, -1234.5]);
+  expect(["B2", "B3", "B4"].map((at) => shown[at]?.formatted)).toEqual([
+    "€12.50",
+    "-€5.00",
+    "£3.20",
+  ]);
+  expect(cells["B3"]?.input).toBe("-5.00");
+  expect(leftOut(0)).toBeNull();
 });
 
 describe("a file that is not added", () => {

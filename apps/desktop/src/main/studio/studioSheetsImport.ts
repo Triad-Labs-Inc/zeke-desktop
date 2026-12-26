@@ -1,4 +1,5 @@
 import {
+  type CsvCellInput,
   csvToStudioSheetsWorkbook,
   type ParseCsvOptions,
   sanitizeCsvSheetName,
@@ -64,7 +65,7 @@ export interface ConvertedSpreadsheetWorkbook {
 /** How a caller who looked at a whole CSV file has it read. */
 export interface CsvReading {
   readonly delimiter: NonNullable<ParseCsvOptions["delimiter"]>;
-  readonly inputOf: (value: string) => string | null;
+  readonly inputOf: (value: string, column: number) => CsvCellInput | null;
 }
 
 /** Why a file could not be converted, for a caller with words of its own. */
