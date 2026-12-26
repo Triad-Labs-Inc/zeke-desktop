@@ -21,7 +21,7 @@ import {
 /**
  * A Space workbook's comments on its cells and ranges (boards D26, B13,
  * B14): the anchor a new comment asks for, the order threads are listed
- * in, the clay corners and the selected thread's frame on the grid, and
+ * in, the corners and the selected thread's frame on the grid, and
  * the words that say what a comment is on. Where each comment stands now
  * comes from the workbook's Yjs copy (`readWorkbookCommentAnchors`,
  * `useSheetCommentAnchors.ts`).
@@ -162,7 +162,7 @@ export function sheetCommentQuote(
   return text === "" ? start : text;
 }
 
-/** What hovering a clay corner shows: the thread's first message and how many replies. */
+/** What hovering a corner shows: the thread's first message and how many replies. */
 export interface SheetCommentPreview {
   readonly authorName: string;
   readonly body: string;
@@ -170,7 +170,7 @@ export interface SheetCommentPreview {
   readonly replyCount: number;
 }
 
-/** A clay corner on one cell: the open threads whose top-right cell it is. */
+/** A corner on one cell: the open threads whose top-right cell it is. */
 export interface SheetCommentCorner {
   /** The thread a click opens: the selected one when it is here, else the first in reading order. */
   readonly threadId: string;
@@ -183,7 +183,7 @@ export interface SheetCommentCorner {
 
 /** What the grid draws of a sheet's comments. */
 export interface SheetGridCommentMarks {
-  /** Clay corners by canonical A1 address of each open thread's top-right cell. */
+  /** Corners by canonical A1 address of each open thread's top-right cell. */
   readonly cornerByCell: ReadonlyMap<string, SheetCommentCorner>;
   /** The selected thread's cells, open or resolved, when it stands on this sheet. */
   readonly selectedRange: NormalizedSheetRange | null;
@@ -202,7 +202,7 @@ const previewOf = (comment: DocCommentEncoded): SheetCommentPreview => ({
 });
 
 /**
- * The grid's marks on sheet `sheetId` (board D26): a clay corner on the
+ * The grid's marks on sheet `sheetId` (board D26): a corner on the
  * top-right cell of each open thread (never a resolved one), and the
  * selected thread's cells. `threads` in reading order, from any sheet.
  */

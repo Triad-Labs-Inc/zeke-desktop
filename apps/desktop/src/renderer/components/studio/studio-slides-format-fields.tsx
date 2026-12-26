@@ -265,7 +265,7 @@ export function NumberField({
   );
   if (layout === "row") {
     return (
-      <label className="flex h-7 w-[72px] items-center rounded-sm px-2 text-detail hover:bg-muted focus-within:bg-muted focus-within:ring-2 focus-within:ring-ring/50">
+      <label className="flex h-7 w-[72px] items-center rounded-sm px-2 text-detail hover:bg-muted focus-within:bg-muted focus-within:ring-2 focus-within:ring-ring">
         {input}
       </label>
     );
@@ -273,7 +273,7 @@ export function NumberField({
   return (
     <label
       className={cn(
-        "flex h-7 min-w-0 flex-1 basis-0 items-center gap-1.5 rounded-sm px-2 text-detail focus-within:ring-2 focus-within:ring-ring/50",
+        "flex h-7 min-w-0 flex-1 basis-0 items-center gap-1.5 rounded-sm px-2 text-detail focus-within:ring-2 focus-within:ring-ring",
         layout === "outlined" ? "border border-border" : "bg-muted",
       )}
     >
@@ -319,7 +319,7 @@ export function TextField({
       placeholder={placeholder}
       {...field}
       className={cn(
-        "rounded-sm bg-transparent px-2 text-detail text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-60",
+        "rounded-sm bg-transparent px-2 text-detail text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60",
         layout === "row"
           ? "h-7 w-[180px] text-right hover:bg-muted focus:bg-muted"
           : "h-[30px] w-full border border-border",

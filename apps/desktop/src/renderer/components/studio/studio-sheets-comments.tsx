@@ -44,8 +44,8 @@ import { useShortcutHint } from "../ui/shortcuts.tsx";
 
 /**
  * Comments on a Space workbook's cells and ranges in its grid (board D26):
- * a small clay corner on a cell with an open thread, whose hover shows the
- * thread and whose click opens it; the selected thread's cells tinted clay
+ * a small steel corner on a cell with an open thread, whose hover shows the
+ * thread and whose click opens it; the selected thread's cells tinted steel
  * inside a 2 px ink frame; "Comment" on a cell's right-click menu and ⌥⌘M.
  * Only a grid given {@link StudioSheetsCommentProps} draws any of it:
  * Studio's grid, a viewer's and a private workbook's never do.
@@ -56,7 +56,7 @@ export interface StudioSheetsCommentProps {
   /** Every thread with where it stands, in reading order (`sheetCommentsView`), open and resolved. */
   readonly threads: ReadonlyArray<AnchoredThread<WorkbookCommentAnchorPlace>>;
   readonly activeCommentId: string | null;
-  /** A clay corner was clicked: the page opens its thread. */
+  /** A corner was clicked: the page opens its thread. */
   readonly onSelectComment: (commentId: string) => void;
   /** Comment on the selected cell or range, from the right-click menu, ⌥⌘M or a button. */
   readonly onStartComment: (target: SheetCommentTarget) => void;
@@ -115,7 +115,7 @@ export function SheetCellCommentMarks({
   );
 }
 
-/** The selected thread's clay tint over one of its cells, with the ink frame on the range's edges. */
+/** The selected thread's steel tint over one of its cells, with the steel frame on the range's edges. */
 function SheetCellCommentFrame({
   row,
   col,
@@ -138,7 +138,7 @@ function SheetCellCommentFrame({
         .filter((edge) => edge !== "")
         .join(" ")}
       className={cn(
-        "pointer-events-none absolute inset-0 border-foreground bg-clay/[0.08]",
+        "pointer-events-none absolute inset-0 border-primary bg-primary/[0.08]",
         row === range.startRow && "border-t-2",
         col === range.endCol && "border-r-2",
         row === range.endRow && "border-b-2",
@@ -149,7 +149,7 @@ function SheetCellCommentFrame({
 }
 
 /**
- * A clay corner at a cell's top right: hovering shows its thread's first
+ * A corner at a cell's top right: hovering shows its thread's first
  * message, a click opens the thread. Its presses are its own, never the
  * start of a selection or an edit.
  */
@@ -209,7 +209,7 @@ function SheetCellCommentCorner({
         <span
           aria-hidden="true"
           className={cn(
-            "block size-0 border-t-clay border-l-transparent",
+            "block size-0 border-t-primary border-l-transparent",
             corner.active ? "border-t-[9px] border-l-[9px]" : "border-t-[8px] border-l-[8px]",
           )}
         />

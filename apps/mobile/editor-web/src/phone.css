@@ -260,9 +260,8 @@ body {
  * (M10): the editor draws nothing for them.
  */
 .zeke-doc-page .zeke-doc-editor {
-  --doc-comment-highlight: var(--primary-soft);
-  --doc-comment-underline: var(--primary);
-  --doc-comment-active: color-mix(in srgb, var(--primary) 25%, var(--background));
+  --doc-comment-underline: var(--doc-primary);
+  --doc-comment-active: color-mix(in srgb, var(--doc-primary) 25%, var(--background));
 }
 
 .zeke-doc-page .zeke-doc-editor[data-comments] .ProseMirror .zeke-doc-comment--open {

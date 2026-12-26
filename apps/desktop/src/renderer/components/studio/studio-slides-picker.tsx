@@ -60,7 +60,7 @@ export function SlidePickerTile({
         "flex-col items-stretch gap-1 p-0 text-xs text-foreground data-highlighted:bg-transparent",
         "data-highlighted:[&>span:first-child]:outline-2 data-highlighted:[&>span:first-child]:outline-ring",
         current
-          ? "font-semibold [&>span:first-child]:outline-2 [&>span:first-child]:outline-offset-1 [&>span:first-child]:outline-foreground"
+          ? "font-semibold [&>span:first-child]:outline-2 [&>span:first-child]:outline-offset-1 [&>span:first-child]:outline-primary"
           : "",
       )}
       style={{ width }}

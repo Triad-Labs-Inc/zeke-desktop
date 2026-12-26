@@ -10,10 +10,10 @@ const focusOnShow = (main: HTMLElement | null) => {
 };
 
 const barButton =
-  "rounded-lg border border-[#4A4744] px-3 py-[5px] text-detail text-[#F2F1EF] outline-none hover:bg-white/5 focus-visible:ring-2 focus-visible:ring-[#F2F1EF]/60";
+  "rounded-lg border border-[#41444E] px-3 py-[5px] text-detail text-[#ECEDEF] outline-none hover:bg-white/5 focus-visible:ring-2 focus-visible:ring-[#9DBDDD]";
 const textButton =
-  "rounded-sm text-detail text-[#A39F9A] outline-none hover:text-[#F2F1EF] focus-visible:ring-2 focus-visible:ring-[#F2F1EF]/60";
-const label = "text-xs font-semibold text-[#A39F9A]";
+  "rounded-sm text-detail text-[#9699A3] outline-none hover:text-[#ECEDEF] focus-visible:ring-2 focus-visible:ring-[#9DBDDD]";
+const label = "text-xs font-semibold text-[#9699A3]";
 /** The height of the Previous and Next row and the gap above it, in pixels. */
 const navHeight = 46;
 
@@ -53,7 +53,7 @@ export function PresenterView({ api }: { readonly api: PresenterWindowApi }) {
   }, [api]);
 
   if (show === null || index === null) {
-    return <main aria-label="Presenter view" className="h-screen bg-[#191816]" />;
+    return <main aria-label="Presenter view" className="h-screen bg-[#151619]" />;
   }
   const slideCount = show.deck.slides.length;
   const slide = show.deck.slides[index];
@@ -68,14 +68,14 @@ export function PresenterView({ api }: { readonly api: PresenterWindowApi }) {
       ref={focusOnShow}
       tabIndex={-1}
       aria-label="Presenter view"
-      className="flex h-screen flex-col overflow-hidden bg-[#191816] font-sans text-[#F2F1EF] outline-none select-none"
+      className="flex h-screen flex-col overflow-hidden bg-[#151619] font-sans text-[#ECEDEF] outline-none select-none"
     >
-      <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-[#2E2C2A] px-7">
+      <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-[#2B2D34] px-7">
         <div className="flex items-center gap-4">
           <span role="timer" aria-label="Time presenting" className="text-2xl tabular-nums">
             {formatPresenterTime(timer.elapsedMs)}
           </span>
-          <span className="flex items-center gap-1 text-detail text-[#A39F9A]">
+          <span className="flex items-center gap-1 text-detail text-[#9699A3]">
             <button type="button" className={textButton} onClick={timer.toggle}>
               {timer.running ? "Pause" : "Resume"}
             </button>
@@ -85,8 +85,8 @@ export function PresenterView({ api }: { readonly api: PresenterWindowApi }) {
             </button>
           </span>
         </div>
-        <p className="min-w-0 truncate text-sm text-[#A39F9A]">
-          {show.title} · slide <span className="font-semibold text-[#F2F1EF]">{index + 1}</span> of{" "}
+        <p className="min-w-0 truncate text-sm text-[#9699A3]">
+          {show.title} · slide <span className="font-semibold text-[#ECEDEF]">{index + 1}</span> of{" "}
           {slideCount}
         </p>
         <div className="flex items-center gap-2">
@@ -99,7 +99,7 @@ export function PresenterView({ api }: { readonly api: PresenterWindowApi }) {
             aria-keyshortcuts="Escape"
             onClick={() => api.end()}
           >
-            End <span className="text-[#A39F9A]">Esc</span>
+            End <span className="text-[#9699A3]">Esc</span>
           </button>
         </div>
       </header>
@@ -116,7 +116,7 @@ export function PresenterView({ api }: { readonly api: PresenterWindowApi }) {
                 type="button"
                 aria-label={`Slide ${index + 1}, click for the next`}
                 onClick={() => api.step(1)}
-                className="aspect-video w-full overflow-hidden rounded-[4px] outline-none focus-visible:ring-2 focus-visible:ring-[#F2F1EF]/60"
+                className="aspect-video w-full overflow-hidden rounded-[4px] outline-none focus-visible:ring-2 focus-visible:ring-[#9DBDDD]"
               >
                 <StudioSlideCanvas
                   slide={slide}
@@ -131,7 +131,7 @@ export function PresenterView({ api }: { readonly api: PresenterWindowApi }) {
                   type="button"
                   disabled={index === 0}
                   onClick={() => api.step(-1)}
-                  className="rounded-lg border border-[#4A4744] px-3.5 py-[5px] text-detail text-[#F2F1EF] outline-none hover:bg-white/5 focus-visible:ring-2 focus-visible:ring-[#F2F1EF]/60 disabled:opacity-40"
+                  className="rounded-lg border border-[#41444E] px-3.5 py-[5px] text-detail text-[#ECEDEF] outline-none hover:bg-white/5 focus-visible:ring-2 focus-visible:ring-[#9DBDDD] disabled:opacity-40"
                 >
                   ‹ Previous
                 </button>
@@ -139,7 +139,7 @@ export function PresenterView({ api }: { readonly api: PresenterWindowApi }) {
                   type="button"
                   disabled={next === undefined}
                   onClick={() => api.step(1)}
-                  className="rounded-lg bg-[#F2F1EF] px-3.5 py-[5px] text-detail font-semibold text-[#191816] outline-none hover:bg-white focus-visible:ring-2 focus-visible:ring-[#F2F1EF]/60 disabled:opacity-40"
+                  className="rounded-lg bg-[#9DBDDD] px-3.5 py-[5px] text-detail font-semibold text-[#151619] outline-none hover:bg-[#B3CDE7] focus-visible:ring-2 focus-visible:ring-[#9DBDDD] focus-visible:ring-offset-2 focus-visible:ring-offset-[#151619] disabled:opacity-40"
                 >
                   Next ›
                 </button>
@@ -161,7 +161,7 @@ export function PresenterView({ api }: { readonly api: PresenterWindowApi }) {
               />
             </div>
           ) : (
-            <div className="flex aspect-video w-full shrink-0 items-center justify-center rounded-[4px] border border-[#2E2C2A] text-sm text-[#A39F9A]">
+            <div className="flex aspect-video w-full shrink-0 items-center justify-center rounded-[4px] border border-[#2B2D34] text-sm text-[#9699A3]">
               End of the deck
             </div>
           )}
@@ -170,7 +170,7 @@ export function PresenterView({ api }: { readonly api: PresenterWindowApi }) {
             {notes.length > 0 ? (
               notes
             ) : (
-              <span className="text-[#A39F9A]">No notes for this slide.</span>
+              <span className="text-[#9699A3]">No notes for this slide.</span>
             )}
           </div>
         </section>

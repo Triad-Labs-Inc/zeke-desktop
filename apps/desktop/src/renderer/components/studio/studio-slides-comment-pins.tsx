@@ -7,9 +7,9 @@ import { cn } from "../../lib/utils.ts";
 
 /**
  * A Space deck's comments drawn over the slide being edited (boards B13,
- * B14): a numbered clay pin at each open comment on an object (on its top
+ * B14): a numbered steel pin at each open comment on an object (on its top
  * right corner) or on text (at the end of its last line, which is tinted
- * and underlined in clay). The selected thread's pin turns ink, and its
+ * and underlined in steel). The selected thread's pin turns ink, and its
  * anchor is outlined in ink. Only the editor's stage draws these: never a
  * thumbnail, presenting, an export or an older version.
  */
@@ -102,7 +102,7 @@ export function SlideCommentPinsLayer({
       {outlined === undefined ? null : (
         <div
           data-testid="slides-comment-anchor-outline"
-          className="absolute border-[1.5px] border-foreground dark:border-slide-selection dark:shadow-slide-selection"
+          className="absolute border-[1.5px] border-slide-selected-mark shadow-slide-selection"
           style={boxStyle(elementBox(outlined), scale, outlinePadPx)}
         />
       )}
@@ -128,12 +128,12 @@ export function SlideCommentPinsLayer({
             }}
             className={cn(
               "pointer-events-auto absolute flex items-center justify-center rounded-full rounded-bl-[2px] text-xs font-bold shadow-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
-              // Over the deck's own colours: in dark, your selection's ink and a light ring,
-              // so a pin reads on light and dark slides alike.
-              "dark:ring-1 dark:ring-(--slide-selection-ring)",
+              // Over the deck's own colours: a light ring, so a pin reads on
+              // light and dark slides alike.
+              "ring-1 ring-(--slide-selection-ring)",
               active
-                ? "z-10 bg-foreground text-background dark:bg-slide-selection dark:text-slide-handle"
-                : "bg-clay text-clay-foreground",
+                ? "z-10 bg-slide-selected-mark text-slide-handle"
+                : "bg-slide-selection text-slide-handle",
             )}
             style={{
               width: pinSizePx,
@@ -150,7 +150,7 @@ export function SlideCommentPinsLayer({
   );
 }
 
-/** A commented range of a text box's text: a clay tint and underline per line, turned with the box. */
+/** A commented range of a text box's text: a steel tint and underline per line, turned with the box. */
 export function CommentUnderline({
   element,
   range,
@@ -174,10 +174,10 @@ export function CommentUnderline({
           data-testid="slides-comment-underline"
           data-active={active ? "true" : undefined}
           className={cn(
-            "absolute border-b-2",
+            "absolute border-b-2 shadow-[0_1px_0_var(--slide-selection-ring)]",
             active
-              ? "border-foreground bg-clay/35 dark:border-slide-selection dark:shadow-[0_1px_0_var(--slide-selection-ring)]"
-              : "border-clay bg-clay/18",
+              ? "border-slide-selected-mark bg-slide-selection/35"
+              : "border-slide-selection bg-slide-selection/18",
           )}
           style={{
             left: (rect.x - frame.x) * scale,

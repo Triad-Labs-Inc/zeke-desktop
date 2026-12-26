@@ -10,15 +10,18 @@ import { pageFontPath } from "./pageFonts/pageFonts.ts";
  * desktop app, so update both together. The page names a few tokens of its
  * own, because it uses some desktop colours in other places:
  *
- * | Page token        | Light     | Dark      | Desktop token                         |
- * | ----------------- | --------- | --------- | ------------------------------------- |
- * | `--page`          | `#f7f6f3` | `#191816` | light `--sidebar`, dark `--background` |
- * | `--field`         | `#ffffff` | `#22211f` | light `--background`, dark `--sidebar` |
- * | `--track`         | `#f1f1ef` | `#22211f` | light `--secondary`, dark `--sidebar`  |
- * | `--track-chosen`  | `#ffffff` | `#34312f` | dark `--sidebar-accent`                |
+ * | Page token       | Light     | Dark      | Desktop token                          |
+ * | ---------------- | --------- | --------- | -------------------------------------- |
+ * | `--page`         | `#f6f6f8` | `#151619` | light `--sidebar`, dark `--background` |
+ * | `--field`        | `#ffffff` | `#1c1d21` | light `--background`, dark `--card`    |
+ * | `--field-hover`  | `#efeff3` | `#26282f` | `--accent`                             |
+ * | `--field-pressed` | `#e4e6ec` | `#2b2e36` | `--sidebar-accent`                    |
+ * | `--field-border` | `#c5c8d0` | `#41444e` | `--input`                              |
+ * | `--track`        | `#e9ebf0` | `#1c1d21` | light `--inset`, dark `--card`         |
+ * | `--track-chosen` | `#ffffff` | `#2b2e36` | `--inset-chosen`                       |
  *
  * The others (`--foreground`, `--muted-foreground`, `--border`, `--primary`,
- * `--primary-foreground`, `--ring`) keep the desktop's names and values.
+ * `--primary-hover`, `--primary-pressed`, `--primary-foreground`, `--ring`) keep the desktop's names and values.
  *
  * The theme: light values on `:root`. The dark values are written once, in
  * {@link darkTokens}, and used twice: when the system is dark and the person
@@ -29,19 +32,24 @@ import { pageFontPath } from "./pageFonts/pageFonts.ts";
 
 /** The dark theme's tokens, the body of two rules below. */
 const darkTokens = `color-scheme: dark;
-    --page: #191816;
-    --foreground: #f2f1ef;
-    --muted-foreground: #a39f9a;
-    --border: #373532;
-    --primary: #f2f1ef;
-    --primary-foreground: #191816;
-    --field: #22211f;
-    --track: #22211f;
-    --track-chosen: #34312f;
+    --page: #151619;
+    --foreground: #ecedef;
+    --muted-foreground: #9699a3;
+    --border: #2b2d34;
+    --primary: #9dbddd;
+    --primary-hover: #b3cde7;
+    --primary-pressed: #86aacf;
+    --primary-foreground: #151619;
+    --field: #1c1d21;
+    --field-hover: #26282f;
+    --field-pressed: #2b2e36;
+    --field-border: #41444e;
+    --track: #1c1d21;
+    --track-chosen: #2b2e36;
     --track-chosen-shadow: none;
-    --ring: #a39f9a;
-    --logo-tile: #f7f6f3;
-    --logo-person: #37352f;
+    --ring: #9dbddd;
+    --logo-tile: #ffffff;
+    --logo-person: #1f2024;
     --logo-shadow: drop-shadow(0 6px 16px #00000066);`;
 
 // The Latin range of the `@fontsource-variable` files, so a browser fetches
@@ -70,21 +78,26 @@ ${fontFace("Manrope", pageFontPath("manrope"), "200 800")}
   --font-sans: "Geist", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --font-heading: "Manrope", "Geist", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --page: #f7f6f3;
-  --foreground: #37352f;
-  --muted-foreground: #72716e;
-  --border: #e9e9e7;
-  --primary: #37352f;
+  --page: #f6f6f8;
+  --foreground: #1f2024;
+  --muted-foreground: #5f636e;
+  --border: #e3e5ea;
+  --primary: #416181;
+  --primary-hover: #365270;
+  --primary-pressed: #2d465f;
   --primary-foreground: #ffffff;
   --field: #ffffff;
-  --track: #f1f1ef;
+  --field-hover: #efeff3;
+  --field-pressed: #e4e6ec;
+  --field-border: #c5c8d0;
+  --track: #e9ebf0;
   --track-chosen: #ffffff;
-  --track-chosen-shadow: 0 1px 2px #37352f1f;
-  --ring: #787774;
-  --logo-tile: #37352f;
-  --logo-person: #f7f6f3;
+  --track-chosen-shadow: 0 1px 2px #1f20241f;
+  --ring: #416181;
+  --logo-tile: #1f2024;
+  --logo-person: #ffffff;
   --logo-ring: #c2603f;
-  --logo-shadow: drop-shadow(0 6px 16px #37352f26);
+  --logo-shadow: drop-shadow(0 6px 16px #1f202426);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -239,21 +252,39 @@ button svg {
   flex: none;
 }
 
-button:hover:not(:disabled),
+/* Google's "G" keeps its four colours on a white disc: its blue is lost on steel. */
+#continue svg {
+  background: #ffffff;
+  border-radius: 50%;
+  box-shadow: 0 0 0 3px #ffffff;
+}
+
+button:not(.secondary):hover:not(:disabled),
 a.download.suggested:hover {
-  opacity: 0.9;
+  background: var(--primary-hover);
+  border-color: var(--primary-hover);
+}
+
+button:not(.secondary):active:not(:disabled),
+a.download.suggested:active {
+  background: var(--primary-pressed);
+  border-color: var(--primary-pressed);
 }
 
 button.secondary {
   color: var(--foreground);
   background: var(--field);
-  border-color: var(--border);
+  border-color: var(--field-border);
 }
 
 button.secondary:hover:not(:disabled),
 a.download:not(.suggested):hover {
-  opacity: 1;
-  background: var(--track);
+  background: var(--field-hover);
+}
+
+button.secondary:active:not(:disabled),
+a.download:not(.suggested):active {
+  background: var(--field-pressed);
 }
 
 button:disabled {
@@ -295,7 +326,7 @@ input {
   font: 400 13px/20px var(--font-mono);
   color: var(--foreground);
   background: var(--field);
-  border: 1px solid var(--border);
+  border: 1px solid var(--field-border);
   border-radius: 8px;
 }
 
@@ -318,7 +349,7 @@ a.download {
   text-decoration: none;
   color: var(--foreground);
   background: var(--field);
-  border: 1px solid var(--border);
+  border: 1px solid var(--field-border);
   border-radius: 10px;
 }
 
@@ -331,11 +362,11 @@ a.download.suggested {
 .suggested-note {
   flex: none;
   font: 400 13px/20px var(--font-sans);
-  opacity: 0.7;
+  opacity: 0.85;
 }
 
 a.text-link {
-  color: var(--foreground);
+  color: var(--primary);
   font-weight: 500;
   text-decoration: underline;
   text-underline-offset: 3px;

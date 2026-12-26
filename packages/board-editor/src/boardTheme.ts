@@ -4,10 +4,12 @@ import type { WhiteboardColor } from "@zeke/shared/whiteboard";
  * Every colour the canvas draws with, by theme. Items store a colour's
  * name (`whiteboardColors`), so one board reads well in both.
  *
- * Light values are the design file's. Two kinds of clay are deeper than
- * its `#C2603F`, which gives text only 4.1:1 on the board and 4.2:1 under
- * white: `fills.clay` and `texts.clay`. `looks.test.ts` holds every
- * text colour to 4.5:1.
+ * `fills`, `textOnFills`, `strokes`, `texts` and `outline` are what people
+ * drew: they stay as they are when the app's own colours change, or boards
+ * already made would. Everything else is Zeke's own, from the app's tokens.
+ *
+ * `fills.clay` and `texts.clay` are deeper than the pen's clay, which is too
+ * light for text. `looks.test.ts` holds every text colour to 4.5:1.
  */
 
 export type BoardThemeName = "light" | "dark";
@@ -50,14 +52,15 @@ export interface BoardTheme {
   readonly pointerOutline: string;
 }
 
+/** The ink people draw and write with, and the dark one for text on a light fill. */
 const lightInk = "#37352F";
 const darkInk = "#F2F1EF";
-const darkBoard = "#191816";
+const darkOnFill = "#191816";
 
 export const boardThemes: Readonly<Record<BoardThemeName, BoardTheme>> = {
   light: {
-    board: "#FDFDFC",
-    dot: "#DEDDD9",
+    board: "#FFFFFF",
+    dot: "#D8DBE2",
     fills: {
       yellow: "#FBE6A2",
       pink: "#F6CDC2",
@@ -100,25 +103,25 @@ export const boardThemes: Readonly<Record<BoardThemeName, BoardTheme>> = {
       ink: lightInk,
     },
     outline: lightInk,
-    cardFill: "#FFFFFF",
-    cardOutline: "#DEDDD9",
-    lockedFill: "#F7F6F3",
-    newText: "#2F7D4F",
-    placeholder: "#E9E9E7",
+    cardFill: "#FCFCFD",
+    cardOutline: "#E3E5EA",
+    lockedFill: "#F6F6F8",
+    newText: "#1F6A3F",
+    placeholder: "#EDEEF2",
     frameFill: "#FFFFFF99",
-    frameOutline: "#C4C3BF",
-    mutedText: "#72716E",
-    tinyShape: "#DEDDD9",
-    selection: "#C2603F",
-    selectionFill: "#C2603F14",
+    frameOutline: "#C5C8D0",
+    mutedText: "#5F636E",
+    tinyShape: "#D8DBE2",
+    selection: "#416181",
+    selectionFill: "#41618114",
     handleFill: "#FFFFFF",
-    shadow: "#37352F33",
-    liftedShadow: "#37352F40",
+    shadow: "#1F202433",
+    liftedShadow: "#1F202440",
     pointerOutline: "#FFFFFF",
   },
   dark: {
-    board: darkBoard,
-    dot: "#34312F",
+    board: "#151619",
+    dot: "#2B2D34",
     fills: {
       yellow: "#4A4020",
       pink: "#4D302B",
@@ -136,8 +139,8 @@ export const boardThemes: Readonly<Record<BoardThemeName, BoardTheme>> = {
       green: darkInk,
       white: darkInk,
       gray: darkInk,
-      clay: darkBoard,
-      ink: darkBoard,
+      clay: darkOnFill,
+      ink: darkOnFill,
     },
     strokes: {
       yellow: "#E0BE62",
@@ -160,20 +163,20 @@ export const boardThemes: Readonly<Record<BoardThemeName, BoardTheme>> = {
       ink: darkInk,
     },
     outline: "#A39F9A",
-    cardFill: "#22211F",
-    cardOutline: "#34312F",
-    lockedFill: "#1D1C1A",
-    newText: "#4CC38A",
-    placeholder: "#34312F",
-    frameFill: "#22211F80",
-    frameOutline: "#4A4744",
-    mutedText: "#A39F9A",
-    tinyShape: "#4A4744",
-    selection: "#E08B6B",
-    selectionFill: "#E08B6B1F",
-    handleFill: darkBoard,
+    cardFill: "#1C1D21",
+    cardOutline: "#2B2D34",
+    lockedFill: "#18191D",
+    newText: "#86E0AA",
+    placeholder: "#24262C",
+    frameFill: "#1C1D2180",
+    frameOutline: "#41444E",
+    mutedText: "#9699A3",
+    tinyShape: "#41444E",
+    selection: "#9DBDDD",
+    selectionFill: "#9DBDDD1F",
+    handleFill: "#151619",
     shadow: "#00000066",
     liftedShadow: "#00000099",
-    pointerOutline: darkBoard,
+    pointerOutline: "#151619",
   },
 };

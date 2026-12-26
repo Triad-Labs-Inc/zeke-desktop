@@ -69,7 +69,7 @@ export function SlideColourChoices({
       aria-label={`${name}, ${color}`}
       aria-pressed={shown?.toLowerCase() === color.toLowerCase()}
       onClick={() => onColor(color)}
-      className="size-[26px] shrink-0 rounded-sm border border-border outline-offset-2 outline-foreground aria-pressed:outline-2 focus-visible:outline-2 focus-visible:outline-ring"
+      className="size-[26px] shrink-0 rounded-sm border border-border outline-offset-2 outline-primary aria-pressed:outline-2 focus-visible:outline-2 focus-visible:outline-ring"
       style={{ backgroundColor: color }}
     />
   );

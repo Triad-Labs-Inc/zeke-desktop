@@ -261,7 +261,7 @@ export const StudioSlidesChartData = memo(function StudioSlidesChartData({
       aria-label="Chart data"
       onKeyDown={onKeyDown}
       onPaste={onPaste}
-      className="flex max-h-[min(480px,calc(100%-24px))] w-[276px] flex-col rounded-md border border-border bg-popover text-xs shadow-[0_12px_32px_rgb(55_53_47/0.16)] dark:shadow-[0_12px_32px_rgb(0_0_0/0.45)]"
+      className="flex max-h-[min(480px,calc(100%-24px))] w-[276px] flex-col rounded-md border border-border bg-popover text-xs shadow-[0_12px_32px_rgb(31_32_36/0.16)] dark:shadow-[0_12px_32px_rgb(0_0_0/0.45)]"
     >
       <div className="flex shrink-0 items-center justify-between border-b border-border py-1.5 pl-3 pr-1.5">
         <h3 className="text-detail font-semibold text-foreground">Chart data</h3>
@@ -502,7 +502,7 @@ function ChartDataCell({
         setDraft({ typed, shows: applied ? appliedText(kind, typed) : text });
       }}
       className={cn(
-        "h-[30px] w-full min-w-0 bg-transparent px-2.5 text-foreground outline-none focus:bg-background focus:shadow-[inset_0_0_0_1.5px_var(--color-foreground)]",
+        "h-[30px] w-full min-w-0 bg-transparent px-2.5 text-foreground outline-none focus:bg-background focus:shadow-[inset_0_0_0_1.5px_var(--color-primary)]",
         kind === "value" ? "text-right tabular-nums" : null,
         kind === "name" ? "text-right text-muted-foreground focus:text-foreground" : null,
         invalid ? "text-destructive shadow-[inset_0_0_0_1.5px_var(--color-destructive)]" : null,
