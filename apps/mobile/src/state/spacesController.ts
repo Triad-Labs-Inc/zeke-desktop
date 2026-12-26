@@ -6,7 +6,13 @@ import {
 } from "@zeke/shared/docRules";
 import type { ApiClient, ApiFailure, ApiResult } from "../lib/apiClient.ts";
 import type { CacheDb } from "../lib/cacheDb.ts";
-import { docFailureSentence, failureSentence, spaceFailureSentence } from "../lib/failureCopy.ts";
+import { docTitleOf } from "../lib/docsListModel.ts";
+import {
+  docFailureSentence,
+  failureSentence,
+  listChanged,
+  spaceFailureSentence,
+} from "../lib/failureCopy.ts";
 import type { LiveNotice } from "../lib/liveNotices.ts";
 import type { LiveStatus } from "../lib/liveRoom.ts";
 import {
@@ -54,7 +60,9 @@ import {
  *
  * Every bind grows `generation`, and every answer is checked against the
  * one it started in, so nothing of one workspace or account shows in
- * another.
+ * another. Nor does an answer overtaken by a newer one put back what that
+ * took away: `clock` numbers what is sent and what answers, and whatever is
+ * overtaken is read again, as in the docs list.
  */
 
 /** What a Space's home knows of it beyond its summary: its members and its own doc list. */
@@ -107,7 +115,7 @@ export interface SpacesServices {
   >;
   readonly cache: () => Pick<CacheDb, "loadSpaceList" | "saveSpaceList"> | null;
   readonly workspace: Pick<WorkspaceController, "attach">;
-  readonly docsList: Pick<DocsListController, "keepDoc" | "refresh">;
+  readonly docsList: Pick<DocsListController, "keepDoc" | "mark" | "refresh">;
   readonly now: () => number;
   readonly onSessionEnded: (accountId: string) => void;
 }
@@ -161,10 +169,18 @@ export const createSpacesController = (services: SpacesServices) => {
   let snapshot: SpacesSnapshot = initialSnapshot;
   let binding: WorkspaceBinding | null = null;
   let generation = 0;
-  /** Grows with every write the server confirmed: a list or home read that started before is read again. */
-  let writeEpoch = 0;
-  /** Per-Space read counter so out-of-order `loadHome` answers never overwrite newer ones. */
+  /** Numbers what is sent and what answers, in order. */
+  let clock = 0;
+  /** When the last confirmed write answered: a list or home read sent before is read again. */
+  let wroteAt = 0;
+  /** When the list shown was asked for. */
+  let listedAt = 0;
+  /** When each Space's own answer shown (or that it is gone) was asked for. */
+  const spaceReadAt = new Map<string, number>();
+  /** The latest read of each home sent, so an older answer never overwrites a newer one. */
   const homeReads = new Map<string, number>();
+  /** The name of the doc whose move waits to hear who can open it, or `null`. */
+  let checking: string | null = null;
   let serverAnswered = false;
   let connected = false;
   /** Grows when the account or workspace changes (not for a new token). */
@@ -212,42 +228,77 @@ export const createSpacesController = (services: SpacesServices) => {
     if (cache === null) {
       return;
     }
-    const epoch = writeEpoch;
+    const sentAt = ++clock;
     const saved = await cache
       .loadSpaceList(bound.accountId, bound.workspaceId)
       .catch(() => undefined);
     if (saved === undefined || current(started) === null || serverAnswered) {
       return;
     }
-    if (epoch !== writeEpoch) {
+    if (wroteAt > sentAt) {
       return;
     }
-    update({ status: "ready", fromCache: true, spaces: spacesInOrder(saved) });
+    // A Space read by itself since is as that says, gone ones included.
+    update({ status: "ready", fromCache: true, spaces: spacesInOrder(withNewer(saved, 0)) });
+  };
+
+  const isSpaceReadSince = (spaceId: string, sentAt: number) =>
+    (spaceReadAt.get(spaceId) ?? 0) > sentAt;
+
+  /** A list asked for at `sentAt`, with every Space read by itself since as that read says. */
+  const withNewer = (spaces: ReadonlyArray<SpaceSummary>, sentAt: number) => {
+    const isOlder = ({ id }: SpaceSummary) => !isSpaceReadSince(id, sentAt);
+    const ids = new Set(spaces.map(({ id }) => id));
+    return [
+      ...spaces.flatMap((space) => {
+        if (isOlder(space)) {
+          return [space];
+        }
+        const home = snapshot.homes[space.id];
+        return home?.missing === true
+          ? []
+          : [
+              home?.details === undefined || home.details === null
+                ? space
+                : summaryOf(home.details),
+            ];
+      }),
+      ...snapshot.spaces.filter((space) => !ids.has(space.id) && !isOlder(space)),
+    ];
   };
 
   /** Reads one Space's details and its own list of documents into its home. */
-  const loadHome = async (spaceId: string) => {
+  const loadHome = async (spaceId: string): Promise<void> => {
     const started = generation;
     const bound = binding;
     if (bound === null) {
       return;
     }
-    const epoch = writeEpoch;
-    const readId = (homeReads.get(spaceId) ?? 0) + 1;
-    homeReads.set(spaceId, readId);
+    const sentAt = ++clock;
+    homeReads.set(spaceId, sentAt);
     const [details, docs] = await Promise.all([
       api.getSpace(bound.token, bound.workspaceId, spaceId),
       api.listSpaceDocs(bound.token, bound.workspaceId, spaceId),
     ]);
-    if (current(started) === null || homeReads.get(spaceId) !== readId) {
+    if (current(started) === null || homeReads.get(spaceId) !== sentAt) {
       return;
     }
-    if (epoch !== writeEpoch) {
-      void loadHome(spaceId);
-      return;
+    if (wroteAt > sentAt) {
+      return loadHome(spaceId);
     }
+    const isListed = snapshot.spaces.some(({ id }) => id === spaceId);
+    const listIsNewer = listedAt > sentAt;
     if ((!details.ok && isSpaceGone(details.error)) || (!docs.ok && isSpaceGone(docs.error))) {
+      if (listIsNewer && isListed) {
+        return loadHome(spaceId);
+      }
+      spaceReadAt.set(spaceId, sentAt);
       update(withoutSpace(spaceId));
+      setHome(spaceId, { ...emptyHome, missing: true });
+      return;
+    }
+    if (listIsNewer && !isListed) {
+      // Out of the person's list since this was asked for: it stays gone.
       setHome(spaceId, { ...emptyHome, missing: true });
       return;
     }
@@ -263,15 +314,16 @@ export const createSpacesController = (services: SpacesServices) => {
       ...(docs.ok ? { docs: docs.value.docs } : {}),
     });
     if (details.ok) {
+      spaceReadAt.set(spaceId, sentAt);
+    }
+    if (details.ok && isListed && !listIsNewer) {
       // The list shows its name and member count as the home read them.
       const summary = summaryOf(details.value);
-      if (snapshot.spaces.some(({ id }) => id === spaceId)) {
-        update({
-          spaces: spacesInOrder(
-            snapshot.spaces.map((space) => (space.id === spaceId ? summary : space)),
-          ),
-        });
-      }
+      update({
+        spaces: spacesInOrder(
+          snapshot.spaces.map((space) => (space.id === spaceId ? summary : space)),
+        ),
+      });
     }
   };
 
@@ -281,7 +333,7 @@ export const createSpacesController = (services: SpacesServices) => {
     if (bound === null) {
       return;
     }
-    const epoch = writeEpoch;
+    const sentAt = ++clock;
     const result = await api.listSpaces(bound.token, bound.workspaceId);
     if (current(started) === null) {
       return;
@@ -291,22 +343,26 @@ export const createSpacesController = (services: SpacesServices) => {
       update({ status: "ready", problem: failureSentence(result.error) });
       return;
     }
-    if (epoch !== writeEpoch) {
+    if (wroteAt > sentAt) {
       void refresh();
       return;
     }
     serverAnswered = true;
-    const listed = new Set(result.value.spaces.map(({ id }) => id));
-    // A home of a Space no longer listed is gone for the person.
+    const spaces = withNewer(result.value.spaces, sentAt);
+    listedAt = sentAt;
+    const listed = new Set(spaces.map(({ id }) => id));
+    // A home of a Space no longer listed is gone for the person, unless it was read since.
     const homes = Object.fromEntries(
       Object.entries(snapshot.homes).map(([id, home]) =>
-        listed.has(id) ? [id, home] : [id, { ...emptyHome, missing: true }],
+        listed.has(id) || isSpaceReadSince(id, sentAt)
+          ? [id, home]
+          : [id, { ...emptyHome, missing: true }],
       ),
     );
     update({
       status: "ready",
       fromCache: false,
-      spaces: spacesInOrder(result.value.spaces),
+      spaces: spacesInOrder(spaces),
       problem: null,
       homes,
     });
@@ -340,6 +396,8 @@ export const createSpacesController = (services: SpacesServices) => {
       placeVersion += 1;
       serverAnswered = false;
       homeReads.clear();
+      spaceReadAt.clear();
+      checking = null;
       update(next === null ? initialSnapshot : { ...initialSnapshot, status: "loading" });
     }
     if (next === null) {
@@ -380,16 +438,40 @@ export const createSpacesController = (services: SpacesServices) => {
     }
   };
 
-  /** Runs one write against the bound workspace; a confirmed one shows at once (`apply`). */
+  /** Whether what shows of the Space may be newer than the answer to something sent at `sentAt`. */
+  const isOvertaken = (spaceId: string, sentAt: number) =>
+    listedAt > sentAt || wroteAt > sentAt || isSpaceReadSince(spaceId, sentAt);
+
+  /** Reads the list, and the Space's home if it is held, again. */
+  const readAgain = async (spaceId: string): Promise<void> => {
+    await Promise.all([
+      refresh(),
+      snapshot.homes[spaceId]?.missing === false ? loadHome(spaceId) : null,
+    ]);
+  };
+
+  /**
+   * Runs one write against the bound workspace; a confirmed one shows at
+   * once (`apply`). One in the Space `spaceId` that was overtaken while it
+   * was out does not, and waits for the Space to be read again, unless it is
+   * shown `always`: a new doc, which opens at once, and what takes something
+   * away for good. A refused one says that what the phone has of the Space
+   * is old, which is then read again too.
+   */
   const write = async <A>(
     send: (bound: WorkspaceBinding) => Promise<ApiResult<A>>,
     apply: (value: A) => void,
+    {
+      spaceId = null,
+      always = false,
+    }: { readonly spaceId?: string | null; readonly always?: boolean } = {},
   ): Promise<ActionResult<A>> => {
     const startedPlace = placeVersion;
     const bound = binding;
     if (bound === null) {
       return { ok: false, problem: notInWorkspace };
     }
+    const sentAt = ++clock;
     const result = await send(bound);
     const now = binding;
     if (placeVersion !== startedPlace || now === null) {
@@ -397,10 +479,21 @@ export const createSpacesController = (services: SpacesServices) => {
     }
     if (!result.ok) {
       failed(bound, result.error);
-      void refresh();
+      if (spaceId !== null && result.error.kind === "refused") {
+        void readAgain(spaceId);
+        void services.docsList.refresh();
+      } else {
+        void refresh();
+      }
       return { ok: false, problem: spaceFailureSentence(result.error) };
     }
-    writeEpoch += 1;
+    const overtakenIn =
+      spaceId !== null && !always && isOvertaken(spaceId, sentAt) ? spaceId : null;
+    wroteAt = ++clock;
+    if (overtakenIn !== null) {
+      await readAgain(overtakenIn);
+      return { ok: true, value: result.value };
+    }
     apply(result.value);
     void saveCopy(generation, now);
     void refresh();
@@ -423,7 +516,7 @@ export const createSpacesController = (services: SpacesServices) => {
     if (bound === null) {
       return { ok: false, problem: notInWorkspace };
     }
-    const epoch = writeEpoch;
+    const sentAt = ++clock;
     const result = await api.getSpace(bound.token, bound.workspaceId, spaceId);
     if (placeVersion !== startedPlace) {
       return { ok: false, problem: switchedProblem };
@@ -432,11 +525,14 @@ export const createSpacesController = (services: SpacesServices) => {
       failed(bound, result.error);
       return { ok: false, problem: spaceFailureSentence(result.error) };
     }
-    if (epoch !== writeEpoch) {
+    if (wroteAt > sentAt) {
       // A write landed while it was read: read once more, after it.
       return readSpace(spaceId);
     }
-    keepDetails(result.value);
+    if (!isOvertaken(spaceId, sentAt)) {
+      spaceReadAt.set(spaceId, sentAt);
+      keepDetails(result.value);
+    }
     return { ok: true, value: result.value };
   };
 
@@ -458,12 +554,20 @@ export const createSpacesController = (services: SpacesServices) => {
     return { ok: true, value: result.value };
   };
 
-  /** A doc the server answered: the docs list and its Space's home show it at once. */
-  const keepSpaceDoc = (spaceId: string, doc: Doc) => {
-    services.docsList.keepDoc(doc);
+  /** A doc the server answered shows in its Space's home at once, if that is held. */
+  const keepInHome = (spaceId: string, doc: Doc) => {
     const docs = snapshot.homes[spaceId]?.docs ?? null;
     if (docs !== null) {
       setHome(spaceId, { docs: [doc, ...docs.filter(({ id }) => id !== doc.id)] });
+    }
+  };
+
+  /** A doc that is gone, or in another Space now, leaves the homes that have it. */
+  const dropFromHomes = (docId: string) => {
+    for (const [spaceId, { docs }] of Object.entries(snapshot.homes)) {
+      if (docs?.some(({ id }) => id === docId) === true) {
+        setHome(spaceId, { docs: docs.filter(({ id }) => id !== docId) });
+      }
     }
   };
 
@@ -555,6 +659,7 @@ export const createSpacesController = (services: SpacesServices) => {
       return write(
         (bound) => api.updateSpace(bound.token, bound.workspaceId, spaceId, { name: normalized }),
         keepDetails,
+        { spaceId },
       );
     },
 
@@ -568,6 +673,7 @@ export const createSpacesController = (services: SpacesServices) => {
         (bound) =>
           api.updateSpace(bound.token, bound.workspaceId, spaceId, { description: described }),
         keepDetails,
+        { spaceId },
       );
     },
 
@@ -604,6 +710,7 @@ export const createSpacesController = (services: SpacesServices) => {
       write(
         (bound) => api.setSpaceMember(bound.token, bound.workspaceId, spaceId, { userId, role }),
         keepDetails,
+        { spaceId },
       ),
 
     /** Removes another member (editors). */
@@ -611,6 +718,7 @@ export const createSpacesController = (services: SpacesServices) => {
       write(
         (bound) => api.removeSpaceMember(bound.token, bound.workspaceId, spaceId, userId),
         keepDetails,
+        { spaceId },
       ),
 
     /** A new document of any kind in a Space (editors), in its folder when given; the answer opens it. */
@@ -625,19 +733,39 @@ export const createSpacesController = (services: SpacesServices) => {
             ...(kind === "doc" ? {} : { kind }),
             ...(folderId === null ? {} : { folderId }),
           }),
-        (doc) => keepSpaceDoc(spaceId, doc),
+        (doc) => {
+          void services.docsList.keepDoc(doc);
+          keepInHome(spaceId, doc);
+        },
+        { spaceId, always: true },
       ),
 
-    /** Puts a Space's document in one of its folders, or out of any (`null`); editors, whoever owns it. */
-    moveDocToFolder: (
+    /**
+     * Puts a Space's document in one of its folders, or out of any (`null`);
+     * editors, whoever owns it. Refused once the document is in another Space.
+     */
+    moveDocToFolder: async (
       spaceId: string,
       docId: string,
       folderId: string | null,
-    ): Promise<ActionResult<Doc>> =>
-      write(
-        (bound) => api.setDocSpaceFolder(bound.token, bound.workspaceId, docId, folderId),
-        (doc) => keepSpaceDoc(spaceId, doc),
-      ),
+    ): Promise<ActionResult<Doc>> => {
+      const sentAt = services.docsList.mark();
+      const result = await write(
+        (bound) => api.setDocSpaceFolder(bound.token, bound.workspaceId, docId, folderId, spaceId),
+        (doc) => keepInHome(spaceId, doc),
+        { spaceId },
+      );
+      if (result.ok) {
+        await services.docsList.keepDoc(result.value, sentAt);
+      }
+      return result;
+    },
+
+    /** A doc deleted from the docs list: no home shows it, and none on its way brings it back. */
+    forgetDoc: (docId: string) => {
+      wroteAt = ++clock;
+      dropFromHomes(docId);
+    },
 
     /** A new folder in a Space (editors), for everyone in it. */
     createFolder: (spaceId: string, name: string): Promise<ActionResult<SpaceFolder>> => {
@@ -648,6 +776,7 @@ export const createSpacesController = (services: SpacesServices) => {
       return write(
         (bound) => api.createSpaceFolder(bound.token, bound.workspaceId, spaceId, normalized),
         (folder) => keepFolder(spaceId, folder),
+        { spaceId },
       );
     },
 
@@ -664,6 +793,7 @@ export const createSpacesController = (services: SpacesServices) => {
         (bound) =>
           api.renameSpaceFolder(bound.token, bound.workspaceId, spaceId, folderId, normalized),
         (folder) => keepFolder(spaceId, folder),
+        { spaceId },
       );
     },
 
@@ -672,6 +802,7 @@ export const createSpacesController = (services: SpacesServices) => {
       const result = await write(
         (bound) => api.deleteSpaceFolder(bound.token, bound.workspaceId, spaceId, folderId),
         () => changeFolders(spaceId, (folders) => folders.filter(({ id }) => id !== folderId)),
+        { spaceId, always: true },
       );
       if (result.ok) {
         // Until they are read again, its documents name a folder that is gone: they show in none.
@@ -685,40 +816,57 @@ export const createSpacesController = (services: SpacesServices) => {
      * What moving `doc` into a Space asks first (`moveToSpaceQuestion`), from
      * its own sharing and both Spaces, read now: the lists miss what a notice
      * not heard would have said. What cannot be read is a problem, and
-     * nothing moves.
+     * nothing moves. One move is asked about at a time, so no question covers
+     * another or is taken for it.
      */
     questionOfMove: async (
-      doc: Pick<Doc, "id" | "spaceId">,
+      doc: Pick<Doc, "id" | "spaceId" | "title">,
       spaceId: string,
     ): Promise<ActionResult<AccessQuestion | null>> => {
-      const [details, target, source] = await Promise.all([
-        readDoc(doc.id),
-        readSpace(spaceId),
-        doc.spaceId === null ? null : readSpace(doc.spaceId),
-      ]);
-      if (!details.ok) {
-        return details;
+      if (checking !== null) {
+        return {
+          ok: false,
+          problem: `Checking who can open ${checking}. Try again in a moment.`,
+        };
       }
-      if (!target.ok) {
-        return target;
+      const startedPlace = placeVersion;
+      checking = docTitleOf(doc.title);
+      try {
+        const [details, target, source] = await Promise.all([
+          readDoc(doc.id),
+          readSpace(spaceId),
+          doc.spaceId === null ? null : readSpace(doc.spaceId),
+        ]);
+        if (!details.ok) {
+          return details;
+        }
+        if (!target.ok) {
+          return target;
+        }
+        if (source !== null && !source.ok) {
+          return source;
+        }
+        if (details.value.spaceId !== doc.spaceId) {
+          void services.docsList.refresh();
+          refreshHomes();
+          return { ok: false, problem: listChanged };
+        }
+        return {
+          ok: true,
+          value: moveToSpaceQuestion(details.value, target.value, source?.value ?? null),
+        };
+      } finally {
+        if (placeVersion === startedPlace) {
+          checking = null;
+        }
       }
-      if (source !== null && !source.ok) {
-        return source;
-      }
-      if (details.value.spaceId !== doc.spaceId) {
-        return { ok: false, problem: "This doc has moved since. Try again." };
-      }
-      return {
-        ok: true,
-        value: moveToSpaceQuestion(details.value, target.value, source?.value ?? null),
-      };
     },
 
     /** Moves a doc of the person's own into a Space where they can edit. */
     moveDocToSpace: async (docId: string, spaceId: string): Promise<ActionResult<DocDetails>> => {
       const result = await write(
         (bound) => api.moveDocToSpace(bound.token, bound.workspaceId, docId, spaceId),
-        () => undefined,
+        () => dropFromHomes(docId),
       );
       if (result.ok) {
         void services.docsList.refresh();

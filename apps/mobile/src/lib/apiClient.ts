@@ -3130,21 +3130,25 @@ export const createApiClient = (options: ApiClientOptions) => {
         readDocDetails,
       ),
 
-    /** Puts a document of a Space in one of its folders, or out of any (`null`), on top (editors). */
+    /**
+     * Puts a document of the Space `spaceId` in one of its folders, or out of
+     * any (`null`), on top (editors); `DocPlaceChanged` once it is in another.
+     */
     setDocSpaceFolder: (
       token: string,
       workspaceId: string,
       docId: string,
       folderId: string | null,
+      spaceId: string,
     ): Promise<ApiResult<Doc>> =>
       call(
         {
           method: "PUT",
           path: apiPaths.docSpaceFolder(workspaceId, docId),
           token,
-          body: JSON.stringify({ folderId }),
+          body: JSON.stringify({ folderId, spaceId }),
         },
-        spaceDocRefusals,
+        [...spaceDocRefusals, "DocPlaceChanged"],
         readDoc,
       ),
 

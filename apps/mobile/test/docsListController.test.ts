@@ -464,6 +464,48 @@ describe("docs list controller", () => {
     expect(harness.controller.getSnapshot().docs[0]?.title).toBe("Plan");
   });
 
+  it("never brings back what a newer read says is gone, from an answer that came late", async () => {
+    const plans = folderOf(1, "Plans");
+    const harness = await setup({ autoList: listOf([docOf(1), docOf(2)], [plans]) });
+    harness.bind(acme);
+    await settle();
+    const made = deferred<ApiResult<DocFolder>>();
+    const moved = deferred<ApiResult<Doc>>();
+    harness.answers.createDocFolder = () => made.promise;
+    harness.answers.moveDoc = () => moved.promise;
+    const making = harness.controller.createFolder("Drafts");
+    const moving = harness.controller.moveDoc(docIdOf(1), plans.id);
+    const sentAt = harness.controller.mark();
+    // Since then doc 1 went to the top again, and doc 2 and both folders went, on another device.
+    harness.serve([docOf(1)], []);
+    harness.docsChanged();
+    await settle();
+    made.resolve(ok(folderOf(2, "Drafts")));
+    moved.resolve(ok(docOf(1, { folderId: plans.id })));
+    expect([(await making).ok, (await moving).ok]).toEqual([true, true]);
+    await harness.controller.keepDoc(docOf(2), sentAt);
+    const { docs, folders } = harness.controller.getSnapshot();
+    expect(docs).toEqual([docOf(1)]);
+    expect(folders).toEqual([]);
+  });
+
+  it("keeps the later of two moves of a doc when the earlier one answers last", async () => {
+    const [plans, drafts] = [folderOf(1, "Plans"), folderOf(2, "Drafts")];
+    const harness = await setup({ autoList: listOf([docOf(1)], [plans, drafts]) });
+    harness.bind(acme);
+    await settle();
+    const first = deferred<ApiResult<Doc>>();
+    harness.answers.moveDoc = () => first.promise;
+    const earlier = harness.controller.moveDoc(docIdOf(1), plans.id);
+    const inDrafts = docOf(1, { folderId: drafts.id });
+    harness.answers.moveDoc = now(ok(inDrafts));
+    harness.serve([inDrafts], [plans, drafts]);
+    await harness.controller.moveDoc(docIdOf(1), drafts.id);
+    first.resolve(ok(docOf(1, { folderId: plans.id })));
+    await earlier;
+    expect(harness.controller.getSnapshot().docs).toEqual([inDrafts]);
+  });
+
   it("never shows a deleted doc's unsent dot again after a list read during the delete", async () => {
     const forgetting = deferred<undefined>();
     const harness = await setup({

@@ -21,6 +21,7 @@ import type { DocKind } from "@zeke/shared/docRules";
 import { Option, Schema } from "effect";
 import { describe, expect, expectTypeOf, it } from "vitest";
 import { type ApiResult, createApiClient } from "../src/lib/apiClient.ts";
+import { spaceFailureSentence } from "../src/lib/failureCopy.ts";
 import { openCacheDb } from "../src/lib/cacheDb.ts";
 import { mobileDocLiveSocketUrl, withDocKindsOnDocRoutes } from "../src/lib/docKindsRoutes.ts";
 import { conversationDocsOf, recentDocsOf, spaceDocsOf } from "../src/lib/docsListModel.ts";
@@ -88,6 +89,17 @@ const detailsOf = (summary: SpaceSummary): SpaceDetails => ({
 
 const namesOf = (spaces: ReadonlyArray<SpaceSummary> | undefined) =>
   spaces?.map(({ name }) => name);
+
+const noop = () => undefined;
+
+/** An answer the test gives when it chooses. */
+const deferred = <A>() => {
+  let resolve: (value: A) => void = noop;
+  const promise = new Promise<A>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+};
 
 const ok = <A>(value: A): ApiResult<A> => ({ ok: true, value });
 const unexpected = () => Promise.reject(new Error("Not asked in this test."));
@@ -208,7 +220,7 @@ describe("the routes of a Space's folders", () => {
     await api.createSpaceFolder("t", "w 1", spaceId, "Research");
     await api.renameSpaceFolder("t", "w 1", spaceId, folderId, "Notes");
     await api.deleteSpaceFolder("t", "w 1", spaceId, folderId);
-    await api.setDocSpaceFolder("t", "w 1", docId, null);
+    await api.setDocSpaceFolder("t", "w 1", docId, null, spaceId);
     await api.createSpaceDoc("t", "w 1", spaceId, { folderId });
     await api.createSpace("t", "w 1", {
       name: "Team",
@@ -237,7 +249,25 @@ describe("the routes of a Space's folders", () => {
         accepted: true,
       });
     }
-    expect(sent[3]?.body).toEqual({ folderId: null });
+    expect(sent[3]?.body).toEqual({ folderId: null, spaceId });
+  });
+
+  it("reads that a document is in another Space by now, and says it as the desktop does", async () => {
+    const { fetch } = fakeFetch(() => json(409, { _tag: "DocPlaceChanged", message: "No." }));
+    const api = createApiClient({
+      serverOrigin: "https://work.zeke.so",
+      scheme: "zeke-mobile",
+      fetch,
+      getRetries: 0,
+    });
+    const answer = await api.setDocSpaceFolder("t", "w1", docIdOf(1), null, spaceId);
+    expect(answer).toEqual({
+      ok: false,
+      error: { kind: "refused", tag: "DocPlaceChanged", status: 409 },
+    });
+    expect(answer.ok ? "" : spaceFailureSentence(answer.error)).toBe(
+      "The list changed in the meantime. Try again.",
+    );
   });
 });
 
@@ -489,8 +519,10 @@ const setup = async (listed: ReadonlyArray<SpaceSummary>) => {
       },
     },
     docsList: {
+      mark: () => 0,
       keepDoc: (doc) => {
         kept.push(doc);
+        return Promise.resolve();
       },
       refresh: () => {
         docsRefreshed += 1;
@@ -506,6 +538,8 @@ const setup = async (listed: ReadonlyArray<SpaceSummary>) => {
   const connect = (status: LiveStatus) => participant?.liveStatus(status);
   return {
     spaces,
+    /** The server's answers; a test may put its own in place of one. */
+    api,
     cache,
     kept,
     homes,
@@ -524,12 +558,29 @@ const setup = async (listed: ReadonlyArray<SpaceSummary>) => {
   };
 };
 
-describe("Spaces controller", () => {
-  const acme: WorkspaceBinding = {
-    accountId: ada.id,
-    workspaceId: acmeWorkspace.id,
-    token: "t-ada",
+const acme: WorkspaceBinding = {
+  accountId: ada.id,
+  workspaceId: acmeWorkspace.id,
+  token: "t-ada",
+};
+
+/** A Space's home open, with one folder in it. */
+const openLaunch = async () => {
+  const folder = folderOf(1, "Research");
+  const run = await setup([summaryOf(spaceId, "Launch", { position: null, folders: [folder] })]);
+  run.bind(acme);
+  await settle();
+  await run.spaces.openHome(spaceId);
+  const folders = () => {
+    const { spaces, homes } = run.spaces.getSnapshot();
+    return [spaces[0]?.folders, homes[spaceId]?.details?.folders].map((held) =>
+      held?.map(({ name }) => name),
+    );
   };
+  return { run, folder, folders };
+};
+
+describe("Spaces controller", () => {
   const gone: ApiResult<never> = {
     ok: false,
     error: { kind: "refused", tag: "SpaceNotFound", status: 404 },
@@ -704,7 +755,7 @@ describe("Spaces controller", () => {
     run.serveDoc({ ...doc, spaceId: otherSpaceId });
     expect(await run.spaces.questionOfMove(doc, spaceId)).toEqual({
       ok: false,
-      problem: "This doc has moved since. Try again.",
+      problem: "The list changed in the meantime. Try again.",
     });
     run.homes.set(spaceId, { ok: false, error: { kind: "offline", reason: "network" } });
     run.serveDoc(doc);
@@ -712,6 +763,152 @@ describe("Spaces controller", () => {
     const inLaunch = docOf(1, { spaceId, isShared: true });
     run.serveDoc(inLaunch);
     expect((await run.spaces.questionOfMove(inLaunch, otherSpaceId)).ok).toBe(false);
+  });
+
+  it("names the doc's Space when it moves in it, and reads all again when it is not there", async () => {
+    const run = await setup([summaryOf(spaceId, "Launch", { position: null, folders: [] })]);
+    run.bind(acme);
+    await settle();
+    await run.spaces.openHome(spaceId);
+    const asked: Array<unknown> = [];
+    run.api.setDocSpaceFolder = (_token, _workspaceId, ...rest) => {
+      asked.push(rest);
+      return Promise.resolve({
+        ok: false,
+        error: { kind: "refused", tag: "DocPlaceChanged", status: 409 },
+      });
+    };
+    // Its owner moved it elsewhere, unheard.
+    run.api.listSpaceDocs = () => Promise.resolve(ok({ _tag: "SpaceDocList", docs: [] }));
+    expect(await run.spaces.moveDocToFolder(spaceId, docIdOf(1), null)).toEqual({
+      ok: false,
+      problem: "The list changed in the meantime. Try again.",
+    });
+    expect(asked).toEqual([[docIdOf(1), null, spaceId]]);
+    await settle();
+    expect(run.docsRefreshed()).toBe(1);
+    expect(run.kept).toEqual([]);
+    expect(run.spaces.getSnapshot().homes[spaceId]?.docs).toEqual([]);
+  });
+
+  describe("late answers", () => {
+    it("never bring back a folder a newer read says is gone, made or renamed", async () => {
+      const { run, folder, folders } = await openLaunch();
+      const made = deferred<ApiResult<SpaceFolder>>();
+      const renamed = deferred<ApiResult<SpaceFolder>>();
+      run.api.createSpaceFolder = () => made.promise;
+      run.api.renameSpaceFolder = () => renamed.promise;
+      const making = run.spaces.createFolder(spaceId, "Drafts");
+      const renaming = run.spaces.renameFolder(spaceId, folder.id, "Notes");
+      // Both were done, and someone deleted both folders, before the answers came.
+      run.serve([summaryOf(spaceId, "Launch", { position: null, folders: [] })]);
+      run.hear({ _tag: "SpacesChanged" });
+      await settle();
+      expect(folders()).toEqual([[], []]);
+      made.resolve(ok(folderOf(2, "Drafts")));
+      renamed.resolve(ok({ ...folder, name: "Notes" }));
+      expect([(await making).ok, (await renaming).ok]).toEqual([true, true]);
+      expect(folders()).toEqual([[], []]);
+    });
+
+    it("never undo a later rename of the same folder", async () => {
+      const { run, folder, folders } = await openLaunch();
+      const answers = [deferred<ApiResult<SpaceFolder>>(), deferred<ApiResult<SpaceFolder>>()];
+      let calls = 0;
+      run.api.renameSpaceFolder = () => {
+        const answer = answers[calls];
+        calls += 1;
+        return answer === undefined ? unexpected() : answer.promise;
+      };
+      const first = run.spaces.renameFolder(spaceId, folder.id, "One");
+      const second = run.spaces.renameFolder(spaceId, folder.id, "Two");
+      const two = { ...folder, name: "Two" };
+      run.serve([summaryOf(spaceId, "Launch", { position: null, folders: [two] })]);
+      answers[1]?.resolve(ok(two));
+      await second;
+      answers[0]?.resolve(ok({ ...folder, name: "One" }));
+      await first;
+      expect(folders()).toEqual([["Two"], ["Two"]]);
+    });
+
+    it("never bring back a Space the person is out of, from its page or a change in it", async () => {
+      const { run } = await openLaunch();
+      const details = detailsOf(summaryOf(spaceId, "Launch"));
+      const page = deferred<ApiResult<SpaceDetails>>();
+      const role = deferred<ApiResult<SpaceDetails>>();
+      run.api.setSpaceMember = () => role.promise;
+      const changing = run.spaces.setMemberRole(spaceId, bram.id, "edit");
+      run.api.getSpace = () => page.promise;
+      const reading = run.spaces.refreshHome(spaceId);
+      run.serve([]);
+      await run.spaces.refresh();
+      expect(run.spaces.getSnapshot().spaces).toEqual([]);
+      page.resolve(ok(details));
+      await reading;
+      expect(run.spaces.getSnapshot().homes[spaceId]).toMatchObject({
+        missing: true,
+        details: null,
+      });
+      role.resolve(ok(details));
+      await changing;
+      expect(run.spaces.getSnapshot().spaces).toEqual([]);
+      expect(run.spaces.getSnapshot().homes[spaceId]?.missing).toBe(true);
+    });
+
+    it("of the list never bring back a Space its own page found gone, or its older name", async () => {
+      const { run } = await openLaunch();
+      const list = deferred<ApiResult<SpaceList>>();
+      run.api.listSpaces = () => list.promise;
+      const listing = run.spaces.refresh();
+      run.homes.set(spaceId, gone);
+      await run.spaces.refreshHome(spaceId);
+      expect(run.spaces.getSnapshot().spaces).toEqual([]);
+      run.homes.set(otherSpaceId, ok(detailsOf(summaryOf(otherSpaceId, "Renamed"))));
+      await run.spaces.openHome(otherSpaceId);
+      list.resolve(
+        ok({
+          _tag: "SpaceList",
+          spaces: [summaryOf(spaceId, "Launch"), summaryOf(otherSpaceId, "Design")],
+        }),
+      );
+      await listing;
+      expect(namesOf(run.spaces.getSnapshot().spaces)).toEqual(["Renamed"]);
+      expect(run.spaces.getSnapshot().homes[spaceId]?.missing).toBe(true);
+    });
+
+    it("of a page never bring back a document deleted or moved out meanwhile", async () => {
+      const { run } = await openLaunch();
+      const docs = () => run.spaces.getSnapshot().homes[spaceId]?.docs?.map(({ id }) => id);
+      expect(docs()).toEqual([docIdOf(1)]);
+      const page = deferred<ApiResult<SpaceDocList>>();
+      const older = ok<SpaceDocList>({ _tag: "SpaceDocList", docs: [docOf(1, { spaceId })] });
+      run.api.listSpaceDocs = () => page.promise;
+      const reading = run.spaces.refreshHome(spaceId);
+      run.spaces.forgetDoc(docIdOf(1));
+      expect(docs()).toEqual([]);
+      run.api.listSpaceDocs = () => Promise.resolve(ok({ _tag: "SpaceDocList", docs: [] }));
+      page.resolve(older);
+      await reading;
+      expect(docs()).toEqual([]);
+    });
+  });
+
+  it("asks about one move at a time, and about the next once the first is answered", async () => {
+    const run = await setup([summaryOf(spaceId, "Launch", { memberCount: 1 })]);
+    run.bind(acme);
+    await settle();
+    const plan = docOf(1, { title: "Plan" });
+    const notes = docOf(2, { title: "Notes", hasPublicLink: true });
+    run.serveDoc(plan);
+    const first = run.spaces.questionOfMove(plan, spaceId);
+    expect(await run.spaces.questionOfMove(notes, spaceId)).toEqual({
+      ok: false,
+      problem: "Checking who can open Plan. Try again in a moment.",
+    });
+    expect(await first).toEqual({ ok: true, value: null });
+    run.serveDoc(notes);
+    const next = await run.spaces.questionOfMove(notes, spaceId);
+    expect(next.ok && next.value?.title).toBe("Move “Notes” to Launch?");
   });
 
   it("counts a home as read only by this visit's answer, and not once a read failed", async () => {

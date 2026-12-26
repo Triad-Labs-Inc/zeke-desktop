@@ -136,9 +136,8 @@ export const useDocActions = () => {
       onConfirm: () => {
         void actions.deleteDoc(doc.id).then((deleted) => {
           setProblem(deleted.ok ? null : deleted.problem);
-          if (deleted.ok && doc.spaceId !== null) {
-            // Its Space's own list would still have it.
-            void spaceActions.refreshHome(doc.spaceId);
+          if (deleted.ok) {
+            spaceActions.forgetDoc(doc.id);
           }
         });
       },
