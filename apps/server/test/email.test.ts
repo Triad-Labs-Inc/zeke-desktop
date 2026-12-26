@@ -11,7 +11,12 @@ import {
   workspaceInviteIdempotencyKey,
   workspaceInviteTemplateKey,
 } from "../src/email/inviteEmailTemplate.ts";
+import { emailLogoPath } from "../src/email/emailLogo.ts";
 import { makePostHogEmail } from "../src/email/postHogEmail.ts";
+
+/** The address of every picture in `html`; one without an address shows as `undefined`. */
+const pictures = (html: string) =>
+  [...html.matchAll(/<img\b[^>]*>/gi)].map(([tag]) => / src="([^"]*)"/i.exec(tag)?.[1]);
 
 describe("emailSetUp", () => {
   it.effect("returns undefined when POSTHOG_PROJECT_SECRET_API_KEY is unset or blank", () =>
@@ -120,7 +125,7 @@ describe("inviteEmailTemplate", () => {
     assert.include(rendered.html, "Guest access ends December 31, 2026 (UTC).");
     assert.include(rendered.html, "https://work.zeke.so/invite#abc_123");
     assert.include(rendered.html, "This link works once and expires in 7 days.");
-    assert.notInclude(rendered.html, "<img");
+    assert.deepStrictEqual(pictures(rendered.html), [`https://work.zeke.so${emailLogoPath}`]);
 
     assert.include(
       rendered.text,
@@ -129,6 +134,24 @@ describe("inviteEmailTemplate", () => {
     assert.include(rendered.text, "Guest access ends December 31, 2026 (UTC).");
     assert.include(rendered.text, "https://work.zeke.so/invite#abc_123");
     assert.strictEqual(workspaceInviteIdempotencyKey("1234"), "workspace-invite-1234");
+  });
+
+  it("has one picture, from the invite's own server, whose address names nobody", () => {
+    const [one, other] = [
+      { workspaceName: "Acme", code: "abc_123" },
+      { workspaceName: "Team", code: "xyz_789" },
+    ].map(({ workspaceName, code }) =>
+      renderInviteEmail({
+        workspaceName,
+        inviterName: "Ada",
+        role: "member",
+        guestAccessEndsAt: null,
+        link: `https://zeke.example.org:8443/invite#${code}`,
+      }),
+    );
+    const logo = [`https://zeke.example.org:8443${emailLogoPath}`];
+    assert.deepStrictEqual(pictures(one?.html ?? ""), logo);
+    assert.deepStrictEqual(pictures(other?.html ?? ""), logo);
   });
 
   it("handles missing inviter name cleanly", () => {
