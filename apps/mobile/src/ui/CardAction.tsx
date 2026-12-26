@@ -4,25 +4,21 @@ import { iconStroke } from "../theme/tokens.ts";
 import { AppText } from "./AppText.tsx";
 import type { Icon } from "./icons.ts";
 
-/** A small pill under a card or a row, with an icon and a word: "Snooze 1h", "Jump →". */
+/** A small pill under a card or a row, with an icon and a word: "Snooze 1h". */
 export function CardAction({
   Glyph,
   label,
   accessibilityLabel,
-  trailing = false,
   disabled = false,
   onPress,
 }: {
   readonly Glyph: Icon;
   readonly label: string;
   readonly accessibilityLabel?: string;
-  /** The icon after the words, as "Jump →". */
-  readonly trailing?: boolean;
   readonly disabled?: boolean;
   readonly onPress: () => void;
 }) {
   const { colors, spacing } = useTheme();
-  const glyph = <Glyph size={14} color={colors.secondary} strokeWidth={iconStroke.regular} />;
   return (
     <Pressable
       accessibilityRole="button"
@@ -40,9 +36,8 @@ export function CardAction({
         },
       ]}
     >
-      {trailing ? null : glyph}
+      <Glyph size={14} color={colors.secondary} strokeWidth={iconStroke.regular} />
       <AppText variant="footnote">{label}</AppText>
-      {trailing ? glyph : null}
     </Pressable>
   );
 }

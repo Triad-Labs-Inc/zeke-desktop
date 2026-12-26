@@ -23,14 +23,16 @@ const general = generalChannel.id;
 const workspacePath = `/api/workspaces/${acmeWorkspace.id}`;
 
 /**
- * The pin and "Save for later" routes beside the chat server's: a pin
+ * The pin and saved message routes beside the chat server's: a pin
  * stamps its message's change, as the server does; a save does not.
  */
 const markServer = (server: ChatServer) => {
   let change = 1000;
   const pins: Array<Record<string, unknown>> = [];
   const saved = new Map<string, Record<string, unknown>>();
-  const state = { dueCount: 0, pinLimitReached: false, pinPageSize: 100 };
+  const inProgress = () =>
+    [...saved.values()].filter((item) => item["status"] === "in_progress").length;
+  const state = { pinLimitReached: false, pinPageSize: 100 };
   const refusing = new Map<string, Response>();
 
   const answer = (request: RecordedRequest): Response | undefined => {
@@ -108,15 +110,15 @@ const markServer = (server: ChatServer) => {
       }
       return json(200, {
         _tag: "SavedItemsDueCount",
-        dueCount: state.dueCount,
-        inProgressCount: 0,
+        dueCount: 0,
+        inProgressCount: inProgress(),
       });
     }
     if (path === "/saved/due-count") {
       return json(200, {
         _tag: "SavedItemsDueCount",
-        dueCount: state.dueCount,
-        inProgressCount: saved.size,
+        dueCount: 0,
+        inProgressCount: inProgress(),
       });
     }
     if (path === "/saved" && request.method === "GET") {
@@ -132,10 +134,10 @@ const markServer = (server: ChatServer) => {
         _tag: "SavedItemsList",
         items: page,
         counts: {
-          inProgress: [...saved.values()].filter((item) => item["status"] === "in_progress").length,
+          inProgress: inProgress(),
           archived: [...saved.values()].filter((item) => item["status"] === "archived").length,
           completed: [...saved.values()].filter((item) => item["status"] === "completed").length,
-          due: state.dueCount,
+          due: 0,
         },
         nextCursor: cursor + limit < all.length ? String(cursor + limit) : null,
       });
@@ -151,8 +153,8 @@ const markServer = (server: ChatServer) => {
         saved.delete(id);
         return json(200, {
           _tag: "SavedItemsDueCount",
-          dueCount: state.dueCount,
-          inProgressCount: 0,
+          dueCount: 0,
+          inProgressCount: inProgress(),
         });
       }
       const body: unknown = JSON.parse(request.body ?? "{}");
@@ -178,6 +180,9 @@ const markServer = (server: ChatServer) => {
     },
     refuse: (prefix: string, response: Response) => {
       refusing.set(prefix, response);
+    },
+    allow: (prefix: string) => {
+      refusing.delete(prefix);
     },
   };
 };
@@ -326,37 +331,83 @@ describe("the Pinned sheet", () => {
   });
 });
 
-describe("Later and saved marks", () => {
-  it("reads the due count on binding and follows SavedItemsChanged, the list only while open", async () => {
+describe("Saved messages", () => {
+  it("reads the number on binding and after every change, the list only while it shows", async () => {
     const setup = await marksSetup();
-    setup.marks.state.dueCount = 2;
+    setup.marks.addSaved(1);
+    setup.marks.addSaved(2);
+    setup.marks.addSaved(3, { status: "completed" });
     const saved = createSavedItemsController(setup.services);
     saved.start();
     setup.hub.bind(adaInAcme);
     await settle();
-    expect(saved.getSnapshot()).toMatchObject({ dueCount: 2, status: "idle" });
+    expect(saved.getSnapshot()).toMatchObject({ inProgressCount: 2, status: "idle" });
     expect(setup.asked(`GET ${workspacePath}/saved?`)).toHaveLength(0);
 
-    setup.hub.emit({ _tag: "SavedItemsChanged", dueCount: 3, remindedItemId: null });
+    // Saved on another device.
+    setup.marks.addSaved(4, { remindAt: localTime(8), isDue: true });
+    setup.hub.emit({ _tag: "SavedItemsChanged", dueCount: 1, remindedItemId: null });
     await settle();
-    expect(saved.getSnapshot().dueCount).toBe(3);
+    expect(saved.getSnapshot().inProgressCount).toBe(3);
     expect(setup.asked(`GET ${workspacePath}/saved?`)).toHaveLength(0);
 
-    setup.marks.addSaved(1, { remindAt: localTime(8), isDue: true });
     const close = saved.open();
     await settle();
     expect(setup.asked(`GET ${workspacePath}/saved?limit=50`)).toHaveLength(1);
     expect(saved.getSnapshot()).toMatchObject({ status: "ready", hasMore: false });
-    expect(saved.getSnapshot().items).toHaveLength(1);
+    expect(saved.getSnapshot().items).toHaveLength(3);
 
-    // A reminder that fired reads the list again.
-    setup.marks.addSaved(2);
-    setup.marks.state.dueCount = 1;
+    // Any change reads the list again, and the number with it.
+    setup.marks.addSaved(5);
     setup.hub.emit({ _tag: "SavedItemsChanged", dueCount: 1, remindedItemId: uuidOf(1, 5) });
     await settle();
-    expect(saved.getSnapshot()).toMatchObject({ dueCount: 1 });
-    expect(saved.getSnapshot().items).toHaveLength(2);
+    expect(saved.getSnapshot()).toMatchObject({ inProgressCount: 4, counts: { inProgress: 4 } });
+    expect(saved.getSnapshot().items).toHaveLength(4);
     close();
+  });
+
+  it("counts one completed from the Inbox, which knows its id alone, with no list open", async () => {
+    const setup = await marksSetup();
+    const item = setup.marks.addSaved(1);
+    const saved = createSavedItemsController(setup.services);
+    saved.start();
+    setup.hub.bind(adaInAcme);
+    await settle();
+    expect(saved.getSnapshot().inProgressCount).toBe(1);
+    expect(await saved.updateItem({ id: item.id }, { status: "completed" })).toMatchObject({
+      ok: true,
+    });
+    // The server tells the person's own connections, this phone's too.
+    setup.hub.emit({ _tag: "SavedItemsChanged", dueCount: 0, remindedItemId: null });
+    await settle();
+    expect(saved.getSnapshot().inProgressCount).toBe(0);
+  });
+
+  it("shows the last number offline from a new start, each workspace its own, until the server says", async () => {
+    const setup = await marksSetup();
+    setup.marks.addSaved(1);
+    setup.marks.addSaved(2);
+    const before = createSavedItemsController(setup.services);
+    before.start();
+    setup.hub.bind(adaInAcme);
+    await settle();
+    before.stop();
+
+    setup.marks.refuse(`GET ${workspacePath}/saved/due-count`, json(503, {}));
+    const saved = createSavedItemsController(setup.services);
+    saved.start();
+    setup.hub.bind({ ...adaInAcme, workspaceId: designWorkspace.id });
+    await settle();
+    expect(saved.getSnapshot().inProgressCount).toBe(0);
+    setup.hub.bind(adaInAcme);
+    await settle();
+    expect(saved.getSnapshot()).toMatchObject({ inProgressCount: 2, problem: null });
+
+    // The server's word wins over the kept one, 0 too.
+    setup.marks.saved.clear();
+    setup.marks.allow(`GET ${workspacePath}/saved/due-count`);
+    await saved.refresh();
+    expect(saved.getSnapshot().inProgressCount).toBe(0);
   });
 
   it("asks each tab and the Reminders filter, and pages with the server's cursor", async () => {
@@ -444,7 +495,7 @@ describe("Later and saved marks", () => {
     thread.stop();
   });
 
-  it("removes an item from Later with its channel closed: the cached message is unsaved", async () => {
+  it("removes an item from the list with its channel closed: the cached message is unsaved", async () => {
     const setup = await marksSetup();
     const [first] = setup.server.listOf(general);
     if (first === undefined) {
@@ -458,14 +509,13 @@ describe("Later and saved marks", () => {
     channel.stop();
     await setup.cache.setMessageSaved(ada.id, first.id, true);
     setup.marks.addSaved(1, { messageId: first.id });
-    setup.marks.state.dueCount = 0;
     const saved = createSavedItemsController(setup.services);
     saved.start();
     saved.open();
     await settle();
     const item = saved.getSnapshot().items[0];
     if (item === undefined) {
-      throw new Error("Later is empty.");
+      throw new Error("The list is empty.");
     }
     expect(await saved.removeItem(item)).toEqual({ ok: true, value: undefined });
     await settle();
@@ -484,7 +534,7 @@ describe("Later and saved marks", () => {
     await settle();
     const [dueItem, other] = saved.getSnapshot().items;
     if (dueItem === undefined || other === undefined) {
-      throw new Error("Later is missing items.");
+      throw new Error("The list is missing items.");
     }
     await saved.updateItem(dueItem, { remindAt: "2026-12-09T15:00:00Z" });
     expect(saved.getSnapshot().items[0]?.remindAt).toBe("2026-12-09T15:00:00Z");
@@ -511,17 +561,20 @@ describe("Later and saved marks", () => {
 
   it("starts over in another workspace, never showing the last one's items", async () => {
     const setup = await marksSetup();
-    setup.marks.state.dueCount = 4;
     setup.marks.addSaved(1);
     const saved = createSavedItemsController(setup.services);
     saved.start();
     setup.hub.bind(adaInAcme);
     saved.open();
     await settle();
-    expect(saved.getSnapshot()).toMatchObject({ dueCount: 4 });
+    expect(saved.getSnapshot()).toMatchObject({ inProgressCount: 1 });
     expect(saved.getSnapshot().items).toHaveLength(1);
     setup.hub.bind({ ...adaInAcme, workspaceId: designWorkspace.id });
-    expect(saved.getSnapshot()).toMatchObject({ dueCount: 0, items: [], counts: null });
+    expect(saved.getSnapshot()).toMatchObject({
+      inProgressCount: 0,
+      items: [],
+      counts: null,
+    });
     await settle();
     expect(saved.getSnapshot().items).toEqual([]);
   });

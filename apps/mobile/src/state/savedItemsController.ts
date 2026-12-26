@@ -1,4 +1,5 @@
 import { type SavedItemStatus, savedItemsMaxLimit } from "@zeke/shared/savedItemRules";
+import { metaKeys } from "../lib/cacheDb.ts";
 import type { ApiFailure, SavedItemChange } from "../lib/apiClient.ts";
 import { failureSentence, savedFailureSentence } from "../lib/failureCopy.ts";
 import type { LiveNotice } from "../lib/liveNotices.ts";
@@ -14,17 +15,18 @@ import {
 } from "./workspaceController.ts";
 
 /**
- * "Save for later" in the workspace the person is in: how many of their
- * reminders are due (the More button's dot and Later's pill), Later's list
- * while it shows, and every save, unsave and change of a saved item.
+ * The person's saved messages in the workspace they are in: how many are in
+ * progress (the number on Home's Saved button), the Saved list while it
+ * shows, and every save, unsave and change of a saved item.
  *
  * - Bound with the workspace like the chat controllers; another workspace
  *   or account starts over, and every answer is checked against the
  *   generation it started in (and the list's filter it asked with).
- * - The due count is read on each binding and after a reconnect, and
- *   follows `SavedItemsChanged`, which the server sends after every change
- *   (this phone's own too) and when a reminder fires.
- * - The list is read only while Later shows (`open`), again on each
+ * - The number is read on each binding, after a reconnect and on each
+ *   `SavedItemsChanged`, which the server sends after every change (this
+ *   phone's own too) and when a reminder fires. It is kept in the cache, so
+ *   Home opened offline still shows the last one.
+ * - The list is read only while it shows (`open`), again on each
  *   `SavedItemsChanged`, as many items as were shown (a few pages at most).
  * - A save or unsave shows on every open conversation and thread at once
  *   (`savedMarks`) and on the cached message, whether or not its channel is
@@ -33,15 +35,15 @@ import {
 
 export interface SavedItemsSnapshot {
   readonly status: "idle" | "loading" | "ready";
-  /** Later's tab. */
+  /** The list's tab. */
   readonly filter: SavedItemStatus;
-  /** Later's Reminders pill: only items with a reminder. */
+  /** The list's Reminders pill: only items with a reminder. */
   readonly remindersOnly: boolean;
   readonly items: ReadonlyArray<SavedItem>;
-  /** How many items each tab holds, and how many are due; `null` before the list was read. */
+  /** How many items each tab holds; `null` before the list was read. */
   readonly counts: SavedItemCounts | null;
-  /** How many items in progress are due now. */
-  readonly dueCount: number;
+  /** How many items are in progress. */
+  readonly inProgressCount: number;
   readonly hasMore: boolean;
   readonly loadingMore: boolean;
   /** Why the list could not load, or `null`. */
@@ -58,7 +60,7 @@ const initialSnapshot: SavedItemsSnapshot = {
   remindersOnly: false,
   items: [],
   counts: null,
-  dueCount: 0,
+  inProgressCount: 0,
   hasMore: false,
   loadingMore: false,
   problem: null,
@@ -97,6 +99,8 @@ export const createSavedItemsController = (services: ChatServices) => {
   let nextCursor: string | null = null;
   /** `null` until the room's first status: that one only says where it stands. */
   let connected: boolean | null = null;
+  /** Whether the server said the number for the workspace bound now: it wins over the cached one. */
+  let countKnown = false;
   let detach: (() => void) | null = null;
   const listeners = new Set<() => void>();
 
@@ -115,7 +119,40 @@ export const createSavedItemsController = (services: ChatServices) => {
     }
   };
 
-  const loadDue = async () => {
+  /** The number for `bound`'s workspace now, also kept for the next start offline. */
+  const setCount = (bound: WorkspaceBinding, inProgressCount: number) => {
+    countKnown = true;
+    if (snapshot.inProgressCount !== inProgressCount) {
+      update({ inProgressCount });
+    }
+    void services
+      .cache()
+      ?.setMeta(
+        bound.accountId,
+        metaKeys.savedInProgress(bound.workspaceId),
+        String(inProgressCount),
+      )
+      .catch(() => undefined);
+  };
+
+  /** Shows the number this phone last knew, until the server says. */
+  const loadCachedCount = async () => {
+    const started = generation;
+    const bound = binding;
+    if (bound === null) {
+      return;
+    }
+    const kept = await services
+      .cache()
+      ?.getMeta(bound.accountId, metaKeys.savedInProgress(bound.workspaceId))
+      .catch(() => undefined);
+    const count = Number(kept ?? 0);
+    if (current(started) !== null && !countKnown && Number.isSafeInteger(count) && count > 0) {
+      update({ inProgressCount: count });
+    }
+  };
+
+  const loadCount = async () => {
     const started = generation;
     const bound = binding;
     if (bound === null) {
@@ -126,7 +163,7 @@ export const createSavedItemsController = (services: ChatServices) => {
       return;
     }
     if (result.ok) {
-      update({ dueCount: result.value.dueCount });
+      setCount(bound, result.value.inProgressCount);
     } else {
       failed(bound, result.error);
     }
@@ -168,10 +205,13 @@ export const createSavedItemsController = (services: ChatServices) => {
       }
     }
     nextCursor = cursor;
+    if (counts !== null) {
+      setCount(bound, counts.inProgress);
+    }
     update({
       status: "ready",
       items,
-      ...(counts === null ? {} : { counts, dueCount: counts.due }),
+      ...(counts === null ? {} : { counts }),
       hasMore: cursor !== null,
       loadingMore: false,
       problem: null,
@@ -179,13 +219,13 @@ export const createSavedItemsController = (services: ChatServices) => {
   };
 
   let refreshList = coalesced(loadList);
-  let refreshDue = coalesced(loadDue);
+  let refreshCount = coalesced(loadCount);
 
   /** After a change: the room's `SavedItemsChanged` reads both again; without the room, ask now. */
   const afterChange = () => {
     if (connected !== true) {
       void refreshList();
-      void refreshDue();
+      void refreshCount();
     }
   };
 
@@ -220,9 +260,10 @@ export const createSavedItemsController = (services: ChatServices) => {
     const keepFilter = binding !== null && next !== null && binding.accountId === next.accountId;
     generation += 1;
     refreshList = coalesced(loadList);
-    refreshDue = coalesced(loadDue);
+    refreshCount = coalesced(loadCount);
     binding = next;
     if (!sameWorkspace) {
+      countKnown = false;
       nextCursor = null;
       update({
         ...initialSnapshot,
@@ -232,7 +273,10 @@ export const createSavedItemsController = (services: ChatServices) => {
       });
     }
     if (next !== null) {
-      void refreshDue();
+      if (!sameWorkspace) {
+        void loadCachedCount();
+      }
+      void refreshCount();
       void refreshList();
     }
   };
@@ -241,7 +285,7 @@ export const createSavedItemsController = (services: ChatServices) => {
     if (binding === null || notice["_tag"] !== "SavedItemsChanged") {
       return;
     }
-    update({ dueCount: notice.dueCount });
+    void refreshCount();
     void refreshList();
   };
 
@@ -249,7 +293,7 @@ export const createSavedItemsController = (services: ChatServices) => {
     const reconnected = status === "connected" && connected === false;
     connected = status === "connected";
     if (reconnected && binding !== null) {
-      void refreshDue();
+      void refreshCount();
       void refreshList();
     }
   };
@@ -293,7 +337,7 @@ export const createSavedItemsController = (services: ChatServices) => {
       binding = null;
     },
 
-    /** Later shows: its list is read, and kept up to date until the answer is called. */
+    /** The Saved list shows: it is read, and kept up to date until the answer is called. */
     open: () => {
       openCount += 1;
       if (openCount === 1 && binding !== null) {
@@ -311,7 +355,7 @@ export const createSavedItemsController = (services: ChatServices) => {
       };
     },
 
-    /** Later's tab. */
+    /** The list's tab. */
     setFilter: (filter: SavedItemStatus) => {
       if (filter !== snapshot.filter) {
         update({ filter });
@@ -319,7 +363,7 @@ export const createSavedItemsController = (services: ChatServices) => {
       }
     },
 
-    /** Later's Reminders pill. */
+    /** The list's Reminders pill. */
     setRemindersOnly: (remindersOnly: boolean) => {
       if (remindersOnly !== snapshot.remindersOnly) {
         update({ remindersOnly });
@@ -334,7 +378,7 @@ export const createSavedItemsController = (services: ChatServices) => {
         update({ loadingMore: false });
       }
       refreshList = coalesced(loadList);
-      await Promise.all([refreshList(), refreshDue()]);
+      await Promise.all([refreshList(), refreshCount()]);
     },
 
     /** Reads the next page, from where the last one ended. */
@@ -362,17 +406,17 @@ export const createSavedItemsController = (services: ChatServices) => {
         return;
       }
       nextCursor = result.value.nextCursor;
+      setCount(bound, result.value.counts.inProgress);
       update({
         loadingMore: false,
         items: appended(snapshot.items, result.value.items),
         counts: result.value.counts,
-        dueCount: result.value.counts.due,
         hasMore: nextCursor !== null,
         problem: null,
       });
     },
 
-    /** Saves a message for later (again, back in progress), with a reminder or none. */
+    /** Saves a message (again, back in progress), with a reminder or none. */
     saveMessage: async (
       target: SaveTarget,
       remindAt: string | null = null,
@@ -413,7 +457,7 @@ export const createSavedItemsController = (services: ChatServices) => {
       return { ok: true, value: saved };
     },
 
-    /** Unsaves a message: it leaves Later and every screen at once. */
+    /** Unsaves a message: it leaves the list and every screen at once. */
     unsaveMessage: async (target: SaveTarget): Promise<ActionResult> => {
       const started = generation;
       const bound = binding;
@@ -436,8 +480,8 @@ export const createSavedItemsController = (services: ChatServices) => {
         return { ok: false, problem: savedFailureSentence(result.error) };
       }
       mark(bound, target.channelId, target.messageId, false);
+      setCount(bound, result.value.inProgressCount);
       update({
-        dueCount: result.value.dueCount,
         items: snapshot.items.filter(({ messageId }) => messageId !== target.messageId),
       });
       afterChange();
@@ -445,7 +489,7 @@ export const createSavedItemsController = (services: ChatServices) => {
     },
 
     /**
-     * Changes a saved item's status (Done, Archive, back in progress) or its
+     * Changes a saved item's status (Complete, Archive, back in progress) or its
      * reminder (Remind, Snooze, Clear). An item that no longer belongs to
      * the tab leaves it; a refusal says why, above the list, and whether the
      * item is `gone`, so the Inbox lets it go too.
@@ -486,7 +530,7 @@ export const createSavedItemsController = (services: ChatServices) => {
       return { ok: true, value: undefined };
     },
 
-    /** Removes a saved item from Later: its message is no longer saved anywhere. */
+    /** Removes a saved item from the list: its message is no longer saved anywhere. */
     removeItem: async (item: SavedItem): Promise<ActionResult> => {
       const started = generation;
       const bound = binding;
@@ -513,16 +557,16 @@ export const createSavedItemsController = (services: ChatServices) => {
         return { ok: false, problem };
       }
       mark(bound, item.channelId, item.messageId, false);
+      setCount(bound, result.value.inProgressCount);
       update({
         actionProblem: null,
-        dueCount: result.value.dueCount,
         items: snapshot.items.filter(({ id }) => id !== item.id),
       });
       afterChange();
       return { ok: true, value: undefined };
     },
 
-    /** Takes the change's problem off Later. */
+    /** Takes the change's problem off the screen. */
     dismissProblem: () => {
       update({ actionProblem: null });
     },

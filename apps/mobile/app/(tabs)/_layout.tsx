@@ -7,7 +7,6 @@ import { rollupAccessibilityLabel, tabBadges } from "../../src/lib/sidebarModel.
 import {
   useCurrentWorkspace,
   useInbox,
-  useSavedDueCount,
   useThreadsList,
   useWorkspace,
 } from "../../src/state/AppSessionProvider.tsx";
@@ -61,7 +60,6 @@ export default function WorkspaceTabs() {
     [badges, inbox.unreadCount],
   );
   const threadsHaveNews = threads.hasUnread;
-  const laterDueCount = useSavedDueCount();
 
   const tabBar = useCallback(
     (props: BottomTabBarProps) => (
@@ -71,10 +69,9 @@ export default function WorkspaceTabs() {
         accessibilityLabels={accessibilityLabels}
         threadsHaveNews={threadsHaveNews}
         mayBrowseChannels={mayBrowse}
-        laterDueCount={laterDueCount}
       />
     ),
-    [badges, accessibilityLabels, threadsHaveNews, mayBrowse, laterDueCount],
+    [badges, accessibilityLabels, threadsHaveNews, mayBrowse],
   );
 
   return (

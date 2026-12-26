@@ -133,6 +133,26 @@ describe("guardRedirect", () => {
   });
 });
 
+describe("a link to the Saved list", () => {
+  it("still opens at /later, from a cold start too, for someone who was in a workspace", () => {
+    const saved = screenOfSegments(["later"]);
+    expect(saved).toBe("workspace");
+    if (saved === undefined) {
+      throw new Error("The Saved list must be guarded.");
+    }
+    const starting = signedIn([], { session: "checking", enteredWorkspaceId: "w1" });
+    expect(guardRedirect(starting, saved)).toBeNull();
+    const loading = {
+      ...starting,
+      session: "signed-in",
+      workspaces: { status: "loading" },
+    } as const;
+    expect(guardRedirect(loading, saved)).toBeNull();
+    expect(guardRedirect(signedIn(["w1", "w2"], { enteredWorkspaceId: "w1" }), saved)).toBeNull();
+    expect(guardRedirect(signedOut, saved)).toEqual({ screen: "sign-in" });
+  });
+});
+
 describe("screenOfSegments", () => {
   it("names the screen of a route and leaves unknown ones unguarded", () => {
     expect(screenOfSegments([])).toBe("splash");

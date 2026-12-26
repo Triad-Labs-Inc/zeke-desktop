@@ -982,7 +982,7 @@ describe("session controller", () => {
     await run.controller.enterWorkspace(designWorkspace.id);
 
     await run.controller.signOut();
-    // The Inbox, Threads, Later's due count, docs and Spaces of the next workspace are read as
+    // The Inbox, Threads, the number saved, docs and Spaces of the next workspace are read as
     // it opens, beside the workspace list, and the next account's app badge.
     const beyondLists = run.requests.filter(
       ({ url }) =>

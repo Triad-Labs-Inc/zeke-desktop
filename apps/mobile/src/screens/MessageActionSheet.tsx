@@ -34,7 +34,7 @@ import {
 
 /**
  * The long-press sheet of a message: the message it acts on, the quick
- * reactions, then Reply in thread, Save for later (with Remind beside it),
+ * reactions, then Reply in thread, Save (with Remind beside it),
  * Pin, Copy text, Edit, Mark unread and Delete (after a question), as
  * `messageMenu` and `pinActionOf` offer them for the person.
  */
@@ -67,7 +67,7 @@ export function MessageActionSheet({
   readonly onDelete: (message: Message) => void;
   /** Missing in a thread: only the main list has a read position. */
   readonly onMarkUnread?: (message: Message) => void;
-  /** Save for later, or Remove from Later for a message saved; missing where not offered. */
+  /** Save, or Remove from Saved for a message saved; missing where not offered. */
   readonly onToggleSaved?: (message: Message) => void;
   /** The Remind pill beside Save: opens the reminder choices for the message. */
   readonly onRemind?: (message: Message) => void;
@@ -149,7 +149,7 @@ export function MessageActionSheet({
       onPress: act((target) => onReply?.(target)),
     },
     {
-      label: isSaved ? "Remove from Later" : "Save for later",
+      label: isSaved ? "Remove from Saved" : "Save",
       Glyph: isSaved ? BookmarkCheck : Bookmark,
       shown: markable && onToggleSaved !== undefined,
       onPress: act((target) => onToggleSaved?.(target)),

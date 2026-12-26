@@ -951,7 +951,7 @@ export const openCacheDb = async (driver: SqliteDriver) => {
 
     /**
      * Marks the account's cached copy of `messageId` saved for later or not,
-     * whether or not its channel is open (an unsave from Later, a save on
+     * whether or not its channel is open (an unsave from the Saved list, a save on
      * another screen). A deleted message is never marked saved. Answers
      * whether a row changed.
      */
@@ -1498,4 +1498,6 @@ export const deviceMetaKeys = {
 export const metaKeys = {
   /** The workspace the account last entered, to open it again next time. */
   lastWorkspaceId: "last_workspace_id",
+  /** How many saved messages of the workspace were in progress when the server last said. */
+  savedInProgress: (workspaceId: string) => `saved_in_progress:${workspaceId}`,
 } as const;

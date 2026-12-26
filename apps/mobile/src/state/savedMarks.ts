@@ -2,7 +2,7 @@
  * Whether the reader saved a message for later, told to every open
  * conversation and thread at once. A save takes no `change` (the server
  * stamps nothing), so the change catch-up never brings it: whoever saves
- * or unsaves (the message's sheet, a pinned card, Later) publishes the new
+ * or unsaves (the message's sheet, a pinned card, the Saved list) publishes the new
  * state here, and each open screen that holds the message shows it.
  */
 
