@@ -118,6 +118,9 @@ describe("Signing in to a provider from Studio", () => {
     Effect.gen(function* () {
       const codePage = "https://claude.ai/oauth/authorize?code=true";
       const codes: Array<string> = [];
+      const claude: { handOver: (() => void) | undefined } = { handOver: undefined };
+      const handOver = () => claude.handOver?.();
+      let withCode = true;
       const adapter: HarnessAdapter = {
         ...makeFakeAdapter({ provider: "claude-code" }),
         runSetupStep: (_step, signal, browser) =>
@@ -129,7 +132,11 @@ describe("Signing in to a provider from Studio", () => {
               codes.push(code);
               return code.includes("#") ? null : "Copy all of it.";
             });
-            browser.openPage({ url: "https://claude.com/cai/oauth/authorize", codeUrl: codePage });
+            claude.handOver = () =>
+              browser.openPage({
+                url: "https://claude.com/cai/oauth/authorize",
+                ...(withCode ? { codeUrl: codePage } : {}),
+              });
           }),
       };
       const harness = makeStudioHarness({ adapters: () => [adapter] });
@@ -149,7 +156,15 @@ describe("Signing in to a provider from Studio", () => {
         assert.include((yield* refusalOf("abc#def")) ?? "", "has ended");
 
         const signIn = yield* Effect.forkChild(act("sign_in"));
-        yield* waitForEffect(() => Effect.sync(() => harness.openedUrls.length === 1));
+        yield* waitForEffect(() => Effect.sync(() => claude.handOver !== undefined));
+        // Asked for before Claude has handed its pages over: it opens once they are here.
+        assert.isTrue((yield* act("open_sign_in")).ok);
+        const asked = yield* Effect.forkChild(act("open_sign_in_code"));
+        yield* Effect.yieldNow;
+        assert.deepStrictEqual(harness.openedUrls, []);
+        handOver();
+        assert.isTrue((yield* Fiber.join(asked)).ok);
+        yield* waitForEffect(() => Effect.sync(() => harness.openedUrls.length === 2));
         assert.isTrue((yield* act("open_sign_in_code")).ok);
         assert.strictEqual(harness.openedUrls.at(-1), codePage);
 
@@ -161,6 +176,17 @@ describe("Signing in to a provider from Studio", () => {
 
         yield* act("cancel_setup");
         yield* Fiber.join(signIn);
+
+        // Without a page that shows a code, asking for it says so instead of offering a field.
+        withCode = false;
+        claude.handOver = undefined;
+        const without = yield* Effect.forkChild(act("sign_in"));
+        yield* waitForEffect(() => Effect.sync(() => claude.handOver !== undefined));
+        const missing = yield* Effect.forkChild(act("open_sign_in_code"));
+        handOver();
+        assert.isFalse((yield* Fiber.join(missing)).ok);
+        yield* act("cancel_setup");
+        yield* Fiber.join(without);
       }).pipe(Effect.provide(harness.layer));
     }),
   );

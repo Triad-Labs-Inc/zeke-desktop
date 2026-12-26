@@ -637,19 +637,22 @@ describe("Settings › Studio › AI Accounts", () => {
       capWith("claude-code", { status: "signed_out" }),
       capWith("codex", { status: "signed_out" }),
     ];
+    let pageMissing = true;
     const zeke = stubZeke({
       studioSnapshot: snapshotWith({ capabilities: caps }),
       studioHandlers: {
         triggerStudioProviderAction: (request) =>
           request.action === "sign_in"
             ? new Promise(() => {})
-            : Promise.resolve({
-                ok: true,
-                data:
-                  request.action === "submit_sign_in_code"
-                    ? { codeRefusal: request.code === "half" ? "Copy all of it." : null }
-                    : {},
-              }),
+            : request.action === "open_sign_in_code" && pageMissing
+              ? Promise.resolve({ ok: false, error: "invalid_state", message: "No page." })
+              : Promise.resolve({
+                  ok: true,
+                  data:
+                    request.action === "submit_sign_in_code"
+                      ? { codeRefusal: request.code === "half" ? "Copy all of it." : null }
+                      : {},
+                }),
       },
     });
     const user = userEvent.setup();
@@ -666,8 +669,13 @@ describe("Settings › Studio › AI Accounts", () => {
     );
     const card = screen.getByRole("region", { name: "Claude setup" });
     await user.click(within(card).getByRole("button", { name: "Sign in to Claude" }));
+    // No field to paste into until the page that shows the code has opened.
     await user.click(within(card).getByRole("button", { name: "Use a code instead" }));
-    const field = within(card).getByRole("textbox", { name: "Code from Claude" });
+    expect((await within(card).findByRole("alert")).textContent).toContain("didn't open");
+    expect(within(card).queryByRole("textbox")).toBeNull();
+    pageMissing = false;
+    await user.click(within(card).getByRole("button", { name: "Use a code instead" }));
+    const field = await within(card).findByRole("textbox", { name: "Code from Claude" });
     await user.type(field, "half{Enter}");
     expect((await within(card).findByRole("alert")).textContent).toBe("Copy all of it.");
     expect(field).toHaveProperty("value", "half");
@@ -676,6 +684,7 @@ describe("Settings › Studio › AI Accounts", () => {
     expect(within(card).queryByRole("alert")).toBeNull();
     expect(providerActions(zeke).map((a) => [a.action, a.code])).toEqual([
       ["sign_in", undefined],
+      ["open_sign_in_code", undefined],
       ["open_sign_in_code", undefined],
       ["submit_sign_in_code", "half"],
       ["submit_sign_in_code", "half#rest"],

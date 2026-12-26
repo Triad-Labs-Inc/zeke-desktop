@@ -308,8 +308,15 @@ export const executeStudioProviderAction = (
     return { ok: true as const, data: { capabilities } };
   });
 
-/** The vendor pages of the sign-ins running now, for the person to open again. */
-export type OpenSignInPages = Map<StudioProvider, SignInPage>;
+/** The pages of one running sign-in, once Main has checked them. */
+interface RunningSignIn {
+  /** Settles with the pages, or with `null` when the sign-in ends without any. */
+  readonly ready: Deferred.Deferred<SignInPage | null>;
+  page: SignInPage | null;
+}
+
+/** The sign-ins running now, for the person to open their pages again. */
+export type RunningSignIns = Map<StudioProvider, RunningSignIn>;
 
 const setupFailed = (message: string): ProviderSetupResult => ({ outcome: "failed", message });
 
@@ -319,15 +326,16 @@ const runSetupStep = (deps: {
   readonly step: ProviderSetupStep;
   readonly supervisor: Pick<RunnerSupervisorService, "runProviderSetup" | "cancelProviderSetup">;
   readonly browser: SystemBrowser["Service"];
-  readonly signInPages: OpenSignInPages;
+  readonly signIns: RunningSignIns;
 }): Effect.Effect<ProviderSetupResult> =>
   Effect.gen(function* () {
-    const { provider, step, supervisor, browser, signInPages } = deps;
+    const { provider, step, supervisor, browser, signIns } = deps;
     if (step !== "sign_in") {
       return yield* supervisor.runProviderSetup(provider, step);
     }
     const handedOver = yield* Deferred.make<SignInPage>();
-    let opened: SignInPage | null = null;
+    const signIn: RunningSignIn = { ready: yield* Deferred.make<SignInPage | null>(), page: null };
+    signIns.set(provider, signIn);
     let problem: string | null = null;
     const openPage = Effect.gen(function* () {
       const page = yield* Deferred.await(handedOver);
@@ -339,8 +347,8 @@ const runSetupStep = (deps: {
           url,
           codeUrl: page.codeUrl === null ? null : validateSignInUrl(provider, page.codeUrl),
         };
-        opened = known;
-        signInPages.set(provider, known);
+        signIn.page = known;
+        yield* Deferred.succeed(signIn.ready, known);
         yield* browser.open(url).pipe(
           Effect.catch(() =>
             Effect.sync(() => {
@@ -362,10 +370,11 @@ const runSetupStep = (deps: {
       }),
     ).pipe(
       Effect.ensuring(
-        Effect.sync(() => {
-          // A newer sign-in may have replaced this one's page.
-          if (opened !== null && signInPages.get(provider) === opened) {
-            signInPages.delete(provider);
+        Effect.gen(function* () {
+          yield* Deferred.succeed(signIn.ready, null);
+          // A newer sign-in may have taken this one's place.
+          if (signIns.get(provider) === signIn) {
+            signIns.delete(provider);
           }
         }),
       ),
@@ -390,7 +399,7 @@ const runProviderAction = (deps: {
   >;
   readonly browser: typeof SystemBrowser.Service;
   readonly clipboard: typeof Clipboard.Service;
-  readonly signInPages: OpenSignInPages;
+  readonly signIns: RunningSignIns;
   /** The tools being signed out; the dispatcher starts no run for one of them. */
   readonly signingOut: Set<StudioProvider>;
   readonly beginSignOut: () => void;
@@ -409,7 +418,7 @@ const runProviderAction = (deps: {
       supervisor,
       browser,
       clipboard,
-      signInPages,
+      signIns,
       signingOut,
       beginSignOut,
     } = deps;
@@ -434,7 +443,12 @@ const runProviderAction = (deps: {
           /** The runs a sign-out ends: the CLI is signed out for every workspace at once. */
           readonly preparedCancel: PreparedRunCancellation | null;
         }
-      | { readonly kind: "open_sign_in"; readonly url: string }
+      | {
+          readonly kind: "open_sign_in";
+          readonly signIn: RunningSignIn;
+          /** The page that shows a code, instead of the one that comes back by itself. */
+          readonly showsCode: boolean;
+        }
       | { readonly kind: "sign_in_code"; readonly code: string };
 
     const phase: ActionPhase = yield* scopeSyncMutex.withPermits(1)(
@@ -517,9 +531,8 @@ const runProviderAction = (deps: {
             : { kind: "sign_in_code" as const, code };
         }
         if (request.action === "open_sign_in" || request.action === "open_sign_in_code") {
-          const page = signInPages.get(request.provider);
-          const url = request.action === "open_sign_in" ? page?.url : page?.codeUrl;
-          return url === undefined || url === null
+          const signIn = signIns.get(request.provider);
+          return signIn === undefined
             ? {
                 kind: "answer" as const,
                 answer: {
@@ -528,7 +541,11 @@ const runProviderAction = (deps: {
                   message: "There is no sign-in page to open right now.",
                 },
               }
-            : { kind: "open_sign_in" as const, url };
+            : {
+                kind: "open_sign_in" as const,
+                signIn,
+                showsCode: request.action === "open_sign_in_code",
+              };
         }
         if (
           request.action === "install" ||
@@ -609,7 +626,21 @@ const runProviderAction = (deps: {
       return { ok: true as const, data: { codeRefusal } };
     }
     if (phase.kind === "open_sign_in") {
-      return yield* browser.open(phase.url).pipe(
+      const { signIn, showsCode } = phase;
+      if (!showsCode && signIn.page === null) {
+        // Not there yet, and it opens by itself when it is.
+        return { ok: true as const, data: {} };
+      }
+      const page = signIn.page ?? (yield* Deferred.await(signIn.ready));
+      const url = showsCode ? page?.codeUrl : page?.url;
+      if (url === undefined || url === null) {
+        return {
+          ok: false as const,
+          error: "invalid_state" as const,
+          message: "This sign-in has no page that shows a code.",
+        };
+      }
+      return yield* browser.open(url).pipe(
         Effect.as({ ok: true as const, data: {} }),
         Effect.catch(() =>
           Effect.succeed({
@@ -630,7 +661,7 @@ const runProviderAction = (deps: {
         step: phase.step,
         supervisor,
         browser,
-        signInPages,
+        signIns,
       });
       // A sign-out can remove the login and still end as failed, when something else gives access.
       if (setup.outcome !== "done" && phase.step !== "sign_out") {

@@ -19,6 +19,7 @@ import {
   type StudioProviderActionHandler,
   studioSignInLabel,
   StudioSignInCode,
+  StudioUseCodeButton,
   useStudioProviderActionRunner,
   useStudioGuidedSetup,
 } from "./studio-provider-setup.tsx";
@@ -286,18 +287,11 @@ function StudioAiAccountRow({
           {codeAsked ? (
             <StudioSignInCode provider={provider} onOpenPage={guided.openCodePage} />
           ) : (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="-ml-2.5 text-xs text-muted-foreground"
-              onClick={() => {
-                setCodeAsked(true);
-                guided.openCodePage?.();
-              }}
-            >
-              Use a code instead
-            </Button>
+            <StudioUseCodeButton
+              onOpenPage={guided.openCodePage}
+              onOpened={() => setCodeAsked(true)}
+              className="-ml-2.5 text-xs"
+            />
           )}
         </div>
       ) : null}

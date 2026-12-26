@@ -180,15 +180,56 @@ export const useStudioGuidedSetup = (
             void actions.triggerProviderAction(provider, "open_sign_in");
           }
         : null,
-    /** Opens the page that ends in a code to paste; `null` when this sign-in has none. */
+    /**
+     * Opens the page that ends in a code to paste, and answers whether it did; `null` for a
+     * provider without one. Right after a start it waits for the CLI to hand the page over.
+     */
     openCodePage:
       running && step === "sign_in" && hasSignInCode(provider)
-        ? () => {
-            void actions.triggerProviderAction(provider, "open_sign_in_code");
-          }
+        ? async () => (await actions.triggerProviderAction(provider, "open_sign_in_code")) !== null
         : null,
   };
 };
+
+/** Turns a running sign-in to its pasted code, once the page that shows one has opened. */
+export function StudioUseCodeButton({
+  onOpenPage,
+  onOpened,
+  className,
+}: {
+  readonly onOpenPage: () => Promise<boolean>;
+  readonly onOpened: () => void;
+  readonly className?: string;
+}) {
+  const [state, setState] = useState<"idle" | "opening" | "missing">("idle");
+  return (
+    <>
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        disabled={state === "opening"}
+        className={cn("text-muted-foreground", className)}
+        onClick={() => {
+          setState("opening");
+          void onOpenPage().then((opened) => {
+            setState(opened ? "idle" : "missing");
+            if (opened) {
+              onOpened();
+            }
+          });
+        }}
+      >
+        {state === "opening" ? "Opening…" : "Use a code instead"}
+      </Button>
+      {state === "missing" ? (
+        <span role="alert" className="text-muted-foreground">
+          That page didn't open. Try again, or finish in your browser.
+        </span>
+      ) : null}
+    </>
+  );
+}
 
 /**
  * The way on when a sign-in's page can't come back to this Mac by itself: a
@@ -199,7 +240,7 @@ export function StudioSignInCode({
   onOpenPage,
 }: {
   readonly provider: StudioProvider;
-  readonly onOpenPage: () => void;
+  readonly onOpenPage: () => Promise<boolean>;
 }) {
   const submitSignInCode = useStudioStore((s) => s.actions.submitSignInCode);
   const [code, setCode] = useState("");
@@ -254,7 +295,9 @@ export function StudioSignInCode({
         variant="ghost"
         size="sm"
         className="-ml-2.5 text-muted-foreground"
-        onClick={onOpenPage}
+        onClick={() => {
+          void onOpenPage();
+        }}
       >
         Open the page again
       </Button>
@@ -494,18 +537,10 @@ function SetupSteps({
                       Open again
                     </Button>
                     {openCodePage !== null ? (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="text-muted-foreground"
-                        onClick={() => {
-                          setCodeAsked(true);
-                          openCodePage();
-                        }}
-                      >
-                        Use a code instead
-                      </Button>
+                      <StudioUseCodeButton
+                        onOpenPage={openCodePage}
+                        onOpened={() => setCodeAsked(true)}
+                      />
                     ) : null}
                   </div>
                 ) : null}
