@@ -136,19 +136,19 @@
   runs do, and the call is noted when SQLite has the version, as saving can still fail after that. A
   Space's doc has no agent path.
 - **A file dropped on a Space becomes a document in Main, and never leaves the computer itself:**
-  [AddedFiles.ts](../../apps/desktop/src/main/addedFiles/AddedFiles.ts) sends only the finished
-  document's seed. The window names a place and hands over `File`s, never a path. A file keeps the
-  workspace and place it was dropped on, whatever is on screen by the time it is ready. When the
-  answer to a create is lost, its document is known by the Yjs client id of its seed in the room's
-  state vector, never by its title: a server that writes a created seed afresh, under another id,
-  would have files added twice. The Word
-  reader ([readDocx.ts](../../apps/desktop/src/main/docFiles/readDocx.ts)) is the way back from the
-  writer beside it, which marks quotes and lists by exact indents: change both together, or a doc
-  downloaded from Zeke stops reading back the same.
-- **Who will see something is never said from a list on screen:** the cover and label of a file drag
-  ask the server who is in the Space (`membersNow` in
-  [onlyYouAcross.ts](../../apps/desktop/src/renderer/lib/onlyYouAcross.ts)) and give no number until
-  it answers, as a move into another home asks before it goes unasked.
+  only the finished document's seed is sent
+  ([AddedFiles.ts](../../apps/desktop/src/main/addedFiles/AddedFiles.ts)). When the answer to a create
+  is lost, its document is known by the Yjs client id of its seed in the room's state vector, never by
+  its title: a server that writes a created seed afresh, under another id, would have files added
+  twice.
+- **The Word reader is the way back from the writer:**
+  [readDocx.ts](../../apps/desktop/src/main/docFiles/readDocx.ts) knows quotes and lists by the exact
+  indents the writer gives them, so change both together, or a doc downloaded from Zeke stops reading
+  back the same.
+- **Who will see something is never said from a list on screen,** which may be old: ask the server
+  who is in the Space (`membersNow` in
+  [onlyYouAcross.ts](../../apps/desktop/src/renderer/lib/onlyYouAcross.ts)), and give no number until
+  it answers.
 - **A private whiteboard's file is JSON, not Yjs state:** unlike a prose doc's, so a person can read
   it and a small edit is a small difference
   ([whiteboardFile.ts](../../packages/doc-format/src/whiteboardFile.ts)). It holds a Space board's
