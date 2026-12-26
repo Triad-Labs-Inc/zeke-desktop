@@ -463,21 +463,22 @@ export const makeWindowDrafts = (
         .toSorted(newestFirst)),
     remove: ({ box: place, draftId, text }) => {
       const key = draftKeyOf(place);
-      const box = boxAt(key);
-      if (box.draftId === draftId) {
-        // Nothing of it may be told after the delete, or it would come back.
-        nothingToTell(box);
-        box.typedAt = -Infinity;
-      }
-      if (box.goingOut?.draftId === draftId) {
-        box.goingOut = null;
-      }
       const there = kept.get(key);
+      // Else the main process refuses it too, and what is in the box stays as it is.
       if (there?.draftId === draftId && there.text === text) {
+        const box = boxAt(key);
+        if (box.draftId === draftId) {
+          // Nothing of it may be told after the delete, or it would come back.
+          nothingToTell(box);
+          box.typedAt = -Infinity;
+        }
+        if (box.goingOut?.draftId === draftId) {
+          box.goingOut = null;
+        }
         kept.delete(key);
+        follow(key, box);
+        changed();
       }
-      follow(key, box);
-      changed();
       zeke
         .deleteDraft({ box: place, draftId, text })
         .catch(() => console.error("A draft could not be deleted"));

@@ -538,6 +538,19 @@ describe("which draft a box holds", () => {
     expect(main.keptDrafts.size).toBe(0);
   });
 
+  it("keeps the newer words of a draft whose row still read as before", async () => {
+    const { main, drafts } = await start({ drafts: [kept(general, "On the row")] });
+    drafts.open(key);
+    const [row] = drafts.kept();
+    drafts.setDraft(key, "On the row, and more");
+    await pass(1_000);
+    drafts.setDraft(key, "On the row, and more, not told yet");
+    drafts.remove(row!);
+    await pass(beingWrittenMillis);
+    expect(drafts.draftOf(key)).toBe("On the row, and more, not told yet");
+    expect(main.keptDrafts.get(key)?.text).toBe("On the row, and more, not told yet");
+  });
+
   it("does not delete the draft that took the place of the row's", async () => {
     const { main, drafts } = await start({ drafts: [kept(general, "On the row")] });
     const [row] = drafts.kept();
