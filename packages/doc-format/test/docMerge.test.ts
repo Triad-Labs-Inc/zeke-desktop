@@ -37,6 +37,7 @@ const paragraph = (text: string) => ({
   content: text === "" ? [] : [{ type: "text", text }],
 });
 const item = (...content: ReadonlyArray<unknown>) => ({ type: "listItem", content });
+const named = (text: string) => ({ ...paragraph(text), attrs: { blockId: text } });
 const docOf = (...content: ReadonlyArray<unknown>) => schema.nodeFromJSON({ type: "doc", content });
 
 const docWith = (node: ProseMirrorNode) => {
@@ -85,6 +86,35 @@ const settle = (first: Y.Doc, second: Y.Doc) => {
   mergeIntoOpenDoc(second, stateOf(first), "merge");
   expect(read(second).toJSON()).toEqual(read(first).toJSON());
   return isRepaired;
+};
+
+const picture = { type: "docImage", attrs: { imageId: "image-1", blockId: "p", caption: "" } };
+
+const caption = (tr: Transform, words: string) => {
+  tr.doc.forEach((node, position) => {
+    if (node.type.name === "docImage") tr.setNodeAttribute(position, "caption", words);
+  });
+};
+
+const captionsOf = (ydoc: Y.Doc) => {
+  const captions: Array<unknown> = [];
+  read(ydoc).forEach((node) => {
+    if (node.type.name === "docImage") captions.push(node.attrs["caption"]);
+  });
+  return captions;
+};
+
+/** The doc after someone else deleted the second block, and two copies of that. */
+const damaged = (second: unknown, change: (writer: Y.Doc) => void) => {
+  const start = stateOf(docWith(docOf(paragraph("One"), second, paragraph("End"))));
+  const writer = decodeYDocFromUpdate(start);
+  const file = decodeYDocFromUpdate(start);
+  const open = decodeYDocFromUpdate(start);
+  change(writer);
+  for (const copy of [file, open]) {
+    edit(copy, (tr) => tr.delete(5, 5 + tr.doc.child(1).nodeSize));
+  }
+  return { writer, file, open };
 };
 
 describe("Merging two states of a doc", () => {
@@ -163,6 +193,165 @@ describe("Merging two states of a doc", () => {
     });
   });
 
+  it("brings back words beside a line break in a paragraph the other side deleted", () => {
+    const broken = {
+      type: "paragraph",
+      content: [{ type: "text", text: "Old" }, { type: "hardBreak" }],
+    };
+    const [writer, deleter] = twoCopies(broken, paragraph("End"));
+    edit(writer, (tr) => tr.insert(after(tr.doc, "Old"), schema.text(" but new")));
+    edit(deleter, (tr) => tr.delete(0, tr.doc.child(0).nodeSize));
+    settle(deleter, writer);
+    expect(blocksOf(deleter)).toContain("paragraph:  but new");
+  });
+
+  describe("words typed on a picture", () => {
+    it("come back as a paragraph when the other side deleted it", () => {
+      const [writer, deleter] = twoCopies(paragraph("Top"), picture, paragraph("End"));
+      edit(writer, (tr) => caption(tr, "Sales by region"));
+      edit(deleter, (tr) => tr.delete(5, 6));
+      settle(deleter, writer);
+      expect(blocksOf(deleter)).toEqual([
+        "paragraph: Top",
+        "paragraph: Sales by region",
+        "paragraph: End",
+      ]);
+    });
+
+    it("come back when a restore took it away", () => {
+      const ydoc = docWith(docOf(paragraph("Top"), paragraph("End")));
+      const earlier = stateOf(ydoc);
+      edit(ydoc, (tr) => tr.insert(5, schema.nodeFromJSON(picture)));
+      const saved = stateOf(ydoc);
+      edit(ydoc, (tr) => caption(tr, "Sales by region"));
+      mergeIntoOpenDoc(ydoc, docUpdateReadingAs(saved, earlier), "merge");
+      expect(blocksOf(ydoc)).toEqual([
+        "paragraph: Top",
+        "paragraph: Sales by region",
+        "paragraph: End",
+      ]);
+    });
+
+    it("follow it when the other side moved it", () => {
+      const [writer, mover] = twoCopies(paragraph("Top"), picture, paragraph("End"));
+      edit(writer, (tr) => caption(tr, "Sales by region"));
+      edit(mover, (tr) => {
+        const moved = tr.doc.child(1);
+        tr.delete(5, 6).insert(tr.doc.content.size, moved);
+      });
+      settle(mover, writer);
+      expect(blocksOf(mover)).toEqual(["paragraph: Top", "paragraph: End"]);
+      expect(captionsOf(mover)).toEqual(["Sales by region"]);
+    });
+
+    it("stand below it when the other side wrote others", () => {
+      const [mine, theirs] = twoCopies(picture, paragraph("End"));
+      edit(mine, (tr) => caption(tr, "Sales by region"));
+      edit(theirs, (tr) => caption(tr, "Figures for May"));
+      settle(mine, theirs);
+      expect(
+        [...captionsOf(mine), ...blocksOf(mine)]
+          .join()
+          .split(/,(?:paragraph: )?/)
+          .toSorted(),
+      ).toEqual(["End", "Figures for May", "Sales by region"]);
+    });
+  });
+
+  describe("the same damage found by two copies", () => {
+    it("is repaired once, words and pictures alike", () => {
+      for (const isNeighbourThere of [false, true]) {
+        const { writer, file, open } = damaged(
+          { type: "blockquote", content: [paragraph("Old")] },
+          (ydoc) =>
+            edit(ydoc, (tr) => {
+              tr.insert(after(tr.doc, "Old") + 1, schema.node("docImage", { imageId: "new" }));
+              tr.insert(after(tr.doc, "Old"), schema.text(" words"));
+            }),
+        );
+        // What stands next to it may differ, and the repair with it.
+        if (isNeighbourThere) {
+          edit(file, (tr) => tr.insert(5, schema.nodeFromJSON(paragraph("Beside"))));
+        }
+        mergeIntoOpenDoc(file, stateOf(writer), "merge");
+        mergeIntoOpenDoc(open, stateOf(writer), "merge");
+        settle(file, open);
+        expect(blocksOf(file).filter((block) => block.includes("words"))).toHaveLength(1);
+        expect(
+          fragmentOf(file)
+            .toJSON()
+            .match(/docimage/gi),
+        ).toHaveLength(2);
+      }
+    });
+
+    it("stays repaired once when the person typed on before the answer", () => {
+      const { writer: person, file } = damaged(paragraph("Old"), (ydoc) =>
+        edit(ydoc, (tr) => tr.insert(after(tr.doc, "Old"), schema.text(" meet at noo"))),
+      );
+      const agents = stateOf(file);
+      const sent = stateOf(person);
+      // The editor hears of the agent's change and the file gets the person's, at the same time.
+      const answer = mergeDocStates(agents, sent).state;
+      edit(person, (tr) => tr.insert(after(tr.doc, "noo"), schema.text("n on Friday")));
+      mergeIntoOpenDoc(person, agents, "merge");
+      mergeIntoOpenDoc(person, answer, "merge");
+      expect(blocksOf(person)).toEqual([
+        "paragraph: One",
+        "paragraph:  meet at noon on Friday",
+        "paragraph: End",
+      ]);
+      expect(blocksOf(decodeYDocFromUpdate(mergeDocStates(answer, stateOf(person)).state))).toEqual(
+        blocksOf(person),
+      );
+    });
+
+    it("is left alone when the person deleted the words before the answer", () => {
+      const { writer: person, file } = damaged(paragraph("Old"), (ydoc) =>
+        edit(ydoc, (tr) => tr.insert(after(tr.doc, "Old"), schema.text(" typo and more"))),
+      );
+      const answer = mergeDocStates(stateOf(file), stateOf(person)).state;
+      edit(person, (tr) => {
+        const end = after(tr.doc, " typo");
+        tr.delete(end - " typo".length, end);
+      });
+      mergeIntoOpenDoc(person, answer, "merge");
+      expect(blocksOf(person)).toEqual([
+        "paragraph: One",
+        "paragraph:  and more",
+        "paragraph: End",
+      ]);
+      edit(person, (tr) => tr.delete(5, 5 + tr.doc.child(1).nodeSize));
+      const { state } = mergeDocStates(answer, stateOf(person));
+      expect(blocksOf(decodeYDocFromUpdate(state))).toEqual(["paragraph: One", "paragraph: End"]);
+    });
+
+    it("is taken back by a last save that says nothing but that the words were deleted", () => {
+      const { writer: person, file } = damaged(paragraph("Old"), (ydoc) =>
+        edit(ydoc, (tr) => tr.insert(after(tr.doc, "Old"), schema.text(" typo"))),
+      );
+      const answer = mergeDocStates(stateOf(file), stateOf(person)).state;
+      expect(blocksOf(decodeYDocFromUpdate(answer))).toContain("paragraph:  typo");
+      // The person deletes the very block that is gone from the file, and closes the doc.
+      edit(person, (tr) => tr.delete(5, 5 + tr.doc.child(1).nodeSize));
+      const { state } = mergeDocStates(answer, stateOf(person));
+      expect(blocksOf(decodeYDocFromUpdate(state))).toEqual(["paragraph: One", "paragraph: End"]);
+      // An older save of theirs that comes after it brings nothing back.
+      expect(mergeDocStates(state, answer).state).toBe(state);
+    });
+  });
+
+  it("keeps typing on in a run that was joined to the other side's in its paragraph", () => {
+    const [person, theirs] = twoCopies(paragraph(""));
+    edit(person, (tr) => tr.insert(1, schema.text("mine")));
+    edit(theirs, (tr) => tr.insert(1, schema.text("theirs")));
+    const { state } = mergeDocStates(stateOf(theirs), stateOf(person));
+    edit(person, (tr) => tr.insert(after(tr.doc, "mine"), schema.text(" too")));
+    mergeIntoOpenDoc(person, state, "merge");
+    expect(blocksOf(person)).toHaveLength(1);
+    expect(blocksOf(person)[0]).toContain("mine too");
+  });
+
   it("leaves no empty list, item or doc behind when each side deleted the other half", () => {
     const [mine, theirs] = twoCopies({
       type: "bulletList",
@@ -176,14 +365,13 @@ describe("Merging two states of a doc", () => {
     expect(read(mine).childCount).toBe(1);
   });
 
-  it("joins the first words each side typed in the same empty paragraph", () => {
+  it("keeps the first words each side typed in the same empty paragraph", () => {
     const [mine, theirs] = twoCopies(paragraph(""));
     edit(mine, (tr) => tr.insert(1, schema.text("Mine")));
     edit(theirs, (tr) => tr.insert(1, schema.text("Theirs")));
     settle(mine, theirs);
     expect(blocksOf(mine)).toHaveLength(1);
     expect(blocksOf(mine)[0]).toMatch(/Mine.*Theirs|Theirs.*Mine/);
-    expect(fragmentOf(mine).get(0)).toHaveProperty("length", 1);
   });
 
   it("keeps inline code readable when the other side made the same words bold", () => {
@@ -231,6 +419,29 @@ describe("docUpdateReadingAs", () => {
     expect(docUpdateContains(earlier, current)).toBe(false);
   });
 
+  it("changes each block where it is, so unsaved words stay in their own", () => {
+    for (const withIds of [true, false]) {
+      const make = withIds ? named : paragraph;
+      const names = ["Alpha", "Beta", "Gamma", "Delta"];
+      const ydoc = docWith(docOf(...names.map(make)));
+      const earlier = stateOf(ydoc);
+      // A block goes and the last one changes, so that the count alone says nothing.
+      edit(ydoc, (tr) => {
+        tr.insert(after(tr.doc, "Delta"), schema.text(" ray"));
+        tr.delete(0, tr.doc.child(0).nodeSize);
+      });
+      const saved = stateOf(ydoc);
+      edit(ydoc, (tr) => tr.insert(after(tr.doc, "Beta"), schema.text(" unsaved")));
+      mergeIntoOpenDoc(ydoc, docUpdateReadingAs(saved, earlier), "merge");
+      expect(blocksOf(ydoc)).toEqual([
+        "paragraph: Alpha",
+        "paragraph: Beta unsaved",
+        "paragraph: Gamma",
+        "paragraph: Delta",
+      ]);
+    }
+  });
+
   it("notices a state that only lacks a deletion", () => {
     const ydoc = docWith(docOf(paragraph("Some words")));
     const earlier = stateOf(ydoc);
@@ -239,6 +450,16 @@ describe("docUpdateReadingAs", () => {
     expect(docUpdateContains(stateOf(ydoc), earlier)).toBe(true);
   });
 });
+
+/** What `node` holds, but for the marks of a line break, which Yjs has no place for. */
+const shownOf = (node: ProseMirrorNode): unknown =>
+  JSON.parse(
+    JSON.stringify(node.toJSON(), function (this: unknown, name, value: unknown) {
+      return name === "marks" && Reflect.get(Object(this), "type") === "hardBreak"
+        ? undefined
+        : value;
+    }),
+  );
 
 /** The same numbers for the same seed, so a failure can be run again. */
 const randomOf = (seed: number) => {
@@ -255,9 +476,11 @@ type Random = ReturnType<typeof randomOf>;
 /** How often each word stands in `node`: one that both sides moved stands there twice. */
 const wordsOf = (node: ProseMirrorNode) => {
   const words = new Map<string, number>();
-  for (const word of node.textBetween(0, node.content.size, "").replace(/\s/g, "")) {
-    words.set(word, (words.get(word) ?? 0) + 1);
-  }
+  let text = node.textBetween(0, node.content.size, "");
+  node.descendants(({ attrs }) => {
+    if (typeof attrs["caption"] === "string") text += attrs["caption"];
+  });
+  for (const word of text.replace(/\s/g, "")) words.set(word, (words.get(word) ?? 0) + 1);
   return words;
 };
 
@@ -271,11 +494,14 @@ const randomEdit = (node: ProseMirrorNode, random: Random, newWord: () => string
     }
     return true;
   });
+  if (places.length === 0) {
+    return tr.insert(0, schema.nodeFromJSON(paragraph(newWord()))).doc;
+  }
   const place = places[random(places.length)]!;
   const $place = node.resolve(place);
   const block = $place.blockRange();
   const isCode = $place.parent.type.name === "codeBlock";
-  switch (random(12)) {
+  switch (random(15)) {
     case 0: {
       const depth = $place.parent.type.name === "paragraph" && $place.depth > 1 ? 2 : 1;
       if (canSplit(node, place, depth)) tr.split(place, depth);
@@ -328,6 +554,21 @@ const randomEdit = (node: ProseMirrorNode, random: Random, newWord: () => string
       tr.insert($place.after(1), schema.node("table", null, [row(), row()]));
       break;
     }
+    case 8:
+      if (!isCode) tr.insert(place, schema.node("hardBreak"));
+      break;
+    case 9:
+      tr.insert(
+        $place.after(1),
+        schema.node("docImage", { imageId: `image-${random(1_000_000)}` }),
+      );
+      break;
+    case 10:
+      node.descendants(({ type, attrs }, position) => {
+        if (type.name !== "docImage" || random(3) === 0) return;
+        tr.setNodeAttribute(position, "caption", `${String(attrs["caption"] ?? "")}${newWord()}`);
+      });
+      break;
     default:
       tr.insert(place, schema.text(newWord()));
   }
@@ -413,25 +654,27 @@ const run = (seed: number): ReadonlyArray<string> => {
         noteDeleted(before, now);
         write(editor.ydoc, now);
         // A merge must leave the open doc fit to be written in.
-        expect(read(editor.ydoc).toJSON()).toEqual(now.toJSON());
+        expect(shownOf(read(editor.ydoc))).toEqual(shownOf(now));
       }
     }
   }
   while (sent.length > 0) save(sent.splice(random(sent.length), 1)[0]!);
-  for (const { ydoc } of editors) save(stateOf(ydoc));
+  // All save and hear of each other until nobody has anything to say: soon, or
+  // two editors would save back and forth for ever.
+  let rounds = 0;
+  for (let isSettled = false; !isSettled; rounds += 1) {
+    const before = saved;
+    isSettled = true;
+    for (const { ydoc } of editors) {
+      save(stateOf(ydoc));
+      // What an editor had to repair it saves again.
+      if (mergeIntoOpenDoc(ydoc, saved, "merge")) isSettled = false;
+    }
+    if (saved !== before) isSettled = false;
+  }
+  expect(rounds).toBeLessThan(5);
   const text = read(decodeYDocFromUpdate(saved));
-  for (const { ydoc } of editors) {
-    expect(mergeIntoOpenDoc(ydoc, saved, "merge")).toBe(false);
-    expect(read(ydoc).toJSON()).toEqual(text.toJSON());
-    // Yjs may have dropped marks that said the same twice while it merged.
-    save(stateOf(ydoc));
-  }
-  // Nothing is left to save, so nobody saves back and forth.
-  for (const { ydoc } of editors) {
-    mergeIntoOpenDoc(ydoc, saved, "merge");
-    expect(read(ydoc).toJSON()).toEqual(text.toJSON());
-    expect(docUpdateContains(saved, stateOf(ydoc))).toBe(true);
-  }
+  for (const { ydoc } of editors) expect(read(ydoc).toJSON()).toEqual(text.toJSON());
   const kept = wordsOf(text);
   return [...everTyped].filter((word) => !everDeleted.has(word) && !kept.has(word));
 };

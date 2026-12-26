@@ -11,6 +11,7 @@
     "./deckEditing": "./src/deckEditing.ts",
     "./docMarkdown": "./src/docMarkdown.ts",
     "./docMerge": "./src/docMerge.ts",
+    "./docMergeEditor": "./src/docMergeEditor.ts",
     "./markdown": "./src/markdown.ts",
     "./studioBoardAgents": "./src/studioBoardAgents.ts",
     "./whiteboard": "./src/whiteboard.ts",

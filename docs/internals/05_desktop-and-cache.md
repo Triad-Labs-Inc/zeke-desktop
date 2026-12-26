@@ -92,11 +92,18 @@
   through it. Plain Yjs would drop what one side writes in a block the other deletes or turns into
   another kind, and can leave a doc the schema refuses;
   [docMerge.ts](../../packages/doc-format/src/docMerge.ts) puts those words back in a paragraph of
-  their own and repairs the rest, and every merge of a private doc must use it. Bringing back an
-  earlier point is an edit on top of the current state, never the old bytes: an open editor has seen
-  those, and its next save would undo the restore. So a restore replaces all that was saved, and
-  words not saved yet stay. Only a file another app put in the doc's place has no such history; it is
-  opened afresh, or merged when there are unsaved edits.
+  their own and repairs the rest, and every merge of a private doc must use it. Main and an open
+  editor often find the same damage at the same time, so a repair must come out the same wherever
+  it is made: its Yjs client id is a hash of what it writes and where
+  ([docMergeClients.ts](../../packages/doc-format/src/docMergeClients.ts)), and the block's id says
+  which characters it holds, so the next merge can tell that the person has deleted them since.
+- **Restoring a doc is an edit, never the old bytes:** an open editor has seen those, and its next
+  save would undo the restore. So it replaces all that was saved, block by block, and words not
+  saved yet stay in theirs. It writes under client ids of its own, by which an editor knows to end
+  its undo history: undoing would put back words the restore already did. The old bytes are used
+  only when both together are over the size limit, or the doc as it is does not read. They, like a
+  file another app put in the doc's place, have nothing to merge with: an editor opens them afresh,
+  and one with unsaved edits keeps what it had.
 - **A private whiteboard's file is JSON, not Yjs state:** unlike a prose doc's, so a person can read
   it and a small edit is a small difference
   ([whiteboardFile.ts](../../packages/doc-format/src/whiteboardFile.ts)). It holds a Space board's
