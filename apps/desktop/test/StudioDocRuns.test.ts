@@ -428,7 +428,7 @@ describe("taking back what a run changed", () => {
           yield* desk.typeAfter("Launch", " On Monday.");
           assert.strictEqual(
             yield* desk.undoneWords(agent.runId),
-            "You edited 1 paragraph since, so it stays as you left it. 1 that was removed is not back, because its words are in one that stays.",
+            "You edited 1 paragraph since, so it stays as you left it. 1 more is not put back, because its earlier words are still in the doc.",
           );
           assert.deepStrictEqual(yield* desk.markdown, [
             "Launch the page. Ask two customers. On Monday.",
@@ -436,6 +436,35 @@ describe("taking back what a run changed", () => {
           assert.lengthOf((yield* desk.runs)[0]?.undone?.marks ?? [], 2);
         }),
       "Launch the page.\n\nAsk two customers.",
+    ),
+  );
+
+  it.effect("says the same of a rewritten block that lost a sentence to one that stays", () =>
+    atDesk(
+      (desk) =>
+        Effect.gen(function* () {
+          const agent = yield* desk.startRun();
+          const [launch, ask] = [yield* desk.idOf("Launch"), yield* desk.idOf("Ask")];
+          yield* agent.patch(
+            { op: "replace_blocks", blocks: [launch], markdown: "Launch the page." },
+            {
+              op: "replace_blocks",
+              blocks: [ask],
+              markdown: "Ask two customers. Then tell the whole team.",
+            },
+          );
+          yield* agent.finish;
+          yield* desk.typeAfter("Ask", " On Monday.");
+          assert.strictEqual(
+            yield* desk.undoneWords(agent.runId),
+            "You edited 1 paragraph since, so it stays as you left it. 1 more is not put back, because its earlier words are still in the doc.",
+          );
+          assert.deepStrictEqual(yield* desk.markdown, [
+            "Launch the page.",
+            "Ask two customers. Then tell the whole team. On Monday.",
+          ]);
+        }),
+      "Launch the page. Then tell the whole team.\n\nAsk two customers.",
     ),
   );
 

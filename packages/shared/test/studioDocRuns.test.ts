@@ -89,11 +89,15 @@ describe("what Undo did, in words", () => {
     ],
     [
       { edited: 1, stillThere: 1 },
-      "You edited 1 paragraph since, so it stays as you left it. 1 that was removed is not back, because its words are in one that stays.",
+      "You edited 1 paragraph since, so it stays as you left it. 1 more is not put back, because its earlier words are still in the doc.",
     ],
     [
       { restored: 1, edited: 1, stillThere: 2 },
-      "Put back 1 paragraph. You edited 1 since, so it stays as you left it. 2 that were removed are not back, because their words are in one that stays.",
+      "Put back 1 paragraph. You edited 1 since, so it stays as you left it. 2 more are not put back, because their earlier words are still in the doc.",
+    ],
+    [
+      { stillThere: 1 },
+      "1 paragraph is not put back, because its earlier words are still in the doc.",
     ],
     [{ removed: 1 }, "Removed 1 added paragraph."],
     [

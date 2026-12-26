@@ -102,7 +102,7 @@ export interface StudioDocUndoSummary {
   readonly tied: number;
   /** How many stay because they alone still have a sentence of a block that stays. */
   readonly onlyCopy: number;
-  /** How many blocks the run removed are not back, as their words are in a block that stays. */
+  /** How many the run removed or rewrote are not put back, as what they lost is in a block that stays. */
   readonly stillThere: number;
   /** Of all of them together. */
   readonly noun: StudioDocBlockNoun;
@@ -168,9 +168,10 @@ export const studioDocUndoWords = ({
     sentences.push(`${others(onlyCopy)} ${stay} something that is nowhere else now.`);
   }
   if (stillThere > 0) {
+    // True of one that was removed, and of one that was rewritten and stays so.
     const [are, their] = stillThere === 1 ? ["is", "its"] : ["are", "their"];
     sentences.push(
-      `${count(stillThere)} that ${stillThere === 1 ? "was" : "were"} removed ${are} not back, because ${their} words are in one that stays.`,
+      `${others(stillThere)} ${are} not put back, because ${their} earlier words are still in the doc.`,
     );
   }
   if (title === "kept") sentences.push("The doc’s name changed since, so it stays.");
