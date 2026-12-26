@@ -50,7 +50,7 @@ export const withStudioStore = <A, E>(
   Effect.gen(function* () {
     const store = yield* StudioStore;
     return yield* work(store);
-  }).pipe(Effect.provide(StudioStore.layer({ storageRoot })));
+  }).pipe(Effect.provide(StudioStore.layer({ storageRoot, synchronous: "OFF" })));
 
 /** Writes to a scope's database beside the open store, for rows only an older Zeke would have saved. */
 export const runStudioSqlForTests = (

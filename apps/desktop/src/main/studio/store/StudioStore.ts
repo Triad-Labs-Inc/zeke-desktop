@@ -2,6 +2,7 @@ import type { StudioScope } from "@zeke/shared";
 import { Context, Effect, Layer } from "effect";
 import {
   openStudioDatabase,
+  type OpenStudioDatabaseOptions,
   type StartupReconciliationReport,
   type StudioDatabase,
 } from "./studioDatabase.ts";
@@ -74,9 +75,13 @@ const emptyReconciliation: StartupReconciliationReport = {
 
 const keyOf = (scope: StudioScope) => studioScopeHash(scope.accountId, scope.workspaceId);
 
-const makeStudioStore = (options: { readonly storageRoot: string }) =>
+export interface StudioStoreLayerOptions extends OpenStudioDatabaseOptions {
+  readonly storageRoot: string;
+}
+
+const makeStudioStore = (options: StudioStoreLayerOptions) =>
   Effect.gen(function* () {
-    const { storageRoot } = options;
+    const { storageRoot, synchronous } = options;
     const openDatabases = new Map<
       string,
       { readonly scope: StudioScope; readonly db: StudioDatabase }
@@ -110,7 +115,7 @@ const makeStudioStore = (options: { readonly storageRoot: string }) =>
         openDatabases.delete(key);
       }
 
-      const db = openStudioDatabase(storageRoot, scope);
+      const db = openStudioDatabase(storageRoot, scope, { synchronous });
       try {
         if (!reconciledScopes.has(key)) {
           const report = db.reconcileStartup();
@@ -402,7 +407,7 @@ const makeStudioStore = (options: { readonly storageRoot: string }) =>
 export class StudioStore extends Context.Service<StudioStore, StudioStoreService>()(
   "@zeke/desktop/StudioStore",
 ) {
-  static readonly layer = (options: { readonly storageRoot: string }) =>
+  static readonly layer = (options: StudioStoreLayerOptions) =>
     Layer.effect(StudioStore, makeStudioStore(options));
 }
 

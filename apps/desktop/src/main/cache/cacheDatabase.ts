@@ -295,10 +295,15 @@ const layoutOf = (database: DatabaseSync) =>
  * it must not: setting the journal mode rewrites its header, and a
  * read-write connection may fold the write-ahead log in as it closes.
  */
-const refuseNewerLayout = (filePath: string) => {
+const resolveBusyTimeoutMillis = (timeoutMillis?: number): number =>
+  timeoutMillis !== undefined && Number.isFinite(timeoutMillis)
+    ? Math.max(0, Math.trunc(timeoutMillis))
+    : busyTimeoutMillis;
+
+const refuseNewerLayout = (filePath: string, timeoutMillis?: number) => {
   const database = new DatabaseSync(filePath, { readOnly: true });
   try {
-    database.exec(`PRAGMA busy_timeout = ${busyTimeoutMillis}`);
+    database.exec(`PRAGMA busy_timeout = ${resolveBusyTimeoutMillis(timeoutMillis)}`);
     if (layoutOf(database) > cacheLayoutVersion) {
       throw new CacheFileUnusable("newer-layout");
     }
@@ -424,17 +429,22 @@ const durably = <A>(database: DatabaseSync, work: () => A): A => {
  * `Cache.ts` runs after such a write too
  * ({@link CacheDatabase.takeTextOverwritten}).
  *
- * `maxPageCount` is for tests only: the most pages the file may grow to,
- * so a test can fill it as a full disk would. The app never passes it.
+ * `maxPageCount` and `busyTimeoutMillis` are for tests only: the most pages
+ * the file may grow to (to simulate a full disk), and a shorter SQLite lock
+ * wait so lock-contention tests finish quickly. The app never passes either.
  */
 export const openCacheDatabase = (
   filePath: string,
-  options: { readonly maxPageCount?: number | undefined } = {},
+  options: {
+    readonly maxPageCount?: number | undefined;
+    readonly busyTimeoutMillis?: number | undefined;
+  } = {},
 ) => {
-  refuseNewerLayout(filePath);
+  const effectiveBusyTimeout = resolveBusyTimeoutMillis(options.busyTimeoutMillis);
+  refuseNewerLayout(filePath, effectiveBusyTimeout);
   const database = new DatabaseSync(filePath);
   try {
-    database.exec(`PRAGMA busy_timeout = ${busyTimeoutMillis}`);
+    database.exec(`PRAGMA busy_timeout = ${effectiveBusyTimeout}`);
     database.exec("PRAGMA journal_mode = WAL");
     database.exec("PRAGMA synchronous = NORMAL");
     database.exec("PRAGMA checkpoint_fullfsync = ON");

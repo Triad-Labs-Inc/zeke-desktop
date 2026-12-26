@@ -369,13 +369,26 @@ const preflightExistingDatabase = (dbPath: string): void => {
   }
 };
 
+export interface OpenStudioDatabaseOptions {
+  /**
+   * Defaults to `"FULL"` (with `checkpoint_fullfsync = ON`) for crash durability.
+   * Test helpers may pass `"OFF"` so multi-hundred-transaction suites do not
+   * wait on per-commit disk syncs; production always leaves this unset.
+   */
+  readonly synchronous?: "FULL" | "OFF" | undefined;
+}
+
 export type StudioDatabase = ReturnType<typeof openStudioDatabase>;
 
 /**
  * Opens an authoritative local Studio SQLite database. Never deletes, renames,
  * or overwrites a corrupt or future-schema database file.
  */
-export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
+export const openStudioDatabase = (
+  storageRoot: string,
+  scope: StudioScope,
+  options?: OpenStudioDatabaseOptions,
+) => {
   assertStudioScope(scope);
   const { dbPath, existingSize } = prepareStudioDbFile(storageRoot, scope);
   let db: DatabaseSync | undefined;
@@ -392,8 +405,13 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
     const foundVersion = assertSupportedLayout(opened, dbPath);
 
     opened.exec("PRAGMA journal_mode = WAL;");
-    opened.exec("PRAGMA synchronous = FULL;");
-    opened.exec("PRAGMA checkpoint_fullfsync = ON;");
+    if (options?.synchronous === "OFF") {
+      opened.exec("PRAGMA synchronous = OFF;");
+      opened.exec("PRAGMA checkpoint_fullfsync = OFF;");
+    } else {
+      opened.exec("PRAGMA synchronous = FULL;");
+      opened.exec("PRAGMA checkpoint_fullfsync = ON;");
+    }
 
     if (foundVersion < studioSchemaVersion) {
       // Disable foreign-key actions only across schema migrations (e.g. table rebuilds

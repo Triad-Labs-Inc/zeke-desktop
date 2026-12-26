@@ -111,10 +111,34 @@ jobs:
             ${{ runner.os }}-turbo-clients-
 
       - run: pnpm install --frozen-lockfile
+      - run: pnpm turbo run test --filter=!@zeke/db --filter=!@zeke/server --filter=!@zeke/desktop --concurrency=2
+        env:
+          TMPDIR: /dev/shm
+      - run: pnpm --filter @zeke/desktop exec vitest run --project isolated
+        env:
+          TMPDIR: /dev/shm
+
+  test-desktop-node:
+    name: Desktop node tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
       # Temporary files on tmpfs: the desktop cache's tests sync their SQLite
       # files to disk on every queue write and checkpoint, as the app must,
       # and a sync to the runner's disk is slow for no gain in a test.
-      - run: pnpm turbo run test --filter=!@zeke/db --filter=!@zeke/server --concurrency=2
+      - run: pnpm --filter @zeke/desktop exec vitest run --project node
         env:
           TMPDIR: /dev/shm
 
@@ -138,7 +162,35 @@ jobs:
           cache: pnpm
 
       - run: pnpm install --frozen-lockfile
-      - run: pnpm turbo run test --force --filter=!@zeke/db --filter=!@zeke/server --concurrency=2
+      - run: pnpm turbo run test --force --filter=!@zeke/db --filter=!@zeke/server --filter=!@zeke/desktop --concurrency=2
+        env:
+          TMPDIR: /dev/shm
+          ZEKE_TEST_FUTURE_CLOCK: "1"
+          NODE_OPTIONS: --import ${{ github.workspace }}/scripts/test-future-clock.mjs
+      - run: pnpm --filter @zeke/desktop exec vitest run --project isolated
+        env:
+          TMPDIR: /dev/shm
+          ZEKE_TEST_FUTURE_CLOCK: "1"
+          NODE_OPTIONS: --import ${{ github.workspace }}/scripts/test-future-clock.mjs
+
+  test-future-clock-desktop-node:
+    name: Future clock desktop node
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @zeke/desktop exec vitest run --project node
         env:
           TMPDIR: /dev/shm
           ZEKE_TEST_FUTURE_CLOCK: "1"
