@@ -89,7 +89,7 @@
 
 /* Over the canvases, which would cover an outline of the surface itself. */
 .zeke-board-surface[data-by-tab]:focus::after,
-.zeke-board-list:focus-visible {
+.zeke-board-list:focus-visible:not([data-item-marked]) {
   content: "";
   position: absolute;
   inset: 0;

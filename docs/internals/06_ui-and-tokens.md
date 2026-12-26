@@ -44,6 +44,10 @@ Zeke Desktop aims for a calm, plain-language interface:
   hover up for what sits on a floating surface, so one drawn without that class must be named in it.
   A see-through hover (`hover:bg-accent/40`) replaces a card's fill and lets the page show, which
   hides it in dark: give a card a solid `dark:hover:`.
+- **An outline marks the one thing a key would act on.** A panel, list or heading that only code focuses
+  (`tabIndex={-1}`) is `outline-hidden`; without a class the browser draws its own. One that Tab reaches
+  goes without only while something inside it is marked, or the keyboard's place is lost.
+  `test/focusRings.test.ts` checks the first half.
 - **Smooth text in dark only:** `antialiased` thins Geist on a light page on macOS, so the window,
   `packages/doc-editor` and `packages/board-editor` each set it under their dark theme alone.
 - **Two button heights:** 28px (`sm`) and 32px (`default`), each with its own text size, so a call

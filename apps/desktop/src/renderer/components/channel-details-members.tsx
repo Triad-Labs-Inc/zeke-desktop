@@ -138,7 +138,7 @@ export function ChannelDetailsMembers({
           ref={list}
           tabIndex={-1}
           aria-label="People in this channel"
-          className="flex flex-col divide-y divide-border focus-visible:outline-2 focus-visible:outline-ring"
+          className="flex flex-col divide-y divide-border outline-hidden"
         >
           {matching.map((person) => {
             const company = person.role === "guest" ? externalCompanyOf(person.email) : null;

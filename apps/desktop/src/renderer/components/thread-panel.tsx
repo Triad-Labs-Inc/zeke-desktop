@@ -311,7 +311,7 @@ export function ThreadPanel({
           ref={heading}
           tabIndex={-1}
           className={cn(
-            "text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+            "text-sm font-semibold outline-hidden",
             pane !== undefined && "min-w-0 truncate",
           )}
         >

@@ -50,7 +50,7 @@ function DialogOverlay({
  * `sheet`: a panel the window's full height along its right edge, over a
  * dim backdrop (a settings drawer).
  */
-const dialogContentVariants = cva("window-no-drag fixed z-50 text-foreground", {
+const dialogContentVariants = cva("window-no-drag fixed z-50 text-foreground outline-hidden", {
   variants: {
     layout: {
       centered:

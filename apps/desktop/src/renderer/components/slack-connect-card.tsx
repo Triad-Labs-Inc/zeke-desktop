@@ -51,7 +51,12 @@ export function ConnectCard({
         <SlackMark className="size-5" />
       </div>
       <div className="flex flex-col gap-1">
-        <h2 id={titleId} ref={titleRef} tabIndex={-1} className="text-lg font-semibold">
+        <h2
+          id={titleId}
+          ref={titleRef}
+          tabIndex={-1}
+          className="text-lg font-semibold outline-hidden"
+        >
           Bring your Slack channels into Zeke
         </h2>
         <p className="text-sm text-muted-foreground">

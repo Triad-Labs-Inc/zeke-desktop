@@ -88,6 +88,7 @@ import {
   StudioSlidesTextEditor,
 } from "./studio-slides-text-editor.tsx";
 import type { DeckCollaborator } from "../../lib/deckPresence.ts";
+import { cn } from "../../lib/utils.ts";
 import type { SlideTextFormatState } from "../../lib/slideText.ts";
 import { SlidesPresenceOverlay } from "./studio-slides-presence.tsx";
 import { type SlideCommentMarks, SlideCommentPinsLayer } from "./studio-slides-comment-pins.tsx";
@@ -934,7 +935,11 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       onCopy={onCopy}
       onCut={onCut}
       onPaste={onPaste}
-      className="relative m-auto aspect-video shrink-0 touch-none shadow-slide outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+      className={cn(
+        "relative m-auto aspect-video shrink-0 touch-none shadow-slide outline-none",
+        // What is selected shows where the keys go; the whole slide only while nothing is.
+        selected.length === 0 && "focus-visible:ring-2 focus-visible:ring-ring/50",
+      )}
       style={{
         width:
           zoom === "fit" ? "min(100cqw, calc(100cqh * 16 / 9))" : `${studioSlideWidth * zoom}px`,

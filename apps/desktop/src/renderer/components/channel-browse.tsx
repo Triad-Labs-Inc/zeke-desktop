@@ -129,7 +129,7 @@ export function ChannelBrowsePage({
           ref={heading}
           id={headingId}
           tabIndex={-1}
-          className="truncate text-base font-semibold focus:outline-none"
+          className="truncate text-base font-semibold outline-hidden"
         >
           Browse channels
         </h1>

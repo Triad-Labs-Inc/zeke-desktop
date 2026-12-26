@@ -129,7 +129,7 @@ function AgentLine({ entry, onOpenStudio }: { entry: AccountWorkspace; onOpenStu
     <form
       onSubmit={submit}
       // `ph-no-capture`: these words are Studio's, which never reach session replay.
-      className="ph-no-capture flex h-12 shrink-0 items-center gap-2.5 rounded-lg border border-input bg-background pr-2 pl-4 shadow-xs focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50"
+      className="ph-no-capture flex h-12 shrink-0 items-center gap-2.5 rounded-lg border border-input bg-background pr-2 pl-4 shadow-xs has-[input:focus]:border-ring has-[input:focus]:ring-[3px] has-[input:focus]:ring-ring/50"
     >
       <SparklesIcon
         aria-hidden="true"

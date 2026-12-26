@@ -262,7 +262,7 @@ export const StudioQuestionCard = memo(function StudioQuestionCard({
         ? { "data-studio-question": question.id, "aria-label": `Needs your answer: ${title}` }
         : { "aria-label": `Question: ${title}` })}
       className={cn(
-        "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+        "outline-hidden",
         isOpen
           ? cn(studioStrongCardClass, "overflow-hidden")
           : isPersonsAnswer
