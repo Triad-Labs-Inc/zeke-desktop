@@ -169,7 +169,11 @@ const joinPieces = (
       if (longest === null || end > longest.end) longest = { mark, end };
     }
     if (longest === null) {
-      add(piece.text);
+      const isBeforeLink = [...(pieces[at + 1]?.marks ?? [])].some(
+        (mark) => !open.has(mark) && !Object.hasOwn(emphases, mark),
+      );
+      // Right before a link's bracket it would make a picture of the link.
+      add(isBeforeLink ? piece.text.replace(/!$/, "\\!") : piece.text);
       at += 1;
       continue;
     }
@@ -261,7 +265,15 @@ const signOfAlignment: Readonly<Record<DocTableAlignment, string>> = {
 
 const rowOf = (cells: ReadonlyArray<string>) => `| ${cells.join(" | ")} |`;
 
-const tableOf = (table: ProseMirrorNode): string => {
+/** A table's cells as they are written, and how its columns stand. */
+export interface DocTableTexts {
+  /** Every row, a heading row among them. A row may be shorter than the widest. */
+  readonly rows: ReadonlyArray<ReadonlyArray<string>>;
+  readonly alignments: ReadonlyArray<DocTableAlignment | null>;
+  readonly hasHeading: boolean;
+}
+
+export const docTableTexts = (table: ProseMirrorNode): DocTableTexts => {
   const rows: Array<Array<string>> = [];
   const alignments: Array<DocTableAlignment | null> = [];
   /** The columns a cell above still covers, and for how many more rows. */
@@ -303,6 +315,11 @@ const tableOf = (table: ProseMirrorNode): string => {
     if (index === 0) hasHeading = isHeading;
     rows.push(cells);
   });
+  return { rows, alignments, hasHeading };
+};
+
+const tableOf = (table: ProseMirrorNode): string => {
+  const { rows, alignments, hasHeading } = docTableTexts(table);
   const width = rows.reduce((widest, cells) => Math.max(widest, cells.length), 0);
   // A row may be shorter than the heading: one very wide row then does not widen them all.
   const rule = Array.from({ length: width }, (_, column) => {
@@ -315,6 +332,13 @@ const tableOf = (table: ProseMirrorNode): string => {
   const body = hasHeading ? rows.slice(1) : rows;
   return [heading, rule, ...body].map(rowOf).join("\n");
 };
+
+/**
+ * What to write in place of a block an agent may move or delete but not
+ * rewrite, or `null` to write the block itself. Without one, as for a
+ * download, every block is written as closely as Markdown can.
+ */
+export type DocStandIn = (node: ProseMirrorNode) => string | null;
 
 const listNames: ReadonlySet<string> = new Set(["bulletList", "orderedList", "taskList"]);
 
@@ -331,7 +355,7 @@ const itemOf = (sign: string, width: number, text: string): string => {
  * A list. `isSecond` when a list of the same signs stands just before it:
  * the other sign then keeps Markdown from reading the two as one.
  */
-const listOf = (list: ProseMirrorNode, isSecond: boolean): string => {
+const listOf = (list: ProseMirrorNode, isSecond: boolean, standIn?: DocStandIn): string => {
   const isOrdered = list.type.name === "orderedList";
   const start: unknown = list.attrs["start"];
   const first = typeof start === "number" && Number.isSafeInteger(start) && start >= 0 ? start : 1;
@@ -344,12 +368,14 @@ const listOf = (list: ProseMirrorNode, isSecond: boolean): string => {
     item.forEach((child, _childOffset, at) => {
       if (at > 0 && !listNames.has(child.type.name)) isTight = false;
     });
-    items.push(itemOf(`${sign}${box}`, sign.length, blocksOf(item, true)));
+    items.push(itemOf(`${sign}${box}`, sign.length, blocksOf(item, true, standIn)));
   });
   return items.join(isTight ? "\n" : "\n\n");
 };
 
-const blockOf = (node: ProseMirrorNode, isSecond: boolean): string => {
+const blockOf = (node: ProseMirrorNode, isSecond: boolean, standIn?: DocStandIn): string => {
+  const instead = standIn?.(node) ?? null;
+  if (instead !== null) return instead;
   switch (node.type.name) {
     case "paragraph":
       return escapeLineStarts(inlineOf(node));
@@ -357,7 +383,8 @@ const blockOf = (node: ProseMirrorNode, isSecond: boolean): string => {
       const level: unknown = node.attrs["level"];
       const signs = "#".repeat(level === 2 || level === 3 ? level : 1);
       const text = inlineOf(node)
-        .replaceAll(lineBreak, " ")
+        // An agent's text is read back (`parseAgentMarkdown`), which knows this tag.
+        .replaceAll(lineBreak, standIn === undefined ? " " : "<br>")
         // Signs at a heading's end are taken for its closing.
         .replace(/(^|\s)(#+)$/, "$1\\$2");
       return `${signs} ${text}`.trimEnd();
@@ -365,9 +392,9 @@ const blockOf = (node: ProseMirrorNode, isSecond: boolean): string => {
     case "bulletList":
     case "orderedList":
     case "taskList":
-      return listOf(node, isSecond);
+      return listOf(node, isSecond, standIn);
     case "blockquote":
-      return blocksOf(node)
+      return blocksOf(node, false, standIn)
         .split("\n")
         .map((line) => (line === "" ? ">" : `> ${line}`))
         .join("\n");
@@ -384,19 +411,19 @@ const blockOf = (node: ProseMirrorNode, isSecond: boolean): string => {
     case "table":
       return tableOf(node);
     default:
-      return blocksOf(node);
+      return blocksOf(node, false, standIn);
   }
 };
 
 /** The blocks of `parent`, an empty paragraph between them left out. */
-const blocksOf = (parent: ProseMirrorNode, isItem = false): string => {
+const blocksOf = (parent: ProseMirrorNode, isItem = false, standIn?: DocStandIn): string => {
   let out = "";
   let previous: { readonly signs: string; readonly isSecond: boolean } | null = null;
   parent.forEach((node, _offset, index) => {
     const signs =
       node.type.name === "orderedList" ? "1." : listNames.has(node.type.name) ? "-" : "";
     const isSecond: boolean = signs !== "" && previous?.signs === signs && !previous.isSecond;
-    const text = blockOf(node, isSecond);
+    const text = blockOf(node, isSecond, standIn);
     if (text === "") return;
     if (out === "") {
       // An item whose own line is empty: what follows starts under it.
@@ -410,6 +437,12 @@ const blocksOf = (parent: ProseMirrorNode, isItem = false): string => {
   });
   return out;
 };
+
+/** One block of a doc, or one item of a list, as an agent reads it. */
+export const renderDocBlockMarkdown = (node: ProseMirrorNode, standIn: DocStandIn): string =>
+  node.type.name === "listItem" || node.type.name === "taskItem"
+    ? blocksOf(node, true, standIn)
+    : blockOf(node, false, standIn);
 
 /** `doc` as Markdown, under `title` as its first heading when one is given. */
 export const renderDocMarkdown = (doc: ProseMirrorNode, title = ""): string => {

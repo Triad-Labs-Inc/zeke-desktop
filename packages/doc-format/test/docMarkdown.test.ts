@@ -94,6 +94,15 @@ describe("renderDocMarkdown", () => {
     ).toBe("click\n");
   });
 
+  it("keeps an exclamation mark apart from a link right after it", () => {
+    const site = text("site", link("https://zeke.example"));
+    expect(render(paragraph(text("Wow!"), site))).toBe("Wow\\![site](https://zeke.example)\n");
+    expect(render(paragraph(text("Wow! "), site))).toBe("Wow! [site](https://zeke.example)\n");
+    expect(render(paragraph(text("Wow!", bold), site))).toBe(
+      "**Wow!**[site](https://zeke.example)\n",
+    );
+  });
+
   it("escapes what Markdown would read as its own, and nothing else", () => {
     expect(lineOf("2 * 3, snake_case, _x_, [1], a < b, <b>, AT&T &amp; `q` ~5")).toBe(
       "2 \\* 3, snake_case, \\_x\\_, \\[1\\], a < b, \\<b>, AT&T \\&amp; \\`q\\` \\~5",

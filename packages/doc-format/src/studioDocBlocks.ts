@@ -1,0 +1,124 @@
+import { keepWholeCharacters } from "@zeke/shared/studioSlidesPlainText";
+import { decodeYDocFromUpdate } from "./docReading.ts";
+import {
+  commentIdsIn,
+  docBlockMark,
+  type DocModelBlock,
+  type DocPart,
+  readDocModel,
+  roughLength,
+  type StudioDocPartKind,
+} from "./studioDocModel.ts";
+
+/** A private doc: its title, and its whole Yjs state as one update. */
+export interface StudioDocState {
+  readonly title: string;
+  readonly update: Uint8Array;
+}
+
+/** About how long one page gets, in characters: some 6,000 tokens. */
+export const docPageLength = 24_000;
+
+/** One top-level block of a doc, as an agent reads it. */
+export interface StudioDocBlock {
+  readonly id: string;
+  /**
+   * The block as Markdown. What Markdown cannot say is a line
+   * `![Picture: …](zeke:id)`: written in new Markdown, on a line of its own,
+   * it moves that part there as it is.
+   */
+  readonly markdown: string;
+  /** Tells whether the block changed since; `null` when only its start is shown. */
+  readonly mark: string | null;
+  /** How long it is in full, when only its start is shown. */
+  readonly fullLength?: number;
+  /** The whole block is a part: it can be moved or deleted, never rewritten. */
+  readonly isPart: boolean;
+  readonly parts: ReadonlyArray<{
+    readonly id: string;
+    readonly kind: StudioDocPartKind;
+    readonly text: string;
+  }>;
+  /** How many comments its text carries. */
+  readonly comments: number;
+}
+
+export interface StudioDocBlocks {
+  readonly title: string;
+  readonly page: number;
+  readonly pages: number;
+  readonly blocks: ReadonlyArray<StudioDocBlock>;
+  /** Of the ids asked for, those the doc does not hold. */
+  readonly missingIds: ReadonlyArray<string>;
+}
+
+/** `block` as an agent reads it: in full, or its start when it is longer than `room`. */
+export const describeDocBlock = (block: DocModelBlock, room: number): StudioDocBlock => {
+  const { id, node } = block;
+  const { markdown, isPart } = block.shown;
+  const parts = block.shown.parts.map(({ id: partId, kind, text }: DocPart) => ({
+    id: partId,
+    kind,
+    text,
+  }));
+  const whole = { id, isPart, comments: commentIdsIn(node).size };
+  const length = parts.reduce((sum, { text }) => sum + text.length, markdown.length);
+  if (length <= room) {
+    return { ...whole, markdown, parts, mark: docBlockMark(node) };
+  }
+  let left = room;
+  const take = (text: string) => {
+    const start = keepWholeCharacters(text, left);
+    left -= start.length;
+    return start;
+  };
+  return {
+    ...whole,
+    markdown: take(markdown),
+    parts: parts.flatMap((part) => (left === 0 ? [] : [{ ...part, text: take(part.text) }])),
+    mark: null,
+    fullLength: length,
+  };
+};
+
+/**
+ * The blocks of a doc in pages, or those named by `ids`, each in full (a
+ * part's id brings the block it is in). Throws on content the schema cannot
+ * read.
+ */
+export const readStudioDocBlocks = (
+  { title, update }: StudioDocState,
+  { page: wanted = 1, ids }: { readonly page?: number; readonly ids?: ReadonlyArray<string> } = {},
+): StudioDocBlocks => {
+  const ydoc = decodeYDocFromUpdate(update);
+  try {
+    const model = readDocModel(ydoc);
+    const asked = ids?.map((id) => ({ id, at: model.find(id)?.at }));
+    const chosen = asked === undefined ? null : new Set(asked.map(({ at }) => at));
+    const pages: Array<Array<DocModelBlock>> = [];
+    let length = Infinity;
+    for (const [at, block] of model.blocks.entries()) {
+      if (chosen !== null && !chosen.has(at)) continue;
+      const rough = roughLength(block.element);
+      const shown = chosen === null ? Math.min(rough, docPageLength) : rough;
+      if (length + shown > docPageLength) {
+        pages.push([]);
+        length = 0;
+      }
+      pages[pages.length - 1]!.push(block);
+      length += shown + block.id.length;
+    }
+    const page = Math.min(Math.max(1, wanted), Math.max(1, pages.length));
+    return {
+      title,
+      page,
+      pages: Math.max(1, pages.length),
+      blocks: (pages[page - 1] ?? []).map((block) =>
+        describeDocBlock(block, chosen === null ? docPageLength : Infinity),
+      ),
+      missingIds: (asked ?? []).flatMap(({ id, at }) => (at === undefined ? [id] : [])),
+    };
+  } finally {
+    ydoc.destroy();
+  }
+};

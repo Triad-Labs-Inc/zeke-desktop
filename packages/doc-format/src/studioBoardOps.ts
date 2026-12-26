@@ -1,7 +1,6 @@
 import type { StudioBoardBody, StudioBoardItem } from "@zeke/shared/studioBoards";
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
 import { studioBoardOpFields, type StudioBoardOpName } from "@zeke/shared/studioBoardOpRules";
-import { canonicalJsonStringify } from "@zeke/shared/studioState";
 import { isWellFormedText } from "@zeke/shared/wellFormedText";
 import {
   isWhiteboardCoordinate,
@@ -22,6 +21,7 @@ import {
   whiteboardShapes,
 } from "@zeke/shared/whiteboard";
 import * as Y from "yjs";
+import { contentMark } from "./contentMark.ts";
 import {
   type BoardItems,
   boxAround,
@@ -99,22 +99,9 @@ export type StudioBoardOpsAnswer =
       readonly shownIds: ReadonlyArray<string>;
     };
 
-/** A short fingerprint (cyrb53) of `text`. */
-const markOf = (text: string): string => {
-  let [a, b] = [0xdeadbeef, 0x41c6ce57];
-  for (let at = 0; at < text.length; at += 1) {
-    const code = text.charCodeAt(at);
-    a = Math.imul(a ^ code, 2654435761);
-    b = Math.imul(b ^ code, 1597334677);
-  }
-  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
-  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
-  return `${(b >>> 0).toString(36)}.${(a >>> 0).toString(36)}`;
-};
-
 /** What tells whether an item changed since an agent saw it. Being behind or in front is no change. */
 export const studioBoardItemMark = ({ order: _order, ...item }: StudioBoardItem): string =>
-  markOf(canonicalJsonStringify(item));
+  contentMark(item);
 
 class OpProblem extends Error {
   readonly code: StudioBoardOpProblem["code"];
