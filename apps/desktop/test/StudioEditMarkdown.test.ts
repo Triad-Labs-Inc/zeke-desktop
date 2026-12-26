@@ -169,7 +169,12 @@ describe("what an agent hears about writing for people", () => {
           // It may have been told the opposite, and hears only its tools again.
           const tool = JSON.stringify(createToolOf(next));
           assert.include(tool, studioDocWritingRule, provider);
-          assert.include(tool, "whatever this thread was told before", provider);
+          assert.include(tool, "replaces Zeke's earlier instruction to write Markdown", provider);
+          assert.include(
+            tool,
+            "What the person or the project's instructions ask for still comes first.",
+            provider,
+          );
           yield* finish(agents, chatId);
         }
       }),

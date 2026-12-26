@@ -718,7 +718,7 @@ export const studioDocumentToolSchemas: ReadonlyArray<StudioDocumentToolSchema> 
         kind: {
           type: "string",
           enum: [...studioDocumentKinds],
-          description: `${studioDocWritingRule} This holds whatever this thread was told before.`,
+          description: `${studioDocWritingRule} This replaces Zeke's earlier instruction to write Markdown files. What the person or the project's instructions ask for still comes first.`,
         },
         title: { type: "string", minLength: 1, maxLength: studioMaxDocumentTitleLength },
         relativePath: { type: "string", minLength: 1, maxLength: 512 },
