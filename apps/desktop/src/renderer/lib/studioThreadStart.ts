@@ -4,6 +4,9 @@ import { isFocusNowhere } from "./studioQuestionFocus.ts";
 import { studioStore } from "./studioStore.ts";
 import { newChatDraftKey, type StudioStoreState } from "./studioStoreTypes.ts";
 
+/** Starts a new thread as the sidebar's button does, ready to type. */
+export const studioNewThreadShortcut = "mod+n";
+
 /** Puts the caret at the end of Studio's message box, where there is one. */
 export const focusStudioMessageBox = () => {
   // The message box is in the page on the next frame.

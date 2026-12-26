@@ -267,7 +267,7 @@ describe("Show N more", () => {
     const { user } = await mount({ chats: manyThreads(13) });
     act(() => studioStore.getState().actions.selectProject(launch.projectId));
     const list = screen.getByRole("list", { name: "Spring launch threads" });
-    expect(screen.getByRole("heading", { name: "Threads · 13" })).toBeTruthy();
+    expect(screen.getByRole("radio", { name: "Threads 13" })).toHaveProperty("ariaChecked", "true");
     expect(within(list).getAllByRole("listitem")).toHaveLength(10);
     const more = screen.getByRole("button", { name: "Show 3 more, Spring launch threads" });
     expect(more.getAttribute("aria-expanded")).toBe("false");
@@ -350,6 +350,8 @@ describe("studioThreadDetail", () => {
   });
 });
 
+const settled = () => screen.queryByRole("region", { name: "Settled threads" });
+
 describe("All projects", () => {
   it("starts a thread in the group whose + was pressed, and folds Quick threads", async () => {
     const { user } = await mount({
@@ -398,12 +400,87 @@ describe("All projects", () => {
     }
   });
 
-  it("leaves Settled for a new thread from the title's own button", async () => {
+  it("leaves Settled by its way back, and for a new thread", async () => {
     const { user } = await mount({ chats: manyThreads(1), archivedChatCount: 1 });
     await user.click(screen.getByRole("button", { name: /^Settled/ }));
-    expect(screen.queryByRole("button", { name: "New thread" })).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Start a new thread" }));
-    expect(screen.getByRole("button", { name: "New thread" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Active" }));
+    expect(settled()).toBeNull();
+    await user.click(screen.getByRole("button", { name: /^Settled/ }));
+    expect(settled()).not.toBeNull();
+    await user.click(screen.getByRole("button", { name: "New thread" }));
+    expect(settled()).toBeNull();
+  });
+});
+
+const pressN = (user: ReturnType<typeof userEvent.setup>) => user.keyboard("{Control>}n{/Control}");
+const openThread = async () => {
+  act(() => studioStore.getState().actions.selectProject(launch.projectId));
+  await act(() => studioStore.getState().actions.selectChat("c-0"));
+};
+
+describe("the new thread key", () => {
+  it("starts one in the open project, ready to type", async () => {
+    const { user } = await mount({ chats: manyThreads(1) });
+    await openThread();
+    await pressN(user);
+    expect(studioStore.getState().selectedChatId).toBeNull();
+    expect(studioStore.getState().newChatProjectId).toBe(launch.projectId);
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("aria-label")).toBe("Message Studio"),
+    );
+  });
+
+  it("keeps the project and repo of a new thread that is open already", async () => {
+    const { user } = await mount({ chats: manyThreads(1) });
+    act(() =>
+      studioStore.getState().actions.startNewChat(launch.projectId, {
+        codebaseId: site.codebaseId,
+        executionMode: "worktree",
+      }),
+    );
+    await pressN(user);
+    expect(studioStore.getState().newChatProjectId).toBe(launch.projectId);
+    expect(studioStore.getState().newChatCodebaseId).toBe(site.codebaseId);
+  });
+
+  it("leaves unsaved words in another field alone", async () => {
+    const { user } = await mount({ chats: manyThreads(1) });
+    act(() => studioStore.getState().actions.selectProject(launch.projectId));
+    const instructions = screen.getByRole("textbox", { name: /instructions/i });
+    await user.type(instructions, "Use the board's numbers.");
+    await pressN(user);
+    expect(document.activeElement).toBe(instructions);
+    // Nor once the focus has moved on.
+    await user.tab();
+    await pressN(user);
+    expect(screen.getByRole("textbox", { name: "Project instructions" })).toHaveProperty(
+      "value",
+      "Use the board's numbers.",
+    );
+  });
+
+  it("does nothing while Studio is busy, or under a dialog", async () => {
+    const { user } = await mount({ chats: manyThreads(1) });
+    await openThread();
+    act(() => studioStore.setState({ busyAction: true }));
+    await pressN(user);
+    act(() => studioStore.setState({ busyAction: false, sending: true }));
+    await pressN(user);
+    act(() => studioStore.setState({ sending: false }));
+    await user.click(screen.getByRole("button", { name: "Actions for Thread 0" }));
+    await user.click(screen.getByRole("menuitem", { name: "Delete" }));
+    await screen.findByRole("alertdialog");
+    await pressN(user);
+    expect(studioStore.getState().selectedChatId).toBe("c-0");
+  });
+
+  it("does nothing under Settings", async () => {
+    const { user } = await mount({ chats: manyThreads(1) });
+    await openThread();
+    cleanup();
+    render(<StudioPage coveredBySettings />);
+    await pressN(user);
+    expect(studioStore.getState().selectedChatId).toBe("c-0");
   });
 });
 

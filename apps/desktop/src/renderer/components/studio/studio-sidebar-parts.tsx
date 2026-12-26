@@ -25,15 +25,23 @@ export const studioRowClass = cn(
   "aria-[current]:bg-sidebar-accent",
 );
 
-/** A one-line row with an icon: a view, a file, or New project. */
+/** A one-line row with an icon: a file, New project or Settled. */
 export const studioNavRowClass = cn(
   studioRowClass,
   "h-9 shrink-0 gap-2.5 px-3 aria-[current=page]:font-medium",
   "[&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-muted-foreground",
 );
 
+/** A tab of the row under the project's name: a view, or what the list shows. */
+export const studioTabClass = cn(
+  "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-detail font-medium text-muted-foreground",
+  "hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+  "data-checked:bg-sidebar-accent data-checked:text-sidebar-foreground data-checked:shadow-none",
+  "aria-[current]:bg-sidebar-accent aria-[current]:text-sidebar-foreground",
+);
+
 /**
- * What lies between Studio's name and Settled. In a low window it scrolls as
+ * What lies between the title bar and Settled. In a low window it scrolls as
  * one, or its controls would leave the list below them no height; its edges
  * then reach out by as much as the controls' focus rings do.
  */
@@ -51,17 +59,26 @@ export function StudioSidebarPane({ children }: { readonly children: ReactNode }
 }
 
 /**
- * The part that scrolls, under a line. It reaches 4 pixels past the controls
- * above, up to where the column's resize handle starts (`sidebar-resizer.tsx`),
- * so a scrollbar that takes room takes little of the rows'. Without one the
- * rows are exactly as wide as those controls. In a low window the pane
- * around it scrolls instead.
+ * The part that scrolls, under a line once it has. It reaches 4 pixels past
+ * the controls above, up to where the column's resize handle starts
+ * (`sidebar-resizer.tsx`), so a scrollbar that takes room takes little of the
+ * rows'. Without one the rows are exactly as wide as those controls. In a low
+ * window the pane around it scrolls instead.
  */
 export function StudioSidebarScroll({ children }: { readonly children: ReactNode }) {
+  const [isScrolled, setIsScrolled] = useState(false);
   return (
-    <div className="@container mt-2 flex min-h-0 flex-1 flex-col border-t border-border short:flex-none">
-      <div className="-mr-1 min-h-0 flex-1 scroll-py-1 overflow-y-auto [scrollbar-width:thin] short:mr-0 short:flex-none short:overflow-visible">
-        <div className="max-w-[100cqw] py-2">{children}</div>
+    <div
+      className={cn(
+        "@container mt-1.5 flex min-h-0 flex-1 flex-col border-t short:flex-none",
+        isScrolled ? "border-border" : "border-transparent",
+      )}
+    >
+      <div
+        onScroll={(event) => setIsScrolled(event.currentTarget.scrollTop > 0)}
+        className="-mr-1 min-h-0 flex-1 scroll-py-1 overflow-y-auto [scrollbar-width:thin] short:mr-0 short:flex-none short:overflow-visible"
+      >
+        <div className="max-w-[100cqw] pt-[3px] pb-2">{children}</div>
       </div>
     </div>
   );
@@ -105,27 +122,6 @@ export function StudioNeedsYouMark({ needs }: { readonly needs: StudioNeedsYou }
       title={dot.title}
       className={cn("shrink-0 rounded-full", dot.className)}
     />
-  );
-}
-
-/** The quiet label over a list, with how many it holds: "Threads · 7". */
-export function StudioSectionHeading({
-  title,
-  count,
-  note,
-}: {
-  readonly title: string;
-  readonly count: number;
-  /** A few words at the line's end, such as "2 repos linked". */
-  readonly note?: string | undefined;
-}) {
-  return (
-    <div className="flex shrink-0 items-baseline justify-between gap-2 px-2.5 pt-1 pb-1.5 text-xs text-muted-foreground">
-      <h3 className="min-w-0 truncate font-semibold tracking-wider uppercase">
-        {title} · {count}
-      </h3>
-      {note === undefined ? null : <span className="shrink-0">{note}</span>}
-    </div>
   );
 }
 
