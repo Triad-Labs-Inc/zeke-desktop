@@ -5,8 +5,6 @@ import { markdownToDoc } from "@zeke/doc-format/markdown";
 import { studioDocBodyOf } from "@zeke/shared/studioDocs";
 import { Effect } from "effect";
 import { randomUUID } from "node:crypto";
-import { writeFileSync } from "node:fs";
-import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach } from "vitest";
 import * as Y from "yjs";
@@ -15,8 +13,8 @@ import {
   studioMaxDocRunRecords,
 } from "../src/main/studio/store/studioDocRunOps.ts";
 import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
-import { StudioDirectories } from "../src/main/studio/StudioDirectories.ts";
 import { makeStudioSourceDeps } from "../src/main/studio/studioPublish.ts";
+import { makeTestDocumentOps } from "./studioCheckpointTestHelpers.ts";
 import { cleanupTempDirs, makeBaseTarget, makeTempDir } from "./studioRunnerTestHelpers.ts";
 import { atDesk, type Desk, deskAt, madeDoc, ok, plan } from "./studioDocRunDesk.ts";
 import { makeStudioHarness, scopeA } from "./studioServiceTestHelpers.ts";
@@ -326,6 +324,25 @@ describe("taking back what a run changed", () => {
           "You edited 1 paragraph since, so it stays as you left it.",
         );
         assert.strictEqual((yield* desk.load).version.versionNumber, before);
+        assert.isNotNull((yield* desk.runs)[0]?.undone);
+      }),
+    ),
+  );
+
+  it.effect("says that it failed when that could not be kept, as Undo is still offered then", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        yield* agent.rewrite("One", "First");
+        yield* agent.finish;
+        yield* desk.typeAfter("First", " of mine");
+        const refuse = (sql: string) => inDatabase(desk, (db) => db.exec(sql));
+        refuse(`CREATE TRIGGER full BEFORE UPDATE ON doc_run_changes
+                BEGIN SELECT RAISE(ABORT, 'disk full'); END`);
+        assert.include(yield* desk.undo(agent.runId), { ok: false, error: "storage_error" });
+        assert.isNull((yield* desk.runs)[0]?.undone);
+        refuse("DROP TRIGGER full");
+        assert.isTrue((yield* desk.undo(agent.runId)).ok);
         assert.isNotNull((yield* desk.runs)[0]?.undone);
       }),
     ),
@@ -732,7 +749,10 @@ describe("when the doc is another one than the runs left", () => {
         const history = yield* agent.ask({ operation: "history_list" });
         if (!history.ok || !("checkpoints" in history.data)) throw new Error("no history");
         const { checkpointId } = history.data.checkpoints.at(-1)!;
-        // It may only replace what it has read.
+        // It may only replace what it has read, and hears which blocks it has not.
+        const refused = yield* agent.ask({ operation: "history_restore", checkpointId });
+        assert.include(refused, { ok: false, error: "version_conflict" });
+        assert.include(JSON.stringify(refused), "Three");
         yield* agent.ask({ operation: "read" });
         assert.isTrue((yield* agent.ask({ operation: "history_restore", checkpointId })).ok);
         assert.deepStrictEqual(yield* desk.markdown, ["One", "Two", "Three", "Four"]);
@@ -754,27 +774,84 @@ describe("when the doc is another one than the runs left", () => {
   );
 
   it.effect("forgets what runs changed once another app wrote the file", () =>
-    Effect.gen(function* () {
-      const harness = makeStudioHarness();
-      yield* Effect.gen(function* () {
-        const desk = yield* deskAt(yield* madeDoc(plan));
+    atDesk((desk) =>
+      Effect.gen(function* () {
         const [done, working] = [yield* desk.startRun(), yield* desk.startRun()];
         yield* done.remove("One");
         yield* done.finish;
         yield* working.remove("Two");
-        const { file, document } = yield* desk.load;
-        const directories = yield* StudioDirectories;
-        const live = path.join(directories.scopeDir(scopeA), ...file.storagePath.split("/"));
+        const { document } = yield* desk.load;
         const snapshot = Buffer.from(markdownToDoc("Else")!.update).toString("base64");
-        writeFileSync(live, JSON.stringify({ ...document, body: { snapshot, formatVersion: 3 } }));
+        const body = { snapshot, formatVersion: 3 };
+        (yield* desk.liveFile).write(JSON.stringify({ ...document, body }));
         assert.deepStrictEqual(yield* desk.markdown, ["Else"]);
         assert.deepStrictEqual(
           (yield* desk.runs).map(({ runId, isActive, marks }) => [runId, isActive, marks]),
           [[working.runId, true, []]],
         );
-      }).pipe(Effect.provide(harness.layer));
-    }),
+      }),
+    ),
   );
+
+  it.effect(
+    "undoes nothing once another app put an earlier file back, though none heard of it",
+    () =>
+      atDesk((desk) =>
+        Effect.gen(function* () {
+          const live = yield* desk.liveFile;
+          const earlier = live.read();
+          const agent = yield* desk.startRun();
+          yield* agent.remove("One");
+          yield* agent.finish;
+          live.write(earlier);
+          const answer = yield* desk.undo(agent.runId);
+          assert.include(answer, { ok: false, error: "not_found" });
+          assert.deepStrictEqual(yield* desk.markdown, ["One", "Two", "Three", "Four"]);
+          assert.deepStrictEqual(yield* desk.runs, []);
+        }),
+      ),
+  );
+
+  for (const moment of ["listDocTraces", "ensurePreviewsDir"] as const) {
+    it.effect(`undoes nothing when the earlier file comes back meanwhile (${moment})`, () =>
+      atDesk((desk) =>
+        Effect.gen(function* () {
+          const live = yield* desk.liveFile;
+          const earlier = live.read();
+          const agent = yield* desk.startRun();
+          yield* agent.remove("One");
+          yield* agent.finish;
+          let isBack = false;
+          /** Has the other app write just before `work`. */
+          const after =
+            <Args extends ReadonlyArray<unknown>, A, E>(
+              work: (...args: Args) => Effect.Effect<A, E>,
+            ) =>
+            (...args: Args) =>
+              Effect.suspend(() => {
+                if (!isBack) live.write(earlier);
+                isBack = true;
+                return work(...args);
+              });
+          const { store, directories } = desk;
+          const docOps = makeTestDocumentOps(
+            moment === "listDocTraces"
+              ? { ...store, listDocTraces: after(store.listDocTraces) }
+              : store,
+            moment === "ensurePreviewsDir"
+              ? { ...directories, ensurePreviewsDir: after(directories.ensurePreviewsDir) }
+              : directories,
+          );
+          const request = { ...desk.at, runId: agent.runId };
+          const answer = yield* docOps.undoDocRun({ scope: scopeA }, request);
+          assert.isTrue(isBack);
+          assert.include(answer, { ok: false, error: "storage_error" });
+          assert.deepStrictEqual(yield* desk.markdown, ["One", "Two", "Three", "Four"]);
+          assert.include(yield* desk.undo(agent.runId), { ok: false, error: "not_found" });
+        }),
+      ),
+    );
+  }
 });
 
 describe("publishing a doc agents work on", () => {

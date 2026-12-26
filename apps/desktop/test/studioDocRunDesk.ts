@@ -7,6 +7,8 @@ import { studioDocRunWords, studioDocUndoWords } from "@zeke/shared/studioDocRun
 import { studioDocBodyOf } from "@zeke/shared/studioDocs";
 import { Effect } from "effect";
 import { randomUUID } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import * as Y from "yjs";
 import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
 import { StudioDirectories } from "../src/main/studio/StudioDirectories.ts";
@@ -31,7 +33,8 @@ export const deskAt = (fileId: string) =>
   Effect.gen(function* () {
     const store = yield* StudioStore;
     const studio = yield* Studio;
-    const docOps = makeTestDocumentOps(store, yield* StudioDirectories);
+    const directories = yield* StudioDirectories;
+    const docOps = makeTestDocumentOps(store, directories);
     const at = { expectedScope: scopeA, fileId } as const;
 
     const load = Effect.map(studio.readDocument(at), ok);
@@ -118,6 +121,15 @@ export const deskAt = (fileId: string) =>
         throw new Error(`Nothing holds ${words}.`);
       });
 
+    /** The doc's file, as another app finds it on the disk. */
+    const liveFile = Effect.map(load, ({ file }) => {
+      const live = path.join(directories.scopeDir(scopeA), ...file.storagePath.split("/"));
+      return {
+        read: () => readFileSync(live, "utf8"),
+        write: (text: string) => writeFileSync(live, text),
+      };
+    });
+
     const runs = Effect.map(studio.listDocRuns(at), ok);
     const wordsOf = (runId: string) =>
       Effect.map(runs, (all) => {
@@ -131,6 +143,7 @@ export const deskAt = (fileId: string) =>
       store,
       studio,
       docOps,
+      directories,
       at,
       load,
       stateNow,
@@ -140,6 +153,7 @@ export const deskAt = (fileId: string) =>
       startRun,
       edit,
       typeAfter,
+      liveFile,
       runs,
       wordsOf,
       undo,

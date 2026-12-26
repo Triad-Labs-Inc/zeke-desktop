@@ -364,6 +364,10 @@ const inactiveCtxError = () =>
 
 /** How often a doc's change is made again when the file changes on disk under it. */
 const docChangeAttempts = 3;
+const docFileChanged = failDocOp(
+  "storage_error",
+  "The doc's file changed while it was being saved. Try again.",
+);
 
 const isAgentBoard = (ctx: StudioDocumentExecutionContext, kind: StudioDocumentKind) =>
   ctx.caller === "agent" && kind === "whiteboard";
@@ -1214,20 +1218,18 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       }),
     );
 
-  /** `changeDoc` under the file's lock. */
-  const changeDocUnlocked = (
+  /**
+   * Changes the doc as it was just read, under the file's lock; `null` when
+   * another app wrote its file since. (`version_conflict` is `change`'s own refusal.)
+   */
+  const changeReadDoc = (
     ctx: StudioDocumentExecutionContext,
-    fileId: string,
+    { document: base, file, version: latest }: StudioDocumentReadResult,
     request: StudioDocChangeRequest,
-    attemptsLeft: number,
-  ): Effect.Effect<StudioDocumentOpResult<StudioDocumentPatchResult>> =>
+  ): Effect.Effect<StudioDocumentOpResult<StudioDocumentPatchResult> | null> =>
     Effect.gen(function* () {
       const { scope } = ctx;
-      const loaded = yield* readDocumentUnlocked(ctx, fileId);
-      if (!loaded.ok) {
-        return loaded;
-      }
-      const { document: base, file, version: latest } = loaded.data;
+      const { fileId } = file;
       const body = extractStudioDocBodyFromEnvelope(base);
       if (body === null) {
         return failDocOp("invalid_payload", "Only a Zeke doc's edits can be merged in.");
@@ -1311,23 +1313,39 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
           : {}),
         ...(request.onSaved !== undefined ? { onCommitted: request.onSaved } : {}),
       });
-      if (committed.ok) {
-        return {
-          ok: true as const,
-          data: {
-            ...committed.data,
-            document: checked.document,
-            previousVersionNumber: latest.versionNumber,
-          },
-        };
+      if (!committed.ok) {
+        return committed.error === "version_conflict" ? null : committed;
       }
-      if (committed.error !== "version_conflict") {
-        return committed;
+      return {
+        ok: true as const,
+        data: {
+          ...committed.data,
+          document: checked.document,
+          previousVersionNumber: latest.versionNumber,
+        },
+      };
+    });
+
+  /** `changeDoc` under the file's lock. */
+  const changeDocUnlocked = (
+    ctx: StudioDocumentExecutionContext,
+    fileId: string,
+    request: StudioDocChangeRequest,
+    attemptsLeft = docChangeAttempts,
+  ): Effect.Effect<StudioDocumentOpResult<StudioDocumentPatchResult>> =>
+    Effect.gen(function* () {
+      const loaded = yield* readDocumentUnlocked(ctx, fileId);
+      if (!loaded.ok) {
+        return loaded;
+      }
+      const saved = yield* changeReadDoc(ctx, loaded.data, request);
+      if (saved !== null) {
+        return saved;
       }
       // Another app wrote the file meanwhile: the change goes on top of that.
       return attemptsLeft > 1
         ? yield* changeDocUnlocked(ctx, fileId, request, attemptsLeft - 1)
-        : failDocOp("storage_error", "The doc's file changed while it was being saved. Try again.");
+        : docFileChanged;
     });
 
   const changeDoc: StudioDocumentOpsService["changeDoc"] = (ctx, request) =>
@@ -1340,11 +1358,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         return resolved;
       }
       const { fileId } = resolved;
-      return yield* fileLock(
-        ctx.scope,
-        fileId,
-        changeDocUnlocked(ctx, fileId, request, docChangeAttempts),
-      );
+      return yield* fileLock(ctx.scope, fileId, changeDocUnlocked(ctx, fileId, request));
     });
 
   /**
@@ -1409,7 +1423,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
             }
           },
         };
-        const saved = yield* changeDocUnlocked(ctx, fileId, request, docChangeAttempts);
+        const saved = yield* changeDocUnlocked(ctx, fileId, request);
         const edit = edits.at(-1);
         if (!saved.ok || edit?.ok !== true) {
           return saved;
@@ -2374,6 +2388,11 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       Effect.gen(function* () {
         const { scope } = ctx;
         const failedToRead = failDocOp("storage_error", "Could not read what the agent changed.");
+        // First: when another app wrote the file, what the runs changed is forgotten here.
+        const loaded = yield* readDocumentUnlocked(ctx, fileId);
+        if (!loaded.ok) {
+          return loaded;
+        }
         const listed = yield* Effect.all({
           runs: store.listDocRuns(scope, fileId),
           traces: store.listDocTraces(scope, fileId),
@@ -2403,28 +2422,30 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         }
         const { calls } = record;
         const answers: Array<DocRunUndone> = [];
-        const saved = yield* changeDocUnlocked(
-          ctx,
+        // Only once, on the doc the calls belong to: on another they would undo what is not there.
+        const saved = yield* changeReadDoc(ctx, loaded.data, {
           fileId,
-          {
-            fileId,
-            checkpointSummary: "Took back the agent's changes",
-            change: ({ document, update }) => {
-              try {
-                const doc = { title: document.title, update };
-                const { change, title, ...what } = takeBackDocRun(doc, { runId, calls }, traces);
-                answers.push(what);
-                return { ok: true, update: change, title, undone: { runId, ...what } };
-              } catch {
-                return failDocOp("invalid_payload", "This doc could not be read.");
-              }
-            },
+          checkpointSummary: "Took back the agent's changes",
+          change: ({ document, update }) => {
+            try {
+              const doc = { title: document.title, update };
+              const { change, title, ...what } = takeBackDocRun(doc, { runId, calls }, traces);
+              answers.push(what);
+              return { ok: true, update: change, title, undone: { runId, ...what } };
+            } catch {
+              return failDocOp("invalid_payload", "This doc could not be read.");
+            }
           },
-          docChangeAttempts,
-        );
-        const what = answers.at(-1);
-        if (!saved.ok || what === undefined) {
-          return saved.ok ? failedToRead : saved;
+        });
+        if (saved === null) {
+          return docFileChanged;
+        }
+        if (!saved.ok) {
+          return saved;
+        }
+        const [what] = answers;
+        if (what === undefined) {
+          return failedToRead;
         }
         if (saved.data.version.versionNumber === saved.data.previousVersionNumber) {
           // All of it stays as it is, so no version was saved to carry this.
