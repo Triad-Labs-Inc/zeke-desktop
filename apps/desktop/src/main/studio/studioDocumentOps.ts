@@ -2395,6 +2395,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         }
         const listed = yield* Effect.all({
           runs: store.listDocRuns(scope, fileId),
+          calls: store.readDocRunCalls(scope, runId, fileId),
           traces: store.listDocTraces(scope, fileId),
         }).pipe(
           Effect.catch((error) => {
@@ -2405,7 +2406,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         if (listed === null) {
           return failedToRead;
         }
-        const { runs, traces } = listed;
+        const { runs, calls, traces } = listed;
         const record = runs.records.find(({ run }) => run.runId === runId);
         if (record === undefined || record.limit !== null) {
           return failDocOp("not_found", "These changes can’t be undone any more.");
@@ -2420,7 +2421,9 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
           // A second click, or another window that has not heard of the first.
           return { ok: true as const, data: record.undone };
         }
-        const { calls } = record;
+        if (calls === null) {
+          return failedToRead;
+        }
         const answers: Array<DocRunUndone> = [];
         // Only once, on the doc the calls belong to: on another they would undo what is not there.
         const saved = yield* changeReadDoc(ctx, loaded.data, {

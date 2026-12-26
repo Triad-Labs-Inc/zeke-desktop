@@ -1,8 +1,9 @@
 import { renameStudioDocChanges, type StudioDocChanges } from "@zeke/doc-format/studioDocAgents";
 import { isTerminalRunStatus, type StudioRun, studioTerminalRunStatuses } from "@zeke/shared";
-import type { StudioDocRunLimit } from "@zeke/shared/studioDocRuns";
+import type { StudioDocRunLimit, StudioDocRunSummary } from "@zeke/shared/studioDocRuns";
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import type { StudioDocMark, StudioDocUndone } from "../../../studioIpc.ts";
+import { shownDocChanges } from "../studioDocRuns.ts";
 import { decodeRunRow, inStudioTransaction, nowIso, readTextColumn } from "./studioRows.ts";
 import { assertNonEmptyId } from "./studioValidation.ts";
 
@@ -10,7 +11,9 @@ import { assertNonEmptyId } from "./studioValidation.ts";
  * What each agent run changed on each private doc, call by call, for the
  * person to see and take back. A row stays after its line over the doc is
  * closed, since the run's reply in the thread still offers Undo. It goes with
- * its run or its file, and for room.
+ * its run or its file, and for room. The window lists the runs with every
+ * version and whenever one begins or ends, so what it shows of the calls is
+ * kept beside them, and only Undo reads the calls themselves.
  */
 
 /** The most runs whose changes are kept for one workspace, and how much they may take in all. */
@@ -66,14 +69,21 @@ export interface DocCallTrace {
   readonly steps: ReadonlyArray<DocBlockTrace>;
 }
 
-export interface DocRunRecord {
+/** A run's calls on a doc as one change, as the window shows it. */
+export interface ShownDocChanges {
+  readonly summary: StudioDocRunSummary;
+  readonly marks: ReadonlyArray<StudioDocMark>;
+}
+
+export interface DocRunRecord extends ShownDocChanges {
   readonly run: StudioRun;
   readonly isActive: boolean;
-  /** Oldest first. */
-  readonly calls: ReadonlyArray<StudioDocChanges>;
   readonly limit: StudioDocRunLimit | null;
   readonly undone: StudioDocUndone | null;
-  /** The person closed its line, or wrote in its thread since. A run the app starts itself is no such thing. */
+  /**
+   * The person closed its line, or wrote in its thread since. A run the app starts itself is no such thing.
+   * Its marks are left out then, as they are once it is undone.
+   */
   readonly isClosed: boolean;
 }
 
@@ -96,6 +106,8 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
 const isChanges = (value: unknown): value is StudioDocChanges =>
   isRecord(value) && value["version"] === 1 && Array.isArray(value["blocks"]);
+const isSummary = (value: unknown): value is StudioDocRunSummary =>
+  isRecord(value) && typeof value["added"] === "number" && typeof value["noun"] === "string";
 const isUndone = (value: unknown): value is StudioDocUndone =>
   isRecord(value) && typeof value["restored"] === "number" && Array.isArray(value["marks"]);
 
@@ -104,6 +116,12 @@ const isTrace = (value: unknown): value is DocBlockTrace =>
   ["wasId", "before", "id", "after"].every(
     (key) => value[key] === null || typeof value[key] === "string",
   );
+
+/** For `summary_json` and `marks_json`. */
+const shownJson = (calls: ReadonlyArray<StudioDocChanges>) => {
+  const { summary, marks } = shownDocChanges(calls);
+  return [JSON.stringify(summary), JSON.stringify(marks)] as const;
+};
 
 const pairOf = ({ wasId, id }: DocBlockTrace) => `${wasId} ${id}`;
 
@@ -118,21 +136,24 @@ export const makeDocRunOps = (deps: {
   const text = (value: SQLOutputValue | undefined) => readTextColumn(dbPath, value);
 
   const madeByStmt = db.prepare("SELECT created_run_id FROM library_files WHERE file_id = ?");
-  const appendStmt = db.prepare(`
-    INSERT INTO doc_run_changes (run_id, file_id, calls_json, size_bytes, changed_at)
-    VALUES (?1, ?2, json_array(json(?3)), ?4, ?5)
-    ON CONFLICT (run_id, file_id) DO UPDATE SET
-      calls_json = json_insert(calls_json, '$[#]', json(?3)),
-      size_bytes = size_bytes + ?4,
-      changed_at = ?5
-    WHERE limited_by IS NOT 'too-much'
-    RETURNING size_bytes
+  const rowStmt = db.prepare(`
+    SELECT calls_json, size_bytes, limited_by FROM doc_run_changes WHERE run_id = ? AND file_id = ?
   `);
-  const limitStmt = db.prepare(`
-    INSERT INTO doc_run_changes (run_id, file_id, calls_json, size_bytes, limited_by, changed_at)
-    VALUES (?1, ?2, '[]', 0, ?3, ?4)
+  const writeStmt = db.prepare(`
+    INSERT INTO doc_run_changes
+      (run_id, file_id, size_bytes, changed_at, summary_json, marks_json, calls_json)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
     ON CONFLICT (run_id, file_id) DO UPDATE SET
-      calls_json = '[]', size_bytes = 0, limited_by = ?3, changed_at = ?4
+      size_bytes = ?3, changed_at = ?4, summary_json = ?5, marks_json = ?6, calls_json = ?7
+  `);
+  const nothingShown = JSON.stringify(shownDocChanges([]).summary);
+  const limitStmt = db.prepare(`
+    INSERT INTO doc_run_changes
+      (run_id, file_id, limited_by, changed_at, summary_json, calls_json, marks_json, size_bytes)
+    VALUES (?1, ?2, ?3, ?4, ?5, '[]', '[]', 0)
+    ON CONFLICT (run_id, file_id) DO UPDATE SET
+      limited_by = ?3, changed_at = ?4,
+      summary_json = ?5, calls_json = '[]', marks_json = '[]', size_bytes = 0
   `);
   const undoneStmt = db.prepare(`
     UPDATE doc_run_changes SET undone_json = ?, undone_at = ?, closed_at = NULL
@@ -142,7 +163,8 @@ export const makeDocRunOps = (deps: {
     "SELECT run_id, calls_json, undone_json FROM doc_run_changes WHERE file_id = ? AND run_id <> ?",
   );
   const setRowStmt = db.prepare(`
-    UPDATE doc_run_changes SET calls_json = ?, size_bytes = ?, undone_json = ?
+    UPDATE doc_run_changes
+       SET calls_json = ?, size_bytes = ?, undone_json = ?, summary_json = ?, marks_json = ?
      WHERE run_id = ? AND file_id = ?
   `);
   const closeStmt = db.prepare(
@@ -155,7 +177,8 @@ export const makeDocRunOps = (deps: {
      WHERE file_id = ? AND run_id IN (SELECT r.run_id FROM runs r WHERE ${hasEndedSql})
   `);
   const forgetCallsStmt = db.prepare(`
-    UPDATE doc_run_changes SET calls_json = '[]', size_bytes = 0, limited_by = NULL
+    UPDATE doc_run_changes
+       SET calls_json = '[]', marks_json = '[]', summary_json = ?, size_bytes = 0, limited_by = NULL
      WHERE file_id = ?
   `);
   const addTraceStmt = db.prepare(
@@ -179,17 +202,22 @@ export const makeDocRunOps = (deps: {
   const deleteTraceStmt = db.prepare("DELETE FROM doc_call_traces WHERE seq = ?");
   const forgetTracesStmt = db.prepare("DELETE FROM doc_call_traces WHERE file_id = ?");
   const listStmt = db.prepare(`
-    SELECT r.*, d.calls_json, d.limited_by, d.undone_json,
-           (d.closed_at IS NOT NULL OR EXISTS (
-             SELECT 1 FROM runs later
-              WHERE later.chat_id = r.chat_id AND later.origin <> 'delegation'
-                AND later.created_at > COALESCE(d.undone_at, r.finished_at)
-           )) AS is_closed
-      FROM doc_run_changes d
-      JOIN runs r ON r.run_id = d.run_id
-      JOIN chats c ON c.chat_id = r.chat_id
-     WHERE d.file_id = ? AND c.deleted_at IS NULL
-     ORDER BY d.changed_at DESC, d.rowid DESC
+    WITH listed AS (
+      SELECT d.rowid AS place, d.changed_at AS doc_changed_at, r.*,
+             (d.closed_at IS NOT NULL OR EXISTS (
+               SELECT 1 FROM runs later
+                WHERE later.chat_id = r.chat_id AND later.origin <> 'delegation'
+                  AND later.created_at > COALESCE(d.undone_at, r.finished_at)
+             )) AS is_closed
+        FROM doc_run_changes d
+        JOIN runs r ON r.run_id = d.run_id
+        JOIN chats c ON c.chat_id = r.chat_id
+       WHERE d.file_id = ? AND c.deleted_at IS NULL
+    )
+    SELECT listed.*, d.summary_json, d.limited_by, d.undone_json,
+           CASE WHEN is_closed OR d.undone_at IS NOT NULL THEN '[]' ELSE d.marks_json END AS marks_json
+      FROM listed JOIN doc_run_changes d ON d.rowid = listed.place
+     ORDER BY doc_changed_at DESC, place DESC
   `);
   const makerStmt = db.prepare(`
     SELECT r.* FROM library_files f JOIN runs r ON r.run_id = f.created_run_id
@@ -219,18 +247,18 @@ export const makeDocRunOps = (deps: {
 
   const forget = (fileId: string) => {
     forgetEndedStmt.run(fileId);
-    forgetCallsStmt.run(fileId);
+    forgetCallsStmt.run(nothingShown, fileId);
     forgetTracesStmt.run(fileId);
   };
 
-  const readRow = (
-    row: Record<string, SQLOutputValue>,
-  ): Pick<DocRunRecord, "calls" | "undone"> | null => {
-    const calls = parseJson(text(row.calls_json));
-    // A newer app's record says nothing here that could be relied on.
-    if (!Array.isArray(calls) || !calls.every(isChanges)) return null;
-    const undone = row.undone_json === null ? null : parseJson(text(row.undone_json));
-    return { calls, undone: isUndone(undone) ? undone : null };
+  /** `null` for a newer app's record, which says nothing here that could be relied on. */
+  const callsIn = (json: SQLOutputValue | undefined): ReadonlyArray<StudioDocChanges> | null => {
+    const calls = parseJson(text(json));
+    return Array.isArray(calls) && calls.every(isChanges) ? calls : null;
+  };
+  const undoneIn = (json: SQLOutputValue | undefined): StudioDocUndone | null => {
+    const undone = json === null ? null : parseJson(text(json));
+    return isUndone(undone) ? undone : null;
   };
 
   const tracesOf = (fileId: string) =>
@@ -254,17 +282,17 @@ export const makeDocRunOps = (deps: {
       below: mark.below.map(idNow),
     });
     for (const row of othersStmt.all(fileId, runId)) {
-      const record = readRow(row);
-      if (record === null) continue;
-      const calls = renameStudioDocChanges(record.calls, renamed);
-      const isSame = calls.every((call, at) => call === record.calls[at]);
-      if (isSame && record.undone === null) continue;
+      const before = callsIn(row.calls_json);
+      if (before === null) continue;
+      const undone = undoneIn(row.undone_json);
+      const calls = renameStudioDocChanges(before, renamed);
+      const isSame = calls.every((call, at) => call === before[at]);
+      if (isSame && undone === null) continue;
       const json = JSON.stringify(calls);
-      const undone =
-        record.undone === null
-          ? null
-          : JSON.stringify({ ...record.undone, marks: record.undone.marks.map(markNow) });
-      setRowStmt.run(json, Buffer.byteLength(json, "utf8"), undone, text(row.run_id), fileId);
+      const undoneNow =
+        undone === null ? null : JSON.stringify({ ...undone, marks: undone.marks.map(markNow) });
+      const size = Buffer.byteLength(json, "utf8");
+      setRowStmt.run(json, size, undoneNow, ...shownJson(calls), text(row.run_id), fileId);
     }
   };
 
@@ -291,6 +319,22 @@ export const makeDocRunOps = (deps: {
     }
   };
 
+  const append = (runId: string, fileId: string, changes: StudioDocChanges) => {
+    const row = rowStmt.get(runId, fileId);
+    if (row?.limited_by === "too-much") return;
+    const json = JSON.stringify(changes);
+    const size = Number(row?.size_bytes ?? 0) + Buffer.byteLength(json, "utf8");
+    const jsonBefore = row === undefined ? "[]" : text(row.calls_json);
+    const calls = size > studioMaxDocRunBytes ? null : callsIn(jsonBefore);
+    if (calls === null) {
+      limitStmt.run(runId, fileId, "too-much", nowIso(), nothingShown);
+      return;
+    }
+    // Near the limit, SQLite's own JSON functions would take several times as long.
+    const all = calls.length === 0 ? `[${json}]` : `${jsonBefore.slice(0, -1)},${json}]`;
+    writeStmt.run(runId, fileId, size, nowIso(), ...shownJson([...calls, changes]), all);
+  };
+
   /** Nothing is kept of a run's changes to a doc it made: all of that is new. */
   const isMaker = (runId: string, fileId: string) =>
     madeByStmt.get(fileId)?.created_run_id === runId;
@@ -309,7 +353,7 @@ export const makeDocRunOps = (deps: {
       case "restored":
         forget(fileId);
         if (write.runId !== null && !isMaker(write.runId, fileId)) {
-          limitStmt.run(write.runId, fileId, "restored", nowIso());
+          limitStmt.run(write.runId, fileId, "restored", nowIso(), nothingShown);
           prune();
         }
         return;
@@ -322,25 +366,23 @@ export const makeDocRunOps = (deps: {
         }
         const isNothing = changes.blocks.length === 0 && changes.title === null;
         if (isNothing || isMaker(runId, fileId)) return;
-        const json = JSON.stringify(changes);
-        const size = Buffer.byteLength(json, "utf8");
-        const row = appendStmt.get(runId, fileId, json, size, nowIso());
-        if (Number(row?.size_bytes ?? 0) > studioMaxDocRunBytes) {
-          limitStmt.run(runId, fileId, "too-much", nowIso());
-        }
+        append(runId, fileId, changes);
         prune();
       }
     }
   };
 
   const fromRow = (row: Record<string, SQLOutputValue>): DocRunRecord | null => {
-    const record = readRow(row);
-    if (record === null) return null;
+    const summary = parseJson(text(row.summary_json));
+    const marks = parseJson(text(row.marks_json));
+    if (!isSummary(summary) || !Array.isArray(marks)) return null;
     const run = decodeRunRow(dbPath, row);
     return {
       run,
       isActive: !isTerminalRunStatus(run.status),
-      ...record,
+      summary,
+      marks: marks as ReadonlyArray<StudioDocMark>,
+      undone: undoneIn(row.undone_json),
       limit: row.limited_by === "restored" || row.limited_by === "too-much" ? row.limited_by : null,
       isClosed: Number(row.is_closed) === 1,
     };
@@ -357,6 +399,14 @@ export const makeDocRunOps = (deps: {
             records: listStmt.all(fileId).flatMap((row) => fromRow(row) ?? []),
             maker: maker === undefined ? null : decodeRunRow(dbPath, maker),
           };
+        }),
+      /** One run's calls, oldest first, to take them back; `null` when they do not read. */
+      readDocRunCalls: (runId: string, fileId: string): ReadonlyArray<StudioDocChanges> | null =>
+        runOp("read_doc_run_calls", () => {
+          assertNonEmptyId("run", "runId", runId);
+          assertNonEmptyId("library_file", "fileId", fileId);
+          const row = rowStmt.get(runId, fileId);
+          return row === undefined ? null : callsIn(row.calls_json);
         }),
       /** What every agent's call changed in this doc, oldest first, as far back as is remembered. */
       listDocTraces: (fileId: string): ReadonlyArray<DocCallTrace> =>

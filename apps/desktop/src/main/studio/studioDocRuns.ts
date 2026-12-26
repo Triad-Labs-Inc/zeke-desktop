@@ -16,6 +16,7 @@ import type {
   DocCallTrace,
   DocRunRecord,
   DocRunUndone,
+  ShownDocChanges,
 } from "./store/StudioStore.ts";
 
 /**
@@ -171,29 +172,28 @@ const runOf = ({ runId, chatId, target, status }: StudioRun) => ({
   isWaiting: status === "waiting_approval",
 });
 
-/** A run that changed the doc, as the window shows it. */
-export const docRunOf = (record: DocRunRecord): StudioDocRun => {
-  const { run, isActive, calls, limit, undone, isClosed } = record;
+/** What the window shows of a run's calls. */
+export const shownDocChanges = (calls: ReadonlyArray<StudioDocChanges>): ShownDocChanges => {
   const net = netChangesOf(calls);
   return {
-    ...runOf(run),
-    isActive,
-    isMaker: false,
     summary: summaryOf(net),
-    limit,
-    undone,
-    isClosed,
-    marks:
-      isClosed || undone !== null ? [] : net.blocks.map((each) => markOf(each, net.neighbours)),
+    marks: net.blocks.map((each) => markOf(each, net.neighbours)),
   };
 };
+
+/** A run that changed the doc, as the window shows it. */
+export const docRunOf = ({ run, ...record }: DocRunRecord): StudioDocRun => ({
+  ...runOf(run),
+  isMaker: false,
+  ...record,
+});
 
 /** The run that still works on the doc it made. */
 export const docMakerOf = (run: StudioRun): StudioDocRun => ({
   ...runOf(run),
   isActive: true,
   isMaker: true,
-  summary: summaryOf(netChangesOf([])),
+  summary: shownDocChanges([]).summary,
   limit: null,
   undone: null,
   isClosed: false,

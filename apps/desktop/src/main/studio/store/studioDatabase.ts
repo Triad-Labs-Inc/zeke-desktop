@@ -75,6 +75,7 @@ import {
   type DocRunRecords,
   type DocRunUndone,
   type DocRunWrite,
+  type ShownDocChanges,
   makeDocRunOps,
 } from "./studioDocRunOps.ts";
 import { makeCopiedFromOps, type RecordCopiedFromInput } from "./studioCopiedFromOps.ts";
@@ -226,6 +227,7 @@ export type {
   DocRunRecords,
   DocRunUndone,
   DocRunWrite,
+  ShownDocChanges,
   CommitLibraryFileWithVersionInput,
   CommitLibraryFileWithVersionResult,
   CreateApprovalInput,

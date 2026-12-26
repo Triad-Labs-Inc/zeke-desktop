@@ -13,6 +13,7 @@ import {
   studioMaxDocRunRecords,
 } from "../src/main/studio/store/studioDocRunOps.ts";
 import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
+import { shownDocChanges } from "../src/main/studio/studioDocRuns.ts";
 import { makeStudioSourceDeps } from "../src/main/studio/studioPublish.ts";
 import { makeTestDocumentOps } from "./studioCheckpointTestHelpers.ts";
 import { cleanupTempDirs, makeBaseTarget, makeTempDir } from "./studioRunnerTestHelpers.ts";
@@ -80,9 +81,30 @@ describe("what is kept of a run's changes", () => {
         };
         assert.isTrue((yield* agent.ask(call)).ok);
         assert.isTrue((yield* agent.ask(call)).ok);
-        const { records } = yield* desk.store.listDocRuns(scopeA, desk.at.fileId);
-        assert.strictEqual(records[0]?.calls.length, 1);
+        const calls = yield* desk.store.readDocRunCalls(scopeA, agent.runId, desk.at.fileId);
+        assert.strictEqual(calls?.length, 1);
         assert.strictEqual(yield* desk.wordsOf(agent.runId), "added 1 paragraph");
+      }),
+    ),
+  );
+
+  it.effect("lists the runs without reading a call, which only Undo needs", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        const [first, second] = [yield* desk.startRun(), yield* desk.startRun()];
+        yield* first.rewrite("One", "First");
+        yield* second.remove("Two");
+        yield* second.finish;
+        ok(yield* desk.studio.closeDocRun({ ...desk.at, runId: second.runId }));
+        const before = yield* desk.runs;
+        assert.deepStrictEqual(
+          before.map(({ marks }) => marks.length),
+          [0, 1],
+        );
+        inDatabase(desk, (db) => db.exec("UPDATE doc_run_changes SET calls_json = 'unread'"));
+        assert.deepStrictEqual(yield* desk.runs, before);
+        yield* first.finish;
+        assert.include(yield* desk.undo(first.runId), { ok: false, error: "storage_error" });
       }),
     ),
   );
@@ -219,6 +241,7 @@ describe("what is kept of a run's changes", () => {
         const oldest = yield* desk.startRun();
         yield* oldest.rewrite("Two", "00");
         yield* oldest.finish;
+        const nothing = JSON.stringify(shownDocChanges([]).summary);
         // As many more as fit, without a version of the doc for each.
         for (let made = 0; made < studioMaxDocRunRecords - 1; made += 1) {
           const { runId, finish } = yield* desk.startRun();
@@ -226,10 +249,11 @@ describe("what is kept of a run's changes", () => {
           inDatabase(desk, (db) =>
             db
               .prepare(
-                `INSERT INTO doc_run_changes (run_id, file_id, calls_json, size_bytes, changed_at)
-                 VALUES (?, ?, '[]', 2, ?)`,
+                `INSERT INTO doc_run_changes
+                   (run_id, file_id, changed_at, summary_json, calls_json, marks_json, size_bytes)
+                 VALUES (?, ?, ?, ?, '[]', '[]', 2)`,
               )
-              .run(runId, desk.at.fileId, new Date().toISOString()),
+              .run(runId, desk.at.fileId, new Date().toISOString(), nothing),
           );
         }
         const last = yield* desk.startRun();
@@ -257,8 +281,9 @@ describe("what is kept of a run's changes", () => {
         );
         yield* agent.rewrite("Two", "Second");
         yield* agent.rewrite("Three", "Third");
-        const { records } = yield* desk.store.listDocRuns(scopeA, desk.at.fileId);
-        assert.deepStrictEqual(records[0]?.calls, []);
+        const calls = yield* desk.store.readDocRunCalls(scopeA, agent.runId, desk.at.fileId);
+        assert.deepStrictEqual(calls, []);
+        assert.deepStrictEqual((yield* desk.runs)[0]?.marks, []);
         assert.strictEqual(yield* desk.wordsOf(agent.runId), "changed much of this doc");
         yield* agent.finish;
         assert.isFalse((yield* desk.undo(agent.runId)).ok);

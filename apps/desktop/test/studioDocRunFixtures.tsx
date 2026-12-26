@@ -19,6 +19,7 @@ import {
   docMakerOf,
   docRunOf,
   docTraceOf,
+  shownDocChanges,
   takeBackDocRun,
 } from "../src/main/studio/studioDocRuns.ts";
 import { base64ToBytes, bytesToBase64 } from "../src/renderer/lib/studioDocEditing.ts";
@@ -148,7 +149,8 @@ export const fakeAgentDoc = (markdown: string, title = "Plan") => {
           docRunOf({
             run,
             isActive: isAtWork(run),
-            calls,
+            summary: shownDocChanges(calls).summary,
+            marks: undone !== null || isClosed ? [] : shownDocChanges(calls).marks,
             limit: null,
             undone,
             isClosed,

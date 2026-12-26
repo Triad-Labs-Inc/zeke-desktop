@@ -696,16 +696,20 @@ export const studioMigrations: ReadonlyArray<(database: DatabaseSync, dbPath: st
   // what Undo made of it, and whether the person closed its line over the doc.
   (database) => {
     database.exec(`
+      -- summary_json and marks_json are what the window shows of calls_json, so that a list
+      -- reads no calls. The large columns are last: SQLite reads through all before the one asked for.
       CREATE TABLE doc_run_changes (
         run_id TEXT NOT NULL REFERENCES runs (run_id) ON DELETE CASCADE,
         file_id TEXT NOT NULL REFERENCES library_files (file_id) ON DELETE CASCADE,
-        calls_json TEXT NOT NULL,
         size_bytes INTEGER NOT NULL,
         limited_by TEXT,
-        undone_json TEXT,
         undone_at TEXT,
         closed_at TEXT,
         changed_at TEXT NOT NULL,
+        summary_json TEXT NOT NULL,
+        undone_json TEXT,
+        marks_json TEXT NOT NULL,
+        calls_json TEXT NOT NULL,
         PRIMARY KEY (run_id, file_id)
       ) STRICT;
       CREATE INDEX doc_run_changes_file_idx ON doc_run_changes (file_id, changed_at DESC);
@@ -924,13 +928,15 @@ export const studioExpectedSchema: StudioExpectedSchema = {
   doc_run_changes: [
     "run_id",
     "file_id",
-    "calls_json",
     "size_bytes",
     "limited_by",
-    "undone_json",
     "undone_at",
     "closed_at",
     "changed_at",
+    "summary_json",
+    "undone_json",
+    "marks_json",
+    "calls_json",
   ],
   thread_messages: [
     "id",
