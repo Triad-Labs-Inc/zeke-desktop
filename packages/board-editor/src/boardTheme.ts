@@ -4,9 +4,8 @@ import type { WhiteboardColor } from "@zeke/shared/whiteboard";
  * Every colour the canvas draws with, by theme. Items store a colour's
  * name (`whiteboardColors`), so one board reads well in both.
  *
- * `fills`, `textOnFills`, `strokes`, `texts` and `outline` are what people
- * drew: they stay as they are when the app's own colours change, or boards
- * already made would. Everything else is Zeke's own, from the app's tokens.
+ * The colours people draw with stay as they are when the app's own change, or
+ * boards already made would. The rest is Zeke's own, from the app's tokens.
  *
  * `fills.clay` and `texts.clay` are deeper than the pen's clay, which is too
  * light for text. `looks.test.ts` holds every text colour to 4.5:1.
@@ -40,6 +39,8 @@ export interface BoardTheme {
   readonly frameFill: string;
   readonly frameOutline: string;
   readonly mutedText: string;
+  /** The one series of a chart card that names no colours; `null` for the chart's own default. */
+  readonly soleSeries: string | null;
   /** An item too small to draw in full. */
   readonly tinyShape: string;
   /** The person's own selection. */
@@ -111,6 +112,7 @@ export const boardThemes: Readonly<Record<BoardThemeName, BoardTheme>> = {
     frameFill: "#FFFFFF99",
     frameOutline: "#C5C8D0",
     mutedText: "#5F636E",
+    soleSeries: null,
     tinyShape: "#D8DBE2",
     selection: "#416181",
     selectionFill: "#41618114",
@@ -171,6 +173,7 @@ export const boardThemes: Readonly<Record<BoardThemeName, BoardTheme>> = {
     frameFill: "#1C1D2180",
     frameOutline: "#41444E",
     mutedText: "#9699A3",
+    soleSeries: null,
     tinyShape: "#41444E",
     selection: "#9DBDDD",
     selectionFill: "#9DBDDD1F",
@@ -179,4 +182,26 @@ export const boardThemes: Readonly<Record<BoardThemeName, BoardTheme>> = {
     liftedShadow: "#00000099",
     pointerOutline: "#151619",
   },
+};
+
+/**
+ * What a board's PNG and PDF are drawn with. A file people already share does
+ * not change its look when the app does, so its values are its own.
+ */
+export const boardExportTheme: BoardTheme = {
+  ...boardThemes.light,
+  board: "#FDFDFC",
+  dot: "#DEDDD9",
+  cardFill: "#FFFFFF",
+  cardOutline: "#DEDDD9",
+  lockedFill: "#F7F6F3",
+  newText: "#2F7D4F",
+  placeholder: "#E9E9E7",
+  frameFill: "#FFFFFF99",
+  frameOutline: "#C4C3BF",
+  mutedText: "#72716E",
+  soleSeries: "#C2603F",
+  tinyShape: "#DEDDD9",
+  shadow: "#37352F33",
+  liftedShadow: "#37352F40",
 };

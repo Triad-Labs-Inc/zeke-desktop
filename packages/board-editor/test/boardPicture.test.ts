@@ -2,7 +2,6 @@ import type { NewWhiteboardItem } from "@zeke/doc-format/whiteboardEditing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BoardModel } from "../src/boardModel.ts";
 import { boardPartOf, drawBoardPicture, longestPictureSide } from "../src/boardPicture.ts";
-import { boardThemes } from "../src/boardTheme.ts";
 import { deleteWhiteboardItems } from "@zeke/doc-format/whiteboardEditing";
 import type { BoardCard } from "../src/cards.ts";
 import { boardWith, cardItem, measure, ready, sticky } from "./helpers.ts";
@@ -101,9 +100,7 @@ describe("drawing it", () => {
   it("is a PNG on a light background, a locked card still locked", async () => {
     const blob = await draw([sticky("a", 400, 0, { text: "Setup" }), cardItem("card")]);
     expect(blob.type).toBe("image/png");
-    expect(canvas.calls.find(([name]) => name === "fillRect")!.at(-1)).toBe(
-      boardThemes.light.board,
-    );
+    expect(canvas.calls.find(([name]) => name === "fillRect")!.at(-1)).toBe("#FDFDFC");
     expect(new Set(canvas.texts())).toEqual(new Set(["Setup", "You can’t open this"]));
   });
 

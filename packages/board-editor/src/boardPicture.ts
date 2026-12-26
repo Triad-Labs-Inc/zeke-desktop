@@ -2,7 +2,7 @@ import type { WhiteboardCard, WhiteboardCardTarget } from "@zeke/shared/whiteboa
 import type { ArrowCurve } from "./arrowCurve.ts";
 import type * as Y from "yjs";
 import { type BoardEntry, BoardModel } from "./boardModel.ts";
-import { boardThemes } from "./boardTheme.ts";
+import { boardExportTheme } from "./boardTheme.ts";
 import type { BoardCard, BoardCardSource } from "./cards.ts";
 import { type Bounds, boundsAround, grown } from "./geometry.ts";
 import { ItemPainter, type Paint } from "./itemPainter.ts";
@@ -121,8 +121,8 @@ const letGoOf = (picture: PictureState) => {
 };
 
 /**
- * Draws `part` in the light theme and the board's own look, as the screen
- * does, and answers it as a PNG. It is drawn a little at a time, so the
+ * Draws `part` in the export's light theme and the board's own look, as the
+ * screen does, and answers it as a PNG. It is drawn a little at a time, so the
  * window goes on answering, and each card as this person sees it when its
  * turn comes: one they lost meanwhile is no longer in it.
  */
@@ -156,7 +156,7 @@ const drawOn = async (
   // Kept in memory rather than on the graphics card, which would draw it all at the end, at once.
   const context = canvas.getContext("2d", { alpha: false, willReadFrequently: true });
   if (context === null) throw new Error("This page cannot draw a picture.");
-  const theme = boardThemes.light;
+  const theme = boardExportTheme;
   const paint: Paint = { theme, look: model.look, zoom: scale, pixelRatio: 1, isRough: false };
   const curves = new Map<string, ArrowCurve>();
   for (const { id, item } of entries) {

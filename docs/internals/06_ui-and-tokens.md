@@ -76,9 +76,8 @@ Zeke Desktop aims for a calm, plain-language interface:
 
 - **Whiteboard colours (`packages/board-editor/src/boardTheme.ts`):** Items store a colour's name;
   the canvas cannot read CSS tokens, so both themes' values live in that one file, and its test holds
-  text to 4.5:1. Only the tools around the canvas use the app's tokens. What people drew with
-  (`fills`, `strokes`, `texts`) keeps its values when the app is recoloured; the selection, cards and
-  frames are Zeke's own.
+  text to 4.5:1. Only the tools around the canvas use the app's tokens. The colours people draw with, and
+  the whole look of an exported board, keep their values when the app is recoloured.
 
 ## Questions agents lay out
 
