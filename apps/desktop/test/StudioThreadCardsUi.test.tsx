@@ -835,7 +835,7 @@ describe("a long conversation with many cards", () => {
 
     vi.mocked(studioStartedRows).mockClear();
     let chatRevision = 1;
-    for (const delta of [" one", " two", " three"]) {
+    for (const delta of [" one", " two", " three.\n\n"]) {
       act(() =>
         studioStore.getState().actions.applyChangedEvent({
           ...scope,

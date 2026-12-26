@@ -5,7 +5,8 @@
 Zeke Desktop aims for a calm, plain-language interface:
 
 - **Quiet copy:** Plain words, no internal jargon (say Task/Working/Summary, not run/harness; show
-  status only when unusual).
+  status only when unusual). The one place for jokes, by the owner's choice, is the live line under a
+  reply that is being written (`studioLiveLine.ts`): steps, approvals, questions and errors stay plain.
 - **No colored left-border accent stripes** on cards or callouts — use 1px borders, spacing, and
   typography only.
 - **No bundled Effect in the renderer:** Import pure helpers only from Effect-free lowercase modules

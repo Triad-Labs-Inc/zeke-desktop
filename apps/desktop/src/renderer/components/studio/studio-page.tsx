@@ -49,6 +49,7 @@ import { studioRunWaitWords, useStudioRunWaitWords } from "../../lib/studioRunWa
 import { isStudioThreadSettled } from "../../lib/studioSettled.ts";
 import { studioStore, useStudioStore } from "../../lib/studioStore.ts";
 import { focusStudioMessageBox, studioNewThreadShortcut } from "../../lib/studioThreadStart.ts";
+import type { StudioProseState } from "../../lib/useStudioReplyPace.ts";
 import type { StudioStoreState } from "../../lib/studioStoreTypes.ts";
 import { cn } from "../../lib/utils.ts";
 import { Notice } from "../notice.tsx";
@@ -72,6 +73,7 @@ import { isStudioRunCutOff } from "./studio-limit-wait.tsx";
 import { StudioReadThreadsLines } from "./studio-read-threads.tsx";
 import { StudioSentMail } from "./studio-sent-mail.tsx";
 import { StudioCopyWords } from "./studio-copy-words.tsx";
+import { StudioReplyProse } from "./studio-reply-prose.tsx";
 import { StudioFoldedText } from "./studio-folded-text.tsx";
 import { StudioApprovalCard, StudioInterruptedBanner } from "./studio-approval-card.tsx";
 import { StudioRunArtifacts } from "./studio-artifact-cards.tsx";
@@ -101,10 +103,7 @@ import { StudioProjectHome } from "./studio-project-home.tsx";
 import { StudioFirstRunHome } from "./studio-first-run-home.tsx";
 import { StudioOnboarding } from "./studio-onboarding.tsx";
 import { StudioProviderSetupCard } from "./studio-provider-setup.tsx";
-import {
-  MarkdownContent,
-  type MarkdownLocalLinkResolution,
-} from "../file-preview/markdown-content.tsx";
+import type { MarkdownLocalLinkResolution } from "../file-preview/markdown-content.tsx";
 
 const openStudioLink = (url: string) => {
   window.zeke.openMessageLink(url).catch(() => undefined);
@@ -217,6 +216,7 @@ const hasBoard = (files: ReadonlyArray<StudioLibraryFile> | undefined): boolean 
  */
 function StudioTurn({
   run,
+  replyId,
   content,
   streaming,
   activities,
@@ -226,6 +226,8 @@ function StudioTurn({
   isOnBoard,
 }: {
   readonly run: StudioRun | undefined;
+  /** The message with its words; the run's while it has none. */
+  readonly replyId: string;
   /** Whether the turn has changed a whiteboard. */
   readonly isOnBoard: boolean;
   readonly content: string;
@@ -261,12 +263,10 @@ function StudioTurn({
       />
     );
   const endsInBurst = lastSegment?.kind === "burst";
-  const caret = streaming ? (
-    <span
-      aria-label="Streaming response"
-      className="ml-0.5 inline-block h-4 w-1.5 animate-pulse bg-muted-foreground/70 align-middle"
-    />
-  ) : null;
+  const isAtWork = run === undefined || run.status === "running" || run.status === "starting";
+  /** Only the last words are still being written, and not at a stop such as an approval. */
+  const proseState = (last: boolean): StudioProseState =>
+    !streaming ? "done" : isAtWork && last ? "writing" : "stopped";
   // A running turn with nothing written yet, or paused on something other than
   // writing, still shows the live card, with no steps when it has none.
   const showsEmptyLiveCard =
@@ -297,17 +297,14 @@ function StudioTurn({
         }
         if (segment.kind === "prose") {
           return (
-            <div key={segment.key} data-studio-copied="" className="min-w-0">
-              <MarkdownContent
-                text={segment.text}
-                showCopyButton
-                onOpenLink={openStudioLink}
-                resolveLocalLink={resolveLocalLink}
-                after={last ? caret : null}
-                surface="chat"
-                className="gap-2.5 text-reading text-foreground/87"
-              />
-            </div>
+            <StudioReplyProse
+              key={segment.key}
+              proseId={`${replyId}:${segment.key}`}
+              text={segment.text}
+              state={proseState(last)}
+              onOpenLink={openStudioLink}
+              resolveLocalLink={resolveLocalLink}
+            />
           );
         }
         if (run === undefined) {
@@ -655,6 +652,7 @@ function StudioMessageTimeline({
             <div className="flex min-w-0 flex-col gap-2.5">
               <StudioTurn
                 run={run}
+                replyId={run.runId}
                 isOnBoard={hasBoard(filesByRun?.[run.runId])}
                 content=""
                 streaming={false}
@@ -697,6 +695,7 @@ function StudioMessageTimeline({
       >
         <StudioTurn
           run={run}
+          replyId={message.messageId}
           isOnBoard={run !== undefined && hasBoard(filesByRun?.[run.runId])}
           content={message.content}
           streaming={!message.finalized}
