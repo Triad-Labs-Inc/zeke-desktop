@@ -823,7 +823,7 @@ export class Messages extends Context.Service<
     ): Effect.Effect<void>;
     /**
      * Re-reads `isSaved` for messages currently loaded in `(accountId, workspaceId)`
-     * so bookmark buttons stay accurate after another device changes Later.
+     * so bookmark buttons stay accurate after another device saves or removes one.
      */
     refreshSavedOnScreen(accountId: string, workspaceId: string): Effect.Effect<void>;
     /**

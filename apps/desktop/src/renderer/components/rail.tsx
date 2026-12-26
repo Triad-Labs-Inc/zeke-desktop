@@ -2,7 +2,6 @@ import type { UnreadViewEncoded } from "@zeke/shared";
 import { unreadCountLabel, unreadCountWords } from "@zeke/shared/unreadCounts";
 import { canBrowseChannels, canInvitePeople } from "@zeke/shared/workspacePermissions";
 import {
-  BookmarkIcon,
   HouseIcon,
   InboxIcon,
   type LucideIcon,
@@ -38,12 +37,10 @@ import { CreateWorkspaceDialog } from "./workspaces.tsx";
 /**
  * The 60-pixel place rail on the far left, under the title bar: the
  * workspace on screen with its menu on top, then the places of that
- * workspace (Home, DMs, Inbox, Later, Spaces, and Invite for who may
+ * workspace (Home, DMs, Inbox, Spaces, and Invite for who may
  * invite), and at the foot the "+" that creates a channel, browses the
  * channels, or creates or joins a workspace, Settings, and the account menu.
- * Inbox carries a clay count of its unread
- * items, and Later of its due reminders (never of plain saved messages),
- * none at 0. A place closes Settings, as every move in
+ * Inbox carries a clay count of its unread items, none at 0. A place closes Settings, as every move in
  * the workspace does (`useWorkspacePage`).
  */
 export function Rail({
@@ -57,7 +54,6 @@ export function Rail({
   notificationSettings,
   unread,
   inboxUnread,
-  laterDue,
   onJoinWithCode,
   onWorkspaceChosen,
   onDocsAgain,
@@ -79,8 +75,6 @@ export function Rail({
   unread: UnreadViewEncoded | undefined;
   /** How many items of the workspace's Inbox are unread, for Inbox's badge. */
   inboxUnread: number;
-  /** How many of the person's saved-message reminders are due, for Later's badge. */
-  laterDue: number;
   onJoinWithCode: () => void;
   /** Ends the fresh-sign-in launcher when a workspace is picked or created from the rail. */
   onWorkspaceChosen?: () => void;
@@ -117,7 +111,7 @@ export function Rail({
               <RailPlace
                 icon={HouseIcon}
                 label="Home"
-                active={pages.place === "home"}
+                active={pages.place === "home" || pages.place === "saved"}
                 onClick={() => pages.go("home")}
               />
               <RailPlace
@@ -135,16 +129,6 @@ export function Rail({
                   words: unreadCountWords(inboxUnread, "unread item", "unread items"),
                 }}
                 onClick={() => pages.go("inbox")}
-              />
-              <RailPlace
-                icon={BookmarkIcon}
-                label="Later"
-                active={pages.place === "later"}
-                badge={{
-                  count: laterDue,
-                  words: unreadCountWords(laterDue, "reminder due", "reminders due"),
-                }}
-                onClick={() => pages.go("later")}
               />
               <RailPlace
                 icon={ShapesIcon}

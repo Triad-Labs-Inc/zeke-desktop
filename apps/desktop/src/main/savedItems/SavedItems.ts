@@ -3,6 +3,7 @@ import {
   NotSignedIn,
   type SavedItem,
   SavedItemNotFound,
+  type SavedItemsList,
   type SavedItemsView,
   type SavedItemStatus,
   type UpdateSavedItemRequest,
@@ -20,6 +21,7 @@ import { Messages } from "../messages/Messages.ts";
 import { makePagingTask, openMessageOnScreen } from "../messages/openMessageOnScreen.ts";
 import { Notifications } from "../notifications/Notifications.ts";
 import { ServerApi } from "../ServerApi.ts";
+import type { WorkspaceCallFailure } from "../serverApi/types.ts";
 import { makeSelectedWorkspaceList } from "../workspaceLists/selectedWorkspaceList.ts";
 import {
   isSavedItemsOf,
@@ -38,17 +40,18 @@ import {
 } from "./savedItemsLists.ts";
 
 /**
- * The person's saved messages ("Later") in the selected workspace, kept
+ * The person's saved messages in the selected workspace, kept
  * live, saving and unsaving messages, changing saved items, and showing a
  * reminder's notification. The rules of the list are in
  * `savedItemsLists.ts`; this file holds it, loads it and acts.
  *
  * - It holds and loads the list as `selectedWorkspaceList.ts` does for
- *   every list of the selected workspace, so the rail's Later badge (due
- *   reminders) shows from any place.
- * - Every live `SavedItemsChanged` of the workspace held, and every
- *   catch-up, reads the first page again a moment later; its `dueCount`
- *   shows at once.
+ *   every list of the selected workspace, so the count on Home's Saved
+ *   shows from any place.
+ * - Every live notice of the workspace held that may change the list
+ *   (`noticeChangesSavedItems`), and every catch-up, reads the first page
+ *   again a moment later; the `dueCount` of a `SavedItemsChanged` shows at
+ *   once.
  * - A `SavedItemsChanged` that says a reminder fired (`remindedItemId`), in
  *   any workspace of any account, reads that workspace's due reminders
  *   and hands the item to `Notifications`, which shows it unless the
@@ -73,9 +76,9 @@ export class SavedItemsListener extends Context.Service<
 export const savedItemsNotices = {
   notLoaded: "Zeke could not load your saved messages.",
   notLoadedMore: "Zeke could not load more saved messages. Try again in a moment.",
-  signedOut: "Sign in again to save messages for later.",
+  signedOut: "Sign in again to save messages.",
   notSaved: "Zeke could not save that message. Try again in a moment.",
-  notUnsaved: "Zeke could not remove that from Later. Try again in a moment.",
+  notUnsaved: "Zeke could not remove that from Saved. Try again in a moment.",
   notChanged: "Zeke could not change that saved message. Try again in a moment.",
   gone: "That message is no longer here.",
   itemGone: "That saved message is no longer in your list.",
@@ -112,7 +115,12 @@ export interface SavedItemPlace {
   readonly messageId: string | null;
 }
 
-const failed = (message: string): SavedItemAnswer => ({ ok: false, message });
+/** What a change of an item answers: the item as the server has it now, or why not. */
+export type SavedItemChanged =
+  | { readonly ok: true; readonly item: SavedItem }
+  | { readonly ok: false; readonly message: string };
+
+const failed = (message: string) => ({ ok: false, message }) as const;
 const done: SavedItemAnswer = { ok: true };
 
 const makeSavedItems = Effect.gen(function* () {
@@ -277,7 +285,44 @@ const makeSavedItems = Effect.gen(function* () {
       );
       yield* reloadIfHeld(accountId, workspaceId);
       yield* settleReminder(accountId, workspaceId, answer.success);
-      return done;
+      return { ok: true, item: answer.success } as const;
+    });
+
+  const findItem = (accountId: string, workspaceId: string, savedItemId: string) =>
+    Effect.gen(function* () {
+      const token = yield* tokenOf(accountId);
+      if (token === undefined) {
+        return undefined;
+      }
+      // The server reads no single item. One just changed is on its tab's
+      // first page, except in progress, where all with a reminder come first.
+      for (const status of ["completed", "archived", "in_progress"] as const) {
+        let cursor: string | null = null;
+        do {
+          const answer: Result.Result<SavedItemsList, WorkspaceCallFailure> = yield* server
+            .listSavedItems(token, workspaceId, {
+              status,
+              remindersOnly: false,
+              limit: savedItemsMaxLimit,
+              ...(cursor === null ? {} : { cursor }),
+            })
+            .pipe(Effect.result);
+          if (Result.isFailure(answer)) {
+            yield* callFailed("Looking a saved message up failed", answer.failure);
+            return undefined;
+          }
+          const { items, nextCursor }: SavedItemsList = answer.success;
+          const item = items.find((each) => each.id === savedItemId);
+          if (item !== undefined) {
+            return item;
+          }
+          cursor =
+            status === "in_progress" && (items.at(-1)?.remindAt ?? null) !== null
+              ? nextCursor
+              : null;
+        } while (cursor !== null);
+      }
+      return undefined;
     });
 
   const deleteItem = (accountId: string, workspaceId: string, savedItemId: string) =>
@@ -384,21 +429,26 @@ const makeSavedItems = Effect.gen(function* () {
 
   yield* list.start((heard, held) =>
     Effect.gen(function* () {
-      if (!noticeChangesSavedItems(heard.notice)) {
+      const { notice } = heard;
+      if (!noticeChangesSavedItems(held, notice)) {
         return;
       }
-      if (heard.notice !== "caught-up" && Predicate.isTagged(heard.notice, "SavedItemsChanged")) {
-        const { dueCount } = heard.notice;
+      const savedChanged =
+        notice !== "caught-up" && Predicate.isTagged(notice, "SavedItemsChanged");
+      if (savedChanged) {
+        const { dueCount } = notice;
         yield* list.updateFor(held.accountId, held.workspaceId, (current) =>
           withDueCount(current, dueCount),
         );
       }
       yield* list.reloadSoon(heard.accountId, heard.workspaceId);
-      // Keep bookmark flags on loaded messages in sync with changes from other devices.
-      yield* Effect.forkIn(
-        messages.refreshSavedOnScreen(heard.accountId, heard.workspaceId),
-        scope,
-      );
+      if (savedChanged || notice === "caught-up") {
+        // Keep bookmark flags on loaded messages in sync with changes from other devices.
+        yield* Effect.forkIn(
+          messages.refreshSavedOnScreen(heard.accountId, heard.workspaceId),
+          scope,
+        );
+      }
     }),
   );
 
@@ -431,6 +481,7 @@ const makeSavedItems = Effect.gen(function* () {
     saveMessage,
     unsaveMessage,
     updateItem,
+    findItem,
     deleteItem,
     openItem,
   });
@@ -459,7 +510,7 @@ export class SavedItems extends Context.Service<
       messageId: string,
       remindAt: DateTime.Utc | null | undefined,
     ): Effect.Effect<SavedItemAnswer>;
-    /** Removes message `messageId` of channel `key` from Later. */
+    /** Removes message `messageId` of channel `key` from Saved. */
     unsaveMessage(key: ChannelKey, messageId: string): Effect.Effect<SavedItemAnswer>;
     /** Changes one saved item's status, reminder, or both. */
     updateItem(
@@ -467,7 +518,16 @@ export class SavedItems extends Context.Service<
       workspaceId: string,
       savedItemId: string,
       change: UpdateSavedItemRequest,
-    ): Effect.Effect<SavedItemAnswer>;
+    ): Effect.Effect<SavedItemChanged>;
+    /**
+     * One saved item as it is now, on whichever tab, for a panel whose item
+     * left the list; `undefined` when it is not found or cannot be read.
+     */
+    findItem(
+      accountId: string,
+      workspaceId: string,
+      savedItemId: string,
+    ): Effect.Effect<SavedItem | undefined>;
     /** Removes one saved item. */
     deleteItem(
       accountId: string,

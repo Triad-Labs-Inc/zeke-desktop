@@ -167,7 +167,7 @@ export function CustomReminderDialog({
 
 /**
  * A "Remind" button with the Remind me menu under it, and its own custom
- * time dialog: for a saved message's card and its pane in Later.
+ * time dialog: for a saved message's row and its panel in Saved.
  */
 export function RemindButton({
   onRemind,

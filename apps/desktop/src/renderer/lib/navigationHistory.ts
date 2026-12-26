@@ -8,12 +8,13 @@
 
 /**
  * Where in a workspace the window is: the rail's places (Invite is the
- * owner's and admins', Docs the workspace's docs), and
+ * owner's and admins', Docs the workspace's docs), Saved,
+ * a page inside Home, and
  * Browse channels, a page of its own that the sidebar, the menus and the
  * quick switcher open.
  */
 export type Place =
-  "home" | "dms" | "inbox" | "later" | "docs" | "studio" | "invite" | "browse-channels";
+  "home" | "dms" | "inbox" | "saved" | "docs" | "studio" | "invite" | "browse-channels";
 
 /**
  * One stop in the history: a place, and the channel or conversation shown
@@ -164,7 +165,7 @@ export interface Screen {
 /** The places that never show a channel of their own. */
 const placesWithoutChannel: ReadonlySet<Place> = new Set([
   "inbox",
-  "later",
+  "saved",
   "docs",
   "studio",
   "invite",

@@ -245,6 +245,24 @@ export function dayAndTime(iso: string, now: Date): string {
 }
 
 /**
+ * The day of something, short, for a list: the time ("14:05") today,
+ * "yesterday", the weekday in the last week, else the day ("23 Nov"), with
+ * the year when it is not this year.
+ */
+export function shortDay(iso: string, now: Date): string {
+  const date = new Date(iso);
+  const day = dayNumber(date);
+  const daysAgo = (days: number) =>
+    dayNumber(new Date(now.getFullYear(), now.getMonth(), now.getDate() - days));
+  if (day === daysAgo(1)) {
+    return "yesterday";
+  }
+  return day < daysAgo(0) && day > daysAgo(7)
+    ? formatFor("weekday", { weekday: "long" }).format(date)
+    : shortWhen(iso, now);
+}
+
+/**
  * When something happened, short, for a line that says so: the time
  * ("14:05") on the day of `now`, "yesterday at 14:05" the day before,
  * else the day ("23 Nov"), with the year when it is not this year.

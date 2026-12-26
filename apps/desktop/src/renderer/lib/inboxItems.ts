@@ -1,3 +1,4 @@
+import { savedMessageTarget } from "./messageTarget.ts";
 import type { InboxFilter } from "@zeke/shared/inboxFilters";
 import type { InboxItemReadRequest, InboxItemTarget } from "../../inboxIpc.ts";
 import { messageLine, writerOf } from "./followedThreads.ts";
@@ -38,9 +39,7 @@ export const isInboxItem = <Tag extends InboxEntry["_tag"]>(
  * (`target`: its channel, the thread for a reply or a thread, and the
  * message to bring into view beside the list, which it loads first); and
  * its message, where "Open channel" and "View in" land (a thread's parent
- * for a thread). A saved reminder opens its message's thread: the message
- * can be too old for the main list to page back to. A doc card has no
- * thread, so it opens in the main list.
+ * for a thread). A saved reminder opens as in Saved (`savedMessageTarget`).
  */
 export interface InboxChoice {
   readonly itemKey: string;
@@ -62,14 +61,9 @@ export function inboxChoiceOf(item: InboxMessageEntry): InboxChoice {
     };
   }
   if (isInboxItem(item, "InboxSavedReminder")) {
-    const ownThread = item.parentMessageId === null && item.docShared === null;
     return {
       itemKey: item.itemKey,
-      target: {
-        channelId: item.channelId,
-        parentMessageId: ownThread ? item.messageId : item.parentMessageId,
-        messageId: ownThread ? null : item.messageId,
-      },
+      target: savedMessageTarget(item),
       messageId: item.parentMessageId ?? item.messageId,
     };
   }

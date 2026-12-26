@@ -18,7 +18,7 @@ export interface ListMarking {
   /** Answers whether the link was copied. */
   readonly onCopyLink: ((messageId: string) => Promise<boolean>) | null;
   readonly onMarkUnread: ((messageId: string) => void) | null;
-  /** "Save for later" (`true`) or "Remove from Later", and S; `null` where not offered. */
+  /** "Save" (`true`) or "Remove from Saved", and S; `null` where not offered. */
   readonly onSave?: ((messageId: string, saved: boolean) => void) | null;
   /**
    * "Remind me about this": saves the message with a reminder at an ISO
@@ -120,7 +120,7 @@ export function useListMarking({
       const call = saved
         ? window.zeke.saveMessage(accountId, workspaceId, channelId, messageId)
         : window.zeke.unsaveMessage(accountId, workspaceId, channelId, messageId);
-      void call.catch(() => console.error("Could not save a message for later"));
+      void call.catch(() => console.error("Could not save or unsave a message"));
     },
     [accountId, workspaceId, channelId],
   );

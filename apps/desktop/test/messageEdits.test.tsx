@@ -280,7 +280,7 @@ describe("Edit message in More", () => {
       "Edit messageE",
       "Copy link",
       "Copy text",
-      "Save for laterS",
+      "SaveS",
       "Remind me about this",
       "Pin to #generalP",
       "Delete message…Backspace",
@@ -296,7 +296,7 @@ describe("Edit message in More", () => {
     ).toEqual([
       "Copy link",
       "Copy text",
-      "Save for laterS",
+      "SaveS",
       "Remind me about this",
       "Pin to #generalP",
       "Mark unreadU",

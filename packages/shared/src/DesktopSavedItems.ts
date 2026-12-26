@@ -4,7 +4,7 @@ import { MessageId } from "./Messages.ts";
 import { SavedItem, SavedItemCounts, SavedItemId, SavedItemStatus } from "./SavedItems.ts";
 
 /**
- * What the desktop window may know of the person's saved messages ("Later")
+ * What the desktop window may know of the person's saved messages
  * in the selected workspace. The main process keeps the list and keeps it
  * live (`SavedItems`); like the other views, it never carries a token.
  */

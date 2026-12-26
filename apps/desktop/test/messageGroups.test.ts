@@ -1,6 +1,11 @@
 import type { MessageViewEncoded } from "@zeke/shared";
 import { describe, expect, it } from "vitest";
-import { dayLabel, formatTime, layoutMessages } from "../src/renderer/lib/messageGroups.ts";
+import {
+  dayLabel,
+  formatTime,
+  layoutMessages,
+  shortDay,
+} from "../src/renderer/lib/messageGroups.ts";
 
 // A time zone eight hours behind UTC in November, so a day in UTC and a
 // day here differ. Node reads TZ again whenever it is set.
@@ -296,5 +301,24 @@ describe("the NEW line", () => {
     const rows = layoutMessages([first, deleted, next], { now, newAfterSequence: first.sequence });
     expect(rows.map((row) => row.startsNew)).toEqual([false, false, true]);
     expect(rows.map((row) => row.startsGroup)).toEqual([true, true, true]);
+  });
+});
+
+const saturday = new Date(2026, 11, 26, 12, 0);
+
+/** The last minute of a day here. */
+const lateOn = (year: number, month: number, day: number) =>
+  new Date(year, month - 1, day, 23, 59).toISOString();
+
+describe("shortDay", () => {
+  it("says the time today, then yesterday, the weekday, and the day", () => {
+    const early = new Date(2026, 11, 26, 0, 1).toISOString();
+    expect(shortDay(early, saturday)).toBe(formatTime(early));
+    expect(shortDay(lateOn(2026, 12, 25), saturday)).toBe("yesterday");
+    expect(shortDay(lateOn(2026, 12, 21), saturday)).toBe("Monday");
+    expect(shortDay(lateOn(2026, 12, 20), saturday)).toBe("Sunday");
+    // A week ago has the same weekday as today: its date tells them apart.
+    expect(shortDay(lateOn(2026, 12, 19), saturday)).toBe("19 Dec");
+    expect(shortDay(lateOn(2025, 12, 12), saturday)).toBe("12 Dec 2025");
   });
 });

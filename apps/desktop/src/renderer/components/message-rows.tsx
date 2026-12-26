@@ -871,13 +871,13 @@ const MessageRow = memo(function MessageRow({
   onCopyLink: ((messageId: string) => Promise<boolean>) | null;
   /** "Mark unread" in More, and U (`ListMarking`); `null` where it is not offered. */
   onMarkUnread: ((messageId: string) => void) | null;
-  /** Whether the person saved it for later: the bar's Save is filled. */
+  /** Whether the person saved it: the bar's Save is filled. */
   isSaved: boolean;
   /** Who pinned it, by name (`null` once their account is gone, or not pinned). */
   pinnedByName: string | null;
   /** When it was pinned, `null` when it is not: the row's pinned cue. */
   pinnedAt: string | null;
-  /** Save for later and Remove from Later (`ListMarking`); `null` where not offered. */
+  /** Save and Remove from Saved (`ListMarking`); `null` where not offered. */
   onSave: ((messageId: string, saved: boolean) => void) | null;
   onRemind: ((messageId: string, remindAt: string) => void) | null;
   /** Pin and Unpin (`ListMarking`); `null` where neither is offered. */
@@ -1369,7 +1369,7 @@ function RowBar({
       )}
       {onSave === null ? null : (
         <MessageActionButton
-          label={isSaved ? "Saved" : "Save for later"}
+          label={isSaved ? "Saved" : "Save"}
           icon={BookmarkIcon}
           pressed={isSaved}
           onClick={() => onSave(messageId, !isSaved)}
@@ -1401,11 +1401,11 @@ function RowBar({
         <DropdownMenuItem onSelect={() => copyText(copiedText())}>Copy text</DropdownMenuItem>
         {onSave === null ? null : (
           <DropdownMenuItem
-            label={isSaved ? "Remove from Later" : "Save for later"}
+            label={isSaved ? "Remove from Saved" : "Save"}
             aria-keyshortcuts="S"
             onSelect={() => onSave(messageId, !isSaved)}
           >
-            {isSaved ? "Remove from Later" : "Save for later"}
+            {isSaved ? "Remove from Saved" : "Save"}
             <DropdownMenuShortcut>S</DropdownMenuShortcut>
           </DropdownMenuItem>
         )}

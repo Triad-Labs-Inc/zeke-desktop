@@ -235,7 +235,7 @@ describe("The sidebar's direct messages", () => {
       expect(within(sidebar()).queryByRole("region", { name: "Favorites" })).toBeNull(),
     );
     const pages = within(sidebar()).getByRole("navigation", { name: "Workspace pages" });
-    expect(document.activeElement).toBe(within(pages).getByRole("button", { name: "Channels" }));
+    expect(document.activeElement).toBe(within(pages).getByRole("button", { name: "Saved" }));
   });
 
   it("shows a conversation when it is picked", async () => {
