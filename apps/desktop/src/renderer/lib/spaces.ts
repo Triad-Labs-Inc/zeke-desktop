@@ -74,12 +74,10 @@ export const docsOfSpace = (docs: ReadonlyArray<DocEncoded>, spaceId: string) =>
 export function spacesListViewOf(list: WorkspaceSpaces | undefined): {
   readonly loading: boolean;
   readonly failed: boolean;
-  readonly known: boolean;
 } {
   return {
     loading: list === undefined || (list.status === "loading" && !list.fromCache),
     failed: list?.status === "error" && list.spaces.length === 0,
-    known: list?.status === "loaded" && !list.fromCache && list.error === null,
   };
 }
 

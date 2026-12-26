@@ -107,7 +107,7 @@ async function open(options: Options = {}) {
     spaces: spacesNow,
     spaceHomes: { [team]: teamDetails, [side]: fakeSpaceDetails(side, "Side project") },
     details: (docId) => ({
-      ...fakeDoc(docId, "My notes"),
+      ...(docsNow.find((doc) => doc.id === docId) ?? fakeDoc(docId, "Gone")),
       _tag: "DocDetails",
       ownerImage: null,
       entries: [],
@@ -223,7 +223,7 @@ describe("dragging in the sidebar", () => {
     dropOn(row(/^Q1 planning/));
     const dialog = await screen.findByRole("dialog", { name: "Move “My notes” to Q1 planning?" });
     expect(within(dialog).queryByRole("radiogroup")).toBeNull();
-    expect(within(dialog).getByRole("region").textContent).toContain("6 members of Q1 planning");
+    expect(await within(dialog).findByText(/^Only the 2 members of Q1 planning/)).toBeTruthy();
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(callsOf(zeke, "moveDocToSpace")).toEqual([]);
     expect(listed("Personal")[0]).toBe("My notes");
@@ -259,28 +259,169 @@ describe("dragging in the sidebar", () => {
     expect(listed("Hiring")).toEqual(["Revenue model"]);
   });
 
-  it("does not ask when only the person can open the doc before and after", async () => {
+  it("moves without asking once the server says only the person can open the doc", async () => {
     const { zeke } = await open();
     pickUp(row("Talk"));
     dropOn(row(/^Side project/));
-    // At once, before the server answers.
-    expect(listed("Personal")).not.toContain("Talk");
-    await act(async () => {});
+    await vi.waitFor(() =>
+      expect(callsOf(zeke, "openSpaceHome", "moveDocToSpace")).toEqual([
+        ["moveDocToSpace", "d-talk", side],
+        ["openSpaceHome", side],
+      ]),
+    );
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(callsOf(zeke, "moveDocToSpace")).toEqual([["moveDocToSpace", "d-talk", side]]);
     expect(listed("Personal")).not.toContain("Talk");
+    expect(status()).toBe("Moved Talk to Side project.");
   });
 
-  it("asks even then while the lists may be old", async () => {
-    const docs = engineDocs(docsNow, [fakeFolder(hiring, "Hiring", "a1")]);
-    const stale = { ...docs.workspace!, error: "Zeke could not load your docs." };
-    const { zeke } = await open({ docs: { ...docs, workspace: stale } });
-    pickUp(row("Talk"));
-    dropOn(row(/^Side project/));
-    expect(
-      await screen.findByRole("dialog", { name: "Move “Talk” to Side project?" }),
-    ).toBeTruthy();
-    expect(callsOf(zeke, "moveDocToSpace")).toEqual([]);
+  describe("where the list still has the person alone", () => {
+    const crowded = {
+      [team]: teamDetails,
+      [side]: fakeSpaceDetails(side, "Side project", { memberCount: 2, members }),
+    };
+
+    it("asks when the Space has others by now", async () => {
+      const { zeke } = await open({ spaceHomes: crowded });
+      pickUp(row("Talk"));
+      dropOn(row(/^Side project/));
+      const dialog = await screen.findByRole("dialog", { name: "Move “Talk” to Side project?" });
+      // How many as just read, not as the list still has it.
+      expect(await within(dialog).findByText(/^Only the 2 members of Side project/)).toBeTruthy();
+      expect(callsOf(zeke, "moveDocToSpace")).toEqual([]);
+    });
+
+    it("asks before taking a doc from the others in its Space", async () => {
+      const { user, zeke } = await open({ spaceHomes: crowded });
+      await user.click(row("Show the documents of Side project"));
+      pickUp(row("Draft"));
+      dropOn(row("My notes"), 0.9);
+      const dialog = await screen.findByRole("alertdialog");
+      expect(await within(dialog).findByText("Priya Raman")).toBeTruthy();
+      expect(callsOf(zeke, "makeDocPrivate")).toEqual([]);
+    });
+
+    it("asks when the doc was shared by itself meanwhile", async () => {
+      const { zeke } = await open({
+        details: (docId) => ({
+          ...fakeDoc(docId, "Talk", { hasPublicLink: true }),
+          _tag: "DocDetails",
+          ownerImage: null,
+          entries: [],
+          publicLink: {
+            url: "https://work.zeke.so/p/x",
+            enabledByUserId: "u-ada",
+            enabledByName: "Ada",
+            enabledAt: "2026-12-11T10:00:00.000Z",
+          },
+        }),
+      });
+      pickUp(row("Talk"));
+      dropOn(row(/^Side project/));
+      expect(await screen.findByRole("dialog")).toBeTruthy();
+      expect(callsOf(zeke, "moveDocToSpace")).toEqual([]);
+    });
+
+    it("moves nothing and says so when the Space cannot be read", async () => {
+      const homeErrors = { [side]: "Zeke could not load this Space." };
+      const { zeke } = await open({ homeErrors });
+      pickUp(row("Talk"));
+      dropOn(row(/^Side project/));
+      expect((await screen.findByRole("alert")).textContent).toBe(homeErrors[side]);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(callsOf(zeke, "moveDocToSpace")).toEqual([]);
+      expect(listed("Personal")).toContain("Talk");
+    });
+  });
+
+  it("keeps the question as it was agreed until the doc is in its spot", async () => {
+    const server = Promise.withResolvers<void>();
+    const { user, zeke } = await open({ arrangeWaitsFor: server.promise });
+    await user.click(row("Show the documents of Q1 planning"));
+    pickUp(row("My notes"));
+    dropOn(row("Review"), 0.9);
+    const dialog = await screen.findByRole("dialog", { name: "Move “My notes” to Q1 planning?" });
+    expect(await within(dialog).findByText(/Right now only you can open it\./)).toBeTruthy();
+    const words = dialog.textContent;
+    await user.click(within(dialog).getByRole("button", { name: "Move to Q1 planning" }));
+    // Moved already, and waiting for its spot.
+    expect(callsOf(zeke, "arrangeDoc")).toHaveLength(1);
+    expect(screen.getByRole("dialog").textContent).toBe(words);
+    await act(async () => server.resolve());
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(status()).toBe("Moved My notes to Q1 planning.");
+  });
+
+  it("keeps who loses the doc in the question until it is in Personal, in its spot", async () => {
+    const server = Promise.withResolvers<void>();
+    const { user, zeke } = await open({ arrangeWaitsFor: server.promise });
+    await user.click(row("Show the documents of Q1 planning"));
+    pickUp(row("Revenue model"));
+    dropOn(row("My notes"), 0.9);
+    const dialog = await screen.findByRole("alertdialog");
+    await within(dialog).findByText("Priya Raman");
+    const words = dialog.textContent;
+    await user.click(within(dialog).getByRole("button", { name: "Move to Personal" }));
+    expect(callsOf(zeke, "arrangeDoc")).toHaveLength(1);
+    expect(screen.getByRole("alertdialog").textContent).toBe(words);
+    await act(async () => server.resolve());
+    await vi.waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(status()).toBe("Moved Revenue model to Personal.");
+  });
+
+  it("shows a doc past N more once its question was agreed", async () => {
+    const many = ["a", "b", "c"].map((id, index) =>
+      fakeDoc(`d-${id}`, `Team ${id}`, inTeam(`a${index}`)),
+    );
+    const { user } = await open({ docs: engineDocs([...personalDocs, ...many]) });
+    await user.click(row("Show the documents of Q1 planning"));
+    pickUp(row("My notes"));
+    dropOn(row("Team c"), 0.9);
+    const dialog = await screen.findByRole("dialog");
+    await user.click(await within(dialog).findByRole("button", { name: "Move to Q1 planning" }));
+    await vi.waitFor(() => expect(listed("Q1 planning")).toContain("My notes"));
+    expect(listed("Q1 planning").some((name) => name?.endsWith("more"))).toBe(false);
+  });
+
+  it("forgets an open question when the workspace changes, and it does not come back", async () => {
+    const { zeke } = await open();
+    pickUp(row("My notes"));
+    dropOn(row(/^Q1 planning/));
+    await screen.findByRole("dialog");
+    const engine = workspacesAs();
+    const other = {
+      ...engine,
+      accounts: engine.accounts.map((account) => ({
+        ...account,
+        workspaces: [
+          ...account.workspaces,
+          { id: "w-other", name: "Other", role: "member" as const },
+        ],
+      })),
+    };
+    act(() =>
+      zeke.pushWorkspaces({
+        ...other,
+        selected: { accountId: adaAccount.id, workspaceId: "w-other" },
+      }),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    act(() => zeke.pushWorkspaces(other));
+    expect(row("My notes")).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("drops on the hairline between two rows where the line shows", async () => {
+    const { zeke } = await open();
+    pickUp(row("Checklist"));
+    over(row("My notes"), 0.9);
+    const list = within(docsNav()).getByRole("list", { name: "Personal" });
+    expect(over(list)).toEqual({ prevented: true, dropEffect: "move" });
+    expect(lines()).toHaveLength(1);
+    dragEvent("drop", list, 0.5);
+    await act(async () => {});
+    expect(callsOf(zeke, "arrangeDoc")).toEqual([
+      ["arrangeDoc", "d-list", { kind: "doc", id: "d-notes" }],
+    ]);
   });
 
   it("greys a place that takes nothing, says why, and moves nothing there", async () => {

@@ -18,7 +18,8 @@ import { memberCountLabel } from "../lib/spaces.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import { type SpaceMember, useSpaceMembers } from "../lib/useSpaceMembers.ts";
 import { cn } from "../lib/utils.ts";
-import { ConfirmDialog } from "./confirm-dialog.tsx";
+import { useArrangingState } from "./arranging-context.ts";
+import { type Confirmation, ConfirmDialog } from "./confirm-dialog.tsx";
 import { SpaceIcon } from "./doc-kind-mark.tsx";
 import { docDetailsVersion, useDocDetails } from "./doc-share-menu.tsx";
 import { Notice } from "./notice.tsx";
@@ -150,7 +151,6 @@ function MoveForm({
     )?.id ?? null,
   );
   const chosen = targets.find((space) => space.id === chosenId) ?? null;
-  const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const labelId = useId();
   const sourceId = doc.spaceId ?? null;
@@ -186,24 +186,42 @@ function MoveForm({
             (member) => member.name,
           ),
   );
-  const known = (sourceId === null ? intoSpace : betweenSpaces).status === "known";
-  const title = docTitleOf(doc.title);
+  const live = {
+    title: docTitleOf(doc.title),
+    // As just read, once it is: the list may still have an older count.
+    chosen:
+      chosen === null
+        ? null
+        : { name: chosen.name, memberCount: targetMembers?.length ?? chosen.memberCount },
+    known: (sourceId === null ? intoSpace : betweenSpaces).status === "known",
+    fromSpace: sourceId === null ? null : (source?.name ?? ""),
+    shared: details !== null && (details.entries.length > 0 || details.hasPublicLink),
+    intoSpace,
+    betweenSpaces,
+  };
+  // The doc is in its new home before its spot there is: the question stays as it was agreed.
+  const [agreed, setAgreed] = useState<typeof live | null>(null);
+  const shown = agreed ?? live;
+  const { title, known } = shown;
+  const arranging = useArrangingState();
 
   const move = async () => {
-    if (chosen === null || pending || !known) {
+    if (chosen === null || agreed !== null || !known) {
       return;
     }
-    setPending(true);
+    setAgreed(live);
     setFailure(null);
-    const error = await docs.moveDocHome(
-      doc.id,
-      { kind: "space", spaceId: chosen.id, folderId: dropped?.folderId ?? null },
-      dropped?.after ?? null,
-    );
-    setPending(false);
+    const to = {
+      kind: "space",
+      spaceId: chosen.id,
+      folderId: dropped?.folderId ?? null,
+    } as const;
+    const error = await docs.moveDocHome(doc.id, to, dropped?.after ?? null);
     if (error === null) {
+      arranging?.moved(doc.id, to);
       onDone();
     } else {
+      setAgreed(null);
       setFailure(error);
     }
   };
@@ -213,10 +231,10 @@ function MoveForm({
       <DialogHeader className="gap-1 px-6 pt-5 pb-3">
         <DialogTitle>
           {dropped !== undefined
-            ? `Move “${title}” to ${chosen?.name ?? "this Space"}?`
-            : sourceId === null
+            ? `Move “${title}” to ${shown.chosen?.name ?? "this Space"}?`
+            : shown.fromSpace === null
               ? `Move “${title}” to a Space`
-              : `Move “${title}” to ${chosen === null ? "another Space" : chosen.name}`}
+              : `Move “${title}” to ${shown.chosen?.name ?? "another Space"}`}
         </DialogTitle>
         <DialogDescription id={labelId} className={dropped === undefined ? "text-sm" : "sr-only"}>
           {dropped === undefined
@@ -257,7 +275,7 @@ function MoveForm({
           ))}
         </RadioGroup>
       )}
-      {chosen === null ? (
+      {shown.chosen === null ? (
         dropped === undefined ? null : (
           <p className="px-6 text-sm text-foreground/85">This Space is not available any more.</p>
         )
@@ -270,14 +288,14 @@ function MoveForm({
             <h3 className="text-sm font-semibold text-foreground">
               Who can open it after the move
             </h3>
-            {sourceId === null ? (
-              <IntoSpaceBox
-                target={chosen}
-                shared={details !== null && (details.entries.length > 0 || details.hasPublicLink)}
-                losses={intoSpace}
-              />
+            {shown.fromSpace === null ? (
+              <IntoSpaceBox target={shown.chosen} shared={shown.shared} losses={shown.intoSpace} />
             ) : (
-              <BetweenSpacesBox source={source?.name ?? ""} target={chosen} lost={betweenSpaces} />
+              <BetweenSpacesBox
+                source={shown.fromSpace}
+                target={shown.chosen}
+                lost={shown.betweenSpaces}
+              />
             )}
           </section>
         </div>
@@ -287,8 +305,11 @@ function MoveForm({
       </div>
       <DialogFooter className="px-6 pt-3 pb-5">
         <DialogClose render={<Button variant="outline" type="button" />}>Cancel</DialogClose>
-        <Button disabled={chosen === null || pending || !known} onClick={() => void move()}>
-          {chosen === null ? "Move" : `Move to ${chosen.name}`}
+        <Button
+          disabled={shown.chosen === null || agreed !== null || !known}
+          onClick={() => void move()}
+        >
+          {shown.chosen === null ? "Move" : `Move to ${shown.chosen.name}`}
         </Button>
       </DialogFooter>
     </DialogContent>
@@ -331,7 +352,12 @@ function IntoSpaceBox({
     );
   }
   if (!shared) {
-    return <p className={boxText}>{opening}</p>;
+    return (
+      <p className={boxText}>
+        {opening}
+        {target.memberCount === 1 ? null : " Right now only you can open it."}
+      </p>
+    );
   }
   if (losses.value.length === 0) {
     return (
@@ -473,30 +499,30 @@ function MakePrivateDialog({
     () =>
       doc === null || members === undefined ? [] : lossesOfMakingPrivate(members, doc.ownerId),
   );
-  return (
-    <ConfirmDialog
-      confirmation={
-        doc === null
-          ? null
-          : {
-              title: `Move “${docTitleOf(doc.title)}” to Personal?`,
-              description: `You made this doc. It moves out of ${
-                space?.name ?? "its Space"
-              } into Personal, and only you will be able to open it.`,
-              body: <PrivateLosses lost={lost} />,
-              confirmLabel: "Move to Personal",
-              disabled: lost.status !== "known",
-              onConfirm: () =>
-                docs.moveDocHome(
-                  doc.id,
-                  { kind: "personal", folderId: spot.folderId ?? null },
-                  spot.after ?? null,
-                ),
-            }
-      }
-      onClose={onClose}
-    />
-  );
+  const arranging = useArrangingState();
+  // As in `MoveForm`: once agreed, the question stays as it was until the move is done.
+  const [agreed, setAgreed] = useState<Confirmation | null>(null);
+  const live: Confirmation | null =
+    doc === null
+      ? null
+      : {
+          title: `Move “${docTitleOf(doc.title)}” to Personal?`,
+          description: `You made this doc. It moves out of ${
+            space?.name ?? "its Space"
+          } into Personal, and only you will be able to open it.`,
+          body: <PrivateLosses lost={lost} />,
+          confirmLabel: "Move to Personal",
+          disabled: lost.status !== "known",
+          onConfirm: async () => {
+            const to = { kind: "personal", folderId: spot.folderId ?? null } as const;
+            setAgreed(live);
+            const error = await docs.moveDocHome(doc.id, to, spot.after ?? null);
+            setAgreed(null);
+            if (error === null) arranging?.moved(doc.id, to);
+            return error;
+          },
+        };
+  return <ConfirmDialog confirmation={live === null ? null : (agreed ?? live)} onClose={onClose} />;
 }
 
 function PrivateLosses({ lost: losses }: { lost: Losses<ReadonlyArray<SpaceMember>> }) {

@@ -1,7 +1,6 @@
 import type { LiveViewEncoded } from "@zeke/shared";
 import { FolderIcon } from "lucide-react";
 import {
-  createContext,
   type DragEvent,
   type KeyboardEvent,
   type ReactNode,
@@ -14,8 +13,14 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { docOf, type DocPlace, placeOfItem, sameHome } from "../lib/arrangedPlaces.ts";
-import { docKindOf, docsListViewOf, spacesListViewOf } from "../lib/spaces.ts";
+import {
+  docOf,
+  type DocPlace,
+  placeName,
+  type PlacedRef,
+  placeOfItem,
+} from "../lib/arrangedPlaces.ts";
+import { docKindOf } from "../lib/spaces.ts";
 import {
   canArrange,
   canDrag,
@@ -28,17 +33,25 @@ import {
   type DropSpot,
   movedSentence,
   rowsBeside,
+  landingOnRow,
   type RowZone,
-  rowZone,
   sameSpot,
-  spotOnRow,
+  spotBelow,
   stepSpot,
-  takesIn,
 } from "../lib/dropRules.ts";
+import { onlyYouAcross } from "../lib/onlyYouAcross.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import { liveOf } from "../lib/useLive.ts";
 import { cn } from "../lib/utils.ts";
-import type { AccountWorkspace } from "../lib/workspaces.ts";
+import { type AccountWorkspace, entryKey } from "../lib/workspaces.ts";
+import {
+  ArrangingContext,
+  type ArrangingState,
+  DropListContext,
+  makeOverStore,
+  type OverStore,
+  useArrangingState,
+} from "./arranging-context.ts";
 import { KindIcon, SpaceIcon } from "./doc-kind-mark.tsx";
 import { DocPlaceDialogs, type DocPlaceRequest } from "./doc-place-dialogs.tsx";
 import { DropdownMenuItem, DropdownMenuShortcut } from "./ui/dropdown-menu.tsx";
@@ -65,52 +78,6 @@ const placeDragType = "application/x-zeke-place";
 /** How long a closed folder or Space is held over before it opens. */
 export const openOnHoldMillis = 600;
 
-interface Over {
-  /** The target under the pointer, by its own id. */
-  readonly target: string;
-  readonly zone: RowZone;
-  readonly spot: DropSpot;
-}
-
-/**
- * The target under the pointer, apart from React's state: it changes with
- * every row passed, and only the rows it leaves and enters draw again.
- */
-function makeOverStore() {
-  let over: Over | null = null;
-  const listeners = new Set<() => void>();
-  return {
-    get: () => over,
-    set: (next: Over | null) => {
-      if (next === over) return;
-      over = next;
-      for (const listener of listeners) listener();
-    },
-    subscribe: (listener: () => void) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-  };
-}
-type OverStore = ReturnType<typeof makeOverStore>;
-
-interface ArrangingState {
-  readonly context: DropContext;
-  readonly dragged: Dragged | null;
-  readonly over: OverStore;
-  /** What was moved last, for a list that folds its end behind "N more" to show it. */
-  readonly lastMoved: { readonly item: Dragged; readonly to: DocPlace | null } | null;
-  readonly start: (event: DragEvent<HTMLElement>, dragged: Dragged) => void;
-  readonly hover: (event: DragEvent<HTMLElement>, over: Over) => void;
-  readonly step: (dragged: Dragged, step: -1 | 1) => void;
-  readonly move: (dragged: Dragged, spot: DropSpot) => void;
-}
-
-const ArrangingContext = createContext<ArrangingState | null>(null);
-
-/** What the rows read; `null` where nothing is arranged (a page shown on its own). */
-export const useArrangingState = () => use(ArrangingContext);
-
 /** Why nothing can be moved now, or `null`: the connection is gone, or the lists are not the server's yet. */
 function blockedReason(
   docs: DocsController,
@@ -126,6 +93,17 @@ function blockedReason(
   }
   return null;
 }
+
+/** The question a doc's move into `to` asks, with the menus' own dialogs. */
+const askAbout = (docId: string, to: DocPlace, after: PlacedRef | null): DocPlaceRequest =>
+  to.kind === "personal"
+    ? { kind: "make-private", docId, folderId: to.folderId, after }
+    : {
+        kind: "move-to-space",
+        docId,
+        spaceId: to.spaceId,
+        dropped: { folderId: to.folderId, after },
+      };
 
 /** An empty picture, so the system draws nothing by the pointer beside the label. */
 const emptyPicture =
@@ -152,16 +130,22 @@ export function ArrangingProvider({
     image.src = emptyPicture;
     return image;
   });
+  const key = entry === undefined ? null : entryKey(entry);
+  const [shownKey, setShownKey] = useState(key);
+  // Another workspace: an open question or a drag was about the last one.
+  if (shownKey !== key) {
+    setShownKey(key);
+    setDragged(null);
+    setLastMoved(null);
+    setAsking(null);
+    setAnnouncement("");
+  }
   const label = useRef<HTMLDivElement>(null);
   const refocus = useRef<HTMLElement | null>(null);
   const { lists } = docs;
   const context: DropContext = {
     lists,
     blocked: blockedReason(docs, live, entry),
-    known:
-      docsListViewOf(docs.workspace).known &&
-      spacesListViewOf(docs.spaces.workspace).known &&
-      (entry === undefined || liveOf(live, entry)?.connection !== "connecting"),
   };
 
   // Moving a row's element drops the focus inside it: the draw after a move
@@ -184,29 +168,49 @@ export function ArrangingProvider({
     const to = spot.kind === "after-space" ? null : spot.place;
     const after = spot.kind === "after" ? spot.after : null;
     if (answer.kind === "asks") {
-      setAsking(
-        answer.to.kind === "personal"
-          ? { kind: "make-private", docId: item.id, folderId: answer.to.folderId, after }
-          : {
-              kind: "move-to-space",
-              docId: item.id,
-              spaceId: answer.to.spaceId,
-              dropped: { folderId: answer.to.folderId, after },
-            },
-      );
+      setAsking(askAbout(item.id, answer.to, after));
+      return;
+    }
+    if (answer.kind === "checks") {
+      void checkThenMove(item.id, answer.to, after);
       return;
     }
     setLastMoved({ item, to });
     setAnnouncement(movedSentence(lists, item, spot));
-    const from = item.kind === "space" ? null : placeOfItem(lists, item);
-    if (to !== null && from !== null && !sameHome(from, to)) {
-      void docs.moveDocHome(item.id, to, after, { atOnce: true }).then((error) => {
-        if (error !== null) docs.showNotice(error);
-      });
-    } else {
-      void docs.arrange(item, spot);
-    }
+    void docs.arrange(item, spot);
   };
+
+  /** Moves a doc into another home if the server agrees only the person can open it, else asks. */
+  const checkThenMove = async (docId: string, to: DocPlace, after: PlacedRef | null) => {
+    const from = placeOfItem(lists, { kind: "doc", id: docId });
+    if (entry === undefined || from === null) return;
+    const answer = await onlyYouAcross(entry, docId, from, to);
+    const { docs: docsNow, key: keyNow, moved: tell } = latest.current;
+    // Another workspace is on screen: nothing moves behind the person's back.
+    if (keyNow !== key) return;
+    if (answer.kind === "failed") {
+      docsNow.showNotice(answer.error);
+      return;
+    }
+    if (answer.kind === "others") {
+      setAsking(askAbout(docId, to, after));
+      return;
+    }
+    tell(docId, to);
+    const error = await docsNow.moveDocHome(docId, to, after, { atOnce: true });
+    if (error !== null) latest.current.docs.showNotice(error);
+  };
+
+  /** A doc is in its new home: said, and shown past "N more". */
+  const moved = (docId: string, to: DocPlace) => {
+    const item = { kind: "doc", id: docId } as const;
+    setLastMoved({ item, to });
+    setAnnouncement(`Moved ${draggedName(lists, item) ?? "It"} to ${placeName(lists, to)}.`);
+  };
+  const latest = useRef({ docs, key, moved });
+  useLayoutEffect(() => {
+    latest.current = { docs, key, moved };
+  });
 
   const step = (item: Dragged, by: -1 | 1) => {
     if (context.blocked !== null) {
@@ -249,9 +253,15 @@ export function ArrangingProvider({
       }
     };
     const onDragOver = (event: globalThis.DragEvent) => {
-      // The hairline between two rows keeps the row it was on.
       const inList = event.target instanceof Element && event.target.matches("[data-drop-list]");
-      if (!inList) over.set(null);
+      const kept = over.get();
+      if (!inList || kept === null) {
+        over.set(null);
+        return;
+      }
+      // The hairline between two rows is the row's it was on: it takes the drop too.
+      event.preventDefault();
+      if (event.dataTransfer !== null) event.dataTransfer.dropEffect = kept.takes ? "move" : "none";
     };
     // There is no `relatedTarget` as the pointer leaves the window, and as Escape cancels.
     const onDragLeave = (event: globalThis.DragEvent) => {
@@ -300,13 +310,16 @@ export function ArrangingProvider({
     hover: (event, next) => {
       if (dragged === null) return;
       event.preventDefault();
-      const answer = dropOn(context, dragged, next.spot);
-      event.dataTransfer.dropEffect = answer.kind === "refused" ? "none" : "move";
+      const takes = dropOn(context, dragged, next.spot).kind !== "refused";
+      event.dataTransfer.dropEffect = takes ? "move" : "none";
       const now = over.get();
-      if (now?.target !== next.target || !sameSpot(now.spot, next.spot)) over.set(next);
+      if (now?.target !== next.target || now.takes !== takes || !sameSpot(now.spot, next.spot)) {
+        over.set({ ...next, takes });
+      }
     },
     step,
     move,
+    moved,
   };
 
   return (
@@ -420,6 +433,7 @@ export function useDropTarget(
 ) {
   const state = useArrangingState();
   const target = useId();
+  const list = use(DropListContext);
   const store = state?.over;
   const over = useSyncExternalStore(store?.subscribe ?? neverChanges, () => {
     const now = store?.get() ?? null;
@@ -447,6 +461,8 @@ export function useDropTarget(
   }, [opens]);
   return {
     mark,
+    /** The folder's own place when the line is inside the open folder whose row this is. */
+    inFolder: over?.spot.kind === "after" && over.spot.place.folderId !== null,
     /** For the target's element. */
     drop: {
       onDragOver: (event: DragEvent<HTMLElement>) => {
@@ -455,7 +471,7 @@ export function useDropTarget(
         const found = find(state.dragged, height === 0 ? 0 : (event.clientY - top) / height);
         if (found === null) return;
         event.stopPropagation();
-        state.hover(event, { target, ...found });
+        state.hover(event, { target, list, ...found });
       },
     },
   };
@@ -466,26 +482,70 @@ export function useDropRow(
   row: DropRow | null,
   options?: { closed?: boolean; onOpen?: () => void },
 ) {
-  return useDropTarget((dragged, ratio) => {
-    if (row === null || dragged.kind === "space") return null;
-    const zone = rowZone(ratio, takesIn(row, dragged));
-    return { spot: spotOnRow(row, zone), zone };
-  }, options);
+  return useDropTarget(
+    (dragged, ratio) => (row === null ? null : landingOnRow(row, dragged, ratio)),
+    options,
+  );
 }
 
-/** Whether a drop into `place` would be refused, while something is dragged: its row is grey (board 7). */
+/**
+ * Whether the drop lands below the open folder `row`, whichever of its rows
+ * the pointer is over: the last of them draws the line.
+ */
+export function useLandsBelow(row: DropRow | null): boolean {
+  const store = useArrangingState()?.over;
+  const list = use(DropListContext);
+  return useSyncExternalStore(store?.subscribe ?? neverChanges, () => {
+    const now = store?.get() ?? null;
+    return (
+      row !== null &&
+      now?.zone === "below" &&
+      now.takes &&
+      now.list === list &&
+      sameSpot(now.spot, spotBelow(row))
+    );
+  });
+}
+
+/**
+ * The end of a list whose last row is in the open folder `row`: a strip over
+ * the foot of that row, for a doc to land below the folder. Between two rows
+ * the next one's upper half does it.
+ */
+export function BelowFolderTarget({ row }: { row: DropRow }) {
+  const dragged = useArrangingState()?.dragged ?? null;
+  const { drop } = useDropTarget((each) =>
+    each.kind === "doc" ? { spot: spotBelow(row), zone: "below" } : null,
+  );
+  return dragged?.kind === "doc" ? (
+    <span
+      {...drop}
+      aria-hidden="true"
+      data-below-folder=""
+      className="absolute inset-x-0 bottom-0 z-10 h-2.5"
+    />
+  ) : null;
+}
+
+/**
+ * Whether a drop into `place` would be refused, while something is dragged:
+ * its row is grey (board 7). A folder goes beside another, not into it, so
+ * only a doc greys one.
+ */
 export function useRefuses(place: DocPlace) {
   const state = useArrangingState();
   return (
     state !== null &&
     state.dragged !== null &&
     state.dragged.kind !== "space" &&
+    (place.folderId === null || state.dragged.kind === "doc") &&
     dropOn(state.context, state.dragged, { kind: "into", place }).kind === "refused"
   );
 }
 
 /** The line where a drop lands (board 6), at a row's edge; `inset` is where the row's text starts. */
 export function DropLine({ mark, inset = "left-0" }: { mark: DropMark | null; inset?: string }) {
+  // "below" is drawn by the last row of the folder ({@link useLandsBelow}).
   if (mark !== "before" && mark !== "after") return null;
   return (
     <span

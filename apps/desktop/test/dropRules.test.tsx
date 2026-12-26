@@ -19,6 +19,7 @@ import {
   type DropSpot,
   movedSentence,
   rowZone,
+  landingOnRow,
   spotOnRow,
   stepSpot,
   takesIn,
@@ -103,7 +104,7 @@ const lists: PlaceLists = {
   ],
 };
 const all = (docs: PlaceLists["docs"]) => docs;
-const context: DropContext = { lists, blocked: null, known: true };
+const context: DropContext = { lists, blocked: null };
 const kindOf = (dragged: Dragged, spot: DropSpot) => dropOn(context, dragged, spot).kind;
 const reasonOf = (dragged: Dragged, spot: DropSpot) => {
   const verdict = dropOn(context, dragged, spot);
@@ -130,14 +131,15 @@ const homes: ReadonlyArray<readonly [string, DocPlace]> = [
 
 describe("dropping a doc on a place", () => {
   it.each([
-    // Personal's own: free inside it and into a Space nobody else is in.
-    ["notes", ["stays", "goes", "goes", "asks", "asks", "refused", "refused"]],
+    // Personal's own: free inside it; the server is asked first about a Space the lists have
+    // nobody else in.
+    ["notes", ["stays", "goes", "checks", "asks", "asks", "refused", "refused"]],
     // Shared one by one, or by its link: its sharing ends in any Space, so it always asks.
     ["shared", ["stays", "goes", "asks", "asks", "asks", "refused", "refused"]],
     ["linked", ["stays", "goes", "asks", "asks", "asks", "refused", "refused"]],
-    ["plan", ["goes", "stays", "goes", "asks", "asks", "refused", "refused"]],
+    ["plan", ["goes", "stays", "checks", "asks", "asks", "refused", "refused"]],
     // Alone in its Space.
-    ["draft", ["goes", "goes", "stays", "asks", "asks", "refused", "refused"]],
+    ["draft", ["checks", "checks", "stays", "asks", "asks", "refused", "refused"]],
     // Their own, among others: leaving takes it from them.
     ["mine", ["asks", "asks", "asks", "stays", "goes", "refused", "refused"]],
     // Someone else's: only inside its Space.
@@ -152,14 +154,6 @@ describe("dropping a doc on a place", () => {
     expect(homes.map(([name, place]) => [name, kindOf(doc(id), into(place))])).toEqual(
       homes.map(([name], index) => [name, expected[index]]),
     );
-  });
-
-  it("asks about every other home while the lists may be old", () => {
-    const old: DropContext = { ...context, known: false };
-    expect(dropOn(old, doc("notes"), into(space("side"))).kind).toBe("asks");
-    expect(dropOn(old, doc("draft"), into(personal())).kind).toBe("asks");
-    // Inside its own home nobody's access changes, whatever the lists miss.
-    expect(dropOn(old, doc("notes"), into(personal("hiring"))).kind).toBe("goes");
   });
 
   it("asks about the place it was dropped on, its folder too", () => {
@@ -215,7 +209,7 @@ describe("dropping a folder or a Space", () => {
     expect(kindOf(folder("meetings"), after(space("team"), null))).toBe("goes");
     const two = { ...lists, folders: [...lists.folders, fakeFolder("taxes", "Taxes", "a5")] };
     expect(
-      dropOn({ lists: two, blocked: null, known: true }, folder("taxes"), into(personal("hiring"))),
+      dropOn({ lists: two, blocked: null }, folder("taxes"), into(personal("hiring"))),
     ).toEqual({ kind: "refused", reason: dropSentences.folderInFolder });
   });
 
@@ -247,7 +241,7 @@ describe("what can be picked up", () => {
   });
 
   it("is nothing while offline, and nothing from a server from before the order", () => {
-    const offline = { lists, blocked: dropSentences.offline, known: true };
+    const offline = { lists, blocked: dropSentences.offline };
     expect(canDrag(offline, doc("notes"))).toBe(false);
     expect(dropOn(offline, doc("notes"), into(personal("hiring")))).toEqual({
       kind: "refused",
@@ -255,7 +249,6 @@ describe("what can be picked up", () => {
     });
     const older: DropContext = {
       blocked: null,
-      known: true,
       lists: {
         docs: [fakeDoc("notes", "My notes")],
         folders: [fakeFolder("hiring", "Hiring")],
@@ -296,6 +289,46 @@ describe("where on a row a drop lands", () => {
     expect(spotOnRow(hiring, "on")).toEqual(into(personal("hiring")));
     expect(spotOnRow(hiring, "after")).toEqual(after(personal(), folder("hiring")));
     expect(spotOnRow({ ...hiring, open: true }, "after")).toEqual(after(personal("hiring"), null));
+  });
+});
+
+describe("around an open folder", () => {
+  const hiring = { place: personal(), item: folder("hiring"), previous: doc("notes"), open: true };
+  const inside = {
+    place: personal("hiring"),
+    item: doc("plan"),
+    previous: null,
+    folder: hiring,
+  };
+  const below = { spot: after(personal(), folder("hiring")), zone: "below" };
+
+  it("puts another folder above it, or below everything in it", () => {
+    expect(landingOnRow(hiring, folder("taxes"), 0.4)).toEqual({
+      spot: after(personal(), doc("notes")),
+      zone: "before",
+    });
+    expect(landingOnRow(hiring, folder("taxes"), 0.6)).toEqual(below);
+    // Over a doc in it, whichever half.
+    expect([0.1, 0.9].map((ratio) => landingOnRow(inside, folder("taxes"), ratio))).toEqual([
+      below,
+      below,
+    ]);
+    expect(landingOnRow({ ...hiring, open: false }, folder("taxes"), 0.6)).toEqual({
+      spot: after(personal(), folder("hiring")),
+      zone: "after",
+    });
+  });
+
+  it("puts a doc first inside it at its row's foot, and beside the docs in it", () => {
+    expect(landingOnRow(hiring, doc("talk"), 0.9)).toEqual({
+      spot: after(personal("hiring"), null),
+      zone: "after",
+    });
+    expect(landingOnRow(inside, doc("talk"), 0.9)).toEqual({
+      spot: after(personal("hiring"), doc("plan")),
+      zone: "after",
+    });
+    expect(landingOnRow(hiring, { kind: "space", id: "side" }, 0.9)).toBeNull();
   });
 });
 

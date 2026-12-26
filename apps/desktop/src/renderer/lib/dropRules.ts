@@ -26,7 +26,7 @@ import {
  *
  * - A doc goes anywhere in its own home (Personal, or a Space the person
  *   can edit) at once. Into another home only its owner takes it, only
- *   where they can edit, and it asks first when anyone else can open the
+ *   where they can edit, and it asks first unless nobody else can open the
  *   doc before or after ({@link DropVerdict}).
  * - A folder moves among the items at the top of its own home.
  * - A Space moves in the person's own list, below Personal.
@@ -51,18 +51,18 @@ export type DropVerdict =
   | { readonly kind: "stays" }
   /** It goes there at once. */
   | { readonly kind: "goes" }
+  /**
+   * Into another home, and as far as the lists know only the person can open
+   * the doc before and after: the server says so first (`onlyYouAcross.ts`),
+   * else it asks.
+   */
+  | { readonly kind: "checks"; readonly to: DocPlace }
   /** Who can open the doc changes: ask before moving it to this Space, or to Personal. */
   | { readonly kind: "asks"; readonly to: DocPlace };
 
 /** The lists, and why nothing can be arranged now, or `null`. */
 export interface DropContext {
   readonly lists: PlaceLists;
-  /**
-   * Whether both lists are what the server has now (`docsListViewOf`). Who
-   * shares a doc or is in a Space may have changed otherwise, so nothing
-   * then goes to another home without asking.
-   */
-  readonly known: boolean;
   readonly blocked: string | null;
 }
 
@@ -89,7 +89,7 @@ export function whyNotInto(lists: PlaceLists, place: DocPlace): string | null {
     : `You can only ${space.role === "comment" ? "comment in" : "view"} ${space.name}.`;
 }
 
-/** Whether the person is alone in the place's home: whatever is there, only they can open. */
+/** Whether the lists have the person alone in the place's home. */
 const isAloneIn = (lists: PlaceLists, place: DocPlace) =>
   place.kind === "personal" || (spaceOf(lists, place.spaceId)?.memberCount ?? 2) <= 1;
 
@@ -111,7 +111,7 @@ export function canDrag({ lists, blocked }: DropContext, dragged: Dragged): bool
 }
 
 export function dropOn(context: DropContext, dragged: Dragged, spot: DropSpot): DropVerdict {
-  const { lists, blocked, known } = context;
+  const { lists, blocked } = context;
   if (blocked !== null) return refused(blocked);
   if (dragged.kind === "space") {
     if (spot.kind !== "after-space") return { kind: "stays" };
@@ -152,8 +152,8 @@ export function dropOn(context: DropContext, dragged: Dragged, spot: DropSpot): 
     return refused(`Only ${doc.ownerName} can move this out of ${homeName(lists, from)}.`);
   }
   if (whyNot !== null) return refused(whyNot);
-  return known && !isSharedByYou(doc) && isAloneIn(lists, from) && isAloneIn(lists, place)
-    ? { kind: "goes" }
+  return !isSharedByYou(doc) && isAloneIn(lists, from) && isAloneIn(lists, place)
+    ? { kind: "checks", to: place }
     : { kind: "asks", to: place };
 }
 
@@ -164,14 +164,17 @@ const verdictOf = (plan: ReturnType<typeof planMove>): DropVerdict =>
       ? { kind: "stays" }
       : { kind: "goes" };
 
-/** The part of a row the pointer is over: its upper or lower edge, or the row itself. */
-export type RowZone = "before" | "on" | "after";
+/**
+ * Where a drop shows: at the row's upper or lower edge, on the row itself,
+ * or below the open folder the row is in or is.
+ */
+export type RowZone = "before" | "on" | "after" | "below";
 
 /**
  * The zone at `ratio` of a row's height, from 0 at its top. A row that takes
  * things in keeps its middle half for that; any other is split in two.
  */
-export const rowZone = (ratio: number, takesIn: boolean): RowZone =>
+export const rowZone = (ratio: number, takesIn: boolean): Exclude<RowZone, "below"> =>
   takesIn
     ? ratio < 0.25
       ? "before"
@@ -190,6 +193,8 @@ export interface DropRow {
   readonly previous: PlacedRef | null;
   /** A folder that shows its docs under its row. */
   readonly open?: boolean;
+  /** The row of the folder it is in; none at the top. */
+  readonly folder?: DropRow;
 }
 
 /** Whether the row takes `dragged` in: a folder takes docs. */
@@ -197,7 +202,7 @@ export const takesIn = (row: DropRow, dragged: Dragged) =>
   row.item.kind === "folder" && dragged.kind === "doc";
 
 /** Where a drop on `zone` of the row lands. */
-export function spotOnRow(row: DropRow, zone: RowZone): DropSpot {
+export function spotOnRow(row: DropRow, zone: Exclude<RowZone, "below">): DropSpot {
   const inside: DocPlace = { ...row.place, folderId: row.item.id };
   if (zone === "on") return { kind: "into", place: inside };
   if (zone === "before") return { kind: "after", place: row.place, after: row.previous };
@@ -205,6 +210,32 @@ export function spotOnRow(row: DropRow, zone: RowZone): DropSpot {
   return row.open === true
     ? { kind: "after", place: inside, after: null }
     : { kind: "after", place: row.place, after: row.item };
+}
+
+/** Right after the folder whose row it is, below everything in it. */
+export const spotBelow = (row: DropRow): DropSpot => ({
+  kind: "after",
+  place: row.place,
+  after: row.item,
+});
+
+/**
+ * Where `dragged` lands at `ratio` of the row's height, or `null` for a row
+ * that has nothing to say of it. An open folder and the docs in it are one
+ * thing to another folder: it goes above the folder's row, or below them all.
+ */
+export function landingOnRow(
+  row: DropRow,
+  dragged: Dragged,
+  ratio: number,
+): { readonly spot: DropSpot; readonly zone: RowZone } | null {
+  if (dragged.kind === "space") return null;
+  if (dragged.kind === "folder") {
+    const folder = row.folder ?? (row.open === true && ratio >= 0.5 ? row : undefined);
+    if (folder !== undefined) return { spot: spotBelow(folder), zone: "below" };
+  }
+  const zone = rowZone(ratio, takesIn(row, dragged));
+  return { spot: spotOnRow(row, zone), zone };
 }
 
 export const sameSpot = (a: DropSpot | null, b: DropSpot | null): boolean => {

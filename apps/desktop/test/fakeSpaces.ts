@@ -24,6 +24,8 @@ export interface FakeSpacesOptions {
   readonly spaces?: SpacesViewEncoded;
   /** Each Space's details as the server has them; a Space not here stays loading. */
   readonly spaceHomes?: Readonly<Record<string, SpaceDetailsEncoded>>;
+  /** Why a Space's home cannot be read now, by the Space's id: it opens with this error. */
+  readonly homeErrors?: Readonly<Record<string, string>>;
   /** What `createSpace` answers instead of making one. */
   readonly createSpaceAnswer?: Awaited<ReturnType<SpacesZekeApi["createSpace"]>>;
   /** What every Space action (update, delete, members, leave, arranging, folders) answers instead of doing it. */
@@ -121,13 +123,19 @@ export function fakeSpacesApi(options: FakeSpacesOptions) {
   const showHome = (spaceId: string) =>
     change((workspace) => {
       const held = homes.get(spaceId);
+      const error = options.homeErrors?.[spaceId] ?? null;
       const home = {
         spaceId,
         details: held ?? null,
-        status: held === undefined ? ("loading" as const) : ("loaded" as const),
+        status:
+          error !== null
+            ? ("error" as const)
+            : held === undefined
+              ? ("loading" as const)
+              : ("loaded" as const),
         fromCache: false,
         reloading: false,
-        error: null,
+        error,
         gone: false,
       };
       return {
