@@ -483,7 +483,15 @@ describe("several at once on one whiteboard", () => {
         // Naming the latest version is no way around having read it.
         const gone = refusalOf(yield* agent.patch([{ op: "delete", items: ["b"] }]));
         assert.include(gone.message, "b was deleted since you read it");
-        // It has been told what the sticky says now, so asking again is meant.
+        // The refusal shows what the sticky says now, which is not reading it: several calls go out
+        // at once, so the next one may have been written before that answer came.
+        for (const base of [1, undefined]) {
+          const again = refusalOf(yield* agent.patch(over, base));
+          assert.strictEqual(again.error, "version_conflict");
+          assert.strictEqual(again.message, refused.message);
+        }
+        assert.strictEqual((yield* desk.board()).byId.get("a")!["text"], "The person's own words");
+        yield* agent.ask({ operation: "read", itemIds: ["a"] });
         assert.isTrue((yield* agent.patch(over, 1)).ok);
         assert.strictEqual((yield* desk.board()).byId.get("a")!["text"], "Mine");
         // Its own change is not news to it.
@@ -512,13 +520,45 @@ describe("several at once on one whiteboard", () => {
         assert.strictEqual(refused.error, "version_conflict");
         assert.include(refused.message, 'the title changed since you read it. Now: "Mine"');
         assert.strictEqual((yield* desk.board()).byId.get("a")!["text"], "Slow setup");
-        // Told the name, it may still choose another, and what it chose is no news to it.
+        // Told the name is not having read it; once it has, what it chose is no news to it.
+        const again = refusalOf(yield* patch({ op: "set_title", title: "Theirs" }));
+        assert.strictEqual(again.error, "version_conflict");
+        yield* agent.read();
         assert.isTrue((yield* patch({ op: "set_title", title: "Theirs" })).ok);
         assert.isTrue((yield* patch({ op: "set_title", title: "Theirs 2" })).ok);
         yield* agent.finish();
         assert.isTrue((yield* settle(desk, agent.runId, "discard")).ok);
         const file = yield* desk.store.getLibraryFile(scopeA, fileId);
         assert.strictEqual(file!.displayName, "Mine.board.json");
+      }),
+    ),
+  );
+
+  it.effect("does not count a name the person gave as seen when the agent changed an item", () =>
+    atDesk(start, (desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        const { fileId } = desk;
+        const rename = (title: string) =>
+          agent.ask({
+            operation: "patch",
+            expectedBaseVersionNumber: 1,
+            ops: [{ op: "set_title", title }],
+          });
+        yield* agent.read();
+        const named = yield* desk.docOps.patchDocument(
+          { scope: scopeA },
+          { fileId, expectedBaseVersionNumber: 1, ops: [{ op: "set_title", title: "Mine" }] },
+        );
+        assert.isTrue(named.ok);
+        assert.isTrue((yield* agent.patch([{ op: "set_text", item: "a", text: "x" }], 1)).ok);
+        const refused = refusalOf(yield* rename("Theirs"));
+        assert.strictEqual(refused.error, "version_conflict");
+        assert.include(refused.message, 'the title changed since you read it. Now: "Mine"');
+        yield* agent.read();
+        assert.isTrue((yield* rename("Theirs")).ok);
+        assert.isTrue((yield* agent.patch([{ op: "set_text", item: "b", text: "y" }], 1)).ok);
+        assert.isTrue((yield* rename("Theirs 2")).ok);
       }),
     ),
   );
@@ -530,7 +570,14 @@ describe("several at once on one whiteboard", () => {
         const agent = yield* desk.startRun();
         yield* desk.save((ydoc) => moveWhiteboardItems(ydoc, ["a"], 5, 5));
         const change = [{ op: "set_text", item: "c", text: "x" }];
-        assert.strictEqual(refusalOf(yield* agent.patch(change, 1)).error, "version_conflict");
+        const refused = refusalOf(yield* agent.patch(change, 1));
+        assert.strictEqual(refused.error, "version_conflict");
+        // Nor does the version that refusal named say that it has read the board since.
+        const { versionNumber } = refused.latestVersion!;
+        assert.isFalse((yield* agent.patch(change, versionNumber)).ok);
+        assert.isFalse((yield* agent.patch([{ op: "delete", items: ["b"] }], versionNumber)).ok);
+        yield* agent.read();
+        assert.isTrue((yield* agent.patch(change, versionNumber)).ok);
         const other = yield* desk.startRun();
         assert.isTrue((yield* other.patch(change)).ok);
       }),
@@ -619,7 +666,10 @@ describe("several at once on one whiteboard", () => {
                   1,
                 );
                 if (answer.ok) added.push(idsOf(answer)["n"]!);
-                else assert.strictEqual(answer.error, "version_conflict");
+                else {
+                  assert.strictEqual(answer.error, "version_conflict");
+                  yield* agent.read();
+                }
               }
             }
             yield* save;
@@ -851,6 +901,47 @@ describe("keeping or taking back what a run changed", () => {
         assert.isTrue(!settled.ok && settled.error === "storage_error");
         assert.strictEqual((yield* desk.board()).byId.get("a")!["text"], "Agent");
         assert.isTrue((yield* settle(desk, agent.runId, "discard")).ok);
+      }),
+    ),
+  );
+
+  it.effect("says so when it cannot save that the changes are settled, and loses none", () =>
+    atDesk(start, (desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        yield* agent.patch([{ op: "set_text", item: "a", text: "Agent" }]);
+        yield* agent.finish();
+        const full = makeTestDocumentOps(
+          {
+            ...desk.store,
+            forgetBoardRun: () =>
+              Effect.fail(new StudioStoreIOError({ dbPath: "x", operation: "forget_board_run" })),
+          },
+          yield* StudioDirectories,
+        );
+        const settleWhileFull = (action: "keep" | "discard") =>
+          full.settleBoardRun(
+            { scope: scopeA },
+            { fileId: desk.fileId, runId: agent.runId, action },
+          );
+        const kept = yield* settleWhileFull("keep");
+        assert.isTrue(!kept.ok && kept.error === "storage_error");
+        const left = yield* desk.store.listBoardRuns(scopeA, desk.fileId);
+        assert.deepStrictEqual(
+          left.map(({ runId }) => runId),
+          [agent.runId],
+        );
+        assert.strictEqual((yield* desk.board()).byId.get("a")!["text"], "Agent");
+
+        // The person put it all back themselves, so there is nothing left to take back but the note.
+        yield* desk.save((ydoc) =>
+          writeWhiteboardText(whiteboardItemText(ydoc, "a")!, "Slow setup"),
+        );
+        const discarded = yield* settleWhileFull("discard");
+        assert.isTrue(!discarded.ok && discarded.error === "storage_error");
+
+        assert.isTrue((yield* settle(desk, agent.runId, "keep")).ok);
+        assert.deepStrictEqual(yield* desk.store.listBoardRuns(scopeA, desk.fileId), []);
       }),
     ),
   );

@@ -2,11 +2,12 @@ import type { RunnerProviderCapability } from "@zeke/shared";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, assert, describe, it } from "vitest";
+import { afterEach, assert, describe, it, vi } from "vitest";
 import { signInToClaude, signOutOfClaude } from "../src/runner/adapters/claudeSignIn.ts";
 import { createProbeTracker } from "../src/runner/adapters/modelDiscovery.ts";
 import { validateSignInUrl } from "../src/studio/providerSetup.ts";
 import { writeExecutableNodeScript } from "./studioAntigravityTestHelpers.ts";
+import { passTimeOnce, timersToPass } from "./studioRunnerTestHelpers.ts";
 
 const dirs: Array<string> = [];
 
@@ -80,13 +81,15 @@ const signIn = async (
     readonly codes?: ReadonlyArray<string>;
     readonly signal?: AbortSignal;
     readonly timeout?: number;
+    /** Lets all of `timeout` pass, on faked timers, once Claude has started. */
+    readonly timePasses?: boolean;
   },
 ) => {
   const claude = makeClaude(login);
   const pages: Array<{ readonly url: string; readonly codeUrl?: string }> = [];
   const refusals: Array<string | null> = [];
   let submit: ((code: string) => Promise<string | null>) | undefined;
-  const result = await signInToClaude(
+  const pending = signInToClaude(
     depsFor(claude.binaryPath, options?.statuses ?? ["signed_out", "ready"], options?.timeout),
     options?.signal ?? new AbortController().signal,
     {
@@ -103,7 +106,10 @@ const signIn = async (
       },
     },
   );
-  return { result, pages, refusals, calls: claude.calls() };
+  if (options?.timePasses === true) {
+    await passTimeOnce(() => claude.calls().length > 0, options.timeout ?? 0);
+  }
+  return { result: await pending, pages, refusals, calls: claude.calls() };
 };
 
 const claudeOnCode = `print(); open(); onCode((code) => {
@@ -159,6 +165,36 @@ describe("Claude sign-in", () => {
     assert.include(timedOut.result.message ?? "", "timed out");
     assert.strictEqual(ready.result.outcome, "done");
     assert.deepStrictEqual(ready.calls, []);
+  });
+});
+
+describe("a sign-in nobody finishes", () => {
+  it("says it timed out because its time is over, whatever the clock says", async () => {
+    // Timers don't go by this clock, and may be a moment ahead of it.
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    vi.useFakeTimers(timersToPass);
+    try {
+      const { result } = await signIn("onCode(() => {});", { timeout: 300_000, timePasses: true });
+      assert.deepStrictEqual(result, {
+        outcome: "failed",
+        message: "Claude sign-in timed out. Try again.",
+      });
+    } finally {
+      vi.useRealTimers();
+      clock.mockRestore();
+    }
+  });
+
+  it("says it did not finish when Claude itself gave up, however late", async () => {
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => (now += 60 * 60 * 1_000));
+    try {
+      const { result } = await signIn("process.exit(1);");
+      assert.strictEqual(result.message, "Claude sign-in did not finish. Try again.");
+    } finally {
+      clock.mockRestore();
+    }
   });
 });
 

@@ -2,11 +2,12 @@ import type { RunnerProviderCapability } from "@zeke/shared";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, assert, describe, it } from "vitest";
+import { afterEach, assert, describe, it, vi } from "vitest";
 import { signInToCodex, signOutOfCodex } from "../src/runner/adapters/codexSignIn.ts";
 import { createProbeTracker } from "../src/runner/adapters/modelDiscovery.ts";
 import { validateSignInUrl } from "../src/studio/providerSetup.ts";
 import { writeExecutableNodeScript } from "./studioAntigravityTestHelpers.ts";
+import { passTimeOnce, timersToPass } from "./studioRunnerTestHelpers.ts";
 
 const dirs: Array<string> = [];
 const makeDir = () => {
@@ -33,6 +34,14 @@ const run = async (
     readonly statuses: ReadonlyArray<Status>;
     readonly signal?: AbortSignal;
     readonly timeout?: number;
+    /** Lets time pass, on faked timers, once the sign-in has come `there`. */
+    readonly passes?: {
+      readonly there: (seen: {
+        readonly urls: ReadonlyArray<string>;
+        readonly methods: ReadonlyArray<string>;
+      }) => boolean;
+      readonly millis: number;
+    };
   },
 ) => {
   const dir = makeDir();
@@ -80,13 +89,6 @@ const run = async (
   };
   const signal = options.signal ?? new AbortController().signal;
   const urls: Array<string> = [];
-  const result =
-    step === "sign_in"
-      ? await signInToCodex(deps, signal, {
-          openPage: ({ url }) => urls.push(url),
-          onCode: () => {},
-        })
-      : await signOutOfCodex(deps, signal);
   const methods = () => {
     try {
       return readFileSync(log, "utf8").trim().split("\n");
@@ -94,7 +96,18 @@ const run = async (
       return [];
     }
   };
-  return { result, urls, methods: methods() };
+  const pending =
+    step === "sign_in"
+      ? signInToCodex(deps, signal, {
+          openPage: ({ url }) => urls.push(url),
+          onCode: () => {},
+        })
+      : signOutOfCodex(deps, signal);
+  if (options.passes !== undefined) {
+    const { there, millis } = options.passes;
+    await passTimeOnce(() => there({ urls, methods: methods() }), millis);
+  }
+  return { result: await pending, urls, methods: methods() };
 };
 
 describe("Codex sign-in", () => {
@@ -158,6 +171,41 @@ describe("Codex sign-in", () => {
     assert.deepStrictEqual(cancelled.result, { outcome: "cancelled", message: null });
     assert.include(crashed.result.message ?? "", "did not finish");
     assert.include(unknown.result.message ?? "", "codex login");
+  });
+});
+
+const askedForPage = ({ methods }: { readonly methods: ReadonlyArray<string> }) =>
+  methods.includes("account/login/start");
+
+describe("a Codex sign-in nobody finishes", () => {
+  it("says it timed out because its time is over, whatever the clock says", async () => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    vi.useFakeTimers(timersToPass);
+    try {
+      const waiting = await run("sign_in", "if (login) started(msg.id);", {
+        statuses: ["signed_out"],
+        timeout: 300_000,
+        passes: { there: ({ urls }) => urls.length === 1, millis: 300_000 },
+      });
+      const silent = await run("sign_in", "", {
+        statuses: ["signed_out"],
+        timeout: 20_000,
+        passes: { there: askedForPage, millis: 20_000 },
+      });
+      // Codex may take less time over one answer than a person over all of it.
+      const unanswered = await run("sign_in", "", {
+        statuses: ["signed_out"],
+        timeout: 300_000,
+        passes: { there: askedForPage, millis: 30_000 },
+      });
+      for (const { result } of [waiting, silent, unanswered]) {
+        assert.strictEqual(result.message, "ChatGPT sign-in timed out. Try again.");
+      }
+    } finally {
+      vi.useRealTimers();
+      clock.mockRestore();
+    }
   });
 });
 

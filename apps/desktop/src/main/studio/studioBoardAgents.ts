@@ -27,7 +27,9 @@ import { failDocOp } from "./studioDocumentValidation.ts";
  * the board as it is now: the revision it read decides nothing, so two
  * agents and the person never turn each other away over it. What counts is
  * each item it changes, and the title when it gives one, which must still be
- * as this chat last saw it.
+ * as this chat last saw it. Only a read and its own writing count as seeing,
+ * never a refusal that says how an item is now: several calls go out at once,
+ * so the next may have been written before that refusal came.
  */
 
 const guideHint =
@@ -195,32 +197,21 @@ export const makeStudioBoardAgents = () => {
       }
       const view =
         viewSeen(agent, fileId) ?? (latest.isCurrent ? viewOf(document.title, board) : emptyView());
+      // Kept before anything is refused: the refusal names the latest version, and naming that
+      // back must not stand in for having read it.
+      remember(agent, fileId, view);
       if (title !== document.title && view.title !== document.title) {
-        const isKnown = view.title !== null;
-        // Told what it is now, giving another is a choice made knowing it.
-        view.title = document.title;
-        remember(agent, fileId, view);
         return failDocOp(
           "version_conflict",
-          `Nothing was changed. set_title: ${isKnown ? "the title changed since you read it" : "you have not read the title yet"}. Now: ${JSON.stringify(document.title)}. If yours still makes sense, send it again.`,
+          `Nothing was changed. set_title: ${view.title === null ? "you have not read the title yet" : "the title changed since you read it"}. Now: ${JSON.stringify(document.title)}. Read the board again, and if yours still makes sense, send it again.`,
           { versionId: latest.versionId, versionNumber: latest.versionNumber },
         );
       }
       if (boardOps === null) return { ok: true, document: { ...document, title }, ids: {} };
       const applied = applyStudioBoardOps(board, boardOps, view.items);
-      if (applied.ok) {
-        remember(agent, fileId, view);
-        return { ok: true, document: { ...document, title, body: applied.body }, ids: applied.ids };
-      }
-      const shown = new Set(applied.shownIds);
-      if (shown.size > 0) {
-        // The refusal says what these are now, so sending the operation again is a choice made knowing it.
-        for (const item of board.items) {
-          if (shown.has(item.id)) view.items.set(item.id, studioBoardItemMark(item));
-        }
-        remember(agent, fileId, view);
-      }
-      return failureOf(applied.problems, latest);
+      return applied.ok
+        ? { ok: true, document: { ...document, title, body: applied.body }, ids: applied.ids }
+        : failureOf(applied.problems, latest);
     },
 
     /** An earlier state `agent` brought back: what that changed is its own doing, and no news to it. */
@@ -253,7 +244,8 @@ export const makeStudioBoardAgents = () => {
       const board = extractStudioBoardBodyFromEnvelope(document);
       if (board === null) return asText(document, {});
       const view = viewSeen(agent, fileId) ?? emptyView();
-      view.title = document.title;
+      // The title it gave, never one the person gave since that only came along with its change.
+      if (previous === null || changes.title !== null) view.title = document.title;
       const before = new Map(
         previous === null
           ? []

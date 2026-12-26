@@ -162,7 +162,8 @@
 - **Agents change a private whiteboard by operations, not by revision:** `{ boardOps }`
   ([studioBoardOps.ts](../../packages/doc-format/src/studioBoardOps.ts)) applies to the board as it
   is now, and is refused only when an item it changes, or the title it renames, is not as that chat
-  last saw it, so the person and several agents never turn each other's saves away. Agents never get or send the file itself,
+  last saw it, so the person and several agents never turn each other's saves away. As with a doc,
+  only a read and the agent's own writing count as seeing. Agents never get or send the file itself,
   so a card's target and `frozen` content stay out of their reach
   ([studioBoardAgents.ts](../../apps/desktop/src/main/studio/studioBoardAgents.ts)). A Space's board
   has no agent path.

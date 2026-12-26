@@ -95,8 +95,6 @@ export type StudioBoardOpsAnswer =
   | {
       readonly ok: false;
       readonly problems: ReadonlyArray<StudioBoardOpProblem>;
-      /** The items the problems describe as they are now. */
-      readonly shownIds: ReadonlyArray<string>;
     };
 
 /** What tells whether an item changed since an agent saw it. Being behind or in front is no change. */
@@ -105,15 +103,9 @@ export const studioBoardItemMark = ({ order: _order, ...item }: StudioBoardItem)
 
 class OpProblem extends Error {
   readonly code: StudioBoardOpProblem["code"];
-  readonly itemIds: ReadonlyArray<string>;
-  constructor(
-    code: StudioBoardOpProblem["code"],
-    message: string,
-    itemIds: ReadonlyArray<string> = [],
-  ) {
+  constructor(code: StudioBoardOpProblem["code"], message: string) {
     super(message);
     this.code = code;
-    this.itemIds = itemIds;
   }
 }
 
@@ -324,7 +316,7 @@ class BoardPatch {
   /** What stands in the way of changing the items an operation names, told for all of them at once. */
   requireUnchanged(refs: Iterable<string>): void {
     const lines: Array<string> = [];
-    const ids: Array<string> = [];
+    let isShown = false;
     let others = 0;
     for (const ref of refs) {
       const id = this.names.get(ref) ?? ref;
@@ -348,7 +340,7 @@ class BoardPatch {
         others += 1;
         continue;
       }
-      ids.push(id);
+      isShown = true;
       const item = this.#draft.items.get(id);
       const now =
         item === undefined ? "" : ` Now: ${boardItemLine(this.#draft.items, item, stored)}`;
@@ -361,8 +353,7 @@ class BoardPatch {
     if (lines.length === 0) return;
     throw new OpProblem(
       "version_conflict",
-      `${lines.join(" ")}${others === 0 ? "" : ` ${others} more are not as you read them either: read the board again.`}${ids.length === 0 ? "" : " Nothing was changed: if the operation still makes sense, send it again."}`,
-      ids,
+      `${lines.join(" ")}${others === 0 ? "" : ` ${others} more are not as you read them either: read the board again.`}${isShown ? " Being told this does not count as reading: read what you change with itemIds, and if the operation still makes sense, send it again." : ""}`,
     );
   }
 
@@ -1069,10 +1060,8 @@ export const applyStudioBoardOps = (
   ops: unknown,
   seen: ReadonlyMap<string, string>,
 ): StudioBoardOpsAnswer => {
-  const refuse = (
-    problems: ReadonlyArray<StudioBoardOpProblem>,
-    shownIds: ReadonlyArray<string> = [],
-  ) => ({ ok: false, problems, shownIds }) as const;
+  const refuse = (problems: ReadonlyArray<StudioBoardOpProblem>) =>
+    ({ ok: false, problems }) as const;
   const whole = (code: StudioBoardOpProblem["code"], message: string) =>
     refuse([{ index: null, op: null, code, message }]);
   if (!Array.isArray(ops) || ops.length === 0) {
@@ -1086,7 +1075,6 @@ export const applyStudioBoardOps = (
   }
   const patch = new BoardPatch(body, seen);
   const problems: Array<StudioBoardOpProblem> = [];
-  const shownIds: Array<string> = [];
   const attempt = (index: number, raw: unknown, work: () => void): boolean => {
     try {
       work();
@@ -1096,7 +1084,6 @@ export const applyStudioBoardOps = (
       const name =
         isPlainRecord(raw) && typeof raw["op"] === "string" ? raw["op"].slice(0, 40) : null;
       problems.push({ index, op: name, code: error.code, message: error.message });
-      shownIds.push(...error.itemIds);
       return false;
     }
   };
@@ -1109,13 +1096,13 @@ export const applyStudioBoardOps = (
         patch.requireUnchanged(changedRefs(name, op));
       });
     });
-    if (problems.length > 0) return refuse(problems, shownIds);
+    if (problems.length > 0) return refuse(problems);
     for (const [index, raw] of (ops as ReadonlyArray<unknown>).entries()) {
       const isDone = attempt(index, raw, () => {
         const { name, op } = readOp(raw);
         patch.run(name, op);
       });
-      if (!isDone) return refuse(problems, shownIds);
+      if (!isDone) return refuse(problems);
     }
     const next = patch.body();
     const bytes = bytesOf(next);
