@@ -17,6 +17,7 @@ export {
   type StudioDocOpProblem,
   type StudioDocOpsAnswer,
   type StudioDocSeen,
+  type StudioDocUnseen,
   unseenStudioDocBlocks,
 } from "./studioDocOps.ts";
 export {

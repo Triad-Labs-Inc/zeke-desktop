@@ -8,6 +8,7 @@ import {
 import { isWellFormedText } from "@zeke/shared/wellFormedText";
 import * as Y from "yjs";
 import { decodeYDocFromUpdate } from "./docReading.ts";
+import { docYjsFragmentName } from "./docSchema.ts";
 import { docBlockAddress, type MarkdownLeftOut, parseAgentMarkdown } from "./markdownParse.ts";
 import { applyDocPlan, type DocPlan } from "./studioDocApply.ts";
 import {
@@ -22,7 +23,10 @@ import {
   docBlockMark,
   type DocModel,
   type DocModelBlock,
+  docOutlineMark,
   type DocPart,
+  elementId,
+  elementsOf,
   readDocModel,
 } from "./studioDocModel.ts";
 import type { StudioDocChanges } from "./studioDocRunChanges.ts";
@@ -65,8 +69,10 @@ export const docCapacityBytes = docMaxEncodedBytes - 30_000;
 export interface StudioDocSeen {
   /** `null` while it has not seen it. */
   readonly title: string | null;
-  /** Each block's `mark`, by its id. */
+  /** Each block's `mark`, by its id. One that is gone since may still be among them. */
   readonly blocks: ReadonlyMap<string, string>;
+  /** The doc's `outline`, and the ids of the blocks it was shown while that was the outline. */
+  readonly outline?: { readonly mark: string; readonly shownIds: ReadonlySet<string> } | null;
 }
 
 export interface StudioDocOpProblem {
@@ -89,6 +95,8 @@ export type StudioDocOpsAnswer =
       readonly leftOut: Readonly<MarkdownLeftOut>;
       /** The comments whose words are gone. */
       readonly lostCommentIds: ReadonlyArray<string>;
+      /** The doc's `outline` before the change and after it. */
+      readonly outline: { readonly before: string; readonly after: string };
     }
   | {
       readonly ok: false;
@@ -543,6 +551,10 @@ export const applyStudioDocOps = (
       },
       leftOut: plan.leftOut,
       lostCommentIds,
+      outline: {
+        before: docOutlineMark(model.blocks.map(({ id }) => id)),
+        after: docOutlineMark(elementsOf(ydoc.getXmlFragment(docYjsFragmentName)).map(elementId)),
+      },
     };
   } catch (error) {
     // Yjs overflows the stack on a block of some hundred thousand parts.
@@ -553,34 +565,49 @@ export const applyStudioDocOps = (
   }
 };
 
+/** What an agent has not seen of a doc that is to give way to an earlier state of it. */
+export interface StudioDocUnseen {
+  /** The first blocks that are not as it saw them. */
+  readonly blocks: ReadonlyArray<StudioDocBlock>;
+  /** Whether it was shown every block there is, with none gone, new or moved since. */
+  readonly isOutlineSeen: boolean;
+  /** Whether the doc holds just what the earlier state does, so that nothing would change. */
+  readonly isSame: boolean;
+}
+
 /**
- * The first blocks of `doc` that are not as `seen` has them, which bringing
- * back `earlier` would take away unread; none when it may come back. A block
- * too large to be read does not count when `earlier` holds the same. Throws on
- * a doc the schema cannot read.
+ * What of `doc` is not as `seen` has it, which bringing back `earlier` would
+ * undo unread: a block written since, and also one deleted or moved since. A
+ * block too large to be read does not count when `earlier` holds the same.
+ * Throws on a doc the schema cannot read.
  */
 export const unseenStudioDocBlocks = (
   doc: StudioDocState,
   seen: StudioDocSeen,
   earlier: Uint8Array,
-): ReadonlyArray<StudioDocBlock> => {
+): StudioDocUnseen => {
   const ydoc = decodeYDocFromUpdate(doc.update);
   const before = decodeYDocFromUpdate(earlier);
   try {
-    let kept: ReadonlySet<string> | undefined;
-    const isKept = (mark: string) =>
-      (kept ??= new Set(readDocModel(before).blocks.map(({ node }) => docBlockMark(node)))).has(
-        mark,
-      );
-    const unseen: Array<DocModelBlock> = [];
-    for (const block of readDocModel(ydoc).blocks) {
-      const mark = docBlockMark(block.node);
-      if (seen.blocks.get(block.id) === mark) continue;
-      if (docBlockLength(block) > studioMaxDocBlockLength && isKept(mark)) continue;
-      unseen.push(block);
-      if (unseen.length === maxBlocksShown) break;
-    }
-    return describeWithin(docPageLength, unseen);
+    const { blocks } = readDocModel(ydoc);
+    const marks = blocks.map(({ node }) => docBlockMark(node));
+    const earlierMarks = readDocModel(before).blocks.map(({ node }) => docBlockMark(node));
+    const kept = new Set(earlierMarks);
+    const unseen = blocks.filter(
+      (block, at) =>
+        seen.blocks.get(block.id) !== marks[at] &&
+        !(kept.has(marks[at]!) && docBlockLength(block) > studioMaxDocBlockLength),
+    );
+    const { outline } = seen;
+    return {
+      blocks: describeWithin(docPageLength, unseen.slice(0, maxBlocksShown)),
+      isOutlineSeen:
+        outline?.mark === docOutlineMark(blocks.map(({ id }) => id)) &&
+        blocks.every(({ id }) => outline.shownIds.has(id)),
+      isSame:
+        marks.length === earlierMarks.length &&
+        marks.every((mark, at) => mark === earlierMarks[at]),
+    };
   } finally {
     ydoc.destroy();
     before.destroy();

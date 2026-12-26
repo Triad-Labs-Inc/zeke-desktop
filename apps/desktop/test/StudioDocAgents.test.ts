@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { decodeYDocFromUpdate, docYjsFragmentName } from "@zeke/doc-format";
 import { mergeIntoOpenDoc } from "@zeke/doc-format/docMerge";
+import { markdownToDoc } from "@zeke/doc-format/markdown";
 import {
   type StudioChat,
   type StudioDocumentAssetRef,
@@ -12,12 +13,16 @@ import {
 import { studioDocBodyOf } from "@zeke/shared/studioDocs";
 import { Effect, Schema } from "effect";
 import { randomUUID } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { afterEach } from "vitest";
 import * as Y from "yjs";
 import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
 import { StudioStoreIOError } from "../src/main/studio/store/studioStoreErrors.ts";
 import { StudioDirectories } from "../src/main/studio/StudioDirectories.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
+import { makeAgentViews } from "../src/main/studio/studioAgentViews.ts";
+import { makeStudioDocAgents } from "../src/main/studio/studioDocAgents.ts";
 import { refuseWritesOfReaders } from "../src/main/studio/studioReaderDocuments.ts";
 import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
 import type { HarnessAdapter } from "../src/runner/HarnessAdapter.ts";
@@ -162,6 +167,13 @@ const openDesk = Effect.gen(function* () {
             }
           }
           throw new Error(`Nothing holds ${after}.`);
+        },
+        /** Deletes the first block that holds `words`. */
+        remove: (words: string) => {
+          const fragment = ydoc.getXmlFragment(docYjsFragmentName);
+          const at = fragment.toArray().findIndex((block) => JSON.stringify(block).includes(words));
+          if (at === -1) throw new Error(`Nothing holds ${words}.`);
+          fragment.delete(at, 1);
         },
         hear: stateNow.pipe(
           Effect.map((state) => {
@@ -751,9 +763,114 @@ describe("a doc's history", () => {
         assert.isTrue(restored.ok, restored.ok ? "" : restored.message);
         assert.deepStrictEqual(yield* desk.markdown(fileId), ["One", "Two"]);
         // Another thread has read nothing of it.
+        yield* desk.personTypes(fileId, "One", " typed");
         const other = refusalOf(yield* (yield* desk.startRun()).ask(restore));
         assert.include(other.message, 'The title is now "Plan"');
         assert.strictEqual(other.blocks?.length, 2);
+      }),
+    ),
+  );
+
+  it.effect("never brings back what the person deleted, nor their old order, unseen", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        const { fileId } = fileOf(yield* agent.create("Plan", "One\n\nTwo\n\nThree"));
+        const [{ checkpointId } = { checkpointId: "" }] = yield* pointsOf(agent, fileId);
+        const restore = { operation: "history_restore", fileId, checkpointId };
+        const editor = yield* desk.openEditor(fileId);
+        editor.remove("Two");
+        yield* editor.save;
+        const refused = refusalOf(yield* agent.ask(restore));
+        assert.strictEqual(refused.error, "version_conflict");
+        assert.include(refused.message, "added, deleted or moved");
+        assert.isUndefined(refused.blocks);
+        // One block of it, or its own change beside it, does not show what is gone.
+        const [one] = shownIn(yield* (yield* desk.startRun()).read(fileId));
+        yield* agent.read(fileId, { itemIds: [one?.id] });
+        assert.isTrue((yield* agent.patch(fileId, replace(one?.id, "1"))).ok);
+        refusalOf(yield* agent.ask(restore));
+        assert.deepStrictEqual(yield* desk.markdown(fileId), ["1", "Three"]);
+
+        yield* agent.read(fileId);
+        assert.isTrue((yield* agent.ask(restore)).ok);
+        assert.deepStrictEqual(yield* desk.markdown(fileId), ["One", "Two", "Three"]);
+        // The same call sent again changes nothing, so it is no news that the doc was not read since.
+        const version = yield* desk.versionOf(fileId);
+        assert.isTrue((yield* agent.ask(restore)).ok);
+        assert.strictEqual(yield* desk.versionOf(fileId), version);
+      }),
+    ),
+  );
+
+  it.effect(
+    "goes back once every page was read as it is now, and over the agent's own changes",
+    () =>
+      atDesk((desk) =>
+        Effect.gen(function* () {
+          const agent = yield* desk.startRun();
+          const long = Array.from({ length: 50 }, (_, at) => `${at} ${"word ".repeat(150)}`);
+          const made = yield* agent.create("Long", long.join("\n\n"));
+          const { fileId } = fileOf(made);
+          const [first] = writtenIn(made);
+          const [{ checkpointId } = { checkpointId: "" }] = yield* pointsOf(agent, fileId);
+          const restore = { operation: "history_restore", fileId, checkpointId };
+          yield* agent.patch(
+            fileId,
+            { op: "delete_blocks", blocks: [first?.id] },
+            { op: "insert_blocks", after: null, markdown: "Mine" },
+          );
+          // It knows what it did itself.
+          assert.isTrue((yield* agent.ask(restore)).ok);
+
+          const other = yield* desk.startRun();
+          const pages = Number(bodyOf(yield* other.read(fileId))["pages"]);
+          assert.strictEqual(pages, 2);
+          const editor = yield* desk.openEditor(fileId);
+          editor.remove("3 word");
+          yield* editor.save;
+          yield* other.read(fileId, { page: 2 });
+          // Page 1 was read with a block that is gone.
+          refusalOf(yield* other.ask(restore));
+          yield* other.read(fileId, { page: 1 });
+          assert.isTrue((yield* other.ask(restore)).ok);
+          assert.strictEqual((yield* desk.load(fileId)).document.title, "Long");
+        }),
+      ),
+  );
+
+  it.effect("keeps a run's point once somebody saved after it, and each of its restores", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        const made = yield* agent.create("Plan", "One\n\nTwo");
+        const { fileId } = fileOf(made);
+        const [, two] = writtenIn(made).map(({ id }) => id);
+        const newest = pointsOf(agent, fileId).pipe(Effect.map(([point]) => point!.checkpointId));
+        const restore = (checkpointId: string) =>
+          Effect.gen(function* () {
+            yield* agent.read(fileId);
+            const answer = yield* agent.ask({ operation: "history_restore", fileId, checkpointId });
+            assert.isTrue(answer.ok, answer.ok ? "" : answer.message);
+          });
+        yield* agent.patch(fileId, replace(two, "A"));
+        const a = yield* newest;
+        yield* desk.personTypes(fileId, "One", " typed");
+        const b = yield* newest;
+        yield* restore(a);
+        const restoredA = yield* newest;
+        yield* agent.patch(fileId, { op: "insert_blocks", after: null, markdown: "C" });
+        const c = yield* newest;
+        yield* restore(b);
+        const restoredB = yield* newest;
+        yield* agent.patch(fileId, { op: "insert_blocks", after: null, markdown: "D" });
+        yield* agent.patch(fileId, { op: "insert_blocks", after: null, markdown: "E" });
+        const points = yield* pointsOf(agent, fileId);
+        assert.deepStrictEqual(
+          points.slice(1, -1).map(({ checkpointId }) => checkpointId),
+          [restoredB, c, restoredA, b, a],
+        );
+        assert.strictEqual(points.length, 7);
       }),
     ),
   );
@@ -794,11 +911,11 @@ describe("a doc's history", () => {
         const undone = yield* agent.ask({ ...back, checkpointId: after[0]?.checkpointId });
         assert.isTrue(undone.ok, undone.ok ? "" : undone.message);
         assert.strictEqual((yield* desk.markdown(fileId)).length, 31);
-        assert.strictEqual((yield* pointsOf(agent, fileId)).length, 5);
+        assert.strictEqual((yield* pointsOf(agent, fileId)).length, 6);
 
         const next = yield* desk.startRun();
         yield* next.patch(fileId, { op: "insert_blocks", after: null, markdown: "Next" });
-        assert.strictEqual((yield* pointsOf(next, fileId)).length, 6);
+        assert.strictEqual((yield* pointsOf(next, fileId)).length, 7);
       }),
     ),
   );
@@ -943,6 +1060,141 @@ describe("a call sent again", () => {
     ),
   );
 
+  it.effect("is known for as long as its run works, whatever other chats save meanwhile", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        const { fileId } = fileOf(yield* agent.create("Plan", "One"));
+        const insert = { op: "insert_blocks", after: null, markdown: "New" };
+        yield* agent.patch(fileId, insert);
+        const other = yield* desk.startRun();
+        const theirs = fileOf(yield* other.create("Other", "x")).fileId;
+        for (let at = 0; at < 101; at += 1) {
+          yield* other.patch(theirs, { op: "set_title", title: `${at}` });
+        }
+        const again = yield* agent.patch(fileId, insert);
+        assert.include(notesIn(again), "nothing was done again");
+        assert.deepStrictEqual(yield* desk.markdown(fileId), ["New", "One"]);
+      }),
+    ),
+  );
+
+  it.effect("is known also when saving failed once the doc had it", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        const { fileId } = fileOf(yield* agent.create("Plan", "One"));
+        let failures = 0;
+        const { store } = desk;
+        // Old copies that can't be cleared away are no reason to say it was not saved.
+        const cannotPrune = makeTestDocumentOps(
+          {
+            ...store,
+            deleteLibraryFileVersions: () => {
+              failures += 1;
+              return Effect.fail(new StudioStoreIOError({ dbPath: "x", operation: "delete" }));
+            },
+          },
+          desk.directories,
+        );
+        const patch = (words: string) => ({
+          operation: "patch",
+          fileId,
+          ops: [{ op: "insert_blocks", after: null, markdown: words }],
+        });
+        for (const _ of [1, 2]) {
+          const answer = yield* cannotPrune.execute(agent.ctx, patch("New"));
+          assert.isTrue(answer.ok, answer.ok ? "" : answer.message);
+        }
+        assert.isAbove(failures, 0);
+        assert.deepStrictEqual(yield* desk.markdown(fileId), ["New", "One"]);
+
+        // Main stopped the call right after SQLite had the version.
+        let isStopped = true;
+        const stopped = makeTestDocumentOps(
+          {
+            ...store,
+            recordLibraryCheckpoint: (...args) =>
+              isStopped ? Effect.die(new Error("stopped")) : store.recordLibraryCheckpoint(...args),
+          },
+          desk.directories,
+        );
+        const exit = yield* Effect.exit(stopped.execute(agent.ctx, patch("Newer")));
+        assert.strictEqual(exit["_tag"], "Failure");
+        isStopped = false;
+        const again = yield* stopped.execute(agent.ctx, patch("Newer"));
+        assert.include(notesIn(again), "nothing was done again");
+        assert.deepStrictEqual(yield* desk.markdown(fileId), ["Newer", "New", "One"]);
+      }),
+    ),
+  );
+
+  it.effect("does it once more when what it deleted is back as it was", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        const made = yield* agent.create("Plan", "One\n\nTwo");
+        const { fileId } = fileOf(made);
+        const [, two] = writtenIn(made).map(({ id }) => id);
+        const file = path.join(
+          desk.directories.scopeDir(scopeA),
+          ...fileOf(made).storagePath.split("/"),
+        );
+        const before = readFileSync(file);
+        const remove = { op: "delete_blocks", blocks: [two] };
+        yield* agent.patch(fileId, remove);
+        // An earlier copy of the file put in its place has the very same blocks.
+        writeFileSync(file, before);
+        assert.deepStrictEqual(yield* desk.markdown(fileId), ["One", "Two"]);
+        const again = yield* agent.patch(fileId, remove);
+        assert.isTrue(again.ok, again.ok ? "" : again.message);
+        assert.notInclude(notesIn(again), "saved before");
+        assert.deepStrictEqual(yield* desk.markdown(fileId), ["One"]);
+      }),
+    ),
+  );
+
+  it("is refused when its run changed too much since to tell, and forgotten once the run ended", () => {
+    const agents = makeStudioDocAgents();
+    const update = markdownToDoc("One")!.update;
+    const document = {
+      docId: "plan",
+      metadata: {},
+      schemaVersion: 1,
+      kind: "doc",
+      title: "Plan",
+      assets: [],
+      elements: [],
+      charts: [],
+    } as const;
+    const agent = { scope: scopeA, chatId: "chat" };
+    let isActive = true;
+    const call = (key: string) => ({ runId: "run", key, isRunActive: () => isActive });
+    const seen = agents.seenNow();
+    const ops = [{ op: "insert_blocks", after: null, markdown: "New" }];
+    const edit = (key: string) =>
+      agents.edit(agent, "file", { document, update }, { call: call(key), ops, seen });
+    const first = edit("first");
+    if (!first.ok || "again" in first) throw new Error("not applied");
+    const { work, changes } = first;
+    const large = Array.from({ length: 10_000 }, () => work.written[0]!);
+    agents.remember(call("first"), work, changes);
+    agents.remember(call("second"), { ...work, written: large }, changes);
+    // What it made is not in this doc, so it is meant once more.
+    assert.isTrue(edit("first").ok);
+    agents.remember(call("third"), { ...work, written: large }, changes);
+    const refused = edit("first");
+    assert.isTrue(!refused.ok && refused.message.includes("too many changes ago"));
+    isActive = false;
+    agents.remember({ runId: "next", key: "x", isRunActive: () => true }, work, changes);
+    assert.isTrue(edit("first").ok);
+    // A call that ends after its run leaves nothing behind.
+    agents.remember(call("late"), work, changes);
+    isActive = true;
+    const late = edit("late");
+    assert.isTrue(late.ok && !("again" in late));
+  });
+
   it.effect("is told how the doc is now, not how it was", () =>
     atDesk((desk) =>
       Effect.gen(function* () {
@@ -1065,6 +1317,43 @@ describe("what an agent may reach", () => {
       }),
     ),
   );
+
+  it.effect("counts no answer as seen that came after its run ended", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        const { fileId } = fileOf(yield* (yield* desk.startRun()).create("Plan", "One"));
+        let left = Infinity;
+        const agent = yield* desk.startRun({
+          isActive: () => {
+            left -= 1;
+            return left >= 0;
+          },
+        });
+        const [one] = shownIn(yield* (yield* desk.startRun()).read(fileId));
+        yield* agent.finish.pipe(Effect.orDie);
+        const next = yield* desk.startRun({ chatId: agent.chatId });
+        let isRead = false;
+        for (let checks = 0; !isRead && checks < 40; checks += 1) {
+          left = checks;
+          isRead = (yield* agent.read(fileId)).ok;
+          if (!isRead) refusalOf(yield* next.patch(fileId, replace(one?.id, `${checks}`)));
+        }
+        assert.isTrue(isRead);
+        assert.isTrue((yield* next.patch(fileId, replace(one?.id, "Mine"))).ok);
+      }),
+    ),
+  );
+
+  it("counts what a chat read as seen however many docs another reads", () => {
+    const views = makeAgentViews<number>();
+    const mine = { scope: scopeA, chatId: "mine" };
+    views.remember(mine, "file", 1);
+    for (let at = 0; at < 200; at += 1) {
+      views.remember({ scope: scopeA, chatId: "other" }, `${at}`, at);
+    }
+    assert.strictEqual(views.get(mine, "file"), 1);
+    assert.isUndefined(views.get({ scope: scopeB, chatId: "mine" }, "file"));
+  });
 
   it.effect("is nothing any more once its run ends, however far a call has come", () =>
     atDesk((desk) =>

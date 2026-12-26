@@ -5,6 +5,7 @@ import {
   type StudioDocBlock,
   type StudioDocChanges,
   type StudioDocOpsAnswer,
+  type StudioDocSeen,
   type StudioDocState,
   type StudioDocWrittenBlock,
   unseenStudioDocBlocks,
@@ -37,12 +38,9 @@ import { failDocOp } from "./studioDocumentValidation.ts";
 const guideHint =
   'Call studio_document_guide({ kind: "doc" }) for the operations and working examples.';
 
-/** What a chat last saw of a doc: its title, `null` while it has not, and each block's mark. */
-interface View {
-  readonly title: string | null;
-  readonly blocks: ReadonlyMap<string, string>;
-}
-const nothing: View = { title: null, blocks: new Map() };
+/** What a chat last saw of a doc. */
+type View = Required<StudioDocSeen>;
+const nothing: View = { title: null, blocks: new Map(), outline: null };
 
 /** What each chat had seen of each doc at one moment. */
 export type StudioDocsSeen = AgentViewOf<View>;
@@ -52,6 +50,16 @@ export interface StudioDocAgentWork {
   readonly written: ReadonlyArray<StudioDocWrittenBlock>;
   /** What went otherwise than it may think. */
   readonly notes: ReadonlyArray<string>;
+  /** The doc's `outline` before it, `null` for a new doc, and after it. */
+  readonly outline: { readonly before: string | null; readonly after: string };
+}
+
+/** One call of a run. */
+export interface StudioDocAgentCall {
+  readonly runId: string;
+  /** What tells it when it is sent again (`callKeyOf`). */
+  readonly key: string;
+  readonly isRunActive: () => boolean;
 }
 
 export type StudioDocAgentEdit =
@@ -73,11 +81,22 @@ interface SavedCall {
   readonly title: string | null;
   /** The blocks it made. Once all are gone, sending it again is meant. */
   readonly madeIds: ReadonlyArray<string>;
-  readonly hasRemoved: boolean;
+  /** The blocks it took away. Once one is back, sending it again is meant. */
+  readonly removedIds: ReadonlyArray<string>;
 }
 
-/** How many saved calls are remembered, and how many blocks one answer names. */
-const maxSavedCalls = 100;
+/** The saved calls of a run that is at work. */
+interface RunCalls {
+  readonly isRunActive: () => boolean;
+  /** By their keys, oldest first; `null` once only that it was saved is still known. */
+  readonly calls: ReadonlyMap<string, SavedCall | null>;
+}
+
+/** Of how many blocks one run's saved calls are remembered in full, each call counting as one more. */
+const maxSavedBlocks = 20_000;
+const savedBlocks = (call: SavedCall | null): number =>
+  call === null ? 0 : 1 + call.work.written.length + call.removedIds.length;
+/** How many blocks one answer names. */
 const maxNamedBlocks = 200;
 
 const notRead = failDocOp(
@@ -90,6 +109,8 @@ const changedSince =
   "Not all it wrote is as it left it: read the doc before you go on. `changed` names what is still there.";
 const repeatRefused =
   "This same call was saved before, but the doc is no longer as it left it, so it was judged anew.";
+const repeatedLongAgo =
+  "This same call was saved before, too many changes ago to tell what became of it, so nothing was done again. Read the doc, and to do it once more, change something in the call.";
 const alreadySo = "The doc read like this already, so nothing was changed.";
 
 /** What `call` answers, or a refusal for a doc whose content the schema cannot read. */
@@ -186,18 +207,37 @@ const refusalOf = (
 
 export const makeStudioDocAgents = () => {
   const views = makeAgentViews<View>();
-  const savedCalls = new Map<string, SavedCall>();
+  /** By run. Those of a run that ended go as soon as another call is saved. */
+  const savedCalls = new Map<string, RunCalls>();
 
+  /**
+   * `known` is the outline up to which what the chat was shown still counts:
+   * of a read the doc's own, of its own change the one before that. Any other
+   * means that something else came, went or moved, so it has to see all again.
+   */
   const see = (
     agent: StudioDocumentAgent,
     fileId: string,
     title: string | null,
     blocks: ReadonlyArray<{ readonly id: string; readonly mark: string | null }>,
+    { known, now }: { readonly known: string | null; readonly now: string },
+    isRead: boolean,
   ) => {
     const view = views.get(agent, fileId) ?? nothing;
     const marks = new Map(view.blocks);
     for (const { id, mark } of blocks) if (mark !== null) marks.set(id, mark);
-    views.remember(agent, fileId, { title: title ?? view.title, blocks: marks });
+    const isKnown = (view.outline?.mark ?? null) === known;
+    const outline =
+      isKnown || isRead
+        ? {
+            mark: now,
+            shownIds: new Set([
+              ...(isKnown ? (view.outline?.shownIds ?? []) : []),
+              ...blocks.map(({ id }) => id),
+            ]),
+          }
+        : view.outline;
+    views.remember(agent, fileId, { title: title ?? view.title, blocks: marks, outline });
   };
 
   return {
@@ -215,14 +255,16 @@ export const makeStudioDocAgents = () => {
       if (body === null) return notRead;
       return reading(() => {
         const update = new Uint8Array(Buffer.from(body.snapshot, "base64"));
-        const { blocks, missingIds, ...pageOf } = readStudioDocBlocks(
+        const { blocks, missingIds, outline, ...pageOf } = readStudioDocBlocks(
           { title: document.title, update },
           {
             ...(page === undefined ? {} : { page }),
             ...(itemIds === undefined ? {} : { ids: itemIds }),
           },
         );
-        if (counts) see(agent, fileId, document.title, blocks);
+        if (counts) {
+          see(agent, fileId, document.title, blocks, { known: outline, now: outline }, true);
+        }
         return {
           ok: true as const,
           document: asText(document, {
@@ -272,13 +314,14 @@ export const makeStudioDocAgents = () => {
       });
       return reading(() => {
         const blank: StudioDocState = { title, update: emptyPrivateDocUpdate() };
-        const { blocks } = readStudioDocBlocks(blank);
+        const { blocks, outline } = readStudioDocBlocks(blank);
         const marks = blocks.flatMap(({ id, mark }) => (mark === null ? [] : [{ id, mark }]));
         const text = withoutTitle(markdown, title);
         if (text.trim() === "") {
           return made(blank.update, {
             written: marks.map((block) => ({ ...block, start: "" })),
             notes: [],
+            outline: { before: null, after: outline },
           });
         }
         const answer = applyStudioDocOps(
@@ -287,8 +330,11 @@ export const makeStudioDocAgents = () => {
           { title, blocks: new Map(marks.map(({ id, mark }) => [id, mark])) },
         );
         if (answer.ok) {
-          const written = writtenDocBlocks(answer.changes);
-          return made(answer.doc.update, { written, notes: notesOf(answer) });
+          return made(answer.doc.update, {
+            written: writtenDocBlocks(answer.changes),
+            notes: notesOf(answer),
+            outline: { before: null, after: answer.outline.after },
+          });
         }
         const [problem] = answer.problems;
         return failDocOp(
@@ -306,8 +352,13 @@ export const makeStudioDocAgents = () => {
       agent: StudioDocumentAgent,
       fileId: string,
       { document, update }: StudioDocNow,
-      call: {
-        readonly key: string | null;
+      {
+        call,
+        ops,
+        seen,
+      }: {
+        /** `null` for one that no run made, which is never told again. */
+        readonly call: StudioDocAgentCall | null;
         readonly ops: unknown;
         /** From when it arrived. */
         readonly seen: StudioDocsSeen;
@@ -315,29 +366,35 @@ export const makeStudioDocAgents = () => {
     ): StudioDocAgentEdit =>
       reading((): StudioDocAgentEdit => {
         const doc: StudioDocState = { title: document.title, update };
-        const before = call.key === null ? undefined : savedCalls.get(call.key);
+        const before = call === null ? undefined : savedCalls.get(call.runId)?.calls.get(call.key);
+        if (before === null) return failDocOp("version_conflict", repeatedLongAgo);
         if (before !== undefined) {
-          const { work, madeIds, hasRemoved } = before;
-          const marks = readDocBlockMarks(
-            doc,
-            work.written.map(({ id }) => id),
-          );
+          const { work, madeIds, removedIds } = before;
+          const marks = readDocBlockMarks(doc, [
+            ...work.written.map(({ id }) => id),
+            ...removedIds,
+          ]);
+          const isGone = removedIds.every((id) => !marks.has(id));
           const isAsLeft =
             (before.title === null || before.title === doc.title) &&
+            isGone &&
             work.written.every(({ id, mark }) => marks.get(id) === mark);
           // What a call only rewrote may be meant once more after somebody changed it.
           const isRepeat =
-            isAsLeft || (madeIds.length > 0 ? madeIds.some((id) => marks.has(id)) : hasRemoved);
+            isAsLeft ||
+            (madeIds.length > 0
+              ? madeIds.some((id) => marks.has(id))
+              : removedIds.length > 0 && isGone);
           if (isRepeat) {
             const written = work.written.filter(({ id }) => marks.has(id));
             const notes = [repeated, ...(isAsLeft ? [] : [changedSince]), ...work.notes];
-            return { ok: true, update, again: { written, notes } };
+            return { ok: true, update, again: { ...work, written, notes } };
           }
         }
-        const answer = applyStudioDocOps(doc, call.ops, call.seen(agent, fileId) ?? nothing);
+        const answer = applyStudioDocOps(doc, ops, seen(agent, fileId) ?? nothing);
         if (answer.ok) {
-          const { changes } = answer;
-          const work = { written: writtenDocBlocks(changes), notes: notesOf(answer) };
+          const { changes, outline } = answer;
+          const work = { written: writtenDocBlocks(changes), notes: notesOf(answer), outline };
           return { ok: true, update: answer.change, title: answer.doc.title, changes, work };
         }
         return refusalOf(answer.problems, answer.blocks, before !== undefined);
@@ -345,8 +402,10 @@ export const makeStudioDocAgents = () => {
 
     /**
      * Why an agent may not bring back `earlier` in place of `now`: all that is
-     * there goes, so it must have seen all of it. `null` when it may, and for a
-     * doc that does not read, which nobody can see or write in here.
+     * there goes, and all that was deleted comes back, so it must have seen the
+     * doc just as it is. `null` when it may, when nothing would change, as for
+     * the same call sent again, and for a doc that does not read, which nobody
+     * can see or write in here.
      */
     refuseRestore: (
       agent: StudioDocumentAgent,
@@ -359,20 +418,28 @@ export const makeStudioDocAgents = () => {
       if (body === null) return null;
       const seen = seenDocs(agent, fileId) ?? nothing;
       try {
-        const blocks = unseenStudioDocBlocks(
+        const { blocks, isOutlineSeen, isSame } = unseenStudioDocBlocks(
           { title: document.title, update },
           seen,
           new Uint8Array(Buffer.from(body.snapshot, "base64")),
         );
         const isTitleSeen = seen.title === document.title;
-        if (blocks.length === 0 && isTitleSeen) return null;
+        if (blocks.length === 0 && isOutlineSeen && isTitleSeen) return null;
+        const files = new Map(document.assets.map((asset) => [asset.assetId, asset.libraryFileId]));
+        const hasSameFiles = earlier.assets.every(
+          ({ assetId, libraryFileId }) => (files.get(assetId) ?? libraryFileId) === libraryFileId,
+        );
+        if (isSame && hasSameFiles && earlier.title === document.title) return null;
         const isTooLarge = blocks.some(
           ({ fullLength = 0 }) => fullLength > studioMaxDocBlockLength,
         );
         const message = [
-          "Nothing was restored: it would take away what there is no record of you reading, or what was changed since you did.",
+          "Nothing was restored: it would undo what there is no record of you reading, or what was changed since you did.",
           ...(isTitleSeen ? [] : [`The title is now ${JSON.stringify(document.title)}.`]),
           ...(blocks.length === 0 ? [] : ["The blocks shown here are among it."]),
+          ...(isOutlineSeen
+            ? []
+            : ["Blocks were added, deleted or moved since, or you were not shown all there are."]),
           "Read the doc, every page of it, and ask again if it still makes sense.",
           ...(isTooLarge
             ? ["One block is too large for you to read, so tell the person it stands in the way."]
@@ -390,7 +457,7 @@ export const makeStudioDocAgents = () => {
     /** What an agent is told of its own call: the blocks it wrote, by their ids now, and `document`'s title. */
     tell: (
       document: StudioDocumentEnvelope,
-      { written, notes }: StudioDocAgentWork,
+      { written, notes }: Pick<StudioDocAgentWork, "written" | "notes">,
     ): StudioDocumentEnvelope => {
       const all = [
         ...notes,
@@ -408,26 +475,42 @@ export const makeStudioDocAgents = () => {
     wrote: (
       agent: StudioDocumentAgent,
       fileId: string,
-      { written }: StudioDocAgentWork,
+      { written, outline: { before, after } }: StudioDocAgentWork,
       title: string | null,
-    ): void => see(agent, fileId, title, written),
+    ): void => see(agent, fileId, title, written, { known: before, now: after }, false),
 
-    /** Remembers a saved patch, in case it is sent again. */
-    remember: (callKey: string, work: StudioDocAgentWork, { blocks, title }: StudioDocChanges) => {
+    /** Remembers a saved patch for as long as its run may send it again. */
+    remember: (
+      { runId, key, isRunActive }: StudioDocAgentCall,
+      work: StudioDocAgentWork,
+      { blocks, title }: StudioDocChanges,
+    ): void => {
+      for (const [id, run] of savedCalls) if (!run.isRunActive()) savedCalls.delete(id);
+      // One that left the doc as it was has nothing to tell it by.
+      if (!isRunActive() || (blocks.length === 0 && title === null)) return;
       const madeIds = blocks.flatMap((change) =>
         change.kind === "added" || (change.kind !== "removed" && change.id !== change.wasId)
           ? [change.id]
           : [],
       );
-      const hasRemoved = blocks.some(({ kind }) => kind === "removed");
-      savedCalls.delete(callKey);
-      savedCalls.set(callKey, { work, title: title?.after ?? null, madeIds, hasRemoved });
-      const [oldest] = savedCalls.keys();
-      if (savedCalls.size > maxSavedCalls && oldest !== undefined) savedCalls.delete(oldest);
+      const removedIds = blocks.flatMap((change) =>
+        change.kind === "removed" ? [change.wasId] : [],
+      );
+      const calls = new Map(savedCalls.get(runId)?.calls);
+      calls.delete(key);
+      calls.set(key, { work, title: title?.after ?? null, madeIds, removedIds });
+      let count = [...calls.values()].reduce((sum, call) => sum + savedBlocks(call), 0);
+      for (const [oldKey, call] of calls) {
+        if (count <= maxSavedBlocks) break;
+        if (oldKey === key) continue;
+        count -= savedBlocks(call);
+        calls.set(oldKey, null);
+      }
+      savedCalls.set(runId, { isRunActive, calls });
     },
 
     /** What an agent is told when its call left the doc as it was. */
-    unchanged: ({ notes }: StudioDocAgentWork): StudioDocAgentWork => ({
+    unchanged: ({ notes }: StudioDocAgentWork): Pick<StudioDocAgentWork, "written" | "notes"> => ({
       written: [],
       notes: [alreadySo, ...notes],
     }),

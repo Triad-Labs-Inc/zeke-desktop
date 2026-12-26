@@ -210,6 +210,10 @@ export interface StudioDocChangeRequest {
   /** What the file's history calls this change. */
   readonly checkpointSummary: string;
   readonly change: StudioDocChange;
+  /** The change makes the doc read as an earlier version, whoever asked for it. */
+  readonly isRestore?: boolean;
+  /** Called once a version holds the change, whatever may still go wrong after that. */
+  readonly onSaved?: () => void;
 }
 
 export interface StudioDocumentOpsService {
@@ -661,8 +665,10 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
     readonly boardRuns?: ReadonlyArray<BoardRunWrite>;
     /** Of an agent's change: asked last, just before it is saved, as its run may have died since. */
     readonly isStillWanted?: () => boolean;
-    /** In the file's history this takes the place of what the same run saved under the same summary. */
+    /** In the file's history this takes the place of the newest point, if the same run left that alike. */
     readonly onePointPerRun?: boolean;
+    /** Called once SQLite holds the version, before its file is in place. */
+    readonly onCommitted?: () => void;
   }
   type CommittedDocument = StudioDocumentOpResult<{
     readonly file: StudioLibraryFile;
@@ -715,6 +721,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         pruneMaxVersions: studioMaxLibraryVersions,
         checkpointSummary: args.checkpointSummary,
         ...(args.onePointPerRun === true ? { onePointPerRun: true } : {}),
+        ...(args.onCommitted !== undefined ? { onCommitted: args.onCommitted } : {}),
         rejectDeleted: true,
         ...(args.boardRuns !== undefined ? { boardRuns: args.boardRuns } : {}),
         ...(args.isStillWanted !== undefined
@@ -1043,7 +1050,9 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
           }
           if (committed.ok && madeDoc !== null) {
             const { file, version } = committed.data;
-            docAgents.wrote(ctx, fileId, madeDoc.work, document.title);
+            if (isContextActive(ctx)) {
+              docAgents.wrote(ctx, fileId, madeDoc.work, document.title);
+            }
             const told = docAgents.tell(document, madeDoc.work);
             return { ok: true as const, data: { file, version, document: told } };
           }
@@ -1113,6 +1122,10 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
             const isDoc = isAgentDoc(ctx, document.kind);
             if (!isDoc && !isAgentBoard(ctx, document.kind)) {
               return loaded;
+            }
+            // The next run of this chat never saw an answer that came too late for this one.
+            if (!isContextActive(ctx)) {
+              return inactiveCtxError();
             }
             const isLatest = file.latestVersionId === version.versionId;
             const read = isDoc
@@ -1245,8 +1258,13 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         expectedLiveSha256: latest.sha256,
         checkpointSummary: request.checkpointSummary,
         ...(ctx.caller === "agent"
-          ? { isStillWanted: () => isContextActive(ctx), onePointPerRun: true }
+          ? {
+              isStillWanted: () => isContextActive(ctx),
+              // A restore, and what it gave way to, is there to go back to.
+              onePointPerRun: request.isRestore !== true,
+            }
           : {}),
+        ...(request.onSaved !== undefined ? { onCommitted: request.onSaved } : {}),
       });
       if (committed.ok) {
         return {
@@ -1322,7 +1340,11 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       call.fileId,
       Effect.gen(function* () {
         const { fileId, ops } = call;
-        const key = typeof ctx.runId === "string" ? callKeyOf(ctx.runId, "patch", call) : null;
+        const isRunActive = () => isContextActive(ctx);
+        const sent =
+          typeof ctx.runId === "string"
+            ? { runId: ctx.runId, key: callKeyOf(ctx.runId, "patch", call), isRunActive }
+            : null;
         const seen = ctx.seenDocs ?? docAgents.seenNow();
         // The last is the one that was saved: it is made again when the file changed meanwhile.
         const edits: Array<StudioDocAgentEdit> = [];
@@ -1330,9 +1352,16 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
           fileId,
           checkpointSummary: "Changed by the agent",
           change: (now) => {
-            const edit = docAgents.edit(ctx, fileId, now, { key, ops, seen });
+            const edit = docAgents.edit(ctx, fileId, now, { call: sent, ops, seen });
             edits.push(edit);
             return edit;
+          },
+          // Not after the answer: saving may still fail once a version holds the change.
+          onSaved: () => {
+            const edit = edits.at(-1);
+            if (sent !== null && edit?.ok === true && !("again" in edit)) {
+              docAgents.remember(sent, edit.work, edit.changes);
+            }
           },
         };
         const saved = yield* changeDocUnlocked(ctx, fileId, request, docChangeAttempts);
@@ -1340,7 +1369,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         if (!saved.ok || edit?.ok !== true) {
           return saved;
         }
-        const answer = (work: StudioDocAgentWork) => ({
+        const answer = (work: Pick<StudioDocAgentWork, "written" | "notes">) => ({
           ok: true as const,
           data: { ...saved.data, document: docAgents.tell(saved.data.document, work) },
         });
@@ -1351,9 +1380,8 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         if (saved.data.version.versionNumber === saved.data.previousVersionNumber) {
           return answer(docAgents.unchanged(work));
         }
-        docAgents.wrote(ctx, fileId, work, changes.title?.after ?? null);
-        if (key !== null) {
-          docAgents.remember(key, work, changes);
+        if (isRunActive()) {
+          docAgents.wrote(ctx, fileId, work, changes.title?.after ?? null);
         }
         return answer(work);
       }),
@@ -2140,6 +2168,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       const changed = yield* changeDoc(ctx, {
         fileId,
         checkpointSummary: "Restored an earlier version",
+        isRestore: true,
         change: (now) =>
           (ctx.caller === "agent"
             ? docAgents.refuseRestore(ctx, fileId, now, earlier.value, seen)

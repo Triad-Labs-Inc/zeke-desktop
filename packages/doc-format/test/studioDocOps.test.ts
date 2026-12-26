@@ -15,6 +15,7 @@ import {
   applied,
   commented,
   docOf,
+  edited,
   jsonById,
   list,
   markdownOf,
@@ -193,9 +194,9 @@ describe("An agent's operations on a doc", () => {
     const doc = docOf([words("one"), words("two")]);
     const seen = seenOf(doc);
     const [one, two] = idsOf(doc);
-    const { doc: edited } = applied(doc, { op: "replace_blocks", blocks: [two], markdown: "two!" });
+    const { doc: now } = applied(doc, { op: "replace_blocks", blocks: [two], markdown: "two!" });
     const answer = refused(
-      edited,
+      now,
       [
         { op: "replace_blocks", blocks: [one], markdown: "ONE" },
         { op: "delete_blocks", blocks: [two] },
@@ -257,11 +258,53 @@ describe("An agent's operations on a doc", () => {
     const [one] = idsOf(doc);
     const seen = seenOf(doc);
     const without = { title: "Plan", blocks: new Map([[one!, seen.blocks.get(one!)!]]) };
-    const unseen = (earlier: StudioDocState) => unseenStudioDocBlocks(doc, without, earlier.update);
-    expect(unseenStudioDocBlocks(doc, seen, docOf([words("x")]).update)).toEqual([]);
+    const unseen = (earlier: StudioDocState) =>
+      unseenStudioDocBlocks(doc, without, earlier.update).blocks;
+    expect(unseenStudioDocBlocks(doc, seen, docOf([words("x")]).update)).toEqual({
+      blocks: [],
+      isOutlineSeen: true,
+      isSame: false,
+    });
     // What is too large to be read, and stays, is in nobody's way.
     expect(unseen(docOf([words(huge)]))).toMatchObject([{ markdown: "two" }]);
     expect(unseen(docOf([words("two")]))).toHaveLength(2);
+  });
+
+  it("tells what is gone, new or elsewhere since a doc was read, whatever is still there", () => {
+    const doc = docOf([words("one"), words("two"), words("three")]);
+    const seen = seenOf(doc);
+    const [one, two] = idsOf(doc);
+    const against = (now: StudioDocState, saw = seen) =>
+      unseenStudioDocBlocks(now, saw, doc.update);
+    expect(against(doc)).toEqual({ blocks: [], isOutlineSeen: true, isSame: true });
+
+    const without = edited(doc, (fragment) => fragment.delete(1, 1));
+    expect(against(without)).toEqual({ blocks: [], isOutlineSeen: false, isSame: false });
+    const moved = applied(doc, insertAfter(null, lineOf(two))).doc;
+    const all = new Map([...seen.blocks, ...seenOf(moved).blocks]);
+    expect(against(moved, { ...seen, blocks: all })).toEqual({
+      blocks: [],
+      isOutlineSeen: false,
+      isSame: false,
+    });
+    // Nor was all of it read when only some of it was shown as it stands now.
+    const some = { ...seen, outline: { ...seen.outline!, shownIds: new Set([one!]) } };
+    expect(against(doc, some).isOutlineSeen).toBe(false);
+  });
+
+  it("says how the blocks stand before and after a change", () => {
+    const doc = docOf([words("one"), words("two")]);
+    const [one, two] = idsOf(doc);
+    const { outline } = readStudioDocBlocks(doc);
+    expect(readStudioDocBlocks(doc, { ids: [two!] }).outline).toBe(outline);
+    const rewritten = applied(doc, replaceWith([one], "1"));
+    expect(rewritten.outline).toEqual({ before: outline, after: outline });
+    const more = applied(doc, insertAfter(one));
+    expect(more.outline).toEqual({
+      before: outline,
+      after: readStudioDocBlocks(more.doc).outline,
+    });
+    expect(more.outline.after).not.toBe(outline);
   });
 
   it("refuses a block, or a title, that was never read", () => {

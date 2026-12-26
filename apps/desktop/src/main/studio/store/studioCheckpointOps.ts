@@ -50,8 +50,9 @@ export interface RecordLibraryCheckpointInput {
   readonly sourceRunId: string | null;
   readonly createdAt?: string;
   /**
-   * Takes the place of what the same run left of this file under the same
-   * summary, so a run that saves often never pushes out the person's points.
+   * Takes the place of the newest point when the same run left that under the
+   * same summary, so a run that saves often never pushes out the person's
+   * points. Once anything else is saved after it, a run's point stays.
    */
   readonly onePerRun?: boolean;
 }
@@ -129,9 +130,8 @@ export const makeCheckpointOps = (deps: {
       payload, summary, source_run_id, created_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
-  const deleteOfRunStmt = db.prepare(`
-    DELETE FROM library_file_checkpoints
-    WHERE file_id = ? AND source_run_id = ? AND summary IS ?
+  const deleteStmt = db.prepare(`
+    DELETE FROM library_file_checkpoints WHERE file_id = ? AND checkpoint_id = ?
   `);
   const listStmt = db.prepare(`
     SELECT ${metaColumns} FROM library_file_checkpoints
@@ -264,8 +264,13 @@ export const makeCheckpointOps = (deps: {
             sourceRunId: input.sourceRunId,
             createdAt: input.createdAt ?? nowIso(),
           };
-          if (input.onePerRun === true && input.sourceRunId !== null) {
-            deleteOfRunStmt.run(input.fileId, input.sourceRunId, input.summary);
+          if (
+            input.onePerRun === true &&
+            input.sourceRunId !== null &&
+            latest?.sourceRunId === input.sourceRunId &&
+            latest.summary === input.summary
+          ) {
+            deleteStmt.run(input.fileId, latest.checkpointId);
           }
           insertStmt.run(
             checkpoint.checkpointId,

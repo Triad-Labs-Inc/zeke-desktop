@@ -7,6 +7,7 @@ import {
   commentIdsIn,
   docBlockMark,
   type DocModelBlock,
+  docOutlineMark,
   type DocPart,
   readDocModel,
   roughLength,
@@ -54,6 +55,8 @@ export interface StudioDocBlocks {
   readonly blocks: ReadonlyArray<StudioDocBlock>;
   /** Of the ids asked for, those the doc does not hold. */
   readonly missingIds: ReadonlyArray<string>;
+  /** Tells whether a block of the doc, shown here or not, came, went or moved since. */
+  readonly outline: string;
 }
 
 /** How many characters an agent reads of `block`. */
@@ -125,6 +128,7 @@ export const readStudioDocBlocks = (
         describeDocBlock(block, chosen === null ? docPageLength : studioMaxDocBlockLength),
       ),
       missingIds: (asked ?? []).flatMap(({ id, at }) => (at === undefined ? [id] : [])),
+      outline: docOutlineMark(model.blocks.map(({ id }) => id)),
     };
   } finally {
     ydoc.destroy();
