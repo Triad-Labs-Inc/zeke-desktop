@@ -1,4 +1,4 @@
-import { maxMessageDrafts } from "@zeke/shared/messageDraftRules";
+import { isEmptyDraftText, maxMessageDrafts } from "@zeke/shared/messageDraftRules";
 import { and, eq, isNull, ne, sql, type SQL } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import type { ChannelAccess } from "./channels.ts";
@@ -47,7 +47,15 @@ import {
  * inserts the message) leaves a row that says the id is over. Every write
  * here and every send first locks the person's member row, so a save either
  * commits before the end, which clears it, or runs after it and finds the
- * row, also when no save of that draft had arrived before.
+ * row, also when no save of that draft had arrived before. The row stays
+ * {@link endedDraftKeptDays}, or until the person leaves the workspace.
+ *
+ * An id belongs to the box it was begun in: a save or a send of another box
+ * that names it changes nothing.
+ *
+ * Locks, in the order in `workspaces.ts`: the member row, then the channel,
+ * then drafts. Deleting a channel takes its drafts with it, so no write may
+ * hold a draft while it waits for the channel, as an insert's foreign key does.
  *
  * A draft is its writer's alone: every operation names them from a
  * `ChannelAccess` or a `WorkspaceMember`. No other read in this package
@@ -59,6 +67,12 @@ export class MessageDraftPlaceNotWritable extends Schema.TaggedError<
   MessageDraftPlaceNotWritable,
   { readonly brand: unique symbol }
 >()("MessageDraftPlaceNotWritable", {}) {}
+
+/** The draft was begun in another box, and is still there. */
+export class MessageDraftInOtherBox extends Schema.TaggedError<
+  MessageDraftInOtherBox,
+  { readonly brand: unique symbol }
+>()("MessageDraftInOtherBox", {}) {}
 
 /** The person has `maxMessageDrafts` drafts already, and this box had none. */
 export class MessageDraftLimitExceeded extends Schema.TaggedError<
@@ -72,11 +86,16 @@ interface DraftOwner {
   readonly userId: string;
 }
 
-/** What {@link saveMessageDraft} keeps. */
-export interface MessageDraftToSave {
-  readonly draftId: string;
+/** A box of a channel. */
+interface DraftBox {
+  readonly channelId: string;
   /** The thread's parent, or `null` for the channel's own box. */
   readonly parentMessageId: string | null;
+}
+
+/** What {@link saveMessageDraft} keeps. */
+export interface MessageDraftToSave extends Pick<DraftBox, "parentMessageId"> {
+  readonly draftId: string;
   readonly text: string;
   readonly picked: ReadonlyArray<StoredDraftPick>;
 }
@@ -114,8 +133,8 @@ const placeJoins = (owner: DraftOwner, channelId: SQL, parentMessageId: SQL) => 
  * Whether the person may send what a box of `place` holds, over
  * {@link placeJoins}: `sendMessage`'s checks (`canPostInChannel`,
  * `canPostInConversation` and `findReplyParent`) in one condition, so the
- * list, the count and a save agree. A one-to-one is read from its people
- * key, which outlives a deleted account.
+ * list and a save agree. A one-to-one is read from its people key, which
+ * outlives a deleted account. Whether Slack would take it is left to the send.
  */
 const writablePlace = (parentMessageId: SQL) => sql`(
   place.archived_at is null
@@ -137,55 +156,67 @@ const writablePlace = (parentMessageId: SQL) => sql`(
             and ${workspaceMembers.userId} = person.id
             and ${activeMember}))))`;
 
-/** The owner's live drafts in places they may write now, for a select over `draft`. */
-const listedDrafts = (owner: DraftOwner) => sql`
-  from ${messageDrafts} as draft
-  ${placeJoins(owner, sql`draft.channel_id`, sql`draft.parent_message_id`)}
-  where draft.workspace_id = ${owner.workspaceId}::uuid
-    and draft.user_id = ${owner.userId}
-    and draft.ended_at is null
-    and ${writablePlace(sql`draft.parent_message_id`)}`;
-
 const ownedBy = (owner: DraftOwner) =>
   and(eq(messageDrafts.workspaceId, owner.workspaceId), eq(messageDrafts.userId, owner.userId));
+
+const isInBox = (box: DraftBox) =>
+  and(
+    eq(messageDrafts.channelId, box.channelId),
+    sql`${messageDrafts.parentMessageId} is not distinct from ${box.parentMessageId}::uuid`,
+  );
 
 /**
  * Keeps `draft` as the one draft of its box in the channel `access` names,
  * in place of whatever the box held, and answers when by Postgres' clock.
- * Answers `null`, keeping nothing, for a draft that was sent or deleted.
+ * Answers `null`, keeping nothing, for a draft that was sent or deleted, and
+ * for a text with nothing in it, which deletes the draft.
  *
- * A place the person may not write in fails with
- * {@link MessageDraftPlaceNotWritable}, and a draft that would be one more
- * than `maxMessageDrafts` with {@link MessageDraftLimitExceeded}. The ids
- * must be uuids, which the server checks first.
+ * A draft of another box fails with {@link MessageDraftInOtherBox}, a place
+ * the person may not write in with {@link MessageDraftPlaceNotWritable}, and
+ * one draft more than `maxMessageDrafts`, those not listed now among them,
+ * with {@link MessageDraftLimitExceeded}. The ids must be uuids, which the
+ * server checks first.
  */
 export const saveMessageDraft = (
   access: ChannelAccess,
   draft: MessageDraftToSave,
 ): Effect.Effect<
   Date | null,
-  NotAWorkspaceMember | MessageDraftPlaceNotWritable | MessageDraftLimitExceeded | DatabaseError,
+  | NotAWorkspaceMember
+  | MessageDraftInOtherBox
+  | MessageDraftPlaceNotWritable
+  | MessageDraftLimitExceeded
+  | DatabaseError,
   Database
 > =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
+    const box = { channelId: access.channelId, parentMessageId: draft.parentMessageId };
     const parent = sql`${draft.parentMessageId}::uuid`;
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
         yield* lockActorAmong(tx, access.workspaceId, access.userId);
         const [known] = yield* tx
-          .select({ endedAt: messageDrafts.endedAt })
+          .select({ endedAt: messageDrafts.endedAt, isHere: sql<boolean>`${isInBox(box)}` })
           .from(messageDrafts)
           .where(and(ownedBy(access), eq(messageDrafts.id, draft.draftId)))
           .pipe(Effect.mapError(toDatabaseError));
         if (known !== undefined && known.endedAt !== null) {
           return null;
         }
+        if (known !== undefined && !known.isHere) {
+          return yield* new MessageDraftInOtherBox();
+        }
+        if (isEmptyDraftText(draft.text)) {
+          yield* endMessageDraft(tx, access, draft.draftId);
+          return null;
+        }
         const writable = yield* tx
           .execute(
             sql`select 1 from (select 1) as asked
               ${placeJoins(access, sql`${access.channelId}::uuid`, parent)}
-              where ${writablePlace(parent)}`,
+              where ${writablePlace(parent)}
+              for key share of place`,
             "objects",
           )
           .pipe(Effect.mapError(toDatabaseError));
@@ -199,28 +230,26 @@ export const saveMessageDraft = (
               ownedBy(access),
               ne(messageDrafts.id, draft.draftId),
               isNull(messageDrafts.endedAt),
-              eq(messageDrafts.channelId, access.channelId),
-              sql`${messageDrafts.parentMessageId} is not distinct from ${parent}`,
+              isInBox(box),
             ),
           )
           .returning({ id: messageDrafts.id })
           .pipe(Effect.mapError(toDatabaseError));
         if (known === undefined && replaced.length === 0) {
-          const [listed] = yield* tx
-            .execute<{ readonly count: number }>(
-              sql`select count(*)::int as count ${listedDrafts(access)}`,
-              "objects",
-            )
+          const live = yield* tx
+            .select({ id: messageDrafts.id })
+            .from(messageDrafts)
+            .where(and(ownedBy(access), isNull(messageDrafts.endedAt)))
+            .limit(maxMessageDrafts)
             .pipe(Effect.mapError(toDatabaseError));
-          if ((listed?.count ?? 0) >= maxMessageDrafts) {
+          if (live.length >= maxMessageDrafts) {
             return yield* new MessageDraftLimitExceeded();
           }
         }
         // Not `now()`, the transaction's start: it may have waited for the
         // lock, and a later save must read as later.
         const kept = {
-          channelId: access.channelId,
-          parentMessageId: draft.parentMessageId,
+          ...box,
           text: draft.text,
           picked: draft.picked,
           updatedAt: sql`clock_timestamp()`,
@@ -251,9 +280,15 @@ export const saveMessageDraft = (
  * Ends draft `draftId` of `owner` for good, inside a transaction that holds
  * their member row (`sendMessage`, {@link deleteMessageDraft}): its text and
  * place are cleared and only the ended id stays, written also for an id no
- * save has named yet.
+ * save has named yet. With `box`, a draft that is in another one stays as it
+ * is. Answers whether the id is over now.
  */
-export const endMessageDraft = (tx: Transaction, owner: DraftOwner, draftId: string) => {
+export const endMessageDraft = (
+  tx: Transaction,
+  owner: DraftOwner,
+  draftId: string,
+  box?: DraftBox,
+) => {
   const ended = {
     channelId: null,
     parentMessageId: null,
@@ -268,8 +303,16 @@ export const endMessageDraft = (tx: Transaction, owner: DraftOwner, draftId: str
     .onConflictDoUpdate({
       target: [messageDrafts.workspaceId, messageDrafts.userId, messageDrafts.id],
       set: ended,
+      setWhere:
+        box === undefined
+          ? sql`true`
+          : sql`(${messageDrafts.endedAt} is not null or ${isInBox(box)})`,
     })
-    .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
+    .returning({ id: messageDrafts.id })
+    .pipe(
+      Effect.mapError(toDatabaseError),
+      Effect.map((rows) => rows.length > 0),
+    );
 };
 
 /** Deletes draft `draftId` of `member`, wherever it is: see {@link endMessageDraft}. */
@@ -305,7 +348,12 @@ export const listMessageDrafts = (
       .execute<DraftRow>(
         sql`select draft.id, draft.parent_message_id, draft.text, draft.picked,
             ${exactTime(sql`draft.updated_at`)} as updated_at, ${placeColumns}
-          ${listedDrafts(member)}
+          from ${messageDrafts} as draft
+          ${placeJoins(member, sql`draft.channel_id`, sql`draft.parent_message_id`)}
+          where draft.workspace_id = ${member.workspaceId}::uuid
+            and draft.user_id = ${member.userId}
+            and draft.ended_at is null
+            and ${writablePlace(sql`draft.parent_message_id`)}
           order by draft.updated_at desc, draft.id desc`,
         "objects",
       )

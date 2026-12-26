@@ -480,7 +480,7 @@ const sendMessage = (rawWorkspaceId: string, rawChannelId: string) =>
       draftId: body.draftId,
     });
     yield* tellMessageSent(access, sent);
-    if (body.draftId !== undefined) {
+    if (body.draftId !== undefined && sent.draftEnded) {
       // On a retry too: the notice of the first try may have been lost.
       yield* tellMessageDraftChanged(access, body.draftId, null);
     }

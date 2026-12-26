@@ -2067,8 +2067,7 @@ export interface StoredDraftPick {
  *
  * A row with `ended_at` is a draft that was sent or deleted. It holds only
  * that its id is over, no text and no place, and is what refuses a save of
- * it still on its way: never delete one early
- * (`endedDraftKeptDays`).
+ * it still on its way for as long as it stays (`endedDraftKeptDays`).
  *
  * The person's `workspace_members` key cascades, so the rows go when they
  * leave or are removed; the channel's and the parent's cascade too. A draft

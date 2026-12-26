@@ -523,6 +523,7 @@ export {
   deleteMessageDraft,
   listMessageDrafts,
   type MessageDraftDetails,
+  MessageDraftInOtherBox,
   MessageDraftLimitExceeded,
   MessageDraftPlaceNotWritable,
   type MessageDraftToSave,

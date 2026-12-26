@@ -10,6 +10,7 @@ import {
   type WorkspaceMember,
 } from "@zeke/db";
 import {
+  InvalidWorkspaceRequest,
   MessageDraftLimitReached,
   messageDraftLimitRefusal,
   messageDraftPlaceRefusal,
@@ -28,6 +29,9 @@ import { databaseFailures, memberFailures, runOn, workspacesUnavailable } from "
  * with an id or any text.
  */
 
+const inOtherBox = new InvalidWorkspaceRequest({
+  message: "This draft belongs to another message box. Give a new draft a new uuid.",
+});
 const placeNotWritable = new WorkspaceActionNotAllowed({ message: messageDraftPlaceRefusal });
 const limitReached = new MessageDraftLimitReached({ message: messageDraftLimitRefusal });
 
@@ -40,13 +44,15 @@ export class MessageDrafts extends Context.Service<
     ) => Effect.Effect<ReadonlyArray<MessageDraftDetails>, WorkspacesUnavailable>;
     /**
      * Keeps the draft in its box, in place of any other, and answers when;
-     * `null` for one sent or deleted before, which keeps nothing.
+     * `null`, keeping nothing, for one sent or deleted before and for a
+     * text with nothing in it, which deletes the draft.
      */
     readonly save: (
       access: ChannelAccess,
       draft: MessageDraftToSave,
     ) => Effect.Effect<
       Date | null,
+      | InvalidWorkspaceRequest
       | WorkspaceNotFound
       | WorkspaceActionNotAllowed
       | MessageDraftLimitReached
@@ -78,6 +84,7 @@ export class MessageDrafts extends Context.Service<
         run(saveMessageDraft(access, draft)).pipe(
           Effect.catchTags({
             ...memberFailures,
+            MessageDraftInOtherBox: () => Effect.fail(inOtherBox),
             MessageDraftPlaceNotWritable: () => Effect.fail(placeNotWritable),
             MessageDraftLimitExceeded: () => Effect.fail(limitReached),
           }),

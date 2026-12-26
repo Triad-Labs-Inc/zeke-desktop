@@ -4,7 +4,7 @@
  * how an app saves, sends and forgets a draft, are in `MessageDrafts.ts`.
  */
 
-/** The most drafts one person keeps in one workspace, in the places they may write now. */
+/** The most drafts one person keeps in one workspace, those in places they may not write now too. */
 export const maxMessageDrafts = 100;
 
 /** The refusal of a new draft past {@link maxMessageDrafts}. */

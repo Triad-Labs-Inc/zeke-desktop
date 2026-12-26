@@ -177,6 +177,46 @@ describe("the draft routes", () => {
   );
 
   it.live(
+    "keep nothing under an id they could not answer with, and tell nobody of another box's draft",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const general = yield* generalOf(team);
+          const parentMessageId = yield* send(team, team.linus, general, "a thread");
+          takeTold(team);
+          // Shaped as a uuid, which Postgres takes, but of no version there is.
+          const odd = "11111111-1111-0111-1111-111111111111";
+          for (const refused of [
+            save(team, team.ada, general, odd, { text: "hello" }),
+            remove(team, team.ada, odd),
+          ]) {
+            yield* expectJson(yield* refused, 400, InvalidWorkspaceRequest);
+          }
+          assert.lengthOf(yield* drafts(team, team.ada), 0);
+
+          const draftId = crypto.randomUUID();
+          yield* save(team, team.ada, general, draftId, { text: "in the channel" });
+          takeTold(team);
+          for (const text of ["in the thread", ""]) {
+            yield* expectJson(
+              yield* save(team, team.ada, general, draftId, { text, parentMessageId }),
+              400,
+              InvalidWorkspaceRequest,
+            );
+          }
+          const reply = { text: "a reply", parentMessageId, draftId };
+          assert.strictEqual((yield* sendDraft(team, team.ada, general, reply)).status, 200);
+          assert.lengthOf(
+            takeTold(team).filter((command) => command.kind === "MessageDraftChanged"),
+            0,
+          );
+          assert.lengthOf(yield* drafts(team, team.ada), 1);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
     "refuse who may not write there, and malformed requests, without telling anyone",
     () =>
       withTeam((team) =>

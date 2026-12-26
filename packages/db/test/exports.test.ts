@@ -49,6 +49,7 @@ describe("@zeke/db exports", () => {
       "InviteNotValid",
       "LinkPreviewMessageNotFound",
       "LinkPreviewNotRemovable",
+      "MessageDraftInOtherBox",
       "MessageDraftLimitExceeded",
       "MessageDraftPlaceNotWritable",
       "MessageFileNotFound",

@@ -1,9 +1,9 @@
 import type { MessageDraftDetails } from "@zeke/db";
 import {
   InvalidWorkspaceRequest,
-  isEmptyDraftText,
   type MessageDraft,
   MessageDraftEnded,
+  MessageDraftId,
   MessageDraftSaved,
   MessageDraftsList,
   messageMaxLength,
@@ -11,8 +11,7 @@ import {
 } from "@zeke/shared";
 import { maxMentionedPeople } from "@zeke/shared/mentionTokens";
 import { formatCharacterCount } from "@zeke/shared/messageText";
-import { uuidPattern } from "@zeke/shared/uuids";
-import { ByteSize, DateTime, Effect } from "effect";
+import { ByteSize, DateTime, Effect, Schema } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { wireConversationSlackPeople } from "./channelLists.ts";
 import {
@@ -23,7 +22,7 @@ import {
   requireJsonContentType,
 } from "./jsonRoutes.ts";
 import { MessageDrafts } from "./MessageDrafts.ts";
-import { signedInMember, signedInMemberAndChannel } from "./signedInRequests.ts";
+import { signedInAccess, signedInMember } from "./signedInRequests.ts";
 import { tellMessageDraftChanged } from "./tellOwnRooms.ts";
 
 /**
@@ -34,7 +33,8 @@ import { tellMessageDraftChanged } from "./tellOwnRooms.ts";
  * - `PUT …/channels/<channelId>/drafts/<draftId>` with
  *   `SaveMessageDraftRequest`: answers `MessageDraftSaved`, or
  *   `MessageDraftEnded` for a text with nothing in it and for a draft sent
- *   or deleted before. A place they may not write in is 403
+ *   or deleted before. An id that is a draft of another box is 400
+ *   `InvalidWorkspaceRequest`, a place they may not write in 403
  *   `WorkspaceActionNotAllowed`, one draft too many 409
  *   `MessageDraftLimitReached`.
  * - `DELETE /api/workspaces/<id>/drafts/<draftId>`: answers
@@ -63,9 +63,15 @@ const invalidDraftId = new InvalidWorkspaceRequest({
   message: "Name the draft by the uuid its device gave it.",
 });
 
-/** The draft id of a path, in the lower case Postgres answers it in. */
+const isDraftId = Schema.is(MessageDraftId);
+
+/**
+ * The draft id of a path, in the lower case Postgres answers it in. Checked
+ * with the Schema that answers it: Postgres also takes uuids of no known
+ * version, which could then never be answered.
+ */
 const readDraftId = (draftId: string) =>
-  uuidPattern.test(draftId) ? Effect.succeed(draftId.toLowerCase()) : Effect.fail(invalidDraftId);
+  isDraftId(draftId) ? Effect.succeed(draftId.toLowerCase()) : Effect.fail(invalidDraftId);
 
 const toWireDraft = (draft: MessageDraftDetails): MessageDraft => ({
   _tag: "MessageDraft",
@@ -96,21 +102,18 @@ const listDrafts = (rawWorkspaceId: string) =>
 /** `PUT /api/workspaces/<id>/channels/<channelId>/drafts/<draftId>`. */
 const saveDraft = (rawWorkspaceId: string, rawChannelId: string, rawDraftId: string) =>
   Effect.gen(function* () {
-    const { member, access } = yield* signedInMemberAndChannel(rawWorkspaceId, rawChannelId);
+    const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
     const draftId = yield* readDraftId(rawDraftId);
     const body = yield* decodeJsonBody(SaveMessageDraftRequest, invalidSaveRequest, {
       maxBodySize: maxDraftBodySize,
     });
-    const drafts = yield* MessageDrafts;
-    const updatedAt = isEmptyDraftText(body.text)
-      ? yield* Effect.as(drafts.remove(member, draftId), null)
-      : yield* drafts.save(access, {
-          draftId,
-          parentMessageId: body.parentMessageId ?? null,
-          text: body.text,
-          picked: body.picked ?? [],
-        });
-    yield* tellMessageDraftChanged(member, draftId, updatedAt);
+    const updatedAt = yield* (yield* MessageDrafts).save(access, {
+      draftId,
+      parentMessageId: body.parentMessageId ?? null,
+      text: body.text,
+      picked: body.picked ?? [],
+    });
+    yield* tellMessageDraftChanged(access, draftId, updatedAt);
     return updatedAt === null
       ? yield* encodeMessageDraftEnded({ _tag: "MessageDraftEnded", draftId }, privateResponse)
       : yield* encodeMessageDraftSaved(

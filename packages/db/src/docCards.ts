@@ -82,6 +82,7 @@ export const postDocCard = (
           latestPosition: inserted.position,
           conversationPeopleIds: conversationKey?.userIds ?? null,
           mentionRows: null,
+          draftEnded: false,
         };
         return sent;
       }),

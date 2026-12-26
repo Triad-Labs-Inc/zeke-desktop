@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { maxMessageDrafts } from "@zeke/shared/messageDraftRules";
-import { Effect, Predicate } from "effect";
+import { sql } from "drizzle-orm";
+import { Deferred, Effect, Fiber, Predicate } from "effect";
 import {
   addChannelMember,
   createChannel,
@@ -20,6 +21,7 @@ import {
   startConversation,
   sweepMessageDrafts,
 } from "../src/index.ts";
+import { Database, drizzleOf, inTransaction, toDatabaseError } from "../src/Database.ts";
 import { endedDraftKeptDays } from "../src/messageDrafts.ts";
 import {
   addWorkspaceMemberForTests,
@@ -299,7 +301,10 @@ describe("a sent draft", () => {
           // A first try that an older server took without its draft: the retry ends it.
           const olderId = newId();
           const olderDraft = newId();
-          yield* team.send(team.ada, team.generalId, "old", { clientMessageId: olderId });
+          yield* team.send(team.ada, team.generalId, "old", {
+            clientMessageId: olderId,
+            parentMessageId: sent.message.id,
+          });
           yield* team.save(team.ada, team.generalId, olderDraft, "old", {
             parentMessageId: sent.message.id,
           });
@@ -537,6 +542,157 @@ describe("the limit of drafts", () => {
         }),
       ),
     timeout * 3,
+  );
+});
+
+describe("the limit of drafts out of sight", () => {
+  it.live(
+    "counts the drafts of an archived channel, so archiving never makes room for more",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const old = yield* team.channelNamed("old");
+          const parents = yield* Effect.forEach(
+            Array.from({ length: maxMessageDrafts }, (_, index) => `parent ${index}`),
+            (text) => Effect.map(team.send(team.ada, old, text), (sent) => sent.message.id),
+          );
+          yield* Effect.forEach(parents, (parentMessageId) =>
+            team.save(team.ada, old, newId(), "one of many", { parentMessageId }),
+          );
+          yield* setChannelArchivedForTests({
+            workspaceId: team.workspaceId,
+            channelId: old,
+            archivedAt: new Date(),
+          });
+          assert.lengthOf(yield* team.list(team.ada), 0);
+          const refused = yield* Effect.flip(
+            team.save(team.ada, team.generalId, newId(), "one more"),
+          );
+          assert.isTrue(Predicate.isTagged(refused, "MessageDraftLimitExceeded"));
+        }),
+      ),
+    timeout * 3,
+  );
+});
+
+describe("a draft's one box", () => {
+  it.live(
+    "is where it was begun: a save, an empty one or a send of another box never touches it",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const other = yield* team.channelNamed("other");
+          const parent = (yield* team.send(team.ada, team.generalId, "a thread")).message.id;
+          const here = newId();
+          yield* team.save(team.ada, team.generalId, here, "here");
+          yield* team.save(team.ada, team.generalId, newId(), "in the thread", {
+            parentMessageId: parent,
+          });
+          yield* team.save(team.ada, other, newId(), "there");
+          const all = ["there", "in the thread", "here"];
+          for (const text of ["moved", " "]) {
+            for (const saving of [
+              team.save(team.ada, other, here, text),
+              team.save(team.ada, team.generalId, here, text, { parentMessageId: parent }),
+            ]) {
+              const refused = yield* Effect.flip(saving);
+              assert.isTrue(Predicate.isTagged(refused, "MessageDraftInOtherBox"));
+              assert.deepStrictEqual(yield* team.textsOf(team.ada), all);
+            }
+          }
+
+          const clientMessageId = newId();
+          const elsewhere = { draftId: here, clientMessageId };
+          const inThread = { draftId: here, parentMessageId: parent };
+          const sent = [
+            yield* team.send(team.ada, other, "not from here", elsewhere),
+            yield* team.send(team.ada, other, "not from here", elsewhere),
+            yield* team.send(team.ada, team.generalId, "a reply", inThread),
+          ];
+          for (const { draftEnded } of sent) {
+            assert.isFalse(draftEnded);
+          }
+          assert.deepStrictEqual(yield* team.textsOf(team.ada), all);
+
+          // A repeat is judged by the message saved, whatever thread it names itself.
+          const again = newId();
+          const reply = yield* team.send(team.ada, team.generalId, "in", {
+            clientMessageId: again,
+            parentMessageId: parent,
+          });
+          const repeated = yield* team.send(team.ada, team.generalId, "in", {
+            clientMessageId: again,
+            draftId: here,
+          });
+          assert.deepStrictEqual(
+            [repeated.message.id, repeated.draftEnded],
+            [reply.message.id, false],
+          );
+          assert.deepStrictEqual(yield* team.textsOf(team.ada), all);
+
+          const own = yield* team.send(team.ada, team.generalId, "from here", { draftId: here });
+          assert.isTrue(own.draftEnded);
+          assert.deepStrictEqual(yield* team.textsOf(team.ada), ["there", "in the thread"]);
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("a save while its conversation is deleted", () => {
+  it.live(
+    "waits its turn instead of deadlocking, and is refused",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const doomed = yield* team.channelNamed("doomed");
+          yield* team.save(team.ada, doomed, newId(), "first");
+          const access = yield* team.accessOf(team.ada, doomed);
+          const drizzle = drizzleOf(yield* Database);
+          const holding = yield* Deferred.make<number>();
+          const release = yield* Deferred.make<void>();
+          // As the removal of a Slack DM does: the channel's lock first, its rows after.
+          const removal = yield* inTransaction(drizzle, (tx) =>
+            Effect.gen(function* () {
+              const { rows } = yield* tx.execute<{ readonly pid: number }>(
+                sql`select pg_backend_pid()::int as pid from channels
+                  where id = ${doomed}::uuid for update`,
+              );
+              yield* Deferred.succeed(holding, rows[0]?.pid ?? 0);
+              yield* Deferred.await(release);
+              yield* tx.execute(sql`delete from channels where id = ${doomed}::uuid`);
+            }).pipe(Effect.mapError(toDatabaseError)),
+          ).pipe(Effect.forkChild);
+          const holder = yield* Deferred.await(holding);
+          const saving = yield* saveMessageDraft(access, {
+            draftId: newId(),
+            text: "in its place",
+            parentMessageId: null,
+            picked: [],
+          }).pipe(Effect.forkChild);
+          const isWaiting = drizzle
+            .execute(
+              sql`select 1 from pg_stat_activity
+                where ${holder}::int = any(pg_blocking_pids(pid))`,
+            )
+            .pipe(Effect.map(({ rows }) => rows.length > 0));
+          let waits = yield* isWaiting;
+          for (let tries = 0; !waits && tries < 500; tries += 1) {
+            yield* Effect.sleep("10 millis");
+            waits = yield* isWaiting;
+          }
+          assert.isTrue(waits);
+          yield* Deferred.succeed(release, undefined);
+          yield* Fiber.join(removal);
+          const refused = yield* Effect.flip(Fiber.join(saving));
+          assert.isTrue(Predicate.isTagged(refused, "MessageDraftPlaceNotWritable"));
+          assert.lengthOf(yield* messageDraftRowsForTests(team.workspaceId), 0);
+        }),
+      ),
+    timeout,
   );
 });
 
