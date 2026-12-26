@@ -24,8 +24,8 @@ export function SegmentedControl<Value extends string>({
       accessibilityLabel={accessibilityLabel}
       style={[
         styles.track,
-        { backgroundColor: colors.surfaceMuted, borderRadius: radii.md },
-        roomy && [styles.roomyTrack, { backgroundColor: colors.selected, borderRadius: radii.lg }],
+        { backgroundColor: colors.inset, borderRadius: radii.md },
+        roomy && [styles.roomyTrack, { borderRadius: radii.lg }],
       ]}
     >
       {options.map((option) => {
@@ -41,7 +41,7 @@ export function SegmentedControl<Value extends string>({
               styles.segment,
               { borderRadius: radii.sm },
               roomy && [styles.roomySegment, { borderRadius: radii.md }],
-              selected && { backgroundColor: colors.surface, borderColor: colors.border },
+              selected && { backgroundColor: colors.insetChosen, borderColor: colors.border },
               selected && styles.selected,
             ]}
           >

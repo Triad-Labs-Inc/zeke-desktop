@@ -116,7 +116,7 @@ export function FloatingDock({
   } as const;
   const floating = {
     backgroundColor: colors.dockSurface,
-    borderColor: colors.border,
+    borderColor: colors.popoverBorder,
     ...shadow,
   };
 
@@ -142,7 +142,7 @@ export function FloatingDock({
               right: dockSide + (dockHeight - composeSize) / 2,
               bottom: bottom + dockHeight + composeGap,
             },
-            pressed ? { backgroundColor: colors.hover } : null,
+            pressed ? { backgroundColor: colors.popoverSelected } : null,
           ]}
         >
           <SquarePen size={21} color={colors.onSurface} strokeWidth={iconStroke.regular} />
@@ -173,7 +173,7 @@ export function FloatingDock({
                 icon={
                   <Glyph
                     size={22}
-                    color={focused ? colors.onSurface : colors.secondary}
+                    color={focused ? colors.onSurface : colors.popoverSecondary}
                     strokeWidth={focused ? iconStroke.strong : iconStroke.regular}
                   />
                 }
@@ -202,7 +202,7 @@ export function FloatingDock({
               ) : (
                 <ChevronsUpDown
                   size={22}
-                  color={focusedName === "docs" ? colors.onSurface : colors.secondary}
+                  color={focusedName === "docs" ? colors.onSurface : colors.popoverSecondary}
                   strokeWidth={iconStroke.regular}
                 />
               )
@@ -225,7 +225,7 @@ export function FloatingDock({
           style={({ pressed }) => [
             styles.search,
             floating,
-            pressed ? { backgroundColor: colors.hover } : null,
+            pressed ? { backgroundColor: colors.popoverSelected } : null,
           ]}
         >
           <Search size={22} color={colors.onSurface} strokeWidth={iconStroke.regular} />
@@ -253,8 +253,8 @@ export function FloatingDock({
               left: dockSide,
               bottom: bottom + dockHeight + 10,
               ...(capsuleWidth > 0 ? { width: capsuleWidth } : { right: dockSide }),
-              backgroundColor: colors.surface,
-              borderColor: colors.border,
+              backgroundColor: colors.popover,
+              borderColor: colors.popoverBorder,
             },
           ]}
         >
@@ -278,7 +278,7 @@ export function FloatingDock({
               onPress={() => openFromMore("/channels")}
             />
           ) : null}
-          <View style={[styles.rule, { backgroundColor: colors.border }]} />
+          <View style={[styles.rule, { backgroundColor: colors.popoverBorder }]} />
           <AppText variant="label" color="secondary" style={styles.groupLabel}>
             WORKSPACE
           </AppText>
@@ -301,7 +301,7 @@ export function FloatingDock({
   );
 }
 
-/** The clay dot or count at a dock icon's corner, cut out of the capsule. */
+/** The dot or count at a dock icon's corner, cut out of the capsule. */
 function DockMarks({
   rollup,
   selected,
@@ -317,7 +317,7 @@ function DockMarks({
       <UnreadMarks
         unread={rollup.unread}
         mentionCount={rollup.mentionCount}
-        ringColor={selected ? colors.surfaceMuted : colors.surface}
+        ringColor={selected ? colors.popoverSelected : colors.popover}
         {...(noun === undefined ? {} : { countNoun: noun })}
       />
     </View>
@@ -361,11 +361,7 @@ function DockSlot({
           style={[
             styles.slot,
             {
-              backgroundColor: selected
-                ? colors.surfaceMuted
-                : pressed
-                  ? colors.hover
-                  : "transparent",
+              backgroundColor: selected || pressed ? colors.popoverSelected : "transparent",
             },
           ]}
         >
@@ -377,7 +373,10 @@ function DockSlot({
             variant="caption"
             maxFontSizeMultiplier={1.2}
             numberOfLines={1}
-            style={[styles.slotLabel, { color: selected ? colors.onSurface : colors.secondary }]}
+            style={[
+              styles.slotLabel,
+              { color: selected ? colors.onSurface : colors.popoverSecondary },
+            ]}
           >
             {label}
           </AppText>
@@ -411,10 +410,10 @@ function MoreRow({
       onPress={onPress}
       style={({ pressed }) => [
         styles.moreRow,
-        { backgroundColor: pressed ? colors.hover : "transparent" },
+        { backgroundColor: pressed ? colors.popoverSelected : "transparent" },
       ]}
     >
-      <View style={[styles.moreIcon, { backgroundColor: colors.surfaceMuted }]}>
+      <View style={[styles.moreIcon, { backgroundColor: colors.selected }]}>
         <Glyph size={18} color={colors.onSurface} strokeWidth={iconStroke.regular} />
       </View>
       <AppText variant="callout" numberOfLines={1} style={styles.fill}>

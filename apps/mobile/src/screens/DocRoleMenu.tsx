@@ -88,8 +88,8 @@ export function DocRoleMenu({
             right,
             width: Math.min(menuWidth, window.width - edge * 2),
             borderRadius: radii.lg + 2,
-            backgroundColor: colors.surface,
-            borderColor: colors.border,
+            backgroundColor: colors.popover,
+            borderColor: colors.popoverBorder,
             shadowOpacity: scheme === "dark" ? 0.5 : 0.14,
           },
         ]}
@@ -106,8 +106,8 @@ export function DocRoleMenu({
               style={({ pressed }) => [
                 styles.row,
                 index > 0 && { borderTopWidth: StyleSheet.hairlineWidth },
-                { borderTopColor: colors.border },
-                pressed && { backgroundColor: colors.hover },
+                { borderTopColor: colors.popoverBorder },
+                pressed && { backgroundColor: colors.popoverSelected },
               ]}
             >
               <View style={styles.tick}>
@@ -127,7 +127,7 @@ export function DocRoleMenu({
         })}
         {onRemove === undefined ? null : (
           <>
-            <View style={[styles.separator, { backgroundColor: colors.surfaceMuted }]} />
+            <View style={[styles.separator, { backgroundColor: colors.popoverBorder }]} />
             <Pressable
               accessibilityRole="menuitem"
               accessibilityLabel={removeLabel}
@@ -135,7 +135,10 @@ export function DocRoleMenu({
                 onClose();
                 onRemove();
               }}
-              style={({ pressed }) => [styles.row, pressed && { backgroundColor: colors.hover }]}
+              style={({ pressed }) => [
+                styles.row,
+                pressed && { backgroundColor: colors.popoverSelected },
+              ]}
             >
               <View style={styles.tick} />
               <AppText
@@ -188,7 +191,7 @@ export function DocRoleChip({
             borderRadius: radii.lg,
             borderColor: colors.border,
             paddingHorizontal: spacing.sm + 2,
-            backgroundColor: pressed ? colors.hover : "transparent",
+            backgroundColor: pressed ? colors.popoverSelected : "transparent",
             opacity: disabled ? 0.6 : 1,
           },
         ]}

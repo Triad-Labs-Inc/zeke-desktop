@@ -8,7 +8,7 @@ export interface FilterPill {
   readonly selected: boolean;
   readonly onPress: () => void;
   readonly accessibilityLabel?: string;
-  /** A quiet dot before the label in a kind's color: clay for Slides, sage for Sheets. */
+  /** A quiet dot before the label in a kind's color: violet for Slides, green for Sheets. */
   readonly dotColor?: string;
 }
 
@@ -63,17 +63,17 @@ export function FilterPills({
                 <View
                   accessibilityElementsHidden
                   importantForAccessibility="no-hide-descendants"
-                  style={[styles.dot, { backgroundColor: pill.dotColor }]}
+                  style={[
+                    styles.dot,
+                    { backgroundColor: pill.selected ? colors.onBadge : pill.dotColor },
+                  ]}
                 />
               )}
               <AppText
                 variant="footnote"
                 numberOfLines={1}
                 maxFontSizeMultiplier={1.4}
-                style={[
-                  styles.label,
-                  { color: pill.selected ? colors.primaryForeground : colors.onSurface },
-                ]}
+                style={[styles.label, { color: pill.selected ? colors.onBadge : colors.onSurface }]}
               >
                 {pill.label}
               </AppText>

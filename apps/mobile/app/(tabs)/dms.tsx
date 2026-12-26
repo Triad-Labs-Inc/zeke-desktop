@@ -76,11 +76,7 @@ export default function DirectMessages() {
           selected={unreadOnly}
           onPress={() => setUnreadOnly((on) => !on)}
         >
-          <ListFilter
-            size={18}
-            color={unreadOnly ? colors.mention : colors.onSurface}
-            strokeWidth={iconStroke.regular}
-          />
+          <ListFilter size={18} color={colors.onSurface} strokeWidth={iconStroke.regular} />
         </RoundIconButton>
         <YouAvatarButton />
       </View>

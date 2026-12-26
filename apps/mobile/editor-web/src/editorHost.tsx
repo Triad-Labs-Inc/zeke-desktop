@@ -260,19 +260,23 @@ const applyTheme = (root: HTMLElement, theme: EditorConfig["theme"]) => {
   root.classList.toggle("dark", theme === "dark");
   root.style.colorScheme = theme;
   const variables: ReadonlyArray<readonly [string, string]> = [
-    ["--background", colors.docCanvas],
+    ["--background", colors.surfacePaper],
     ["--foreground", colors.onSurface],
     ["--muted-foreground", colors.secondary],
     ["--muted", colors.surfaceMuted],
     ["--accent", colors.hover],
     ["--border", colors.border],
-    ["--border-strong", colors.toggleOff],
-    ["--ring", colors.secondary],
-    ["--popover", colors.surface],
+    ["--border-strong", colors.borderStrong],
+    ["--ring", colors.action],
+    ["--popover", colors.popover],
     ["--popover-foreground", colors.onSurface],
     ["--destructive", colors.problem],
-    ["--mention", colors.mention],
-    ["--caret", colors.tertiary],
+    ["--primary", colors.action],
+    ["--primary-foreground", colors.onAction],
+    ["--primary-soft", colors.actionSoft],
+    ["--link", colors.action],
+    ["--mention", colors.onSurface],
+    ["--caret", colors.onSurface],
   ];
   for (const [name, value] of variables) {
     root.style.setProperty(name, value);

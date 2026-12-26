@@ -367,7 +367,7 @@ export function DocEditorView({
     ]);
 
   return (
-    <SafeAreaView edges={["top"]} style={[styles.fill, { backgroundColor: colors.docCanvas }]}>
+    <SafeAreaView edges={["top"]} style={[styles.fill, { backgroundColor: colors.surfacePaper }]}>
       <View style={[styles.header, { borderBottomColor: colors.border }]}>
         <View style={styles.back}>
           <BackButton />
@@ -379,7 +379,7 @@ export function DocEditorView({
               style={[
                 styles.pill,
                 {
-                  backgroundColor: pill === "offline" ? colors.highlight : colors.surfaceMuted,
+                  backgroundColor: colors.surfaceMuted,
                 },
               ]}
             >
@@ -527,7 +527,7 @@ export function DocEditorView({
             viewRef={setView}
             onMessage={link.receive}
             onEnded={link.pageEnded}
-            backgroundColor={colors.docCanvas}
+            backgroundColor={colors.surfacePaper}
           />
         </SelectionMenuView>
         {keyboardBar ? (
@@ -570,21 +570,17 @@ export function DocEditorView({
                 styles.androidCommentButton,
                 {
                   borderRadius: radii.md,
-                  backgroundColor: colors.primary,
+                  backgroundColor: colors.action,
                   opacity: pressed ? 0.85 : 1,
                 },
               ]}
             >
-              <MessageSquare
-                size={16}
-                color={colors.primaryForeground}
-                strokeWidth={iconStroke.strong}
-              />
+              <MessageSquare size={16} color={colors.onAction} strokeWidth={iconStroke.strong} />
               <AppText
                 variant="footnote"
                 numberOfLines={1}
                 maxFontSizeMultiplier={1.3}
-                style={[styles.androidCommentText, { color: colors.primaryForeground }]}
+                style={[styles.androidCommentText, { color: colors.onAction }]}
               >
                 Comment
               </AppText>

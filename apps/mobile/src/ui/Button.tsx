@@ -25,7 +25,7 @@ export function Button({
   const inactive = disabled || busy;
   const foreground =
     variant === "primary"
-      ? colors.primaryForeground
+      ? colors.onAction
       : variant === "plain"
         ? colors.secondary
         : colors.onSurface;
@@ -40,10 +40,10 @@ export function Button({
       style={({ pressed }) => [
         styles.base,
         { borderRadius: radii.md, paddingHorizontal: spacing.lg },
-        variant === "primary" && { backgroundColor: colors.primary },
+        variant === "primary" && { backgroundColor: colors.action },
         variant === "secondary" && {
           backgroundColor: pressed ? colors.hover : colors.surface,
-          borderColor: colors.border,
+          borderColor: colors.borderStrong,
           borderWidth: StyleSheet.hairlineWidth * 2,
         },
         variant === "plain" && pressed && { backgroundColor: colors.hover },

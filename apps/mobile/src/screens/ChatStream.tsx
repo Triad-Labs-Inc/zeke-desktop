@@ -209,7 +209,7 @@ export const ChatStream = memo(function ChatStream({
             />
           );
           return item.key === lit ? (
-            <View style={{ backgroundColor: colors.highlight }}>{row}</View>
+            <View style={{ backgroundColor: colors.selected }}>{row}</View>
           ) : (
             row
           );
@@ -230,7 +230,7 @@ export const ChatStream = memo(function ChatStream({
       onToggleReaction,
       onRetrySlack,
       lit,
-      colors.highlight,
+      colors.selected,
     ],
   );
 

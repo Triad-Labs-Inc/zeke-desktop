@@ -65,7 +65,7 @@ export function TextInputField({
             color: colors.onSurface,
             backgroundColor: colors.surface,
             borderColor:
-              error !== undefined ? colors.problem : focused ? colors.secondary : colors.border,
+              error !== undefined ? colors.problem : focused ? colors.action : colors.borderStrong,
             borderRadius: radii.md,
             paddingHorizontal: spacing.md,
           },

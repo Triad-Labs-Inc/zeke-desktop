@@ -206,7 +206,7 @@ function PinnedCard({
       style={[
         styles.card,
         {
-          backgroundColor: colors.threadTint,
+          backgroundColor: colors.notice,
           borderColor: colors.border,
           padding: spacing.md,
           gap: spacing.sm,
@@ -273,7 +273,7 @@ function CardAction({
   readonly onPress: () => void;
 }) {
   const { colors, spacing } = useTheme();
-  const ink = selected ? colors.tertiaryInk : colors.onSurface;
+  const ink = selected ? colors.action : colors.onSurface;
   return (
     <Pressable
       accessibilityRole="button"

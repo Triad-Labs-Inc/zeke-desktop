@@ -55,11 +55,11 @@ export const SearchResultRow = memo(function SearchResultRow({
                 <View
                   style={[
                     styles.badge,
-                    { backgroundColor: colors.threadTint, borderColor: colors.border, gap: 3 },
+                    { backgroundColor: colors.notice, borderColor: colors.border, gap: 3 },
                   ]}
                 >
-                  <Pin size={10} color={colors.tertiaryInk} strokeWidth={iconStroke.regular} />
-                  <AppText variant="caption" color="tertiaryInk">
+                  <Pin size={10} color={colors.onSurface} strokeWidth={iconStroke.regular} />
+                  <AppText variant="caption" color="onSurface">
                     Pinned
                   </AppText>
                 </View>

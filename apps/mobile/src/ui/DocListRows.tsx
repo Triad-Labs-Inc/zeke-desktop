@@ -42,7 +42,7 @@ export function QuietLine({ line }: { readonly line: RowLine }) {
     <AppText variant="footnote" color="secondary" numberOfLines={1}>
       {line.detail}
       {line.live === null ? null : (
-        <AppText variant="footnote" color="online">{` · ${line.live}`}</AppText>
+        <AppText variant="footnote" color="added">{` · ${line.live}`}</AppText>
       )}
     </AppText>
   );

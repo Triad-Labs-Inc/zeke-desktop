@@ -280,10 +280,10 @@ export function SheetsEditorView({
           },
         ]}
       >
-        <View style={[styles.cellPill, { backgroundColor: colors.sheetsSurface }]}>
+        <View style={[styles.cellPill, { backgroundColor: colors.actionSoft }]}>
           <AppText
             variant="footnote"
-            style={[styles.mono, styles.strong, { color: colors.sheets }]}
+            style={[styles.mono, styles.strong, { color: colors.action }]}
           >
             {address}
           </AppText>
@@ -314,7 +314,7 @@ export function SheetsEditorView({
             hitSlop={8}
             onPress={commit}
           >
-            <Check size={18} color={colors.sheets} strokeWidth={iconStroke.strong} />
+            <Check size={18} color={colors.action} strokeWidth={iconStroke.strong} />
           </Pressable>
         )}
       </View>
@@ -333,9 +333,9 @@ export function SheetsEditorView({
             <Pressable
               accessibilityRole="button"
               onPress={addSheet}
-              style={[styles.tab, { backgroundColor: colors.sheetsSurface }]}
+              style={[styles.tab, { backgroundColor: colors.actionSoft }]}
             >
-              <AppText style={[styles.strong, { color: colors.sheets }]}>Add a sheet</AppText>
+              <AppText style={[styles.strong, { color: colors.action }]}>Add a sheet</AppText>
             </Pressable>
           ) : null}
         </View>
@@ -377,14 +377,14 @@ export function SheetsEditorView({
                         {
                           width,
                           backgroundColor:
-                            col === selection.col ? colors.sheetsSurface : colors.surfaceMuted,
+                            col === selection.col ? colors.actionSoft : colors.surfaceMuted,
                           borderColor: colors.border,
                         },
                       ]}
                     >
                       <AppText
                         variant="caption"
-                        color={col === selection.col ? "sheets" : "secondary"}
+                        color={col === selection.col ? "action" : "secondary"}
                       >
                         {columnLabel(col)}
                       </AppText>
@@ -508,15 +508,15 @@ export function SheetsEditorView({
                   style={[
                     styles.tab,
                     {
-                      backgroundColor: active ? colors.sheetsSurface : "transparent",
-                      borderColor: active ? colors.sheets : colors.border,
+                      backgroundColor: active ? colors.actionSoft : "transparent",
+                      borderColor: active ? colors.action : colors.border,
                     },
                   ]}
                 >
                   <AppText
                     variant="footnote"
                     numberOfLines={1}
-                    style={[styles.strong, { color: active ? colors.sheets : colors.secondary }]}
+                    style={[styles.strong, { color: active ? colors.action : colors.secondary }]}
                   >
                     {each.name}
                   </AppText>
@@ -600,12 +600,12 @@ const RowNumber = memo(function RowNumber({
       style={[
         styles.rowNumber,
         {
-          backgroundColor: selected ? colors.sheetsSurface : colors.surfaceMuted,
+          backgroundColor: selected ? colors.actionSoft : colors.surfaceMuted,
           borderColor: colors.border,
         },
       ]}
     >
-      <AppText variant="caption" color={selected ? "sheets" : "secondary"}>
+      <AppText variant="caption" color={selected ? "action" : "secondary"}>
         {String(row)}
       </AppText>
     </View>
@@ -674,7 +674,7 @@ const GridRow = memo(function GridRow({
               {look?.text ?? ""}
             </AppText>
             {commented.has(address) ? (
-              <View style={[styles.commentCorner, { borderTopColor: colors.slides }]} />
+              <View style={[styles.commentCorner, { borderTopColor: colors.action }]} />
             ) : null}
             {otherColor === null ? null : (
               <View
@@ -691,7 +691,7 @@ const GridRow = memo(function GridRow({
             {selected ? (
               <View
                 pointerEvents="none"
-                style={[StyleSheet.absoluteFill, styles.outline, { borderColor: colors.sheets }]}
+                style={[StyleSheet.absoluteFill, styles.outline, { borderColor: colors.action }]}
               />
             ) : null}
           </Pressable>

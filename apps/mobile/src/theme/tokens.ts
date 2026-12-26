@@ -1,42 +1,65 @@
 /**
- * Warm Paper tokens from the Zeke iOS Paper `00 Design system`, for light and
- * dark. Screens read them from `useTheme()`, never as literals, so both modes
- * follow automatically.
+ * The app's colours for light and dark, from the Paper `Design system — B2`:
+ * cool greys and one steel blue. Screens read them from `useTheme()`, never as
+ * literals, so both modes follow automatically. A value the design does not
+ * define is marked derived.
  */
 
 export interface ColorTokens {
+  /** A card, a field or a pill on the page. */
   readonly surface: string;
+  /** The page, a doc's included: the launch screen has it too (`app.config.ts`). */
   readonly surfacePaper: string;
   readonly surfaceMuted: string;
+  /** What floats over the page: the dock, menus, prompts and pickers. */
+  readonly popover: string;
+  /** What is under the finger or chosen on `popover`, where `hover` would not show. */
+  readonly popoverSelected: string;
+  readonly popoverBorder: string;
+  /** `secondary` on what floats: it has to read on `popoverSelected` too. */
+  readonly popoverSecondary: string;
   readonly border: string;
+  /** The edge of a field or a secondary button, stronger than a card's. */
+  readonly borderStrong: string;
   /** An edge that must be found by itself, as Zeke Desktop's `--control-border`. */
   readonly controlBorder: string;
   readonly onSurface: string;
   readonly secondary: string;
   /** Ink for a control that cannot be used now, such as Comment with nothing selected. */
   readonly disabled: string;
-  readonly primary: string;
-  readonly primaryForeground: string;
-  readonly tertiary: string;
-  readonly tertiaryInk: string;
-  readonly mention: string;
-  readonly highlight: string;
-  readonly threadTint: string;
+  /** Steel blue: what a press does, as a fill or as words, links and the focus. Never decoration. */
+  readonly action: string;
+  readonly onAction: string;
+  /** Behind what is the person's own or marked in steel: their reaction, a commented text. */
+  readonly actionSoft: string;
+  /** Unread counts and dots, and a filter that is on: ink. */
+  readonly badge: string;
+  readonly onBadge: string;
+  /** Behind a mention; the person's own is a step stronger. Its words are `onSurface`. */
+  readonly mentionChip: string;
+  readonly mentionChipYou: string;
+  /** Behind the words a search found. */
+  readonly findMark: string;
+  /** Behind a pinned message, and a notice, whose words are ink. */
+  readonly notice: string;
   readonly added: string;
-  readonly online: string;
   readonly addedSurface: string;
+  /** The dot of someone online. Too light for words, which use `added`. */
+  readonly online: string;
   readonly removed: string;
   readonly problem: string;
   readonly removedSurface: string;
   /** The rule under a red notice on `removedSurface` (Paper M22). */
   readonly removedBorder: string;
+  /** Words on the solid fill behind a swiped row: `removed`, or `secondary`. */
+  readonly onSwipe: string;
   /** Over a screen behind a modal (Paper M17, M21). */
   readonly scrim: string;
   readonly hover: string;
   readonly selected: string;
-  readonly toggleOff: string;
-  /** A doc's page: white in light, the canvas ground in dark, so a page never sits on a lifted card. */
-  readonly docCanvas: string;
+  /** A segmented control's track, and its chosen part. */
+  readonly inset: string;
+  readonly insetChosen: string;
   /** A slides file's mark and its soft tile. */
   readonly slides: string;
   readonly slidesSurface: string;
@@ -46,95 +69,104 @@ export interface ColorTokens {
   /** A whiteboard's mark and its soft tile. */
   readonly whiteboard: string;
   readonly whiteboardSurface: string;
-  /** The slate `EXT` pill on a row shared with another company. */
-  readonly externalInk: string;
-  readonly externalSurface: string;
-  /** The floating dock and its detached buttons, a touch see-through over the list. */
+  /** The floating dock and its detached buttons: `popover`, a touch see-through over the list. */
   readonly dockSurface: string;
 }
 
 export const lightColors: ColorTokens = {
-  surface: "#FFFFFF",
-  surfacePaper: "#F7F6F3",
-  surfaceMuted: "#F1F1EF",
-  border: "#E9E9E7",
-  controlBorder: "#82807B",
-  onSurface: "#37352F",
-  secondary: "#72716E",
-  disabled: "#B5B4B0",
-  primary: "#37352F",
-  primaryForeground: "#FFFFFF",
-  tertiary: "#C2603F",
-  tertiaryInk: "#9C4A2E",
-  mention: "#9C4A2E",
-  highlight: "#FDECC8",
-  threadTint: "#FBF4E2",
-  added: "#2F7D4F",
-  online: "#2F7D4F",
-  addedSurface: "#E9F4EC",
-  removed: "#B4412F",
-  problem: "#B4412F",
-  removedSurface: "#FBEBE7",
-  removedBorder: "#F1D3CB",
+  surface: "#FCFCFD",
+  surfacePaper: "#FFFFFF",
+  surfaceMuted: "#EDEEF2",
+  popover: "#FFFFFF",
+  popoverSelected: "#E4E6EC",
+  popoverBorder: "#E3E5EA",
+  popoverSecondary: "#5F636E",
+  border: "#E3E5EA",
+  borderStrong: "#C5C8D0",
+  controlBorder: "#767A86",
+  onSurface: "#1F2024",
+  secondary: "#5F636E",
+  disabled: "#A9ADB8", // derived
+  action: "#416181",
+  onAction: "#FFFFFF",
+  actionSoft: "#E8EEF5",
+  badge: "#1F2024",
+  onBadge: "#FFFFFF",
+  mentionChip: "#ECEEF2",
+  mentionChipYou: "#DDE1EA", // derived
+  findMark: "#DDE1EA", // derived
+  notice: "#EDEEF2",
+  added: "#1F6A3F",
+  addedSurface: "#E6F2EB",
+  online: "#2F9E5B",
+  removed: "#B12F3B",
+  problem: "#B12F3B",
+  removedSurface: "#FAEBED",
+  removedBorder: "#F1D0D4", // derived
+  onSwipe: "#FFFFFF",
   scrim: "#00000052",
-  hover: "#F1F0ED",
-  selected: "#E9E9E7",
-  toggleOff: "#D7D6D2",
-  docCanvas: "#FFFFFF",
-  slides: "#C2603F",
-  slidesSurface: "rgba(194, 96, 63, 0.14)",
-  sheets: "#6E8B6A",
-  sheetsSurface: "rgba(110, 139, 106, 0.14)",
-  whiteboard: "#8A6A1F",
-  whiteboardSurface: "#FBEDC8",
-  externalInk: "#4B5E82",
-  externalSurface: "#E5ECF7",
+  hover: "#EFEFF3",
+  selected: "#E4E6EC",
+  inset: "#E9EBF0",
+  insetChosen: "#FFFFFF",
+  slides: "#6A5A9C",
+  slidesSurface: "#ECE9F5",
+  sheets: "#1F6A3F",
+  sheetsSurface: "#E6F2EB",
+  whiteboard: "#2C7078",
+  whiteboardSurface: "#E2F0F1",
   dockSurface: "rgba(255, 255, 255, 0.94)",
 };
 
 /**
  * Dark mode lifts what sits on the canvas: the ground (`surfacePaper`) is
- * the deepest tone, and cards, the dock, the composer and pills
- * (`surface`) sit one step lighter, so elevation reads the same way as in
+ * the deepest tone, cards and the composer (`surface`) sit one step lighter,
+ * and what floats (`popover`) one more, so elevation reads the same way as in
  * light mode.
  */
 export const darkColors: ColorTokens = {
-  surface: "#22211F",
-  surfacePaper: "#191816",
-  surfaceMuted: "#2A2927",
-  border: "#2E2C2A",
-  controlBorder: "#827E78",
-  onSurface: "#F2F1EF",
-  secondary: "#A39F9A",
-  disabled: "#6F6D69",
-  primary: "#F2F1EF",
-  primaryForeground: "#191816",
-  tertiary: "#E08B6B",
-  tertiaryInk: "#E08B6B",
-  mention: "#E08B6B",
-  highlight: "#3A3524",
-  threadTint: "#3A3524",
-  added: "#4CC38A",
-  online: "#4CC38A",
-  addedSurface: "#1E3228",
-  removed: "#F0705C",
-  problem: "#F0705C",
-  removedSurface: "#36201D",
-  removedBorder: "#4A2B26",
+  surface: "#1C1D21",
+  surfacePaper: "#151619",
+  surfaceMuted: "#24262C",
+  popover: "#24262C",
+  popoverSelected: "#353740",
+  popoverBorder: "#41444E",
+  popoverSecondary: "#A9ACB6",
+  border: "#2B2D34",
+  borderStrong: "#41444E",
+  controlBorder: "#80848F",
+  onSurface: "#ECEDEF",
+  secondary: "#9699A3",
+  disabled: "#62656F", // derived
+  action: "#9DBDDD",
+  onAction: "#151619",
+  actionSoft: "#25303C",
+  badge: "#ECEDEF",
+  onBadge: "#151619",
+  mentionChip: "#353740",
+  mentionChipYou: "#41444E", // derived
+  findMark: "#41444E", // derived
+  notice: "#24262C",
+  added: "#86E0AA",
+  addedSurface: "#1E3329",
+  online: "#4CC47E",
+  removed: "#F28B92",
+  problem: "#F28B92",
+  removedSurface: "#3A2328",
+  removedBorder: "#4F3036", // derived
+  onSwipe: "#151619",
   scrim: "#0000008F",
-  hover: "#2A2927",
-  selected: "#34312F",
-  toggleOff: "#4A4744",
-  docCanvas: "#191816",
-  slides: "#D9795A",
-  slidesSurface: "rgba(217, 121, 90, 0.16)",
-  sheets: "#8FAE8A",
-  sheetsSurface: "rgba(143, 174, 138, 0.16)",
-  whiteboard: "#D9B45A",
-  whiteboardSurface: "rgba(217, 180, 90, 0.18)",
-  externalInk: "#9CB0D4",
-  externalSurface: "#252C3A",
-  dockSurface: "rgba(34, 33, 31, 0.94)",
+  hover: "#26282F",
+  selected: "#2B2E36",
+  inset: "#141518",
+  insetChosen: "#2B2E36",
+  slides: "#B3A6E0",
+  slidesSurface: "#2E2B3D",
+  sheets: "#86E0AA",
+  sheetsSurface: "#1E3329",
+  whiteboard: "#82C4CB",
+  whiteboardSurface: "#20343A",
+  dockSurface: "rgba(36, 38, 44, 0.94)",
 };
 
 /**
@@ -143,21 +175,21 @@ export const darkColors: ColorTokens = {
  * teammate has one colour on the phone and the Mac (`ui/avatarTint.ts`).
  */
 export const lightAvatarTints = [
-  "#E8D2C9",
-  "#C9D3E8",
-  "#D9D4C7",
-  "#CBDBCC",
-  "#D9CFE6",
-  "#C7DDDB",
+  "#E1D9D7",
+  "#DCE2EC",
+  "#E4DAE4",
+  "#D6E4DC",
+  "#D8DCF0",
+  "#D3E4E6",
 ] as const;
 
 export const darkAvatarTints = [
-  "#7A5546",
-  "#47567A",
-  "#645C48",
-  "#4A6149",
-  "#5F4F78",
-  "#3F625F",
+  "#564642",
+  "#364359",
+  "#51414F",
+  "#344B3F",
+  "#3F445C",
+  "#2F4B50",
 ] as const;
 
 export type AvatarTints = typeof lightAvatarTints | typeof darkAvatarTints;

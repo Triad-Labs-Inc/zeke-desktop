@@ -390,7 +390,7 @@ function StorageSection({
                   {
                     width: `${storagePercentOf(value)}%`,
                     backgroundColor:
-                      storagePercentOf(value) >= 100 ? colors.problem : colors.primary,
+                      storagePercentOf(value) >= 100 ? colors.problem : colors.action,
                     borderRadius: radii.sm,
                   },
                 ]}

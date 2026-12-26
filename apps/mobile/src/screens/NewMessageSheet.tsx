@@ -184,17 +184,13 @@ export function NewMessageSheet({
                   style={[
                     styles.check,
                     {
-                      borderColor: selected ? colors.primary : colors.border,
-                      backgroundColor: selected ? colors.primary : "transparent",
+                      borderColor: selected ? colors.action : colors.controlBorder,
+                      backgroundColor: selected ? colors.action : "transparent",
                     },
                   ]}
                 >
                   {selected ? (
-                    <Check
-                      size={14}
-                      color={colors.primaryForeground}
-                      strokeWidth={iconStroke.checkbox}
-                    />
+                    <Check size={14} color={colors.onAction} strokeWidth={iconStroke.checkbox} />
                   ) : null}
                 </View>
               </Pressable>

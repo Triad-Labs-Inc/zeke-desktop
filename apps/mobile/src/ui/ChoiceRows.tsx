@@ -47,7 +47,7 @@ export function ChoiceRows<Value>({
               {option.label}
             </AppText>
             <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-              <CheckMark checked={checked} color="primary" />
+              <CheckMark checked={checked} />
             </View>
           </Pressable>
         );

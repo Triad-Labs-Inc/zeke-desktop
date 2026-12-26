@@ -5,7 +5,7 @@ import { useTheme } from "../theme/ThemeProvider.tsx";
 /**
  * A header's circular action in the calm shell: 38 points on the card
  * surface with a hairline, filled in the muted tone while it is on, or in
- * ink for a screen's main action (`filled`; its icon in `primaryForeground`).
+ * steel for a screen's main action (`filled`; its icon in `onAction`).
  */
 export function RoundIconButton({
   accessibilityLabel,
@@ -39,13 +39,13 @@ export function RoundIconButton({
       style={({ pressed }) => [
         styles.box,
         {
-          borderColor: filled ? colors.primary : colors.border,
+          borderColor: filled ? colors.action : colors.border,
           backgroundColor: filled
-            ? colors.primary
+            ? colors.action
             : pressed
               ? colors.hover
               : selected === true
-                ? colors.surfaceMuted
+                ? colors.selected
                 : colors.surface,
           opacity: disabled ? 0.45 : filled && pressed ? 0.85 : 1,
         },

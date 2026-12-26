@@ -313,7 +313,7 @@ function ThreadChat({
             <View
               accessibilityRole="alert"
               style={{
-                backgroundColor: colors.threadTint,
+                backgroundColor: colors.notice,
                 borderRadius: radii.md,
                 padding: spacing.md,
                 gap: spacing.sm,
@@ -333,7 +333,7 @@ function ThreadChat({
                   }}
                   hitSlop={8}
                 >
-                  <AppText variant="footnote" color="tertiaryInk" style={styles.bold}>
+                  <AppText variant="footnote" color="action" style={styles.bold}>
                     Copy
                   </AppText>
                 </Pressable>

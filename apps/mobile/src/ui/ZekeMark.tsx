@@ -1,22 +1,22 @@
 import Svg, { Circle, Rect } from "react-native-svg";
 import { useTheme } from "../theme/ThemeProvider.tsx";
 
-const ink = "#37352F";
-const paper = "#F7F6F3";
+const graphite = "#1F2024";
+const white = "#FFFFFF";
 const clay = "#C2603F";
 
 /**
  * The Zeke logo, "Two of us": a person (the solid circle) and an agent (the
  * open clay ring) on a rounded tile, drawn as Zeke Desktop draws it
- * (`apps/desktop/src/renderer/components/zeke-mark.tsx`): the ink tile in
- * light mode, the paper tile in dark. The colours are the logo's own, not
+ * (`apps/desktop/src/renderer/components/zeke-mark.tsx`): the graphite tile
+ * in light mode, the white tile in dark. The colours are the logo's own, not
  * theme tokens, so a theme never recolours the logo. The launch screen's
  * `assets/splash-icon-*.png` are the same drawing.
  */
 export function ZekeMark({ size = 56 }: { readonly size?: number }) {
   const { scheme } = useTheme();
-  const tile = scheme === "dark" ? paper : ink;
-  const person = scheme === "dark" ? ink : paper;
+  const tile = scheme === "dark" ? white : graphite;
+  const person = scheme === "dark" ? graphite : white;
   return (
     <Svg
       width={size}

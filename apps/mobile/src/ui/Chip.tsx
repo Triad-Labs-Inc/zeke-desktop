@@ -23,7 +23,7 @@ export function Chip({
   readonly removable?: boolean;
   /** Shown dimmed and ignoring taps, as while a change is saved. */
   readonly disabled?: boolean;
-  /** `thread`: a selected chip in the warm thread tint, as Search's filters. */
+  /** `thread`: a selected chip with a quiet edge, as Search's filters. */
   readonly tone?: "default" | "thread";
   readonly accessibilityLabel?: string;
 }) {
@@ -42,13 +42,7 @@ export function Chip({
           paddingHorizontal: spacing.md,
           gap: spacing.xs,
           borderColor: selected && tone === "default" ? colors.secondary : colors.border,
-          backgroundColor: pressed
-            ? colors.hover
-            : selected
-              ? tone === "thread"
-                ? colors.threadTint
-                : colors.selected
-              : colors.surface,
+          backgroundColor: pressed ? colors.hover : selected ? colors.selected : colors.surface,
           opacity: disabled ? 0.45 : 1,
         },
       ]}

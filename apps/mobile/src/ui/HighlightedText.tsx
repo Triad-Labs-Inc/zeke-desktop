@@ -16,7 +16,7 @@ const piecesOf = (segments: ReadonlyArray<HighlightSegment>) => {
 
 /**
  * Plain text in pieces (`highlightSegments`), the pieces the search words
- * matched marked with the highlight color, as the desktop's `<mark>`.
+ * matched marked in grey, as the desktop's `<mark>`.
  */
 export function HighlightedText({
   segments,
@@ -33,7 +33,7 @@ export function HighlightedText({
     <AppText variant={variant} {...(numberOfLines === undefined ? {} : { numberOfLines })}>
       {pieces.map((piece) =>
         piece.matched ? (
-          <Text key={piece.start} style={[styles.matched, { backgroundColor: colors.highlight }]}>
+          <Text key={piece.start} style={[styles.matched, { backgroundColor: colors.findMark }]}>
             {piece.text}
           </Text>
         ) : (

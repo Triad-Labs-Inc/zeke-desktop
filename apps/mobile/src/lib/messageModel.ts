@@ -424,7 +424,7 @@ export interface MentionNames {
 }
 
 /**
- * How a mention is drawn: `you`, the solid clay chip, for the reader and a
+ * How a mention is drawn: `you`, the stronger chip, for the reader and a
  * broadcast that reached them; `other`, the tinted chip; `slack`, a quiet
  * chip with the Slack mark (and a company for someone of another
  * company); `plain`, words, for a broadcast that does not count here.

@@ -156,11 +156,7 @@ export default function Home() {
             selected={view.filter === "unreads"}
             onPress={() => setChoosingView(true)}
           >
-            <ListFilter
-              size={18}
-              color={view.filter === "unreads" ? colors.mention : colors.onSurface}
-              strokeWidth={iconStroke.regular}
-            />
+            <ListFilter size={18} color={colors.onSurface} strokeWidth={iconStroke.regular} />
           </RoundIconButton>
           <YouAvatarButton />
         </View>
@@ -269,7 +265,7 @@ export default function Home() {
 }
 
 /**
- * A section's heading, which folds it away. Unread leads with the clay dot
+ * A section's heading, which folds it away. Unread leads with the ink dot
  * and counts its rows; Channels offers Create channel.
  */
 function SectionHeader({
@@ -297,7 +293,7 @@ function SectionHeader({
         hitSlop={6}
         style={[styles.sectionToggle, { gap: spacing.sm }]}
       >
-        {unread ? <View style={[styles.unreadDot, { backgroundColor: colors.tertiary }]} /> : null}
+        {unread ? <View style={[styles.unreadDot, { backgroundColor: colors.badge }]} /> : null}
         <AppText variant="label" color="secondary" numberOfLines={1} style={styles.sectionTitle}>
           {section.title}
         </AppText>

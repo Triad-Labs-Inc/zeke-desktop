@@ -195,7 +195,7 @@ export function BoardEditorView({
   const nextLook = status?.look === "sketchy" ? "clean" : "sketchy";
 
   return (
-    <SafeAreaView edges={["top"]} style={[styles.fill, { backgroundColor: colors.docCanvas }]}>
+    <SafeAreaView edges={["top"]} style={[styles.fill, { backgroundColor: colors.surfacePaper }]}>
       <View style={[styles.header, { borderBottomColor: colors.border }]}>
         <StudioDocHeader
           title={title}
@@ -266,11 +266,15 @@ export function BoardEditorView({
           viewRef={setView}
           onMessage={link.receive}
           onEnded={link.pageEnded}
-          backgroundColor={colors.docCanvas}
+          backgroundColor={colors.surfacePaper}
         />
         {view.hasBoard && status !== null ? null : (
           <View
-            style={[StyleSheet.absoluteFill, styles.center, { backgroundColor: colors.docCanvas }]}
+            style={[
+              StyleSheet.absoluteFill,
+              styles.center,
+              { backgroundColor: colors.surfacePaper },
+            ]}
           >
             <AppText color="secondary" align="center">
               {!view.hasBoard && view.pill === "offline"

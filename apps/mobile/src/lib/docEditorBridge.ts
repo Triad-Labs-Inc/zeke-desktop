@@ -164,7 +164,7 @@ export type NativeToEditorMessage =
   /**
    * The comments to draw, replacing the last list: the open ones' ids
    * (their text is marked in the doc), and the one selected, drawn on
-   * the warm highlight. Empty for a viewer, who sees none.
+   * the comment tint. Empty for a viewer, who sees none.
    */
   | {
       readonly type: "comments";

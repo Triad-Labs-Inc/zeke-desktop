@@ -4,7 +4,7 @@
  * 20pt side margins and 24pt above the title; the title 28/34 at 700, a
  * 13/18 line under it, headings 19/26 at 700 with 6pt under them and 18pt
  * before them, text 17/28, list markers in a 20pt lane, and your caret in
- * the tertiary colour. Values the boards do not show are marked derived.
+ * ink. Values the boards do not show are marked derived.
  * Colours come from the app's tokens (`applyTheme` in editorHost.tsx);
  * type is iOS's own San Francisco, as in the app.
  */
@@ -253,16 +253,16 @@ body {
 
 /*
  * Comments on the phone, from boards M2, M6 and M11 and M2 dark: an open
- * comment's text keeps the body's ink on the warm highlight (the dim
- * amber tint in dark) over a 2pt yellow underline, with 3pt corners, so a
- * finger finds it. The selected comment, and the text a new comment is
- * about, take a deeper amber (derived: the underline's yellow over the
- * page) so they stand out from the others. A viewer sees none of it
+ * comment's text keeps the body's ink on a soft steel tint over a 2pt steel
+ * underline, with 3pt corners, so a finger finds it. The selected comment,
+ * and the text a new comment is about, take a deeper tint (derived: the
+ * underline's steel over the page) so they stand out from the others. A viewer sees none of it
  * (M10): the editor draws nothing for them.
  */
 .zeke-doc-page .zeke-doc-editor {
-  --doc-comment-underline: #e9b949;
-  --doc-comment-active: color-mix(in srgb, #e9b949 45%, var(--background));
+  --doc-comment-highlight: var(--primary-soft);
+  --doc-comment-underline: var(--primary);
+  --doc-comment-active: color-mix(in srgb, var(--primary) 25%, var(--background));
 }
 
 .zeke-doc-page .zeke-doc-editor[data-comments] .ProseMirror .zeke-doc-comment--open {

@@ -183,7 +183,7 @@ function Message({
         <AppText variant="callout" style={styles.text}>
           {segments.map((segment, index) =>
             segment.mention ? (
-              <AppText key={index} variant="callout" color="mention" style={styles.mention}>
+              <AppText key={index} variant="callout" color="onSurface" style={styles.mention}>
                 {segment.text}
               </AppText>
             ) : (
@@ -278,7 +278,7 @@ function CommentThread({
   const quoteStyle = [
     styles.quote,
     {
-      backgroundColor: active ? colors.highlight : colors.surface,
+      backgroundColor: active ? colors.actionSoft : colors.surface,
       borderColor: colors.border,
       borderRadius: radii.sm,
     },
@@ -439,8 +439,13 @@ function PlaceLine({
       style={styles.place}
     >
       {number === null ? null : (
-        <View style={[styles.pin, { backgroundColor: colors.tertiary }]}>
-          <AppText variant="label" maxFontSizeMultiplier={1.2} style={styles.pinNumber}>
+        <View style={[styles.pin, { backgroundColor: colors.action }]}>
+          <AppText
+            variant="label"
+            color="onAction"
+            maxFontSizeMultiplier={1.2}
+            style={styles.pinNumber}
+          >
             {String(number)}
           </AppText>
         </View>
@@ -488,7 +493,7 @@ function PillButton({
   readonly primary?: boolean;
 }) {
   const { colors } = useTheme();
-  const ink = disabled ? colors.disabled : primary ? colors.primaryForeground : colors.onSurface;
+  const ink = disabled ? colors.disabled : primary ? colors.onAction : colors.onSurface;
   const Icon = icon === "reopen" ? RotateCcw : Check;
   return (
     <Pressable
@@ -501,7 +506,7 @@ function PillButton({
       style={[
         styles.pill,
         primary && !disabled
-          ? { backgroundColor: colors.primary, borderColor: colors.primary }
+          ? { backgroundColor: colors.action, borderColor: colors.action }
           : { borderColor: colors.border },
       ]}
     >
@@ -534,7 +539,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  pinNumber: { color: "#ffffff", fontWeight: "600" },
+  pinNumber: { fontWeight: "600" },
   message: { flexDirection: "row" },
   byline: { flexDirection: "row", alignItems: "baseline" },
   author: { flexShrink: 1, fontWeight: "600" },

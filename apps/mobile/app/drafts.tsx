@@ -112,7 +112,7 @@ function DraftRow({
             { backgroundColor: colors.removed, paddingHorizontal: spacing.xl },
           ]}
         >
-          <AppText variant="callout" style={{ color: colors.primaryForeground }}>
+          <AppText variant="callout" style={{ color: colors.onSwipe }}>
             Delete
           </AppText>
         </Pressable>

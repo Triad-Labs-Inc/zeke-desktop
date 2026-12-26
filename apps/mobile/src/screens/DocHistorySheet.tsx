@@ -180,7 +180,7 @@ function VersionPreviewModal({
       presentationStyle="fullScreen"
       onRequestClose={history.closePreview}
     >
-      <SafeAreaView style={[styles.fill, { backgroundColor: colors.docCanvas }]}>
+      <SafeAreaView style={[styles.fill, { backgroundColor: colors.surfacePaper }]}>
         <View style={[styles.header, { borderBottomColor: colors.border }]}>
           <IconButton
             accessibilityLabel="Back to version history"
@@ -293,21 +293,21 @@ function OpenAsNewDocButton({
       onPress={onPress}
       style={({ pressed }) => [
         styles.openButton,
-        { backgroundColor: colors.primary },
+        { backgroundColor: colors.action },
         pressed && styles.pressed,
         disabled && !busy && styles.disabled,
       ]}
     >
       {busy ? (
-        <ActivityIndicator color={colors.primaryForeground} />
+        <ActivityIndicator color={colors.onAction} />
       ) : (
         <>
-          <FilePlus size={17} color={colors.primaryForeground} strokeWidth={iconStroke.strong} />
+          <FilePlus size={17} color={colors.onAction} strokeWidth={iconStroke.strong} />
           <AppText
             variant="body"
             numberOfLines={1}
             maxFontSizeMultiplier={1.3}
-            style={[styles.strong, styles.openLabel, { color: colors.primaryForeground }]}
+            style={[styles.strong, styles.openLabel, { color: colors.onAction }]}
           >
             Open as a new doc
           </AppText>
@@ -382,7 +382,7 @@ function VersionPage({
         link.pageEnded();
         setPageKey((key) => key + 1);
       }}
-      backgroundColor={colors.docCanvas}
+      backgroundColor={colors.surfacePaper}
     />
   );
 }

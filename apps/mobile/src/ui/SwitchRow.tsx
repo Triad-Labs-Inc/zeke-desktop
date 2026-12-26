@@ -48,7 +48,9 @@ export function SwitchRow({
           value={value}
           disabled={disabled}
           onValueChange={onChange}
-          trackColor={{ false: colors.toggleOff, true: colors.online }}
+          trackColor={{ false: colors.controlBorder, true: colors.action }}
+          ios_backgroundColor={colors.controlBorder}
+          thumbColor={colors.onAction}
         />
       </View>
     </Pressable>

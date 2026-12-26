@@ -222,7 +222,7 @@ function NewCommentBody({
           style={[
             styles.post,
             {
-              backgroundColor: canSend ? colors.primary : colors.surfaceMuted,
+              backgroundColor: canSend ? colors.action : colors.surfaceMuted,
               borderRadius: radii.md,
             },
           ]}
@@ -231,10 +231,7 @@ function NewCommentBody({
             variant="callout"
             numberOfLines={1}
             maxFontSizeMultiplier={1.6}
-            style={[
-              styles.postText,
-              { color: canSend ? colors.primaryForeground : colors.disabled },
-            ]}
+            style={[styles.postText, { color: canSend ? colors.onAction : colors.disabled }]}
           >
             {sending ? "Posting…" : "Comment"}
           </AppText>

@@ -405,7 +405,7 @@ describe("sidebar model", () => {
     });
   });
 
-  it("shows a clay dot for unread and a number only for mentions", () => {
+  it("shows a dot for unread and a number only for mentions", () => {
     const rows = homeSections(
       input([
         [generalChannel.id, state({ unreadCount: 12 })],

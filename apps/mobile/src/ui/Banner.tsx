@@ -25,7 +25,7 @@ export function Banner({
   const palette = {
     problem: { background: colors.removedSurface, ink: colors.problem },
     offline: { background: colors.surfaceMuted, ink: colors.onSurface },
-    info: { background: colors.threadTint, ink: colors.onSurface },
+    info: { background: colors.actionSoft, ink: colors.onSurface },
     success: { background: colors.addedSurface, ink: colors.added },
   }[tone];
   return (

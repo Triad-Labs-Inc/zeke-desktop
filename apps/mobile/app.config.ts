@@ -23,7 +23,7 @@ const universalLinkHost = new URL(productionServerOrigin).host;
 export const androidAdaptiveIcon = {
   foregroundImage: "./assets/adaptive-icon.png",
   monochromeImage: "./assets/adaptive-icon-monochrome.png",
-  backgroundColor: "#37352F",
+  backgroundColor: "#1F2024",
 } as const;
 
 /**
@@ -37,7 +37,7 @@ export const photoLibraryAddUsage = "Zeke saves the pictures you choose to your 
 
 /**
  * The native launch screen iOS shows before the app's JavaScript runs: the
- * "Two of us" mark on the paper of each appearance, centred like the
+ * "Two of us" mark on the page of each appearance, centred like the
  * JavaScript splash (`app/index.tsx`). `assets/splash-icon-*.png` are
  * `src/ui/ZekeMark.tsx` drawn at 1024 pixels on a transparent canvas.
  */
