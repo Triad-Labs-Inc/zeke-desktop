@@ -30,8 +30,14 @@ export function DocsQuietLine({ children }: { readonly children: string }) {
   );
 }
 
-/** A row's quiet line, then how many are here in green: "Slides · Q1 planning · 2 here". */
+/**
+ * A row's quiet line, then how many are here in green: "Slides · Q1
+ * planning · 2 here". Nothing at all when there is nothing to say yet.
+ */
 export function QuietLine({ line }: { readonly line: RowLine }) {
+  if (line.detail === "" && line.live === null) {
+    return null;
+  }
   return (
     <AppText variant="footnote" color="secondary" numberOfLines={1}>
       {line.detail}

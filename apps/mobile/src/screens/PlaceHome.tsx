@@ -43,7 +43,7 @@ export function PlaceHome({
   problem,
   onDismissProblem,
   listProblem,
-  loading,
+  known,
   empty,
   onRefresh,
   onBack,
@@ -60,7 +60,8 @@ export function PlaceHome({
   readonly problem: string | null;
   readonly onDismissProblem: () => void;
   readonly listProblem: ListProblem | null;
-  readonly loading: boolean;
+  /** Whether the lists can say that there is nothing (`isListKnown`): until then it is loading, or failed. */
+  readonly known: boolean;
   /** Shown in place of the rows when there are none; `null` when there are. */
   readonly empty: { readonly words: string; readonly action?: ReactNode } | null;
   /** Reads everything here again: pull to refresh. */
@@ -75,7 +76,7 @@ export function PlaceHome({
     setRefreshing(true);
     void onRefresh().finally(() => setRefreshing(false));
   };
-  const failedEmpty = listProblem !== null && empty !== null;
+  const failedEmpty = listProblem !== null && empty !== null && !known;
   return (
     <SafeAreaView edges={["top"]} style={[styles.fill, { backgroundColor: colors.surfacePaper }]}>
       <PlaceTopBar onBack={onBack}>{buttons}</PlaceTopBar>
@@ -125,23 +126,26 @@ export function PlaceHome({
         <View style={styles.rows}>
           {empty === null ? (
             children
-          ) : loading ? (
+          ) : known ? (
+            <View style={[styles.center, { padding: spacing.xl, gap: spacing.md }]}>
+              <AppText color="secondary" align="center">
+                {empty.words}
+              </AppText>
+              {empty.action}
+            </View>
+          ) : listProblem !== null ? (
+            <View style={[styles.center, { padding: spacing.xl, gap: spacing.md }]}>
+              <AppText color="secondary" align="center">
+                {listProblem.message}
+              </AppText>
+              <SmallButton label="Try again" onPress={listProblem.onTryAgain} />
+            </View>
+          ) : (
             <ActivityIndicator
               accessibilityLabel={`Loading ${title}`}
               color={colors.secondary}
               style={{ marginTop: spacing.xl }}
             />
-          ) : (
-            <View style={[styles.center, { padding: spacing.xl, gap: spacing.md }]}>
-              <AppText color="secondary" align="center">
-                {listProblem?.message ?? empty.words}
-              </AppText>
-              {listProblem === null ? (
-                empty.action
-              ) : (
-                <SmallButton label="Try again" onPress={listProblem.onTryAgain} />
-              )}
-            </View>
           )}
         </View>
       </ScrollView>
@@ -200,12 +204,15 @@ export function DocRow({
 /** A place's rows: its docs (`renderDoc`) and folders, in the order given. */
 export function PlaceRows<Folder extends PlaceFolder>({
   items,
+  known,
   now,
   renderDoc,
   onOpenFolder,
   onFolderMenu,
 }: {
   readonly items: ReadonlyArray<PlaceItem<Folder>>;
+  /** Whether a folder with nothing to show is surely empty. */
+  readonly known: boolean;
   readonly now: number;
   readonly renderDoc: (doc: Doc) => ReactNode;
   readonly onOpenFolder: (folder: Folder) => void;
@@ -222,7 +229,7 @@ export function PlaceRows<Folder extends PlaceFolder>({
       <FolderRow
         key={`folder ${folder.id}`}
         title={folder.name}
-        line={{ detail: folderLine(docs), live: null }}
+        line={{ detail: folderLine(docs, known), live: null }}
         when={newest === undefined ? "" : changedWhen(newest, now)}
         onPress={() => onOpenFolder(folder)}
         onLongPress={onFolderMenu === undefined ? undefined : () => onFolderMenu(folder)}

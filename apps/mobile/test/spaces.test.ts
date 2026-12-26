@@ -23,7 +23,7 @@ import { describe, expect, expectTypeOf, it } from "vitest";
 import { type ApiResult, createApiClient } from "../src/lib/apiClient.ts";
 import { openCacheDb } from "../src/lib/cacheDb.ts";
 import { mobileDocLiveSocketUrl, withDocKindsOnDocRoutes } from "../src/lib/docKindsRoutes.ts";
-import { conversationDocsOf, mergedSpaceDocs, recentDocsOf } from "../src/lib/docsListModel.ts";
+import { conversationDocsOf, recentDocsOf, spaceDocsOf } from "../src/lib/docsListModel.ts";
 import type { LiveNotice } from "../src/lib/liveNotices.ts";
 import type { LiveStatus } from "../src/lib/liveRoom.ts";
 import {
@@ -299,16 +299,52 @@ describe("the Spaces hub's lists", () => {
     expect(recentDocsOf([prose, older], "all", 1).map(({ id }) => id)).toEqual([older.id]);
   });
 
-  it("lists a Space's docs with those only its own list has, as the docs list says them", () => {
-    const fresh = docOf(0, { kind: "sheets", spaceId, isShared: true, title: "Fresh" });
-    const ids = (listed: ReadonlyArray<Doc>, fromSpace: ReadonlyArray<Doc>) =>
-      mergedSpaceDocs(listed, fromSpace, spaceId).map(({ id }) => id);
-    expect(ids(docs, [fresh, otherSpaceDoc])).toEqual([deck.id, sheet.id, fresh.id]);
+  const knownList = { status: "ready", fromCache: false, problem: null } as const;
+  const spaceDocs = (
+    docsList: Parameters<typeof spaceDocsOf>[0]["docsList"],
+    home?: Parameters<typeof spaceDocsOf>[0]["home"],
+  ) => {
+    const { docs: found, known } = spaceDocsOf({ docsList, home }, spaceId);
+    return { ids: found.map(({ id }) => id), known };
+  };
+  const fresh = docOf(0, { kind: "sheets", spaceId, isShared: true, title: "Fresh" });
+
+  it("lists a Space's docs as a known docs list says, with those only its own list has", () => {
+    const listed = { ...knownList, docs };
+    expect(spaceDocs(listed, { docs: [fresh, otherSpaceDoc], read: true })).toEqual({
+      ids: [deck.id, sheet.id, fresh.id],
+      known: true,
+    });
     // Moved elsewhere since the Space's own list was read.
-    expect(ids([{ ...deck, spaceId: otherSpaceId }], [deck])).toEqual([]);
-    expect(mergedSpaceDocs([{ ...deck, title: "Renamed" }], [deck], spaceId)[0]?.title).toBe(
-      "Renamed",
-    );
+    const moved = { ...knownList, docs: [{ ...deck, spaceId: otherSpaceId }] };
+    expect(spaceDocs(moved, { docs: [deck], read: true })).toEqual({ ids: [], known: true });
+  });
+
+  it("lets a freshly read Space decide while the docs list is a copy or failed", () => {
+    for (const change of [{ fromCache: true }, { problem: "Offline." }]) {
+      const listed = { ...knownList, docs, ...change };
+      // The sheet left the Space since, and Fresh came.
+      expect(spaceDocs(listed, { docs: [deck, fresh], read: true })).toEqual({
+        ids: [deck.id, fresh.id],
+        known: true,
+      });
+      expect(spaceDocs(listed, { docs: [], read: true })).toEqual({ ids: [], known: true });
+    }
+  });
+
+  it("knows nothing from a copy and an earlier visit, but shows both", () => {
+    const copy = { ...knownList, docs, fromCache: true };
+    expect(spaceDocs(copy)).toEqual({ ids: [deck.id, sheet.id], known: false });
+    expect(spaceDocs(copy, { docs: [fresh], read: false })).toEqual({
+      ids: [deck.id, sheet.id, fresh.id],
+      known: false,
+    });
+    expect(spaceDocs({ ...knownList, status: "loading", docs: [] }).known).toBe(false);
+    // What an earlier visit read adds nothing to a list that is known.
+    expect(spaceDocs({ ...knownList, docs }, { docs: [fresh], read: false }).ids).toEqual([
+      deck.id,
+      sheet.id,
+    ]);
   });
 
   it("never offers a deck or a Space's doc to share in a conversation", () => {
@@ -403,12 +439,14 @@ describe("Spaces controller", () => {
         ),
       updateSpace: unexpected,
       deleteSpace: unexpected,
-      listSpaceDocs: (_token, _workspaceId, id) =>
-        Promise.resolve(
-          homes.get(id)?.ok === false
-            ? gone
+      listSpaceDocs: (_token, _workspaceId, id) => {
+        const home = homes.get(id);
+        return Promise.resolve(
+          home?.ok === false
+            ? home
             : ok({ _tag: "SpaceDocList", docs: [docOf(1, { kind: "slides", spaceId: id })] }),
-        ),
+        );
+      },
       createSpaceDoc: (_token, _workspaceId, id, request) =>
         Promise.resolve(
           ok(
@@ -676,6 +714,34 @@ describe("Spaces controller", () => {
     run.listDocs({ docs: [{ ...doc, hasPublicLink: true }], problem: null });
     const asked = await run.spaces.questionOfMove(doc, spaceId);
     expect(asked.ok && asked.value?.message).toContain("Its own sharing ends: public link.");
+  });
+
+  it("counts a home as read only by this visit's answer, and not once a read failed", async () => {
+    const run = await setup([summaryOf(spaceId, "Launch")]);
+    run.bind(acme);
+    await settle();
+    const home = () => run.spaces.getSnapshot().homes[spaceId];
+    await run.spaces.openHome(spaceId);
+    expect(home()?.read).toBe(true);
+    const visit = run.spaces.openHome(spaceId);
+    // The earlier visit's docs still show, and say nothing for sure.
+    expect(home()).toMatchObject({ read: false, docs: [{ id: docIdOf(1) }] });
+    await visit;
+    expect(home()?.read).toBe(true);
+    run.homes.set(spaceId, { ok: false, error: { kind: "offline", reason: "network" } });
+    await run.spaces.refreshHome(spaceId);
+    expect(home()?.read).toBe(false);
+    expect(home()?.problem).not.toBeNull();
+  });
+
+  it("reads an open home again when a new token drops the read under way", async () => {
+    const run = await setup([summaryOf(spaceId, "Launch")]);
+    run.bind(acme);
+    await settle();
+    void run.spaces.openHome(spaceId);
+    run.bind({ ...acme, token: "t-new" });
+    await settle();
+    expect(run.spaces.getSnapshot().homes[spaceId]?.read).toBe(true);
   });
 
   it("knows who is here while the room is connected, and nothing once it is not", async () => {

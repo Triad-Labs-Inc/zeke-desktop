@@ -1,16 +1,16 @@
-import { firstPeopleQuestion } from "@zeke/shared/docPlaces";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import {
   memberCountLabel,
-  mergedSpaceDocs,
   roleWords,
+  spaceDocsOf,
   spacePath,
 } from "../../src/lib/docsListModel.ts";
 import { sharePeopleOf, shareRoles } from "../../src/lib/docShareModel.ts";
 import {
+  firstPersonQuestion,
   hereNowOfOthers,
   itemsKept,
   leaveSpaceWords,
@@ -103,10 +103,12 @@ export default function SpaceScreen() {
   const missing = home?.missing === true && listed === undefined;
   const canEdit = space?.role === "edit";
   const viewerId = workspace.accountId ?? "";
-  const docs = useMemo(
-    () => mergedSpaceDocs(docsList.docs, home?.docs ?? [], spaceId),
-    [docsList.docs, home?.docs, spaceId],
+  const { docs, known: docsKnown } = useMemo(
+    () => spaceDocsOf({ docsList, home }, spaceId),
+    [docsList, home, spaceId],
   );
+  /** Whether the Space itself (who is in it, its folders) was read on this visit. */
+  const known = home?.read === true;
   const folders = space?.folders;
   const items = useMemo(() => placeItems(docs, folders ?? []), [docs, folders]);
   const unsent = useMemo(() => new Set(docsList.unsentDocIds), [docsList.unsentDocIds]);
@@ -160,7 +162,7 @@ export default function SpaceScreen() {
               <SmallButton
                 label="Try again"
                 onPress={() => {
-                  void actions.openHome(spaceId);
+                  void actions.refreshHome(spaceId);
                 }}
               />
             </>
@@ -239,19 +241,12 @@ export default function SpaceScreen() {
   /** Adds someone with `role`; the first other person in a Space that holds documents is asked about once. */
   const addMember = (person: { readonly userId: string; readonly name: string }, role: DocRole) => {
     const add = () => void report(actions.setMemberRole(spaceId, person.userId, role));
-    // What the lists do not say yet reads as "everything", never as empty.
-    const docsKnown =
-      home?.docs != null || (docsList.status === "ready" && docsList.problem === null);
-    if (space.memberCount > 1 || (docsKnown && docs.length === 0)) {
+    const question = firstPersonQuestion(person.name, space, docsKnown ? docs.length : null);
+    if (question === null) {
       add();
-      return;
+    } else {
+      confirmAction({ ...question, confirmLabel: "Add", onConfirm: add });
     }
-    const { title, description } = firstPeopleQuestion(
-      [person.name],
-      docsKnown ? docs.length : null,
-      space.name,
-    );
-    confirmAction({ title, message: description, confirmLabel: "Add", onConfirm: add });
   };
 
   const optionActions: ReadonlyArray<SheetAction> = [
@@ -292,14 +287,15 @@ export default function SpaceScreen() {
   const inFolder = folderId !== undefined;
   // An older server has no folders in Spaces.
   const canChangeFolders = canEdit && folders !== undefined;
-  const pills = inFolder ? [] : placePills(docs, "space");
+  const pills = inFolder ? [] : placePills(docs, "space", docsKnown);
   // A pill that went with its last doc keeps nothing hidden.
   const filter = pills.some((pill) => pill.filter === chosen) ? chosen : "all";
   const rows = inFolder
     ? (folder?.docs ?? []).map((doc) => ({ kind: "doc" as const, doc }))
     : itemsKept(items, filter);
-  const listProblem = home?.problem ?? null;
-  const loading = listProblem === null && home?.docs == null;
+  // The docs list's problem too: it says what changed in the documents since.
+  const listProblem = home?.problem ?? docsList.problem;
+  const refresh = () => Promise.all([actions.refreshHome(spaceId), docsActions.refresh()]);
 
   const hereNow = hereNowOfOthers(spaces.hereNow, [space]);
 
@@ -320,7 +316,7 @@ export default function SpaceScreen() {
       <PlaceHome
         title={inFolder ? (folder?.folder.name ?? "Folder") : space.name}
         description={inFolder ? null : space.description}
-        access={inFolder ? `Folder in ${space.name}` : spaceAccessLine(space)}
+        access={inFolder ? `Folder in ${space.name}` : spaceAccessLine(space, known)}
         buttons={
           <>
             {inFolder ? (
@@ -373,11 +369,9 @@ export default function SpaceScreen() {
           docActions.dismissProblem();
         }}
         listProblem={
-          listProblem === null
-            ? null
-            : { message: listProblem, onTryAgain: () => void actions.openHome(spaceId) }
+          listProblem === null ? null : { message: listProblem, onTryAgain: () => void refresh() }
         }
-        loading={loading}
+        known={known}
         empty={
           rows.length > 0
             ? null
@@ -394,11 +388,12 @@ export default function SpaceScreen() {
                   ) : null,
                 }
         }
-        onRefresh={() => Promise.all([actions.openHome(spaceId), docsActions.refresh()])}
+        onRefresh={refresh}
         onBack={leave}
       >
         <PlaceRows
           items={rows}
+          known={docsKnown}
           now={now}
           renderDoc={renderDoc}
           onOpenFolder={({ id }) => router.push(spacePath(spaceId, id))}

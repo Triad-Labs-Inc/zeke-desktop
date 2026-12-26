@@ -138,7 +138,7 @@ export const useDocActions = () => {
           setProblem(deleted.ok ? null : deleted.problem);
           if (deleted.ok && doc.spaceId !== null) {
             // Its Space's own list would still have it.
-            void spaceActions.openHome(doc.spaceId);
+            void spaceActions.refreshHome(doc.spaceId);
           }
         });
       },

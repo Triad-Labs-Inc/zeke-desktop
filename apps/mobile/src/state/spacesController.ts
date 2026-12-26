@@ -62,6 +62,11 @@ import {
 export interface SpaceHome {
   readonly details: SpaceDetails | null;
   readonly docs: ReadonlyArray<Doc> | null;
+  /**
+   * Whether the server answered both on this visit, and the latest read did
+   * not fail: what a previous visit left shows, but nothing is taken from it.
+   */
+  readonly read: boolean;
   /** The person is not in it (any more), or it is gone. */
   readonly missing: boolean;
   readonly problem: string | null;
@@ -118,7 +123,13 @@ const initialSnapshot: SpacesSnapshot = {
   hereNow: nobodyHere,
 };
 
-const emptyHome: SpaceHome = { details: null, docs: null, missing: false, problem: null };
+const emptyHome: SpaceHome = {
+  details: null,
+  docs: null,
+  read: false,
+  missing: false,
+  problem: null,
+};
 
 const notInWorkspace = "You're no longer in this workspace.";
 const nameProblem = "A Space name needs 1 to 100 characters.";
@@ -246,6 +257,7 @@ export const createSpacesController = (services: SpacesServices) => {
     }
     setHome(spaceId, {
       missing: false,
+      read: failure === null,
       problem: failure === null ? null : failureSentence(failure),
       ...(details.ok ? { details: details.value } : {}),
       ...(docs.ok ? { docs: docs.value.docs } : {}),
@@ -335,6 +347,8 @@ export const createSpacesController = (services: SpacesServices) => {
     }
     void hydrate(generation, next);
     void refresh();
+    // The reads the old token started are dropped: the open homes need theirs.
+    refreshHomes();
   };
 
   const heard = (notice: LiveNotice) => {
@@ -480,8 +494,14 @@ export const createSpacesController = (services: SpacesServices) => {
     /** Reads the list again: pull to refresh. */
     refresh: () => refresh(),
 
-    /** Reads one Space's members and documents: its home opened, or pulled to refresh. */
-    openHome: (spaceId: string) => loadHome(spaceId),
+    /** A Space's home opened: nothing an earlier visit read counts as known until this read answers. */
+    openHome: (spaceId: string) => {
+      setHome(spaceId, { read: false });
+      return loadHome(spaceId);
+    },
+
+    /** Reads the home on screen again: pulled to refresh, or after a write elsewhere. */
+    refreshHome: (spaceId: string) => loadHome(spaceId),
 
     /**
      * A new Space the person makes and edits, with its first members, if

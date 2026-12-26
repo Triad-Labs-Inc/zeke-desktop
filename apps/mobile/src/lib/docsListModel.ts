@@ -388,20 +388,34 @@ export function recentDocsOf(
 export const docsOfKind = (docs: ReadonlyArray<Doc>, filter: DocKindFilter) =>
   filter === "all" ? docs : docs.filter((doc) => doc.kind === filter);
 
+/** What says which documents a Space holds: the workspace's docs list, and the Space's own. */
+interface SpaceDocsSources {
+  readonly docsList: Parameters<typeof isListKnown>[0] & { readonly docs: ReadonlyArray<Doc> };
+  /** The Space's own list (`listSpaceDocs`), `read` once the server answered it on this visit. */
+  readonly home: { readonly docs: ReadonlyArray<Doc> | null; readonly read: boolean } | undefined;
+}
+
 /**
- * A Space's docs: the docs list's, and those only the Space's own list
- * (`listSpaceDocs`) has, which the docs list has not caught up with yet. A
- * doc the docs list has is as it says, so one moved elsewhere is left out.
+ * A Space's documents, and whether that is surely all of them. A known docs
+ * list says it (a doc moved elsewhere is not here), with those only the
+ * Space's own list has, which it has not caught up with yet. While the docs
+ * list is the phone's copy, or failed, the Space's own list decides once it
+ * was read; before that, everything either of them has shows.
  */
-export function mergedSpaceDocs(
-  listed: ReadonlyArray<Doc>,
-  fromSpace: ReadonlyArray<Doc>,
+export function spaceDocsOf(
+  { docsList, home }: SpaceDocsSources,
   spaceId: string,
-): ReadonlyArray<Doc> {
-  const known = new Set(listed.map(({ id }) => id));
-  return [...listed, ...fromSpace.filter(({ id }) => !known.has(id))].filter(
-    (doc) => doc.spaceId === spaceId,
-  );
+): { readonly docs: ReadonlyArray<Doc>; readonly known: boolean } {
+  const read = home?.read === true;
+  const listKnown = isListKnown(docsList);
+  const own = home?.docs ?? [];
+  const listed = read && !listKnown ? [] : docsList.docs;
+  const ids = new Set(listed.map(({ id }) => id));
+  const extra = read || !listKnown ? own.filter(({ id }) => !ids.has(id)) : [];
+  return {
+    docs: [...listed, ...extra].filter((doc) => doc.spaceId === spaceId),
+    known: read || listKnown,
+  };
 }
 
 const folderQuery = (folderId: string | null) =>

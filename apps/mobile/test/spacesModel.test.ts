@@ -6,6 +6,7 @@ import {
   docActionsOf,
   docLine,
   docPlaceLabel,
+  firstPersonQuestion,
   folderLine,
   hereNowChanged,
   hereNowOfOthers,
@@ -167,7 +168,7 @@ describe("a place's pills", () => {
   const items = placeItems(docs, [{ ...folderOf(1, "Talks"), position: "a0V" }]);
 
   it("counts each kind, folders included, and in Personal what is shared", () => {
-    expect(placePills(docs, "personal").map(({ label }) => label)).toEqual([
+    expect(placePills(docs, "personal", true).map(({ label }) => label)).toEqual([
       "All",
       "Shared 2",
       "Docs 2",
@@ -175,12 +176,22 @@ describe("a place's pills", () => {
       "Sheets 0",
     ]);
     const board = inSpace(4, { kind: "whiteboard" });
-    expect(placePills([board], "space").map(({ label }) => label)).toEqual([
+    expect(placePills([board], "space", true).map(({ label }) => label)).toEqual([
       "All",
       "Docs 0",
       "Slides 0",
       "Sheets 0",
       "Whiteboards 1",
+    ]);
+  });
+
+  it("counts none only once that is known", () => {
+    expect(placePills([docOf(1)], "personal", false).map(({ label }) => label)).toEqual([
+      "All",
+      "Shared",
+      "Docs 1",
+      "Slides",
+      "Sheets",
     ]);
   });
 
@@ -192,7 +203,7 @@ describe("a place's pills", () => {
 });
 
 describe("the Spaces tab's rows", () => {
-  const all = { filter: "all", docsKnown: true, hereNow: {} } as const;
+  const all = { filter: "all", docsKnown: true, spacesKnown: true, hereNow: {} } as const;
 
   it("says what Personal holds and how much of it is shared", () => {
     const docs = [
@@ -207,8 +218,6 @@ describe("the Spaces tab's rows", () => {
     expect(personalLine(docs, "slides", true)).toBe("1 deck · Only you");
     expect(personalLine(docs, "sheets", true)).toBe("No sheets · Only you");
     expect(personalLine([], "all", true)).toBe("Empty · Only you");
-    // Nothing is counted from a list that was never read.
-    expect(personalLine([], "all", false)).toBe("Your own docs");
   });
 
   it("says who has a Space: only you, people, what the person may do, or who is here", () => {
@@ -229,7 +238,21 @@ describe("the Spaces tab's rows", () => {
       detail: "2 items · Can comment",
       live: "2 here now",
     });
-    expect(spaceLine(team, [], { ...all, docsKnown: false }).detail).toBe("11 people");
+  });
+
+  it("never says from an unread or cached list that something is missing", () => {
+    const unknown = { ...all, docsKnown: false, spacesKnown: false };
+    expect(personalLine([], "all", false)).toBe("");
+    expect(personalLine([docOf(1)], "all", false)).toBe("1 item");
+    expect(spaceLine(spaceOf(1, "Side"), [], unknown).detail).toBe("");
+    expect(spaceLine(spaceOf(1, "Side"), [inSpace(1)], unknown).detail).toBe("1 item");
+    expect(spaceLine(spaceOf(1, "Team", { memberCount: 11 }), [], unknown).detail).toBe(
+      "11 people",
+    );
+    expect(sharedWithMeLine([], "all", false)).toBe("");
+    expect(sharedWithMeLine([], "slides", false)).toBe("");
+    expect(folderLine([], false)).toBe("Folder");
+    expect(spaceAccessLine({ role: "edit", memberCount: 1 }, false)).toBeNull();
   });
 
   it("says where Shared with me's docs come from", () => {
@@ -282,7 +305,7 @@ describe("here now in a Space", () => {
   const team = spaceOf(1, "Team", { memberCount: 6 });
   const mine = spaceOf(2, "Mine");
   const hereNow = hereNowOfOthers(counts, [team, mine]);
-  const options = { filter: "all", docsKnown: true, hereNow } as const;
+  const options = { filter: "all", docsKnown: true, spacesKnown: true, hereNow } as const;
 
   it("shows the largest count, as one person can have several documents open", () => {
     expect(spaceLine(team, [inSpace(1), inSpace(2)], options).live).toBe("3 here now");
@@ -312,9 +335,9 @@ describe("rows of docs and folders", () => {
   });
 
   it("says what a folder holds", () => {
-    expect(folderLine([])).toBe("Folder · Empty");
-    expect(folderLine([docOf(1)])).toBe("Folder · 1 doc");
-    expect(folderLine([docOf(1), docOf(2, { kind: "slides" })])).toBe("Folder · 2 items");
+    expect(folderLine([], true)).toBe("Folder · Empty");
+    expect(folderLine([docOf(1)], true)).toBe("Folder · 1 doc");
+    expect(folderLine([docOf(1), docOf(2, { kind: "slides" })], true)).toBe("Folder · 2 items");
   });
 
   it("says when something changed, by the calendar", () => {
@@ -339,13 +362,22 @@ describe("Shared with me", () => {
       sharedChannels: [channel(1, "launch")],
     });
     const docs = [direct, viaChannel, docOf(2), inSpace(4, { isOwner: false })];
-    expect(sharedWithMePills(docs).map(({ label }) => label)).toEqual([
+    expect(sharedWithMePills(docs, true).map(({ label }) => label)).toEqual([
       "All",
       "People 1",
       "Channels 1",
     ]);
     expect(sharedWithMeDocs(docs, "all")).toEqual([viaChannel, direct]);
     expect(sharedWithMeDocs(docs, "channels")).toEqual([viaChannel]);
+  });
+});
+
+describe("Shared with me's empty tabs", () => {
+  it("each say what is missing there", () => {
+    const pills = sharedWithMePills([bramsDocOf(1)], true);
+    expect(pills.map(({ label }) => label)).toEqual(["All", "People 1", "Channels 0"]);
+    expect(new Set(pills.map(({ empty }) => empty)).size).toBe(3);
+    expect(pills.find(({ tab }) => tab === "channels")?.empty).toContain("channels");
   });
 });
 
@@ -480,9 +512,23 @@ describe("what is asked first", () => {
 });
 
 describe("a Space's people", () => {
+  it("asks before the first other person can open what is there, unknown counts included", () => {
+    const alone = spaceOf(1, "Side project");
+    expect(firstPersonQuestion("Priya Raman", alone, 12)).toEqual({
+      title: "Add Priya Raman to Side project?",
+      message:
+        "Priya will be able to open all 12 things in Side project. Until now it was only you.",
+    });
+    expect(firstPersonQuestion("Priya", alone, null)?.message).toContain("open everything in");
+    expect(firstPersonQuestion("Priya", alone, 0)).toBeNull();
+    expect(firstPersonQuestion("Priya", { ...alone, memberCount: 2 }, 12)).toBeNull();
+  });
+
   it("says who has it", () => {
-    expect(spaceAccessLine({ role: "edit", memberCount: 1 })).toBe("Only you");
-    expect(spaceAccessLine({ role: "comment", memberCount: 6 })).toBe("You can comment · 6 people");
+    expect(spaceAccessLine({ role: "edit", memberCount: 1 }, true)).toBe("Only you");
+    expect(spaceAccessLine({ role: "comment", memberCount: 6 }, true)).toBe(
+      "You can comment · 6 people",
+    );
   });
 
   it("offers active people by name as one types, never the person or someone picked", () => {

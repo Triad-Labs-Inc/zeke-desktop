@@ -2,6 +2,7 @@ import { byOrder, type Ordered } from "@zeke/shared/docOrder";
 import {
   canDeleteSpaceDoc,
   firstNameOf,
+  firstPeopleQuestion,
   isPersonalDoc,
   isSharedByYou,
   isSharedWithMe,
@@ -39,6 +40,10 @@ import type { Doc, SpaceDetails, SpaceSummary, WorkspaceRole } from "./wire.ts";
  * A server from before that order sends no `position`: its lists keep the
  * order they had, docs most recently changed first and names by letter, and
  * its Spaces have no folders.
+ *
+ * Whatever says that something is missing ("Empty", "Only you", "Shared 0")
+ * takes `known`, and stays unsaid until the lists it reads are
+ * (`isListKnown`); what is there shows from the phone's copy too.
  */
 
 /* ------------------------------------------------------------------ */
@@ -105,10 +110,15 @@ export interface PlacePill {
   readonly label: string;
 }
 
+/** "Docs 3"; an unknown none is only "Docs". */
+const countedLabel = (label: string, count: number, known: boolean) =>
+  count === 0 && !known ? label : `${label} ${count}`;
+
 /** A place's pills with their counts, folders' docs included: Whiteboards only once there is one. */
 export function placePills(
   docs: ReadonlyArray<Doc>,
   place: "personal" | "space",
+  known: boolean,
 ): ReadonlyArray<PlacePill> {
   const [all, ...kinds] = docKindFilters.flatMap(({ filter, label }): ReadonlyArray<PlacePill> => {
     const count = docsOfKind(docs, filter).length;
@@ -116,12 +126,17 @@ export function placePills(
       ? [{ filter, label }]
       : filter === "whiteboard" && count === 0
         ? []
-        : [{ filter, label: `${label} ${count}` }];
+        : [{ filter, label: countedLabel(label, count, known) }];
   });
   return [
     ...(all === undefined ? [] : [all]),
     ...(place === "personal"
-      ? [{ filter: "shared" as const, label: `Shared ${docs.filter(isSharedByYou).length}` }]
+      ? [
+          {
+            filter: "shared" as const,
+            label: countedLabel("Shared", docs.filter(isSharedByYou).length, known),
+          },
+        ]
       : []),
     ...kinds,
   ];
@@ -208,14 +223,16 @@ const counted = (count: number, filter: DocKindFilter) => {
   return `${count} ${count === 1 ? one : many}`;
 };
 
-/** "5 items", "2 decks", "Empty", or "No decks". */
-const contentsWords = (docs: ReadonlyArray<Doc>, filter: DocKindFilter) => {
+/** "5 items", "2 decks"; none is "Empty" or "No decks", and `null` while that is not known. */
+const contentsWords = (docs: ReadonlyArray<Doc>, filter: DocKindFilter, known: boolean) => {
   const count = docsOfKind(docs, filter).length;
   return count > 0
     ? counted(count, filter)
-    : filter === "all"
-      ? "Empty"
-      : `No ${countWords[filter][1]}`;
+    : !known
+      ? null
+      : filter === "all"
+        ? "Empty"
+        : `No ${countWords[filter][1]}`;
 };
 
 const joined = (parts: ReadonlyArray<string | null>) =>
@@ -228,15 +245,14 @@ const peopleWords = (count: number) => (count === 1 ? "1 person" : `${count} peo
 export const personalLine = (
   docs: ReadonlyArray<Doc>,
   filter: DocKindFilter,
-  /** Whether the docs list was read: nothing is counted before. */
-  docsKnown: boolean,
+  known: boolean,
 ): string => {
-  if (!docsKnown) {
-    return "Your own docs";
-  }
   const own = docs.filter(isPersonalDoc);
   const shared = docsOfKind(own, filter).filter(isSharedByYou).length;
-  return joined([contentsWords(own, filter), shared === 0 ? "Only you" : `${shared} shared`]);
+  return joined([
+    contentsWords(own, filter, known),
+    shared > 0 ? `${shared} shared` : known ? "Only you" : null,
+  ]);
 };
 
 /**
@@ -250,6 +266,7 @@ export function spaceLine(
   options: {
     readonly filter: DocKindFilter;
     readonly docsKnown: boolean;
+    readonly spacesKnown: boolean;
     readonly hereNow: HereNow;
   },
 ): RowLine {
@@ -261,12 +278,14 @@ export function spaceLine(
     space.role !== "edit"
       ? roleWords[space.role]
       : space.memberCount <= 1
-        ? "Only you"
+        ? options.spacesKnown
+          ? "Only you"
+          : null
         : here > 0
           ? null
           : peopleWords(space.memberCount);
   return {
-    detail: joined([options.docsKnown ? contentsWords(inSpace, options.filter) : null, who]),
+    detail: joined([contentsWords(inSpace, options.filter, options.docsKnown), who]),
     live: here > 0 ? `${here} here now` : null,
   };
 }
@@ -275,15 +294,15 @@ export function spaceLine(
 export function sharedWithMeLine(
   docs: ReadonlyArray<Doc>,
   filter: DocKindFilter,
-  docsKnown: boolean,
+  known: boolean,
 ): string {
   const kept = docsOfKind(docs.filter(isSharedWithMe), filter);
   if (kept.length === 0) {
-    return docsKnown && filter === "all"
-      ? "Nothing shared with you yet"
-      : docsKnown
-        ? contentsWords(kept, filter)
-        : "Docs from people and channels";
+    return !known
+      ? ""
+      : filter === "all"
+        ? "Nothing shared with you yet"
+        : `No ${countWords[filter][1]}`;
   }
   const from = [
     ...(sharedWithMeOf(kept, "people").length > 0 ? ["people"] : []),
@@ -347,8 +366,10 @@ export function sharedWithLine(doc: Doc): string | null {
 }
 
 /** A folder's row: "Folder · 3 docs", "Folder · 4 items" with other kinds in it, "Folder · Empty". */
-export const folderLine = (docs: ReadonlyArray<Doc>): string =>
-  `Folder · ${contentsWords(docs, docs.length > 0 && docs.every(({ kind }) => kind === "doc") ? "doc" : "all")}`;
+export const folderLine = (docs: ReadonlyArray<Doc>, known: boolean): string => {
+  const onlyDocs = docs.length > 0 && docs.every(({ kind }) => kind === "doc");
+  return joined(["Folder", contentsWords(docs, onlyDocs ? "doc" : "all", known)]);
+};
 
 /** When the newest of `docs` changed, or `undefined` for none. */
 export const newestChange = (docs: ReadonlyArray<Doc>): number | undefined =>
@@ -382,17 +403,23 @@ export function changedWhen(at: number, now: number): string {
 /* Shared with me.                                                     */
 /* ------------------------------------------------------------------ */
 
-const sharedWithMeTabs: ReadonlyArray<{ readonly tab: SharedWithMeTab; readonly label: string }> = [
-  { tab: "all", label: "All" },
-  { tab: "people", label: "People" },
-  { tab: "channels", label: "Channels" },
+const sharedWithMeTabs: ReadonlyArray<{
+  readonly tab: SharedWithMeTab;
+  readonly label: string;
+  /** What it says when nothing came that way. */
+  readonly empty: string;
+}> = [
+  { tab: "all", label: "All", empty: "Nothing shared with you yet." },
+  { tab: "people", label: "People", empty: "Nobody has shared a doc with you directly yet." },
+  { tab: "channels", label: "Channels", empty: "Nothing shared with your channels yet." },
 ];
 
-/** Shared with me's pills with their counts. */
-export const sharedWithMePills = (docs: ReadonlyArray<Doc>) =>
-  sharedWithMeTabs.map(({ tab, label }) => ({
+/** Shared with me's pills with their counts, and each one's words when it is empty. */
+export const sharedWithMePills = (docs: ReadonlyArray<Doc>, known: boolean) =>
+  sharedWithMeTabs.map(({ tab, label, empty }) => ({
     tab,
-    label: tab === "all" ? label : `${label} ${sharedWithMeOf(docs, tab).length}`,
+    label: tab === "all" ? label : countedLabel(label, sharedWithMeOf(docs, tab).length, known),
+    empty,
   }));
 
 /** The docs others shared, by themselves or with a channel, most recently changed first. */
@@ -403,11 +430,33 @@ export const sharedWithMeDocs = (docs: ReadonlyArray<Doc>, tab: SharedWithMeTab)
 /* A Space's home.                                                     */
 /* ------------------------------------------------------------------ */
 
-/** The line under a Space's name: "Only you", or "You can edit · 6 people". */
-export const spaceAccessLine = (space: Pick<SpaceSummary, "role" | "memberCount">): string =>
-  space.memberCount <= 1
-    ? "Only you"
-    : `You ${roleWords[space.role].toLowerCase()} · ${peopleWords(space.memberCount)}`;
+/** The line under a Space's name: "You can edit · 6 people", or "Only you" once that is known. */
+export const spaceAccessLine = (
+  space: Pick<SpaceSummary, "role" | "memberCount">,
+  known: boolean,
+): string | null =>
+  space.memberCount > 1
+    ? `You ${roleWords[space.role].toLowerCase()} · ${peopleWords(space.memberCount)}`
+    : known
+      ? "Only you"
+      : null;
+
+/**
+ * What adding `name` to a Space asks: once, for the first other person in
+ * one that holds documents. `documentCount` is `null` while nobody can say
+ * how many (`spaceDocsOf`), which is never none.
+ */
+export function firstPersonQuestion(
+  name: string,
+  space: Pick<SpaceSummary, "name" | "memberCount">,
+  documentCount: number | null,
+): AccessQuestion | null {
+  if (space.memberCount > 1 || documentCount === 0) {
+    return null;
+  }
+  const { title, description } = firstPeopleQuestion([name], documentCount, space.name);
+  return { title, message: description };
+}
 
 /** How many people a Space's picker lists at once: typing narrows the rest. */
 const peopleShown = 8;

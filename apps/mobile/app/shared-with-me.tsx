@@ -1,6 +1,7 @@
 import { sharedFromWords, type SharedWithMeTab } from "@zeke/shared/docPlaces";
 import { useFocusEffect } from "expo-router";
 import { useCallback, useState } from "react";
+import { isListKnown } from "../src/lib/docsListModel.ts";
 import { sharedWithMeDocs, sharedWithMePills } from "../src/lib/spacesModel.ts";
 import { DocRow, PlaceHome } from "../src/screens/PlaceHome.tsx";
 import { useDocActions } from "../src/screens/useDocActions.ts";
@@ -29,6 +30,8 @@ export default function SharedWithMe() {
   );
 
   const docs = sharedWithMeDocs(docsList.docs, tab);
+  const known = isListKnown(docsList);
+  const pills = sharedWithMePills(docsList.docs, known);
   const unsent = new Set(docsList.unsentDocIds);
 
   return (
@@ -36,7 +39,7 @@ export default function SharedWithMe() {
       title="Shared with me"
       description="Docs people shared with you, or with a channel you're in."
       access={null}
-      pills={sharedWithMePills(docsList.docs).map((pill) => ({
+      pills={pills.map((pill) => ({
         key: pill.tab,
         label: pill.label,
         selected: tab === pill.tab,
@@ -49,8 +52,10 @@ export default function SharedWithMe() {
           ? null
           : { message: docsList.problem, onTryAgain: () => void actions.refresh() }
       }
-      loading={docsList.status !== "ready"}
-      empty={docs.length === 0 ? { words: "Nothing shared with you yet." } : null}
+      known={known}
+      empty={
+        docs.length === 0 ? { words: pills.find((pill) => pill.tab === tab)?.empty ?? "" } : null
+      }
       onRefresh={actions.refresh}
       onBack={leave}
     >

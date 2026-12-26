@@ -1,7 +1,7 @@
 import { isPersonalDoc, personalAccessLine } from "@zeke/shared/docPlaces";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useMemo, useState } from "react";
-import { personalPath } from "../src/lib/docsListModel.ts";
+import { isListKnown, personalPath } from "../src/lib/docsListModel.ts";
 import {
   itemsKept,
   type PlaceFilter,
@@ -55,10 +55,11 @@ export default function Personal() {
   const items = useMemo(() => placeItems(docs, docsList.folders), [docs, docsList.folders]);
   const unsent = useMemo(() => new Set(docsList.unsentDocIds), [docsList.unsentDocIds]);
 
+  const known = isListKnown(docsList);
   const opened = items.find((item) => item.kind === "folder" && item.folder.id === folderId);
   const folder = opened?.kind === "folder" ? opened : null;
   const inFolder = folderId !== undefined;
-  const pills = inFolder ? [] : placePills(docs, "personal");
+  const pills = inFolder ? [] : placePills(docs, "personal", known);
   // A pill that went with its last doc keeps nothing hidden.
   const filter = pills.some((pill) => pill.filter === chosen) ? chosen : "all";
   const rows = inFolder
@@ -105,7 +106,7 @@ export default function Personal() {
       <PlaceHome
         title={inFolder ? (folder?.folder.name ?? "Folder") : "Personal"}
         description={inFolder ? null : "For drafts, notes and anything not ready to share."}
-        access={inFolder ? "Folder in Personal" : personalAccessLine(docs)}
+        access={inFolder ? "Folder in Personal" : known ? personalAccessLine(docs) : null}
         buttons={
           inFolder && folder === null ? null : (
             <>
@@ -141,13 +142,14 @@ export default function Personal() {
             ? null
             : { message: docsList.problem, onTryAgain: () => void actions.refresh() }
         }
-        loading={docsList.status !== "ready"}
+        known={known}
         empty={rows.length === 0 ? empty : null}
         onRefresh={actions.refresh}
         onBack={leave}
       >
         <PlaceRows
           items={rows}
+          known={known}
           now={now}
           renderDoc={renderDoc}
           onOpenFolder={({ id }) => router.push(personalPath(id))}

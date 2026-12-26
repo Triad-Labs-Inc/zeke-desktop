@@ -13,6 +13,7 @@ import {
   type DocKindFilter,
   docKindFilters,
   docsOfKind,
+  isListKnown,
   personalPath,
   recentDocsOf,
   spacePath,
@@ -94,13 +95,12 @@ export default function Spaces() {
   );
   const unsent = useMemo(() => new Set(docsList.unsentDocIds), [docsList.unsentDocIds]);
   const unsentMissing = unsentMissingDocIds(docs, docsList.unsentDocIds);
-  const spacesKnown =
-    spaces.status === "ready" && (spaces.problem === null || spaces.spaces.length > 0);
+  const spacesKnown = isListKnown(spaces);
+  const docsKnown = isListKnown(docsList);
   const nothingRead =
     docs.length === 0 && docsList.folders.length === 0 && spaces.spaces.length === 0;
   const loading = docsList.status !== "ready" && nothingRead;
   const failedEmpty = docsList.problem !== null && nothingRead;
-  const docsKnown = docsList.status === "ready" && (docsList.problem === null || docs.length > 0);
   const listProblem = docsList.problem ?? spaces.problem;
 
   const readAgain = () => Promise.all([actions.refresh(), spaceActions.refresh()]);
@@ -237,7 +237,7 @@ export default function Spaces() {
                     key={space.id}
                     leading={<PlaceTile Glyph={Layers} />}
                     name={space.name}
-                    line={spaceLine(space, docs, { filter, docsKnown, hereNow })}
+                    line={spaceLine(space, docs, { filter, docsKnown, spacesKnown, hereNow })}
                     onPress={() => router.push(spacePath(space.id))}
                   />
                 ))}
@@ -254,11 +254,13 @@ export default function Spaces() {
 
             <SectionLabel label="Recent" />
             {recent.length === 0 ? (
-              <DocsQuietLine>
-                {filter === "all"
-                  ? "Docs, decks, sheets and whiteboards show here once they change."
-                  : "Nothing of this kind yet."}
-              </DocsQuietLine>
+              docsKnown ? (
+                <DocsQuietLine>
+                  {filter === "all"
+                    ? "Docs, decks, sheets and whiteboards show here once they change."
+                    : "Nothing of this kind yet."}
+                </DocsQuietLine>
+              ) : null
             ) : (
               recent.map(docRow)
             )}
