@@ -1,17 +1,19 @@
 import { ArrowUpIcon, SparklesIcon } from "lucide-react";
 import { type FormEvent, type ReactNode, useState } from "react";
-import { type CreatableDocKind, creatableDocKinds } from "../../desktopDocKinds.ts";
+import { creatableDocKinds } from "../../desktopDocKinds.ts";
 import type { DocEncoded } from "../../docsIpc.ts";
+import { agentLineDraftOf, keepAgentLineDraft, useAgentLineDraft } from "../lib/agentLineDrafts.ts";
 import { docTitleOf } from "../lib/docsSidebar.ts";
 import { readQuickSwitcherRecents } from "../lib/quickSwitcherRecents.ts";
 import { docKindOf, docPlaceName, docsListViewOf, editedLine, kindLabel } from "../lib/spaces.ts";
+import { withWordsAdded } from "../lib/studioNewThreadDrafts.ts";
 import { startStudioThread } from "../lib/studioThreadStart.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import { useNow } from "../lib/useNow.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { KindIcon, KindTile } from "./doc-kind-mark.tsx";
 import { recentDocsOf } from "./docs-sidebar-top-rows.tsx";
-import { DocsSidebarToggleBar } from "./docs-sidebar-toggle.tsx";
+import { DocsNoticeWhileFolded, DocsSidebarToggleBar } from "./docs-sidebar-toggle.tsx";
 import { Button } from "./ui/button.tsx";
 import { Input } from "./ui/input.tsx";
 
@@ -37,18 +39,13 @@ export function SpacesStart({
   notices: ReactNode;
 }) {
   const listed = docs.workspace?.docs ?? [];
-  const { loading, failed } = docsListViewOf(docs.workspace);
-  const firstTime = listed.length === 0 && !loading && !failed;
+  // A cached or failed list may miss documents: only a known one says there are none.
+  const firstTime = listed.length === 0 && docsListViewOf(docs.workspace).known;
   // Read as the page shows: opening a document leaves it.
   const [recentIds] = useState(
     () => readQuickSwitcherRecents(entry.accountId, entry.workspace.id).docIds,
   );
   const recents = recentDocsOf(listed, recentIds).slice(0, recentsShown);
-  const [notice, setNotice] = useState<string | null>(null);
-  const create = async (kind: CreatableDocKind) => {
-    setNotice(null);
-    setNotice(await docs.createDoc(null, kind, { showsOwnError: true }));
-  };
   return (
     <main
       aria-label="Start in Spaces"
@@ -71,7 +68,7 @@ export function SpacesStart({
                 : "New things start in Personal. Move them to a Space when you want company."}
             </p>
           </header>
-          {onOpenStudio === null ? null : <AgentLine onOpenStudio={onOpenStudio} />}
+          {onOpenStudio === null ? null : <AgentLine entry={entry} onOpenStudio={onOpenStudio} />}
           <div className="flex flex-col gap-2.5">
             <div className="grid grid-cols-2 gap-2.5 @xl:grid-cols-4">
               {creatableDocKinds.map((kind) => (
@@ -79,7 +76,7 @@ export function SpacesStart({
                   key={kind}
                   type="button"
                   disabled={docs.creating}
-                  onClick={() => void create(kind)}
+                  onClick={() => void docs.createDoc(null, kind)}
                   className="flex items-center gap-2.5 rounded-lg border border-border px-3 py-[11px] text-left text-sm font-semibold text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
                 >
                   <KindTile kind={kind} size="start" />
@@ -87,11 +84,7 @@ export function SpacesStart({
                 </button>
               ))}
             </div>
-            {notice === null ? null : (
-              <p role="alert" className="text-detail text-destructive">
-                {notice}
-              </p>
-            )}
+            <DocsNoticeWhileFolded notice={docs.notice} />
           </div>
           {recents.length === 0 ? null : (
             <RecentDocs recents={recents} docs={docs} viewerId={entry.accountId} />
@@ -103,19 +96,23 @@ export function SpacesStart({
 }
 
 /** One line that says what to make: Enter starts a Studio thread with it ({@link startStudioThread}). */
-function AgentLine({ onOpenStudio }: { onOpenStudio: () => void }) {
-  const [text, setText] = useState("");
+function AgentLine({ entry, onOpenStudio }: { entry: AccountWorkspace; onOpenStudio: () => void }) {
+  const text = useAgentLineDraft(entry);
   const asked = text.trim();
-  const submit = (event: FormEvent) => {
+  const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (asked !== "") {
-      onOpenStudio();
-      void startStudioThread(asked);
+    if (asked === "") {
+      return;
+    }
+    keepAgentLineDraft(entry, "");
+    onOpenStudio();
+    if (!(await startStudioThread(asked))) {
+      keepAgentLineDraft(entry, withWordsAdded(agentLineDraftOf(entry), asked));
     }
   };
   return (
     <form
-      onSubmit={submit}
+      onSubmit={(event) => void submit(event)}
       // `ph-no-capture`: these words are Studio's, which never reach session replay.
       className="ph-no-capture flex h-12 shrink-0 items-center gap-2.5 rounded-lg border border-input bg-background pr-2 pl-4 shadow-xs focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50"
     >
@@ -128,7 +125,7 @@ function AgentLine({ onOpenStudio }: { onOpenStudio: () => void }) {
         aria-label="Describe it, and an agent makes the first draft"
         placeholder="Describe it, and an agent makes the first draft"
         value={text}
-        onValueChange={setText}
+        onValueChange={(next) => keepAgentLineDraft(entry, next)}
         className="h-full flex-1 border-0 px-0 text-message focus-visible:ring-0 dark:bg-transparent"
       />
       <Button

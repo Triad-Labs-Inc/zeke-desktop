@@ -1,13 +1,19 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
-import { userEvent } from "@testing-library/user-event";
+import { type UserEvent, userEvent } from "@testing-library/user-event";
 import type { RunnerProviderCapability } from "@zeke/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DocEncoded } from "../src/docsIpc.ts";
 import { App } from "../src/renderer/App.tsx";
+import {
+  agentLineDraftOf,
+  keepAgentLineDraft,
+  keepAgentLineDraftsOf,
+} from "../src/renderer/lib/agentLineDrafts.ts";
 import { recordDocVisit } from "../src/renderer/lib/quickSwitcherRecents.ts";
 import { docPlaceName, editedLine } from "../src/renderer/lib/spaces.ts";
 import { newChatDraftKey, studioStore } from "../src/renderer/lib/studioStore.ts";
+import type { AccountWorkspace } from "../src/renderer/lib/workspaces.ts";
 import {
   channelsView,
   engineDocs,
@@ -22,6 +28,7 @@ import { fakeDoc } from "./fakeDocs.ts";
 import { adaSpaces, fakeSpaceSummary } from "./fakeSpaces.ts";
 import { emptyStudioSnapshot } from "./fakeStudio.ts";
 import { adaAccount, installDialogShims, stubZeke } from "./fakeZeke.tsx";
+import { stubWindowWidth } from "./windowWidth.ts";
 
 /**
  * Spaces with nothing open (boards 9 and 10): the four kinds, the line that
@@ -35,6 +42,7 @@ installEditorShims();
 afterEach(() => {
   cleanup();
   window.localStorage.clear();
+  keepAgentLineDraftsOf([]);
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -57,7 +65,7 @@ const announcement = fakeDoc("d-announcement", "Launch announcement", {
 });
 const scope = { accountId: adaAccount.id, workspaceId: engineId };
 
-const start = async (options: Parameters<typeof stubZeke>[0] = {}) => {
+const launch = (options: Parameters<typeof stubZeke>[0]) => {
   const zeke = stubZeke({
     view: oneAccount,
     workspaces: workspacesAs(),
@@ -68,10 +76,23 @@ const start = async (options: Parameters<typeof stubZeke>[0] = {}) => {
     ...options,
   });
   render(<App />);
-  const user = userEvent.setup();
+  return { zeke, user: userEvent.setup() };
+};
+const startPage = () => screen.findByRole("main", { name: "Start in Spaces" });
+const goTo = async (user: UserEvent, place: string) => {
+  const places = await screen.findByRole("navigation", { name: "Places" });
+  await user.click(within(places).getByRole("button", { name: place }));
+};
+const start = async (options: Parameters<typeof stubZeke>[0] = {}) => {
+  const { zeke, user } = launch(options);
   await openDocsPlace(user);
-  const main = await screen.findByRole("main", { name: "Start in Spaces" });
-  return { zeke, user, main };
+  return { zeke, user, main: await startPage() };
+};
+/** The same in a window too narrow for the Spaces sidebar, which stays folded. */
+const startFolded = async (options: Parameters<typeof stubZeke>[0]) => {
+  const { user } = launch(options);
+  await goTo(user, "Spaces");
+  return { user, main: await startPage() };
 };
 const unreachable = "Zeke could not reach the server.";
 const createCalls = (zeke: Awaited<ReturnType<typeof start>>["zeke"]) =>
@@ -92,14 +113,33 @@ describe("the start page of Spaces (boards 9 and 10)", () => {
     await waitFor(() => expect(screen.queryByRole("main", { name: "Start in Spaces" })).toBeNull());
   });
 
-  it("says why on the page when a kind could not be made, and lets the person try again", async () => {
-    const { zeke, user, main } = await start({
-      createDocAnswer: { status: "error", message: unreachable },
-    });
+  it("says why when a kind could not be made, on the page too where the sidebar is folded", async () => {
+    const createDocAnswer = { status: "error" as const, message: unreachable };
+    const { zeke, user, main } = await start({ createDocAnswer });
     await user.click(within(main).getByRole("button", { name: "Whiteboard" }));
-    expect((await within(main).findByRole("alert")).textContent).toBe(unreachable);
+    expect((await within(sidebar()).findByRole("alert")).textContent).toBe(unreachable);
+    expect(within(main).queryByRole("alert")).toBeNull();
     await user.click(within(main).getByRole("button", { name: "Whiteboard" }));
     await waitFor(() => expect(createCalls(zeke)).toHaveLength(2));
+    cleanup();
+
+    stubWindowWidth(900);
+    const { user: again, main: folded } = await startFolded({ createDocAnswer });
+    await again.click(within(folded).getByRole("button", { name: "Slides" }));
+    expect((await within(folded).findByRole("alert")).textContent).toBe(unreachable);
+  });
+
+  it("still says why once the person is back, when they left before it failed", async () => {
+    const { promise: createDocAnswer, resolve: answer } = Promise.withResolvers<{
+      readonly status: "error";
+      readonly message: string;
+    }>();
+    const { user, main } = await start({ createDocAnswer });
+    await user.click(within(main).getByRole("button", { name: "Doc" }));
+    await goTo(user, "Home");
+    await act(async () => answer({ status: "error", message: unreachable }));
+    await goTo(user, "Spaces");
+    expect(await within(sidebar()).findByText(unreachable)).toBeTruthy();
   });
 
   it("lists the documents opened last, newest first, without those that are gone", async () => {
@@ -120,23 +160,22 @@ describe("the start page of Spaces (boards 9 and 10)", () => {
     );
   });
 
-  it("welcomes someone with no documents, but not while the list could not load", async () => {
+  it("welcomes someone with no documents", async () => {
     const { main } = await start({ docs: engineDocs([]) });
     expect(within(main).getByRole("heading", { name: "Welcome to Spaces" })).toBeTruthy();
     expect(within(main).queryByText("Pick up where you left off")).toBeNull();
-    cleanup();
+  });
 
-    const none = engineDocs([]);
-    const { main: failed } = await start({
-      docs: {
-        ...none,
-        workspace:
-          none.workspace === null
-            ? null
-            : { ...none.workspace, status: "error", error: unreachable },
-      },
-    });
-    expect(within(failed).getByRole("heading", { name: "What are you working on?" })).toBeTruthy();
+  it.each([
+    ["is this computer's copy", { status: "loaded", fromCache: true, error: null }],
+    ["is this computer's copy, loading", { status: "loading", fromCache: true, error: null }],
+    ["was left by a failed refresh", { status: "loaded", fromCache: false, error: unreachable }],
+    ["could not load", { status: "error", fromCache: false, error: unreachable }],
+  ] as const)("does not welcome anyone while an empty list %s", async (_why, list) => {
+    const { workspace, ...view } = engineDocs([]);
+    if (workspace === null) throw new Error("No docs view");
+    const { main } = await start({ docs: { ...view, workspace: { ...workspace, ...list } } });
+    expect(within(main).getByRole("heading", { name: "What are you working on?" })).toBeTruthy();
   });
 });
 
@@ -164,6 +203,10 @@ const studioInUse = (status: RunnerProviderCapability["status"] | null = "ready"
 type Zeke = Awaited<ReturnType<typeof start>>["zeke"];
 const studioArgs = (zeke: Zeke, name: string) =>
   zeke.studioCalls.filter((call) => call.name === name).map((call) => call.args[0]);
+const entryOf = (accountId: string, id: string): AccountWorkspace => ({
+  accountId,
+  workspace: { id, name: id, role: "member" },
+});
 const messageBox = () => screen.findByRole("textbox", { name: "Message Studio" });
 /** Words and a file already in the new thread's message box, not sent. */
 const leaveWaiting = () =>
@@ -265,7 +308,8 @@ describe("the agent line, when something comes first", () => {
     await user.type(agentLine(main), "A plan{Enter}{Enter}");
     const box = await messageBox();
     expect(box).toHaveProperty("value", "A plan");
-    await waitFor(() => expect(document.activeElement).toBe(box));
+    // Not the box's yet: a second quick Return would send it.
+    expect(document.activeElement).not.toBe(box);
     expect(studioArgs(zeke, "createStudioChat")).toEqual([]);
     // Why not, where the message box says it; nothing is known yet while unchecked.
     expect(screen.queryAllByRole("region", { name: "Claude setup" })).toHaveLength(cards);
@@ -300,6 +344,55 @@ describe("the agent line, when something comes first", () => {
       "value",
       "Half a thought\n\nA plan",
     );
+  });
+
+  it("keeps what is written while the person looks elsewhere, until it is taken", async () => {
+    const { user, main } = await start();
+    await user.type(agentLine(main), "A plan");
+    await goTo(user, "Inbox");
+    await goTo(user, "Spaces");
+    expect(agentLine(await startPage())).toHaveProperty("value", "A plan");
+    await user.type(agentLine(await startPage()), "{Enter}");
+    expect(await messageBox()).toHaveProperty("value", "A plan");
+    await goTo(user, "Spaces");
+    expect(agentLine(await startPage())).toHaveProperty("value", "");
+  });
+
+  it("has the words back when the workspace changed before the thread could start", async () => {
+    const made = Promise.withResolvers<{
+      readonly ok: false;
+      readonly error: "scope_mismatch";
+      readonly message: string;
+    }>();
+    const { zeke, user, main } = await start({
+      studioSnapshot: studioInUse(),
+      studioHandlers: {
+        createStudioChat: () => made.promise,
+      },
+    });
+    await user.type(agentLine(main), "A plan{Enter}");
+    await waitFor(() => expect(studioArgs(zeke, "createStudioChat")).toHaveLength(1));
+    const { actions } = studioStore.getState();
+    act(() => actions.setScope({ ...scope, workspaceId: "w-other" }));
+    act(() => actions.setScope(scope));
+    await act(async () => made.resolve({ ok: false, error: "scope_mismatch", message: "Moved." }));
+    await goTo(user, "Spaces");
+    await waitFor(async () =>
+      expect(agentLine(await startPage())).toHaveProperty("value", "A plan"),
+    );
+  });
+
+  it("is each workspace's own, and forgotten once its account signs out", () => {
+    const [here, there, theirs] = [
+      entryOf("ada", "w1"),
+      entryOf("ada", "w2"),
+      entryOf("grace", "w1"),
+    ];
+    keepAgentLineDraft(here, "Here");
+    keepAgentLineDraft(theirs, "Theirs");
+    expect([here, there, theirs].map(agentLineDraftOf)).toEqual(["Here", "", "Theirs"]);
+    keepAgentLineDraftsOf(["ada"]);
+    expect([here, there, theirs].map(agentLineDraftOf)).toEqual(["Here", "", ""]);
   });
 
   it("does nothing while empty, and is not there without Studio", async () => {

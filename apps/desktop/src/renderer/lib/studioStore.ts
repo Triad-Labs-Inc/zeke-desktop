@@ -1160,7 +1160,7 @@ export const createStudioStore = (
             expectedScope,
           });
           if (get().scopeGeneration !== gen) {
-            return false;
+            return answer.ok;
           }
           if (!answer.ok) {
             restoreSubmittedDraft(activeChatId);

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import type { DocsViewEncoded, WorkspaceRole } from "@zeke/shared";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
-import { userEvent } from "@testing-library/user-event";
+import { type UserEvent, userEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DocDetailsEncoded, DocEncoded } from "../src/docsIpc.ts";
 import { App } from "../src/renderer/App.tsx";
@@ -13,11 +13,14 @@ import {
   installEditorShims,
   oneAccount,
   openDocsPlace,
+  openDocsSidebar,
+  sidebar,
   workspacesAs,
 } from "./docsFixtures.tsx";
 import { fakeDoc, fakeFolder } from "./fakeDocs.ts";
 import { adaSpaces, fakeSpaceDetails, fakeSpaceSummary } from "./fakeSpaces.ts";
 import { adaAccount, emptyMembers, installDialogShims, stubZeke } from "./fakeZeke.tsx";
+import { stubWindowWidth } from "./windowWidth.ts";
 
 /**
  * "Everything is a Space" in the window (boards 14, 15, 16 and 18):
@@ -134,6 +137,14 @@ const openPersonal = async (options?: Parameters<typeof stubZeke>[0]) => {
   return { zeke, user, main: await screen.findByRole("main", { name: "Personal" }) };
 };
 
+/** Makes a sheet from New on Personal's page. */
+const makeSheet = async (user: UserEvent) => {
+  const main = await screen.findByRole("main", { name: "Personal" });
+  await user.click(within(main).getByRole("button", { name: "New" }));
+  await user.click(await screen.findByRole("menuitem", { name: /^Sheet/ }));
+  return main;
+};
+
 describe("Personal's home (boards 14 and 18)", () => {
   it("lists the person's own docs, says who can open them, and keeps the shared ones in a tab", async () => {
     const { user, main } = await openPersonal();
@@ -222,6 +233,26 @@ describe("Personal's home (boards 14 and 18)", () => {
     await user.click(within(again).getByRole("button", { name: "New" }));
     await user.click(await screen.findByRole("menuitem", { name: "New Space" }));
     expect(await screen.findByRole("dialog", { name: "New Space" })).toBeTruthy();
+  });
+
+  it("says why a document could not be made, on the page too where the sidebar is folded", async () => {
+    const createDocAnswer = {
+      status: "error" as const,
+      message: "Zeke could not reach the server.",
+    };
+    const { user } = await openPersonal({ createDocAnswer });
+    const main = await makeSheet(user);
+    expect(await within(sidebar()).findByText(createDocAnswer.message)).toBeTruthy();
+    expect(within(main).queryByRole("alert")).toBeNull();
+    cleanup();
+
+    stubWindowWidth(900);
+    launch({ createDocAnswer });
+    const again = userEvent.setup();
+    const nav = await openDocsSidebar(again);
+    await again.click(within(nav).getByRole("button", { name: "Personal" }));
+    const folded = await makeSheet(again);
+    expect((await within(folded).findByRole("alert")).textContent).toBe(createDocAnswer.message);
   });
 
   it("says the docs could not load, never that Personal is empty", async () => {

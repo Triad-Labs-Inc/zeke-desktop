@@ -1,5 +1,6 @@
 import { PanelLeftIcon } from "lucide-react";
 import { createContext, type RefObject, use, useEffect, useMemo, useRef, useState } from "react";
+import { Notice } from "./notice.tsx";
 
 /**
  * The Docs sidebar folded away in a narrow window (#455, board F31b):
@@ -104,6 +105,19 @@ export function DocsSidebarToggle() {
     >
       <PanelLeftIcon aria-hidden="true" className="size-4" strokeWidth={2} />
     </button>
+  );
+}
+
+/**
+ * Why the last docs action failed (`DocsController.notice`), on a page whose
+ * sidebar, which says it, is folded away. It outlives the page the action began on.
+ */
+export function DocsNoticeWhileFolded({ notice }: { notice: string | null }) {
+  const overlay = use(DocsSidebarOverlayContext);
+  return overlay === null || notice === null ? null : (
+    <div className="pb-3 text-detail">
+      <Notice text={notice} />
+    </div>
   );
 }
 

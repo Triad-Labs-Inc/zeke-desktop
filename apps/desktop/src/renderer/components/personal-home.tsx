@@ -1,6 +1,5 @@
 import { GlobeIcon, HashIcon, LockIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
-import type { CreatableDocKind } from "../../desktopDocKinds.ts";
 import type { DocEncoded } from "../../docsIpc.ts";
 import type { DocShareSources } from "../lib/docShare.ts";
 import {
@@ -22,6 +21,7 @@ import {
 import type { DocsController } from "../lib/useDocs.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { DocDialogs } from "./doc-dialogs.tsx";
+import { DocsNoticeWhileFolded } from "./docs-sidebar-toggle.tsx";
 import { SharedWithButton } from "./doc-share-menu.tsx";
 import {
   type HomeColumn,
@@ -78,15 +78,10 @@ export function PersonalHome({
       filters.tab === "shared" && !isSharedByYou(doc) ? filters.selectedTab.current : null,
   });
   const [namingFolder, setNamingFolder] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
-  const create = async (kind: CreatableDocKind) => {
-    setNotice(null);
-    setNotice(await docs.createDoc(null, kind, { showsOwnError: true }));
-  };
   const newMenu = (
     <NewMenu creating={docs.creating}>
       <PersonalNewItems
-        onNew={(kind) => void create(kind)}
+        onNew={(kind) => void docs.createDoc(null, kind)}
         onNewFolder={() => setNamingFolder(true)}
         onNewSpace={() => docs.setCreateSpaceOpen(true)}
       />
@@ -108,11 +103,7 @@ export function PersonalHome({
           ) : null
         }
       />
-      {notice === null ? null : (
-        <p role="alert" className="pb-3 text-detail text-destructive">
-          {notice}
-        </p>
-      )}
+      <DocsNoticeWhileFolded notice={docs.notice} />
       <HomeLoadError
         error={failed ? (docs.workspace?.error ?? "Zeke could not load your docs.") : null}
         onTryAgain={docs.reload}

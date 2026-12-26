@@ -4,42 +4,18 @@ import { isFocusNowhere } from "./studioQuestionFocus.ts";
 import { studioStore } from "./studioStore.ts";
 import { newChatDraftKey, type StudioStoreState } from "./studioStoreTypes.ts";
 
-const messageBoxSelector = 'textarea[aria-label="Message Studio"]';
-
 /** Puts the caret at the end of Studio's message box, where there is one. */
 export const focusStudioMessageBox = () => {
   // The message box is in the page on the next frame.
   requestAnimationFrame(() => {
-    const box = document.querySelector<HTMLTextAreaElement>(messageBoxSelector);
+    const box = document.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Message Studio"]',
+    );
     if (box !== null) {
       box.focus();
       box.setSelectionRange(box.value.length, box.value.length);
     }
   });
-};
-
-/** As long as a slow double press takes. */
-const secondPressMs = 500;
-
-const dropReturnInMessageBox = (event: KeyboardEvent) => {
-  if (
-    event.key === "Enter" &&
-    event.target instanceof Element &&
-    event.target.matches(messageBoxSelector)
-  ) {
-    event.preventDefault();
-    event.stopPropagation();
-  }
-};
-
-/** The second of two quick presses on Return must not send what the message box holds. */
-const dropSecondReturn = () => {
-  const target = window;
-  target.addEventListener("keydown", dropReturnInMessageBox, true);
-  setTimeout(
-    () => target.removeEventListener("keydown", dropReturnInMessageBox, true),
-    secondPressMs,
-  );
 };
 
 /**
@@ -62,18 +38,23 @@ const canStartAtOnce = (state: StudioStoreState) =>
  * would send it. When something must be chosen or finished first, `text`
  * waits in the message box instead. Words already waiting there are never
  * sent with it.
+ *
+ * The message box takes the focus only once the thread is open, empty: a
+ * second quick press on Return must not send what waits there.
+ *
+ * Answers whether Studio has `text` now, sent or in a message box: not when
+ * the workspace changed before the thread could start.
  */
-export async function startStudioThread(text: string) {
-  dropSecondReturn();
+export async function startStudioThread(text: string): Promise<boolean> {
   const { actions } = studioStore.getState();
   actions.startNewChat(null);
   const state = studioStore.getState();
-  if (canStartAtOnce(state)) {
-    // A failure leaves `text` in the message box, and the page says why.
-    await actions.sendPrompt(text, undefined, { fromMessageBox: false });
-    if (isFocusNowhere()) focusStudioMessageBox();
-    return;
+  if (!canStartAtOnce(state)) {
+    actions.setDraft(null, withWordsAdded(state.draftsByChat[newChatDraftKey] ?? "", text));
+    return true;
   }
-  actions.setDraft(null, withWordsAdded(state.draftsByChat[newChatDraftKey] ?? "", text));
-  focusStudioMessageBox();
+  const started = await actions.sendPrompt(text, undefined, { fromMessageBox: false });
+  if (started && isFocusNowhere()) focusStudioMessageBox();
+  // A failure leaves `text` in the message box of the workspace it was sent in.
+  return started || studioStore.getState().scopeGeneration === state.scopeGeneration;
 }

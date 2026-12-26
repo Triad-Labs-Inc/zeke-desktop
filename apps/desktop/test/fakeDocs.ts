@@ -87,8 +87,9 @@ export interface FakeDocsOptions {
   readonly docs?: DocsViewEncoded;
   /** What `moveDocToSpace` and `makeDocPrivate` answer instead of moving the doc. */
   readonly placeAnswer?: DocsAnswer<DocDetailsEncoded>;
-  /** What `createDoc` answers instead of making a document in Personal. */
-  readonly createDocAnswer?: Awaited<ReturnType<DocsZekeApi["createDoc"]>>;
+  /** What `createDoc` answers, at once or later, instead of making a document in Personal. */
+  readonly createDocAnswer?:
+    Awaited<ReturnType<DocsZekeApi["createDoc"]>> | ReturnType<DocsZekeApi["createDoc"]>;
   /** What `createSpaceDoc` answers instead of making a doc in the Space. */
   readonly createSpaceDocAnswer?: Awaited<ReturnType<DocsZekeApi["createSpaceDoc"]>>;
   /** The state a doc opens with; by default its listed role, live and synced. */
