@@ -16,20 +16,27 @@ import { workspacePath } from "./Workspaces.ts";
  * into an empty box. Every save names it, whichever device it comes from,
  * and so does the send ({@link SendMessageRequest}'s `draftId`). That id is
  * how a send stays final. The last save to arrive wins, but a sent or
- * deleted draft's id is over for good, in the transaction that sent or
- * deleted it: a save of it that arrives later, or even arrives first, keeps
- * nothing, and no clock is compared. Words typed into the emptied box are
- * another draft with another id, so they are kept whatever the order.
+ * deleted draft's id is over, in the transaction that sent or deleted it: a
+ * save of it that arrives later, or even arrives first, keeps nothing, and
+ * no clock is compared. The server remembers that for a month, and not past
+ * the person leaving the workspace. An id belongs to the box it was begun in.
  *
- * So an app must:
+ * Words typed into the emptied box are another draft with another id. The
+ * server cannot tell that they came after: a late save of the draft before
+ * would still take the box back from them, and its send then empty it. So
+ * the order of one box is the app's to keep.
+ *
+ * An app must:
  *
  * - make a new id (a random uuid) when text first enters an empty box, and
  *   take over the server's id when it shows the server's draft in a box;
+ * - send the requests of one box one at a time, in the order they were made,
+ *   each once the one before is answered: saves, deletes and the message.
+ *   Above all, a new draft is not saved before the send of the one before it
+ *   is answered; until then it is kept on the device;
  * - never save again under an id it sent or deleted, or that the server
  *   answered {@link MessageDraftEnded} for: text put back into the box after
  *   a send that failed is a new draft;
- * - have one save of a draft on its way at a time, since the server keeps
- *   the last one to arrive;
  * - read the drafts ({@link workspaceDraftsPath}) before it saves any, each
  *   time it connects again. One the server had taken and no longer lists is
  *   gone here too, unless the person changed it on this device since: then
@@ -105,7 +112,7 @@ export const MessageDraftSaved = Schema.TaggedStruct("MessageDraftSaved", {
 
 export type MessageDraftSaved = typeof MessageDraftSaved.Type;
 
-/** The draft was sent or deleted, now or before: nothing is kept under this id again. */
+/** The draft was sent or deleted, now or before: forget it, and never save under this id again. */
 export const MessageDraftEnded = Schema.TaggedStruct("MessageDraftEnded", {
   draftId: MessageDraftId,
 });

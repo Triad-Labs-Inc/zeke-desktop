@@ -80,8 +80,9 @@ Every message has two monotonic coordinates inside its channel:
 - A sent or deleted draft must never come back, although its saves may arrive after it, from a device
   that was offline for days or has a wrong clock. So a draft carries an id its device made, and the
   send ends that id in the transaction that inserts the message, leaving a row without text that
-  refuses it from then on. Never replace this with a comparison of times, and never delete those
-  rows sooner than the sweep does.
+  refuses it for a month. Never replace this with a comparison of times, and never delete those
+  rows sooner than the sweep does. What the server cannot tell is that a new draft in the same box
+  came after the one before: each app sends one box's requests one at a time, in order.
 - That id is not the message's `client_message_id`: two devices can send one draft with different
   words, and both messages must be kept.
 - Draft text stays between the person and Postgres: no search, notification, log, analytics event,
