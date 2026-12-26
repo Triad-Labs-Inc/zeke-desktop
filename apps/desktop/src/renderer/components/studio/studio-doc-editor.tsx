@@ -660,7 +660,7 @@ function SaveWord({ status }: { status: Exclude<SaveStatus, "idle"> }) {
     <span
       role="status"
       data-testid="studio-doc-save-word"
-      className={cn("shrink-0", status === "unsaved" && "font-medium text-mention")}
+      className={cn("shrink-0", status === "unsaved" && "font-medium text-foreground")}
     >
       {status === "saving" ? "Saving…" : status === "saved" ? "Saved" : "Not saved"}
     </span>

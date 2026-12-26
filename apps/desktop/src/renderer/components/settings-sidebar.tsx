@@ -24,7 +24,7 @@ import { UpdateDot } from "./update-dot.tsx";
  * (General, Notifications, Accounts, Updates), then, only while a
  * workspace is selected, "Workspace settings": that workspace in a card
  * that switches to another (`SettingsWorkspaceSwitcher`), and its sections
- * its role lists (`workspacePermissions.ts`). Updates carries the clay dot
+ * its role lists (`workspacePermissions.ts`). Updates carries the steel dot
  * while an update is ready or available. Tab reaches each row; the arrow
  * keys, Home and End move between the section rows, across both groups.
  * It fills the sidebar column, which keeps the workspace's sidebar
@@ -122,7 +122,7 @@ export function SettingsSidebar({
   );
 }
 
-/** One section's row: its icon and label, with the clay dot's words when `badge` says so. */
+/** One section's row: its icon and label, with the steel dot's words when `badge` says so. */
 function SectionRow({
   id,
   current,

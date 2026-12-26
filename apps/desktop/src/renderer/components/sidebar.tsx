@@ -494,8 +494,8 @@ function HomeChatsNav({
               viewMenuButton.current?.focus();
             }}
             className={cn(
-              "flex h-6 items-center gap-1 rounded-full border border-clay/40 bg-clay/10 px-2 text-xs font-medium text-foreground",
-              "hover:bg-clay/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+              "flex h-6 items-center gap-1 rounded-full border border-input bg-sidebar-accent px-2 text-xs font-medium text-foreground",
+              "hover:border-control-border focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
               "[&_svg]:size-3 [&_svg]:shrink-0",
             )}
           >
@@ -631,7 +631,7 @@ function SectionRows({
 
 /**
  * One section that collapses: its heading is the button that folds it,
- * and while folded a clay pill beside it sums its rows' badges (the Dock's
+ * and while folded a pill beside it sums its rows' badges (the Dock's
  * count: a conversation's unread messages, a channel's mentions, only the
  * mentions of a muted one). Folded with unread rows but nothing to count,
  * the heading reads semibold. What is folded is remembered per workspace.

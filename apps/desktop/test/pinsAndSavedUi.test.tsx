@@ -296,7 +296,7 @@ describe("Pins on the channel page", () => {
     expect(screen.queryByRole("button", { name: /pinned message/ })).toBeNull();
   });
 
-  it("marks a pinned message in the list with who pinned it, on the warm band", async () => {
+  it("marks a pinned message in the list with who pinned it, on the grey band", async () => {
     renderWith({ messages: messagesWith([pinnedMessage, message(2, "Lunch?")]) });
     const row = await rowOf("Deploy is scheduled for Friday");
     expect(row.dataset["pinned"]).toBe("true");

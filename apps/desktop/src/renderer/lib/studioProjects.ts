@@ -10,7 +10,7 @@ import type { StudioChatSummary } from "../../studioIpc.ts";
 
 /**
  * Pure helpers for Studio projects in the window: the monogram badge's
- * letters and warm tint, and which threads and files belong where.
+ * letters and tint, and which threads and files belong where.
  */
 
 /**
@@ -38,7 +38,7 @@ export const studioProjectMonogram = (name: string): string => {
   return Array.from(first).slice(0, 2).join("").toLocaleUpperCase();
 };
 
-// Written out in full so Tailwind finds them; the same warm tints as avatars.
+// Written out in full so Tailwind finds them; the same tints as avatars.
 const projectTints = [
   "bg-avatar-1",
   "bg-avatar-2",

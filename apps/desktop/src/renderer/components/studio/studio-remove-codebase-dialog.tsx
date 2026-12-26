@@ -165,11 +165,11 @@ export function StudioRemoveCodebaseDialog({
               {dirty !== null ? (
                 <div
                   role="status"
-                  className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-detail text-foreground"
+                  className="flex items-start gap-2 rounded-md border border-border bg-notice px-3 py-2 text-detail text-foreground"
                 >
                   <TriangleAlertIcon
                     aria-hidden="true"
-                    className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-300"
+                    className="mt-0.5 size-4 shrink-0 text-foreground"
                   />
                   <span>This repository has {dirty}. You can still recover it from Trash.</span>
                 </div>

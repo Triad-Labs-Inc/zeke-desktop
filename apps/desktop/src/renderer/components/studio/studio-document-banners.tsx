@@ -33,13 +33,10 @@ export const StudioConflictBanner = memo(function StudioConflictBanner({
     <div
       role="alert"
       data-testid={`${documentNoun}s-conflict-banner`}
-      className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-amber-500/10 px-3 py-2 text-xs text-foreground"
+      className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-notice px-3 py-2 text-xs text-foreground"
     >
       <div className="flex min-w-0 items-center gap-2">
-        <AlertTriangleIcon
-          aria-hidden="true"
-          className="size-4 shrink-0 text-amber-600 dark:text-amber-300"
-        />
+        <AlertTriangleIcon aria-hidden="true" className="size-4 shrink-0 text-foreground" />
         <span className="min-w-0">
           {message.includes("earlier undo/redo")
             ? message

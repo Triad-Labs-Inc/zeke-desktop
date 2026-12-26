@@ -324,7 +324,7 @@ function WorkspaceTitleBar({
         type="button"
         aria-keyshortcuts={searchHint.ariaKeyshortcuts}
         onClick={openSearch}
-        className="flex h-7 min-w-0 items-center justify-between gap-2 rounded-md border border-border bg-muted px-2.5 text-detail text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+        className="flex h-7 min-w-0 items-center justify-between gap-2 rounded-md border border-border bg-muted px-2.5 text-detail text-muted-foreground hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
       >
         <span className="flex min-w-0 items-center gap-2">
           <SearchIcon aria-hidden="true" className="size-3.5 shrink-0" />
@@ -423,7 +423,7 @@ function SidebarToggle({
         <span
           aria-hidden="true"
           data-sidebar-needs=""
-          className="absolute top-0 right-0 size-2.5 rounded-full border-2 border-sidebar bg-needs-answer"
+          className="absolute top-0 right-0 size-2.5 rounded-full border-2 border-sidebar bg-unread"
         />
       )}
     </TitleBarButton>

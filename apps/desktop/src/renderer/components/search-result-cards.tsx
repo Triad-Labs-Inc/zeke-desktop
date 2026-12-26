@@ -45,8 +45,8 @@ export const isHit = <Tag extends SearchHitEncoded["_tag"]>(
   tag: Tag,
 ): hit is HitOf<Tag> => hit["_tag"] === tag;
 
-/** The marks of the results: a calm tint, in both themes. */
-const markClass = "rounded-[3px] bg-clay/20 px-px font-semibold text-foreground";
+/** The marks of the results: a calm grey, in both themes. */
+const markClass = "rounded-[3px] bg-find-mark px-px font-semibold text-foreground";
 
 /** What every card needs beside its hit. */
 export interface CardContext {

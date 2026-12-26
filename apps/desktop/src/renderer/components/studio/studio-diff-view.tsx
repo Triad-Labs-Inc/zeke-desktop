@@ -102,7 +102,7 @@ function SplitHunk({ hunk }: { readonly hunk: StudioDiffHunk }) {
 /**
  * One file's hunks as a quiet monospace table: Unified with old and new line
  * numbers, or Split with the old file on the left and the new on the right.
- * Added and removed lines take faint green and clay tints; no stripes.
+ * Added and removed lines take faint green and red tints; no stripes.
  */
 export const StudioDiffTable = memo(function StudioDiffTable({
   hunks,

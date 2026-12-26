@@ -68,7 +68,7 @@ export function SavedCopyNotice({ docId }: { docId: string }) {
   return (
     <div
       role="status"
-      className="flex shrink-0 items-center justify-between gap-4 border-b border-border bg-thread-tint px-4 py-2.5"
+      className="flex shrink-0 items-center justify-between gap-4 border-b border-border bg-notice px-4 py-2.5"
     >
       <p className="min-w-0 text-detail text-foreground/85">{notice}</p>
       <Button

@@ -5,9 +5,10 @@
  *
  *   node scripts/make-icon.ts
  *
- * It needs macOS: `sips` draws the SVG as a 1024 PNG and scales it, and
+ * It needs macOS: for each size `sips` draws the SVG as a 1024 PNG and
+ * scales it, with the tile's edge as wide as one pixel of that size, and
  * `iconutil` packs the sizes into an `.icns`. It first deletes any old
- * `build/icon.icns`, then checks the 1024 PNG before using it (its size
+ * `build/icon.icns`, then checks each 1024 PNG before using it (its size
  * and its alpha channel, as `sips` reports them), because a build that
  * shipped a wrong or missing icon would carry Electron's own instead. Every step works in a temporary folder and the
  * finished `.icns` moves into `build/` last, so a failure leaves no icon
@@ -15,7 +16,15 @@
  * non-zero with one sentence.
  */
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -25,6 +34,22 @@ const icnsFile = path.join(buildFolder, "icon.icns");
 
 /** The sizes of a macOS `.iconset`; each also comes at twice the size (`@2x`). */
 const iconSizes = [16, 32, 128, 256, 512];
+
+/** The edge's width in `icon.svg`, on its 1024 canvas; a small icon needs a wider one to show. */
+const leastEdge = 2.5;
+
+/** `svg` with the tile's inner edge one pixel wide once it is `pixels` across. */
+const withEdgeFor = (svg: string, pixels: number): string => {
+  const width = Math.max(leastEdge, 1024 / pixels);
+  const inset = 100 + width / 2;
+  const side = 824 - width;
+  const edge =
+    `<rect id="edge" x="${inset}" y="${inset}" width="${side}" height="${side}" ` +
+    `rx="${185.4 - width / 2}" fill="none" stroke="#5F636E" stroke-width="${width}"/>`;
+  const drawn = svg.replace(/<rect id="edge"[^>]*\/>/, edge);
+  if (!drawn.includes(edge)) throw new IconFailed("build/icon.svg has no edge to draw.");
+  return drawn;
+};
 
 /** A step that failed, with the one sentence the script prints. */
 class IconFailed extends Error {}
@@ -68,14 +93,22 @@ const makeIcon = () => {
   }
   const workFolder = mkdtempSync(path.join(tmpdir(), "zeke-icon-"));
   try {
-    const png = path.join(workFolder, "icon-1024.png");
-    runTool(
-      "/usr/bin/sips",
-      ["-s", "format", "png", svgFile, "--out", png],
-      png,
-      "sips could not draw build/icon.svg as a PNG.",
-    );
-    checkDrawnIcon(png);
+    const svg = readFileSync(svgFile, "utf8");
+    /** The 1024 PNG to scale down to `pixels`, drawn once for each size. */
+    const drawnFor = (pixels: number): string => {
+      const png = path.join(workFolder, `icon-for-${pixels}.png`);
+      if (existsSync(png)) return png;
+      const source = path.join(workFolder, `icon-for-${pixels}.svg`);
+      writeFileSync(source, withEdgeFor(svg, pixels));
+      runTool(
+        "/usr/bin/sips",
+        ["-s", "format", "png", source, "--out", png],
+        png,
+        "sips could not draw build/icon.svg as a PNG.",
+      );
+      checkDrawnIcon(png);
+      return png;
+    };
 
     const iconset = path.join(workFolder, "Zeke.iconset");
     mkdirSync(iconset);
@@ -84,11 +117,11 @@ const makeIcon = () => {
         [1, ""],
         [2, "@2x"],
       ] as const) {
-        const pixels = String(size * scale);
+        const pixels = size * scale;
         const out = path.join(iconset, `icon_${size}x${size}${suffix}.png`);
         runTool(
           "/usr/bin/sips",
-          ["-z", pixels, pixels, png, "--out", out],
+          ["-z", String(pixels), String(pixels), drawnFor(pixels), "--out", out],
           out,
           "sips could not scale the drawn icon.",
         );

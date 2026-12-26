@@ -11,7 +11,11 @@ const statusDotVariants = cva("inline-block size-[7px] shrink-0 rounded-full", {
       // A link that works, such as Slack's "Connected".
       connected: "bg-connected",
       // Something on its way: connecting, copying a history.
-      working: "bg-clay",
+      working: "bg-working",
+      // Something to install.
+      update: "bg-primary",
+      // Something to put right, when it is not broken: a warning has no colour.
+      notice: "bg-foreground",
       // Something that needs the person: a connection to make again.
       attention: "bg-destructive",
       // Nothing known yet, such as updates not checked.

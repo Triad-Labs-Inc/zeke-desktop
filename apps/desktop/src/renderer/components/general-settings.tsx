@@ -103,29 +103,29 @@ function AppearanceTiles({ appearance }: { appearance: AppearanceController }) {
 
 /**
  * The colors of each theme's picture. Fixed, not the window's tokens: each
- * picture shows its own theme whichever theme the window is in (the warm
- * paper and charcoal of `theme.css`).
+ * picture shows its own theme whichever theme the window is in (the
+ * greys of `theme.css`).
  */
 const palettes = {
   light: {
     page: "bg-[#ffffff]",
-    side: "bg-[#f7f6f3]",
-    line: "border-[#e9e9e7]",
-    ink: "bg-[#37352f]",
-    soft: "bg-[#d7d6d2]",
-    faint: "bg-[#e9e9e7]",
+    side: "bg-[#f6f6f8]",
+    line: "border-[#e3e5ea]",
+    ink: "bg-[#1f2024]",
+    soft: "bg-[#c5c8d0]",
+    faint: "bg-[#e3e5ea]",
   },
   dark: {
-    page: "bg-[#191816]",
-    side: "bg-[#22211f]",
-    line: "border-[#373532]",
-    ink: "bg-[#f2f1ef]",
-    soft: "bg-[#4a4744]",
-    faint: "bg-[#373532]",
+    page: "bg-[#151619]",
+    side: "bg-[#1c1d21]",
+    line: "border-[#2b2d34]",
+    ink: "bg-[#ecedef]",
+    soft: "bg-[#41444e]",
+    faint: "bg-[#2b2d34]",
   },
 } as const;
 
-/** A small picture of the window in `theme`: System's is half paper, half charcoal. */
+/** A small picture of the window in `theme`: System's is half light, half dark. */
 function ThemePicture({ theme }: { theme: ThemeChoice }) {
   if (theme === "system") {
     return (

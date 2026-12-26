@@ -161,8 +161,8 @@ const lastEntryMillisOf = (row: DirectoryRow): number | null => {
  * stacked for a group), the name with what qualifies it ("(you)" for the
  * notes, "· Company" for people from another company on Slack, "+N" past
  * two others in a group), when its newest entry came, and the line under
- * it (`previewLineOf`). An unread row's name is semibold, with the clay
- * count beside its line, or a clay dot by its name when there is nothing
+ * it (`previewLineOf`). An unread row's name is semibold, with the
+ * count beside its line, or a dot by its name when there is nothing
  * to count; a muted one is grey and counts only mentions of the person.
  */
 function DirectoryRowButton({
@@ -295,7 +295,7 @@ function DirectoryRowButton({
                   <span
                     aria-hidden="true"
                     data-unread-dot=""
-                    className="size-1.5 shrink-0 self-center rounded-full bg-clay"
+                    className="size-1.5 shrink-0 self-center rounded-full bg-unread"
                   />
                   <span className="sr-only">, unread</span>
                 </>
@@ -338,7 +338,7 @@ function DirectoryRowButton({
               )}
               {isUnread && count > 0 ? (
                 <>
-                  <Badge variant="count" aria-hidden="true">
+                  <Badge variant={unread.muted ? "count" : "count-quiet"} aria-hidden="true">
                     {unreadCountLabel(count)}
                   </Badge>
                   <span className="sr-only">

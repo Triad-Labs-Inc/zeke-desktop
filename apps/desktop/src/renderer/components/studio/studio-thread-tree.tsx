@@ -343,7 +343,7 @@ function DoneLine({
     >
       <Indent level={row.level} />
       <div className={cn(rowBoxClass, "h-10 group-hover/row:bg-accent")}>
-        <CheckIcon aria-hidden="true" className="size-3.5 shrink-0 text-working" />
+        <CheckIcon aria-hidden="true" className="size-3.5 shrink-0 text-connected" />
         <span className="min-w-0 flex-1 truncate">{done.length} done</span>
         <ChevronRightIcon
           aria-hidden="true"

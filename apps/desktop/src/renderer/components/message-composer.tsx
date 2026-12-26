@@ -820,16 +820,16 @@ function ComposerBox({
         <div
           ref={setBox}
           className={cn(
-            "group/box flex flex-col rounded-lg border bg-card",
-            // The edit box has the strong border throughout, and no ring:
+            "group/box flex flex-col rounded-lg border border-input bg-card",
+            // The edit box has the focused border throughout, and no ring:
             // the band of the row it sits on already marks it.
-            // A 2-pixel ring of the link blue at 65% while its text has the focus.
-            edit === undefined && "has-[textarea:focus]:ring-2 has-[textarea:focus]:ring-link/65",
+            // A 2-pixel ring of steel at 80% while its text has the focus.
+            edit === undefined && "has-[textarea:focus]:ring-2 has-[textarea:focus]:ring-ring/80",
             invalid
               ? "border-destructive"
               : edit === undefined
-                ? "has-[textarea:focus]:border-border-strong"
-                : "border-border-strong",
+                ? "has-[textarea:focus]:border-control-border"
+                : "border-control-border",
           )}
         >
           {choices.formattingShown ? (

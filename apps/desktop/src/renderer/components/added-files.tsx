@@ -131,7 +131,7 @@ export function AddedFileNote({
         "flex items-center gap-3 text-detail",
         kind === "doc"
           ? "mb-6 rounded-md border border-border bg-muted/50 px-4 py-3"
-          : "shrink-0 border-b border-border bg-thread-tint px-4 py-2.5",
+          : "shrink-0 border-b border-border bg-notice px-4 py-2.5",
       )}
     >
       <p className="min-w-0 flex-1">{note}</p>

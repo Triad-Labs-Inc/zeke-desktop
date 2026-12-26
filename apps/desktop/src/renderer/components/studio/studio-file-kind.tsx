@@ -57,8 +57,8 @@ export const studioFileKindLabel: Readonly<Record<StudioFileDisplayKind, string>
 };
 
 const tileTint: Readonly<Record<StudioFileDisplayKind, string>> = {
-  slides: "bg-clay/15 text-clay",
-  sheets: "bg-card-fill text-foreground/80",
+  slides: "bg-kind-slides-tile text-kind-slides",
+  sheets: "bg-kind-sheets-tile text-kind-sheets",
   doc: "border border-doc-tile-edge bg-doc-tile text-doc-tile-icon",
   whiteboard: "bg-kind-whiteboard-tile",
   pdf: "bg-card-fill text-foreground/80",

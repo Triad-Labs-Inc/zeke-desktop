@@ -120,7 +120,7 @@ export interface ThreadBeside {
  *
  * Its header has Follow or "✓ Following" (`ThreadFollowButton`) once the
  * thread's message is loaded. Replies past what the person had seen when
- * the thread opened sit under a clay "NEW" line (`newAfterSequence`,
+ * the thread opened sit under a "NEW" line (`newAfterSequence`,
  * which the main process decides once, before marking the thread read).
  * With `pane`, it is Home's Threads view's or the Inbox's pane
  * (`ThreadPaneHeader`).

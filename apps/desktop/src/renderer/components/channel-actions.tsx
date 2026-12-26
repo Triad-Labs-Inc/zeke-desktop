@@ -180,7 +180,10 @@ export function FavoriteButton({
           />
         }
       >
-        <StarIcon aria-hidden="true" className={cn(favorite && "fill-clay text-clay")} />
+        <StarIcon
+          aria-hidden="true"
+          className={cn(favorite && "fill-foreground text-foreground")}
+        />
       </TooltipTrigger>
       <TooltipContent side="bottom">{label}</TooltipContent>
     </Tooltip>

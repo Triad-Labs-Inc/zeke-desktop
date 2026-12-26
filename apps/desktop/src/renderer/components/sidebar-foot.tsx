@@ -119,14 +119,14 @@ export function HiddenSidebarNotices({
   );
 }
 
-/** "Reconnecting…" with the clay dot of something unusual; a status, never an alert. */
+/** "Reconnecting…" with the grey dot of something unusual; a status, never an alert. */
 function ReconnectingLine() {
   return (
     <p
       role="status"
       className="flex items-center gap-2 px-2 text-detail font-medium text-sidebar-foreground"
     >
-      <span aria-hidden="true" className="size-[7px] shrink-0 rounded-full bg-clay" />
+      <span aria-hidden="true" className="size-[7px] shrink-0 rounded-full bg-working" />
       Reconnecting…
     </p>
   );

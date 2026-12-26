@@ -145,7 +145,7 @@ function PinnedCard({
           variant="ghost"
           size="sm"
           aria-pressed={saved}
-          className={saved ? "text-mention" : ""}
+          className={saved ? "text-foreground" : ""}
           onClick={() => {
             const previous = saved;
             const next = !previous;

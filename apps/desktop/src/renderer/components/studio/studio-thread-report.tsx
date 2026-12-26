@@ -159,7 +159,7 @@ export const StudioThreadReport = memo(function StudioThreadReport({
             aria-hidden="true"
             className={cn(
               "size-[18px] shrink-0",
-              ending === null ? "text-working" : (ending.className ?? "text-muted-foreground"),
+              ending === null ? "text-connected" : (ending.className ?? "text-muted-foreground"),
             )}
           />
         }

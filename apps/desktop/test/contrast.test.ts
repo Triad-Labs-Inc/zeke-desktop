@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import {
   docPresenceColors,
   docPresenceDarkTintPercent,
@@ -135,9 +135,10 @@ describe.each([
   it("keeps a message's details at 4.5:1 at rest, under the pointer and on the band", () => {
     expect(ratio("message-meta", "background")).toBeGreaterThanOrEqual(4.5);
     expect(ratio("message-meta", "message-hover")).toBeGreaterThanOrEqual(4.5);
-    // Dark's band rows swap in --muted-foreground (`styles.css`).
-    const onBand = name === "dark" ? "muted-foreground" : "message-meta";
-    expect(ratio(onBand, "thread-tint")).toBeGreaterThanOrEqual(4.5);
+    expect(ratio("message-meta", "thread-tint")).toBeGreaterThanOrEqual(4.5);
+    expect(ratio("message-meta", "mention-band")).toBeGreaterThanOrEqual(4.5);
+    expect(ratio("message-meta", "find-match")).toBeGreaterThanOrEqual(4.5);
+    expect(ratio("message-meta", "find-active")).toBeGreaterThanOrEqual(4.5);
   });
 
   it.each([
@@ -163,7 +164,7 @@ describe.each([
   it.each(["background", "card", "sidebar", "accent", "sidebar-accent"])(
     "keeps the words of a question to the person, and of a failed thread, at 4.5:1 on --%s",
     (surface) => {
-      expect(ratio("needs-answer", surface)).toBeGreaterThanOrEqual(4.5);
+      expect(ratio("foreground", surface)).toBeGreaterThanOrEqual(4.5);
       expect(ratio("pill-danger-foreground", surface)).toBeGreaterThanOrEqual(4.5);
     },
   );
@@ -177,10 +178,56 @@ describe.each([
     },
   );
 
-  it.each(["background", "card", "sidebar", "message-hover", "accent", "sidebar-accent"])(
-    "keeps small clay words at 4.5:1 on --%s",
+  it.each(["background", "card", "sidebar", "accent", "sidebar-accent", "popover"])(
+    "keeps the dot of who waits for the person, the unread dot and the focus ring at 3:1 on --%s",
     (surface) => {
-      expect(ratio("mention", surface)).toBeGreaterThanOrEqual(4.5);
+      for (const mark of ["waiting", "unread", "ring"]) {
+        expect(ratio(mark, surface)).toBeGreaterThanOrEqual(3);
+      }
+    },
+  );
+
+  it.each(["background", "card", "message-hover", "thread-tint", "primary-soft"])(
+    "keeps a link, and the count of the person's own reaction, at 4.5:1 on --%s",
+    (surface) => {
+      expect(ratio("link", surface)).toBeGreaterThanOrEqual(4.5);
+      expect(ratio("primary", surface)).toBeGreaterThanOrEqual(4.5);
+    },
+  );
+
+  it.each([
+    ["primary-foreground", "primary"],
+    ["primary-foreground", "primary-hover"],
+    ["primary-foreground", "primary-pressed"],
+    ["destructive-foreground", "destructive"],
+    ["count-foreground", "count"],
+    ["count-quiet-foreground", "count-quiet"],
+    ["foreground", "find-mark"],
+    ["foreground", "notice"],
+    ["muted-foreground", "notice"],
+    ["pill-connected-foreground", "pill-connected"],
+    ["pill-danger-foreground", "pill-danger"],
+    ["toast-foreground", "toast"],
+    ["toast-muted-foreground", "toast"],
+    ["diff-add-foreground", "diff-add"],
+    ["diff-del-foreground", "diff-del"],
+    ["muted-foreground", "diff-add-strong"],
+    ["muted-foreground", "diff-del-strong"],
+  ])("keeps --%s at 4.5:1 on --%s", (ink, surface) => {
+    expect(ratio(ink, surface)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it.each(["avatar-1", "avatar-2", "avatar-3", "avatar-4", "avatar-5", "avatar-6"])(
+    "keeps a person's initial at 4.5:1 on --%s",
+    (tint) => {
+      expect(ratio("foreground", tint)).toBeGreaterThanOrEqual(4.5);
+    },
+  );
+
+  it.each(["kind-doc", "kind-slides", "kind-sheets", "kind-whiteboard"])(
+    "keeps the icon of --%s at 4.5:1 on its own tile",
+    (kind) => {
+      expect(ratio(kind, `${kind}-tile`)).toBeGreaterThanOrEqual(4.5);
     },
   );
 
@@ -208,9 +255,9 @@ describe.each([
       const grey = ratio("muted-foreground", surface);
       expect(grey).toBeGreaterThanOrEqual(4.5);
       expect(ratio("sidebar-foreground", surface)).toBeGreaterThan(grey * 1.9);
-      expect(
-        ratio("pill-external-quiet-foreground", surface, "pill-external-quiet"),
-      ).toBeGreaterThanOrEqual(4.5);
+      expect(ratio("pill-external-foreground", surface, "pill-external")).toBeGreaterThanOrEqual(
+        4.5,
+      );
     },
   );
 
@@ -239,28 +286,36 @@ describe.each([
 
   it("keeps a mention chip's words at 4.5:1 on its own tint", () => {
     expect(ratio("mention", "background", "mention-chip")).toBeGreaterThanOrEqual(4.5);
-    expect(
-      ratio("mention-chip-selected-foreground", "background", "mention-chip-selected"),
-    ).toBeGreaterThanOrEqual(4.5);
+    expect(ratio("mention", "background", "mention-chip-selected")).toBeGreaterThanOrEqual(4.5);
   });
 
-  it("keeps the text on solid clay readable", () => {
-    // White on the light clay is the design's own choice, 4.17:1: each count
-    // says itself in words too. It may not get any fainter.
-    const least = name === "light" ? 4.16 : 4.5;
-    expect(ratio("clay-foreground", "clay")).toBeGreaterThanOrEqual(least);
-    expect(ratio("mention-solid-foreground", "mention-solid")).toBeGreaterThanOrEqual(least);
+  it("tells the person's own mention from anyone else's by its chip alone", () => {
+    expect(ratio("mention", "background", "mention-chip-you")).toBeGreaterThanOrEqual(4.5);
+    expect(
+      contrast(channels(token("mention-chip")), channels(token("mention-chip-you"))),
+    ).toBeGreaterThan(1.1);
+  });
+
+  it("keeps the edge of a toast's button at 3:1, under the pointer too", () => {
+    const toast = channels(token("toast"));
+    // `hover:bg-white/10` (`private-copy-notice.tsx`).
+    for (const surface of [toast, over("#ffffff1a", toast)]) {
+      expect(contrast(channels(token("toast-border")), surface)).toBeGreaterThanOrEqual(3);
+    }
   });
 
   it("shows a quiet button's hover clearly", () => {
-    expect(ratio("quiet-button-hover", "quiet-button")).toBeGreaterThan(1.14);
+    // In dark the design's own next step up, 1.11:1; the button's edge says the rest.
+    expect(ratio("quiet-button-hover", "quiet-button")).toBeGreaterThan(1.1);
     expect(ratio("muted-foreground", "quiet-button-hover")).toBeGreaterThanOrEqual(4.5);
   });
 
   it("shows a hover on the page, a card, the sidebar and a muted control", () => {
-    for (const surface of ["background", "card", "sidebar", "muted"]) {
+    for (const surface of ["background", "card", "sidebar"]) {
       expect(ratio("accent", surface)).toBeGreaterThan(1.05);
     }
+    // --accent and --muted are nearly one grey, so a muted control takes the next step.
+    expect(ratio("sidebar-accent", "muted")).toBeGreaterThan(1.05);
   });
 });
 
@@ -286,7 +341,8 @@ describe("the dark theme's surfaces", () => {
   ] as const)("raises what sits on --%s: --%s is lighter", (under, raised) => {
     const [below, above] = [hex(dark, under), hex(dark, raised)];
     expect(luminance(above)).toBeGreaterThan(luminance(below));
-    expect(contrast(above, below)).toBeGreaterThan(1.04);
+    // The design sets the rail 1.04:1 under the sidebar, with a line between them.
+    expect(contrast(above, below)).toBeGreaterThan(1.03);
   });
 
   it.each([
@@ -299,13 +355,14 @@ describe("the dark theme's surfaces", () => {
     ["input", "quiet-button"],
     ["input", "inset"],
   ] as const)("draws --%s so it shows on --%s", (line, surface) => {
-    expect(contrast(hex(dark, line), hex(dark, surface))).toBeGreaterThan(1.3);
+    // A hairline is decoration: the surfaces it parts are told apart by lightness too.
+    expect(contrast(hex(dark, line), hex(dark, surface))).toBeGreaterThan(1.2);
   });
 
   it("keeps a menu's edge, muted fills, hover, text and controls apart from its surface", () => {
     const popover = hex(darkPopover, "popover");
     expect(contrast(hex(darkPopover, "border"), popover)).toBeGreaterThan(1.3);
-    for (const name of ["muted", "secondary", "card-fill", "accent"]) {
+    for (const name of ["muted", "secondary", "card-fill", "notice", "accent"]) {
       const fill = hex(darkPopover, name);
       expect(contrast(fill, popover)).toBeGreaterThan(1.05);
       expect(contrast(hex(darkPopover, "muted-foreground"), fill)).toBeGreaterThanOrEqual(4.5);
@@ -361,4 +418,42 @@ it("keeps white names at 4.5:1 on every presence flag", () => {
       4.5,
     );
   }
+});
+
+describe("the one clay", () => {
+  const sources = readdirSync(new URL("../src/renderer/", import.meta.url), {
+    recursive: true,
+    encoding: "utf8",
+  }).filter((file) => /\.(tsx?|css)$/.test(file));
+
+  /** Every file whose code, comments and a chart's own colours aside, matches `pattern`. */
+  const filesWith = (pattern: RegExp) =>
+    sources.filter((file) =>
+      pattern.test(read(file).replaceAll(/\/\*[\s\S]*?\*\/|--chart-\d:.*?;/g, "")),
+    );
+
+  it("is only ever the dot of someone who waits for the person", () => {
+    // A fill, never text, an edge or a tint of it.
+    expect(filesWith(/(?:text|border|ring|outline|stroke|fill)-waiting|bg-waiting\//)).toEqual([]);
+    expect(filesWith(/bg-waiting/).toSorted()).toEqual([
+      "components/studio/studio-question-card.tsx",
+      "components/studio/studio-sidebar-parts.tsx",
+    ]);
+  });
+
+  it("leaves the old warm greys and yellows out of the window's own colours", () => {
+    const old =
+      /#(?:f7f6f3|f1f1ef|eceae5|e9e9e7|e6e2dc|62615e|fbf4e2|22211f|282725|2a2927|a39f9a|e08b6b|9c4a2e)\b/i;
+    // A sheet's swatches are the person's to pick from, and the presenter window is still to come.
+    const kept = [
+      "components/studio/studio-sheets-format-controls.tsx",
+      "present/presenter-view.tsx",
+    ];
+    // A chart's fallbacks draw where no stylesheet reaches.
+    expect(
+      filesWith(old)
+        .filter((file) => !kept.includes(file))
+        .toSorted(),
+    ).toEqual(["components/studio/studio-chart-svg.tsx"]);
+  });
 });

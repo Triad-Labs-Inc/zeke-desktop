@@ -1153,7 +1153,7 @@ function StudioChatViewport({ coveredBySettings }: { readonly coveredBySettings:
 
 /**
  * An empty conversation: first-run setup for a scope that never finished it,
- * else the warm Studio home. Self-subscribed so the choice reads a boolean.
+ * else the Studio home. Self-subscribed so the choice reads a boolean.
  */
 const StudioEmptyConversation = memo(function StudioEmptyConversation({
   chatId,

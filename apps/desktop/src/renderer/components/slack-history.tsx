@@ -164,7 +164,7 @@ export function SlackHistoryLine({ sentAt }: { sentAt: string }) {
             <p className="text-xs text-muted-foreground">{stoppedHistoryLine(history.failure)}</p>
           ) : (
             <div className="flex flex-col gap-1.5">
-              <Progress tone="clay" value={history.percent} aria-label="History copied so far" />
+              <Progress tone="meter" value={history.percent} aria-label="History copied so far" />
               <p className="text-xs text-muted-foreground">
                 {copyingHistoryLabel(history.percent)}
               </p>

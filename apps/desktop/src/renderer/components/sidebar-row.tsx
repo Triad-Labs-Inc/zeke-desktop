@@ -95,7 +95,7 @@ export function RowSlackMark() {
  * A channel in Home's sidebar: its mark and name (cut short when long, the
  * whole of it its `title`), "EXT" when it is shared with another company,
  * Slack's mark, and at the right the bell-off mark of a muted one and the
- * clay count of unread mentions. Screen readers hear each in words.
+ * count of unread mentions. Screen readers hear each in words.
  *
  * A `muted` channel (the person's own setting is "Nothing (mute)") is never
  * bright for being unread. Its mention count still shows, and only a
@@ -131,12 +131,7 @@ export function ChannelRow({
           <Tooltip>
             <TooltipTrigger
               render={({ type: _type, ...triggerProps }) => (
-                <Badge
-                  {...triggerProps}
-                  variant="external-quiet"
-                  aria-hidden="true"
-                  data-ext-chip=""
-                >
+                <Badge {...triggerProps} variant="external-sm" aria-hidden="true" data-ext-chip="">
                   EXT
                 </Badge>
               )}

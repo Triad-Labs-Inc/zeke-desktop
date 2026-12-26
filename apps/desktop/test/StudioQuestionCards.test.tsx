@@ -741,8 +741,8 @@ describe("a question's card", () => {
     const line = within(one).getByText("Needs your answer");
     const area = form.closest(".overflow-hidden[dir=auto]")!;
     expect(area.contains(line)).toBe(false);
-    expect(line.closest("[dir=ltr]")!.className).toContain("text-needs-answer");
-    expect(form.querySelector(".text-needs-answer, .bg-needs-answer")).toBeNull();
+    expect(line.closest("[dir=ltr]")!.querySelector(".bg-waiting")).not.toBeNull();
+    expect(form.querySelector(".bg-waiting")).toBeNull();
   });
 
   it("reads its pictures from this workspace's library, and shows what came back", async () => {
@@ -1030,7 +1030,7 @@ describe("a new question", () => {
     });
     const title = within(notice).getByText("Landing page");
     expect(title.parentElement?.textContent).toBe("Question from Landing page");
-    // The title is the agent's; the amber is the app's. It is cut off at its own end.
+    // The title is the agent's; the dot is the app's. It is cut off at its own end.
     expect(title.tagName).toBe("BDI");
     expect(title.className).toBe("min-w-0 truncate text-foreground");
     expect(voice()).toBe("Question from Landing page needs your answer");

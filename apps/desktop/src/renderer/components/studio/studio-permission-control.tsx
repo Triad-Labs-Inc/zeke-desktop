@@ -53,7 +53,7 @@ const fullAccessUnsandboxedNote = "Runs outside the sandbox with your user permi
  * default in Settings › Studio (`scope="default"`). Tiers the selected harness
  * cannot enforce stay visible as disabled menu items explaining why. The first
  * switch to Full access in a scope asks once; after that it switches straight
- * away. Full access carries a calm amber cue while active.
+ * away. Full access carries an ink icon on a grey fill as its cue while active.
  */
 export function StudioPermissionControl({
   mode,
@@ -118,10 +118,10 @@ export function StudioPermissionControl({
                       "h-7 shrink-0 text-detail font-medium text-foreground",
                       scope === "default" &&
                         "border border-input bg-quiet-button px-2.5 hover:bg-quiet-button-hover",
-                      isFullAccess && "bg-away/10 hover:bg-away/15",
-                      isFullAccess && scope === "default" && "border-away/50",
+                      isFullAccess && "bg-muted hover:bg-sidebar-accent",
+                      isFullAccess && scope === "default" && "border-control-border",
                       disabled && "opacity-50 hover:bg-transparent",
-                      disabled && isFullAccess && "hover:bg-away/10",
+                      disabled && isFullAccess && "hover:bg-muted",
                     )}
                   />
                 }
@@ -132,7 +132,7 @@ export function StudioPermissionControl({
               aria-hidden="true"
               className={cn(
                 "size-3.5 shrink-0",
-                isFullAccess ? "text-away" : "text-muted-foreground",
+                isFullAccess ? "text-foreground" : "text-muted-foreground",
               )}
               strokeWidth={1.75}
             />
@@ -144,7 +144,7 @@ export function StudioPermissionControl({
               aria-hidden="true"
               className={cn(
                 "size-3.5 shrink-0",
-                isFullAccess ? "text-away" : "text-muted-foreground",
+                isFullAccess ? "text-foreground" : "text-muted-foreground",
                 scope === "thread" && "@max-md:hidden",
               )}
             />
@@ -184,7 +184,7 @@ export function StudioPermissionControl({
                     className={cn(
                       "shrink-0",
                       choice.value === "full_access" && supported
-                        ? "text-away"
+                        ? "text-foreground"
                         : "text-muted-foreground",
                     )}
                     strokeWidth={1.75}

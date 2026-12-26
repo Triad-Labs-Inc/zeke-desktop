@@ -58,7 +58,7 @@ function FilterPill({
       className={cn(
         "flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs focus-visible:outline-2 focus-visible:outline-ring [&_svg]:size-3.5",
         pressed
-          ? "border-clay/40 bg-clay/12 font-medium text-foreground"
+          ? "border-control-border bg-sidebar-accent font-medium text-foreground"
           : "border-input bg-quiet-button text-muted-foreground hover:text-foreground",
       )}
     >
@@ -70,7 +70,7 @@ function FilterPill({
 
 /**
  * The From filter: a pill that lists the people to keep, and once one is
- * picked a clay chip "from:@Name" with its own ×.
+ * picked a chip "from:@Name" with its own ×.
  */
 function FromFilter({
   people,
@@ -85,7 +85,7 @@ function FromFilter({
     return (
       <span
         data-from-chip=""
-        className="flex h-7 shrink-0 items-center gap-1 rounded-full border border-clay/40 bg-clay/12 pr-0.5 pl-2.5 text-xs text-foreground"
+        className="flex h-7 shrink-0 items-center gap-1 rounded-full border border-control-border bg-sidebar-accent pr-0.5 pl-2.5 text-xs text-foreground"
       >
         from:@{from.name}
         <button
@@ -166,7 +166,9 @@ function HitCard({
         onClick={onJump}
         className={cn(
           "flex w-full flex-col gap-1.5 rounded-lg border bg-card px-3 py-2.5 text-left focus-visible:outline-2 focus-visible:outline-ring",
-          selected ? "border-clay/40 bg-message-hover" : "border-border hover:bg-message-hover",
+          selected
+            ? "border-control-border bg-message-hover"
+            : "border-border hover:bg-message-hover",
           active && !selected && "border-foreground/30",
         )}
       >
@@ -182,7 +184,7 @@ function HitCard({
             {hit.excerptCutBefore ? "…" : null}
             <Highlighted
               segments={highlightSegments(excerpt, parts)}
-              markClassName="bg-transparent font-semibold text-mention"
+              markClassName="bg-find-mark font-semibold text-foreground"
             />
             {hit.excerptCut ? "…" : null}
           </span>

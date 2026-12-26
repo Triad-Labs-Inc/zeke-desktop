@@ -21,10 +21,10 @@ const toggleVariants = cva(
     variants: {
       variant: {
         default: "",
-        // A reaction under a message: a 26-pixel pill on the muted colour,
+        // A reaction under a message: a 26-pixel pill on a faint grey,
         // its emoji then its count in 12px medium. Pressed (the person's
-        // own), a 1px clay outline on a light clay tint, the count in the
-        // mention ink, semibold. The emoji is text, drawn by the system's
+        // own), a 1px steel outline on a soft steel tint, the count in
+        // steel, semibold. The emoji is text, drawn by the system's
         // font. Its focus outline is drawn inside its border so tight row
         // layouts never clip it.
         // Off, it still takes the pointer, so its tooltip shows who reacted,
@@ -32,25 +32,25 @@ const toggleVariants = cva(
         // whole list (`data-reacting-blocked` on the list, which the
         // connection sets: no pill renders for it) looks the same, dimmed.
         pill: [
-          "rounded-full border border-muted bg-muted font-medium text-foreground",
+          "rounded-full border border-border bg-card-fill font-medium text-foreground",
           "focus-visible:-outline-offset-2",
-          "hover:border-border hover:bg-muted hover:text-foreground",
-          "data-pressed:border-clay data-pressed:bg-clay/10 data-pressed:font-semibold data-pressed:text-mention",
-          "data-pressed:hover:bg-clay/15 data-pressed:hover:text-mention",
-          "data-disabled:pointer-events-auto data-disabled:hover:border-muted",
-          "data-disabled:data-pressed:hover:border-clay data-disabled:data-pressed:hover:bg-clay/10",
-          "in-data-reacting-blocked:opacity-50 in-data-reacting-blocked:hover:border-muted",
-          "in-data-reacting-blocked:data-pressed:hover:border-clay in-data-reacting-blocked:data-pressed:hover:bg-clay/10",
+          "hover:border-border-strong hover:bg-card-fill hover:text-foreground",
+          "data-pressed:border-primary data-pressed:bg-primary-soft data-pressed:font-semibold data-pressed:text-primary",
+          "data-pressed:hover:border-primary-hover data-pressed:hover:bg-primary-soft data-pressed:hover:text-primary-hover",
+          "data-disabled:pointer-events-auto data-disabled:hover:border-border",
+          "data-disabled:data-pressed:hover:border-primary data-disabled:data-pressed:hover:text-primary",
+          "in-data-reacting-blocked:opacity-50 in-data-reacting-blocked:hover:border-border",
+          "in-data-reacting-blocked:data-pressed:hover:border-primary in-data-reacting-blocked:data-pressed:hover:text-primary",
         ],
         // A quick reaction in the bar over a message: an emoji on a 28-pixel
-        // square (with the `icon` size), outlined in clay while the person
+        // square (with the `icon` size), outlined in steel while the person
         // has reacted with it. Off, it still takes the pointer, so its
         // tooltip can say why, but the pointer changes nothing of its look.
         emoji: [
           "text-heading font-normal",
-          "data-pressed:bg-clay/10 data-pressed:inset-ring data-pressed:inset-ring-clay",
+          "data-pressed:bg-primary-soft data-pressed:inset-ring data-pressed:inset-ring-primary",
           offTakesPointerClass,
-          "data-disabled:data-pressed:hover:bg-clay/10",
+          "data-disabled:data-pressed:hover:bg-primary-soft",
         ],
       },
       size: {

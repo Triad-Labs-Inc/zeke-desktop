@@ -351,7 +351,7 @@ function StudioAiAccountRow({
           aria-hidden="true"
           className={cn(
             "size-1.5 rounded-full",
-            running ? "bg-clay" : status === "ready" ? "bg-online" : "bg-muted-foreground/50",
+            running ? "bg-working" : status === "ready" ? "bg-online" : "bg-muted-foreground/50",
           )}
         />
         {updating || (running && guided?.updating === true && guided.step === "install")

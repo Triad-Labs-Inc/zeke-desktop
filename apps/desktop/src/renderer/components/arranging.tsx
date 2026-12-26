@@ -661,7 +661,7 @@ export function DropLine({ mark, inset = "left-0" }: { mark: DropMark | null; in
 export const dropRowClass = (mark: DropMark | null, faded: boolean) =>
   cn(
     mark === "on" &&
-      "bg-drop-fill! outline-[1.5px]! -outline-offset-1! outline-drop! outline-solid!",
+      "bg-primary-soft! outline-[1.5px]! -outline-offset-1! outline-drop! outline-solid!",
     (faded || mark === "refused") && "opacity-40",
   );
 

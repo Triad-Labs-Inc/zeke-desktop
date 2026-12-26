@@ -350,7 +350,7 @@ export function StorageFullLine({
 /**
  * A calm notice under the box: a 1px hairline card (never a coloured
  * stripe) with an icon, its words, and one action in words. `tone`
- * `problem` is the clay red of a refused file; `quiet` the card colour.
+ * `problem` is the red of a refused file; `quiet` the card colour.
  */
 function InlineNotice({
   tone,

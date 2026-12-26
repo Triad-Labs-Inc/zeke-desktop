@@ -493,7 +493,7 @@ export function StudioModelPicker({
                 "flex size-7 shrink-0 items-center justify-center rounded-sm transition-colors",
                 "focus-visible:outline-2 focus-visible:outline-ring",
                 isFav
-                  ? "text-clay"
+                  ? "text-foreground"
                   : "text-muted-foreground group-hover/row:text-foreground hover:text-foreground",
               )}
             >
@@ -779,7 +779,7 @@ export function StudioModelPicker({
                             className={cn(
                               "size-4",
                               (tab === "favorites" || favoriteModels.length > 0) &&
-                                "fill-current text-clay",
+                                "fill-current text-foreground",
                             )}
                           />
                         </TooltipTrigger>

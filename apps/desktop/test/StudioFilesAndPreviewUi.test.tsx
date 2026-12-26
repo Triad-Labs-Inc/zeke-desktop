@@ -1456,7 +1456,7 @@ describe("Studio PR 4 · native names, All files rows, inline artifacts and focu
     expect(mainColumn?.hasAttribute("inert")).toBe(true);
     expect(screen.getByLabelText("Message Studio")).toBeTruthy();
     const back = screen.getByRole("button", { name: "Back to thread, Studio is working" });
-    expect(back.querySelector("[data-clay-scanner]")).not.toBeNull();
+    expect(back.querySelector("[data-working-scanner]")).not.toBeNull();
     expect(back.textContent).toContain("Working");
 
     // Escape goes back to the split view, and leaves the preview open.

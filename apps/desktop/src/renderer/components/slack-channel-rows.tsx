@@ -518,7 +518,7 @@ function LinkStatus({
         {/* The 180 days of history copied so far; the words above say it too. */}
         <div className="py-1 pl-3.5">
           <Progress
-            tone="clay"
+            tone="meter"
             className="max-w-[140px]"
             value={history.percent}
             aria-label={`History of ${spacedChannelName(channelName)} copied so far`}

@@ -204,7 +204,7 @@ describe("dragging in the sidebar", () => {
     pickUp(row("Talk"));
     over(row("Hiring"), 0.5);
     expect(lines()).toHaveLength(0);
-    expect(row("Hiring").className).toContain("bg-drop-fill");
+    expect(row("Hiring").className).toContain("bg-primary-soft");
     dropOn(row("Hiring"), 0.5);
     expect(listed("Hiring")).toEqual(["Talk"]);
     expect(status()).toBe("Moved Talk to Hiring.");

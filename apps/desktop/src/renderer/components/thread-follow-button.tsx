@@ -38,7 +38,7 @@ export function ThreadFollowButton({
       className={cn(
         "shrink-0 rounded-full text-foreground hover:border-foreground/30",
         following &&
-          "border-border-strong bg-thread-tint hover:bg-thread-tint hover:text-foreground",
+          "border-border-strong bg-sidebar-accent hover:bg-sidebar-accent hover:text-foreground",
       )}
     >
       {following ? (

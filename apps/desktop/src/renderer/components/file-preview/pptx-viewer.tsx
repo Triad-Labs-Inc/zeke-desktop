@@ -534,7 +534,7 @@ export function PptxViewer({
         <div
           role="status"
           data-testid="pptx-fidelity-warning"
-          className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-900 dark:text-amber-200"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-notice px-3 py-1.5 text-xs text-foreground"
         >
           <span className="flex items-center gap-1.5">
             <AlertTriangleIcon aria-hidden="true" className="size-3.5 shrink-0" />
@@ -614,7 +614,7 @@ export function PptxViewer({
                     {slide.warnings.length > 0 ? (
                       <AlertTriangleIcon
                         aria-hidden="true"
-                        className="size-2.5 shrink-0 text-amber-600 dark:text-amber-400"
+                        className="size-2.5 shrink-0 text-foreground"
                       />
                     ) : null}
                   </span>

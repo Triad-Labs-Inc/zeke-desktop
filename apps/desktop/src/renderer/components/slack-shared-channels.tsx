@@ -171,7 +171,7 @@ function SharedChannelsOAuthProgress({
 }
 
 /**
- * After a Slack Connect channel's heading: the amber EXT pill, and who it
+ * After a Slack Connect channel's heading: the EXT pill, and who it
  * is shared with ("Shared with Acme Design · Zeke Sync", or "Shared
  * externally · Zeke Sync" while no partner's company is known), read from
  * the loaded messages' partners and the latest external invite
@@ -225,7 +225,7 @@ export function SlackSharedInviteBanner({
       <div
         role="status"
         data-shared-invite="pending"
-        className="flex shrink-0 items-center gap-2 border-b bg-thread-tint px-6 py-2.5 text-detail text-muted-foreground"
+        className="flex shrink-0 items-center gap-2 border-b bg-notice px-6 py-2.5 text-detail text-muted-foreground"
       >
         <StatusDot variant="working" />
         <p className="min-w-0 wrap-anywhere">

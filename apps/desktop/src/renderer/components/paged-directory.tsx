@@ -181,7 +181,7 @@ export function DirectoryCard({
   );
 }
 
-/** The first line of a directory card: unread clay orb, place, optional tag, and timestamp. */
+/** The first line of a directory card: unread dot, place, optional tag, and timestamp. */
 export function DirectoryCardTop({
   place,
   unread,
@@ -203,7 +203,7 @@ export function DirectoryCardTop({
           <span
             aria-hidden="true"
             data-unread-dot=""
-            className="size-1.5 shrink-0 rounded-full bg-clay"
+            className="size-1.5 shrink-0 rounded-full bg-unread"
           />
           <span className="sr-only">Unread, </span>
         </>

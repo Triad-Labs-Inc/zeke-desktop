@@ -40,7 +40,7 @@ import { ZekeMark } from "./zeke-mark.tsx";
 
 /**
  * The top of the rail: the workspace on screen, as its picture or
- * initial, and the menu it opens. A clay dot at its corner says another
+ * initial, and the menu it opens. A dot at its corner says another
  * workspace of the active account has unread messages; the one on screen
  * never counts, since its sidebar shows what is unread, and no other
  * account's workspace ever does (`allWorkspaces` lists the active
@@ -133,7 +133,7 @@ export function WorkspaceMenu({
           {unreadElsewhere ? (
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute -top-[3px] -right-[3px] size-[9px] rounded-full border-2 border-rail bg-clay"
+              className="pointer-events-none absolute -top-[3px] -right-[3px] size-[9px] rounded-full border-2 border-rail bg-unread"
             />
           ) : null}
           <span
@@ -224,7 +224,7 @@ export function WorkspaceMenu({
                       </span>
                     ) : null}
                     {showsDot ? (
-                      <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-clay" />
+                      <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-unread" />
                     ) : null}
                     {current ? <CheckIcon aria-hidden="true" className="text-foreground" /> : null}
                   </DropdownMenuItem>

@@ -79,11 +79,11 @@ export function useFileDrop(draft: DraftPlace | null) {
   );
 }
 
-const dropFrameClass = "rounded-lg border-[1.5px] border-dashed border-clay/70";
+const dropFrameClass = "rounded-lg border-[1.5px] border-dashed border-drop/70";
 
 /**
  * Over a list of messages while files are dragged over the window: a
- * calm area with a 1.5px dashed clay hairline (no stripe), an upload icon
+ * calm area with a 1.5px dashed steel hairline (no stripe), an upload icon
  * in a ring, `title` ("Drop files to attach to #general") and the limits.
  * It covers the list (its parent is `relative`), and a drop on it goes to
  * the element that `useFileDrop` made a drop target.
@@ -96,11 +96,11 @@ export function FileDropOverlay({ title }: { title: string }) {
   return (
     <div className="absolute inset-0 z-20 flex bg-background p-2.5">
       <div
-        className={`flex flex-1 flex-col items-center justify-center gap-1.5 bg-clay/5 px-6 text-center ${dropFrameClass}`}
+        className={`flex flex-1 flex-col items-center justify-center gap-1.5 bg-drop-tint px-6 text-center ${dropFrameClass}`}
       >
         <span
           aria-hidden="true"
-          className="mb-1 flex size-11 items-center justify-center rounded-full border border-clay/30 bg-card text-clay"
+          className="mb-1 flex size-11 items-center justify-center rounded-full border border-drop/30 bg-card text-drop"
         >
           <UploadIcon className="size-5" />
         </span>

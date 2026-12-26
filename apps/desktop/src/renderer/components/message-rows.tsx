@@ -585,7 +585,7 @@ export function CouldNotLoadMessages({
 }
 
 /**
- * The "NEW" line above the first unread message: a 1-pixel clay rule
+ * The "NEW" line above the first unread message: a 1-pixel rule
  * across the list with "NEW" at its right end.
  */
 function NewLine() {
@@ -593,9 +593,9 @@ function NewLine() {
     <div
       role="separator"
       aria-label="New messages"
-      className="flex items-center gap-2 pt-4 text-xs font-semibold tracking-[0.04em] text-mention"
+      className="flex items-center gap-2 pt-4 text-xs font-semibold tracking-[0.04em] text-foreground"
     >
-      <span aria-hidden="true" className="h-px flex-1 bg-clay" />
+      <span aria-hidden="true" className="h-px flex-1 bg-border-strong" />
       <span aria-hidden="true">NEW</span>
     </div>
   );
@@ -761,7 +761,7 @@ const MessageRow = memo(function MessageRow({
   mentionsKey: string | null;
   /**
    * Whether it counts as a mention of the person looking
-   * (`MessageView.mentionsReader`): the faint clay band behind it, and
+   * (`MessageView.mentionsReader`): the faint band behind it, and
    * `@channel` and `@here` in it drawn as solid chips.
    */
   mentionsReader: boolean;
@@ -897,7 +897,7 @@ const MessageRow = memo(function MessageRow({
     [editedAt, deleting],
   );
   const onBand = threadIsOpen || isEditing;
-  // Pinned: on the warm band with a hairline above and below, never a stripe.
+  // Pinned: on the grey band with a hairline above and below, never a stripe.
   const pinned = pinnedAt !== null;
   const pinnedBand = pinned && !onBand;
   const slackAuthor = useMemo(() => slackAuthorOfKey(slackAuthorKey), [slackAuthorKey]);
@@ -1154,7 +1154,7 @@ const MessageRow = memo(function MessageRow({
           </div>
         </div>
         {mentionsReader && !onBand && !pinnedBand ? (
-          // The faint clay band of a message that mentions the person
+          // The faint band of a message that mentions the person
           // looking, where the pointer's background would be, behind it
           // (the pointer's own background covers it while it shows). It
           // changes no height. Not on the thread's band, which keeps its tint.
@@ -1568,7 +1568,7 @@ export const messageListClass = "text-message";
 /**
  * The line under a message with replies: the avatars of its last three
  * different repliers (newest first, a deleted account as the neutral
- * "?"), "3 replies", "New" in clay when the thread has replies the person
+ * "?"), "3 replies", "New" in ink when the thread has replies the person
  * has not seen, then a quieter "Last reply 14:05", and the person's
  * replies there that the server has not saved yet ("1 reply not sent"),
  * so a reply not sent is never out of sight while its message is on
@@ -1647,7 +1647,7 @@ function ThreadLine({
           <span className="text-detail font-medium text-foreground">{words.replies}</span>
         )}
         {words.newMark === null ? null : (
-          <span className="text-xs font-semibold text-mention">{words.newMark}</span>
+          <span className="text-xs font-semibold text-foreground">{words.newMark}</span>
         )}
         {words.lastReply === null ? null : (
           <span className="inline-grid items-center">
@@ -1874,7 +1874,7 @@ const unsentStatusLabels = {
 /**
  * One of the person's messages the server has not saved yet, after the
  * loaded ones: its text, dimmed while it waits, and where it stands (a
- * clock before "Waiting to send"). One that was not sent is a clay card
+ * clock before "Waiting to send"). One that was not sent is a red card
  * that says why, with Try again, which sends that same
  * message again (the main process keeps its send-once id), unless its
  * files are no longer on the server (`canTryAgain`), and Delete, which
@@ -1945,7 +1945,7 @@ const UnsentRow = memo(function UnsentRow({
         data-unsent-card={notSent ? "" : undefined}
         className={cn(
           "flex gap-3",
-          // Not sent is a card: a hairline all round on a faint clay wash,
+          // Not sent is a card: a hairline all round on a faint red wash,
           // never a stripe down one side.
           notSent
             ? cn(
