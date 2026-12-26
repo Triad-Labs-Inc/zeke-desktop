@@ -3,31 +3,16 @@ import {
   changedAgo,
   conversationDocsOf,
   deleteDocWords,
-  deleteFolderWords,
-  docActionsOf,
   docCardSubtitle,
   docRowDetail,
   docsTabHeading,
   docsTabPlaceOf,
-  docsTree,
   docTitleOf,
-  isEmptyTree,
-  moveTargetsOf,
   notesAudience,
-  sharedFacesOf,
-  sortedFolders,
   unsentMissingDocIds,
 } from "../src/lib/docsListModel.ts";
 import type { Conversation, ConversationPerson } from "../src/lib/wire.ts";
-import {
-  bramsDocOf,
-  docChannelIdOf,
-  docIdOf,
-  docOf,
-  editedAt,
-  folderIdOf,
-  folderOf,
-} from "./docsSamples.ts";
+import { bramsDocOf, docChannelIdOf, docIdOf, docOf, editedAt } from "./docsSamples.ts";
 import { ada, bram } from "./fakes.ts";
 
 const launch = { id: docChannelIdOf(1), name: "launch", visibility: "public" } as const;
@@ -66,111 +51,6 @@ const conversationOf = (
 const people = (...names: ReadonlyArray<string>) =>
   names.map((name, index) => ({ userId: `u${index}`, name, role: "view" as const }));
 
-describe("docsTree", () => {
-  const boardPrep = folderOf(1, "Board prep");
-  const kestrel = folderOf(2, "kestrel Freight");
-  const archive = folderOf(3, "Archive");
-
-  it("puts Private docs in no folder at the top and the rest under their folders, by name", () => {
-    const tree = docsTree(
-      [
-        docOf(1, { folderId: boardPrep.id }),
-        docOf(2),
-        docOf(3, { folderId: kestrel.id }),
-        docOf(4, { folderId: boardPrep.id }),
-        docOf(5),
-      ],
-      [kestrel, boardPrep, archive],
-      [],
-    );
-    expect(tree.privateDocs.map(({ id }) => id)).toEqual([docIdOf(2), docIdOf(5)]);
-    expect(tree.folders.map(({ folder }) => folder.name)).toEqual([
-      "Archive",
-      "Board prep",
-      "kestrel Freight",
-    ]);
-    expect(tree.folders.map(({ docs }) => docs.map(({ id }) => id))).toEqual([
-      [],
-      [docIdOf(1), docIdOf(4)],
-      [docIdOf(3)],
-    ]);
-  });
-
-  it("shows a doc whose folder is gone at the top of Private", () => {
-    const tree = docsTree([docOf(1, { folderId: folderIdOf(9) })], [boardPrep], []);
-    expect(tree.privateDocs.map(({ id }) => id)).toEqual([docIdOf(1)]);
-    expect(tree.folders[0]?.docs).toEqual([]);
-  });
-
-  it("keeps folders in Private only: sharing moves a doc to Shared, and private again restores its folder", () => {
-    const filed = docOf(1, { folderId: boardPrep.id });
-    const shared = { ...filed, ...inChannels(launch) };
-    const sharedTree = docsTree([shared], [boardPrep], [launch]);
-    expect(sharedTree.folders[0]?.docs).toEqual([]);
-    expect(
-      sharedTree.channelGroups.map(({ channel, docs }) => [channel.name, docs.length]),
-    ).toEqual([["launch", 1]]);
-    const privateAgain = docsTree(
-      [{ ...shared, isShared: false, sharedChannelIds: [], sharedChannels: [] }],
-      [boardPrep],
-      [launch],
-    );
-    expect(privateAgain.folders[0]?.docs.map(({ id }) => id)).toEqual([docIdOf(1)]);
-    expect(privateAgain.channelGroups).toEqual([]);
-  });
-
-  it("groups Shared docs by the channels the person sees, newest group first, and the rest as shared with people", () => {
-    const tree = docsTree(
-      [
-        bramsDocOf(1),
-        docOf(2, inChannels(design)),
-        docOf(3, inChannels(launch, design)),
-        docOf(4, inChannels(launch)),
-        // On a channel the person does not see: shared with people, for them.
-        docOf(5, inChannels({ id: docChannelIdOf(8), name: "secret" })),
-        bramsDocOf(6, "view", inChannels(leads)),
-      ],
-      [],
-      [launch, design, leads],
-    );
-    expect(tree.peopleDocs.map(({ id }) => id)).toEqual([docIdOf(1), docIdOf(5)]);
-    expect(
-      tree.channelGroups.map(({ channel, docs }) => [channel.name, docs.map(({ id }) => id)]),
-    ).toEqual([
-      ["design", [docIdOf(2), docIdOf(3)]],
-      ["launch", [docIdOf(3), docIdOf(4)]],
-      ["eng-leads", [docIdOf(6)]],
-    ]);
-    expect(tree.privateDocs).toEqual([]);
-  });
-
-  it("counts a doc of someone else's as Shared even without a channel", () => {
-    const tree = docsTree([bramsDocOf(1)], [], []);
-    expect(tree.peopleDocs).toHaveLength(1);
-    expect(isEmptyTree(tree)).toBe(false);
-    expect(isEmptyTree(docsTree([], [], []))).toBe(true);
-  });
-
-  it("keeps docs and folders when a folder is deleted: its docs read as in no folder", () => {
-    const docs = [docOf(1, { folderId: boardPrep.id }), docOf(2)];
-    const after = docsTree(
-      docs.map((doc) => (doc.folderId === boardPrep.id ? { ...doc, folderId: null } : doc)),
-      [],
-      [],
-    );
-    expect(after.privateDocs.map(({ id }) => id)).toEqual([docIdOf(1), docIdOf(2)]);
-  });
-
-  it("sorts folders by name whatever the case, then by id", () => {
-    const twin = { ...folderOf(4, "board prep") };
-    expect(sortedFolders([kestrel, twin, boardPrep]).map(({ id }) => id)).toEqual([
-      boardPrep.id,
-      twin.id,
-      kestrel.id,
-    ]);
-  });
-});
-
 describe("doc words", () => {
   it("calls an empty title Untitled", () => {
     expect(docTitleOf("")).toBe("Untitled");
@@ -192,10 +72,6 @@ describe("doc words", () => {
     expect(deleteDocWords(docOf(1, { isShared: true })).message).toBe(
       "It is deleted for everyone who has it. This can't be undone.",
     );
-    expect(deleteFolderWords(folderOf(1, "Board prep"))).toEqual({
-      title: "Delete the folder “Board prep”?",
-      message: "Its docs move to the top of Private. No doc is deleted.",
-    });
   });
 
   it("says when a doc changed", () => {
@@ -212,62 +88,7 @@ describe("doc words", () => {
   });
 });
 
-describe("docActionsOf", () => {
-  it("lets the owner rename, move and delete a Private doc", () => {
-    expect(docActionsOf(docOf(1), "member")).toEqual({
-      canRename: true,
-      canMove: true,
-      canDelete: true,
-    });
-  });
-
-  it("never moves a Shared doc, and lets only an editor rename it", () => {
-    expect(docActionsOf(bramsDocOf(1, "view"), "member")).toEqual({
-      canRename: false,
-      canMove: false,
-      canDelete: false,
-    });
-    expect(docActionsOf(bramsDocOf(1, "edit"), "member").canRename).toBe(true);
-    expect(docActionsOf(docOf(1, inChannels(launch)), "guest").canMove).toBe(false);
-  });
-
-  it("lets an owner or admin delete someone else's Shared doc", () => {
-    expect(docActionsOf(bramsDocOf(1, "view"), "admin").canDelete).toBe(true);
-    expect(docActionsOf(bramsDocOf(1, "view"), "owner").canDelete).toBe(true);
-    expect(docActionsOf(bramsDocOf(1, "view"), null).canDelete).toBe(false);
-  });
-});
-
-describe("moveTargetsOf", () => {
-  const folders = [folderOf(2, "Kestrel"), folderOf(1, "Board prep")];
-
-  it("offers no folder, then the folders by name, with the doc's own checked", () => {
-    expect(moveTargetsOf(docOf(1, { folderId: folderIdOf(2) }), folders)).toEqual([
-      { folderId: null, name: "Not in a folder", current: false },
-      { folderId: folderIdOf(1), name: "Board prep", current: false },
-      { folderId: folderIdOf(2), name: "Kestrel", current: true },
-    ]);
-  });
-
-  it("reads a doc whose folder is gone as in no folder", () => {
-    expect(moveTargetsOf(docOf(1, { folderId: folderIdOf(9) }), folders)[0]?.current).toBe(true);
-  });
-});
-
-describe("faces and unsent docs", () => {
-  it("shows who else has a doc shared with people, the owner first", () => {
-    expect(sharedFacesOf(bramsDocOf(1), ada.id).map(({ name }) => name)).toEqual(["Bram"]);
-    const own = docOf(2, {
-      isShared: true,
-      sharedPeople: [
-        { userId: bram.id, name: bram.name, role: "edit" },
-        { userId: grace.id, name: grace.name, role: "view" },
-        { userId: "u4", name: "Lin", role: "view" },
-      ],
-    });
-    expect(sharedFacesOf(own, ada.id).map(({ name }) => name)).toEqual(["Bram", "Grace Hopper"]);
-  });
-
+describe("unsent docs", () => {
   it("keeps a row for each doc with unsent edits the list lost", () => {
     expect(
       unsentMissingDocIds([docOf(1)], [docIdOf(1), docIdOf(2), docIdOf(2), docIdOf(3)]),

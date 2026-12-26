@@ -3868,6 +3868,14 @@ interface DocFields {
   readonly role: DocRole;
   /** The owner's own folder, for the owner only. */
   readonly folderId: string | null;
+  /** Its folder in its Space, `null` at the top. Missing from a server from before Space folders. */
+  readonly spaceFolderId?: string | null;
+  /**
+   * Its order key in its place (`byOrder` in `docOrder.ts`), `null` while
+   * nobody placed it. Missing from a server from before the order, and from
+   * a copy cached then: the lists keep their own order.
+   */
+  readonly position?: string | null;
   readonly sharedChannelIds: ReadonlyArray<string>;
   readonly sharedChannels: ReadonlyArray<DocSharedChannel>;
   readonly sharedPeople: ReadonlyArray<DocSharedPerson>;
@@ -3919,6 +3927,8 @@ export interface DocFolder {
   readonly _tag: "DocFolder";
   readonly id: string;
   readonly name: string;
+  /** Its order key among the person's own docs and folders, as a `Doc`'s `position`. */
+  readonly position?: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
@@ -4080,6 +4090,10 @@ const readDocSharedPerson = (value: unknown): DocSharedPerson | undefined => {
     : undefined;
 };
 
+/** Whether an order key or a Space folder's id is one, `null`, or left out by an older server. */
+const isStringOrNullOrMissing = (value: unknown): value is string | null | undefined =>
+  value === undefined || isStringOrNull(value);
+
 const readDocFields = (value: Record<string, unknown>): DocFields | undefined => {
   const { id, title, ownerId, ownerName, isOwner, isShared, hasPublicLink, role } = value;
   const kind = readDocKind(value["kind"]);
@@ -4088,6 +4102,10 @@ const readDocFields = (value: Record<string, unknown>): DocFields | undefined =>
     return undefined;
   }
   const { folderId, formatVersion, createdAt, updatedAt, editedAt } = value;
+  const { spaceFolderId, position } = value;
+  if (!isStringOrNullOrMissing(spaceFolderId) || !isStringOrNullOrMissing(position)) {
+    return undefined;
+  }
   const sharedChannelIds = readEach(value["sharedChannelIds"], readString);
   const sharedChannels = readEach(value["sharedChannels"], readDocSharedChannel);
   const sharedPeople = readEach(value["sharedPeople"], readDocSharedPerson);
@@ -4121,6 +4139,8 @@ const readDocFields = (value: Record<string, unknown>): DocFields | undefined =>
     hasPublicLink,
     role,
     folderId,
+    ...(spaceFolderId === undefined ? {} : { spaceFolderId }),
+    ...(position === undefined ? {} : { position }),
     sharedChannelIds,
     sharedChannels,
     sharedPeople,
@@ -4193,12 +4213,20 @@ export const readDocFolder = (body: unknown): DocFolder | undefined => {
   if (!isRecord(body) || body["_tag"] !== "DocFolder") {
     return undefined;
   }
-  const { id, name, createdAt, updatedAt } = body;
+  const { id, name, position, createdAt, updatedAt } = body;
   return typeof id === "string" &&
     typeof name === "string" &&
+    isStringOrNullOrMissing(position) &&
     isDateTimeText(createdAt) &&
     isDateTimeText(updatedAt)
-    ? { _tag: "DocFolder", id, name, createdAt, updatedAt }
+    ? {
+        _tag: "DocFolder",
+        id,
+        name,
+        ...(position === undefined ? {} : { position }),
+        createdAt,
+        updatedAt,
+      }
     : undefined;
 };
 
@@ -4535,6 +4563,17 @@ export interface SpaceMember {
   readonly role: DocRole;
 }
 
+/** A folder in a Space, one level, the same for everyone in the Space. */
+export interface SpaceFolder {
+  readonly _tag: "SpaceFolder";
+  readonly id: string;
+  readonly name: string;
+  /** Its order key among the documents and folders at the Space's top. */
+  readonly position: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
 /** The fields a `SpaceSummary` and a `SpaceDetails` share. */
 interface SpaceFields {
   readonly id: string;
@@ -4547,6 +4586,13 @@ interface SpaceFields {
   /** Whether the person may delete it now: its creator while a member, else any editor. */
   readonly canDelete: boolean;
   readonly memberCount: number;
+  /**
+   * Its order key in the person's own list of Spaces, `null` while they
+   * never placed it. Missing from a server from before the order.
+   */
+  readonly position?: string | null;
+  /** Its folders. Missing from a server from before Space folders. */
+  readonly folders?: ReadonlyArray<SpaceFolder>;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
@@ -4580,6 +4626,12 @@ export interface SpaceDeleted {
   readonly id: string;
 }
 
+/** The folder is gone; its documents are at the Space's top. */
+export interface SpaceFolderDeleted {
+  readonly _tag: "SpaceFolderDeleted";
+  readonly id: string;
+}
+
 /** The person is no longer in the Space. */
 export interface SpaceLeft {
   readonly _tag: "SpaceLeft";
@@ -4599,9 +4651,28 @@ const readSpaceMember = (value: unknown): SpaceMember | undefined => {
     : undefined;
 };
 
+export const readSpaceFolder = (body: unknown): SpaceFolder | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "SpaceFolder") {
+    return undefined;
+  }
+  const { id, name, position, createdAt, updatedAt } = body;
+  return typeof id === "string" &&
+    typeof name === "string" &&
+    isStringOrNull(position) &&
+    isDateTimeText(createdAt) &&
+    isDateTimeText(updatedAt)
+    ? { _tag: "SpaceFolder", id, name, position, createdAt, updatedAt }
+    : undefined;
+};
+
 const readSpaceFields = (value: Record<string, unknown>): SpaceFields | undefined => {
   const { id, name, description, createdBy, role, canDelete, memberCount } = value;
-  const { createdAt, updatedAt } = value;
+  const { position, createdAt, updatedAt } = value;
+  const folders =
+    value["folders"] === undefined ? null : readEach(value["folders"], readSpaceFolder);
+  if (!isStringOrNullOrMissing(position) || folders === undefined) {
+    return undefined;
+  }
   if (typeof id !== "string" || typeof name !== "string" || !isStringOrNull(description)) {
     return undefined;
   }
@@ -4619,6 +4690,8 @@ const readSpaceFields = (value: Record<string, unknown>): SpaceFields | undefine
     role,
     canDelete,
     memberCount,
+    ...(position === undefined ? {} : { position }),
+    ...(folders === null ? {} : { folders }),
     createdAt,
     updatedAt,
   };
@@ -4665,6 +4738,14 @@ export const readSpaceDeleted = (body: unknown): SpaceDeleted | undefined => {
   }
   const { id } = body;
   return typeof id === "string" ? { _tag: "SpaceDeleted", id } : undefined;
+};
+
+export const readSpaceFolderDeleted = (body: unknown): SpaceFolderDeleted | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "SpaceFolderDeleted") {
+    return undefined;
+  }
+  const { id } = body;
+  return typeof id === "string" ? { _tag: "SpaceFolderDeleted", id } : undefined;
 };
 
 export const readSpaceLeft = (body: unknown): SpaceLeft | undefined => {

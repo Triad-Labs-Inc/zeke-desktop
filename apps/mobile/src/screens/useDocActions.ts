@@ -1,29 +1,50 @@
 import { useRouter } from "expo-router";
 import { type DocKind, docKindNounOf } from "@zeke/shared/docRules";
 import { useState } from "react";
+import { deleteDocWords, docPath, docTitleOf } from "../lib/docsListModel.ts";
 import {
-  deleteDocWords,
   deleteFolderWords,
   docActionsOf,
-  docPath,
-  docTitleOf,
-  sortedSpaces,
-} from "../lib/docsListModel.ts";
-import type { Doc, DocFolder } from "../lib/wire.ts";
-import { useDocsList, useSpaces, useWorkspaceRole } from "../state/AppSessionProvider.tsx";
+  type FolderPlace,
+  folderPromptWords,
+  moveToSpaceQuestion,
+  type PlaceFolder,
+  spaceForActions,
+  spacesToMoveTo,
+} from "../lib/spacesModel.ts";
+import type { Doc, SpaceSummary } from "../lib/wire.ts";
+import {
+  useDocsList,
+  useSpaces,
+  useWorkspace,
+  useWorkspaceRole,
+} from "../state/AppSessionProvider.tsx";
 import type { ActionResult } from "../state/workspaceController.ts";
-import { askForText, confirmDestructive, showActionMenu } from "../ui/actionMenu.ts";
+import {
+  askForText,
+  confirmAction,
+  confirmDestructive,
+  type MenuItem,
+  showActionMenu,
+} from "../ui/actionMenu.ts";
+
+/** Where a folder or a new doc goes: Personal, or a Space. */
+export type DocPlace =
+  { readonly kind: "personal" } | { readonly kind: "space"; readonly id: string };
+
+const personal: DocPlace = { kind: "personal" };
 
 /**
- * What a Docs list does with a doc or a folder (boards M7, M8, M9): open
- * a doc, make one (opened at once) or a folder, and each row's actions,
- * each offered only to who may. A failed action leaves one calm sentence
- * in `problem`.
+ * What the lists do with a doc or a folder, in Personal and in Spaces:
+ * open a doc, make one (opened at once) or a folder, and each row's
+ * actions, each offered only to who may. A failed action leaves one calm
+ * sentence in `problem`.
  */
 export const useDocActions = () => {
   const router = useRouter();
   const { docsList, actions } = useDocsList();
   const { spaces, actions: spaceActions } = useSpaces();
+  const { workspace } = useWorkspace();
   const role = useWorkspaceRole();
   const [problem, setProblem] = useState<string | null>(null);
   /** The doc Move to folder is open for, or `null`. */
@@ -35,52 +56,56 @@ export const useDocActions = () => {
     return done.ok ? done.value : null;
   };
 
+  const spaceOf = (spaceId: string | null) =>
+    spaces.spaces.find(({ id }) => id === spaceId) ?? null;
+
+  /** A place as a folder's words name it. */
+  const folderPlaceOf = (place: DocPlace): FolderPlace =>
+    place.kind === "personal"
+      ? place
+      : { kind: "space", name: spaceOf(place.id)?.name ?? "this Space" };
+
   const openDoc = (docId: string) => router.push(docPath(docId));
 
-  /** A new Private document of any kind, in `folderId` when given; it opens at once. */
-  const newDoc = async (folderId: string | null = null, kind: DocKind = "doc") => {
-    const doc = await report(actions.createDoc({ folderId, kind }));
-    if (doc !== null) {
-      openDoc(doc.id);
-    }
-  };
-
-  /** A new document of any kind in a Space (editors); it opens at once. */
-  const newSpaceDoc = async (spaceId: string, kind: DocKind) => {
-    const doc = await report(spaceActions.createSpaceDoc(spaceId, kind));
-    if (doc !== null) {
-      openDoc(doc.id);
-    }
-  };
-
-  /** The Spaces a doc of the person's own may move into: those they can edit, by name. */
-  const moveTargetSpaces = (doc: Doc) =>
-    doc.isOwner
-      ? sortedSpaces(spaces.spaces).filter(
-          (space) => space.role === "edit" && space.id !== doc.spaceId,
-        )
-      : [];
-
-  const moveToSpace = (doc: Doc) => {
-    showActionMenu(
-      "Move to space",
-      moveTargetSpaces(doc).map((space) => ({
-        label: space.name,
-        onPress: () => {
-          void report(spaceActions.moveDocToSpace(doc.id, space.id));
-        },
-      })),
+  /** A new document of any kind in `place`, in its folder `folderId` when given; it opens at once. */
+  const newDoc = async (
+    folderId: string | null = null,
+    kind: DocKind = "doc",
+    place: DocPlace = personal,
+  ) => {
+    const doc = await report(
+      place.kind === "personal"
+        ? actions.createDoc({ folderId, kind })
+        : spaceActions.createSpaceDoc(place.id, kind, folderId),
     );
+    if (doc !== null) {
+      openDoc(doc.id);
+    }
   };
 
-  /** Asks for a folder's name and makes it; `then` gets the new folder. */
-  const newFolder = (then?: (folder: DocFolder) => void) => {
+  /** Moves a doc into another Space, asking first when that changes who can open it. */
+  const moveToSpace = (doc: Doc, target: SpaceSummary) => {
+    const move = () => void report(spaceActions.moveDocToSpace(doc.id, target.id));
+    const question = moveToSpaceQuestion(doc, target, spaceOf(doc.spaceId));
+    if (question === null) {
+      move();
+    } else {
+      confirmAction({ ...question, confirmLabel: "Move", onConfirm: move });
+    }
+  };
+
+  /** Asks for a folder's name and makes it in `place`; `then` gets the new folder. */
+  const newFolder = (place: DocPlace, then?: (folder: PlaceFolder) => void) => {
     askForText({
       title: "New folder",
-      message: "Folders keep your Private docs together. Only you see them.",
+      message: folderPromptWords(folderPlaceOf(place)),
       submitLabel: "Create",
       onSubmit: (name) => {
-        void report(actions.createFolder(name)).then((folder) => {
+        void report<PlaceFolder>(
+          place.kind === "personal"
+            ? actions.createFolder(name)
+            : spaceActions.createFolder(place.id, name),
+        ).then((folder) => {
           if (folder !== null) {
             then?.(folder);
           }
@@ -106,72 +131,109 @@ export const useDocActions = () => {
       ...words,
       confirmLabel: `Delete ${docKindNounOf(doc.kind)}`,
       onConfirm: () => {
-        void report(actions.deleteDoc(doc.id));
+        void actions.deleteDoc(doc.id).then((deleted) => {
+          setProblem(deleted.ok ? null : deleted.problem);
+          if (deleted.ok && doc.spaceId !== null) {
+            // Its Space's own list would still have it.
+            void spaceActions.openHome(doc.spaceId);
+          }
+        });
       },
     });
   };
 
-  /** The + of the Docs header (M7): New doc, New folder. */
-  const showNewMenu = () => {
-    showActionMenu("New", [
-      { label: "New doc", onPress: () => void newDoc(null) },
-      { label: "New folder", onPress: () => newFolder() },
-    ]);
-  };
-
-  /** A doc's actions (M9): Rename, Move to folder, Delete, each only for who may. */
-  const showDocMenu = (doc: Doc) => {
-    const allowed = docActionsOf(doc, role);
-    showActionMenu(docTitleOf(doc.title), [
+  /** A doc's actions: Rename, Move to folder, Move to Space, Delete, each only for who may. */
+  const menuOf = (doc: Doc): ReadonlyArray<MenuItem> => {
+    const allowed = docActionsOf(
+      doc,
+      { id: workspace.accountId ?? "", role },
+      spaceForActions(doc, spaces.spaces, (id) => spaces.homes[id]?.details ?? null),
+    );
+    const targets = spacesToMoveTo(doc, spaces.spaces);
+    return [
       ...(allowed.canRename ? [{ label: "Rename", onPress: () => renameDoc(doc) }] : []),
-      ...(allowed.canMove ? [{ label: "Move to folder", onPress: () => setMoving(doc) }] : []),
-      ...(moveTargetSpaces(doc).length > 0
-        ? [{ label: "Move to space", onPress: () => moveToSpace(doc) }]
+      ...(allowed.canMoveToFolder
+        ? [{ label: "Move to folder", onPress: () => setMoving(doc) }]
+        : []),
+      ...(targets.length > 0
+        ? [
+            {
+              label: "Move to Space",
+              onPress: () =>
+                showActionMenu(
+                  "Move to Space",
+                  targets.map((space) => ({
+                    label: space.name,
+                    onPress: () => moveToSpace(doc, space),
+                  })),
+                ),
+            },
+          ]
         : []),
       ...(allowed.canDelete
         ? [{ label: "Delete", destructive: true, onPress: () => deleteDoc(doc) }]
         : []),
-    ]);
+    ];
   };
 
-  /** A folder's actions (M8): New doc in it, Rename, Delete (its docs stay). */
-  const showFolderMenu = (folder: DocFolder) => {
-    showActionMenu(folder.name, [
-      { label: "New doc in folder", onPress: () => void newDoc(folder.id) },
-      {
-        label: "Rename",
-        onPress: () =>
-          askForText({
-            title: "Rename folder",
-            message: "Only you see your folders.",
-            value: folder.name,
-            submitLabel: "Rename",
-            onSubmit: (name) => {
-              void report(actions.renameFolder(folder.id, name));
-            },
-          }),
+  /** What pressing and holding a doc's row does; `undefined` when it has no action. */
+  const docMenu = (doc: Doc): (() => void) | undefined => {
+    const items = menuOf(doc);
+    return items.length === 0 ? undefined : () => showActionMenu(docTitleOf(doc.title), items);
+  };
+
+  const renameFolder = (place: DocPlace, folder: PlaceFolder) =>
+    askForText({
+      title: "Rename folder",
+      message: folderPromptWords(folderPlaceOf(place)),
+      value: folder.name,
+      submitLabel: "Rename",
+      onSubmit: (name) => {
+        void report<PlaceFolder>(
+          place.kind === "personal"
+            ? actions.renameFolder(folder.id, name)
+            : spaceActions.renameFolder(place.id, folder.id, name),
+        );
       },
+    });
+
+  /** A folder's actions: New doc in it, Rename, Delete (its docs stay); `onDeleted` once it is gone. */
+  const showFolderMenu = (place: DocPlace, folder: PlaceFolder, onDeleted?: () => void) => {
+    showActionMenu(folder.name, [
+      { label: "New doc in folder", onPress: () => void newDoc(folder.id, "doc", place) },
+      { label: "Rename", onPress: () => renameFolder(place, folder) },
       {
         label: "Delete folder",
         destructive: true,
         onPress: () =>
           confirmDestructive({
-            ...deleteFolderWords(folder),
+            ...deleteFolderWords(folder, folderPlaceOf(place)),
             confirmLabel: "Delete folder",
             onConfirm: () => {
-              void report(actions.deleteFolder(folder.id));
+              const deleting =
+                place.kind === "personal"
+                  ? actions.deleteFolder(folder.id)
+                  : spaceActions.deleteFolder(place.id, folder.id);
+              void deleting.then((deleted) => {
+                setProblem(deleted.ok ? null : deleted.problem);
+                if (deleted.ok) {
+                  onDeleted?.();
+                }
+              });
             },
           }),
       },
     ]);
   };
 
-  /** Moves the doc Move to folder is open for; the sheet closes at once. */
-  const moveTo = (doc: Doc, folderId: string | null) => {
+  /** Puts a doc in a folder of its place, or out of any; the sheet closes at once. */
+  const moveToFolder = (doc: Doc, folderId: string | null) => {
     setMoving(null);
-    if (doc.folderId !== folderId) {
-      void report(actions.moveDoc(doc.id, folderId));
-    }
+    void report<Doc>(
+      doc.spaceId === null
+        ? actions.moveDoc(doc.id, folderId)
+        : spaceActions.moveDocToFolder(doc.spaceId, doc.id, folderId),
+    );
   };
 
   return {
@@ -180,13 +242,24 @@ export const useDocActions = () => {
     dismissProblem: () => setProblem(null),
     openDoc,
     newDoc,
-    newSpaceDoc,
     newFolder,
-    showNewMenu,
-    showDocMenu,
+    docMenu,
     showFolderMenu,
-    moving,
-    closeMove: () => setMoving(null),
-    moveTo,
+    /** What `MoveToFolderSheet` takes: the folders are those of the doc's own place. */
+    moveSheet: {
+      doc: moving,
+      folders:
+        moving === null || moving.spaceId === null
+          ? docsList.folders
+          : (spaceOf(moving.spaceId)?.folders ?? []),
+      onMove: moveToFolder,
+      onNewFolder: (doc: Doc) =>
+        newFolder(doc.spaceId === null ? personal : { kind: "space", id: doc.spaceId }, (folder) =>
+          moveToFolder(doc, folder.id),
+        ),
+      onClose: () => setMoving(null),
+    },
   };
 };
+
+export type DocActions = ReturnType<typeof useDocActions>;

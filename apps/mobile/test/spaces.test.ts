@@ -1,47 +1,55 @@
 import {
+  CreateSpaceDocRequest,
+  CreateSpaceRequest,
+  docSpaceFolderPath,
+  SetDocSpaceFolderRequest,
   SpaceDeleted as SharedSpaceDeleted,
   SpaceDetails as SharedSpaceDetails,
   SpaceDocList as SharedSpaceDocList,
+  SpaceFolder as SharedSpaceFolder,
+  SpaceFolderDeleted as SharedSpaceFolderDeleted,
+  SpaceFolderNameRequest,
+  spaceFolderPath,
+  spaceFoldersPath,
   SpaceLeft as SharedSpaceLeft,
   SpaceList as SharedSpaceList,
   SpaceSummary as SharedSpaceSummary,
+  spaceDocsPath,
+  workspaceSpacesPath,
 } from "@zeke/shared";
 import type { DocKind } from "@zeke/shared/docRules";
 import { Option, Schema } from "effect";
 import { describe, expect, expectTypeOf, it } from "vitest";
-import type { ApiResult } from "../src/lib/apiClient.ts";
+import { type ApiResult, createApiClient } from "../src/lib/apiClient.ts";
 import { openCacheDb } from "../src/lib/cacheDb.ts";
 import { mobileDocLiveSocketUrl, withDocKindsOnDocRoutes } from "../src/lib/docKindsRoutes.ts";
-import {
-  conversationDocsOf,
-  docPlaceLabel,
-  docsTree,
-  mergedSpaceDocs,
-  recentDocsOf,
-  spaceDocsOf,
-  spaceSummaryLine,
-} from "../src/lib/docsListModel.ts";
+import { conversationDocsOf, mergedSpaceDocs, recentDocsOf } from "../src/lib/docsListModel.ts";
 import type { LiveNotice } from "../src/lib/liveNotices.ts";
+import type { LiveStatus } from "../src/lib/liveRoom.ts";
 import {
   type Doc,
   readDoc,
   readSpaceDeleted,
   readSpaceDetails,
   readSpaceDocList,
+  readSpaceFolder,
+  readSpaceFolderDeleted,
   readSpaceLeft,
   readSpaceList,
   readSpaceSummary,
   type SpaceDeleted,
   type SpaceDetails,
   type SpaceDocList,
+  type SpaceFolder,
+  type SpaceFolderDeleted,
   type SpaceLeft,
   type SpaceList,
   type SpaceSummary,
 } from "../src/lib/wire.ts";
 import { createSpacesController, type SpacesServices } from "../src/state/spacesController.ts";
 import type { WorkspaceBinding, WorkspaceParticipant } from "../src/state/workspaceController.ts";
-import { docIdOf, docOf, editedAt } from "./docsSamples.ts";
-import { acmeWorkspace, ada, bram, nodeSqliteDriver, settle } from "./fakes.ts";
+import { docIdOf, docOf, editedAt, folderIdOf } from "./docsSamples.ts";
+import { acmeWorkspace, ada, bram, fakeFetch, json, nodeSqliteDriver, settle } from "./fakes.ts";
 
 const spaceId = "6a1f8a52-1c0b-4f7e-8a51-0d2e3c4b5a61";
 const otherSpaceId = "6a1f8a52-1c0b-4f7e-8a51-0d2e3c4b5a62";
@@ -60,6 +68,15 @@ const summaryOf = (id: string, name: string, change: Partial<SpaceSummary> = {})
   ...change,
 });
 
+const folderOf = (n: number, name: string): SpaceFolder => ({
+  _tag: "SpaceFolder",
+  id: folderIdOf(n),
+  name,
+  position: null,
+  createdAt: editedAt(n),
+  updatedAt: editedAt(n),
+});
+
 const detailsOf = (summary: SpaceSummary): SpaceDetails => ({
   ...summary,
   _tag: "SpaceDetails",
@@ -68,6 +85,9 @@ const detailsOf = (summary: SpaceSummary): SpaceDetails => ({
     { userId: bram.id, name: bram.name, image: "https://work.zeke.so/a.png", role: "view" },
   ],
 });
+
+const namesOf = (spaces: ReadonlyArray<SpaceSummary> | undefined) =>
+  spaces?.map(({ name }) => name);
 
 const ok = <A>(value: A): ApiResult<A> => ({ ok: true, value });
 const unexpected = () => Promise.reject(new Error("Not asked in this test."));
@@ -78,6 +98,7 @@ const sharedDecodes = (schema: Schema.Decoder<unknown>, encoded: unknown) =>
 describe("Space wire contracts", () => {
   const summary = summaryOf(spaceId, "Launch", { description: "Everything for the launch" });
   const details = detailsOf(summary);
+  const arranged = { ...summary, position: "a1", folders: [folderOf(1, "Research")] };
   const deck = docOf(1, { kind: "slides", spaceId, isShared: true });
 
   it("has types every Spaces answer fits, both ways", () => {
@@ -96,6 +117,10 @@ describe("Space wire contracts", () => {
     >().toExtend<SpaceDocList["docs"][number]>();
     expectTypeOf<typeof SharedSpaceDeleted.Encoded>().toExtend<SpaceDeleted>();
     expectTypeOf<SpaceDeleted>().toExtend<typeof SharedSpaceDeleted.Encoded>();
+    expectTypeOf<typeof SharedSpaceFolder.Encoded>().toExtend<SpaceFolder>();
+    expectTypeOf<SpaceFolder>().toExtend<typeof SharedSpaceFolder.Encoded>();
+    expectTypeOf<typeof SharedSpaceFolderDeleted.Encoded>().toExtend<SpaceFolderDeleted>();
+    expectTypeOf<SpaceFolderDeleted>().toExtend<typeof SharedSpaceFolderDeleted.Encoded>();
     expectTypeOf<typeof SharedSpaceLeft.Encoded>().toExtend<SpaceLeft>();
     expectTypeOf<SpaceLeft>().toExtend<typeof SharedSpaceLeft.Encoded>();
   });
@@ -104,8 +129,18 @@ describe("Space wire contracts", () => {
     const cases: ReadonlyArray<
       readonly [Schema.Decoder<unknown>, unknown, (body: unknown) => unknown]
     > = [
+      // From a server before the order and Space folders, then from one with them.
       [SharedSpaceSummary, summary, readSpaceSummary],
+      [SharedSpaceSummary, arranged, readSpaceSummary],
+      [SharedSpaceSummary, { ...arranged, position: null, folders: [] }, readSpaceSummary],
       [SharedSpaceDetails, details, readSpaceDetails],
+      [SharedSpaceDetails, detailsOf(arranged), readSpaceDetails],
+      [SharedSpaceFolder, folderOf(1, "Research"), readSpaceFolder],
+      [
+        SharedSpaceFolderDeleted,
+        { _tag: "SpaceFolderDeleted", id: folderIdOf(1) },
+        readSpaceFolderDeleted,
+      ],
       [SharedSpaceList, { _tag: "SpaceList", spaces: [summary] }, readSpaceList],
       [SharedSpaceList, { _tag: "SpaceList", spaces: [] }, readSpaceList],
       [SharedSpaceDocList, { _tag: "SpaceDocList", docs: [deck] }, readSpaceDocList],
@@ -127,6 +162,9 @@ describe("Space wire contracts", () => {
       [SharedSpaceSummary, { ...summary, role: "owner" }, readSpaceSummary],
       [SharedSpaceSummary, { ...summary, memberCount: 1.5 }, readSpaceSummary],
       [SharedSpaceSummary, { ...summary, canDelete: "yes" }, readSpaceSummary],
+      [SharedSpaceSummary, { ...summary, position: 1 }, readSpaceSummary],
+      [SharedSpaceSummary, { ...summary, folders: [{ id: "f1" }] }, readSpaceSummary],
+      [SharedSpaceFolder, { ...folderOf(1, "Research"), position: undefined }, readSpaceFolder],
       [SharedSpaceDetails, { ...details, members: [{ userId: ada.id }] }, readSpaceDetails],
       [SharedSpaceList, { _tag: "SpaceList", spaces: [{ ...summary, name: 7 }] }, readSpaceList],
       [
@@ -147,6 +185,59 @@ describe("Space wire contracts", () => {
     const { kind: _kind, spaceId: _spaceId, ...older } = docOf(2);
     expect(readDoc(older)).toEqual(docOf(2));
     expect(readDoc(deck)).toEqual(deck);
+  });
+});
+
+describe("the routes of a Space's folders", () => {
+  it("sends what the shared request Schemas accept, where the server answers it", async () => {
+    const sent: Array<{ readonly route: string; readonly body: unknown }> = [];
+    const { fetch } = fakeFetch((request) => {
+      sent.push({
+        route: `${request.method} ${request.url.slice("https://work.zeke.so".length)}`,
+        body: request.body === undefined ? undefined : JSON.parse(request.body),
+      });
+      return json(500, {});
+    });
+    const api = createApiClient({
+      serverOrigin: "https://work.zeke.so",
+      scheme: "zeke-mobile",
+      fetch,
+      getRetries: 0,
+    });
+    const [folderId, docId] = [folderIdOf(1), docIdOf(1)];
+    await api.createSpaceFolder("t", "w 1", spaceId, "Research");
+    await api.renameSpaceFolder("t", "w 1", spaceId, folderId, "Notes");
+    await api.deleteSpaceFolder("t", "w 1", spaceId, folderId);
+    await api.setDocSpaceFolder("t", "w 1", docId, null);
+    await api.createSpaceDoc("t", "w 1", spaceId, { folderId });
+    await api.createSpace("t", "w 1", {
+      name: "Team",
+      members: { userIds: [bram.id], role: "view" },
+    });
+    expect(sent.map(({ route }) => route)).toEqual([
+      `POST ${spaceFoldersPath("w 1", spaceId)}`,
+      `PATCH ${spaceFolderPath("w 1", spaceId, folderId)}`,
+      `DELETE ${spaceFolderPath("w 1", spaceId, folderId)}`,
+      `PUT ${withDocKindsOnDocRoutes(docSpaceFolderPath("w 1", docId))}`,
+      `POST ${withDocKindsOnDocRoutes(spaceDocsPath("w 1", spaceId))}`,
+      `POST ${workspaceSpacesPath("w 1")}`,
+    ]);
+    const schemas = [
+      SpaceFolderNameRequest,
+      SpaceFolderNameRequest,
+      undefined,
+      SetDocSpaceFolderRequest,
+      CreateSpaceDocRequest,
+      CreateSpaceRequest,
+    ];
+    for (const [index, schema] of schemas.entries()) {
+      const body = sent[index]?.body;
+      expect({ index, accepted: schema === undefined || sharedDecodes(schema, body) }).toEqual({
+        index,
+        accepted: true,
+      });
+    }
+    expect(sent[3]?.body).toEqual({ folderId: null });
   });
 });
 
@@ -200,20 +291,6 @@ describe("the Spaces hub's lists", () => {
   const otherSpaceDoc = docOf(5, { spaceId: otherSpaceId, isShared: true });
   const docs: ReadonlyArray<Doc> = [prose, deck, sheet, ownDeck, otherSpaceDoc];
 
-  it("keeps a Space's docs out of Private and Shared", () => {
-    const tree = docsTree(docs, [], []);
-    expect(tree.privateDocs.map(({ id }) => id)).toEqual([prose.id, ownDeck.id]);
-    expect(tree.peopleDocs).toEqual([]);
-  });
-
-  it("says what a Space holds and who is in it", () => {
-    expect(spaceSummaryLine([deck, sheet, prose, docOf(9, { kind: "sheets" })], 4)).toBe(
-      "1 doc · 1 deck · 2 sheets · 4 members",
-    );
-    expect(spaceSummaryLine([docOf(9, { kind: "whiteboard" })], 1)).toBe("1 whiteboard · 1 member");
-    expect(spaceSummaryLine([], 1)).toBe("Empty · 1 member");
-  });
-
   it("lists Recent newest first, of the kind the pills keep", () => {
     expect(recentDocsOf(docs, "all").map(({ id }) => id)).toEqual(docs.map(({ id }) => id));
     expect(recentDocsOf(docs, "slides").map(({ id }) => id)).toEqual([deck.id, ownDeck.id]);
@@ -221,22 +298,16 @@ describe("the Spaces hub's lists", () => {
     expect(recentDocsOf([prose, older], "all", 1).map(({ id }) => id)).toEqual([older.id]);
   });
 
-  it("lists a Space's docs of one kind, with those its own list answered", () => {
-    expect(spaceDocsOf(docs, spaceId, "all").map(({ id }) => id)).toEqual([deck.id, sheet.id]);
-    expect(spaceDocsOf(docs, spaceId, "sheets").map(({ id }) => id)).toEqual([sheet.id]);
+  it("lists a Space's docs with those only its own list has, as the docs list says them", () => {
     const fresh = docOf(0, { kind: "sheets", spaceId, isShared: true, title: "Fresh" });
-    expect(mergedSpaceDocs(docs, [fresh, otherSpaceDoc], spaceId).map(({ id }) => id)).toEqual([
-      fresh.id,
-      deck.id,
-      sheet.id,
-    ]);
-  });
-
-  it("names where a doc lives", () => {
-    const spaces = [summaryOf(spaceId, "Launch")];
-    expect(docPlaceLabel(deck, spaces)).toBe("Launch");
-    expect(docPlaceLabel(prose, spaces)).toBe("Private");
-    expect(docPlaceLabel(docOf(7, { isOwner: false, isShared: true }), spaces)).toBe("Shared");
+    const ids = (listed: ReadonlyArray<Doc>, fromSpace: ReadonlyArray<Doc>) =>
+      mergedSpaceDocs(listed, fromSpace, spaceId).map(({ id }) => id);
+    expect(ids(docs, [fresh, otherSpaceDoc])).toEqual([deck.id, sheet.id, fresh.id]);
+    // Moved elsewhere since the Space's own list was read.
+    expect(ids([{ ...deck, spaceId: otherSpaceId }], [deck])).toEqual([]);
+    expect(mergedSpaceDocs([{ ...deck, title: "Renamed" }], [deck], spaceId)[0]?.title).toBe(
+      "Renamed",
+    );
   });
 
   it("never offers a deck or a Space's doc to share in a conversation", () => {
@@ -262,7 +333,11 @@ describe("cacheDb Spaces", () => {
   it("keeps a workspace's Spaces, and drops them with the rest of what the server answers again", async () => {
     const cache = await openCacheDb(nodeSqliteDriver());
     expect(await cache.loadSpaceList("ada", "w1")).toBeUndefined();
-    const spaces = [summaryOf(spaceId, "Launch"), summaryOf(otherSpaceId, "Design")];
+    const spaces = [
+      summaryOf(spaceId, "Launch", { position: "a0", folders: [folderOf(1, "Research")] }),
+      // As an app from before the order saved it.
+      summaryOf(otherSpaceId, "Design"),
+    ];
     await cache.saveSpaceList("ada", "w1", spaces, 1);
     expect(await cache.loadSpaceList("ada", "w1")).toEqual(spaces);
     expect(await cache.loadSpaceList("ada", "w2")).toBeUndefined();
@@ -292,15 +367,30 @@ describe("Spaces controller", () => {
     let docsRefreshed = 0;
     let participant: WorkspaceParticipant | null = null;
     const homes = new Map<string, ApiResult<SpaceDetails>>();
+    const created: Array<unknown> = [];
+    const refusedFolder: ApiResult<never> = {
+      ok: false,
+      error: { kind: "refused", tag: "SpaceFolderNotFound", status: 404 },
+    };
+    let folders: ReadonlyArray<SpaceFolder> = [];
+    /** The server's folders of every Space changed: its lists say so from now on. */
+    const serveFolders = (next: ReadonlyArray<SpaceFolder>) => {
+      folders = next;
+      served = served.map((space) => ({ ...space, folders }));
+    };
     const api: SpacesServices["api"] = {
       listSpaces: () => Promise.resolve(ok({ _tag: "SpaceList", spaces: served })),
       createSpace: (_token, _workspaceId, request) => {
+        created.push(request);
         const made = detailsOf(summaryOf(otherSpaceId, request.name));
         served = [...served, summaryOf(otherSpaceId, request.name)];
         return Promise.resolve(ok(made));
       },
       getSpace: (_token, _workspaceId, id) =>
-        Promise.resolve(homes.get(id) ?? ok(detailsOf(summaryOf(id, "Launch")))),
+        Promise.resolve(
+          homes.get(id) ??
+            ok(detailsOf(served.find((s) => s.id === id) ?? summaryOf(id, "Launch"))),
+        ),
       updateSpace: unexpected,
       deleteSpace: unexpected,
       listSpaceDocs: (_token, _workspaceId, id) =>
@@ -310,7 +400,15 @@ describe("Spaces controller", () => {
             : ok({ _tag: "SpaceDocList", docs: [docOf(1, { kind: "slides", spaceId: id })] }),
         ),
       createSpaceDoc: (_token, _workspaceId, id, request) =>
-        Promise.resolve(ok(docOf(9, { kind: request?.kind ?? "doc", spaceId: id }))),
+        Promise.resolve(
+          ok(
+            docOf(9, {
+              kind: request?.kind ?? "doc",
+              spaceId: id,
+              spaceFolderId: request?.folderId ?? null,
+            }),
+          ),
+        ),
       setSpaceMember: unexpected,
       removeSpaceMember: unexpected,
       leaveSpace: (_token, _workspaceId, id) => {
@@ -318,6 +416,27 @@ describe("Spaces controller", () => {
         return Promise.resolve(ok({ _tag: "SpaceLeft", id }));
       },
       moveDocToSpace: unexpected,
+      setDocSpaceFolder: (_token, _workspaceId, docId, folderId) =>
+        Promise.resolve(
+          folderId === null || folders.some(({ id }) => id === folderId)
+            ? ok(docOf(1, { id: docId, kind: "slides", spaceId, spaceFolderId: folderId }))
+            : refusedFolder,
+        ),
+      createSpaceFolder: (_token, _workspaceId, _spaceId, name) => {
+        const folder = folderOf(folders.length + 1, name);
+        serveFolders([...folders, folder]);
+        return Promise.resolve(ok(folder));
+      },
+      renameSpaceFolder: (_token, _workspaceId, _spaceId, folderId, name) => {
+        const folder = folders.find(({ id }) => id === folderId);
+        if (folder === undefined) return Promise.resolve(refusedFolder);
+        serveFolders(folders.map((each) => (each === folder ? { ...each, name } : each)));
+        return Promise.resolve(ok({ ...folder, name }));
+      },
+      deleteSpaceFolder: (_token, _workspaceId, _spaceId, folderId) => {
+        serveFolders(folders.filter(({ id }) => id !== folderId));
+        return Promise.resolve(ok({ _tag: "SpaceFolderDeleted", id: folderId }));
+      },
     };
     const spaces = createSpacesController({
       api,
@@ -345,6 +464,7 @@ describe("Spaces controller", () => {
     spaces.start();
     const bind = (binding: WorkspaceBinding | null) => participant?.bind(binding);
     const hear = (notice: LiveNotice) => participant?.heard(notice);
+    const connect = (status: LiveStatus) => participant?.liveStatus(status);
     return {
       spaces,
       cache,
@@ -352,6 +472,8 @@ describe("Spaces controller", () => {
       homes,
       bind,
       hear,
+      connect,
+      created,
       serve: (next: ReadonlyArray<SpaceSummary>) => {
         served = next;
       },
@@ -401,7 +523,7 @@ describe("Spaces controller", () => {
     await settle();
     expect(await run.spaces.createSpace("   ")).toEqual({
       ok: false,
-      problem: "A space name needs 1 to 100 characters.",
+      problem: "A Space name needs 1 to 100 characters.",
     });
     const made = await run.spaces.createSpace("  Launch  ");
     expect(made.ok && made.value.name).toBe("Launch");
@@ -412,6 +534,118 @@ describe("Spaces controller", () => {
     expect(run.spaces.getSnapshot().homes[otherSpaceId]?.docs?.map(({ id }) => id)).toEqual([
       docIdOf(9),
     ]);
+  });
+
+  it("makes a Space with its first people in the one request, or with nobody", async () => {
+    const run = await setup([]);
+    run.bind(acme);
+    await settle();
+    await run.spaces.createSpace("Alone", { userIds: [], role: "edit" });
+    await run.spaces.createSpace("Team", { userIds: [bram.id], role: "view" });
+    expect(run.created).toEqual([
+      { name: "Alone" },
+      { name: "Team", members: { userIds: [bram.id], role: "view" } },
+    ]);
+  });
+
+  it("keeps the person's own order, the phone's copy included, when a home is read", async () => {
+    const run = await setup([
+      summaryOf(spaceId, "Alpha", { position: "a1", folders: [folderOf(1, "Research")] }),
+      summaryOf(otherSpaceId, "Zeta", { position: "a0", folders: [] }),
+    ]);
+    run.bind(acme);
+    await settle();
+    await run.spaces.openHome(spaceId);
+    const listed = run.spaces.getSnapshot().spaces;
+    expect(namesOf(listed)).toEqual(["Zeta", "Alpha"]);
+    // The home's answer keeps the Space's place and folders in the list.
+    expect(listed[1]).toMatchObject({ position: "a1", folders: [{ name: "Research" }] });
+    expect(namesOf(await run.cache.loadSpaceList(ada.id, acmeWorkspace.id))).toEqual([
+      "Zeta",
+      "Alpha",
+    ]);
+  });
+
+  it("makes, renames and deletes a Space's folder, in the list and its home", async () => {
+    const run = await setup([summaryOf(spaceId, "Launch", { position: null, folders: [] })]);
+    run.bind(acme);
+    await settle();
+    await run.spaces.openHome(spaceId);
+    const names = () => {
+      const { spaces, homes } = run.spaces.getSnapshot();
+      return [spaces[0]?.folders, homes[spaceId]?.details?.folders].map((folders) =>
+        folders?.map(({ name }) => name),
+      );
+    };
+    expect(await run.spaces.createFolder(spaceId, "  ")).toEqual({
+      ok: false,
+      problem: "A folder name needs 1 to 100 characters.",
+    });
+    expect((await run.spaces.createFolder(spaceId, " Research ")).ok).toBe(true);
+    expect(names()).toEqual([["Research"], ["Research"]]);
+    expect((await run.spaces.renameFolder(spaceId, folderIdOf(1), "Notes")).ok).toBe(true);
+    expect(names()).toEqual([["Notes"], ["Notes"]]);
+    expect(await run.spaces.deleteFolder(spaceId, folderIdOf(1))).toEqual({
+      ok: true,
+      value: undefined,
+    });
+    await settle();
+    expect(names()).toEqual([[], []]);
+    expect(await run.spaces.renameFolder(spaceId, folderIdOf(1), "Back")).toEqual({
+      ok: false,
+      problem: "That folder isn't there any more.",
+    });
+  });
+
+  it("makes a doc in a folder and moves one between folders: both lists show it", async () => {
+    const run = await setup([summaryOf(spaceId, "Launch", { position: null, folders: [] })]);
+    run.bind(acme);
+    await settle();
+    await run.spaces.openHome(spaceId);
+    await run.spaces.createFolder(spaceId, "Research");
+    const made = await run.spaces.createSpaceDoc(spaceId, "doc", folderIdOf(1));
+    expect(made.ok && made.value.spaceFolderId).toBe(folderIdOf(1));
+    expect((await run.spaces.moveDocToFolder(spaceId, docIdOf(1), folderIdOf(1))).ok).toBe(true);
+    expect(run.kept.map(({ id, spaceFolderId }) => [id, spaceFolderId])).toEqual([
+      [docIdOf(9), folderIdOf(1)],
+      [docIdOf(1), folderIdOf(1)],
+    ]);
+    expect(run.spaces.getSnapshot().homes[spaceId]?.docs?.[0]).toMatchObject({
+      id: docIdOf(1),
+      spaceFolderId: folderIdOf(1),
+    });
+    expect(await run.spaces.moveDocToFolder(spaceId, docIdOf(1), folderIdOf(7))).toEqual({
+      ok: false,
+      problem: "That folder isn't there any more.",
+    });
+  });
+
+  it("knows who is here while the room is connected, and nothing once it is not", async () => {
+    const run = await setup([summaryOf(spaceId, "Launch")]);
+    run.bind(acme);
+    await settle();
+    const counts = () =>
+      Object.values(run.spaces.getSnapshot().hereNow).map(({ docId, count }) => [docId, count]);
+    run.connect("connected");
+    run.hear({
+      _tag: "Hello",
+      protocolVersion: 1,
+      people: [],
+      hereNow: [{ spaceId, docId: docIdOf(1), count: 2 }],
+    });
+    run.hear({ _tag: "SpaceDocHereNow", spaceId, docId: docIdOf(2), count: 1 });
+    expect(counts()).toEqual([
+      [docIdOf(1), 2],
+      [docIdOf(2), 1],
+    ]);
+    run.hear({ _tag: "SpaceDocHereNow", spaceId, docId: docIdOf(2), count: 0 });
+    expect(counts()).toEqual([[docIdOf(1), 2]]);
+    run.connect("offline");
+    expect(counts()).toEqual([]);
+    // An older server's Hello counts nobody.
+    run.connect("connected");
+    run.hear({ _tag: "Hello", protocolVersion: 1, people: [] });
+    expect(counts()).toEqual([]);
   });
 
   it("leaves a Space: it goes from the list and the docs list reads again", async () => {

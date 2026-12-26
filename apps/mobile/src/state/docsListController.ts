@@ -334,7 +334,7 @@ export const createDocsListController = (services: DocsListServices) => {
     },
 
     /**
-     * A new Private doc of the person's own, in `folderId` when given; a
+     * A new doc in Personal, in the person's folder `folderId` when given; a
      * deck or workbook with `kind`. The answer opens it.
      */
     createDoc: async (
@@ -374,7 +374,7 @@ export const createDocsListController = (services: DocsListServices) => {
       );
     },
 
-    /** Moves a Private doc of the person's into one of their folders, or out of every one (`null`). */
+    /** Moves a doc of the person's own, shared or not, into one of their folders, or out of every one (`null`). */
     moveDoc: (docId: string, folderId: string | null): Promise<ActionResult<Doc>> =>
       write(
         (bound) => api.moveDoc(bound.token, bound.workspaceId, docId, folderId),
@@ -430,7 +430,7 @@ export const createDocsListController = (services: DocsListServices) => {
       );
     },
 
-    /** Deletes one of the person's folders; its docs stay, at the top of Private. */
+    /** Deletes one of the person's folders; its docs stay in Personal, in no folder. */
     deleteFolder: async (folderId: string): Promise<ActionResult> => {
       const result = await write(
         (bound) => api.deleteDocFolder(bound.token, bound.workspaceId, folderId),

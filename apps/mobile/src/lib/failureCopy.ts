@@ -350,13 +350,15 @@ export const spaceFailureSentence = (failure: ApiFailure): string => {
   }
   switch (failure.tag) {
     case "SpaceNotFound":
-      return "This space isn't available any more.";
+      return "This Space isn't available any more.";
     case "SpaceActionNotAllowed":
-      return "Your role in this space can't do that.";
+      return "Your role in this Space can't do that.";
     case "SpaceLastEditor":
-      return "A space needs at least one person who can edit it.";
+      return "A Space needs at least one person who can edit it.";
+    case "SpaceFolderNotFound":
+      return "That folder isn't there any more.";
     case "SpaceMemberNotAddable":
-      return "That person can't be added to this space.";
+      return "That person can't be added to this Space.";
     case "InvalidWorkspaceRequest":
       return "That didn't work. Check what you entered and try again.";
     default:

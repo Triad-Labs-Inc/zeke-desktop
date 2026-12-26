@@ -1,10 +1,23 @@
-import { type DocKind, normalizeSpaceDescription, normalizeSpaceName } from "@zeke/shared/docRules";
+import {
+  type DocKind,
+  normalizeDocFolderName,
+  normalizeSpaceDescription,
+  normalizeSpaceName,
+} from "@zeke/shared/docRules";
 import type { ApiClient, ApiFailure, ApiResult } from "../lib/apiClient.ts";
 import type { CacheDb } from "../lib/cacheDb.ts";
 import { failureSentence, spaceFailureSentence } from "../lib/failureCopy.ts";
 import type { LiveNotice } from "../lib/liveNotices.ts";
 import type { LiveStatus } from "../lib/liveRoom.ts";
-import type { Doc, DocDetails, DocRole, SpaceDetails, SpaceSummary } from "../lib/wire.ts";
+import { type HereNow, hereNowChanged, hereNowSaid, spacesInOrder } from "../lib/spacesModel.ts";
+import type {
+  Doc,
+  DocDetails,
+  DocRole,
+  SpaceDetails,
+  SpaceFolder,
+  SpaceSummary,
+} from "../lib/wire.ts";
 import { coalesced } from "./coalesced.ts";
 import type { DocsListController } from "./docsListController.ts";
 import {
@@ -16,7 +29,7 @@ import {
 } from "./workspaceController.ts";
 
 /**
- * The Spaces of the workspace the person is in, for the Spaces hub and a
+ * The Spaces of the workspace the person is in, for the Spaces tab and a
  * Space's home, bound with the workspace for as long as the session
  * lives, as the docs list is (`docsListController.ts`).
  *
@@ -50,12 +63,14 @@ export interface SpacesSnapshot {
   readonly status: "idle" | "loading" | "ready";
   /** Shown from the phone's copy: the server has not answered yet. */
   readonly fromCache: boolean;
-  /** The Spaces the person is in, by name, as the server lists them. */
+  /** The Spaces the person is in, in their own order (`spacesInOrder`). */
   readonly spaces: ReadonlyArray<SpaceSummary>;
   /** Why the list may be out of date, or `null`. */
   readonly problem: string | null;
   /** The homes opened since the bind, by Space id. */
   readonly homes: Readonly<Record<string, SpaceHome>>;
+  /** How many people have each Space document open, while the room is connected. */
+  readonly hereNow: HereNow;
 }
 
 export interface SpacesServices {
@@ -72,6 +87,10 @@ export interface SpacesServices {
     | "removeSpaceMember"
     | "leaveSpace"
     | "moveDocToSpace"
+    | "setDocSpaceFolder"
+    | "createSpaceFolder"
+    | "renameSpaceFolder"
+    | "deleteSpaceFolder"
   >;
   readonly cache: () => Pick<CacheDb, "loadSpaceList" | "saveSpaceList"> | null;
   readonly workspace: Pick<WorkspaceController, "attach">;
@@ -80,25 +99,24 @@ export interface SpacesServices {
   readonly onSessionEnded: (accountId: string) => void;
 }
 
+const nobodyHere: HereNow = {};
+
 const initialSnapshot: SpacesSnapshot = {
   status: "idle",
   fromCache: false,
   spaces: [],
   problem: null,
   homes: {},
+  hereNow: nobodyHere,
 };
 
 const emptyHome: SpaceHome = { details: null, docs: null, missing: false, problem: null };
 
 const notInWorkspace = "You're no longer in this workspace.";
-const nameProblem = "A space name needs 1 to 100 characters.";
+const nameProblem = "A Space name needs 1 to 100 characters.";
 const descriptionProblem = "A description can be at most 500 characters.";
 
-const byName = (spaces: ReadonlyArray<SpaceSummary>) =>
-  [...spaces].sort(
-    (a, b) =>
-      a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || a.id.localeCompare(b.id),
-  );
+const folderNameProblem = "A folder name needs 1 to 100 characters.";
 
 /** A Space's summary from its details, for the list. */
 const summaryOf = (details: SpaceDetails): SpaceSummary => ({
@@ -110,6 +128,8 @@ const summaryOf = (details: SpaceDetails): SpaceSummary => ({
   role: details.role,
   canDelete: details.canDelete,
   memberCount: details.memberCount,
+  ...(details.position === undefined ? {} : { position: details.position }),
+  ...(details.folders === undefined ? {} : { folders: details.folders }),
   createdAt: details.createdAt,
   updatedAt: details.updatedAt,
 });
@@ -183,7 +203,7 @@ export const createSpacesController = (services: SpacesServices) => {
     if (epoch !== writeEpoch) {
       return;
     }
-    update({ status: "ready", fromCache: true, spaces: byName(saved) });
+    update({ status: "ready", fromCache: true, spaces: spacesInOrder(saved) });
   };
 
   /** Reads one Space's details and its own list of documents into its home. */
@@ -227,7 +247,9 @@ export const createSpacesController = (services: SpacesServices) => {
       const summary = summaryOf(details.value);
       if (snapshot.spaces.some(({ id }) => id === spaceId)) {
         update({
-          spaces: snapshot.spaces.map((space) => (space.id === spaceId ? summary : space)),
+          spaces: spacesInOrder(
+            snapshot.spaces.map((space) => (space.id === spaceId ? summary : space)),
+          ),
         });
       }
     }
@@ -264,7 +286,7 @@ export const createSpacesController = (services: SpacesServices) => {
     update({
       status: "ready",
       fromCache: false,
-      spaces: byName(result.value.spaces),
+      spaces: spacesInOrder(result.value.spaces),
       problem: null,
       homes,
     });
@@ -311,7 +333,11 @@ export const createSpacesController = (services: SpacesServices) => {
     if (binding === null) {
       return;
     }
-    if (notice["_tag"] === "SpacesChanged") {
+    if (notice["_tag"] === "Hello") {
+      update({ hereNow: hereNowSaid(notice.hereNow ?? []) });
+    } else if (notice["_tag"] === "SpaceDocHereNow") {
+      update({ hereNow: hereNowChanged(snapshot.hereNow, notice) });
+    } else if (notice["_tag"] === "SpacesChanged") {
       void refresh();
       refreshHomes();
     } else if (notice["_tag"] === "DocsChanged") {
@@ -322,6 +348,10 @@ export const createSpacesController = (services: SpacesServices) => {
   const liveStatus = (status: LiveStatus) => {
     const reconnected = status === "connected" && !connected;
     connected = status === "connected";
+    if (!connected && snapshot.hereNow !== nobodyHere) {
+      // Nobody tells the counts any more; the next Hello says them anew.
+      update({ hereNow: nobodyHere });
+    }
     if (reconnected && binding !== null && snapshot.status === "ready") {
       void refresh();
       refreshHomes();
@@ -359,10 +389,39 @@ export const createSpacesController = (services: SpacesServices) => {
   const keepDetails = (details: SpaceDetails) => {
     const summary = summaryOf(details);
     update({
-      spaces: byName([...snapshot.spaces.filter(({ id }) => id !== details.id), summary]),
+      spaces: spacesInOrder([...snapshot.spaces.filter(({ id }) => id !== details.id), summary]),
     });
     setHome(details.id, { details, missing: false });
   };
+
+  /** A doc the server answered: the docs list and its Space's home show it at once. */
+  const keepSpaceDoc = (spaceId: string, doc: Doc) => {
+    services.docsList.keepDoc(doc);
+    const docs = snapshot.homes[spaceId]?.docs ?? null;
+    if (docs !== null) {
+      setHome(spaceId, { docs: [doc, ...docs.filter(({ id }) => id !== doc.id)] });
+    }
+  };
+
+  /** Changes a Space's folders where the list and its home hold them. */
+  const changeFolders = (
+    spaceId: string,
+    change: (folders: ReadonlyArray<SpaceFolder>) => ReadonlyArray<SpaceFolder>,
+  ) => {
+    update({
+      spaces: snapshot.spaces.map((space) =>
+        space.id === spaceId ? { ...space, folders: change(space.folders ?? []) } : space,
+      ),
+    });
+    const details = snapshot.homes[spaceId]?.details ?? null;
+    if (details !== null) {
+      setHome(spaceId, { details: { ...details, folders: change(details.folders ?? []) } });
+    }
+  };
+
+  /** `folder` as the server answered it, new or renamed. */
+  const keepFolder = (spaceId: string, folder: SpaceFolder) =>
+    changeFolders(spaceId, (folders) => [...folders.filter(({ id }) => id !== folder.id), folder]);
 
   return {
     getSnapshot: () => snapshot,
@@ -392,24 +451,23 @@ export const createSpacesController = (services: SpacesServices) => {
     /** Reads one Space's members and documents: its home opened, or pulled to refresh. */
     openHome: (spaceId: string) => loadHome(spaceId),
 
-    /** A new Space the person makes and edits. */
-    createSpace: (name: string, description: string | null = null) => {
+    /**
+     * A new Space the person makes and edits, with its first members, if
+     * any, in the same write: one who cannot be added refuses it all.
+     */
+    createSpace: (
+      name: string,
+      members: { readonly userIds: ReadonlyArray<string>; readonly role: DocRole } | null = null,
+    ): Promise<ActionResult<SpaceDetails>> => {
       const normalized = normalizeSpaceName(name);
       if (normalized === null) {
-        return Promise.resolve<ActionResult<SpaceDetails>>({ ok: false, problem: nameProblem });
-      }
-      const described = normalizeSpaceDescription(description);
-      if (described === undefined) {
-        return Promise.resolve<ActionResult<SpaceDetails>>({
-          ok: false,
-          problem: descriptionProblem,
-        });
+        return Promise.resolve({ ok: false, problem: nameProblem });
       }
       return write(
         (bound) =>
           api.createSpace(bound.token, bound.workspaceId, {
             name: normalized,
-            ...(described === null ? {} : { description: described }),
+            ...(members === null || members.userIds.length === 0 ? {} : { members }),
           }),
         (details) => {
           keepDetails(details);
@@ -443,7 +501,7 @@ export const createSpacesController = (services: SpacesServices) => {
       );
     },
 
-    /** Deletes a Space; its documents become Private to their owners. */
+    /** Deletes a Space; its documents go back to their owners' Personal. */
     deleteSpace: async (spaceId: string): Promise<ActionResult> => {
       const result = await write(
         (bound) => api.deleteSpace(bound.token, bound.workspaceId, spaceId),
@@ -485,24 +543,73 @@ export const createSpacesController = (services: SpacesServices) => {
         keepDetails,
       ),
 
-    /** A new document of any kind in a Space (editors); the answer opens it. */
-    createSpaceDoc: (spaceId: string, kind: DocKind): Promise<ActionResult<Doc>> =>
+    /** A new document of any kind in a Space (editors), in its folder when given; the answer opens it. */
+    createSpaceDoc: (
+      spaceId: string,
+      kind: DocKind,
+      folderId: string | null = null,
+    ): Promise<ActionResult<Doc>> =>
       write(
         (bound) =>
-          api.createSpaceDoc(
-            bound.token,
-            bound.workspaceId,
-            spaceId,
-            kind === "doc" ? {} : { kind },
-          ),
-        (doc) => {
-          services.docsList.keepDoc(doc);
-          const home = snapshot.homes[spaceId];
-          setHome(spaceId, {
-            docs: [doc, ...(home?.docs ?? []).filter(({ id }) => id !== doc.id)],
-          });
-        },
+          api.createSpaceDoc(bound.token, bound.workspaceId, spaceId, {
+            ...(kind === "doc" ? {} : { kind }),
+            ...(folderId === null ? {} : { folderId }),
+          }),
+        (doc) => keepSpaceDoc(spaceId, doc),
       ),
+
+    /** Puts a Space's document in one of its folders, or out of any (`null`); editors, whoever owns it. */
+    moveDocToFolder: (
+      spaceId: string,
+      docId: string,
+      folderId: string | null,
+    ): Promise<ActionResult<Doc>> =>
+      write(
+        (bound) => api.setDocSpaceFolder(bound.token, bound.workspaceId, docId, folderId),
+        (doc) => keepSpaceDoc(spaceId, doc),
+      ),
+
+    /** A new folder in a Space (editors), for everyone in it. */
+    createFolder: (spaceId: string, name: string): Promise<ActionResult<SpaceFolder>> => {
+      const normalized = normalizeDocFolderName(name);
+      if (normalized === null) {
+        return Promise.resolve({ ok: false, problem: folderNameProblem });
+      }
+      return write(
+        (bound) => api.createSpaceFolder(bound.token, bound.workspaceId, spaceId, normalized),
+        (folder) => keepFolder(spaceId, folder),
+      );
+    },
+
+    renameFolder: (
+      spaceId: string,
+      folderId: string,
+      name: string,
+    ): Promise<ActionResult<SpaceFolder>> => {
+      const normalized = normalizeDocFolderName(name);
+      if (normalized === null) {
+        return Promise.resolve({ ok: false, problem: folderNameProblem });
+      }
+      return write(
+        (bound) =>
+          api.renameSpaceFolder(bound.token, bound.workspaceId, spaceId, folderId, normalized),
+        (folder) => keepFolder(spaceId, folder),
+      );
+    },
+
+    /** Deletes a Space's folder (editors); its documents stay, in no folder. */
+    deleteFolder: async (spaceId: string, folderId: string): Promise<ActionResult> => {
+      const result = await write(
+        (bound) => api.deleteSpaceFolder(bound.token, bound.workspaceId, spaceId, folderId),
+        () => changeFolders(spaceId, (folders) => folders.filter(({ id }) => id !== folderId)),
+      );
+      if (result.ok) {
+        // Until they are read again, its documents name a folder that is gone: they show in none.
+        void services.docsList.refresh();
+        void loadHome(spaceId);
+      }
+      return result.ok ? { ok: true, value: undefined } : result;
+    },
 
     /** Moves a doc of the person's own into a Space where they can edit. */
     moveDocToSpace: async (docId: string, spaceId: string): Promise<ActionResult<DocDetails>> => {

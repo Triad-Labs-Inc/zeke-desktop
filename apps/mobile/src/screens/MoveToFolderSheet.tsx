@@ -1,6 +1,7 @@
 import { Pressable, StyleSheet, View } from "react-native";
-import { docTitleOf, moveTargetsOf } from "../lib/docsListModel.ts";
-import type { Doc, DocFolder } from "../lib/wire.ts";
+import { docTitleOf } from "../lib/docsListModel.ts";
+import { moveTargetsOf, type PlaceFolder } from "../lib/spacesModel.ts";
+import type { Doc } from "../lib/wire.ts";
 import { useTheme } from "../theme/ThemeProvider.tsx";
 import { iconStroke } from "../theme/tokens.ts";
 import { AppText } from "../ui/AppText.tsx";
@@ -11,8 +12,8 @@ import { Sheet } from "../ui/Sheet.tsx";
 
 /**
  * Move to folder (board M9): the doc's name, then "Not in a folder" and
- * the person's folders, the doc's own one checked, and New folder, which
- * makes one and moves the doc into it.
+ * the folders of its place (Personal, or its Space), the doc's own one
+ * checked, and New folder, which makes one and moves the doc into it.
  */
 export function MoveToFolderSheet({
   doc,
@@ -23,7 +24,7 @@ export function MoveToFolderSheet({
 }: {
   /** The doc to move; `null` hides the sheet. */
   readonly doc: Doc | null;
-  readonly folders: ReadonlyArray<DocFolder>;
+  readonly folders: ReadonlyArray<PlaceFolder>;
   readonly onMove: (doc: Doc, folderId: string | null) => void;
   readonly onNewFolder: (doc: Doc) => void;
   readonly onClose: () => void;
@@ -43,7 +44,12 @@ export function MoveToFolderSheet({
               accessibilityLabel={target.name}
               accessibilityState={{ checked: target.current }}
               onPress={() => {
-                if (doc !== null) {
+                if (doc === null) {
+                  return;
+                }
+                if (target.current) {
+                  onClose();
+                } else {
                   onMove(doc, target.folderId);
                 }
               }}
