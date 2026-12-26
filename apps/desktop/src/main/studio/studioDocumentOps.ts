@@ -2449,12 +2449,19 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         }
         if (saved.data.version.versionNumber === saved.data.previousVersionNumber) {
           // All of it stays as it is, so no version was saved to carry this.
-          yield* store.noteDocRunUndone(scope, runId, fileId, what).pipe(
+          const isNoted = yield* store.noteDocRunUndone(scope, runId, fileId, what).pipe(
+            Effect.as(true),
             Effect.catch((error) => {
               onStoreError?.(scope, error);
-              return Effect.void;
+              return Effect.succeed(false);
             }),
           );
+          if (!isNoted) {
+            return failDocOp(
+              "storage_error",
+              "Could not save what came of this. Nothing in the doc changed. Try again.",
+            );
+          }
         }
         return { ok: true as const, data: what.undone };
       }),
