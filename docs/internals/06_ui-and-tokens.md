@@ -17,7 +17,7 @@ Zeke Desktop aims for a calm, plain-language interface:
 - **shadcn token conventions:** `apps/desktop/src/renderer/theme.css` holds standard shadcn/Tailwind
   4 `:root`, `.dark`, and `@theme inline` tokens so themes exported from tweakcn paste cleanly.
   Extra tokens (such as `--online`, `--avatar-1`..`--avatar-6`, `--rail`, `--pane-border`,
-  `--quiet-button`, `--inset`, `--control-border`, `--clay`) live in `styles.css` so theme pastes never
+  `--quiet-button`, `--inset`, `--control-border`, `--waiting`) live in `styles.css` so theme pastes never
   overwrite them. Always pick avatar tints deterministically via `lib/avatarTint.ts`. The mobile app
   copies the six tints into `apps/mobile/src/theme/tokens.ts` (its test reads `styles.css`) and
   shares the hash through `@zeke/shared/avatarTints`, so a teammate has one colour on both.
@@ -28,23 +28,30 @@ Zeke Desktop aims for a calm, plain-language interface:
   drawn to fit a shape (initials, pictures of slides).
 - **Three faces, three jobs:** Geist for everything read or pressed, Manrope (`font-display`) for
   titles of 20px and up, Geist Mono for code, paths and diffs. A count is Geist with `tabular-nums`.
+- **Colour says one thing each time:** steel blue (`--primary`, `--link`, `--ring`) marks what a press
+  does and never decorates; what is selected, counted or mentioned is grey or ink; a warning is ink on
+  `bg-notice`, carried by its icon and words. Clay is `--waiting` alone: a small dot, always beside
+  words, for someone who waits for the person. Never words, an edge, a tint, or work under way, which
+  is grey (`--working`). `test/contrast.test.ts` names the files that may draw it. The logo keeps its
+  own ink, paper and clay as literals, so a theme never recolours it.
 - **Contrast is tested, not judged by eye:** `test/contrast.test.ts` reads the stylesheets and holds
   text to 4.5:1 and the edge of an off control to 3:1, tinted rows included, in both themes. Never
-  fade muted text with an opacity (`text-muted-foreground/60`); clay words use `text-mention`, since
-  `--clay` is too light for small text. The one exception is white on light `--clay` (about 4.2:1),
-  the design's own choice.
+  fade muted text with an opacity (`text-muted-foreground/60`). `--accent` (a hover) and `--muted` are
+  nearly one grey, so a control filled with `bg-muted` hovers to `bg-sidebar-accent`.
+- **`--chart-1`..`5` match `studioChartSpec.ts`,** which draws the same charts into files: change one
+  and a chart no longer looks like its export.
 - **In Home's sidebar bright means new:** a read row is `--muted-foreground`, so anything added there
   starts grey (`HomeRow`), and weight, not colour alone, says unread. What shows only on hover or focus
   keeps its room, or names jump under the pointer.
 - **`--control-border` is not `--input`:** an unchecked checkbox, radio or switch has only its edge to
   be found by, so it gets the darker token; darkening `--input` would outline every field.
 - **Dark surfaces are told apart by lightness; light ones are mostly white:** `--background`,
-  `--card`, `--popover` and `--quiet-button` are one colour in light, so a wrong pick shows only in
-  dark. A pane or a bar across it is `bg-background`, a box on it `bg-card`, anything floating
+  `--popover` and `--quiet-button` are one colour in light and `--card` all but is, so a wrong pick
+  shows only in dark. A pane or a bar across it is `bg-background`, a box on it `bg-card`, anything floating
   `bg-popover`, a secondary button `bg-quiet-button` with a `border-input` edge. In dark `--card`
   equals `--sidebar`, so `bg-sidebar` marks nothing on a card: a strip or box there is
-  `bg-card-fill`. The `.dark :is(.bg-popover, …)` rule in `styles.css` steps the border, fills and
-  hover up for what sits on a floating surface, so one drawn without that class must be named in it.
+  `bg-card-fill`. The `.dark :is(.bg-popover, …)` rule in `styles.css` steps the border, fills,
+  hover and muted text up for what sits on a floating surface, so one drawn without that class must be named in it.
   A see-through hover (`hover:bg-accent/40`) replaces a card's fill and lets the page show, which
   hides it in dark: give a card a solid `dark:hover:`.
 - **An outline marks the one thing a key would act on.** A panel, list or heading that only code focuses
@@ -91,7 +98,7 @@ json-render and our own components. What is easy to undo by accident:
   when it had to leave nothing out.
 
 - **The line that says who asks is the app's** (`studio-question-card.tsx`): it stays outside the part
-  an agent laid out, which is cut off at its edges and set in its own direction, and `--needs-answer`
+  an agent laid out, which is cut off at its edges and set in its own direction, and the `--waiting` dot
   is for the app's words alone, so no question can pass itself off as Zeke. A thread's title in that
   line is agent text too: keep it in a `<bdi>`.
 - **A half-filled answer lives in `sessionStorage`** (`studioQuestionDrafts.ts`), by account,

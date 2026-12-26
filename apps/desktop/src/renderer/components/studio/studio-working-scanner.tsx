@@ -5,12 +5,12 @@ import { cn } from "../../lib/utils.ts";
 const bars = 7;
 
 /**
- * Studio's "working" mark: a row of thin bars a clay light sweeps across and
- * back (the keyframes live in styles.css under `[data-clay-scanner]`). With
+ * Studio's "working" mark: a row of thin bars a grey light sweeps across and
+ * back (the keyframes live in styles.css under `[data-working-scanner]`). With
  * reduced motion it stands still, brightest in the middle. Decorative: the
  * words beside it say what is happening.
  */
-export function StudioClayScanner({
+export function StudioWorkingScanner({
   size = "md",
   className,
 }: {
@@ -23,7 +23,7 @@ export function StudioClayScanner({
   return (
     <span
       aria-hidden="true"
-      data-clay-scanner=""
+      data-working-scanner=""
       data-static={reducedMotion ? "" : undefined}
       className={cn(
         "inline-flex shrink-0 items-center",
@@ -32,12 +32,12 @@ export function StudioClayScanner({
       )}
     >
       {Array.from({ length: bars }, (_, index) => {
-        // 35% clay at the ends up to 100% in the middle, for the still picture.
+        // 35% of it at the ends up to 100% in the middle, for the still picture.
         const strength = Math.round(100 - (Math.abs(index - middle) / middle) * 65);
         const style: CSSProperties & Record<`--${string}`, string> = {
           "--scan-index": String(index),
           "--scan-steps": String(steps),
-          "--scan-static": `color-mix(in oklab, var(--clay) ${strength}%, var(--scanner-track))`,
+          "--scan-static": `color-mix(in oklab, var(--working) ${strength}%, var(--scanner-track))`,
         };
         return (
           <span

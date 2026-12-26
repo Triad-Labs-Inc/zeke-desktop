@@ -50,7 +50,7 @@ import { StudioRepoQuestion } from "./studio-repo-question.tsx";
  * part the agent laid out, which is cut off at its edges.
  */
 
-/** The app's own line over a question: amber, so nothing an agent writes looks like it. */
+/** The app's own line over a question. Its clay dot is the app's alone, so nothing an agent writes looks like it. */
 export function StudioQuestionLine({
   children,
   name,
@@ -62,9 +62,9 @@ export function StudioQuestionLine({
   return (
     <p
       dir="ltr"
-      className="flex min-w-0 items-center gap-2 text-detail font-medium text-needs-answer"
+      className="flex min-w-0 items-center gap-2 text-detail font-medium text-foreground"
     >
-      <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-needs-answer" />
+      <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-waiting" />
       <span className="flex min-w-0 gap-1">
         <span className={name === undefined ? "min-w-0 truncate" : "shrink-0"}>{children}</span>{" "}
         {name === undefined ? null : <bdi className="min-w-0 truncate text-foreground">{name}</bdi>}

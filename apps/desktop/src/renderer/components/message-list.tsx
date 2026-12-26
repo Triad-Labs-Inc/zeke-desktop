@@ -60,13 +60,13 @@ import {
  * ones, marked "Waiting to send", "Sending…" or "Not sent" (with Try
  * again and Delete); they show even before anything else has loaded.
  *
- * When the channel came on screen with unread messages, a clay "NEW"
+ * When the channel came on screen with unread messages, a "NEW"
  * line sits above the first of them someone else wrote
  * (`newAfterSequence`, from the main process's unread view), and stays
  * there while the channel is on screen.
  *
  * Search (⌘F, `channel-search-drawer.tsx`) and the pins mark the message
- * a result brought into view, on a clay tint inside a clay hairline, in
+ * a result brought into view, on a grey tint inside a hairline, in
  * the middle of the list (`find`, `useFindHighlights`).
  *
  * A notification's click brings its message into view once

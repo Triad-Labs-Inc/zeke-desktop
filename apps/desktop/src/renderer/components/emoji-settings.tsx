@@ -381,7 +381,7 @@ function SlackImport({
         <p className="text-detail text-muted-foreground">{description}</p>
       </SlackCardHeader>
       {running ? (
-        <Progress tone="clay" aria-label="Importing emoji from Slack" value={percent} />
+        <Progress tone="meter" aria-label="Importing emoji from Slack" value={percent} />
       ) : null}
       {failure === null ? null : (
         <div role="alert" className="flex flex-wrap items-center gap-3 text-detail">

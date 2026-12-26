@@ -333,7 +333,7 @@ export function XlsxViewer({
                     ? "text-center"
                     : "text-left",
                 isUncached
-                  ? "bg-amber-500/10 text-amber-800 dark:text-amber-300"
+                  ? "bg-muted text-muted-foreground"
                   : isFrozenRow
                     ? "bg-muted/40 font-medium"
                     : "bg-background",
@@ -393,7 +393,7 @@ export function XlsxViewer({
         {activeCell?.uncachedFormula === true ? (
           <span
             data-testid="xlsx-selected-uncached-badge"
-            className="shrink-0 rounded-sm bg-amber-500/15 px-1.5 py-0.5 text-xs font-medium text-amber-800 dark:text-amber-300"
+            className="shrink-0 rounded-sm bg-muted px-1.5 py-0.5 text-xs font-medium text-foreground"
           >
             Uncached formula
           </span>
@@ -429,13 +429,13 @@ export function XlsxViewer({
         <div
           role="status"
           data-testid="xlsx-fidelity-banner"
-          className="flex shrink-0 flex-col gap-1.5 border-b border-border bg-amber-500/10 px-3 py-2 text-xs text-foreground"
+          className="flex shrink-0 flex-col gap-1.5 border-b border-border bg-notice px-3 py-2 text-xs text-foreground"
         >
           <div className="flex items-start justify-between gap-2">
             <div className="flex min-w-0 items-start gap-2">
               <AlertTriangleIcon
                 aria-hidden="true"
-                className="mt-0.5 size-3.5 shrink-0 text-amber-600"
+                className="mt-0.5 size-3.5 shrink-0 text-foreground"
               />
               <ul className="min-w-0 space-y-0.5 text-xs text-foreground">
                 {state.workbook.warnings.map((warning) => (

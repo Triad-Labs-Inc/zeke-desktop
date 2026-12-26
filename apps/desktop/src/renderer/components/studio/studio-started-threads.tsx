@@ -178,7 +178,7 @@ const LiveRow = memo(function LiveRow({
         ) : node.isWorking ? (
           <StudioWorkingRing />
         ) : isStudioThreadDone(node) ? (
-          <CheckIcon className="size-[15px] text-working" />
+          <CheckIcon className="size-[15px] text-connected" />
         ) : null
       }
       title={<span title={title}>{title}</span>}

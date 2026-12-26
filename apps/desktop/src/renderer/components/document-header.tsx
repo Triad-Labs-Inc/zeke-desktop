@@ -150,7 +150,7 @@ export const isOutsideSpaces = (doc: DocEncoded | undefined) =>
 
 /**
  * A document's status line (B7, C19): its Space (or "Personal"), then while offline (or
- * coming back) after the room's copy arrived, in clay, how many edits
+ * coming back) after the room's copy arrived, in ink, how many edits
  * wait on this computer; otherwise when it was last edited.
  */
 function DocumentStatusLine({
@@ -202,7 +202,7 @@ function DocumentStatusLine({
         {lead}
         {lead !== "" && offline !== null ? " · " : null}
         {offline === null ? null : (
-          <span role="status" className="text-mention">
+          <span role="status" className="text-foreground">
             {offline}
           </span>
         )}

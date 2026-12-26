@@ -150,7 +150,7 @@ type Marker = "good" | "update" | "problem" | "quiet" | "busy";
 
 const dotVariants = {
   good: "connected",
-  update: "working",
+  update: "update",
   problem: "attention",
   quiet: "quiet",
 } as const;

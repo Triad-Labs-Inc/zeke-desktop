@@ -179,7 +179,7 @@ export function HeldChannels({ view, slack }: { view: SlackWorkspace; slack: Sla
     return (
       <>
         {orphanLines}
-        {unseen === null ? null : <SlackCard className="bg-thread-tint py-3">{unseen}</SlackCard>}
+        {unseen === null ? null : <SlackCard className="bg-notice py-3">{unseen}</SlackCard>}
         {list.status === "unreachable" && !list.refused ? (
           <FailureLine
             text="Zeke could not load the new Slack channels waiting for you."
@@ -202,7 +202,7 @@ export function HeldChannels({ view, slack }: { view: SlackWorkspace; slack: Sla
       (failure.action.kind === "link" && confirming?.id === failure.slackChannelId));
   return (
     // A calm tinted band with a 1px hairline all round (never a stripe).
-    <SlackCard aria-labelledby={headingId} className="bg-thread-tint">
+    <SlackCard aria-labelledby={headingId} className="bg-notice">
       <div className="flex flex-col gap-0.5">
         <h2 id={headingId} className="text-sm font-medium">
           {heldHeading(list.held)}

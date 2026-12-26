@@ -627,7 +627,7 @@ const renderInlineTokens = (
                       type="button"
                       title={displayTitle}
                       onClick={openLocal}
-                      className="inline cursor-pointer align-baseline underline decoration-muted-foreground/60 underline-offset-2 hover:decoration-foreground focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
+                      className="inline cursor-pointer align-baseline underline decoration-muted-foreground/60 underline-offset-2 hover:decoration-foreground focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                     >
                       {renderInlineTokens(displayLabel, options, depth + 1, false)}
                     </button>,
@@ -1145,7 +1145,7 @@ const codeBlockClassFor = (surface: MarkdownSurface): string =>
   );
 
 const codeCopyButtonClass =
-  "h-6 rounded-sm border border-input bg-quiet-button px-2 font-sans text-xs font-medium text-muted-foreground select-none hover:bg-quiet-button-hover hover:text-foreground focus-visible:border-ring focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none";
+  "h-6 rounded-sm border border-input bg-quiet-button px-2 font-sans text-xs font-medium text-muted-foreground select-none hover:bg-quiet-button-hover hover:text-foreground focus-visible:border-ring focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none";
 
 function CopyableMarkdownCodeBlock({
   code,

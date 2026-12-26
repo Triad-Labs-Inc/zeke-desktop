@@ -7,7 +7,7 @@ const sizeClasses = {
   lg: "size-10 rounded-lg text-[15px]",
 } as const;
 
-/** A project's two-letter monogram on its warm tint. Decorative: the name sits beside it. */
+/** A project's two-letter monogram on its tint. Decorative: the name sits beside it. */
 export function StudioProjectBadge({
   name,
   tintIndex,

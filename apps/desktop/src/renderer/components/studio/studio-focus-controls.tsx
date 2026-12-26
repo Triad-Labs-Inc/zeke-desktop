@@ -3,7 +3,7 @@ import { studioTimeMs } from "../../lib/studioActivityBursts.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import { Button } from "../ui/button.tsx";
 import { useShortcutHint } from "../ui/shortcuts.tsx";
-import { StudioClayScanner } from "./studio-clay-scanner.tsx";
+import { StudioWorkingScanner } from "./studio-working-scanner.tsx";
 import { StudioElapsedTimer } from "./studio-elapsed-timer.tsx";
 
 /** Expands the preview to the whole page, or folds it back beside the chat. */
@@ -91,7 +91,7 @@ export function StudioFocusBanner({
             data-studio-focus-working=""
             className="flex shrink-0 items-center gap-1.5 border-l border-border pl-2 font-normal text-muted-foreground"
           >
-            <StudioClayScanner size="sm" />
+            <StudioWorkingScanner size="sm" />
             <span>Working ·</span>
             <StudioElapsedTimer sinceMs={workingSince} className="text-xs" />
           </span>

@@ -99,7 +99,7 @@ function SavedActions({
 /**
  * Over the saved message, while it has a reminder: "Reminder due · 14:00"
  * or "Reminder set for Tomorrow, 9:00", with Snooze 1h and Clear. A calm
- * strip on the warm band, with a hairline under it: never a stripe.
+ * strip on the grey fill, with a hairline under it: never a stripe.
  */
 function ReminderStrip({ item, update }: { item: SavedItemEntry; update: Update }) {
   const now = new Date(useNow(30_000));
@@ -110,7 +110,7 @@ function ReminderStrip({ item, update }: { item: SavedItemEntry; update: Update 
     <div
       role="status"
       data-reminder-strip={item.isDue ? "due" : "upcoming"}
-      className="flex shrink-0 items-center gap-2 border-b border-border bg-thread-tint px-4 py-2 text-detail"
+      className="flex shrink-0 items-center gap-2 border-b border-border bg-notice px-4 py-2 text-detail"
     >
       <AlarmClockIcon
         aria-hidden="true"

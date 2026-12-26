@@ -69,11 +69,11 @@ export function StudioThreadRunTimer({ chatId }: { readonly chatId: string }) {
 
 export const studioLineToneClass: Readonly<Record<StudioThreadLine["tone"], string>> = {
   working: "text-working",
-  approval: "text-mention",
-  answer: "text-needs-answer",
-  interrupted: "text-mention",
+  approval: "text-foreground",
+  answer: "text-foreground",
+  interrupted: "text-foreground",
   failed: "text-pill-danger-foreground",
-  messages: "text-mention",
+  messages: "text-foreground",
   quiet: "",
 };
 

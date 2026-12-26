@@ -4,7 +4,7 @@ import { cn } from "../lib/utils.ts";
 /**
  * The window while there is no workspace to show: signing in, loading,
  * a problem, creating the first workspace, "Choose where to start" and
- * an invite. No rail and no sidebar, only one card centred on the warm
+ * an invite. No rail and no sidebar, only one card centred on the grey
  * canvas, and the account menu in a corner, so Settings
  * and signing out stay in reach. The strip on top moves the window and
  * keeps the card clear of macOS's traffic lights; a short window scrolls
@@ -86,13 +86,13 @@ export function OnboardingDivider() {
   return <div aria-hidden="true" className="border-t border-onboarding-border" />;
 }
 
-/** The clay ring that turns while Zeke waits on something outside it. */
+/** The grey ring that turns while Zeke waits on something outside it. */
 export function WorkingSpinner({ className }: { className?: string }) {
   return (
     <span
       aria-hidden="true"
       className={cn(
-        "inline-block size-3 shrink-0 animate-spin rounded-full border-[1.5px] border-clay border-t-transparent motion-reduce:animate-none",
+        "inline-block size-3 shrink-0 animate-spin rounded-full border-[1.5px] border-working border-t-transparent motion-reduce:animate-none",
         className,
       )}
     />

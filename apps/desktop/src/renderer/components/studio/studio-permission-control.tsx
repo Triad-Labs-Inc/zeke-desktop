@@ -53,7 +53,7 @@ const fullAccessUnsandboxedNote = "Runs outside the sandbox with your user permi
  * default in Settings › Studio (`scope="default"`). Tiers the selected harness
  * cannot enforce stay visible as disabled menu items explaining why. The first
  * switch to Full access in a scope asks once; after that it switches straight
- * away. Full access carries a calm amber cue while active.
+ * away. Full access carries an ink icon as a cue while active.
  */
 export function StudioPermissionControl({
   mode,
@@ -132,7 +132,7 @@ export function StudioPermissionControl({
               aria-hidden="true"
               className={cn(
                 "size-3.5 shrink-0",
-                isFullAccess ? "text-away" : "text-muted-foreground",
+                isFullAccess ? "text-foreground" : "text-muted-foreground",
               )}
               strokeWidth={1.75}
             />
@@ -144,7 +144,7 @@ export function StudioPermissionControl({
               aria-hidden="true"
               className={cn(
                 "size-3.5 shrink-0",
-                isFullAccess ? "text-away" : "text-muted-foreground",
+                isFullAccess ? "text-foreground" : "text-muted-foreground",
                 scope === "thread" && "@max-md:hidden",
               )}
             />
@@ -184,7 +184,7 @@ export function StudioPermissionControl({
                     className={cn(
                       "shrink-0",
                       choice.value === "full_access" && supported
-                        ? "text-away"
+                        ? "text-foreground"
                         : "text-muted-foreground",
                     )}
                     strokeWidth={1.75}

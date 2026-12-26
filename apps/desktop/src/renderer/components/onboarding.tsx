@@ -276,7 +276,7 @@ function ChooseWhereToStart({
                   </span>
                 </span>
                 {unreadHere ? (
-                  <span className="shrink-0 rounded-full bg-clay px-2 py-0.5 text-xs font-medium text-clay-foreground">
+                  <span className="shrink-0 rounded-full bg-count px-2 py-0.5 text-xs font-medium text-count-foreground">
                     Unread
                   </span>
                 ) : null}

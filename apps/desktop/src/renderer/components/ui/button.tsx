@@ -14,7 +14,8 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        default: "bg-primary text-primary-foreground hover:bg-primary/90",
+        default:
+          "bg-primary text-primary-foreground hover:bg-primary-hover active:bg-primary-pressed",
         // An action that deletes, such as a confirmation's Delete.
         destructive: "bg-destructive text-destructive-foreground hover:bg-destructive/90",
         outline:
@@ -23,7 +24,7 @@ const buttonVariants = cva(
         // picture opened large, on its dark surface.
         secondary: "bg-secondary text-secondary-foreground hover:bg-sidebar-accent",
         ghost: "hover:bg-accent hover:text-accent-foreground",
-        link: "text-primary underline-offset-4 hover:underline",
+        link: "text-link underline-offset-4 hover:underline",
         // A row that is a button, such as the line under a message with
         // replies: its border is always there, transparent until hover or
         // keyboard focus show it on the surface colour, so it never
@@ -71,7 +72,7 @@ const buttonVariants = cva(
         // while pending, which is disabled too) so that colour is the one
         // shown.
         send: [
-          "bg-primary text-primary-foreground hover:bg-primary/90",
+          "bg-primary text-primary-foreground hover:bg-primary-hover active:bg-primary-pressed",
           "data-disabled:bg-transparent data-disabled:text-border-strong data-disabled:opacity-100 data-pending:opacity-100",
         ],
       },

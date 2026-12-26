@@ -321,7 +321,7 @@ export default function StudioBoardEditor({
                 </>
               ) : null}
               {saveStatus === "unsaved" ? (
-                <span role="status" className="shrink-0 font-medium text-mention">
+                <span role="status" className="shrink-0 font-medium text-foreground">
                   Not saved
                 </span>
               ) : null}

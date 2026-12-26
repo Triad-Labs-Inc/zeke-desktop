@@ -20,7 +20,7 @@ import { StudioProjectBadge } from "./studio-project-badge.tsx";
 const tintIndexes = Array.from({ length: studioProjectTintCount }, (_, index) => index);
 
 /**
- * New project: a name, one of the six warm tints, and optional
+ * New project: a name, one of the six tints, and optional
  * instructions every thread in it follows. Opens the project's home once made.
  */
 export function StudioNewProjectDialog({

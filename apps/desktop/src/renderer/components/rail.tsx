@@ -41,7 +41,7 @@ import { CreateWorkspaceDialog } from "./workspaces.tsx";
  * workspace (Home, DMs, Inbox, Spaces, and Invite for who may
  * invite), and at the foot the "+" that creates a channel, browses the
  * channels, or creates or joins a workspace, Settings, and the account menu.
- * Inbox carries a clay count of its unread items, none at 0. A place closes Settings, as every move in
+ * Inbox carries a count of its unread items, none at 0. A place closes Settings, as every move in
  * the workspace does (`useWorkspacePage`).
  */
 export function Rail({

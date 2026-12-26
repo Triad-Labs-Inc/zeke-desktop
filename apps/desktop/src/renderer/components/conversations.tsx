@@ -99,7 +99,7 @@ export function ConversationLabel({
   conversation: ConversationEntry;
   viewerId: string;
   presenceOf: (userId: string) => Presence | undefined;
-  /** Its unread messages, for the clay count at the row's right (the sidebar's list). */
+  /** Its unread messages, for the count at the row's right (the sidebar's list). */
   unreadCount?: number;
   /** Its unread mentions of the person, which a muted conversation's pill counts. */
   mentionCount?: number;
@@ -268,13 +268,13 @@ function GroupAvatars({
 }
 
 /**
- * A conversation's count of unread messages: the clay pill, "99+" past 99,
+ * A conversation's count of unread messages: the quiet pill, "99+" past 99,
  * read to screen readers as words ("3 unread messages").
  */
 function UnreadCount({ count }: { count: number }) {
   return (
     <>
-      <Badge variant="count" aria-hidden="true">
+      <Badge variant="count-quiet" aria-hidden="true">
         {unreadCountLabel(count)}
       </Badge>
       <span className="sr-only">

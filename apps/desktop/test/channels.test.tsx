@@ -197,7 +197,7 @@ describe("The sidebar's channels", () => {
     expect(chip?.className).toContain("h-3.5");
     expect(chip?.className).toContain("text-3xs");
     expect(chip?.className).toContain("leading-none");
-    expect(chip?.className).toContain("text-pill-external-quiet-foreground");
+    expect(chip?.className).toContain("text-pill-external-foreground");
     // No nested <button> inside the channel row button.
     expect(row.querySelector("button")).toBeNull();
 

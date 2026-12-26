@@ -78,54 +78,66 @@
 /* Tokens shadcn has no name for. Kept here so a theme.css paste keeps them. */
 :root {
   --font-display: "Manrope Variable", "Manrope", system-ui, sans-serif;
-  /* Presence dots: online is a filled dot, away a ring (person-avatar.tsx). */
+  /*
+   * Steel blue under the pointer and while pressed, and as the soft fill of
+   * what is the person's own: their reaction, a place that takes a drop.
+   */
+  --primary-hover: #365270;
+  --primary-pressed: #2d465f;
+  --primary-soft: #e8eef5;
+  /* Presence dots: online is a filled dot, away a grey ring (person-avatar.tsx). */
   --online: #2f9e5b;
-  --away: #c98a1b;
+  --away: #5f636e;
   /*
    * Avatar tints: the six colours behind a person's initial, one per person
    * (lib/avatarTint.ts). Soft enough for the normal text colour to read on.
    */
-  --avatar-1: #e8d2c9;
-  --avatar-2: #c9d3e8;
-  --avatar-3: #d9d4c7;
-  --avatar-4: #cbdbcc;
-  --avatar-5: #d9cfe6;
-  --avatar-6: #c7dddb;
+  --avatar-1: #e1d9d7;
+  --avatar-2: #dce2ec;
+  --avatar-3: #e4dae4;
+  --avatar-4: #d6e4dc;
+  --avatar-5: #d8dcf0;
+  --avatar-6: #d3e4e6;
   /* The band behind the message whose thread is open (message-rows.tsx). */
-  --thread-tint: #fbf4e2;
+  --thread-tint: #edeef2;
+  /*
+   * A notice's fill. A warning has no colour of its own: its icon and its
+   * words carry it, both in ink.
+   */
+  --notice: #f6f6f8;
   /*
    * A step stronger than --border: the message box's border while its text
    * has the focus, and Send's icon while there is nothing to send
    * (message-composer.tsx). In dark it is level with --input, so it says
    * nothing as the hover of a button or a field, whose edge is --input.
    */
-  --border-strong: #c4c3bf;
+  --border-strong: #c5c8d0;
   /*
    * The line between panes and under a pane's header (page-header.tsx,
    * side-drawer.tsx): in dark a step stronger than --border, which edges
    * the cards inside a pane, and the same as --sidebar-border beside it.
    */
-  --pane-border: #e9e9e7;
+  --pane-border: #e3e5ea;
   /* The rail at the window's left (rail.tsx): in dark, darker than the sidebar beside it. */
-  --rail: #f7f6f3;
+  --rail: #f6f6f8;
   /*
    * A button that is not the main action (`outline` in components/ui/button.tsx):
    * in dark it is lighter than the card it sits on.
    */
   --quiet-button: #ffffff;
-  --quiet-button-hover: #eceae5;
+  --quiet-button-hover: #efeff3;
   /*
    * A strip or a box that sits on a card: a table's header row, a note, the
    * message box's formatting row. Not --sidebar, which in dark is the
    * card's own colour.
    */
-  --card-fill: #f7f6f3;
+  --card-fill: #f6f6f8;
   /*
    * What is cut into a surface: a segmented control's track, with its chosen
    * part (components/ui/segmented-control.tsx), and in dark a field's fill
    * (components/ui/input.tsx).
    */
-  --inset: #f1f1ef;
+  --inset: #e9ebf0;
   --inset-chosen: #ffffff;
   /*
    * The edge of a checkbox or a radio, and the track of a switch, while it
@@ -133,151 +145,129 @@
    * hovered or selected row, where --input is a hairline too faint to find
    * a control by.
    */
-  --control-border: #82807b;
+  --control-border: #767a86;
   /*
-   * The logo's clay (zeke-mark.tsx): the dot that says an update is ready
-   * or available, and the ready card's icon (update-dot.tsx,
-   * updates-settings.tsx). It is also the colour of unread marks: a
-   * direct message's count badge (components/ui/badge.tsx), the rail's dot
-   * on a workspace with unread messages, and the "NEW" line in a channel
-   * (message-list.tsx); with the text that sits on it.
+   * Someone is waiting for the person: an agent that asked, or a thread that
+   * cannot go on without them. The one clay in the app beside the logo. It is
+   * a small dot, always beside words that say what is wanted: never a
+   * button, a label, a count, a tint, or work under way.
    */
+  --waiting: #c65a2e;
+  /*
+   * Counts (components/ui/badge.tsx). Ink says something needs the person: a
+   * mention, the Inbox, an approval. The quiet one counts a direct message's
+   * unread messages. `--unread` is the dot of what is new but not counted.
+   */
+  --count: #1f2024;
+  --count-foreground: #ffffff;
+  --count-quiet: #3a3d47;
+  --count-quiet-foreground: #ffffff;
+  --unread: #1f2024;
+  /* What a search found: behind the words, and behind a message in the list. */
+  --find-mark: #dde1ea;
+  --find-match: #efeff3;
+  --find-active: #e4e6ec;
+  /* Only the Slides and Sheets editors still draw these. */
   --clay: #c2603f;
   --clay-foreground: #ffffff;
-  /* The unlit bars of Studio's working scanner (studio-clay-scanner.tsx). */
-  --scanner-track: #e6e2dc;
+  /* The unlit bars of Studio's working scanner (studio-working-scanner.tsx). */
+  --scanner-track: #dde0e7;
   /*
    * Mention chips, in a message's text and in the message box
-   * (mention-chip.tsx), the design's values: clay ink on a 12% clay tint
-   * for someone else (#9c4a2e on the tint over white is about 5.7:1);
-   * solid clay with white for the person looking, and for @channel and
-   * @here that reached them (about 4.2:1, as the unread marks); the
-   * stronger tint and a clay ring of a chip the box's selection holds;
-   * and the faint clay band on the row of a message that mentions the
-   * person looking (message-rows.tsx).
+   * (mention-chip.tsx): ink on grey for everyone. The person's own is told
+   * apart by weight, and by the faint band behind its message
+   * (message-rows.tsx). A chip the box's selection holds is a step stronger,
+   * with a ring.
    */
-  --mention: #9c4a2e;
-  --mention-chip: #c2603f1f;
-  --mention-chip-selected: #c2603f3d;
-  --mention-chip-selected-foreground: #7e3a22;
-  --mention-chip-ring: #c2603f;
-  --mention-solid: #c2603f;
-  --mention-solid-foreground: #ffffff;
-  --mention-band: #c2603f12;
-  /*
-   * The quote bar of a comment being written (doc-comments-panel.tsx), the
-   * design's yellow (board U4). A selected comment's bar is --clay, a
-   * resting one's --border.
-   */
-  --comment-draft: #e5b94b;
+  --mention: #1f2024;
+  --mention-chip: #eceef2;
+  --mention-chip-selected: #d5d9e2;
+  --mention-chip-ring: #767a86;
+  --mention-band: #f9f9fb;
   /*
    * Dragging in Spaces (arranging.tsx, boards 6 and 7): the line where a
    * drop lands and the edge of a row that takes it, that row's fill, and
    * the shadow of the label by the pointer.
    */
-  --drop: #5b6b8c;
-  --drop-fill: #e3eaf4;
+  --drop: #416181;
+  --drop-fill: #e8eef5;
   /* A row just made from a file, and the page files are dragged over. */
-  --drop-tint: #f4f6fa;
-  --shadow-drag: 0 6px 18px #37352f33;
+  --drop-tint: #f4f7fa;
+  --shadow-drag: 0 6px 18px #1f202433;
   /*
    * A centred dialog's soft shadow (board E29), and the dark toast at a page's corner (a private copy
    * saved, a deck exported) with its text, quieter detail and button edge.
    */
-  --shadow-dialog: 0 16px 48px #19181629;
-  --toast: #37352f;
+  --shadow-dialog: 0 16px 48px #1f202429;
+  --toast: #3a3d47;
   --toast-foreground: #ffffff;
-  --toast-muted-foreground: #d9d8d4;
-  --toast-border: #6b6964;
+  --toast-muted-foreground: #d5d7de;
+  --toast-border: #6b6f7c;
   /*
    * The dot of a link that works, such as "Connected" beside a workspace's
    * Slack (slack-settings.tsx): the design's green, a step deeper than
    * --online, which means a person is there.
    */
-  --connected: #2f7d4f;
+  --connected: #1f6a3f;
   /*
-   * Status pills (components/ui/badge.tsx): `connected` (a link that works,
-   * such as Slack's "Connected") and `danger` (something that needs the
-   * person) pair a tint of the status's hue with deeper ink (5.5:1+ on the
-   * card and sidebar). `external` ("EXT" on a Slack Connect shared channel)
-   * uses a subtle neutral chip surface with calm blue ink (~--link, tuned
-   * slightly deeper so it holds 4.5:1+ even over selected sidebar rows).
+   * Status pills (components/ui/badge.tsx): `connected` (it worked, such as
+   * Slack's "Connected") and `danger` (it did not) pair a soft fill with
+   * deeper ink. `external` ("EXT" on a Slack Connect shared channel) says a
+   * fact, so it is grey.
    */
-  --pill-connected: #2f7d4f1f;
+  --pill-connected: #e6f2eb;
   --pill-connected-foreground: #1f6a3f;
-  --pill-external: #37352f13;
-  --pill-external-foreground: #1c5ab5;
-  --pill-external-quiet: #37352f0a;
-  --pill-external-quiet-foreground: #2f5b9a;
-  --pill-danger: #b4412f1a;
-  --pill-danger-foreground: #9a3424;
+  --pill-external: #edeef2;
+  --pill-external-foreground: #5f636e;
+  --pill-danger: #faebed;
+  --pill-danger-foreground: #b12f3b;
   /*
    * An agent at work, in words and in its turning ring
-   * (studio-thread-row.tsx): a green quieter than --connected, 4.5:1 or
-   * more on the sidebar and on a selected row.
+   * (studio-thread-row.tsx): grey, because nobody has to act.
    */
-  --working: #1f6a3f;
+  --working: #5f636e;
   /*
-   * A thread that asked the person something, in words and as a dot
-   * (studio-sidebar-parts.tsx): amber, so it is told from clay's "Needs
-   * approval" and from --working. 4.5:1 or more on a selected row.
+   * Links in a message's text (message-text.tsx), which are also
+   * underlined: 6.5:1 on white.
    */
-  --needs-answer: #8a5a00;
-  /*
-   * Links in a message's text (message-text.tsx), and the message box's
-   * focus ring at 65% (message-composer.tsx). #1d5fbf on white is about
-   * 6.1:1, and still above 5:1 on the hover and thread bands.
-   */
-  --link: #1d5fbf;
+  --link: #416181;
   /*
    * The grey of a message's details: its times, "(edited)" and the
-   * thread line's last reply (message-rows.tsx). In light the same as
-   * --muted-foreground, 5.5:1 or more on the hover tint (--message-hover)
-   * and the band (--thread-tint); dark has a quieter one.
+   * thread line's last reply (message-rows.tsx).
    */
-  --message-meta: #62615e;
+  --message-meta: #5f636e;
   /*
    * The background behind the message under the pointer or the keyboard
-   * (message-rows.tsx): warm, and a step stronger than --sidebar.
+   * (message-rows.tsx).
    */
-  --message-hover: #f4f2ee;
+  --message-hover: #f6f6f8;
   /*
    * A pressed toggle that must read as on at a glance: "Aa" while the
    * formatting row shows (composer-formatting.tsx).
    */
-  --pressed: #e9e9e7;
+  --pressed: #e4e6ec;
   /*
    * A message's video (message-video.tsx): the scrim behind its play
    * button, its length and its Download (and that Download hovered), and
    * the bar of its controls while it plays. The same in both themes: a
    * video's controls stay dark over the picture, so .dark keeps these.
    */
-  --video-scrim: rgb(25 24 22 / 0.72);
-  --video-scrim-hover: rgb(25 24 22 / 0.86);
-  --video-bar: rgb(25 24 22 / 0.82);
+  --video-scrim: rgb(21 22 25 / 0.72);
+  --video-scrim-hover: rgb(21 22 25 / 0.86);
+  --video-bar: rgb(21 22 25 / 0.82);
   /*
-   * The charcoal theater behind a picture opened large (image-viewer.tsx),
+   * The dark theater behind a picture opened large (image-viewer.tsx),
    * a step darker than the dark theme's background. The large view is
    * dark in both themes, so .dark keeps it.
    */
-  --reader-stage: #141311;
+  --reader-stage: #101113;
   /*
-   * The warm paper stage behind the PDF reader's white pages
+   * The stage behind the PDF reader's white pages
    * (pdf-reader.tsx), which follows the app's theme.
    */
-  --pdf-stage: #eceae5;
-  /*
-   * The part of a sound played (message-audio.tsx), its seek bar's fill
-   * and thumb: the logo's clay in light; in dark the lighter clay of
-   * --mention, which reads better on the card than dark's --clay.
-   */
-  --media-played: var(--clay);
-  /*
-   * White on the light theme's clay is the design's own choice, about
-   * 4.2:1, just under AA for small text; every count badge also says
-   * itself in words to screen readers. Words in clay on the page use
-   * --mention, which reads at 6:1.
-   */
+  --pdf-stage: #e4e6ec;
+  /* The part of a sound played (message-audio.tsx): its seek bar's fill and thumb. */
+  --media-played: var(--primary);
   /*
    * The title bar across the window's top (title-bar.tsx), which holds
    * macOS's traffic lights. The main process's copy, which places the
@@ -293,31 +283,31 @@
    */
   --traffic-lights-inset: 86px;
   /*
-   * Onboarding (onboarding-layout.tsx): the warm paper canvas the
+   * Onboarding (onboarding-layout.tsx): the grey canvas the
    * sign-in, launcher and invite cards sit on, the crisp card itself and
    * its hairline. Apart from --background and --card, which are one colour
    * in light, so the card stands off the canvas in both.
    */
-  --onboarding-canvas: #f7f6f3;
+  --onboarding-canvas: #f6f6f8;
   --onboarding-surface: #ffffff;
-  --onboarding-border: #e9e9e7;
+  --onboarding-border: #e3e5ea;
   /* A doc's tile on Studio's cards (studio-file-kind.tsx): its fill, edge and icon. */
-  --doc-tile: #e6edf8;
-  --doc-tile-edge: #c9d6ea;
-  --doc-tile-icon: #42618f;
+  --doc-tile: #edeef2;
+  --doc-tile-edge: #e3e5ea;
+  --doc-tile-icon: #5f636e;
   /*
-   * A document's kind tile (doc-kind-mark.tsx), as Studio's file tiles:
-   * a Doc grey, Slides clay, a Sheet green, each on its own tint. Dark
-   * uses the dark tokens, each tint the colour at 18% (board F32a).
+   * A document's kind (doc-kind-mark.tsx, studio-file-kind.tsx): a Doc grey,
+   * Slides violet, a Sheet green, a Whiteboard teal, each on its own tint.
+   * The icon says the kind first, its hue second.
    */
-  --kind-doc: #72716e;
-  --kind-doc-tile: #f1f1ef;
-  --kind-slides: #c2603f;
-  --kind-slides-tile: #f6e6df;
-  --kind-sheets: #2f7d4f;
-  --kind-sheets-tile: #e9f4ec;
-  --kind-whiteboard: #8a6a1f;
-  --kind-whiteboard-tile: #fbedc8;
+  --kind-doc: #5f636e;
+  --kind-doc-tile: #edeef2;
+  --kind-slides: #6a5a9c;
+  --kind-slides-tile: #ece9f5;
+  --kind-sheets: #1f6a3f;
+  --kind-sheets-tile: #e6f2eb;
+  --kind-whiteboard: #2c7078;
+  --kind-whiteboard-tile: #e2f0f1;
   /*
    * The Slides editor (board F32b): the desk round the slide, a step darker
    * than the page so the slide reads as paper on it; the slide's own
@@ -325,129 +315,121 @@
    * light handles, so it reads on light slides and on the dark desk alike.
    * The slide itself keeps its deck's colours in either theme.
    */
-  --slide-stage: #f1f1ef;
-  --slide-shadow: 0 1px 3px #37352f1f;
-  --slide-selection: #37352f;
+  --slide-stage: #edeef2;
+  --slide-shadow: 0 1px 3px #1f20241f;
+  --slide-selection: #1f2024;
   --slide-selection-ring: transparent;
   --slide-handle: #ffffff;
   /*
    * A coding thread's diff (studio-diff-view.tsx): added and removed lines
-   * as faint green and clay tints of the page, their line numbers on a
-   * slightly stronger tint, and the +/- counts in a darker ink of each.
+   * as faint green and red tints, their line numbers on a slightly stronger
+   * one, and the +/- counts in a darker ink of each.
    */
-  --diff-add: #2f7d4f12;
-  --diff-add-strong: #2f7d4f24;
-  --diff-add-foreground: #2a7247;
-  --diff-del: #c2603f12;
-  --diff-del-strong: #c2603f24;
-  --diff-del-foreground: #ad4a2b;
+  --diff-add: #e6f2eb;
+  --diff-add-strong: #d6e9de;
+  --diff-add-foreground: #1f6a3f;
+  --diff-del: #faebed;
+  --diff-del-strong: #f6dee1;
+  --diff-del-foreground: #b12f3b;
   color-scheme: light;
 }
 
 .dark {
-  --doc-tile: #2a3342;
-  --doc-tile-edge: #3a465a;
-  --doc-tile-icon: #9db8e0;
-  --kind-doc: #a39f9a;
-  --kind-doc-tile: #2a2927;
-  --kind-slides: #d9795a;
-  --kind-slides-tile: #d9795a2e;
-  --kind-sheets: #8fae8a;
-  --kind-sheets-tile: #8fae8a2e;
-  --kind-whiteboard: #d9b45a;
-  --kind-whiteboard-tile: #d9b45a2e;
-  --slide-stage: #121110;
-  --slide-shadow: 0 2px 8px #00000073;
-  --slide-selection-ring: #f2f1ef;
-  --slide-handle: #f2f1ef;
+  --primary-hover: #b3cde7;
+  --primary-pressed: #86aacf;
+  --primary-soft: #25303c;
   --online: #4cc47e;
-  --away: #e3a83a;
+  --away: #9699a3;
   /* The same hues, dark enough for the light text to read at 4.5:1 or more. */
-  --avatar-1: #7a5546;
-  --avatar-2: #47567a;
-  --avatar-3: #645c48;
-  --avatar-4: #4a6149;
-  --avatar-5: #5f4f78;
-  --avatar-6: #3f625f;
-  --thread-tint: #3a3524;
-  --border-strong: #4a4744;
-  --pane-border: #403e3b;
-  --rail: #1e1d1b;
-  --quiet-button: #2b2a28;
-  --quiet-button-hover: #383532;
-  --card-fill: #2a2927;
-  --inset: #1a1917;
-  --inset-chosen: #34312f;
-  --control-border: #827e78;
-  /* The same hue, lighter, so it stands out on the dark rail and page. */
+  --avatar-1: #564642;
+  --avatar-2: #364359;
+  --avatar-3: #51414f;
+  --avatar-4: #344b3f;
+  --avatar-5: #3f445c;
+  --avatar-6: #2f4b50;
+  --thread-tint: #24262c;
+  --notice: #24262c;
+  --border-strong: #41444e;
+  --pane-border: #2b2d34;
+  --rail: #18191d;
+  --quiet-button: #24262c;
+  --quiet-button-hover: #2b2e36;
+  --card-fill: #24262c;
+  --inset: #141518;
+  --inset-chosen: #2b2e36;
+  --control-border: #80848f;
+  /* The same hue, lighter, so the dot stands out on the dark surfaces. */
+  --waiting: #e08a63;
+  --count: #ecedef;
+  --count-foreground: #151619;
+  --count-quiet: #3b3e4a;
+  --count-quiet-foreground: #ecedef;
+  --unread: #ecedef;
+  --find-mark: #41444e;
+  --find-match: #1f2126;
+  --find-active: #2b2e36;
   --clay: #d9785a;
-  /* 5.7:1, where white is 3.1:1: the count badges are small text. */
-  --clay-foreground: #191816;
-  --scanner-track: #363330;
-  /* The lighter clay of dark: #e08b6b on its 16% tint over #191816 is about 5.3:1. */
-  --mention: #e08b6b;
-  --mention-chip: #e08b6b29;
-  --mention-chip-selected: #e08b6b4d;
-  --mention-chip-selected-foreground: #f5c2ae;
-  --mention-chip-ring: #e08b6b;
-  --mention-solid: #e08b6b;
-  --mention-solid-foreground: #191816;
-  --mention-band: #e08b6b12;
-  --comment-draft: #c9a043; /* derived */
-  --drop: #7c8db0; /* derived */
-  --drop-fill: #2b313d; /* derived */
-  --drop-tint: #1f2228; /* derived */
+  --clay-foreground: #151619;
+  --scanner-track: #353740;
+  --mention: #ecedef;
+  --mention-chip: #353740;
+  --mention-chip-selected: #4a4d5a;
+  --mention-chip-ring: #80848f;
+  --mention-band: #191a1e;
+  --drop: #9dbddd;
+  --drop-fill: #25303c;
+  --drop-tint: #1a1f26; /* derived */
   --shadow-drag: 0 6px 18px #00000066; /* derived */
   /* Black, as --shadow-md is in dark: a light shadow does not read there. */
   --shadow-dialog: 0 16px 48px #00000066;
-  /* A step above the dark page (#191816), so the toast still stands out. */
-  --toast: #3d3b37;
-  --toast-border: #5f5c57;
+  --toast: #3b3e4a;
+  --toast-border: #6b6f7c;
   /* Lighter, so it stands out on the dark page. */
-  --connected: #4cc47e;
-  /*
-   * Status pills on #191816: connected and danger read at 7:1+; external uses
-   * a subtle neutral chip with calm blue ink (4.5:1+ across page, sidebar,
-   * hover, and selected rows).
-   */
-  --pill-connected: #4cc47e29;
+  --connected: #86e0aa;
+  --pill-connected: #1e3329;
   --pill-connected-foreground: #86e0aa;
-  --pill-external: #ffffff13;
-  --pill-external-foreground: #7cb4f5;
-  --pill-external-quiet: #7f9fd61a;
-  --pill-external-quiet-foreground: #8ba8da;
-  --pill-danger: #f0705c29;
-  --pill-danger-foreground: #f6a598;
-  --working: #88c39c;
-  --needs-answer: #e5b567;
-  /* #83b5f0 on #191816 is about 8.3:1. */
-  --link: #83b5f0;
-  /*
-   * A step quieter than --muted-foreground: 5.7:1 on #191816, 4.7:1 on
-   * the hover tint (#2b2724). On the band it is too faint (3.9:1), so the
-   * rule below gives the band's rows --muted-foreground (4.7:1 there).
-   */
-  --message-meta: #94918d;
-  --message-hover: #2b2724;
-  --pressed: #34312f;
-  --media-played: var(--mention);
-  --pdf-stage: #191816;
-  --onboarding-canvas: #191816;
-  --onboarding-surface: #22211f;
-  --onboarding-border: #373532;
-  --diff-add: #4cc47e17;
-  --diff-add-strong: #4cc47e2e;
-  --diff-add-foreground: #6fd197;
-  --diff-del: #e08b6b17;
-  --diff-del-strong: #e08b6b2e;
-  --diff-del-foreground: #f0a184;
+  --pill-external: #24262c;
+  --pill-external-foreground: #9699a3;
+  --pill-danger: #3a2328;
+  --pill-danger-foreground: #f28b92;
+  --working: #9699a3;
+  /* 9.3:1 on the page. */
+  --link: #9dbddd;
+  --message-meta: #9699a3;
+  --message-hover: #1c1d21;
+  --pressed: #2b2e36;
+  --pdf-stage: #151619;
+  --onboarding-canvas: #151619;
+  --onboarding-surface: #1c1d21;
+  --onboarding-border: #2b2d34;
+  --doc-tile: #24262c;
+  --doc-tile-edge: #41444e;
+  --doc-tile-icon: #9699a3;
+  --kind-doc: #9699a3;
+  --kind-doc-tile: #24262c;
+  --kind-slides: #b3a6e0;
+  --kind-slides-tile: #2e2b3d;
+  --kind-sheets: #86e0aa;
+  --kind-sheets-tile: #1e3329;
+  --kind-whiteboard: #82c4cb;
+  --kind-whiteboard-tile: #20343a;
+  --slide-stage: #0f1012; /* derived: a step darker than the page, as in light */
+  --slide-shadow: 0 2px 8px #00000073;
+  --slide-selection-ring: #ecedef;
+  --slide-handle: #ecedef;
+  --diff-add: #1e3329;
+  --diff-add-strong: #20362c;
+  --diff-add-foreground: #86e0aa;
+  --diff-del: #3a2328;
+  --diff-del-strong: #43282e;
+  --diff-del-foreground: #f28b92;
   color-scheme: dark;
 }
 
 /*
  * In dark a menu or a dialog (--popover) is lighter than a card, so what sits
  * on it steps up with it: its edge and lines, its muted fills, its hover and
- * what is chosen. The doc editor's menus and the whiteboard's tools are drawn
+ * what is chosen, and the muted text that has to read on that hover. The doc editor's menus and the whiteboard's tools are drawn
  * by their own packages, without the `bg-popover` class.
  */
 .dark
@@ -459,28 +441,45 @@
     .zeke-doc-image__replacing,
     .zeke-board
   ) {
-  --border: #484642;
-  --secondary: #302e2b;
-  --muted: #302e2b;
-  --card-fill: #302e2b;
-  --kind-doc-tile: #302e2b;
-  --accent: #363330;
-  --pressed: #393633;
+  --border: #41444e;
+  --secondary: #2b2e36;
+  --muted: #2b2e36;
+  --muted-foreground: #a9acb6;
+  --control-border: #8d919c;
+  --card-fill: #2b2e36;
+  --kind-doc-tile: #2b2e36;
+  --quiet-button-hover: #353740;
+  --accent: #353740;
+  --pressed: #3b3e4a;
 }
 
 /*
- * In dark, a message row on the band (its thread open, or being edited:
- * `data-thread-open`, `data-editing` in message-rows.tsx) shows its
- * details in --muted-foreground, which reads on the band's tint where
- * the quieter --message-meta does not. In light --message-meta already
- * passes there.
+ * The band of an open thread, or of a message being edited
+ * (`data-thread-open`, `data-editing` in message-rows.tsx), and the row find
+ * is at are nearly a mention chip's own grey, so there the chip takes a step
+ * more.
  */
-.dark :is([data-thread-open], [data-editing]) {
-  --message-meta: var(--muted-foreground);
+:is([data-thread-open], [data-editing], [data-find-match="active"]) {
+  --mention-chip: #dde1ea;
+}
+
+.dark :is([data-thread-open], [data-editing], [data-find-match="active"]) {
+  --mention-chip: #41444e;
 }
 
 @theme inline {
   --font-display: var(--font-display);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-pressed: var(--primary-pressed);
+  --color-primary-soft: var(--primary-soft);
+  --color-waiting: var(--waiting);
+  --color-notice: var(--notice);
+  --color-count: var(--count);
+  --color-count-foreground: var(--count-foreground);
+  --color-count-quiet: var(--count-quiet);
+  --color-count-quiet-foreground: var(--count-quiet-foreground);
+  --color-unread: var(--unread);
+  --color-find-mark: var(--find-mark);
   --color-online: var(--online);
   --color-doc-tile: var(--doc-tile);
   --color-doc-tile-edge: var(--doc-tile-edge);
@@ -500,13 +499,10 @@
   --shadow-slide-selection: 0 0 0 1px var(--slide-selection-ring);
   --color-connected: var(--connected);
   --color-working: var(--working);
-  --color-needs-answer: var(--needs-answer);
   --color-pill-connected: var(--pill-connected);
   --color-pill-connected-foreground: var(--pill-connected-foreground);
   --color-pill-external: var(--pill-external);
   --color-pill-external-foreground: var(--pill-external-foreground);
-  --color-pill-external-quiet: var(--pill-external-quiet);
-  --color-pill-external-quiet-foreground: var(--pill-external-quiet-foreground);
   --color-pill-danger: var(--pill-danger);
   --color-pill-danger-foreground: var(--pill-danger-foreground);
   --color-link: var(--link);
@@ -578,12 +574,8 @@
   --color-mention: var(--mention);
   --color-mention-chip: var(--mention-chip);
   --color-mention-chip-selected: var(--mention-chip-selected);
-  --color-mention-chip-selected-foreground: var(--mention-chip-selected-foreground);
   --color-mention-chip-ring: var(--mention-chip-ring);
-  --color-mention-solid: var(--mention-solid);
-  --color-mention-solid-foreground: var(--mention-solid-foreground);
   --color-mention-band: var(--mention-band);
-  --color-comment-draft: var(--comment-draft);
   --color-drop: var(--drop);
   --color-drop-fill: var(--drop-fill);
   --color-drop-tint: var(--drop-tint);
@@ -616,53 +608,53 @@
 }
 
 /*
- * Studio's working scanner (studio-clay-scanner.tsx): a clay light sweeps
+ * Studio's working scanner (studio-working-scanner.tsx): a grey light sweeps
  * across the bars and back once a cycle, fading over about three bars
  * behind it. Each bar lights twice a cycle, once each way: ::before on the
  * way out and ::after on the way back, offset by the bar's --scan-index
  * out of --scan-steps (2 × bars − 2). With reduced motion the bars stand
  * still in their --scan-static shades instead.
  */
-[data-clay-scanner] > span {
+[data-working-scanner] > span {
   position: relative;
   background: var(--scanner-track);
 }
 
-[data-clay-scanner] > span::before,
-[data-clay-scanner] > span::after {
+[data-working-scanner] > span::before,
+[data-working-scanner] > span::after {
   content: "";
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  background: var(--clay);
+  background: var(--working);
   opacity: 0;
-  animation: clay-scan 1.1s linear infinite;
+  animation: working-scan 1.1s linear infinite;
 }
 
-[data-clay-scanner] > span::before {
+[data-working-scanner] > span::before {
   animation-delay: calc(1.1s / var(--scan-steps) * var(--scan-index) - 1.1s);
 }
 
-[data-clay-scanner] > span::after {
+[data-working-scanner] > span::after {
   animation-delay: calc(1.1s / var(--scan-steps) * (var(--scan-steps) - var(--scan-index)) - 1.1s);
 }
 
-[data-clay-scanner][data-static] > span {
+[data-working-scanner][data-static] > span {
   background: var(--scan-static);
 }
 
-[data-clay-scanner][data-static] > span::before,
-[data-clay-scanner][data-static] > span::after {
+[data-working-scanner][data-static] > span::before,
+[data-working-scanner][data-static] > span::after {
   animation: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  [data-clay-scanner] > span {
+  [data-working-scanner] > span {
     background: var(--scan-static);
   }
 
-  [data-clay-scanner] > span::before,
-  [data-clay-scanner] > span::after {
+  [data-working-scanner] > span::before,
+  [data-working-scanner] > span::after {
     animation: none;
   }
 }
@@ -690,7 +682,7 @@
   }
 }
 
-@keyframes clay-scan {
+@keyframes working-scan {
   0% {
     opacity: 1;
   }
@@ -702,7 +694,7 @@
 
 @layer base {
   * {
-    @apply border-border outline-ring/50;
+    @apply border-border outline-ring;
   }
 
   body {
@@ -810,18 +802,18 @@
 
 /*
  * Search in the channel (⌘F, channel-search-drawer.tsx, useFindHighlights.ts):
- * a message it matched on a faint clay tint, and the one a result
- * brought into view a step stronger, inside a 1px hairline of clay all round
- * (never a stripe on one side). Unlayered, so it wins over a row's own
- * background (the open thread's band), in both themes.
+ * a message it matched on a faint grey, and the one a result brought into
+ * view a step stronger, inside a 1px hairline all round (never a stripe on
+ * one side). Unlayered, so it wins over a row's own background (the open
+ * thread's band), in both themes.
  */
 [data-find-match="match"] {
-  background-color: color-mix(in oklab, var(--clay) 7%, transparent);
+  background-color: var(--find-match);
 }
 
 [data-find-match="active"] {
-  background-color: color-mix(in oklab, var(--clay) 16%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--clay) 45%, transparent);
+  background-color: var(--find-active);
+  box-shadow: inset 0 0 0 1px var(--control-border);
 }
 
 /*

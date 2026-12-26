@@ -150,7 +150,7 @@ function Disclosure({ title, warnings, onDismiss }: FilePreviewDisclosure) {
     <div
       role="status"
       data-testid="file-preview-disclosure"
-      className="flex shrink-0 items-start justify-between gap-2 border-b border-border bg-amber-500/10 px-3.5 py-2 text-xs text-foreground"
+      className="flex shrink-0 items-start justify-between gap-2 border-b border-border bg-notice px-3.5 py-2 text-xs text-foreground"
     >
       <div className="min-w-0 space-y-0.5">
         <p className="font-medium text-foreground">{title}</p>

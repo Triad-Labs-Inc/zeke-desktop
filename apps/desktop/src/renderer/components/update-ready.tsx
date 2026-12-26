@@ -45,7 +45,7 @@ export function UpdateReady({
     <section aria-labelledby={headingId} className={sidebarCardClass}>
       <div className="flex flex-col gap-0.5">
         <div className="flex items-center gap-1.5">
-          <CircleArrowUpIcon aria-hidden="true" className="size-3.5 shrink-0 text-clay" />
+          <CircleArrowUpIcon aria-hidden="true" className="size-3.5 shrink-0 text-primary" />
           <h3 id={headingId} className={sidebarCardHeadingClass}>
             Update ready
           </h3>

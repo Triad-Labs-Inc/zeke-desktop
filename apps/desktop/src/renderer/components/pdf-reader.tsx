@@ -61,7 +61,7 @@ import { Dialog, DialogContent } from "./ui/dialog.tsx";
  * back on the tile pressed (`opener`), closed by Escape, ✕, or a press
  * outside the pages, and by itself once its message is no longer on
  * screen (`gone`). Unlike the large view it follows the app's theme: its
- * white pages sit on a warm paper stage (`bg-pdf-stage`).
+ * white pages sit on a grey stage (`bg-pdf-stage`).
  *
  * Its top bar is `PdfToolbar` (`pdf-toolbar.tsx`). ‹ and ›, Page Up and
  * Page Down, and the Left and Right arrow keys (outside a button, with no

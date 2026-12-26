@@ -33,7 +33,7 @@ import { Button } from "./ui/button.tsx";
 
 /**
  * One Inbox item, as a card in the list: where it is, what kind it is and
- * when, then who and what. Unread, a clay dot leads it and the writer is
+ * when, then who and what. Unread, a dot leads it and the writer is
  * semibold. The card picked is drawn as `DirectoryCard` says.
  */
 export function InboxCard({

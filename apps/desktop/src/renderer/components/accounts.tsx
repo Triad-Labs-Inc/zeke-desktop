@@ -60,7 +60,7 @@ import { UpdateDot } from "./update-dot.tsx";
  * place. While an update is ready, a row on top says so and restarts
  * (asking first about what it would lose, as everywhere); while one is
  * available, the row opens Settings at Updates. Either way the button
- * carries the clay dot, and its tooltip, which describes it, says why.
+ * carries the steel dot, and its tooltip, which describes it, says why.
  * While the account's notifications are paused, the button carries a
  * quiet moon on its top corner and the tooltip says "Notifications paused".
  *

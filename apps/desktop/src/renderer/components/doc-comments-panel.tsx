@@ -209,8 +209,8 @@ function Quote({ text, bar }: { text: string; bar: "draft" | "active" | "resting
         aria-hidden="true"
         className={cn(
           "w-[3px] shrink-0 rounded-[2px]",
-          bar === "draft" && "bg-comment-draft",
-          bar === "active" && "bg-clay",
+          bar === "draft" && "bg-control-border",
+          bar === "active" && "bg-primary",
           bar === "resting" && "bg-border",
         )}
       />

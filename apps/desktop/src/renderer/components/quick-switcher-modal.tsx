@@ -482,7 +482,10 @@ function SwitcherRow({
       ) : null}
       {item.badge > 0 ? (
         <>
-          <Badge variant="count" aria-hidden="true">
+          <Badge
+            variant={isConversation(item.channel) ? "count-quiet" : "count"}
+            aria-hidden="true"
+          >
             {unreadCountLabel(item.badge)}
           </Badge>
           <span className="sr-only">

@@ -87,7 +87,9 @@ export function StudioSidebarScroll({ children }: { readonly children: ReactNode
 /**
  * The mark of a thread that waits on the person, or of a fold that hides
  * some: how many approvals to answer, else a dot for a question, for one that
- * was interrupted or failed, or for messages that wait. For the eye only: say
+ * was interrupted or failed, or for messages that wait. Only a thread that
+ * cannot go on without the person's word has the clay one (`--waiting`). For
+ * the eye only: say
  * `studioNeedsYouWords` beside it.
  */
 export function StudioNeedsYouMark({ needs }: { readonly needs: StudioNeedsYou }) {
@@ -100,20 +102,20 @@ export function StudioNeedsYouMark({ needs }: { readonly needs: StudioNeedsYou }
   }
   const dot =
     needs.questions > 0
-      ? { title: "Needs an answer", className: "size-2 bg-needs-answer" }
+      ? { title: "Needs an answer", className: "size-2 bg-waiting" }
       : needs.interrupted > 0
-        ? { title: "Interrupted — click to continue or retry", className: "size-1.5 bg-clay" }
+        ? { title: "Interrupted — click to continue or retry", className: "size-1.5 bg-unread" }
         : needs.failed > 0
           ? { title: "Failed", className: "size-1.5 bg-destructive" }
           : needs.messages > 0
             ? {
                 title: "Messages from other threads are waiting for you",
-                className: "size-1.5 bg-clay",
+                className: "size-1.5 bg-unread",
               }
             : needs.paused > 0
               ? {
                   title: "Paused — open it to say whether to keep going",
-                  className: "size-1.5 bg-clay",
+                  className: "size-1.5 bg-waiting",
                 }
               : null;
   return dot === null ? null : (

@@ -1006,7 +1006,7 @@ describe("Settings › Slack › Members' filter and invites, and the Apps tab",
       "false",
       "true",
     ]);
-    expect(pills[3]!.className).toContain("data-pressed:bg-primary");
+    expect(pills[3]!.className).toContain("data-pressed:bg-sidebar-accent");
     await user.click(within(filter).getByRole("button", { name: /^Invited/ }));
     expect(
       within(filter)

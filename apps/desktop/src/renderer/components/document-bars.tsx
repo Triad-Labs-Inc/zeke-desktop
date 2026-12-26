@@ -108,7 +108,7 @@ export function DocumentBar({
   return (
     <div
       role="status"
-      className="flex shrink-0 items-center justify-between gap-4 border-b border-border bg-thread-tint px-4 py-2.5"
+      className="flex shrink-0 items-center justify-between gap-4 border-b border-border bg-notice px-4 py-2.5"
     >
       <div className="flex min-w-0 items-center gap-3">
         <span
@@ -116,7 +116,7 @@ export function DocumentBar({
           data-testid="deck-size-meter"
           className="flex h-1.5 w-[120px] shrink-0 rounded-full bg-foreground/10"
         >
-          <span className="h-1.5 w-4/5 rounded-full bg-clay" />
+          <span className="h-1.5 w-4/5 rounded-full bg-foreground" />
         </span>
         <p className="min-w-0 text-detail text-foreground/85">
           <span className="font-semibold text-foreground">{words.sizeNear}</span>{" "}

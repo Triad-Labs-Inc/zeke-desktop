@@ -5,11 +5,11 @@ import { SlackMark } from "./slack-mark.tsx";
 /**
  * The classes of a mention chip, the one look of a mention in a sent
  * message (`message-text.tsx`) and in the message box
- * (`composer-chips.tsx`): clay ink on a clay tint for someone else
- * (`other`), solid clay for the person looking (`you`), the neutral chip
- * for someone only in Slack (`slack`, which a sent message ends with the
- * Slack mark, `MentionSlackMark`), a link's colour for a Studio thread or
- * project (`thread`), and, in the box only, the stronger tint with a clay
+ * (`composer-chips.tsx`): ink on a grey chip for someone else (`other`)
+ * and, heavier, for the person looking (`you`), the same for someone only
+ * in Slack (`slack`, which a sent message ends with the Slack mark,
+ * `MentionSlackMark`), a link's colour for a Studio thread or
+ * project (`thread`), and, in the box only, the stronger tint with a
  * ring of a chip the selection holds (`selected`: the first Backspace).
  *
  * An inline element, so a chip wraps with the line like words, each piece
@@ -26,12 +26,10 @@ export const mentionChipClass = (chip: MentionChip | "selected", inBox: boolean)
   cn(
     "rounded-sm px-1 py-0.5 [box-decoration-break:clone]",
     inBox ? "-mx-1" : chip === "you" ? "font-semibold" : "font-medium",
-    chip === "other" && "bg-mention-chip text-mention",
-    chip === "you" && "bg-mention-solid text-mention-solid-foreground",
-    chip === "slack" && "bg-muted text-foreground",
+    (chip === "other" || chip === "you" || chip === "slack") && "bg-mention-chip text-mention",
     chip === "thread" && "bg-link/10 text-link",
     chip === "selected" &&
-      "bg-mention-chip-selected text-mention-chip-selected-foreground ring-[1.5px] ring-mention-chip-ring",
+      "bg-mention-chip-selected text-mention ring-[1.5px] ring-mention-chip-ring",
   );
 
 /**

@@ -427,7 +427,7 @@ function SetupStep({
         className={cn(
           "flex size-4.5 shrink-0 items-center justify-center rounded-full",
           state === "todo" && "border border-border-strong text-xs text-muted-foreground",
-          state === "asking" && "bg-primary text-xs font-medium text-primary-foreground",
+          state === "asking" && "bg-count text-xs font-medium text-count-foreground",
         )}
       >
         {state === "done" ? (

@@ -21,7 +21,7 @@ type FollowedThreadsController = MainProcessView<FollowedThreadsViewEncoded>;
 
 /**
  * Home's Chats | Threads switch, at the top of Home's sidebar in either
- * view (`HomeSidebar`, which keeps it in one place in the tree). A clay
+ * view (`HomeSidebar`, which keeps it in one place in the tree). A grey
  * dot on Threads says a followed thread has replies the person has not
  * seen.
  */
@@ -51,7 +51,7 @@ export function HomeViewSwitch({
             <span
               aria-hidden="true"
               data-threads-dot=""
-              className="size-1.5 shrink-0 rounded-full bg-clay"
+              className="size-1.5 shrink-0 rounded-full bg-muted-foreground"
             />
             <span className="sr-only">, unread replies</span>
           </>
@@ -152,7 +152,7 @@ function EmptyThreads({
 }
 
 /**
- * One thread: an unread clay dot when it has replies the person has not
+ * One thread: an unread dot when it has replies the person has not
  * seen, where it is and when its latest reply came, who wrote its message
  * and the start of it, the latest reply, then the recent repliers and how
  * many replies it has.

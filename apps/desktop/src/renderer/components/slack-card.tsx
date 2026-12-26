@@ -89,7 +89,7 @@ const recoveryToneClass = {
   // The danger pill's tint: muted grey reads under 4.5:1 on it in light,
   // so the description takes the foreground colour.
   error: "border-destructive/20 bg-pill-danger",
-  warning: "bg-thread-tint",
+  warning: "bg-notice",
 } as const;
 
 /**
@@ -142,7 +142,7 @@ export function SlackRecoveryCard({
             tone === "error" ? "text-pill-danger-foreground" : "text-foreground",
           )}
         >
-          <StatusDot variant={tone === "error" ? "attention" : "working"} />
+          <StatusDot variant={tone === "error" ? "attention" : "notice"} />
           {title}
         </h3>
         <div

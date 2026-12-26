@@ -16,7 +16,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
  *
  * - {@link SlackDmHeaderMark}: small Slack mark beside a synced or per-DM
  *   stopped conversation's heading (interactive popover when the viewer can
- *   stop or resume sync, plain tooltip otherwise), plus an amber "EXT DM"
+ *   stop or resume sync, plain tooltip otherwise), plus an "EXT DM"
  *   pill for an external Slack Connect DM.
  * - {@link SlackDmHistoryLine}: padlock pill line between hairlines at the
  *   top of a synced DM's messages saying who brought it in, since/on when,
@@ -130,7 +130,7 @@ const headerMarkCopy = (mode: SlackDmHeaderMode, external: boolean) => {
 
 /**
  * Slack's small mark after a synced or per-DM-stopped conversation's heading,
- * plus the amber "EXT DM" pill for a Slack Connect external DM.
+ * plus the "EXT DM" pill for a Slack Connect external DM.
  */
 export function SlackDmHeaderMark({
   mode,

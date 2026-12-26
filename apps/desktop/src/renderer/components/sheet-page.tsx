@@ -517,7 +517,7 @@ function SheetHeader({
               {waiting === null ? null : (
                 <>
                   {line === "" ? null : " · "}
-                  <span className="text-mention">{waiting}</span>
+                  <span className="text-foreground">{waiting}</span>
                 </>
               )}
             </span>

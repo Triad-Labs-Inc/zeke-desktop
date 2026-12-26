@@ -29,7 +29,7 @@ function StudioDoneLine({
       onClick={() => setStudioThreadFold("done", mainId, !open)}
       className={cn(studioRowClass, "h-9 gap-2 px-[9px] text-detail")}
     >
-      <CheckIcon aria-hidden="true" className="size-3.5 shrink-0 text-working" />
+      <CheckIcon aria-hidden="true" className="size-3.5 shrink-0 text-connected" />
       <span className="min-w-0 flex-1 truncate">{count} done</span>
       <ChevronRightIcon
         aria-hidden="true"
