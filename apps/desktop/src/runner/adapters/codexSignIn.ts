@@ -3,6 +3,7 @@ import type { SignInBrowser } from "../HarnessAdapter.ts";
 import { isRecord, studioClientVersion } from "./adapterUtils.ts";
 import { parseCodexAccount } from "./codexAccount.ts";
 import {
+  isJsonRpcRequestTimeout,
   type JsonRpcNotification,
   type JsonRpcTransport,
   JsonRpcTransportError,
@@ -13,6 +14,7 @@ import {
   resolveSignInEnv,
   runSignIn,
   runSignOut,
+  signInTimedOut,
 } from "./providerSetupStep.ts";
 
 /**
@@ -123,7 +125,9 @@ export const signInToCodex = (
             });
           }
         } catch (error) {
-          reason = refusalReason(error);
+          reason = isJsonRpcRequestTimeout(error)
+            ? signInTimedOut(names.product)
+            : refusalReason(error);
           return null;
         }
       },

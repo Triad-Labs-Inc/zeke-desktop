@@ -1,7 +1,7 @@
 import type { CliUpdateOffer, ProviderSetupResult } from "@zeke/shared";
 import { isRecord, studioClientVersion } from "./adapterUtils.ts";
 import { antigravityColdStartGraceMillis } from "./antigravityProtocol.ts";
-import { JsonRpcTransportError } from "./jsonRpcTransport.ts";
+import { isJsonRpcRequestTimeout, JsonRpcTransportError } from "./jsonRpcTransport.ts";
 import { runJsonRpcProbe, sanitizeModelText } from "./modelDiscovery.ts";
 import {
   type ProviderSignInDeps,
@@ -9,6 +9,7 @@ import {
   setupCancelled as cancelled,
   setupDone as done,
   setupFailed as failed,
+  signInTimedOut,
   signInTimeoutMillis,
   withTimeLimit,
 } from "./providerSetupStep.ts";
@@ -95,22 +96,22 @@ export const signInToAntigravity = async (
       tracker: deps.tracker,
       signal: stop,
       run: async (transport) => {
-        // `stop` ends these requests too: a limit reckoned from the clock could come a moment before it.
-        const initResult = await transport.request(
-          "initialize",
-          {
-            protocolVersion: 1,
-            clientInfo: { name: "zeke-desktop", version: studioClientVersion },
-            clientCapabilities: {},
-          },
-          antigravityColdStartGraceMillis,
-        );
-        if (!offersGoogleSignIn(initResult)) {
-          reason =
-            "This Antigravity CLI can't sign in from Studio. Run `agy login` in Terminal instead.";
-          return null;
-        }
         try {
+          // `stop` ends these requests too: a limit reckoned from the clock could come a moment before it.
+          const initResult = await transport.request(
+            "initialize",
+            {
+              protocolVersion: 1,
+              clientInfo: { name: "zeke-desktop", version: studioClientVersion },
+              clientCapabilities: {},
+            },
+            antigravityColdStartGraceMillis,
+          );
+          if (!offersGoogleSignIn(initResult)) {
+            reason =
+              "This Antigravity CLI can't sign in from Studio. Run `agy login` in Terminal instead.";
+            return null;
+          }
           await transport.request(
             "authenticate",
             { methodId: googleSignInMethodId },
@@ -118,7 +119,9 @@ export const signInToAntigravity = async (
           );
           return true;
         } catch (error) {
-          if (error instanceof JsonRpcTransportError && !error.isTransportFailure) {
+          if (isJsonRpcRequestTimeout(error)) {
+            reason = signInTimedOut("Google");
+          } else if (error instanceof JsonRpcTransportError && !error.isTransportFailure) {
             reason = sanitizeModelText(error.message, 300);
           }
           return null;
@@ -134,9 +137,7 @@ export const signInToAntigravity = async (
       return failed(reason);
     }
     return failed(
-      isTimeUp
-        ? "Google sign-in timed out. Try again."
-        : "Google sign-in did not finish. Try again.",
+      isTimeUp ? signInTimedOut("Google") : "Google sign-in did not finish. Try again.",
     );
   }
   const after = await deps.probe(signal);

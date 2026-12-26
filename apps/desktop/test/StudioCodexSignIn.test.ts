@@ -193,7 +193,13 @@ describe("a Codex sign-in nobody finishes", () => {
         timeout: 20_000,
         passes: { there: askedForPage, millis: 20_000 },
       });
-      for (const { result } of [waiting, silent]) {
+      // Codex may take less time over one answer than a person over all of it.
+      const unanswered = await run("sign_in", "", {
+        statuses: ["signed_out"],
+        timeout: 300_000,
+        passes: { there: askedForPage, millis: 30_000 },
+      });
+      for (const { result } of [waiting, silent, unanswered]) {
         assert.strictEqual(result.message, "ChatGPT sign-in timed out. Try again.");
       }
     } finally {

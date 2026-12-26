@@ -75,6 +75,10 @@ export const withTimeLimit = async <T>(
   }
 };
 
+/** Its whole time is over, or the tool left a request unanswered for longer than it may. */
+export const signInTimedOut = (product: string): string =>
+  `${product} sign-in timed out. Try again.`;
+
 export interface SignInAttempt {
   readonly binaryPath: string;
   /** Ends the attempt: the person cancelled, or its time is up. */
@@ -116,7 +120,7 @@ export const runSignIn = async (
     return setupFailed(
       reason ??
         (isTimeUp
-          ? `${names.product} sign-in timed out. Try again.`
+          ? signInTimedOut(names.product)
           : `${names.product} sign-in did not finish. Try again.`),
     );
   }
