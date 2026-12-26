@@ -94,6 +94,8 @@ export interface AttachmentActions {
     attachmentIds: ReadonlyArray<string>,
     alsoInChannel: boolean,
     typed: WaitingText,
+    /** The kept draft the text was written as. */
+    draftId: string | null,
   ) => Promise<"queued" | "waiting" | "not-queued">;
   /**
    * What the box of `draft` typed for its send `clientMessageId` waiting

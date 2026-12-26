@@ -1321,13 +1321,15 @@ export interface ZekeApi
    * `retryUnsentMessage` sends that again. With `reply`, it is a reply in
    * the thread open in the panel (`channel.thread`), and nothing is queued
    * once that thread is no longer the one open (`not-on-screen`).
+   * `draftId` is the draft it was written as, which ends with it.
    */
   sendMessage(
     accountId: string,
     workspaceId: string,
     channelId: string,
     text: string,
-    reply?: SendReplyRequest,
+    reply: SendReplyRequest | undefined,
+    draftId: string | null,
   ): Promise<MessageSendAnswerEncoded>;
   /**
    * Opens the thread of `parentMessageId` (a message of `channel.messages`
@@ -1946,13 +1948,14 @@ export interface ZekeApi
    * reply box's "Also send to". `queued` clears the box as a text-only
    * send does; `waiting-for-files` keeps the text in the box, which takes
    * no other send, until the draft's `sendEnded` with this id says how it
-   * ended.
+   * ended. `draftId` as for `sendMessage`.
    */
   sendWithAttachments(
     draft: DraftPlace,
     text: string,
     attachmentIds: ReadonlyArray<string>,
     alsoInChannel: boolean,
+    draftId: string | null,
   ): Promise<AttachmentsSendAnswerEncoded>;
   /** Calls `listener` with every new view; returns a function that stops it. */
   onAttachmentsChanged(listener: (view: AttachmentsViewEncoded) => void): () => void;

@@ -343,7 +343,7 @@ export function AppShell() {
                   live={live}
                   updates={updates}
                   releaseNotes={releaseNotes}
-                  hasDrafts={messages.hasDrafts}
+                  drafts={messages.drafts}
                   onSeeWhatsNew={() => settings.open("updates", "release-notes")}
                   focusWhenGone={() =>
                     workspaceSidebar.current?.hidden === false

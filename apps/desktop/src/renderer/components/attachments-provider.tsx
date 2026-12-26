@@ -318,7 +318,7 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
       remove: (draft, id) => call(() => window.zeke.removeAttachment(draft, id)),
       retry: (draft, id) => call(() => window.zeke.retryAttachment(draft, id)),
       dismissNotice: (draft) => call(() => window.zeke.dismissAttachmentNotice(draft)),
-      send: async (draft, sentText, attachmentIds, alsoInChannel, typed) => {
+      send: async (draft, sentText, attachmentIds, alsoInChannel, typed, draftId) => {
         const key = draftKeyOf(draft);
         current.sendsOut.set(key, typed);
         try {
@@ -329,6 +329,7 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
               sentText,
               attachmentIds,
               alsoInChannel,
+              draftId,
             );
             return answer.view;
           });

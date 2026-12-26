@@ -58,7 +58,7 @@ import { UpdateDot } from "./update-dot.tsx";
  * once it is signed out, as in Settings), asking first about messages not
  * sent. With no account at all, an Accounts row takes Switch account's
  * place. While an update is ready, a row on top says so and restarts
- * (asking first about text not sent, as everywhere); while one is
+ * (asking first about what it would lose, as everywhere); while one is
  * available, the row opens Settings at Updates. Either way the button
  * carries the clay dot, and its tooltip, which describes it, says why.
  * While the account's notifications are paused, the button carries a
@@ -87,7 +87,7 @@ export function AccountMenu({
   notificationSettings: NotificationSettingsController;
 }) {
   const afterMenu = useAfterMenuClose();
-  const restarter = useRestartToUpdate(updates, messages.hasDrafts);
+  const restarter = useRestartToUpdate(updates, messages.drafts);
   const updateBadge = updateBadgeOf(updates.view);
   const updateTitle = updateTitleOf(updates.view);
   // A copy that does not update itself offers no check, as the Mac menu does not.
@@ -354,8 +354,8 @@ export function AccountMenu({
         </DropdownMenuContent>
       </DropdownMenu>
 
-      <AlertDialog open={restarter.asking} onOpenChange={restarter.setAsking}>
-        <RestartQuestion restart={restarter.restart} />
+      <AlertDialog open={restarter.losing !== null} onOpenChange={restarter.stopAsking}>
+        <RestartQuestion restarter={restarter} />
       </AlertDialog>
 
       {signOutConfirm.dialog}

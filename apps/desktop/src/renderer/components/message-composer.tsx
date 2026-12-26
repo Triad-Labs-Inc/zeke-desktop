@@ -11,6 +11,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import {
   activeFormats,
@@ -155,7 +156,7 @@ export interface ComposerEdit {
  *   the list, never from the box.
  * - At a cap of the queue, Send is off and a line says why.
  * - What was typed and not sent is kept per channel, and per thread apart
- *   from the channel, while the app runs (`MessagesController.draftOf`).
+ *   from the channel, as a draft (`WindowDrafts`).
  * - It tells the main process while the person types (`reportTyping`), and
  *   when the box empties or the message is sent, naming the thread for a
  *   thread's box; the main process decides how often the room hears it.
@@ -308,7 +309,7 @@ function ComposerBox({
   /** The box's files; `null` for an edit box, which has none. */
   files: ComposerFiles | null;
 }) {
-  const drafts: DraftStore = edit?.drafts ?? messages;
+  const drafts: DraftStore = edit?.drafts ?? messages.drafts;
   const draftKey = edit?.messageId ?? draftKeyOf(entry, channel, reply?.parentMessageId);
   const [state, setState] = useState(() => {
     if (edit !== undefined && drafts.draftOf(draftKey) === "") {
@@ -317,16 +318,41 @@ function ComposerBox({
     }
     return startComposer(drafts.draftOf(draftKey));
   });
-  // A text the main process did not queue was put back into this box's
-  // draft (`MessagesController.putBack`): the box shows the draft again,
-  // which holds it and what was typed here since. Never into an edit box.
-  const putBackCount = edit === undefined ? messages.putBackCountOf(draftKey) : 0;
-  const [seenPutBack, setSeenPutBack] = useState(putBackCount);
-  if (seenPutBack !== putBackCount) {
-    setSeenPutBack(putBackCount);
+  // The box's draft was replaced by something other than typing here: a text
+  // the main process did not queue was put back, or the draft changed on
+  // another device while nobody typed (`WindowDrafts`). The box shows the
+  // draft again. Never an edit box.
+  const windowDrafts = messages.drafts;
+  const replacedCount = useSyncExternalStore(windowDrafts.subscribe, () =>
+    edit === undefined ? windowDrafts.replacedCountOf(draftKey) : 0,
+  );
+  const [seenReplaced, setSeenReplaced] = useState(replacedCount);
+  if (seenReplaced !== replacedCount) {
+    setSeenReplaced(replacedCount);
     setState((current) => typeText(current, drafts.draftOf(draftKey)));
   }
   const textarea = useRef<HTMLTextAreaElement>(null);
+  const isSendBox = edit === undefined;
+  useEffect(
+    () => (isSendBox ? windowDrafts.open(draftKey) : undefined),
+    [isSendBox, windowDrafts, draftKey],
+  );
+  // Opened from the Drafts list, now or while it was already on screen.
+  useEffect(() => {
+    if (!isSendBox) {
+      return undefined;
+    }
+    const takeFocus = () => {
+      const element = textarea.current;
+      if (element !== null && windowDrafts.takeWantedFocus(draftKey)) {
+        element.focus();
+        element.setSelectionRange(element.value.length, element.value.length);
+        element.scrollTop = element.scrollHeight;
+      }
+    };
+    takeFocus();
+    return windowDrafts.subscribe(takeFocus);
+  }, [isSendBox, windowDrafts, draftKey]);
   const composing = useRef(false);
   const problemId = useId();
   const [picker] = useState(createTriggerMenuController);
@@ -337,6 +363,12 @@ function ComposerBox({
   const [box, setBox] = useState<HTMLDivElement | null>(null);
   // The broadcast a send waits on, while its warning shows.
   const [warning, setWarning] = useState<"channel" | "here" | null>(null);
+  // The question is about the words in the box: they stay as they are until it is answered.
+  const isAsking = warning !== null;
+  useEffect(
+    () => (isSendBox && isAsking ? windowDrafts.hold(draftKey) : undefined),
+    [isSendBox, isAsking, windowDrafts, draftKey],
+  );
   const choices = useComposerChoicesContext();
   const spellcheck = useComposerSpellcheck();
   // What the link box acts on while it is open.
@@ -583,7 +615,7 @@ function ComposerBox({
     setState((current) => handOver(current, sent));
     // No longer a draft from here on: switching away and back while the
     // call is out must not show it again. Put back below if not queued.
-    messages.setDraft(draftKey, "");
+    const draftId = windowDrafts.handOver(draftKey);
     reportTyping(false);
     // Send moves focus to its button, which turns off: the box takes it
     // back, so the person can write the next message.
@@ -593,7 +625,7 @@ function ComposerBox({
       // they are ready; the box shows the text read-only meanwhile.
       const fileCount = files.attachments.length;
       return files
-        .send(sentText, { text: sent, picked }, reply?.alsoInChannel ?? false)
+        .send(sentText, { text: sent, picked }, reply?.alsoInChannel ?? false, draftId)
         .then((taken) => {
           setState((current) => answered(current, taken));
           if (taken) {
@@ -612,6 +644,7 @@ function ComposerBox({
           channel.id,
           sentText,
           reply,
+          draftId,
         );
         outcome = answer.outcome;
         return answer.view;
@@ -620,13 +653,14 @@ function ComposerBox({
         const queued = outcome === "queued";
         setState((current) => answered(current, queued));
         if (queued) {
+          windowDrafts.sent(draftKey);
           reportMessageSent(channel, { inThread: reply !== undefined, fileCount: 0 });
           onQueued?.();
         } else {
           // Not queued: the text is this box's draft again, before
           // anything the person wrote there meanwhile, after switching
           // back. A box of the same draft on screen shows it (see above).
-          messages.putBack(draftKey, sent, picked);
+          windowDrafts.putBack(draftKey, sent, picked);
         }
       });
   };
@@ -844,6 +878,7 @@ function ComposerBox({
                   onCopy={chipControls.onCopy}
                   onCut={chipControls.onCut}
                   onFocus={composerTriggers.onFocus}
+                  onBlur={isSendBox ? () => windowDrafts.leave(draftKey) : undefined}
                   onCompositionStart={() => {
                     composing.current = true;
                   }}

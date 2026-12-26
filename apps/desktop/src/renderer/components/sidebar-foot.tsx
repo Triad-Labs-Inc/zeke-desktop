@@ -2,6 +2,7 @@ import type { LiveViewEncoded } from "@zeke/shared";
 import { liveOf } from "../lib/useLive.ts";
 import type { ReleaseNotesController } from "../lib/useReleaseNotes.ts";
 import type { UpdatesController } from "../lib/useUpdates.ts";
+import type { WindowDrafts } from "../lib/windowDrafts.ts";
 import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { UpdateReady } from "./update-ready.tsx";
@@ -20,7 +21,7 @@ export function SidebarFoot({
   live,
   updates,
   releaseNotes,
-  hasDrafts,
+  drafts,
   onSeeWhatsNew,
   focusWhenGone,
   className,
@@ -30,7 +31,7 @@ export function SidebarFoot({
   live: LiveViewEncoded | undefined;
   updates: UpdatesController;
   releaseNotes: ReleaseNotesController;
-  hasDrafts: () => boolean;
+  drafts: WindowDrafts;
   onSeeWhatsNew: () => void;
   /** What takes the focus when a card that had it goes (`UpdatedNotice`'s Dismiss). */
   focusWhenGone: () => HTMLElement | null;
@@ -45,7 +46,7 @@ export function SidebarFoot({
       )}
     >
       {reconnecting ? <ReconnectingLine /> : null}
-      <UpdateReady updates={updates} hasDrafts={hasDrafts} />
+      <UpdateReady updates={updates} drafts={drafts} />
       <UpdatedNotice
         releaseNotes={releaseNotes}
         updates={updates}

@@ -803,6 +803,8 @@ export function stubZeke(
   const search = fakeSearchApi(options);
   const pinsAndSaved = fakePinsAndSavedApi(options);
   const drafts = fakeDraftsApi(options);
+  /** The draft each send named. */
+  const sentDraftIds: Array<string | null> = [];
   const docs = fakeDocsApi(options);
   const boardCards = fakeBoardCardsApi(options);
   const spaces = fakeSpacesApi(options);
@@ -1266,7 +1268,8 @@ export function stubZeke(
     refreshMessages: () => respondMessages("refreshMessages"),
     loadOlderMessages: (accountId, workspaceId, channelId) =>
       respondMessages("loadOlderMessages", accountId, workspaceId, channelId),
-    sendMessage: (accountId, workspaceId, channelId, text, reply) => {
+    sendMessage: (accountId, workspaceId, channelId, text, reply, draftId) => {
+      sentDraftIds.push(draftId);
       return respondMessages(
         "sendMessage",
         ...withOptional([accountId, workspaceId, channelId, text], reply),
@@ -1576,7 +1579,8 @@ export function stubZeke(
       };
       return respondAttachments("clearAttachmentsSendEnded", draft, clientMessageId);
     },
-    sendWithAttachments: (draft, text, attachmentIds, alsoInChannel) => {
+    sendWithAttachments: (draft, text, attachmentIds, alsoInChannel, draftId) => {
+      sentDraftIds.push(draftId);
       return respondAttachments(
         "sendWithAttachments",
         draft,
@@ -1754,6 +1758,7 @@ export function stubZeke(
     openSearchResultCalls: search.openSearchResultCalls,
     stopOpeningSearch: search.stopOpening,
     drafts,
+    sentDraftIds,
     pinCalls: pinsAndSaved.pinCalls,
     savedCalls: pinsAndSaved.savedCalls,
     pushSavedItems: pinsAndSaved.pushSavedItems,

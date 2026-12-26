@@ -57,7 +57,12 @@ export interface ComposerFiles {
    * held. Answers whether the message was taken (queued, or waiting for its
    * files); when it was not, the typed text is the box's draft again.
    */
-  readonly send: (sentText: string, typed: TypedText, alsoInChannel: boolean) => Promise<boolean>;
+  readonly send: (
+    sentText: string,
+    typed: TypedText,
+    alsoInChannel: boolean,
+    draftId: string | null,
+  ) => Promise<boolean>;
   /**
    * A paste that carries files (a screenshot, files copied in the Finder)
    * adds them to the box and pastes no text, nothing while `sending`; a
@@ -116,12 +121,13 @@ export function useComposerFiles({
     const end = actions.endOf(place, endedId);
     if (endedQueued === true && end.kind !== "taken-before") {
       actions.takeSendEnded(place, endedId);
+      messages.drafts.sent(draftKey);
       onQueued?.();
     } else if (end.kind === "typed") {
       // Not queued (a file failed or was removed): the text is the box's
       // draft again, editable, with the files back in the tray.
       actions.takeSendEnded(place, endedId);
-      messages.putBack(draftKey, end.typed.text, end.typed.picked);
+      messages.drafts.putBack(draftKey, end.typed.text, end.typed.picked);
     }
   }, [endedId, endedQueued, actions, place, onQueued, messages, draftKey]);
 
@@ -142,18 +148,20 @@ export function useComposerFiles({
       }
     },
     dismissNotice: () => actions.dismissNotice(place),
-    send: async (sentText, typed, alsoInChannel) => {
+    send: async (sentText, typed, alsoInChannel, draftId) => {
       const outcome = await actions.send(
         place,
         sentText,
         attachments.map((attachment) => attachment.id),
         alsoInChannel,
         typed,
+        draftId,
       );
       if (outcome === "queued") {
+        messages.drafts.sent(draftKey);
         onQueued?.();
       } else if (outcome === "not-queued") {
-        messages.putBack(draftKey, typed.text, typed.picked);
+        messages.drafts.putBack(draftKey, typed.text, typed.picked);
       }
       return outcome !== "not-queued";
     },

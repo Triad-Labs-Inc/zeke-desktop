@@ -465,8 +465,9 @@ function ThreadBody({
     // What the person was typing stays their draft: shown, to copy.
     return (
       <ThreadDeletedRescue
+        key={thread.parentMessageId}
         unsent={thread.unsent}
-        draft={messages.draftOf(draftKeyOf(entry, channel, thread.parentMessageId)).trim()}
+        draft={messages.drafts.draftOf(draftKeyOf(entry, channel, thread.parentMessageId)).trim()}
         onDiscard={actions.deleteUnsent}
         onClose={onClose}
         focusAfterDeleted={focusAfterDeleted}

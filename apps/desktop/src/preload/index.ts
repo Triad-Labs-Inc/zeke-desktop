@@ -348,13 +348,14 @@ const api: ZekeApi = {
   refreshMessages: () => ipcRenderer.invoke(IpcChannel.refreshMessages),
   loadOlderMessages: (accountId, workspaceId, channelId) =>
     ipcRenderer.invoke(IpcChannel.loadOlderMessages, { accountId, workspaceId, channelId }),
-  sendMessage: (accountId, workspaceId, channelId, text, reply) =>
+  sendMessage: (accountId, workspaceId, channelId, text, reply, draftId) =>
     ipcRenderer.invoke(IpcChannel.sendMessage, {
       accountId,
       workspaceId,
       channelId,
       text,
       reply: reply ?? null,
+      draftId: draftId ?? null,
     }),
   openThread: (accountId, workspaceId, channelId, parentMessageId) =>
     ipcRenderer.invoke(IpcChannel.openThread, {
@@ -1062,12 +1063,13 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.dismissAttachmentNotice, { draft }),
   clearAttachmentsSendEnded: (draft, clientMessageId) =>
     ipcRenderer.invoke(IpcChannel.clearAttachmentsSendEnded, { draft, clientMessageId }),
-  sendWithAttachments: (draft, text, attachmentIds, alsoInChannel) =>
+  sendWithAttachments: (draft, text, attachmentIds, alsoInChannel, draftId) =>
     ipcRenderer.invoke(IpcChannel.sendWithAttachments, {
       draft,
       text,
       attachmentIds,
       alsoInChannel,
+      draftId,
     }),
   onAttachmentsChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, view: AttachmentsViewEncoded) => listener(view);
