@@ -46,6 +46,9 @@ export const fileRefusals = {
     refusal(`${name} holds more than one ${noun} can.`),
   notReadable: (name: string, noun: FileKindNoun) =>
     refusal(`${name} could not be opened. It may be damaged, or not ${fileKindNouns[noun]}.`),
+  onlyHidden: (name: string) => refusal(`${name} has only hidden sheets.`),
+  onlyInside: (name: string) =>
+    refusal(`${name} only holds another file. Open it in Word and save it again first.`),
   oldDates: (name: string) =>
     refusal(`${name} counts its dates from 1904, which sheets can't do yet.`),
   tooMany: (most: number) => refusal(`Only ${most} files can be added at once.`),
@@ -98,19 +101,37 @@ export const markdownLeftOut = (leftOut: {
     ...(leftOut.tables ? ["A table too large for a doc is shown as text."] : []),
   ]);
 
-export const excelLeftOut = (report: XlsxFidelityReport): string | null =>
-  sentences(
-    leftOutOf("Excel file", [
+/** A CSV file loses nothing: only what its numbers and dates mean may not be known. */
+export const csvKeptAsText = (count: number): string | null =>
+  count === 0
+    ? null
+    : count === 1
+      ? "1 number or date that can be read two ways is kept as text."
+      : `${count} numbers and dates that can be read two ways are kept as text.`;
+
+export const excelLeftOut = (
+  report: XlsxFidelityReport,
+  hidden: { readonly sheets: number; readonly keptResults: number },
+): string | null =>
+  sentences([
+    ...leftOutOf("Excel file", [
+      ...counted(hidden.sheets, "hidden sheet"),
+      ...counted(report.pictureCount, "picture"),
       ...counted(report.chartCount, "chart"),
       ...counted(report.commentCount + report.threadedCommentCount, "comment"),
       ...counted(report.pivotTableCount, "pivot table"),
       ...(report.conditionalFormattingCount > 0 ? ["conditional formatting"] : []),
       ...(report.dataValidationCount > 0 ? ["rules for what a cell takes"] : []),
       ...(report.mergedCellCount > 0 ? ["merged cells"] : []),
-      ...(report.externalLinkCount > 0 ? ["links to other files"] : []),
+      ...counted(report.hyperlinkCount, "link"),
+      ...(report.externalLinkCount > 0 ? ["values from other files"] : []),
       ...(report.outOfBoundsRowCount + report.outOfBoundsColCount > 0
         ? ["cells past the end of a sheet"]
         : []),
       ...(report.hasVbaMacros ? ["its macros"] : []),
     ]),
-  );
+    ...(hidden.keptResults === 0
+      ? []
+      : ["Formulas that used a hidden sheet are kept as their results."]),
+    ...(report.hasHiddenRowsOrColumns ? ["Its hidden rows and columns are shown."] : []),
+  ]);

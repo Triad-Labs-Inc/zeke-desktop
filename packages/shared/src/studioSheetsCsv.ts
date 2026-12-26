@@ -32,7 +32,7 @@ import {
 
 export interface ParseCsvOptions {
   /** What stands between two fields; a comma by default. */
-  readonly delimiter?: "," | ";" | "\t";
+  readonly delimiter?: "," | ";" | "\t" | "|";
   readonly maxRows?: number;
   readonly maxCols?: number;
   readonly maxCells?: number;
@@ -356,7 +356,12 @@ export const parseCsvText = (text: string, options?: ParseCsvOptions): ParsedCsv
  */
 export const csvToStudioSheetsWorkbook = (
   csvText: string,
-  options?: { readonly sheetName?: string; readonly parseOptions?: ParseCsvOptions },
+  options?: {
+    readonly sheetName?: string;
+    readonly parseOptions?: ParseCsvOptions;
+    /** A cell's input for its text, by a caller who knows more of the file; `null` for the usual one. */
+    readonly inputOf?: (text: string) => string | null;
+  },
 ): CsvImportResult => {
   const parsed = parseCsvText(csvText, options?.parseOptions);
   if (!parsed.ok) {
@@ -387,7 +392,10 @@ export const csvToStudioSheetsWorkbook = (
       const ref = formatA1Ref(r + 1, c + 1);
       let input = valueText;
       const trimmed = valueText.trim();
-      if (isFormulaLikeCsvText(valueText)) {
+      const known = options?.inputOf?.(valueText) ?? null;
+      if (known !== null) {
+        input = known;
+      } else if (isFormulaLikeCsvText(valueText)) {
         // Prefix with a leading apostrophe so IronCalc stores and renders the
         // exact literal text without executing untrusted CSV formula expressions
         // (including `=`, `+`, `-`, and `@` formula prefixes).

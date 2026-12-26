@@ -57,6 +57,14 @@ export interface ConvertedSpreadsheetWorkbook {
   readonly warnings: ReadonlyArray<string>;
   /** What an `.xlsx` holds beside its cells; `null` for a `.csv`. */
   readonly fidelity: XlsxFidelityReport | null;
+  /** The sheets the file hides, which `workbook` has like the others, by their `sheetId`. */
+  readonly hiddenSheetIds: ReadonlyArray<string>;
+}
+
+/** How a caller who looked at a whole CSV file has it read. */
+export interface CsvReading {
+  readonly delimiter: NonNullable<ParseCsvOptions["delimiter"]>;
+  readonly inputOf: (value: string) => string | null;
 }
 
 /** Why a file could not be converted, for a caller with words of its own. */
@@ -247,19 +255,21 @@ export const prepareSpreadsheetImport = (args: {
 export const convertSpreadsheetToWorkbook = (args: {
   readonly prepared: Pick<PreparedSpreadsheetImport, "format" | "bytes"> & {
     readonly sourceFile: Pick<StudioLibraryFile, "displayName" | "relativePath">;
-    readonly csvDelimiter?: ParseCsvOptions["delimiter"];
+    readonly csv?: CsvReading;
   };
   readonly sheetsEngine: StudioSheetsEngineService;
 }): Effect.Effect<ConvertSpreadsheetAnswer> =>
   Effect.gen(function* () {
-    const { sourceFile, format, bytes, csvDelimiter } = args.prepared;
+    const { sourceFile, format, bytes, csv } = args.prepared;
     const title = stripSpreadsheetExtension(sourceFile.displayName || sourceFile.relativePath);
 
     if (format === "csv") {
       const text = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
       const imported = csvToStudioSheetsWorkbook(text, {
         sheetName: sanitizeCsvSheetName(title),
-        ...(csvDelimiter === undefined ? {} : { parseOptions: { delimiter: csvDelimiter } }),
+        ...(csv === undefined
+          ? {}
+          : { parseOptions: { delimiter: csv.delimiter }, inputOf: csv.inputOf }),
       });
       if (!imported.ok) {
         return {
@@ -293,6 +303,7 @@ export const convertSpreadsheetToWorkbook = (args: {
           workbook: evaluated.workbook,
           warnings: imported.warnings,
           fidelity: null,
+          hiddenSheetIds: [],
         },
       };
     }
@@ -374,6 +385,7 @@ export const convertSpreadsheetToWorkbook = (args: {
         workbook: evaluated.workbook,
         warnings,
         fidelity: inspected.report,
+        hiddenSheetIds: imported.result.hiddenSheetIds,
       },
     };
   });

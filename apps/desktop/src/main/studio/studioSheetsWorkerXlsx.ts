@@ -572,6 +572,9 @@ export const handleImportXlsxRequest = (
       op: "import_xlsx",
       workbook,
       warnings,
+      hiddenSheetIds: sheets
+        .filter((_sheet, index) => props[index]!.state.toLowerCase() !== "visible")
+        .map((sheet) => sheet.sheetId),
     };
   } catch (err) {
     return {

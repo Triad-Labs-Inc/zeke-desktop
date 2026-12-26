@@ -3,18 +3,25 @@ import { docToYjsUpdate, docWithoutImages, plainTextToDoc } from "@zeke/doc-form
 import { markdownToDoc, maxMarkdownFileChars } from "@zeke/doc-format/markdown";
 import { workbookToYjsUpdate } from "@zeke/doc-format/workbookEditing";
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
-import { Effect } from "effect";
+import { Effect, Result } from "effect";
 import { isOfficeLimit, OfficeParseError } from "../../office/ooxmlZip.ts";
 import { type DocxLeftOut, DocxNotRead, readDocx } from "../docFiles/readDocx.ts";
 import type { WorkbookCalc } from "../docs/WorkbookCalc.ts";
 import {
+  csvKeptAsText,
   excelLeftOut,
   type FileRefusal,
   fileRefusals,
   markdownLeftOut,
   wordLeftOut,
 } from "./addedFileWords.ts";
+import {
+  keepingLostResults,
+  type WithoutHiddenSheets,
+  withoutHiddenSheets,
+} from "./hiddenSheets.ts";
 import type { AddedFileFormat } from "./readAddedFile.ts";
+import { readCsv } from "./readCsv.ts";
 
 /**
  * A file's bytes as one of Zeke's own documents, all on this computer:
@@ -120,20 +127,6 @@ const convertWord = async (name: string, bytes: Uint8Array): Promise<Conversion>
   }
 };
 
-/**
- * What a CSV file has between its fields: Excel writes a semicolon where a
- * comma is the decimal sign. The most common in its first line, outside
- * quotes: a tab before a semicolon, as text rarely has one; a comma when none is.
- */
-const csvDelimiterOf = (text: string): "," | ";" | "\t" => {
-  const [line = ""] = text.replace(/"[^"]*"/g, "").split(/\r|\n/, 1);
-  const count = (sign: string) => line.split(sign).length;
-  return (["\t", ";"] as const).reduce<"," | ";" | "\t">(
-    (most, sign) => (count(sign) > count(most) ? sign : most),
-    ",",
-  );
-};
-
 const convertSheet = (
   calc: WorkbookCalc["Service"],
   name: string,
@@ -141,16 +134,15 @@ const convertSheet = (
   bytes: Uint8Array,
 ): Effect.Effect<Conversion> =>
   Effect.gen(function* () {
-    const isCsv = format === "csv";
-    const text = isCsv ? textOfFile(bytes) : null;
-    if (isCsv && text === null) return refused(fileRefusals.notReadable(name, "text"));
-    if (isCsv && text?.trim() === "") return refused(fileRefusals.empty(name));
-    const answer = yield* calc.importSpreadsheet({
-      name,
-      format: isCsv ? "csv" : "xlsx",
-      bytes: text === null ? bytes : new TextEncoder().encode(text),
-      ...(text === null ? {} : { csvDelimiter: csvDelimiterOf(text) }),
-    });
+    const text = format === "csv" ? textOfFile(bytes) : null;
+    if (format === "csv" && text === null) return refused(fileRefusals.notReadable(name, "text"));
+    if (text?.trim() === "") return refused(fileRefusals.empty(name));
+    const csv = text === null ? null : readCsv(text);
+    const answer = yield* calc.importSpreadsheet(
+      csv === null
+        ? { name, format: "xlsx", bytes }
+        : { name, format: "csv", bytes: new TextEncoder().encode(csv.text), csv },
+    );
     if (!answer.ok) {
       switch (answer.reason) {
         case "too-large":
@@ -158,19 +150,32 @@ const convertSheet = (
         case "old-dates":
           return refused(fileRefusals.oldDates(name));
         case "unreadable":
-          return refused(fileRefusals.notReadable(name, isCsv ? "text" : "excel"));
+          return refused(fileRefusals.notReadable(name, csv === null ? "excel" : "text"));
         case "engine":
           return refused(fileRefusals.notRead(name));
       }
     }
-    const { workbook, fidelity } = answer.data;
+    const { workbook, fidelity, hiddenSheetIds } = answer.data;
+    const hidden = new Set(hiddenSheetIds);
+    if (hidden.size === workbook.sheets.length) return refused(fileRefusals.onlyHidden(name));
+    let shown: WithoutHiddenSheets = { workbook, keptResults: 0 };
+    if (hidden.size > 0) {
+      shown = withoutHiddenSheets(workbook, hidden);
+      const calculated = yield* calc.evaluate(shown.workbook).pipe(Effect.result);
+      // Nothing is shared that may show what the file hides as an error, or not at all.
+      if (Result.isFailure(calculated)) return refused(fileRefusals.notRead(name));
+      shown = keepingLostResults(shown, workbook, calculated.success);
+    }
     return yield* Effect.sync(() =>
       fitting(name, {
         kind: "sheets",
         title: null,
-        update: workbookToYjsUpdate(workbook),
+        update: workbookToYjsUpdate(shown.workbook),
         pictured: null,
-        leftOut: () => (fidelity === null ? null : excelLeftOut(fidelity)),
+        leftOut: () =>
+          fidelity === null
+            ? csvKeptAsText(csv?.keptAsText() ?? 0)
+            : excelLeftOut(fidelity, { sheets: hidden.size, keptResults: shown.keptResults }),
       }),
     );
   }).pipe(

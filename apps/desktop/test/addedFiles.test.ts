@@ -75,43 +75,68 @@ const textsOf = (update: Uint8Array) =>
     node.textContent,
   ]);
 
+type Cells = Readonly<Record<string, { readonly input: string }>>;
+
 /**
- * An Excel file as the sheets engine writes one: a number, a formula on it
- * and a word, with `sheet` after its cells and `workbook` before its views.
+ * An Excel file as the sheets engine writes one, its sheets' cells by name:
+ * `edit` changes the XML of a part, and `extra` are parts of its own.
  */
-const excelFile = async (workbook = "", sheet = "") => {
+const excelWith = async (
+  sheets: Readonly<Record<string, Cells>>,
+  edit: (part: string, xml: string) => string = (_part, xml) => xml,
+  extra: ReadonlyArray<readonly [string, Uint8Array]> = [],
+  namedRanges: ReadonlyArray<{ readonly name: string; readonly formula: string }> = [],
+) => {
   const made = await Effect.runPromise(
     Effect.gen(function* () {
       return yield* (yield* WorkbookCalc).exportXlsx("Budget", {
         schemaVersion: studioSheetsSchemaVersion,
-        sheets: [
-          {
-            sheetId: "sheet-1",
-            name: "Budget",
-            index: 0,
-            cells: { A1: { input: "20" }, B1: { input: "=A1*2" }, C1: { input: "Rent" } },
-          },
-        ],
+        sheets: Object.entries(sheets).map(([name, cells], index) => ({
+          sheetId: `sheet-${index + 1}`,
+          name,
+          index,
+          cells,
+        })),
+        namedRanges,
         charts: [],
       });
     }).pipe(Effect.provide(WorkbookCalc.layer())),
   );
   const zip = openSafeZip(made.bytes);
-  return zipOf(
-    await Promise.all(
-      [...zip.entries.keys()].map(async (name) => {
-        const text = await zip.readEntryText(name);
-        const changed =
-          name === "xl/workbook.xml"
-            ? text.replace("<bookViews>", `${workbook}<bookViews>`)
-            : name === "xl/worksheets/sheet1.xml"
-              ? text.replace("</sheetData>", `</sheetData>${sheet}`)
-              : text;
-        return [name, new TextEncoder().encode(changed)] as const;
-      }),
-    ),
-  );
+  return zipOf([
+    ...(await Promise.all(
+      [...zip.entries.keys()].map(
+        async (name) =>
+          [name, new TextEncoder().encode(edit(name, await zip.readEntryText(name)))] as const,
+      ),
+    )),
+    ...extra,
+  ]);
 };
+
+/** A number, a formula on it and a word, with `sheet` after its cells and `workbook` before its views. */
+const excelFile = (workbook = "", sheet = "") =>
+  excelWith(
+    { Budget: { A1: { input: "20" }, B1: { input: "=A1*2" }, C1: { input: "Rent" } } },
+    (part, xml) =>
+      part === "xl/workbook.xml"
+        ? xml.replace("<bookViews>", `${workbook}<bookViews>`)
+        : part === "xl/worksheets/sheet1.xml"
+          ? xml.replace("</sheetData>", `</sheetData>${sheet}`)
+          : xml,
+  );
+
+/** Hides sheets of a workbook's XML, each in its own way. */
+const hiding = (states: Readonly<Record<string, string>>) => (part: string, xml: string) =>
+  part !== "xl/workbook.xml"
+    ? xml
+    : xml.replace(
+        /<sheet ([^>]*?)(?: state="[^"]*")?([^>]*?)\/>/g,
+        (tag, before: string, after: string) => {
+          const hidden = Object.entries(states).find(([name]) => tag.includes(`name="${name}"`));
+          return hidden === undefined ? tag : `<sheet ${before}${after} state="${hidden[1]}"/>`;
+        },
+      );
 
 const alias = (name: string) => `${name} is an alias. Add the original file instead.`;
 
@@ -197,7 +222,7 @@ describe("a file made into a document", () => {
       "Rol; puesto",
       "Coste",
       "Diseño",
-      "1,5",
+      "1.5",
     ]);
   });
 
@@ -214,6 +239,115 @@ describe("a file made into a document", () => {
     expect(sheet!.cells["C1"]?.input).toBe("Rent");
     expect(leftOut(0)).toBe(
       "Some things in the Excel file could not be brought in: conditional formatting and merged cells.",
+    );
+  });
+});
+
+const inputsOf = (update: Uint8Array) =>
+  workbookFromYjsUpdate(update).sheets.map((sheet) => ({
+    name: sheet.name,
+    inputs: Object.fromEntries(Object.entries(sheet.cells).map(([at, cell]) => [at, cell.input])),
+  }));
+
+const encode = (text: string) => new TextEncoder().encode(text);
+
+describe("what a sheet must not show, or say wrongly", () => {
+  it("leaves hidden sheets out, and keeps what formulas made of them", async () => {
+    const file = await excelWith(
+      {
+        Summary: {
+          A1: { input: "=Salaries!A1+1" },
+          A2: { input: "='Old pay'!A1&\"!\"" },
+          A3: { input: "=Total*2" },
+          A4: { input: "=A1*2" },
+          A5: { input: "=INDIRECT(B5)" },
+          B5: { input: "Salaries!A1" },
+        },
+        Salaries: { A1: { input: "4000" }, A2: { input: "secret name" } },
+        "Old pay": { A1: { input: "word" } },
+      },
+      hiding({ Salaries: "hidden", "Old pay": "veryHidden" }),
+      [],
+      [{ name: "Total", formula: "Salaries!$A$1" }],
+    );
+    const { update, leftOut } = await converted(fileWith("pay.xlsx", file));
+    const sheets = inputsOf(update);
+    expect(sheets.map(({ name }) => name)).toEqual(["Summary"]);
+    expect(sheets[0]?.inputs).toMatchObject({
+      A1: "4001",
+      A2: "'word!",
+      A3: "8000",
+      A4: "=A1*2",
+      A5: "4000",
+    });
+    expect(workbookFromYjsUpdate(update).namedRanges ?? []).toEqual([]);
+    expect(Buffer.from(update).includes("secret name")).toBe(false);
+    expect(leftOut(0)).toBe(
+      "Some things in the Excel file could not be brought in: 2 hidden sheets. Formulas that used a hidden sheet are kept as their results.",
+    );
+    const only = await excelWith(
+      { Salaries: { A1: { input: "1" } } },
+      hiding({ Salaries: "hidden" }),
+    );
+    expect(await added(fileWith("only.xlsx", only))).toBe("only.xlsx has only hidden sheets.");
+  });
+
+  it("counts pictures and links, and says hidden rows are shown", async () => {
+    const relationships = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    const file = await excelWith(
+      { Budget: { A1: { input: "20" } } },
+      (part, xml) =>
+        part === "xl/worksheets/sheet1.xml"
+          ? xml
+              .replace("<row ", '<row hidden="1" ')
+              .replace(
+                "</worksheet>",
+                `<hyperlinks><hyperlink ref="A1" location="Budget!A1"/></hyperlinks><drawing xmlns:r="${relationships}" r:id="rId9"/></worksheet>`,
+              )
+          : xml,
+      [
+        [
+          "xl/drawings/drawing1.xml",
+          encode(
+            '<xdr:wsDr xmlns:xdr="urn:x"><xdr:twoCellAnchor><xdr:pic/></xdr:twoCellAnchor><xdr:oneCellAnchor><xdr:pic/></xdr:oneCellAnchor></xdr:wsDr>',
+          ),
+        ],
+        [
+          "xl/worksheets/_rels/sheet1.xml.rels",
+          encode(
+            `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId9" Type="${relationships}/drawing" Target="../drawings/drawing1.xml"/></Relationships>`,
+          ),
+        ],
+      ],
+    );
+    expect((await converted(fileWith("a.xlsx", file))).leftOut(0)).toBe(
+      "Some things in the Excel file could not be brought in: 2 pictures and 1 link. Its hidden rows and columns are shown.",
+    );
+  });
+
+  it("reads a European CSV as its author wrote it, and says what it could not settle", async () => {
+    const { update, leftOut } = await converted(
+      fileWith(
+        "ventas.csv",
+        "sep=;\nRef;Precio;Fecha\n007;1.234,56;02/03/2024\n1234567890123456789;1,234;25/12/2024\n",
+      ),
+    );
+    expect(inputsOf(update)[0]?.inputs).toEqual({
+      A1: "Ref",
+      B1: "Precio",
+      C1: "Fecha",
+      A2: "'007",
+      B2: "1234.56",
+      C2: "2024-03-02",
+      A3: "'1234567890123456789",
+      B3: "1.234",
+      C3: "2024-12-25",
+    });
+    expect(leftOut(0)).toBeNull();
+    const unclear = await converted(fileWith("a.csv", "a;b\n1.234;02/03/2024\n"));
+    expect(inputsOf(unclear.update)[0]?.inputs).toMatchObject({ A2: "'1.234", B2: "'02/03/2024" });
+    expect(unclear.leftOut(0)).toBe(
+      "2 numbers and dates that can be read two ways are kept as text.",
     );
   });
 });

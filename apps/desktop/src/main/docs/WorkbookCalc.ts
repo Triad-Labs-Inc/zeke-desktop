@@ -4,7 +4,6 @@ import {
   type StudioSheetsWorkbook,
   validateStudioSheetsWorkbook,
 } from "@zeke/shared/studioSheets";
-import type { ParseCsvOptions } from "@zeke/shared";
 import { Context, Effect, Layer } from "effect";
 import { type WorkbookCalcAnswer, workbookNotCalculated } from "../../workbookIpc.ts";
 import {
@@ -14,6 +13,7 @@ import {
 } from "../studio/studioSheetsEngine.ts";
 import {
   convertSpreadsheetToWorkbook,
+  type CsvReading,
   type SpreadsheetSourceFormat,
 } from "../studio/studioSheetsImport.ts";
 
@@ -62,7 +62,7 @@ export class WorkbookCalc extends Context.Service<
       readonly name: string;
       readonly format: SpreadsheetSourceFormat;
       readonly bytes: Uint8Array;
-      readonly csvDelimiter?: ParseCsvOptions["delimiter"];
+      readonly csv?: CsvReading;
     }): ReturnType<typeof convertSpreadsheetToWorkbook>;
   }
 >()("@zeke/desktop/WorkbookCalc") {
