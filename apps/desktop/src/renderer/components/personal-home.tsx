@@ -11,6 +11,7 @@ import {
   sharedWithOf,
   sharedWithWords,
 } from "../lib/docsSidebar.ts";
+import { filesNotAdded, filesOfTab, filesOnTheWayHome } from "../lib/addedFiles.ts";
 import {
   docKindOf,
   docsListViewOf,
@@ -21,6 +22,7 @@ import {
 } from "../lib/spaces.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
+import { FilesNotAdded } from "./added-files.tsx";
 import { DocsNoticeWhileFolded } from "./docs-sidebar-toggle.tsx";
 import { SharedWithButton } from "./doc-share-menu.tsx";
 import {
@@ -68,7 +70,9 @@ export function PersonalHome({
   const { personal } = docsTree(docs.lists);
   // An older server keeps no order: its folders then show in the sidebar only.
   const arranged = isArranged(personal) && personal.length > 0;
-  const tabs = personalTabs(personalDocs);
+  const { added } = docs;
+  const onTheWay = filesOnTheWayHome(added.files, personalTop);
+  const tabs = personalTabs(personalDocs, onTheWay);
   const filters = useHomeFilters<PersonalTab>("all", tabs, arranged);
   // The doc whose Share menu is open stays in Shared by you until it closes.
   const [sharing, setSharing] = useState<string | null>(null);
@@ -122,7 +126,8 @@ export function PersonalHome({
         error={failed ? (docs.workspace?.error ?? "Zeke could not load your docs.") : null}
         onTryAgain={docs.reload}
       />
-      {personalDocs.length > 0 || arranged ? (
+      <FilesNotAdded files={filesNotAdded(added.files, personalTop)} added={added} />
+      {personalDocs.length > 0 || arranged || onTheWay.length > 0 ? (
         <>
           <HomeToolbar
             tabs={tabs}
@@ -134,6 +139,10 @@ export function PersonalHome({
           <HomeRows
             items={rows.items}
             place={rows.whole ? personalTop : null}
+            added={{
+              files: added.files,
+              onTheWay: filters.query.trim() === "" ? filesOfTab(onTheWay, filters.tab) : [],
+            }}
             menus={menus}
             column={column}
             unsentDocIds={docs.workspace?.unsentDocIds ?? []}

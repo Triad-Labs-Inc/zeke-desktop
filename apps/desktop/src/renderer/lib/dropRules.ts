@@ -30,10 +30,21 @@ import {
  *   doc before or after ({@link DropVerdict}).
  * - A folder moves among the items at the top of its own home.
  * - A Space moves in the person's own list, below Personal.
+ * - Files of the computer go wherever a new document can, offline too: the
+ *   document is made once the server is back, on another try.
  */
 
 /** What is being moved. */
 export type Dragged = PlacedRef | { readonly kind: "space"; readonly id: string };
+
+/** Files of the computer over the window: how many, `0` when the system does not say. */
+export interface HeldFiles {
+  readonly kind: "files";
+  readonly count: number;
+}
+
+/** What is over a place, from this window or from outside it. */
+export type Held = Dragged | HeldFiles;
 
 /** Where it would land. */
 export type DropSpot =
@@ -110,8 +121,13 @@ export function canDrag({ lists, blocked }: DropContext, dragged: Dragged): bool
   return doc?.position !== undefined && (doc.isOwner || canArrange(lists, place));
 }
 
-export function dropOn(context: DropContext, dragged: Dragged, spot: DropSpot): DropVerdict {
+export function dropOn(context: DropContext, dragged: Held, spot: DropSpot): DropVerdict {
   const { lists, blocked } = context;
+  if (dragged.kind === "files") {
+    if (spot.kind === "after-space") return { kind: "stays" };
+    const whyNot = whyNotInto(lists, spot.place);
+    return whyNot === null ? { kind: "goes" } : refused(whyNot);
+  }
   if (blocked !== null) return refused(blocked);
   if (dragged.kind === "space") {
     if (spot.kind !== "after-space") return { kind: "stays" };
@@ -197,9 +213,9 @@ export interface DropRow {
   readonly folder?: DropRow;
 }
 
-/** Whether the row takes `dragged` in: a folder takes docs. */
-export const takesIn = (row: DropRow, dragged: Dragged) =>
-  row.item.kind === "folder" && dragged.kind === "doc";
+/** Whether the row takes `dragged` in: a folder takes docs, and files that become one. */
+export const takesIn = (row: DropRow, dragged: Held) =>
+  row.item.kind === "folder" && (dragged.kind === "doc" || dragged.kind === "files");
 
 /** Where a drop on `zone` of the row lands. */
 export function spotOnRow(row: DropRow, zone: Exclude<RowZone, "below">): DropSpot {
@@ -226,7 +242,7 @@ export const spotBelow = (row: DropRow): DropSpot => ({
  */
 export function landingOnRow(
   row: DropRow,
-  dragged: Dragged,
+  dragged: Held,
   ratio: number,
 ): { readonly spot: DropSpot; readonly zone: RowZone } | null {
   if (dragged.kind === "space") return null;

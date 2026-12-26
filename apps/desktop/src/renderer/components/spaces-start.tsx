@@ -14,6 +14,7 @@ import { startStudioThread } from "../lib/studioThreadStart.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import { useNow } from "../lib/useNow.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
+import { BringFiles, ChooseFiles } from "./added-files.tsx";
 import { KindIcon, KindTile } from "./doc-kind-mark.tsx";
 import { recentDocsOf } from "./docs-sidebar-top-rows.tsx";
 import { DocsNoticeWhileFolded, DocsSidebarToggleBar } from "./docs-sidebar-toggle.tsx";
@@ -26,8 +27,8 @@ const recentsShown = 4;
 /**
  * Spaces with nothing open (board 9): a line that starts an agent in
  * Studio, the four kinds of document, each made in Personal, and those
- * opened last on this computer. Someone with no documents at all is
- * welcomed instead (board 10).
+ * opened last on this computer, and files of the computer brought in.
+ * Someone with no documents at all is welcomed instead (board 10).
  */
 export function SpacesStart({
   entry,
@@ -49,6 +50,12 @@ export function SpacesStart({
     () => readQuickSwitcherRecents(entry.accountId, entry.workspace.id).docIds,
   );
   const recents = recentDocsOf(listed, recentIds).slice(0, recentsShown);
+  // To where they show up, as a drop on this page does.
+  const chooseFiles = async () => {
+    if (await docs.added.choose({ kind: "personal", folderId: null })) {
+      docs.showSpaces({ kind: "personal" });
+    }
+  };
   return (
     <main
       aria-label="Start in Spaces"
@@ -89,8 +96,18 @@ export function SpacesStart({
             </div>
             <DocsNoticeWhileFolded notice={docs.notice} />
           </div>
-          {recents.length === 0 ? null : (
-            <RecentDocs recents={recents} docs={docs} viewerId={entry.accountId} />
+          {firstTime ? (
+            <BringFiles onChoose={() => void chooseFiles()} />
+          ) : (
+            <>
+              {recents.length === 0 ? null : (
+                <RecentDocs recents={recents} docs={docs} viewerId={entry.accountId} />
+              )}
+              <p className="text-detail text-muted-foreground">
+                Have a file already? Drop it anywhere on this page, or{" "}
+                <ChooseFiles onChoose={() => void chooseFiles()}>choose one</ChooseFiles>.
+              </p>
+            </>
           )}
         </div>
       </div>

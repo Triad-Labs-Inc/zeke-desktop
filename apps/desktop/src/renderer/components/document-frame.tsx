@@ -7,6 +7,7 @@ import type { DocsController } from "../lib/useDocs.ts";
 import { type DocSessionStore, useDocSession, useDocSessionValue } from "../lib/useDocSession.ts";
 import type { SpaceSummaryEncoded } from "../lib/useSpaces.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
+import { AddedFileNote } from "./added-files.tsx";
 import { DocBanners, DocGone } from "./doc-banners.tsx";
 
 /**
@@ -72,13 +73,16 @@ export function useDocumentFrame(
     space: docs.spaces.summaryOf(spaceId),
     backToSpace: spaceId === null ? null : () => docs.showSpaces({ kind: "space", spaceId }),
     banners: (
-      <DocBanners
-        store={store}
-        docKind={kind}
-        offline={options.offlineBanner === true}
-        onSaveCopy={() => docs.saveUnsentCopy(docId, title)}
-        onDiscard={() => docs.discardUnsent(docId)}
-      />
+      <>
+        <AddedFileNote entry={entry} docId={docId} kind={kind} />
+        <DocBanners
+          store={store}
+          docKind={kind}
+          offline={options.offlineBanner === true}
+          onSaveCopy={() => docs.saveUnsentCopy(docId, title)}
+          onDiscard={() => docs.discardUnsent(docId)}
+        />
+      </>
     ),
   };
 }

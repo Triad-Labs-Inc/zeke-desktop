@@ -5,6 +5,7 @@ import type { DocEncoded, DocsAnswer } from "../../docsIpc.ts";
 import type { DocPlace, PlacedRef, PlaceLists } from "./arrangedPlaces.ts";
 import type { Dragged, DropSpot } from "./dropRules.ts";
 import { savedCopyNotices } from "./savedCopyNotices.ts";
+import { type AddedFilesController, useAddedFiles } from "./useAddedFiles.ts";
 import { useArranging } from "./useArranging.ts";
 import { useMainProcessView } from "./useMainProcessView.ts";
 import { type SpacesController, type SpacesPage, useSpaces } from "./useSpaces.ts";
@@ -131,6 +132,8 @@ export interface DocsController {
     after?: PlacedRef | null,
     options?: { readonly atOnce?: boolean },
   ) => Promise<ActionError>;
+  /** Files of the computer on their way in, and those not added (`useAddedFiles`). */
+  readonly added: AddedFilesController;
   /** Shows `sentence` as the sidebar's `notice` until the next action, or clears it. */
   readonly showNotice: (sentence: string | null) => void;
   readonly deleteDoc: (docId: string, options?: DocsActionOptions) => Promise<ActionError>;
@@ -350,6 +353,7 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
     return created.ok ? null : created.error;
   };
   const openDocId = key === null ? null : (state.open[key] ?? null);
+  const added = useAddedFiles(entry, openDocId);
   const { fromBoard } = state;
   const cameFrom =
     state.key === key && fromBoard !== null && fromBoard.docId === openDocId
@@ -466,6 +470,7 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
         options,
       ),
     lists,
+    added,
     arrange,
     moveDocHome: (docId, to, after = null, { atOnce = false } = {}) =>
       moveHome(docId, to, after, { atOnce }),

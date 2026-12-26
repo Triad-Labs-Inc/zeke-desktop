@@ -2,6 +2,7 @@ import type { WorkspaceRole } from "@zeke/shared";
 import { EllipsisIcon, FolderIcon, FolderOpenIcon, UsersIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import type { CreatableDocKind } from "../../desktopDocKinds.ts";
+import type { AddedFile } from "../../addedFilesIpc.ts";
 import type { DocEncoded } from "../../docsIpc.ts";
 import { type AnyFolder, type DocPlace, foldersOf, placeOfDoc } from "../lib/arrangedPlaces.ts";
 import { canArrange, type DropRow, spotBelow } from "../lib/dropRules.ts";
@@ -385,6 +386,25 @@ export function DocRow({
         ) : null}
       </button>
       {menu}
+    </li>
+  );
+}
+
+/** A file being made into a document, in its place from the moment it was dropped (board 13). */
+export function AddedFileRow({ file, indent }: { file: AddedFile; indent: RowIndent }) {
+  return (
+    <li
+      aria-busy="true"
+      // `ph-no-capture`: a file's name never reaches session replay.
+      className={cn("ph-no-capture", docRowClass, rowIndentClass[indent], "hover:bg-transparent!")}
+    >
+      <KindIcon
+        kind={file.kind}
+        strokeWidth={1.9}
+        className={cn("size-[15px]", file.kind === "doc" && "stroke-current")}
+      />
+      <span className="min-w-0 flex-1 truncate">{docTitleOf(file.title)}</span>
+      <span className="sr-only">, adding</span>
     </li>
   );
 }

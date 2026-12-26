@@ -1,4 +1,5 @@
 import { type DocPlace, sameHome } from "./arrangedPlaces.ts";
+import type { SpaceHomeEncoded } from "./useSpaces.ts";
 import type { AccountWorkspace } from "./workspaces.ts";
 
 /** Whether anyone but the person can open a doc before or after a move, or why that cannot be said. */
@@ -8,6 +9,38 @@ export type AcrossAnswer =
   | { readonly kind: "failed"; readonly error: string };
 
 export const notChecked = "Zeke could not check who can open this, so nothing moved. Try again.";
+
+/**
+ * How many people are in a Space whose home is what the server has now, as
+ * its page counts them, never fewer than it lists; `null` for any other.
+ */
+const membersOfHome = (home: SpaceHomeEncoded | undefined): number | null =>
+  home?.status === "loaded" &&
+  home.error === null &&
+  !home.gone &&
+  !home.fromCache &&
+  !home.reloading &&
+  home.details !== null
+    ? Math.max(home.details.memberCount, home.details.members.length)
+    : null;
+
+/** How many people are in the Space, read from the server now; `null` when that cannot be said. */
+export async function membersNow(
+  accountId: string,
+  workspaceId: string,
+  spaceId: string,
+): Promise<number | null> {
+  try {
+    await window.zeke.openSpaceHome(accountId, workspaceId, spaceId);
+    const { workspace: held } = await window.zeke.spaces();
+    return held !== null && held.accountId === accountId && held.workspaceId === workspaceId
+      ? membersOfHome(held.homes.find((home) => home.spaceId === spaceId))
+      : null;
+  } catch (cause) {
+    console.error("Could not read who is in a Space", cause);
+    return null;
+  }
+}
 
 /**
  * Asks the server whether only the person can open the doc in `from` and
@@ -48,13 +81,7 @@ export async function onlyYouAcross(
     const docAlone =
       (doc.spaceId ?? null) === spaceId &&
       (spaceId !== null || (doc.entries.length === 0 && !doc.isShared && !doc.hasPublicLink));
-    const spacesAlone = homes.every(
-      (home) =>
-        home?.status === "loaded" &&
-        !home.fromCache &&
-        !home.reloading &&
-        home.details?.members.length === 1,
-    );
+    const spacesAlone = homes.every((home) => membersOfHome(home) === 1);
     return { kind: docAlone && spacesAlone ? "only-you" : "others" };
   } catch (cause) {
     console.error("Could not check who can open a doc", cause);

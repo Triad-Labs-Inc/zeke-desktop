@@ -265,7 +265,12 @@ export function AppShell() {
             onSearchWorkspace={pages.openSearch}
           />
           {/* Around the sidebar and the page: a doc is dragged from either to the other. */}
-          <ArrangingProvider entry={selectedEntry} docs={docs} live={live}>
+          <ArrangingProvider
+            entry={selectedEntry}
+            docs={docs}
+            live={live}
+            takesFiles={pages.page === "docs" && !settingsOpen}
+          >
             <div className="relative flex min-h-0 flex-1">
               <Rail
                 accounts={accounts}

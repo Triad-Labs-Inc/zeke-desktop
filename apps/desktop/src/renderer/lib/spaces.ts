@@ -3,11 +3,11 @@ import { byNameThenId } from "@zeke/shared/docRules";
 import type { DocEncoded } from "../../docsIpc.ts";
 import { windowLocale } from "./days.ts";
 import { roleWords } from "./docShare.ts";
-import { docsOfItems, itemsOfDocs, type PlaceItem } from "./arrangedPlaces.ts";
+import { docsOfItems, type DocPlace, itemsOfDocs, type PlaceItem } from "./arrangedPlaces.ts";
 import { docTitleOf, isPersonalDoc, isSharedByYou, spaceIdOf } from "./docsSidebar.ts";
 import { firstNameOf } from "./roster.ts";
 import type { WorkspaceDocs } from "./useDocs.ts";
-import type { SpaceHomeEncoded, WorkspaceSpaces } from "./useSpaces.ts";
+import type { SpaceHomeEncoded, SpacesPage, WorkspaceSpaces } from "./useSpaces.ts";
 
 export { firstPeopleQuestion } from "@zeke/shared/docPlaces";
 
@@ -131,8 +131,10 @@ export type PersonalTab = SpaceTab | "shared";
 /** Personal's tabs with their counts: Whiteboards only once there is one. */
 export function personalTabs(
   docs: ReadonlyArray<DocEncoded>,
+  /** Files on their way in, counted with the documents they become. */
+  onTheWay: ReadonlyArray<Pick<DocEncoded, "kind">> = [],
 ): ReadonlyArray<{ readonly tab: PersonalTab; readonly label: string; readonly count: number }> {
-  const counts = tabCounts(docs);
+  const counts = tabCounts([...docs, ...onTheWay]);
   return [
     ...spaceTabs
       .filter(({ tab }) => tab !== "whiteboard" || counts.whiteboard > 0)
@@ -143,6 +145,12 @@ export function personalTabs(
 
 export const docsOfPersonalTab = (docs: ReadonlyArray<DocEncoded>, tab: PersonalTab) =>
   tab === "shared" ? docs.filter(isSharedByYou) : docsOfTab(docs, tab);
+
+/** Where files dropped on a page of Spaces go; `null` for one that is no place. The start page is Personal's. */
+export function placeOfSpacesPage(page: SpacesPage | null): DocPlace | null {
+  if (page === null || page.kind === "personal") return { kind: "personal", folderId: null };
+  return page.kind === "space" ? { kind: "space", spaceId: page.spaceId, folderId: null } : null;
+}
 
 /** How a home orders its rows: "order" is the one people arrange (`arrangedPlaces.ts`). */
 export type HomeSort = "order" | "edited" | "name";
