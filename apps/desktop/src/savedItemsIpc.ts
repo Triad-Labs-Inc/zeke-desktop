@@ -15,6 +15,7 @@ export const SavedItemsIpcChannel = {
   saveMessage: "saved:save-message",
   unsaveMessage: "saved:unsave-message",
   updateSavedItem: "saved:update",
+  findSavedItem: "saved:find",
   deleteSavedItem: "saved:delete",
   openSavedItem: "saved:open",
   /** Main to window: the selected workspace's saved items changed. */
@@ -31,6 +32,7 @@ export const savedItemsChannels = [
   SavedItemsIpcChannel.saveMessage,
   SavedItemsIpcChannel.unsaveMessage,
   SavedItemsIpcChannel.updateSavedItem,
+  SavedItemsIpcChannel.findSavedItem,
   SavedItemsIpcChannel.deleteSavedItem,
   SavedItemsIpcChannel.openSavedItem,
 ] as const;
@@ -46,6 +48,11 @@ export type SavedItemEncoded = NonNullable<SavedItemsViewEncoded["workspace"]>["
  */
 export type SavedItemAnswer =
   { readonly ok: true } | { readonly ok: false; readonly message: string };
+
+/** What a change of one saved item answers: the item as the server has it now, or why not. */
+export type SavedItemUpdateAnswer =
+  | { readonly ok: true; readonly item: SavedItemEncoded }
+  | { readonly ok: false; readonly message: string };
 
 /** A change of one saved item: its status, its reminder (ISO 8601 in UTC; `null` clears it), or both. */
 export interface SavedItemUpdate {
@@ -114,7 +121,13 @@ export interface SavedItemsZekeApi {
     workspaceId: string,
     savedItemId: string,
     update: SavedItemUpdate,
-  ): Promise<SavedItemAnswer>;
+  ): Promise<SavedItemUpdateAnswer>;
+  /** One saved item as it is now, on whichever tab; `null` when it cannot be found. */
+  findSavedItem(
+    accountId: string,
+    workspaceId: string,
+    savedItemId: string,
+  ): Promise<SavedItemEncoded | null>;
   /** Removes one saved item. */
   deleteSavedItem(
     accountId: string,

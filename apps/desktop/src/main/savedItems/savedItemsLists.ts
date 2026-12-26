@@ -153,10 +153,39 @@ const withMoved = (counts: SavedItemCounts, from: SavedItemStatus, to: SavedItem
   [countKey[to]]: counts[countKey[to]] + 1,
 });
 
+/** Whether anything is saved, on any tab, or may be: the first load is not back yet. */
+const mayHoldItems = ({ counts, status }: SavedItemsState) =>
+  status === "loading" || counts.inProgress + counts.archived + counts.completed > 0;
+
 /**
- * Whether a notice may change the list: the person's saved items changed
- * (here, on another computer, or a reminder fired), and every catch-up
- * after a connection opened (a notice may have been lost).
+ * Whether a notice may change the list of `state`, or its counts, so it is
+ * read again:
+ *
+ * - the person's saved items changed (here, on another device, or a
+ *   reminder fired), and every catch-up after a connection opened (a notice
+ *   may have been lost);
+ * - their channels or the members changed, which may take a saved message
+ *   away from them;
+ * - with something saved, a message was edited or deleted, by someone or by
+ *   its age. The notice does not say which, and the counts hold more than
+ *   the items shown, so any channel's counts.
+ *
+ * A new message, a reaction or a Slack history copy, which only adds rows,
+ * never does: a busy workspace does not read the list for nothing.
  */
-export const noticeChangesSavedItems = (notice: LiveNotice | "caught-up") =>
-  notice === "caught-up" || Predicate.isTagged(notice, "SavedItemsChanged");
+export const noticeChangesSavedItems = (
+  state: SavedItemsState,
+  notice: LiveNotice | "caught-up",
+) => {
+  if (notice === "caught-up") {
+    return true;
+  }
+  if (Predicate.isTagged(notice, "MessagesChanged")) {
+    return notice.reactionOnly !== true && notice.copied !== true && mayHoldItems(state);
+  }
+  return (
+    Predicate.isTagged(notice, "SavedItemsChanged") ||
+    Predicate.isTagged(notice, "ChannelsChanged") ||
+    Predicate.isTagged(notice, "MembersChanged")
+  );
+};

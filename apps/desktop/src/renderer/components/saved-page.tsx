@@ -8,8 +8,10 @@ import { AlarmClockIcon, BellIcon, CheckIcon, RotateCcwIcon } from "lucide-react
 import { type ReactNode, useRef, useState } from "react";
 import type { SavedItemUpdate } from "../../savedItemsIpc.ts";
 import { filesWords } from "../lib/followedThreads.ts";
+import { savedMessageTarget } from "../lib/messageTarget.ts";
 import { plainExcerpt } from "../lib/mentions.ts";
 import { deletedAccountName, shortDay } from "../lib/messageGroups.ts";
+import { usePressInPlace } from "../lib/pressInPlace.ts";
 import { reminderLabel } from "../lib/reminders.ts";
 import { repliesCount } from "../lib/threads.ts";
 import { useNow } from "../lib/useNow.ts";
@@ -17,7 +19,6 @@ import {
   type SavedItemEntry,
   type SavedItemsController,
   savedItemsOf,
-  savedItemTargetOf,
   savedMessageIdOf,
   savedPlaceWords,
 } from "../lib/useSavedItems.ts";
@@ -129,7 +130,7 @@ export function SavedPage({
             savedItems={savedItems}
             shown={shown}
             pickedMessageId={pickedMessageId}
-            onOpen={(item) => pages.openSavedItem(savedItemTargetOf(item), threadBefore)}
+            onOpen={(item) => pages.openSavedItem(savedMessageTarget(item), threadBefore)}
             onUpdate={update}
           />
         </div>
@@ -140,7 +141,9 @@ export function SavedPage({
             pick={pick}
             isOpening={pages.savedPickOpening}
             item={shown?.items.find((each) => each.messageId === pickedMessageId)}
-            lastUpdateOf={(id) => savedItems.lastUpdateFor(accountId, workspaceId, id)}
+            knownItemOf={(id) => savedItems.knownItemOf(accountId, workspaceId, id)}
+            isListSettled={shown?.loadStatus === "loaded" && !shown.reloading}
+            onLookUp={(id) => savedItems.lookUpItem(accountId, workspaceId, id)}
             isPickedSaved={isPickedSaved}
             parts={parts}
             listColumn={listColumn}
@@ -342,6 +345,8 @@ function SavedRow({
   onOpen: () => void;
   onUpdate: (update: SavedItemUpdate) => Promise<unknown>;
 }) {
+  const actions = useRef<HTMLDivElement>(null);
+  usePressInPlace(actions);
   const name =
     item.author?.name ??
     (item.slackAuthor === null ? deletedAccountName : (item.slackAuthor.name ?? "Someone"));
@@ -394,6 +399,7 @@ function SavedRow({
         <ReminderChip item={item} now={now} />
       </button>
       <div
+        ref={actions}
         className={cn(
           "absolute top-3 -right-1 flex gap-0.5 bg-(--row-bg) pl-2 opacity-0 group-focus-within/saved:opacity-100 group-hover/saved:opacity-100 has-aria-expanded:opacity-100",
           // Under the chip at the row's end, which says when it reminds.

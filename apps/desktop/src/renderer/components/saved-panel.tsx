@@ -8,17 +8,13 @@ import {
   RotateCcwIcon,
   XIcon,
 } from "lucide-react";
-import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useEffect, useEffectEvent, useRef, useState } from "react";
 import type { SavedItemAnswer, SavedItemUpdate } from "../../savedItemsIpc.ts";
 import { isConversation, placeName } from "../lib/conversations.ts";
 import { formatDay } from "../lib/days.ts";
 import { reminderLabel, snoozedReminder } from "../lib/reminders.ts";
 import { useNow } from "../lib/useNow.ts";
-import {
-  applySavedItemUpdate,
-  type SavedItemEntry,
-  savedMessageIdOf,
-} from "../lib/useSavedItems.ts";
+import { newerItem, type SavedItemEntry, savedMessageIdOf } from "../lib/useSavedItems.ts";
 import type { SavedPick } from "../lib/useWorkspacePage.ts";
 import { RemindButton } from "./remind-me.tsx";
 import type { SavedViewPane } from "./saved-page.tsx";
@@ -205,7 +201,9 @@ export function SavedPanel({
   pick,
   isOpening,
   item: listed,
-  lastUpdateOf,
+  knownItemOf,
+  isListSettled,
+  onLookUp,
   isPickedSaved,
   parts,
   listColumn,
@@ -220,8 +218,12 @@ export function SavedPanel({
   isOpening: boolean;
   /** The item as the list holds it now; `undefined` once it left the tab. */
   item: SavedItemEntry | undefined;
-  /** The last change of an item that the server took. */
-  lastUpdateOf: (savedItemId: string) => SavedItemUpdate | undefined;
+  /** An item as the server last answered it, to a change made here or to `onLookUp`. */
+  knownItemOf: (savedItemId: string) => SavedItemEntry | undefined;
+  /** Whether the list is loaded, with no read of it under way. */
+  isListSettled: boolean;
+  /** Asks how an item is now that is not in the list. */
+  onLookUp: (savedItemId: string) => Promise<void>;
   /** Whether the message is saved now, once it shows. */
   isPickedSaved: boolean | undefined;
   parts: PickedPaneParts;
@@ -243,8 +245,8 @@ export function SavedPanel({
   const [wasRemovedHere, setWasRemovedHere] = useState(false);
   const isRemoved =
     listed === undefined && (wasRemovedHere || (wasSaved && isPickedSaved === false));
-  // An item that left the tab (completed, archived) stays here, as it is
-  // after its last change, until the panel closes. One removed is let go of:
+  // An item that left the tab (completed, archived) stays here, as the server
+  // last answered it, until the panel closes. One removed is let go of:
   // saved again, the message is another item, without the old reminder.
   const [kept, setKept] = useState(listed);
   if (listed !== undefined && listed !== kept) {
@@ -253,10 +255,16 @@ export function SavedPanel({
     setKept(undefined);
   }
   const item =
-    listed ??
-    (isRemoved || kept === undefined
-      ? undefined
-      : applySavedItemUpdate(kept, lastUpdateOf(kept.id)));
+    listed ?? (isRemoved || kept === undefined ? undefined : newerItem(kept, knownItemOf(kept.id)));
+  // Another device may have been the one to change it: asked for each time
+  // the list was read again without it.
+  const missingId = listed === undefined ? item?.id : undefined;
+  const lookUp = useEffectEvent((savedItemId: string) => void onLookUp(savedItemId));
+  useEffect(() => {
+    if (missingId !== undefined && isListSettled) {
+      lookUp(missingId);
+    }
+  }, [missingId, isListSettled]);
 
   // A thread opened from the list of a doc's card closed, with what opened it gone.
   const side = useRef<HTMLElement>(null);

@@ -9,7 +9,7 @@ export type WorkspaceSavedItems = NonNullable<SavedItemsViewEncoded["workspace"]
 export type SavedItemEntry = WorkspaceSavedItems["items"][number];
 
 export interface SavedItemsController extends MainProcessView<SavedItemsViewEncoded> {
-  /** Applies a status or reminder change, tracking the last applied update and any error. */
+  /** Applies a status or reminder change, keeping the item it answered and any error. */
   readonly updateItem: (
     accountId: string,
     workspaceId: string,
@@ -22,12 +22,21 @@ export interface SavedItemsController extends MainProcessView<SavedItemsViewEnco
     workspaceId: string,
     savedItemId: string,
   ) => Promise<SavedItemAnswer>;
-  /** The last succeeded update for an item that moved out of the visible tab, if any. */
-  readonly lastUpdateFor: (
+  /** Asks for an item that is not in the list now, for {@link knownItemOf}. */
+  readonly lookUpItem: (
     accountId: string,
     workspaceId: string,
-    savedItemId: string | undefined,
-  ) => SavedItemUpdate | undefined;
+    savedItemId: string,
+  ) => Promise<void>;
+  /**
+   * An item as the server last answered it, to a change made here or a look
+   * up: how one that left the tab is now, whichever device changed it.
+   */
+  readonly knownItemOf: (
+    accountId: string,
+    workspaceId: string,
+    savedItemId: string,
+  ) => SavedItemEntry | undefined;
   /** The last failed mutation message for the current workspace, or `null`. */
   readonly actionErrorFor: (accountId: string, workspaceId: string) => string | null;
 }
@@ -36,33 +45,12 @@ const getSavedItems = () => window.zeke.savedItems();
 const onSavedItemsChanged = (listener: (view: SavedItemsViewEncoded) => void) =>
   window.zeke.onSavedItemsChanged(listener);
 
-const itemUpdateKey = (accountId: string, workspaceId: string, savedItemId: string) =>
+const itemKeyOf = (accountId: string, workspaceId: string, savedItemId: string) =>
   JSON.stringify([accountId, workspaceId, savedItemId]);
 
-/** Merges a succeeded {@link SavedItemUpdate} into a previously displayed {@link SavedItemEntry}. */
-export function applySavedItemUpdate(
-  item: SavedItemEntry,
-  update: SavedItemUpdate | undefined,
-  nowMs: number = Date.now(),
-): SavedItemEntry {
-  if (update === undefined) {
-    return item;
-  }
-  const status = update.status ?? item.status;
-  const remindAt = update.remindAt !== undefined ? update.remindAt : item.remindAt;
-  const isDue =
-    status !== "in_progress" || remindAt === null
-      ? false
-      : update.remindAt !== undefined || update.status === "in_progress"
-        ? Date.parse(remindAt) <= nowMs
-        : item.isDue;
-  return {
-    ...item,
-    status,
-    remindAt,
-    isDue,
-  };
-}
+/** The one of the two the server changed last. */
+export const newerItem = (one: SavedItemEntry, other: SavedItemEntry | undefined) =>
+  other !== undefined && Date.parse(other.updatedAt) > Date.parse(one.updatedAt) ? other : one;
 
 /**
  * The saved messages, as the main process keeps them (see
@@ -72,7 +60,7 @@ export function applySavedItemUpdate(
  */
 export function useSavedItems(): SavedItemsController {
   const base = useMainProcessView("saved messages", getSavedItems, onSavedItemsChanged);
-  const [updates, setUpdates] = useState<ReadonlyMap<string, SavedItemUpdate>>(() => new Map());
+  const [known, setKnown] = useState<ReadonlyMap<string, SavedItemEntry>>(() => new Map());
   const [actionError, setActionError] = useState<{
     readonly accountId: string;
     readonly workspaceId: string;
@@ -81,11 +69,11 @@ export function useSavedItems(): SavedItemsController {
 
   /** Asks the main process for a change, and holds why it failed until the next one. */
   const change = useCallback(
-    async (
+    async <Answer extends SavedItemAnswer>(
       accountId: string,
       workspaceId: string,
-      ask: () => Promise<SavedItemAnswer>,
-    ): Promise<SavedItemAnswer> => {
+      ask: () => Promise<Answer>,
+    ) => {
       setActionError((current) =>
         current !== null && current.accountId === accountId && current.workspaceId === workspaceId
           ? null
@@ -103,6 +91,12 @@ export function useSavedItems(): SavedItemsController {
     [],
   );
 
+  /** Keeps `item` as the server answered it, unless a later answer is held already. */
+  const learn = useCallback((accountId: string, workspaceId: string, item: SavedItemEntry) => {
+    const key = itemKeyOf(accountId, workspaceId, item.id);
+    setKnown((previous) => new Map(previous).set(key, newerItem(item, previous.get(key))));
+  }, []);
+
   const updateItem = useCallback(
     async (
       accountId: string,
@@ -114,20 +108,23 @@ export function useSavedItems(): SavedItemsController {
         window.zeke.updateSavedItem(accountId, workspaceId, savedItemId, update),
       );
       if (answer.ok) {
-        const key = itemUpdateKey(accountId, workspaceId, savedItemId);
-        setUpdates((previous) => {
-          const next = new Map(previous);
-          const prior = next.get(key);
-          next.set(key, {
-            ...prior,
-            ...update,
-          });
-          return next;
-        });
+        learn(accountId, workspaceId, answer.item);
       }
       return answer;
     },
-    [change],
+    [change, learn],
+  );
+
+  const lookUpItem = useCallback(
+    async (accountId: string, workspaceId: string, savedItemId: string) => {
+      const item = await window.zeke
+        .findSavedItem(accountId, workspaceId, savedItemId)
+        .catch(() => null);
+      if (item !== null) {
+        learn(accountId, workspaceId, item);
+      }
+    },
+    [learn],
   );
 
   const removeItem = useCallback(
@@ -138,12 +135,10 @@ export function useSavedItems(): SavedItemsController {
     [change],
   );
 
-  const lastUpdateFor = useCallback(
-    (accountId: string, workspaceId: string, savedItemId: string | undefined) =>
-      savedItemId === undefined
-        ? undefined
-        : updates.get(itemUpdateKey(accountId, workspaceId, savedItemId)),
-    [updates],
+  const knownItemOf = useCallback(
+    (accountId: string, workspaceId: string, savedItemId: string) =>
+      known.get(itemKeyOf(accountId, workspaceId, savedItemId)),
+    [known],
   );
 
   const actionErrorFor = useCallback(
@@ -160,7 +155,8 @@ export function useSavedItems(): SavedItemsController {
     ...base,
     updateItem,
     removeItem,
-    lastUpdateFor,
+    lookUpItem,
+    knownItemOf,
     actionErrorFor,
   };
 }
@@ -182,19 +178,6 @@ export function savedItemsOf(
     ? shown
     : undefined;
 }
-
-/**
- * Where a saved item opens: its thread, its own for a message of the main
- * list, but a doc's card, which can have none, in the channel's list.
- */
-export const savedItemTargetOf = (item: SavedItemEntry): SavedItemTarget => {
-  const ownThread = item.parentMessageId === null && item.docShared === null;
-  return {
-    channelId: item.channelId,
-    parentMessageId: ownThread ? item.messageId : item.parentMessageId,
-    messageId: ownThread ? null : item.messageId,
-  };
-};
 
 /** The saved message itself, of where it opens. */
 export const savedMessageIdOf = (target: SavedItemTarget) =>

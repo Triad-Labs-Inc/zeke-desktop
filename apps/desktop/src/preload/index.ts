@@ -645,6 +645,8 @@ const api: ZekeApi = {
       savedItemId,
       update,
     }),
+  findSavedItem: (accountId, workspaceId, savedItemId) =>
+    ipcRenderer.invoke(IpcChannel.findSavedItem, { accountId, workspaceId, savedItemId }),
   deleteSavedItem: (accountId, workspaceId, savedItemId) =>
     ipcRenderer.invoke(IpcChannel.deleteSavedItem, { accountId, workspaceId, savedItemId }),
   openSavedItem: (accountId, workspaceId, target) =>

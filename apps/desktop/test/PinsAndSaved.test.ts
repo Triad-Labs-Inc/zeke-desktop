@@ -387,7 +387,7 @@ describe("Saved messages", () => {
             savedItemId: savedId(1),
             update: { status: "completed" },
           });
-          assert.deepStrictEqual(completed, { ok: true });
+          assert.isTrue(completed.ok && completed.item.status === "completed");
           const view = yield* (yield* SavedItems).view;
           // It leaves In progress at once, and the counts move with it.
           assert.deepStrictEqual(view.workspace?.items, []);
@@ -519,6 +519,70 @@ describe("Saved messages", () => {
           assert.strictEqual(yield* threadOnScreen, setup.plan.id);
           yield* open(null, setup.plan.id);
           assert.isNull(yield* threadOnScreen);
+        }),
+      );
+    }),
+  );
+
+  it.effect("finds an item another device put on another tab, as it is now", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      setup.pinsAndSaved.saved = [
+        savedItem(savedId(1), setup.plan.id, setup.general.id, { status: "archived" }),
+      ];
+      yield* run(setup.world, setup.liveWorld, () =>
+        Effect.gen(function* () {
+          const handlers = yield* makeSavedItemsIpcHandlers;
+          const at = { accountId: ada.id, workspaceId: setup.engine };
+          const find = (savedItemId: unknown) =>
+            handlers[IpcChannel.findSavedItem]({ ...at, savedItemId });
+          assert.strictEqual((yield* find(savedId(1)))?.status, "archived");
+          assert.isNull(yield* find(savedId(9)));
+          assert.isNull(yield* find(7));
+          // The server refuses: no answer rather than a wrong one.
+          setup.world.server.sessions.clear();
+          assert.isNull(yield* find(savedId(1)));
+        }),
+      );
+    }),
+  );
+
+  it.effect("reads again when a message was deleted or a channel lost, not for ordinary news", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      setup.pinsAndSaved.saved = [savedItem(savedId(1), setup.plan.id, setup.general.id)];
+      yield* run(setup.world, setup.liveWorld, () =>
+        Effect.gen(function* () {
+          const reads = () => setup.pinsAndSaved.listQueries.length;
+          const hear = (notice: LiveNotice) =>
+            Effect.gen(function* () {
+              const before = reads();
+              roomSays(setup, notice);
+              yield* settleALot;
+              yield* TestClock.adjust("500 millis");
+              yield* settleALot;
+              return reads() - before;
+            });
+          const channelId = setup.general.id;
+          // The read of the catch-up, once the connection opened, comes first.
+          yield* TestClock.adjust("500 millis");
+          yield* settleALot;
+          assert.strictEqual(
+            yield* hear({ _tag: "MessagesChanged", channelId, change: 90, reactionOnly: true }),
+            0,
+          );
+          assert.strictEqual(
+            yield* hear({ _tag: "MessagesChanged", channelId, change: 91, copied: true }),
+            0,
+          );
+          // Someone deleted the message saved: a plain reply's delete says no more than this.
+          setup.pinsAndSaved.saved = [];
+          assert.strictEqual(yield* hear({ _tag: "MessagesChanged", channelId, change: 92 }), 1);
+          const view = yield* waitForSaved((next) => next.workspace?.counts.inProgress === 0);
+          assert.deepStrictEqual(view.workspace?.items, []);
+          // With nothing saved, an edit takes nothing away; a channel list may bring some back.
+          assert.strictEqual(yield* hear({ _tag: "MessagesChanged", channelId, change: 93 }), 0);
+          assert.strictEqual(yield* hear({ _tag: "ChannelsChanged" }), 1);
         }),
       );
     }),

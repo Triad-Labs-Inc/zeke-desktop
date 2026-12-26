@@ -1,12 +1,14 @@
 import type { SavedItemsViewEncoded } from "@zeke/shared";
 import type { PinAnswer, PinsAnswer, PinsChange, PinsZekeApi } from "../src/pinsIpc.ts";
 import type { SavedItemAnswer, SavedItemsZekeApi } from "../src/savedItemsIpc.ts";
+import { savedItem, type SavedItemEncoded } from "./savedItemFixtures.ts";
 
 /**
  * Pins' and saved messages' part of the fake `window.zeke` (`stubZeke`):
  * each call records itself in `pinCalls` or `savedCalls`; `pinsAnswer`
  * answers a read of a channel's pins (none by default), `pinAnswer` a pin
- * or unpin, `savedAnswer` a change; `pushSavedItems` and `pushPinsChanged`
+ * or unpin, `savedAnswer` a change (a taken one answers the item changed),
+ * `findSavedItem` a look up; `pushSavedItems` and `pushPinsChanged`
  * act as the main process sending news.
  */
 
@@ -22,6 +24,7 @@ export interface FakePinsAndSavedOptions {
   readonly pinAnswer?: PinAnswer;
   readonly savedItems?: SavedItemsViewEncoded;
   readonly savedAnswer?: SavedItemAnswer;
+  readonly findSavedItem?: (savedItemId: string) => SavedItemEncoded | undefined;
   readonly answerSavedItems?: Partial<Record<string, SavedItemsViewEncoded>>;
 }
 
@@ -75,7 +78,19 @@ export function fakePinsAndSavedApi(options: FakePinsAndSavedOptions) {
     loadMoreSavedItems: (...args) => view("loadMoreSavedItems", ...args),
     saveMessage: (...args) => change("saveMessage", ...args),
     unsaveMessage: (...args) => change("unsaveMessage", ...args),
-    updateSavedItem: (...args) => change("updateSavedItem", ...args),
+    updateSavedItem: async (...args) => {
+      const answer = await change("updateSavedItem", ...args);
+      if (!answer.ok) return answer;
+      const [, , id, update] = args;
+      const held = currentSaved.workspace?.items.find((item) => item.id === id);
+      const updatedAt = new Date().toISOString();
+      const item = { ...(held ?? savedItem(id, "m", "c")), ...update, updatedAt };
+      return { ok: true, item: { ...item, isDue: item.isDue && update.status === undefined } };
+    },
+    findSavedItem: (...args) => {
+      savedCalls.push({ name: "findSavedItem", args });
+      return Promise.resolve(options.findSavedItem?.(args[2]) ?? null);
+    },
     deleteSavedItem: (...args) => change("deleteSavedItem", ...args),
     openSavedItem: (...args) => {
       savedCalls.push({ name: "openSavedItem", args });

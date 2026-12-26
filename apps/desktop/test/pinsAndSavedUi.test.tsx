@@ -25,6 +25,16 @@ import {
  * its reminder strip, Snooze and Clear.
  */
 
+/** Whether a press must wait for its row, as it does in the app. Most tests press at once. */
+const place = vi.hoisted(() => ({ isWaitedFor: false }));
+vi.mock("../src/renderer/lib/pressInPlace.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/renderer/lib/pressInPlace.ts")>();
+  return {
+    usePressInPlace: (box: Parameters<typeof actual.usePressInPlace>[0]) =>
+      actual.usePressInPlace(box, place.isWaitedFor),
+  };
+});
+
 installDialogShims();
 
 afterEach(() => {
@@ -32,6 +42,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   localStorage.clear();
+  place.isWaitedFor = false;
 });
 
 const engineId = "w-engine";
@@ -199,6 +210,7 @@ function renderWith(options: {
   readonly messages?: MessagesViewEncoded;
   readonly role?: "owner" | "member";
   readonly savedItems?: SavedItemsViewEncoded;
+  readonly findSavedItem?: NonNullable<Parameters<typeof stubZeke>[0]>["findSavedItem"];
 }) {
   const zeke = stubZeke({
     view: { ...emptyView, accounts: [adaAccount] },
@@ -214,6 +226,7 @@ function renderWith(options: {
     selectsListedChannels: true,
     pinsAnswer: () => pinsAnswer,
     ...(options.savedItems === undefined ? {} : { savedItems: options.savedItems }),
+    ...(options.findSavedItem === undefined ? {} : { findSavedItem: options.findSavedItem }),
   });
   render(<App />);
   return zeke;
@@ -582,7 +595,97 @@ describe("Saved in Home", () => {
   });
 });
 
+/** Complete on the row of the saved message `id`. */
+const complete = (id: string) => {
+  const row = itemButton(id).closest("li");
+  if (row === null) throw new Error("No row");
+  return within(row).getByRole("button", { name: "Complete Grace's message" });
+};
+
+describe("A double click on Complete", () => {
+  it("completes one message, not the next one that moved under the pointer", async () => {
+    place.isWaitedFor = true;
+    const observers: Array<{ readonly seen: Set<Element>; readonly tell: () => void }> = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        readonly seen = new Set<Element>();
+        constructor(callback: () => void) {
+          observers.push({ seen: this.seen, tell: callback });
+        }
+        observe(element: Element) {
+          this.seen.add(element);
+        }
+        unobserve(element: Element) {
+          this.seen.delete(element);
+        }
+        disconnect() {
+          this.seen.clear();
+        }
+      },
+    );
+    const realNow = performance.now.bind(performance);
+    const clockAhead = vi.spyOn(performance, "now");
+    const zeke = renderWith({ savedItems: savedView([dueItem, plainItem]) });
+    const user = userEvent.setup();
+    await openSaved(user);
+    const completed = () =>
+      zeke.savedCalls.filter(({ name }) => name === "updateSavedItem").map(({ args }) => args[2]);
+    clockAhead.mockImplementation(() => realNow() + 600);
+    await user.click(complete(dueItem.id));
+    expect(completed()).toEqual([dueItem.id]);
+    // The row above goes, and the next one takes its place under the pointer.
+    const actions = complete(plainItem.id).parentElement;
+    if (actions === null) throw new Error("No actions");
+    const rect = vi.spyOn(actions, "getBoundingClientRect");
+    rect.mockReturnValue(new DOMRect(0, 40, 60, 28));
+    act(() => zeke.pushSavedItems(savedView([plainItem])));
+    const row = actions.closest("li");
+    for (const { seen, tell } of observers) {
+      if (row !== null && seen.has(row)) tell();
+    }
+    await user.click(complete(plainItem.id));
+    expect(completed()).toEqual([dueItem.id]);
+    clockAhead.mockImplementation(() => realNow() + 1_300);
+    await user.click(complete(plainItem.id));
+    expect(completed()).toEqual([dueItem.id, plainItem.id]);
+  });
+});
+
 describe("A saved message on the right of the list", () => {
+  it("shows it as another device left it, once the list was read again without it", async () => {
+    const elsewhere = {
+      ...dueItem,
+      status: "completed" as const,
+      isDue: false,
+      updatedAt: "2026-12-21T09:00:00.000Z",
+    };
+    const zeke = renderWith({
+      savedItems: savedView([dueItem, plainItem]),
+      findSavedItem: (id) => (id === dueItem.id ? elsewhere : undefined),
+    });
+    const user = userEvent.setup();
+    await openSaved(user);
+    await user.click(itemButton(dueItem.id));
+    act(() => zeke.pushMessages(dueOpened()));
+    const side = await panel();
+    expect(side.querySelector("[data-reminder-strip]")).not.toBeNull();
+    const lookUps = () => zeke.savedCalls.filter(({ name }) => name === "findSavedItem").length;
+    expect(lookUps()).toBe(0);
+
+    // Completed on the phone: the list was read again.
+    act(() => zeke.pushSavedItems(savedView([plainItem])));
+    expect(await within(side).findByRole("button", { name: "Reopen" })).toBeTruthy();
+    expect(side.querySelector("[data-reminder-strip]")).toBeNull();
+    expect(lookUps()).toBe(1);
+
+    // In progress again there: the list has it, and wins.
+    const again = { ...dueItem, updatedAt: "2026-12-21T10:00:00.000Z" };
+    act(() => zeke.pushSavedItems(savedView([again, plainItem])));
+    expect(await within(side).findByRole("button", { name: "Complete" })).toBeTruthy();
+    expect(lookUps()).toBe(1);
+  });
+
   it("opens its thread there, with Snooze, Clear and Archive, and stays once it left the tab", async () => {
     const zeke = renderWith({ savedItems: savedView([dueItem, plainItem]) });
     const user = userEvent.setup();
