@@ -692,6 +692,40 @@ export const studioMigrations: ReadonlyArray<(database: DatabaseSync, dbPath: st
       CREATE INDEX edited_files_doc_idx ON edited_files (doc_file_id);
     `);
   },
+  // 17: What each agent run changed on each private doc, call by call (`studioDocRunOps.ts`),
+  // what Undo made of it, and whether the person closed its line over the doc.
+  (database) => {
+    database.exec(`
+      -- summary_json and marks_json are what the window shows of calls_json, so that a list
+      -- reads no calls. The large columns are last: SQLite reads through all before the one asked for.
+      CREATE TABLE doc_run_changes (
+        run_id TEXT NOT NULL REFERENCES runs (run_id) ON DELETE CASCADE,
+        file_id TEXT NOT NULL REFERENCES library_files (file_id) ON DELETE CASCADE,
+        size_bytes INTEGER NOT NULL,
+        limited_by TEXT,
+        undone_at TEXT,
+        closed_at TEXT,
+        changed_at TEXT NOT NULL,
+        summary_json TEXT NOT NULL,
+        undone_json TEXT,
+        marks_json TEXT NOT NULL,
+        calls_json TEXT NOT NULL,
+        PRIMARY KEY (run_id, file_id)
+      ) STRICT;
+      CREATE INDEX doc_run_changes_file_idx ON doc_run_changes (file_id, changed_at DESC);
+
+      -- Which blocks each call changed, without a word of them, so it can outlive the thread:
+      -- run_id is no reference.
+      CREATE TABLE doc_call_traces (
+        seq INTEGER PRIMARY KEY,
+        file_id TEXT NOT NULL REFERENCES library_files (file_id) ON DELETE CASCADE,
+        run_id TEXT NOT NULL,
+        steps_json TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL
+      ) STRICT;
+      CREATE INDEX doc_call_traces_file_idx ON doc_call_traces (file_id, seq);
+    `);
+  },
 ];
 
 export type StudioExpectedSchema = Readonly<Record<string, ReadonlyArray<string>>>;
@@ -890,6 +924,20 @@ export const studioExpectedSchema: StudioExpectedSchema = {
     "size_bytes",
     "updated_at",
   ],
+  doc_call_traces: ["seq", "file_id", "run_id", "steps_json", "size_bytes"],
+  doc_run_changes: [
+    "run_id",
+    "file_id",
+    "size_bytes",
+    "limited_by",
+    "undone_at",
+    "closed_at",
+    "changed_at",
+    "summary_json",
+    "undone_json",
+    "marks_json",
+    "calls_json",
+  ],
   thread_messages: [
     "id",
     "from_chat_id",
@@ -959,6 +1007,8 @@ const studioTableAddedIn: Readonly<Record<string, number>> = {
   chat_clean_starts: 14,
   held_runs: 15,
   edited_files: 16,
+  doc_run_changes: 17,
+  doc_call_traces: 17,
 };
 
 /**

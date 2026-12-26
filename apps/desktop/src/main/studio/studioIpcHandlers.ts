@@ -66,6 +66,8 @@ import {
   type StudioCreateRepositoryResult,
   type StudioNewRepositoryOptions,
   type StudioBoardRun,
+  type StudioDocRun,
+  type StudioDocUndone,
   type StudioDecideTalkResult,
   type StudioSettleBoardRunResult,
   type StudioStopBoardRunsResult,
@@ -651,6 +653,14 @@ const decodeListBoardRuns = Schema.decodeUnknownOption(
   }),
 );
 
+const decodeDocRun = Schema.decodeUnknownOption(
+  Schema.Struct({
+    fileId: SafeStudioFileId,
+    runId: StudioNonEmptyId,
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
 const decodeSettleBoardRun = Schema.decodeUnknownOption(
   Schema.Struct({
     fileId: SafeStudioFileId,
@@ -923,6 +933,15 @@ export type StudioIpcHandlers = {
   readonly [StudioIpcChannel.stopStudioBoardRuns]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioStopBoardRunsResult>>;
+  readonly [StudioIpcChannel.listStudioDocRuns]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioDocRun>>>;
+  readonly [StudioIpcChannel.undoStudioDocRun]: (
+    input: unknown,
+  ) => Effect.Effect<StudioDocumentIpcAnswer<StudioDocUndone>>;
+  readonly [StudioIpcChannel.closeStudioDocRun]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<null>>;
   readonly [StudioIpcChannel.settleStudioBoardRun]: (
     input: unknown,
   ) => Effect.Effect<StudioDocumentIpcAnswer<StudioSettleBoardRunResult>>;
@@ -1332,6 +1351,21 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
       decodeListBoardRuns,
       "whiteboard runs request",
       (req) => studio.stopBoardRuns(req),
+    ),
+
+    [StudioIpcChannel.listStudioDocRuns]: onValid(decodeListBoardRuns, "doc runs request", (req) =>
+      studio.listDocRuns(req),
+    ),
+
+    [StudioIpcChannel.undoStudioDocRun]: (input) => {
+      const parsed = decodeDocRun(input);
+      return Option.isSome(parsed)
+        ? studio.undoDocRun(parsed.value)
+        : invalidRequest("doc run request");
+    },
+
+    [StudioIpcChannel.closeStudioDocRun]: onValid(decodeDocRun, "doc run request", (req) =>
+      studio.closeDocRun(req),
     ),
 
     [StudioIpcChannel.settleStudioBoardRun]: (input) => {

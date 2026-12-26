@@ -636,6 +636,7 @@ function StudioMessageTimeline({
                 resolveLocalLink={resolveLocalLink}
               />
               <StudioRunArtifacts
+                runId={run.runId}
                 files={filesByRun?.[run.runId]}
                 onOpen={onPreviewFile}
                 onOpenFilesPanel={onOpenFilesPanel}
@@ -679,6 +680,7 @@ function StudioMessageTimeline({
               resolveLocalLink={resolveLocalLink}
             />
             <StudioRunArtifacts
+              runId={run.runId}
               files={filesByRun?.[run.runId]}
               onOpen={onPreviewFile}
               onOpenFilesPanel={onOpenFilesPanel}

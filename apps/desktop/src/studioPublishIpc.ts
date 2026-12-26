@@ -50,7 +50,7 @@ export interface StudioPublishRequest {
   readonly spaceId: string;
   readonly title: string;
   readonly expectedScope?: StudioScope;
-  /** Of a Markdown file as the person was shown it: any other content is refused as `changed`. */
+  /** Of a Markdown file or a doc as the person was shown it: any other content is refused as `changed`. */
   readonly contentSha256?: string;
 }
 

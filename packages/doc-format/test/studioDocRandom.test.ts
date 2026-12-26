@@ -326,6 +326,70 @@ const story = (seed: number) => {
   return { dice, texts, now, calls };
 };
 
+/** What some runs, whose calls came in turns, made of a doc by deleting, moving and adding whole blocks. */
+const turns = (seed: number, runCount: number) => {
+  const dice = new Dice(seed);
+  const texts = Array.from({ length: 4 + dice.below(6) }, (_, at) => `Paragraph ${at}`);
+  let now = docOf(texts.map((each) => paragraph(text(each))));
+  const runs = Array.from({ length: runCount }, (): Array<StudioDocChanges> => []);
+  const callCount = runCount + dice.below(4);
+  let moves = 0;
+  for (let call = 0; call < callCount; call += 1) {
+    const ops: Array<StudioDocOp> = [];
+    for (const { id, markdown } of allBlocks(now)) {
+      const isTheirs = markdown.startsWith("Paragraph");
+      const chance = dice.next();
+      if (chance < 0.3 && isTheirs) ops.push({ op: "delete_blocks", blocks: [id] });
+      else if (chance < 0.4) {
+        ops.push({ op: "insert_blocks", after: id, markdown: `New ${call} ${ops.length}` });
+      } else if (chance < 0.47 && isTheirs && call === callCount - 1) {
+        // One that is moved and then deleted would rightly stay.
+        moves += 1;
+        ops.push({ op: "insert_blocks", after: null, markdown: `![](zeke:${id})` });
+      }
+    }
+    if (ops.length === 0) continue;
+    const answer = applied(now, ...ops);
+    runs[call < runCount ? call : dice.below(runCount)]!.push(answer.changes);
+    now = answer.doc;
+  }
+  return { dice, texts, now, runs, moves };
+};
+
+describe("Taking back several runs in any order", { timeout: 20_000 }, () => {
+  it.each([2, 3])("puts all blocks of %s runs back in their order", (runCount) => {
+    const wrong: Array<number> = [];
+    for (let seed = 0; seed < rounds * 10; seed += 1) {
+      const { dice, texts, now, runs, moves } = turns(seed, runCount);
+      let doc = now;
+      const left = [...runs.keys()];
+      while (left.length > 0) {
+        const [run] = left.splice(dice.below(left.length), 1);
+        const others = runs.filter((_, at) => at !== run);
+        const back = takeBackStudioDocChanges(doc, runs[run!]!, others);
+        expect({ seed, kept: back.kept }).toEqual({ seed, kept: [] });
+        doc = back.doc;
+        for (const at of left) {
+          runs[at] = [...renameStudioDocChanges(runs[at]!, back.renamed, back.places)];
+        }
+        if (moves > 0) continue;
+        // What is back stands in its order among the rest at once.
+        const there = blockTextsOf(doc).filter((each) => texts.includes(each));
+        if (there.join() !== texts.filter((each) => there.includes(each)).join()) wrong.push(seed);
+      }
+      // A doc that ran empty on the way got an empty paragraph.
+      if (
+        blockTextsOf(doc)
+          .filter((each) => each !== "")
+          .join() !== texts.join()
+      ) {
+        wrong.push(seed);
+      }
+    }
+    expect([...new Set(wrong)]).toEqual([]);
+  });
+});
+
 describe("Taking back what an agent did with whole sentences", { timeout: 20_000 }, () => {
   it("loses no sentence of the person's, whatever they edited or deleted since", () => {
     let kept = 0;

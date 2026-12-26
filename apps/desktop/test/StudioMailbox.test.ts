@@ -10,6 +10,7 @@ import {
   type StudioStoreService,
 } from "../src/main/studio/store/StudioStore.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
+import { StudioDirectories } from "../src/main/studio/StudioDirectories.ts";
 import {
   goOnRequestPrefix,
   isGoingOnForNothing,
@@ -25,6 +26,7 @@ import {
 import { studioMailLimit } from "../src/main/studio/studioMailFormat.ts";
 import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
 import type { AdapterRunInput, HarnessAdapter } from "../src/runner/HarnessAdapter.ts";
+import { deskAt, madeDoc, plan } from "./studioDocRunDesk.ts";
 import {
   cleanupTempDirs,
   makeBaseTarget,
@@ -177,7 +179,7 @@ const withApp = <A, E>(
   agent: ReturnType<typeof makeAgent>,
   work: (
     harness: StudioServiceHarness,
-  ) => Effect.Effect<A, E, Studio | StudioStore | RunnerSupervisor>,
+  ) => Effect.Effect<A, E, Studio | StudioStore | StudioDirectories | RunnerSupervisor>,
   options?: Parameters<typeof makeStudioHarness>[0],
 ) => {
   const harness = makeStudioHarness({
@@ -327,6 +329,31 @@ const expectSupervised = (agent: ReturnType<typeof makeAgent>, chatId: string, f
   });
 
 describe("StudioMailbox", () => {
+  it.live("leaves the line over a doc open: only the person's own message closes it", () => {
+    const agent = makeAgent();
+    return withApp(agent, () =>
+      Effect.gen(function* () {
+        const chatId = yield* makeChat("Writer");
+        const desk = yield* deskAt(yield* madeDoc(plan));
+        const runId = yield* say(chatId, "Write");
+        yield* waitForPrompts(agent, 1);
+        yield* desk.agentOf({ chatId, runId }).rewrite("One", "First");
+        agent.finish(0);
+        yield* waitForRuns(chatId, ([run]) => run?.status === "completed");
+        const isClosed = Effect.map(desk.runs, (runs) => runs[0]?.isClosed);
+
+        yield* send(chatId, "News from another thread");
+        yield* waitForPrompts(agent, 2);
+        agent.finish(1);
+        yield* waitForRuns(chatId, (runs) => runs[1]?.status === "completed");
+        assert.isFalse(yield* isClosed);
+
+        yield* say(chatId, "Next");
+        assert.isTrue(yield* isClosed);
+      }),
+    );
+  });
+
   it.live("wakes an idle thread once for a burst, and never in the person's name", () => {
     const agent = makeAgent();
     return withApp(

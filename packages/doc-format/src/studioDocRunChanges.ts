@@ -15,6 +15,7 @@ import {
   elementsOf,
   readDocModel,
 } from "./studioDocModel.ts";
+import { docOrderOf, type DocSpot, isTakenAway, stoodBy } from "./studioDocOrder.ts";
 import { DocWriter } from "./studioDocWriter.ts";
 
 /**
@@ -80,6 +81,12 @@ export interface StudioDocTakenBack {
    * What is on record of other runs has to follow: {@link renameStudioDocChanges}.
    */
   readonly renamed: ReadonlyMap<string, string>;
+  /**
+   * Where blocks that the other runs took away were, by the id they had then,
+   * as far as that is no longer what is on record: something is back between
+   * one and its neighbour, or the neighbour is gone again.
+   */
+  readonly places: ReadonlyMap<string, StudioDocPlace>;
   /** The title stays, because someone changed it since. */
   readonly keepsTitle: boolean;
 }
@@ -170,11 +177,14 @@ const withFreeIds = (node: ProseMirrorNode, taken: ReadonlySet<string>): ProseMi
 
 /**
  * Takes back what `calls` changed, given oldest first, as far as nobody
- * edited it since. Throws on a doc the schema cannot read.
+ * edited it since. `others` is what every other run on record changed, which
+ * may have taken away what a block stood next to. Throws on a doc the schema
+ * cannot read.
  */
 export const takeBackStudioDocChanges = (
   doc: StudioDocState,
   calls: ReadonlyArray<StudioDocChanges>,
+  others: ReadonlyArray<ReadonlyArray<StudioDocChanges>> = [],
 ): StudioDocTakenBack => {
   const ydoc = decodeYDocFromUpdate(doc.update);
   try {
@@ -197,6 +207,20 @@ export const takeBackStudioDocChanges = (
     const rowOf = (id: string) => {
       const now = idNow(id);
       return rows.findIndex((row) => row.id === now);
+    };
+    const order = docOrderOf(
+      rows.map(({ id }) => id),
+      [calls, ...others],
+    );
+    /** Where a block that was taken away goes: below the nearest one above it that is there. */
+    const placeFor = (wasId: string): number => {
+      let spot = order.spotOf(wasId)?.above;
+      if (spot === undefined) return rows.length;
+      for (; spot !== null; spot = spot.above) {
+        const at = rowOf(spot.id);
+        if (at !== -1) return at + 1;
+      }
+      return 0;
     };
     /** `leaving` are about to go, so what they hold may have its own ids back. */
     const putIn = (
@@ -345,18 +369,9 @@ export const takeBackStudioDocChanges = (
       const leaving = new Set(
         back.flatMap((change) => (change.kind === "added" ? [idNow(change.id)] : [])),
       );
-      /** Of what goes back below one block: the last, which the next then follows. */
-      const lastBelow = new Map<string | null, string>();
       for (const change of back) {
-        if (change.kind !== "removed" && change.kind !== "moved") continue;
-        const { above, below } = change.place;
-        const over = lastBelow.get(above) ?? above;
-        const overAt = over === null ? -1 : rowOf(over);
-        const underAt = below === null ? -1 : rowOf(below);
-        const at =
-          over === null || overAt !== -1 ? overAt + 1 : underAt !== -1 ? underAt : rows.length;
-        putIn(at, nodeOf(change.before), change.wasId, leaving);
-        lastBelow.set(above, rows[at]!.id);
+        if (!isTakenAway(change)) continue;
+        putIn(placeFor(change.wasId), nodeOf(change.before), change.wasId, leaving);
       }
       for (const change of back) if (change.kind === "added") takeOut(rowOf(change.id));
     };
@@ -372,6 +387,43 @@ export const takeBackStudioDocChanges = (
         writer.insert(fragment, 0, agentDocSchema().node("paragraph", { blockId: randomUuid() }));
       }
     });
+    const there = new Set(rows.map(({ id }) => id));
+    const isThere = ({ id }: DocSpot) => there.has(idNow(id));
+    /** The neighbour of a block that another run took away, had this one never been. */
+    const neighbourOf = (spot: DocSpot, side: keyof StudioDocPlace, was: string | null) => {
+      const same = was === null ? null : idNow(was);
+      const edge = side === "above" ? order.top : order.bottom;
+      const known = was === null ? edge : order.find(was);
+      if (known === undefined) return same;
+      let isPast = false;
+      for (let next = spot[side]; next !== null; next = next[side]) {
+        if (next === known) {
+          // One that this run had added or moved there is gone again: what stood behind it counts.
+          if (next === edge || !next.isBlock || isThere(next)) return same;
+          isPast = true;
+        } else if (next === edge) return isPast ? null : same;
+        else if (isThere(next) ? isPast || !next.isBlock : isPast && stoodBy(next, spot)) {
+          return idNow(next.id);
+        }
+      }
+      return same;
+    };
+    const places = new Map<string, StudioDocPlace>();
+    for (const { blocks } of others.flat()) {
+      for (const change of blocks) {
+        if (!isTakenAway(change)) continue;
+        const spot = order.spotOf(change.wasId);
+        if (spot === undefined) continue;
+        const { above, below } = change.place;
+        const place = {
+          above: neighbourOf(spot, "above", above),
+          below: neighbourOf(spot, "below", below),
+        };
+        if (place.above !== above || place.below !== below) {
+          places.set(change.wasId, place);
+        }
+      }
+    }
     return {
       doc: { title, update: Y.encodeStateAsUpdate(ydoc) },
       change: Y.encodeStateAsUpdate(ydoc, since),
@@ -379,6 +431,7 @@ export const takeBackStudioDocChanges = (
       kept: [...kept].reverse(),
       keptReasons,
       renamed: new Map(Array.from(renamed.keys(), (id) => [id, idNow(id)] as const)),
+      places,
       keepsTitle,
     };
   } finally {
@@ -388,11 +441,13 @@ export const takeBackStudioDocChanges = (
 
 /**
  * `calls`, on record of a doc some of whose blocks now have the ids `renamed`
- * says. A call that names none of them is the very one given.
+ * says, and had the `places` given. A call that names none of them is the very
+ * one given.
  */
 export const renameStudioDocChanges = (
   calls: ReadonlyArray<StudioDocChanges>,
   renamed: ReadonlyMap<string, string>,
+  places: ReadonlyMap<string, StudioDocPlace> = new Map(),
 ): ReadonlyArray<StudioDocChanges> => {
   let isChanged = false;
   const idNow = <Id extends string | null>(id: Id): Id | string => {
@@ -403,7 +458,12 @@ export const renameStudioDocChanges = (
   return calls.map((call) => {
     isChanged = false;
     const blocks = call.blocks.map((change): StudioDocBlockChange => {
-      const place = { above: idNow(change.place.above), below: idNow(change.place.below) };
+      const placeNow = isTakenAway(change) ? places.get(change.wasId) : undefined;
+      isChanged ||= placeNow !== undefined;
+      const place = placeNow ?? {
+        above: idNow(change.place.above),
+        below: idNow(change.place.below),
+      };
       if (change.kind === "added") return { ...change, place, id: idNow(change.id) };
       if (change.kind === "removed") return { ...change, place, wasId: idNow(change.wasId) };
       return { ...change, place, id: idNow(change.id), wasId: idNow(change.wasId) };
