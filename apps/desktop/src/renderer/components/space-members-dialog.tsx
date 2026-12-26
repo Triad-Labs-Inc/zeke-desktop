@@ -158,7 +158,11 @@ function MembersContent({
     setConfirmation({
       title: `Remove ${member.name}?`,
       description: `${firstNameOf(member.name)} will lose access to ${
-        documentCount === 1 ? "the 1 document" : `all ${documentCount} documents`
+        !docsKnown
+          ? "every document"
+          : documentCount === 1
+            ? "the 1 document"
+            : `all ${documentCount} documents`
       } in ${name}, including any open right now.`,
       confirmLabel: "Remove",
       onConfirm: () => docs.spaces.removeMember(spaceId, member.userId),
@@ -167,7 +171,7 @@ function MembersContent({
     setConfirmation({
       title: `Leave ${name}?`,
       description: `You will lose access to its ${
-        documentCount === 1 ? "1 document" : `${documentCount} documents`
+        !docsKnown ? "documents" : documentCount === 1 ? "1 document" : `${documentCount} documents`
       }. A member who can edit can add you back.`,
       confirmLabel: "Leave",
       onConfirm: async () => {

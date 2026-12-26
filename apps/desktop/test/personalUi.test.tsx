@@ -494,6 +494,53 @@ const pickPriya = async (options?: Parameters<typeof stubZeke>[0]) => {
   return { user, added };
 };
 
+const editor = (userId: string, name: string) =>
+  ({ userId, name, image: null, role: "edit" }) as const;
+
+describe("Leaving a Space and removing someone", () => {
+  const spaceHomes = {
+    [side]: fakeSpaceDetails(side, "Side project", {
+      memberCount: 2,
+      members: [editor(adaAccount.id, "Ada Lovelace"), editor("u-priya", "Priya Raman")],
+    }),
+  };
+  const inSide = [1, 2].map((n) =>
+    fakeDoc(`d-side-${n}`, `Side ${n}`, { spaceId: side, isShared: true }),
+  );
+  /** What each of the two questions says, asked from the Space's Members. */
+  const asked = async (docs: DocsViewEncoded) => {
+    const { user } = await start({ docs, spaceHomes });
+    await user.click(inNav(/^Side project/));
+    const main = await screen.findByRole("main", { name: "Side project" });
+    await user.click(await within(main).findByRole("button", { name: "Members" }));
+    const members = await screen.findByRole("dialog", { name: "Members of Side project" });
+    await user.click(within(members).getByRole("button", { name: "Can edit, Priya Raman" }));
+    await user.click(await screen.findByRole("menuitem", { name: /^Remove from Space/ }));
+    const removing = await screen.findByRole("alertdialog", { name: "Remove Priya Raman?" });
+    const remove = removing.textContent;
+    await user.click(within(removing).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    await user.click(within(members).getByRole("button", { name: /^Leave/ }));
+    const leaving = await screen.findByRole("alertdialog", { name: "Leave Side project?" });
+    return { remove, leave: leaving.textContent };
+  };
+
+  it("counts the documents they lose once the server's list is known", async () => {
+    const { remove, leave } = await asked(engineDocs(inSide));
+    expect(remove).toContain("Priya will lose access to all 2 documents in Side project");
+    expect(leave).toContain("You will lose access to its 2 documents.");
+  });
+
+  it.each([
+    ["from this computer's cache", { fromCache: true, error: null }],
+    ["left by a failed refresh", { fromCache: false, error: "Zeke could not reach the server." }],
+  ])("names no number when the docs list is %s", async (_from, state) => {
+    const { remove, leave } = await asked(unread(engineDocs([notes]), state));
+    expect(remove).toContain("Priya will lose access to every document in Side project");
+    expect(leave).toContain("You will lose access to its documents.");
+  });
+});
+
 describe("Adding the first person to a Space (board 15)", () => {
   it("asks once, naming how many documents they will open, and adds nobody on Cancel", async () => {
     const { user, added } = await pickPriya();
