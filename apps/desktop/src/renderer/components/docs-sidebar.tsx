@@ -1,4 +1,4 @@
-import { CloudOffIcon, FileTextIcon, PlusIcon, ShapesIcon } from "lucide-react";
+import { ChevronDownIcon, CloudOffIcon, FileTextIcon, PlusIcon, ShapesIcon } from "lucide-react";
 import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { CreatableDocKind } from "../../desktopDocKinds.ts";
 import type { DocEncoded } from "../../docsIpc.ts";
@@ -65,17 +65,16 @@ import {
 
 /**
  * The Spaces place's sidebar (board 14): its title, which opens the Spaces
- * overview, with + for a new Space; Search docs, Recents and Shared with me
- * (`docs-sidebar-top-rows.tsx`); then one list of Spaces: Personal first
- * (the person's own docs and folders), then the others in the person's own
- * order, each opening onto its documents and folders and its home. What goes
- * where, and in which order, is `arrangedPlaces.ts`'s to say; `arranging.tsx`
- * drags it.
+ * page, with New (a document or folder in Personal, or a Space); Search
+ * docs, Recents and Shared with me (`docs-sidebar-top-rows.tsx`); then one
+ * list of Spaces: Personal first (the person's own docs and folders), then
+ * the others in the person's own order, each opening onto its documents and
+ * folders and its home, and New Space. What goes where, and in which order,
+ * is `arrangedPlaces.ts`'s to say; `arranging.tsx` drags it.
  *
  * Under the list, only while there are any: docs whose Space the list does
  * not have yet, and docs the list lost that still have unsent edits, so
- * both stay reachable. New (a document or folder in Personal, or a Space)
- * is pinned at the foot. Long lists end in a quiet "N more". Whether
+ * both stay reachable. Long lists end in a quiet "N more". Whether
  * Personal and its folders are closed is remembered on this computer
  * (`docsSidebarPreferences.ts`).
  */
@@ -107,7 +106,8 @@ export function DocsSidebar({
   const unsentMissing = unsentMissingDocIds(workspace?.docs ?? [], workspace?.unsentDocIds ?? []);
   const role = entry.workspace.role;
   const currentId = pages.page === "docs" ? docs.openDocId : null;
-  const shownSpacesPage = pages.page === "docs" && docs.openDocId === null ? docs.spacesPage : null;
+  const pageShown = pages.page === "docs" && docs.openDocId === null;
+  const shownSpacesPage = pageShown ? docs.spacesPage : null;
   const currentSpaceId = shownSpacesPage?.kind === "space" ? shownSpacesPage.spaceId : null;
   // The Space shown opens when it comes to be shown; the person may still close it there.
   const [openedFor, setOpenedFor] = useState<string | null>(null);
@@ -151,7 +151,7 @@ export function DocsSidebar({
     leaveSearch();
     docs.open(docId);
   };
-  const show = (page: SpacesPage) => {
+  const show = (page: SpacesPage | null) => {
     leaveSearch();
     docs.showSpaces(page);
   };
@@ -318,9 +318,7 @@ export function DocsSidebar({
 
   const isAddingTo = (place: DocPlace) => filesOnTheWay(docs.added.files, place).length > 0;
   // What was not added to the home on screen is said there.
-  const shownPlace = pages.page === "docs" && docs.openDocId === null ? docs.spacesPage : undefined;
-  const shownHome =
-    shownPlace === undefined || shownPlace === null ? null : placeOfSpacesPage(shownPlace);
+  const shownHome = shownSpacesPage === null ? null : placeOfSpacesPage(shownSpacesPage);
   const notAdded = docs.added.files.filter(
     (file) =>
       file.status === "not-added" && (shownHome === null || !sameHome(file.place, shownHome)),
@@ -439,22 +437,14 @@ export function DocsSidebar({
         <h2 className="flex min-w-0 flex-1">
           <button
             type="button"
-            aria-current={shownSpacesPage?.kind === "overview" ? "page" : undefined}
-            onClick={() => show({ kind: "overview" })}
+            aria-current={pageShown && docs.spacesPage === null ? "page" : undefined}
+            onClick={() => show(null)}
             className="-mx-1 min-w-0 truncate rounded-sm px-1 text-heading font-semibold text-sidebar-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
           >
             Spaces
           </button>
         </h2>
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          aria-label="New Space"
-          className="shrink-0 text-muted-foreground [&_svg]:size-4"
-          onClick={createSpace}
-        >
-          <PlusIcon aria-hidden="true" strokeWidth={2.2} />
-        </Button>
+        <NewButton pending={docs.creating}>{newItems}</NewButton>
       </div>
       {docs.notice === null ? null : (
         <div className="-mt-2 px-2 text-detail">
@@ -488,6 +478,15 @@ export function DocsSidebar({
           {personalGroup}
           {tree.spaces.map(spaceGroup)}
         </ul>
+        <button
+          type="button"
+          onClick={createSpace}
+          // Its + stands under the Spaces' own squares.
+          className="mt-px flex h-[30px] shrink-0 items-center gap-1.5 rounded-sm pr-2 pl-[26px] text-left text-sm text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+        >
+          <PlusIcon aria-hidden="true" strokeWidth={2} className="size-[15px] shrink-0" />
+          New Space
+        </button>
         {spacesFailed ? (
           <LoadFailed
             text={spaceList?.error ?? "Zeke could not load your Spaces."}
@@ -532,7 +531,6 @@ export function DocsSidebar({
           </section>
         )}
       </nav>
-      <NewButton pending={docs.creating}>{newItems}</NewButton>
       <DocDialogs request={dialog} docs={docs} onClose={() => setDialog(null)} />
     </>
   );
@@ -591,7 +589,7 @@ function UnsentRow({ current, onOpen }: { current: boolean; onOpen: () => void }
   );
 }
 
-/** New, pinned under the list (boards A1 and 9), and its menu; `children` as {@link RowMenu}'s. */
+/** New beside the title, and its menu; `children` as {@link RowMenu}'s. */
 function NewButton({
   pending,
   children,
@@ -607,25 +605,19 @@ function NewButton({
     >
       <DropdownMenuTrigger
         render={
-          <button
+          <Button
             ref={afterMenu.trigger}
-            type="button"
+            variant="outline"
+            size="sm"
             disabled={pending}
-            className={cn(
-              "flex h-8 w-full shrink-0 items-center gap-2 rounded-sm px-2.5 text-left text-sm font-normal text-sidebar-foreground",
-              "hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:opacity-60 aria-expanded:bg-accent",
-            )}
+            className="shrink-0"
           />
         }
       >
-        <PlusIcon
-          aria-hidden="true"
-          strokeWidth={2.2}
-          className="size-[15px] text-muted-foreground"
-        />
         New
+        <ChevronDownIcon aria-hidden="true" strokeWidth={2.4} className="size-3!" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className={newMenuClass}>
+      <DropdownMenuContent align="end" className={newMenuClass}>
         {children(afterMenu.afterClose)}
       </DropdownMenuContent>
     </DropdownMenu>

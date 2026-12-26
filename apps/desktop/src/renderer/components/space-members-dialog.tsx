@@ -150,7 +150,7 @@ function MembersContent({
     }
     docs.showSpaceMembers(null);
     if (docs.spacesPage?.kind === "space" && docs.spacesPage.spaceId === spaceId) {
-      docs.showSpaces({ kind: "overview" });
+      docs.showSpaces(null);
     }
     docs.reload();
   };

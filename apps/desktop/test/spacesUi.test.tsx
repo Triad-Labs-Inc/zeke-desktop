@@ -21,7 +21,7 @@ import { adaAccount, emptyMembers, installDialogShims, stubZeke } from "./fakeZe
 
 /**
  * Browsing and creating Spaces in the window (boards A1 to A4): the Docs
- * sidebar's Spaces section, the overview, a Space's home with its tabs,
+ * sidebar's Spaces section, a Space's home with its tabs,
  * sort, search, New and keyboard, its empty, loading and error states,
  * Create a Space, and a Space's docs in ⌘T with their kind mark.
  */
@@ -198,49 +198,6 @@ describe("The sidebar's one list of Spaces (board 14)", () => {
     await openDocsPlace(userEvent.setup());
     expect(tileOf(/^—/)?.querySelector(".lucide-shapes")).not.toBeNull();
     expect(tileOf(/^🚀 Go/)?.textContent).toBe("🚀");
-  });
-});
-
-describe("The Spaces overview (A1)", () => {
-  it("opens from the Spaces title: Personal, each Space, what is inside, members and role", async () => {
-    launchEngine();
-    const user = userEvent.setup();
-    await openDocsPlace(user);
-    await user.click(within(sidebar()).getByRole("button", { name: "Spaces" }));
-    const main = await homeOf("Spaces");
-    expect(within(main).getByRole("heading", { level: 1 }).textContent).toBe("Spaces");
-    expect(
-      within(main).getByText(
-        "Places for docs, slides and sheets. A Space is yours alone until you add people, who each get one role for everything in it.",
-      ),
-    ).toBeTruthy();
-    expect(within(main).getByRole("heading", { level: 2 }).textContent).toBe("All Spaces 3");
-    const rows = within(main).getAllByRole("row").slice(1);
-    expect(
-      rows.map((row) =>
-        within(row)
-          .getAllByRole("cell")
-          .map((cell) => cell.textContent),
-      ),
-    ).toEqual([
-      ["APersonal", "1 doc", "Only you", ""],
-      ["QQ1 planningBusiness review, revenue model, offsite", "2 docs · 1 deck", "6", "Can edit"],
-      ["BBoard materials", "Empty", "4", "Can view"],
-    ]);
-    await user.click(within(main).getByRole("button", { name: "Board materials" }));
-    expect(await homeOf("Board materials")).toBeTruthy();
-  });
-
-  it("says when Spaces could not load, with Try again", async () => {
-    const zeke = launchEngine({
-      spaces: adaSpaces([], { status: "error", error: "Zeke could not load your Spaces." }),
-    });
-    const user = userEvent.setup();
-    await openDocsPlace(user);
-    await user.click(within(sidebar()).getByRole("button", { name: "Spaces" }));
-    const main = await homeOf("Spaces");
-    await user.click(within(main).getByRole("button", { name: "Try again" }));
-    expect(zeke.spaceCalls.map((call) => call.name)).toContain("refreshSpaces");
   });
 });
 
@@ -627,7 +584,7 @@ describe("New Space (board 15)", () => {
 });
 
 describe("Leaving the Spaces", () => {
-  it("returns to the start page when Spaces is chosen again", async () => {
+  it("returns to the Spaces page when Spaces is chosen again, or from its breadcrumb", async () => {
     launchEngine();
     const user = userEvent.setup();
     await openDocsPlace(user);
@@ -635,8 +592,14 @@ describe("Leaving the Spaces", () => {
     expect(await homeOf("Q1 planning")).toBeTruthy();
     const places = screen.getByRole("navigation", { name: "Places" });
     await user.click(within(places).getByRole("button", { name: "Spaces" }));
-    expect(await homeOf("Start in Spaces")).toBeTruthy();
+    expect(await homeOf("Spaces")).toBeTruthy();
     expect(screen.queryByRole("main", { name: "Q1 planning" })).toBeNull();
+    await user.click(within(spacesList()).getByRole("button", { name: /^Q1 planning/ }));
+    const crumbs = within(await homeOf("Q1 planning")).getByRole("navigation", {
+      name: "Breadcrumb",
+    });
+    await user.click(within(crumbs).getByRole("button", { name: "Spaces" }));
+    expect(await homeOf("Spaces")).toBeTruthy();
   });
 });
 

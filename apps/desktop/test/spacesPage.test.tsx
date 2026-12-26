@@ -12,7 +12,7 @@ import {
   sendAgentLineDraft,
 } from "../src/renderer/lib/agentLineDrafts.ts";
 import { recordDocVisit } from "../src/renderer/lib/quickSwitcherRecents.ts";
-import { docPlaceName, editedLine } from "../src/renderer/lib/spaces.ts";
+import { docPlaceName, docsLine, editedLine, peopleLine } from "../src/renderer/lib/spaces.ts";
 import { newChatDraftKey, studioStore } from "../src/renderer/lib/studioStore.ts";
 import type { AccountWorkspace } from "../src/renderer/lib/workspaces.ts";
 import {
@@ -32,9 +32,9 @@ import { adaAccount, installDialogShims, stubZeke } from "./fakeZeke.tsx";
 import { stubWindowWidth } from "./windowWidth.ts";
 
 /**
- * Spaces with nothing open (boards 9 and 10): the four kinds, the line that
- * starts an agent in Studio, the documents opened last, the first time; and
- * New at the sidebar's foot.
+ * Spaces with nothing open: the cards, the first Space, the four kinds, the
+ * line that starts an agent in Studio, the documents opened last, the first
+ * time; and New and New Space in the sidebar.
  */
 
 installDialogShims();
@@ -79,7 +79,7 @@ const launch = (options: Parameters<typeof stubZeke>[0]) => {
   render(<App />);
   return { zeke, user: userEvent.setup() };
 };
-const startPage = () => screen.findByRole("main", { name: "Start in Spaces" });
+const startPage = () => screen.findByRole("main", { name: "Spaces" });
 const goTo = async (user: UserEvent, place: string) => {
   const places = await screen.findByRole("navigation", { name: "Places" });
   await user.click(within(places).getByRole("button", { name: place }));
@@ -101,7 +101,167 @@ const createCalls = (zeke: Awaited<ReturnType<typeof start>>["zeke"]) =>
 const agentLine = (main: HTMLElement) =>
   within(main).getByRole("textbox", { name: "Describe it, and an agent makes the first draft" });
 
-describe("the start page of Spaces (boards 9 and 10)", () => {
+const cardsOf = (main: HTMLElement) =>
+  within(within(main).getByRole("list", { name: "Your Spaces" })).getAllByRole("listitem");
+/** A card's name, then its lines. */
+const cardWords = (main: HTMLElement) =>
+  cardsOf(main).map((card) => [
+    within(card).getByRole("button").textContent,
+    ...[...card.querySelectorAll("p")].map((line) => line.textContent),
+  ]);
+const numbered = (count: number) =>
+  Array.from({ length: count }, (_, index) => {
+    const two = String(index + 1).padStart(2, "0");
+    return fakeSpaceSummary(`61000000-0000-4000-8000-0000000000${two}`, `Space ${two}`);
+  });
+
+describe("the cards", () => {
+  const priya = { userId: "u-priya", name: "Priya Raman" };
+  const view = "60000000-0000-4000-8000-000000000002";
+  const mine = "60000000-0000-4000-8000-000000000003";
+
+  it("are Personal, then the Spaces in the person's own order, with what the lists say", async () => {
+    const { zeke, user, main } = await start({
+      docs: engineDocs([
+        checklist,
+        { ...review, editedAt: "2026-12-11T10:00:00.000Z", editedBy: priya },
+        { ...review, id: "d-old", editedAt: "2026-11-01T10:00:00.000Z", editedBy: null },
+      ]),
+      spaces: adaSpaces([
+        fakeSpaceSummary(q1, "Q1 planning", { memberCount: 6, position: "a2" }),
+        fakeSpaceSummary(view, "Board materials", {
+          memberCount: 4,
+          role: "view",
+          position: "a1",
+        }),
+        fakeSpaceSummary(mine, "Side project", { position: "a0" }),
+      ]),
+    });
+    expect(cardWords(main)).toEqual([
+      ["Personal", "Only you", expect.stringMatching(/^1 doc · edited /)],
+      ["Side project", "Only you", "No docs yet"],
+      ["Board materials", "4 people · you can view", "No docs yet"],
+      ["Q1 planning", "6 people", expect.stringMatching(/^2 docs · Priya edited /)],
+    ]);
+    // The same order as the sidebar, and nothing asked for a card.
+    const listed = within(sidebar()).getByRole("list", { name: "Spaces" });
+    expect(
+      [...listed.children].map((row) => row.querySelector("span.truncate")?.textContent),
+    ).toEqual(cardWords(main).map(([name]) => name));
+    expect(zeke.spaceCalls).toEqual([]);
+    await user.click(within(main).getByRole("button", { name: "Board materials" }));
+    expect(await screen.findByRole("main", { name: "Board materials" })).toBeTruthy();
+  });
+
+  it("leave a count out until the docs are known, and say why with Try again", async () => {
+    const { workspace, ...rest } = engineDocs([]);
+    if (workspace === null) throw new Error("No docs view");
+    const copy = { ...rest, workspace: { ...workspace, fromCache: true } };
+    const { zeke, user, main } = await start({ docs: copy });
+    expect(cardWords(main)).toEqual([["Personal"], ["Q1 planning", "6 people"]]);
+    expect(within(main).queryByRole("button", { name: "Try again" })).toBeNull();
+    act(() =>
+      zeke.pushDocs({
+        ...copy,
+        workspace: { ...copy.workspace, docs: [review], error: unreachable },
+      }),
+    );
+    expect(await within(main).findByText(unreachable)).toBeTruthy();
+    expect(cardWords(main)[1]).toEqual([
+      "Q1 planning",
+      "6 people",
+      expect.stringMatching(/^1 doc · edited /),
+    ]);
+    await user.click(within(main).getByRole("button", { name: "Try again" }));
+    expect(zeke.docCalls.map((call) => call.name)).toContain("refreshDocs");
+    expect(zeke.spaceCalls.map((call) => call.name)).toContain("refreshSpaces");
+  });
+
+  it("show a dozen of many, then all, with the button still there to fold them", async () => {
+    const { user, main } = await start({ spaces: adaSpaces(numbered(50)) });
+    expect(cardsOf(main)).toHaveLength(12);
+    await user.click(within(main).getByRole("button", { name: "Show 39 more" }));
+    expect(cardsOf(main)).toHaveLength(51);
+    const fewer = within(main).getByRole("button", { name: "Show fewer" });
+    expect(document.activeElement).toBe(fewer);
+    await user.click(fewer);
+    expect(cardsOf(main)).toHaveLength(12);
+  });
+
+  it("come first by key: New Space, the cards, the kinds, then the documents", async () => {
+    recordDocVisit(adaAccount.id, engineId, checklist.id);
+    const { main } = await start();
+    expect(
+      within(main)
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual([
+      "New Space",
+      "Personal",
+      "Q1 planning",
+      "",
+      "Doc",
+      "Slides",
+      "Sheet",
+      "Whiteboard",
+      "choose one",
+      expect.stringMatching(/^Launch checklist/),
+    ]);
+  });
+});
+
+describe("with only Personal", () => {
+  const nothingYet = "Make a Space for work you share";
+
+  it("offers the first Space, and suggests a name to type over", async () => {
+    const { zeke, user, main } = await start({ spaces: adaSpaces([]) });
+    const first = within(main).getByRole("region", { name: nothingYet });
+    expect(within(main).getAllByRole("button", { name: "New Space" })).toHaveLength(1);
+    await user.click(within(first).getByRole("button", { name: "A client" }));
+    const dialog = await screen.findByRole("dialog", { name: "New Space" });
+    const name = within(dialog).getByRole<HTMLInputElement>("textbox", { name: "Name" });
+    expect(name.value).toBe("Client");
+    await waitFor(() => expect(document.activeElement).toBe(name));
+    expect([name.selectionStart, name.selectionEnd]).toEqual([0, 6]);
+    await user.keyboard("Fernhill{Enter}");
+    await waitFor(() =>
+      expect(zeke.spaceCalls.find((call) => call.name === "createSpace")?.args[2]).toMatchObject({
+        name: "Fernhill",
+      }),
+    );
+    expect(await screen.findByRole("main", { name: "Fernhill" })).toBeTruthy();
+    // There is one now: the offer is gone for good.
+    await goTo(user, "Spaces");
+    expect(cardWords(await startPage()).map(([card]) => card)).toEqual(["Personal", "Fernhill"]);
+    expect(screen.queryByRole("region", { name: nothingYet })).toBeNull();
+  });
+
+  it("suggests nothing from New Space itself, also after a suggestion", async () => {
+    const { user, main } = await start({ spaces: adaSpaces([]) });
+    await user.click(within(main).getByRole("button", { name: "A team" }));
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await user.click(within(main).getByRole("button", { name: "New Space" }));
+    const dialog = await screen.findByRole("dialog", { name: "New Space" });
+    expect(within(dialog).getByRole("textbox", { name: "Name" })).toHaveProperty("value", "");
+  });
+
+  it.each([
+    ["still load", { status: "loading" }],
+    ["are this computer's copy", { fromCache: true }],
+    ["could not load", { status: "error", error: unreachable }],
+    ["were left by a failed refresh", { error: unreachable }],
+  ] as const)("offers no first Space while the Spaces %s", async (_why, list) => {
+    const { zeke, main } = await start({ spaces: adaSpaces([], list) });
+    expect(cardWords(main).map(([card]) => card)).toEqual(["Personal"]);
+    expect(within(main).queryByRole("region", { name: nothingYet })).toBeNull();
+    expect(within(main).getByRole("button", { name: "New Space" })).toBeTruthy();
+    act(() => zeke.pushSpaces(adaSpaces([])));
+    expect(await within(main).findByRole("region", { name: nothingYet })).toBeTruthy();
+  });
+});
+
+describe("making something new", () => {
   it.each([
     ["Doc", {}],
     ["Slides", { kind: "slides" }],
@@ -111,7 +271,7 @@ describe("the start page of Spaces (boards 9 and 10)", () => {
     const { zeke, user, main } = await start();
     await user.click(within(main).getByRole("button", { name }));
     await waitFor(() => expect(createCalls(zeke)).toEqual([request]));
-    await waitFor(() => expect(screen.queryByRole("main", { name: "Start in Spaces" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("main", { name: "Spaces" })).toBeNull());
   });
 
   it("says why when a kind could not be made, on the page too where the sidebar is folded", async () => {
@@ -176,7 +336,7 @@ describe("the start page of Spaces (boards 9 and 10)", () => {
     const { workspace, ...view } = engineDocs([]);
     if (workspace === null) throw new Error("No docs view");
     const { main } = await start({ docs: { ...view, workspace: { ...workspace, ...list } } });
-    expect(within(main).getByRole("heading", { name: "What are you working on?" })).toBeTruthy();
+    expect(within(main).getByRole("heading", { level: 1, name: "Spaces" })).toBeTruthy();
   });
 });
 
@@ -425,7 +585,7 @@ describe("the agent line, when something comes first", () => {
       "disabled",
       true,
     );
-    expect(screen.getByRole("main", { name: "Start in Spaces" })).toBeTruthy();
+    expect(screen.getByRole("main", { name: "Spaces" })).toBeTruthy();
     cleanup();
 
     const { main: without } = await start({
@@ -442,7 +602,25 @@ const openNew = async (options?: Parameters<typeof stubZeke>[0]) => {
   return started;
 };
 
-describe("New at the foot of the sidebar", () => {
+describe("New beside the sidebar's title", () => {
+  it("has everything: the kinds, files, a folder and a Space", async () => {
+    await openNew();
+    const menu = await screen.findByRole("menu");
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual([
+      expect.stringMatching(/^Doc/),
+      expect.stringMatching(/^Slides/),
+      expect.stringMatching(/^Sheet/),
+      expect.stringMatching(/^Whiteboard/),
+      "Choose files…",
+      "New folder",
+      "New Space",
+    ]);
+  });
+
   it("makes any kind in Personal", async () => {
     const { zeke, user } = await openNew();
     await user.click(await screen.findByRole("menuitem", { name: /^Sheet/ }));
@@ -465,6 +643,62 @@ describe("New at the foot of the sidebar", () => {
     });
     await user.click(await screen.findByRole("menuitem", { name: /^Slides/ }));
     expect(await within(sidebar()).findByText(unreachable)).toBeTruthy();
+  });
+});
+
+const title = () => within(sidebar()).getByRole("button", { name: "Spaces" });
+
+describe("the title of the sidebar", () => {
+  it("opens the page, is marked while it shows, and closes the sidebar folded over it", async () => {
+    const { user } = await start();
+    expect(title().getAttribute("aria-current")).toBe("page");
+    await user.click(within(sidebar()).getByRole("button", { name: /^Q1 planning/ }));
+    expect(title().getAttribute("aria-current")).toBeNull();
+    await user.click(title());
+    expect(await startPage()).toBeTruthy();
+    cleanup();
+
+    stubWindowWidth(900);
+    const { user: again, main } = await startFolded({});
+    await again.click(within(main).getByRole("button", { name: "Show Spaces sidebar" }));
+    await again.click(title());
+    expect(await within(main).findByRole("button", { name: "Show Spaces sidebar" })).toBeTruthy();
+  });
+});
+
+it("is one stop of Back and Forward", async () => {
+  const { user } = await start();
+  await goTo(user, "Inbox");
+  await user.click(screen.getByRole("button", { name: "Go back" }));
+  expect(await startPage()).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Go forward" }));
+  expect(screen.queryByRole("main", { name: "Spaces" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Go back" }));
+  expect(await startPage()).toBeTruthy();
+});
+
+describe("a card's words", () => {
+  const now = new Date(2026, 11, 16, 12, 0);
+  const ada = { userId: "u-ada", name: "Ada Lovelace" };
+  const line = (editedBy: NonNullable<DocEncoded["editedBy"]> | null, alone: boolean) =>
+    docsLine([{ editedAt: now.toISOString(), editedBy }], {
+      known: false,
+      viewerId: "u-ada",
+      now,
+      alone,
+    });
+
+  it("say who edited last, but not that it was you where you are alone", () => {
+    expect(line(ada, true)).toBe("1 doc · edited just now");
+    expect(line(ada, false)).toBe("1 doc · you edited just now");
+    expect(line({ userId: "u-you", name: "You Chen" }, false)).toBe("1 doc · You edited just now");
+    expect(line(null, false)).toBe("1 doc · edited just now");
+  });
+
+  it("say who is in it, and what a person who can't edit may do", () => {
+    expect(peopleLine({ memberCount: 1, role: "edit" })).toBe("Only you");
+    expect(peopleLine({ memberCount: 6, role: "edit" })).toBe("6 people");
+    expect(peopleLine({ memberCount: 4, role: "comment" })).toBe("4 people · you can comment");
   });
 });
 

@@ -66,7 +66,7 @@ export function SpaceMenu({ docs, space }: { docs: DocsController; space: SpaceM
         // the workspace's the menu was opened in, so these change only its
         // page and docs, even after another workspace was selected.
         if (error === null) {
-          docs.showSpaces({ kind: "overview" });
+          docs.showSpaces(null);
           docs.reload();
         }
         return error;

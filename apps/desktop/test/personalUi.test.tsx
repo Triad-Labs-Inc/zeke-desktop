@@ -389,44 +389,13 @@ describe("A home's tabs and marks", () => {
   });
 });
 
-/** The overview, and a row's Documents and Members cells. */
-const openOverview = async (docs: DocsViewEncoded) => {
-  const { zeke, user } = await start({ docs });
-  await user.click(screen.getByRole("heading", { name: "Spaces" }).querySelector("button")!);
-  const main = await screen.findByRole("main", { name: "Spaces" });
-  const cells = (name: string) =>
-    within(within(main).getByRole("button", { name }).closest("tr")!)
-      .getAllByRole("cell")
-      .slice(1, 3)
-      .map((cell) => cell.textContent);
-  return { zeke, user, main, cells };
-};
-
-describe("The Spaces overview's cells", () => {
+describe("Personal's card", () => {
   it("says who can open Personal as its page does", async () => {
-    const { cells } = await openOverview(engineDocs([notes, checklist]));
-    expect(cells("Personal")).toEqual(["2 docs", "Only you, except 1 doc you shared"]);
-    expect(cells("Side project")).toEqual(["Empty", "Only you"]);
-  });
-
-  it("is blank, never Empty, until the server's docs are known, with why and Try again", async () => {
-    const { zeke, user, main, cells } = await openOverview(
-      unread(engineDocs([]), { fromCache: true, error: null }),
-    );
-    expect(cells("Personal")).toEqual(["", ""]);
-    expect(cells("Side project")).toEqual(["", "Only you"]);
-    expect(within(main).queryByRole("button", { name: "Try again" })).toBeNull();
-    // The load failed: main keeps the list as it was, with why beside it.
-    act(() =>
-      zeke.pushDocs(
-        unread(engineDocs([plan]), { fromCache: true, error: "Zeke could not reach the server." }),
-      ),
-    );
-    expect(await within(main).findByText("Zeke could not reach the server.")).toBeTruthy();
-    expect(cells("Personal")).toEqual(["", ""]);
-    expect(cells("Side project")).toEqual(["1 doc", "Only you"]);
-    await user.click(within(main).getByRole("button", { name: "Try again" }));
-    expect(zeke.docCalls.map((call) => call.name)).toContain("refreshDocs");
+    await start({ docs: engineDocs([notes, checklist]) });
+    const main = await screen.findByRole("main", { name: "Spaces" });
+    const card = within(main).getByRole("button", { name: "Personal" }).closest("li");
+    expect(card?.textContent).toContain("Only you, except 1 doc you shared");
+    expect(card?.textContent).toContain("2 docs · ");
   });
 });
 
@@ -632,7 +601,7 @@ describe("A guest", () => {
     const asks = () =>
       zeke.channelCalls.filter((call) => call.name === "loadConversationCandidates").length;
     const line = "Zeke could not load the people you can add.";
-    await user.click(screen.getByRole("button", { name: "New Space" }));
+    await user.click(within(sidebar()).getByRole("button", { name: "New Space" }));
     const create = await screen.findByRole("dialog", { name: "New Space" });
     expect(within(create).getByText(line)).toBeTruthy();
     const before = asks();
@@ -650,7 +619,7 @@ describe("A guest", () => {
 
   it("makes a Space, and is offered only people they share a channel with", async () => {
     const { user } = await start({ workspaces: workspacesAs("guest") });
-    await user.click(screen.getByRole("button", { name: "New Space" }));
+    await user.click(within(sidebar()).getByRole("button", { name: "New Space" }));
     const dialog = await screen.findByRole("dialog", { name: "New Space" });
     await user.type(within(dialog).getByRole("combobox", { name: "People" }), "pri");
     expect(within(dialog).queryByRole("option")).toBeNull();

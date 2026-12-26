@@ -289,7 +289,7 @@ export function ArrangingProvider({
       const { place } = landed.spot;
       docs.added.add(place, landed.spot.kind === "after" ? landed.spot.after : null, files);
       setAnnouncement(addingFilesSentence(lists, place, files.length));
-      // The start page has no list for them to show up in.
+      // The Spaces page has no list for them to show up in.
       if (landed.list === "page" && docs.spacesPage === null) {
         docs.showSpaces({ kind: "personal" });
       }

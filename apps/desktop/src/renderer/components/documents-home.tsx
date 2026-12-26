@@ -97,7 +97,7 @@ export function HomeFrame({
           <DocsSidebarToggle />
           <button
             type="button"
-            onClick={() => docs.showSpaces({ kind: "overview" })}
+            onClick={() => docs.showSpaces(null)}
             className="flex shrink-0 items-center gap-2 rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
           >
             <ShapesIcon
@@ -428,7 +428,7 @@ export function NewMenuItems({
   );
 }
 
-/** What New offers in Personal and at the sidebar's foot (board 9): the kinds, a folder, a Space. */
+/** What New offers in Personal and beside the sidebar's title: the kinds, a folder, a Space. */
 export function PersonalNewItems({
   onNew,
   onChooseFiles,

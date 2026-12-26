@@ -43,8 +43,7 @@ import { PersonalHome } from "./personal-home.tsx";
 import { SharedWithMe } from "./shared-with-me.tsx";
 import { SpaceHome } from "./space-home.tsx";
 import { SpaceMembersDialog } from "./space-members-dialog.tsx";
-import { SpacesOverview } from "./spaces-overview.tsx";
-import { SpacesStart } from "./spaces-start.tsx";
+import { SpacesPage } from "./spaces-page.tsx";
 import type { DocsController } from "../lib/useDocs.ts";
 import { InvitePage } from "./invite-hub.tsx";
 import { MembersPage } from "./members.tsx";
@@ -373,18 +372,12 @@ export function MainArea({
             />
           ) : docs.spacesPage?.kind === "shared-with-me" ? (
             <SharedWithMe key={`${accountId} ${workspaceId}`} docs={docs} notices={notices} />
-          ) : docs.spacesPage?.kind === "overview" ? (
-            <SpacesOverview
-              docs={docs}
-              viewerId={accountId}
-              viewerName={viewerName}
-              notices={notices}
-            />
           ) : (
-            <SpacesStart
+            <SpacesPage
               key={`${accountId} ${workspaceId}`}
               entry={selected}
               docs={docs}
+              viewerName={viewerName}
               onOpenStudio={studioEnabled ? () => pages.go("studio") : null}
               notices={notices}
             />

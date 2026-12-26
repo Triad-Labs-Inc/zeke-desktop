@@ -21,7 +21,7 @@ export const DocsSidebarOverlayContext = createContext<DocsSidebarOverlay | null
 /**
  * The app shell's side of the folded Docs sidebar: `null` unless `folded`.
  * It opens over the page from the toggle, takes focus (`sidebar`), and
- * closes on Escape, on another `place` (a doc, a Space, the overview) and
+ * closes on Escape, on another `place` (a doc, a Space, the Spaces page) and
  * when the window widens; folding again starts it closed.
  */
 export function useDocsSidebarOverlay(
