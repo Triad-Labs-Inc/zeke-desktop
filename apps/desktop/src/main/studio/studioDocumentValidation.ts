@@ -18,6 +18,7 @@ import {
   type StudioDocumentValidationIssue,
   type StudioLibraryFile,
   type StudioLibraryFileVersion,
+  studioDocumentKinds,
   studioMaxDocumentAssets,
   studioMaxDocumentBytes,
   studioMaxDocumentCharts,
@@ -804,6 +805,9 @@ export const findChartInDocument = (
   return undefined;
 };
 
+/** What an agent's patch of a doc is made of, for `applyStudioDocOps` alone to read. */
+const docOpNames = ["replace_blocks", "insert_blocks", "delete_blocks"] as const;
+
 export const classifyRawDocumentValidationFailure = (raw: unknown): StudioDocumentOpFailureWire => {
   if (isPlainRecord(raw)) {
     if (Array.isArray(raw.ops) && raw.ops.length > studioMaxDocumentPatchOps) {
@@ -835,8 +839,17 @@ export const classifyRawDocumentValidationFailure = (raw: unknown): StudioDocume
     }
   }
   if (isPlainRecord(raw)) {
-    const kind = raw.kind;
-    if (kind === "slides" || kind === "sheets") {
+    if (
+      Array.isArray(raw.ops) &&
+      raw.ops.some((op) => isPlainRecord(op) && docOpNames.some((name) => name === op.op))
+    ) {
+      return failDocOp(
+        "invalid_payload",
+        `${docOpNames.join(", ")} change a doc only, and this file is not one.`,
+      );
+    }
+    const kind = studioDocumentKinds.find((each) => each === raw.kind);
+    if (kind !== undefined) {
       return failDocOp(
         "invalid_payload",
         `Invalid ${kind} document request payload. Call studio_document_guide({ kind: "${kind}" }) for the exact schema and examples.`,

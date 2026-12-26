@@ -34,7 +34,7 @@ import {
  *   one is authorized in this scope and a gone, unshown one is dropped
  *   (`validateAndAuthorize`), as for a deck's pictures.
  *
- * Agents never create or patch a doc (`studioAgentDocumentKinds`).
+ * An agent's operations are applied before this sees the doc (`studioDocAgents.ts`).
  */
 
 // The registry (`studioDocumentValidation.ts`) builds this handler, so it

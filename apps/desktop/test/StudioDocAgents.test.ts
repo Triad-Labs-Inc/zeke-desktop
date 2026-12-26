@@ -1,0 +1,823 @@
+import { assert, describe, it } from "@effect/vitest";
+import { decodeYDocFromUpdate, docYjsFragmentName } from "@zeke/doc-format";
+import { mergeIntoOpenDoc } from "@zeke/doc-format/docMerge";
+import {
+  type StudioChat,
+  type StudioDocumentAssetRef,
+  type StudioDocumentOpResponse,
+  StudioDocumentOpResponseSchema,
+  studioPermissionModes,
+  studioProviders,
+} from "@zeke/shared";
+import { studioDocBodyOf } from "@zeke/shared/studioDocs";
+import { Effect, Schema } from "effect";
+import { randomUUID } from "node:crypto";
+import { afterEach } from "vitest";
+import * as Y from "yjs";
+import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
+import { StudioDirectories } from "../src/main/studio/StudioDirectories.ts";
+import { Studio } from "../src/main/studio/Studio.ts";
+import { refuseWritesOfReaders } from "../src/main/studio/studioReaderDocuments.ts";
+import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
+import type { HarnessAdapter } from "../src/runner/HarnessAdapter.ts";
+import { makeTestDocumentOps } from "./studioCheckpointTestHelpers.ts";
+import { cleanupTempDirs, makeBaseTarget, waitForEffect } from "./studioRunnerTestHelpers.ts";
+import { makeStudioHarness, scopeA, scopeB } from "./studioServiceTestHelpers.ts";
+
+/**
+ * Agents on private prose docs: what they read, the blocks they change while
+ * the person types and other agents are on it too, what they are refused and
+ * how they go on from there, and calls sent twice.
+ */
+
+afterEach(cleanupTempDirs);
+
+const decodeAnswer = Schema.decodeUnknownSync(StudioDocumentOpResponseSchema);
+
+const bodyOf = (answer: StudioDocumentOpResponse): Readonly<Record<string, unknown>> => {
+  // What reaches the harness has been through the runner's wire.
+  const wired = decodeAnswer(JSON.parse(JSON.stringify(answer)));
+  if (!wired.ok) throw new Error(wired.message);
+  if (!("document" in wired.data)) throw new Error("no document");
+  return wired.data.document.body ?? {};
+};
+const Shown = Schema.Struct({
+  id: Schema.String,
+  markdown: Schema.String,
+  onlyMoveOrDelete: Schema.optionalKey(Schema.Boolean),
+  standsFor: Schema.optionalKey(Schema.Unknown),
+});
+const Written = Schema.Struct({
+  id: Schema.String,
+  wasId: Schema.optionalKey(Schema.String),
+  start: Schema.String,
+});
+const decodeBody = Schema.decodeUnknownSync(
+  Schema.Struct({
+    blocks: Schema.optionalKey(Schema.Array(Shown)),
+    changed: Schema.optionalKey(Schema.Array(Written)),
+    notes: Schema.optionalKey(Schema.Array(Schema.String)),
+  }),
+);
+const shownIn = (answer: StudioDocumentOpResponse) => decodeBody(bodyOf(answer)).blocks ?? [];
+const writtenIn = (answer: StudioDocumentOpResponse) => decodeBody(bodyOf(answer)).changed ?? [];
+const notesIn = (answer: StudioDocumentOpResponse) =>
+  (decodeBody(bodyOf(answer)).notes ?? []).join(" ");
+const replace = (id: string | undefined, markdown: string) => ({
+  op: "replace_blocks",
+  blocks: [id],
+  markdown,
+});
+const refusalOf = (answer: StudioDocumentOpResponse) => {
+  if (answer.ok) throw new Error("not refused");
+  const wired = decodeAnswer(JSON.parse(JSON.stringify(answer)));
+  if (wired.ok) throw new Error("not refused");
+  return wired;
+};
+const fileOf = (answer: StudioDocumentOpResponse) => {
+  if (!answer.ok || !("file" in answer.data)) throw new Error(answer.ok ? "" : answer.message);
+  return answer.data.file;
+};
+
+/** Private docs over a store, as an agent's runs and the person's window reach them. */
+const openDesk = Effect.gen(function* () {
+  const store = yield* StudioStore;
+  const studio = yield* Studio;
+  const docOps = makeTestDocumentOps(store, yield* StudioDirectories);
+
+  const startRun = (
+    options: { readonly chatId?: string; readonly isActive?: () => boolean } = {},
+  ) =>
+    Effect.gen(function* () {
+      const chatId = options.chatId ?? (yield* store.createChat(scopeA, { title: "Chat" })).chatId;
+      const { run } = yield* store.startRun(scopeA, {
+        chatId,
+        clientRequestId: randomUUID(),
+        prompt: "Write",
+        target: makeBaseTarget(),
+      });
+      yield* store.transitionRun(scopeA, { runId: run.runId, to: "starting" });
+      yield* store.transitionRun(scopeA, { runId: run.runId, to: "running" });
+      const { runId } = run;
+      const isActive = options.isActive;
+      const ctx = {
+        scope: scopeA,
+        chatId,
+        runId,
+        caller: "agent",
+        ...(isActive === undefined ? {} : { isActive }),
+      } as const;
+      const ask = (request: Record<string, unknown>) => docOps.execute(ctx, request);
+      return {
+        ctx,
+        chatId,
+        ask,
+        read: (fileId: string, more: Record<string, unknown> = {}) =>
+          ask({ operation: "read", fileId, ...more }),
+        patch: (fileId: string, ...ops: ReadonlyArray<unknown>) =>
+          ask({ operation: "patch", fileId, ops }),
+        create: (title: string, markdown: string) =>
+          ask({ operation: "create", kind: "doc", title, initialBody: { markdown } }),
+        finish: store.finishRun(scopeA, { runId, status: "completed" }),
+      };
+    }).pipe(Effect.orDie);
+
+  const load = (fileId: string) =>
+    Effect.gen(function* () {
+      const answer = yield* studio.readDocument({ expectedScope: scopeA, fileId });
+      if (!answer.ok) return yield* Effect.die(new Error(answer.message));
+      return answer.data;
+    });
+  /** A new thread's view of the doc, block by block. */
+  const markdown = (fileId: string) =>
+    docOps
+      .execute(
+        { scope: scopeA, chatId: randomUUID(), caller: "agent" },
+        {
+          operation: "read",
+          fileId,
+        },
+      )
+      .pipe(Effect.map((answer) => shownIn(answer).map((block) => block.markdown)));
+  /** The doc as the person's window opens it, and how that window saves. */
+  const openEditor = (fileId: string) =>
+    Effect.gen(function* () {
+      const stateNow = load(fileId).pipe(
+        Effect.map(
+          ({ document }) =>
+            new Uint8Array(Buffer.from(studioDocBodyOf(document.body)!.snapshot, "base64")),
+        ),
+      );
+      const ydoc = decodeYDocFromUpdate(yield* stateNow);
+      return {
+        /** Types `words` after the first block that holds `after`. */
+        type: (after: string, words: string) => {
+          for (const block of ydoc.getXmlFragment(docYjsFragmentName).toArray()) {
+            const text = block instanceof Y.XmlElement ? block.get(0) : undefined;
+            if (text instanceof Y.XmlText && text.toJSON().includes(after)) {
+              text.insert(text.length, words);
+              return;
+            }
+          }
+          throw new Error(`Nothing holds ${after}.`);
+        },
+        hear: stateNow.pipe(
+          Effect.map((state) => {
+            mergeIntoOpenDoc(ydoc, state, "saved elsewhere");
+          }),
+        ),
+        save: Effect.gen(function* () {
+          const snapshot = Buffer.from(Y.encodeStateAsUpdate(ydoc)).toString("base64");
+          const saved = yield* studio.patchDocument({
+            expectedScope: scopeA,
+            fileId,
+            expectedBaseVersionNumber: 1,
+            ops: [{ op: "merge_body", body: { snapshot, formatVersion: 3 } }],
+          });
+          assert.isTrue(saved.ok, saved.ok ? "" : saved.message);
+        }),
+      };
+    });
+  /** Saves words typed after `after` at once. */
+  const personTypes = (fileId: string, after: string, words: string) =>
+    Effect.gen(function* () {
+      const editor = yield* openEditor(fileId);
+      editor.type(after, words);
+      yield* editor.save;
+    });
+  const versionOf = (fileId: string) =>
+    load(fileId).pipe(Effect.map(({ version }) => version.versionNumber));
+  return { store, studio, docOps, startRun, load, markdown, openEditor, personTypes, versionOf };
+});
+type Desk = Effect.Success<typeof openDesk>;
+
+const atDesk = <A, E>(test: (desk: Desk) => Effect.Effect<A, E, Studio>) =>
+  Effect.gen(function* () {
+    const harness = makeStudioHarness();
+    return yield* Effect.gen(function* () {
+      yield* (yield* StudioStore).openScope(scopeA);
+      return yield* test(yield* openDesk);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+const plan = "## Goals\n\nShip it\n\n- one\n- two";
+
+describe("an agent on a private doc", () => {
+  it.effect("makes one from Markdown, and goes on with the ids it is told", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        const made = yield* agent.create("Launch plan", `# Launch  Plan\n\n${plan}`);
+        assert.strictEqual(fileOf(made).displayName, "Launch-plan.doc.json");
+        const { fileId } = fileOf(made);
+        assert.deepStrictEqual(
+          writtenIn(made).map(({ start }) => start),
+          ["## Goals", "Ship it", "- one"],
+        );
+        assert.notInclude(JSON.stringify(made), '"snapshot":');
+        const [goals, ship, list] = writtenIn(made).map(({ id }) => id);
+
+        const patched = yield* agent.patch(
+          fileId,
+          { op: "set_title", title: "Launch in May" },
+          { op: "replace_blocks", blocks: [ship], markdown: "Ship **it**\n\n> Soon" },
+          { op: "insert_blocks", after: null, markdown: "Read me first" },
+          { op: "delete_blocks", blocks: [list] },
+        );
+        assert.deepStrictEqual(
+          writtenIn(patched).map(({ start }) => start),
+          ["Read me first", "Ship **it**", "> Soon"],
+        );
+        assert.strictEqual(writtenIn(patched)[1]?.id, ship);
+        assert.strictEqual(fileOf(patched).displayName, "Launch in May.doc.json");
+        assert.deepStrictEqual(yield* desk.markdown(fileId), [
+          "Read me first",
+          "## Goals",
+          "Ship **it**",
+          "> Soon",
+        ]);
+
+        // Turned into a list it is another block, whose new id is told and good at once.
+        const turned = yield* agent.patch(fileId, {
+          op: "replace_blocks",
+          blocks: [goals],
+          markdown: "- Goals",
+        });
+        const [block] = writtenIn(turned);
+        assert.strictEqual(block?.start, "- Goals");
+        assert.notStrictEqual(block?.id, goals);
+        const again = yield* agent.patch(fileId, {
+          op: "replace_blocks",
+          blocks: [block?.id],
+          markdown: "- Goals\n- More",
+        });
+        assert.isTrue(again.ok);
+        const history = yield* agent.ask({ operation: "history_list", fileId });
+        assert.isTrue(history.ok);
+        if (!history.ok || !("checkpoints" in history.data)) return;
+        assert.deepStrictEqual(
+          history.data.checkpoints.map(({ summary }) => summary),
+          [...Array.from({ length: 3 }, () => "Changed by the agent"), "Created by the agent"],
+        );
+      }),
+    ),
+  );
+
+  it.effect("may start from an empty one, and sends nothing but Markdown", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        const empty = yield* agent.ask({ operation: "create", kind: "doc", title: "Notes" });
+        const [line] = writtenIn(empty);
+        const { fileId } = fileOf(empty);
+        yield* agent.patch(fileId, {
+          op: "replace_blocks",
+          blocks: [line?.id],
+          markdown: "First",
+        });
+        assert.deepStrictEqual(yield* desk.markdown(fileId), ["First"]);
+
+        const { document } = yield* desk.load(fileId);
+        const create = { operation: "create", kind: "doc", title: "Mine" };
+        const asset = { assetId: "p", libraryFileId: "elsewhere" };
+        for (const more of [
+          { initialBody: document.body },
+          { initialBody: { markdown: "x", snapshot: "y" } },
+          { initialBody: { markdown: 7 } },
+          { initialBody: { markdown: "x" }, initialAssets: [asset] },
+          { initialDocument: document },
+          { initialBody: { markdown: "![Picture](zeke:1.2)" } },
+          { initialBody: { markdown: "x" }, relativePath: "notes.txt" },
+        ]) {
+          assert.isFalse((yield* agent.ask({ ...create, ...more })).ok, JSON.stringify(more));
+        }
+        const before = yield* desk.versionOf(fileId);
+        for (const op of [
+          { op: "merge_body", body: document.body },
+          { op: "replace_body", body: document.body },
+          { op: "replace_body", body: { markdown: "x" } },
+          { op: "upsert_asset", asset },
+          { op: "remove_asset", assetId: "p" },
+        ]) {
+          const refused = refusalOf(yield* agent.patch(fileId, op));
+          assert.strictEqual(refused.error, "invalid_payload");
+          assert.include(refused.message, "replace_blocks");
+          assert.include(refused.message, "studio_document_guide");
+        }
+        assert.isFalse((yield* agent.ask({ operation: "patch", fileId })).ok);
+        assert.strictEqual(yield* desk.versionOf(fileId), before);
+        const files = yield* desk.studio.listLibraryFiles({ expectedScope: scopeA });
+        assert.strictEqual(files.ok ? files.data.length : -1, 1);
+      }),
+    ),
+  );
+
+  it.effect("hears in words what a doc could not take", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        const made = yield* agent.create(
+          "Notes",
+          "![A cat](cat.png)\n\nSee [the file](./notes.md)",
+        );
+        assert.include(notesIn(made), "agents can't add pictures");
+        assert.include(notesIn(made), "Links that are not to a web page");
+      }),
+    ),
+  );
+
+  it.effect("reads it in blocks and pages, and never gets its file", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        const long = Array.from({ length: 60 }, (_, at) => `${at} ${"word ".repeat(200)}`);
+        const { fileId } = fileOf(yield* agent.create("Long", long.join("\n\n")));
+        const first = yield* agent.read(fileId);
+        const pages = Number(bodyOf(first)["pages"]);
+        assert.isAbove(pages, 1);
+        const all = [...shownIn(first)];
+        for (let page = 2; page <= pages; page += 1) {
+          all.push(...shownIn(yield* agent.read(fileId, { page })));
+        }
+        assert.strictEqual(all.length, 60);
+        const some = yield* agent.read(fileId, { itemIds: [all[40]?.id, "gone.1"] });
+        assert.deepStrictEqual(shownIn(some), [all[40]!]);
+        assert.deepStrictEqual(bodyOf(some)["notInTheDoc"], ["gone.1"]);
+        assert.notInclude(JSON.stringify(first), '"snapshot":');
+        for (const format of ["json", "svg"]) {
+          const refused = refusalOf(yield* agent.ask({ operation: "export", fileId, format }));
+          assert.include(refused.message, "studio_document_read");
+        }
+        const preview = refusalOf(yield* agent.ask({ operation: "preview", fileId }));
+        assert.include(preview.message, "studio_document_read");
+        // The person's own window still gets the doc itself.
+        assert.isNotNull(studioDocBodyOf((yield* desk.load(fileId)).document.body));
+      }),
+    ),
+  );
+
+  it.effect("moves and deletes a picture whole, and can't rewrite or drop it unsaid", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        const png = new Uint8Array(33);
+        png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 73, 72, 68, 82]);
+        png[19] = 4;
+        png[23] = 4;
+        const imported = yield* desk.studio.importDocImage({
+          expectedScope: scopeA,
+          name: "cat.png",
+          bytes: png,
+        });
+        if (!imported.ok) throw new Error(imported.message);
+        const ydoc = new Y.Doc();
+        const [text, image] = [new Y.XmlElement("paragraph"), new Y.XmlElement("docImage")];
+        ydoc.getXmlFragment(docYjsFragmentName).push([image, text]);
+        image.setAttribute("imageId", "cat");
+        image.setAttribute("alt", "A cat");
+        const run = new Y.XmlText();
+        text.push([run]);
+        run.insert(0, "Below");
+        const assets: ReadonlyArray<StudioDocumentAssetRef> = [
+          { assetId: "cat", libraryFileId: imported.data.libraryFileId, mimeType: "image/png" },
+        ];
+        const snapshot = Buffer.from(Y.encodeStateAsUpdate(ydoc)).toString("base64");
+        const created = yield* desk.studio.createDocument({
+          expectedScope: scopeA,
+          kind: "doc",
+          title: "Cats",
+          initialBody: { snapshot, formatVersion: 3 },
+          initialAssets: assets,
+        });
+        if (!created.ok) throw new Error(created.message);
+        const { fileId } = created.data.file;
+
+        const agent = yield* desk.startRun();
+        const [picture, below] = shownIn(yield* agent.read(fileId));
+        assert.match(picture?.markdown ?? "", /^!\[Picture: A cat\]\(zeke:/);
+        assert.isTrue(picture?.onlyMoveOrDelete);
+        const rewritten = refusalOf(
+          yield* agent.patch(fileId, {
+            op: "replace_blocks",
+            blocks: [picture?.id],
+            markdown: "A dog",
+          }),
+        );
+        assert.include(rewritten.message, "cannot be rewritten");
+
+        const moved = yield* agent.patch(fileId, {
+          op: "insert_blocks",
+          after: below?.id,
+          markdown: `And here:\n\n${picture?.markdown}`,
+        });
+        const written = writtenIn(moved).find(({ wasId }) => wasId === picture?.id);
+        assert.isDefined(written);
+        const { document } = yield* desk.load(fileId);
+        assert.deepStrictEqual(document.assets, assets);
+        assert.strictEqual((yield* desk.markdown(fileId)).length, 3);
+        yield* agent.patch(fileId, { op: "delete_blocks", blocks: [written?.id] });
+        assert.deepStrictEqual(yield* desk.markdown(fileId), ["Below", "And here:"]);
+      }),
+    ),
+  );
+
+  it.effect("changes all it asked for or nothing, and hears of each mistake", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        const made = yield* agent.create("Plan", plan);
+        const { fileId } = fileOf(made);
+        const [goals] = writtenIn(made).map(({ id }) => id);
+        const refused = refusalOf(
+          yield* agent.patch(
+            fileId,
+            { op: "replace_blocks", blocks: [goals], markdown: "x" },
+            { op: "delete_blocks", blocks: ["1.2"] },
+            { op: "insert_blocks", markdown: "x" },
+          ),
+        );
+        assert.include(refused.message, "Nothing was changed. ops[2] (insert_blocks): ");
+        const missing = refusalOf(
+          yield* agent.patch(
+            fileId,
+            { op: "replace_blocks", blocks: [goals], markdown: "x" },
+            { op: "delete_blocks", blocks: ["1.2"] },
+            { op: "insert_blocks", after: "3.4", markdown: "x" },
+          ),
+        );
+        assert.strictEqual(missing.error, "not_found");
+        assert.include(missing.message, "ops[1] (delete_blocks): ");
+        assert.strictEqual(missing.validationIssues?.length, 2);
+        assert.strictEqual(yield* desk.versionOf(fileId), 1);
+      }),
+    ),
+  );
+
+  it.effect("sends each kind its own operations", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        const board = yield* agent.ask({ operation: "create", kind: "whiteboard", title: "Risks" });
+        const refused = refusalOf(
+          yield* agent.ask({
+            operation: "patch",
+            fileId: fileOf(board).fileId,
+            expectedBaseVersionNumber: 1,
+            ops: [{ op: "insert_blocks", after: null, markdown: "x" }],
+          }),
+        );
+        assert.include(refused.message, "change a doc only");
+      }),
+    ),
+  );
+});
+
+describe("what somebody else changed", () => {
+  it.effect("is refused with the block as it is now, and may then be changed knowingly", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        const made = yield* agent.create("Plan", plan);
+        const { fileId } = fileOf(made);
+        const [, ship, list] = writtenIn(made).map(({ id }) => id);
+        yield* desk.personTypes(fileId, "Ship it", " by May");
+
+        const op = { op: "replace_blocks", blocks: [ship], markdown: "Ship it by June" };
+        const refused = refusalOf(yield* agent.patch(fileId, op));
+        assert.strictEqual(refused.error, "version_conflict");
+        assert.include(refused.message, "changed since you read it");
+        assert.deepStrictEqual(refused.blocks, [{ id: ship, markdown: "Ship it by May" }]);
+        // Another block is no concern of that.
+        const beside = yield* agent.patch(fileId, {
+          op: "replace_blocks",
+          blocks: [list],
+          markdown: "- one",
+        });
+        assert.isTrue(beside.ok);
+        assert.isTrue((yield* agent.patch(fileId, op)).ok);
+        assert.deepStrictEqual(yield* desk.markdown(fileId), [
+          "## Goals",
+          "Ship it by June",
+          "- one",
+        ]);
+      }),
+    ),
+  );
+
+  it.effect("goes by what this thread read, also over an old version and in a new app", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        const { fileId } = fileOf(yield* (yield* desk.startRun()).create("Plan", plan));
+        const agent = yield* desk.startRun();
+        const ids = shownIn(yield* (yield* desk.startRun()).read(fileId)).map(({ id }) => id);
+        const title = { op: "set_title", title: "Better" };
+        const renamed = refusalOf(yield* agent.patch(fileId, title));
+        assert.include(renamed.message, '"Plan"');
+        assert.isTrue((yield* agent.patch(fileId, title)).ok);
+
+        const op = { op: "delete_blocks", blocks: [ids[2]] };
+        // A look at an earlier version says nothing of the doc as it is.
+        yield* agent.read(fileId, { versionNumber: 1 });
+        const unread = refusalOf(yield* agent.patch(fileId, op));
+        assert.include(unread.message, "You have not read block");
+        assert.deepStrictEqual(unread.blocks, [{ id: ids[2], markdown: "- one\n- two" }]);
+        assert.isTrue((yield* agent.patch(fileId, op)).ok);
+
+        // The next run of the same thread knows what the last one read.
+        yield* agent.finish.pipe(Effect.orDie);
+        const next = yield* desk.startRun({ chatId: agent.chatId });
+        const known = yield* next.patch(fileId, { op: "set_title", title: "Best" });
+        assert.isTrue(known.ok);
+      }),
+    ),
+  );
+
+  it.effect("shows as much of what changed as fits, and takes the rest once it is read", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        const long = Array.from({ length: 8 }, (_, at) => `${at} ${"word ".repeat(1_000)}`);
+        const made = yield* (yield* desk.startRun()).create("Long", long.join("\n\n"));
+        const { fileId } = fileOf(made);
+        const ids = writtenIn(made).map(({ id }) => id);
+        const agent = yield* desk.startRun();
+        const ops = ids.map((id) => ({ op: "delete_blocks", blocks: [id] }));
+        const refused = refusalOf(yield* agent.patch(fileId, ...ops));
+        const notShown = (refused.blocks ?? []).flatMap((block) =>
+          "note" in block ? [block.id] : [],
+        );
+        assert.isAbove(notShown.length, 0);
+        assert.isBelow(notShown.length, ids.length);
+        assert.isBelow(JSON.stringify(refused.blocks).length, 30_000);
+        yield* agent.read(fileId, { itemIds: notShown });
+        const answer = yield* agent.patch(fileId, ...ops);
+        assert.isTrue(answer.ok, answer.ok ? "" : answer.message);
+      }),
+    ),
+  );
+
+  it.effect("stays with what an open editor holds unsaved, whichever is saved first", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        const made = yield* agent.create("Plan", "One\n\nTwo\n\nThree");
+        const { fileId } = fileOf(made);
+        const [one, two] = writtenIn(made).map(({ id }) => id);
+        const editor = yield* desk.openEditor(fileId);
+        editor.type("One", " typed");
+        editor.type("Three", " typed");
+        const ops = [
+          { op: "replace_blocks", blocks: [two], markdown: "Two, better" },
+          { op: "insert_blocks", after: one, markdown: "Between" },
+        ];
+        assert.isTrue((yield* agent.patch(fileId, ...ops)).ok);
+        yield* editor.save;
+        yield* editor.hear;
+        const both = ["One typed", "Between", "Two, better", "Three typed"];
+        assert.deepStrictEqual(yield* desk.markdown(fileId), both);
+        editor.type("Between", " us");
+        yield* editor.save;
+        assert.deepStrictEqual((yield* desk.markdown(fileId))[1], "Between us");
+      }),
+    ),
+  );
+
+  it.effect("lets two threads work at once, and turns away only the second at one block", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        const [first, second] = [yield* desk.startRun(), yield* desk.startRun()];
+        const { fileId } = fileOf(yield* first.create("Plan", "One\n\nTwo"));
+        const [one, two] = shownIn(yield* second.read(fileId)).map(({ id }) => id);
+        const answers = yield* Effect.all(
+          [first.patch(fileId, replace(one, "1")), second.patch(fileId, replace(two, "2"))],
+          { concurrency: "unbounded" },
+        );
+        assert.deepStrictEqual(
+          answers.map(({ ok }) => ok),
+          [true, true],
+        );
+        const late = refusalOf(yield* second.patch(fileId, replace(one, "I")));
+        assert.deepStrictEqual(late.blocks, [{ id: one, markdown: "1" }]);
+        assert.deepStrictEqual(yield* desk.markdown(fileId), ["1", "2"]);
+      }),
+    ),
+  );
+});
+
+describe("a call sent again", () => {
+  it.effect("does nothing twice, also while the first is at work, unless it was undone", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        const made = yield* agent.create("Plan", "One\n\nTwo");
+        const { fileId } = fileOf(made);
+        const [one, two] = writtenIn(made).map(({ id }) => id);
+        const insert = { op: "insert_blocks", after: one, markdown: "New" };
+        const [first, second] = yield* Effect.all(
+          [agent.patch(fileId, insert), agent.patch(fileId, insert)],
+          { concurrency: "unbounded" },
+        );
+        const [added] = writtenIn(first);
+        assert.deepStrictEqual(writtenIn(second), [added!]);
+        assert.notStrictEqual(notesIn(first), notesIn(second));
+        // Another call and the person's words come between.
+        yield* agent.patch(fileId, { op: "delete_blocks", blocks: [two] });
+        yield* desk.personTypes(fileId, "New", " typed");
+        const third = yield* agent.patch(fileId, insert);
+        assert.include(notesIn(third), "nothing was done again");
+        const gone = yield* agent.patch(fileId, { op: "delete_blocks", blocks: [two] });
+        assert.include(notesIn(gone), "nothing was done again");
+        assert.deepStrictEqual(yield* desk.markdown(fileId), ["One", "New typed"]);
+
+        yield* agent.read(fileId);
+        yield* agent.patch(fileId, { op: "delete_blocks", blocks: [added?.id] });
+        yield* agent.patch(fileId, insert);
+        assert.deepStrictEqual(yield* desk.markdown(fileId), ["One", "New"]);
+        // A later run may mean the same once more.
+        const next = yield* desk.startRun();
+        yield* next.patch(fileId, insert);
+        assert.deepStrictEqual(yield* desk.markdown(fileId), ["One", "New", "New"]);
+      }),
+    ),
+  );
+
+  it.effect("makes one doc, whose blocks it can go on with", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        const [first, second] = yield* Effect.all(
+          [agent.create("Plan", plan), agent.create("Plan", plan)],
+          { concurrency: "unbounded" },
+        );
+        const { fileId } = fileOf(first);
+        assert.strictEqual(fileOf(second).fileId, fileId);
+        const again = [first, second].find((answer) => notesIn(answer) !== "")!;
+        assert.include(notesIn(again), "no other was made");
+        assert.strictEqual(shownIn(again).length, 3);
+        assert.notStrictEqual(fileOf(yield* agent.create("Plan 2", plan)).fileId, fileId);
+        const next = yield* (yield* desk.startRun()).create("Plan", plan);
+        assert.notStrictEqual(fileOf(next).fileId, fileId);
+
+        yield* desk.studio.deleteLibraryFile({ expectedScope: scopeA, fileId });
+        assert.strictEqual(refusalOf(yield* agent.create("Plan", plan)).error, "not_found");
+      }),
+    ),
+  );
+});
+
+describe("what an agent may reach", () => {
+  it.effect("is its own workspace's library: no other's, no Space's and nothing deleted", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        yield* desk.store.openScope(scopeB);
+        const foreign = yield* desk.docOps.execute(
+          { scope: scopeB, chatId: null, caller: "agent" },
+          { operation: "create", kind: "doc", title: "Theirs", initialBody: { markdown: "x" } },
+        );
+        const agent = yield* desk.startRun();
+        const gone = fileOf(yield* agent.create("Gone", "x")).fileId;
+        yield* desk.studio.deleteLibraryFile({ expectedScope: scopeA, fileId: gone });
+        const spaceDocId = "0190a8f0-0000-7000-8000-000000000001";
+        for (const fileId of [fileOf(foreign).fileId, "Theirs.doc.json", spaceDocId, gone]) {
+          for (const request of [
+            { operation: "read" },
+            { operation: "patch", ops: [{ op: "set_title", title: "Mine" }] },
+            {
+              operation: "patch",
+              expectedBaseVersionNumber: 1,
+              ops: [{ op: "set_title", title: "Mine" }],
+            },
+            { operation: "export", format: "pdf" },
+            { operation: "history_list" },
+            { operation: "history_restore", checkpointId: "x" },
+          ]) {
+            const refused = refusalOf(yield* agent.ask({ ...request, fileId }));
+            assert.strictEqual(refused.error, "not_found", `${fileId} ${request.operation}`);
+          }
+        }
+      }),
+    ),
+  );
+
+  it.effect("is for reading only in a thread that may only read", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        const { fileId } = fileOf(yield* agent.create("Plan", "One"));
+        const { store, docOps } = desk;
+        const asReader = (request: Record<string, unknown>) =>
+          refuseWritesOfReaders(
+            {
+              getChat: (scope, chatId) =>
+                store
+                  .getChat(scope, chatId)
+                  .pipe(
+                    Effect.map((chat): StudioChat | undefined =>
+                      chat === undefined ? undefined : { ...chat, access: "read_only" },
+                    ),
+                  ),
+            },
+            { scope: scopeA, chatId: agent.chatId, request },
+            docOps.execute(agent.ctx, request),
+          );
+        assert.isTrue((yield* asReader({ operation: "read", fileId })).ok);
+        const ops = [{ op: "insert_blocks", after: null, markdown: "x" }];
+        for (const request of [
+          { operation: "patch", fileId, ops },
+          { operation: "create", kind: "doc", title: "New" },
+        ]) {
+          assert.include(refusalOf(yield* asReader(request)).message, "may only read");
+        }
+        assert.deepStrictEqual(yield* desk.markdown(fileId), ["One"]);
+      }),
+    ),
+  );
+
+  it.effect("is nothing any more once its run ends, however far a call has come", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        const { fileId } = fileOf(yield* (yield* desk.startRun()).create("Plan", "One"));
+        let left = Infinity;
+        const agent = yield* desk.startRun({
+          isActive: () => {
+            left -= 1;
+            return left >= 0;
+          },
+        });
+        const insert = { op: "insert_blocks", after: null, markdown: "New" };
+        let [checks, wasSaved] = [0, false];
+        // Stopped at the first look at the run, at the second, and so on until it gets through.
+        for (; !wasSaved && checks < 40; checks += 1) {
+          left = checks;
+          const answer = yield* agent.patch(fileId, insert);
+          left = Infinity;
+          wasSaved = answer.ok;
+          assert.deepStrictEqual(yield* desk.markdown(fileId), wasSaved ? ["New", "One"] : ["One"]);
+        }
+        assert.isTrue(wasSaved);
+        assert.isAbove(checks, 2);
+        left = 0;
+        assert.isFalse((yield* agent.create("Late", "x")).ok);
+      }),
+    ),
+  );
+});
+
+describe("every harness", () => {
+  // What each harness itself lets through is in `StudioBoardPermissions.test.ts`.
+  it.live("has its runs make, read and change a doc, in every permission mode", () =>
+    Effect.gen(function* () {
+      const checks = [
+        ...studioProviders.map((provider) => [provider, studioPermissionModes[0]] as const),
+        ...studioPermissionModes.slice(1).map((mode) => [studioProviders[0], mode] as const),
+      ];
+      const answers: Array<StudioDocumentOpResponse> = [];
+      const adapters = studioProviders.map((provider): HarnessAdapter => ({
+        ...makeFakeAdapter({ provider }),
+        startRun: async (input) => {
+          input.emitter.emitStarted();
+          const ask = async (request: Record<string, unknown>) => {
+            const answer = await input.documentOps!.execute(request);
+            answers.push(answer);
+            return answer;
+          };
+          const work = async () => {
+            const made = await ask({
+              operation: "create",
+              kind: "doc",
+              title: "Report",
+              initialBody: { markdown: "One" },
+            });
+            const { fileId } = fileOf(made);
+            const [block] = shownIn(await ask({ operation: "read", fileId }));
+            const ops = [{ op: "insert_blocks", after: block?.id, markdown: `By ${provider}` }];
+            await ask({ operation: "patch", fileId, ops });
+            input.emitter.emitTerminal({ status: "completed" });
+          };
+          return { cancel: async () => {}, done: work() };
+        },
+      }));
+      const harness = makeStudioHarness({ adapters: () => adapters });
+      yield* Effect.gen(function* () {
+        const studio = yield* Studio;
+        for (const [at, [provider, permissionMode]] of checks.entries()) {
+          const chat = yield* studio.createChat({ title: "Chat" });
+          if (!chat.ok) throw new Error(chat.message);
+          const target = makeBaseTarget(undefined, provider);
+          const started = yield* studio.startRun({
+            chatId: chat.data.chatId,
+            clientRequestId: randomUUID(),
+            prompt: "Write a report",
+            target: { ...target, options: { ...target.options, permissionMode } },
+          });
+          assert.isTrue(started.ok, `${provider} ${permissionMode}`);
+          yield* waitForEffect(() => Effect.sync(() => answers.length === (at + 1) * 3));
+          const last = answers.at(-1)!;
+          assert.isTrue(last.ok, `${provider} ${permissionMode}`);
+          assert.deepStrictEqual(
+            writtenIn(last).map(({ start }) => start),
+            [`By ${provider}`],
+          );
+        }
+      }).pipe(Effect.provide(harness.layer));
+    }),
+  );
+});

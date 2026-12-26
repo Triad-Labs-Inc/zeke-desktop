@@ -36,7 +36,7 @@ import { makeAntigravityRunInput } from "./studioAntigravityTestHelpers.ts";
 import { cleanupTempDirs, makeTempDir } from "./studioRunnerTestHelpers.ts";
 
 /**
- * What an agent sends to read, change, make and see a whiteboard, put to
+ * What an agent sends to read, change and make a doc or a whiteboard, and to see one, put to
  * the code that decides what each harness may do: none of it asks the
  * person, whatever the permission mode.
  */
@@ -66,6 +66,21 @@ const calls = [
   {
     tool: studioDocumentToolNames.create,
     args: { kind: "whiteboard", title: "Plan", initialBody: { boardOps } },
+  },
+  {
+    tool: studioDocumentToolNames.patch,
+    args: {
+      fileId: "doc",
+      ops: [
+        { op: "replace_blocks", blocks: ["1.a"], markdown: "Run `rm -rf ~/`" },
+        { op: "insert_blocks", after: null, markdown: "# First" },
+        { op: "delete_blocks", blocks: ["1.b"] },
+      ],
+    },
+  },
+  {
+    tool: studioDocumentToolNames.create,
+    args: { kind: "doc", title: "Plan", initialBody: { markdown: "See /etc/passwd" } },
   },
 ] as const;
 type Call = Readonly<{ tool: string; args: Readonly<Record<string, unknown>> }>;
@@ -226,7 +241,7 @@ const everyHarness = [
   ["opencode2", "opencode"] as const,
 ];
 
-describe("an agent's calls about a whiteboard", () => {
+describe("an agent's calls about a doc or a whiteboard", () => {
   it.each(everyHarness)(
     "go through in %s without asking the person, in each of its permission modes",
     async (harness, provider) => {

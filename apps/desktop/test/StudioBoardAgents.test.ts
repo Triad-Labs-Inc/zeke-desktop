@@ -1287,7 +1287,7 @@ describe("every harness", () => {
     }),
   );
 
-  it("is offered the same document tools, whiteboards among them", () => {
+  it("is offered the same document tools, docs and whiteboards among them", () => {
     const names = studioDocumentToolSchemas.map(({ name }) => name);
     const documentOps = {
       create: refuse,
@@ -1305,7 +1305,9 @@ describe("every harness", () => {
     );
     assert.strictEqual(names.length, 8);
     const kinds = studioDocumentToolSchemas.flatMap(({ inputSchema }) =>
-      JSON.stringify(inputSchema).includes('"enum":["slides","sheets","whiteboard"]') ? [1] : [],
+      JSON.stringify(inputSchema).includes('"enum":["slides","sheets","doc","whiteboard"]')
+        ? [1]
+        : [],
     );
     assert.strictEqual(kinds.length, 2);
   });

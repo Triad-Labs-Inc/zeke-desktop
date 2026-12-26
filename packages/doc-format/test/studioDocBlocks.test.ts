@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import { docPageLength, readStudioDocBlocks } from "../src/studioDocAgents.ts";
+import { docPageLength, readStudioDocBlocks, writtenDocBlocks } from "../src/studioDocAgents.ts";
 import {
   allBlocks,
+  applied,
   commented,
   Dice,
   docOf,
@@ -204,6 +205,30 @@ describe("A doc's blocks for an agent", () => {
     }
     // Emphasis against an emoji, and text under an empty item: Markdown reads those differently.
     expect(others / all).toBeLessThan(0.03);
+  });
+
+  it("knows what a call wrote as reading it does, new ids and marks alike", () => {
+    for (let seed = 1; seed <= 60; seed += 1) {
+      const doc = docOf(randomBlocks(new Dice(seed), 1, 8));
+      const blocks = allBlocks(doc);
+      const [first, last] = [blocks[0]!, blocks.at(-1)!];
+      const markdown = "## New *one*\n\n- [x] a\n\n| a |\n| - |\n| b |";
+      const answer = applied(
+        doc,
+        { op: "replace_blocks", blocks: [first.id], markdown: `New\n\n${first.markdown}` },
+        { op: "insert_blocks", after: last.id, markdown },
+      );
+      const read = new Map(allBlocks(answer.doc).map((block) => [block.id, block]));
+      const written = writtenDocBlocks(answer.changes);
+      expect(written.length).toBeGreaterThan(3);
+      for (const { id, mark, start } of written) {
+        const block = read.get(id)!;
+        expect(block.mark, `seed ${seed}`).toBe(mark);
+        // What stands for a part reads as its own words here.
+        const isTold = block.parts.length > 0 || block.markdown.startsWith(start);
+        expect(isTold, `seed ${seed}`).toBe(true);
+      }
+    }
   });
 
   it("reads a doc of the largest size quickly", () => {

@@ -5,6 +5,8 @@ export {
   type StudioDocBlock,
   type StudioDocBlocks,
   type StudioDocState,
+  type StudioDocWrittenBlock,
+  writtenDocBlocks,
 } from "./studioDocBlocks.ts";
 export {
   applyStudioDocOps,

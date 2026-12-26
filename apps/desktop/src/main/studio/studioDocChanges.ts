@@ -1,4 +1,5 @@
 import { docUpdateReadingAs } from "@zeke/doc-format/docMerge";
+import type { StudioDocChanges } from "@zeke/doc-format/studioDocAgents";
 import type {
   StudioDocumentAssetRef,
   StudioDocumentEnvelope,
@@ -33,6 +34,8 @@ export type StudioDocChanged =
       /** Left out, both stay as they are. */
       readonly title?: string;
       readonly assets?: ReadonlyArray<StudioDocumentAssetRef>;
+      /** Of an agent's call: what it changed, block by block, for the version it is saved as. */
+      readonly changes?: StudioDocChanges;
     }
   | StudioDocumentOpFailureWire;
 

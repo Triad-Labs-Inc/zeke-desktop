@@ -1,6 +1,8 @@
 import { keepWholeCharacters } from "@zeke/shared/studioSlidesPlainText";
+import { renderDocBlockMarkdown } from "./docMarkdown.ts";
 import { decodeYDocFromUpdate } from "./docReading.ts";
 import {
+  agentDocSchema,
   commentIdsIn,
   docBlockMark,
   type DocModelBlock,
@@ -9,6 +11,7 @@ import {
   roughLength,
   type StudioDocPartKind,
 } from "./studioDocModel.ts";
+import type { StudioDocChanges } from "./studioDocRunChanges.ts";
 
 /** A private doc: its title, and its whole Yjs state as one update. */
 export interface StudioDocState {
@@ -122,3 +125,31 @@ export const readStudioDocBlocks = (
     ydoc.destroy();
   }
 };
+
+/** A block an agent's own call wrote or moved: what it needs to go on with it. */
+export interface StudioDocWrittenBlock {
+  readonly id: string;
+  /** Its id before the call, when that is another. */
+  readonly wasId?: string;
+  readonly mark: string;
+  /** How its Markdown starts, to tell it by. */
+  readonly start: string;
+}
+
+const maxStart = 80;
+
+/** The blocks that `changes` left in the doc, read from the record alone. */
+export const writtenDocBlocks = (changes: StudioDocChanges): ReadonlyArray<StudioDocWrittenBlock> =>
+  changes.blocks.flatMap((change) => {
+    if (change.kind === "removed") return [];
+    const node = agentDocSchema().nodeFromJSON(change.after);
+    const [line = ""] = renderDocBlockMarkdown(node, () => null).split("\n", 1);
+    return [
+      {
+        id: change.id,
+        ...(change.kind === "added" || change.wasId === change.id ? {} : { wasId: change.wasId }),
+        mark: docBlockMark(node),
+        start: keepWholeCharacters(line, maxStart),
+      },
+    ];
+  });

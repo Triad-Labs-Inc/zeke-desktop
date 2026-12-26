@@ -110,6 +110,14 @@
   only when both together are over the size limit, or the doc as it is does not read. They, like a
   file another app put in the doc's place, have nothing to merge with: an editor opens them afresh,
   and one with unsaved edits keeps what it had.
+- **Agents change a private doc by block, in Markdown, not by revision:** a patch applies to the
+  doc as it is now and is refused only when a block it changes, or the title, is not as that chat
+  last saw it ([studioDocAgents.ts](../../apps/desktop/src/main/studio/studioDocAgents.ts)). It is
+  applied at once in every permission mode, without asking, but never in a thread that may only
+  read. Agents never get or send the doc's file: a raw state would bypass the block check and could
+  name any picture. What Markdown cannot say reads as a line that moves or goes whole. The same call
+  sent again in one run changes nothing while what it made is still there, since an agent whose
+  answer never arrived tries again. A Space's doc has no agent path.
 - **A private whiteboard's file is JSON, not Yjs state:** unlike a prose doc's, so a person can read
   it and a small edit is a small difference
   ([whiteboardFile.ts](../../packages/doc-format/src/whiteboardFile.ts)). It holds a Space board's
