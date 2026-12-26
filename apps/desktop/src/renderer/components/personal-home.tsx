@@ -1,4 +1,4 @@
-import { FolderPlusIcon, GlobeIcon, HashIcon, LockIcon } from "lucide-react";
+import { GlobeIcon, HashIcon, LockIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import type { DocEncoded } from "../../docsIpc.ts";
 import type { DocShareSources } from "../lib/docShare.ts";
@@ -21,6 +21,7 @@ import {
 import type { DocsController } from "../lib/useDocs.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { DocDialogs } from "./doc-dialogs.tsx";
+import { DocsNoticeWhileFolded } from "./docs-sidebar-toggle.tsx";
 import { SharedWithButton } from "./doc-share-menu.tsx";
 import {
   type HomeColumn,
@@ -30,12 +31,11 @@ import {
   HomeRows,
   HomeToolbar,
   NewMenu,
-  NewMenuAction,
+  PersonalNewItems,
   PersonCell,
   useHomeFilters,
 } from "./documents-home.tsx";
 import { InitialAvatar } from "./person-avatar.tsx";
-import { Button } from "./ui/button.tsx";
 
 /**
  * Personal's home (boards 14 and 18): the person's own docs outside any
@@ -78,11 +78,15 @@ export function PersonalHome({
       filters.tab === "shared" && !isSharedByYou(doc) ? filters.selectedTab.current : null,
   });
   const [namingFolder, setNamingFolder] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
-  const createDoc = async () => {
-    setNotice(null);
-    setNotice(await docs.createDoc(null, { showsOwnError: true }));
-  };
+  const newMenu = (
+    <NewMenu creating={docs.creating}>
+      <PersonalNewItems
+        onNew={(kind) => void docs.createDoc(null, kind)}
+        onNewFolder={() => setNamingFolder(true)}
+        onNewSpace={() => docs.setCreateSpaceOpen(true)}
+      />
+    </NewMenu>
+  );
   return (
     <HomeFrame name="Personal" docs={docs}>
       {notices}
@@ -99,11 +103,7 @@ export function PersonalHome({
           ) : null
         }
       />
-      {notice === null ? null : (
-        <p role="alert" className="pb-3 text-detail text-destructive">
-          {notice}
-        </p>
-      )}
+      <DocsNoticeWhileFolded notice={docs.notice} />
       <HomeLoadError
         error={failed ? (docs.workspace?.error ?? "Zeke could not load your docs.") : null}
         onTryAgain={docs.reload}
@@ -115,15 +115,7 @@ export function PersonalHome({
             tabsLabel="Kinds"
             filters={filters}
             searchLabel="Search Personal"
-            action={
-              <NewMenu kinds={["doc"]} creating={docs.creating} onNew={() => void createDoc()}>
-                <NewMenuAction
-                  icon={FolderPlusIcon}
-                  label="New folder"
-                  onSelect={() => setNamingFolder(true)}
-                />
-              </NewMenu>
-            }
+            action={newMenu}
           />
           <HomeRows
             rows={homeRows(shown, filters)}
@@ -137,11 +129,9 @@ export function PersonalHome({
       ) : failed ? null : known ? (
         <div className="flex flex-col items-start gap-4 border-t border-border pt-8">
           <h2 className="text-message font-medium text-foreground">
-            Nothing here yet. Only you can open what you write here, until you share it.
+            Nothing here yet. Only you can open what you make here, until you share it.
           </h2>
-          <Button disabled={docs.creating} onClick={() => void createDoc()}>
-            New doc
-          </Button>
+          {newMenu}
         </div>
       ) : (
         <p role="status" className="border-t border-border py-6 text-sm text-muted-foreground">

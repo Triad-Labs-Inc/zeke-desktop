@@ -9,7 +9,6 @@ import {
 import { docYjsFragmentName } from "@zeke/doc-format";
 import { docImageUrl } from "@zeke/shared/docImageRules";
 import { docTitleMaxLength } from "@zeke/shared/docRules";
-import { PlusIcon } from "lucide-react";
 import {
   type KeyboardEvent,
   memo,
@@ -43,7 +42,6 @@ import { useDocumentAttempt, useDocumentFrame } from "./document-frame.tsx";
 import { type CommentDraft, DocCommentsPanel } from "./doc-comments-panel.tsx";
 import { DocHistoryPanel, DocVersionPreviewView } from "./doc-history-panel.tsx";
 import { DocPageBar } from "./doc-page-bar.tsx";
-import { DocsSidebarToggleBar } from "./docs-sidebar-toggle.tsx";
 import type { DocShareSources } from "../lib/docShare.ts";
 import { DocImageViewer } from "./doc-image-viewer.tsx";
 import { acceptOutsideFileDragOver, FileDropFrame, takeOutsideDroppedFiles } from "./file-drop.tsx";
@@ -894,29 +892,3 @@ const DocBody = memo(function DocBody({
     />
   );
 });
-
-/**
- * Docs with no doc open: a calm line, and New doc. With no docs at all,
- * the line says so.
- */
-export function DocsHome({ docs, notices }: { docs: DocsController; notices: ReactNode }) {
-  const empty = docs.workspace !== undefined && docs.workspace.docs.length === 0;
-  return (
-    <main aria-label="Docs" className="flex min-w-0 flex-1 flex-col bg-background">
-      <DocsSidebarToggleBar />
-      <div className="flex flex-1 flex-col items-center justify-center gap-4 px-6 py-6 text-center">
-        {notices}
-        <h1 className="text-lg font-semibold text-foreground">{empty ? "No docs yet" : "Docs"}</h1>
-        <p className="max-w-sm text-sm text-muted-foreground">
-          {empty
-            ? "Write something down. A new doc is private until you share it."
-            : "Pick a doc in the sidebar, or start a new one."}
-        </p>
-        <Button disabled={docs.creating} onClick={() => void docs.createDoc(null)}>
-          <PlusIcon aria-hidden="true" />
-          New doc
-        </Button>
-      </div>
-    </main>
-  );
-}

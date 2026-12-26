@@ -283,11 +283,19 @@ export interface DocsZekeApi {
   docs(): Promise<DocsViewEncoded>;
   /** Reads the workspace's docs again (Try again). */
   refreshDocs(accountId: string, workspaceId: string): Promise<DocsViewEncoded>;
-  /** A new Private doc, optionally titled and in a folder. */
+  /**
+   * A new document in Personal, optionally titled and in a folder: a prose
+   * doc, untitled, when `kind` is left out; another kind starts as
+   * `createSpaceDoc`'s does.
+   */
   createDoc(
     accountId: string,
     workspaceId: string,
-    request: { readonly title?: string; readonly folderId?: string | null },
+    request: {
+      readonly title?: string;
+      readonly folderId?: string | null;
+      readonly kind?: CreatableDocKind;
+    },
   ): Promise<DocsAnswer<DocEncoded>>;
   /**
    * A new document in a Space (its editors only): "Untitled doc", or with

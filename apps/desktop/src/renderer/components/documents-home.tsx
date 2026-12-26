@@ -1,6 +1,12 @@
-import { ChevronDownIcon, ChevronRightIcon, type LucideIcon, SearchIcon } from "lucide-react";
+import {
+  ChevronDownIcon,
+  ChevronRightIcon,
+  FolderPlusIcon,
+  type LucideIcon,
+  SearchIcon,
+} from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
-import type { CreatableDocKind } from "../../desktopDocKinds.ts";
+import { type CreatableDocKind, creatableDocKinds } from "../../desktopDocKinds.ts";
 import type { DocEncoded } from "../../docsIpc.ts";
 import { docTitleOf } from "../lib/docsSidebar.ts";
 import { docKindOf, editedWhen, type HomeSort, kindLabel } from "../lib/spaces.ts";
@@ -305,44 +311,70 @@ const kindLines: Readonly<Record<CreatableDocKind, string>> = {
   whiteboard: "Loose ideas, sketches",
 };
 
-/** New ▾ and its menu (board A2): each kind that can be made here, then `children`. */
-export function NewMenu({
-  kinds,
-  creating,
-  onNew,
-  children,
-}: {
-  kinds: ReadonlyArray<CreatableDocKind>;
-  creating: boolean;
-  onNew: (kind: CreatableDocKind) => void;
-  /** What else New offers here, under a separator ({@link NewMenuAction}). */
-  children: ReactNode;
-}) {
+/** New's menu is this wide wherever it opens. */
+export const newMenuClass = "w-[260px] p-1.5";
+
+/** New ▾ and its menu (board A2): {@link NewMenuItems} or {@link PersonalNewItems}. */
+export function NewMenu({ creating, children }: { creating: boolean; children: ReactNode }) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger render={<Button disabled={creating} />}>
         New
         <ChevronDownIcon aria-hidden="true" strokeWidth={2.6} className="size-3!" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-[260px] p-1.5">
-        {kinds.map((kind) => (
-          <DropdownMenuItem
-            key={kind}
-            label={kindLabel(kind)}
-            onSelect={() => onNew(kind)}
-            className="gap-2.5 p-2"
-          >
-            <KindTile kind={kind} />
-            <span className="flex flex-col">
-              <span className="text-sm font-medium text-foreground">{kindLabel(kind)}</span>
-              <span className="text-xs text-muted-foreground">{kindLines[kind]}</span>
-            </span>
-          </DropdownMenuItem>
-        ))}
-        <DropdownMenuSeparator className="my-1" />
+      <DropdownMenuContent align="end" className={newMenuClass}>
         {children}
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+/** What New offers: each kind of document, then `children` under a separator. */
+export function NewMenuItems({
+  onNew,
+  children,
+}: {
+  onNew: (kind: CreatableDocKind) => void;
+  /** What else New offers here ({@link NewMenuAction}). */
+  children: ReactNode;
+}) {
+  return (
+    <>
+      {creatableDocKinds.map((kind) => (
+        <DropdownMenuItem
+          key={kind}
+          label={kindLabel(kind)}
+          onSelect={() => onNew(kind)}
+          className="gap-2.5 p-2"
+        >
+          <KindTile kind={kind} />
+          <span className="flex flex-col">
+            <span className="text-sm font-medium text-foreground">{kindLabel(kind)}</span>
+            <span className="text-xs text-muted-foreground">{kindLines[kind]}</span>
+          </span>
+        </DropdownMenuItem>
+      ))}
+      <DropdownMenuSeparator className="my-1" />
+      {children}
+    </>
+  );
+}
+
+/** What New offers in Personal and at the sidebar's foot (board 9): the kinds, a folder, a Space. */
+export function PersonalNewItems({
+  onNew,
+  onNewFolder,
+  onNewSpace,
+}: {
+  onNew: (kind: CreatableDocKind) => void;
+  onNewFolder: () => void;
+  onNewSpace: () => void;
+}) {
+  return (
+    <NewMenuItems onNew={onNew}>
+      <NewMenuAction icon={FolderPlusIcon} label="New folder" onSelect={onNewFolder} />
+      <NewMenuAction icon={SpaceIcon} label="New Space" onSelect={onNewSpace} />
+    </NewMenuItems>
   );
 }
 
@@ -352,7 +384,7 @@ export function NewMenuAction({
   label,
   onSelect,
 }: {
-  icon: LucideIcon;
+  icon: LucideIcon | typeof SpaceIcon;
   label: string;
   onSelect: () => void;
 }) {

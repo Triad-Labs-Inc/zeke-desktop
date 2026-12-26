@@ -371,7 +371,17 @@ export interface StudioStoreActions {
   readonly submitSignInCode: (provider: StudioProvider, code: string) => Promise<string | null>;
   /** Signs the CLI itself out: `null` once done, else the reason it did not. */
   readonly signOutProvider: (provider: StudioProvider) => Promise<string | null>;
-  readonly sendPrompt: (prompt: string, targetOverride?: RunTarget) => Promise<boolean>;
+  readonly sendPrompt: (
+    prompt: string,
+    targetOverride?: RunTarget,
+    options?: {
+      /**
+       * `false` for words written elsewhere (the start page of Spaces): what
+       * waits in the message box is neither sent nor cleared. `true` when left out.
+       */
+      readonly fromMessageBox?: boolean;
+    },
+  ) => Promise<boolean>;
   readonly requestHandoffOrSend: (rawPrompt: string) => Promise<boolean>;
   readonly confirmHandoff: () => Promise<boolean>;
   readonly cancelHandoff: () => void;

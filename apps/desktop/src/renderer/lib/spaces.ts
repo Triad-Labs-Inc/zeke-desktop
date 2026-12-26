@@ -3,7 +3,7 @@ import { byNameThenId } from "@zeke/shared/docRules";
 import type { DocEncoded } from "../../docsIpc.ts";
 import { windowLocale } from "./days.ts";
 import { roleWords } from "./docShare.ts";
-import { docTitleOf, isSharedByYou } from "./docsSidebar.ts";
+import { docTitleOf, isPersonalDoc, isSharedByYou, spaceIdOf } from "./docsSidebar.ts";
 import { firstNameOf } from "./roster.ts";
 import type { WorkspaceDocs } from "./useDocs.ts";
 import type { SpaceHomeEncoded, WorkspaceSpaces } from "./useSpaces.ts";
@@ -175,32 +175,37 @@ const sameDay = (a: Date, b: Date) =>
   a.getDate() === b.getDate();
 
 /**
- * When a document was last edited, as the home's Edited column says it:
- * "Just now", a time today ("10:12"), "Yesterday", a weekday this week
- * ("Monday"), else a date ("11 Dec").
+ * When a document was last edited, by itself (`alone`, a column's words)
+ * and as the end of a sentence (`after`).
  */
-export function editedWhen(iso: string, now: Date): string {
+function editedMoment(iso: string, now: Date): { readonly alone: string; readonly after: string } {
   const at = new Date(iso);
   const since = now.getTime() - at.getTime();
   if (Number.isNaN(since)) {
-    return "";
+    return { alone: "", after: "" };
   }
   if (since < 60_000) {
-    return "Just now";
+    return { alone: "Just now", after: "just now" };
   }
   if (sameDay(at, now)) {
-    return editedTime.format(at);
+    const time = editedTime.format(at);
+    return { alone: time, after: `at ${time}` };
   }
   const yesterday = new Date(now);
   yesterday.setDate(now.getDate() - 1);
   if (sameDay(at, yesterday)) {
-    return "Yesterday";
+    return { alone: "Yesterday", after: "yesterday" };
   }
-  if (since < 7 * 24 * 60 * 60_000) {
-    return editedWeekday.format(at);
-  }
-  return editedDay.format(at);
+  const day = (since < 7 * 24 * 60 * 60_000 ? editedWeekday : editedDay).format(at);
+  return { alone: day, after: `on ${day}` };
 }
+
+/**
+ * When a document was last edited, as the home's Edited column says it:
+ * "Just now", a time today ("10:12"), "Yesterday", a weekday this week
+ * ("Monday"), else a date ("11 Dec").
+ */
+export const editedWhen = (iso: string, now: Date): string => editedMoment(iso, now).alone;
 
 /**
  * The access line's role ("You can edit"). The home's access line under
@@ -225,6 +230,43 @@ export function editedByName(doc: Pick<DocEncoded, "editedBy">, viewerId: string
     return null;
   }
   return editor.userId === viewerId ? "You" : editor.name;
+}
+
+/**
+ * Who made a document's latest edit and when, as the start page says it
+ * (board 9): "You edited at 09:40", "Jonah edited yesterday", "Dev edited
+ * on Monday"; "Edited just now" while no editor is recorded.
+ */
+export function editedLine(
+  doc: Pick<DocEncoded, "editedBy" | "editedAt">,
+  viewerId: string,
+  now: Date,
+): string {
+  const name = editedByName(doc, viewerId);
+  const who = name === null ? "Edited" : `${firstNameOf(name)} edited`;
+  return `${who} ${editedMoment(doc.editedAt, now).after}`.trimEnd();
+}
+
+/**
+ * Where a document lives, as the start page says it: its Space's name,
+ * "Personal", or for one someone else shared the channel it came through
+ * ("#launch"), else "Shared with me".
+ */
+export function docPlaceName(
+  doc: DocEncoded,
+  spaces: ReadonlyArray<{ readonly id: string; readonly name: string }>,
+): string {
+  const spaceId = spaceIdOf(doc);
+  if (spaceId !== null) {
+    return spaces.find((space) => space.id === spaceId)?.name ?? "In a Space";
+  }
+  if (isPersonalDoc(doc)) {
+    return "Personal";
+  }
+  const [channel] = doc.sharedChannels;
+  return channel === undefined || doc.sharedPeople.length > 0
+    ? "Shared with me"
+    : `#${channel.name}`;
 }
 
 /** "6 members", "1 member". */
