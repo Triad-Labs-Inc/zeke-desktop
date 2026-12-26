@@ -12,6 +12,7 @@ import {
 import { sharePeopleOf, shareRoles } from "../../src/lib/docShareModel.ts";
 import {
   itemsKept,
+  leaveSpaceWords,
   peopleAddable,
   type PlaceFilter,
   placeItems,
@@ -191,9 +192,7 @@ export default function SpaceScreen() {
 
   const leaveSpace = () =>
     confirmDestructive({
-      title: `Leave “${space.name}”?`,
-      message:
-        "Its docs, decks, sheets and whiteboards are no longer yours to open, unless you made them.",
+      ...leaveSpaceWords(space),
       confirmLabel: "Leave Space",
       onConfirm: () => {
         void report(actions.leaveSpace(spaceId)).then((left) => {

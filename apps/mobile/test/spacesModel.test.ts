@@ -10,6 +10,7 @@ import {
   hereNowChanged,
   hereNowSaid,
   itemsKept,
+  leaveSpaceWords,
   moveTargetsOf,
   moveToSpaceQuestion,
   peopleForSpace,
@@ -429,6 +430,12 @@ describe("what is asked first", () => {
     expect(
       moveToSpaceQuestion(inSpace(1), alone, spaceOf(1, "Team", { memberCount: 4 }))?.message,
     ).toContain("Anyone in Team who isn't in Side project loses it.");
+  });
+
+  it("says that leaving a Space takes what the person made there too", () => {
+    const { message } = leaveSpaceWords({ name: "Team" });
+    expect(message).toContain("including what you made");
+    expect(message).toContain("can add you back");
   });
 
   it("says a deleted folder's docs stay in their place", () => {

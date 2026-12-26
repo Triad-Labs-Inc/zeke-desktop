@@ -547,6 +547,13 @@ export function moveToSpaceQuestion(
   return { title: `Move “${docTitleOf(doc.title)}” to ${target.name}?`, message: parts.join(" ") };
 }
 
+/** Leaving a Space takes everything in it: a document there is reached only through membership. */
+export const leaveSpaceWords = (space: Pick<SpaceSummary, "name">) => ({
+  title: `Leave “${space.name}”?`,
+  message:
+    "You lose access to everything in it, including what you made. A member who can edit can add you back.",
+});
+
 /** Where a folder is, for its words: Personal, or a Space by name. */
 export type FolderPlace =
   { readonly kind: "personal" } | { readonly kind: "space"; readonly name: string };
