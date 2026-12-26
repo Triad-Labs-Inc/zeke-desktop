@@ -91,6 +91,12 @@ export const useWorkspaceMembers = (): ReadonlyArray<Member> => {
   return useSyncExternalStore(workspace.subscribe, () => workspace.getSnapshot().members);
 };
 
+/** The id of the workspace the person is in, alone: re-renders only when it changes. */
+export const useWorkspaceId = (): string | null => {
+  const { workspace } = useController();
+  return useSyncExternalStore(workspace.subscribe, () => workspace.getSnapshot().workspaceId);
+};
+
 /**
  * The session's entry for the workspace the person is in (its name and
  * their role), or `undefined` while the list loads. Subscribes only to the
@@ -99,10 +105,7 @@ export const useWorkspaceMembers = (): ReadonlyArray<Member> => {
 export const useCurrentWorkspace = (): Workspace | undefined => {
   const controller = useController();
   const session = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
-  const workspaceId = useSyncExternalStore(
-    controller.workspace.subscribe,
-    () => controller.workspace.getSnapshot().workspaceId,
-  );
+  const workspaceId = useWorkspaceId();
   return session.workspaces.status === "loaded"
     ? session.workspaces.workspaces.find(({ id }) => id === workspaceId)
     : undefined;

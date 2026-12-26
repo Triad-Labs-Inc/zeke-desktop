@@ -22,12 +22,12 @@ import {
  * - Bound with the workspace like the chat controllers; another workspace
  *   or account starts over, and every answer is checked against the
  *   generation it started in (and the list's filter it asked with).
- * - The number is read on each binding, after a reconnect and on each
- *   `SavedItemsChanged`, which the server sends after every change (this
- *   phone's own too) and when a reminder fires. It is kept in the cache, so
- *   Home opened offline still shows the last one.
- * - The list is read only while it shows (`open`), again on each
- *   `SavedItemsChanged`, as many items as were shown (a few pages at most).
+ * - The number is read on each binding, after a reconnect and on what may
+ *   change it (`changesSaved`). The request started last wins, and a change
+ *   made here moves it at once, whether or not it can be read again. It is
+ *   kept in the cache, so Home opened offline still shows the last one.
+ * - The list is read only while it shows (`open`), again on the same
+ *   notices, as many items as were shown (a few pages at most).
  * - A save or unsave shows on every open conversation and thread at once
  *   (`savedMarks`) and on the cached message, whether or not its channel is
  *   open, and is taken back if the server refuses it.
@@ -83,6 +83,18 @@ export interface SaveTarget {
 const belongs = (item: SavedItem, filter: SavedItemStatus, remindersOnly: boolean) =>
   item.status === filter && (!remindersOnly || item.remindAt !== null);
 
+/**
+ * Whether a notice may change what is saved, or whether the person can
+ * still read it: a change of their saved items (their own too), or a
+ * reminder that fired; a channel lost; and, with something saved, a message
+ * edited or deleted, by someone or by its age. A new message or a reaction
+ * never does.
+ */
+const changesSaved = (notice: LiveNotice, hasSaved: boolean) =>
+  notice["_tag"] === "SavedItemsChanged" ||
+  notice["_tag"] === "ChannelsChanged" ||
+  (notice["_tag"] === "MessagesChanged" && notice.reactionOnly !== true && hasSaved);
+
 const appended = (loaded: ReadonlyArray<SavedItem>, page: ReadonlyArray<SavedItem>) => {
   const known = new Set(loaded.map(({ id }) => id));
   return [...loaded, ...page.filter(({ id }) => !known.has(id))];
@@ -101,6 +113,10 @@ export const createSavedItemsController = (services: ChatServices) => {
   let connected: boolean | null = null;
   /** Whether the server said the number for the workspace bound now: it wins over the cached one. */
   let countKnown = false;
+  /** Numbers what may say the number, in the order it was asked. */
+  let countAsks = 0;
+  /** The ask whose number shows: an older one's answer is dropped. */
+  let countShown = 0;
   let detach: (() => void) | null = null;
   const listeners = new Set<() => void>();
 
@@ -119,12 +135,27 @@ export const createSavedItemsController = (services: ChatServices) => {
     }
   };
 
-  /** The number for `bound`'s workspace now, also kept for the next start offline. */
-  const setCount = (bound: WorkspaceBinding, inProgressCount: number) => {
-    countKnown = true;
-    if (snapshot.inProgressCount !== inProgressCount) {
-      update({ inProgressCount });
+  const nextAsk = () => {
+    countAsks += 1;
+    return countAsks;
+  };
+
+  /**
+   * Takes the number for `bound`'s workspace that `ask` answered, on the
+   * list's tab too, and keeps it for the next start offline; nothing if a
+   * later ask answered already.
+   */
+  const setCount = (bound: WorkspaceBinding, inProgressCount: number, ask: number) => {
+    if (ask < countShown) {
+      return;
     }
+    countShown = ask;
+    countKnown = true;
+    const counts = snapshot.counts;
+    update({
+      inProgressCount,
+      counts: counts === null ? null : { ...counts, inProgress: inProgressCount },
+    });
     void services
       .cache()
       ?.setMeta(
@@ -158,12 +189,13 @@ export const createSavedItemsController = (services: ChatServices) => {
     if (bound === null) {
       return;
     }
+    const ask = nextAsk();
     const result = await api.savedItemsDueCount(bound.token, bound.workspaceId);
     if (current(started) === null) {
       return;
     }
     if (result.ok) {
-      setCount(bound, result.value.inProgressCount);
+      setCount(bound, result.value.inProgressCount, ask);
     } else {
       failed(bound, result.error);
     }
@@ -182,7 +214,9 @@ export const createSavedItemsController = (services: ChatServices) => {
     let items: ReadonlyArray<SavedItem> = [];
     let cursor: string | null = null;
     let counts: SavedItemCounts | null = null;
+    let ask = 0;
     for (let page = 0; page < maxRefreshPages; page += 1) {
+      ask = nextAsk();
       const result = await api.listSavedItems(bound.token, bound.workspaceId, {
         status: filter,
         remindersOnly,
@@ -206,12 +240,12 @@ export const createSavedItemsController = (services: ChatServices) => {
     }
     nextCursor = cursor;
     if (counts !== null) {
-      setCount(bound, counts.inProgress);
+      setCount(bound, counts.inProgress, ask);
     }
     update({
       status: "ready",
       items,
-      ...(counts === null ? {} : { counts }),
+      ...(counts === null ? {} : { counts: { ...counts, inProgress: snapshot.inProgressCount } }),
       hasMore: cursor !== null,
       loadingMore: false,
       problem: null,
@@ -220,6 +254,20 @@ export const createSavedItemsController = (services: ChatServices) => {
 
   let refreshList = coalesced(loadList);
   let refreshCount = coalesced(loadCount);
+
+  /**
+   * The server took a change, asked as `ask`, that moves the number by `by`,
+   * and says no number itself. One read since may hold the change already:
+   * then only the next read decides.
+   */
+  const moveCount = (bound: WorkspaceBinding, by: number, ask: number) => {
+    const known = countKnown || snapshot.inProgressCount > 0;
+    if (by !== 0 && known && countShown < ask) {
+      setCount(bound, Math.max(0, snapshot.inProgressCount + by), nextAsk());
+    } else {
+      void refreshCount();
+    }
+  };
 
   /** After a change: the room's `SavedItemsChanged` reads both again; without the room, ask now. */
   const afterChange = () => {
@@ -282,7 +330,8 @@ export const createSavedItemsController = (services: ChatServices) => {
   };
 
   const heard = (notice: LiveNotice) => {
-    if (binding === null || notice["_tag"] !== "SavedItemsChanged") {
+    const hasSaved = snapshot.inProgressCount > 0 || snapshot.items.length > 0;
+    if (binding === null || !changesSaved(notice, hasSaved)) {
       return;
     }
     void refreshCount();
@@ -391,6 +440,7 @@ export const createSavedItemsController = (services: ChatServices) => {
         return;
       }
       update({ loadingMore: true });
+      const ask = nextAsk();
       const result = await api.listSavedItems(bound.token, bound.workspaceId, {
         status: snapshot.filter,
         remindersOnly: snapshot.remindersOnly,
@@ -406,11 +456,11 @@ export const createSavedItemsController = (services: ChatServices) => {
         return;
       }
       nextCursor = result.value.nextCursor;
-      setCount(bound, result.value.counts.inProgress);
+      setCount(bound, result.value.counts.inProgress, ask);
       update({
         loadingMore: false,
         items: appended(snapshot.items, result.value.items),
-        counts: result.value.counts,
+        counts: { ...result.value.counts, inProgress: snapshot.inProgressCount },
         hasMore: nextCursor !== null,
         problem: null,
       });
@@ -480,7 +530,7 @@ export const createSavedItemsController = (services: ChatServices) => {
         return { ok: false, problem: savedFailureSentence(result.error) };
       }
       mark(bound, target.channelId, target.messageId, false);
-      setCount(bound, result.value.inProgressCount);
+      setCount(bound, result.value.inProgressCount, nextAsk());
       update({
         items: snapshot.items.filter(({ messageId }) => messageId !== target.messageId),
       });
@@ -503,6 +553,10 @@ export const createSavedItemsController = (services: ChatServices) => {
       if (bound === null || snapshot.busyIds.includes(item.id)) {
         return { ok: false, problem: bound === null ? switchedProblem : "Wait a moment." };
       }
+      // The Inbox names an item by its id alone: one there is always in progress.
+      const listed = snapshot.items.find(({ id }) => id === item.id);
+      const wasInProgress = listed === undefined || listed.status === "in_progress" ? 1 : 0;
+      const ask = nextAsk();
       setBusy(item.id, true);
       const result = await api.updateSavedItem(bound.token, bound.workspaceId, item.id, change);
       if (current(started) === null) {
@@ -517,6 +571,9 @@ export const createSavedItemsController = (services: ChatServices) => {
           actionProblem: problem,
           ...(gone ? { items: snapshot.items.filter(({ id }) => id !== item.id) } : {}),
         });
+        if (gone) {
+          moveCount(bound, -wasInProgress, ask);
+        }
         return { ok: false, problem, gone };
       }
       const changed = result.value;
@@ -526,6 +583,7 @@ export const createSavedItemsController = (services: ChatServices) => {
           ? snapshot.items.map((each) => (each.id === changed.id ? changed : each))
           : snapshot.items.filter(({ id }) => id !== changed.id),
       });
+      moveCount(bound, (changed.status === "in_progress" ? 1 : 0) - wasInProgress, ask);
       afterChange();
       return { ok: true, value: undefined };
     },
@@ -537,6 +595,7 @@ export const createSavedItemsController = (services: ChatServices) => {
       if (bound === null || snapshot.busyIds.includes(item.id)) {
         return { ok: false, problem: bound === null ? switchedProblem : "Wait a moment." };
       }
+      const ask = nextAsk();
       setBusy(item.id, true);
       const result = await api.deleteSavedItem(bound.token, bound.workspaceId, item.id);
       if (current(started) === null) {
@@ -554,10 +613,13 @@ export const createSavedItemsController = (services: ChatServices) => {
           actionProblem: problem,
           ...(gone ? { items: snapshot.items.filter(({ id }) => id !== item.id) } : {}),
         });
+        if (gone) {
+          moveCount(bound, item.status === "in_progress" ? -1 : 0, ask);
+        }
         return { ok: false, problem };
       }
       mark(bound, item.channelId, item.messageId, false);
-      setCount(bound, result.value.inProgressCount);
+      setCount(bound, result.value.inProgressCount, nextAsk());
       update({
         actionProblem: null,
         items: snapshot.items.filter(({ id }) => id !== item.id),

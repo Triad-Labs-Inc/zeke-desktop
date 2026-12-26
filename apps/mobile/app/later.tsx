@@ -2,7 +2,6 @@ import { useFocusEffect, useRouter } from "expo-router";
 import { useCallback, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
-  BackHandler,
   FlatList,
   Pressable,
   RefreshControl,
@@ -62,8 +61,7 @@ const changeOf = (action: SavedActionKey): SavedItemChange | null => {
  * Archived), due reminders first, with a Reminders pill that keeps only
  * those with one. A row says who, where, the words and its reminder; a tap
  * opens the message, a swipe left completes (or reopens) it, and pressing
- * and holding offers the rest. The route keeps the list's first name,
- * `/later`, so links to it from before still open.
+ * and holding offers the rest. Only Home opens it: no link or push does.
  */
 export default function SavedScreen() {
   const router = useRouter();
@@ -77,20 +75,6 @@ export default function SavedScreen() {
 
   // The list is read while it shows, and kept up to date until it goes.
   useFocusEffect(useCallback(() => actions.open(), [actions]));
-
-  // Opened by a link with nothing under it, Android's own Back goes Home too.
-  useFocusEffect(
-    useCallback(() => {
-      const listening = BackHandler.addEventListener("hardwareBackPress", () => {
-        if (router.canGoBack()) {
-          return false;
-        }
-        router.replace("/home");
-        return true;
-      });
-      return () => listening.remove();
-    }, [router]),
-  );
 
   const memberNames = useMemo(
     () => new Map(workspace.members.map((member) => [member.userId, member.name])),
@@ -133,7 +117,6 @@ export default function SavedScreen() {
       <ScreenHeader
         title="Saved"
         variant="shell"
-        fallback="/home"
         trailing={
           <Chip
             label="Reminders"

@@ -413,7 +413,17 @@ describe("cacheDb", () => {
     await cache.saveDraft({ ...place, parentMessageId: "m1" }, "reply", 1);
     await cache.saveDraft({ ...place, workspaceId: "w2", parentMessageId: null }, "other", 1);
     await cache.saveDraft({ ...place, workspaceId: "w1x", parentMessageId: null }, "near", 1);
+    for (const [accountId, workspaceId] of [
+      ["ada", "w1"],
+      ["ada", "w1x"],
+      ["bram", "w1"],
+    ] as const) {
+      await cache.setMeta(accountId, metaKeys.savedInProgress(workspaceId), "4");
+    }
     await cache.clearWorkspaceData("ada", "w1");
+    expect(await cache.getMeta("ada", metaKeys.savedInProgress("w1"))).toBeUndefined();
+    expect(await cache.getMeta("ada", metaKeys.savedInProgress("w1x"))).toBe("4");
+    expect(await cache.getMeta("bram", metaKeys.savedInProgress("w1"))).toBe("4");
     for (const table of ["channels", "members", "messages", "offline_queue"]) {
       const places = database
         .prepare(`SELECT account_id, workspace_id FROM ${table} ORDER BY account_id, workspace_id`)

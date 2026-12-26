@@ -193,8 +193,33 @@ const marksSetup = async () => {
     server.add(general);
   }
   const marks = markServer(server);
-  const setup = await chatSetup({ server, routes: marks.answer });
-  return { ...setup, marks };
+  const late = new Map<string, Array<() => void>>();
+  const setup = await chatSetup({
+    server,
+    routes: (request) => {
+      const response = marks.answer(request);
+      const { pathname } = new URL(request.url);
+      const waiting = late.get(`${request.method} ${pathname}`);
+      return response === undefined || waiting === undefined
+        ? response
+        : new Promise((resolve) => waiting.push(() => resolve(response)));
+    },
+  });
+  return {
+    ...setup,
+    marks,
+    /** Answers `route` from now on only once the function answered is called, with what was true when asked. */
+    answerLate: (route: string) => {
+      const waiting: Array<() => void> = [];
+      late.set(route, waiting);
+      return () => {
+        late.delete(route);
+        for (const answer of waiting) {
+          answer();
+        }
+      };
+    },
+  };
 };
 
 const itemOf = (body: unknown): SavedItem => {
@@ -381,6 +406,116 @@ describe("Saved messages", () => {
     setup.hub.emit({ _tag: "SavedItemsChanged", dueCount: 0, remindedItemId: null });
     await settle();
     expect(saved.getSnapshot().inProgressCount).toBe(0);
+  });
+
+  it("reads again when something saved may be out of reach, never for a new message or a reaction", async () => {
+    const setup = await marksSetup();
+    setup.marks.addSaved(1);
+    const saved = createSavedItemsController(setup.services);
+    saved.start();
+    setup.hub.bind(adaInAcme);
+    const close = saved.open();
+    await settle();
+    const counts = () => setup.asked(`GET ${workspacePath}/saved/due-count`).length;
+    const before = counts();
+    setup.hub.emit({ _tag: "ChannelMessage", channelId: general, sequence: 9 });
+    setup.hub.emit({
+      _tag: "MessagesChanged",
+      channelId: general,
+      change: 9,
+      reactionOnly: true,
+    });
+    await settle();
+    expect(counts()).toBe(before);
+
+    // Its message was deleted: the words go, and the number.
+    setup.marks.saved.clear();
+    setup.hub.emit({ _tag: "MessagesChanged", channelId: general, change: 10 });
+    await settle();
+    expect(saved.getSnapshot()).toMatchObject({ items: [], inProgressCount: 0 });
+    // With nothing saved, an edit asks nothing; a channel come back does.
+    const after = counts();
+    setup.hub.emit({ _tag: "MessagesChanged", channelId: general, change: 11 });
+    await settle();
+    expect(counts()).toBe(after);
+    setup.marks.addSaved(2);
+    setup.hub.emit({ _tag: "ChannelsChanged" });
+    await settle();
+    expect(saved.getSnapshot().items).toHaveLength(1);
+    expect(saved.getSnapshot().inProgressCount).toBe(1);
+    close();
+  });
+
+  it("keeps the newest number when an older answer comes last, in memory and in the cache", async () => {
+    const setup = await marksSetup();
+    setup.marks.addSaved(1);
+    setup.marks.addSaved(2);
+    const saved = createSavedItemsController(setup.services);
+    saved.start();
+    setup.hub.bind(adaInAcme);
+    await settle();
+    const answerList = setup.answerLate(`GET ${workspacePath}/saved`);
+    saved.open();
+    await settle();
+    // Saved on another device after the list was read, before its answer came.
+    setup.marks.addSaved(3);
+    setup.hub.emit({ _tag: "SavedItemsChanged", dueCount: 0, remindedItemId: null });
+    await settle();
+    expect(saved.getSnapshot().inProgressCount).toBe(3);
+    setup.marks.refuse(`GET ${workspacePath}/saved`, json(503, {}));
+    answerList();
+    await settle();
+    expect(saved.getSnapshot()).toMatchObject({ inProgressCount: 3, counts: { inProgress: 3 } });
+    saved.stop();
+
+    const next = createSavedItemsController(setup.services);
+    next.start();
+    setup.hub.bind(null);
+    setup.hub.bind(adaInAcme);
+    await settle();
+    expect(next.getSnapshot().inProgressCount).toBe(3);
+  });
+
+  it("moves the number with what the server took, even if nothing can be read again", async () => {
+    const setup = await marksSetup();
+    const last = setup.marks.addSaved(1);
+    const gone = setup.marks.addSaved(2);
+    const saved = createSavedItemsController(setup.services);
+    saved.start();
+    setup.hub.bind(adaInAcme);
+    await settle();
+    setup.marks.refuse(`GET ${workspacePath}/saved`, json(503, {}));
+    setup.marks.saved.delete(gone.id);
+    expect(await saved.updateItem({ id: gone.id }, { status: "completed" })).toMatchObject({
+      gone: true,
+    });
+    expect(saved.getSnapshot().inProgressCount).toBe(1);
+    // A snooze leaves it in progress.
+    await saved.updateItem({ id: last.id }, { remindAt: "2026-12-10T09:00:00Z" });
+    expect(saved.getSnapshot().inProgressCount).toBe(1);
+    await saved.updateItem({ id: last.id }, { status: "completed" });
+    await settle();
+    expect(saved.getSnapshot().inProgressCount).toBe(0);
+  });
+
+  it("never counts a change twice when a read that holds it answers first", async () => {
+    const setup = await marksSetup();
+    const [first] = [1, 2, 3].map((n) => setup.marks.addSaved(n));
+    const saved = createSavedItemsController(setup.services);
+    saved.start();
+    setup.hub.bind(adaInAcme);
+    await settle();
+    const answerChange = setup.answerLate(`PATCH ${workspacePath}/saved/${first?.id ?? ""}`);
+    const changing = saved.updateItem({ id: first?.id ?? "" }, { status: "completed" });
+    await settle();
+    // The room tells of it before the change's own answer comes.
+    setup.hub.emit({ _tag: "SavedItemsChanged", dueCount: 0, remindedItemId: null });
+    await settle();
+    expect(saved.getSnapshot().inProgressCount).toBe(2);
+    answerChange();
+    expect(await changing).toMatchObject({ ok: true });
+    await settle();
+    expect(saved.getSnapshot().inProgressCount).toBe(2);
   });
 
   it("shows the last number offline from a new start, each workspace its own, until the server says", async () => {

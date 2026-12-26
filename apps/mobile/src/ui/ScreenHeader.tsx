@@ -1,4 +1,3 @@
-import type { Href } from "expo-router";
 import type { ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import { useTheme } from "../theme/ThemeProvider.tsx";
@@ -16,13 +15,10 @@ export function ScreenHeader({
   title,
   trailing,
   variant = "bar",
-  fallback,
 }: {
   readonly title: string;
   readonly trailing?: ReactNode;
   readonly variant?: "bar" | "inline" | "shell";
-  /** Where Back goes when a link opened the screen with nothing under it. */
-  readonly fallback?: Href;
 }) {
   const { colors, spacing } = useTheme();
   return (
@@ -37,7 +33,7 @@ export function ScreenHeader({
         variant === "shell" && [styles.shell, { paddingHorizontal: spacing.gutter }],
       ]}
     >
-      <BackButton round={variant === "shell"} {...(fallback === undefined ? {} : { fallback })} />
+      <BackButton round={variant === "shell"} />
       <AppText
         variant={variant === "bar" ? "headline" : "title"}
         numberOfLines={1}
