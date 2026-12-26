@@ -28,6 +28,8 @@ import { useSignedOutCommentDrafts } from "../lib/useSignedOutCommentDrafts.ts";
 import { useSlack } from "../lib/useSlack.ts";
 import { useUnread } from "../lib/useUnread.ts";
 import { usePruneQuickSwitcherRecents } from "../lib/quickSwitcherRecents.ts";
+import { SidebarHiddenContext } from "../lib/sidebarHidden.ts";
+import { useSidebarCollapsed } from "../lib/useSidebarCollapsed.ts";
 import { useSidebarWidth } from "../lib/useSidebarWidth.ts";
 import { useNarrowSidebar } from "../lib/useNarrowWindow.ts";
 import { cn } from "../lib/utils.ts";
@@ -57,7 +59,7 @@ import {
   usesDirectoryColumn,
 } from "./sidebar.tsx";
 import { TitleBar } from "./title-bar.tsx";
-import { SidebarFoot } from "./sidebar-foot.tsx";
+import { HiddenSidebarNotices, SidebarFoot } from "./sidebar-foot.tsx";
 import { SidebarResizer } from "./sidebar-resizer.tsx";
 import { ArrangingProvider } from "./arranging.tsx";
 import { DocsSidebarOverlayContext, useDocsSidebarOverlay } from "./docs-sidebar-toggle.tsx";
@@ -68,7 +70,8 @@ import { DocsSidebarOverlayContext, useDocsSidebarOverlay } from "./docs-sidebar
  * the join dialog over them, which an invite link can open at
  * any time. "Reconnecting…", an update ready to install and "Updated to"
  * show at the sidebar column's foot (`SidebarFoot`), once, whichever
- * sidebar is above it. While
+ * sidebar is above it, or above the page while the sidebar is hidden
+ * (`HiddenSidebarNotices`). While
  * Settings is open, its own sidebar and page show in place of the
  * workspace's, which stay mounted and `hidden`, so an open form, the
  * message list's scroll and an open thread are as they were after Back;
@@ -138,12 +141,13 @@ export function AppShell() {
   useStudioSync(studioScope, pages.page === "studio" && !settingsOpen);
   const [pastingInvite, setPastingInvite] = useState(false);
   const sidebarWidth = useSidebarWidth();
+  const [sidebarCollapsed, setSidebarCollapsed] = useSidebarCollapsed();
   // In DMs and Inbox the directory manages its own horizontal padding, while
   // keeping the exact same user-resizable `sidebarWidth` across every place
   // (Home Chats & Threads, DMs, Inbox, and Settings) so nothing jumps.
   const directoryColumn = !settingsOpen && usesDirectoryColumn(pages.directory);
   // Under 1,100 px the Docs sidebar leaves its column for the page bar's
-  // toggle and opens over the page (F31b); anywhere else it stays put.
+  // toggle and opens over the page (F31b).
   const docsFolded =
     useNarrowSidebar() && !settingsOpen && pages.directory === "docs" && pages.page === "docs";
   const docsOverlay = useDocsSidebarOverlay(
@@ -151,6 +155,12 @@ export function AppShell() {
     `${docs.openDocId} ${JSON.stringify(docs.spacesPage)} ${docs.openRequest}`,
     workspaceSidebar,
   );
+  // Settings' sidebar is its only way around, so it always shows.
+  const sidebarHidden =
+    docsOverlay === null ? sidebarCollapsed && !settingsOpen : !docsOverlay.open;
+  const toggleSidebar = settingsOpen
+    ? null
+    : (docsOverlay?.toggle ?? (() => setSidebarCollapsed(!sidebarCollapsed)));
   const pasteInvite = () => setPastingInvite(true);
   const invite = join.view?.invite ?? null;
   // Once an invite is active (pasted or from a link), clear the paste-form
@@ -218,6 +228,22 @@ export function AppShell() {
       <MessagesNotSentButton messages={messages} label="See messages not sent" />
     </>
   ) : null;
+  const notices = sidebarHidden ? (
+    <>
+      {outlivedNotices}
+      <HiddenSidebarNotices
+        entry={selectedEntry}
+        live={live}
+        updates={updates}
+        pages={pages}
+        docs={docs}
+        // The folded Spaces sidebar's pages say it themselves.
+        docsNotice={docsOverlay === null ? docs.notice : null}
+      />
+    </>
+  ) : (
+    outlivedNotices
+  );
   if (onboarding !== null) {
     return (
       <Onboarding
@@ -248,192 +274,197 @@ export function AppShell() {
   }
   return (
     <CustomEmojiContext value={customEmoji.set}>
-      <CreateChannelProvider
-        entry={selectedEntry}
-        channels={channels}
-        pages={pages}
-        slack={slack}
-        fallbackFocus={() => workspaceSidebar.current}
-      >
-        <div className="flex h-screen flex-col overflow-hidden">
-          <TitleBar
-            workspaces={workspaces}
-            channels={channels}
-            unread={unread}
-            pages={pages}
-            docs={docs}
-            closeSettings={settingsOpen ? settings.close : null}
-            onSearchWorkspace={pages.openSearch}
-          />
-          {/* Around the sidebar and the page: a doc is dragged from either to the other. */}
-          <ArrangingProvider
-            entry={selectedEntry}
-            docs={docs}
-            live={live}
-            takesFiles={pages.page === "docs" && !settingsOpen}
-          >
-            <div className="relative flex min-h-0 flex-1">
-              <Rail
-                accounts={accounts}
-                workspaces={workspaces}
-                messages={messages}
-                pages={pages}
-                settings={settings}
-                updates={updates}
-                appearance={appearance}
-                notificationSettings={notificationSettings}
-                unread={unread}
-                inboxUnread={inboxOf(inbox.view, selectedEntry)?.unreadCount ?? 0}
-                onJoinWithCode={() => {
-                  if (canvasScreen !== null) {
-                    settings.close();
-                  }
-                  pasteInvite();
-                }}
-                onWorkspaceChosen={freshSignIn.dismiss}
-                onDocsAgain={() => docs.showSpaces(null)}
-              />
-              {docsOverlay?.open === true ? (
-                <div
-                  aria-hidden="true"
-                  data-testid="docs-sidebar-backdrop"
-                  onClick={docsOverlay.close}
-                  // Over the page, beside the rail's 60 px.
-                  className="absolute inset-y-0 right-0 left-[60px] z-20 bg-black/10 dark:bg-black/45"
-                />
-              ) : null}
-              <div
-                hidden={docsOverlay !== null && !docsOverlay.open}
-                className={cn(
-                  directoryColumn ? directoryColumnClass : sidebarColumnClass,
-                  docsOverlay !== null && "absolute inset-y-0 left-[60px] z-30 shadow-lg",
-                )}
-                style={{ width: sidebarWidth.width }}
-              >
-                <Sidebar
-                  ref={workspaceSidebar}
-                  hidden={settingsOpen}
+      <SidebarHiddenContext value={sidebarHidden}>
+        <CreateChannelProvider
+          entry={selectedEntry}
+          channels={channels}
+          pages={pages}
+          slack={slack}
+          fallbackFocus={() => workspaceSidebar.current}
+        >
+          <div className="flex h-screen flex-col overflow-hidden">
+            <TitleBar
+              workspaces={workspaces}
+              channels={channels}
+              unread={unread}
+              pages={pages}
+              docs={docs}
+              closeSettings={settingsOpen ? settings.close : null}
+              onSearchWorkspace={pages.openSearch}
+              sidebarShown={!sidebarHidden}
+              onToggleSidebar={toggleSidebar}
+            />
+            {/* Around the sidebar and the page: a doc is dragged from either to the other. */}
+            <ArrangingProvider
+              entry={selectedEntry}
+              docs={docs}
+              live={live}
+              takesFiles={pages.page === "docs" && !settingsOpen}
+            >
+              <div className="relative flex min-h-0 flex-1">
+                <Rail
+                  accounts={accounts}
                   workspaces={workspaces}
-                  channels={channels}
+                  messages={messages}
                   pages={pages}
-                  live={live}
-                  unread={unread}
-                  threads={threads}
-                  inbox={inbox}
-                  savedItems={savedItems}
-                  drafts={messages.drafts}
-                  docs={docs}
-                  viewerName={accountNameOf(accounts.view, selectedEntry?.accountId)}
+                  settings={settings}
+                  updates={updates}
+                  appearance={appearance}
                   notificationSettings={notificationSettings}
+                  unread={unread}
+                  inboxUnread={inboxOf(inbox.view, selectedEntry)?.unreadCount ?? 0}
+                  onJoinWithCode={() => {
+                    if (canvasScreen !== null) {
+                      settings.close();
+                    }
+                    pasteInvite();
+                  }}
+                  onWorkspaceChosen={freshSignIn.dismiss}
+                  onDocsAgain={() => docs.showSpaces(null)}
                 />
+                {docsOverlay?.open === true ? (
+                  <div
+                    aria-hidden="true"
+                    data-testid="docs-sidebar-backdrop"
+                    onClick={docsOverlay.close}
+                    // Over the page, beside the rail's 60 px.
+                    className="absolute inset-y-0 right-0 left-[60px] z-20 bg-black/10 dark:bg-black/45"
+                  />
+                ) : null}
+                <div
+                  hidden={sidebarHidden}
+                  data-sidebar-column=""
+                  className={cn(
+                    directoryColumn ? directoryColumnClass : sidebarColumnClass,
+                    docsOverlay !== null && "absolute inset-y-0 left-[60px] z-30 shadow-lg",
+                  )}
+                  style={{ width: sidebarWidth.width }}
+                >
+                  <Sidebar
+                    ref={workspaceSidebar}
+                    hidden={settingsOpen}
+                    workspaces={workspaces}
+                    channels={channels}
+                    pages={pages}
+                    live={live}
+                    unread={unread}
+                    threads={threads}
+                    inbox={inbox}
+                    savedItems={savedItems}
+                    drafts={messages.drafts}
+                    docs={docs}
+                    viewerName={accountNameOf(accounts.view, selectedEntry?.accountId)}
+                    notificationSettings={notificationSettings}
+                  />
+                  {settingsOpen ? (
+                    <SettingsSidebar
+                      ref={settingsSidebar}
+                      section={settingsSection}
+                      settings={settings}
+                      accounts={accounts}
+                      workspaces={workspaces}
+                      updates={updates}
+                    />
+                  ) : null}
+                  <SidebarFoot
+                    // Directory columns (DMs and Inbox) have no side padding of
+                    // their own; Home's and Settings' do, which the foot's hairline runs through.
+                    className={directoryColumn ? "px-2" : "-mx-2 px-2"}
+                    entry={selectedEntry}
+                    live={live}
+                    updates={updates}
+                    releaseNotes={releaseNotes}
+                    drafts={messages.drafts}
+                    onSeeWhatsNew={() => settings.open("updates", "release-notes")}
+                    focusWhenGone={() =>
+                      workspaceSidebar.current?.hidden === false
+                        ? workspaceSidebar.current
+                        : settingsSidebar.current
+                    }
+                  />
+                  {docsOverlay === null ? <SidebarResizer sidebar={sidebarWidth} /> : null}
+                </div>
+                <div
+                  hidden={settingsOpen}
+                  // Out of the tab order behind the open Docs sidebar, where it can't be seen.
+                  inert={docsOverlay?.open === true}
+                  className="flex min-w-0 flex-1"
+                >
+                  {/* Its own state, so an upload's progress renders only the message boxes. */}
+                  <AttachmentsProvider>
+                    {/* Its own state too, so a download's progress or the large view renders no row. */}
+                    <MessageFilesProvider messagesView={messages.view}>
+                      <ComposerChoicesContext value={composerChoices}>
+                        <SlackInviteContext value={inviteFromSlack}>
+                          <OpenSettingsContext value={settings.open}>
+                            <DocsSidebarOverlayContext value={docsOverlay}>
+                              <MainArea
+                                accounts={accounts}
+                                workspaces={workspaces}
+                                members={members}
+                                channels={channels}
+                                messages={messages}
+                                live={live}
+                                unread={unread}
+                                inbox={inbox}
+                                savedItems={savedItems}
+                                docs={docs}
+                                pages={pages}
+                                slack={slack}
+                                coveredBySettings={settingsOpen}
+                                openSlackSettings={openSlackSettings}
+                                openNotificationSettings={openNotificationSettings}
+                                notices={notices}
+                              />
+                            </DocsSidebarOverlayContext>
+                          </OpenSettingsContext>
+                        </SlackInviteContext>
+                      </ComposerChoicesContext>
+                    </MessageFilesProvider>
+                  </AttachmentsProvider>
+                </div>
                 {settingsOpen ? (
-                  <SettingsSidebar
-                    ref={settingsSidebar}
+                  <SettingsPage
                     section={settingsSection}
                     settings={settings}
                     accounts={accounts}
-                    workspaces={workspaces}
+                    messages={messages}
+                    appearance={appearance}
                     updates={updates}
+                    releaseNotes={releaseNotes}
+                    notificationSettings={notificationSettings}
+                    unread={unread}
+                    slack={slack}
+                    workspaces={workspaces}
+                    members={members}
+                    channels={channels}
+                    customEmoji={customEmoji}
+                    docs={docs}
+                    pages={pages}
+                    live={live}
+                    notices={outlivedNotices}
                   />
                 ) : null}
-                <SidebarFoot
-                  // Directory columns (DMs and Inbox) have no side padding of
-                  // their own; Home's and Settings' do, which the foot's hairline runs through.
-                  className={directoryColumn ? "px-2" : "-mx-2 px-2"}
-                  entry={selectedEntry}
-                  live={live}
-                  updates={updates}
-                  releaseNotes={releaseNotes}
-                  drafts={messages.drafts}
-                  onSeeWhatsNew={() => settings.open("updates", "release-notes")}
-                  focusWhenGone={() =>
-                    workspaceSidebar.current?.hidden === false
-                      ? workspaceSidebar.current
-                      : settingsSidebar.current
-                  }
-                />
-                {docsOverlay === null ? <SidebarResizer sidebar={sidebarWidth} /> : null}
               </div>
-              <div
-                hidden={settingsOpen}
-                // Out of the tab order behind the open Docs sidebar, where it can't be seen.
-                inert={docsOverlay?.open === true}
-                className="flex min-w-0 flex-1"
-              >
-                {/* Its own state, so an upload's progress renders only the message boxes. */}
-                <AttachmentsProvider>
-                  {/* Its own state too, so a download's progress or the large view renders no row. */}
-                  <MessageFilesProvider messagesView={messages.view}>
-                    <ComposerChoicesContext value={composerChoices}>
-                      <SlackInviteContext value={inviteFromSlack}>
-                        <OpenSettingsContext value={settings.open}>
-                          <DocsSidebarOverlayContext value={docsOverlay}>
-                            <MainArea
-                              accounts={accounts}
-                              workspaces={workspaces}
-                              members={members}
-                              channels={channels}
-                              messages={messages}
-                              live={live}
-                              unread={unread}
-                              inbox={inbox}
-                              savedItems={savedItems}
-                              docs={docs}
-                              pages={pages}
-                              slack={slack}
-                              coveredBySettings={settingsOpen}
-                              openSlackSettings={openSlackSettings}
-                              openNotificationSettings={openNotificationSettings}
-                              notices={outlivedNotices}
-                            />
-                          </DocsSidebarOverlayContext>
-                        </OpenSettingsContext>
-                      </SlackInviteContext>
-                    </ComposerChoicesContext>
-                  </MessageFilesProvider>
-                </AttachmentsProvider>
-              </div>
-              {settingsOpen ? (
-                <SettingsPage
-                  section={settingsSection}
-                  settings={settings}
-                  accounts={accounts}
-                  messages={messages}
-                  appearance={appearance}
-                  updates={updates}
-                  releaseNotes={releaseNotes}
-                  notificationSettings={notificationSettings}
-                  unread={unread}
-                  slack={slack}
-                  workspaces={workspaces}
-                  members={members}
-                  channels={channels}
-                  customEmoji={customEmoji}
-                  docs={docs}
-                  pages={pages}
-                  live={live}
-                  notices={outlivedNotices}
-                />
-              ) : null}
-            </div>
-          </ArrangingProvider>
-          {/*
-           * Suppress JoinDialog only when Settings was opened over an existing
-           * onboarding invite or paste card (so Back returns to it untouched).
-           * A new invite link arriving while Settings is open still opens here.
-           */}
-          {settingsOpen &&
-          (hideJoinOverSettings || (canvasScreen !== null && invite === null)) ? null : (
-            <JoinDialog
-              accounts={accounts}
-              workspaces={workspaces}
-              join={join}
-              pasting={pastingInvite}
-              onPastingChange={setPastingInvite}
-            />
-          )}
-        </div>
-      </CreateChannelProvider>
+            </ArrangingProvider>
+            {/*
+             * Suppress JoinDialog only when Settings was opened over an existing
+             * onboarding invite or paste card (so Back returns to it untouched).
+             * A new invite link arriving while Settings is open still opens here.
+             */}
+            {settingsOpen &&
+            (hideJoinOverSettings || (canvasScreen !== null && invite === null)) ? null : (
+              <JoinDialog
+                accounts={accounts}
+                workspaces={workspaces}
+                join={join}
+                pasting={pastingInvite}
+                onPastingChange={setPastingInvite}
+              />
+            )}
+          </div>
+        </CreateChannelProvider>
+      </SidebarHiddenContext>
     </CustomEmojiContext>
   );
 }

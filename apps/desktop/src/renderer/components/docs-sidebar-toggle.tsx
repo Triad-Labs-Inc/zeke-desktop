@@ -1,5 +1,6 @@
 import { PanelLeftIcon } from "lucide-react";
 import { createContext, type RefObject, use, useEffect, useMemo, useRef, useState } from "react";
+import { focusSidebarToggle } from "../lib/sidebarHidden.ts";
 import { Notice } from "./notice.tsx";
 
 /**
@@ -15,7 +16,7 @@ export interface DocsSidebarOverlay {
   readonly toggleRef: RefObject<HTMLButtonElement | null>;
 }
 
-/** `null` wherever the Docs sidebar is in its column (a wide window, or another place). */
+/** `null` unless a narrow window folds the Docs sidebar. */
 export const DocsSidebarOverlayContext = createContext<DocsSidebarOverlay | null>(null);
 
 /**
@@ -52,7 +53,9 @@ export function useDocsSidebarOverlay(
         activeElement === document.body ||
         sidebar.current?.contains(activeElement) === true;
       if (wasShown.current && isLost) {
-        toggleRef.current?.focus();
+        // A wider window has no such toggle, and may have the sidebar hidden.
+        if (toggleRef.current === null) focusSidebarToggle();
+        else toggleRef.current.focus();
       }
       wasShown.current = false;
       return undefined;

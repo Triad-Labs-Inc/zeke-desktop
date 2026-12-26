@@ -354,9 +354,13 @@ export const isStudioTreeAtWork = ({ state, inside, needs }: StudioThreadNode): 
   inside.open > 0 ||
   studioNeedsAnything(needs);
 
+/** What `threads` need from the person, at every depth. */
+export const studioNeedsIn = (threads: ReadonlyArray<StudioThreadNode>): StudioNeedsYou =>
+  threads.reduce<StudioNeedsYou>((sum, { needs }) => addStudioNeeds(sum, needs), noStudioNeeds);
+
 /** What the threads inside one need from the person, without the thread itself. */
 export const studioNeedsInside = ({ children }: StudioThreadNode): StudioNeedsYou =>
-  children.reduce<StudioNeedsYou>((sum, child) => addStudioNeeds(sum, child.needs), noStudioNeeds);
+  studioNeedsIn(children);
 
 /** What shows under a main thread: its rows, and the ones behind "3 done". */
 export interface StudioThreadsInside {

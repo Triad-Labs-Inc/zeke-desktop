@@ -1,10 +1,18 @@
 import type { LiveViewEncoded } from "@zeke/shared";
+import { filesNotAddedElsewhere } from "../lib/addedFiles.ts";
+import { placeOfSpacesPage } from "../lib/spaces.ts";
+import type { DocsController } from "../lib/useDocs.ts";
+import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
+import { studioStore } from "../lib/studioStore.ts";
 import { liveOf } from "../lib/useLive.ts";
 import type { ReleaseNotesController } from "../lib/useReleaseNotes.ts";
 import type { UpdatesController } from "../lib/useUpdates.ts";
 import type { WindowDrafts } from "../lib/windowDrafts.ts";
 import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
+import { FilesNotAdded } from "./added-files.tsx";
+import { Notice } from "./notice.tsx";
+import { StudioMachineWarning } from "./studio/studio-machine-warning.tsx";
 import { UpdateReady } from "./update-ready.tsx";
 import { UpdatedNotice } from "./updated-notice.tsx";
 
@@ -54,6 +62,60 @@ export function SidebarFoot({
         focusWhenGone={focusWhenGone}
       />
     </div>
+  );
+}
+
+/**
+ * What only the sidebar says, above the page while the sidebar is hidden: the
+ * foot's lines, what failed in Spaces, and Studio's warning about this
+ * computer. "Update ready" is in the account menu as well, with its dot.
+ */
+export function HiddenSidebarNotices({
+  entry,
+  live,
+  updates,
+  pages,
+  docs,
+  docsNotice,
+}: {
+  entry: AccountWorkspace | undefined;
+  live: LiveViewEncoded | undefined;
+  updates: UpdatesController;
+  pages: WorkspacePageController;
+  docs: DocsController;
+  docsNotice: string | null;
+}) {
+  const shownHome =
+    pages.page === "docs" && docs.openDocId === null && docs.spacesPage !== null
+      ? placeOfSpacesPage(docs.spacesPage)
+      : null;
+  const reconnecting = entry !== undefined && liveOf(live, entry)?.connection === "reconnecting";
+  return (
+    <>
+      {reconnecting ? <ReconnectingLine /> : null}
+      {updates.notice === null ? null : (
+        <p role="status" className="text-detail text-muted-foreground">
+          {updates.notice}
+        </p>
+      )}
+      {pages.place === "docs" ? (
+        <>
+          <Notice text={docsNotice} />
+          <FilesNotAdded
+            files={filesNotAddedElsewhere(docs.added.files, shownHome)}
+            added={docs.added}
+          />
+        </>
+      ) : null}
+      {pages.place === "studio" ? (
+        <StudioMachineWarning
+          onOpenThread={(chatId) => {
+            pages.closeSearch();
+            void studioStore.getState().actions.selectChat(chatId);
+          }}
+        />
+      ) : null}
+    </>
   );
 }
 
