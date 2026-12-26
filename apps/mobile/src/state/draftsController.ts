@@ -103,6 +103,12 @@ export const createDraftsController = (services: DraftsServices) => {
     }
   };
 
+  const tellBoxes = () => {
+    for (const key of boxListeners.keys()) {
+      tellBox(key);
+    }
+  };
+
   const bookOf = (account: DraftAccount): DraftBook => {
     const key = bookKeyOf(account);
     let book = books.get(key);
@@ -115,6 +121,8 @@ export const createDraftsController = (services: DraftsServices) => {
         { list: tellList, box: tellBox },
       );
       books.set(key, book);
+      // Every box can be typed in now, also one that holds nothing.
+      void book.loaded.then(tellBoxes);
     }
     return book;
   };
@@ -139,9 +147,7 @@ export const createDraftsController = (services: DraftsServices) => {
       current?.open(next.token);
     }
     tellList();
-    for (const key of boxListeners.keys()) {
-      tellBox(key);
-    }
+    tellBoxes();
   };
 
   const heard = (notice: LiveNotice) => {

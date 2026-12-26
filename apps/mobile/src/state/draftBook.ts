@@ -440,7 +440,7 @@ export const createDraftBook = (
       // The last save wins, and this one is still to come.
       const shared = isJoined ? null : mine.shared;
       put(box, { ...mine, serverUpdatedAt: listed.updatedAt, shared });
-    } else if (mine !== null && !mine.isChanged && mine.shared !== null) {
+    } else if (mine !== null && !mine.isChanged && mine.shared !== null && !isInUse(box)) {
       adopt(box, listed);
       if (!isJoined) {
         addShared(box, mine.shared);
@@ -587,8 +587,9 @@ export const createDraftBook = (
 
   const draftToSave = (box: Box): CachedDraft | null => {
     const { draft } = box;
+    // A share alone waits until the box is left: it may first have to join newer words there (`take`).
     return draft !== null &&
-      (draft.isChanged || draft.shared !== null) &&
+      (draft.isChanged || (draft.shared !== null && !isInUse(box))) &&
       !over.has(draft.id) &&
       box.sends === 0 &&
       box !== typingIn &&
@@ -650,9 +651,6 @@ export const createDraftBook = (
       });
     }
     isReady = true;
-    for (const key of boxes.keys()) {
-      tell.box(key);
-    }
     publish();
   };
 

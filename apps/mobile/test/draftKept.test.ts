@@ -73,6 +73,22 @@ describe("the phone's store", () => {
     expect(onServer(server)).toEqual(["Kept"]);
   });
 
+  it("tells an open box that holds nothing when it can be typed in", async () => {
+    const cache = await newStore();
+    let isBroken = true;
+    const phone = await openPhone(chatServer(), {
+      ...cache,
+      loadDrafts: (...of) => (isBroken ? diskFull() : cache.loadDrafts(...of)),
+    });
+    const { draftBox } = phone.chat;
+    const told: Array<boolean> = [];
+    draftBox.subscribe(() => told.push(draftBox.getSnapshot().ready));
+    isBroken = false;
+    phone.timers.pass(readAgainMillis);
+    await settle();
+    expect(told.at(-1)).toBe(true);
+  });
+
   it("has the messages in line go once it can be read, and drafts of their box after them", async () => {
     const server = chatServer();
     const cache = await newStore();
@@ -272,6 +288,24 @@ describe("text shared into a draft", () => {
     server.allow(saving);
     await again.elsewhere(uuidOf(1, 4), "Plan D");
     expect(again.text()).toBe("Plan D");
+  });
+
+  it("waits for the person to leave the box before it joins newer words from the computer", async () => {
+    const server = chatServer();
+    server.saveDraft({ id: uuidOf(1, 4), channelId: general, text: "Plan" });
+    const phone = await openPhone(server);
+    phone.chat.draftBox.focus();
+    phone.chat.draftBox.addShared(url);
+    const { revision } = phone.chat.draftBox.getSnapshot();
+    await phone.elsewhere(uuidOf(1, 4), "Plan B");
+    phone.timers.pass(uploadPauseMillis);
+    await settle();
+    expect(phone.chat.draftBox.getSnapshot()).toMatchObject({ text: `Plan\n${url}`, revision });
+    expect(onServer(server)).toEqual(["Plan B"]);
+    phone.chat.draftBox.leave();
+    await settle();
+    expect(phone.text()).toBe(`Plan B\n${url}`);
+    expect(onServer(server)).toEqual([`Plan B\n${url}`]);
   });
 
   it("is not joined again when it was saved, unanswered, and the computer wrote on after it", async () => {
