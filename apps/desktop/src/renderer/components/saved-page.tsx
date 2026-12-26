@@ -5,7 +5,7 @@ import {
   savedItemStatuses,
 } from "@zeke/shared/savedItemRules";
 import { AlarmClockIcon, BellIcon, CheckIcon, RotateCcwIcon } from "lucide-react";
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import type { SavedItemUpdate } from "../../savedItemsIpc.ts";
 import { filesWords } from "../lib/followedThreads.ts";
 import { plainExcerpt } from "../lib/mentions.ts";
@@ -18,6 +18,7 @@ import {
   type SavedItemsController,
   savedItemsOf,
   savedItemTargetOf,
+  savedMessageIdOf,
   savedPlaceWords,
 } from "../lib/useSavedItems.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
@@ -88,7 +89,14 @@ export function SavedPage({
   const shown = savedItemsOf(savedItems.view, entry);
   const actionError = savedItems.actionErrorFor(accountId, workspaceId);
   const pick = pages.savedPick;
-  const pickedId = pick?.savedItemId;
+  // By message: one removed and saved again is a new item.
+  const pickedMessageId = pick === null ? null : savedMessageIdOf(pick.target);
+  // The thread open when Saved was, for leaving a pick in its channel.
+  const [threadBefore] = useState(() =>
+    parts.channel === undefined || parts.openThreadParentId === null
+      ? null
+      : { channelId: parts.channel.id, parentMessageId: parts.openThreadParentId },
+  );
   const update = (savedItemId: string, change: SavedItemUpdate) =>
     savedItems.updateItem(accountId, workspaceId, savedItemId, change);
   return (
@@ -120,23 +128,24 @@ export function SavedPage({
             entry={entry}
             savedItems={savedItems}
             shown={shown}
-            pickedId={pickedId}
-            onOpen={(item) => pages.openSavedItem(item.id, savedItemTargetOf(item))}
+            pickedMessageId={pickedMessageId}
+            onOpen={(item) => pages.openSavedItem(savedItemTargetOf(item), threadBefore)}
             onUpdate={update}
           />
         </div>
         {pick === null ? null : (
           <SavedPanel
-            // Afresh for each item: what it keeps of one that left the tab is that one's.
-            key={pick.savedItemId}
+            // Afresh for each message: what it keeps of one that left the tab is that one's.
+            key={pickedMessageId}
             pick={pick}
             isOpening={pages.savedPickOpening}
-            item={shown?.items.find((each) => each.id === pickedId)}
-            lastUpdate={savedItems.lastUpdateFor(accountId, workspaceId, pickedId)}
+            item={shown?.items.find((each) => each.messageId === pickedMessageId)}
+            lastUpdateOf={(id) => savedItems.lastUpdateFor(accountId, workspaceId, id)}
             isPickedSaved={isPickedSaved}
             parts={parts}
             listColumn={listColumn}
-            onUpdate={(change) => update(pick.savedItemId, change)}
+            onUpdate={update}
+            onRemove={(id) => savedItems.removeItem(accountId, workspaceId, id)}
             onOpenIn={pane.onOpenIn}
             onClose={pages.closeSavedItem}
             focusWhenClosed={() =>
@@ -154,14 +163,14 @@ function SavedList({
   entry,
   savedItems,
   shown,
-  pickedId,
+  pickedMessageId,
   onOpen,
   onUpdate,
 }: {
   entry: AccountWorkspace;
   savedItems: SavedItemsController;
   shown: ReturnType<typeof savedItemsOf>;
-  pickedId: string | undefined;
+  pickedMessageId: string | null;
   onOpen: (item: SavedItemEntry) => void;
   onUpdate: (savedItemId: string, change: SavedItemUpdate) => Promise<unknown>;
 }) {
@@ -183,7 +192,7 @@ function SavedList({
                 key={item.id}
                 item={item}
                 viewerId={accountId}
-                isPicked={item.id === pickedId}
+                isPicked={item.messageId === pickedMessageId}
                 now={now}
                 onOpen={() => onOpen(item)}
                 onUpdate={(change) => onUpdate(item.id, change)}

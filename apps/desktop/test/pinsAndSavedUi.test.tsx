@@ -623,7 +623,6 @@ describe("A saved message on the right of the list", () => {
 
   it("closes with Escape or Close, the focus back on its row and the list staying", async () => {
     const zeke = renderWith({ savedItems: savedView([dueItem, plainItem]) });
-    const closed = vi.spyOn(window.zeke, "closeThread");
     const user = userEvent.setup();
     const page = await openSaved(user);
     await user.click(itemButton(dueItem.id));
@@ -632,7 +631,9 @@ describe("A saved message on the right of the list", () => {
     await waitFor(() => expect(document.activeElement).toBe(box));
     await user.keyboard("{Escape}");
     await waitFor(() => expect(within(page).queryByRole("complementary")).toBeNull());
-    expect(closed).toHaveBeenCalledWith(adaAccount.id, engineId, general.id);
+    expect(zeke.messageCalls.filter((call) => call.name === "closeThread")).toEqual([
+      { name: "closeThread", arguments: [adaAccount.id, engineId, general.id] },
+    ]);
     expect(document.activeElement).toBe(itemButton(dueItem.id));
 
     // Its row gone meanwhile: the page's heading takes the focus.
@@ -658,6 +659,101 @@ describe("A saved message on the right of the list", () => {
     });
     expect(await within(side).findByText("Removed from Saved")).toBeTruthy();
     expect(within(side).queryByRole("button", { name: "Archive" })).toBeNull();
+  });
+
+  it("takes a message removed and saved again as the new item it is", async () => {
+    const zeke = renderWith({ savedItems: savedView([dueItem]) });
+    const user = userEvent.setup();
+    await openSaved(user);
+    await user.click(itemButton(dueItem.id));
+    act(() => zeke.pushMessages(dueOpened()));
+    const side = await panel();
+    act(() => {
+      zeke.pushSavedItems(savedView([]));
+      zeke.pushMessages(dueOpened(message(1, "Deploy is scheduled for Friday")));
+    });
+    await within(side).findByText("Removed from Saved");
+
+    // Saved again: nothing of the old item comes back before the list has the new one.
+    act(() => zeke.pushMessages(dueOpened()));
+    expect(side.querySelector("[data-reminder-strip]")).toBeNull();
+    expect(within(side).queryByRole("button", { name: "Complete" })).toBeNull();
+    const again = { ...dueItem, id: "55555555-5555-4555-8555-555555555555" };
+    act(() => zeke.pushSavedItems(savedView([{ ...again, remindAt: null, isDue: false }])));
+    expect(side.querySelector("[data-reminder-strip]")).toBeNull();
+    expect(itemButton(again.id).getAttribute("aria-current")).toBe("true");
+    await user.click(within(side).getByRole("button", { name: "Complete" }));
+    expect(zeke.savedCalls.at(-1)?.args[2]).toBe(again.id);
+  });
+
+  it("leaves its channel without the thread it opened, also when that opens late", async () => {
+    const zeke = renderWith({ savedItems: savedView([dueItem]) });
+    const calls = () => zeke.messageCalls.filter((call) => /^(open|close)Thread$/.test(call.name));
+    const opening = Promise.withResolvers<void>();
+    const user = userEvent.setup();
+    await openSaved(user);
+    vi.spyOn(window.zeke, "openSavedItem").mockReturnValue(opening.promise);
+    await user.click(itemButton(dueItem.id));
+    const back = screen.getByRole("button", { name: "Go back" });
+    await user.click(back);
+    expect(await screen.findByRole("heading", { level: 1, name: "general" })).toBeTruthy();
+    const closed = { name: "closeThread", arguments: [adaAccount.id, engineId, general.id] };
+    expect(calls()).toEqual([closed]);
+    // The main process opened it after all: closed again.
+    await act(async () => opening.resolve());
+    expect(calls()).toEqual([closed, closed]);
+  });
+
+  it("puts back the thread its channel had open before Saved", async () => {
+    const before = { ...dueThread, parentMessageId: "m-2", parent: message(2, "Lunch?") };
+    const zeke = renderWith({
+      savedItems: savedView([dueItem]),
+      messages: messagesWith([message(2, "Lunch?")], { thread: before }),
+    });
+    const user = userEvent.setup();
+    await panel();
+    await openSaved(user);
+    await user.click(itemButton(dueItem.id));
+    act(() => zeke.pushMessages(dueOpened()));
+    await panel();
+    await user.click(screen.getByRole("button", { name: "Go back" }));
+    expect(zeke.messageCalls.at(-1)).toEqual({
+      name: "openThread",
+      arguments: [adaAccount.id, engineId, general.id, "m-2"],
+    });
+  });
+
+  it("brings the saved first message of a long thread into view, once its replies are there", async () => {
+    // jsdom lays nothing out; a list with no height counts as hidden.
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(400);
+    const scrolledTo: Array<string | undefined> = [];
+    vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) {
+      scrolledTo.push(this instanceof HTMLElement ? this.dataset["messageId"] : undefined);
+    });
+    const parent = {
+      ...dueThread.parent,
+      thread: {
+        replyCount: 2,
+        lastReplyAt: "2026-11-25T10:20:00.000Z",
+        lastReplySequence: 6,
+        recentRepliers: [],
+        following: false,
+        lastSeenSequence: 6,
+        hasNew: false,
+      },
+    };
+    const zeke = renderWith({ savedItems: savedView([dueItem]) });
+    const user = userEvent.setup();
+    await openSaved(user);
+    await user.click(itemButton(dueItem.id));
+    const opened = (extra: Partial<NonNullable<ChannelMessages["thread"]>>) =>
+      messagesWith([parent], { thread: { ...dueThread, parent, ...extra } });
+    act(() => zeke.pushMessages(opened({ status: "loading" })));
+    await panel();
+    // Its replies would push it out of sight again.
+    expect(scrolledTo).toEqual([]);
+    act(() => zeke.pushMessages(opened({ replies: [message(6, "One"), message(7, "Two")] })));
+    expect(scrolledTo).toEqual(["m-1"]);
   });
 
   it("says so when the message's channel cannot be opened any more, and can be closed", async () => {
@@ -694,19 +790,30 @@ describe("A saved message on the right of the list", () => {
       ],
     });
     act(() => zeke.pushMessages(messagesWith([message(1, "Lunch?"), shared])));
-    const side = await screen.findByRole("complementary", { name: "Saved message" });
+    let side = await screen.findByRole("complementary", { name: "Saved message" });
     const list = within(side).getByRole("region", { name: "Messages in #general" });
     expect(list.textContent).toContain("The plan");
     expect(within(side).getByRole("button", { name: "Archive" })).toBeTruthy();
 
-    // Unsaved from its own row there.
-    act(() => {
-      zeke.pushSavedItems(savedView([]));
-      zeke.pushMessages(
-        messagesWith([message(1, "Lunch?"), message(2, "Shared a doc", { docShared })]),
-      );
+    // A thread of another message there takes the panel, and gives it the focus back.
+    const other = { ...dueThread, parent: message(1, "Lunch?") };
+    within(side).getByRole("textbox", { name: "Message #general" }).focus();
+    act(() => zeke.pushMessages(messagesWith([message(1, "Lunch?"), shared], { thread: other })));
+    const box = await within(await panel()).findByRole("textbox", { name: "Reply in thread" });
+    await waitFor(() => expect(document.activeElement).toBe(box));
+    await user.keyboard("{Escape}");
+    side = await screen.findByRole("complementary", { name: "Saved message" });
+    await waitFor(() => expect(document.activeElement).toBe(side));
+
+    // A card's row has no menu, so the panel removes it.
+    await user.click(within(side).getByRole("button", { name: "Remove from Saved" }));
+    expect(zeke.savedCalls.at(-1)).toEqual({
+      name: "deleteSavedItem",
+      args: [adaAccount.id, engineId, card.id],
     });
+    act(() => zeke.pushSavedItems(savedView([])));
     expect(await within(side).findByText("Removed from Saved")).toBeTruthy();
+    expect(within(side).queryByRole("button", { name: "Archive" })).toBeNull();
     await user.click(within(side).getByRole("button", { name: "Close" }));
     expect(screen.queryByRole("complementary", { name: "Saved message" })).toBeNull();
   });
@@ -720,5 +827,7 @@ describe("A saved message on the right of the list", () => {
     await user.click(within(await panel()).getByRole("button", { name: "Open in channel" }));
     expect(await screen.findByRole("heading", { level: 1, name: "general" })).toBeTruthy();
     expect((await savedRow()).getAttribute("aria-current")).toBeNull();
+    // Its thread stays open beside it there.
+    expect(zeke.messageCalls.some((call) => call.name === "closeThread")).toBe(false);
   });
 });

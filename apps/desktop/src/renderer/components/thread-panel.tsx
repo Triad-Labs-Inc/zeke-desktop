@@ -79,7 +79,7 @@ export interface ThreadBeside {
   readonly band: ReactNode;
   /** A reply to bring into view once it is drawn, once per `id`. */
   readonly reveal: RevealMessageView | undefined;
-  /** Told when the panel closes, for the list to let go of its pick. */
+  /** Closes the panel: the list lets go of its pick, and of the thread. */
   readonly onClose: () => void;
   /** Where the focus goes when what opened the panel is gone. */
   readonly focusWhenClosed: () => HTMLElement | null;
@@ -264,7 +264,11 @@ export function ThreadPanel({
     ) {
       focusWhenClosed()?.focus();
     }
-    beside?.onClose();
+    if (beside !== undefined) {
+      // The list closes the thread with its pick.
+      beside.onClose();
+      return Promise.resolve();
+    }
     return messages.act(() =>
       window.zeke.closeThread(entry.accountId, entry.workspace.id, channel.id),
     );
@@ -613,6 +617,9 @@ function ThreadReplies({
         thread.parentMessageId,
       ),
     );
+  const replyCount = parent.thread?.replyCount ?? 0;
+  const loadingReplies =
+    thread.status === "loading" && thread.replies.length === 0 && replyCount > 0;
   const last = thread.replies.at(-1);
   const lastUnsent = thread.unsent.at(-1);
   const { scroller, content, onScroll } = useListScroll({
@@ -620,7 +627,8 @@ function ThreadReplies({
     lastId: lastUnsent?.clientMessageId ?? last?.id,
     lastIsOwn: lastUnsent !== undefined || (last?.isOwn ?? false),
     older: { hasOlder: thread.hasOlder, status: thread.olderStatus, load: loadOlder },
-    reveal,
+    // The first message is drawn before its replies, which then open at the newest.
+    reveal: loadingReplies && reveal?.messageId === parent.id ? undefined : reveal,
     onRevealed,
   });
   const edits = messages.view?.channel?.edits ?? noEdits;
@@ -685,9 +693,6 @@ function ThreadReplies({
     () => ({ onCopyLink: null, onMarkUnread: null, onSave, onRemind, pin }),
     [onSave, onRemind, pin],
   );
-  const replyCount = parent.thread?.replyCount ?? 0;
-  const loadingReplies =
-    thread.status === "loading" && thread.replies.length === 0 && replyCount > 0;
 
   return (
     <section

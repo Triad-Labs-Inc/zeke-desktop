@@ -306,10 +306,10 @@ export function MainArea({
           pane: {
             savedItems,
             onOpenIn: (target) => {
-              pages.open({
-                place: target.isConversation ? "dms" : "home",
-                channelId: target.channelId,
-              });
+              pages.open(
+                { place: target.isConversation ? "dms" : "home", channelId: target.channelId },
+                { keepsThread: true },
+              );
               void revealInChannel(target.channelId, target.messageId);
             },
           },

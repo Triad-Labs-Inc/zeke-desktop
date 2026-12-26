@@ -16,6 +16,12 @@ export interface SavedItemsController extends MainProcessView<SavedItemsViewEnco
     savedItemId: string,
     update: SavedItemUpdate,
   ) => Promise<SavedItemAnswer>;
+  /** Removes an item from Saved, tracking any error as a change does. */
+  readonly removeItem: (
+    accountId: string,
+    workspaceId: string,
+    savedItemId: string,
+  ) => Promise<SavedItemAnswer>;
   /** The last succeeded update for an item that moved out of the visible tab, if any. */
   readonly lastUpdateFor: (
     accountId: string,
@@ -73,6 +79,30 @@ export function useSavedItems(): SavedItemsController {
     readonly message: string;
   } | null>(null);
 
+  /** Asks the main process for a change, and holds why it failed until the next one. */
+  const change = useCallback(
+    async (
+      accountId: string,
+      workspaceId: string,
+      ask: () => Promise<SavedItemAnswer>,
+    ): Promise<SavedItemAnswer> => {
+      setActionError((current) =>
+        current !== null && current.accountId === accountId && current.workspaceId === workspaceId
+          ? null
+          : current,
+      );
+      const answer = await ask().catch(() => ({
+        ok: false as const,
+        message: "Zeke could not change that saved message. Try again in a moment.",
+      }));
+      if (!answer.ok) {
+        setActionError({ accountId, workspaceId, message: answer.message });
+      }
+      return answer;
+    },
+    [],
+  );
+
   const updateItem = useCallback(
     async (
       accountId: string,
@@ -80,22 +110,10 @@ export function useSavedItems(): SavedItemsController {
       savedItemId: string,
       update: SavedItemUpdate,
     ): Promise<SavedItemAnswer> => {
-      setActionError((current) =>
-        current !== null && current.accountId === accountId && current.workspaceId === workspaceId
-          ? null
-          : current,
+      const answer = await change(accountId, workspaceId, () =>
+        window.zeke.updateSavedItem(accountId, workspaceId, savedItemId, update),
       );
-      try {
-        const answer = await window.zeke.updateSavedItem(
-          accountId,
-          workspaceId,
-          savedItemId,
-          update,
-        );
-        if (!answer.ok) {
-          setActionError({ accountId, workspaceId, message: answer.message });
-          return answer;
-        }
+      if (answer.ok) {
         const key = itemUpdateKey(accountId, workspaceId, savedItemId);
         setUpdates((previous) => {
           const next = new Map(previous);
@@ -106,14 +124,18 @@ export function useSavedItems(): SavedItemsController {
           });
           return next;
         });
-        return answer;
-      } catch {
-        const message = "Zeke could not change that saved message. Try again in a moment.";
-        setActionError({ accountId, workspaceId, message });
-        return { ok: false, message };
       }
+      return answer;
     },
-    [],
+    [change],
+  );
+
+  const removeItem = useCallback(
+    (accountId: string, workspaceId: string, savedItemId: string) =>
+      change(accountId, workspaceId, () =>
+        window.zeke.deleteSavedItem(accountId, workspaceId, savedItemId),
+      ),
+    [change],
   );
 
   const lastUpdateFor = useCallback(
@@ -137,6 +159,7 @@ export function useSavedItems(): SavedItemsController {
   return {
     ...base,
     updateItem,
+    removeItem,
     lastUpdateFor,
     actionErrorFor,
   };
@@ -172,6 +195,10 @@ export const savedItemTargetOf = (item: SavedItemEntry): SavedItemTarget => {
     messageId: ownThread ? null : item.messageId,
   };
 };
+
+/** The saved message itself, of where it opens. */
+export const savedMessageIdOf = (target: SavedItemTarget) =>
+  target.messageId ?? target.parentMessageId;
 
 /** Where a saved message is: "in #launch", or which kind of conversation it is in. */
 export function savedPlaceWords(item: SavedItemEntry, viewerId: string): string {

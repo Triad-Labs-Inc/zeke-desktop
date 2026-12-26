@@ -97,6 +97,7 @@ import { type ThreadBeside, ThreadPanel, type ThreadPaneHeader } from "./thread-
 import { type PickedPaneParts, ThreadsPane, type ThreadsViewPane } from "./threads-pane.tsx";
 import { ArchivedBar, CouldNotLoad, LeftWorkspaceBar, ReadingBar } from "./channel-bars.tsx";
 import { InboxPane, type InboxViewPane } from "./inbox-pane.tsx";
+import { savedMessageIdOf } from "../lib/useSavedItems.ts";
 import { SavedPage, type SavedViewPane } from "./saved-page.tsx";
 import { ChannelSearchDrawer } from "./channel-search-drawer.tsx";
 import { ChannelPinsDrawer } from "./channel-pins-drawer.tsx";
@@ -743,7 +744,7 @@ export function ChannelPage({
             ...(shownMessages?.messages ?? noMessages),
             ...(thread === null || thread.parent === null ? [] : [thread.parent]),
             ...(thread?.replies ?? noMessages),
-          ].findLast((each) => each.id === (savedTarget.messageId ?? savedTarget.parentMessageId));
+          ].findLast((each) => each.id === savedMessageIdOf(savedTarget));
     const isPickedSaved =
       pickedSavedMessage === undefined ? undefined : pickedSavedMessage.isSaved === true;
     return (

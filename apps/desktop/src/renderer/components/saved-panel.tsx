@@ -3,17 +3,22 @@ import {
   AlarmClockIcon,
   ArchiveIcon,
   ArrowUpRightIcon,
+  BookmarkMinusIcon,
   CheckIcon,
   RotateCcwIcon,
   XIcon,
 } from "lucide-react";
-import { type ReactNode, useState } from "react";
-import type { SavedItemUpdate } from "../../savedItemsIpc.ts";
+import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
+import type { SavedItemAnswer, SavedItemUpdate } from "../../savedItemsIpc.ts";
 import { isConversation, placeName } from "../lib/conversations.ts";
 import { formatDay } from "../lib/days.ts";
 import { reminderLabel, snoozedReminder } from "../lib/reminders.ts";
 import { useNow } from "../lib/useNow.ts";
-import { applySavedItemUpdate, type SavedItemEntry } from "../lib/useSavedItems.ts";
+import {
+  applySavedItemUpdate,
+  type SavedItemEntry,
+  savedMessageIdOf,
+} from "../lib/useSavedItems.ts";
 import type { SavedPick } from "../lib/useWorkspacePage.ts";
 import { RemindButton } from "./remind-me.tsx";
 import type { SavedViewPane } from "./saved-page.tsx";
@@ -23,8 +28,20 @@ import { Button } from "./ui/button.tsx";
 /** A change of the picked item. */
 type Update = (change: SavedItemUpdate) => Promise<unknown>;
 
-/** Complete (or Reopen), Remind and Archive (or Move to In progress) of the saved item. */
-function SavedActions({ item, update }: { item: SavedItemEntry; update: Update }) {
+/**
+ * Complete (or Reopen), Remind and Archive (or Move to In progress) of the
+ * saved item, and Remove from Saved for a doc's card, whose row in a list
+ * has no menu to do it from.
+ */
+function SavedActions({
+  item,
+  update,
+  remove,
+}: {
+  item: SavedItemEntry;
+  update: Update;
+  remove: () => Promise<unknown>;
+}) {
   return (
     <>
       {item.status === "in_progress" ? (
@@ -65,6 +82,18 @@ function SavedActions({ item, update }: { item: SavedItemEntry; update: Update }
         >
           <ArchiveIcon aria-hidden="true" />
           Archive
+        </Button>
+      )}
+      {item.docShared === null ? null : (
+        <Button
+          variant="ghost"
+          size="sm"
+          className="shrink-0"
+          pendingAnnouncement="Removing"
+          onClick={remove}
+        >
+          <BookmarkMinusIcon aria-hidden="true" />
+          Remove from Saved
         </Button>
       )}
     </>
@@ -118,18 +147,23 @@ function ReminderStrip({ item, update }: { item: SavedItemEntry; update: Update 
 
 /** A panel as wide as a thread's, for what is not one: `title`, with Close. */
 function SidePanel({
+  ref,
   title,
   onClose,
   children,
 }: {
+  ref?: RefObject<HTMLElement | null>;
   title: string;
   onClose: () => void;
   children: ReactNode;
 }) {
   return (
     <aside
+      ref={ref}
+      // Focusable from code only: where the focus goes when what had it goes.
+      tabIndex={-1}
       aria-label="Saved message"
-      className="flex w-[400px] min-w-0 shrink flex-col border-l border-pane-border"
+      className="flex w-[400px] min-w-0 shrink flex-col border-l border-pane-border outline-hidden"
     >
       <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-pane-border pr-2 pl-4">
         <h2 title={title} className="truncate text-sm font-semibold">
@@ -171,11 +205,12 @@ export function SavedPanel({
   pick,
   isOpening,
   item: listed,
-  lastUpdate,
+  lastUpdateOf,
   isPickedSaved,
   parts,
   listColumn,
   onUpdate,
+  onRemove,
   onOpenIn,
   onClose,
   focusWhenClosed,
@@ -185,13 +220,14 @@ export function SavedPanel({
   isOpening: boolean;
   /** The item as the list holds it now; `undefined` once it left the tab. */
   item: SavedItemEntry | undefined;
-  /** The last change of it that the server took. */
-  lastUpdate: SavedItemUpdate | undefined;
+  /** The last change of an item that the server took. */
+  lastUpdateOf: (savedItemId: string) => SavedItemUpdate | undefined;
   /** Whether the message is saved now, once it shows. */
   isPickedSaved: boolean | undefined;
   parts: PickedPaneParts;
   listColumn: (reveal: RevealMessageView | undefined) => ReactNode;
-  onUpdate: Update;
+  onUpdate: (savedItemId: string, change: SavedItemUpdate) => Promise<unknown>;
+  onRemove: (savedItemId: string) => Promise<SavedItemAnswer>;
   onOpenIn: SavedViewPane["onOpenIn"];
   onClose: () => void;
   focusWhenClosed: () => HTMLElement | null;
@@ -204,16 +240,39 @@ export function SavedPanel({
   if (isPickedSaved === true && !wasSaved) {
     setWasSaved(true);
   }
-  const isRemoved = listed === undefined && wasSaved && isPickedSaved === false;
+  const [wasRemovedHere, setWasRemovedHere] = useState(false);
+  const isRemoved =
+    listed === undefined && (wasRemovedHere || (wasSaved && isPickedSaved === false));
   // An item that left the tab (completed, archived) stays here, as it is
-  // after its last change, until the panel closes.
+  // after its last change, until the panel closes. One removed is let go of:
+  // saved again, the message is another item, without the old reminder.
   const [kept, setKept] = useState(listed);
   if (listed !== undefined && listed !== kept) {
     setKept(listed);
+  } else if (isRemoved && kept !== undefined) {
+    setKept(undefined);
   }
   const item =
     listed ??
-    (isRemoved || kept === undefined ? undefined : applySavedItemUpdate(kept, lastUpdate));
+    (isRemoved || kept === undefined
+      ? undefined
+      : applySavedItemUpdate(kept, lastUpdateOf(kept.id)));
+
+  // A thread opened from the list of a doc's card closed, with what opened it gone.
+  const side = useRef<HTMLElement>(null);
+  const hasSideThread = target.parentMessageId === null && parts.openThreadParentId !== null;
+  const hadSideThread = useRef(false);
+  useEffect(() => {
+    const focused = document.activeElement;
+    if (
+      hadSideThread.current &&
+      !hasSideThread &&
+      (focused === null || focused === document.body)
+    ) {
+      side.current?.focus();
+    }
+    hadSideThread.current = hasSideThread;
+  }, [hasSideThread]);
 
   const close = () => {
     focusWhenClosed()?.focus();
@@ -234,8 +293,14 @@ export function SavedPanel({
   const conversation = isConversation(channel);
   // The message of the channel's list that "Open in channel" goes to.
   const openedId = target.parentMessageId ?? target.messageId;
-  const reveal =
-    target.messageId === null ? undefined : { messageId: target.messageId, id: pick.pick };
+  const reveal = { messageId: savedMessageIdOf(target), id: pick.pick };
+  const update: Update = (change) =>
+    item === undefined ? Promise.resolve() : onUpdate(item.id, change);
+  const remove = async () => {
+    if (item !== undefined && (await onRemove(item.id)).ok) {
+      setWasRemovedHere(true);
+    }
+  };
   const band = (
     <>
       <div className="flex shrink-0 flex-col gap-2 border-b border-border px-4 py-2.5">
@@ -266,17 +331,17 @@ export function SavedPanel({
         </div>
         {item === undefined ? null : (
           <div className="flex flex-wrap gap-1.5">
-            <SavedActions item={item} update={onUpdate} />
+            <SavedActions item={item} update={update} remove={remove} />
           </div>
         )}
       </div>
-      {item === undefined ? null : <ReminderStrip item={item} update={onUpdate} />}
+      {item === undefined ? null : <ReminderStrip item={item} update={update} />}
     </>
   );
   if (target.parentMessageId === null) {
     // A thread opened from the list takes its place until it is closed.
     return parts.openThreadParentId === null ? (
-      <SidePanel title={placeName(channel, parts.viewerId)} onClose={close}>
+      <SidePanel ref={side} title={placeName(channel, parts.viewerId)} onClose={close}>
         {band}
         <div className="flex min-h-0 flex-1">{listColumn(reveal)}</div>
       </SidePanel>
