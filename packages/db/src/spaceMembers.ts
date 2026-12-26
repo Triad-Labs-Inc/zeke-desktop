@@ -25,6 +25,7 @@ import {
   SpaceRoleNotAllowed,
 } from "./spaces.ts";
 import { isShareablePerson, unionOf } from "./shareTargets.ts";
+import { readSpaceFolders } from "./spaceFolderRows.ts";
 import { dropUnfinishedPublishesLocked } from "./spacePublishDrops.ts";
 import type { NotAWorkspaceMember } from "./workspaces.ts";
 
@@ -195,7 +196,13 @@ export const setSpaceMember = (
         const actorRole = input.userId === access.userId ? input.role : locked.access.spaceRole;
         const docIds = yield* readSpaceDocIds(tx, access.workspaceId, access.spaceId);
         return {
-          space: buildSpaceDetails(locked.space, access.userId, actorRole, nextMembers),
+          space: buildSpaceDetails(
+            locked.space,
+            access.userId,
+            actorRole,
+            nextMembers,
+            yield* readSpaceFolders(tx, access.workspaceId, access.spaceId),
+          ),
           added: existingActive === undefined,
           docIds,
           changedUserIds: [input.userId],
@@ -250,7 +257,13 @@ export const removeSpaceMember = (
         );
         return {
           ...result,
-          space: buildSpaceDetails(locked.space, access.userId, locked.access.spaceRole, remaining),
+          space: buildSpaceDetails(
+            locked.space,
+            access.userId,
+            locked.access.spaceRole,
+            remaining,
+            yield* readSpaceFolders(tx, access.workspaceId, access.spaceId),
+          ),
         };
       }),
     );

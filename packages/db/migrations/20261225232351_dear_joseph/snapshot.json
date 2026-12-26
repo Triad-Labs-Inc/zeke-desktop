@@ -1,0 +1,561 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "d8a47f77-a174-47b3-bf98-ad3218747e28",
+  "prevIds": [
+    "d9fd5749-4b74-44e8-a3cb-5a753d6d4cd1"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "space_folders"
+      ],
+      "writes": [
+        "s|tbl|public.space_folders",
+        "n|tbl|public.space_folders",
+        "e|tbl|public.space_folders",
+        "n|rel|public.space_folders",
+        "n|type|public.space_folders",
+        "n|rel|public.space_folders_pkey",
+        "n|rel|public.space_folders_id_workspace_id_space_id_key"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "doc_folders",
+        "position"
+      ],
+      "writes": [
+        "s|col|public.doc_folders.position",
+        "n|col|public.doc_folders.position",
+        "e|col|public.doc_folders.position"
+      ],
+      "reads": [
+        "n|tbl|public.doc_folders",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "docs",
+        "space_folder_id"
+      ],
+      "writes": [
+        "s|col|public.docs.space_folder_id",
+        "n|col|public.docs.space_folder_id",
+        "e|col|public.docs.space_folder_id"
+      ],
+      "reads": [
+        "n|tbl|public.docs",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "docs",
+        "position"
+      ],
+      "writes": [
+        "s|col|public.docs.position",
+        "n|col|public.docs.position",
+        "e|col|public.docs.position"
+      ],
+      "reads": [
+        "n|tbl|public.docs",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "space_members",
+        "position"
+      ],
+      "writes": [
+        "s|col|public.space_members.position",
+        "n|col|public.space_members.position",
+        "e|col|public.space_members.position"
+      ],
+      "reads": [
+        "n|tbl|public.space_members",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "docs",
+        "docs_workspace_id_space_folder_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.docs_workspace_id_space_folder_id_idx",
+        "n|idx|public.docs_workspace_id_space_folder_id_idx",
+        "e|idx|public.docs_workspace_id_space_folder_id_idx",
+        "n|rel|public.docs_workspace_id_space_folder_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.docs",
+        "n|sch|public",
+        "n|col|public.docs.workspace_id",
+        "n|col|public.docs.space_folder_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "space_folders",
+        "space_folders_space_id_workspace_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.space_folders_space_id_workspace_id_idx",
+        "n|idx|public.space_folders_space_id_workspace_id_idx",
+        "e|idx|public.space_folders_space_id_workspace_id_idx",
+        "n|rel|public.space_folders_space_id_workspace_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.space_folders",
+        "n|sch|public",
+        "n|col|public.space_folders.space_id",
+        "n|col|public.space_folders.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "docs"
+      ],
+      "writes": [
+        "s|fk|public.docs.docs_space_folder_fkey",
+        "n|fk|public.docs.docs_space_folder_fkey",
+        "e|fk|public.docs.docs_space_folder_fkey",
+        "n|con|public.docs.docs_space_folder_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.docs",
+        "n|sch|public",
+        "n|tbl|public.space_folders",
+        "n|sch|public",
+        "n|col|public.docs.space_folder_id",
+        "n|col|public.docs.workspace_id",
+        "n|col|public.docs.space_id",
+        "n|col|public.space_folders.id",
+        "n|col|public.space_folders.workspace_id",
+        "n|col|public.space_folders.space_id",
+        "e|uniqueness|public.space_folders.id.space_id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "space_folders"
+      ],
+      "writes": [
+        "s|fk|public.space_folders.space_folders_space_fkey",
+        "n|fk|public.space_folders.space_folders_space_fkey",
+        "e|fk|public.space_folders.space_folders_space_fkey",
+        "n|con|public.space_folders.space_folders_space_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.space_folders",
+        "n|sch|public",
+        "n|tbl|public.spaces",
+        "n|sch|public",
+        "n|col|public.space_folders.space_id",
+        "n|col|public.space_folders.workspace_id",
+        "n|col|public.spaces.id",
+        "n|col|public.spaces.workspace_id",
+        "e|uniqueness|public.spaces.id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "docs"
+      ],
+      "writes": [
+        "s|ck|public.docs.docs_space_folder_check",
+        "n|ck|public.docs.docs_space_folder_check",
+        "e|ck|public.docs.docs_space_folder_check",
+        "n|con|public.docs.docs_space_folder_check"
+      ],
+      "reads": [
+        "n|tbl|public.docs",
+        "n|sch|public",
+        "n|col|public.docs.space_folder_id",
+        "n|col|public.docs.space_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "space_folders",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_folders",
+        "name": "position",
+        "type": "text COLLATE \"C\"",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "docs",
+        "name": "space_folder_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "docs",
+        "name": "position",
+        "type": "text COLLATE \"C\"",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "space_folders",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "space_folders",
+        "name": "workspace_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "space_folders",
+        "name": "space_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "space_folders",
+        "name": "name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "space_folders",
+        "name": "position",
+        "type": "text COLLATE \"C\"",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "space_folders",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "space_folders",
+        "name": "updated_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "space_members",
+        "name": "position",
+        "type": "text COLLATE \"C\"",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "docs",
+        "name": "docs_workspace_id_space_folder_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "space_folder_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"space_folder_id\" is not null",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "space_folders",
+        "name": "space_folders_space_id_workspace_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "space_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "docs",
+        "name": "docs_space_folder_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "space_folder_id",
+          "workspace_id",
+          "space_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "space_folders",
+        "columnsTo": [
+          "id",
+          "workspace_id",
+          "space_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "space_folders",
+        "name": "space_folders_space_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "space_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "spaces",
+        "columnsTo": [
+          "id",
+          "workspace_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "space_folders",
+        "name": "space_folders_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "space_folders",
+        "name": "space_folders_id_workspace_id_space_id_key",
+        "nameExplicit": true,
+        "columns": [
+          "id",
+          "workspace_id",
+          "space_id"
+        ],
+        "nullsNotDistinct": false,
+        "entityType": "uniques"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "docs",
+        "name": "docs_space_folder_check",
+        "value": "\"space_folder_id\" is null or \"space_id\" is not null",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "space_folders",
+        "name": "space_folders_name_check",
+        "value": "\"name\" = btrim(\"name\") and char_length(\"name\") between 1 and 100",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

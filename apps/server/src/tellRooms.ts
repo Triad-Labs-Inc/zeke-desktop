@@ -1,4 +1,5 @@
 import type {
+  ArrangedFor,
   ChannelAccess,
   ChannelMessage,
   ChannelUnreadPosition,
@@ -1027,7 +1028,7 @@ export const tellDocsChanged = (workspaceId: string, userIds: ReadonlyArray<stri
 
 /**
  * Spaces of `userIds` changed without changing who is in one (a Space
- * renamed): their connections hear `SpacesChanged` and read their Spaces
+ * renamed, its folders, someone's own order of them): their connections hear `SpacesChanged` and read their Spaces
  * again; nobody else's do. The caller names only people who are or were in
  * the Space, from our rows, never a workspace owner or admin who is not.
  * No one named: nothing is told. In the background, like every telling.
@@ -1041,6 +1042,16 @@ export const tellSpacesChanged = (workspaceId: string, userIds: ReadonlyArray<st
     yield* rooms.inBackground(
       rooms.tell(workspaceId, { kind: "SpacesChanged", userIds, read: null }),
     );
+  });
+
+/**
+ * Docs, folders or Spaces were arranged, or a Space's folders changed: who
+ * must read which list again, as the write answered it.
+ */
+export const tellArranged = (workspaceId: string, told: ArrangedFor) =>
+  Effect.gen(function* () {
+    yield* tellDocsChanged(workspaceId, told.docsChangedFor);
+    yield* tellSpacesChanged(workspaceId, told.spacesChangedFor);
   });
 
 /**

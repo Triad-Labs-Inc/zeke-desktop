@@ -430,11 +430,11 @@ describe("the Docs tab's plan", () => {
           );
           yield* drizzle.execute(
             sql`insert into doc_blocks (workspace_id, doc_id, block_id, kind, position, text)
-              select doc.workspace_id, doc.id, 'b' || position, 'paragraph', position,
-                case when position = 2 and substr(doc.title, 5)::int % 100 = 0
+              select doc.workspace_id, doc.id, 'b' || nth, 'paragraph', nth,
+                case when nth = 2 and substr(doc.title, 5)::int % 100 = 0
                   then 'the needle is here'
-                  else 'plain words of block ' || position end
-              from docs as doc cross join generate_series(0, 4) as position
+                  else 'plain words of block ' || nth end
+              from docs as doc cross join generate_series(0, 4) as nth
               where doc.workspace_id = ${team.workspace.id}::uuid`,
           );
           yield* drizzle.execute(

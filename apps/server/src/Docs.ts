@@ -1,4 +1,6 @@
 import {
+  type ArrangedFor,
+  arrangeDocFolder,
   type ChannelAccess,
   createDoc,
   createDocComment,
@@ -24,6 +26,7 @@ import {
   type DocSharedEvent,
   type DocShareTarget,
   type DocSharingChanged,
+  type PlacedRef,
   type PublicDoc,
   type PublicDocBlockRow,
   type DocSummary,
@@ -75,6 +78,7 @@ import {
   DocFolderNotFound,
   type DocKind,
   DocNotFound,
+  DocPlaceChanged,
   type DocRole,
   DocVersionNotFound,
   InvalidWorkspaceRequest,
@@ -127,6 +131,11 @@ export const docFolderNotFound = new DocFolderNotFound({
   message: "This folder does not exist.",
 });
 
+/** The one answer for an item, or the one to put it after, that is not in the place named. */
+export const docPlaceChanged = new DocPlaceChanged({
+  message: "This changed in the meantime. Try again.",
+});
+
 export const docActionNotAllowed = new DocActionNotAllowed({
   message: "Your access to this doc does not allow this.",
 });
@@ -135,7 +144,8 @@ const invalidTitle = new InvalidWorkspaceRequest({
   message: `A doc title can be at most ${docTitleMaxLength} characters, with no NUL character.`,
 });
 
-const invalidFolderName = new InvalidWorkspaceRequest({
+/** A folder name, a person's own or a Space's, that cannot be stored. */
+export const invalidFolderName = new InvalidWorkspaceRequest({
   message: `A folder name must have 1 to ${docFolderNameMaxLength} characters, with no NUL character.`,
 });
 
@@ -192,6 +202,8 @@ const roleNotAllowed = { DocRoleNotAllowed: () => Effect.fail(docActionNotAllowe
 
 /** A doc that cannot take a change of who has it: answered as a refused action too. */
 const notShareable = { DocNotShareable: () => Effect.fail(docActionNotAllowed) };
+
+const placeChanged = { DocPlaceChanged: () => Effect.fail(docPlaceChanged) };
 
 const folderNotFound = () => Effect.fail(docFolderNotFound);
 
@@ -434,6 +446,16 @@ export class Docs extends Context.Service<
       name: string,
     ) => Effect.Effect<DocFolder, InvalidWorkspaceRequest | DocFolderNotFound | Unavailable>;
 
+    /** Puts one of the member's own folders after another of their docs or folders, or on top. */
+    readonly arrangeFolder: (
+      member: WorkspaceMember,
+      rawFolderId: string,
+      after: PlacedRef | null,
+    ) => Effect.Effect<
+      { readonly folder: DocFolder } & ArrangedFor,
+      DocPlaceChanged | DocFolderNotFound | Unavailable
+    >;
+
     /** Deletes one of the member's own folders; answers the ids of the docs it moved out. */
     readonly deleteFolder: (
       member: WorkspaceMember,
@@ -571,6 +593,7 @@ export class Docs extends Context.Service<
     unshare: () => Effect.fail(workspacesUnavailable),
     createFolder: () => Effect.fail(workspacesUnavailable),
     renameFolder: () => Effect.fail(workspacesUnavailable),
+    arrangeFolder: () => Effect.fail(workspacesUnavailable),
     deleteFolder: () => Effect.fail(workspacesUnavailable),
     rolesOf: () => Effect.fail(workspacesUnavailable),
     docIdsOf: () => Effect.fail(workspacesUnavailable),
@@ -676,7 +699,11 @@ export class Docs extends Context.Service<
 
       makePrivate: (access) =>
         run(makeDocPrivate(access)).pipe(
-          Effect.catchTags({ ...memberFailures, ...noDocAccess, ...roleNotAllowed }),
+          Effect.catchTags({
+            ...memberFailures,
+            ...noDocAccess,
+            ...roleNotAllowed,
+          }),
         ),
 
       setPublicLink: (access, enabled) =>
@@ -750,6 +777,15 @@ export class Docs extends Context.Service<
             ...memberFailures,
             DocFolderNameNotValid: () => Effect.fail(invalidFolderName),
             DocFolderNotFound: folderNotFound,
+          }),
+        ),
+
+      arrangeFolder: (member, rawFolderId, after) =>
+        run(arrangeDocFolder(member, { folderId: rawFolderId, after })).pipe(
+          Effect.catchTags({
+            ...memberFailures,
+            DocFolderNotFound: folderNotFound,
+            ...placeChanged,
           }),
         ),
 

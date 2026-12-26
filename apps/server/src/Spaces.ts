@@ -1,14 +1,22 @@
 import {
+  type ArrangedFor,
+  arrangeDoc,
+  arrangeSpace,
+  arrangeSpaceFolder,
   createDocInSpace,
   createSpace,
+  createSpaceFolder,
   type Database,
   type DocBlockInput,
   type DeletedSpace,
+  type DeletedSpaceFolder,
   type DocAccess,
+  type DocArranged,
   type DocCreatedInSpace,
   type DocMovedToSpace,
   type DocSummary,
   deleteSpace,
+  deleteSpaceFolder,
   dropAbandonedSpacePublishes,
   dropSpacePublish,
   dropUnfinishedSpacePublish,
@@ -21,11 +29,16 @@ import {
   listSpaceDocs,
   listSpaces,
   moveDocToSpace,
+  moveDocToSpaceFolder,
+  type PlacedRef,
   removeSpaceMember,
+  renameSpaceFolder,
   type SpaceAccess,
   type SpaceCreated,
   type SpaceDetails,
   type SpaceEditorPromoted,
+  type SpaceFolder,
+  type SpaceFolderChanged,
   type SpaceMemberRemoved,
   type SpaceMemberSet,
   type SpacePublishFinished,
@@ -44,9 +57,11 @@ import {
   type DocActionNotAllowed,
   type DocKind,
   type DocNotFound,
+  type DocPlaceChanged,
   type DocRole,
   InvalidWorkspaceRequest,
   SpaceActionNotAllowed,
+  SpaceFolderNotFound,
   SpaceLastEditor,
   SpaceMemberNotAddable,
   SpaceNotFound,
@@ -60,7 +75,7 @@ import {
 } from "@zeke/shared/docRules";
 import { Context, Effect } from "effect";
 import type { SignedInUser } from "./Auth.ts";
-import { docActionNotAllowed, docNotFound } from "./Docs.ts";
+import { docActionNotAllowed, docNotFound, docPlaceChanged, invalidFolderName } from "./Docs.ts";
 import { databaseFailures, memberFailures, runOn, workspacesUnavailable } from "./Workspaces.ts";
 
 /** A request id sent again for another Space or kind (`spacePublishes.ts` in `@zeke/db`). */
@@ -99,6 +114,11 @@ export const spaceLastEditor = new SpaceLastEditor({
   message: "A Space needs at least one person who can edit it.",
 });
 
+/** The one answer for a folder that is not in this Space, one of another Space included. */
+export const spaceFolderNotFound = new SpaceFolderNotFound({
+  message: "This folder does not exist.",
+});
+
 const invalidName = new InvalidWorkspaceRequest({
   message: `A Space name must have 1 to ${spaceNameMaxLength} characters, with no NUL character.`,
 });
@@ -125,12 +145,28 @@ const roleNotAllowed = { SpaceRoleNotAllowed: () => Effect.fail(spaceActionNotAl
 
 const lastEditor = { SpaceLastEditor: () => Effect.fail(spaceLastEditor) };
 
+const noSuchFolder = { SpaceFolderNotFound: () => Effect.fail(spaceFolderNotFound) };
+
+const folderNameNotValid = { DocFolderNameNotValid: () => Effect.fail(invalidFolderName) };
+
+const placeChanged = { DocPlaceChanged: () => Effect.fail(docPlaceChanged) };
+
+const docFailures = {
+  NoDocAccess: () => Effect.fail(docNotFound),
+  DocRoleNotAllowed: () => Effect.fail(docActionNotAllowed),
+};
+
 const nameFailures = {
   SpaceNameNotValid: () => Effect.fail(invalidName),
   SpaceDescriptionNotValid: () => Effect.fail(invalidDescription),
 };
 
 type Unavailable = WorkspaceNotFound | WorkspacesUnavailable;
+
+type SpaceWriteFailure = SpaceActionNotAllowed | SpaceNotFound | Unavailable;
+
+type DocArrangeFailure =
+  DocPlaceChanged | DocActionNotAllowed | DocNotFound | SpaceActionNotAllowed | Unavailable;
 
 /**
  * Spaces. The routes in `spaceRoutes.ts` use this service after sign-in;
@@ -206,15 +242,21 @@ export class Spaces extends Context.Service<
     ) => Effect.Effect<ReadonlyArray<DocSummary>, SpaceNotFound | Unavailable>;
 
     /**
-     * Creates a document in the Space at stored format `formatVersion` (its
-     * kind's first when left out); its editors only.
+     * Creates a document in the Space, optionally in one of its folders, at
+     * stored format `formatVersion` (its kind's first when left out); its
+     * editors only.
      */
     readonly createDoc: (
       access: SpaceAccess,
-      input: { readonly title?: string; readonly kind?: DocKind; readonly formatVersion?: number },
+      input: {
+        readonly title?: string;
+        readonly folderId?: string | null;
+        readonly kind?: DocKind;
+        readonly formatVersion?: number;
+      },
     ) => Effect.Effect<
       DocCreatedInSpace,
-      InvalidWorkspaceRequest | SpaceActionNotAllowed | SpaceNotFound | Unavailable
+      InvalidWorkspaceRequest | SpaceFolderNotFound | SpaceWriteFailure
     >;
 
     /**
@@ -320,16 +362,70 @@ export class Spaces extends Context.Service<
 
     /**
      * Moves the doc `doc` names into the Space `space` names, from outside
-     * a Space or from another one; the doc's owner only, into a Space they
-     * edit.
+     * a Space or from another one, on top of the Space or of one of its
+     * folders; the doc's owner only, into a Space they edit.
      */
     readonly moveDoc: (
       doc: DocAccess,
       space: SpaceAccess,
+      input: { readonly folderId?: string | null },
     ) => Effect.Effect<
       DocMovedToSpace,
-      DocActionNotAllowed | DocNotFound | SpaceActionNotAllowed | SpaceNotFound | Unavailable
+      DocActionNotAllowed | DocNotFound | SpaceFolderNotFound | SpaceWriteFailure
     >;
+
+    /**
+     * Puts the doc after another item of the place it is in, or on top: in
+     * a Space its editors, outside one the doc's owner.
+     */
+    readonly arrangeDoc: (
+      doc: DocAccess,
+      after: PlacedRef | null,
+    ) => Effect.Effect<DocArranged, DocArrangeFailure>;
+
+    /** Puts a document of a Space in one of its folders, or out of any; the Space's editors only. */
+    readonly setDocFolder: (
+      doc: DocAccess,
+      folderId: string | null,
+    ) => Effect.Effect<DocArranged, SpaceFolderNotFound | DocArrangeFailure>;
+
+    /** Creates a folder in the Space; its editors only. */
+    readonly createFolder: (
+      access: SpaceAccess,
+      name: string,
+    ) => Effect.Effect<SpaceFolderChanged, InvalidWorkspaceRequest | SpaceWriteFailure>;
+
+    /** Renames a folder of the Space; its editors only. */
+    readonly renameFolder: (
+      access: SpaceAccess,
+      rawFolderId: string,
+      name: string,
+    ) => Effect.Effect<
+      SpaceFolderChanged,
+      InvalidWorkspaceRequest | SpaceFolderNotFound | SpaceWriteFailure
+    >;
+
+    /** Deletes a folder of the Space, whose documents move to its top; its editors only. */
+    readonly deleteFolder: (
+      access: SpaceAccess,
+      rawFolderId: string,
+    ) => Effect.Effect<DeletedSpaceFolder, SpaceFolderNotFound | SpaceWriteFailure>;
+
+    /** Puts a folder after another item at the Space's top, or first; its editors only. */
+    readonly arrangeFolder: (
+      access: SpaceAccess,
+      rawFolderId: string,
+      after: PlacedRef | null,
+    ) => Effect.Effect<
+      { readonly folder: SpaceFolder } & ArrangedFor,
+      DocPlaceChanged | SpaceFolderNotFound | SpaceWriteFailure
+    >;
+
+    /** Puts the Space after another in the person's own list, or first. Answers whether it moved. */
+    readonly arrange: (
+      access: SpaceAccess,
+      rawAfterSpaceId: string | null,
+    ) => Effect.Effect<boolean, DocPlaceChanged | SpaceNotFound | Unavailable>;
 
     /**
      * The hourly sweep (`sweepSpacesWithoutEditor`): each Space left with
@@ -372,6 +468,13 @@ export class Spaces extends Context.Service<
     removeMember: () => Effect.fail(workspacesUnavailable),
     leave: () => Effect.fail(workspacesUnavailable),
     moveDoc: () => Effect.fail(workspacesUnavailable),
+    arrangeDoc: () => Effect.fail(workspacesUnavailable),
+    setDocFolder: () => Effect.fail(workspacesUnavailable),
+    createFolder: () => Effect.fail(workspacesUnavailable),
+    renameFolder: () => Effect.fail(workspacesUnavailable),
+    deleteFolder: () => Effect.fail(workspacesUnavailable),
+    arrangeFolder: () => Effect.fail(workspacesUnavailable),
+    arrange: () => Effect.fail(workspacesUnavailable),
     sweep: Effect.succeed([]),
     sweepAbandonedPublishes: () => Effect.succeed([]),
   });
@@ -440,6 +543,7 @@ export class Spaces extends Context.Service<
         run(createDocInSpace(access, input)).pipe(
           Effect.catchTags({
             ...memberFailures,
+            ...noSuchFolder,
             ...noSpaceAccess,
             ...roleNotAllowed,
             DocTitleNotValid: () => Effect.fail(invalidTitle),
@@ -512,15 +616,85 @@ export class Spaces extends Context.Service<
           Effect.catchTags({ ...memberFailures, ...noSpaceAccess, ...lastEditor }),
         ),
 
-      moveDoc: (doc, space) =>
-        run(moveDocToSpace(doc, space)).pipe(
+      moveDoc: (doc, space, input) =>
+        run(moveDocToSpace(doc, space, input)).pipe(
           Effect.catchTags({
             ...memberFailures,
             ...noSpaceAccess,
             ...roleNotAllowed,
-            NoDocAccess: () => Effect.fail(docNotFound),
-            DocRoleNotAllowed: () => Effect.fail(docActionNotAllowed),
+            ...docFailures,
+            ...noSuchFolder,
           }),
+        ),
+
+      arrangeDoc: (doc, after) =>
+        run(arrangeDoc(doc, { after })).pipe(
+          Effect.catchTags({
+            ...memberFailures,
+            ...roleNotAllowed,
+            ...docFailures,
+            ...placeChanged,
+          }),
+        ),
+
+      setDocFolder: (doc, folderId) =>
+        run(moveDocToSpaceFolder(doc, { folderId })).pipe(
+          Effect.catchTags({
+            ...memberFailures,
+            ...roleNotAllowed,
+            ...docFailures,
+            ...placeChanged,
+            ...noSuchFolder,
+            // A doc outside a Space: refused as a move the doc does not allow.
+            DocNotShareable: () => Effect.fail(docActionNotAllowed),
+          }),
+        ),
+
+      createFolder: (access, name) =>
+        run(createSpaceFolder(access, { name })).pipe(
+          Effect.catchTags({
+            ...memberFailures,
+            ...noSpaceAccess,
+            ...roleNotAllowed,
+            ...folderNameNotValid,
+          }),
+        ),
+
+      renameFolder: (access, rawFolderId, name) =>
+        run(renameSpaceFolder(access, { folderId: rawFolderId, name })).pipe(
+          Effect.catchTags({
+            ...memberFailures,
+            ...noSpaceAccess,
+            ...roleNotAllowed,
+            ...noSuchFolder,
+            ...folderNameNotValid,
+          }),
+        ),
+
+      deleteFolder: (access, rawFolderId) =>
+        run(deleteSpaceFolder(access, { folderId: rawFolderId })).pipe(
+          Effect.catchTags({
+            ...memberFailures,
+            ...noSpaceAccess,
+            ...roleNotAllowed,
+            ...noSuchFolder,
+          }),
+        ),
+
+      arrangeFolder: (access, rawFolderId, after) =>
+        run(arrangeSpaceFolder(access, { folderId: rawFolderId, after })).pipe(
+          Effect.catchTags({
+            ...memberFailures,
+            ...noSpaceAccess,
+            ...roleNotAllowed,
+            ...placeChanged,
+            ...noSuchFolder,
+          }),
+        ),
+
+      arrange: (access, rawAfterSpaceId) =>
+        run(arrangeSpace(access, { afterSpaceId: rawAfterSpaceId })).pipe(
+          Effect.catchTags({ ...memberFailures, ...noSpaceAccess, ...placeChanged }),
         ),
 
       sweep: run(sweepSpacesWithoutEditor(only)).pipe(

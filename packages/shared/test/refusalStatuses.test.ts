@@ -46,6 +46,7 @@ import {
   DocActionNotAllowed,
   DocFolderNotFound,
   DocNotFound,
+  DocPlaceChanged,
   PublicDocLinkNotFound,
   PublicDocLinksDisabled,
 } from "../src/Docs.ts";
@@ -54,6 +55,7 @@ import { refusalStatuses } from "../src/refusalStatuses.ts";
 import { SavedItemNotFound } from "../src/SavedItems.ts";
 import {
   SpaceActionNotAllowed,
+  SpaceFolderNotFound,
   SpaceLastEditor,
   SpaceMemberNotAddable,
   SpaceNotFound,
@@ -167,6 +169,7 @@ describe("refusalStatuses", () => {
       new SlackSharedChannelFailed({ message: "" }),
       new DocNotFound({ message: "" }),
       new DocFolderNotFound({ message: "" }),
+      new DocPlaceChanged({ message: "" }),
       new DocActionNotAllowed({ message: "" }),
       new DocCommentNotFound({ message: "" }),
       new DocVersionNotFound({ message: "" }),
@@ -175,6 +178,7 @@ describe("refusalStatuses", () => {
       new DocImageNotFound({ message: "" }),
       new DocLinkPreviewNotFound({ message: "" }),
       new SpaceNotFound({ message: "" }),
+      new SpaceFolderNotFound({ message: "" }),
       new SpaceActionNotAllowed({ message: "" }),
       new SpaceLastEditor({ message: "" }),
       new SpaceMemberNotAddable({ message: "" }),

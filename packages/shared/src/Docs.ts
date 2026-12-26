@@ -34,6 +34,15 @@ export const docChannelMembersQueryName = "channelMembers";
 export const docFolderPlacePath = (workspaceId: string, docId: string) =>
   `${docPath(workspaceId, docId)}/folder`;
 
+/**
+ * `PUT` with {@link ArrangeRequest} puts the doc after another item of the
+ * place it is in: its folder, or the top of its Space or of its owner's
+ * docs. In a Space its editors, outside one the doc's owner. Answers the
+ * {@link Doc}.
+ */
+export const docPositionPath = (workspaceId: string, docId: string) =>
+  `${docPath(workspaceId, docId)}/position`;
+
 /** `POST` with {@link ShareDocRequest} adds an entry to the doc's access list, or changes its role. */
 export const docSharePath = (workspaceId: string, docId: string) =>
   `${docPath(workspaceId, docId)}/share`;
@@ -64,6 +73,13 @@ export const workspaceDocFoldersPath = (workspaceId: string) =>
 /** One of the person's folders: `PATCH` renames it, `DELETE` deletes it (its docs stay). */
 export const docFolderPath = (workspaceId: string, folderId: string) =>
   `${workspaceDocFoldersPath(workspaceId)}/${encodeURIComponent(folderId)}`;
+
+/**
+ * `PUT` with {@link ArrangeRequest} puts the folder after another item among
+ * the person's own docs and folders. Answers the {@link DocFolder}.
+ */
+export const docFolderPositionPath = (workspaceId: string, folderId: string) =>
+  `${docFolderPath(workspaceId, folderId)}/position`;
 
 /** A doc's id: a uuid. */
 export const DocId = Schema.String.check(Schema.isUUID());
@@ -119,6 +135,24 @@ export const RenameDocRequest = Schema.Struct({ title: Schema.String });
 
 /** `PUT` to {@link docFolderPlacePath}: `null` takes the doc out of any folder. */
 export const MoveDocRequest = Schema.Struct({ folderId: Schema.NullOr(Schema.String) });
+
+/** A doc or a folder beside others in one place: one's own docs, a Space, or a folder of either. */
+export const PlacedItem = Schema.Struct({
+  kind: Schema.Literals(["doc", "folder"]),
+  id: Schema.String,
+});
+
+export type PlacedItem = typeof PlacedItem.Type;
+
+/**
+ * `PUT` to a doc's or a folder's `…/position`: the item to go right after,
+ * in the same place, or `null` for the top. An item that is not in that
+ * place is refused with {@link DocPlaceChanged}. The server makes the key;
+ * `placeAfter` in `docOrder.ts` makes the same one from the same list.
+ */
+export const ArrangeRequest = Schema.Struct({ after: Schema.NullOr(PlacedItem) });
+
+export type ArrangeRequest = typeof ArrangeRequest.Type;
 
 /** `POST` to {@link docSharePath}. */
 export const ShareDocRequest = Schema.Struct({ target: DocShareTarget, role: DocRole });
@@ -186,6 +220,19 @@ const docFields = {
   role: DocRole,
   /** The owner's own folder, for the owner only; `null` for everyone else. */
   folderId: Schema.NullOr(Schema.String),
+  /**
+   * Its folder in its Space (`SpaceSummary.folders`), `null` at the Space's
+   * top and outside one. Missing from a server from before Space folders.
+   */
+  spaceFolderId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /**
+   * Its order key among the docs and folders of its place (`byOrder` in
+   * `docOrder.ts`): for everyone in its Space, or its owner outside one.
+   * `null` while nobody placed it, and for anyone who does not see the
+   * place. Missing from a server from before the order, which cannot
+   * arrange: the app then keeps its own order.
+   */
+  position: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** The channels on its access list the person may know of. */
   sharedChannelIds: Schema.Array(Schema.String),
   /** The same channels, by name, with the role each channel's entry gives. */
@@ -272,6 +319,8 @@ export type DocDetails = typeof DocDetails.Type;
 export const DocFolder = Schema.TaggedStruct("DocFolder", {
   id: Schema.String,
   name: Schema.String,
+  /** Its order key among the person's own docs and folders, as {@link Doc}'s `position`. */
+  position: Schema.optionalKey(Schema.NullOr(Schema.String)),
   createdAt: Schema.DateTimeUtcFromString,
   updatedAt: Schema.DateTimeUtcFromString,
 });
@@ -341,6 +390,16 @@ export class DocFolderNotFound extends Schema.TaggedError<
   DocFolderNotFound,
   { readonly brand: unique symbol }
 >()("DocFolderNotFound", { message: Schema.String }) {}
+
+/**
+ * What is being arranged, or the item it was to go after, is not in that
+ * place any more (moved or deleted meanwhile), or never was: one answer for
+ * every case. The app reads the lists again.
+ */
+export class DocPlaceChanged extends Schema.TaggedError<
+  DocPlaceChanged,
+  { readonly brand: unique symbol }
+>()("DocPlaceChanged", { message: Schema.String }) {}
 
 /**
  * The person sees the doc, but their role does not allow this: a viewer
