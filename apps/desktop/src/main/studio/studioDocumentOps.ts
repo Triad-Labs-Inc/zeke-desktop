@@ -1907,8 +1907,9 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
 
   /**
    * An earlier point of a doc, brought back as one more edit of it: an open
-   * editor merges that like any other save. `null` when the doc as it is does
-   * not read, so there is nothing to edit and its file is to be replaced.
+   * editor merges that like any other save. `null` when its file is to be
+   * replaced by the earlier bytes instead: the doc as it is does not read, or
+   * both together are more than a doc may hold.
    */
   const restoreDoc = (
     ctx: StudioDocumentExecutionContext,
@@ -1933,7 +1934,9 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         change: docReadingAs(earlier.value),
       });
       if (!changed.ok) {
-        return changed.error === "invalid_payload" ? null : changed;
+        return changed.error === "invalid_payload" || changed.error === "limit_exceeded"
+          ? null
+          : changed;
       }
       deps.onRestored?.(scope, fileId);
       return {

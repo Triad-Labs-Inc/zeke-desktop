@@ -7,7 +7,7 @@ import type {
 } from "@zeke/shared";
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
 import { extractStudioDocBodyFromEnvelope, studioDocBodyOf } from "@zeke/shared/studioDocs";
-import { readPrivateDocSnapshot } from "./studioDocYjs.ts";
+import { mergePrivateDocUpdate, readPrivateDocSnapshot } from "./studioDocYjs.ts";
 import { applyDocumentPatchOps, failDocOp } from "./studioDocumentValidation.ts";
 
 /**
@@ -42,25 +42,37 @@ export type StudioDocChange = (now: StudioDocNow) => StudioDocChanged;
 const isSavedBeside = (op: StudioDocumentPatchOp) =>
   op.op === "set_title" || op.op === "upsert_asset";
 
-/** A save of the open editor: its whole state, with the title and the pictures it adds. */
+/**
+ * A save of the open editor: its whole state, with the title and the pictures
+ * it adds. Two editors' saves held for one workspace come as one, in order.
+ */
 export const docEditsSaved =
   (ops: ReadonlyArray<StudioDocumentPatchOp>): StudioDocChange =>
   ({ document }) => {
-    const [merge, ...others] = ops.filter((op) => !isSavedBeside(op));
-    const body =
-      merge?.op === "merge_body" && others.length === 0 ? studioDocBodyOf(merge.body) : null;
-    if (body === null) {
-      return failDocOp(
-        "invalid_payload",
-        "A doc's edits are one merge_body with { snapshot, formatVersion }, beside set_title and upsert_asset.",
-      );
+    const bodies = ops
+      .filter((op) => !isSavedBeside(op))
+      .map((op) => (op.op === "merge_body" ? studioDocBodyOf(op.body) : null));
+    let update: Uint8Array | null = null;
+    for (const body of bodies) {
+      const edits = body === null ? null : new Uint8Array(Buffer.from(body.snapshot, "base64"));
+      if (edits !== null && edits.byteLength > docMaxEncodedBytes) {
+        return failDocOp(
+          "limit_exceeded",
+          `A doc's saved state cannot be over ${docMaxEncodedBytes / 1_000_000} MB.`,
+        );
+      }
+      const merged: Uint8Array | null =
+        edits === null || update === null ? edits : mergePrivateDocUpdate(update, edits);
+      if (merged === null) {
+        return failDocOp(
+          "invalid_payload",
+          "A doc's edits are merge_body with { snapshot, formatVersion }, beside set_title and upsert_asset.",
+        );
+      }
+      update = merged;
     }
-    const update = new Uint8Array(Buffer.from(body.snapshot, "base64"));
-    if (update.byteLength > docMaxEncodedBytes) {
-      return failDocOp(
-        "limit_exceeded",
-        `A doc's saved state cannot be over ${docMaxEncodedBytes / 1_000_000} MB.`,
-      );
+    if (update === null) {
+      return failDocOp("invalid_payload", "A doc's edits need a merge_body.");
     }
     const beside = ops.filter(isSavedBeside);
     const applied =

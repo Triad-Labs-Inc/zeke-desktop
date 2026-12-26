@@ -120,10 +120,16 @@ const replayAgain = new Set<string>();
 // not held. One is open again when a workspace of it is active again.
 const signedOutAccounts = new Set<string>();
 
+const mergesIntoDoc = ({ ops }: StudioDocumentPatchRequest) =>
+  ops.some(({ op }) => op === "merge_body");
+
 /**
  * Holds `request` until `scope` is active again; a later one for the same
- * doc replaces it. It is never sent from here: an editor that is still open
- * retries in its own save chain, so its base version moves with the save.
+ * file replaces it, unless both are a doc's edits: the first may be of an
+ * editor that closed before the second's opened, which never saw them, so
+ * Main is sent both and merges them. It is never sent from here: an editor
+ * that is still open retries in its own save chain, so its base version moves
+ * with the save.
  */
 export const stashPendingDocSave = (
   scope: StudioScope,
@@ -133,7 +139,13 @@ export const stashPendingDocSave = (
   if (signedOutAccounts.has(scope.accountId)) {
     return;
   }
-  pendingDocSaves.set(pendingKeyOf(scope, request.fileId), { scope, request, later });
+  const key = pendingKeyOf(scope, request.fileId);
+  const held = pendingDocSaves.get(key)?.request;
+  const both =
+    held !== undefined && mergesIntoDoc(held) && mergesIntoDoc(request)
+      ? { ...request, ops: [...held.ops, ...request.ops] }
+      : request;
+  pendingDocSaves.set(key, { scope, request: both, later });
 };
 
 /** Answers whether failing with `error` means the held save may still succeed once its workspace is active. */

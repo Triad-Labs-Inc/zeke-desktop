@@ -516,6 +516,77 @@ describe("Saves of a private doc that were made apart", () => {
       }),
   );
 
+  it.effect("come as one when two editors' were held, with the title and pictures of both", () =>
+    Effect.gen(function* () {
+      const harness = makeStudioHarness();
+      yield* Effect.gen(function* () {
+        const { studio, fileId, read, opened } = yield* openDoc([{ paragraph: "Start" }]);
+        const [red, blue] = yield* addImages([png(4, 4, "red"), png(6, 3, "blue")]);
+        const editsOf = (words: string, title: string, assetId: string, libraryFileId: string) => [
+          { op: "set_title" as const, title },
+          { op: "upsert_asset" as const, asset: { assetId, libraryFileId } },
+          mergeOf(
+            editedFrom(opened, (fragment) => {
+              writeAt(0, words)(fragment);
+              const image = new Y.XmlElement("docImage");
+              image.setAttribute("imageId", assetId);
+              fragment.push([image]);
+            }),
+          ),
+        ];
+        const answer = yield* studio.patchDocument({
+          expectedScope: scopeA,
+          fileId,
+          expectedBaseVersionNumber: 1,
+          ops: [
+            ...editsOf(" closed", "First title", "img-a", red!),
+            ...editsOf(" reopened", "Second title", "img-b", blue!),
+          ],
+        });
+        assert.isTrue(answer.ok, answer.ok ? "" : answer.message);
+        const now = yield* read;
+        assert.include(now.text[0], " closed");
+        assert.include(now.text[0], " reopened");
+        assert.strictEqual(now.document.title, "Second title");
+        assert.sameMembers(
+          now.document.assets.map(({ assetId }) => assetId),
+          ["img-a", "img-b"],
+        );
+        assert.strictEqual(now.number, 2);
+      }).pipe(Effect.provide(harness.layer));
+    }),
+  );
+
+  it.effect("never keep a doc near the size limit from going back to an earlier version", () =>
+    Effect.gen(function* () {
+      const harness = makeStudioHarness();
+      yield* Effect.gen(function* () {
+        // Many short blocks, so that what a restore adds beside the words counts.
+        const blocks = Array.from({ length: 3_800 }, (_, index) => ({
+          paragraph: `${index} ${"Lorem ipsum dolor sit amet, ".repeat(12)}`,
+        }));
+        const { docOps, fileId, save, read, history, opened } = yield* openDoc(blocks);
+        const size = Buffer.from(opened, "base64").byteLength;
+        assert.isAbove(size, 1_440_000);
+        const emptied = yield* save(
+          editedFrom(opened, (fragment) => {
+            fragment.delete(1, fragment.length - 1);
+            writeAt(0, "All gone")(fragment);
+          }),
+        );
+        assert.isTrue(emptied.ok, emptied.ok ? "" : emptied.message);
+        const restored = yield* docOps.restoreDocumentHistory(
+          { scope: scopeA },
+          { fileId, checkpointId: (yield* history).at(-1)!.checkpointId },
+        );
+        assert.isTrue(restored.ok, restored.ok ? "" : restored.message);
+        const { text } = yield* read;
+        assert.strictEqual(text.length, blocks.length);
+        assert.strictEqual(text[0], blocks[0]!.paragraph);
+      }).pipe(Effect.provide(harness.layer));
+    }),
+  );
+
   it.effect("stay on top of a restore: it takes back what was saved, never what was not yet", () =>
     Effect.gen(function* () {
       const harness = makeStudioHarness();
