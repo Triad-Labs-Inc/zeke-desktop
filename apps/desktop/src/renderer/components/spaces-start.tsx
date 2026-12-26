@@ -2,11 +2,14 @@ import { ArrowUpIcon, SparklesIcon } from "lucide-react";
 import { type FormEvent, type ReactNode, useState } from "react";
 import { creatableDocKinds } from "../../desktopDocKinds.ts";
 import type { DocEncoded } from "../../docsIpc.ts";
-import { agentLineDraftOf, keepAgentLineDraft, useAgentLineDraft } from "../lib/agentLineDrafts.ts";
+import {
+  keepAgentLineDraft,
+  sendAgentLineDraft,
+  useAgentLineDraft,
+} from "../lib/agentLineDrafts.ts";
 import { docTitleOf } from "../lib/docsSidebar.ts";
 import { readQuickSwitcherRecents } from "../lib/quickSwitcherRecents.ts";
 import { docKindOf, docPlaceName, docsListViewOf, editedLine, kindLabel } from "../lib/spaces.ts";
-import { withWordsAdded } from "../lib/studioNewThreadDrafts.ts";
 import { startStudioThread } from "../lib/studioThreadStart.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import { useNow } from "../lib/useNow.ts";
@@ -98,21 +101,16 @@ export function SpacesStart({
 /** One line that says what to make: Enter starts a Studio thread with it ({@link startStudioThread}). */
 function AgentLine({ entry, onOpenStudio }: { entry: AccountWorkspace; onOpenStudio: () => void }) {
   const text = useAgentLineDraft(entry);
-  const asked = text.trim();
-  const submit = async (event: FormEvent) => {
+  const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (asked === "") {
-      return;
-    }
-    keepAgentLineDraft(entry, "");
-    onOpenStudio();
-    if (!(await startStudioThread(asked))) {
-      keepAgentLineDraft(entry, withWordsAdded(agentLineDraftOf(entry), asked));
-    }
+    void sendAgentLineDraft(entry, (words) => {
+      onOpenStudio();
+      return startStudioThread(words);
+    });
   };
   return (
     <form
-      onSubmit={(event) => void submit(event)}
+      onSubmit={submit}
       // `ph-no-capture`: these words are Studio's, which never reach session replay.
       className="ph-no-capture flex h-12 shrink-0 items-center gap-2.5 rounded-lg border border-input bg-background pr-2 pl-4 shadow-xs focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50"
     >
@@ -132,7 +130,7 @@ function AgentLine({ entry, onOpenStudio }: { entry: AccountWorkspace; onOpenStu
         type="submit"
         size="icon-sm"
         aria-label="Start in Studio"
-        disabled={asked === ""}
+        disabled={text.trim() === ""}
         className="size-7.5 rounded-md"
       >
         <ArrowUpIcon aria-hidden="true" strokeWidth={2.4} className="size-3.5" />

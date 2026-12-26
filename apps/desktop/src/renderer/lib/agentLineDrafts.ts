@@ -1,5 +1,6 @@
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
+import { withWordsAdded } from "./studioNewThreadDrafts.ts";
 import { type AccountWorkspace, entryKey } from "./workspaces.ts";
 
 /**
@@ -29,9 +30,37 @@ export const keepAgentLineDraft = (entry: AccountWorkspace, text: string) => {
   drafts.setState(next, true);
 };
 
+/** Lines on their way to Studio, until it has them or their account signs out here. */
+const sending = new Set<{ readonly accountId: string }>();
+
+/**
+ * Clears the line and hands its words to `send`, which answers whether they
+ * were taken. Words it did not take come back, after what was written since,
+ * unless the account signed out here meanwhile, even if it is back by now.
+ */
+export const sendAgentLineDraft = async (
+  entry: AccountWorkspace,
+  send: (words: string) => Promise<boolean>,
+) => {
+  const words = agentLineDraftOf(entry).trim();
+  if (words === "") {
+    return;
+  }
+  const own = { accountId: entry.accountId };
+  sending.add(own);
+  keepAgentLineDraft(entry, "");
+  const wasTaken = await send(words);
+  if (sending.delete(own) && !wasTaken) {
+    keepAgentLineDraft(entry, withWordsAdded(agentLineDraftOf(entry), words));
+  }
+};
+
 /** Forgets the lines of any account but `accountIds`, those still signed in here. */
 export const keepAgentLineDraftsOf = (accountIds: Iterable<string>) => {
   const signedIn = new Set(accountIds);
+  for (const line of sending) {
+    if (!signedIn.has(line.accountId)) sending.delete(line);
+  }
   drafts.setState(
     new Map([...drafts.getState()].filter(([, { accountId }]) => signedIn.has(accountId))),
     true,

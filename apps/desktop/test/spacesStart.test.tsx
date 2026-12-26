@@ -9,6 +9,7 @@ import {
   agentLineDraftOf,
   keepAgentLineDraft,
   keepAgentLineDraftsOf,
+  sendAgentLineDraft,
 } from "../src/renderer/lib/agentLineDrafts.ts";
 import { recordDocVisit } from "../src/renderer/lib/quickSwitcherRecents.ts";
 import { docPlaceName, editedLine } from "../src/renderer/lib/spaces.ts";
@@ -393,6 +394,28 @@ describe("the agent line, when something comes first", () => {
     expect([here, there, theirs].map(agentLineDraftOf)).toEqual(["Here", "", "Theirs"]);
     keepAgentLineDraftsOf(["ada"]);
     expect([here, there, theirs].map(agentLineDraftOf)).toEqual(["Here", "", ""]);
+  });
+
+  it("gives words back that Studio did not take, but not after a sign-out here meanwhile", async () => {
+    const entry = entryOf("ada", "w1");
+    const send = async (meanwhile: () => void) => {
+      keepAgentLineDraft(entry, " A plan ");
+      const taken = Promise.withResolvers<boolean>();
+      const sent = sendAgentLineDraft(entry, () => taken.promise);
+      expect(agentLineDraftOf(entry)).toBe("");
+      meanwhile();
+      taken.resolve(false);
+      await sent;
+      return agentLineDraftOf(entry);
+    };
+    expect(await send(() => keepAgentLineDraftsOf(["ada", "grace"]))).toBe("A plan");
+    expect(
+      await send(() => {
+        keepAgentLineDraftsOf(["grace"]);
+        // Back in the same account before the answer.
+        keepAgentLineDraftsOf(["ada", "grace"]);
+      }),
+    ).toBe("");
   });
 
   it("does nothing while empty, and is not there without Studio", async () => {
