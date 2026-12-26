@@ -125,6 +125,8 @@ export interface StudioDispatchDeps {
   readonly hasLiveModels?: (provider: StudioProvider) => boolean;
   readonly ensureRunnerCredentialsSynced?: (provider: StudioProvider) => Effect.Effect<void>;
   readonly isProviderDisconnected?: (provider: StudioProvider, scope: StudioScope) => boolean;
+  /** While a tool is being signed out, none of its runs may start with the old login. */
+  readonly isProviderSigningOut?: (provider: StudioProvider) => boolean;
   /** Serializes `git worktree add/remove` per repository; shared with chat deletion. */
   readonly checkoutLeases?: StudioCheckoutLeases;
   /** The folder a thread works in now, for one that reviews it. */
@@ -529,16 +531,24 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       });
     });
 
-  const isDisconnectedEntry = (entry: QueuedRunEntry): boolean =>
-    deps.isProviderDisconnected?.(entry.target.provider, entry.scope) === true;
+  const isClosedToRuns = (entry: QueuedRunEntry): boolean =>
+    deps.isProviderDisconnected?.(entry.target.provider, entry.scope) === true ||
+    deps.isProviderSigningOut?.(entry.target.provider) === true;
 
-  const finalizeDisconnectedStartup = (entry: QueuedRunEntry): Effect.Effect<void> =>
+  const finalizeClosedStartup = (entry: QueuedRunEntry): Effect.Effect<void> =>
     canFinalizeChat(entry)
       ? finalizeWithRetry(entry.scope, entry.chatId, {
           runId: entry.runId,
           status: "cancelled",
-          errorCode: "provider_disconnected",
-          errorMessage: "This tool was disconnected in Studio.",
+          ...(deps.isProviderSigningOut?.(entry.target.provider) === true
+            ? {
+                errorCode: "provider_signed_out",
+                errorMessage: "This tool was signed out on this Mac.",
+              }
+            : {
+                errorCode: "provider_disconnected",
+                errorMessage: "This tool was disconnected in Studio.",
+              }),
         }).pipe(Effect.asVoid)
       : Effect.void;
 
@@ -554,8 +564,8 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         yield* finalizeAbortedStartup(entry);
         return;
       }
-      if (isDisconnectedEntry(entry)) {
-        yield* finalizeDisconnectedStartup(entry);
+      if (isClosedToRuns(entry)) {
+        yield* finalizeClosedStartup(entry);
         return;
       }
 
@@ -565,8 +575,8 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         yield* finalizeAbortedStartup(entry);
         return;
       }
-      if (isDisconnectedEntry(entry)) {
-        yield* finalizeDisconnectedStartup(entry);
+      if (isClosedToRuns(entry)) {
+        yield* finalizeClosedStartup(entry);
         return;
       }
 
@@ -744,8 +754,8 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         yield* finalizeAbortedStartup(entry);
         return;
       }
-      if (isDisconnectedEntry(entry)) {
-        yield* finalizeDisconnectedStartup(entry);
+      if (isClosedToRuns(entry)) {
+        yield* finalizeClosedStartup(entry);
         return;
       }
 
@@ -788,8 +798,8 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         yield* finalizeAbortedStartup(entry);
         return;
       }
-      if (isDisconnectedEntry(entry)) {
-        yield* finalizeDisconnectedStartup(entry);
+      if (isClosedToRuns(entry)) {
+        yield* finalizeClosedStartup(entry);
         return;
       }
 
@@ -839,10 +849,10 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         yield* finalizeAbortedStartup(entry);
         return;
       }
-      if (isDisconnectedEntry(entry)) {
+      if (isClosedToRuns(entry)) {
         pendingFallbackReceipts.delete(entry.runId);
         cleanupRunInputsDir(entry.runId);
-        yield* finalizeDisconnectedStartup(entry);
+        yield* finalizeClosedStartup(entry);
         return;
       }
 
@@ -1213,6 +1223,14 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
           ok: false as const,
           error: "invalid_state" as const,
           message: "Connect this tool in Studio before sending a message.",
+        };
+      }
+
+      if (deps.isProviderSigningOut?.(request.target.provider) === true) {
+        return {
+          ok: false as const,
+          error: "invalid_state" as const,
+          message: "This tool is being signed out. Sign in again before sending a message.",
         };
       }
 

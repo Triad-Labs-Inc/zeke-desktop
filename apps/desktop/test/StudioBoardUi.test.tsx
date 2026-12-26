@@ -970,7 +970,7 @@ describe("asking an agent from the open whiteboard", () => {
     await user.click(screen.getByRole("button", { name: "Ask an agent" }));
     const again = screen.getByRole("dialog", { name: "Ask an agent" });
     expect(within(again).queryByRole("combobox")).toBeNull();
-    expect(within(again).getByText(/^Sign in to Claude/)).toBeTruthy();
+    expect(within(again).getByRole("button", { name: "Sign in to Claude" })).toBeTruthy();
     await user.click(within(again).getByRole("button", { name: "Close" }));
     expect(screen.queryByRole("dialog", { name: "Ask an agent" })).toBeNull();
   });
