@@ -259,7 +259,8 @@ export const createSendQueue = (services: SendQueueServices) => {
     liveStatus: (next) => {
       const reconnected = next === "connected" && status !== "connected";
       status = next;
-      if (reconnected && snapshot.entries.some((entry) => entry.status === "queued")) {
+      // One on its way may still fail with the connection it began in: then it goes again.
+      if (reconnected && snapshot.entries.some((entry) => entry.status !== "failed")) {
         void flush();
       }
     },

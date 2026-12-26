@@ -320,6 +320,8 @@ export const createDraftBook = (
     } else if (draft.shared !== null) {
       fill(box, { ...begun(draft, draft.shared), shared: draft.shared });
     } else if (isInUse(box)) {
+      // Only the screen has it now, until the box is left (`exit`).
+      put(box, null);
       isBehind = true;
     } else {
       fill(box, null);
@@ -349,14 +351,14 @@ export const createDraftBook = (
   };
 
   const addShared = (box: Box, added: string) => {
-    const isOver = box.draft !== null && over.has(box.draft.id);
+    const mine = box.draft !== null && !over.has(box.draft.id) ? box.draft : null;
     // Words sent or deleted elsewhere, which only the cursor keeps on screen, don't go out again.
-    const { text: before, picked } = isOver && box.sends === 0 ? emptyText : box.shown;
+    const { text: before, picked } = mine === null && box.sends === 0 ? emptyText : box.shown;
     const text = mergeSharedDraft(before, added);
     if (text === before) {
       return;
     }
-    const draft = box.draft === null || isOver ? begun(box) : box.draft;
+    const draft = mine ?? begun(box);
     const shared = mergeSharedDraft(draft.shared ?? "", added);
     put(box, { ...draft, text, picked, updatedAt: services.now(), shared });
     show(box, { text, picked });
@@ -414,18 +416,26 @@ export const createDraftBook = (
     const box = boxAt(listed);
     const mine = box.draft;
     const isSame = mine?.id === listed.id;
+    const isJoined = mine === null || mine.shared === null || listed.text.includes(mine.shared);
     if (isSame && !isLater(listed.updatedAt, mine.serverUpdatedAt)) {
       return;
     }
-    if (isSame && mine.text === listed.text) {
+    if (
+      isSame &&
+      mine.text === listed.text &&
+      JSON.stringify(picksToSave(mine)) === JSON.stringify(listed.picked)
+    ) {
       // Our own save, whose answer was lost.
       put(box, { ...mine, serverUpdatedAt: listed.updatedAt, isChanged: false, shared: null });
     } else if (isSame && mine.isChanged) {
       // The last save wins, and this one is still to come.
-      put(box, { ...mine, serverUpdatedAt: listed.updatedAt });
+      const shared = isJoined ? null : mine.shared;
+      put(box, { ...mine, serverUpdatedAt: listed.updatedAt, shared });
     } else if (mine !== null && !mine.isChanged && mine.shared !== null) {
       adopt(box, listed);
-      addShared(box, mine.shared);
+      if (!isJoined) {
+        addShared(box, mine.shared);
+      }
     } else if (mine?.isChanged === true || box.sends > 0 || isInUse(box)) {
       isBehind = true;
     } else {
@@ -503,6 +513,8 @@ export const createDraftBook = (
     } else if (result.value.updatedAt === null) {
       over.add(sent.id);
       madeRoom();
+      // The box may have another draft there by now.
+      isStale = true;
     } else if (draft !== null) {
       put(box, {
         ...draft,
@@ -779,6 +791,10 @@ export const createDraftBook = (
     exit: (place: DraftPlace, by: object) => {
       const box = boxAt(place);
       if (box.inside.delete(by) || typingIn === box) {
+        const isLeft = box.inside.size === 0 && box.sends === 0;
+        if (isLeft && box.draft === null && !isEmptyDraftText(box.shown.text)) {
+          fill(box, null);
+        }
         catchUp(box);
         void pause();
       }
@@ -811,15 +827,22 @@ export const createDraftBook = (
         mayBeSent: true,
       }));
       box.sends -= 1;
-      const isStillThere = mine !== null && box.draft?.id === mine.id;
+      // Without a draft: spaces around a message of files alone, or words that ended elsewhere.
+      const isStillThere =
+        mine === null
+          ? box.draft === null && box.shown.text === seen.text
+          : box.draft?.id === mine.id;
       if (result.ok) {
-        // Without a draft: spaces around a message of files alone.
-        if (isStillThere || (mine === null && box.draft === null && box.shown.text === seen.text)) {
+        if (isStillThere) {
           fill(box, null);
         }
-      } else if (mine !== null && isStillThere && !wasOver && result.mayBeSent !== true) {
+      } else if (mine === null) {
+        if (isStillThere) {
+          edit(box, seen.text, box.shown.picked);
+        }
+      } else if (isStillThere && !wasOver && result.mayBeSent !== true) {
         over.delete(mine.id);
-      } else if (mine !== null) {
+      } else {
         end(mine);
         if (isStillThere) {
           put(box, renewed(mine));

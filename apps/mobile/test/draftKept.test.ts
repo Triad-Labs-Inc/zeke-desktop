@@ -167,6 +167,14 @@ describe("text shared into a draft", () => {
     expect(again.text()).toBe("Plan D");
   });
 
+  it("is not joined again when it was saved, unanswered, and the computer wrote on after it", async () => {
+    const server = chatServer();
+    const { phone } = await withShare(server);
+    const text = `Plan\n${url} is the one`;
+    await phone.elsewhere(uuidOf(1, 4), text);
+    expect(phone.text()).toBe(text);
+  });
+
   it.each(["told", "not told"])(
     "stays alone when its draft is sent elsewhere, %s of it",
     async (how) => {
@@ -223,6 +231,70 @@ describe("a draft that ends elsewhere", () => {
     },
   );
 
+  it("gives its box to the one begun there since, though it was changed here offline", async () => {
+    const server = chatServer();
+    const phone = await openPhone(server);
+    await phone.write("Lunch?");
+    const id = idOnServer(server);
+    phone.hub.setStatus("offline");
+    server.setOffline(true);
+    phone.type("Lunch? At noon");
+    phone.chat.draftBox.leave();
+    await settle();
+    server.endDraft(id);
+    server.saveDraft({ id: uuidOf(9, 4), channelId: general, text: "Newer" });
+    server.setOffline(false);
+    phone.hub.setStatus("connected");
+    await settle();
+    expect(phone.text()).toBe("Newer");
+    expect(onServer(server)).toEqual(["Newer"]);
+  });
+
+  it.each([false, true])(
+    "leaves the box with the person, offline and in the store too, unless they typed on (%s)",
+    async (isTypedOn) => {
+      const server = chatServer();
+      const cache = await newStore();
+      const phone = await openPhone(server, cache);
+      await phone.write("Sent there");
+      phone.chat.draftBox.leave();
+      phone.chat.draftBox.focus();
+      await phone.elsewhere(idOnServer(server), null);
+      expect(phone.text()).toBe("Sent there");
+      expect(await phone.stored()).toBeUndefined();
+      phone.hub.setStatus("offline");
+      server.setOffline(true);
+      if (isTypedOn) {
+        phone.type("Sent there, and more");
+      }
+      phone.chat.draftBox.leave();
+      await settle();
+      const kept = isTypedOn ? "Sent there, and more" : "";
+      expect(phone.text()).toBe(kept);
+      expect((await openPhone(server, cache)).text()).toBe(kept);
+    },
+  );
+
+  it.each([true, false])(
+    "can still be sent from the box it stands in, and is kept if that fails (%s)",
+    async (isSent) => {
+      const server = chatServer();
+      const cache = await newStore();
+      const phone = await openPhone(
+        server,
+        isSent ? cache : { ...cache, enqueueMessage: diskFull },
+      );
+      await phone.write("Twice then");
+      await phone.elsewhere(idOnServer(server), null);
+      expect((await phone.send()).ok).toBe(isSent);
+      phone.chat.draftBox.leave();
+      await settle();
+      expect(phone.text()).toBe(isSent ? "" : "Twice then");
+      expect(server.listOf(general)).toHaveLength(isSent ? 1 : 0);
+      expect(onServer(server)).toEqual(isSent ? [] : ["Twice then"]);
+    },
+  );
+
   it("makes room for one the server had none for", async () => {
     const server = chatServer();
     const { phone, other } = await withTwoChannels(server);
@@ -243,6 +315,25 @@ describe("a draft that ends elsewhere", () => {
 });
 
 describe("a box in use", () => {
+  it("saves the person picked here over the same words with another person", async () => {
+    const server = chatServer();
+    const phone = await openPhone(server);
+    await phone.write("Ask @Sam");
+    const id = idOnServer(server);
+    server.refuse(saving, json(503, {}));
+    const here = [{ userId: "sam-here", name: "Sam" }];
+    phone.chat.draftBox.type("Ask @Sam", here);
+    phone.chat.draftBox.leave();
+    await settle();
+    const there = [{ userId: "sam-there", name: "Sam" }];
+    server.saveDraft({ id, channelId: general, text: "Ask @Sam", picked: there });
+    server.allow(saving);
+    phone.hub.emit({ _tag: "ChannelsChanged" });
+    await settle();
+    expect(phone.chat.draftBox.getSnapshot().picked).toEqual(here);
+    expect(server.liveDrafts()[0]?.picked).toEqual(here);
+  });
+
   it("takes over another draft once it is left empty, though its own words were not saved yet", async () => {
     const server = chatServer();
     const phone = await openPhone(server);
@@ -295,6 +386,23 @@ describe("a box in use", () => {
 });
 
 describe("the order of requests", () => {
+  it("sends a message again that failed after the connection came back", async () => {
+    const server = chatServer();
+    const phone = await openPhone(server);
+    server.hold(sending);
+    phone.type("Once");
+    await phone.send();
+    await settle();
+    phone.hub.setStatus("reconnecting");
+    phone.hub.setStatus("connected");
+    server.loseNextSendAnswer();
+    server.release(sending);
+    await settle();
+    expect(phone.asked(sending)).toHaveLength(2);
+    expect(server.listOf(general).map(({ text }) => text)).toEqual(["Once"]);
+    expect(phone.queue.getSnapshot().entries).toEqual([]);
+  });
+
   it("reads the list before it saves, once the app is back in front", async () => {
     const server = chatServer();
     const phone = await openPhone(server);
