@@ -177,6 +177,10 @@ export const docBlockAddress = (id: string): string => `zeke:${id}`;
 // The label is only for the reader. It may hold escaped brackets.
 const blockLine = /^[ \t]*!\[(?:[^\\[\]]|\\.)*\]\(zeke:([^\s()]*)\)[ \t]*$/;
 
+/** The id in a line that stands for a block; moved in as far as code is, it is only text. */
+const readBlockLine = (line: string): string | null =>
+  indentInfo(line).columns > 3 ? null : (blockLine.exec(line)?.[1] ?? null);
+
 /**
  * What an agent wrote, read as a Markdown file with two additions, both of
  * which `renderDocBlockMarkdown` writes: a line `![…](zeke:id)` is the very
@@ -772,6 +776,7 @@ const parseTable = (
   ctx: ParseContext,
 ): ParsedTable | null => {
   const { schema } = ctx;
+  const isAgent = ctx.agent !== null;
   const tableType = schema.nodes["table"];
   const rowType = schema.nodes["tableRow"];
   const headerType = schema.nodes["tableHeader"];
@@ -795,7 +800,7 @@ const parseTable = (
   while (scan < end) {
     const candidate = lines[scan]!;
     if (isBlankLine(candidate)) break;
-    if (startsBlockConstruct(candidate, depth)) break;
+    if (startsBlockConstruct(candidate, depth, isAgent)) break;
     const cells = splitTableRow(candidate);
     if (cells === null) break;
     totalCells += colCount;
@@ -805,7 +810,7 @@ const parseTable = (
       scan += 1;
       while (scan < end) {
         const trailing = lines[scan]!;
-        if (isBlankLine(trailing) || startsBlockConstruct(trailing, depth)) break;
+        if (isBlankLine(trailing) || startsBlockConstruct(trailing, depth, isAgent)) break;
         if (splitTableRow(trailing) === null) break;
         scan += 1;
       }
@@ -841,7 +846,9 @@ const parseTable = (
   };
 };
 
-const startsBlockConstruct = (line: string, depth: number): boolean => {
+/** `isAgent`: a line that stands for a block starts one too. */
+const startsBlockConstruct = (line: string, depth: number, isAgent: boolean): boolean => {
+  if (isAgent && readBlockLine(line) !== null) return true;
   if (matchFenceOpening(line) !== null) return true;
   if (isHorizontalRule(line)) return true;
   if (matchAtxHeading(line) !== null) return true;
@@ -936,8 +943,8 @@ const parseBlocks = (
     }
 
     if (ctx.agent !== null) {
-      const id = blockLine.exec(line)?.[1];
-      const block = id === undefined ? null : ctx.agent.blockOf(id);
+      const id = readBlockLine(line);
+      const block = id === null ? null : ctx.agent.blockOf(id);
       if (block !== null) {
         blocks.push(block);
         index += 1;
@@ -1092,8 +1099,7 @@ const parseBlocks = (
         next += 1;
         break;
       }
-      if (startsBlockConstruct(candidate, depth)) break;
-      if (ctx.agent !== null && blockLine.test(candidate)) break;
+      if (startsBlockConstruct(candidate, depth, ctx.agent !== null)) break;
       if (
         schema.nodes["table"] !== undefined &&
         next >= skipTablesBefore &&
@@ -1156,6 +1162,7 @@ const parseList = (
   ctx: ParseContext,
 ): ParsedList => {
   const { schema } = ctx;
+  const isAgent = ctx.agent !== null;
   const paragraphType = schema.nodes["paragraph"];
   const listKind = firstMarker.kind;
   const baseIndent = firstMarker.indent;
@@ -1185,7 +1192,7 @@ const parseList = (
     let inLazyParagraph =
       openFence === null &&
       marker.text.trim() !== "" &&
-      !startsBlockConstruct(marker.text, depth + 1);
+      !startsBlockConstruct(marker.text, depth + 1, isAgent);
     let inNestedContainer = false;
     let sawNarrowIndent = false;
 
@@ -1227,7 +1234,7 @@ const parseList = (
         }
         const afterBlank = lines[peek]!;
         const afterIndent = indentInfo(afterBlank).columns;
-        const afterMarker = matchListMarker(afterBlank, nestedThreshold - 1, ctx.agent !== null);
+        const afterMarker = matchListMarker(afterBlank, nestedThreshold - 1, isAgent);
         if (afterMarker !== null && isSameListKind(firstMarker, afterMarker)) {
           nextItemIndex = peek;
           nextItemMarker = afterMarker;
@@ -1249,7 +1256,7 @@ const parseList = (
 
       // Same-level list marker or lazy paragraph continuation?
       if (columns < nestedThreshold) {
-        const sibling = matchListMarker(line, nestedThreshold - 1, ctx.agent !== null);
+        const sibling = matchListMarker(line, nestedThreshold - 1, isAgent);
         if (sibling !== null && isSameListKind(firstMarker, sibling)) {
           nextItemIndex = scan;
           nextItemMarker = sibling;
@@ -1258,8 +1265,8 @@ const parseList = (
         const trimmed = line.trimStart();
         if (
           inLazyParagraph &&
-          !startsBlockConstruct(line, depth) &&
-          !startsBlockConstruct(trimmed, depth) &&
+          !startsBlockConstruct(line, depth, isAgent) &&
+          !startsBlockConstruct(trimmed, depth, false) &&
           matchSetextUnderline(line) === null &&
           matchSetextUnderline(trimmed) === null &&
           (schema.nodes["table"] === undefined || matchTableStart(lines, scan, end) === null)
@@ -1284,7 +1291,7 @@ const parseList = (
         inLazyParagraph = false;
         inNestedContainer = false;
       } else if (
-        startsBlockConstruct(strippedLine, depth + 1) ||
+        startsBlockConstruct(strippedLine, depth + 1, isAgent) ||
         matchSetextUnderline(strippedLine) !== null ||
         columns >= effectiveStrip + 4
       ) {
@@ -2149,6 +2156,10 @@ const parseInlineRange = (
       if (link === undefined) {
         appendPlainToken(tokens, "[");
         index += 1;
+      } else if (ctx.agent !== null && link.url.startsWith("zeke:")) {
+        // Without its exclamation mark, or through a reference.
+        ctx.agent.misplaced.push(link.url);
+        index = link.end;
       } else if (allowLinks && isSafeDocLinkUrl(link.url)) {
         tokens.push({
           kind: "link",

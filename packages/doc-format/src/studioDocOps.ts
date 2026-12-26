@@ -36,7 +36,11 @@ export type StudioDocOp =
       readonly blocks: ReadonlyArray<string>;
       readonly markdown: string;
     }
-  /** After the block `after`, or before all others when it is `null`. */
+  /**
+   * After the block `after`, or before all others when it is `null`. After
+   * one that the same call deletes or replaces: where it was, or after all
+   * that takes its place.
+   */
   | { readonly op: "insert_blocks"; readonly after: string | null; readonly markdown: string }
   /** Blocks; or parts of blocks that the same call replaces, which then need not be written back. */
   | { readonly op: "delete_blocks"; readonly blocks: ReadonlyArray<string> }
@@ -254,7 +258,8 @@ const planOps = (
     blocks[at]!.node === node;
 
   // First which blocks are replaced and deleted, since what the Markdown may leave out hangs on it.
-  const replaced = new Set<number>();
+  /** The first and last of the blocks each is replaced together with. */
+  const replaced = new Map<number, { readonly first: number; readonly last: number }>();
   const deleted = new Set<string>();
   for (const [index, op] of ops) {
     attempt(index, op, () => {
@@ -292,7 +297,7 @@ const planOps = (
         }
         for (const at of places) {
           if (replaced.has(at)) throw wrong(`Block ${blocks[at]!.id} is replaced twice.`);
-          replaced.add(at);
+          replaced.set(at, { first: places[0]!, last: places.at(-1)! });
           checkSeen(at);
         }
       } else if (op.op === "delete_blocks") {
@@ -312,10 +317,10 @@ const planOps = (
     });
   }
 
-  /** The ids of the blocks and parts the Markdown puts somewhere. */
-  const used = new Set<string>();
+  /** The ids of the blocks and parts the Markdown puts somewhere, each with the operation that does. */
+  const used = new Map<string, number>();
   let newBlocks = 0;
-  const parse = (markdown: string): ReadonlyArray<ProseMirrorNode> => {
+  const parse = (index: number, markdown: string): ReadonlyArray<ProseMirrorNode> => {
     const named = new Map<ProseMirrorNode, string>();
     const {
       blocks: nodes,
@@ -333,7 +338,7 @@ const planOps = (
     const [address] = misplaced;
     if (address !== undefined) {
       need(address.slice(docBlockAddress("").length));
-      throw wrong(`${address} must be the whole of a line of its own.`);
+      throw wrong(`![](${address}) must be the whole of a line of its own.`);
     }
     const [row] = wideRows;
     if (row !== undefined) {
@@ -348,7 +353,7 @@ const planOps = (
         `At most ${maxNewDocBlocks} new blocks at once: send the rest after.`,
       );
     }
-    for (const id of named.values()) used.add(id);
+    for (const id of named.values()) used.set(id, index);
     for (const [node, id] of named) {
       const found = need(id);
       const block = blocks[found.at]!;
@@ -386,7 +391,7 @@ const planOps = (
   for (const [index, op] of ops) {
     if (op.op !== "replace_blocks" && op.op !== "insert_blocks") continue;
     attempt(index, op, () => {
-      const nodes = parse(op.markdown);
+      const nodes = parse(index, op.markdown);
       if (op.op === "replace_blocks") {
         plan.runs.set(need(op.blocks[0]!).at, { count: op.blocks.length, nodes });
       } else {
@@ -413,6 +418,23 @@ const planOps = (
               [block],
             );
           }
+        }
+      } else if (op.op === "insert_blocks" && op.after !== null) {
+        const { node, at } = need(op.after);
+        const run = replaced.get(at);
+        if (run !== undefined && at !== run.last) {
+          throw wrong(
+            `Block ${op.after} is replaced together with the blocks after it: put this text into the markdown of that replace_blocks, or insert it after ${blocks[run.last]!.id}.`,
+          );
+        }
+        // Its own line may be in this very text, or the last of what replaces it.
+        if (
+          (used.get(op.after) ?? index) !== index &&
+          (run === undefined || plan.runs.get(run.first)?.nodes.at(-1) !== node)
+        ) {
+          throw wrong(
+            `Block ${op.after} is put elsewhere by its own line: put this text after that line, in the same markdown.`,
+          );
         }
       } else if (op.op === "delete_blocks") {
         for (const id of op.blocks) {

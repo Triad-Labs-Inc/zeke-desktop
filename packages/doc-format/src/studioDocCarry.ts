@@ -1,6 +1,11 @@
 import { type Mark, type Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { carriesBlockId } from "./blockIds.ts";
-import { type DocStandIn, docTableTexts, renderDocBlockMarkdown } from "./docMarkdown.ts";
+import {
+  type DocStandIn,
+  type DocTableTexts,
+  docTableTexts,
+  renderDocBlockMarkdown,
+} from "./docMarkdown.ts";
 import { parseAgentMarkdown } from "./markdownParse.ts";
 import { randomUuid } from "./randomUuid.ts";
 import { agentDocSchema, childrenOf } from "./studioDocModel.ts";
@@ -175,6 +180,89 @@ const likeness = (a: ReadonlyMap<string, number>, b: ReadonlyMap<string, number>
   for (const count of b.values()) all += count;
   return all === 0 ? 0 : (2 * common) / all;
 };
+
+/** This alike, two columns are the same one, wherever they stand. */
+const sameColumn = 0.5;
+
+/** A table's columns: each one's heading, and the words and whole cells below it (a sign has no words). */
+const readColumns = ({ rows, hasHeading }: DocTableTexts) =>
+  rows[0]!.map((first, column) => {
+    const heading = hasHeading ? first : "";
+    const cells = rows.slice(hasHeading ? 1 : 0).flatMap((row) => row[column] || []);
+    const body = new Map(countWords(cells.join(" ")));
+    for (const cell of cells) body.set(`| ${cell}`, (body.get(`| ${cell}`) ?? 0) + 1);
+    return { heading, headingWords: countWords(heading), body };
+  });
+
+/**
+ * The column of `was` each column of `is` is, or -1 for a new one. Told by
+ * heading and cells together, as any may be renamed, moved, added and removed
+ * at once; one unlike all others is what stood between the same neighbours.
+ */
+const pairColumns = (was: DocTableTexts, is: DocTableTexts): ReadonlyArray<number> => {
+  const olds = readColumns(was);
+  const nexts = readColumns(is);
+  const pairs = nexts.flatMap((next, isAt) =>
+    olds.map((old, wasAt) => {
+      const isNamedSo = old.heading !== "" && old.heading === next.heading;
+      const heading = isNamedSo ? 1 : likeness(old.headingWords, next.headingWords) / 2;
+      return { wasAt, isAt, value: heading + likeness(old.body, next.body) };
+    }),
+  );
+  const partners = nexts.map(() => -1);
+  const taken = new Set<number>();
+  const pair = (wasAt: number, isAt: number) => {
+    if (partners[isAt] !== -1 || taken.has(wasAt) || olds[wasAt] === undefined) return;
+    partners[isAt] = wasAt;
+    taken.add(wasAt);
+  };
+  pairs.sort(
+    (a, b) => b.value - a.value || Math.abs(a.wasAt - a.isAt) - Math.abs(b.wasAt - b.isAt),
+  );
+  for (const { wasAt, isAt, value } of pairs) if (value >= sameColumn) pair(wasAt, isAt);
+  for (const isAt of nexts.keys()) {
+    const [left, right] = [partners[isAt - 1], partners[isAt + 1]];
+    if (left !== -1) pair(left === undefined ? 0 : left + 1, isAt);
+    if (right !== -1) pair((right ?? olds.length) - 1, isAt);
+  }
+  return partners;
+};
+
+/**
+ * The row of `was` each row of `is` is, or -1 for a new one, by their texts:
+ * one that says the same wherever it stands, the others in their order.
+ */
+const pairRows = (was: ReadonlyArray<string>, is: ReadonlyArray<string>): ReadonlyArray<number> => {
+  const same = samePairs(was, is);
+  const wasSame = new Set(same.map(([wasAt]) => wasAt));
+  const isSame = new Set(same.map(([, isAt]) => isAt));
+  const left = new Map<string, Array<number>>();
+  for (const [at, text] of was.entries()) {
+    if (!wasSame.has(at) && text.trim() !== "") left.set(text, [...(left.get(text) ?? []), at]);
+  }
+  const partners = is.map((text, at) => (isSame.has(at) ? -1 : (left.get(text)?.shift() ?? -1)));
+  const moved = new Set(partners);
+  const wasRest = [...was.keys()].filter((at) => !moved.has(at));
+  const isRest = [...is.keys()].filter((at) => partners[at] === -1);
+  const wasWords = wasRest.map((at) => countWords(was[at]!));
+  const isWords = isRest.map((at) => countWords(is[at]!));
+  const rest = alignTexts(
+    wasRest.map((at) => was[at]!),
+    isRest.map((at) => is[at]!),
+    (wasAt, isAt) => 0.2 + likeness(wasWords[wasAt]!, isWords[isAt]!),
+  );
+  for (const [step, at] of isRest.entries()) partners[at] = wasRest[rest[step]!] ?? -1;
+  return partners;
+};
+
+/** Which of `partners`, places in a list of `count`, stand in their old order: as many as can. */
+const placesInOrder = (count: number, partners: ReadonlyArray<number>): ReadonlySet<number> =>
+  new Set(
+    samePairs(
+      Array.from({ length: count }, (_, at) => String(at)),
+      partners.map(String),
+    ).map(([, isAt]) => isAt),
+  );
 
 /** A text block's characters, each with its marks. A break is one character. */
 interface Characters {
@@ -428,33 +516,28 @@ export const placeBlocks = (
     const rows = childrenOf(next).slice(top);
     const texts = is.rows.slice(top);
 
-    const width = is.rows[0]!.length;
-    const oldWidth = was.rows[0]!.length;
-    const columns =
-      width === oldWidth || !was.hasHeading
-        ? Array.from({ length: width }, (_, at) => (at < oldWidth ? at : -1))
-        : alignTexts(was.rows[0]!, is.rows[0]!, () => 0);
+    const columns = pairColumns(was, is);
+    const columnsInOrder = placesInOrder(was.rows[0]!.length, columns);
     const columnWidths = childrenOf(oldRows[0]!).map((cell): unknown => cell.attrs["colwidth"]);
 
     // The two heading rows go together, and no heading with a row below one.
     const heads = was.hasHeading ? 1 : 0;
-    const oldKeys = was.rows.map((cells) => cells.join("\n"));
-    const nextKeys = texts.map((cells) => cells.join("\n"));
-    const oldWords = oldKeys.map(countWords);
-    const nextWords = nextKeys.map(countWords);
     const nextHeads = addsNoHeading ? 0 : 1;
+    // Rows are told by the columns they had before: a new one says nothing of which is which.
+    const shared = [...columns.entries()].filter(([, oldColumn]) => oldColumn !== -1);
     const partners = [
       ...Array.from({ length: nextHeads }, () => heads - 1),
-      ...alignTexts(
-        oldKeys.slice(heads),
-        nextKeys.slice(nextHeads),
-        (oldAt, nextAt) => 0.2 + likeness(oldWords[oldAt + heads]!, nextWords[nextAt + nextHeads]!),
+      ...pairRows(
+        was.rows.slice(heads).map((cells) => shared.map(([, at]) => cells[at]!).join("\n")),
+        texts.slice(nextHeads).map((cells) => shared.map(([at]) => cells[at]!).join("\n")),
       ).map((at) => (at === -1 ? -1 : at + heads)),
     ];
+    const rowsInOrder = placesInOrder(oldRows.length, partners);
 
     const children = rows.map((row, rowAt): Placed => {
       const partner = partners[rowAt]!;
       const oldRow = oldRows[partner] ?? null;
+      const isRowHere = rowsInOrder.has(rowAt);
       const cells = childrenOf(row).map((cell, column): Placed => {
         const oldColumn = columns[column]!;
         const oldCell = oldRow !== null && oldColumn !== -1 ? oldRow.child(oldColumn) : null;
@@ -478,6 +561,8 @@ export const placeBlocks = (
           { ...oldCell.attrs, align, colwidth },
           lines.map((line) => line.node),
         );
+        // One that moved is written anew, as Yjs moves nothing.
+        if (!isRowHere || !columnsInOrder.has(column)) return { node, from: null, children: null };
         return node.eq(oldCell)
           ? { node: oldCell, from: oldCell, children: null }
           : { node, from: oldCell, children: lines };
@@ -486,6 +571,7 @@ export const placeBlocks = (
         oldRow?.attrs ?? row.attrs,
         cells.map((cell) => cell.node),
       );
+      if (!isRowHere) return { node, from: null, children: null };
       return oldRow !== null && node.eq(oldRow)
         ? { node: oldRow, from: oldRow, children: null }
         : { node, from: oldRow, children: cells };

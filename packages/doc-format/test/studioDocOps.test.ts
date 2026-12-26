@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
 import { commentIdsIn } from "../src/studioDocModel.ts";
-import { applyStudioDocOps, docPageLength, readStudioDocBlocks } from "../src/studioDocAgents.ts";
+import {
+  applyStudioDocOps,
+  docPageLength,
+  readStudioDocBlocks,
+  takeBackStudioDocChanges,
+} from "../src/studioDocAgents.ts";
 import { maxNewDocBlocks } from "../src/studioDocOps.ts";
 import {
   allBlocks,
@@ -26,6 +31,17 @@ const cell = (value: string, attrs: object = {}, type = "tableCell") =>
   node(type, attrs, words(value));
 const row = (...cells: unknown[]) => node("tableRow", {}, ...cells);
 
+const insertAfter = (after: string | null | undefined, markdown = "new") => ({
+  op: "insert_blocks",
+  after,
+  markdown,
+});
+const replaceWith = (blocks: ReadonlyArray<unknown>, markdown: string) => ({
+  op: "replace_blocks",
+  blocks,
+  markdown,
+});
+
 /** The line that stands for a block or a part. */
 const lineOf = (id: string | undefined) => `![](zeke:${id})`;
 const tableWith = (cells: string) => ({
@@ -38,6 +54,53 @@ const manyBlocks = (count: number) => ({
   after: null,
   markdown: Array.from({ length: count }, (_, at) => String(at)).join("\n\n"),
 });
+
+/** A table whose every cell has a comment named after it, its columns 100, 101 and so on wide. */
+const commentedTable = (...rows: ReadonlyArray<ReadonlyArray<string>>) =>
+  node(
+    "table",
+    { blockId: "t" },
+    ...rows.map((cells, at) =>
+      row(
+        ...cells.map((value, column) =>
+          node(
+            at === 0 ? "tableHeader" : "tableCell",
+            { colwidth: [100 + column] },
+            paragraph(...(value === "" ? [] : [commented(value, value)])),
+          ),
+        ),
+      ),
+    ),
+  );
+const tableText = (...rows: ReadonlyArray<ReadonlyArray<string>>) =>
+  [rows[0]!, rows[0]!.map(() => "---"), ...rows.slice(1)]
+    .map((cells) => `| ${cells.join(" | ")} |`)
+    .join("\n");
+
+/** What is left of the comments and column widths of `was` once an agent wrote `is` in its place. */
+const tableAfter = (
+  was: ReadonlyArray<ReadonlyArray<string>>,
+  is: ReadonlyArray<ReadonlyArray<string>>,
+) => {
+  const doc = docOf([commentedTable(...was)]);
+  const answer = applied(doc, {
+    op: "replace_blocks",
+    blocks: idsOf(doc),
+    markdown: tableText(...is),
+  });
+  expect(markdownOf(answer.doc)).toEqual([tableText(...is)]);
+  const back = takeBackStudioDocChanges(answer.doc, [answer.changes]);
+  expect(nodeOf(back.doc).toJSON()).toEqual(nodeOf(doc).toJSON());
+  const widths: Array<unknown> = [];
+  nodeOf(answer.doc)
+    .child(0)
+    .child(0)
+    .forEach(({ attrs }) => {
+      const width: unknown = attrs["colwidth"];
+      widths.push(Array.isArray(width) ? width[0] : null);
+    });
+  return { widths, lost: answer.lostCommentIds.toSorted() };
+};
 
 /** The words each comment covers. */
 const commentsOf = (doc: ReturnType<typeof docOf>) => {
@@ -382,6 +445,67 @@ describe("An agent's operations on a doc", () => {
     });
   });
 
+  it("knows a table's columns and rows again, whichever were renamed, moved, added or removed", () => {
+    const was = [
+      ["Owner", "Status"],
+      ["Alice", "Open"],
+      ["Bob", "Done"],
+    ];
+    const renamed = [
+      ["Assignee", "Status", "Notes"],
+      ["Alice", "Open", ""],
+      ["Bob", "Done", "Late"],
+    ];
+    expect(tableAfter(was, renamed)).toEqual({ widths: [100, 101, null], lost: ["Owner"] });
+    const twoRenamed = [
+      ["No", "Assignee", "State"],
+      ["1", "Alice", "Open"],
+      ["2", "Bob", "Done"],
+    ];
+    expect(tableAfter(was, twoRenamed)).toEqual({
+      widths: [null, 100, 101],
+      lost: ["Owner", "Status"],
+    });
+    // As many as before, but not the same ones.
+    const other = [
+      ["Status", "Notes"],
+      ["Open", "Late"],
+      ["Done", "Soon"],
+    ];
+    expect(tableAfter(was, other)).toEqual({
+      widths: [101, null],
+      lost: ["Alice", "Bob", "Owner"],
+    });
+    const swapped = was.map(([owner, status]) => [status!, owner!]);
+    expect(tableAfter(was, swapped)).toEqual({ widths: [101, 100], lost: [] });
+    // Only the headings changed places: the cells stay what they were.
+    const corrected = [["Status", "Owner"], ...was.slice(1)];
+    expect(tableAfter(was, corrected).lost).toEqual(["Owner", "Status"]);
+    // A heading and all below it anew, between the same neighbours.
+    const rewritten = [
+      ["Person", "Status"],
+      ["Cleo", "Open"],
+      ["Dan", "Done"],
+    ];
+    expect(tableAfter(was, rewritten)).toEqual({
+      widths: [100, 101],
+      lost: ["Alice", "Bob", "Owner"],
+    });
+  });
+
+  it("keeps the comments of a table's rows that changed places, beside a new column too", () => {
+    const names = Array.from({ length: 30 }, (_, at) => [`Name ${at}`, `Town ${at}`]);
+    const was = [["Name", "Town"], ...names];
+    const sorted = [["Name", "Town"], ...names.toReversed()];
+    expect(tableAfter(was, sorted).lost).toEqual([]);
+    const wider = [
+      ["Name", "Place", "Note"],
+      ["Someone", "new", "x"],
+      ...names.map((cells, at) => [...cells, `Note ${at}`]),
+    ];
+    expect(tableAfter(was, wider)).toEqual({ widths: [100, 101, null], lost: ["Town"] });
+  });
+
   it("keeps empty lines in a quote and a code block's full language", () => {
     const doc = docOf([
       node("blockquote", {}, words("a"), { type: "paragraph" }, words("b")),
@@ -427,6 +551,140 @@ describe("An agent's operations on a doc", () => {
       markdown: `${lineOf(quoted!.parts[0]!.id)}\n\n${lineOf(items)}`,
     });
     expect(markdownOf(both.doc)).toHaveLength(3);
+  });
+
+  it("takes a block's own line for the block wherever a block may start", () => {
+    const doc = docOf([words("one"), picture("a|b")]);
+    const [, map] = allBlocks(doc);
+    const line = map!.markdown;
+    const kinds = (markdown: string) => {
+      const { doc: after } = applied(doc, { op: "insert_blocks", after: null, markdown });
+      const found: Array<string> = [];
+      nodeOf(after).forEach((block) => {
+        found.push(block.type.name);
+      });
+      expect(found.slice(-1)).toEqual(["paragraph"]);
+      return found.slice(0, -1);
+    };
+    const bare = line.replaceAll("\\", "");
+    expect(bare).toContain("a|b");
+    expect(kinds(`- item\n${line}`)).toEqual(["bulletList", "docImage"]);
+    expect(kinds(`- item\n  - inner\n ${line}\nafter`)).toEqual([
+      "bulletList",
+      "docImage",
+      "paragraph",
+    ]);
+    expect(kinds(`1. item\n${line}\n2. next`)).toEqual(["orderedList", "docImage", "orderedList"]);
+    expect(kinds(`> - item\n${line}`)).toEqual(["blockquote", "docImage"]);
+    expect(kinds(`> - item\n> ${line}`)).toEqual(["blockquote"]);
+    // Text right below it is not part of the item it is in.
+    expect(kinds(`- ${line}\nafter`)).toEqual(["bulletList", "paragraph"]);
+    expect(kinds(`- item\n  ${line}\nafter`)).toEqual(["bulletList", "paragraph"]);
+    for (const own of [line, bare]) {
+      expect(kinds(`| A | B |\n| --- | --- |\n| 1 | 2 |\n${own}`)).toEqual(["table", "docImage"]);
+    }
+    expect(kinds(`${line}\n---`)).toEqual(["docImage", "horizontalRule"]);
+    expect(kinds(`<div>\n${line}\n</div>`)).toEqual(["paragraph", "docImage", "paragraph"]);
+    expect(kinds(`[a]: https://zeke.example\n${line}\n[a]`)).toEqual(["docImage", "paragraph"]);
+  });
+
+  it("leaves a block's own line in code alone, and refuses one in the middle of a text", () => {
+    const doc = docOf([words("one"), picture("map")]);
+    const line = allBlocks(doc)[1]!.markdown;
+    for (const markdown of [
+      `    ${line}`,
+      `text\n\n\t${line}`,
+      `- item\n\n      ${line}`,
+      `>     ${line}`,
+      `\`\`\`\n${line}\n\`\`\``,
+      `- \`\`\`\n  ${line}\n  \`\`\``,
+      `see \`${line}\``,
+    ]) {
+      const { doc: after, changes } = applied(doc, insertAfter(null, markdown));
+      expect(changes.blocks.every(({ kind }) => kind === "added")).toBe(true);
+      expect(nodeOf(after).textContent).toContain(line);
+      expect(nodeOf(after).lastChild!.toJSON()).toEqual(nodeOf(doc).lastChild!.toJSON());
+    }
+    for (const markdown of [
+      `text\n    ${line}`,
+      `- item\n      ${line}`,
+      `# ${line}`,
+      `| A |\n| --- |\n| ${line} |`,
+      `[${line}](https://zeke.example)`,
+      line.slice(1),
+      `![map][1]\n\n${line.replace(/.*\((.*)\)/, "[1]: $1")}`,
+    ]) {
+      const { problems } = refused(doc, [insertAfter(null, markdown)]);
+      expect(problems[0]!.message).toContain("line of its own");
+    }
+  });
+
+  it("puts a text after the block it names, or refuses where that is no longer one place", () => {
+    const doc = docOf(["a", "b", "c", "d"].map(words));
+    const [a, b, c, d] = idsOf(doc);
+    const problem = (...ops: ReadonlyArray<unknown>) => {
+      const { problems } = refused(doc, ops);
+      expect(problems).toHaveLength(1);
+      return problems[0]!.message;
+    };
+    for (const ops of [
+      [replaceWith([a, b], "a\n\nB"), insertAfter(a)],
+      [insertAfter(a), replaceWith([a, b], "a\n\nB")],
+    ]) {
+      expect(problem(...ops)).toContain(`insert it after ${b}`);
+    }
+    expect(problem(replaceWith([a, b, c], "x"), insertAfter(b))).toContain(`insert it after ${c}`);
+    // One that its own line put elsewhere, also within what replaces it.
+    for (const move of [
+      insertAfter(null, lineOf(b)),
+      insertAfter(d, `> d\n>\n> ${lineOf(b)}`),
+      replaceWith([a, b], `${lineOf(b)}\n\n${lineOf(a)}`),
+      replaceWith([b], `${lineOf(b)}\n\nmore`),
+    ]) {
+      expect(problem(move, insertAfter(b))).toContain("put elsewhere by its own line");
+      expect(problem(insertAfter(b), move)).toContain("put elsewhere by its own line");
+    }
+    expect(problem(insertAfter(b, lineOf(c)), insertAfter(c))).toContain(
+      "put elsewhere by its own line",
+    );
+
+    const after = (...ops: ReadonlyArray<unknown>) => markdownOf(applied(doc, ...ops).doc);
+    expect(after(replaceWith([a, b], "x\n\ny"), insertAfter(b), insertAfter(b, "newer"))).toEqual([
+      "x",
+      "y",
+      "new",
+      "newer",
+      "c",
+      "d",
+    ]);
+    expect(after(replaceWith([a, b], `x\n\n${lineOf(b)}`), insertAfter(b))).toEqual([
+      "x",
+      "b",
+      "new",
+      "c",
+      "d",
+    ]);
+    expect(
+      after({ op: "delete_blocks", blocks: [b, c] }, insertAfter(b), insertAfter(c, "2")),
+    ).toEqual(["a", "new", "2", "d"]);
+    expect(after(insertAfter(b, `> ${lineOf(b)}`), insertAfter(c))).toEqual([
+      "a",
+      "> b",
+      "c",
+      "new",
+      "d",
+    ]);
+    expect(after(insertAfter(a), insertAfter(a, lineOf(d)), insertAfter(a, "last"))).toEqual([
+      "a",
+      "new",
+      "d",
+      "last",
+      "b",
+      "c",
+    ]);
+    expect(
+      after(replaceWith([a], "A"), replaceWith([b], "B"), insertAfter(a), insertAfter(b)),
+    ).toEqual(["A", "new", "B", "new", "c", "d"]);
   });
 
   it("refuses a table row with more cells than its heading, and shows how to write a bar", () => {

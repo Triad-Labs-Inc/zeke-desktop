@@ -151,7 +151,7 @@ const partOf = (id: string, kind: StudioDocPartKind, about: string, text: string
   const label = wordsOf(
     `${kind[0]!.toUpperCase()}${kind.slice(1)}${about === "" ? "" : `: ${about}`}`,
   );
-  const short = keepWholeCharacters(label, maxLabel).replace(/[\\[\]]/g, "\\$&");
+  const short = keepWholeCharacters(label, maxLabel).replace(/[\\[\]|]/g, "\\$&");
   return { id, kind, text, line: `![${short}](${docBlockAddress(id)})` };
 };
 
