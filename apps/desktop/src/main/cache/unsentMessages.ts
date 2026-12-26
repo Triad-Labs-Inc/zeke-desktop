@@ -130,6 +130,13 @@ export interface UnsentMessage extends ChannelKey {
    * too, names the same files (`fileIds`).
    */
   readonly files?: ReadonlyArray<MessageFile>;
+  /**
+   * The draft it was written as (`drafts/draftBook.ts`), if any: every send
+   * names it, and the server ends it with the message. On the disk with the
+   * message, so neither a crash nor a restart leaves a message going out
+   * whose draft stays behind.
+   */
+  readonly draftId?: string;
 }
 
 /** Whether `entry` is in `workspaceId`, or in the channel `channelId` of it. */

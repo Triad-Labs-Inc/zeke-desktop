@@ -882,6 +882,8 @@ export class Messages extends Context.Service<
       channelId: string,
       text: string,
       reply: SendReplyRequest | null,
+      /** The draft it was written as, which goes with it. */
+      draftId?: string | null,
     ): Effect.Effect<MessageSendOutcome>;
     /**
      * For a send with files (`Attachments`): checks, as the person presses
@@ -892,6 +894,7 @@ export class Messages extends Context.Service<
     prepareSend(
       key: ChannelKey,
       reply: SendReplyRequest | null,
+      draftId?: string | null,
     ): Effect.Effect<PreparedSend | Exclude<MessageSendOutcome, "queued" | "not-valid">>;
     /**
      * Queues a message `prepareSend` checked, with the files it carries

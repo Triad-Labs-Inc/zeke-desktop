@@ -50,6 +50,7 @@ import { type FakeSpacesOptions, fakeSpacesApi } from "./fakeSpaces.ts";
 import { type FakeAddedFilesOptions, fakeAddedFilesApi } from "./fakeAddedFiles.ts";
 import { type FakeInboxOptions, fakeInboxApi } from "./fakeInbox.ts";
 import { type FakeSearchOptions, fakeSearchApi } from "./fakeSearch.ts";
+import { type FakeDraftsOptions, fakeDraftsApi } from "./fakeDrafts.ts";
 import { type FakePinsAndSavedOptions, fakePinsAndSavedApi } from "./fakePinsAndSaved.ts";
 import { fakePresenterApi } from "./fakeSlidesOutput.ts";
 import { type FakeStudioOptions, fakeStudioApi } from "./fakeStudio.ts";
@@ -547,6 +548,7 @@ export function stubZeke(
     FakeInboxOptions &
     FakeSearchOptions &
     FakePinsAndSavedOptions &
+    FakeDraftsOptions &
     FakeDocsOptions &
     FakeBoardCardsOptions &
     FakeSpacesOptions &
@@ -800,6 +802,7 @@ export function stubZeke(
   const inbox = fakeInboxApi(options);
   const search = fakeSearchApi(options);
   const pinsAndSaved = fakePinsAndSavedApi(options);
+  const drafts = fakeDraftsApi(options);
   const docs = fakeDocsApi(options);
   const boardCards = fakeBoardCardsApi(options);
   const spaces = fakeSpacesApi(options);
@@ -910,7 +913,7 @@ export function stubZeke(
 
   const fullScreenListeners = new Set<(fullScreen: boolean) => void>();
   const openSettingsListeners = new Set<(section: unknown) => void>();
-  let saveStudioEdits: (() => Promise<unknown>) | null = null;
+  const studioSaves = new Set<() => Promise<unknown>>();
   const editCommandListeners = new Set<(command: EditCommand) => void>();
   const takenEditCommands: Array<ReadonlyArray<EditCommand>> = [];
 
@@ -925,6 +928,7 @@ export function stubZeke(
     ...inbox.api,
     ...search.api,
     ...pinsAndSaved.api,
+    ...drafts.api,
     ...docs.api,
     ...boardCards.api,
     ...spaces.api,
@@ -1262,14 +1266,15 @@ export function stubZeke(
     refreshMessages: () => respondMessages("refreshMessages"),
     loadOlderMessages: (accountId, workspaceId, channelId) =>
       respondMessages("loadOlderMessages", accountId, workspaceId, channelId),
-    sendMessage: (accountId, workspaceId, channelId, text, reply) =>
-      respondMessages(
+    sendMessage: (accountId, workspaceId, channelId, text, reply) => {
+      return respondMessages(
         "sendMessage",
         ...withOptional([accountId, workspaceId, channelId, text], reply),
       ).then((view) => ({
         outcome: options.sendOutcome ?? "queued",
         view,
-      })),
+      }));
+    },
     openThread: (accountId, workspaceId, channelId, parentMessageId) =>
       respondThread(
         "openThread",
@@ -1571,17 +1576,22 @@ export function stubZeke(
       };
       return respondAttachments("clearAttachmentsSendEnded", draft, clientMessageId);
     },
-    sendWithAttachments: (draft, text, attachmentIds, alsoInChannel) =>
-      respondAttachments("sendWithAttachments", draft, text, attachmentIds, alsoInChannel).then(
-        (view) => ({
-          outcome: options.attachmentsSend?.outcome ?? "queued",
-          clientMessageId:
-            options.attachmentsSend === undefined
-              ? "client-1"
-              : options.attachmentsSend.clientMessageId,
-          view,
-        }),
-      ),
+    sendWithAttachments: (draft, text, attachmentIds, alsoInChannel) => {
+      return respondAttachments(
+        "sendWithAttachments",
+        draft,
+        text,
+        attachmentIds,
+        alsoInChannel,
+      ).then((view) => ({
+        outcome: options.attachmentsSend?.outcome ?? "queued",
+        clientMessageId:
+          options.attachmentsSend === undefined
+            ? "client-1"
+            : options.attachmentsSend.clientMessageId,
+        view,
+      }));
+    },
     onAttachmentsChanged: (listener) => {
       attachmentListeners.add(listener);
       return () => attachmentListeners.delete(listener);
@@ -1646,9 +1656,9 @@ export function stubZeke(
       takenEditCommands.push(commands);
     },
     onSaveStudioEdits: (save) => {
-      saveStudioEdits = save;
+      studioSaves.add(save);
       return () => {
-        saveStudioEdits = null;
+        studioSaves.delete(save);
       };
     },
     onEditCommand: (listener) => {
@@ -1743,6 +1753,7 @@ export function stubZeke(
     searchCalls: search.searchCalls,
     openSearchResultCalls: search.openSearchResultCalls,
     stopOpeningSearch: search.stopOpening,
+    drafts,
     pinCalls: pinsAndSaved.pinCalls,
     savedCalls: pinsAndSaved.savedCalls,
     pushSavedItems: pinsAndSaved.pushSavedItems,
@@ -1817,7 +1828,8 @@ export function stubZeke(
       for (const listener of editCommandListeners) listener(command);
     },
     /** As the main process does before the window closes; `null` while no Studio editor is open. */
-    askToSaveStudioEdits: () => saveStudioEdits?.() ?? null,
+    askToSaveStudioEdits: () =>
+      studioSaves.size === 0 ? null : Promise.all([...studioSaves].map((save) => save())),
     studioCalls: studio.studioCalls,
     presenter,
     setStudioSnapshot: studio.setStudioSnapshot,

@@ -4,6 +4,7 @@ import type { Accounts, SignedInSession } from "../accounts/Accounts.ts";
 import { describeFailure } from "../accounts/accountSessions.ts";
 import type { Cache } from "../cache/Cache.ts";
 import type { UnsentMessage, UnsentReply } from "../cache/unsentMessages.ts";
+import { currentIdOf, withoutQueued, withUnsentDeleted } from "../drafts/draftBook.ts";
 import { type ChannelKey, isSameChannel } from "../channelKey.ts";
 import type { Channels } from "../channels/Channels.ts";
 import type { ServerApi } from "../ServerApi.ts";
@@ -38,6 +39,8 @@ export interface PreparedSend {
   readonly workspaceName: string;
   readonly channelName: string;
   readonly reply: UnsentReply | null;
+  /** The draft it was written as, as the window named it when the person pressed Send. */
+  readonly draftId: string | null;
 }
 
 /** A channel in an account's set of running sending loops (`draining`); ids hold no space. */
@@ -172,6 +175,12 @@ export const makeMessagesSender = (deps: {
     ): Effect.Effect<"answered" | Exclude<DrainEnd, "done">> =>
       Effect.gen(function* () {
         const { clientMessageId } = entry;
+        if (entry.draftId !== undefined) {
+          // Off the disk before the message leaves, should Zeke have stopped just after
+          // queueing it: once the message is gone from the queue, nothing says it was sent.
+          const gone = new Set([entry.draftId]);
+          yield* cache.drafts.change(key.accountId, (book) => withoutQueued(book, gone));
+        }
         const answer = yield* server
           .sendMessage(session.token, key.workspaceId, key.channelId, {
             clientMessageId,
@@ -186,6 +195,7 @@ export const makeMessagesSender = (deps: {
             ...(entry.files === undefined || entry.files.length === 0
               ? {}
               : { fileIds: entry.files.map((file) => file.id) }),
+            ...(entry.draftId === undefined ? {} : { draftId: entry.draftId }),
           })
           .pipe(Effect.result);
         // Whether this send was the person's Try again: only its own answer says.
@@ -597,6 +607,7 @@ export const makeMessagesSender = (deps: {
     const prepareSendInner = (
       key: ChannelKey,
       reply: SendReplyRequest | null,
+      draftId: string | null,
     ): Effect.Effect<PreparedSend | Exclude<MessageSendOutcome, "queued" | "not-valid">> =>
       Effect.gen(function* () {
         if (!(yield* onScreenOrLog(key, "send a message"))) {
@@ -625,6 +636,7 @@ export const makeMessagesSender = (deps: {
           workspaceName: names?.workspaceName ?? "",
           channelName: names?.channelName ?? "",
           reply: reply === null ? null : { ...reply, ...parentExcerptOf(current) },
+          draftId,
         };
       });
 
@@ -645,6 +657,15 @@ export const makeMessagesSender = (deps: {
         if (queueFull(yield* cache.unsentMessages(key.accountId), key) !== null) {
           return "queue-full";
         }
+        // The draft goes out as this message: the one it was written as, never whatever its
+        // box holds by now. In the queue first, with the draft's id: should Zeke stop between
+        // the two, the next start knows the draft was sent, and the message is never lost.
+        const named = prepared.draftId;
+        const box = { ...key, parentMessageId: prepared.reply?.parentMessageId ?? null };
+        const draftId =
+          named === null
+            ? undefined
+            : (currentIdOf(yield* cache.drafts.of(key.accountId), box, named) ?? named);
         // The window hears of it from the cache (`followUnsent`).
         yield* cache.queueUnsent({
           ...key,
@@ -656,7 +677,13 @@ export const makeMessagesSender = (deps: {
           channelName: prepared.channelName,
           reply: prepared.reply,
           ...(files.length === 0 ? {} : { files }),
+          ...(draftId === undefined ? {} : { draftId }),
         });
+        if (draftId !== undefined) {
+          yield* cache.drafts.change(key.accountId, (book) =>
+            withoutQueued(book, new Set([draftId])),
+          );
+        }
         yield* tryNow(key.accountId, key);
         return "queued";
       });
@@ -667,10 +694,15 @@ export const makeMessagesSender = (deps: {
       channelId: string,
       text: string,
       reply: SendReplyRequest | null,
+      draftId: string | null = null,
     ): Effect.Effect<MessageSendOutcome> =>
       Effect.gen(function* () {
         yield* setNotice(null);
-        const prepared = yield* prepareSendInner({ accountId, workspaceId, channelId }, reply);
+        const prepared = yield* prepareSendInner(
+          { accountId, workspaceId, channelId },
+          reply,
+          draftId,
+        );
         if (typeof prepared === "string") {
           return prepared;
         }
@@ -757,6 +789,27 @@ export const makeMessagesSender = (deps: {
         }
       });
 
+    /** The person deleted messages that were not sent: the server forgets the drafts they were. */
+    const endDraftsOf = (accountId: string, deleted: ReadonlyArray<UnsentMessage>) =>
+      cache.drafts.change(accountId, (book) =>
+        withUnsentDeleted(
+          book,
+          deleted.flatMap(({ workspaceId, channelId, reply, draftId }) =>
+            draftId === undefined
+              ? []
+              : [
+                  {
+                    accountId,
+                    workspaceId,
+                    channelId,
+                    parentMessageId: reply?.parentMessageId ?? null,
+                    draftId,
+                  },
+                ],
+          ),
+        ),
+      );
+
     const deleteUnsent = (
       accountId: string,
       workspaceId: string,
@@ -782,6 +835,7 @@ export const makeMessagesSender = (deps: {
             return false;
           }
           yield* cache.deleteUnsent(accountId, [clientMessageId]);
+          yield* endDraftsOf(accountId, [entry]);
           return entry.status === "waiting";
         }).pipe(Semaphore.withPermit(sendStartLock));
         if (deletedWaiting) {
@@ -807,12 +861,10 @@ export const makeMessagesSender = (deps: {
         // no send starts for one of them in between (`drainChannel`).
         yield* Effect.gen(function* () {
           const list = yield* channels.listOnScreen;
-          const deletable = (yield* cache.unsentMessages(accountId))
-            .filter(
-              (entry) =>
-                asked.has(entry.clientMessageId) && notSentListingOf(entry, list) !== undefined,
-            )
-            .map((entry) => entry.clientMessageId);
+          const deletable = (yield* cache.unsentMessages(accountId)).filter(
+            (entry) =>
+              asked.has(entry.clientMessageId) && notSentListingOf(entry, list) !== undefined,
+          );
           if (deletable.length < asked.size) {
             // Usually sent again with Try again, or deleted, just before.
             yield* Effect.logInfo(
@@ -820,7 +872,11 @@ export const makeMessagesSender = (deps: {
             );
           }
           if (deletable.length > 0) {
-            yield* cache.deleteUnsent(accountId, deletable);
+            yield* cache.deleteUnsent(
+              accountId,
+              deletable.map((entry) => entry.clientMessageId),
+            );
+            yield* endDraftsOf(accountId, deletable);
           }
         }).pipe(Semaphore.withPermit(sendStartLock));
       });
@@ -862,8 +918,11 @@ export const makeMessagesSender = (deps: {
       tryNow,
       connectionReturned,
       forgetLeftAnswers,
-      prepareSend: (key: ChannelKey, reply: SendReplyRequest | null) =>
-        Effect.andThen(setNotice(null), prepareSendInner(key, reply)),
+      prepareSend: (
+        key: ChannelKey,
+        reply: SendReplyRequest | null,
+        draftId: string | null = null,
+      ) => Effect.andThen(setNotice(null), prepareSendInner(key, reply, draftId)),
       queuePrepared,
       send,
       retryUnsent,

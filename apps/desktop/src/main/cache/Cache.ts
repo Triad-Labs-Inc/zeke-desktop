@@ -37,6 +37,7 @@ import type {
   ThreadCursor,
   ThreadStretch,
 } from "./messageRuns.ts";
+import { type DraftKeeper, makeDraftKeeper } from "./draftKeeper.ts";
 import { disabledDocCache, type DocCacheMethods, makeDocCache } from "./docCache.ts";
 import { disabledSpaceCache, makeSpaceCache, type SpaceCacheMethods } from "./spaceCache.ts";
 import { maxKeptFileTries, reduceToQueue } from "./queueFiles.ts";
@@ -261,6 +262,7 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
     // The background deletions and retries run in the layer's scope.
     const scope = yield* Effect.scope;
     const keeper = yield* makeQueueKeeper;
+    const drafts = yield* makeDraftKeeper(folder);
     const connections = new Map<string, Connection>();
     /** The accounts whose dropped messages are being deleted now. */
     const deleting = new Set<string>();
@@ -1266,6 +1268,7 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
       });
 
     return Cache.of({
+      drafts,
       // The doc list, snapshots and unsent doc edits (`docCache.ts`).
       ...makeDocCache({
         withFile,
@@ -1300,6 +1303,7 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
           });
           // The messages of a workspace the list leaves out cannot be sent.
           yield* changeStatuses(accountId, (queue) => withWorkspaceList(queue, kept));
+          yield* drafts.keepOnlyWorkspaces(accountId, kept);
         }),
       channels: (accountId, workspaceId) =>
         Effect.gen(function* () {
@@ -1726,10 +1730,12 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
         Effect.gen(function* () {
           yield* remove(accountId, () => pending.removeWorkspace(accountId, workspaceId));
           yield* changeStatuses(accountId, (queue) => withGone(queue, workspaceId));
+          yield* drafts.leaveWorkspace(accountId, workspaceId);
         }),
       forgetAccount: (accountId, options) =>
         Effect.gen(function* () {
           const keepUnsent = options?.keepUnsent === true;
+          yield* drafts.forget(accountId, keepUnsent);
           if (keepUnsent) {
             // Read the file's queue first, if this run has not, and carry
             // over its kept files, so memory holds the queue the files are
@@ -1767,6 +1773,7 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
         }),
       allowAccount: (accountId) =>
         Effect.gen(function* () {
+          yield* drafts.allow(accountId);
           const entry = forgotten.get(accountId);
           if (entry !== undefined && !entry.cleared) {
             // The old files must be cleared before the name is used again:
@@ -1896,6 +1903,8 @@ export class Cache extends Context.Service<
   Cache,
   DocCacheMethods &
     SpaceCacheMethods & {
+      /** What the person typed and has not sent, in a file of its own (`draftKeeper.ts`). */
+      readonly drafts: DraftKeeper;
       /** The account's workspaces as last saved, in the server's order; empty for none. */
       workspaces(accountId: string): Effect.Effect<ReadonlyArray<WorkspaceView>>;
       /**
@@ -2291,6 +2300,7 @@ export class Cache extends Context.Service<
     Cache,
     Effect.gen(function* () {
       const keeper = yield* makeQueueKeeper;
+      const drafts = yield* makeDraftKeeper(undefined);
       const change = (
         accountId: string,
         update: (queue: ReadonlyArray<UnsentMessage>) => ReadonlyArray<UnsentMessage>,
@@ -2302,11 +2312,16 @@ export class Cache extends Context.Service<
         );
       };
       return Cache.of({
+        drafts,
         ...disabledDocCache,
         ...disabledSpaceCache,
         workspaces: () => Effect.succeed([]),
-        saveWorkspaces: (accountId, workspaces) =>
-          change(accountId, (queue) => withWorkspaceList(queue, idsOf(workspaces))),
+        saveWorkspaces: (accountId, workspaces) => {
+          const kept = idsOf(workspaces);
+          return change(accountId, (queue) => withWorkspaceList(queue, kept)).pipe(
+            Effect.andThen(drafts.keepOnlyWorkspaces(accountId, kept)),
+          );
+        },
         channels: () => Effect.succeed([]),
         hiddenConversations: () => Effect.succeed([]),
         saveChannels: (accountId, workspaceId, channels, unlistedIds) =>
@@ -2364,13 +2379,18 @@ export class Cache extends Context.Service<
         forgetChannel: (key) =>
           change(key.accountId, (queue) => withGone(queue, key.workspaceId, key.channelId)),
         forgetWorkspace: (accountId, workspaceId) =>
-          change(accountId, (queue) => withGone(queue, workspaceId)),
+          change(accountId, (queue) => withGone(queue, workspaceId)).pipe(
+            Effect.andThen(drafts.leaveWorkspace(accountId, workspaceId)),
+          ),
         // Kept in memory with `keepUnsent`, as the real cache keeps it on the disk.
         forgetAccount: (accountId, options) =>
           options?.keepUnsent === true
             ? Effect.void
-            : Effect.sync(() => keeper.forget(accountId)).pipe(Effect.andThen(keeper.tell)),
-        allowAccount: () => Effect.void,
+            : Effect.sync(() => keeper.forget(accountId)).pipe(
+                Effect.andThen(keeper.tell),
+                Effect.andThen(drafts.forget(accountId, false)),
+              ),
+        allowAccount: drafts.allow,
         keepOnlyAccounts: () => Effect.void,
         startDeletingDropped: () => Effect.void,
         truncateDueLogs: Effect.void,

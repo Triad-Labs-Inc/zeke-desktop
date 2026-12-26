@@ -615,6 +615,17 @@ const api: ZekeApi = {
       ipcRenderer.off(IpcChannel.pinsChanged, handler);
     };
   },
+  getDrafts: () => ipcRenderer.invoke(IpcChannel.getDrafts),
+  keepDraft: (request) => ipcRenderer.invoke(IpcChannel.keepDraft, request),
+  deleteDraft: (draft) => ipcRenderer.invoke(IpcChannel.deleteDraft, draft),
+  openDraft: (box) => ipcRenderer.invoke(IpcChannel.openDraft, box),
+  onDraftsChanged: (listener) => {
+    const handler = (_event: unknown, change: Parameters<typeof listener>[0]) => listener(change);
+    ipcRenderer.on(IpcChannel.draftsChanged, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.draftsChanged, handler);
+    };
+  },
   savedItems: () => ipcRenderer.invoke(IpcChannel.getSavedItems),
   refreshSavedItems: (accountId, workspaceId) =>
     ipcRenderer.invoke(IpcChannel.refreshSavedItems, { accountId, workspaceId }),

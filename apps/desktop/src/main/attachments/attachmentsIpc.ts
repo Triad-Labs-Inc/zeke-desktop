@@ -187,6 +187,7 @@ export const makeAttachmentsIpcHandlers = Effect.gen(function* () {
               request.value.text,
               request.value.attachmentIds,
               request.value.alsoInChannel,
+              request.value.draftId ?? null,
             )
           : yield* Effect.as(refused("a message with files"), {
               outcome: "not-valid" as const,

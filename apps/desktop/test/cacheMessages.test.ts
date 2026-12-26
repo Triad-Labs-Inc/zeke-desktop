@@ -857,6 +857,7 @@ describe("edits in the cache", () => {
     const raw = new DatabaseSync(filePath);
     raw.exec(`
       UPDATE messages SET parent_excerpt = 'Message 1' WHERE parent_message_id IS NOT NULL;
+      ALTER TABLE unsent_messages DROP COLUMN draft_id;
       ALTER TABLE messages DROP COLUMN pinned;
       ALTER TABLE messages DROP COLUMN is_saved;
       DROP TABLE space_lists;

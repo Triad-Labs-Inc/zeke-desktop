@@ -1,7 +1,7 @@
 import { Schema } from "effect";
 import { ChannelId } from "./Channels.ts";
 import { AccountId } from "./DesktopAccounts.ts";
-import { MessageCaption, MessageId } from "./Messages.ts";
+import { MessageCaption, MessageDraftId, MessageId } from "./Messages.ts";
 import { FileKind } from "./MessageFiles.ts";
 import {
   maxFilesPerMessage,
@@ -232,6 +232,8 @@ export const AttachmentsSendRequest = Schema.Struct({
   attachmentIds: Schema.Array(Schema.String).check(Schema.isMaxLength(maxFilesPerMessage)),
   /** For a thread's reply box, the "Also send to" checkbox; `false` in a channel's box. */
   alsoInChannel: Schema.Boolean,
+  /** The kept draft the text was written as, which goes with the message. */
+  draftId: Schema.optionalKey(Schema.NullOr(MessageDraftId)),
 });
 
 export type AttachmentsSendRequest = typeof AttachmentsSendRequest.Type;

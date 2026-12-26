@@ -620,8 +620,8 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
       `INSERT INTO unsent_messages
          (client_message_id, workspace_id, channel_id, text, status, problem,
           workspace_name, channel_name, parent_message_id, parent_excerpt, parent_excerpt_cut,
-          also_in_channel, files)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          also_in_channel, files, draft_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (client_message_id) DO UPDATE SET
          status = excluded.status, problem = excluded.problem`,
     ),
@@ -683,6 +683,7 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
       message.files === undefined || message.files.length === 0
         ? null
         : JSON.stringify(encodeUnsentFiles(message.files)),
+      message.draftId ?? null,
     );
   };
 
