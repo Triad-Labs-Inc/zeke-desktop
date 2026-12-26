@@ -108,6 +108,11 @@ interface AgentMarkdownContext {
   readonly blockOf: (id: string) => ProseMirrorNode | null;
   /** The addresses `zeke:…` that stand for no block, or not on a line of their own. */
   readonly misplaced: Array<string>;
+  /** Table rows with words past the last column of their heading, which no cell can hold. */
+  readonly wideRows: Array<string>;
+  /** The link references whose line was left out, and those a link goes through. */
+  readonly definedReferences: Set<string>;
+  readonly usedReferences: Set<string>;
 }
 
 interface MarkdownFileContext {
@@ -186,9 +191,20 @@ export const parseAgentMarkdown = (
   readonly leftOut: MarkdownLeftOut;
   /** The addresses that stand for no block, or are not on a line of their own. */
   readonly misplaced: ReadonlyArray<string>;
+  /** The table rows with more cells filled than their heading has. */
+  readonly wideRows: ReadonlyArray<string>;
 } => {
-  const misplaced: Array<string> = [];
-  return { ...parseWhole(text, schema, { blockOf, misplaced }), misplaced };
+  const agent: AgentMarkdownContext = {
+    blockOf,
+    misplaced: [],
+    wideRows: [],
+    definedReferences: new Set(),
+    usedReferences: new Set(),
+  };
+  const { blocks, leftOut } = parseWhole(text, schema, agent);
+  const { misplaced, wideRows, definedReferences, usedReferences } = agent;
+  leftOut.links ||= [...definedReferences].some((key) => !usedReferences.has(key));
+  return { blocks, leftOut, misplaced, wideRows };
 };
 
 // ---------------------------------------------------------------------------
@@ -795,6 +811,7 @@ const parseTable = (
       }
       return { kind: "overflow", skipUntil: scan };
     }
+    if (cells.slice(colCount).some((cell) => cell !== "")) ctx.agent?.wideRows.push(candidate);
     bodyRows.push(cells);
     scan += 1;
   }
@@ -1042,7 +1059,9 @@ const parseBlocks = (
     }
 
     if (ctx.file !== null) {
-      if (readReference(line) !== null) {
+      const reference = readReference(line);
+      if (reference !== null) {
+        ctx.agent?.definedReferences.add(reference.key);
         index += 1;
         continue;
       }
@@ -1605,6 +1624,7 @@ const readFileLink = (
   start: number,
   to: number,
   references: ReadonlyMap<string, string>,
+  used: Set<string> | undefined,
 ): MarkdownLinkMatch | undefined => {
   const { source } = tables;
   const labelEnd = readLabelEnd(tables, start, to, maxFileLabelNesting);
@@ -1625,7 +1645,9 @@ const readFileLink = (
     end = close + 1;
     name = close === labelEnd + 2 ? name : source.slice(labelEnd + 2, close);
   }
-  const url = references.get(referenceKey(name));
+  const key = referenceKey(name);
+  const url = references.get(key);
+  if (url !== undefined) used?.add(key);
   return url === undefined ? undefined : { labelEnd, end, url };
 };
 
@@ -2120,7 +2142,7 @@ const parseInlineRange = (
       const link =
         ctx.file !== null
           ? (readMarkdownLink(tables, index, to, false, maxFileLabelNesting) ??
-            readFileLink(tables, index, to, ctx.file.references))
+            readFileLink(tables, index, to, ctx.file.references, ctx.agent?.usedReferences))
           : allowLinks
             ? readMarkdownLink(tables, index, to)
             : undefined;

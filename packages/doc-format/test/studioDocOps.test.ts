@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
 import { commentIdsIn } from "../src/studioDocModel.ts";
-import { applyStudioDocOps, readStudioDocBlocks } from "../src/studioDocAgents.ts";
+import { applyStudioDocOps, docPageLength, readStudioDocBlocks } from "../src/studioDocAgents.ts";
+import { maxNewDocBlocks } from "../src/studioDocOps.ts";
 import {
   allBlocks,
   applied,
@@ -24,6 +25,19 @@ const idsOf = (doc: ReturnType<typeof docOf>) => allBlocks(doc).map(({ id }) => 
 const cell = (value: string, attrs: object = {}, type = "tableCell") =>
   node(type, attrs, words(value));
 const row = (...cells: unknown[]) => node("tableRow", {}, ...cells);
+
+/** The line that stands for a block or a part. */
+const lineOf = (id: string | undefined) => `![](zeke:${id})`;
+const tableWith = (cells: string) => ({
+  op: "insert_blocks",
+  after: null,
+  markdown: `| Name | Answer |\n| --- | --- |\n${cells}`,
+});
+const manyBlocks = (count: number) => ({
+  op: "insert_blocks",
+  after: null,
+  markdown: Array.from({ length: count }, (_, at) => String(at)).join("\n\n"),
+});
 
 /** The words each comment covers. */
 const commentsOf = (doc: ReturnType<typeof docOf>) => {
@@ -383,6 +397,89 @@ describe("An agent's operations on a doc", () => {
     expect(nodeOf(after).child(1).attrs["language"]).toBe("ts twoslash");
   });
 
+  it("refuses a block's own line beside a part of that block, whichever way they are named", () => {
+    const doc = docOf([
+      list([words("item"), picture("inner")]),
+      node("blockquote", {}, words("said"), picture("other")),
+      words("end"),
+    ]);
+    const [items, quote, end] = idsOf(doc);
+    const [listed, quoted] = allBlocks(doc);
+    const inner = listed!.parts[0]!.id;
+    const insert = (markdown: string) => ({ op: "insert_blocks", after: end, markdown });
+    const replace = (markdown: string) => ({ op: "replace_blocks", blocks: [items], markdown });
+    for (const ops of [
+      [replace(`${lineOf(items)}\n\n${lineOf(inner)}`)],
+      [replace(`${lineOf(inner)}\n\n${lineOf(items)}`)],
+      [insert(lineOf(items)), replace(lineOf(inner))],
+      [replace(lineOf(inner)), insert(lineOf(items))],
+      [replace(lineOf(items)), { op: "delete_blocks", blocks: [inner] }],
+      [{ op: "delete_blocks", blocks: [inner] }, insert(lineOf(items)), replace("- item")],
+    ]) {
+      const { problems } = refused(doc, ops);
+      expect(problems).toMatchObject([{ code: "invalid_payload" }]);
+      expect(problems[0]!.message).toContain(`${items} goes in whole by its own line`);
+    }
+    // Another block's part is no concern of this one, nor is a part that is its own block.
+    const both = applied(doc, {
+      op: "replace_blocks",
+      blocks: [items, quote],
+      markdown: `${lineOf(quoted!.parts[0]!.id)}\n\n${lineOf(items)}`,
+    });
+    expect(markdownOf(both.doc)).toHaveLength(3);
+  });
+
+  it("refuses a table row with more cells than its heading, and shows how to write a bar", () => {
+    const doc = docOf([words("one")]);
+    const [problem] = refused(doc, [tableWith("| one | yes | no |")]).problems;
+    expect(problem!.code).toBe("invalid_payload");
+    expect(problem!.message).toContain('"| one | yes | no |"');
+    expect(problem!.message).toContain("as \\|");
+    expect(markdownOf(applied(doc, tableWith("| one | yes \\| no |")).doc)[0]).toContain(
+      "yes \\| no",
+    );
+    // One bar too many at the end holds nothing.
+    expect(markdownOf(applied(doc, tableWith("| one | yes |  |")).doc)[0]).toContain(
+      "| one | yes |",
+    );
+  });
+
+  it("keeps a refusal short however much it is about", () => {
+    const pictures = Array.from({ length: 200 }, (_, at) => picture(`${at} ${"long ".repeat(30)}`));
+    const doc = docOf([
+      ...Array.from({ length: 20 }, (_, at) => words(`${at} ${"word ".repeat(4_000)}`)),
+      list([words("item"), ...pictures]),
+    ]);
+    const ids = idsOf(doc);
+    const nothing = { title: null, blocks: new Map<string, string>() };
+    const stale = refused(
+      doc,
+      ids.slice(0, 20).map((id) => ({ op: "delete_blocks", blocks: [id] })),
+      nothing,
+    );
+    expect(stale.problems).toHaveLength(20);
+    expect(stale.blocks.map(({ id }) => id)).toEqual(ids.slice(0, 20));
+    expect(stale.blocks[0]!.mark).not.toBeNull();
+    expect(stale.blocks.at(-1)).toMatchObject({ markdown: "", mark: null });
+    expect(JSON.stringify(stale).length).toBeLessThan(docPageLength * 1.5);
+    const left = refused(doc, [{ op: "replace_blocks", blocks: [ids[20]], markdown: "- item" }]);
+    expect(left.problems[0]!.message).toContain("197 more");
+    expect(JSON.stringify(left.problems).length).toBeLessThan(2_000);
+  });
+
+  it("refuses too many new blocks before it writes any", () => {
+    const doc = docOf([words("one")]);
+    const started = performance.now();
+    expect(refused(doc, [manyBlocks(60_000)]).problems[0]).toMatchObject({
+      code: "limit_exceeded",
+    });
+    expect(refused(doc, [manyBlocks(3_000), manyBlocks(3_000)]).problems).toMatchObject([
+      { index: 1, code: "limit_exceeded" },
+    ]);
+    expect(applied(doc, manyBlocks(maxNewDocBlocks)).changes.blocks).toHaveLength(maxNewDocBlocks);
+    expect(performance.now() - started).toBeLessThan(4_000);
+  });
+
   it("says what the Markdown held that a doc cannot", () => {
     const doc = docOf([words("one")]);
     expect(
@@ -392,6 +489,11 @@ describe("An agent's operations on a doc", () => {
         markdown: "![x](https://zeke.example/x.png) [f](./f.md)",
       }).leftOut,
     ).toEqual({ pictures: true, links: true, tables: false });
+    const links = (markdown: string) =>
+      applied(doc, { op: "insert_blocks", after: null, markdown }).leftOut.links;
+    expect(links("See [the site][1].\n\n[1]: https://zeke.example")).toBe(false);
+    expect(links("See the site.\n\n[1]: https://zeke.example")).toBe(true);
+    expect(links("```\n[1]: https://zeke.example\n```")).toBe(false);
   });
 
   it("never leaves a doc without a block, and fills one nobody typed in", () => {

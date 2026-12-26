@@ -62,7 +62,7 @@ export const jsonById = (doc: StudioDocState): Map<string, string> => {
 export const allBlocks = (doc: StudioDocState): ReadonlyArray<StudioDocBlock> => {
   const ydoc = decodeYDocFromUpdate(doc.update);
   try {
-    return readDocModel(ydoc).blocks.map((block) => describeDocBlock(block, true));
+    return readDocModel(ydoc).blocks.map((block) => describeDocBlock(block, Infinity));
   } finally {
     ydoc.destroy();
   }

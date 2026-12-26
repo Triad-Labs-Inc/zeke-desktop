@@ -52,8 +52,8 @@ export interface StudioDocBlocks {
   readonly missingIds: ReadonlyArray<string>;
 }
 
-/** `block` as an agent reads it: in full, or its start when it is longer than a page. */
-export const describeDocBlock = (block: DocModelBlock, isWhole: boolean): StudioDocBlock => {
+/** `block` as an agent reads it: in full, or its start when it is longer than `room`. */
+export const describeDocBlock = (block: DocModelBlock, room: number): StudioDocBlock => {
   const { id, node } = block;
   const { markdown, isPart } = block.shown;
   const parts = block.shown.parts.map(({ id: partId, kind, text }: DocPart) => ({
@@ -63,10 +63,10 @@ export const describeDocBlock = (block: DocModelBlock, isWhole: boolean): Studio
   }));
   const whole = { id, isPart, comments: commentIdsIn(node).size };
   const length = parts.reduce((sum, { text }) => sum + text.length, markdown.length);
-  if (isWhole || length <= docPageLength) {
+  if (length <= room) {
     return { ...whole, markdown, parts, mark: docBlockMark(node) };
   }
-  let left = docPageLength;
+  let left = room;
   const take = (text: string) => {
     const start = keepWholeCharacters(text, left);
     left -= start.length;
@@ -113,7 +113,9 @@ export const readStudioDocBlocks = (
       title,
       page,
       pages: Math.max(1, pages.length),
-      blocks: (pages[page - 1] ?? []).map((block) => describeDocBlock(block, chosen !== null)),
+      blocks: (pages[page - 1] ?? []).map((block) =>
+        describeDocBlock(block, chosen === null ? docPageLength : Infinity),
+      ),
       missingIds: (asked ?? []).flatMap(({ id, at }) => (at === undefined ? [id] : [])),
     };
   } finally {

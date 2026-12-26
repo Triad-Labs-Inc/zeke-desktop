@@ -153,6 +153,32 @@ describe("A doc's blocks for an agent", () => {
     expect(readStudioDocBlocks(doc, { page: 99 }).page).toBe(pages);
   });
 
+  it("can be changed where an exclamation mark stands right before a link", () => {
+    const link = { type: "link", attrs: { href: "https://zeke.example" } };
+    const [block] = readStudioDocBlocks(
+      docOf([paragraph(text("Wow!"), text("site", link))]),
+    ).blocks;
+    expect(block).toMatchObject({ isPart: false, markdown: "Wow\\![site](https://zeke.example)" });
+  });
+
+  it("counts a picture's words and a preview's address in how long a page is", () => {
+    const long = "word ".repeat(1_000).trim();
+    for (const block of [
+      node("docImage", { alt: long }),
+      node("docImage", { caption: long }),
+      node("docLinkPreview", { url: `https://zeke.example/${"a".repeat(5_000)}` }),
+    ]) {
+      const doc = docOf(Array.from({ length: 20 }, () => block));
+      const { pages, blocks } = readStudioDocBlocks(doc);
+      expect(pages).toBe(5);
+      const length = blocks.reduce(
+        (sum, { markdown, parts }) => sum + markdown.length + parts[0]!.text.length,
+        0,
+      );
+      expect(length).toBeLessThanOrEqual(docPageLength);
+    }
+  });
+
   it("reads a doc nobody has typed in", () => {
     const empty = { title: "", update: Y.encodeStateAsUpdate(new Y.Doc()) };
     expect(readStudioDocBlocks(empty)).toMatchObject({ blocks: [], page: 1, pages: 1 });

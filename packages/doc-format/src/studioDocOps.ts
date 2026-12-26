@@ -7,12 +7,18 @@ import { decodeYDocFromUpdate } from "./docReading.ts";
 import { maxMarkdownFileChars } from "./markdownDoc.ts";
 import { docBlockAddress, type MarkdownLeftOut, parseAgentMarkdown } from "./markdownParse.ts";
 import { applyDocPlan, type DocPlan } from "./studioDocApply.ts";
-import { describeDocBlock, type StudioDocBlock, type StudioDocState } from "./studioDocBlocks.ts";
+import {
+  describeDocBlock,
+  docPageLength,
+  type StudioDocBlock,
+  type StudioDocState,
+} from "./studioDocBlocks.ts";
 import {
   agentDocSchema,
   docBlockMark,
   type DocModel,
   type DocModelBlock,
+  type DocPart,
   readDocModel,
 } from "./studioDocModel.ts";
 import type { StudioDocChanges } from "./studioDocRunChanges.ts";
@@ -39,6 +45,11 @@ export type StudioDocOp =
 export const maxDocOps = 200;
 const maxBlocksNamed = 2_000;
 const maxProblems = 20;
+/** The blocks one refusal shows, and the lines it repeats for one block. */
+const maxBlocksShown = 60;
+const maxLinesShown = 3;
+/** Each new block is an element of its own: many thousands at once hold up the thread that writes them. */
+export const maxNewDocBlocks = 5_000;
 /** Kept free for the person: past it their window takes no more either. */
 export const docCapacityBytes = docMaxEncodedBytes - 30_000;
 
@@ -171,6 +182,35 @@ const readOp = (raw: unknown): StudioDocOp => {
   }
 };
 
+const linesOf = (parts: ReadonlyArray<DocPart>): string => {
+  const lines = parts.slice(0, maxLinesShown).map(({ line }) => line);
+  const others = parts.length - lines.length;
+  return [...lines, ...(others === 0 ? [] : [`${others} more`])].join(" and ");
+};
+
+/** `blocks` as they are now, in full while `room` lasts and then by their ids alone. */
+const describeWithin = (
+  room: number,
+  blocks: ReadonlyArray<DocModelBlock>,
+): ReadonlyArray<StudioDocBlock> => {
+  let left = room;
+  return blocks.map((block) => {
+    const described = describeDocBlock(block, left);
+    left -= described.parts.reduce((sum, { text }) => sum + text.length, described.markdown.length);
+    return described;
+  });
+};
+
+/** How many text blocks and the like `node` brings; what is the doc's own already is one. */
+const countBlocks = (node: ProseMirrorNode, own: ReadonlyMap<ProseMirrorNode, string>): number => {
+  if (node.isTextblock || node.isLeaf || own.has(node)) return 1;
+  let count = 0;
+  node.forEach((child) => {
+    count += countBlocks(child, own);
+  });
+  return count;
+};
+
 /** Checks `ops` against the doc and works out what they make of it; writes nothing. */
 const planOps = (
   model: DocModel,
@@ -196,11 +236,11 @@ const planOps = (
       mark === undefined
         ? `You have not read block ${block.id} in full yet.`
         : `Block ${block.id} changed since you read it.`;
-    const now =
-      describeDocBlock(block, false).mark === null
-        ? "It is longer than a page: read it by its id first."
-        : "It is given here as it is now: if the operation still makes sense, send it again.";
-    throw new OpProblem("version_conflict", `${what} ${now}`, [block]);
+    throw new OpProblem(
+      "version_conflict",
+      `${what} It is given here as it is now; where only its start or its id is, read it by its id first. If the operation still makes sense, send it again.`,
+      [block],
+    );
   };
   const need = (id: string) => {
     const found = find(id);
@@ -274,12 +314,14 @@ const planOps = (
 
   /** The ids of the blocks and parts the Markdown puts somewhere. */
   const used = new Set<string>();
+  let newBlocks = 0;
   const parse = (markdown: string): ReadonlyArray<ProseMirrorNode> => {
     const named = new Map<ProseMirrorNode, string>();
     const {
       blocks: nodes,
       leftOut,
       misplaced,
+      wideRows,
     } = parseAgentMarkdown(markdown, agentDocSchema(), (id) => {
       const node = find(id)?.node ?? null;
       if (node !== null) {
@@ -293,9 +335,36 @@ const planOps = (
       need(address.slice(docBlockAddress("").length));
       throw wrong(`${address} must be the whole of a line of its own.`);
     }
+    const [row] = wideRows;
+    if (row !== undefined) {
+      throw wrong(
+        `The table row ${JSON.stringify(row.trim().slice(0, 120))} has more cells than its heading. Write a bar inside a cell as \\|, or give the column a heading.`,
+      );
+    }
+    newBlocks += nodes.reduce((sum, node) => sum + countBlocks(node, named), 0);
+    if (newBlocks > maxNewDocBlocks) {
+      throw new OpProblem(
+        "limit_exceeded",
+        `At most ${maxNewDocBlocks} new blocks at once: send the rest after.`,
+      );
+    }
+    for (const id of named.values()) used.add(id);
     for (const [node, id] of named) {
       const found = need(id);
-      used.add(id);
+      const block = blocks[found.at]!;
+      const other = isWhole(found)
+        ? block.shown.parts.find(
+            (part) => part.id !== id && (used.has(part.id) || deleted.has(part.id)),
+          )
+        : used.has(block.id)
+          ? block
+          : undefined;
+      if (other !== undefined) {
+        const [whole, part] = isWhole(found) ? [id, other.id] : [other.id, id];
+        throw wrong(
+          `${whole} goes in whole by its own line, with ${part} in it: leave ${part} out of this call, or write the block out.`,
+        );
+      }
       plan.kept.add(node);
       if (!replaced.has(found.at)) {
         if (!isWhole(found)) {
@@ -340,7 +409,7 @@ const planOps = (
             throw wrong(
               shown.isPart
                 ? `Block ${id} is a ${shown.parts[0]!.kind} and cannot be rewritten: keep its line ${shown.markdown} in the markdown, or use delete_blocks.`
-                : `The markdown leaves out ${left.map(({ line }) => line).join(" and ")}: keep that line, or name it in delete_blocks.`,
+                : `The markdown leaves out ${linesOf(left)}: keep that line, or name it in delete_blocks.`,
               [block],
             );
           }
@@ -401,7 +470,7 @@ export const applyStudioDocOps = (
   const refusal = (): StudioDocOpsAnswer => ({
     ok: false,
     problems: [...problems].sort((a, b) => (a.index ?? 0) - (b.index ?? 0)),
-    blocks: [...shown.values()].map((block) => describeDocBlock(block, false)),
+    blocks: describeWithin(docPageLength, [...shown.values()].slice(0, maxBlocksShown)),
   });
 
   const read: Array<readonly [number, StudioDocOp]> = [];

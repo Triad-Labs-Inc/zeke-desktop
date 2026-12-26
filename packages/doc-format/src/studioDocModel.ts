@@ -246,9 +246,14 @@ export const pairElements = (
   });
 };
 
-/** About how long `parent` reads, told without reading it: its words, link addresses and signs. */
+/** About how long `parent` reads, told without reading it: its words, addresses and signs. */
 export const roughLength = (parent: Y.XmlElement): number => {
   let length = 2;
+  for (const name of ["alt", "caption", "url"]) {
+    const text: unknown = parent.getAttribute(name);
+    // Given in full, and as the label of the line that stands for it.
+    if (typeof text === "string") length += text.length + Math.min(text.length, maxLabel);
+  }
   for (const child of parent.toArray()) {
     if (child instanceof Y.XmlElement) length += roughLength(child) + 2;
     if (!(child instanceof Y.XmlText)) continue;
