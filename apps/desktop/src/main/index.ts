@@ -533,7 +533,7 @@ const servicesLayer = (
   // On top of `Live`, whose `PinsChanged` and `SavedItemsChanged` keep them live.
   const pins = Pins.layer.pipe(Layer.provide([server, electronPinsListener(appPageUrl())]));
   const savedItems = SavedItems.layer.pipe(
-    Layer.provide([server, electronSavedItemsListener(appPageUrl())]),
+    Layer.provide([server, inbox, electronSavedItemsListener(appPageUrl())]),
   );
   // The open doc's sync, over Electron's `net.WebSocket` (main process
   // only, after `app.whenReady()`), and the docs list on top of it and of

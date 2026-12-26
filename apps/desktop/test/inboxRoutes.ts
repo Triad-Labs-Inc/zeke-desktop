@@ -29,6 +29,8 @@ export const installInboxRoutes = (server: FakeServer) => {
     failMarks: false,
     /** A server from before saved reminders in the Inbox: refuses a query that asks for them. */
     beforeReminders: false,
+    /** Refuses every request, however it is asked. */
+    refuse: false,
     listQueries: [] as Array<URLSearchParams>,
   };
   const unreadCount = () => routes.items.filter((item) => item.isUnread).length;
@@ -48,7 +50,10 @@ export const installInboxRoutes = (server: FakeServer) => {
       return json(401, { _tag: "NotSignedIn", message: "Sign in." });
     }
     const action = match[1];
-    if (routes.beforeReminders && url.searchParams.has("includeSavedReminders")) {
+    if (
+      routes.refuse ||
+      (routes.beforeReminders && url.searchParams.has("includeSavedReminders"))
+    ) {
       return json(400, { _tag: "InvalidWorkspaceRequest", message: "No." });
     }
     if (action === undefined && method === "GET") {

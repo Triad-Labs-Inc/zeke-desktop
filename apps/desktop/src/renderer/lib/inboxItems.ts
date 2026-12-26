@@ -38,9 +38,9 @@ export const isInboxItem = <Tag extends InboxEntry["_tag"]>(
  * (`target`: its channel, the thread for a reply or a thread, and the
  * message to bring into view beside the list, which it loads first); and
  * its message, where "Open channel" and "View in" land (a thread's parent
- * for a thread). A saved reminder opens its message's thread, as the list
- * of saved messages does: its message can be too old for the main list to
- * page back to.
+ * for a thread). A saved reminder opens its message's thread: the message
+ * can be too old for the main list to page back to. A doc card has no
+ * thread, so it opens in the main list.
  */
 export interface InboxChoice {
   readonly itemKey: string;
@@ -62,15 +62,15 @@ export function inboxChoiceOf(item: InboxMessageEntry): InboxChoice {
     };
   }
   if (isInboxItem(item, "InboxSavedReminder")) {
-    const parentMessageId = item.parentMessageId ?? item.messageId;
+    const ownThread = item.parentMessageId === null && item.docShared === null;
     return {
       itemKey: item.itemKey,
       target: {
         channelId: item.channelId,
-        parentMessageId,
-        messageId: item.parentMessageId === null ? null : item.messageId,
+        parentMessageId: ownThread ? item.messageId : item.parentMessageId,
+        messageId: ownThread ? null : item.messageId,
       },
-      messageId: parentMessageId,
+      messageId: item.parentMessageId ?? item.messageId,
     };
   }
   return {
@@ -86,8 +86,8 @@ export function inboxChoiceOf(item: InboxMessageEntry): InboxChoice {
 
 /**
  * How `item` is marked read: its kind, its channel and message, and for a
- * thread its last reply; a doc comment by its doc and comment; a doc
- * public link by its doc.
+ * thread its last reply, for a saved reminder when it fired; a doc comment
+ * by its doc and comment; a doc public link by its doc.
  */
 export function markReadRequestOf(item: InboxEntry): InboxItemReadRequest {
   if (isInboxItem(item, "InboxDocComment")) {
@@ -104,12 +104,16 @@ export function markReadRequestOf(item: InboxEntry): InboxItemReadRequest {
       lastReplySequence: item.lastReplySequence,
     };
   }
+  if (isInboxItem(item, "InboxSavedReminder")) {
+    return {
+      kind: "saved_reminder",
+      channelId: item.channelId,
+      messageId: item.messageId,
+      remindedAt: item.activityAt,
+    };
+  }
   return {
-    kind: isInboxItem(item, "InboxMention")
-      ? "mention"
-      : isInboxItem(item, "InboxSavedReminder")
-        ? "saved_reminder"
-        : "reaction",
+    kind: isInboxItem(item, "InboxMention") ? "mention" : "reaction",
     channelId: item.channelId,
     messageId: item.messageId,
   };

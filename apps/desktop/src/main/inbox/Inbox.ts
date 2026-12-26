@@ -25,6 +25,7 @@ import {
   withMarkAllAnswered,
   withMarkAllFailed,
   withMorePage,
+  withReminderSettled,
   withUnreadsOnly,
 } from "./inboxLists.ts";
 
@@ -253,6 +254,14 @@ const makeInbox = Effect.gen(function* () {
       });
     });
 
+  const reminderSettled = (accountId: string, workspaceId: string, savedItemId: string) =>
+    Effect.gen(function* () {
+      yield* list.updateFor(accountId, workspaceId, (current) =>
+        withReminderSettled(current, savedItemId),
+      );
+      yield* list.reloadSoon(accountId, workspaceId);
+    });
+
   yield* list.start((heard, held) =>
     noticeChangesInbox(held, heard.notice)
       ? list.reloadSoon(heard.accountId, heard.workspaceId)
@@ -269,6 +278,7 @@ const makeInbox = Effect.gen(function* () {
     loadMore: list.loadMore,
     markItemRead,
     markAllRead,
+    reminderSettled,
     openItem,
   });
 });
@@ -298,6 +308,16 @@ export class Inbox extends Context.Service<
     ): Effect.Effect<void>;
     /** "Mark all read" (see the top of this file). */
     markAllRead(accountId: string, workspaceId: string): Effect.Effect<void>;
+    /**
+     * The saved message `savedItemId` no longer has a reminder that fired
+     * (completed, snoozed, gone): its item goes now, and the list is read
+     * again a moment later.
+     */
+    reminderSettled(
+      accountId: string,
+      workspaceId: string,
+      savedItemId: string,
+    ): Effect.Effect<void>;
     /**
      * Shows channel `key` and, there, the item's thread (with a
      * `parentMessageId`) or its main list alone (`null`), then loads older

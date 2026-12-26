@@ -346,6 +346,22 @@ describe("The Inbox's list", () => {
     }),
   );
 
+  it.effect("says so when the server refuses for another reason than saved reminders", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      setup.inboxRoutes.refuse = true;
+      yield* run(
+        setup.world,
+        setup.liveWorld,
+        Effect.gen(function* () {
+          const view = yield* waitForInbox((each) => each.workspace?.status === "error");
+          assert.strictEqual(view.workspace?.error, inboxNotices.notLoaded);
+        }),
+        { loaded: false },
+      );
+    }),
+  );
+
   it.effect("ignores calls for a workspace not selected", () =>
     Effect.gen(function* () {
       const setup = adaWorld();

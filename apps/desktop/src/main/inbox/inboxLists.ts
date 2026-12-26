@@ -338,6 +338,30 @@ export const withMarkAllFailed = (state: InboxState, sentence: string): InboxSta
   };
 };
 
+/**
+ * The server took a change of the saved message `savedItemId` that ends its
+ * reminder, or says it is gone: its item goes at once, off the count if it
+ * was unread. A load already out may still hold it, so its answer is
+ * dropped; the caller reads the list again.
+ */
+export const withReminderSettled = (state: InboxState, savedItemId: string): InboxState => {
+  const settled = state.items.find(
+    (item) => item["_tag"] === "InboxSavedReminder" && item.savedItemId === savedItemId,
+  );
+  return settled === undefined
+    ? state
+    : {
+        ...state,
+        items: state.items.filter((item) => item !== settled),
+        unreadCount: Math.max(0, state.unreadCount - (settled.isUnread ? 1 : 0)),
+        markEpoch: state.markEpoch + 1,
+        load: 0,
+        loadingFirst: false,
+        moreLoad: undefined,
+        loadingMore: false,
+      };
+};
+
 /** What the person did elsewhere, or a change of what they may read: always read again. */
 const reloadingTags = [
   "InboxChanged",

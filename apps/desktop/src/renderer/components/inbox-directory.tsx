@@ -97,13 +97,9 @@ export function InboxDirectory({
     }
     pages.openInboxItem(inboxChoiceOf(item));
   };
-  const updateSaved = async (savedItemId: string, update: SavedItemUpdate) => {
-    const answer = await window.zeke.updateSavedItem(accountId, workspaceId, savedItemId, update);
-    if (answer.ok) {
-      await act(() => window.zeke.refreshInbox(accountId, workspaceId));
-    }
-    return answer;
-  };
+  // The main process takes the item off the list once the server took the change.
+  const updateSaved = (savedItemId: string, update: SavedItemUpdate) =>
+    window.zeke.updateSavedItem(accountId, workspaceId, savedItemId, update);
 
   return (
     <PagedDirectory

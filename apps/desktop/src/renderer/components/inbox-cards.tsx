@@ -49,7 +49,7 @@ export function InboxCard({
   current: boolean;
   now: number;
   onOpen: () => void;
-  /** Completes or snoozes the saved message of a reminder; answers once the list has it. */
+  /** Completes or snoozes the saved message of a reminder. */
   onUpdateSaved: (savedItemId: string, update: SavedItemUpdate) => Promise<SavedItemAnswer>;
 }) {
   return (

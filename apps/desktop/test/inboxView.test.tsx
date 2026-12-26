@@ -31,6 +31,9 @@ import { mentionItem, reactionItem, savedReminderItem, threadItem } from "./inbo
  * would answer.
  */
 
+// The wait before a card that just moved takes a press: no test here is about it.
+vi.mock("../src/renderer/lib/pressInPlace.ts", () => ({ usePressInPlace: () => undefined }));
+
 installDialogShims();
 
 beforeAll(async () => {
@@ -616,7 +619,7 @@ function layOutLists() {
 describe("A saved reminder in the Inbox", () => {
   const reminder = savedReminderItem(shipIt.id, general.id, { excerpt: "Shall we ship it?" });
 
-  /** Its card and its two buttons, once a press on them counts (`usePressInPlace`). */
+  /** Its card and its two buttons. */
   const openReminder = async (options: Parameters<typeof renderApp>[0] = {}) => {
     const user = userEvent.setup();
     const zeke = renderApp({ inbox: inboxView([reminder, planItem]), ...options });
@@ -624,9 +627,6 @@ describe("A saved reminder in the Inbox", () => {
     const complete = within(list).getByRole("button", { name: "Complete Grace Hopper's message" });
     const snooze = within(list).getByRole("button", {
       name: "Snooze 1h, Grace Hopper's message",
-    });
-    await new Promise((resolve) => {
-      setTimeout(resolve, 600);
     });
     return { user, zeke, list, complete, snooze, card: within(list).getAllByRole("button")[0]! };
   };
@@ -655,16 +655,33 @@ describe("A saved reminder in the Inbox", () => {
       [...at, { channelId: general.id, parentMessageId: shipIt.id, messageId: null }],
     ]);
     expect(callsNamed(zeke, "markInboxItemRead")).toEqual([
-      [...at, { kind: "saved_reminder", channelId: general.id, messageId: shipIt.id }],
+      [
+        ...at,
+        {
+          kind: "saved_reminder",
+          channelId: general.id,
+          messageId: shipIt.id,
+          remindedAt: reminder.activityAt,
+        },
+      ],
     ]);
   });
 
-  it("completes and snoozes for an hour, then reads the list again", async () => {
+  it("opens a doc card, which has no thread, in its channel's list", async () => {
+    const docShared = { docId: "d-1", title: "Launch plan", role: "view" } as const;
+    const { user, zeke, card } = await openReminder({
+      inbox: inboxView([{ ...reminder, excerpt: "", docShared }]),
+    });
+    await user.click(card);
+    expect(callsNamed(zeke, "openInboxItem")).toEqual([
+      [...at, { channelId: general.id, parentMessageId: null, messageId: shipIt.id }],
+    ]);
+  });
+
+  it("completes, and snoozes for an hour, without opening the message", async () => {
     const { user, zeke, complete, snooze } = await openReminder();
     await user.click(complete);
-    await waitFor(() => expect(callsNamed(zeke, "refreshInbox")).toEqual([at]));
     await user.click(snooze);
-    await waitFor(() => expect(callsNamed(zeke, "refreshInbox")).toEqual([at, at]));
     expect(zeke.savedCalls).toEqual([
       { name: "updateSavedItem", args: [...at, reminder.savedItemId, { status: "completed" }] },
       {
@@ -672,7 +689,6 @@ describe("A saved reminder in the Inbox", () => {
         args: [...at, reminder.savedItemId, { remindAt: "2026-12-07T13:00:00Z" }],
       },
     ]);
-    // Neither opens the message.
     expect(callsNamed(zeke, "openInboxItem")).toEqual([]);
   });
 
@@ -683,7 +699,7 @@ describe("A saved reminder in the Inbox", () => {
     });
     await user.click(complete);
     expect((await within(list).findByRole("alert")).textContent).toBe(why);
-    expect(callsNamed(zeke, "refreshInbox")).toEqual([]);
+    expect(callsNamed(zeke, "openInboxItem")).toEqual([]);
     expect(within(list).getByText("Shall we ship it?")).toBeTruthy();
   });
 });

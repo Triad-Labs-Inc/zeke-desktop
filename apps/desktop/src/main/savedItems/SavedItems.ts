@@ -13,6 +13,7 @@ import { describeFailure } from "../accounts/accountSessions.ts";
 import { Accounts } from "../accounts/Accounts.ts";
 import type { ChannelKey } from "../channelKey.ts";
 import { Channels } from "../channels/Channels.ts";
+import { Inbox } from "../inbox/Inbox.ts";
 import { Live } from "../live/Live.ts";
 import { Messages } from "../messages/Messages.ts";
 import { makePagingTask, openMessageOnScreen } from "../messages/openMessageOnScreen.ts";
@@ -53,7 +54,8 @@ import {
  *   person paused notifications.
  * - Saving or unsaving a message shows on its row at once once the server
  *   took it (`Messages.markSaved`); a change of a saved item takes its new
- *   place in the list from the server's answer. A refusal answers one calm
+ *   place in the list from the server's answer, and one that ends its
+ *   reminder takes it out of the Inbox. A refusal answers one calm
  *   sentence for the window to show.
  *
  * Nothing here logs an id, a name or a text: fixed sentences, with at
@@ -119,6 +121,7 @@ const makeSavedItems = Effect.gen(function* () {
   const server = yield* ServerApi;
   const notifications = yield* Notifications;
   const live = yield* Live;
+  const inbox = yield* Inbox;
   const listener = yield* SavedItemsListener;
   const scope = yield* Effect.scope;
   const paging = yield* makePagingTask;
@@ -251,6 +254,7 @@ const makeSavedItems = Effect.gen(function* () {
             withItemRemoved(current, savedItemId),
           );
           yield* reloadIfHeld(accountId, workspaceId);
+          yield* inbox.reminderSettled(accountId, workspaceId, savedItemId);
           return failed(savedItemsNotices.itemGone);
         }
         return failed(
@@ -263,6 +267,9 @@ const makeSavedItems = Effect.gen(function* () {
         withItemAnswered(current, answer.success),
       );
       yield* reloadIfHeld(accountId, workspaceId);
+      if (answer.success.status !== "in_progress" || answer.success.remindedAt === null) {
+        yield* inbox.reminderSettled(accountId, workspaceId, savedItemId);
+      }
       return done;
     });
 
