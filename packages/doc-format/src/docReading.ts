@@ -98,6 +98,20 @@ export const readProseMirrorDocFromYDoc = (
   return node;
 };
 
+/** One block of a doc's Yjs state as a node, read as {@link readProseMirrorDocFromYDoc} reads all. */
+export const readProseMirrorNodeOf = (
+  element: Y.XmlElement,
+  schema: Schema = defaultSchema(),
+): ProseMirrorNode => {
+  const node = schema.nodeFromJSON({
+    ...withoutEmptyText(yXmlFragmentToProsemirrorJSON(element)),
+    type: element.nodeName,
+    attrs: element.getAttributes(),
+  });
+  node.check();
+  return node;
+};
+
 /**
  * One row of a doc's readable copy: one block that carries a `blockId`
  * (see `blockIdNodeTypes`), in document order.

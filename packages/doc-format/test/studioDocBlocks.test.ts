@@ -1,0 +1,190 @@
+import { describe, expect, it } from "vitest";
+import * as Y from "yjs";
+import { docPageLength, readStudioDocBlocks } from "../src/studioDocAgents.ts";
+import {
+  allBlocks,
+  commented,
+  Dice,
+  docOf,
+  edited,
+  list,
+  markdownOf,
+  node,
+  paragraph,
+  picture,
+  randomBlocks,
+  runsOf,
+  schema,
+  text,
+  textAt,
+  words,
+} from "./studioDocFixtures.ts";
+
+const cell = (attrs: object, ...content: unknown[]) => node("tableCell", attrs, ...content);
+const row = (...cells: unknown[]) => node("tableRow", {}, ...cells);
+
+describe("A doc's blocks for an agent", () => {
+  it("reads every kind of block and mark as Markdown, or as a line that stands for it", () => {
+    const doc = docOf([
+      node("heading", { level: 2 }, text("Goals")),
+      paragraph(
+        text("b", { type: "bold" }),
+        text("i", { type: "italic" }),
+        text(" "),
+        text("s", { type: "strike" }),
+        text(" "),
+        text("c", { type: "code" }),
+        { type: "hardBreak" },
+        text("site", { type: "link", attrs: { href: "https://zeke.example" } }),
+      ),
+      list([words("one"), picture("map")]),
+      node("orderedList", { start: 3 }, node("listItem", {}, words("three"))),
+      node("taskList", {}, node("taskItem", { checked: true }, words("done"))),
+      node("blockquote", {}, words("said")),
+      node("codeBlock", { language: "ts" }, text("let a;")),
+      { type: "horizontalRule" },
+      picture("sales"),
+      node("docLinkPreview", { url: "https://zeke.example/page" }),
+      node("table", {}, row(cell({}, words("a"))), row(cell({}, words("b")))),
+      node(
+        "table",
+        {},
+        row(cell({ colspan: 2 }, words("wide"))),
+        row(cell({}, words("l")), cell({}, words("r"))),
+      ),
+      { type: "paragraph" },
+    ]);
+    const { title, page, pages, blocks, missingIds } = readStudioDocBlocks(doc);
+    expect({ title, page, pages, missingIds }).toEqual({
+      title: "Plan",
+      page: 1,
+      pages: 1,
+      missingIds: [],
+    });
+    const ids = (at: number) => blocks[at]!.parts.map(({ id }) => id);
+    expect(blocks.map(({ markdown }) => markdown)).toEqual([
+      "## Goals",
+      "<strong>b</strong>*i* ~~s~~ `c`\\\n[site](https://zeke.example)",
+      `- one\n\n  ![Picture: map](zeke:${ids(2)[0]})`,
+      "3. three",
+      "- [x] done",
+      "> said",
+      "```ts\nlet a;\n```",
+      "---",
+      `![Picture: sales](zeke:${blocks[8]!.id})`,
+      `![Link preview: https://zeke.example/page](zeke:${blocks[9]!.id})`,
+      "|  |\n| --- |\n| a |\n| b |",
+      `![Table: 2 rows, with merged or missing cells](zeke:${blocks[11]!.id})`,
+      "",
+    ]);
+    expect(blocks.flatMap(({ isPart }, at) => (isPart ? [at] : []))).toEqual([8, 9, 11]);
+    expect(blocks[11]!.parts[0]).toMatchObject({
+      kind: "table",
+      text: "|  |  |\n| --- | --- |\n| wide |  |\n| l | r |",
+    });
+    // Every node and mark of the schema is in the doc above, but for a comment and a table's heading.
+    const used = new Set<string>(["doc", "comment", "tableHeader"]);
+    const collect = (parent: Y.XmlFragment) => {
+      for (const child of parent.toArray()) {
+        if (child instanceof Y.XmlElement) {
+          used.add(child.nodeName);
+          collect(child);
+        } else if (child instanceof Y.XmlText) {
+          for (const { marks } of runsOf(child))
+            for (const name of ["text", ...marks]) used.add(name);
+        }
+      }
+    };
+    edited(doc, collect);
+    const names = [...Object.keys(schema.nodes), ...Object.keys(schema.marks)];
+    expect(names.filter((name) => !used.has(name))).toEqual([]);
+  });
+
+  it("says when a block has comments, and a comment is no change of it", () => {
+    const [plain] = readStudioDocBlocks(docOf([words("Ship it now")])).blocks;
+    const [block] = readStudioDocBlocks(
+      docOf([paragraph(text("Ship "), commented("it", "c-1"), text(" "), commented("now", "c-2"))]),
+    ).blocks;
+    expect(block).toMatchObject({ markdown: "Ship it now", comments: 2 });
+    expect(block!.mark).toBe(plain!.mark);
+  });
+
+  it("keeps a block's id while others change, and tells by its mark that it changed itself", () => {
+    const doc = docOf([words("one"), words("two"), words("three")]);
+    const before = allBlocks(doc);
+    const after = allBlocks(edited(doc, (fragment) => textAt(fragment, 1).insert(0, "new ")));
+    expect(after.map(({ id }) => id)).toEqual(before.map(({ id }) => id));
+    expect(after.map(({ mark }, at) => mark === before[at]!.mark)).toEqual([true, false, true]);
+  });
+
+  it("keeps ids and marks when the editor gives blocks their blockId", () => {
+    const doc = docOf([words("one"), list([words("two")])]);
+    const named = edited(doc, (fragment) => {
+      const block = fragment.get(0);
+      if (block instanceof Y.XmlElement) block.setAttribute("blockId", "x");
+    });
+    expect(allBlocks(named)).toEqual(allBlocks(doc));
+  });
+
+  it("gives a large doc in pages, and a very long block in full only by its id", () => {
+    const long = "word ".repeat(12_000).trim();
+    const doc = docOf([
+      ...Array.from({ length: 400 }, (_, at) => words(`Paragraph ${at} ${"x".repeat(200)}`)),
+      words(long),
+    ]);
+    const { pages } = readStudioDocBlocks(doc);
+    expect(pages).toBeGreaterThan(3);
+    const shown = Array.from({ length: pages }, (_, at) =>
+      readStudioDocBlocks(doc, { page: at + 1 }),
+    );
+    for (const { blocks } of shown) {
+      const length = blocks.reduce((sum, { markdown }) => sum + markdown.length, 0);
+      expect(length).toBeLessThanOrEqual(docPageLength);
+    }
+    const all = shown.flatMap(({ blocks }) => blocks);
+    expect(all).toHaveLength(401);
+    expect(new Set(all.map(({ id }) => id)).size).toBe(401);
+    const last = all.at(-1)!;
+    expect(last).toMatchObject({ mark: null, fullLength: long.length });
+    const { blocks, missingIds } = readStudioDocBlocks(doc, { ids: [last.id, "gone"] });
+    expect(blocks[0]!.markdown).toBe(long);
+    expect(blocks[0]!.mark).not.toBeNull();
+    expect(missingIds).toEqual(["gone"]);
+    expect(readStudioDocBlocks(doc, { page: 99 }).page).toBe(pages);
+  });
+
+  it("reads a doc nobody has typed in", () => {
+    const empty = { title: "", update: Y.encodeStateAsUpdate(new Y.Doc()) };
+    expect(readStudioDocBlocks(empty)).toMatchObject({ blocks: [], page: 1, pages: 1 });
+  });
+
+  it("stands for a block Markdown would read back differently, such as one nested too deep", () => {
+    let deep: unknown = words("deep");
+    for (let depth = 0; depth < 12; depth += 1) deep = node("blockquote", {}, deep);
+    const [block] = readStudioDocBlocks(docOf([deep])).blocks;
+    expect(block).toMatchObject({ isPart: true, parts: [{ kind: "other" }] });
+    expect(block!.parts[0]!.text).toContain("deep");
+  });
+
+  it("reads random docs back as they are, but for what a line stands for", () => {
+    let others = 0;
+    let all = 0;
+    for (let seed = 0; seed < 400; seed += 1) {
+      const doc = docOf(randomBlocks(new Dice(seed), 1, 8));
+      for (const { parts, isPart } of allBlocks(doc)) {
+        all += 1;
+        if (isPart && parts[0]!.kind === "other") others += 1;
+      }
+    }
+    // Emphasis against an emoji, and text under an empty item: Markdown reads those differently.
+    expect(others / all).toBeLessThan(0.03);
+  });
+
+  it("reads a doc of the largest size quickly", () => {
+    const doc = docOf(randomBlocks(new Dice(1), 3_000, 3_000));
+    const started = performance.now();
+    readStudioDocBlocks(doc);
+    expect(performance.now() - started).toBeLessThan(5_000);
+    expect(markdownOf(docOf([words("x")]))).toEqual(["x"]);
+  });
+});

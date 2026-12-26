@@ -99,6 +99,15 @@ interface ParseContext {
   hasMarkdownFormatting: boolean;
   /** Set for a whole file, `null` for a paste. */
   readonly file: MarkdownFileContext | null;
+  /** Set for what an agent writes about a doc's blocks, which reads as a file does otherwise. */
+  readonly agent: AgentMarkdownContext | null;
+}
+
+interface AgentMarkdownContext {
+  /** The block a line `![…](zeke:id)` stands for. */
+  readonly blockOf: (id: string) => ProseMirrorNode | null;
+  /** The addresses `zeke:…` that stand for no block, or not on a line of their own. */
+  readonly misplaced: Array<string>;
 }
 
 interface MarkdownFileContext {
@@ -127,7 +136,7 @@ export const parseMarkdownToSlice = (text: string, schema: Schema): Slice | null
   const source = text.replace(/\r\n?/g, "\n");
   if (source.trim() === "") return null;
 
-  const ctx: ParseContext = { schema, hasMarkdownFormatting: false, file: null };
+  const ctx: ParseContext = { schema, hasMarkdownFormatting: false, file: null, agent: null };
   const lines = source.split("\n");
   const blocks = parseBlocks(lines, 0, lines.length, 0, ctx);
 
@@ -145,11 +154,41 @@ export const parseMarkdownFile = (
   text: string,
   schema: Schema,
 ): { readonly blocks: ReadonlyArray<ProseMirrorNode>; readonly leftOut: MarkdownLeftOut } => {
+  const { blocks, leftOut } = parseWhole(text, schema, null);
+  return { blocks, leftOut };
+};
+
+const parseWhole = (text: string, schema: Schema, agent: AgentMarkdownContext | null) => {
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   const leftOut: MarkdownLeftOut = { pictures: false, links: false, tables: false };
   const file = { leftOut, references: readReferences(lines) };
-  const ctx: ParseContext = { schema, hasMarkdownFormatting: false, file };
+  const ctx: ParseContext = { schema, hasMarkdownFormatting: false, file, agent };
   return { blocks: parseBlocks(lines, 0, lines.length, 0, ctx), leftOut };
+};
+
+/** Where a line that stands for a block of the doc points: `zeke:` and the block's id. */
+export const docBlockAddress = (id: string): string => `zeke:${id}`;
+
+// The label is only for the reader. It may hold escaped brackets.
+const blockLine = /^[ \t]*!\[(?:[^\\[\]]|\\.)*\]\(zeke:([^\s()]*)\)[ \t]*$/;
+
+/**
+ * What an agent wrote, read as a Markdown file with two additions, both of
+ * which `renderDocBlockMarkdown` writes: a line `![…](zeke:id)` is the very
+ * node `blockOf` answers, and `<strong>`, `<em>` and `<del>` are emphasis.
+ */
+export const parseAgentMarkdown = (
+  text: string,
+  schema: Schema,
+  blockOf: (id: string) => ProseMirrorNode | null,
+): {
+  readonly blocks: ReadonlyArray<ProseMirrorNode>;
+  readonly leftOut: MarkdownLeftOut;
+  /** The addresses that stand for no block, or are not on a line of their own. */
+  readonly misplaced: ReadonlyArray<string>;
+} => {
+  const misplaced: Array<string> = [];
+  return { ...parseWhole(text, schema, { blockOf, misplaced }), misplaced };
 };
 
 // ---------------------------------------------------------------------------
@@ -378,14 +417,19 @@ interface ListMarkerMatch {
   readonly checked: boolean;
 }
 
-const matchListMarker = (line: string, maxIndent = 3): ListMarkerMatch | null => {
+/** `allowsBare`: a sign with nothing after it, not even a space, is an empty item. */
+const matchListMarker = (
+  line: string,
+  maxIndent = 3,
+  allowsBare = false,
+): ListMarkerMatch | null => {
   const { columns, index } = indentInfo(line);
   if (columns > maxIndent || index >= line.length) return null;
 
   const ch = line[index];
   if (ch === "-" || ch === "*" || ch === "+") {
     const after = line[index + 1];
-    if (after !== " " && after !== "\t") return null;
+    if (after !== " " && after !== "\t" && !(allowsBare && after === undefined)) return null;
     // Horizontal rule takes precedence over bullet list markers (`- - -`, `* * *`).
     if (columns <= 3 && isHorizontalRule(line)) return null;
 
@@ -439,11 +483,11 @@ const matchListMarker = (line: string, maxIndent = 3): ListMarkerMatch | null =>
     digitEnd += 1;
   }
   const digitCount = digitEnd - index;
-  if (digitCount === 0 || digitEnd + 1 >= line.length) return null;
+  if (digitCount === 0 || digitEnd + (allowsBare ? 0 : 1) >= line.length) return null;
   const delimiter = line[digitEnd];
   if (delimiter !== "." && delimiter !== ")") return null;
   const after = line[digitEnd + 1];
-  if (after !== " " && after !== "\t") return null;
+  if (after !== " " && after !== "\t" && !(allowsBare && after === undefined)) return null;
 
   const afterMarkerCol = columns + digitCount + 1;
   const spaceWidth = after === "\t" ? 4 - (afterMarkerCol % 4) : 1;
@@ -874,6 +918,16 @@ const parseBlocks = (
       continue;
     }
 
+    if (ctx.agent !== null) {
+      const id = blockLine.exec(line)?.[1];
+      const block = id === undefined ? null : ctx.agent.blockOf(id);
+      if (block !== null) {
+        blocks.push(block);
+        index += 1;
+        continue;
+      }
+    }
+
     // 1. Fenced code block
     const fence = matchFenceOpening(line);
     if (fence !== null) {
@@ -952,7 +1006,7 @@ const parseBlocks = (
       }
 
       // 5. Lists (bullet, ordered, task)
-      const listStart = matchListMarker(line);
+      const listStart = matchListMarker(line, 3, ctx.agent !== null);
       if (listStart !== null) {
         const parsed = parseList(lines, index, end, listStart, depth, ctx);
         if (parsed.node !== null) {
@@ -1020,6 +1074,7 @@ const parseBlocks = (
         break;
       }
       if (startsBlockConstruct(candidate, depth)) break;
+      if (ctx.agent !== null && blockLine.test(candidate)) break;
       if (
         schema.nodes["table"] !== undefined &&
         next >= skipTablesBefore &&
@@ -1153,7 +1208,7 @@ const parseList = (
         }
         const afterBlank = lines[peek]!;
         const afterIndent = indentInfo(afterBlank).columns;
-        const afterMarker = matchListMarker(afterBlank, nestedThreshold - 1);
+        const afterMarker = matchListMarker(afterBlank, nestedThreshold - 1, ctx.agent !== null);
         if (afterMarker !== null && isSameListKind(firstMarker, afterMarker)) {
           nextItemIndex = peek;
           nextItemMarker = afterMarker;
@@ -1175,7 +1230,7 @@ const parseList = (
 
       // Same-level list marker or lazy paragraph continuation?
       if (columns < nestedThreshold) {
-        const sibling = matchListMarker(line, nestedThreshold - 1);
+        const sibling = matchListMarker(line, nestedThreshold - 1, ctx.agent !== null);
         if (sibling !== null && isSameListKind(firstMarker, sibling)) {
           nextItemIndex = scan;
           nextItemMarker = sibling;
@@ -1697,6 +1752,7 @@ type InlineToken =
       readonly labelEnd: number;
     }
   | { readonly kind: "direct-link"; readonly url: string; readonly text: string }
+  | { readonly kind: "tag"; readonly mark: EmphasisMarkKind; readonly opens: boolean }
   | DelimToken;
 
 const specialInlineChars: ReadonlySet<string> = new Set([
@@ -1722,6 +1778,43 @@ const lineBreakTagAt = (source: string, index: number, to: number): number | nul
   lineBreakTag.lastIndex = index;
   const end = lineBreakTag.test(source) ? lineBreakTag.lastIndex : null;
   return end !== null && end <= to ? end : null;
+};
+
+const emphasisTag = /<(\/?)(strong|em|del)>/y;
+const emphasisOfTag: Readonly<Record<string, EmphasisMarkKind>> = {
+  strong: "bold",
+  em: "italic",
+  del: "strike",
+};
+
+/** Reads the emphasis tags of one text from its start to its end; one that nothing closes is text. */
+const emphasisTagReader = (source: string, to: number) => {
+  const open = new Map<string, number>();
+  /** Where each closing tag comes next, kept so that no search runs over the same text twice. */
+  const closings = new Map<string, number>();
+  return (index: number) => {
+    emphasisTag.lastIndex = index;
+    const [tag, slash, name] = emphasisTag.exec(source) ?? [];
+    const mark = name === undefined ? undefined : emphasisOfTag[name];
+    if (tag === undefined || name === undefined || mark === undefined || index + tag.length > to) {
+      return null;
+    }
+    const depth = open.get(name) ?? 0;
+    const opens = slash === "";
+    if (opens) {
+      let closing = closings.get(name) ?? 0;
+      if (closing <= index) {
+        const found = source.indexOf(`</${name}>`, index);
+        closing = found === -1 || found >= to ? Infinity : found;
+        closings.set(name, closing);
+      }
+      if (closing === Infinity) return null;
+    } else if (depth === 0) {
+      return null;
+    }
+    open.set(name, depth + (opens ? 1 : -1));
+    return { end: index + tag.length, token: { kind: "tag", mark, opens } as const };
+  };
 };
 
 const appendPlainToken = (tokens: InlineToken[], text: string): void => {
@@ -1939,6 +2032,7 @@ const parseInlineRange = (
   const { source } = tables;
   const { schema } = ctx;
   const tokens: InlineToken[] = [];
+  const readTag = ctx.agent === null ? null : emphasisTagReader(source, to);
   let index = from;
 
   while (index < to) {
@@ -1988,7 +2082,10 @@ const parseInlineRange = (
 
     if (ch === "!" && index + 1 < to && source[index + 1] === "[") {
       const imgLike = readMarkdownLink(tables, index + 1, to, true);
-      if (imgLike !== undefined && ctx.file !== null) {
+      if (imgLike !== undefined && ctx.agent !== null && imgLike.url.startsWith("zeke:")) {
+        ctx.agent.misplaced.push(imgLike.url);
+        index = imgLike.end;
+      } else if (imgLike !== undefined && ctx.file !== null) {
         ctx.file.leftOut.pictures = true;
         const hasWords = source.slice(index + 2, imgLike.labelEnd).trim() !== "";
         const isLink = allowLinks && isSafeDocLinkUrl(imgLike.url);
@@ -2065,6 +2162,12 @@ const parseInlineRange = (
       if (lineBreak !== null) {
         appendPlainToken(tokens, "\n");
         index = lineBreak;
+        continue;
+      }
+      const tag = readTag?.(index) ?? null;
+      if (tag !== null) {
+        tokens.push(tag.token);
+        index = tag.end;
         continue;
       }
       const autolink = allowLinks ? readAutolink(source, index, to) : undefined;
@@ -2164,6 +2267,13 @@ const parseInlineRange = (
     const token = tokens[i]!;
     if (token.kind === "text") {
       emitTextWithBreaks(out, token.text, activeMarks(), schema);
+      continue;
+    }
+    if (token.kind === "tag") {
+      const step = token.opens ? 1 : -1;
+      if (token.mark === "bold") boldDepth += step;
+      else if (token.mark === "italic") italicDepth += step;
+      else strikeDepth += step;
       continue;
     }
     if (token.kind === "code") {
