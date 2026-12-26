@@ -1,5 +1,5 @@
 import type { StudioProject } from "@zeke/shared";
-import { ArrowLeftIcon, Loader2Icon } from "lucide-react";
+import { Loader2Icon } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { studioThreadTitle } from "../../lib/studioProjects.ts";
 import { studioSettledIn, studioSettledPage } from "../../lib/studioSettled.ts";
@@ -60,14 +60,6 @@ export function StudioSettledDrawer({
       className="mt-3 flex min-h-0 flex-1 flex-col gap-2 short:flex-none"
     >
       <div className="flex flex-col gap-2">
-        <button
-          type="button"
-          onClick={actions.closeSettled}
-          className="flex h-6 items-center gap-1 self-start rounded-sm px-2 text-detail text-muted-foreground hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:outline-ring"
-        >
-          <ArrowLeftIcon aria-hidden="true" className="size-3.5" />
-          Active
-        </button>
         <h3 className="truncate px-2.5 text-sm font-semibold text-sidebar-foreground">
           {project === undefined ? "Settled" : `Settled in ${project.name}`}
         </h3>

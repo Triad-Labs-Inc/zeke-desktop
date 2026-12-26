@@ -1,5 +1,5 @@
 import type { StudioProject } from "@zeke/shared";
-import { CheckIcon, ChevronsUpDownIcon, LayersIcon, PlusIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, LayersIcon, PlusIcon } from "lucide-react";
 import { useAfterMenuClose } from "../../lib/useAfterMenuClose.ts";
 import { cn } from "../../lib/utils.ts";
 import { Badge } from "../ui/badge.tsx";
@@ -48,8 +48,8 @@ export function StudioProjectSwitcher({
             type="button"
             aria-label={`Project: ${label}`}
             className={cn(
-              "flex h-10 w-full min-w-0 shrink-0 items-center gap-2.5 rounded-lg border border-input bg-quiet-button px-2 text-left text-sm text-sidebar-foreground hover:bg-quiet-button-hover",
-              "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
+              "flex h-8 max-w-full min-w-0 shrink-0 items-center gap-2 self-start rounded-lg px-1.5 text-left text-heading text-sidebar-foreground hover:bg-accent",
+              "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
             )}
           />
         }
@@ -65,11 +65,8 @@ export function StudioProjectSwitcher({
             <LayersIcon aria-hidden="true" className="size-3.5 text-muted-foreground" />
           </span>
         )}
-        <span className="min-w-0 flex-1 truncate font-semibold">{label}</span>
-        {selectedProject === undefined && threadCount > 0 ? (
-          <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{threadCount}</span>
-        ) : null}
-        <ChevronsUpDownIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+        <span className="min-w-0 truncate font-semibold tracking-[-0.015em]">{label}</span>
+        <ChevronDownIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
       </DropdownMenuTrigger>
       <DropdownMenuContent aria-label="Projects" align="start" className="w-64 p-1.5">
         <DropdownMenuItem label="All projects" onSelect={() => onSelect(null)}>

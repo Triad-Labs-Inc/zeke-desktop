@@ -38,7 +38,11 @@ function StudioProjectInstructions({
   const changed = draft.trim() !== saved.trim();
 
   return (
-    <section aria-labelledby={`${fieldId}-heading`} className="flex flex-col gap-2">
+    <section
+      aria-labelledby={`${fieldId}-heading`}
+      data-studio-unsaved={changed ? "" : undefined}
+      className="flex flex-col gap-2"
+    >
       <div className="flex flex-col gap-0.5">
         <h3 id={`${fieldId}-heading`} className="text-detail font-semibold text-foreground">
           Instructions

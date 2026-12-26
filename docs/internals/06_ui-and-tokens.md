@@ -27,7 +27,6 @@ Zeke Desktop aims for a calm, plain-language interface:
   drawn to fit a shape (initials, pictures of slides).
 - **Three faces, three jobs:** Geist for everything read or pressed, Manrope (`font-display`) for
   titles of 20px and up, Geist Mono for code, paths and diffs. A count is Geist with `tabular-nums`.
-  The one exception is "Studio" at the top of its sidebar: Geist at 20px, by design.
 - **Contrast is tested, not judged by eye:** `test/contrast.test.ts` reads the stylesheets and holds
   text to 4.5:1 and the edge of an off control to 3:1, tinted rows included, in both themes. Never
   fade muted text with an opacity (`text-muted-foreground/60`); clay words use `text-mention`, since

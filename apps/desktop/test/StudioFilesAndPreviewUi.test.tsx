@@ -227,6 +227,11 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+const allFilesTab = () =>
+  within(screen.getByRole("navigation", { name: "Studio views" })).getByRole("button", {
+    name: /^Files/,
+  });
+
 describe("Studio M1 PR 12 · File cards, split preview, private search & preserved drafts UI", () => {
   it("renders file cards, handles deleted source chats calmly, shows rename ambiguity banner with restore, and shows no version chrome in split preview", async () => {
     const user = userEvent.setup();
@@ -356,7 +361,7 @@ describe("Studio M1 PR 12 · File cards, split preview, private search & preserv
     );
 
     // Switch sidebar to Files view.
-    await user.click(screen.getByRole("button", { name: /^All files/i }));
+    await user.click(allFilesTab());
     await waitFor(() => {
       expect(screen.getByLabelText("File: summary.md")).toBeTruthy();
     });
@@ -548,7 +553,7 @@ describe("Studio M1 PR 12 · File cards, split preview, private search & preserv
     );
 
     // Switch to Files view while chatStream is actively receiving streaming text_delta patches.
-    await user.click(screen.getByRole("button", { name: /^All files/i }));
+    await user.click(allFilesTab());
     act(() => {
       studioStore.getState().actions.applyChangedEvent({
         accountId: scopeA.accountId,
@@ -724,7 +729,7 @@ describe("Studio M1 PR 12 · File cards, split preview, private search & preserv
     expect(screen.getByText("brief.pdf")).toBeTruthy();
 
     // Switch to Files, open preview, then click "Open its thread" -> lands in chat-source.
-    await user.click(screen.getByRole("button", { name: /^All files/i }));
+    await user.click(allFilesTab());
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "Open its thread" })).toBeTruthy();
     });
@@ -1154,7 +1159,7 @@ describe("Studio PR 4 · native names, All files rows, inline artifacts and focu
     const { user } = await mountStudio(
       snapshotWithFiles([deckFile, modelFile, briefFile, reportPdf]),
     );
-    await user.click(screen.getByRole("button", { name: /^All files/i }));
+    await user.click(allFilesTab());
     const list = await screen.findByRole("list", { name: "Private files list" });
 
     const deckRow = within(list).getByRole("article", { name: "File: Q3 Board Deck" });
@@ -1197,7 +1202,7 @@ describe("Studio PR 4 · native names, All files rows, inline artifacts and focu
           data: { saved: true, fileName: "Q3.pdf", warnings: ["1 picture is missing."] },
         }),
       });
-      await user.click(screen.getByRole("button", { name: /^All files/i }));
+      await user.click(allFilesTab());
       await user.click(await screen.findByRole("button", { name: "Actions for Q3" }));
       expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent)).toEqual([
         ...formats,
@@ -1237,7 +1242,7 @@ describe("Studio PR 4 · native names, All files rows, inline artifacts and focu
 
   it("offers open, show and save for a file that is not Zeke's own", async () => {
     const { user } = await mountStudio(snapshotWithFiles([reportPdf]));
-    await user.click(screen.getByRole("button", { name: /^All files/i }));
+    await user.click(allFilesTab());
     await user.click(await screen.findByRole("button", { name: "Actions for q3-report.pdf" }));
     expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent)).toEqual([
       "Open in app",
@@ -1278,7 +1283,7 @@ describe("Studio PR 4 · native names, All files rows, inline artifacts and focu
         ],
       }),
     });
-    await user.click(screen.getByRole("button", { name: /^All files/i }));
+    await user.click(allFilesTab());
 
     await user.click(
       await screen.findByRole("button", { name: "Actions for Enterprise Variance Model" }),
@@ -1322,7 +1327,7 @@ describe("Studio PR 4 · native names, All files rows, inline artifacts and focu
         return { ok: false, error: "storage_error", message: "Not in this test." };
       },
     });
-    await user.click(screen.getByRole("button", { name: /^All files/i }));
+    await user.click(allFilesTab());
     const list = await screen.findByRole("list", { name: "Private files list" });
     expect(within(list).getAllByRole("article")).toHaveLength(3);
 
@@ -1475,6 +1480,12 @@ describe("Studio PR 4 · native names, All files rows, inline artifacts and focu
     await user.click(screen.getByRole("button", { name: "Expand preview" }));
     fireEvent.keyDown(document.body, { key: "j", ...modKey });
     await waitFor(() => expect(aside.hasAttribute("data-preview-expanded")).toBe(false));
+
+    // A new thread is never started behind it.
+    await user.click(screen.getByRole("button", { name: "Expand preview" }));
+    fireEvent.keyDown(document.body, { key: "n", ...modKey });
+    await waitFor(() => expect(mainColumn?.hasAttribute("inert")).toBe(false));
+    expect(studioStore.getState().selectedChatId).toBeNull();
   });
 });
 

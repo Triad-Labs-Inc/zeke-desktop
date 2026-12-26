@@ -368,6 +368,7 @@ function OpenPrForm({
   return (
     <Section title="Open a pull request">
       <form
+        data-studio-unsaved={title !== defaultTitle || body !== "" ? "" : undefined}
         className="space-y-2.5"
         onSubmit={(event) => {
           event.preventDefault();
