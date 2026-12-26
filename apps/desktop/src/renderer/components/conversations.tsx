@@ -588,7 +588,7 @@ export function NewMessageButton({
     setPending(false);
     if (started) {
       setOpen(false);
-      pages.show("channel");
+      pages.showChannel();
     }
   };
 
@@ -930,16 +930,20 @@ export function HideConversationRowButton({
 
 /**
  * Where the focus goes when the × hides its row, which goes with it: the
- * next row, else the one before, else the first button of the list (the
- * sidebar's Members), so the keyboard stays in the list rather than on the
- * page's body.
+ * next row, else the one before, else another section's first button, since
+ * its own section may go too, else the sidebar: never the page's body.
  */
 function rowAfterHiding(button: HTMLElement): HTMLElement | null {
   const row = button.closest("li");
   const neighbor = row?.nextElementSibling ?? row?.previousElementSibling;
+  const section = row?.closest("section");
+  const elsewhere = [...(row?.closest("nav")?.querySelectorAll<HTMLElement>("button") ?? [])].find(
+    (each) => section?.contains(each) !== true,
+  );
   return (
     neighbor?.querySelector<HTMLElement>("button") ??
-    row?.closest("nav")?.querySelector<HTMLElement>("button") ??
+    elsewhere ??
+    row?.closest<HTMLElement>("aside") ??
     null
   );
 }
@@ -970,7 +974,7 @@ export function MessagePersonButton({
           window.zeke.startConversation(entry.accountId, entry.workspace.id, [person.userId]),
         );
         if (opened) {
-          pages.show("channel");
+          pages.showChannel();
         }
       }}
     >

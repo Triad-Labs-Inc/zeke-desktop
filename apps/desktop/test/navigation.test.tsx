@@ -2,8 +2,15 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import type { ChannelsViewEncoded, MessagesViewEncoded, WorkspacesViewEncoded } from "@zeke/shared";
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
+import { TitleBar } from "../src/renderer/components/title-bar.tsx";
+import { useChannels } from "../src/renderer/lib/useChannels.ts";
+import { useDocs } from "../src/renderer/lib/useDocs.ts";
+import { useWorkspacePage } from "../src/renderer/lib/useWorkspacePage.ts";
+import { useWorkspaces } from "../src/renderer/lib/useWorkspaces.ts";
+import { findSelectedEntry } from "../src/renderer/lib/workspaces.ts";
 import {
   adaAccount,
   emptyChannels,
@@ -401,9 +408,12 @@ describe("Back and Forward", () => {
     await pickInSidebar(user, "design");
     await waitFor(() => expect(currentChannel()).toBe("design"));
 
+    // Back only closes it, and is itself again after that.
     await openAccountsSettings(user);
     await user.click(backButton());
     await waitFor(() => expect(screen.queryByRole("main", { name: "Accounts" })).toBeNull());
+    expect(currentChannel()).toBe("design");
+    await user.click(backButton());
     await waitFor(() => expect(currentChannel()).toBe("general"));
 
     await openAccountsSettings(user);
@@ -564,6 +574,46 @@ describe("The title bar's keys", () => {
   });
 });
 
+/** The title bar over docs and Settings, which the last line names. */
+function TitleBarOverDocs() {
+  const workspaces = useWorkspaces();
+  const channels = useChannels();
+  const entry = findSelectedEntry(workspaces.view);
+  const docs = useDocs(entry);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const closeSettings = () => setSettingsOpen(false);
+  const pages = useWorkspacePage(entry, channels, closeSettings);
+  return (
+    <>
+      <TitleBar
+        workspaces={workspaces}
+        channels={channels}
+        unread={undefined}
+        pages={pages}
+        docs={docs}
+        closeSettings={settingsOpen ? closeSettings : null}
+        onSearchWorkspace={pages.openSearch}
+      />
+      <button
+        type="button"
+        onClick={() => {
+          pages.go("docs");
+          docs.open("the board");
+        }}
+      >
+        Open the board
+      </button>
+      <button type="button" onClick={() => docs.openFromBoard("the plan")}>
+        Open its card
+      </button>
+      <button type="button" onClick={() => setSettingsOpen(true)}>
+        Open Settings
+      </button>
+      <p data-testid="shown">{`${settingsOpen ? "Settings over " : ""}${docs.openDocId}`}</p>
+    </>
+  );
+}
+
 describe("The rail's places", () => {
   it("DMs lists the direct messages alone, and shows a conversation once one is picked", async () => {
     renderEngine();
@@ -619,7 +669,7 @@ describe("The rail's places", () => {
     expect((await openRecents(user)).textContent).not.toContain("Members");
   });
 
-  it("Back from Members closes Settings", async () => {
+  it("Back only closes Settings while it is open, and steps back after that", async () => {
     renderEngine();
     const user = userEvent.setup();
     await waitFor(() => expect(currentChannel()).toBe("general"));
@@ -627,8 +677,37 @@ describe("The rail's places", () => {
     expect(await screen.findByRole("main", { name: "Inbox" })).toBeTruthy();
     await openMembers(user);
     await user.click(backButton());
-    await waitFor(() => expect(currentChannel()).toBe("general"));
+    expect(await screen.findByRole("main", { name: "Inbox" })).toBeTruthy();
     expect(screen.queryByRole("main", { name: "Members" })).toBeNull();
+    await user.click(backButton());
+    await waitFor(() => expect(currentChannel()).toBe("general"));
+
+    // At the first stop too, where Back has nowhere else to go.
+    await openMembers(user);
+    await user.keyboard("{Control>}[[{/Control}");
+    await waitFor(() => expect(screen.queryByRole("main", { name: "Members" })).toBeNull());
+    expect(currentChannel()).toBe("general");
+    expect(isOff(backButton())).toBe(true);
+  });
+
+  it("Back under Settings leaves the doc opened from a whiteboard's card as it is", async () => {
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesOn(engineId),
+      channels: engineChannels,
+      selectsListedChannels: true,
+    });
+    render(<TitleBarOverDocs />);
+    const user = userEvent.setup();
+    await screen.findByRole("button", { name: "Search Analytical Engine" });
+    await user.click(screen.getByRole("button", { name: "Open the board" }));
+    await user.click(screen.getByRole("button", { name: "Open its card" }));
+    await user.click(screen.getByRole("button", { name: "Open Settings" }));
+    expect(screen.getByTestId("shown").textContent).toBe("Settings over the plan");
+    await user.click(backButton());
+    expect(screen.getByTestId("shown").textContent).toBe("the plan");
+    await user.click(backButton());
+    expect(screen.getByTestId("shown").textContent).toBe("the board");
   });
 });
 

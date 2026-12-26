@@ -23,7 +23,7 @@ export function useNotificationTarget(
   const doneFor = useRef<number | undefined>(undefined);
   const { act } = messages;
   const showChannel = useEffectEvent((targetChannelId: string | undefined) =>
-    pages.show("channel", targetChannelId),
+    pages.showChannel(targetChannelId),
   );
   const id = reveal?.id;
   const namesMessage = reveal !== undefined && reveal.messageId !== null;

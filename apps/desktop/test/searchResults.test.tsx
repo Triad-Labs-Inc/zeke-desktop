@@ -18,6 +18,7 @@ import {
   emptyView,
   emptyWorkspaces,
   installDialogShims,
+  openMembers,
   stubZeke,
 } from "./fakeZeke.tsx";
 import type { FakeSearchOptions } from "./fakeSearch.ts";
@@ -971,6 +972,22 @@ describe("Leaving the results", () => {
     await user.click(screen.getByRole("button", { name: /^design/ }));
     await screen.findByRole("heading", { level: 1, name: "design" });
     expect(screen.queryByRole("main", { name: "Search results" })).toBeNull();
+  });
+
+  it("stay as they are under Settings, which Back only closes", async () => {
+    renderEngine({
+      searchAnswer: (options) =>
+        loaded(options, [messageHit("m-1", "Mockups for the deploy", place(design))]),
+    });
+    const user = userEvent.setup();
+    const results = await openResults(user, "deploy");
+    await openMembers(user);
+    const back = screen.getByRole("button", { name: "Go back" });
+    await user.click(back);
+    expect(screen.queryByRole("main", { name: "Members" })).toBeNull();
+    expect(screen.getByRole("main", { name: "Search results" })).toBe(results);
+    await user.click(back);
+    await screen.findByRole("heading", { level: 1, name: "general" });
   });
 
   it("closes with Escape from anywhere on the page, the focus landing on the channel", async () => {

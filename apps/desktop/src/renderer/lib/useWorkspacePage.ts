@@ -1,6 +1,6 @@
 import type { ChannelsViewEncoded } from "@zeke/shared";
 import { canInvitePeople } from "@zeke/shared/workspacePermissions";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { SavedItemTarget } from "../../savedItemsIpc.ts";
 import type { SearchResultTarget } from "../../searchIpc.ts";
 import { isConversation } from "./conversations.ts";
@@ -105,12 +105,12 @@ export interface WorkspacePageController {
    * the place and `channelId` (when known) is a conversation, else Home.
    * For sidebar clicks, use `openChannel` instead.
    */
-  readonly show: (page: "channel", channelId?: string) => void;
+  readonly showChannel: (channelId?: string) => void;
   /** Goes to a place of the rail, keeping the selected channel. */
   readonly go: (place: Place) => void;
   /** Goes to a recorded place and channel, as a new stop in the history. */
   readonly open: (location: Location) => void;
-  /** Selects a channel and shows its page, by the same rule as `show`. */
+  /** Selects a channel and shows its page, by the same rule as `showChannel`. */
   readonly openChannel: (channelId: string) => void;
   readonly canGoBack: boolean;
   readonly canGoForward: boolean;
@@ -266,7 +266,7 @@ const withNavigation = (state: PagesState, key: string, navigation: Navigation):
  * resumes a previously visited workspace at its last place with its history
  * (including Forward) kept.
  *
- * Every move (`show`, `go`, `open`, `openChannel`, `goBack`, `goForward`)
+ * Every move (`showChannel`, `go`, `open`, `openChannel`, `goBack`, `goForward`)
  * calls `onNavigate` first, which closes Settings, since it covers the
  * workspace's pages, and brings Home back to Chats.
  *
@@ -378,7 +378,8 @@ export function useWorkspacePage(
       stopSearchJump();
     }
   };
-  useEffect(() => {
+  // Before any component's effect, which may move in the workspace just shown.
+  useLayoutEffect(() => {
     shownKey.current = key;
     pickOpens.current += 1;
     if (searchJumpOut.current) {
@@ -474,7 +475,9 @@ export function useWorkspacePage(
       navigation === undefined ||
       key === null ||
       accountId === undefined ||
-      workspaceId === undefined
+      workspaceId === undefined ||
+      // Asked for by an answer that came after the person left this workspace.
+      key !== shownKey.current
     ) {
       return;
     }
@@ -513,7 +516,7 @@ export function useWorkspacePage(
 
   const go = (next: Place) =>
     move((current) => ({ navigation: goTo(current, next, screen), select: null }));
-  const show = (_page: "channel", channelId?: string) => go(placeForChannel(channelId));
+  const showChannel = (channelId?: string) => go(placeForChannel(channelId));
   const open = (target: Location) => move((current) => openLocation(current, target, screen));
   const openChannel = (channelId: string) => open({ place: placeForChannel(channelId), channelId });
   const searching = key !== null && state.search !== null;
@@ -654,9 +657,9 @@ export function useWorkspacePage(
     }
   };
   // Read when a conversation started: the moves of the render it answers in.
-  const latestShow = useRef(show);
+  const latestShowChannel = useRef(showChannel);
   useEffect(() => {
-    latestShow.current = show;
+    latestShowChannel.current = showChannel;
   });
   const startSearchConversation = (userId: string) => {
     if (!searching || accountId === undefined || workspaceId === undefined) {
@@ -670,7 +673,7 @@ export function useWorkspacePage(
       (opened) => {
         const channelId = opened.workspace?.selectedChannelId ?? null;
         if (channelId !== null) {
-          latestShow.current("channel", channelId);
+          latestShowChannel.current(channelId);
         }
       },
     );
@@ -697,7 +700,7 @@ export function useWorkspacePage(
     place,
     location,
     page,
-    show,
+    showChannel,
     go,
     open,
     openChannel,

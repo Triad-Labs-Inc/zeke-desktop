@@ -93,7 +93,8 @@ function recentName(
  * Forward through the workspace's history, Recents (the places visited
  * lately in the workspace), and in its middle Search, which opens the
  * quick switcher (⌘T or ⌘K, `QuickSwitcherModal`): the way in to search.
- * Each of them is a move of `useWorkspacePage`, which closes Settings.
+ * Each of them is a move of `useWorkspacePage`, which closes Settings. Back
+ * while Settings is open only closes it: what it covers stays as it was.
  *
  * `onSearchWorkspace` searches messages and files across the workspace,
  * from the switcher (⌘Enter, "Search all messages & files", a recent
@@ -105,6 +106,7 @@ export function TitleBar({
   unread,
   pages,
   docs,
+  closeSettings,
   onSearchWorkspace,
 }: {
   workspaces: WorkspacesController;
@@ -113,6 +115,8 @@ export function TitleBar({
   pages: WorkspacePageController;
   /** The workspace's docs, for ⌘T's Docs and Recent docs. */
   docs: DocsController;
+  /** Closes Settings; `null` while it is closed. */
+  closeSettings: (() => void) | null;
   onSearchWorkspace: (query: string) => void;
 }) {
   const selected = findSelectedEntry(workspaces.view);
@@ -122,7 +126,7 @@ export function TitleBar({
       {selected === undefined ? (
         <>
           <div className="flex items-center gap-1">
-            <HistoryButtons pages={pages} />
+            <HistoryButtons pages={pages} backHere={closeSettings} />
           </div>
           <div />
           <div />
@@ -136,6 +140,7 @@ export function TitleBar({
           unread={unread}
           pages={pages}
           docs={docs}
+          closeSettings={closeSettings}
           onSearchWorkspace={onSearchWorkspace}
         />
       )}
@@ -150,6 +155,7 @@ function WorkspaceTitleBar({
   unread,
   pages,
   docs,
+  closeSettings,
   onSearchWorkspace,
 }: {
   selected: AccountWorkspace;
@@ -157,6 +163,7 @@ function WorkspaceTitleBar({
   unread: UnreadViewEncoded | undefined;
   pages: WorkspacePageController;
   docs: DocsController;
+  closeSettings: (() => void) | null;
   onSearchWorkspace: (query: string) => void;
 }) {
   const { accountId } = selected;
@@ -210,7 +217,7 @@ function WorkspaceTitleBar({
   const backToBoard = pages.page === "docs" ? docs.backToBoard : null;
   // Studio is one stop too, and its threads are walked first.
   const inStudio = useStudioTrail();
-  const backHere = backToBoard ?? inStudio.back;
+  const backHere = closeSettings ?? backToBoard ?? inStudio.back;
   useShortcut(backKeys, backHere ?? pages.goBack, { when: noModalDialog });
   useShortcut(forwardKeys, inStudio.forward ?? pages.goForward, { when: noModalDialog });
 
@@ -335,8 +342,9 @@ function HistoryButtons({
 }: {
   pages: WorkspacePageController;
   /**
-   * Goes back inside the page on screen, before the history's own stops: to the
-   * whiteboard the open doc was opened from, or to Studio's thread before.
+   * Goes back before the history's own stops: out of Settings, or inside the
+   * page on screen, to the whiteboard the open doc was opened from or to
+   * Studio's thread before.
    */
   backHere?: (() => void) | null;
   /** The same way forward again. */

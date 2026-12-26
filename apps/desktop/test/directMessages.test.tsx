@@ -215,6 +215,29 @@ describe("The sidebar's direct messages", () => {
     ).toEqual(["#general", "#design"]);
   });
 
+  it("keeps the focus in the list when hiding the only favorite takes its section too", async () => {
+    const favorite = { ...withGrace, isFavorite: true };
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs(),
+      channels: channelsView(general, { channels: [general, design, notes, favorite] }),
+      answerChannels: {
+        hideConversation: channelsView(general, { channels: [general, design, notes] }),
+      },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const favorites = await within(await findSidebar()).findByRole("region", { name: "Favorites" });
+    await user.click(
+      within(favorites).getByRole("button", { name: "Hide conversation with Grace Hopper" }),
+    );
+    await waitFor(() =>
+      expect(within(sidebar()).queryByRole("region", { name: "Favorites" })).toBeNull(),
+    );
+    const pages = within(sidebar()).getByRole("navigation", { name: "Workspace pages" });
+    expect(document.activeElement).toBe(within(pages).getByRole("button", { name: "Channels" }));
+  });
+
   it("shows a conversation when it is picked", async () => {
     const zeke = stubZeke({
       view: oneAccount,
@@ -458,6 +481,43 @@ describe("Message beside a person", () => {
     await user.click(await within(page).findByRole("button", { name: "Message Grace Hopper" }));
     expect(await screen.findByRole("heading", { level: 1, name: "Grace Hopper" })).toBeTruthy();
     expect(dms.getAttribute("aria-current")).toBe("page");
+  });
+
+  it("does not leave the workspace switched to before the chat started", async () => {
+    const candidates = loadedCandidates([grace]);
+    const mill = { id: "w-mill", name: "The Mill", role: "member" } as const;
+    const both: WorkspacesViewEncoded = {
+      ...workspacesAs(),
+      accounts: workspacesAs().accounts.map((account) => ({
+        ...account,
+        workspaces: [...account.workspaces, mill],
+      })),
+    };
+    stubZeke({
+      view: oneAccount,
+      workspaces: both,
+      channels: channelsView(general, { candidates }),
+      members: membersView,
+      answerWorkspaces: {
+        selectWorkspace: {
+          ...both,
+          selected: { accountId: adaAccount.id, workspaceId: mill.id },
+        },
+      },
+    });
+    const started = Promise.withResolvers<ChannelsViewEncoded>();
+    vi.spyOn(window.zeke, "startConversation").mockReturnValue(started.promise);
+    const user = userEvent.setup();
+    render(<App />);
+    const page = await openMembers(user);
+    await user.click(await within(page).findByRole("button", { name: "Message Grace Hopper" }));
+    await user.click(screen.getByRole("button", { name: /^Switch workspace:/ }));
+    await user.click(await screen.findByRole("option", { name: /^The Mill/ }));
+    await screen.findByRole("button", { name: "Back to The Mill" });
+
+    await act(async () => started.resolve(channelsView(withGrace, { candidates })));
+    expect(screen.getByRole("main", { name: "Members" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Back to The Mill" })).toBeTruthy();
   });
 
   it("stays on the Members page, which says why, when a chat could not start", async () => {
