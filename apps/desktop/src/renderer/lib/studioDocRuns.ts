@@ -146,7 +146,11 @@ const during = async (
 
 const notUndone = "That did not work, and nothing in the doc changed. Try again.";
 
-/** Takes back what a run changed. What the person typed last is saved first, so it counts as theirs. */
+/**
+ * Takes back what a run changed. What the person typed last is saved first, so
+ * it counts as theirs. What they type while Main works on it is safe without:
+ * here and in Main, merging puts back words typed in a block that went.
+ */
 export const undoStudioDocRun = (scope: StudioScope, fileId: string, runId: string) =>
   during(
     scope,

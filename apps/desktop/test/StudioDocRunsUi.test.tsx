@@ -252,6 +252,18 @@ describe("Show changes", () => {
   });
 });
 
+/**
+ * After an Undo that "of mine" was typed into: the added part is gone but for
+ * those words. In the rewritten one they stand beside the wording that is back,
+ * on the side Yjs gives two that wrote in one place.
+ */
+const expectTypedKept = (blocks: ReadonlyArray<string>) => {
+  const [goal, added, rewritten = "", ...rest] = blocks.map((block) => block.trim());
+  expect([goal, added, ...rest]).toEqual(["Goal", "of mine", "Quotes", "Week two"]);
+  expect(rewritten.replace("of mine", "").trim()).toBe("Week one");
+  expect(rewritten).toContain("of mine");
+};
+
 describe("Undo", () => {
   it("counts what was typed just before as the person's, and shows its old wording", async () => {
     const opened = await open();
@@ -333,6 +345,68 @@ describe("Undo", () => {
       await act(async () => late.resolve());
       await within(bar()).findByText("Put back 2 paragraphs.");
       expect(within(bar()).queryByRole("button", { name: "Undo" })).toBeNull();
+    },
+  );
+
+  it.each([
+    ["the window hears of the Undo first", ({ hearing }: Opened) => hearing(() => undefined)],
+    [
+      "they are saved first",
+      ({ doc }: Opened) =>
+        waitFor(
+          () => {
+            if (!doc.markdown().join().includes("of mine")) throw new Error("Not saved yet.");
+          },
+          { timeout: 3000 },
+        ),
+    ],
+  ])(
+    "keeps words typed while it is under way in what it takes out or rewrites, when %s",
+    async (_, comesFirst) => {
+      const opened = await open();
+      const { body, doc, hearing, user } = opened;
+      const agent = doc.agent("run-1");
+      await hearing(() =>
+        agent.change((idOf) => [
+          { op: "replace_blocks", blocks: [idOf("Week one")], markdown: "Launch week" },
+          { op: "insert_blocks", after: idOf("Goal"), markdown: "A new part" },
+        ]),
+      );
+      act(() => agent.finish());
+      await screen.findByRole("button", { name: "Undo" });
+
+      // Main has undone the run, on the doc as it was saved, and its answer is on the way.
+      const undo = doc.handlers.undoStudioDocRun!;
+      const [done, answered] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+      Object.assign(doc.handlers, {
+        undoStudioDocRun: async (request: Parameters<typeof undo>[0]) => {
+          const answer = await undo(request);
+          done.resolve();
+          await answered.promise;
+          return answer;
+        },
+      });
+      await user.click(button("Undo"));
+      await act(() => done.promise);
+      expect(doc.markdown()).toEqual(["Goal", "Week one", "Quotes", "Week two"]);
+      for (const words of ["A new part", "Launch week"]) {
+        const line = [...body.querySelectorAll("p")].find((p) => p.textContent === words)!;
+        await user.click(line);
+        act(() => {
+          document.getSelection()!.collapse(line.firstChild, words.length);
+          document.dispatchEvent(new Event("selectionchange"));
+        });
+        await user.keyboard(" of mine");
+        expect(line.textContent).toBe(`${words} of mine`);
+      }
+      await comesFirst(opened);
+      await act(async () => answered.resolve());
+      await hearing(() => undefined);
+
+      await waitFor(() => expectTypedKept(doc.markdown()), { timeout: 3000 });
+      await waitFor(() =>
+        expectTypedKept([...body.querySelectorAll("p")].map((p) => p.textContent)),
+      );
     },
   );
 
