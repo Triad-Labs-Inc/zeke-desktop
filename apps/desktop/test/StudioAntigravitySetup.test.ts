@@ -5,7 +5,7 @@ import {
   type RunnerProviderCapability,
 } from "@zeke/shared";
 import { Effect, Fiber } from "effect";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, assert, describe, it, vi } from "vitest";
@@ -21,6 +21,8 @@ import { agyExecOk, writeExecutableNodeScript } from "./studioAntigravityTestHel
 import {
   makeDirectRuntimeHarness,
   makeScriptedRunnerFactory,
+  passTimeOnce,
+  timersToPass,
   waitFor,
   waitForEffect,
   withReadySupervisor,
@@ -199,10 +201,15 @@ describe("a Google sign-in nobody finishes", () => {
   it("says it timed out because its time is over, whatever the clock says", async () => {
     const now = Date.now();
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    vi.useFakeTimers(timersToPass);
     try {
-      const result = await signIn(fakeAgy(""), { timeout: 300 });
-      assert.strictEqual(result.message, "Google sign-in timed out. Try again.");
+      const asked = path.join(makeDir(), "asked");
+      const agy = fakeAgy(`require("node:fs").writeFileSync(${JSON.stringify(asked)}, "");`);
+      const pending = signIn(agy, { timeout: 300_000 });
+      await passTimeOnce(() => existsSync(asked), 300_000);
+      assert.strictEqual((await pending).message, "Google sign-in timed out. Try again.");
     } finally {
+      vi.useRealTimers();
       clock.mockRestore();
     }
   });
