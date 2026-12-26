@@ -106,6 +106,7 @@ export const StudioIpcChannel = {
   exportStudioDocument: "studio:export-document",
   saveStudioDocumentExport: "studio:save-document-export",
   importStudioSpreadsheetCopy: "studio:import-spreadsheet-copy",
+  editStudioMarkdownFile: "studio:edit-markdown-file",
   importStudioSlidesImage: "studio:import-slides-image",
   importStudioDocImage: "studio:import-doc-image",
   readStudioDocImage: "studio:read-doc-image",
@@ -202,6 +203,7 @@ export const studioChannels = [
   StudioIpcChannel.exportStudioDocument,
   StudioIpcChannel.saveStudioDocumentExport,
   StudioIpcChannel.importStudioSpreadsheetCopy,
+  StudioIpcChannel.editStudioMarkdownFile,
   StudioIpcChannel.importStudioSlidesImage,
   StudioIpcChannel.importStudioDocImage,
   StudioIpcChannel.readStudioDocImage,
@@ -1302,6 +1304,26 @@ export interface StudioImportSpreadsheetCopyResult {
   readonly warnings: ReadonlyArray<string>;
 }
 
+/** Edit on a Markdown file: the Zeke doc with the same words, which the person then types in. */
+export interface StudioEditMarkdownFileRequest extends StudioExpectedScopeGuard {
+  readonly fileId: string;
+  /** The SHA-256 of the content the person was shown: what the agent wrote since is refused. */
+  readonly contentSha256: string;
+  /** The thread the file is open beside, whose agent works on the doc from then on. */
+  readonly chatId?: string;
+}
+
+export interface StudioEditMarkdownFileResult {
+  readonly file: StudioLibraryFile;
+  /**
+   * `made` a doc, `opened` the one already made from this very content, or
+   * `made-again`: the file changed since the doc that was made of it, which stays.
+   */
+  readonly outcome: "made" | "opened" | "made-again";
+  /** What of the file is not in the doc, a sentence each. */
+  readonly notes: ReadonlyArray<string>;
+}
+
 export interface StudioCreateDocumentIpcRequest
   extends StudioExpectedScopeGuard, StudioDocumentCreateRequest {}
 
@@ -1516,6 +1538,9 @@ export interface StudioZekeApi {
   readonly importStudioSpreadsheetCopy: (
     request: StudioImportSpreadsheetCopyRequest,
   ) => Promise<StudioAnswer<StudioImportSpreadsheetCopyResult>>;
+  readonly editStudioMarkdownFile: (
+    request: StudioEditMarkdownFileRequest,
+  ) => Promise<StudioAnswer<StudioEditMarkdownFileResult>>;
   readonly saveStudioDocumentExportToDownloads: (
     request: StudioSaveDocumentExportIpcRequest,
   ) => Promise<StudioDocumentIpcAnswer<StudioSavedExport>>;

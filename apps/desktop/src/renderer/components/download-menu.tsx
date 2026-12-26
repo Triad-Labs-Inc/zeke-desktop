@@ -58,8 +58,15 @@ export function DownloadItems<Kind extends StudioDocumentKind>({
 /** A Download button that opens the same choices, where there is no menu to put them in. */
 export function DownloadButton<Kind extends StudioDocumentKind>({
   variant = "ghost",
+  size = "sm",
+  foldsWords = false,
   ...props
-}: DownloadProps<Kind> & { readonly variant?: "ghost" | "outline" }) {
+}: DownloadProps<Kind> & {
+  readonly variant?: "ghost" | "outline";
+  readonly size?: "sm" | "default";
+  /** In a narrow file header it shows its icon alone. */
+  readonly foldsWords?: boolean;
+}) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -67,14 +74,15 @@ export function DownloadButton<Kind extends StudioDocumentKind>({
           <Button
             type="button"
             variant={variant}
-            size="sm"
+            size={size}
             disabled={props.disabled === true}
+            aria-label="Download"
             className="gap-1"
           />
         }
       >
         <DownloadIcon aria-hidden="true" />
-        Download
+        <span className={foldsWords ? "@max-[34rem]/file-header:hidden" : undefined}>Download</span>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-60 text-left">
         <DownloadItems {...props} />

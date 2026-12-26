@@ -32,6 +32,8 @@ import type {
   StudioSlidesImageImport,
   StudioImportDocImageRequest,
   StudioDocImageImport,
+  StudioEditMarkdownFileRequest,
+  StudioEditMarkdownFileResult,
   StudioImportSpreadsheetCopyRequest,
   StudioImportSpreadsheetCopyResult,
   StudioLibraryFilePreviewPayload,
@@ -60,6 +62,7 @@ import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.t
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
 import { makeStudioDocumentOps, type StudioDocumentHandlerRegistry } from "./studioDocumentOps.ts";
 import { writeExportedBytesToPath } from "./studioContainedFile.ts";
+import { makeEditMarkdownFile } from "./studioEditMarkdown.ts";
 import { makeStudioExportDownloads } from "./studioExportDownloads.ts";
 import { makeStudioBoardAsks } from "./studioBoardAsks.ts";
 import { makeStudioBoardHandler } from "./studioBoardHandler.ts";
@@ -208,6 +211,9 @@ export interface StudioFileOperationsService {
   readonly saveDocumentExport: (
     request: StudioSaveDocumentExportIpcRequest,
   ) => Effect.Effect<StudioAnswer<StudioSaveLibraryFileCopyResult>>;
+  readonly editMarkdownFile: (
+    request: StudioEditMarkdownFileRequest,
+  ) => Effect.Effect<StudioAnswer<StudioEditMarkdownFileResult>>;
   readonly importSpreadsheetCopy: (
     request: StudioImportSpreadsheetCopyRequest,
   ) => Effect.Effect<StudioAnswer<StudioImportSpreadsheetCopyResult>>;
@@ -1115,6 +1121,14 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
           ),
         );
       }),
+
+    editMarkdownFile: makeEditMarkdownFile({
+      store,
+      docOps,
+      readLibraryFilePreview: (request) => publicApi.readLibraryFilePreview(request),
+      withActiveScope,
+      recordScopeError,
+    }),
 
     importSpreadsheetCopy: (
       request: StudioImportSpreadsheetCopyRequest,

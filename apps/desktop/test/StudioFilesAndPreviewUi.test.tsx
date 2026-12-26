@@ -733,7 +733,7 @@ describe("Studio M1 PR 12 · File cards, split preview, private search & preserv
     await waitFor(() => {
       expect(studioStore.getState().selectedChatId).toBe("chat-source");
       expect(studioStore.getState().activeView).toBe("chats");
-      expect(screen.getByText("Keep My Draft")).toBeTruthy();
+      expect(screen.getByRole("heading", { level: 1, name: "Keep My Draft" })).toBeTruthy();
     });
 
     // Return to chat-draft -> BOTH draft text AND pending attachment survived intact!

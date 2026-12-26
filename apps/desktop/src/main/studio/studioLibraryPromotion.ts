@@ -310,6 +310,8 @@ export interface PromoteFileVersionArgs {
   readonly mimeType: string;
   readonly sourceChatId: string | null;
   readonly sourceChatTitle?: string | null;
+  /** The project of a new file, in place of its thread's; a file that exists stays where it is. */
+  readonly projectId?: string | null;
   readonly originalPathOverride?: string | null;
   readonly writeLibraryOriginal?: boolean;
   readonly runId?: string | null;
@@ -797,14 +799,14 @@ export const promoteFileVersionToLibrary = (
           ...(args.sourceChatTitle !== undefined && existingFile === undefined
             ? { sourceChatTitle: args.sourceChatTitle }
             : {}),
+          ...(args.projectId !== undefined && existingFile === undefined
+            ? { projectId: args.projectId }
+            : {}),
           origin: existingFile === undefined ? args.origin : existingFile.origin,
           relativePath: existingFile === undefined ? args.relativePath : existingFile.relativePath,
           storagePath: storageRelPath,
           originalPath: originalRelPath,
-          displayName:
-            existingFile === undefined
-              ? safeName
-              : (args.nextDisplayName ?? existingFile.displayName),
+          displayName: args.nextDisplayName ?? existingFile?.displayName ?? safeName,
           mimeType: existingFile === undefined ? args.mimeType : existingFile.mimeType,
           sizeBytes: staged.sizeBytes,
           ...(args.rejectDeleted === true ? { rejectDeleted: true } : {}),

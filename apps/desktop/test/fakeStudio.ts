@@ -615,6 +615,13 @@ export function fakeStudioApi(options: FakeStudioOptions) {
       record("showStudioDocumentExport", request);
       return Promise.resolve({ ok: true, data: { shown: true } });
     },
+    editStudioMarkdownFile: (request) => {
+      record("editStudioMarkdownFile", request);
+      if (options.studioHandlers?.editStudioMarkdownFile !== undefined) {
+        return options.studioHandlers.editStudioMarkdownFile(request);
+      }
+      return Promise.resolve({ ok: false, error: "not_found", message: "Edit not mocked." });
+    },
     importStudioSpreadsheetCopy: (request) => {
       record("importStudioSpreadsheetCopy", request);
       if (options.studioHandlers?.importStudioSpreadsheetCopy !== undefined) {

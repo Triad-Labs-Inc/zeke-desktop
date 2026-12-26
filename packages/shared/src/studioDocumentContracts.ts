@@ -670,6 +670,14 @@ const documentPatchOpVariantsJsonSchema: ReadonlyArray<Readonly<Record<string, u
   },
 ];
 
+/**
+ * What an agent writes as a Zeke doc, and what as a Markdown file. It is told twice: a new
+ * session's instructions make it look for the tool, and the tool's own description is all that
+ * a thread from before this rule hears of it.
+ */
+export const studioDocWritingRule =
+  "Writing for people, such as a report, plan, notes, brief, summary or proposal, is a Zeke doc. What belongs to code (README, CHANGELOG, AGENTS.md, docs in a repository), and what the person asks for as .md or names with a path, is a Markdown file. Never make both.";
+
 const guidePointer =
   " Call studio_document_guide(kind) first for the exact body (slides: deck schemaVersion 2; Version 1 text (text plus bullets) is accepted and migrated to version 2), ops, limits and working JSON examples, so you need not guess or probe.";
 
@@ -700,14 +708,18 @@ export const studioDocumentToolSchemas: ReadonlyArray<StudioDocumentToolSchema> 
     name: studioDocumentToolNames.create,
     operation: "create",
     description:
-      "Create a new scoped Studio document (slides, sheets, doc or whiteboard) in the workspace library. Supply initialBody ({ deck } for slides, { workbook } for sheets, { markdown } for a doc or { boardOps: [...] } for a whiteboard) or, for slides and sheets, optional initialDocument. Returns version metadata, plus layout overflow or formula-error diagnostics, or the new ids of a doc's blocks or a whiteboard's items." +
+      "Create a new scoped Studio document (slides, sheets, doc or whiteboard) in the workspace library. A report, plan or notes for people is a doc: see kind. Supply initialBody ({ deck } for slides, { workbook } for sheets, { markdown } for a doc or { boardOps: [...] } for a whiteboard) or, for slides and sheets, optional initialDocument. Returns version metadata, plus layout overflow or formula-error diagnostics, or the new ids of a doc's blocks or a whiteboard's items." +
       guidePointer,
     inputSchema: {
       type: "object",
       required: ["kind", "title"],
       additionalProperties: false,
       properties: {
-        kind: { type: "string", enum: [...studioDocumentKinds] },
+        kind: {
+          type: "string",
+          enum: [...studioDocumentKinds],
+          description: `${studioDocWritingRule} This replaces Zeke's earlier instruction to write Markdown files. What the person or the project's instructions ask for still comes first.`,
+        },
         title: { type: "string", minLength: 1, maxLength: studioMaxDocumentTitleLength },
         relativePath: { type: "string", minLength: 1, maxLength: 512 },
         initialDocument: initialDocumentEnvelopeJsonSchema,

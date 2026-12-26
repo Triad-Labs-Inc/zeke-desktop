@@ -81,13 +81,21 @@
   an agent's export tool offers `json` and `svg`. A doc's writers
   ([docFile.ts](../../apps/desktop/src/main/docFiles/docFile.ts)) are the same in Studio and in
   Spaces, never write its comments, and say which pictures they had to leave out.
-- **A Markdown file is shown as a doc but never becomes one:** the preview pane and Publish to a Space
-  both make a doc from the same bytes
+- **A Markdown file is shown as a doc and never written from one:** the preview pane, Edit and Publish
+  to a Space all make a doc from the same bytes
   ([markdownDoc.ts](../../packages/doc-format/src/markdownDoc.ts)), so what a person reads is what
-  arrives. Publishing names the content that was shown by its hash, and Main refuses any other,
+  they get. Both actions name the content that was shown by its hash, and Main refuses any other,
   since the agent may save at any moment. It goes one way. A doc cannot hold all of Markdown (deep
-  headings, pictures, links to local files), so writing one back would lose words nobody deleted,
-  and the agent keeps working on its own copy in the chat folder.
+  headings, pictures, links to local files), so writing one back would lose words nobody deleted.
+- **The id of a doc made by Edit comes from the file and its content**
+  ([studioEditMarkdown.ts](../../apps/desktop/src/main/studio/studioEditMarkdown.ts)): it is what ties
+  the two together, so nothing else may make that id.
+- **Which doc a thread works on in place of a file is kept in `edited_files`, never only in what its
+  agent was told once:** a new session or another agent knows nothing of that.
+- **What an agent writes for people is a doc; what belongs to code is a file:** that rule
+  (`studioDocWritingRule` in
+  [studioDocumentContracts.ts](../../packages/shared/src/studioDocumentContracts.ts)) has to say the
+  same in the instructions and in the tools' descriptions, as a resumed session hears only the latter.
 - **A private doc's saves are merged, not locked:** an editor's save (`merge_body`) says what it
   holds as Yjs state, and `changeDoc`
   ([studioDocumentOps.ts](../../apps/desktop/src/main/studio/studioDocumentOps.ts)) merges it into

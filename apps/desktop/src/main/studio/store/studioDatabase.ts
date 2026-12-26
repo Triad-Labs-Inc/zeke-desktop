@@ -69,6 +69,7 @@ import {
   makeBoardRunOps,
 } from "./studioBoardRunOps.ts";
 import { makeCopiedFromOps, type RecordCopiedFromInput } from "./studioCopiedFromOps.ts";
+import { makeEditedFileOps } from "./studioEditedFileOps.ts";
 import { makePublishOps, type RecordPublishedCopyInput } from "./studioPublishOps.ts";
 import { makeReconcileOps, type StartupReconciliationReport } from "./studioReconcile.ts";
 import { makeReportOps } from "./studioReportOps.ts";
@@ -560,6 +561,7 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
     });
     const publish = makePublishOps({ db: database, dbPath, runOp });
     const copiedFrom = makeCopiedFromOps({ db: database, dbPath, runOp });
+    const editedFiles = makeEditedFileOps({ db: database, dbPath, runOp });
     const checkpoints = makeCheckpointOps({ db: database, dbPath, runOp });
     const project = makeProjectOps({ db: database, dbPath, runOp });
     const settings = makeSettingsOps({ db: database, runOp });
@@ -600,6 +602,7 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       ...publish,
       ...boardRuns.ops,
       ...copiedFrom,
+      ...editedFiles,
       ...checkpoints,
       ...project,
       ...codebase.ops,

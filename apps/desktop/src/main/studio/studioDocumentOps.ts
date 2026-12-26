@@ -216,6 +216,13 @@ export interface StudioDocChangeRequest {
   readonly onSaved?: () => void;
 }
 
+export interface StudioNewDocumentFile {
+  /** An id that finds the file again. */
+  readonly fileId: string;
+  /** The project it goes in, or `null` for none. Left out, it is its thread's. */
+  readonly projectId?: string | null;
+}
+
 export interface StudioDocumentOpsService {
   readonly registry: StudioDocumentHandlerRegistry;
   readonly guideDocument: (
@@ -224,6 +231,8 @@ export interface StudioDocumentOpsService {
   readonly createDocument: (
     ctx: StudioDocumentExecutionContext,
     rawRequest: unknown,
+    /** What Main itself says of the new file; never from a request. */
+    newFile?: StudioNewDocumentFile,
   ) => Effect.Effect<StudioDocumentOpResult<StudioDocumentCreateResult>>;
   readonly readDocument: (
     ctx: StudioDocumentExecutionContext,
@@ -655,6 +664,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
     readonly relativePath: string;
     readonly sourceChatId: string | null;
     readonly sourceChatTitle?: string | null;
+    readonly projectId?: string | null;
     readonly runId: string | null;
     /** The chat whose run made this version: its page hears of the file too. */
     readonly chatId?: string | null;
@@ -716,6 +726,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         mimeType: defaultMimeTypeForDocumentKind(args.document.kind),
         sourceChatId: args.sourceChatId,
         ...(args.sourceChatTitle !== undefined ? { sourceChatTitle: args.sourceChatTitle } : {}),
+        ...(args.projectId !== undefined ? { projectId: args.projectId } : {}),
         runId: args.runId,
         skipIfLatestMatches: false,
         pruneMaxVersions: studioMaxLibraryVersions,
@@ -851,7 +862,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       return yield* commitDocumentUnlocked({ ...args, boardRuns });
     });
 
-  const createDocument: StudioDocumentOpsService["createDocument"] = (ctx, rawRequest) =>
+  const createDocument: StudioDocumentOpsService["createDocument"] = (ctx, rawRequest, newFile) =>
     Effect.gen(function* () {
       const parsed = decodeCreateRequest(rawRequest);
       if (Option.isNone(parsed)) {
@@ -870,7 +881,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       const fileId =
         isDocByAgent && typeof ctx.runId === "string"
           ? uuidOfCall(callKeyOf(ctx.runId, "create", req))
-          : randomUUID();
+          : (newFile?.fileId ?? randomUUID());
 
       let sourceChatId = ctx.chatId ?? null;
       let sourceChatTitle: string | null = null;
@@ -993,6 +1004,9 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       document = checked.document;
 
       const displayName = sanitizeAttachmentName(path.posix.basename(relPath));
+      // A doc goes by its title from the start, as it does once the title is edited.
+      const titledName =
+        req.kind === "doc" ? studioDocumentDisplayNameFor(document.title, "doc") : undefined;
       return yield* fileLock(
         ctx.scope,
         fileId,
@@ -1021,9 +1035,11 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
             document,
             canonicalJson: checked.canonicalJson,
             displayName,
+            ...(titledName !== undefined ? { nextDisplayName: titledName } : {}),
             relativePath: relPath,
             sourceChatId,
             sourceChatTitle,
+            ...(newFile?.projectId !== undefined ? { projectId: newFile.projectId } : {}),
             runId: ctx.runId ?? null,
             chatId: ctx.chatId ?? null,
             checkpointSummary: ctx.caller === "agent" ? "Created by the agent" : "Created",

@@ -45,7 +45,7 @@ import {
 import { StudioErrorBanner } from "./studio-document-banners.tsx";
 import { StudioCopiedFromNote } from "./studio-copied-from-note.tsx";
 import { openStudioDocLink, studioDocTitleClass } from "./studio-doc-parts.ts";
-import { StudioPublishBar } from "./studio-publish-bar.tsx";
+import { StudioDocumentHeader } from "./studio-publish-bar.tsx";
 
 /**
  * A private prose doc in Studio's preview pane (#441): the same editor a
@@ -141,6 +141,7 @@ export const StudioDocEditor = memo(function StudioDocEditor({
   onPatchDocument,
   onImportImage,
   onTakeTitleFocus,
+  onTakeTextFocus,
   onRefreshLatest,
   onReportUnsaved,
 }: {
@@ -152,6 +153,8 @@ export const StudioDocEditor = memo(function StudioDocEditor({
   readonly onImportImage: StudioStoreActions["importDocImage"];
   /** The doc New doc just made takes the caret into its title, once. */
   readonly onTakeTitleFocus: StudioStoreActions["takeTitleFocus"];
+  /** The doc Edit just opened takes the caret into its text, once. */
+  readonly onTakeTextFocus: StudioStoreActions["takeTextFocus"];
   /** Reads the latest saved version again, in place. */
   readonly onRefreshLatest: () => Promise<void>;
   /** Says what the closed doc could not save. */
@@ -474,6 +477,12 @@ export const StudioDocEditor = memo(function StudioDocEditor({
     }
   }, [fileId, readOnly, onTakeTitleFocus]);
 
+  useEffect(() => {
+    if (!readOnly && onTakeTextFocus(fileId)) {
+      editorRef.current?.focus("start");
+    }
+  }, [fileId, readOnly, onTakeTextFocus]);
+
   const imageAdapter = useMemo<DocImageAdapter>(() => {
     const shown = { imageSrc: images.src, subscribeImageSrc: images.subscribe };
     if (readOnly) {
@@ -524,18 +533,16 @@ export const StudioDocEditor = memo(function StudioDocEditor({
       className="flex min-h-0 flex-1 flex-col"
       onKeyDown={onKeyDown}
     >
+      <StudioDocumentHeader
+        fileId={fileId}
+        documentKind="doc"
+        title={studioDocTitleOf(title) || "Untitled"}
+        scope={scope}
+        canPublish={!readOnly}
+        saving={status === "idle" ? null : <SaveWord status={status} />}
+        onBeforePublish={save}
+      />
       <StudioCopiedFromNote fileId={fileId} scope={scope} />
-      {/* Publishing reads the latest saved version, so only it offers to. */}
-      {readOnly ? null : (
-        <StudioPublishBar
-          fileId={fileId}
-          documentKind="doc"
-          title={studioDocTitleOf(title) || "Untitled"}
-          scope={scope}
-          status={<SaveWord status={status} />}
-          onBeforePublish={save}
-        />
-      )}
       {error === null ? null : (
         <StudioErrorBanner documentNoun="doc" message={error} onDismiss={() => setError(null)} />
       )}
@@ -598,10 +605,7 @@ export const StudioDocEditor = memo(function StudioDocEditor({
 });
 
 /** Saving, saved, or (E28b) the change Studio could not save. */
-function SaveWord({ status }: { status: SaveStatus }) {
-  if (status === "idle") {
-    return null;
-  }
+function SaveWord({ status }: { status: Exclude<SaveStatus, "idle"> }) {
   return (
     <span
       role="status"

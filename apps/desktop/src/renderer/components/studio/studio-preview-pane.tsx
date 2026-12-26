@@ -8,12 +8,16 @@ import type {
   FilePreviewLoadedState,
   FilePreviewSource,
 } from "../file-preview/file-preview-types.ts";
-import { isStudioMarkdownFile, studioNameWithoutExtension } from "../../../studioPublishKinds.ts";
+import {
+  isStudioMarkdownFile,
+  studioMarkdownNameOf,
+  studioNameWithoutExtension,
+} from "../../../studioPublishKinds.ts";
 import { StudioCopiedFromNote } from "./studio-copied-from-note.tsx";
 import { StudioDocEditor } from "./studio-doc-editor.tsx";
 import { StudioExpandToggle, StudioFocusBanner } from "./studio-focus-controls.tsx";
 import { StudioMarkdownDoc } from "./studio-markdown-doc.tsx";
-import { StudioPublishBar } from "./studio-publish-bar.tsx";
+import { StudioDocumentHeader } from "./studio-publish-bar.tsx";
 import { StudioSheetsViewer } from "./studio-sheets-viewer.tsx";
 import { StudioSlidesDocument } from "./studio-slides-document.tsx";
 import type { SlidesEditorMenuGroup, SlidesEditorMenuItem } from "./studio-slides-editor.tsx";
@@ -269,16 +273,14 @@ export const StudioPreviewPane = memo(function StudioPreviewPane({
       />
     ) : readyPayload?.kind === "sheets" ? (
       <div className="flex min-h-0 flex-1 flex-col">
+        <StudioDocumentHeader
+          fileId={readyPayload.fileId}
+          documentKind="sheets"
+          title={studioNameWithoutExtension(source.displayName)}
+          scope={scope}
+          canPublish={readyPayload.isLatest}
+        />
         <StudioCopiedFromNote fileId={readyPayload.fileId} scope={scope} />
-        {/* Publishing reads the latest saved version, so only it offers to. */}
-        {!readyPayload.isLatest ? null : (
-          <StudioPublishBar
-            fileId={readyPayload.fileId}
-            documentKind="sheets"
-            title={studioNameWithoutExtension(source.displayName)}
-            scope={scope}
-          />
-        )}
         <StudioSheetsViewer
           key={`${source.id}:${previewTarget?.versionNumber ?? "live"}`}
           fileId={readyPayload.fileId}
@@ -311,6 +313,7 @@ export const StudioPreviewPane = memo(function StudioPreviewPane({
         onPatchDocument={actions.patchDocument}
         onImportImage={actions.importDocImage}
         onTakeTitleFocus={actions.takeTitleFocus}
+        onTakeTextFocus={actions.takeTextFocus}
         onRefreshLatest={handleRefreshLatest}
         onReportUnsaved={actions.reportUnsaved}
       />
@@ -330,8 +333,10 @@ export const StudioPreviewPane = memo(function StudioPreviewPane({
       <StudioMarkdownDoc
         key={`${source.id}:${previewTarget?.versionNumber ?? "live"}`}
         payload={readyPayload}
-        name={source.displayName.replace(/\.(?:md|markdown)$/i, "")}
+        name={studioMarkdownNameOf(source.displayName)}
         scope={scope}
+        busy={busyAction}
+        onEdit={actions.editMarkdownFile}
         onRefresh={handleRefreshLatest}
       />
     ) : undefined;

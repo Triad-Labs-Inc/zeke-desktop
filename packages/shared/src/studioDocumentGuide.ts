@@ -236,7 +236,7 @@ const slidesGuide: StudioDocumentGuideResult = {
     "Keep every element inside 0..1280 x 0..720 and give text/table boxes generous height so diagnostics.overflowIssues stays empty.",
     "Never put file paths, data: URIs, or http(s) URLs in slide JSON. Images require a declared asset pointing to an existing workspace libraryFileId.",
     "Each inline chart id must be unique across the whole deck, and every series.values array must have the exact same length as categories.",
-    "For prose reports or documents, write Markdown files in the chat folder instead, or a doc when the person asks for one.",
+    "A report, plan or notes to read is a doc, not a deck.",
   ],
   examples: {
     create: {

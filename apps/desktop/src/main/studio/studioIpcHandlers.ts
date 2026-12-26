@@ -84,6 +84,7 @@ import {
   type StudioPushResult,
   type StudioDeleteChatResult,
   type StudioDocumentIpcAnswer,
+  type StudioEditMarkdownFileResult,
   type StudioImportSpreadsheetCopyResult,
   type StudioSlidesImageImport,
   type StudioDocImageImport,
@@ -609,6 +610,15 @@ const decodeLibraryFileOptionalVersion = Schema.decodeUnknownOption(
   }),
 );
 
+const decodeEditMarkdownFile = Schema.decodeUnknownOption(
+  Schema.Struct({
+    fileId: SafeStudioFileId,
+    contentSha256: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
+    chatId: Schema.optionalKey(SafeStudioChatId),
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
 const decodeCreateDocumentIpc = Schema.decodeUnknownOption(
   Schema.Struct({
     ...StudioDocumentCreateRequestSchema.fields,
@@ -922,6 +932,9 @@ export type StudioIpcHandlers = {
   readonly [StudioIpcChannel.saveStudioDocumentExport]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioSaveLibraryFileCopyResult>>;
+  readonly [StudioIpcChannel.editStudioMarkdownFile]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioEditMarkdownFileResult>>;
   readonly [StudioIpcChannel.importStudioSpreadsheetCopy]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioImportSpreadsheetCopyResult>>;
@@ -1339,6 +1352,12 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
       decodeDownloadIpc,
       "save document export request",
       (req) => studio.saveDocumentExport(req),
+    ),
+
+    [StudioIpcChannel.editStudioMarkdownFile]: onValid(
+      decodeEditMarkdownFile,
+      "edit file request",
+      (req) => studio.editMarkdownFile(req),
     ),
 
     [StudioIpcChannel.importStudioSpreadsheetCopy]: onValid(
