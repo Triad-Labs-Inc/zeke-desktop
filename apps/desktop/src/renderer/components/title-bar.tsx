@@ -1,9 +1,16 @@
-import { ChevronLeftIcon, ChevronRightIcon, ClockIcon, SearchIcon } from "lucide-react";
+import {
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  ClockIcon,
+  PanelLeftIcon,
+  SearchIcon,
+} from "lucide-react";
 import type { UnreadViewEncoded } from "@zeke/shared";
 import { canBrowseChannels } from "@zeke/shared/workspacePermissions";
 import { type ReactNode, useRef, useState } from "react";
 import { placeName } from "../lib/conversations.ts";
 import { modalDialogIsOpen } from "../lib/modalDialog.ts";
+import { focusSidebarToggle } from "../lib/sidebarHidden.ts";
 import { type Location, type Place, sameLocation } from "../lib/navigationHistory.ts";
 import { useMessagePerson } from "../lib/useMessagePerson.ts";
 import { useRecordChannelVisits, useRecordDocVisits } from "../lib/quickSwitcherRecents.ts";
@@ -19,7 +26,10 @@ import {
   type WorkspaceChannels,
 } from "../lib/useChannels.ts";
 import { badgeCountOf } from "../lib/sidebarSections.ts";
+import { studioNeedsYouWords } from "../lib/studioProjects.ts";
+import { useStudioStore } from "../lib/studioStore.ts";
 import { useStudioTrail } from "../lib/studioThreadTrail.ts";
+import { studioNeedsIn, studioThreadForestOf } from "../lib/studioThreadTree.ts";
 import { rowUnreadsIn } from "../lib/useUnread.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
@@ -38,7 +48,8 @@ import {
 import { useShortcut, useShortcutHint } from "./ui/shortcuts.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 
-/** The title bar's keys: Back, Forward and Search. `mod` is ⌘ on macOS, Ctrl elsewhere. */
+/** The title bar's keys: the sidebar, Back, Forward and Search. `mod` is ⌘ on macOS, Ctrl elsewhere. */
+const sidebarKeys = "mod+.";
 const backKeys = "mod+[";
 const forwardKeys = "mod+]";
 const searchKeys = "mod+t";
@@ -90,11 +101,12 @@ function recentName(
  * traffic lights at its left (`windowFrame.ts` centres them in it, and
  * its controls start past them, `--traffic-lights-inset`) and moves the
  * window from anywhere that is not a control; in full screen, and on a
- * native frame, its controls start at its own edge. Then Back and
- * Forward through the workspace's history, Recents (the places visited
- * lately in the workspace), and in its middle Search, which opens the
- * quick switcher (⌘T or ⌘K, `QuickSwitcherModal`): the way in to search.
- * Each of them is a move of `useWorkspacePage`, which closes Settings. Back
+ * native frame, its controls start at its own edge. Then the button that
+ * hides and shows the sidebar, Back and Forward through the workspace's
+ * history, Recents (the places visited lately in the workspace), and in its
+ * middle Search, which opens the quick switcher (⌘T or ⌘K,
+ * `QuickSwitcherModal`): the way in to search. Every move among them is one
+ * of `useWorkspacePage`, which closes Settings. Back
  * while Settings is open only closes it: what it covers stays as it was.
  *
  * `onSearchWorkspace` searches messages and files across the workspace,
@@ -109,6 +121,8 @@ export function TitleBar({
   docs,
   closeSettings,
   onSearchWorkspace,
+  sidebarShown,
+  onToggleSidebar,
 }: {
   workspaces: WorkspacesController;
   channels: ChannelsController;
@@ -119,13 +133,23 @@ export function TitleBar({
   /** Closes Settings; `null` while it is closed. */
   closeSettings: (() => void) | null;
   onSearchWorkspace: (query: string) => void;
+  sidebarShown: boolean;
+  /** `null` while the sidebar has to stay (Settings). */
+  onToggleSidebar: (() => void) | null;
 }) {
   const selected = findSelectedEntry(workspaces.view);
+  const sidebarToggle = (
+    <SidebarToggle
+      shown={sidebarShown}
+      hidesStudio={!sidebarShown && pages.place === "studio"}
+      onToggle={onToggleSidebar}
+    />
+  );
   return (
     // A plain element, not a landmark: the page's header is the channel's.
     <div className="window-drag grid h-(--title-bar-height) shrink-0 grid-cols-[1fr_minmax(0,440px)_1fr] items-center gap-3 border-b border-sidebar-border bg-sidebar px-4 inset-title-bar:pl-(--traffic-lights-inset)">
       {selected === undefined ? (
-        <EmptyTitleBar pages={pages} closeSettings={closeSettings} />
+        <EmptyTitleBar pages={pages} closeSettings={closeSettings} sidebarToggle={sidebarToggle} />
       ) : (
         // Its own state for each workspace: Search opens empty in another.
         <WorkspaceTitleBar
@@ -137,6 +161,7 @@ export function TitleBar({
           docs={docs}
           closeSettings={closeSettings}
           onSearchWorkspace={onSearchWorkspace}
+          sidebarToggle={sidebarToggle}
         />
       )}
     </div>
@@ -147,9 +172,11 @@ export function TitleBar({
 function EmptyTitleBar({
   pages,
   closeSettings,
+  sidebarToggle,
 }: {
   pages: WorkspacePageController;
   closeSettings: (() => void) | null;
+  sidebarToggle: ReactNode;
 }) {
   useShortcut(closeSettings === null ? null : backKeys, () => closeSettings?.(), {
     when: noModalDialog,
@@ -157,6 +184,7 @@ function EmptyTitleBar({
   return (
     <>
       <div className="flex items-center gap-1">
+        {sidebarToggle}
         <HistoryButtons pages={pages} backHere={closeSettings} />
       </div>
       <div />
@@ -174,6 +202,7 @@ function WorkspaceTitleBar({
   docs,
   closeSettings,
   onSearchWorkspace,
+  sidebarToggle,
 }: {
   selected: AccountWorkspace;
   channels: ChannelsController;
@@ -182,6 +211,7 @@ function WorkspaceTitleBar({
   docs: DocsController;
   closeSettings: (() => void) | null;
   onSearchWorkspace: (query: string) => void;
+  sidebarToggle: ReactNode;
 }) {
   const { accountId } = selected;
   const workspaceId = selected.workspace.id;
@@ -246,6 +276,7 @@ function WorkspaceTitleBar({
   return (
     <>
       <div className="flex items-center gap-1">
+        {sidebarToggle}
         <HistoryButtons pages={pages} backHere={backHere} forwardHere={inStudio.forward} />
         <DropdownMenu>
           <Tooltip>
@@ -351,6 +382,54 @@ function WorkspaceTitleBar({
   );
 }
 
+/**
+ * Hides the sidebar for more room, and brings it back; off while it has to stay.
+ * Hidden in Studio, a dot says that a thread in it needs the person.
+ */
+function SidebarToggle({
+  shown,
+  hidesStudio,
+  onToggle,
+}: {
+  shown: boolean;
+  /** Studio's threads are what it hides. */
+  hidesStudio: boolean;
+  onToggle: (() => void) | null;
+}) {
+  const hint = useShortcutHint(sidebarKeys);
+  const needs = useStudioStore((s) =>
+    hidesStudio ? studioNeedsYouWords(studioNeedsIn(studioThreadForestOf(s).mains)) : null,
+  );
+  const label = shown ? "Hide sidebar" : "Show sidebar";
+  const toggle = () => {
+    // Hiding what has the focus would drop it to the page.
+    if (shown && document.activeElement?.closest("[data-sidebar-column]") != null) {
+      focusSidebarToggle();
+    }
+    onToggle?.();
+  };
+  useShortcut(onToggle === null ? null : sidebarKeys, toggle, { when: noModalDialog });
+  return (
+    <TitleBarButton
+      isSidebarToggle
+      label={needs === null ? label : `${label}, ${needs}`}
+      hint={needs === null ? `${label} ${hint.text}` : `${label} ${hint.text} · ${needs}`}
+      keys={hint.ariaKeyshortcuts}
+      disabled={onToggle === null}
+      onClick={toggle}
+    >
+      <PanelLeftIcon aria-hidden="true" />
+      {needs === null ? null : (
+        <span
+          aria-hidden="true"
+          data-sidebar-needs=""
+          className="absolute top-0 right-0 size-2.5 rounded-full border-2 border-sidebar bg-needs-answer"
+        />
+      )}
+    </TitleBarButton>
+  );
+}
+
 /** Back and Forward, with their keys in their tooltips; off at either end. */
 function HistoryButtons({
   pages,
@@ -371,7 +450,7 @@ function HistoryButtons({
   const forwardHint = useShortcutHint(forwardKeys);
   return (
     <>
-      <HistoryButton
+      <TitleBarButton
         label="Go back"
         hint={`Back ${backHint.text}`}
         keys={backHint.ariaKeyshortcuts}
@@ -379,8 +458,8 @@ function HistoryButtons({
         onClick={backHere ?? pages.goBack}
       >
         <ChevronLeftIcon aria-hidden="true" />
-      </HistoryButton>
-      <HistoryButton
+      </TitleBarButton>
+      <TitleBarButton
         label="Go forward"
         hint={`Forward ${forwardHint.text}`}
         keys={forwardHint.ariaKeyshortcuts}
@@ -388,12 +467,13 @@ function HistoryButtons({
         onClick={forwardHere ?? pages.goForward}
       >
         <ChevronRightIcon aria-hidden="true" />
-      </HistoryButton>
+      </TitleBarButton>
     </>
   );
 }
 
-function HistoryButton({
+function TitleBarButton({
+  isSidebarToggle = false,
   label,
   hint,
   keys,
@@ -401,6 +481,8 @@ function HistoryButton({
   onClick,
   children,
 }: {
+  /** Found by `focusSidebarToggle`. */
+  isSidebarToggle?: boolean;
   label: string;
   hint: string;
   keys: string;
@@ -413,6 +495,7 @@ function HistoryButton({
       <TooltipTrigger
         render={
           <Button
+            data-sidebar-toggle={isSidebarToggle ? "" : undefined}
             variant="ghost"
             size="icon-xs"
             aria-label={label}
@@ -422,7 +505,7 @@ function HistoryButton({
             onClick={() => {
               if (!disabled) onClick();
             }}
-            className="aria-disabled:opacity-40"
+            className="relative aria-disabled:opacity-40"
           />
         }
       >

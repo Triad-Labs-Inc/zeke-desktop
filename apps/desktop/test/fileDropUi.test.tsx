@@ -386,6 +386,20 @@ describe("Files not added", () => {
     await user.click(screen.getByRole("button", { name: "Try again" }));
     expect(zeke.addedFilesCalls.at(-1)).toEqual({ name: "tryAddedFilesAgain", args: [["f-2"]] });
   });
+
+  it("are said above the page while the sidebar is hidden", async () => {
+    const { user, zeke } = await open();
+    await user.click(screen.getByRole("button", { name: "Hide sidebar" }));
+    act(() => zeke.pushAddedFiles([offline]));
+    const inSight = screen
+      .getAllByText("1 file wasn't added.")
+      .filter((line) => line.closest("[hidden]") === null);
+    expect(inSight).toHaveLength(1);
+    await user.click(
+      within(inSight[0]!.closest("div")!).getByRole("button", { name: "Try again" }),
+    );
+    expect(zeke.addedFilesCalls.at(-1)).toEqual({ name: "tryAddedFilesAgain", args: [["f-2"]] });
+  });
 });
 
 describe("Bringing files in", () => {

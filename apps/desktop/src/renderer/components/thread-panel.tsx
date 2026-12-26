@@ -706,7 +706,8 @@ function ThreadReplies({
     >
       <div
         ref={content}
-        className="pb-4"
+        // Room for the first message's bar, which is a little above it.
+        className="pt-3 pb-4"
         // Dims the pills while reacting is off: no pill renders for it.
         data-reacting-blocked={canPost && editBlocked !== null ? "" : undefined}
         {...bar.handlers}

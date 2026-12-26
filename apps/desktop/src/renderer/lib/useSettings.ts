@@ -1,5 +1,6 @@
 import type { WorkspacesViewEncoded } from "@zeke/shared";
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { focusSidebarToggle } from "./sidebarHidden.ts";
 import { modalDialogIsOpen } from "./modalDialog.ts";
 import {
   isSettingsSection,
@@ -12,6 +13,9 @@ import type { WorkspacesController } from "./useWorkspaces.ts";
 import { type AccountWorkspace, entryKey, findSelectedEntry } from "./workspaces.ts";
 import { pausePlayback } from "./mediaPlayback.ts";
 import { selectWorkspaceAfterStudioSaves } from "./studioWorkspaceSwitch.ts";
+
+/** Whether it can take the focus: not in a column that is hidden. */
+const isInSight = (element: Element): boolean => element.closest("[hidden]") === null;
 
 export interface SettingsController {
   /** The section on screen, or `undefined` while Settings is closed. */
@@ -217,14 +221,18 @@ export function useSettings(
     const stored = returnFocusTo.current;
     returnFocusTo.current = null;
     const focused = document.activeElement;
-    if (stored === null || (focused !== null && focused !== document.body)) {
+    if (stored === null || (focused !== null && focused !== document.body && isInSight(focused))) {
       // Never opened, or the focus is somewhere on purpose (the rail).
       return;
     }
-    if (stored instanceof HTMLElement && stored !== document.body && stored.isConnected) {
-      stored.focus();
+    const wanted =
+      stored instanceof HTMLElement && stored !== document.body && stored.isConnected
+        ? stored
+        : fallbackFocus.current;
+    if (wanted !== null && isInSight(wanted)) {
+      wanted.focus();
     } else {
-      fallbackFocus.current?.focus();
+      focusSidebarToggle();
     }
   }, [isOpen, fallbackFocus]);
 

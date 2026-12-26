@@ -8,6 +8,7 @@ import {
   ShapesIcon,
 } from "lucide-react";
 import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { CreatableDocKind } from "../../desktopDocKinds.ts";
 import type { DocEncoded } from "../../docsIpc.ts";
 import {
@@ -18,11 +19,10 @@ import {
   itemsOfDocs,
   type PlaceItem,
   refOf,
-  sameHome,
   samePlace,
   shownItems,
 } from "../lib/arrangedPlaces.ts";
-import { filesOnTheWay, withFilesOnTheWay } from "../lib/addedFiles.ts";
+import { filesNotAddedElsewhere, filesOnTheWay, withFilesOnTheWay } from "../lib/addedFiles.ts";
 import type { DropRow } from "../lib/dropRules.ts";
 import {
   docsShownBeforeMore,
@@ -361,10 +361,7 @@ export function DocsSidebar({
   const isAddingTo = (place: DocPlace) => filesOnTheWay(docs.added.files, place).length > 0;
   // What was not added to the home on screen is said there.
   const shownHome = shownSpacesPage === null ? null : placeOfSpacesPage(shownSpacesPage);
-  const notAdded = docs.added.files.filter(
-    (file) =>
-      file.status === "not-added" && (shownHome === null || !sameHome(file.place, shownHome)),
-  );
+  const notAdded = filesNotAddedElsewhere(docs.added.files, shownHome);
 
   const { loading, failed } = docsListViewOf(workspace);
   const nothingRead = failed && workspace?.docs.length === 0;
@@ -573,19 +570,27 @@ export function DocsSidebar({
           </section>
         )}
       </nav>
-      <DocDialogs request={dialog} docs={docs} onClose={() => setDialog(null)} />
-      <TemplatePickerDialog
-        open={templateTarget !== null}
-        disabled={docs.creating}
-        onSelect={(template) => {
-          leaveSearch();
-          void docs.createDocFromTemplate(template.id, {
-            folderId: templateTarget?.folderId ?? null,
-            ...(templateTarget?.spaceId === undefined ? {} : { spaceId: templateTarget.spaceId }),
-          });
-        }}
-        onClose={() => setTemplateTarget(null)}
-      />
+      {/* Outside the column, which a wider or narrower window can hide with a dialog open. */}
+      {createPortal(
+        <>
+          <DocDialogs request={dialog} docs={docs} onClose={() => setDialog(null)} />
+          <TemplatePickerDialog
+            open={templateTarget !== null}
+            disabled={docs.creating}
+            onSelect={(template) => {
+              leaveSearch();
+              void docs.createDocFromTemplate(template.id, {
+                folderId: templateTarget?.folderId ?? null,
+                ...(templateTarget?.spaceId === undefined
+                  ? {}
+                  : { spaceId: templateTarget.spaceId }),
+              });
+            }}
+            onClose={() => setTemplateTarget(null)}
+          />
+        </>,
+        document.body,
+      )}
     </>
   );
 }

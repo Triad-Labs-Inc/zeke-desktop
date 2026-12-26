@@ -49,7 +49,7 @@ export function StudioReferenceLink({
         <bdi>{title}</bdi>
       </a>
       {beside === null ? null : (
-        <span className="text-muted-foreground">
+        <span data-not-copied="" className="text-muted-foreground">
           {" ("}
           <bdi>{look === "state" ? lowerFirst(beside) : beside}</bdi>)
         </span>

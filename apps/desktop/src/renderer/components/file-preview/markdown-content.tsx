@@ -751,9 +751,23 @@ export interface MarkdownListItem {
   readonly checked?: boolean;
 }
 
-export type MarkdownBlock =
+/** The lines of the text a block was read from: `endLine` is the one after its last. */
+interface MarkdownBlockLines {
+  readonly startLine: number;
+  readonly endLine: number;
+}
+
+export type MarkdownBlock = MarkdownBlockLines & MarkdownBlockContent;
+
+type MarkdownBlockContent =
   | { readonly kind: "heading"; readonly level: number; readonly text: string }
-  | { readonly kind: "code"; readonly code: string; readonly language: string | null }
+  | {
+      readonly kind: "code";
+      readonly code: string;
+      readonly language: string | null;
+      /** Whether its last fence is there: not while it is being written. */
+      readonly isClosed: boolean;
+    }
   | { readonly kind: "quote"; readonly lines: ReadonlyArray<string> }
   | {
       readonly kind: "list";
@@ -947,6 +961,10 @@ export const parseMarkdownBlocks = (text: string): ReadonlyArray<MarkdownBlock> 
   const lines = text.replace(/\r\n/g, "\n").split("\n");
   const blocks: Array<MarkdownBlock> = [];
   let i = 0;
+  let startLine = 0;
+  const push = (block: MarkdownBlockContent) => {
+    blocks.push({ ...block, startLine, endLine: i });
+  };
 
   while (i < lines.length) {
     const line = lines[i] ?? "";
@@ -956,6 +974,7 @@ export const parseMarkdownBlocks = (text: string): ReadonlyArray<MarkdownBlock> 
       continue;
     }
 
+    startLine = i;
     const fence = parseCodeFenceOpen(trimmed);
     if (fence !== null) {
       const codeLines: Array<string> = [];
@@ -964,27 +983,28 @@ export const parseMarkdownBlocks = (text: string): ReadonlyArray<MarkdownBlock> 
         codeLines.push(lines[i] ?? "");
         i += 1;
       }
-      if (i < lines.length) {
+      const isClosed = i < lines.length;
+      if (isClosed) {
         i += 1;
       }
-      blocks.push({ kind: "code", code: codeLines.join("\n"), language: fence.language });
+      push({ kind: "code", code: codeLines.join("\n"), language: fence.language, isClosed });
       continue;
     }
 
     const headingMatch = /^(#{1,6})\s+(.+)$/.exec(trimmed);
     if (headingMatch !== null) {
-      blocks.push({
+      i += 1;
+      push({
         kind: "heading",
         level: headingMatch[1]!.length,
         text: headingMatch[2]!.trim(),
       });
-      i += 1;
       continue;
     }
 
     if (isHorizontalRule(trimmed)) {
-      blocks.push({ kind: "hr" });
       i += 1;
+      push({ kind: "hr" });
       continue;
     }
 
@@ -994,7 +1014,7 @@ export const parseMarkdownBlocks = (text: string): ReadonlyArray<MarkdownBlock> 
         quoteLines.push((lines[i] ?? "").trim().replace(/^>\s?/, ""));
         i += 1;
       }
-      blocks.push({ kind: "quote", lines: quoteLines });
+      push({ kind: "quote", lines: quoteLines });
       continue;
     }
 
@@ -1030,7 +1050,7 @@ export const parseMarkdownBlocks = (text: string): ReadonlyArray<MarkdownBlock> 
         totalCells += headers.length;
         i += 1;
       }
-      blocks.push({ kind: "table", headers, alignments, rows });
+      push({ kind: "table", headers, alignments, rows });
       continue;
     }
 
@@ -1046,7 +1066,7 @@ export const parseMarkdownBlocks = (text: string): ReadonlyArray<MarkdownBlock> 
         items.push(nextItem);
         i += 1;
       }
-      blocks.push({ kind: "list", ordered: false, start: 1, items });
+      push({ kind: "list", ordered: false, start: 1, items });
       continue;
     }
 
@@ -1062,7 +1082,7 @@ export const parseMarkdownBlocks = (text: string): ReadonlyArray<MarkdownBlock> 
         items.push(nextItem.item);
         i += 1;
       }
-      blocks.push({ kind: "list", ordered: true, start: firstOrdered.number, items });
+      push({ kind: "list", ordered: true, start: firstOrdered.number, items });
       continue;
     }
 
@@ -1086,7 +1106,7 @@ export const parseMarkdownBlocks = (text: string): ReadonlyArray<MarkdownBlock> 
       paraLines.push(next);
       i += 1;
     }
-    blocks.push({ kind: "paragraph", lines: paraLines });
+    push({ kind: "paragraph", lines: paraLines });
   }
 
   return blocks;
@@ -1142,6 +1162,7 @@ function CopyableMarkdownCodeBlock({
     return (
       <div className={cn("min-w-0 overflow-hidden", blockBoxClass[surface])}>
         <div
+          data-not-copied=""
           className={cn(
             "flex items-center justify-between gap-2 border-b border-border/70 px-3 py-1.5",
             surface === "chat" ? "bg-card-fill" : "bg-muted/40",
@@ -1174,6 +1195,7 @@ function CopyableMarkdownCodeBlock({
       <button
         type="button"
         data-code-copy=""
+        data-not-copied=""
         aria-label={copied ? "Copied" : "Copy code"}
         className={cn(codeCopyButtonClass, "absolute top-2 right-2")}
         onClick={() => void copy(code)}
@@ -1189,7 +1211,6 @@ const renderMarkdownHeading = (
   text: string,
   key: number,
   inlineOptions: InlineMarkdownOptions | undefined,
-  trailing: ReactNode,
 ): ReactNode => {
   const content = renderInlineMarkdown(text, inlineOptions);
   switch (level) {
@@ -1200,7 +1221,6 @@ const renderMarkdownHeading = (
           className="mt-2 text-xl font-semibold tracking-tight text-foreground first:mt-0"
         >
           {content}
-          {trailing}
         </h2>
       );
     case 2:
@@ -1214,28 +1234,24 @@ const renderMarkdownHeading = (
           )}
         >
           {content}
-          {trailing}
         </h3>
       );
     case 3:
       return (
         <h4 key={key} className="mt-1 text-base font-semibold text-foreground first:mt-0">
           {content}
-          {trailing}
         </h4>
       );
     case 4:
       return (
         <h5 key={key} className="mt-1 text-reading font-semibold text-foreground first:mt-0">
           {content}
-          {trailing}
         </h5>
       );
     default:
       return (
         <h6 key={key} className="mt-1 text-reading font-semibold text-muted-foreground first:mt-0">
           {content}
-          {trailing}
         </h6>
       );
   }
@@ -1270,7 +1286,6 @@ export const MarkdownContent = memo(function MarkdownContent({
   className,
   showCopyButton = false,
   surface = "default",
-  after = null,
   onOpenLink,
   resolveLocalLink,
 }: {
@@ -1278,7 +1293,6 @@ export const MarkdownContent = memo(function MarkdownContent({
   readonly className?: string;
   readonly showCopyButton?: boolean;
   readonly surface?: MarkdownSurface;
-  readonly after?: ReactNode;
   readonly onOpenLink?: ((url: string) => void) | undefined;
   readonly resolveLocalLink?:
     | ((filePath: string, label: string, rawTarget: string) => MarkdownLocalLinkResolution | null)
@@ -1300,21 +1314,14 @@ export const MarkdownContent = memo(function MarkdownContent({
         : undefined,
     [onOpenLink, resolveLocalLink, surface],
   );
-  const lastIndex = blocks.length - 1;
-  const lastBlock = blocks[lastIndex];
-  const afterBelow =
-    after !== null &&
-    (lastBlock === undefined ||
-      lastBlock.kind === "code" ||
-      lastBlock.kind === "table" ||
-      lastBlock.kind === "hr");
-
   return (
-    <div className={cn("flex min-w-0 flex-col gap-3 wrap-anywhere text-foreground", className)}>
+    <div
+      data-markdown=""
+      className={cn("flex min-w-0 flex-col gap-3 wrap-anywhere text-foreground", className)}
+    >
       {blocks.map((block, idx) => {
-        const trailing = idx === lastIndex && !afterBelow ? after : null;
         if (block.kind === "heading") {
-          return renderMarkdownHeading(block.level, block.text, idx, inlineOptions, trailing);
+          return renderMarkdownHeading(block.level, block.text, idx, inlineOptions);
         }
         if (block.kind === "code") {
           return showCopyButton ? (
@@ -1340,7 +1347,6 @@ export const MarkdownContent = memo(function MarkdownContent({
               )}
             >
               {renderParagraphLines(block.lines, inlineOptions)}
-              {trailing}
             </blockquote>
           );
         }
@@ -1365,6 +1371,7 @@ export const MarkdownContent = memo(function MarkdownContent({
                     {block.headers.map((header, colIdx) => (
                       <th
                         key={colIdx}
+                        data-align={block.alignments[colIdx]}
                         className={cn(
                           "px-3 py-2 font-medium text-foreground",
                           tableAlignClass(block.alignments[colIdx]),
@@ -1381,6 +1388,7 @@ export const MarkdownContent = memo(function MarkdownContent({
                       {row.map((cell, colIdx) => (
                         <td
                           key={colIdx}
+                          data-align={block.alignments[colIdx]}
                           className={cn(
                             "px-3 py-2 align-top text-foreground",
                             tableAlignClass(block.alignments[colIdx]),
@@ -1402,9 +1410,8 @@ export const MarkdownContent = memo(function MarkdownContent({
             return (
               <ol key={idx} start={block.start} className="list-decimal space-y-1 pl-6">
                 {block.items.map((item, itemIdx) => (
-                  <li key={itemIdx} className={listIndentClass(item.depth)}>
+                  <li key={itemIdx} data-depth={item.depth} className={listIndentClass(item.depth)}>
                     {renderInlineMarkdown(item.text, inlineOptions)}
-                    {itemIdx === block.items.length - 1 ? trailing : null}
                   </li>
                 ))}
               </ol>
@@ -1418,6 +1425,8 @@ export const MarkdownContent = memo(function MarkdownContent({
               {block.items.map((item, itemIdx) => (
                 <li
                   key={itemIdx}
+                  data-depth={item.depth}
+                  data-checked={item.checked}
                   className={cn(
                     listIndentClass(item.depth),
                     item.checked !== undefined ? "flex items-baseline gap-2" : undefined,
@@ -1436,14 +1445,13 @@ export const MarkdownContent = memo(function MarkdownContent({
                       >
                         ✓
                       </span>
-                      <span className="sr-only">
+                      <span data-not-copied="" className="sr-only">
                         {item.checked ? "Completed task: " : "Incomplete task: "}
                       </span>
                     </>
                   ) : null}
                   <span className={item.checked !== undefined ? "min-w-0 flex-1" : undefined}>
                     {renderInlineMarkdown(item.text, inlineOptions)}
-                    {itemIdx === block.items.length - 1 ? trailing : null}
                   </span>
                 </li>
               ))}
@@ -1456,11 +1464,9 @@ export const MarkdownContent = memo(function MarkdownContent({
         return (
           <p key={idx} className="whitespace-pre-wrap">
             {renderParagraphLines(block.lines, inlineOptions)}
-            {trailing}
           </p>
         );
       })}
-      {afterBelow ? <div className="select-none">{after}</div> : null}
     </div>
   );
 });

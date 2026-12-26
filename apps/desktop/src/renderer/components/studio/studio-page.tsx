@@ -47,7 +47,9 @@ import { isStudioOnboardingActive } from "../../lib/studioOnboarding.ts";
 import { placeStudioQuestions } from "../../lib/studioQuestionView.ts";
 import { studioRunWaitWords, useStudioRunWaitWords } from "../../lib/studioRunWaits.ts";
 import { isStudioThreadSettled } from "../../lib/studioSettled.ts";
-import { useStudioStore } from "../../lib/studioStore.ts";
+import { studioStore, useStudioStore } from "../../lib/studioStore.ts";
+import { focusStudioMessageBox, studioNewThreadShortcut } from "../../lib/studioThreadStart.ts";
+import type { StudioProseState } from "../../lib/useStudioReplyPace.ts";
 import type { StudioStoreState } from "../../lib/studioStoreTypes.ts";
 import { cn } from "../../lib/utils.ts";
 import { Notice } from "../notice.tsx";
@@ -70,6 +72,9 @@ import { isSpentStudioWake, StudioStoppedMail, StudioThreadMail } from "./studio
 import { isStudioRunCutOff } from "./studio-limit-wait.tsx";
 import { StudioReadThreadsLines } from "./studio-read-threads.tsx";
 import { StudioSentMail } from "./studio-sent-mail.tsx";
+import { StudioCopyWords } from "./studio-copy-words.tsx";
+import { StudioReplyProse } from "./studio-reply-prose.tsx";
+import { StudioFoldedText } from "./studio-folded-text.tsx";
 import { StudioApprovalCard, StudioInterruptedBanner } from "./studio-approval-card.tsx";
 import { StudioRunArtifacts } from "./studio-artifact-cards.tsx";
 import { studioColumnClass, studioGutterClass } from "./studio-chat-layout.ts";
@@ -98,10 +103,7 @@ import { StudioProjectHome } from "./studio-project-home.tsx";
 import { StudioFirstRunHome } from "./studio-first-run-home.tsx";
 import { StudioOnboarding } from "./studio-onboarding.tsx";
 import { StudioProviderSetupCard } from "./studio-provider-setup.tsx";
-import {
-  MarkdownContent,
-  type MarkdownLocalLinkResolution,
-} from "../file-preview/markdown-content.tsx";
+import type { MarkdownLocalLinkResolution } from "../file-preview/markdown-content.tsx";
 
 const openStudioLink = (url: string) => {
   window.zeke.openMessageLink(url).catch(() => undefined);
@@ -182,6 +184,21 @@ const unusualStatusMeta = (
   }
 };
 
+/** Whether a new thread would take words from the page that are saved nowhere yet. */
+const hasUnsavedWords = (): boolean => {
+  const field = document.activeElement;
+  const isTypingElsewhere =
+    (field instanceof HTMLTextAreaElement ||
+      (field instanceof HTMLInputElement && !["checkbox", "radio"].includes(field.type))) &&
+    field.value !== "" &&
+    field.getAttribute("aria-label") !== "Message Studio";
+  return isTypingElsewhere || document.querySelector("[data-studio-unsaved]") !== null;
+};
+
+/** In a narrow page a preview covers the message box, and only its own Close waits for its save. */
+const isPageCovered = (): boolean =>
+  document.querySelector('[data-preview-layout="compact"]') !== null;
+
 /** The open chat's run at work or next in line. */
 const activeRunOf = (s: StudioStoreState): StudioRun | undefined =>
   s.activeView !== "chats" || s.selectedChatId === null
@@ -199,6 +216,7 @@ const hasBoard = (files: ReadonlyArray<StudioLibraryFile> | undefined): boolean 
  */
 function StudioTurn({
   run,
+  replyId,
   content,
   streaming,
   activities,
@@ -208,6 +226,8 @@ function StudioTurn({
   isOnBoard,
 }: {
   readonly run: StudioRun | undefined;
+  /** The message with its words; the run's while it has none. */
+  readonly replyId: string;
   /** Whether the turn has changed a whiteboard. */
   readonly isOnBoard: boolean;
   readonly content: string;
@@ -243,12 +263,10 @@ function StudioTurn({
       />
     );
   const endsInBurst = lastSegment?.kind === "burst";
-  const caret = streaming ? (
-    <span
-      aria-label="Streaming response"
-      className="ml-0.5 inline-block h-4 w-1.5 animate-pulse bg-muted-foreground/70 align-middle"
-    />
-  ) : null;
+  const isAtWork = run === undefined || run.status === "running" || run.status === "starting";
+  /** Only the last words are still being written, and not at a stop such as an approval. */
+  const proseState = (last: boolean): StudioProseState =>
+    !streaming ? "done" : isAtWork && last ? "writing" : "stopped";
   // A running turn with nothing written yet, or paused on something other than
   // writing, still shows the live card, with no steps when it has none.
   const showsEmptyLiveCard =
@@ -279,15 +297,13 @@ function StudioTurn({
         }
         if (segment.kind === "prose") {
           return (
-            <MarkdownContent
+            <StudioReplyProse
               key={segment.key}
+              proseId={`${replyId}:${segment.key}`}
               text={segment.text}
-              showCopyButton
+              state={proseState(last)}
               onOpenLink={openStudioLink}
               resolveLocalLink={resolveLocalLink}
-              after={last ? caret : null}
-              surface="chat"
-              className="gap-2.5 text-reading text-foreground/87"
             />
           );
         }
@@ -523,7 +539,10 @@ function StudioMessageTimeline({
     [questions, messages, threadMessagesByRun],
   );
 
+  const newestReplyId = messages.findLast(({ role }) => role === "assistant")?.messageId;
+
   const drawMessage = (message: StudioMessage) => {
+    const hasWords = message.content.trim().length > 0;
     const run = message.runId !== null ? runsById.get(message.runId) : undefined;
     const handoff = switches.handoffByMessageId.get(message.messageId);
     const sameProviderSwitch = switches.sameProviderSwitchByMessageId.get(message.messageId);
@@ -588,17 +607,21 @@ function StudioMessageTimeline({
             />
           ) : null}
           {isTyped ? (
-            <div className="flex justify-end">
+            <div className="group/copy flex flex-col items-end">
               <div className="max-w-[min(520px,90%)] min-w-0 rounded-2xl bg-muted px-4.5 py-3 text-reading text-foreground">
-                {message.content.trim().length > 0 ? (
-                  <MarkdownContent
-                    text={message.content}
-                    showCopyButton
-                    surface="muted"
-                    onOpenLink={openStudioLink}
-                    resolveLocalLink={resolveLocalLink}
-                    className="gap-2 text-reading"
-                  />
+                {hasWords ? (
+                  <div data-studio-copied="">
+                    <StudioFoldedText
+                      id={message.messageId}
+                      text={message.content}
+                      what="your message"
+                      lines={8}
+                      showCopyButton
+                      surface="muted"
+                      onOpenLink={openStudioLink}
+                      resolveLocalLink={resolveLocalLink}
+                    />
+                  </div>
                 ) : null}
                 {message.board === undefined ? null : (
                   <StudioBoardAskLine
@@ -614,6 +637,14 @@ function StudioMessageTimeline({
                   onPreviewFile={onPreviewFile}
                 />
               </div>
+              {hasWords ? (
+                // Most of its height is the gap that is under the message anyway.
+                <StudioCopyWords
+                  what="message"
+                  text={message.content}
+                  className="mt-1 -mr-[5px] -mb-2.5 flex-row-reverse"
+                />
+              ) : null}
             </div>
           ) : null}
 
@@ -621,6 +652,7 @@ function StudioMessageTimeline({
             <div className="flex min-w-0 flex-col gap-2.5">
               <StudioTurn
                 run={run}
+                replyId={run.runId}
                 isOnBoard={hasBoard(filesByRun?.[run.runId])}
                 content=""
                 streaming={false}
@@ -659,10 +691,11 @@ function StudioMessageTimeline({
         key={message.messageId}
         aria-label="Studio response"
         data-studio-part={message.messageId}
-        className="flex min-w-0 flex-col gap-2.5"
+        className="group/copy flex min-w-0 flex-col gap-2.5"
       >
         <StudioTurn
           run={run}
+          replyId={message.messageId}
           isOnBoard={run !== undefined && hasBoard(filesByRun?.[run.runId])}
           content={message.content}
           streaming={!message.finalized}
@@ -687,9 +720,20 @@ function StudioMessageTimeline({
             />
             <StudioRunCodebaseReceipts chatId={run.chatId} runId={run.runId} />
             <StudioStoppedMail count={stoppedCount} />
-            <StudioUndoTurn run={run} />
           </>
         ) : null}
+        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2.5 empty:hidden">
+          {run !== undefined ? <StudioUndoTurn run={run} /> : null}
+          {/* Last, so "Copied" moves nothing. */}
+          {hasWords && message.finalized ? (
+            <StudioCopyWords
+              what="reply"
+              text={message.content}
+              isAlwaysShown={message.messageId === newestReplyId}
+              className="-ml-[5px]"
+            />
+          ) : null}
+        </div>
       </article>
     );
   };
@@ -1244,14 +1288,37 @@ export function StudioPage({
   }, [expandKey]);
   const askStudio = useCallback(() => {
     setExpandedTarget(null);
-    // The message box is back in the page on the next frame.
-    requestAnimationFrame(() => {
-      document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Studio"]')?.focus();
-    });
+    focusStudioMessageBox();
   }, []);
   useShortcut(expandKey !== null ? studioExpandPreviewShortcut : null, toggleExpanded, {
     when: () => !coveredBySettings && !modalDialogIsOpen(),
   });
+  useShortcut(
+    studioNewThreadShortcut,
+    () => {
+      setExpandedTarget(null);
+      const state = studioStore.getState();
+      // One that is open already keeps its words, its project and its repo.
+      if (state.activeView !== "chats" || state.selectedChatId !== null) {
+        actions.startNewChat();
+      }
+      focusStudioMessageBox();
+    },
+    {
+      when: () => {
+        const { busyAction, sending } = studioStore.getState();
+        return (
+          !coveredBySettings &&
+          !modalDialogIsOpen() &&
+          !busyAction &&
+          // The message on its way opens its own thread.
+          !sending &&
+          !isPageCovered() &&
+          !hasUnsavedWords()
+        );
+      },
+    },
+  );
   useShortcut(expanded && hasComposer ? studioAskStudioShortcut : null, askStudio, {
     when: () => !coveredBySettings && !modalDialogIsOpen(),
   });

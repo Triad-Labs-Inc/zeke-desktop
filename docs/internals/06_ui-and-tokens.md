@@ -5,7 +5,8 @@
 Zeke Desktop aims for a calm, plain-language interface:
 
 - **Quiet copy:** Plain words, no internal jargon (say Task/Working/Summary, not run/harness; show
-  status only when unusual).
+  status only when unusual). The one place for jokes, by the owner's choice, is the live line under a
+  reply that is being written (`studioLiveLine.ts`): steps, approvals, questions and errors stay plain.
 - **No colored left-border accent stripes** on cards or callouts — use 1px borders, spacing, and
   typography only.
 - **No bundled Effect in the renderer:** Import pure helpers only from Effect-free lowercase modules
@@ -27,7 +28,6 @@ Zeke Desktop aims for a calm, plain-language interface:
   drawn to fit a shape (initials, pictures of slides).
 - **Three faces, three jobs:** Geist for everything read or pressed, Manrope (`font-display`) for
   titles of 20px and up, Geist Mono for code, paths and diffs. A count is Geist with `tabular-nums`.
-  The one exception is "Studio" at the top of its sidebar: Geist at 20px, by design.
 - **Contrast is tested, not judged by eye:** `test/contrast.test.ts` reads the stylesheets and holds
   text to 4.5:1 and the edge of an off control to 3:1, tinted rows included, in both themes. Never
   fade muted text with an opacity (`text-muted-foreground/60`); clay words use `text-mention`, since
@@ -110,7 +110,8 @@ json-render and our own components. What is easy to undo by accident:
 - **Anything new between a Studio thread and the window's edge goes inside the part that scrolls
   in a low window** (`short:`, the smallest window at 200% zoom), or it pushes Send out of reach.
 - **Studio's sidebar never hides that a thread needs the person:** a new state that does must keep its
-  thread out of "Show N more" and show on whatever folds threads away (`studioNeedsYou`).
+  thread out of "Show N more" and show on whatever folds threads away (`studioNeedsYou`), the button
+  that hides the whole sidebar included.
 - **Studio's sidebar shows one level of threads inside threads, but trees have any depth.** Rows,
   counts and cards all come from `studioThreadTree.ts`, so they never disagree. It never recurses, and
   keeps a place for a thread whose parent is settled, gone or in a circle with it: a thread must never
@@ -148,6 +149,8 @@ json-render and our own components. What is easy to undo by accident:
   ([useStudioMentions.ts](../../apps/desktop/src/renderer/lib/useStudioMentions.ts)). That has to be
   state the list subscribes to: React Compiler otherwise draws the old rows while Enter takes the new.
 
+- **The person can hide the sidebar's column** in every place but Settings. What only the sidebar says
+  then shows above the page (`HiddenSidebarNotices`): add a new line of that kind there too.
 - **Hidden workspace columns under Settings:** Settings renders as a full-window page while the
   workspace sidebar and main column stay mounted with `hidden` underneath so scroll and draft state
   survive. Any layout measurement in those columns must tolerate a measured size of `0`
