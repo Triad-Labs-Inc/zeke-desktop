@@ -616,7 +616,7 @@ const boardGuide: StudioDocumentGuideResult = {
   workflow: [
     `1. Read the board with ${studioDocumentToolNames.read}: one line for each item, with its id. Use page for the rest of a large board, and itemIds for an item's whole text.`,
     `2. Change it with ${studioDocumentToolNames.patch}: expectedBaseVersionNumber (the version you read) and ops: [{ op: "replace_body", body: { boardOps: [...] } }]. All operations apply, or none and you are told which failed and why.`,
-    "3. A patch applies to the board as it is now. One that would change an item somebody changed since you read it is refused with what the item looks like now: think again about that item, and never undo what the person did.",
+    "3. A patch applies to the board as it is now. One that would change an item somebody changed since you read it is refused with what the item looks like now, which does not count as reading it: read that item, think again about it, and never undo what the person did.",
     `4. Call ${studioDocumentToolNames.preview} before you finish, with frameId for a closer look, and fix what overlaps or cannot be read.`,
   ],
   contract: {
