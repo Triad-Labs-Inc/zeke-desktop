@@ -81,6 +81,12 @@ const nothingLeftOut = {
 const run = (properties: string, words: string) =>
   `<w:r><w:rPr>${properties}</w:rPr><w:t xml:space="preserve">${words}</w:t></w:r>`;
 
+/** A style with `look` for its text, based on another unless `base` is empty. */
+const lookStyle = (kind: string, id: string, base: string, look: string) =>
+  `<w:style w:type="${kind}" w:styleId="${id}"><w:name w:val="${id}"/>${base === "" ? "" : `<w:basedOn w:val="${base}"/>`}<w:rPr>${look}</w:rPr></w:style>`;
+const inStyle = (id: string, ...runs: ReadonlyArray<string>) =>
+  `<w:p><w:pPr><w:pStyle w:val="${id}"/></w:pPr>${runs.join("")}</w:p>`;
+
 const level = (at: number, format: string, sign: string, font = "") =>
   `<w:lvl w:ilvl="${at}"><w:start w:val="1"/><w:numFmt w:val="${format}"/><w:lvlText w:val="${sign}"/><w:pPr><w:ind w:left="${720 * (at + 1)}" w:hanging="360"/></w:pPr>${font === "" ? "" : `<w:rPr><w:rFonts w:ascii="${font}"/></w:rPr>`}</w:lvl>`;
 
@@ -260,6 +266,38 @@ describe("a Word file Word wrote", () => {
         ],
       },
     ]);
+  });
+
+  it("cancels a look out that a run's style and its paragraph's both have, and none within a style", async () => {
+    const strong = '<w:rStyle w:val="Strong"/>';
+    const { content, leftOut } = await lines(
+      `${inStyle("Louder", run("", "loud "), run(strong, "not "), run(`${strong}<w:b/>`, "again"))}
+       ${inStyle("Darker", run("", "Secret"), run('<w:rStyle w:val="Unseen"/>', "shown"))}
+       <w:p>${run(strong, "strong")}${run('<w:rStyle w:val="Unseen"/>', "Secret")}</w:p>`,
+      {
+        styles: [
+          lookStyle("paragraph", "Loud", "", "<w:b/>"),
+          // Bold as the one it is based on is: that takes nothing back.
+          lookStyle("paragraph", "Louder", "Loud", "<w:b/>"),
+          lookStyle("paragraph", "Dark", "", "<w:vanish/>"),
+          lookStyle("paragraph", "Darker", "Dark", "<w:vanish/>"),
+          lookStyle("character", "Strong", "", "<w:b/>"),
+          lookStyle("character", "Unseen", "", "<w:vanish/>"),
+        ].join(""),
+      },
+    );
+    expect(content).toEqual([
+      {
+        paragraph: [
+          { text: "loud ", marks: ["bold"] },
+          { text: "not " },
+          { text: "again", marks: ["bold"] },
+        ],
+      },
+      one("shown"),
+      { paragraph: [{ text: "strong", marks: ["bold"] }] },
+    ]);
+    expect(leftOut.hiddenText).toBe(true);
   });
 
   it("reads Word's lists: nested, going on after a paragraph, in a style, and to tick", async () => {

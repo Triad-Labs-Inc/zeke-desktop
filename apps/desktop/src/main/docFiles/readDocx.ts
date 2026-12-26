@@ -1222,15 +1222,21 @@ class DocxReader {
     visit(run.children);
   }
 
-  /** Whether the run is `name`: as it says itself, then its own style, then its paragraph's. */
+  /**
+   * Whether the run is `name`: as it says itself, else as its own style and its
+   * paragraph's say. Two that both do cancel out, as in Word: emphasis in an
+   * italic quote is upright. Within a style and those it is based on the first
+   * that says anything counts (ECMA-376 Part 1, 17.7.3).
+   */
   #look(properties: XmlNode | undefined, place: RunPlace, name: string): boolean {
     const read = (style: Style) => switchOf(style.run, name);
-    return (
-      switchOf(properties, name) ??
-      this.#fromStyle(valOf(child(properties, "rStyle")), read) ??
-      (place.plain ? null : this.#fromStyle(place.style, read)) ??
-      false
-    );
+    const itself = switchOf(properties, name);
+    if (itself !== null) return itself;
+    const ofRun = this.#fromStyle(valOf(child(properties, "rStyle")), read);
+    const ofParagraph = place.plain ? null : this.#fromStyle(place.style, read);
+    // The one of these that does not toggle.
+    if (name === "dstrike") return ofRun ?? ofParagraph ?? false;
+    return (ofRun === true) !== (ofParagraph === true);
   }
 
   #marksOf(
