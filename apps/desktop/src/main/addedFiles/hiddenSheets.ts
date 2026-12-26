@@ -88,10 +88,17 @@ export const withoutHiddenSheets = (
 const cellsOf = (workbook: StudioSheetsWorkbook) =>
   new Map(workbook.sheets.map((sheet) => [sheet.sheetId, sheet.cells]));
 
+/** What reaches a sheet without naming it: a place made of text, and the sheets' own numbers. */
+const readsUnnamed = /\b(?:INDIRECT|SHEETS?)\s*\(/i;
+/** What comes to something else each time it is worked out. */
+const isNeverTheSame = /\b(?:NOW|TODAY|RAND|RANDBETWEEN|RANDARRAY)\s*\(/i;
+
 /**
- * `without`, with the result of each formula that works no more without the
- * hidden sheets though nothing in it names one (`INDIRECT(A1)`): `before`
- * and `after` are the workbook calculated with them and without.
+ * `without`, with the result of each formula that comes to something else
+ * without the hidden sheets, or works no more, though nothing in it names
+ * one (`INDIRECT(A1)`): `before` and `after` are the workbook calculated
+ * with them and without. A formula on a cell that only changed stays one: it
+ * comes to the same again once that cell holds its result.
  */
 export const keepingLostResults = (
   without: WithoutHiddenSheets,
@@ -105,11 +112,15 @@ export const keepingLostResults = (
     cells: Object.fromEntries(
       Object.entries(sheet.cells).map(([at, cell]) => {
         const old = had.get(sheet.sheetId)?.[at];
+        const now = has.get(sheet.sheetId)?.[at];
+        if (!isFormula(cell) || old === undefined || (old.error ?? null) !== null) {
+          return [at, cell];
+        }
         const isLost =
-          isFormula(cell) &&
-          old !== undefined &&
-          (old.error ?? null) === null &&
-          (has.get(sheet.sheetId)?.[at]?.error ?? null) !== null;
+          (now?.error ?? null) !== null ||
+          (readsUnnamed.test(cell.input) &&
+            !isNeverTheSame.test(cell.input) &&
+            (now?.value ?? null) !== (old.value ?? null));
         if (!isLost) return [at, cell];
         keptResults += 1;
         return [at, asResult(old)];

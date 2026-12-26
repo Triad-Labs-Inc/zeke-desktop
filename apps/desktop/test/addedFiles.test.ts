@@ -292,6 +292,35 @@ describe("what a sheet must not show, or say wrongly", () => {
     expect(await added(fileWith("only.xlsx", only))).toBe("only.xlsx has only hidden sheets.");
   });
 
+  it("keeps a result that would change without a hidden sheet, and nothing else", async () => {
+    const file = await excelWith(
+      {
+        Summary: {
+          A1: { input: "=IFERROR(INDIRECT(B1),0)" },
+          B1: { input: "Salaries!A1" },
+          A2: { input: "=A1*2" },
+          A3: { input: "=IFERROR(INDIRECT(B1),0)+NOW()" },
+          A4: { input: "=INDIRECT(B4)" },
+          B4: { input: "C4" },
+          C4: { input: "7" },
+          A5: { input: "=NOW()" },
+          A6: { input: "=A5+1" },
+        },
+        Salaries: { A1: { input: "100" } },
+      },
+      hiding({ Salaries: "hidden" }),
+    );
+    const { update } = await converted(fileWith("pay.xlsx", file));
+    expect(inputsOf(update)[0]?.inputs).toMatchObject({
+      A1: "100",
+      A2: "=A1*2",
+      A3: "=IFERROR(INDIRECT(B1),0)+NOW()",
+      A4: "=INDIRECT(B4)",
+      A5: "=NOW()",
+      A6: "=A5+1",
+    });
+  });
+
   it("counts pictures and links, and says hidden rows are shown", async () => {
     const relationships = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
     const file = await excelWith(
@@ -309,7 +338,7 @@ describe("what a sheet must not show, or say wrongly", () => {
         [
           "xl/drawings/drawing1.xml",
           encode(
-            '<xdr:wsDr xmlns:xdr="urn:x"><xdr:twoCellAnchor><xdr:pic/></xdr:twoCellAnchor><xdr:oneCellAnchor><xdr:pic/></xdr:oneCellAnchor></xdr:wsDr>',
+            '<xdr:wsDr xmlns:xdr="urn:x"><xdr:twoCellAnchor><xdr:pic/></xdr:twoCellAnchor><xdr:oneCellAnchor><xdr:pic/></xdr:oneCellAnchor><xdr:oneCellAnchor><xdr:sp/></xdr:oneCellAnchor></xdr:wsDr>',
           ),
         ],
         [
@@ -321,7 +350,7 @@ describe("what a sheet must not show, or say wrongly", () => {
       ],
     );
     expect((await converted(fileWith("a.xlsx", file))).leftOut(0)).toBe(
-      "Some things in the Excel file could not be brought in: 2 pictures and 1 link. Its hidden rows and columns are shown.",
+      "Some things in the Excel file could not be brought in: 2 pictures, 1 text box or shape and 1 link. Its hidden rows and columns are shown.",
     );
   });
 

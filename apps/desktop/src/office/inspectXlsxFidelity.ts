@@ -57,6 +57,8 @@ export interface XlsxFidelityReport {
   readonly externalLinkCount: number;
   readonly mergedCellCount: number;
   readonly pictureCount: number;
+  /** Text boxes and shapes, which a drawing has as one kind. */
+  readonly shapeCount: number;
   readonly hyperlinkCount: number;
   /** Whether a sheet people see hides rows or columns of its own. */
   readonly hasHiddenRowsOrColumns: boolean;
@@ -385,6 +387,7 @@ export const createXlsxFidelityCollector = (
     let hasVbaMacros = false;
     let externalLinkCount = 0;
     let pictureCount = 0;
+    let shapeCount = 0;
 
     const commentEntries: Array<string> = [];
     const threadedCommentEntries: Array<string> = [];
@@ -451,6 +454,7 @@ export const createXlsxFidelityCollector = (
       try {
         const doc = parseSafeXml(await zip.readEntryText(entry), xmlOpts);
         pictureCount += countDescendantsByLocalName(doc, "pic");
+        shapeCount += countDescendantsByLocalName(doc, "sp");
       } catch (err) {
         if (isSecurityOfficeParseError(err)) {
           throw err;
@@ -499,6 +503,7 @@ export const createXlsxFidelityCollector = (
       externalLinkCount,
       mergedCellCount,
       pictureCount,
+      shapeCount,
       hyperlinkCount,
       hasHiddenRowsOrColumns,
       outOfBoundsRowCount,

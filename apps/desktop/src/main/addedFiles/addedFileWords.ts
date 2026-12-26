@@ -132,6 +132,7 @@ export const excelLeftOut = (
     ...leftOutOf("Excel file", [
       ...counted(hidden.sheets, "hidden sheet"),
       ...counted(report.pictureCount, "picture"),
+      ...counted(report.shapeCount, "text box or shape", "text boxes and shapes"),
       ...counted(report.chartCount, "chart"),
       ...counted(report.commentCount + report.threadedCommentCount, "comment"),
       ...counted(report.pivotTableCount, "pivot table"),
