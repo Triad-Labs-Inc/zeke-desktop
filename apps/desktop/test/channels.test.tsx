@@ -106,11 +106,9 @@ describe("The sidebar's channels", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    await user.click(await within(await findSidebar()).findByRole("button", { name: "Members" }));
+    await findSidebar();
     await user.click(within(channelList()).getByRole("button", { name: "design" }));
     expect(zeke.channelCalls).toEqual([
-      // The Members page loads the people the person may message.
-      { name: "loadConversationCandidates", arguments: [adaAccount.id, engineId] },
       { name: "selectChannel", arguments: [adaAccount.id, engineId, design.id] },
     ]);
     expect(await screen.findByRole("heading", { level: 1, name: "design" })).toBeTruthy();

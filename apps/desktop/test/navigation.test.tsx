@@ -12,6 +12,7 @@ import {
   emptyWorkspaces,
   installDialogShims,
   openAccountsSettings,
+  openMembers,
   stubZeke,
 } from "./fakeZeke.tsx";
 
@@ -203,8 +204,8 @@ describe("Back and Forward", () => {
     expect(selectedIds(zeke)).toEqual(["c-design", "c-general", "c-design"]);
     expect(isOff(forwardButton())).toBe(false);
 
-    await pickInSidebar(user, "Members");
-    expect(await screen.findByRole("heading", { level: 1, name: "Members" })).toBeTruthy();
+    await user.click(placeButton("Invite"));
+    expect(await screen.findByRole("heading", { level: 1, name: "Invite people" })).toBeTruthy();
     expect(isOff(forwardButton())).toBe(true);
     await user.click(backButton());
     await waitFor(() => expect(currentChannel()).toBe("design"));
@@ -595,23 +596,39 @@ describe("The rail's places", () => {
     await waitFor(() => expect(currentChannel()).toBe("general"));
   });
 
-  it("Members and Invite are stops of their own for Back and Forward", async () => {
+  it("Invite is a stop for Back and Forward, and Members, in Settings, is none", async () => {
     renderEngine();
     const user = userEvent.setup();
     await waitFor(() => expect(currentChannel()).toBe("general"));
-    await pickInSidebar(user, "Members");
-    expect(await screen.findByRole("heading", { level: 1, name: "Members" })).toBeTruthy();
     await user.click(
-      within(screen.getByRole("main")).getByRole("button", { name: "Invite people" }),
+      within(await openMembers(user)).getByRole("button", { name: "Invite people" }),
     );
     expect(await screen.findByRole("heading", { level: 1, name: "Invite people" })).toBeTruthy();
+    expect(screen.queryByRole("main", { name: "Members" })).toBeNull();
     await user.click(backButton());
-    expect(await screen.findByRole("heading", { level: 1, name: "Members" })).toBeTruthy();
-    expect(isCurrent(placeButton("Invite"))).toBe(false);
+    await waitFor(() => expect(currentChannel()).toBe("general"));
+    expect(isOff(backButton())).toBe(true);
     await user.click(forwardButton());
     expect(await screen.findByRole("heading", { level: 1, name: "Invite people" })).toBeTruthy();
+
+    // Members covers Invite, which is there again after it.
     await user.click(within(screen.getByRole("main")).getByRole("button", { name: /^Members/ }));
-    expect(await screen.findByRole("heading", { level: 1, name: "Members" })).toBeTruthy();
+    expect(await screen.findByRole("main", { name: "Members" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Back to Analytical Engine" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Invite people" })).toBeTruthy();
+    expect((await openRecents(user)).textContent).not.toContain("Members");
+  });
+
+  it("Back from Members closes Settings", async () => {
+    renderEngine();
+    const user = userEvent.setup();
+    await waitFor(() => expect(currentChannel()).toBe("general"));
+    await user.click(placeButton("Inbox"));
+    expect(await screen.findByRole("main", { name: "Inbox" })).toBeTruthy();
+    await openMembers(user);
+    await user.click(backButton());
+    await waitFor(() => expect(currentChannel()).toBe("general"));
+    expect(screen.queryByRole("main", { name: "Members" })).toBeNull();
   });
 });
 

@@ -7,28 +7,20 @@ const plain = { searching: false, inThreads: false, canInvite: true };
 
 describe("pageFor", () => {
   it("shows the search results over every place", () => {
-    for (const place of [
-      "home",
-      "dms",
-      "inbox",
-      "docs",
-      "members",
-      "invite",
-      "browse-channels",
-    ] as const) {
+    for (const place of ["home", "dms", "inbox", "docs", "invite", "browse-channels"] as const) {
       expect(pageFor(place, at(place), { ...plain, searching: true, inThreads: true })).toBe(
         "search",
       );
     }
   });
 
-  it("shows Invite to someone who may invite, and Members to anyone else", () => {
+  it("shows Invite to someone who may invite, and the channel to anyone else", () => {
     expect(pageFor("invite", at("invite"), plain)).toBe("invite");
-    expect(pageFor("invite", at("invite"), { ...plain, canInvite: false })).toBe("members");
+    expect(pageFor("invite", at("invite"), { ...plain, canInvite: false })).toBe("channel");
   });
 
   it("shows the pages that have no channel as themselves", () => {
-    for (const place of ["members", "browse-channels", "inbox", "docs"] as const) {
+    for (const place of ["browse-channels", "inbox", "docs"] as const) {
       expect(pageFor(place, at(place), plain)).toBe(place);
       expect(pageFor(place, at(place), { ...plain, canInvite: false })).toBe(place);
     }

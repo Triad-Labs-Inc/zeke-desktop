@@ -4,19 +4,17 @@ import { PageHeader } from "./page-header.tsx";
 import { Button } from "./ui/button.tsx";
 
 /**
- * What the Members and Invite pages share: their frame (header, notices,
- * a centred column) and the lines shown while the people load or when they
- * could not.
+ * The Invite page's frame (header, notices, a centred column), then what it
+ * shares with Settings › Members: the lines shown while the people load or
+ * when they could not.
  */
 export function PeoplePage({
   title,
-  meta,
   action,
   notices,
   children,
 }: {
   title: string;
-  meta?: string | undefined;
   action?: ReactNode;
   /** Outlived workspace notices and unsent-message recovery built once in `AppShell`. */
   notices: ReactNode;
@@ -24,7 +22,7 @@ export function PeoplePage({
 }) {
   return (
     <main className="flex min-w-0 flex-1 flex-col bg-background">
-      <PageHeader title={title} meta={meta} action={action} />
+      <PageHeader title={title} action={action} />
       <div className="flex-1 overflow-y-auto px-6 py-6">
         <div className="mx-auto flex w-full max-w-2xl flex-col gap-4">
           {notices}

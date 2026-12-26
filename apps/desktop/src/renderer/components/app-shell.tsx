@@ -409,6 +409,9 @@ export function AppShell() {
                   channels={channels}
                   customEmoji={customEmoji}
                   docs={docs}
+                  pages={pages}
+                  live={live}
+                  notices={outlivedNotices}
                 />
               ) : null}
             </div>

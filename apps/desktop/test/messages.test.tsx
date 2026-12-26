@@ -25,6 +25,7 @@ import {
   installDialogShims,
   openAccountsSettings,
   openBrowseChannels,
+  openMembers,
   stubZeke,
 } from "./fakeZeke.tsx";
 
@@ -652,7 +653,7 @@ describe("Scrolling the messages", () => {
     ]);
   });
 
-  it("shows the channel's page for a click while Members is shown, and never scrolls to it twice", async () => {
+  it("shows the channel's page for a click while Members covers it, and never scrolls to it twice", async () => {
     installFakeLayout(1000, 400);
     const scrolledTo: Array<string | undefined> = [];
     vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) {
@@ -667,9 +668,7 @@ describe("Scrolling the messages", () => {
     const user = userEvent.setup();
     render(<App />);
     await messageList();
-    const sidebar = screen.getByRole("complementary", { name: "Workspace" });
-    await user.click(within(sidebar).getByRole("button", { name: "Members" }));
-    expect(await screen.findByRole("heading", { level: 1, name: "Members" })).toBeTruthy();
+    await openMembers(user);
 
     // The click on a notification: the channel's page comes back, and the
     // message is brought into view and reported, once.
@@ -687,13 +686,13 @@ describe("Scrolling the messages", () => {
 
     // Members and back: the list is drawn again, and does not scroll to it again.
     act(() => zeke.pushMessages(messagesView({ messages: manyMessages(20) })));
-    await user.click(within(sidebar).getByRole("button", { name: "Members" }));
-    await user.click(within(sidebar).getByRole("button", { name: "general" }));
+    await openMembers(user);
+    await user.click(screen.getByRole("button", { name: /^Back to / }));
     await messageList();
     expect(scrolledTo).toEqual(["m-5"]);
 
     // A target with no message (a plain reply's thread) shows the page and is reported at once.
-    await user.click(within(sidebar).getByRole("button", { name: "Members" }));
+    await openMembers(user);
     act(() =>
       zeke.pushMessages(
         messagesView({ messages: manyMessages(20), reveal: { messageId: null, id: 8 } }),

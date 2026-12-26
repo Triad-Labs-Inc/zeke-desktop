@@ -99,13 +99,13 @@ export interface WorkspacePageController {
   readonly location: Location;
   readonly page: WorkspacePage;
   /**
-   * Shows a page: `members` is Members; `channel` is for callers whose
+   * Shows the channel's page, for callers whose
    * main-process action has already selected the channel (notifications,
    * creating/joining/starting a channel or DM), staying in DMs while DMs is
    * the place and `channelId` (when known) is a conversation, else Home.
    * For sidebar clicks, use `openChannel` instead.
    */
-  readonly show: (page: "channel" | "members", channelId?: string) => void;
+  readonly show: (page: "channel", channelId?: string) => void;
   /** Goes to a place of the rail, keeping the selected channel. */
   readonly go: (place: Place) => void;
   /** Goes to a recorded place and channel, as a new stop in the history. */
@@ -513,8 +513,7 @@ export function useWorkspacePage(
 
   const go = (next: Place) =>
     move((current) => ({ navigation: goTo(current, next, screen), select: null }));
-  const show = (page: "channel" | "members", channelId?: string) =>
-    go(page === "members" ? "members" : placeForChannel(channelId));
+  const show = (_page: "channel", channelId?: string) => go(placeForChannel(channelId));
   const open = (target: Location) => move((current) => openLocation(current, target, screen));
   const openChannel = (channelId: string) => open({ place: placeForChannel(channelId), channelId });
   const searching = key !== null && state.search !== null;

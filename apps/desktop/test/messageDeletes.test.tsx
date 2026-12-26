@@ -947,7 +947,7 @@ describe("Backspace and Delete", () => {
     const user = userEvent.setup();
     await user.hover(rowOf(list, "onboarding"));
     const sidebar = screen.getByRole("complementary", { name: "Workspace" });
-    within(sidebar).getByRole("button", { name: "Members" }).focus();
+    within(sidebar).getByRole("button", { name: "New message" }).focus();
     await user.keyboard("{Backspace}");
     await user.keyboard("{Delete}");
     expect(screen.queryByRole("alertdialog")).toBeNull();

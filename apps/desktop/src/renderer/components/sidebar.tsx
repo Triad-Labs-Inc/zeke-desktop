@@ -1,13 +1,7 @@
 import type { FollowedThreadsViewEncoded, LiveViewEncoded, UnreadViewEncoded } from "@zeke/shared";
 import { unreadCountLabel, unreadCountWords } from "@zeke/shared/unreadCounts";
 import { canBrowseChannels, canHideConversation } from "@zeke/shared/workspacePermissions";
-import {
-  ChevronRightIcon,
-  EllipsisIcon,
-  ListFilterIcon,
-  UsersRoundIcon,
-  XIcon,
-} from "lucide-react";
+import { ChevronRightIcon, EllipsisIcon, ListFilterIcon, XIcon } from "lucide-react";
 import { type ReactNode, type RefObject, useId, useRef } from "react";
 import { followedThreadsOf } from "../lib/useFollowedThreads.ts";
 import type { MainProcessView } from "../lib/useMainProcessView.ts";
@@ -68,8 +62,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 import { HomeViewSwitch, ThreadsDirectory } from "./threads-directory.tsx";
 
 /**
- * The look of a page in the sidebar: Members, each channel, and the
- * sections of Settings, each 28 high with 2 between them. Hover is lighter
+ * The look of a page in the sidebar: each channel, and the sections of
+ * Settings, each 28 high with 2 between them. Hover is lighter
  * than the page on screen, which keeps its own colour while hovered.
  */
 export const pageButtonClass = cn(
@@ -129,8 +123,8 @@ const sectionTitles: Readonly<Record<SidebarSectionKey, string>> = {
 /**
  * The workspace's sidebar: the selected workspace's name, then the rail's
  * place. In Home: Chats | Threads, the view menu ("View options") and New
- * message, then Members and four sections that collapse (Shared channels,
- * Favorites, Channels, Direct messages; see `sidebarSections.ts` for what
+ * message, then four sections that collapse (Shared channels, Favorites,
+ * Channels, Direct messages; see `sidebarSections.ts` for what
  * goes where). In DMs, the list of direct messages (`DmsDirectory`) in
  * place of all of it, in the Inbox its items (`InboxDirectory`), in Docs
  * the workspace's docs and folders (`DocsSidebar`), and in
@@ -396,7 +390,7 @@ function HomeSidebar({
 
 /**
  * Chats view under the Home switcher: the "Unreads only" chip while that
- * filter is on, Members, and the four collapsible channel/DM sections.
+ * filter is on, then the four collapsible channel/DM sections.
  */
 function HomeChatsNav({
   entry,
@@ -474,19 +468,6 @@ function HomeChatsNav({
         aria-label="Workspace pages"
         className="flex min-h-0 flex-col overflow-y-auto [scrollbar-gutter:stable]"
       >
-        <ul className="flex flex-col gap-0.5">
-          <li>
-            <button
-              type="button"
-              aria-current={pages.page === "members" ? "page" : undefined}
-              onClick={() => pages.show("members")}
-              className={pageButtonClass}
-            >
-              <UsersRoundIcon aria-hidden="true" />
-              Members
-            </button>
-          </li>
-        </ul>
         {sections.map((section) => {
           const hasActions = section.key === "channels" || section.key === "directMessages";
           // Shared channels and Favorites show only with something in

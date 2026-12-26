@@ -1001,10 +1001,14 @@ describe("Leaving the results", () => {
     // The Jump itself stops nothing of its own.
     expect(zeke.stopOpeningSearch.calls).toBe(1);
 
-    // Its page back is still out in the main process: Members stops it.
+    // Its page back is still out in the main process: Invite stops it.
     const sidebar = screen.getByRole("complementary", { name: "Workspace" });
-    await user.click(within(sidebar).getByRole("button", { name: "Members" }));
-    expect(await screen.findByRole("heading", { level: 1, name: "Members" })).toBeTruthy();
+    await user.click(
+      within(screen.getByRole("navigation", { name: "Places" })).getByRole("button", {
+        name: "Invite",
+      }),
+    );
+    expect(await screen.findByRole("heading", { level: 1, name: "Invite people" })).toBeTruthy();
     expect(zeke.stopOpeningSearch.calls).toBe(2);
     // Once stopped, a further move asks nothing more.
     await user.click(within(sidebar).getByRole("button", { name: /^general/ }));

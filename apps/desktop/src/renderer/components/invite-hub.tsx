@@ -1,9 +1,9 @@
 import { UsersRoundIcon } from "lucide-react";
-import { type ReactNode, useId } from "react";
+import { type ReactNode, useContext, useId } from "react";
 import { isEmailInvite } from "../lib/inviteSummary.ts";
+import { OpenSettingsContext } from "../lib/openSettings.ts";
 import { membersOf, type MembersPageController } from "../lib/useMembers.ts";
 import { type SlackController, slackOf } from "../lib/useSlack.ts";
-import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { InviteByEmail } from "./email-invites.tsx";
 import { InviteFromSlackDialog } from "./invite-from-slack-dialog.tsx";
@@ -14,13 +14,13 @@ import { Button } from "./ui/button.tsx";
 
 /**
  * The Invite page, the rail's Invite for the owner and admins: a header
- * with the way back to Members, then email invites with the ones still
+ * with the way to Members in Settings, then email invites with the ones still
  * pending, invite links, and, while Slack is connected, importing people
  * from Slack, each in its own card. Its invites are those of the members
  * view, which the main process loads for the selected workspace whichever
  * page opens first.
  *
- * `useWorkspacePage` shows Members instead to anyone who may not invite;
+ * `useWorkspacePage` shows the channel instead to anyone who may not invite;
  * here only the main process's answer counts, so no invite control ever
  * shows to someone it gave no invites (`invites` is `null` for them).
  */
@@ -28,21 +28,25 @@ export function InvitePage({
   entry,
   members,
   slack,
-  pages,
   notices,
 }: {
   entry: AccountWorkspace;
   members: MembersPageController;
   slack?: SlackController;
-  pages: WorkspacePageController;
   notices: ReactNode;
 }) {
+  const openSettings = useContext(OpenSettingsContext);
   const peopleCount = membersOf(members, entry)?.members.length;
   return (
     <PeoplePage
       title="Invite people"
       action={
-        <Button variant="outline" size="sm" className="ml-auto" onClick={() => pages.go("members")}>
+        <Button
+          variant="outline"
+          size="sm"
+          className="ml-auto"
+          onClick={() => openSettings?.("members")}
+        >
           <UsersRoundIcon aria-hidden="true" />
           Members
           {peopleCount === undefined ? null : (

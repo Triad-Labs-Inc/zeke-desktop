@@ -176,17 +176,12 @@ describe("The Invite place", () => {
     },
   );
 
-  it.each(["member", "guest"] as const)("is Members on the rail for a %s", async (role) => {
+  it.each(["member", "guest"] as const)("is not on the rail for a %s", async (role) => {
     stubZeke({ view: oneAccount, workspaces: workspacesAs(role), members: membersAs(role) });
-    const user = userEvent.setup();
     render(<App />);
-    const members = await within(
-      await screen.findByRole("navigation", { name: "Places" }),
-    ).findByRole("button", { name: "Members" });
+    await screen.findByRole("navigation", { name: "Places" });
     expect(within(places()).queryByRole("button", { name: "Invite" })).toBeNull();
-    await user.click(members);
-    expect(await screen.findByRole("heading", { level: 1, name: "Members" })).toBeTruthy();
-    expect(members.getAttribute("aria-current")).toBe("page");
+    expect(within(places()).queryByRole("button", { name: "Members" })).toBeNull();
   });
 
   it("opens from the workspace menu's Invite teammates, and its Members goes to Members", async () => {
@@ -211,7 +206,7 @@ describe("The Invite place", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "Members" })).toBeTruthy();
   });
 
-  it("shows Members, with no invite controls, once the person may no longer invite", async () => {
+  it("shows the channel, with no invite controls, once the person may no longer invite", async () => {
     const zeke = stubZeke({
       view: oneAccount,
       workspaces: workspacesAs("admin"),
@@ -227,13 +222,12 @@ describe("The Invite place", () => {
       zeke.pushWorkspaces(workspacesAs("member"));
       zeke.pushMembers(membersAs("member"));
     });
-    expect(await screen.findByRole("heading", { level: 1, name: "Members" })).toBeTruthy();
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Analytical Engine" }),
+    ).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Invite links" })).toBeNull();
     expect(screen.queryByRole("heading", { name: "Invite by email" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Create link" })).toBeNull();
-    expect(
-      within(places()).getByRole("button", { name: "Members" }).getAttribute("aria-current"),
-    ).toBe("page");
   });
 
   it("says the people could not load, over the lists it still has", async () => {

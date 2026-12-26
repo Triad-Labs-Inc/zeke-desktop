@@ -1,6 +1,6 @@
-import type { UnreadViewEncoded } from "@zeke/shared";
+import type { LiveViewEncoded, UnreadViewEncoded } from "@zeke/shared";
 import { ChevronLeftIcon } from "lucide-react";
-import { useEffect, useId, useRef } from "react";
+import { type ReactNode, useEffect, useId, useRef } from "react";
 import {
   type SettingsSection,
   settingsSectionOf,
@@ -18,10 +18,12 @@ import type { SettingsController } from "../lib/useSettings.ts";
 import type { ChannelsController } from "../lib/useChannels.ts";
 import type { MembersPageController } from "../lib/useMembers.ts";
 import { isSlackConnected, type SlackController } from "../lib/useSlack.ts";
+import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { readyVersionOf } from "../lib/updates.ts";
 import type { UpdatesController } from "../lib/useUpdates.ts";
 import { AccountsSettings } from "./accounts-settings.tsx";
+import { MembersDirectory, MembersHeading } from "./members.tsx";
 import { GeneralSettings } from "./general-settings.tsx";
 import { NotificationSettingsSection } from "./notification-settings.tsx";
 import { Notice } from "./notice.tsx";
@@ -33,15 +35,23 @@ import { DocsSettings } from "./docs-settings.tsx";
 import type { DocsController } from "../lib/useDocs.ts";
 import { EmojiSettings } from "./emoji-settings.tsx";
 import type { CustomEmojiController } from "../lib/useCustomEmoji.ts";
-import { findSelectedEntry } from "../lib/workspaces.ts";
+import { cn } from "../lib/utils.ts";
+import { entryKey, findSelectedEntry } from "../lib/workspaces.ts";
 import { UpdatesSettings } from "./updates-settings.tsx";
 import { WorkspaceSettings } from "./workspace-settings.tsx";
+
+/** The column of a section, by its entry's `width`. */
+const columnClass = {
+  reading: "max-w-[640px] gap-8",
+  wide: "max-w-[760px] gap-8",
+  centered: "mx-auto max-w-[760px] gap-4",
+};
 
 /**
  * The main column while Settings is open: the section's title and its
  * settings, 640 pixels wide at most, a comfortable reading measure (760
- * for a wide section, Slack and Emoji), scrolling when taller than the
- * window. Its top 48 pixels move the window on macOS, as the other
+ * for a wide section, Slack and Emoji, and for Members, which is centred),
+ * scrolling when taller than the window. Its top 48 pixels move the window on macOS, as the other
  * pages' headers do. The title takes the focus when Settings opens, so a
  * screen reader announces the page; moving between sections leaves the
  * focus in the list. A section's own page (Updates' release notes) shows
@@ -65,6 +75,9 @@ export function SettingsPage({
   channels,
   customEmoji,
   docs,
+  pages,
+  live,
+  notices,
 }: {
   section: SettingsSection;
   settings: SettingsController;
@@ -83,6 +96,12 @@ export function SettingsPage({
   customEmoji: CustomEmojiController;
   /** The docs list on screen, whose public-link marks Docs follows. */
   docs: DocsController;
+  /** Where Members' Message and Invite people go, which closes Settings. */
+  pages: WorkspacePageController;
+  /** Who is online, for Members. */
+  live: LiveViewEncoded | undefined;
+  /** The workspace's notices, where Members says why a change was refused. */
+  notices: ReactNode;
 }) {
   const titleId = useId();
   const title = useRef<HTMLHeadingElement>(null);
@@ -91,6 +110,7 @@ export function SettingsPage({
   const description =
     section === "slack" && !isSlackConnected(slack.view) ? undefined : sectionDescription;
   const subpage = settings.subpage;
+  const selected = findSelectedEntry(workspaces.view);
   // A quick pause from the rail can fail while another Settings section is
   // open; Notifications already shows every account's own notice below.
   const notificationNotice =
@@ -116,9 +136,7 @@ export function SettingsPage({
   return (
     <main aria-labelledby={titleId} className="flex min-w-0 flex-1 flex-col bg-background">
       <div className="min-h-0 flex-1 overflow-y-auto px-16 pt-10 pb-16">
-        <div
-          className={`flex w-full flex-col gap-8 ${width === "wide" ? "max-w-[760px]" : "max-w-[640px]"}`}
-        >
+        <div className={cn("flex w-full flex-col", columnClass[width ?? "reading"])}>
           <div className="flex flex-col gap-1">
             {subpage === undefined ? null : (
               <button
@@ -131,19 +149,24 @@ export function SettingsPage({
                 {label}
               </button>
             )}
-            <h1
-              ref={title}
-              id={titleId}
-              tabIndex={-1}
-              className="font-display text-2xl font-bold outline-none"
-            >
-              {subpage === undefined ? label : settingsSubpageLabels[subpage]}
-            </h1>
+            <div className="flex items-baseline gap-2.5">
+              <h1
+                ref={title}
+                id={titleId}
+                tabIndex={-1}
+                className="font-display text-2xl font-bold outline-none"
+              >
+                {subpage === undefined ? label : settingsSubpageLabels[subpage]}
+              </h1>
+              {section === "members" && selected !== undefined ? (
+                <MembersHeading entry={selected} members={members} pages={pages} />
+              ) : null}
+            </div>
             {description === undefined || subpage !== undefined ? null : (
               <p className="text-muted-foreground">{description}</p>
             )}
           </div>
-          <Notice text={notificationNotice} />
+          {section === "members" ? notices : <Notice text={notificationNotice} />}
           {section === "general" ? <GeneralSettings appearance={appearance} /> : null}
           {section === "notifications" ? (
             <NotificationSettingsSection
@@ -184,13 +207,28 @@ export function SettingsPage({
               focusWhenGone={() => title.current}
             />
           ) : null}
+          {section === "members" && selected !== undefined ? (
+            <MembersDirectory
+              // Afresh for each workspace: its search and role filter start over.
+              key={entryKey(selected)}
+              entry={selected}
+              members={members}
+              channels={channels}
+              pages={pages}
+              live={live}
+              unsentCounts={messages.view?.unsentCounts}
+              unsentUnchecked={
+                messages.view?.uncheckedAccounts.includes(selected.accountId) ?? false
+              }
+            />
+          ) : null}
           {section === "messages" ? <MessagesSettings workspaces={workspaces} /> : null}
           {section === "docs" ? <DocsSettings workspaces={workspaces} docs={docs} /> : null}
           {section === "emoji" ? (
             <EmojiSettings
               customEmoji={customEmoji}
               settings={settings}
-              workspaceName={findSelectedEntry(workspaces.view)?.workspace.name ?? "this workspace"}
+              workspaceName={selected?.workspace.name ?? "this workspace"}
             />
           ) : null}
           {section === "updates" && subpage === "release-notes" ? (
