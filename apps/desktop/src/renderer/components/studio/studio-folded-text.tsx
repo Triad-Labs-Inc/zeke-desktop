@@ -9,6 +9,7 @@ import { cn } from "../../lib/utils.ts";
 import {
   MarkdownContent,
   type MarkdownLocalLinkResolution,
+  type MarkdownSurface,
 } from "../file-preview/markdown-content.tsx";
 import { Button } from "../ui/button.tsx";
 
@@ -18,7 +19,7 @@ const lineHeightPx = 23;
 const linesWorthHiding = 2;
 
 /**
- * An agent's Markdown, cut off after a few lines when it is long, with
+ * A message's Markdown, cut off after a few lines when it is long, with
  * "Show all" under it. What is cut off is still in the page, so a screen
  * reader reads all of it, and the keyboard going to a link in it opens it. A
  * press on a link in the lines that show does not: the link would move from
@@ -29,6 +30,8 @@ export function StudioFoldedText({
   text,
   what,
   lines = 6,
+  surface = "default",
+  showCopyButton = false,
   onOpenLink,
   resolveLocalLink,
 }: {
@@ -39,6 +42,8 @@ export function StudioFoldedText({
   readonly what: string;
   /** How many lines of a long text show. */
   readonly lines?: number;
+  readonly surface?: MarkdownSurface;
+  readonly showCopyButton?: boolean;
   readonly onOpenLink: (url: string) => void;
   readonly resolveLocalLink: (filePath: string) => MarkdownLocalLinkResolution | null;
 }) {
@@ -105,9 +110,11 @@ export function StudioFoldedText({
         <div ref={content}>
           <MarkdownContent
             text={text}
+            surface={surface}
+            showCopyButton={showCopyButton}
             onOpenLink={onOpenLink}
             resolveLocalLink={resolveLocalLink}
-            className="gap-2 text-reading text-foreground/87"
+            className={cn("gap-2 text-reading", surface !== "muted" && "text-foreground/87")}
           />
         </div>
       </div>

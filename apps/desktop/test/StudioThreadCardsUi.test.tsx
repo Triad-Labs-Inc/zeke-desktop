@@ -1413,6 +1413,120 @@ describe("a long task", () => {
   });
 });
 
+const longMessagePage = (): Partial<StudioChatPage> => {
+  const run = runOf("run-long", "Launch plan");
+  return {
+    messages: [
+      messageOf(run, "user", "Compare the plans.\n\nThen say which one to drop."),
+      messageOf(run, "assistant", "Drop the middle one."),
+    ],
+    runs: [run],
+  };
+};
+
+describe("a long message of the person's", () => {
+  it("is folded until asked for, and folds again", async () => {
+    heightOf(900);
+    const { user } = await show("Launch plan", { pages: { "Launch plan": longMessagePage() } });
+    expect(folded()?.textContent).toContain("Then say which one to drop.");
+    expect(folded()?.textContent).not.toContain("Drop the middle one.");
+    await user.click(screen.getByRole("button", { name: "Show all of your message" }));
+    expect(folded()).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Show less of your message" }));
+    expect(folded()).not.toBeNull();
+  });
+
+  it("shows whole when folding would hide only a line or two", async () => {
+    heightOf(10 * 23);
+    await show("Launch plan", { pages: { "Launch plan": longMessagePage() } });
+    expect(folded()).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Show all/ })).toBeNull();
+  });
+});
+
+/** What is put on the clipboard from now on, by kind. */
+const watchClipboard = () => {
+  const held: Record<string, string> = {};
+  // Not an arrow function: it is called with `new`.
+  vi.stubGlobal("ClipboardItem", function ClipboardItem(data: Record<string, Blob>) {
+    for (const [kind, blob] of Object.entries(data)) {
+      void blob.text().then((text) => (held[kind] = text));
+    }
+  });
+  const write = vi.spyOn(navigator.clipboard, "write").mockResolvedValue(undefined);
+  return { held, write };
+};
+
+describe("copying", () => {
+  const first = "## The plan\n\nKeep **two** plans.";
+  const reply = `${first}\n\n- Basic\n- Team`;
+  const page = (extra: Partial<StudioMessage> = {}): Partial<StudioChatPage> => {
+    const run = runOf("run-copy", "Launch plan");
+    return {
+      messages: [
+        messageOf(run, "user", "Compare the plans.\nThen pick."),
+        messageOf(run, "assistant", reply, extra),
+      ],
+      runs: [run],
+      activities: {
+        "run-copy": [stepOf("read", { title: "Read pricing.md", contentOffset: first.length })],
+      },
+      sentThreadMessages: [
+        mailOf("message", "Launch plan", "Landing page", "Another thread's words.", {
+          fromRunId: "run-copy",
+        }),
+      ],
+    };
+  };
+
+  it("copies all of a folded message, as it was typed", async () => {
+    heightOf(900);
+    const { user } = await show("Launch plan", { pages: { "Launch plan": page() } });
+    const { held } = watchClipboard();
+    await user.click(screen.getByRole("button", { name: "Copy message" }));
+    expect(await screen.findByText("Copied")).toBeTruthy();
+    expect(held["text/plain"]).toBe("Compare the plans.\nThen pick.");
+    expect(held["text/html"]).toBe("<p>Compare the plans.<br>Then pick.</p>");
+  });
+
+  it("copies the agent's words of the whole turn, and no step or message to another thread", async () => {
+    const { user } = await show("Launch plan", { pages: { "Launch plan": page() } });
+    const { held } = watchClipboard();
+    await user.click(screen.getByRole("button", { name: "Copy reply" }));
+    expect(await screen.findByText("Copied")).toBeTruthy();
+    expect(held["text/plain"]).toBe(reply);
+    expect(held["text/html"]).toBe(
+      "<h2>The plan</h2><p>Keep <strong>two</strong> plans.</p><ul><li>Basic</li><li>Team</li></ul>",
+    );
+  });
+
+  it("always shows the newest reply's button, and an older one's when it is reached", async () => {
+    const [old, last] = [runOf("run-old", "Launch plan"), runOf("run-last", "Launch plan")];
+    const replies = [messageOf(old, "assistant", "One."), messageOf(last, "assistant", "Two.")];
+    await show("Launch plan", {
+      pages: { "Launch plan": { messages: replies, runs: [old, last] } },
+    });
+    const buttons = screen.getAllByRole("button", { name: "Copy reply" });
+    expect(buttons.map((button) => button.classList.contains("opacity-0"))).toEqual([true, false]);
+  });
+
+  it("offers no copy of a reply that is still being written", async () => {
+    await show("Launch plan", { pages: { "Launch plan": page({ finalized: false }) } });
+    expect(screen.queryByRole("button", { name: "Copy reply" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Copy message" })).toBeTruthy();
+  });
+
+  it("says so when nothing could be copied", async () => {
+    const { user } = await show("Launch plan", { pages: { "Launch plan": page() } });
+    const { write } = watchClipboard();
+    write.mockRejectedValue(new Error("no"));
+    vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("no"));
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await user.click(screen.getByRole("button", { name: "Copy reply" }));
+    expect(await screen.findByText("Couldn't copy")).toBeTruthy();
+  });
+});
+
 /** A channel to come from, for Studio is then a stop with one before it. */
 const homeChannels: ChannelsViewEncoded = {
   ...emptyChannels,
