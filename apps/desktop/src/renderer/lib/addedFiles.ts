@@ -79,3 +79,13 @@ export function notAddedWords(files: ReadonlyArray<AddedFile>): {
     why: [...said, ...(unsaid === 0 ? [] : [`And ${unsaid} more.`])].join(" "),
   };
 }
+
+/** The files that could not be added, but for those of the home on screen, which says it itself. */
+export const filesNotAddedElsewhere = (
+  files: ReadonlyArray<AddedFile>,
+  shownHome: DocPlace | null,
+): ReadonlyArray<AddedFile> =>
+  files.filter(
+    (file) =>
+      file.status === "not-added" && (shownHome === null || !sameHome(file.place, shownHome)),
+  );

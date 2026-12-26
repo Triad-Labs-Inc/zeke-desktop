@@ -109,7 +109,8 @@ json-render and our own components. What is easy to undo by accident:
 - **Anything new between a Studio thread and the window's edge goes inside the part that scrolls
   in a low window** (`short:`, the smallest window at 200% zoom), or it pushes Send out of reach.
 - **Studio's sidebar never hides that a thread needs the person:** a new state that does must keep its
-  thread out of "Show N more" and show on whatever folds threads away (`studioNeedsYou`).
+  thread out of "Show N more" and show on whatever folds threads away (`studioNeedsYou`), the button
+  that hides the whole sidebar included.
 - **Studio's sidebar shows one level of threads inside threads, but trees have any depth.** Rows,
   counts and cards all come from `studioThreadTree.ts`, so they never disagree. It never recurses, and
   keeps a place for a thread whose parent is settled, gone or in a circle with it: a thread must never
@@ -147,6 +148,8 @@ json-render and our own components. What is easy to undo by accident:
   ([useStudioMentions.ts](../../apps/desktop/src/renderer/lib/useStudioMentions.ts)). That has to be
   state the list subscribes to: React Compiler otherwise draws the old rows while Enter takes the new.
 
+- **The person can hide the sidebar's column** in every place but Settings. What only the sidebar says
+  then shows above the page (`HiddenSidebarNotices`): add a new line of that kind there too.
 - **Hidden workspace columns under Settings:** Settings renders as a full-window page while the
   workspace sidebar and main column stay mounted with `hidden` underneath so scroll and draft state
   survive. Any layout measurement in those columns must tolerate a measured size of `0`

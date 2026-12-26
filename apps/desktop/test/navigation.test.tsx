@@ -593,6 +593,8 @@ function TitleBarOverDocs() {
         docs={docs}
         closeSettings={settingsOpen ? closeSettings : null}
         onSearchWorkspace={pages.openSearch}
+        sidebarShown
+        onToggleSidebar={null}
       />
       <button
         type="button"

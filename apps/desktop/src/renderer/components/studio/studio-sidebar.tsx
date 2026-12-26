@@ -9,11 +9,10 @@ import {
   PlusIcon,
   SquarePenIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { use, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { SidebarHiddenContext } from "../../lib/sidebarHidden.ts";
 import {
   activeProjectIdOf,
-  addStudioNeeds,
-  noStudioNeeds,
   studioFilesIn,
   studioPersonalCodebases,
   studioRepoCountLabel,
@@ -23,6 +22,7 @@ import { studioNewThreadShortcut } from "../../lib/studioThreadStart.ts";
 import { visitStudioThread } from "../../lib/studioThreadFolds.ts";
 import {
   studioMainThreadsByProject,
+  studioNeedsIn,
   studioThreadForestOf,
   type StudioThreadNode,
 } from "../../lib/studioThreadTree.ts";
@@ -126,8 +126,6 @@ const tabCount = (count: number) => (
 );
 
 const noCodebases: ReadonlyArray<StudioProjectCodebase> = [];
-const needsOf = (threads: ReadonlyArray<StudioThreadNode>) =>
-  threads.reduce((sum, { needs }) => addStudioNeeds(sum, needs), noStudioNeeds);
 /** Quick threads' place among the collapsed groups, where a project has its id. */
 const quickThreadsKey = "quick-threads";
 
@@ -161,6 +159,7 @@ export function StudioSidebar({
   const actions = useStudioStore((s) => s.actions);
   const now = useNow(60_000);
 
+  const isSidebarHidden = use(SidebarHiddenContext);
   const studioOnScreen = pages === undefined || pages.page === "studio";
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
@@ -363,7 +362,7 @@ export function StudioSidebar({
             newThreadName={`New thread in ${project.name}`}
             icon={<StudioProjectBadge name={project.name} tintIndex={project.tintIndex} />}
             note={repos === undefined ? String(rows.length) : studioRepoCountLabel(repos.length)}
-            needs={needsOf(rows)}
+            needs={studioNeedsIn(rows)}
             open={!collapsed.has(project.projectId)}
             busy={busyAction}
             onToggle={() => toggleGroup(project.projectId)}
@@ -400,7 +399,7 @@ export function StudioSidebar({
             />
           }
           note={String(looseThreads.length)}
-          needs={needsOf(looseThreads)}
+          needs={studioNeedsIn(looseThreads)}
           open={!collapsed.has(quickThreadsKey)}
           busy={busyAction}
           onToggle={() => toggleGroup(quickThreadsKey)}
@@ -563,12 +562,15 @@ export function StudioSidebar({
 
       {/* A 52-pixel strip that ends at the window's edge, in the column's own margin; a warning makes it taller. */}
       <div className="-mb-3.5 flex min-h-[52px] shrink-0 flex-col justify-center border-t border-border py-1">
-        <StudioMachineWarning
-          onOpenThread={(chatId) => {
-            pages?.closeSearch();
-            void actions.selectChat(chatId);
-          }}
-        />
+        {/* The page has it then, and only one of them reads it out. */}
+        {isSidebarHidden ? null : (
+          <StudioMachineWarning
+            onOpenThread={(chatId) => {
+              pages?.closeSearch();
+              void actions.selectChat(chatId);
+            }}
+          />
+        )}
         <button
           type="button"
           aria-current={sidebarMode === "settled" ? "page" : undefined}
