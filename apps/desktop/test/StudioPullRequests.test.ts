@@ -4,15 +4,18 @@ import { Effect, Exit, Option } from "effect";
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach } from "vitest";
+import { afterAll, afterEach } from "vitest";
 import { resolveGitBinary } from "../src/main/studio/studioCodebases.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
 import { makeStudioIpcHandlers } from "../src/main/studio/studioIpcHandlers.ts";
@@ -48,28 +51,91 @@ const git = (cwd: string, ...args: ReadonlyArray<string>): string =>
     { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
   ).trim();
 
+interface PrRepoTemplates {
+  readonly root: string;
+  readonly noRemoteDir: string;
+  readonly remoteDir: string;
+  readonly forkDir: string;
+  readonly start: string;
+}
+
+let cachedTemplates: PrRepoTemplates | null = null;
+const getPrRepoTemplates = (): PrRepoTemplates => {
+  if (cachedTemplates !== null && existsSync(cachedTemplates.root)) return cachedTemplates;
+  const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "zeke-pr-tpl-")));
+  process.once("exit", () => {
+    rmSync(root, { recursive: true, force: true });
+  });
+  const noRemoteDir = path.join(root, "no-remote");
+  const noRemoteRepo = path.join(noRemoteDir, "repo");
+  mkdirSync(noRemoteRepo, { recursive: true });
+  git(noRemoteRepo, "init", "--quiet", "--initial-branch=main");
+  git(noRemoteRepo, "config", "user.name", "Zeke Test");
+  git(noRemoteRepo, "config", "user.email", "test@example.invalid");
+  git(noRemoteRepo, "config", "commit.gpgsign", "false");
+  // The machine's own Git settings must not switch off a test's hook or ignore its files.
+  git(noRemoteRepo, "config", "core.hooksPath", path.join(noRemoteRepo, ".git", "hooks"));
+  git(noRemoteRepo, "config", "core.excludesFile", "/dev/null");
+  writeFileSync(path.join(noRemoteRepo, "README.md"), "# Repo\n");
+  git(noRemoteRepo, "add", "README.md");
+  git(noRemoteRepo, "commit", "--quiet", "-m", "Initial commit");
+  const start = git(noRemoteRepo, "rev-parse", "HEAD");
+
+  const remoteDir = path.join(root, "with-remote");
+  mkdirSync(remoteDir);
+  cpSync(noRemoteRepo, path.join(remoteDir, "repo"), { recursive: true });
+  rewriteGitConfig(path.join(remoteDir, "repo"), noRemoteDir, remoteDir);
+  git(remoteDir, "init", "--quiet", "--bare", "origin.git");
+  git(path.join(remoteDir, "repo"), "remote", "add", "origin", path.join(remoteDir, "origin.git"));
+  git(path.join(remoteDir, "repo"), "push", "--quiet", "origin", "main");
+
+  const forkDir = path.join(root, "with-fork");
+  cpSync(remoteDir, forkDir, { recursive: true });
+  rewriteGitConfig(path.join(forkDir, "repo"), remoteDir, forkDir);
+  git(forkDir, "init", "--quiet", "--bare", "upstream.git");
+  git(path.join(forkDir, "repo"), "remote", "add", "upstream", path.join(forkDir, "upstream.git"));
+  git(path.join(forkDir, "repo"), "push", "--quiet", "upstream", "main");
+  git(path.join(forkDir, "repo"), "fetch", "--quiet", "--all");
+  git(
+    forkDir,
+    "clone",
+    "--quiet",
+    "--branch",
+    "main",
+    path.join(forkDir, "origin.git"),
+    path.join(forkDir, "teammate"),
+  );
+
+  cachedTemplates = { root, noRemoteDir, remoteDir, forkDir, start };
+  return cachedTemplates;
+};
+
+afterAll(() => {
+  if (cachedTemplates !== null) {
+    rmSync(cachedTemplates.root, { recursive: true, force: true });
+    cachedTemplates = null;
+  }
+});
+
+const rewriteGitConfig = (repoDir: string, fromPrefix: string, toPrefix: string): void => {
+  const configPath = path.join(repoDir, ".git", "config");
+  const content = readFileSync(configPath, "utf8");
+  const updated = content.replaceAll(fromPrefix, () => toPrefix);
+  if (updated === content) {
+    throw new Error(`Expected ${fromPrefix} in ${configPath}`);
+  }
+  writeFileSync(configPath, updated);
+};
+
 /** A checkout on `main` with one commit and a local bare `origin`, set up to commit. */
 const makeRepoWithRemote = (options: { readonly remote?: boolean } = {}) => {
-  const parent = makeTempDir("zeke-pr-repo-");
+  const templates = getPrRepoTemplates();
+  const parent = realpathSync.native(makeTempDir("zeke-pr-repo-"));
+  const sourceDir = options.remote === false ? templates.noRemoteDir : templates.remoteDir;
+  cpSync(sourceDir, parent, { recursive: true });
   const repo = path.join(parent, "repo");
-  mkdirSync(repo);
-  git(repo, "init", "--quiet", "--initial-branch=main");
-  git(repo, "config", "user.name", "Zeke Test");
-  git(repo, "config", "user.email", "test@example.invalid");
-  git(repo, "config", "commit.gpgsign", "false");
-  // The machine's own Git settings must not switch off a test's hook or ignore its files.
-  git(repo, "config", "core.hooksPath", path.join(repo, ".git", "hooks"));
-  git(repo, "config", "core.excludesFile", "/dev/null");
-  writeFileSync(path.join(repo, "README.md"), "# Repo\n");
-  git(repo, "add", "README.md");
-  git(repo, "commit", "--quiet", "-m", "Initial commit");
-  const remote = path.join(parent, "origin.git");
-  if (options.remote !== false) {
-    git(parent, "init", "--quiet", "--bare", "origin.git");
-    git(repo, "remote", "add", "origin", remote);
-    git(repo, "push", "--quiet", "origin", "main");
-  }
-  return { repo: realpathSync.native(repo), remote };
+  rewriteGitConfig(repo, sourceDir, parent);
+  return { repo, remote: path.join(parent, "origin.git") };
 };
 
 /** Copies saved with no known content, as in a repo that also has it publicly. */
@@ -79,14 +145,27 @@ const copiesAt = (paths: ReadonlyArray<string>, startCommit: string | null = nul
 });
 
 /** `origin` is the person's fork and `upstream` the repo, both with the starting commit. */
-const makeFork = () => {
-  const { repo, remote: fork } = makeRepoWithRemote();
-  const upstream = path.join(path.dirname(repo), "upstream.git");
-  git(path.dirname(repo), "init", "--quiet", "--bare", "upstream.git");
-  git(repo, "remote", "add", "upstream", upstream);
-  git(repo, "push", "--quiet", "upstream", "main");
-  git(repo, "fetch", "--quiet", "--all");
-  const start = git(repo, "rev-parse", "HEAD");
+const makeFork = (options: { readonly includeTeammate?: boolean } = {}) => {
+  const templates = getPrRepoTemplates();
+  const parent = realpathSync.native(makeTempDir("zeke-pr-repo-"));
+  cpSync(path.join(templates.forkDir, "repo"), path.join(parent, "repo"), { recursive: true });
+  cpSync(path.join(templates.forkDir, "origin.git"), path.join(parent, "origin.git"), {
+    recursive: true,
+  });
+  cpSync(path.join(templates.forkDir, "upstream.git"), path.join(parent, "upstream.git"), {
+    recursive: true,
+  });
+  const repo = path.join(parent, "repo");
+  rewriteGitConfig(repo, templates.forkDir, parent);
+  if (options.includeTeammate) {
+    cpSync(path.join(templates.forkDir, "teammate"), path.join(parent, "teammate"), {
+      recursive: true,
+    });
+    rewriteGitConfig(path.join(parent, "teammate"), templates.forkDir, parent);
+  }
+  const fork = path.join(parent, "origin.git");
+  const upstream = path.join(parent, "upstream.git");
+  const { start } = templates;
   const commit = (files: Readonly<Record<string, string>>, message: string) => {
     for (const [name, content] of Object.entries(files)) {
       mkdirSync(path.dirname(path.join(repo, name)), { recursive: true });
@@ -252,7 +331,7 @@ const samplePr = (
 
 /** A thread's PR 7 on `origin`, which stands in for GitHub, with the calls to open and merge it. */
 const makePr = () => {
-  const made = makeFork();
+  const made = makeFork({ includeTeammate: true });
   const { repo, fork, start } = made;
   const fake = makeFakeGh("team/app");
   fake.setGitHub(fork);
@@ -284,7 +363,6 @@ const makePr = () => {
     });
   /** A teammate's checkout of the repo, whose commits aren't in the thread's. */
   const teammate = path.join(path.dirname(repo), "teammate");
-  git(path.dirname(repo), "clone", "--quiet", "--branch", "main", "origin.git", teammate);
   const commitAsTeammate = (files: Readonly<Record<string, string>>, message: string) => {
     for (const [name, content] of Object.entries(files)) {
       writeFileSync(path.join(teammate, name), content);
@@ -1052,9 +1130,9 @@ exec '${gitBinary!}' "$@"
           failureOf(yield* Effect.exit(pushOf(repo, copies)))?.code,
           "push_failed",
         );
+        git(repo, "reset", "--quiet", "--hard", "HEAD~1");
       }
       // The repo's own file is still the thread's to edit.
-      git(repo, "reset", "--quiet", "--hard", "HEAD~1");
       commit({ "settings/ENV": "PUBLIC=2\n" }, "Edit settings");
       yield* pushOf(repo, copies);
     }),

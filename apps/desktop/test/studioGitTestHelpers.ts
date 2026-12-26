@@ -3,12 +3,16 @@ import { Effect } from "effect";
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   realpathSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { resolveGitBinary } from "../src/main/studio/studioCodebases.ts";
 import { makeTempDir } from "./studioRunnerTestHelpers.ts";
@@ -22,15 +26,28 @@ export const git = (cwd: string, ...args: ReadonlyArray<string>): string =>
     { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
   ).trim();
 
-/** A real Git checkout on `main` with one commit, in a fresh temp folder. */
-export const makeGitRepo = (name = "zeke-desktop"): string => {
-  const parent = makeTempDir("zeke-worktree-repo-");
-  const repo = path.join(parent, name);
+let baseRepoTemplate: string | null = null;
+const getBaseRepoTemplate = (): string => {
+  if (baseRepoTemplate !== null && existsSync(baseRepoTemplate)) return baseRepoTemplate;
+  const dir = mkdtempSync(path.join(tmpdir(), "zeke-git-template-"));
+  process.once("exit", () => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const repo = path.join(dir, "repo");
   mkdirSync(repo);
   git(repo, "init", "--quiet", "--initial-branch=main");
   writeFileSync(path.join(repo, "README.md"), "# Repo\n");
   git(repo, "add", "README.md");
   git(repo, "commit", "--quiet", "-m", "Initial commit");
+  baseRepoTemplate = repo;
+  return repo;
+};
+
+/** A real Git checkout on `main` with one commit, in a fresh temp folder. */
+export const makeGitRepo = (name = "zeke-desktop"): string => {
+  const parent = makeTempDir("zeke-worktree-repo-");
+  const repo = path.join(parent, name);
+  cpSync(getBaseRepoTemplate(), repo, { recursive: true });
   return realpathSync.native(repo);
 };
 

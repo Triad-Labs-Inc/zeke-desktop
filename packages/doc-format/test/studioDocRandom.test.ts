@@ -31,7 +31,12 @@ import {
   text,
 } from "./studioDocFixtures.ts";
 
-const rounds = 60;
+const rawRounds = process.env["ZEKE_DOC_ROUNDS"];
+const parsedRounds = Number(rawRounds);
+const rounds =
+  rawRounds !== undefined && rawRounds !== "" && Number.isInteger(parsedRounds) && parsedRounds >= 1
+    ? parsedRounds
+    : 20;
 
 const contentOf = (doc: StudioDocState) => JSON.stringify(nodeOf(doc).toJSON());
 

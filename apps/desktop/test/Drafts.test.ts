@@ -70,7 +70,7 @@ type Services = Drafts | Live | Messages | Channels | Workspaces | Accounts | Ca
 
 const makeSetup = () => {
   const folder = makeCacheFolder();
-  const world = makeWorld({ cache: Cache.layer({ folder }) });
+  const world = makeWorld({ cache: Cache.layer({ folder, busyTimeoutMillis: 1 }) });
   installMemberRoutes(world.server);
   const routes = installChannelRoutes(world.server);
   const messageRoutes = installMessageRoutes(world.server, routes);

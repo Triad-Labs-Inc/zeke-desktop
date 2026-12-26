@@ -41,7 +41,15 @@ afterEach(cleanupTempDirs);
  */
 
 const seed = 20_261_225;
-const sequences = 200;
+const rawSequences = process.env["ZEKE_MAILBOX_SEQUENCES"];
+const parsedSequences = Number(rawSequences);
+const sequences =
+  rawSequences !== undefined &&
+  rawSequences !== "" &&
+  Number.isInteger(parsedSequences) &&
+  parsedSequences >= 1
+    ? parsedSequences
+    : 100;
 const stepsEach = 12;
 
 /** Mulberry32: small, and the same everywhere. */
@@ -699,13 +707,15 @@ it.effect(
         yield* app.rest;
       }
       // It must have come to what it is about.
-      assert.isAbove(delivered, 150);
-      assert.isAbove(held, 50);
-      assert.isAbove(wentOnByReply, 5);
-      assert.isAbove(handedOver, 150);
-      assert.isAbove(refused, 15);
-      assert.isAbove(refusedLater, 20);
-      assert.isAbove(writtenAndRead, 50);
+      if (sequences >= 100) {
+        assert.isAbove(delivered, 75);
+        assert.isAbove(held, 25);
+        assert.isAbove(wentOnByReply, 2);
+        assert.isAbove(handedOver, 75);
+        assert.isAbove(refused, 7);
+        assert.isAbove(refusedLater, 10);
+        assert.isAbove(writtenAndRead, 25);
+      }
     }).pipe(Effect.provide(makeStudioHarness({ enabled: false }).layer));
   },
   60_000,

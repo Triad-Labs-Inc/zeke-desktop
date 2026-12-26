@@ -278,7 +278,7 @@ export const makeStudioHarness = (options?: {
     ...(options?.adapters !== undefined ? { adapters: options.adapters } : {}),
   });
 
-  const baseStoreLayer = StudioStore.layer({ storageRoot });
+  const baseStoreLayer = StudioStore.layer({ storageRoot, synchronous: "OFF" });
   const instrumentedStoreLayer = Layer.effect(
     StudioStore,
     Effect.gen(function* () {

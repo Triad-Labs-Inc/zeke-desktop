@@ -176,6 +176,11 @@ export interface CacheSettings {
    * full disk would (see `openCacheDatabase`). The app leaves it unset.
    */
   readonly maxPageCount?: number | undefined;
+  /**
+   * For tests only: overrides SQLite's `busy_timeout` in milliseconds
+   * (see `openCacheDatabase`). The app leaves it unset.
+   */
+  readonly busyTimeoutMillis?: number | undefined;
   /** The most bytes of image previews an account keeps; `previewCacheMaxBytes` when unset. */
   readonly previewsMaxBytes?: number | undefined;
 }
@@ -259,7 +264,7 @@ const idsOf = (rows: ReadonlyArray<{ readonly id: string }>): ReadonlySet<string
 /** The key of a workspace in `channelSaves`. */
 const channelSavesKey = (accountId: string, workspaceId: string) => `${accountId} ${workspaceId}`;
 
-const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
+const makeCache = ({ folder, maxPageCount, busyTimeoutMillis, previewsMaxBytes }: CacheSettings) =>
   Effect.gen(function* () {
     // The background deletions and retries run in the layer's scope.
     const scope = yield* Effect.scope;
@@ -355,7 +360,10 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
         const kept = nextKeptName(folder, fileName, now);
         keeper.keptAside(accountId, kept, kind);
         keepUnusableCacheFile(folder, fileName, kept);
-        return openCacheDatabase(prepareCacheFile(folder, fileName), { maxPageCount });
+        return openCacheDatabase(prepareCacheFile(folder, fileName), {
+          maxPageCount,
+          busyTimeoutMillis,
+        });
       });
       if (built.ok) {
         // A new, empty file: nothing is left to remove.
@@ -466,7 +474,10 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
         }
       }
       const opened = attempt(() =>
-        openCacheDatabase(prepareCacheFile(folder, fileName), { maxPageCount }),
+        openCacheDatabase(prepareCacheFile(folder, fileName), {
+          maxPageCount,
+          busyTimeoutMillis,
+        }),
       );
       let connection: Connection;
       if (opened.ok) {
