@@ -367,6 +367,19 @@ describe("Undo", () => {
     await within(bar()).findByText("The agent is still working on this doc.");
   });
 
+  it("says why it did nothing though the line is gone, as when another app wrote the file", async () => {
+    const opened = await open();
+    await editAndFinish(opened);
+    const message = "These changes can’t be undone any more.";
+    Object.assign(opened.doc.handlers, {
+      undoStudioDocRun: async () => ({ ok: false, error: "not_found", message }),
+      listStudioDocRuns: async () => ({ ok: true, data: [] }),
+    });
+    await opened.user.click(button("Undo"));
+    await waitFor(() => expect(screen.queryByTestId("studio-doc-agent-bar")).toBeNull());
+    await waitFor(() => expect(studioStore.getState().actionError).toBe(message));
+  });
+
   it("is there under the reply after the line was closed, and both say the same", async () => {
     const opened = await open({ replyOf: "run-1" });
     const { user, doc, view, page } = opened;

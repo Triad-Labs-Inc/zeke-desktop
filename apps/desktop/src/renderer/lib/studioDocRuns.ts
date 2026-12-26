@@ -1,10 +1,11 @@
 import type { DocChangeMark } from "@zeke/doc-editor";
 import type { StudioScope } from "@zeke/shared";
 import { studioDocRunWords, studioDocUndoWords } from "@zeke/shared/studioDocRuns";
+import { sameStudioScope } from "@zeke/shared/studioState";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import type { StudioDocMark, StudioDocRun } from "../../studioIpc.ts";
 import { studioProviderLabels } from "./studioModels.ts";
-import { useStudioStore } from "./studioStore.ts";
+import { studioStore, useStudioStore } from "./studioStore.ts";
 import { saveStudioFile } from "./studioWorkspaceSwitch.ts";
 
 /**
@@ -136,6 +137,11 @@ const during = async (
   const message = await work().catch(() => failed);
   await refresh(scope, fileId);
   show(doc, { busyRunId: null, problem: message === null ? null : { runId, message } });
+  const isListed = doc.view.runs.some((run) => run.runId === runId);
+  if (message !== null && !isListed && sameStudioScope(studioStore.getState().scope, scope)) {
+    // Its line went, as when another app wrote the file: that alone would look as if it had worked.
+    studioStore.setState({ actionError: message });
+  }
 };
 
 const notUndone = "That did not work, and nothing in the doc changed. Try again.";
