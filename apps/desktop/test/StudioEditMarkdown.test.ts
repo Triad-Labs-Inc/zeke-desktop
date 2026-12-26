@@ -1,4 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
+import { decodeYDocFromUpdate, readProseMirrorDocFromYDoc } from "@zeke/doc-format";
 import {
   type StudioLibraryFile,
   type StudioProvider,
@@ -14,10 +15,15 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach } from "vitest";
+import { convertAddedFile } from "../src/main/addedFiles/convertAddedFile.ts";
+import { titleOfFileName } from "../src/main/addedFiles/readAddedFile.ts";
+import { WorkbookCalc } from "../src/main/docs/WorkbookCalc.ts";
 import { RunnerSupervisor } from "../src/main/studio/RunnerSupervisor.ts";
 import { StudioStore, StudioStoreIOError } from "../src/main/studio/store/StudioStore.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
+import { readMarkdownAsDoc } from "../src/main/studio/studioMarkdownDoc.ts";
 import { StudioDirectories } from "../src/main/studio/StudioDirectories.ts";
+import { buildStudioPublishSeed } from "../src/main/studio/studioPublishSeeds.ts";
 import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
 import type { AdapterRunInput, HarnessAdapter } from "../src/runner/HarnessAdapter.ts";
 import { makeGitRepo } from "./studioGitTestHelpers.ts";
@@ -300,6 +306,14 @@ const wordsOf = ({ fileId }: StudioLibraryFile) =>
   });
 const noteTag = "<edited_as_docs>";
 
+/** A doc's blocks without their ids, which each doc has of its own. */
+const blocksOf = (update: Uint8Array): string =>
+  JSON.stringify(
+    readProseMirrorDocFromYDoc(decodeYDocFromUpdate(update)),
+    (name, value: unknown) => (name === "blockId" ? undefined : value),
+    2,
+  );
+
 describe("Edit on a Markdown file", () => {
   it.live("makes a doc with its words, leaves the file, and has the thread work on the doc", () =>
     withApp((agents) =>
@@ -337,6 +351,45 @@ describe("Edit on a Markdown file", () => {
           yield* finish(agents, chatId);
         }
       }),
+    ),
+  );
+
+  it.effect("makes the doc that Publish makes, and the file dropped on a Space", () =>
+    withApp(() =>
+      Effect.gen(function* () {
+        const studio = yield* Studio;
+        const store = yield* StudioStore;
+        const chatId = yield* newChat();
+        const markdown =
+          "---\nowner: Ada\n---\n# Plan *A*\n\n#### Deep\n\n- [x] Done\n- One\n  1. Two\n\n> **Said** [here](./b.md)\n\n| a | b |\n| - | -: |\n| 1 | `2` |\n\n![Chart](./chart.png) and ![](https://zeke.example/x.png)\n\n```ts\nconst a = 1;\n```\n";
+        for (const text of [markdown, "No heading.\n\nWords."]) {
+          const file = yield* addFile(chatId, text, "Launch plan.md");
+          const { file: made } = ok(yield* file.edit());
+          const { document: edited } = ok(
+            yield* studio.readDocument({ fileId: made.fileId, expectedScope: scopeA }),
+          );
+          const source = yield* readMarkdownAsDoc(studio, store, scopeA, {
+            fileId: file.fileId,
+            contentSha256: file.hash(),
+          });
+          if (source?.ok !== true) throw new Error("Publish reads no doc.");
+          const published = buildStudioPublishSeed(source.envelope);
+          if (!published.ok) throw new Error(published.reason);
+          const dropped = yield* convertAddedFile(
+            yield* WorkbookCalc,
+            "Launch plan.md",
+            "markdown",
+            Buffer.from(text),
+          );
+          if ("refusal" in dropped) throw new Error(dropped.refusal.why);
+          const { title, update } = dropped.converted;
+          assert.strictEqual(blocksOf(published.update), blocksOf(update));
+          const editedUpdate = Buffer.from(String(edited.body?.["snapshot"]), "base64");
+          assert.strictEqual(blocksOf(editedUpdate), blocksOf(update));
+          const ownTitle = title ?? titleOfFileName("Launch plan.md");
+          assert.deepStrictEqual([source.envelope.title, edited.title], [ownTitle, ownTitle]);
+        }
+      }).pipe(Effect.provide(WorkbookCalc.layer())),
     ),
   );
 

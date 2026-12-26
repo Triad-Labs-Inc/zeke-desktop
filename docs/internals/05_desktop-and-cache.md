@@ -81,8 +81,8 @@
   an agent's export tool offers `json` and `svg`. A doc's writers
   ([docFile.ts](../../apps/desktop/src/main/docFiles/docFile.ts)) are the same in Studio and in
   Spaces, never write its comments, and say which pictures they had to leave out.
-- **A Markdown file is shown as a doc and never written from one:** the preview pane, Edit and Publish
-  to a Space all make a doc from the same bytes
+- **A Markdown file is shown as a doc and never written from one:** the preview pane, Edit, Publish
+  to a Space and dropping one there all make a doc from the same bytes
   ([markdownDoc.ts](../../packages/doc-format/src/markdownDoc.ts)), so what a person reads is what
   they get. Both actions name the content that was shown by its hash, and Main refuses any other,
   since the agent may save at any moment. It goes one way. A doc cannot hold all of Markdown (deep
