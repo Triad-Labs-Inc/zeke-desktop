@@ -225,6 +225,8 @@ export const ConversationCandidateView = Schema.Struct({
   name: Schema.String,
   email: Schema.String,
   role: WorkspaceRole,
+  /** As the server says it (`ConversationCandidate`); missing when it is older. */
+  canShareWith: Schema.optionalKey(Schema.Boolean),
 });
 
 export type ConversationCandidateView = typeof ConversationCandidateView.Type;

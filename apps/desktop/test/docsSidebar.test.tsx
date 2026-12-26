@@ -179,6 +179,13 @@ describe("a home's rows and questions", () => {
     expect(peopleAddableToSpace(people, "member", undefined)).toEqual(people);
     expect(peopleAddableToSpace(people, "guest", undefined)).toEqual([]);
     expect(peopleAddableToSpace(people, "guest", [{ userId: "u-dev" }])).toEqual([people[1]]);
+    // Priya is only in an old conversation with them: the server would refuse her.
+    expect(
+      peopleAddableToSpace(people, "guest", [
+        { userId: "u-priya", canShareWith: false },
+        { userId: "u-dev", canShareWith: true },
+      ]),
+    ).toEqual([people[1]]);
   });
 });
 

@@ -241,17 +241,21 @@ export interface SpacePickPerson {
 /**
  * The people a Space's pickers offer. For a guest only those they share a
  * channel with, as the server allows (`canShareDocWithPerson`): the people
- * they may message, or nobody until those are known.
+ * they may message, less those only an old conversation reaches (an older
+ * server doesn't say which), or nobody until those are known.
  */
 export function peopleAddableToSpace<Person extends SpacePickPerson>(
   people: ReadonlyArray<Person>,
   role: WorkspaceRole,
-  messageable: ReadonlyArray<{ readonly userId: string }> | undefined,
+  messageable:
+    ReadonlyArray<{ readonly userId: string; readonly canShareWith?: boolean }> | undefined,
 ): ReadonlyArray<Person> {
   if (role !== "guest") {
     return people;
   }
-  const reachable = new Set(messageable?.map((person) => person.userId));
+  const reachable = new Set(
+    messageable?.filter((person) => person.canShareWith !== false).map((person) => person.userId),
+  );
   return people.filter((person) => reachable.has(person.userId));
 }
 

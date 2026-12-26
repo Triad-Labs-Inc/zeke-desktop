@@ -1,6 +1,7 @@
 import {
   canAddPeopleToConversation,
   canConverse,
+  canShareDocWithPerson,
   canHideConversation,
   conversationHistoryCopyLimit,
   conversationPeopleLimit,
@@ -219,6 +220,8 @@ export interface ConversationCandidateDetails {
   readonly email: string;
   readonly image: string | null;
   readonly role: WorkspaceRole;
+  /** Whether the asker may give them a doc or a place in a Space (`canShareDocWithPerson`). */
+  readonly canShareWith: boolean;
 }
 
 /**
@@ -1563,9 +1566,18 @@ export const listConversationCandidates = (
           channelIds: sharedByUser.get(person.userId) ?? [],
         },
       ]);
-    return people.filter(
-      (person) =>
-        person.userId !== member.userId &&
-        (mayConverse(person) || sharesConversation.has(person.userId)),
-    );
+    return people
+      .filter(
+        (person) =>
+          person.userId !== member.userId &&
+          (mayConverse(person) || sharesConversation.has(person.userId)),
+      )
+      .map((person) => ({
+        ...person,
+        canShareWith: canShareDocWithPerson({
+          actorRole: asker.role,
+          targetRole: person.role,
+          shareAChannel: sharedByUser.has(person.userId),
+        }),
+      }));
   }).pipe(Effect.withSpan("listConversationCandidates"));
