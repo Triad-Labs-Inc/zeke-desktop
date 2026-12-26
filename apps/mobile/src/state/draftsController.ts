@@ -200,8 +200,8 @@ export const createDraftsController = (services: DraftsServices) => {
         (account, entry, post) => books.get(bookKeyOf(account))?.inTurn(entry, post) ?? post(),
       );
       detach = () => {
-        for (const leave of joined) {
-          leave();
+        for (const part of joined) {
+          part();
         }
       };
     },

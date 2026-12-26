@@ -413,23 +413,17 @@ export const createDraftBook = (
     }
     const box = boxAt(listed);
     const mine = box.draft;
-    if (mine?.id === listed.id) {
-      if (!isLater(listed.updatedAt, mine.serverUpdatedAt)) {
-        return;
-      }
-      if (mine.isChanged || mine.text === listed.text) {
-        // Our own save whose answer was lost, or one that ours, still to come, goes over.
-        const isSaved = mine.text === listed.text;
-        put(box, {
-          ...mine,
-          serverUpdatedAt: listed.updatedAt,
-          isChanged: !isSaved,
-          shared: isSaved ? null : mine.shared,
-        });
-        return;
-      }
+    const isSame = mine?.id === listed.id;
+    if (isSame && !isLater(listed.updatedAt, mine.serverUpdatedAt)) {
+      return;
     }
-    if (mine !== null && !mine.isChanged && mine.shared !== null) {
+    if (isSame && mine.text === listed.text) {
+      // Our own save, whose answer was lost.
+      put(box, { ...mine, serverUpdatedAt: listed.updatedAt, isChanged: false, shared: null });
+    } else if (isSame && mine.isChanged) {
+      // The last save wins, and this one is still to come.
+      put(box, { ...mine, serverUpdatedAt: listed.updatedAt });
+    } else if (mine !== null && !mine.isChanged && mine.shared !== null) {
       adopt(box, listed);
       addShared(box, mine.shared);
     } else if (mine?.isChanged === true || box.sends > 0 || isInUse(box)) {
@@ -453,11 +447,10 @@ export const createDraftBook = (
     for (const box of boxes.values()) {
       const { draft } = box;
       box.refusal = null;
+      const isListed = draft === null || draft.serverUpdatedAt === null || ids.has(draft.id);
       // One changed here is saved, and the answer says whether it is over.
-      if (draft !== null && !draft.isChanged && draft.serverUpdatedAt !== null) {
-        if (!ids.has(draft.id) && box.sends === 0) {
-          gone(box, draft);
-        }
+      if (!isListed && !draft.isChanged && box.sends === 0) {
+        gone(box, draft);
       }
     }
     for (const draft of listed) {
@@ -548,6 +541,7 @@ export const createDraftBook = (
     return draft !== null &&
       (draft.isChanged || draft.shared !== null) &&
       !over.has(draft.id) &&
+      box.sends === 0 &&
       box !== typingIn &&
       box.refusal === null &&
       messageTextProblem(draft.text) === undefined

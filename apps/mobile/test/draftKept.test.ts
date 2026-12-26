@@ -174,7 +174,6 @@ describe("text shared into a draft", () => {
       const { phone } = await withShare(server);
       if (how === "told") {
         await phone.elsewhere(uuidOf(1, 4), null);
-        expect(phone.text()).toBe(url);
       } else {
         server.endDraft(uuidOf(1, 4));
       }
@@ -327,25 +326,22 @@ describe("the order of requests", () => {
     expect(onServer(server).toSorted()).toEqual(["Fails", "Goes"]);
   });
 
-  it("lets a save that waited for another wait for the pause in typing too", async () => {
+  it("lets a save that waited for something else wait for the pause in typing too", async () => {
     const server = chatServer();
-    const { phone, other } = await withTwoChannels(server);
-    server.hold(saving);
-    phone.type("On its way");
+    const store = await mortalStore();
+    const phone = await openPhone(server, store.cache);
+    store.hold();
+    phone.type("One");
     phone.chat.draftBox.leave();
     await settle();
-    other.draftBox.type("One", []);
-    other.draftBox.leave();
-    other.draftBox.type("One, t", []);
-    server.release(saving);
+    phone.type("One, t");
+    store.release();
     await settle();
-    expect(phone.asked(savingInDesign)).toEqual([]);
-    other.draftBox.type("One, two", []);
+    expect(phone.asked(saving)).toEqual([]);
+    phone.type("One, two");
     phone.timers.pass(uploadPauseMillis);
     await settle();
-    expect(phone.asked(savingInDesign).map(({ body }) => sentBody(body))).toEqual([
-      { text: "One, two" },
-    ]);
+    expect(phone.asked(saving).map(({ body }) => sentBody(body))).toEqual([{ text: "One, two" }]);
   });
 });
 

@@ -178,6 +178,10 @@ const fakeServer = () => {
         return user === undefined
           ? json(401, {})
           : json(200, { _tag: "DocList", docs: acmeDocs, folders: [] });
+      case `GET /api/workspaces/${acmeWorkspace.id}/drafts`:
+        return user === undefined
+          ? json(401, {})
+          : json(200, { _tag: "MessageDraftsList", drafts: [] });
       case "GET /api/me/analytics-preference":
         return user === undefined
           ? json(401, {})
@@ -201,8 +205,12 @@ const fakeServer = () => {
       case "POST /api/auth/sign-out":
         tokens.delete(request.headers["authorization"]?.replace("Bearer ", "") ?? "");
         return json(200, {});
-      default:
-        return json(404, {});
+      default: {
+        const draftId = /\/channels\/[^/]+\/drafts\/([^/]+)$/.exec(path)?.[1];
+        return draftId !== undefined && user !== undefined
+          ? json(200, { _tag: "MessageDraftSaved", draftId, updatedAt: "2026-12-26T10:00:00.000Z" })
+          : json(404, {});
+      }
     }
   };
 
