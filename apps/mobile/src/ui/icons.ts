@@ -28,6 +28,7 @@ export { default as Compass } from "lucide-react-native/icons/compass";
 export { default as Copy } from "lucide-react-native/icons/copy";
 export { default as Ellipsis } from "lucide-react-native/icons/ellipsis";
 export { default as Eye } from "lucide-react-native/icons/eye";
+export { default as FilePen } from "lucide-react-native/icons/file-pen";
 export { default as FilePlus } from "lucide-react-native/icons/file-plus";
 export { default as FileText } from "lucide-react-native/icons/file-text";
 export { default as Folder } from "lucide-react-native/icons/folder";

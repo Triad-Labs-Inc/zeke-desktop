@@ -5085,3 +5085,82 @@ export const readSavedItemsDueCount = (body: unknown): SavedItemsDueCount | unde
     ? { _tag: "SavedItemsDueCount", dueCount, inProgressCount }
     : undefined;
 };
+
+// ---------------------------------------------------------------------------
+// Drafts (`MessageDrafts.ts` in `@zeke/shared`).
+
+/** Someone picked in a draft (`DraftPickedPerson`): `slack` marks someone only in Slack. */
+export interface DraftPick {
+  readonly userId: string;
+  readonly name: string;
+  readonly slack?: true;
+}
+
+/**
+ * One of the person's drafts, as the phone uses it: its box, its words and
+ * when the server saved it. Where it is, the phone reads from its own lists.
+ */
+export interface MessageDraft {
+  readonly id: string;
+  readonly channelId: string;
+  readonly parentMessageId: string | null;
+  readonly text: string;
+  readonly picked: ReadonlyArray<DraftPick>;
+  readonly updatedAt: string;
+}
+
+/** Every draft the person can still send in the workspace, last saved first. */
+export interface MessageDraftsList {
+  readonly drafts: ReadonlyArray<MessageDraft>;
+}
+
+/** What a save answers: kept as of `updatedAt`, or over (`null`: sent or deleted, now or before). */
+export interface MessageDraftAnswer {
+  readonly draftId: string;
+  readonly updatedAt: string | null;
+}
+
+export const readDraftPick = (value: unknown): DraftPick | undefined => {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { userId, name, slack } = value;
+  return typeof userId === "string" && typeof name === "string"
+    ? { userId, name, ...(slack === true ? { slack } : {}) }
+    : undefined;
+};
+
+const readMessageDraft = (value: unknown): MessageDraft | undefined => {
+  if (!isRecord(value) || value["_tag"] !== "MessageDraft") {
+    return undefined;
+  }
+  const { id, channelId, parentMessageId, text, updatedAt } = value;
+  const picked = readEach(value["picked"], readDraftPick);
+  if (!isUuid(id) || !isUuid(channelId) || !isUuidOrNull(parentMessageId)) {
+    return undefined;
+  }
+  return typeof text === "string" && picked !== undefined && isDateTimeText(updatedAt)
+    ? { id, channelId, parentMessageId, text, picked, updatedAt }
+    : undefined;
+};
+
+export const readMessageDraftsList = (body: unknown): MessageDraftsList | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "MessageDraftsList") {
+    return undefined;
+  }
+  const drafts = readEach(body["drafts"], readMessageDraft);
+  return drafts === undefined ? undefined : { drafts };
+};
+
+export const readMessageDraftAnswer = (body: unknown): MessageDraftAnswer | undefined => {
+  if (!isRecord(body) || !isUuid(body["draftId"])) {
+    return undefined;
+  }
+  const { draftId, updatedAt } = body;
+  if (body["_tag"] === "MessageDraftEnded") {
+    return { draftId, updatedAt: null };
+  }
+  return body["_tag"] === "MessageDraftSaved" && isDateTimeText(updatedAt)
+    ? { draftId, updatedAt }
+    : undefined;
+};

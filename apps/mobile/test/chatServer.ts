@@ -2,9 +2,10 @@ import { DatabaseSync } from "node:sqlite";
 import { createApiClient } from "../src/lib/apiClient.ts";
 import { type CacheDb, openCacheDb } from "../src/lib/cacheDb.ts";
 import type { LiveClientMessage, LiveNotice } from "../src/lib/liveNotices.ts";
-import type { LiveStatus } from "../src/lib/liveRoom.ts";
+import type { LiveStatus, SetTimer } from "../src/lib/liveRoom.ts";
 import { isRecord } from "../src/lib/wire.ts";
 import type { ChatServices } from "../src/state/chatServices.ts";
+import { createDraftsController } from "../src/state/draftsController.ts";
 import { createFileAccess } from "../src/state/fileAccess.ts";
 import { createSavedMarks } from "../src/state/savedMarks.ts";
 import { createSendQueue } from "../src/state/sendQueue.ts";
@@ -19,6 +20,7 @@ import {
   ada,
   acmeWorkspace,
   bram,
+  fakeAppActivity,
   type FakeRoute,
   fakeFetch,
   json,
@@ -39,6 +41,18 @@ import { generalChannel } from "./shellSamples.ts";
 export const serverOrigin = "https://work.zeke.so";
 
 type Body = Record<string, unknown>;
+
+interface ServerDraft {
+  readonly id: string;
+  readonly userId: string;
+  readonly channelId: string;
+  readonly parentMessageId: string | null;
+  readonly text: string;
+  readonly picked: ReadonlyArray<unknown>;
+  readonly updatedAt: string;
+  /** Sent or deleted: refused for good. */
+  readonly isOver: boolean;
+}
 
 const isPlainReply = (message: Body) =>
   isRecord(message["reply"]) && message["reply"]["alsoInChannel"] !== true;
@@ -63,6 +77,12 @@ export const chatServer = () => {
   /** Saves the message, then loses the answer: a send whose reply never arrived. */
   let loseNextSendAnswer = false;
   let offline = false;
+  /** Every person's drafts, by id; an ended one has no box any more (`packages/db`'s `messageDrafts.ts`). */
+  const drafts = new Map<string, ServerDraft>();
+  let keepsDrafts = true;
+  /** The channels nobody may write in now: their drafts are kept, neither listed nor saved. */
+  const closedChannels = new Set<string>();
+  let draftSaves = 0;
   const threadsLists = new Map<string, Body>();
   const channelMembers = new Map<string, Body>();
   const publicChannels: Array<Body> = [];
@@ -180,6 +200,109 @@ export const chatServer = () => {
     return changed;
   };
 
+  /** Saves a draft as the server does: `null` for one that is over. */
+  const saveDraft = (
+    draft: Pick<ServerDraft, "id" | "channelId" | "text"> & Partial<ServerDraft>,
+  ): ServerDraft | null => {
+    const saved: ServerDraft = {
+      userId: ada.id,
+      parentMessageId: null,
+      picked: [],
+      ...draft,
+      updatedAt: new Date(Date.parse(localTime(14)) + (draftSaves += 1)).toISOString(),
+      isOver: false,
+    };
+    if (drafts.get(saved.id)?.isOver === true) {
+      return null;
+    }
+    for (const [id, other] of drafts) {
+      if (
+        !other.isOver &&
+        other.userId === saved.userId &&
+        other.channelId === saved.channelId &&
+        other.parentMessageId === saved.parentMessageId
+      ) {
+        drafts.delete(id);
+      }
+    }
+    drafts.set(saved.id, saved);
+    return saved;
+  };
+
+  const endDraft = (id: string, userId: string = ada.id) => {
+    drafts.set(id, {
+      id,
+      userId,
+      channelId: "",
+      parentMessageId: null,
+      text: "",
+      picked: [],
+      updatedAt: "",
+      isOver: true,
+    });
+  };
+
+  /** The drafts still in a box, as they would be listed. */
+  const liveDrafts = (userId: string = ada.id) =>
+    [...drafts.values()]
+      .filter((draft) => !draft.isOver && draft.userId === userId)
+      .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+
+  /** Whether a draft's box takes a message now (`writablePlace` in `packages/db`). */
+  const isWritable = ({
+    channelId,
+    parentMessageId,
+  }: Pick<ServerDraft, "channelId" | "parentMessageId">) => {
+    const parent = parentMessageId === null ? undefined : find(channelId, parentMessageId);
+    return !closedChannels.has(channelId) && (parent === undefined || !isDropped(parent));
+  };
+
+  const answerDrafts = (
+    method: string,
+    id: string,
+    channelId: string,
+    body: Body,
+    userId: string,
+  ) => {
+    if (method === "GET") {
+      return json(200, {
+        _tag: "MessageDraftsList",
+        drafts: liveDrafts(userId)
+          .filter(isWritable)
+          .map(({ userId: _userId, isOver: _isOver, ...draft }) => ({
+            _tag: "MessageDraft",
+            ...draft,
+            channelKind: "channel",
+            channelName: "general",
+            channelVisibility: "public",
+            people: [],
+            slackPeople: [],
+          })),
+      });
+    }
+    const parentMessageId =
+      typeof body["parentMessageId"] === "string" ? body["parentMessageId"] : null;
+    if (method === "PUT" && !isWritable({ channelId, parentMessageId })) {
+      return json(403, { _tag: "WorkspaceActionNotAllowed", message: "Not here." });
+    }
+    const saved =
+      method === "PUT" && String(body["text"]).trim() !== ""
+        ? saveDraft({
+            id,
+            channelId,
+            userId,
+            text: String(body["text"]),
+            parentMessageId,
+            picked: Array.isArray(body["picked"]) ? body["picked"] : [],
+          })
+        : null;
+    if (saved === null) {
+      endDraft(id, userId);
+      return json(200, { _tag: "MessageDraftEnded", draftId: id });
+    }
+    return json(200, { _tag: "MessageDraftSaved", draftId: id, updatedAt: saved.updatedAt });
+  };
+
   const page = (list: ReadonlyArray<MessageBody>, hasMore: boolean, channelId: string) => ({
     _tag: "MessagePage",
     messages: list,
@@ -230,6 +353,9 @@ export const chatServer = () => {
     }
     if (rest === "" && method === "POST") {
       const clientMessageId = String(body["clientMessageId"]);
+      if (typeof body["draftId"] === "string") {
+        endDraft(body["draftId"], userId);
+      }
       const saved =
         listOf(channelId).find((message) => message["clientMessageId"] === clientMessageId) ??
         add(channelId, {
@@ -345,6 +471,10 @@ export const chatServer = () => {
           nextBefore: null,
         },
       );
+    }
+    const draft = /^(?:\/channels\/([^/]+))?\/drafts(?:\/([^/]+))?$/.exec(tail);
+    if (draft !== null && keepsDrafts) {
+      return answerDrafts(method, draft[2] ?? "", draft[1] ?? "", body, userId);
     }
     if (tail === "/public-channels") {
       return json(200, { _tag: "PublicChannelList", channels: publicChannels });
@@ -481,6 +611,22 @@ export const chatServer = () => {
     threadsLists,
     channelMembers,
     publicChannels,
+    drafts,
+    saveDraft,
+    endDraft,
+    liveDrafts,
+    /** Archives a channel, or opens it again; the test tells the phone. */
+    setClosed: (channelId: string, isClosed: boolean) => {
+      if (isClosed) {
+        closedChannels.add(channelId);
+      } else {
+        closedChannels.delete(channelId);
+      }
+    },
+    /** A server from before drafts: its routes are not there. */
+    keepNoDrafts: () => {
+      keepsDrafts = false;
+    },
     setOffline: (value: boolean) => {
       offline = value;
     },
@@ -628,6 +774,11 @@ export const adaInAcme: WorkspaceBinding = {
   token: "ada-token",
 };
 
+const realTimer: SetTimer = (callback, ms) => {
+  const timer = setTimeout(callback, ms);
+  return () => clearTimeout(timer);
+};
+
 /** The chat services over `server`, a real SQLite cache and a fake hub. */
 export const chatSetup = async (
   options: {
@@ -635,6 +786,7 @@ export const chatSetup = async (
     readonly cache?: CacheDb;
     readonly snapshot?: WorkspaceSnapshot;
     readonly files?: FilePlatform;
+    readonly setTimer?: SetTimer;
     /** Routes tried before the chat server's: an answer, or `undefined` to pass the request on. */
     readonly routes?: (request: Parameters<FakeRoute>[0]) => ReturnType<FakeRoute> | undefined;
   } = {},
@@ -660,14 +812,29 @@ export const chatSetup = async (
     ids += 1;
     return uuidOf(ids, 9);
   };
+  const setTimer = options.setTimer ?? realTimer;
   const queue = createSendQueue({
     api,
     cache: () => cache,
     now: () => clock,
     newId,
+    setTimer,
     onSessionEnded: (accountId) => sessionEnded.push(accountId),
   });
   hub.attach(queue);
+  const activity = fakeAppActivity();
+  const drafts = createDraftsController({
+    api,
+    cache: () => cache,
+    now: () => clock,
+    newId,
+    setTimer,
+    appActivity: activity.activity,
+    queue,
+    workspace: hub,
+    onSessionEnded: (accountId) => sessionEnded.push(accountId),
+  });
+  drafts.start();
   const filePlatform = options.files ?? noFilePlatform;
   const uploads = createUploadController({
     api,
@@ -686,14 +853,12 @@ export const chatSetup = async (
     newId,
     workspace: hub,
     queue,
+    drafts,
     uploads,
     files,
     onSessionEnded: (accountId) => sessionEnded.push(accountId),
     workspaceRole: () => "owner",
-    setTimer: (callback, ms) => {
-      const timer = setTimeout(callback, ms);
-      return () => clearTimeout(timer);
-    },
+    setTimer,
     savedMarks: createSavedMarks(),
     reminderSettled: () => undefined,
   };
@@ -703,6 +868,8 @@ export const chatSetup = async (
     requests,
     hub,
     queue,
+    drafts,
+    activity,
     uploads,
     files,
     services,

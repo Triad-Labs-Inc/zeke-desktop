@@ -101,6 +101,11 @@ import {
   type SavedItem,
   type SavedItemsDueCount,
   type SavedItemsList,
+  type DraftPick,
+  type MessageDraftAnswer,
+  type MessageDraftsList,
+  readMessageDraftAnswer,
+  readMessageDraftsList,
   readServerNotificationSettings,
   readSpaceDeleted,
   readSpaceDetails,
@@ -472,6 +477,14 @@ export const apiPaths = {
       ["positions", 1],
       ["changedAfter", changedAfter],
     ]),
+  /** `workspaceDraftsPath` in `MessageDrafts.ts`. */
+  drafts: (workspaceId: string) => `${workspacePath(workspaceId)}/drafts`,
+  /** `workspaceDraftPath` in `MessageDrafts.ts`. */
+  draft: (workspaceId: string, draftId: string) =>
+    `${workspacePath(workspaceId)}/drafts/${encodeURIComponent(draftId)}`,
+  /** `channelDraftPath` in `MessageDrafts.ts`. */
+  channelDraft: (workspaceId: string, channelId: string, draftId: string) =>
+    `${channelPath(workspaceId, channelId)}/drafts/${encodeURIComponent(draftId)}`,
   /** `sendMessagePath` in `Messages.ts`, with `positions`. */
   sendMessage: (workspaceId: string, channelId: string) =>
     withQuery(messagesPath(workspaceId, channelId), [["positions", 1]]),
@@ -1052,6 +1065,12 @@ const pinRefusals: ReadonlyArray<RefusalTag> = [
 const messageSaveRefusals: ReadonlyArray<RefusalTag> = [
   ...workspaceItemRefusals,
   "MessageNotFound",
+];
+
+/** A save of a draft: the channel's refusals, and the most drafts one person keeps. */
+const draftSaveRefusals: ReadonlyArray<RefusalTag> = [
+  ...workspaceItemRefusals,
+  "MessageDraftLimitReached",
 ];
 
 /** A change to one saved item: the workspace's refusals, and an item not the person's any more. */
@@ -1901,6 +1920,53 @@ export const createApiClient = (options: ApiClientOptions) => {
         readSavedItemsDueCount,
       ),
 
+    /** Every draft the person can still send in the workspace. */
+    listDrafts: (token: string, workspaceId: string): Promise<ApiResult<MessageDraftsList>> =>
+      call(
+        { method: "GET", path: apiPaths.drafts(workspaceId), token },
+        workspaceSettingsRefusals,
+        readMessageDraftsList,
+      ),
+
+    /** Saves a draft of a box, in place of what the box had: it is kept, or over already. */
+    saveDraft: (
+      token: string,
+      workspaceId: string,
+      draft: {
+        readonly id: string;
+        readonly channelId: string;
+        readonly parentMessageId: string | null;
+        readonly text: string;
+        readonly picked: ReadonlyArray<DraftPick>;
+      },
+    ): Promise<ApiResult<MessageDraftAnswer>> =>
+      call(
+        {
+          method: "PUT",
+          path: apiPaths.channelDraft(workspaceId, draft.channelId, draft.id),
+          token,
+          body: JSON.stringify({
+            text: draft.text,
+            ...(draft.parentMessageId === null ? {} : { parentMessageId: draft.parentMessageId }),
+            ...(draft.picked.length === 0 ? {} : { picked: draft.picked }),
+          }),
+        },
+        draftSaveRefusals,
+        readMessageDraftAnswer,
+      ),
+
+    /** Ends a draft for good, also one the server never had. */
+    deleteDraft: (
+      token: string,
+      workspaceId: string,
+      draftId: string,
+    ): Promise<ApiResult<MessageDraftAnswer>> =>
+      call(
+        { method: "DELETE", path: apiPaths.draft(workspaceId, draftId), token },
+        workspaceSettingsRefusals,
+        readMessageDraftAnswer,
+      ),
+
     /** Joins a public channel; answers the person's channels after the change. */
     joinChannel: (
       token: string,
@@ -2175,6 +2241,8 @@ export const createApiClient = (options: ApiClientOptions) => {
         readonly alsoInChannel: boolean;
         /** Completed uploads to attach, in order; with one, `text` may be empty. */
         readonly fileIds?: ReadonlyArray<string>;
+        /** The draft it was written as: over once the message is saved. */
+        readonly draftId?: string | null;
       },
     ): Promise<ApiResult<MessageSent>> =>
       call(
@@ -2194,6 +2262,9 @@ export const createApiClient = (options: ApiClientOptions) => {
             ...(message.fileIds === undefined || message.fileIds.length === 0
               ? {}
               : { fileIds: message.fileIds }),
+            ...(message.draftId === undefined || message.draftId === null
+              ? {}
+              : { draftId: message.draftId }),
           }),
         },
         sendRefusals,

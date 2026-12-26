@@ -39,7 +39,7 @@ import {
   signInCodeFor,
   testDeviceToken,
 } from "./fakes.ts";
-import { uuidOf } from "./chatSamples.ts";
+import { cachedDraft, seedDraft, storedDraftText, uuidOf } from "./chatSamples.ts";
 import { docIdOf, docOf } from "./docsSamples.ts";
 
 const serverOrigin = "https://work.zeke.so";
@@ -50,6 +50,7 @@ const serverOrigin = "https://work.zeke.so";
  * plugin does, and answers per bearer token.
  */
 const fakeServer = () => {
+  const savedDrafts = new Map<string, unknown>();
   const challenges = new Map<string, { readonly challenge: string; readonly user: typeof ada }>();
   const tokens = new Map<string, typeof ada>();
   const workspacesOf = new Map<string, Array<Workspace>>();
@@ -178,6 +179,10 @@ const fakeServer = () => {
         return user === undefined
           ? json(401, {})
           : json(200, { _tag: "DocList", docs: acmeDocs, folders: [] });
+      case `GET /api/workspaces/${acmeWorkspace.id}/drafts`:
+        return user === undefined
+          ? json(401, {})
+          : json(200, { _tag: "MessageDraftsList", drafts: [...savedDrafts.values()] });
       case "GET /api/me/analytics-preference":
         return user === undefined
           ? json(401, {})
@@ -201,8 +206,23 @@ const fakeServer = () => {
       case "POST /api/auth/sign-out":
         tokens.delete(request.headers["authorization"]?.replace("Bearer ", "") ?? "");
         return json(200, {});
-      default:
-        return json(404, {});
+      default: {
+        const [, channelId, id] = /\/channels\/([^/]+)\/drafts\/([^/]+)$/.exec(path) ?? [];
+        if (id === undefined || user === undefined) {
+          return json(404, {});
+        }
+        const updatedAt = "2026-12-26T10:00:00.000Z";
+        savedDrafts.set(id, {
+          _tag: "MessageDraft",
+          id,
+          channelId,
+          parentMessageId: null,
+          text: fields.get("text"),
+          picked: [],
+          updatedAt,
+        });
+        return json(200, { _tag: "MessageDraftSaved", draftId: id, updatedAt });
+      }
     }
   };
 
@@ -990,6 +1010,7 @@ describe("session controller", () => {
           "/inbox?includeDocs=1&includePublicDocLinks=1&includeSavedReminders=1&kinds=doc,slides,sheets,whiteboard",
         ) &&
         !url.endsWith("/threads") &&
+        !url.endsWith("/drafts") &&
         !url.endsWith("/saved/due-count") &&
         !url.endsWith("/docs?kinds=doc,slides,sheets,whiteboard") &&
         !url.endsWith("/spaces") &&
@@ -1009,6 +1030,76 @@ describe("session controller", () => {
     await run.controller.signOut();
     expect(run.controller.getSnapshot().phase).toBe("signed-out");
     expect(run.destination()).toEqual({ screen: "sign-in" });
+  });
+
+  it("keeps no draft of a signed-out account, nor of a workspace the person was removed from", async () => {
+    const server = fakeServer();
+    server.workspacesOf.set(ada.id, [acmeWorkspace, designWorkspace]);
+    const run = await setup({ server });
+    await run.controller.signInWithGoogle();
+    const { drafts } = run.controller;
+    const place = { channelId: uuidOf(9), parentMessageId: null };
+    const write = (workspaceId: string, text: string) => {
+      drafts.openBox(() => ({ accountId: ada.id, workspaceId }), place).type(text, []);
+    };
+    const kept = () =>
+      run.database
+        .prepare("SELECT body FROM drafts")
+        .all()
+        .map((row) => row["body"]);
+
+    await run.controller.enterWorkspace(acmeWorkspace.id);
+    await settle();
+    write(acmeWorkspace.id, "In Acme");
+    await run.controller.enterWorkspace(designWorkspace.id);
+    await settle();
+    expect(kept()).toEqual(["In Acme"]);
+    write(designWorkspace.id, "In Design");
+    server.workspacesOf.set(ada.id, [acmeWorkspace]);
+    await run.controller.refreshWorkspaces();
+    await settle();
+    expect(kept()).toEqual(["In Acme"]);
+    expect(drafts.getSnapshot().drafts.map(({ text }) => text)).toEqual(["In Acme"]);
+
+    write(acmeWorkspace.id, "In Acme, and then the last keys");
+    const before = run.requests.length;
+    await run.controller.signOut();
+    await settle();
+    // They still go out, before the session ends.
+    const asked = run.requests.slice(before).map(({ method, url }) => `${method} ${url}`);
+    const saved = asked.findIndex((each) => each.startsWith("PUT ") && each.includes("/drafts/"));
+    expect(saved).toBeGreaterThanOrEqual(0);
+    expect(saved).toBeLessThan(asked.findIndex((each) => each.endsWith("/api/auth/sign-out")));
+    expect(kept()).toEqual([]);
+    expect(drafts.getSnapshot().drafts).toEqual([]);
+    write(acmeWorkspace.id, "Too late");
+    await settle();
+    expect(kept()).toEqual([]);
+  });
+
+  it("shows no draft once the session was ended elsewhere, and has them for the same person again", async () => {
+    const server = fakeServer();
+    server.workspacesOf.set(ada.id, [acmeWorkspace]);
+    const run = await setup({ server });
+    await run.controller.signInWithGoogle();
+    await settle();
+    const { drafts } = run.controller;
+    const box = drafts.openBox(() => ({ accountId: ada.id, workspaceId: acmeWorkspace.id }), {
+      channelId: uuidOf(9),
+      parentMessageId: null,
+    });
+    box.type("Half a thought", []);
+    server.tokens.clear();
+    await run.controller.refreshWorkspaces();
+    await settle();
+    expect(run.controller.getSnapshot().phase).toBe("signed-out");
+    expect(drafts.getSnapshot().drafts).toEqual([]);
+    expect(box.getSnapshot()).toMatchObject({ ready: false, text: "" });
+
+    await run.controller.signInWithGoogle();
+    await settle();
+    expect(box.getSnapshot().text).toBe("Half a thought");
+    expect(drafts.getSnapshot().drafts.map(({ text }) => text)).toEqual(["Half a thought"]);
   });
 
   it("switches between signed-in accounts with each one's own last workspace", async () => {
@@ -1081,6 +1172,7 @@ describe("session controller", () => {
     const first = controller.signOut();
     expect(controller.getSnapshot().signingOut).toBe(true);
     const second = controller.signOut();
+    await settle();
     releaseSignOut?.();
     await Promise.all([first, second]);
 
@@ -1789,7 +1881,12 @@ describe("session controller: workspace settings", () => {
     await cache.saveMessages(place, [
       { messageId: "m1", sequence: 1, position: 1, parentMessageId: null, payload: "{}" },
     ]);
-    await cache.saveDraft({ ...place, parentMessageId: null }, "half a thought", 1);
+    await seedDraft(
+      cache,
+      ada.id,
+      acmeWorkspace.id,
+      cachedDraft("half a thought", { channelId: uuidOf(9) }),
+    );
     await cache.enqueueMessage(ada.id, {
       clientMessageId: "q-1",
       workspaceId: acmeWorkspace.id,
@@ -1807,7 +1904,9 @@ describe("session controller: workspace settings", () => {
     expect(wipes).toEqual(["downloads"]);
     expect(await cache.listChannels(ada.id, acmeWorkspace.id)).toEqual([]);
     expect(await cache.listMessages(place, { limit: 10 })).toEqual([]);
-    expect(await cache.getDraft({ ...place, parentMessageId: null })).toBe("half a thought");
+    expect(await storedDraftText(cache, { ...place, parentMessageId: null })).toBe(
+      "half a thought",
+    );
     expect(
       (await cache.listQueuedMessages(ada.id)).map(({ clientMessageId }) => clientMessageId),
     ).toEqual(["q-1"]);

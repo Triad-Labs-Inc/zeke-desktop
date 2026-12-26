@@ -18,6 +18,7 @@ import type { ChannelSlackPerson } from "./wire.ts";
 export interface PickedPerson {
   readonly userId: string;
   readonly name: string;
+  readonly slack?: boolean;
 }
 
 /** Someone the picker offers. */
@@ -237,7 +238,11 @@ export const insertMention = (
     caret: active.start + words.length + 1,
     picked:
       option.kind === "person"
-        ? { userId: option.candidate.userId, name: option.candidate.name }
+        ? {
+            userId: option.candidate.userId,
+            name: option.candidate.name,
+            ...(option.candidate.slack ? { slack: true } : {}),
+          }
         : null,
   };
 };

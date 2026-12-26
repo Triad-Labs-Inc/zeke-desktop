@@ -7,11 +7,11 @@ import { messageTextProblem } from "@zeke/shared/messageText";
 import type { ApiClient } from "../lib/apiClient.ts";
 import type { CacheDb, QueuedMessage } from "../lib/cacheDb.ts";
 import { messageFailureSentence } from "../lib/failureCopy.ts";
-import type { LiveStatus } from "../lib/liveRoom.ts";
+import type { LiveStatus, SetTimer } from "../lib/liveRoom.ts";
 import type { Message, MessageFile } from "../lib/wire.ts";
 import { coalesced } from "./coalesced.ts";
+import { readStored } from "./readStored.ts";
 import {
-  type ActionResult,
   type WorkspaceBinding,
   type WorkspaceParticipant,
   sameBinding,
@@ -44,6 +44,7 @@ export interface SendQueueServices {
   readonly cache: () => CacheDb | null;
   readonly now: () => number;
   readonly newId: () => string;
+  readonly setTimer: SetTimer;
   readonly onSessionEnded: (accountId: string) => void;
 }
 
@@ -67,6 +68,8 @@ export interface NewMessage {
   readonly alsoInChannel: boolean;
   /** Completed uploads it carries, in order (`uploadController.ts`); with one, `text` may be empty. */
   readonly files?: ReadonlyArray<MessageFile>;
+  /** The draft it was written as: it leaves the phone's store as the message is kept, and the send ends it. */
+  readonly draftId?: string | null;
 }
 
 /** The send's body of a queued message: its files go as `fileIds`. */
@@ -76,13 +79,34 @@ const sendBodyOf = (entry: QueuedMessage) => ({
   parentMessageId: entry.parentMessageId,
   alsoInChannel: entry.broadcastToChannel,
   fileIds: entry.files.map(({ id }) => id),
+  draftId: entry.draftId,
 });
+
+/** What came of putting a message in line. */
+export type EnqueueResult =
+  | { readonly ok: true; readonly value: QueuedMessage }
+  | {
+      readonly ok: false;
+      readonly problem: string;
+      /** It was sent straight away, and may have arrived all the same: its draft's id is used up. */
+      readonly mayBeSent?: boolean;
+    };
+
+type Account = Pick<WorkspaceBinding, "accountId" | "workspaceId">;
+
+/** Runs a message's request in its box's turn, after the requests made in the box before it. */
+type Turn = <A>(account: Account, entry: QueuedMessage, post: () => Promise<A>) => Promise<A>;
+
+const atOnce: Turn = (_account, _entry, post) => post();
 
 const emptySnapshot: SendQueueSnapshot = { workspaceId: null, entries: [] };
 
 /** A failure that says nothing about the message: try it again later as it is. */
 const isPassing = (kind: string) =>
   kind === "offline" || kind === "server" || kind === "unauthorized";
+
+/** On its way, or being given up: neither Retry nor Discard may touch it. */
+const isBusy = ({ status }: QueuedMessage) => status === "sending" || status === "discarding";
 
 export const createSendQueue = (services: SendQueueServices) => {
   let snapshot: SendQueueSnapshot = emptySnapshot;
@@ -92,6 +116,10 @@ export const createSendQueue = (services: SendQueueServices) => {
   let status: LiveStatus = "offline";
   const listeners = new Set<() => void>();
   const sentListeners = new Set<(sent: SentMessage) => void>();
+  const discardListeners = new Set<
+    (account: Account, entry: QueuedMessage, draftId: string) => void
+  >();
+  let inTurn: Turn = atOnce;
 
   const publish = (entries: ReadonlyArray<QueuedMessage>) => {
     snapshot = { workspaceId: binding?.workspaceId ?? null, entries };
@@ -120,8 +148,12 @@ export const createSendQueue = (services: SendQueueServices) => {
     if (cache === null) {
       return;
     }
-    const rows = await cache.listQueuedMessages(bound.accountId).catch(() => []);
-    if (current(started) === null) {
+    const rows = await readStored(
+      () => cache.listQueuedMessages(bound.accountId),
+      services.setTimer,
+      () => current(started) !== null,
+    );
+    if (rows === undefined || current(started) === null) {
       return;
     }
     const entries: Array<QueuedMessage> = [];
@@ -156,13 +188,17 @@ export const createSendQueue = (services: SendQueueServices) => {
       const cache = services.cache();
       change(next.clientMessageId, { status: "sending", error: null, attempts: next.attempts + 1 });
       await cache?.markQueuedSending(bound.accountId, next.clientMessageId).catch(() => undefined);
-      const result = await services.api.sendMessage(
-        bound.token,
-        bound.workspaceId,
-        next.channelId,
-        sendBodyOf(next),
+      const result = await inTurn(bound, next, async () =>
+        current(started) === null
+          ? null
+          : services.api.sendMessage(
+              bound.token,
+              bound.workspaceId,
+              next.channelId,
+              sendBodyOf(next),
+            ),
       );
-      if (current(started) === null) {
+      if (result === null || current(started) === null) {
         return;
       }
       if (result.ok) {
@@ -208,6 +244,8 @@ export const createSendQueue = (services: SendQueueServices) => {
       const started = generation;
       runFlush = coalesced(sendAll);
       binding = next;
+      // Its room says so itself, once it connects.
+      status = "offline";
       publish([]);
       if (next === null) {
         loaded = Promise.resolve();
@@ -224,7 +262,8 @@ export const createSendQueue = (services: SendQueueServices) => {
     liveStatus: (next) => {
       const reconnected = next === "connected" && status !== "connected";
       status = next;
-      if (reconnected && snapshot.entries.some((entry) => entry.status === "queued")) {
+      // One on its way may still fail with the connection it began in: then it goes again.
+      if (reconnected && snapshot.entries.some((entry) => entry.status !== "failed")) {
         void flush();
       }
     },
@@ -256,7 +295,7 @@ export const createSendQueue = (services: SendQueueServices) => {
      * once for a text the server would refuse (an empty one only without
      * files), or past the caps of `unsentMessages.ts`.
      */
-    enqueue: async (message: NewMessage): Promise<ActionResult<QueuedMessage>> => {
+    enqueue: async (message: NewMessage): Promise<EnqueueResult> => {
       const bound = binding;
       if (bound === null) {
         return { ok: false, problem: "Choose a workspace first." };
@@ -306,25 +345,28 @@ export const createSendQueue = (services: SendQueueServices) => {
         createdAt: services.now(),
         attempts: 0,
         files,
+        draftId: message.draftId ?? null,
       };
       if (cache === null) {
         // Without a local cache, keeping an unsent message only in memory would
         // lose it on app close or workspace switch once the composer clears its
         // draft. Send directly and report success only after delivery succeeds.
-        const sent = await services.api.sendMessage(
-          bound.token,
-          bound.workspaceId,
-          entry.channelId,
-          sendBodyOf(entry),
+        const sent = await inTurn(bound, entry, () =>
+          services.api.sendMessage(
+            bound.token,
+            bound.workspaceId,
+            entry.channelId,
+            sendBodyOf(entry),
+          ),
         );
-        if (current(started) === null) {
-          return { ok: false, problem: switchedProblem };
-        }
         if (!sent.ok) {
-          if (sent.error.kind === "unauthorized") {
+          if (sent.error.kind === "unauthorized" && current(started) !== null) {
             services.onSessionEnded(bound.accountId);
           }
-          return { ok: false, problem: messageFailureSentence(sent.error) };
+          return { ok: false, problem: messageFailureSentence(sent.error), mayBeSent: true };
+        }
+        if (current(started) === null) {
+          return { ok: true, value: entry };
         }
         const delivered: SentMessage = {
           clientMessageId: entry.clientMessageId,
@@ -340,15 +382,11 @@ export const createSendQueue = (services: SendQueueServices) => {
       } catch {
         return { ok: false, problem: "Couldn't save your message on this device. Try again." };
       }
-      if (current(started) === null) {
-        // Undo the row written before the switch so returning never sends it alongside the draft.
-        await cache
-          .removeQueuedMessage(bound.accountId, entry.clientMessageId)
-          .catch(() => undefined);
-        return { ok: false, problem: switchedProblem };
+      if (current(started) !== null) {
+        publish([...snapshot.entries, entry]);
+        void flush();
       }
-      publish([...snapshot.entries, entry]);
-      void flush();
+      // After a switch it goes out once its workspace is open again: its draft is gone with it.
       return { ok: true, value: entry };
     },
 
@@ -356,7 +394,7 @@ export const createSendQueue = (services: SendQueueServices) => {
     retry: async (clientMessageId: string) => {
       const bound = binding;
       const entry = snapshot.entries.find((each) => each.clientMessageId === clientMessageId);
-      if (bound === null || entry === undefined || entry.status === "sending") {
+      if (bound === null || entry === undefined || isBusy(entry)) {
         return;
       }
       change(clientMessageId, { status: "queued", error: null });
@@ -372,19 +410,32 @@ export const createSendQueue = (services: SendQueueServices) => {
      * uploads on the server, with the session of the workspace it was
      * written in, so they give back their open-upload slots. A removal
      * that fails is left to the next sign-in's sweep, which no longer
-     * keeps them.
+     * keeps them. The draft it was written as goes with it. One the phone
+     * could not forget stays, marked as not sent.
      */
     discard: async (clientMessageId: string) => {
       const bound = binding;
       const entry = snapshot.entries.find((each) => each.clientMessageId === clientMessageId);
-      if (bound === null || entry === undefined || entry.status === "sending") {
+      if (bound === null || entry === undefined || isBusy(entry)) {
         return;
       }
+      // Not in line from now on: it must not leave while the phone forgets it.
+      change(clientMessageId, { status: "discarding", error: null });
+      try {
+        await services.cache()?.discardQueuedMessage(bound.accountId, clientMessageId);
+      } catch {
+        change(clientMessageId, {
+          status: "failed",
+          error: "Couldn't discard this message. Try again.",
+        });
+        return;
+      }
+      if (entry.draftId !== null) {
+        for (const listener of discardListeners) {
+          listener(bound, entry, entry.draftId);
+        }
+      }
       remove(clientMessageId);
-      await services
-        .cache()
-        ?.removeQueuedMessage(bound.accountId, clientMessageId)
-        .catch(() => undefined);
       if (entry.workspaceId !== bound.workspaceId) {
         return;
       }
@@ -393,6 +444,19 @@ export const createSendQueue = (services: SendQueueServices) => {
           .deleteUnsentUpload(bound.token, bound.workspaceId, entry.channelId, file.id)
           .catch(() => undefined);
       }
+    },
+
+    /** Calls `listener` with the draft of each message given up from now on. */
+    onDiscarded: (listener: (account: Account, entry: QueuedMessage, draftId: string) => void) => {
+      discardListeners.add(listener);
+      return () => {
+        discardListeners.delete(listener);
+      };
+    },
+
+    /** Has each message go out in the turn of its box (`draftBook.ts`). */
+    setTurn: (turn: Turn) => {
+      inTurn = turn;
     },
 
     /** Tries what is in line now: after a reconnect, or when a screen opens. */

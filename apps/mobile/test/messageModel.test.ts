@@ -71,6 +71,7 @@ const queued = (clientMessageId: string, change: Partial<QueuedMessage> = {}): Q
   error: null,
   createdAt: Date.parse(localTime(14)),
   attempts: 0,
+  draftId: null,
   files: [],
   ...change,
 });
@@ -214,6 +215,7 @@ describe("stream rows", () => {
     expect(unsentLabel(queued("a"), true)).toBe("Sending…");
     expect(unsentLabel(queued("a", { status: "sending" }), false)).toBe("Sending…");
     expect(unsentLabel(queued("a", { status: "failed" }), true)).toBe("Not sent");
+    expect(unsentLabel(queued("a", { status: "discarding" }), true)).toBe("Discarding…");
   });
 
   it("writes days and times by hand", () => {

@@ -24,10 +24,17 @@ import type {
 } from "./notificationSettingsController.ts";
 import type { Member, Workspace, WorkspaceRole } from "../lib/wire.ts";
 import type { PushController, PushSnapshot } from "./pushController.ts";
+import type { DraftsSnapshot } from "./draftBook.ts";
+import type { DraftsController } from "./draftsController.ts";
 import type { SavedItemsController, SavedItemsSnapshot } from "./savedItemsController.ts";
 import type { SlackController, SlackSnapshot } from "./slackController.ts";
 import type { ThreadsController, ThreadsSnapshot } from "./threadsController.ts";
-import type { WorkspaceController, WorkspaceSnapshot } from "./workspaceController.ts";
+import { sendableDrafts } from "../lib/draftsModel.ts";
+import {
+  sidebarInputOf,
+  type WorkspaceController,
+  type WorkspaceSnapshot,
+} from "./workspaceController.ts";
 import type { WorkspaceSettingsServices } from "./workspaceSettingsController.ts";
 
 const SessionContext = createContext<SessionController | null>(null);
@@ -195,6 +202,29 @@ export const useSavedItems = (): {
 export const useSavedInProgressCount = (): number => {
   const { savedItems } = useController();
   return useSyncExternalStore(savedItems.subscribe, () => savedItems.getSnapshot().inProgressCount);
+};
+
+/** The drafts of the workspace the person is in, re-rendered on every change, and their actions. */
+export const useDrafts = (): {
+  readonly drafts: DraftsSnapshot;
+  readonly actions: DraftsController;
+} => {
+  const { drafts } = useController();
+  const snapshot = useSyncExternalStore(drafts.subscribe, drafts.getSnapshot);
+  return { drafts: snapshot, actions: drafts };
+};
+
+/**
+ * How many drafts the Drafts list shows, alone: Home, under the chat being
+ * written in, re-renders only when it changes.
+ */
+export const useDraftsCount = (): number => {
+  const { drafts, workspace } = useController();
+  return useSyncExternalStore(
+    drafts.subscribe,
+    () =>
+      sendableDrafts(drafts.getSnapshot().drafts, sidebarInputOf(workspace.getSnapshot())).length,
+  );
 };
 
 /** The saved items' actions alone, for a screen that saves without showing the list. */

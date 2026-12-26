@@ -1,6 +1,6 @@
 import { archivedChannelRefusal } from "@zeke/shared/workspacePermissions";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { KeyboardAvoidingView, Pressable, StyleSheet, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { conversationDocsOf, docsTabPlaceOf } from "../../src/lib/docsListModel.ts";
@@ -9,7 +9,6 @@ import { copiedText, messageMenu, streamRows, targetNotice } from "../../src/lib
 import { channelNotifyShortLabels } from "../../src/lib/notificationSettingsModel.ts";
 import { pinnedBarLabel, pinningOf } from "../../src/lib/pinsModel.ts";
 import { messageJumpPath, messageTargetOf } from "../../src/lib/searchModel.ts";
-import { mergeSharedDraft } from "../../src/lib/shareModel.ts";
 import {
   channelAccessibilityName,
   dmSlackSyncCaption,
@@ -64,11 +63,7 @@ import {
 } from "../../src/ui/icons.ts";
 import { QuietLabel } from "../../src/ui/Marks.tsx";
 import { SlackMark } from "../../src/ui/SlackMark.tsx";
-import {
-  type ComposerEdit,
-  type ComposerPrefill,
-  MessageComposer,
-} from "../../src/ui/MessageComposer.tsx";
+import { type ComposerEdit, MessageComposer } from "../../src/ui/MessageComposer.tsx";
 import { RoundIconButton } from "../../src/ui/RoundIconButton.tsx";
 import { useMinuteClock } from "../../src/ui/useMinuteClock.ts";
 
@@ -125,7 +120,6 @@ function ChannelChat({
   // iOS drops a sheet asked to open while another is still closing.
   const afterAction = useRef<(() => void) | null>(null);
   const [editing, setEditing] = useState<ComposerEdit | null>(null);
-  const [sharePrefill, setSharePrefill] = useState<ComposerPrefill | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [targetDismissed, setTargetDismissed] = useState(false);
   const { row, isChannel, isMember, canPost, viewerId } = place;
@@ -165,13 +159,17 @@ function ChannelChat({
     }
   }, [chat.status, router]);
 
-  // Apply an incoming share handed off from `/share` once the channel's draft
-  // and place metadata are ready so existing drafts are preserved and uploads
-  // begin immediately inside the open composer.
+  // Apply an incoming share handed off from `/share` once the message box
+  // and place metadata are ready, so it goes after what the box holds and
+  // uploads begin immediately inside the open composer.
   const accountId = session.account?.id ?? null;
   const workspaceId = workspace.workspaceId;
   const placeKnown =
     place.channel !== undefined || place.conversation !== undefined || chat.status === "gone";
+  const boxReady = useSyncExternalStore(
+    actions.draftBox.subscribe,
+    () => actions.draftBox.getSnapshot().ready,
+  );
   useEffect(() => {
     const handoff = share.handoff;
     if (
@@ -192,28 +190,21 @@ function ChannelChat({
       }
       return;
     }
-    if (chat.draft === null) {
+    if (!boxReady) {
       return;
     }
     const consumed = shareActions.consumeForChannel(target);
     if (consumed === null) {
       return;
     }
-    const merged = consumed.text === "" ? null : mergeSharedDraft(chat.draft, consumed.text);
-    const apply = async () => {
-      const uploadTask =
-        consumed.files.length > 0 ? attachPicked(consumed.files) : Promise.resolve();
-      if (merged !== null) {
-        await actions.saveDraft(merged);
-      }
+    if (consumed.files.length > 0) {
+      void attachPicked(consumed.files);
+    }
+    actions.draftBox.addShared(consumed.text);
+    void Promise.resolve().then(() => {
       setPickedTab("messages");
       setEditing(null);
-      if (merged !== null) {
-        setSharePrefill({ key: consumed.id, text: merged });
-      }
-      await uploadTask;
-    };
-    void apply();
+    });
   }, [
     share.handoff,
     accountId,
@@ -221,7 +212,7 @@ function ChannelChat({
     channelId,
     placeKnown,
     chat.status,
-    chat.draft,
+    boxReady,
     canPost,
     shareActions,
     actions,
@@ -234,10 +225,6 @@ function ChannelChat({
     },
     [actions],
   );
-
-  const clearAppliedPrefill = useCallback((key: number) => {
-    setSharePrefill((current) => (current?.key === key ? null : current));
-  }, []);
 
   const report = useCallback((result: Promise<ActionResult<unknown>>) => {
     void result.then((done) => setProblem(done.ok ? null : done.problem));
@@ -677,9 +664,7 @@ function ChannelChat({
                 </View>
               )}
               <MessageComposer
-                draft={chat.draft}
-                prefill={sharePrefill}
-                onPrefillApplied={clearAppliedPrefill}
+                box={actions.draftBox}
                 placeholder={
                   row === undefined
                     ? "Message"
@@ -693,12 +678,9 @@ function ChannelChat({
                 peopleInChannel={place.peopleInChannel}
                 editing={editing}
                 attachments={attachments}
-                onChangeDraft={(text) => {
-                  void actions.saveDraft(text);
-                }}
-                onSend={(text) =>
+                onSend={(text, _alsoInChannel, written) =>
                   sendWith(async (files) => {
-                    const result = await actions.send(text, files);
+                    const result = await actions.send(text, files, written);
                     if (result.ok) {
                       mobileAnalytics.track("message_sent", {
                         conversation_kind: conversationKindOf(row?.kind),
