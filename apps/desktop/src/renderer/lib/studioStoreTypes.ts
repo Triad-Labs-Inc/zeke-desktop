@@ -378,7 +378,7 @@ export interface StudioStoreActions {
     targetOverride?: RunTarget,
     options?: {
       /**
-       * `false` for words written elsewhere (the start page of Spaces): what
+       * `false` for words written elsewhere (the Spaces page): what
        * waits in the message box is neither sent nor cleared. `true` when left out.
        */
       readonly fromMessageBox?: boolean;

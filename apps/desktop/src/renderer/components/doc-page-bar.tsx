@@ -18,7 +18,6 @@ import { type DocSessionStore, useDocSessionValue } from "../lib/useDocSession.t
 import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { type DocDialogRequest, DocDialogs } from "./doc-dialogs.tsx";
-import { SpaceIcon } from "./doc-kind-mark.tsx";
 import { DownloadItems } from "./download-menu.tsx";
 import { DocPresence } from "./doc-presence.tsx";
 import { SyncWord } from "./doc-save-word.tsx";
@@ -26,6 +25,7 @@ import { DocMenuItems, hasDocActions, RowMenu } from "./docs-sidebar-rows.tsx";
 import { DocsSidebarToggle } from "./docs-sidebar-toggle.tsx";
 import { audienceSummary, type DocShareSources } from "../lib/docShare.ts";
 import { DocShareButton, docDetailsVersion, useDocDetails } from "./doc-share-menu.tsx";
+import { SpaceTile } from "./space-tile.tsx";
 import { Button } from "./ui/button.tsx";
 import { DropdownMenuItem, DropdownMenuSeparator } from "./ui/dropdown-menu.tsx";
 
@@ -104,13 +104,7 @@ export function DocPageBar({
   const sectionName =
     space?.name ??
     (inSpace ? "Space" : isLost ? "Not synced" : isPersonal ? "Personal" : "Shared with me");
-  const SectionIcon = inSpace
-    ? SpaceIcon
-    : isLost
-      ? CloudOffIcon
-      : isPersonal
-        ? LockIcon
-        : UsersIcon;
+  const SectionIcon = isLost ? CloudOffIcon : isPersonal ? LockIcon : UsersIcon;
   const role = entry.workspace.role;
   const capabilitiesOf = (state: DocSessionState | null) => docCapabilitiesOf(state, doc?.role);
   const titleEditable = useDocSessionValue(
@@ -148,11 +142,15 @@ export function DocPageBar({
     <header className="flex h-11 shrink-0 items-center justify-between gap-4 px-4">
       <nav aria-label="Where this doc is" className="flex min-w-0 items-center gap-1.5">
         <DocsSidebarToggle />
-        <SectionIcon
-          aria-hidden="true"
-          className="size-[15px] shrink-0 text-muted-foreground"
-          strokeWidth={2}
-        />
+        {inSpace ? (
+          <SpaceTile name={space?.name ?? ""} />
+        ) : (
+          <SectionIcon
+            aria-hidden="true"
+            className="size-[15px] shrink-0 text-muted-foreground"
+            strokeWidth={2}
+          />
+        )}
         <span className="max-w-48 shrink-0 truncate text-sm text-muted-foreground">
           {sectionName}
         </span>

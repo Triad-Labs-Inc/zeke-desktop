@@ -3,7 +3,7 @@ import { isConversation, placeName } from "../lib/conversations.ts";
 import { isThreadPicked } from "../lib/followedThreads.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
 import type { ThreadChoice } from "../lib/useWorkspacePage.ts";
-import type { ThreadPaneHeader } from "./thread-panel.tsx";
+import type { ThreadBeside, ThreadPaneHeader } from "./thread-panel.tsx";
 
 /**
  * What Home's Threads view hands the channel page: the thread picked in
@@ -26,8 +26,15 @@ export interface PickedPaneParts {
   readonly channel: ChannelEntry | undefined;
   /** The parent of the thread open in `channel`, or `null`. */
   readonly openThreadParentId: string | null;
-  /** The page's panel for the open thread of `channel`, under `header` (or as a side panel). */
-  readonly threadPanel: (channel: ChannelEntry, header: ThreadPaneHeader | undefined) => ReactNode;
+  /**
+   * The page's panel for the open thread of `channel`, under `header` filling
+   * the column, or without one a side panel, with what `beside` adds.
+   */
+  readonly threadPanel: (
+    channel: ChannelEntry,
+    header: ThreadPaneHeader | undefined,
+    beside?: ThreadBeside,
+  ) => ReactNode;
 }
 
 /** The pane's header for the open thread of `channel`. */

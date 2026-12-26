@@ -57,13 +57,13 @@ function launchDocs(options: Parameters<typeof stubZeke>[0] = {}) {
   return zeke;
 }
 
-describe("SpacesStart starter templates and import", () => {
+describe("SpacesPage starter templates and import", () => {
   it("shows Doc, Import file, and all six starter template cards when empty and when docs exist", async () => {
     launchDocs({ docs: engineDocs([]) });
     const user = userEvent.setup();
     await openDocsPlace(user);
 
-    const main = await screen.findByRole("main", { name: "Start in Spaces" });
+    const main = await screen.findByRole("main", { name: "Spaces" });
     expect(within(main).getByText("Welcome to Spaces")).toBeTruthy();
     expect(within(main).getByRole("button", { name: "Doc" })).toBeTruthy();
     expect(within(main).getByRole("button", { name: "Import file…" })).toBeTruthy();
@@ -83,8 +83,8 @@ describe("SpacesStart starter templates and import", () => {
     launchDocs({ docs: engineDocs([fakeDoc("d-1", "Existing doc")]) });
     const user2 = userEvent.setup();
     await openDocsPlace(user2);
-    const main2 = await screen.findByRole("main", { name: "Start in Spaces" });
-    expect(within(main2).getByText("What are you working on?")).toBeTruthy();
+    const main2 = await screen.findByRole("main", { name: "Spaces" });
+    expect(within(main2).getByRole("heading", { name: "Spaces", level: 1 })).toBeTruthy();
     expect(within(main2).getByRole("button", { name: "Doc" })).toBeTruthy();
     expect(within(main2).getByRole("button", { name: "Import file…" })).toBeTruthy();
     expect(within(main2).getByText("Meeting Notes")).toBeTruthy();
@@ -95,7 +95,7 @@ describe("SpacesStart starter templates and import", () => {
     const user = userEvent.setup();
     await openDocsPlace(user);
 
-    const main = await screen.findByRole("main", { name: "Start in Spaces" });
+    const main = await screen.findByRole("main", { name: "Spaces" });
     await user.click(within(main).getByRole("button", { name: /Meeting Notes/ }));
 
     await waitFor(() => expect(zeke.docCalls.some((call) => call.name === "createDoc")).toBe(true));
@@ -122,7 +122,7 @@ describe("Inline starter strip on newly created blank docs", () => {
     const user = userEvent.setup();
     await openDocsPlace(user);
 
-    const main = await screen.findByRole("main", { name: "Start in Spaces" });
+    const main = await screen.findByRole("main", { name: "Spaces" });
     await user.click(within(main).getByRole("button", { name: "Doc" }));
 
     const page = await screen.findByRole("main", { name: "Untitled" });
@@ -154,7 +154,7 @@ describe("Inline starter strip on newly created blank docs", () => {
     const user = userEvent.setup();
     await openDocsPlace(user);
 
-    const main = await screen.findByRole("main", { name: "Start in Spaces" });
+    const main = await screen.findByRole("main", { name: "Spaces" });
     await user.click(within(main).getByRole("button", { name: "Doc" }));
 
     const page = await screen.findByRole("main", { name: "Untitled" });
@@ -173,7 +173,7 @@ describe("Inline starter strip on newly created blank docs", () => {
 });
 
 describe("Local file import flows", () => {
-  it("imports multiple .md, .html, and .txt files from SpacesStart, creates seeded docs, and opens the first", async () => {
+  it("imports multiple .md, .html, and .txt files from SpacesPage, creates seeded docs, and opens the first", async () => {
     const zeke = launchDocs({
       docs: engineDocs([]),
       pickedImportFiles: {
@@ -188,7 +188,7 @@ describe("Local file import flows", () => {
     const user = userEvent.setup();
     await openDocsPlace(user);
 
-    const main = await screen.findByRole("main", { name: "Start in Spaces" });
+    const main = await screen.findByRole("main", { name: "Spaces" });
     await user.click(within(main).getByRole("button", { name: "Import file…" }));
 
     await waitFor(() => {
@@ -222,7 +222,7 @@ describe("Local file import flows", () => {
     const user = userEvent.setup();
     await openDocsPlace(user);
 
-    const main = await screen.findByRole("main", { name: "Start in Spaces" });
+    const main = await screen.findByRole("main", { name: "Spaces" });
     await user.click(within(main).getByRole("button", { name: "Import file…" }));
 
     expect(

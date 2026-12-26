@@ -277,6 +277,8 @@ export class Messages extends Context.Service<
         readonly onlineUserIds: ReadonlyArray<string>;
         /** The sender's complete uploads for this channel, sent with it in order. */
         readonly fileIds: ReadonlyArray<string>;
+        /** The sender's draft that ends with it, if any. */
+        readonly draftId: string | undefined;
       },
     ) => Effect.Effect<
       SentMessage,

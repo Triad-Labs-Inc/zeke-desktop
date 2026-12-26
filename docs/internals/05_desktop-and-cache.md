@@ -48,6 +48,10 @@
 - **Offline send queue (`unsentMessages.ts`, `queueKeeper.ts`):** Persisted with `fullfsync`. When
   offline or paused by repeated server errors (`sendPauses.ts`), messages queue locally and send in
   order when back online (or on "Retry all"); sign-out warns about unsent messages.
+- **Drafts (`draftKeeper.ts`, `Drafts.ts`):** Kept in a file of their own beside the cache file, which
+  may be thrown away, while a draft can be words only this computer has. Words leave that file only
+  once they are safe in the send queue's file, or ended by the person. While the queue's file cannot
+  be written, the drafts' file holds the queue too.
 - **Schema migrations (`cacheMigrations.ts`):** Forward-only numbered layouts. Any cache query
   change should be verified against `pnpm --filter @zeke/desktop cache-benchmark`.
 
@@ -162,7 +166,8 @@
 - **Agents change a private whiteboard by operations, not by revision:** `{ boardOps }`
   ([studioBoardOps.ts](../../packages/doc-format/src/studioBoardOps.ts)) applies to the board as it
   is now, and is refused only when an item it changes, or the title it renames, is not as that chat
-  last saw it, so the person and several agents never turn each other's saves away. Agents never get or send the file itself,
+  last saw it, so the person and several agents never turn each other's saves away. As with a doc,
+  only a read and the agent's own writing count as seeing. Agents never get or send the file itself,
   so a card's target and `frozen` content stay out of their reach
   ([studioBoardAgents.ts](../../apps/desktop/src/main/studio/studioBoardAgents.ts)). A Space's board
   has no agent path.

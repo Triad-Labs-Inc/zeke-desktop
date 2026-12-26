@@ -189,7 +189,8 @@ describe("Opening a document by its kind", () => {
     expect(within(main).queryByRole("textbox", { name: "Title" })).toBeNull();
     // The header (D23): the kind tile, the name, the Space.
     expect(within(main).getByRole("heading", { name: "FY27 revenue model" })).toBeTruthy();
-    expect(within(main).getByText(/^Q1 planning · Edited/)).toBeTruthy();
+    const place = within(main).getByText(/^Q1 planning · Edited/);
+    expect(place.previousElementSibling?.textContent).toBe("Q");
     // A cached workbook opens at once, then shows the calculated values.
     expect(cell("B1").textContent).toBe("741");
     await waitFor(() => expect(cell("B2").textContent).toBe("1482"));

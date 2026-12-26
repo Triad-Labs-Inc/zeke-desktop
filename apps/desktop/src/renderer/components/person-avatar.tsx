@@ -104,8 +104,8 @@ const smallDotClass: Record<Presence, string> = {
 };
 
 /**
- * A person's presence as a small dot beside their name, as the sidebar's
- * direct messages and a one-to-one's header show it. The dot itself is
+ * A person's presence as a small dot beside their name, as a one-to-one's
+ * header shows it. The dot itself is
  * decoration; the words go to screen readers after the name (", online"),
  * so the button or heading it sits in is named "Grace Hopper, online".
  * Nothing when the presence is not known, as for {@link PersonAvatar}.
@@ -121,9 +121,32 @@ export function PresenceDot({ presence }: { presence: Presence | undefined }) {
         title={presenceLabel[presence]}
         className={cn("size-2 shrink-0 rounded-full", smallDotClass[presence])}
       />
-      <span className="sr-only">, {presenceLabel[presence].toLowerCase()}</span>
+      <PresenceWords presence={presence} />
     </>
   );
+}
+
+/** A person's presence for screen readers, after their name: ", online". */
+export function PresenceWords({ presence }: { presence: Presence | undefined }) {
+  return presence === undefined ? null : (
+    <span className="sr-only">, {presenceLabel[presence].toLowerCase()}</span>
+  );
+}
+
+/**
+ * The dot on a face in Home's sidebar, only while the person is online,
+ * ringed in its row's colour (`--row-bg`). Decoration: `PresenceWords`
+ * says every presence.
+ */
+export function OnlineDot({ presence }: { presence: Presence | undefined }) {
+  return presence === "online" ? (
+    <span
+      aria-hidden="true"
+      data-presence={presence}
+      title={presenceLabel[presence]}
+      className="absolute -right-[3px] -bottom-[3px] size-[9px] rounded-full border-[1.5px] border-(--row-bg) bg-online"
+    />
+  ) : null;
 }
 
 /**

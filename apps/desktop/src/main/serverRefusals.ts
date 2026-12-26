@@ -38,6 +38,8 @@ import {
   PinLimitReached,
   pinLimitRefusal,
   ReactingTooFast,
+  MessageDraftLimitReached,
+  messageDraftLimitRefusal,
   SavedItemNotFound,
   savedItemNotFoundRefusal,
   refusalStatuses,
@@ -300,6 +302,11 @@ export const pinLimitReached = new PinLimitReached({ message: pinLimitRefusal })
 
 /** A pin of a history line or a Slack link's line. */
 export const messageNotPinnable = new MessageNotPinnable({ message: messageNotPinnableRefusal });
+
+/** A draft past the most a person keeps in a workspace. */
+export const messageDraftLimitReached = new MessageDraftLimitReached({
+  message: messageDraftLimitRefusal,
+});
 
 /** A saved item that is not the person's, or whose message they can no longer read. */
 export const noSuchSavedItem = new SavedItemNotFound({ message: savedItemNotFoundRefusal });

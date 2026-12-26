@@ -1,10 +1,9 @@
 import type { ChannelMessagesViewEncoded, MessagesViewEncoded } from "@zeke/shared";
 import { draftKeyOf as draftKeyFor } from "@zeke/shared/draftKeys";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { withPutBack } from "./composerText.ts";
-import type { NamedPerson } from "./mentions.ts";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ChannelEntry } from "./useChannels.ts";
 import { type MainProcessView, useMainProcessView } from "./useMainProcessView.ts";
+import { makeWindowDrafts, type WindowDrafts } from "./windowDrafts.ts";
 import type { AccountWorkspace } from "./workspaces.ts";
 
 /** The messages of the channel on screen. */
@@ -16,44 +15,11 @@ export interface MessagesController extends MainProcessView<MessagesViewEncoded>
    */
   readonly openLink: (url: string) => void;
   /**
-   * What the person typed in a text box and has not sent, kept for as long
-   * as the app runs, for the 50 boxes typed in most recently: a channel's
-   * box and each thread's, apart, by their {@link draftKeyOf}. Only the
-   * text box reads and writes it.
+   * What the person typed in a text box and has not sent, of each box
+   * apart, by its {@link draftKeyOf}.
    */
-  readonly draftOf: (key: string) => string;
-  /** Keeps `text` as the box's draft; an empty text clears it. */
-  readonly setDraft: (key: string, text: string) => void;
-  /**
-   * The people the person picked from the mention picker in that box's
-   * draft, kept beside its text (and dropped with it), so the names turn
-   * into mentions when it is sent, after switching away and back too.
-   */
-  readonly pickedOf: (key: string) => ReadonlyArray<NamedPerson>;
-  /** Keeps `picked` as the box's picked people; none clears them. */
-  readonly setPicked: (key: string, picked: ReadonlyArray<NamedPerson>) => void;
-  /** Whether any text box holds text not sent, which restarting the app would lose. */
-  readonly hasDrafts: () => boolean;
-  /**
-   * Puts a text the main process did not queue back into the box's
-   * draft, before what was typed there since (`withPutBack`). A text box
-   * of that key on screen takes the new draft (`putBackCountOf`).
-   */
-  readonly putBack: (key: string, sent: string, picked: ReadonlyArray<NamedPerson>) => void;
-  /**
-   * How many times a text was put back into the box's draft: a text box
-   * shows the draft again when it changes. Kept only for boxes put back
-   * into, so it stays as small as the drafts.
-   */
-  readonly putBackCountOf: (key: string) => number;
+  readonly drafts: WindowDrafts;
 }
-
-/**
- * How many drafts are kept; the oldest is dropped first. Like
- * the main process's unsent messages, this bounds the memory however many
- * channels someone types in.
- */
-const maxDrafts = 50;
 
 const getMessages = () => window.zeke.getMessages();
 const onMessagesChanged = (listener: (view: MessagesViewEncoded) => void) =>
@@ -69,15 +35,17 @@ const onMessagesChanged = (listener: (view: MessagesViewEncoded) => void) =>
 export function useMessages(): MessagesController {
   const messages = useMainProcessView("messages", getMessages, onMessagesChanged);
   const { act } = messages;
-  // A ref, not state: a draft changes on every key press and must never
-  // render the page again; only the text box reads it.
-  const drafts = useRef(new Map<string, string>());
-  // Beside each draft, the people picked in it; a ref for the same reason.
-  const picks = useRef(new Map<string, ReadonlyArray<NamedPerson>>());
-  // State, unlike the drafts: a text put back must reach a text box of
-  // that channel already on screen (the person came back before the
-  // main process answered). Rare, so rendering again costs nothing.
-  const [putBackCounts, setPutBackCounts] = useState<ReadonlyMap<string, number>>(new Map());
+  // Not state: a draft changes at every key and must never render the page
+  // again; only the text box reads it.
+  const [drafts] = useState(() => makeWindowDrafts(window.zeke));
+  useEffect(() => {
+    const stop = drafts.start();
+    const stopSaving = window.zeke.onSaveStudioEdits(drafts.tellAll);
+    return () => {
+      stopSaving();
+      stop();
+    };
+  }, [drafts]);
   useEffect(() => {
     const refresh = () => {
       void act(() => window.zeke.refreshMessages());
@@ -91,53 +59,7 @@ export function useMessages(): MessagesController {
     },
     [act],
   );
-  const draftFunctions = useMemo(
-    () => ({
-      draftOf: (key: string) => drafts.current.get(key) ?? "",
-      // `setDraft` deletes a draft that empties, so every one kept holds text.
-      hasDrafts: () => drafts.current.size > 0,
-      setDraft: (key: string, text: string) => {
-        // Deleting first moves a changed draft to the end, so the Map's
-        // order is oldest change first.
-        drafts.current.delete(key);
-        if (text === "") {
-          picks.current.delete(key);
-          return;
-        }
-        drafts.current.set(key, text);
-        for (const oldest of drafts.current.keys()) {
-          if (drafts.current.size <= maxDrafts) {
-            break;
-          }
-          drafts.current.delete(oldest);
-          picks.current.delete(oldest);
-        }
-      },
-      pickedOf: (key: string) => picks.current.get(key) ?? [],
-      setPicked: (key: string, picked: ReadonlyArray<NamedPerson>) => {
-        if (picked.length === 0 || !drafts.current.has(key)) {
-          picks.current.delete(key);
-        } else {
-          picks.current.set(key, picked);
-        }
-      },
-    }),
-    [],
-  );
-  const putBack = useCallback(
-    (key: string, sent: string, picked: ReadonlyArray<NamedPerson>) => {
-      const kept = draftFunctions.pickedOf(key);
-      draftFunctions.setDraft(key, withPutBack(sent, draftFunctions.draftOf(key)));
-      draftFunctions.setPicked(key, [
-        ...picked,
-        ...kept.filter((person) => !picked.some((other) => other.userId === person.userId)),
-      ]);
-      setPutBackCounts((current) => new Map(current).set(key, (current.get(key) ?? 0) + 1));
-    },
-    [draftFunctions],
-  );
-  const putBackCountOf = useCallback((key: string) => putBackCounts.get(key) ?? 0, [putBackCounts]);
-  return { ...messages, openLink, ...draftFunctions, putBack, putBackCountOf };
+  return { ...messages, openLink, drafts };
 }
 
 /**

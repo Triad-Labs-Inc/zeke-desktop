@@ -16,15 +16,23 @@ import {
   inboxRowOf,
   inboxViewAfterPill,
 } from "../../src/lib/inboxModel.ts";
-import { useInbox, usePush, useWorkspace } from "../../src/state/AppSessionProvider.tsx";
+import { snoozedReminder } from "../../src/lib/savedItemsModel.ts";
+import type { InboxSavedReminder } from "../../src/lib/wire.ts";
+import {
+  useInbox,
+  usePush,
+  useSavedItems,
+  useWorkspace,
+} from "../../src/state/AppSessionProvider.tsx";
 import { useTheme } from "../../src/theme/ThemeProvider.tsx";
 import { iconStroke } from "../../src/theme/tokens.ts";
 import { AppText } from "../../src/ui/AppText.tsx";
 import { Avatar } from "../../src/ui/Avatar.tsx";
 import { Banner } from "../../src/ui/Banner.tsx";
+import { CardAction } from "../../src/ui/CardAction.tsx";
 import { dockClearance } from "../../src/ui/FloatingDock.tsx";
 import { FilterPills } from "../../src/ui/FilterPills.tsx";
-import { CheckCheck } from "../../src/ui/icons.ts";
+import { CheckCheck, CircleCheck, Clock } from "../../src/ui/icons.ts";
 import { LiveBanner } from "../../src/ui/LiveBanner.tsx";
 import { UnreadMarks } from "../../src/ui/Marks.tsx";
 import { RoundIconButton } from "../../src/ui/RoundIconButton.tsx";
@@ -33,8 +41,9 @@ import { YouAvatarButton } from "../../src/ui/YouAvatarButton.tsx";
 
 /**
  * The Inbox (Paper M23): mentions, replies in threads the person follows,
- * reactions to their messages, and comments, replies, mentions and public
- * links on their docs, newest first. One strip of pills filters by kind
+ * reactions to their messages, comments, replies, mentions and public
+ * links on their docs, and their saved messages whose reminder fired, with
+ * Complete and Snooze, newest first. One strip of pills filters by kind
  * and shows only unread; the round button marks all read. A tap opens the
  * item (a doc at its comment) and marks it read. Pull to refresh, and
  * older items load as the list scrolls.
@@ -45,6 +54,7 @@ export default function Inbox() {
   const insets = useSafeAreaInsets();
   const { workspace, actions: workspaceActions } = useWorkspace();
   const { inbox, actions } = useInbox();
+  const { saved, actions: savedActions } = useSavedItems();
   const { push, actions: pushActions } = usePush();
   const [refreshing, setRefreshing] = useState(false);
   const now = useMinuteClock();
@@ -69,6 +79,12 @@ export default function Inbox() {
     if (next.unreadsOnly !== inbox.unreadsOnly) {
       actions.setUnreadsOnly(next.unreadsOnly);
     }
+  };
+  const updateReminder = (
+    { savedItemId, messageId }: InboxSavedReminder,
+    change: Parameters<typeof savedActions.updateItem>[1],
+  ) => {
+    void savedActions.updateItem({ id: savedItemId, messageId }, change);
   };
   const nothingToMark = inbox.unreadCount === 0 || inbox.markingAllRead;
 
@@ -156,6 +172,14 @@ export default function Inbox() {
             onAction={pullToRefresh}
           />
         )}
+        {saved.actionProblem === null ? null : (
+          <Banner
+            tone="problem"
+            message={saved.actionProblem}
+            actionLabel="Dismiss"
+            onAction={savedActions.dismissProblem}
+          />
+        )}
       </View>
 
       <FlatList
@@ -200,7 +224,7 @@ export default function Inbox() {
         renderItem={({ item }) => {
           const row = inboxRowOf(item, { viewerId, now, nameOf });
           const path = inboxItemPath(item);
-          return (
+          const pressable = (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={row.accessibilityLabel}
@@ -213,7 +237,7 @@ export default function Inbox() {
                 {
                   paddingHorizontal: spacing.gutter,
                   paddingVertical: spacing.md,
-                  gap: 14,
+                  gap: rowGap,
                   backgroundColor: pressed ? colors.hover : "transparent",
                 },
               ]}
@@ -221,7 +245,7 @@ export default function Inbox() {
               <Avatar
                 name={row.actor?.name ?? row.place}
                 tintKey={row.actor?.tintKey ?? null}
-                size={40}
+                size={rowAvatarSize}
                 shape="circle"
               />
               <View style={[styles.shrink, { gap: spacing.xs }]}>
@@ -272,11 +296,55 @@ export default function Inbox() {
               </View>
             </Pressable>
           );
+          if (item["_tag"] !== "InboxSavedReminder") {
+            return pressable;
+          }
+          const busy = saved.busyIds.includes(item.savedItemId);
+          const whose = `${row.actor?.name ?? "Unknown person"}'s message`;
+          // Beside the row and not inside it, or a screen reader could not reach them.
+          return (
+            <View>
+              {pressable}
+              <View
+                style={[
+                  styles.actions,
+                  {
+                    gap: spacing.sm,
+                    paddingLeft: spacing.gutter + rowAvatarSize + rowGap,
+                    paddingRight: spacing.gutter,
+                    paddingBottom: spacing.md,
+                  },
+                ]}
+              >
+                <CardAction
+                  Glyph={CircleCheck}
+                  label="Complete"
+                  accessibilityLabel={`Complete ${whose}`}
+                  disabled={busy}
+                  onPress={() => {
+                    updateReminder(item, { status: "completed" });
+                  }}
+                />
+                <CardAction
+                  Glyph={Clock}
+                  label="Snooze 1h"
+                  accessibilityLabel={`Snooze 1h, ${whose}`}
+                  disabled={busy}
+                  onPress={() => {
+                    updateReminder(item, { remindAt: snoozedReminder(Date.now()) });
+                  }}
+                />
+              </View>
+            </View>
+          );
         }}
       />
     </SafeAreaView>
   );
 }
+
+const rowAvatarSize = 40;
+const rowGap = 14;
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
@@ -286,6 +354,7 @@ const styles = StyleSheet.create({
   row: { minHeight: 44, flexDirection: "row", alignItems: "flex-start" },
   lead: { flexDirection: "row", alignItems: "flex-start" },
   line: { flexDirection: "row", alignItems: "flex-start" },
+  actions: { flexDirection: "row", flexWrap: "wrap" },
   shrink: { flex: 1 },
   strong: { fontWeight: "600" },
   medium: { fontWeight: "500" },

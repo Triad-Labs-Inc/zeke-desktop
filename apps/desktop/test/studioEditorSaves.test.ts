@@ -81,6 +81,21 @@ describe("a window asked to save before it closes", () => {
     expect(await isDone(saveIn([target]))).toBe(true);
   });
 
+  it("is waited for until everything that asked is saved, also what is not an editor", async () => {
+    const { saveIn, openWindow } = joined();
+    const { api, target } = openWindow(1);
+    const [editor, drafts] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    api.onSaveStudioEdits(() => drafts.promise);
+    const stop = api.onSaveStudioEdits(() => editor.promise);
+    const saved = saveIn([target]);
+    editor.reject(new Error("disk full"));
+    expect(await isDone(saved)).toBe(false);
+    drafts.resolve();
+    expect(await isDone(saved)).toBe(true);
+    stop();
+    expect(await isDone(saveIn([target]))).toBe(true);
+  });
+
   it("is not waited for when it hangs or is gone, and answers for itself only", async () => {
     const { saveIn, openWindow, answer } = joined();
     const { api, target } = openWindow(1);

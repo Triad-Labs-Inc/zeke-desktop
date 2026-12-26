@@ -35,7 +35,7 @@ export function Chip({
       accessibilityState={{ selected, disabled }}
       onPress={onPress}
       disabled={disabled}
-      hitSlop={4}
+      hitSlop={6}
       style={({ pressed }) => [
         styles.chip,
         {

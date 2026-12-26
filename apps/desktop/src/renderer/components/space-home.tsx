@@ -29,14 +29,13 @@ import {
 import type { DocsController } from "../lib/useDocs.ts";
 import { cn } from "../lib/utils.ts";
 import { BringFiles, FilesNotAdded } from "./added-files.tsx";
-import { KindTile, SpaceIcon } from "./doc-kind-mark.tsx";
+import { KindTile } from "./doc-kind-mark.tsx";
 import {
   type HomeColumn,
   HomeFrame,
   HomeHeader,
   HomeLoadError,
   HomeRows,
-  HomeTile,
   HomeToolbar,
   NewMenu,
   NewMenuAction,
@@ -50,6 +49,7 @@ import { MoveHereDialog } from "./move-here-dialog.tsx";
 import { InitialAvatar } from "./person-avatar.tsx";
 import { SpaceMenu } from "./space-dialogs.tsx";
 import { TemplatePickerDialog } from "./doc-template-picker.tsx";
+import { SpaceTile } from "./space-tile.tsx";
 import { Button } from "./ui/button.tsx";
 
 /**
@@ -161,7 +161,7 @@ export function SpaceHome({
         {notices}
         <div className="flex flex-col items-start gap-3 py-10">
           <p className="text-sm text-muted-foreground">This Space is not available any more.</p>
-          <Button variant="outline" onClick={() => docs.showSpaces({ kind: "overview" })}>
+          <Button variant="outline" onClick={() => docs.showSpaces(null)}>
             Back to Spaces
           </Button>
         </div>
@@ -203,11 +203,7 @@ export function SpaceHome({
     >
       {notices}
       <HomeHeader
-        mark={
-          <HomeTile>
-            <SpaceIcon className="size-[26px]" strokeWidth={1.7} />
-          </HomeTile>
-        }
+        mark={<SpaceTile name={name} size="home" />}
         name={name}
         description={space?.description ?? null}
         access={

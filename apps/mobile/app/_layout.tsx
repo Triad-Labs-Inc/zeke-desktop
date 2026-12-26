@@ -181,6 +181,7 @@ function ThemedStack() {
         <Stack.Screen name="notification-settings" options={{ animation: "slide_from_right" }} />
         <Stack.Screen name="slack-settings" options={{ animation: "slide_from_right" }} />
         <Stack.Screen name="threads" options={{ animation: "slide_from_right" }} />
+        <Stack.Screen name="drafts" options={{ animation: "slide_from_right" }} />
         <Stack.Screen name="later" options={{ animation: "slide_from_right" }} />
         <Stack.Screen name="search" options={{ animation: "fade" }} />
         <Stack.Screen name="share" options={{ animation: "slide_from_bottom" }} />

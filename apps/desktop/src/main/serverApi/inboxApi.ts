@@ -4,6 +4,7 @@ import {
   InboxItemRead,
   InboxMarkedAllRead,
   InboxPage,
+  type InvalidWorkspaceRequest,
   MarkInboxItemReadRequest,
   workspaceInboxMarkAllReadPath,
   workspaceInboxPath,
@@ -62,21 +63,38 @@ export interface InboxApi {
   ): Effect.Effect<InboxMarkedAllRead, WorkspaceCallFailure>;
 }
 
+/**
+ * Asks for saved reminders too, and again without them when the server
+ * refuses the request: one from before they came to the Inbox refuses any
+ * query name it does not know, and did nothing with the first.
+ */
+const askingForSavedReminders = <A, E>(
+  ask: (asked: {
+    readonly includeSavedReminders: boolean;
+  }) => Effect.Effect<A, E | InvalidWorkspaceRequest>,
+) =>
+  ask({ includeSavedReminders: true }).pipe(
+    Effect.catchTag("InvalidWorkspaceRequest", () => ask({ includeSavedReminders: false })),
+  );
+
 export const makeInboxApi = ({ sendReadingRefusals }: ServerApiTransport): InboxApi => ({
   inbox: (token, workspaceId, query) =>
-    sendReadingRefusals(
-      workspaceInboxPath(workspaceId, {
-        filter: query.filter,
-        unreadsOnly: query.unreadsOnly,
-        // This build shows doc comment and doc public link items, so it asks for them.
-        includeDocs: true,
-        includePublicDocLinks: true,
-        limit: query.limit,
-        ...(query.before === undefined ? {} : { before: query.before }),
-      }),
-      { method: "GET", headers: bearer(token) },
-      [noSuchWorkspace],
-      decodeInboxPage,
+    askingForSavedReminders((asked) =>
+      sendReadingRefusals(
+        workspaceInboxPath(workspaceId, {
+          filter: query.filter,
+          unreadsOnly: query.unreadsOnly,
+          // This build shows doc comment and doc public link items, so it asks for them.
+          includeDocs: true,
+          includePublicDocLinks: true,
+          ...asked,
+          limit: query.limit,
+          ...(query.before === undefined ? {} : { before: query.before }),
+        }),
+        { method: "GET", headers: bearer(token) },
+        [noSuchWorkspace],
+        decodeInboxPage,
+      ),
     ),
 
   markInboxItemRead: (token, workspaceId, request) =>
@@ -84,10 +102,15 @@ export const makeInboxApi = ({ sendReadingRefusals }: ServerApiTransport): Inbox
       const body = yield* encodeBody(
         encodeMarkInboxItemRead(
           request.kind === "doc_comment"
-            ? { ...request, includePublicDocLinks: true }
+            ? { ...request, includePublicDocLinks: true, includeSavedReminders: true }
             : request.kind === "doc_public_link"
-              ? { ...request, includeDocs: true }
-              : { ...request, includeDocs: true, includePublicDocLinks: true },
+              ? { ...request, includeDocs: true, includeSavedReminders: true }
+              : {
+                  ...request,
+                  includeDocs: true,
+                  includePublicDocLinks: true,
+                  includeSavedReminders: true,
+                },
         ),
       );
       return yield* sendReadingRefusals(
@@ -99,13 +122,16 @@ export const makeInboxApi = ({ sendReadingRefusals }: ServerApiTransport): Inbox
     }),
 
   markAllInboxRead: (token, workspaceId) =>
-    sendReadingRefusals(
-      workspaceInboxMarkAllReadPath(workspaceId, {
-        includeDocs: true,
-        includePublicDocLinks: true,
-      }),
-      bodylessJsonRequest("POST", bearer(token)),
-      [noSuchWorkspace],
-      decodeInboxMarkedAllRead,
+    askingForSavedReminders((asked) =>
+      sendReadingRefusals(
+        workspaceInboxMarkAllReadPath(workspaceId, {
+          includeDocs: true,
+          includePublicDocLinks: true,
+          ...asked,
+        }),
+        bodylessJsonRequest("POST", bearer(token)),
+        [noSuchWorkspace],
+        decodeInboxMarkedAllRead,
+      ),
     ),
 });

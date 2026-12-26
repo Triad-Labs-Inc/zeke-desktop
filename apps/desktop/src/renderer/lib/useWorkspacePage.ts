@@ -1,6 +1,7 @@
 import type { ChannelsViewEncoded } from "@zeke/shared";
 import { canInvitePeople } from "@zeke/shared/workspacePermissions";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { DraftPlaceFields } from "@zeke/shared/draftKeys";
 import type { SavedItemTarget } from "../../savedItemsIpc.ts";
 import type { SearchResultTarget } from "../../searchIpc.ts";
 import { isConversation } from "./conversations.ts";
@@ -12,6 +13,7 @@ import {
   currentLocation,
   forward,
   goTo,
+  isInHome,
   type Location,
   locationOn,
   type Navigation,
@@ -61,22 +63,19 @@ export type HomeView = "chats" | "threads";
  * `null` is the workspace's own sidebar (Home's Chats and Threads views
  * both stay inside it).
  */
-export type WorkspaceDirectory = "dms" | "inbox" | "later" | "docs" | "studio";
+export type WorkspaceDirectory = "dms" | "inbox" | "docs" | "studio";
 
 const isDirectory = (place: Place): place is WorkspaceDirectory =>
-  place === "dms" ||
-  place === "inbox" ||
-  place === "later" ||
-  place === "docs" ||
-  place === "studio";
+  place === "dms" || place === "inbox" || place === "docs" || place === "studio";
 
 /**
- * An item picked in Later: the saved item, and where it opens (its
- * thread), numbered so each pick brings its message into view once.
+ * A message picked in Saved: where it opens, and the thread that was open
+ * when Saved was, which leaving puts back; numbered so each pick brings its
+ * message into view once.
  */
-export interface LaterPick {
-  readonly savedItemId: string;
+export interface SavedPick {
   readonly target: SavedItemTarget;
+  readonly threadBefore: ThreadChoice | null;
   readonly pick: number;
 }
 
@@ -99,18 +98,21 @@ export interface WorkspacePageController {
   readonly location: Location;
   readonly page: WorkspacePage;
   /**
-   * Shows a page: `members` is Members; `channel` is for callers whose
+   * Shows the channel's page, for callers whose
    * main-process action has already selected the channel (notifications,
    * creating/joining/starting a channel or DM), staying in DMs while DMs is
    * the place and `channelId` (when known) is a conversation, else Home.
    * For sidebar clicks, use `openChannel` instead.
    */
-  readonly show: (page: "channel" | "members", channelId?: string) => void;
+  readonly showChannel: (channelId?: string) => void;
   /** Goes to a place of the rail, keeping the selected channel. */
   readonly go: (place: Place) => void;
-  /** Goes to a recorded place and channel, as a new stop in the history. */
-  readonly open: (location: Location) => void;
-  /** Selects a channel and shows its page, by the same rule as `show`. */
+  /**
+   * Goes to a recorded place and channel, as a new stop in the history.
+   * `keepsThread` leaves the thread of Saved's pick open there.
+   */
+  readonly open: (location: Location, options?: { readonly keepsThread: boolean }) => void;
+  /** Selects a channel and shows its page, by the same rule as `showChannel`. */
   readonly openChannel: (channelId: string) => void;
   readonly canGoBack: boolean;
   readonly canGoForward: boolean;
@@ -147,10 +149,14 @@ export interface WorkspacePageController {
   readonly directory: WorkspaceDirectory | null;
   /** Picks an item in the Inbox: its channel is selected, and its thread or message shows beside. */
   readonly openInboxItem: (choice: InboxChoice) => void;
-  /** The item picked in Later, while Later is the place. */
-  readonly laterPick: LaterPick | null;
-  /** Picks a saved item in Later: its channel is selected, and its thread shows beside. */
-  readonly openLaterItem: (savedItemId: string, target: SavedItemTarget) => void;
+  /** The item picked in Saved, while Saved is the place. */
+  readonly savedPick: SavedPick | null;
+  /** Whether the main process is still opening {@link savedPick}. */
+  readonly savedPickOpening: boolean;
+  /** Picks a saved item in Saved: its channel is selected, and its thread shows beside the list. */
+  readonly openSavedItem: (target: SavedItemTarget, threadBefore: ThreadChoice | null) => void;
+  /** Leaves the saved item picked: the list alone again, its channel as it was before. */
+  readonly closeSavedItem: () => void;
   /** The search results on screen, if any (`page` is then `search`). */
   readonly search: SearchPage | null;
   /**
@@ -170,6 +176,8 @@ export interface WorkspacePageController {
   readonly openSearchResult: (opening: SearchOpening) => void;
   /** Shows a message where it was written, as a search hit does, from any page. */
   readonly openMessage: (opening: SearchOpening) => void;
+  /** Shows a draft's channel, and its thread for a thread's, from Drafts. */
+  readonly openDraft: (box: DraftPlaceFields) => void;
   /** Marks a search/pin jump started from a channel drawer so navigation cancels it. */
   readonly markSearchJump: () => void;
   /** Cancels any pending search/pin jump in the main process. */
@@ -227,8 +235,8 @@ interface PagesState {
   readonly pickOpening: number | null;
   /** The item picked in the Inbox; any move leaves it. */
   readonly inboxPick: InboxPick | null;
-  /** The item picked in Later; any move leaves it. */
-  readonly laterPick: LaterPick | null;
+  /** The item picked in Saved; any move leaves it. */
+  readonly savedPick: SavedPick | null;
   /** The search results over the place; any move leaves them. */
   readonly search: SearchPage | null;
 }
@@ -237,14 +245,15 @@ interface PagesState {
 const withoutPicks = (state: PagesState): PagesState =>
   state.threadsView === null &&
   state.inboxPick === null &&
-  state.laterPick === null &&
+  state.savedPick === null &&
   state.search === null
     ? state
-    : { ...state, threadsView: null, inboxPick: null, laterPick: null, search: null };
+    : { ...state, threadsView: null, inboxPick: null, savedPick: null, search: null };
 
-/** The thread an Inbox pick opens, for a reply or a thread. */
-const threadOfPick = (pick: InboxPick | null): ThreadChoice | null => {
-  const target = pick?.choice.target;
+/** The thread a pick of the Inbox or of Saved opens, if any. */
+const threadOfTarget = (
+  target: InboxChoice["target"] | SavedItemTarget | undefined,
+): ThreadChoice | null => {
   return target === undefined || target.parentMessageId === null
     ? null
     : { channelId: target.channelId, parentMessageId: target.parentMessageId };
@@ -266,9 +275,12 @@ const withNavigation = (state: PagesState, key: string, navigation: Navigation):
  * resumes a previously visited workspace at its last place with its history
  * (including Forward) kept.
  *
- * Every move (`show`, `go`, `open`, `openChannel`, `goBack`, `goForward`)
+ * Every move (`showChannel`, `go`, `open`, `openChannel`, `goBack`, `goForward`)
  * calls `onNavigate` first, which closes Settings, since it covers the
  * workspace's pages, and brings Home back to Chats.
+ *
+ * Drafts and Saved are places of their own in the history, inside Home: the
+ * rail's Home and its sidebar stay, and Chats | Threads leads out of them.
  *
  * Home's Threads view opens a picked thread by selecting its channel in
  * the main process, the one place a thread can open. The history is not
@@ -301,7 +313,7 @@ export function useWorkspacePage(
     threadsView: null,
     pickOpening: null,
     inboxPick: null,
-    laterPick: null,
+    savedPick: null,
     search: null,
   });
   // The latest pick, or a move or another workspace since: a pick that
@@ -333,7 +345,7 @@ export function useWorkspacePage(
       threadsView: null,
       pickOpening: null,
       inboxPick: null,
-      laterPick: null,
+      savedPick: null,
       search: null,
     }));
   } else if (key !== null && threadsView === null && state.pickOpening === null) {
@@ -378,7 +390,8 @@ export function useWorkspacePage(
       stopSearchJump();
     }
   };
-  useEffect(() => {
+  // Before any component's effect, which may move in the workspace just shown.
+  useLayoutEffect(() => {
     shownKey.current = key;
     pickOpens.current += 1;
     if (searchJumpOut.current) {
@@ -391,13 +404,33 @@ export function useWorkspacePage(
     leaveSearchJump();
   };
 
+  // The pick of Saved left last, whose thread a late open would show again.
+  const leftSavedPick = useRef<SavedPick | null>(null);
+  /** Its channel gets back the thread it had, or none, so Saved leaves no thread behind there. */
+  const putThreadBack = ({ target, threadBefore }: SavedPick) => {
+    if (accountId === undefined || workspaceId === undefined) {
+      return;
+    }
+    const { channelId } = target;
+    void (
+      threadBefore?.channelId === channelId
+        ? window.zeke.openThread(accountId, workspaceId, channelId, threadBefore.parentMessageId)
+        : window.zeke.closeThread(accountId, workspaceId, channelId)
+    ).catch((error: unknown) => console.error("Could not close a saved message's thread", error));
+  };
+
   /**
    * The person moved on from any pick: a late answer puts back `channelId`
    * (the channel moved to), else the channel Chats showed when leaving the
-   * Threads view, else the one on screen.
+   * Threads view, else the one on screen. Saved's thread goes, unless the
+   * move `keepsThread`.
    */
-  const leavePicks = (channelId: string | null) => {
+  const leavePicks = (channelId: string | null, keepsThread = false) => {
     leaveSearchJump();
+    if (state.savedPick !== null && !keepsThread) {
+      leftSavedPick.current = state.savedPick;
+      putThreadBack(state.savedPick);
+    }
     pickOpens.current += 1;
     const putBack =
       channelId ??
@@ -469,12 +502,15 @@ export function useWorkspacePage(
 
   const move = (
     next: (navigation: Navigation) => { navigation: Navigation; select: string | null } | undefined,
+    keepsThread = false,
   ) => {
     if (
       navigation === undefined ||
       key === null ||
       accountId === undefined ||
-      workspaceId === undefined
+      workspaceId === undefined ||
+      // Asked for by an answer that came after the person left this workspace.
+      key !== shownKey.current
     ) {
       return;
     }
@@ -483,16 +519,25 @@ export function useWorkspacePage(
       return;
     }
     navigate();
-    leavePicks(result.select);
+    leavePicks(result.select, keepsThread);
     setState((previous) => withNavigation(withoutPicks(previous), key, result.navigation));
     const waiting = result.navigation.pending;
     const channelId = result.select;
     if (channelId === null || waiting === null) {
       return;
     }
+    const threadBefore = keepsThread ? null : (state.savedPick?.threadBefore ?? null);
     // A channel the main process does not select never arrives: once it
     // has answered, the move gives way to whatever is on screen.
-    void act(() => window.zeke.selectChannel(accountId, workspaceId, channelId)).finally(() =>
+    void act(async () => {
+      const answered = await window.zeke.selectChannel(accountId, workspaceId, channelId);
+      // The pick was in another channel: this one's thread closed when that was selected.
+      if (threadBefore?.channelId === channelId) {
+        const { parentMessageId } = threadBefore;
+        await window.zeke.openThread(accountId, workspaceId, channelId, parentMessageId);
+      }
+      return answered;
+    }).finally(() =>
       setState((previous) =>
         withNavigation(previous, key, settle(navigationOf(previous, key), waiting)),
       ),
@@ -513,9 +558,17 @@ export function useWorkspacePage(
 
   const go = (next: Place) =>
     move((current) => ({ navigation: goTo(current, next, screen), select: null }));
-  const show = (page: "channel" | "members", channelId?: string) =>
-    go(page === "members" ? "members" : placeForChannel(channelId));
-  const open = (target: Location) => move((current) => openLocation(current, target, screen));
+  // What the main process already shows there may be a thread.
+  const showChannel = (channelId?: string) =>
+    move(
+      (current) => ({
+        navigation: goTo(current, placeForChannel(channelId), screen),
+        select: null,
+      }),
+      true,
+    );
+  const open = (target: Location, options?: { readonly keepsThread: boolean }) =>
+    move((current) => openLocation(current, target, screen), options?.keepsThread);
   const openChannel = (channelId: string) => open({ place: placeForChannel(channelId), channelId });
   const searching = key !== null && state.search !== null;
   const goBack = () => {
@@ -536,7 +589,20 @@ export function useWorkspacePage(
     locationOn(place, screen) ?? { place, channelId: null };
 
   const setHomeView = (view: HomeView) => {
-    if (key === null || place !== "home" || (view === "threads") === inThreads) {
+    if (key === null || !isInHome(place) || (view === "threads") === inThreads) {
+      return;
+    }
+    if (view === "threads" && place !== "home") {
+      // Home first, with its channel as the stop that Chats comes back to.
+      leavePicks(null);
+      setState((previous) => ({
+        ...withNavigation(
+          withoutPicks(previous),
+          key,
+          reconcile(goTo(navigationOf(previous, key), "home", screen), screen),
+        ),
+        threadsView: { thread: null },
+      }));
       return;
     }
     if (view === "threads") {
@@ -598,19 +664,25 @@ export function useWorkspacePage(
     );
   };
 
-  const openLaterItem = (savedItemId: string, target: SavedItemTarget) => {
-    if (key === null || place !== "later" || accountId === undefined || workspaceId === undefined) {
+  const openSavedItem = (target: SavedItemTarget, threadBefore: ThreadChoice | null) => {
+    if (key === null || place !== "saved" || accountId === undefined || workspaceId === undefined) {
       return;
     }
     navigate();
-    setState((previous) => ({
-      ...previous,
-      laterPick: { savedItemId, target, pick: (previous.laterPick?.pick ?? 0) + 1 },
-      search: null,
-    }));
-    void startPickOpen(accountId, workspaceId, target.channelId, () =>
-      window.zeke.openSavedItem(accountId, workspaceId, target),
-    );
+    const savedPick = { target, threadBefore, pick: (state.savedPick?.pick ?? 0) + 1 };
+    leftSavedPick.current = null;
+    setState((previous) => ({ ...previous, savedPick, search: null }));
+    void startPickOpen(accountId, workspaceId, target.channelId, async () => {
+      await window.zeke.openSavedItem(accountId, workspaceId, target);
+      if (leftSavedPick.current === savedPick) {
+        putThreadBack(savedPick);
+      }
+    });
+  };
+
+  const closeSavedItem = () => {
+    leavePicks(null);
+    setState((previous) => ({ ...previous, savedPick: null }));
   };
 
   const openSearch = (query: string) => {
@@ -649,15 +721,23 @@ export function useWorkspacePage(
     );
     searchJumpOut.current = true;
   };
+  const openDraft = (box: DraftPlaceFields) => {
+    if (accountId !== box.accountId || workspaceId !== box.workspaceId) {
+      return;
+    }
+    // Home first, as `openMessage` does: the history records the channel once it is on screen.
+    move((current) => ({ navigation: goTo(current, "home", screen), select: null }));
+    void startPickOpen(accountId, workspaceId, box.channelId, () => window.zeke.openDraft(box));
+  };
   const openSearchResult = (opening: SearchOpening) => {
     if (searching) {
       openMessage(opening);
     }
   };
   // Read when a conversation started: the moves of the render it answers in.
-  const latestShow = useRef(show);
+  const latestShowChannel = useRef(showChannel);
   useEffect(() => {
-    latestShow.current = show;
+    latestShowChannel.current = showChannel;
   });
   const startSearchConversation = (userId: string) => {
     if (!searching || accountId === undefined || workspaceId === undefined) {
@@ -671,7 +751,7 @@ export function useWorkspacePage(
       (opened) => {
         const channelId = opened.workspace?.selectedChannelId ?? null;
         if (channelId !== null) {
-          latestShow.current("channel", channelId);
+          latestShowChannel.current(channelId);
         }
       },
     );
@@ -683,22 +763,17 @@ export function useWorkspacePage(
     canInvite: selected !== undefined && canInvitePeople(selected.workspace.role),
   });
   const inboxPick = place === "inbox" ? state.inboxPick : null;
-  const laterPick = place === "later" ? state.laterPick : null;
+  const savedPick = place === "saved" ? state.savedPick : null;
   // The results leave every pick (`withoutPicks`), so none shows under them.
   const pickedThread =
     page === "threads"
       ? (threadsView?.thread ?? null)
-      : laterPick !== null
-        ? {
-            channelId: laterPick.target.channelId,
-            parentMessageId: laterPick.target.parentMessageId,
-          }
-        : threadOfPick(inboxPick);
+      : threadOfTarget(savedPick?.target ?? inboxPick?.choice.target);
   return {
     place,
     location,
     page,
-    show,
+    showChannel,
     go,
     open,
     openChannel,
@@ -714,14 +789,17 @@ export function useWorkspacePage(
     showThreadInChannel,
     inboxPick,
     openInboxItem,
-    laterPick,
-    openLaterItem,
+    savedPick,
+    savedPickOpening: savedPick !== null && state.pickOpening !== null,
+    openSavedItem,
+    closeSavedItem,
     pickedThread,
     search: searching ? state.search : null,
     openSearch,
     closeSearch,
     openSearchResult,
     openMessage,
+    openDraft,
     markSearchJump,
     stopSearchJump,
     startSearchConversation,

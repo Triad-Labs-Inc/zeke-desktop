@@ -6,7 +6,7 @@ Read [AGENTS.md](AGENTS.md) and [docs/README.md](docs/README.md) before changing
 
 ## What's in it
 
-- **Messaging** — channels, direct messages, threads, a personal notes space, files, custom emoji, channel pins, Save for Later with reminders, full-text search, email invites, and per-channel message retention.
+- **Messaging** — channels, direct messages, threads, a personal notes space, files, custom emoji, channel pins, saved messages with reminders, full-text search, email invites, and per-channel message retention.
 - **Docs** — live collaborative prose docs with presence, inline comments, version history, per-person and channel sharing, and public read-only links.
 - **Spaces** — shared collections with per-member roles (`view`, `comment`, `edit`) holding collaborative Docs, Slides decks, Sheets workbooks, and Whiteboards, with anchored comments, version history, and embedded whiteboard cards.
 - **Studio** — a local desktop workspace for working with local coding agents (Claude Code, Codex, Antigravity, OpenCode, and Pi) across attached folders and isolated Git worktrees (with diffs, local commits, and `gh` PR review), alongside private Slides decks, Sheets workbooks, and Whiteboards — with editable Excel and CSV imports, PowerPoint and PDF previews, export to PowerPoint, Excel, CSV, PDF, and PNG, and publishing to Spaces.

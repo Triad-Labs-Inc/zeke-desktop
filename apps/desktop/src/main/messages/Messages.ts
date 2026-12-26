@@ -823,7 +823,7 @@ export class Messages extends Context.Service<
     ): Effect.Effect<void>;
     /**
      * Re-reads `isSaved` for messages currently loaded in `(accountId, workspaceId)`
-     * so bookmark buttons stay accurate after another device changes Later.
+     * so bookmark buttons stay accurate after another device saves or removes one.
      */
     refreshSavedOnScreen(accountId: string, workspaceId: string): Effect.Effect<void>;
     /**
@@ -882,6 +882,8 @@ export class Messages extends Context.Service<
       channelId: string,
       text: string,
       reply: SendReplyRequest | null,
+      /** The draft it was written as, which goes with it. */
+      draftId?: string | null,
     ): Effect.Effect<MessageSendOutcome>;
     /**
      * For a send with files (`Attachments`): checks, as the person presses
@@ -892,6 +894,7 @@ export class Messages extends Context.Service<
     prepareSend(
       key: ChannelKey,
       reply: SendReplyRequest | null,
+      draftId?: string | null,
     ): Effect.Effect<PreparedSend | Exclude<MessageSendOutcome, "queued" | "not-valid">>;
     /**
      * Queues a message `prepareSend` checked, with the files it carries

@@ -24,6 +24,8 @@ import {
   withSaved,
 } from "./chatServices.ts";
 import { coalesced } from "./coalesced.ts";
+import { nothingWritten, type WrittenDraft } from "./draftBook.ts";
+import type { DraftBox } from "./draftsController.ts";
 import type { SavedMark } from "./savedMarks.ts";
 import {
   type ActionResult,
@@ -33,7 +35,7 @@ import {
 } from "./workspaceController.ts";
 
 /**
- * One channel or conversation on screen: its main list, its draft, its
+ * One channel or conversation on screen: its main list, its message box, its
  * unsent messages, and its people for the `@` picker. Plain TypeScript,
  * driven in Vitest with a fake server and a real SQLite cache.
  *
@@ -69,8 +71,6 @@ export interface ChannelChatSnapshot {
   readonly unreadAfterSequence: number | null;
   /** The messages written here and not yet saved, oldest first. */
   readonly unsent: ReadonlyArray<QueuedMessage>;
-  /** The box's draft, or `null` until it was read. */
-  readonly draft: string | null;
   readonly people: ChannelPeople | null;
   /** A live search's Slack-only people, for the picker. */
   readonly slackSearch: ReadonlyArray<ChannelSlackPerson>;
@@ -91,7 +91,6 @@ const initialSnapshot: ChannelChatSnapshot = {
   loadingOlder: false,
   unreadAfterSequence: null,
   unsent: [],
-  draft: null,
   people: null,
   slackSearch: [],
   viewedChannel: null,
@@ -112,7 +111,7 @@ export const createChannelController = (
   channelId: string,
   options: { readonly targetMessageId?: string | null } = {},
 ) => {
-  const { api, workspace, queue } = services;
+  const { api, workspace, queue, drafts } = services;
   const targetMessageId = options.targetMessageId ?? null;
   let snapshot: ChannelChatSnapshot = {
     ...initialSnapshot,
@@ -587,13 +586,11 @@ export const createChannelController = (
   const hydrate = async (started: number, bound: WorkspaceBinding) => {
     const cache = services.cache();
     if (cache === null) {
-      update({ draft: "" });
       return;
     }
-    const [rows, draft] = await Promise.all([
-      cache.listMessages(placeOf(bound), { limit: cachedRowsOnOpen }).catch(() => []),
-      cache.getDraft({ ...placeOf(bound), parentMessageId: null }).catch(() => undefined),
-    ]);
+    const rows = await cache
+      .listMessages(placeOf(bound), { limit: cachedRowsOnOpen })
+      .catch(() => []);
     if (current(started) === null) {
       return;
     }
@@ -607,7 +604,6 @@ export const createChannelController = (
       setMessages(mergeMessages([], messages, () => true, dropped));
       update({ status: "ready", hasOlder: true });
     }
-    update({ draft: snapshot.draft ?? draft ?? "" });
   };
 
   const stopTyping = () => {
@@ -615,6 +611,28 @@ export const createChannelController = (
       typingSent = false;
       workspace.sendLive({ _tag: "Typing", channelId, typing: false });
     }
+  };
+
+  const tellTyping = (text: string) => {
+    if (text.trim() === "") {
+      stopTyping();
+    } else if (isMember() && services.now() - typingSentAt >= liveTypingRepeatSeconds * 1000) {
+      if (workspace.sendLive({ _tag: "Typing", channelId, typing: true })) {
+        typingSent = true;
+        typingSentAt = services.now();
+      }
+    }
+  };
+
+  const box = { channelId, parentMessageId: null };
+  const openedBox = drafts.openBox(() => place, box);
+  /** The message box, whose typing the room is told of. */
+  const draftBox: DraftBox = {
+    ...openedBox,
+    type: (text, picked) => {
+      openedBox.type(text, picked);
+      tellTyping(text);
+    },
   };
 
   const people = createChannelPeople({
@@ -710,7 +728,7 @@ export const createChannelController = (
     // Closed for good: the screen goes back, and never shows another place's messages.
     if (snapshot.status === "closed" || !samePlace(place, next)) {
       binding = null;
-      update({ ...initialSnapshot, status: "closed", draft: "" });
+      update({ ...initialSnapshot, status: "closed" });
       return;
     }
     if (place === null) {
@@ -736,6 +754,8 @@ export const createChannelController = (
   };
 
   return {
+    draftBox,
+
     getSnapshot: () => snapshot,
 
     subscribe: (listener: () => void) => {
@@ -832,57 +852,24 @@ export const createChannelController = (
       await readChanges();
     },
 
-    /** Keeps the box's text as its draft, and tells the room the person is typing. */
-    saveDraft: async (text: string) => {
-      if (snapshot.status === "closed" || snapshot.status === "gone") {
-        return;
-      }
-      const bound = binding;
-      update({ draft: text });
-      if (text.trim() === "") {
-        stopTyping();
-      } else if (isMember() && services.now() - typingSentAt >= liveTypingRepeatSeconds * 1000) {
-        if (workspace.sendLive({ _tag: "Typing", channelId, typing: true })) {
-          typingSent = true;
-          typingSentAt = services.now();
-        }
-      }
-      if (bound !== null) {
-        await services
-          .cache()
-          ?.saveDraft({ ...placeOf(bound), parentMessageId: null }, text, services.now())
-          .catch(() => undefined);
-      }
-    },
-
     /**
      * Sends `text` (as sent: tokens included) and its completed `files`
-     * through the queue, and clears the draft. With files the text may be empty.
+     * through the queue; with files the text may be empty. `written` is what
+     * the person saw in the box when they sent it: the box empties of that.
      */
-    send: async (text: string, files: ReadonlyArray<MessageFile> = []): Promise<ActionResult> => {
+    send: async (
+      text: string,
+      files: ReadonlyArray<MessageFile> = [],
+      written: WrittenDraft = nothingWritten,
+    ): Promise<ActionResult> => {
       stopTyping();
-      const draftBefore = snapshot.draft;
-      const result = await queue.enqueue({
-        channelId,
-        text,
-        parentMessageId: null,
-        alsoInChannel: false,
-        files,
-      });
+      const result = await draftBox.send(written, (draftId) =>
+        queue.enqueue({ ...box, text, alsoInChannel: false, files, draftId }),
+      );
       if (!result.ok) {
         return result;
       }
       holdRead = false;
-      const bound = binding;
-      if (snapshot.draft === draftBefore) {
-        update({ draft: "" });
-        if (bound !== null) {
-          await services
-            .cache()
-            ?.saveDraft({ ...placeOf(bound), parentMessageId: null }, "", services.now())
-            .catch(() => undefined);
-        }
-      }
       return { ok: true, value: undefined };
     },
 

@@ -6,9 +6,9 @@ import { Rooms } from "./Rooms.ts";
  * What a person changed of their own, told only to their own connections
  * so their other computers follow: a thread's seen position
  * (`messageRoutes.ts`), a follow (`threadRoutes.ts`), Inbox items read
- * (`inboxRoutes.ts`) and saved items (`savedItemRoutes.ts`, and the
- * reminder sweep). Kept apart from `tellRooms.ts`, which holds every
- * notice to others.
+ * (`inboxRoutes.ts`), saved items (`savedItemRoutes.ts`, and the
+ * reminder sweep) and drafts (`draftRoutes.ts`, and a send). Kept apart
+ * from `tellRooms.ts`, which holds every notice to others.
  */
 
 /**
@@ -72,5 +72,24 @@ export const tellSavedItemsChanged = (
       userId: owner.userId,
       dueCount,
       remindedItemId,
+    });
+  });
+
+/**
+ * The person's draft was saved at `updatedAt`, or sent or deleted (`null`):
+ * their own connections hear `MessageDraftChanged`. Nobody else learns that
+ * anyone has a draft, and the room gets neither its text nor its place.
+ */
+export const tellMessageDraftChanged = (
+  owner: { readonly workspaceId: string; readonly userId: string },
+  draftId: string,
+  updatedAt: Date | null,
+) =>
+  Effect.gen(function* () {
+    yield* (yield* Rooms).tell(owner.workspaceId, {
+      kind: "MessageDraftChanged",
+      userId: owner.userId,
+      draftId: draftId.toLowerCase(),
+      updatedAt: updatedAt === null ? null : updatedAt.toISOString(),
     });
   });

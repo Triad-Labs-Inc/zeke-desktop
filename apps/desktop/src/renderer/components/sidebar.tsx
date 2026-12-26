@@ -2,10 +2,11 @@ import type { FollowedThreadsViewEncoded, LiveViewEncoded, UnreadViewEncoded } f
 import { unreadCountLabel, unreadCountWords } from "@zeke/shared/unreadCounts";
 import { canBrowseChannels, canHideConversation } from "@zeke/shared/workspacePermissions";
 import {
+  BookmarkIcon,
   ChevronRightIcon,
   EllipsisIcon,
+  FilePenLineIcon,
   ListFilterIcon,
-  UsersRoundIcon,
   XIcon,
 } from "lucide-react";
 import { type ReactNode, type RefObject, useId, useRef } from "react";
@@ -40,11 +41,12 @@ import type { DocsController } from "../lib/useDocs.ts";
 import { useStudioStore } from "../lib/studioStore.ts";
 import { StudioSidebar } from "./studio/studio-sidebar.tsx";
 import { InboxDirectory } from "./inbox-directory.tsx";
-import { LaterDirectory } from "./later-directory.tsx";
-import type { SavedItemsController } from "../lib/useSavedItems.ts";
+import { useDrafts } from "../lib/useDrafts.ts";
+import { type SavedItemsController, savedItemsOf } from "../lib/useSavedItems.ts";
+import type { WindowDrafts } from "../lib/windowDrafts.ts";
 import type { InboxController } from "../lib/useInbox.ts";
 import type { NotificationSettingsController } from "../lib/useNotificationSettings.ts";
-import { ChannelLabel } from "./channels.tsx";
+import { ChannelRow, HomeRow, RowMark, sidebarRowClass } from "./sidebar-row.tsx";
 import {
   ConversationLabel,
   HideConversationRowButton,
@@ -68,13 +70,13 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 import { HomeViewSwitch, ThreadsDirectory } from "./threads-directory.tsx";
 
 /**
- * The look of a page in the sidebar: Members, each channel, and the
- * sections of Settings, each 28 high with 2 between them. Hover is lighter
- * than the page on screen, which keeps its own colour while hovered.
+ * The look of a section of Settings in the sidebar, each with 2 between
+ * them; Home's rows are `HomeRow`. Hover is lighter than the page on
+ * screen, which keeps its own colour while hovered.
  */
 export const pageButtonClass = cn(
-  "flex h-7 w-full items-center gap-2 rounded-sm px-2 text-left text-sidebar-foreground hover:not-aria-[current=page]:bg-accent",
-  "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+  sidebarRowClass,
+  "text-sidebar-foreground hover:not-aria-[current=page]:bg-accent",
   "aria-[current=page]:bg-sidebar-accent aria-[current=page]:font-medium",
   "[&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-muted-foreground",
 );
@@ -89,8 +91,8 @@ export const sidebarColumnClass =
   "relative flex shrink-0 flex-col gap-4 border-r border-sidebar-border bg-sidebar px-2 py-3.5";
 
 /**
- * The column in the DMs place (`DmsDirectory`), the Inbox
- * (`InboxDirectory`) and Later (`LaterDirectory`): shares the same user-resizable width as Home and
+ * The column in the DMs place (`DmsDirectory`) and the Inbox
+ * (`InboxDirectory`): shares the same user-resizable width as Home and
  * Settings (`useSidebarWidth`), with its own horizontal padding.
  */
 export const directoryColumnClass =
@@ -101,23 +103,25 @@ export const directoryColumnClass =
  * themselves); Docs, like Home, sits in the padded sidebar column.
  */
 export const usesDirectoryColumn = (directory: WorkspaceDirectory | null) =>
-  directory === "dms" || directory === "inbox" || directory === "later";
+  directory === "dms" || directory === "inbox";
 
 /** The gap between a directory's own parts. */
 const directoryGapClass: Readonly<Record<WorkspaceDirectory, string | undefined>> = {
   dms: "gap-2",
   inbox: "gap-0",
-  later: "gap-0",
   docs: undefined,
   studio: undefined,
 };
 
 /** The sidebar itself, the workspace's or Settings', filling the column above its foot. */
-export const sidebarBodyClass =
-  "flex min-h-0 flex-1 flex-col gap-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring";
+export const sidebarBodyClass = "flex min-h-0 flex-1 flex-col gap-4 outline-hidden";
 
 /** The look of a sidebar section's heading, and of a Settings group's label. */
 export const sectionHeadingClass = "text-xs font-medium text-muted-foreground";
+
+/** Shows with the pointer on a section's title or the keyboard's focus in it, and always on a touch screen. */
+const onTitleClass =
+  "opacity-0 group-hover/title:opacity-100 group-has-focus-visible/title:opacity-100 [@media(hover:none)]:opacity-100";
 
 /** What each section of Home is called. */
 const sectionTitles: Readonly<Record<SidebarSectionKey, string>> = {
@@ -130,14 +134,13 @@ const sectionTitles: Readonly<Record<SidebarSectionKey, string>> = {
 /**
  * The workspace's sidebar: the selected workspace's name, then the rail's
  * place. In Home: Chats | Threads, the view menu ("View options") and New
- * message, then Members and four sections that collapse (Shared channels,
- * Favorites, Channels, Direct messages; see `sidebarSections.ts` for what
+ * message, then Saved and four sections that collapse (Shared channels, Favorites,
+ * Channels, Direct messages; see `sidebarSections.ts` for what
  * goes where). In DMs, the list of direct messages (`DmsDirectory`) in
  * place of all of it, in the Inbox its items (`InboxDirectory`), in Docs
  * the workspace's docs and folders (`DocsSidebar`), and in
- * Home's Threads view, the followed threads (`ThreadsDirectory`). An unread
- * row's name is semibold, and a count shows beside it as `ChannelLabel` and
- * `ConversationLabel` say; a muted one is grey. "Reconnecting…" shows under
+ * Home's Threads view, the followed threads (`ThreadsDirectory`). Home's
+ * rows are bright only when unread (`sidebar-row.tsx`). "Reconnecting…" shows under
  * it, at the column's foot (`SidebarFoot`). `ref` is the sidebar, which
  * takes focus when Settings closes and what had it is gone. While Settings
  * is open it stays mounted, `hidden`, so nothing in it is lost.
@@ -153,6 +156,7 @@ export function Sidebar({
   threads,
   inbox,
   savedItems,
+  drafts,
   docs,
   viewerName,
   notificationSettings,
@@ -169,8 +173,10 @@ export function Sidebar({
   threads: MainProcessView<FollowedThreadsViewEncoded>;
   /** The Inbox, listed in the Inbox place. */
   inbox: InboxController;
-  /** The saved messages, listed in Later. */
+  /** The saved messages, for the count on Home's Saved. */
   savedItems: SavedItemsController;
+  /** What the person typed and has not sent, counted on Home's Drafts. */
+  drafts: WindowDrafts;
   /** The workspace's docs, listed in the Docs place. */
   docs: DocsController;
   /** The selected account's name, for its face on Personal. */
@@ -204,8 +210,6 @@ export function Sidebar({
             notificationSettings={notificationSettings}
           />
         );
-      case "later":
-        return <LaterDirectory entry={entry} pages={pages} savedItems={savedItems} />;
       case "studio":
         return <StudioSidebar key={entryKey(entry)} pages={pages} />;
     }
@@ -255,6 +259,8 @@ export function Sidebar({
               live={live}
               unread={unread}
               threads={threads}
+              savedCount={savedItemsOf(savedItems.view, selected)?.counts.inProgress ?? 0}
+              drafts={drafts}
             />
           )}
         </>
@@ -282,52 +288,45 @@ function SidebarRow({ channel, context }: { channel: ChannelEntry; context: RowC
   const { entry, pages, shown, unreadOf } = context;
   const unread = unreadOf(channel.id);
   const current = pages.page === "channel" && shown?.selectedChannelId === channel.id;
-  const hideable =
-    isConversation(channel) && canHideConversation({ isNotes: channel.conversation.isNotes });
+  const onClick = () => pages.openChannel(channel.id);
+  if (!isConversation(channel)) {
+    return (
+      <ChannelRow
+        channel={channel}
+        isCurrent={current}
+        isUnread={unread.unreadCount > 0}
+        mentionCount={unread.mentionCount}
+        isMuted={unread.muted}
+        onClick={onClick}
+      />
+    );
+  }
+  const isHideable = canHideConversation({ isNotes: channel.conversation.isNotes });
   return (
-    <li className="group/row relative">
-      <button
-        type="button"
-        aria-current={current ? "page" : undefined}
-        onClick={() => pages.openChannel(channel.id)}
-        className={cn(
-          pageButtonClass,
-          // Keep hover highlight while pointer is on the overlaid hide button; padding stays constant so nothing shifts.
-          hideable && "group-hover/row:not-aria-[current=page]:bg-accent",
-        )}
-      >
-        {isConversation(channel) ? (
-          <ConversationLabel
+    <HomeRow
+      isCurrent={current}
+      isUnread={unread.unreadCount > 0 && !unread.muted}
+      onClick={onClick}
+      beside={
+        isHideable ? (
+          <HideConversationRowButton
+            entry={entry}
             conversation={channel}
-            viewerId={entry.accountId}
-            presenceOf={context.presenceOf}
-            unreadCount={unread.unreadCount}
-            mentionCount={unread.mentionCount}
-            muted={unread.muted}
-            hideTrailingOnHover={hideable}
+            channels={context.channels}
           />
-        ) : (
-          <ChannelLabel
-            channel={channel}
-            unread={unread.unreadCount > 0}
-            mentionCount={unread.mentionCount}
-            muted={unread.muted}
-          />
-        )}
-      </button>
-      {hideable ? (
-        <HideConversationRowButton
-          entry={entry}
-          conversation={channel}
-          channels={context.channels}
-          className={
-            current
-              ? "[--row-bg:var(--sidebar-accent)]"
-              : "[--row-bg:var(--sidebar)] group-hover/row:[--row-bg:var(--accent)]"
-          }
-        />
-      ) : null}
-    </li>
+        ) : null
+      }
+    >
+      <ConversationLabel
+        conversation={channel}
+        viewerId={entry.accountId}
+        presenceOf={context.presenceOf}
+        unreadCount={unread.unreadCount}
+        mentionCount={unread.mentionCount}
+        muted={unread.muted}
+        isHideable={isHideable}
+      />
+    </HomeRow>
   );
 }
 
@@ -344,6 +343,8 @@ function HomeSidebar({
   live,
   unread,
   threads,
+  savedCount,
+  drafts,
 }: {
   entry: AccountWorkspace;
   channels: ChannelsController;
@@ -352,6 +353,9 @@ function HomeSidebar({
   unread: UnreadViewEncoded | undefined;
   /** The followed threads: the Threads view, and the dot on its switch. */
   threads: MainProcessView<FollowedThreadsViewEncoded>;
+  /** How many saved messages are in progress. */
+  savedCount: number;
+  drafts: WindowDrafts;
 }) {
   const inThreads = pages.homeView === "threads";
   const threadsUnread = followedThreadsOf(threads.view, entry)?.hasUnread ?? false;
@@ -389,15 +393,44 @@ function HomeSidebar({
           preferences={preferences}
           setPreferences={setPreferences}
           viewMenuButton={viewMenuButton}
+          savedCount={savedCount}
+          drafts={drafts}
         />
       )}
     </>
   );
 }
 
+/** Drafts and its number, there only while the person has some. */
+function DraftsRow({
+  entry,
+  shown,
+  pages,
+  drafts,
+}: {
+  entry: AccountWorkspace;
+  shown: ReturnType<typeof channelsOf>;
+  pages: WorkspacePageController;
+  drafts: WindowDrafts;
+}) {
+  const count = useDrafts(drafts, entry, shown).length;
+  return count === 0 ? null : (
+    <HomeRow isCurrent={pages.page === "drafts"} onClick={() => pages.go("drafts")}>
+      <RowMark>
+        <FilePenLineIcon />
+      </RowMark>
+      Drafts
+      <span aria-hidden="true" data-drafts-count="" className="ml-auto text-xs tabular-nums">
+        {count}
+      </span>
+      <span className="sr-only">, {count}</span>
+    </HomeRow>
+  );
+}
+
 /**
  * Chats view under the Home switcher: the "Unreads only" chip while that
- * filter is on, Members, and the four collapsible channel/DM sections.
+ * filter is on, Drafts, Saved, then the four collapsible channel/DM sections.
  */
 function HomeChatsNav({
   entry,
@@ -408,6 +441,8 @@ function HomeChatsNav({
   preferences,
   setPreferences,
   viewMenuButton,
+  savedCount,
+  drafts,
 }: {
   entry: AccountWorkspace;
   channels: ChannelsController;
@@ -417,6 +452,8 @@ function HomeChatsNav({
   preferences: SidebarPreferences;
   setPreferences: (next: SidebarPreferences) => void;
   viewMenuButton: RefObject<HTMLButtonElement | null>;
+  savedCount: number;
+  drafts: WindowDrafts;
 }) {
   const shown = channelsOf(channels, entry);
   const shownLive = liveOf(live, entry);
@@ -476,18 +513,27 @@ function HomeChatsNav({
         className="flex min-h-0 flex-col overflow-y-auto [scrollbar-gutter:stable]"
       >
         <ul className="flex flex-col gap-0.5">
-          <li>
-            <button
-              type="button"
-              aria-current={pages.page === "members" ? "page" : undefined}
-              onClick={() => pages.show("members")}
-              className={pageButtonClass}
-            >
-              <UsersRoundIcon aria-hidden="true" />
-              Members
-            </button>
-          </li>
+          <DraftsRow entry={entry} shown={shown} pages={pages} drafts={drafts} />
+          <HomeRow isCurrent={pages.page === "saved"} onClick={() => pages.go("saved")}>
+            <RowMark>
+              <BookmarkIcon />
+            </RowMark>
+            Saved
+            {savedCount === 0 ? null : (
+              <>
+                <span
+                  aria-hidden="true"
+                  data-saved-count=""
+                  className="ml-auto text-xs tabular-nums"
+                >
+                  {savedCount}
+                </span>
+                <span className="sr-only">, {savedCount} in progress</span>
+              </>
+            )}
+          </HomeRow>
         </ul>
+        <div aria-hidden="true" className="mx-2 mt-1.5 h-px shrink-0 bg-sidebar-border" />
         {sections.map((section) => {
           const hasActions = section.key === "channels" || section.key === "directMessages";
           // Shared channels and Favorites show only with something in
@@ -539,13 +585,11 @@ function HomeChatsNav({
                     </div>
                   ) : null}
                   {section.key === "channels" && canBrowseChannels(role) ? (
-                    <ul className="mt-1.5 flex flex-col">
-                      <li>
-                        <BrowseChannelsRow
-                          pages={pages}
-                          joinedCount={joinedChannelCount(shown?.channels ?? [])}
-                        />
-                      </li>
+                    <ul className="mt-0.5 flex flex-col">
+                      <BrowseChannelsRow
+                        pages={pages}
+                        joinedCount={joinedChannelCount(shown?.channels ?? [])}
+                      />
                     </ul>
                   ) : null}
                 </>
@@ -591,6 +635,8 @@ function SectionRows({
  * count: a conversation's unread messages, a channel's mentions, only the
  * mentions of a muted one). Folded with unread rows but nothing to count,
  * the heading reads semibold. What is folded is remembered per workspace.
+ * Its arrow and `actions` show with the pointer on the heading or the
+ * keyboard's focus in it; a folded section keeps its arrow.
  */
 function SidebarSectionView({
   section,
@@ -615,21 +661,22 @@ function SidebarSectionView({
         onOpenChange={(open) => onCollapsedChange(!open)}
         className="gap-0"
       >
-        <div className="flex items-center gap-0.5 px-2 pt-3 pb-1.5">
+        <div className="group/title flex h-9 shrink-0 items-center gap-0.5 px-2 pt-2">
           <h3 id={headingId} className="flex min-w-0 flex-1">
             <CollapsibleTrigger
               className={cn(
-                "group/heading -ml-1 flex min-w-0 items-center gap-1 rounded-xs pl-1",
+                "-mx-1 flex min-w-0 items-center gap-1 rounded-xs px-1",
                 "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
                 sectionHeadingClass,
                 collapsed && section.hasUnread && "font-semibold text-foreground",
               )}
             >
+              <span className="truncate">{title}</span>
+              {/* After the title, so that nothing moves when it shows. */}
               <ChevronRightIcon
                 aria-hidden="true"
-                className="size-3 shrink-0 transition-transform group-data-open/heading:rotate-90"
+                className={cn("size-3 shrink-0", collapsed ? null : ["rotate-90", onTitleClass])}
               />
-              <span className="truncate">{title}</span>
             </CollapsibleTrigger>
           </h3>
           {collapsed && section.rolledUpCount > 0 ? (
@@ -642,7 +689,12 @@ function SidebarSectionView({
               </span>
             </>
           ) : null}
-          {actions}
+          {actions === null ? null : (
+            // Also while its menu is open, which takes the pointer and the focus.
+            <span className={cn("flex has-aria-expanded:opacity-100", onTitleClass)}>
+              {actions}
+            </span>
+          )}
         </div>
         <CollapsiblePanel>{children(headingId)}</CollapsiblePanel>
       </Collapsible>

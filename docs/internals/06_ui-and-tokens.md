@@ -23,7 +23,7 @@ Zeke Desktop aims for a calm, plain-language interface:
 - **Type scale:** 12px is the floor. `text-xs` and `text-sm` are Tailwind's; `styles.css` adds only the
   sizes it lacks (`--text-*`). A new one must also go in `customTextSizes` in `lib/utils.ts`, or `cn`
   takes it for a colour and drops the real one. 11px (`text-2xs`) is for count and pin numbers
-  and the rail's names alone. `test/typeScale.test.ts` fails on any `text-[13px]`; its short allowlist is for text
+  and the rail's names alone, and 10px (`text-3xs`) for a sidebar row's EXT. `test/typeScale.test.ts` fails on any `text-[13px]`; its short allowlist is for text
   drawn to fit a shape (initials, pictures of slides).
 - **Three faces, three jobs:** Geist for everything read or pressed, Manrope (`font-display`) for
   titles of 20px and up, Geist Mono for code, paths and diffs. A count is Geist with `tabular-nums`.
@@ -33,6 +33,9 @@ Zeke Desktop aims for a calm, plain-language interface:
   fade muted text with an opacity (`text-muted-foreground/60`); clay words use `text-mention`, since
   `--clay` is too light for small text. The one exception is white on light `--clay` (about 4.2:1),
   the design's own choice.
+- **In Home's sidebar bright means new:** a read row is `--muted-foreground`, so anything added there
+  starts grey (`HomeRow`), and weight, not colour alone, says unread. What shows only on hover or focus
+  keeps its room, or names jump under the pointer.
 - **`--control-border` is not `--input`:** an unchecked checkbox, radio or switch has only its edge to
   be found by, so it gets the darker token; darkening `--input` would outline every field.
 - **Dark surfaces are told apart by lightness; light ones are mostly white:** `--background`,
@@ -44,6 +47,10 @@ Zeke Desktop aims for a calm, plain-language interface:
   hover up for what sits on a floating surface, so one drawn without that class must be named in it.
   A see-through hover (`hover:bg-accent/40`) replaces a card's fill and lets the page show, which
   hides it in dark: give a card a solid `dark:hover:`.
+- **An outline marks the one thing a key would act on.** A panel, list or heading that only code focuses
+  (`tabIndex={-1}`) is `outline-hidden`; without a class the browser draws its own. One that Tab reaches
+  goes without only while something inside it is marked, or the keyboard's place is lost.
+  `test/focusRings.test.ts` checks the first half.
 - **Smooth text in dark only:** `antialiased` thins Geist on a light page on macOS, so the window,
   `packages/doc-editor` and `packages/board-editor` each set it under their dark theme alone.
 - **Two button heights:** 28px (`sm`) and 32px (`default`), each with its own text size, so a call

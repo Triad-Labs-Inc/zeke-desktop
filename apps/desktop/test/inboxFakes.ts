@@ -52,6 +52,33 @@ export const mentionItem = (
   ...extra,
 });
 
+export type SavedReminderEncoded = Extract<Encoded, { readonly _tag: "InboxSavedReminder" }>;
+
+/** Grace's message the person saved, whose reminder fired, unread, unless `extra` says otherwise. */
+export const savedReminderItem = (
+  messageId: string,
+  channelId: string,
+  extra: Partial<SavedReminderEncoded> = {},
+): SavedReminderEncoded => ({
+  _tag: "InboxSavedReminder",
+  itemKey: inboxItemKeyOf("saved_reminder", messageId),
+  activityAt: "2026-12-07T11:00:00.000Z",
+  isUnread: true,
+  ...placeIn(channelId),
+  savedItemId: inboxUuid(700),
+  messageId,
+  sequence: 4,
+  parentMessageId: null,
+  author: grace,
+  slackAuthor: null,
+  excerpt: "Can you check the pricing page?",
+  excerptCut: false,
+  createdAt: "2026-12-04T10:00:00.000Z",
+  fileCount: 0,
+  docShared: null,
+  ...extra,
+});
+
 export const threadItem = (
   parentMessageId: string,
   channelId: string,

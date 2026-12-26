@@ -5,7 +5,7 @@ import { isThreadPicked } from "../lib/followedThreads.ts";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { markReadRequestOf } from "../lib/inboxItems.ts";
 import { type InboxController, inboxOf } from "../lib/useInbox.ts";
-import { type SavedItemsController, savedItemsOf } from "../lib/useSavedItems.ts";
+import type { SavedItemsController } from "../lib/useSavedItems.ts";
 import type { SlackController } from "../lib/useSlack.ts";
 import { accountNameOf, type AccountsController, hasUsableAccount } from "../lib/useAccounts.ts";
 import {
@@ -31,6 +31,7 @@ import { ChannelPage, type ChannelPageView } from "./channel-page.tsx";
 import { OpenDocContext } from "./doc-message-card.tsx";
 import { CreateSpaceDialog } from "./create-space-dialog.tsx";
 import { DocPage } from "./doc-page.tsx";
+import { DraftsPage } from "./drafts-page.tsx";
 import { FileDropPage } from "./file-drop-page.tsx";
 import { DocsSidebarToggleBar } from "./docs-sidebar-toggle.tsx";
 import { SheetPage } from "./sheet-page.tsx";
@@ -43,11 +44,9 @@ import { PersonalHome } from "./personal-home.tsx";
 import { SharedWithMe } from "./shared-with-me.tsx";
 import { SpaceHome } from "./space-home.tsx";
 import { SpaceMembersDialog } from "./space-members-dialog.tsx";
-import { SpacesOverview } from "./spaces-overview.tsx";
-import { SpacesStart } from "./spaces-start.tsx";
+import { SpacesPage } from "./spaces-page.tsx";
 import type { DocsController } from "../lib/useDocs.ts";
 import { InvitePage } from "./invite-hub.tsx";
-import { MembersPage } from "./members.tsx";
 import { PageHeader } from "./page-header.tsx";
 import { SearchResultsPage } from "./search-results-page.tsx";
 import { OpenStudioFileContext } from "../lib/studioPrivateCopy.ts";
@@ -55,8 +54,9 @@ import { studioStore, useStudioStore } from "../lib/studioStore.ts";
 import { StudioPage } from "./studio/studio-page.tsx";
 
 /**
- * The main column: the selected workspace's Members or Invite page, its Inbox,
- * Browse channels (`ChannelBrowsePage`), the doc open in Docs (`DocPage`,
+ * The main column: the selected workspace's Invite page, its Inbox,
+ * Browse channels (`ChannelBrowsePage`), Saved (`SavedPage`, through the
+ * channel page), the doc open in Docs (`DocPage`,
  * which opens it while shown and closes it once gone), or its selected channel's page,
  * as `pages.page` says: in DMs, a quiet line
  * until a conversation is picked; in Home's Threads view, the thread
@@ -98,7 +98,7 @@ export function MainArea({
   unread: UnreadViewEncoded | undefined;
   /** The Inbox, for the item picked there and its Mark read. */
   inbox: InboxController;
-  /** The saved messages, for the item picked in Later and its changes. */
+  /** The saved messages, listed in Saved. */
   savedItems: SavedItemsController;
   /** The workspace's docs, and the one open in Docs. */
   docs: DocsController;
@@ -122,14 +122,18 @@ export function MainArea({
   const signedIn = hasUsableAccount(accounts.view);
   const showsWorkspace = signedIn && selected !== undefined;
   // In the Threads view and the Inbox only the picked thread is on
-  // screen, once open — or a thread opened from a main-list Inbox item.
+  // screen, once open — or a thread opened from an item of the channel's
+  // list in the Inbox or Saved.
   const shownChannel = messages.view?.channel;
   const openThread = shownChannel?.thread;
-  const inboxSideThread =
-    pages.page === "inbox" &&
-    pages.inboxPick !== null &&
-    pages.inboxPick.choice.target.parentMessageId === null &&
-    shownChannel?.channelId === pages.inboxPick.choice.target.channelId;
+  const pickedTarget =
+    pages.page === "inbox"
+      ? pages.inboxPick?.choice.target
+      : pages.page === "saved"
+        ? pages.savedPick?.target
+        : undefined;
+  const isSideThread =
+    pickedTarget?.parentMessageId === null && shownChannel?.channelId === pickedTarget.channelId;
   const threadShown =
     showsWorkspace &&
     !coveredBySettings &&
@@ -139,7 +143,7 @@ export function MainArea({
     shownChannel.workspaceId === selected.workspace.id &&
     openThread !== null &&
     openThread !== undefined &&
-    (inboxSideThread ||
+    (isSideThread ||
       isThreadPicked(
         { channelId: shownChannel.channelId, parentMessageId: openThread.parentMessageId },
         pages.pickedThread,
@@ -172,7 +176,7 @@ export function MainArea({
     docListStandingOf(docs.workspace),
   );
   useDocOpenedReport(showsWorkspace && pages.page === "docs" ? docs.openDocId : null, openDocKind);
-  // A notification's click shows the channel's page, from Members too.
+  // A notification's click shows the channel's page, from Invite too.
   useNotificationTarget(messages, pages);
   useFocusAfterSearch(pages.page);
   const openDocActionsRef = useRef({ open: docs.open, go: pages.go });
@@ -297,32 +301,31 @@ export function MainArea({
           },
         });
       }
-      case "later": {
-        const pick = pages.laterPick;
+      case "drafts":
+        return (
+          <DraftsPage
+            key={`${accountId} ${workspaceId}`}
+            entry={selected}
+            channels={channels}
+            pages={pages}
+            drafts={messages.drafts}
+            notices={notices}
+          />
+        );
+      case "saved":
         return channelPage({
-          kind: "later",
+          kind: "saved",
           pane: {
-            pick,
-            item:
-              pick === null
-                ? undefined
-                : savedItemsOf(savedItems.view, selected)?.items.find(
-                    (item) => item.id === pick.savedItemId,
-                  ),
-            lastUpdate: savedItems.lastUpdateFor(accountId, workspaceId, pick?.savedItemId),
-            actionError: savedItems.actionErrorFor(accountId, workspaceId),
-            onUpdate: (savedItemId, update) =>
-              savedItems.updateItem(accountId, workspaceId, savedItemId, update),
+            savedItems,
             onOpenIn: (target) => {
-              pages.open({
-                place: target.isConversation ? "dms" : "home",
-                channelId: target.channelId,
-              });
+              pages.open(
+                { place: target.isConversation ? "dms" : "home", channelId: target.channelId },
+                { keepsThread: true },
+              );
               void revealInChannel(target.channelId, target.messageId);
             },
           },
         });
-      }
       case "docs": {
         const people = membersOf(members, selected)?.members ?? noMembers;
         const messageable = candidatesOf(channels, selected);
@@ -373,18 +376,12 @@ export function MainArea({
             />
           ) : docs.spacesPage?.kind === "shared-with-me" ? (
             <SharedWithMe key={`${accountId} ${workspaceId}`} docs={docs} notices={notices} />
-          ) : docs.spacesPage?.kind === "overview" ? (
-            <SpacesOverview
-              docs={docs}
-              viewerId={accountId}
-              viewerName={viewerName}
-              notices={notices}
-            />
           ) : (
-            <SpacesStart
+            <SpacesPage
               key={`${accountId} ${workspaceId}`}
               entry={selected}
               docs={docs}
+              viewerName={viewerName}
               onOpenStudio={studioEnabled ? () => pages.go("studio") : null}
               notices={notices}
             />
@@ -437,31 +434,8 @@ export function MainArea({
         ) : (
           channelPage({ kind: "channel" })
         );
-      case "members":
-        return (
-          <MembersPage
-            // Afresh for each workspace: its search and role filter start over.
-            key={`${accountId} ${workspaceId}`}
-            entry={selected}
-            members={members}
-            channels={channels}
-            pages={pages}
-            live={live}
-            unsentCounts={messages.view?.unsentCounts}
-            unsentUnchecked={messages.view?.uncheckedAccounts.includes(selected.accountId) ?? false}
-            notices={notices}
-          />
-        );
       case "invite":
-        return (
-          <InvitePage
-            entry={selected}
-            members={members}
-            slack={slack}
-            pages={pages}
-            notices={notices}
-          />
-        );
+        return <InvitePage entry={selected} members={members} slack={slack} notices={notices} />;
     }
   }
   // No workspace to show: the onboarding canvas covers the window, unless

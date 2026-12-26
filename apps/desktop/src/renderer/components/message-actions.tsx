@@ -112,7 +112,7 @@ export const barButtonClass = cn(
 /**
  * One button of the bar: an icon, named by `label`, which its tooltip
  * shows. With `pressed` it is a toggle (`aria-pressed`): pressed, its icon
- * is filled in clay (Save for later on a saved message).
+ * is filled in clay (Save on a saved message).
  */
 export function MessageActionButton({
   label,

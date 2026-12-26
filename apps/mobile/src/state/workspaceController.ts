@@ -99,7 +99,12 @@ export interface WorkspaceSnapshot {
 export type ActionResult<A = void> =
   { readonly ok: true; readonly value: A } | { readonly ok: false; readonly problem: string };
 
-const idleLive: LiveRoomSnapshot = { status: "offline", presence: new Map(), typing: new Map() };
+const idleLive: LiveRoomSnapshot = {
+  status: "offline",
+  presence: new Map(),
+  presenceKnown: false,
+  typing: new Map(),
+};
 
 const idleSnapshot: WorkspaceSnapshot = {
   accountId: null,

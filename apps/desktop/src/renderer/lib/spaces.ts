@@ -12,9 +12,9 @@ import type { SpaceHomeEncoded, SpacesPage, WorkspaceSpaces } from "./useSpaces.
 export { firstPeopleQuestion } from "@zeke/shared/docPlaces";
 
 /**
- * What the Spaces overview, the homes (a Space's, Personal's, Shared with
+ * What the Spaces page, the homes (a Space's, Personal's, Shared with
  * me) and the Spaces sidebar show, plain and pure (boards A1 to A3): the
- * role and kind words, what is inside a Space, the homes' tabs, sort and
+ * role and kind words, what a Space's card says, the homes' tabs, sort and
  * search, and when a document was last edited.
  */
 
@@ -32,16 +32,6 @@ const kindLabels: Readonly<Record<DocKind, string>> = {
 /** One document kind, as a row's Kind column and ⌘T say it. */
 export const kindLabel = (kind: DocKind) => kindLabels[kind];
 
-/** What the overview's Documents column counts each kind as, singular and plural. */
-const kindCountWords: Record<DocKind, readonly [string, string]> = {
-  doc: ["doc", "docs"],
-  slides: ["deck", "decks"],
-  sheets: ["sheet", "sheets"],
-  whiteboard: ["whiteboard", "whiteboards"],
-};
-
-const kindOrder: ReadonlyArray<DocKind> = ["doc", "slides", "sheets", "whiteboard"];
-
 /** How many of each kind `docs` holds. */
 export function kindCounts(docs: ReadonlyArray<Pick<DocEncoded, "kind">>): Record<DocKind, number> {
   const counts: Record<DocKind, number> = { doc: 0, slides: 0, sheets: 0, whiteboard: 0 };
@@ -51,33 +41,22 @@ export function kindCounts(docs: ReadonlyArray<Pick<DocEncoded, "kind">>): Recor
   return counts;
 }
 
-/** What is inside a Space, as the overview says it: "3 docs · 3 decks · 2 sheets", or "Empty". */
-export function contentsLine(docs: ReadonlyArray<Pick<DocEncoded, "kind">>): string {
-  const counts = kindCounts(docs);
-  const parts = kindOrder.flatMap((kind) => {
-    const count = counts[kind];
-    if (count === 0) {
-      return [];
-    }
-    const [one, many] = kindCountWords[kind];
-    return [`${count} ${count === 1 ? one : many}`];
-  });
-  return parts.length === 0 ? "Empty" : parts.join(" · ");
-}
-
 /** A Space's documents, from the docs list (most recently changed first). */
 export const docsOfSpace = (docs: ReadonlyArray<DocEncoded>, spaceId: string) =>
   docs.filter((doc) => doc.spaceId === spaceId);
 
 /**
- * How the Spaces list stands where the sidebar and the overview show it:
- * still loading with nothing from the cache, or failed with nothing to show.
+ * How the Spaces list stands where the sidebar and the Spaces page show it:
+ * still loading with nothing from the cache, failed with nothing to show, or
+ * `known`, when an empty one says there is none ({@link docsListViewOf}).
  */
 export function spacesListViewOf(list: WorkspaceSpaces | undefined): {
   readonly loading: boolean;
   readonly failed: boolean;
+  readonly known: boolean;
 } {
   return {
+    known: list?.status === "loaded" && !list.fromCache && list.error === null,
     loading: list === undefined || (list.status === "loading" && !list.fromCache),
     failed: list?.status === "error" && list.spaces.length === 0,
   };
@@ -146,7 +125,7 @@ export function personalTabs(
 export const docsOfPersonalTab = (docs: ReadonlyArray<DocEncoded>, tab: PersonalTab) =>
   tab === "shared" ? docs.filter(isSharedByYou) : docsOfTab(docs, tab);
 
-/** Where files dropped on a page of Spaces go; `null` for one that is no place. The start page is Personal's. */
+/** Where files dropped on a page go (the Spaces page is Personal's), or `null` for nowhere. */
 export function placeOfSpacesPage(page: SpacesPage | null): DocPlace | null {
   if (page === null || page.kind === "personal") return { kind: "personal", folderId: null };
   return page.kind === "space" ? { kind: "space", spaceId: page.spaceId, folderId: null } : null;
@@ -262,9 +241,9 @@ export function editedByName(doc: Pick<DocEncoded, "editedBy">, viewerId: string
 }
 
 /**
- * Who made a document's latest edit and when, as the start page says it
- * (board 9): "You edited at 09:40", "Jonah edited yesterday", "Dev edited
- * on Monday"; "Edited just now" while no editor is recorded.
+ * Who made a document's latest edit and when, as the Spaces page says it:
+ * "You edited at 09:40", "Jonah edited yesterday", "Dev edited on Monday";
+ * "Edited just now" while no editor is recorded.
  */
 export function editedLine(
   doc: Pick<DocEncoded, "editedBy" | "editedAt">,
@@ -277,7 +256,7 @@ export function editedLine(
 }
 
 /**
- * Where a document lives, as the start page says it: its Space's name,
+ * Where a document lives, as the Spaces page says it: its Space's name,
  * "Personal", or for one someone else shared the channel it came through
  * ("#launch"), else "Shared with me".
  */
@@ -296,6 +275,81 @@ export function docPlaceName(
   return channel === undefined || doc.sharedPeople.length > 0
     ? "Shared with me"
     : `#${channel.name}`;
+}
+
+/** Who is in a Space, as its card says it: "Only you", "6 people", "4 people · you can view". */
+export function peopleLine({
+  memberCount,
+  role,
+}: {
+  readonly memberCount: number;
+  readonly role: DocRole;
+}): string {
+  const people = memberCount <= 1 ? "Only you" : `${memberCount} people`;
+  return role === "edit" ? people : `${people} · you ${roleWords[role].toLowerCase()}`;
+}
+
+/** What the docs of one place come to, for its card. */
+export interface DocsSum {
+  readonly count: number;
+  readonly latest: Pick<DocEncoded, "editedAt" | "editedBy">;
+}
+
+/** Personal, among the Space ids of {@link docsSums}. */
+export const personalSum = "";
+
+/** The docs of each Space, by its id, and of {@link personalSum}; none for a place without docs. */
+export function docsSums(docs: ReadonlyArray<DocEncoded>): ReadonlyMap<string, DocsSum> {
+  const sums = new Map<string, DocsSum>();
+  for (const doc of docs) {
+    const place = spaceIdOf(doc) ?? (isPersonalDoc(doc) ? personalSum : null);
+    if (place === null) continue;
+    const sum = sums.get(place);
+    sums.set(place, {
+      count: (sum?.count ?? 0) + 1,
+      latest:
+        sum === undefined || Date.parse(doc.editedAt) > Date.parse(sum.latest.editedAt)
+          ? doc
+          : sum.latest,
+    });
+  }
+  return sums;
+}
+
+/**
+ * How much is in a place and its latest edit, as its card says it: "8 docs ·
+ * Priya edited just now", without "you" where nobody else is (`alone`).
+ *
+ * `null` for a place without docs, unless the list is `known` and the person
+ * is alone there: the docs and the Spaces load apart, so a Space someone was
+ * just added to may be listed before its docs are.
+ */
+export function docsLine(
+  sum: DocsSum | undefined,
+  {
+    known,
+    viewerId,
+    now,
+    alone = true,
+  }: {
+    readonly known: boolean;
+    readonly viewerId: string;
+    readonly now: Date;
+    readonly alone?: boolean;
+  },
+): string | null {
+  if (sum === undefined) {
+    return known && alone ? "No docs yet" : null;
+  }
+  const { count, latest } = sum;
+  const editor = latest.editedBy ?? null;
+  const isYours = editor?.userId === viewerId;
+  const who =
+    editor === null || (isYours && alone) ? "" : isYours ? "you " : `${firstNameOf(editor.name)} `;
+  return [
+    `${count} ${count === 1 ? "doc" : "docs"}`,
+    `${who}edited ${editedMoment(latest.editedAt, now).after}`.trimEnd(),
+  ].join(" · ");
 }
 
 /** "6 members", "1 member". */

@@ -13,6 +13,7 @@ import {
   readMessagePin,
   type WorkspaceRole,
 } from "../lib/wire.ts";
+import type { DraftsController } from "./draftsController.ts";
 import type { FileAccess } from "./fileAccess.ts";
 import type { SavedMarks } from "./savedMarks.ts";
 import type { SendQueue } from "./sendQueue.ts";
@@ -53,6 +54,8 @@ export interface ChatServices {
   readonly newId: () => string;
   readonly workspace: WorkspaceHub;
   readonly queue: SendQueue;
+  /** What is written in the message boxes and not sent. */
+  readonly drafts: DraftsController;
   /** The files attached in the message boxes, and their uploads. */
   readonly uploads: UploadController;
   /** The files of messages, read onto the phone. */
@@ -64,6 +67,8 @@ export interface ChatServices {
   readonly setTimer: SetTimer;
   /** Saves and unsaves, told to every open conversation and thread. */
   readonly savedMarks: SavedMarks;
+  /** Tells the Inbox the server took a change of a saved message, by its message. */
+  readonly reminderSettled: (messageId: string) => void;
 }
 
 /** How many messages a page asks for. */

@@ -983,6 +983,7 @@ export const sendSlackMessage = (
             latestPosition: inserted.position,
             conversationPeopleIds: null,
             mentionRows: inserted.mentionRows,
+            draftEnded: false,
           },
           place: placeOf(linked, channel.visibility),
         };

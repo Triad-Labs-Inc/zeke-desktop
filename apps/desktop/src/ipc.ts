@@ -51,6 +51,7 @@ import { DocsIpcChannel, type DocsZekeApi } from "./docsIpc.ts";
 import { InboxIpcChannel, type InboxZekeApi } from "./inboxIpc.ts";
 import { SearchIpcChannel, type SearchZekeApi } from "./searchIpc.ts";
 import { PinsIpcChannel, type PinsZekeApi } from "./pinsIpc.ts";
+import { DraftsIpcChannel, type DraftsZekeApi } from "./draftsIpc.ts";
 import { SavedItemsIpcChannel, type SavedItemsZekeApi } from "./savedItemsIpc.ts";
 import { SpacesIpcChannel, type SpacesZekeApi } from "./spacesIpc.ts";
 import { StudioIpcChannel, type StudioZekeApi } from "./studioIpc.ts";
@@ -80,6 +81,7 @@ export {
 export { inboxChannels, type InboxChannel } from "./inboxIpc.ts";
 export { searchChannels, type SearchChannel } from "./searchIpc.ts";
 export { pinsChannels, type PinsChannel } from "./pinsIpc.ts";
+export { draftsChannels, type DraftsChannel } from "./draftsIpc.ts";
 export { savedItemsChannels, type SavedItemsChannel } from "./savedItemsIpc.ts";
 export { spacesChannels, type SpacesChannel } from "./spacesIpc.ts";
 export { addedFilesChannels, type AddedFilesChannel } from "./addedFilesIpc.ts";
@@ -337,6 +339,7 @@ export const IpcChannel = {
   ...SearchIpcChannel,
   ...PinsIpcChannel,
   ...SavedItemsIpcChannel,
+  ...DraftsIpcChannel,
   ...DocsIpcChannel,
   ...SpacesIpcChannel,
   ...AddedFilesIpcChannel,
@@ -747,6 +750,7 @@ export interface ZekeApi
     SearchZekeApi,
     PinsZekeApi,
     SavedItemsZekeApi,
+    DraftsZekeApi,
     DocsZekeApi,
     SpacesZekeApi,
     AddedFilesZekeApi,
@@ -1317,13 +1321,15 @@ export interface ZekeApi
    * `retryUnsentMessage` sends that again. With `reply`, it is a reply in
    * the thread open in the panel (`channel.thread`), and nothing is queued
    * once that thread is no longer the one open (`not-on-screen`).
+   * `draftId` is the draft it was written as, which ends with it.
    */
   sendMessage(
     accountId: string,
     workspaceId: string,
     channelId: string,
     text: string,
-    reply?: SendReplyRequest,
+    reply: SendReplyRequest | undefined,
+    draftId: string | null,
   ): Promise<MessageSendAnswerEncoded>;
   /**
    * Opens the thread of `parentMessageId` (a message of `channel.messages`
@@ -1942,13 +1948,14 @@ export interface ZekeApi
    * reply box's "Also send to". `queued` clears the box as a text-only
    * send does; `waiting-for-files` keeps the text in the box, which takes
    * no other send, until the draft's `sendEnded` with this id says how it
-   * ended.
+   * ended. `draftId` as for `sendMessage`.
    */
   sendWithAttachments(
     draft: DraftPlace,
     text: string,
     attachmentIds: ReadonlyArray<string>,
     alsoInChannel: boolean,
+    draftId: string | null,
   ): Promise<AttachmentsSendAnswerEncoded>;
   /** Calls `listener` with every new view; returns a function that stops it. */
   onAttachmentsChanged(listener: (view: AttachmentsViewEncoded) => void): () => void;

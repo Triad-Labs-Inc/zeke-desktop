@@ -14,6 +14,7 @@ import {
   SettingsIcon,
   SmileIcon,
   UsersIcon,
+  UsersRoundIcon,
 } from "lucide-react";
 import type { ComponentType, SVGProps } from "react";
 import { SlackMark } from "../components/slack-mark.tsx";
@@ -34,8 +35,12 @@ export interface SettingsSectionEntry {
    * the app's, listed under "App".
    */
   readonly group?: "workspace";
-  /** `wide` for a section whose content needs 760 pixels, not the reading measure of 640. */
-  readonly width?: "wide";
+  /**
+   * `wide` for a section whose content needs 760 pixels, not the reading
+   * measure of 640; `centered` for Members, a page of people as wide as
+   * that, in the middle of the window.
+   */
+  readonly width?: "wide" | "centered";
   /**
    * For a workspace section only some may change: whether someone of
    * that role in the selected workspace sees it listed (the rule of
@@ -75,6 +80,8 @@ const settingsSections = {
     // Deleting the workspace is for owners and admins.
     listedFor: canDeleteWorkspace,
   },
+  // Everyone's, guests' too: Message, and Leave workspace.
+  members: { label: "Members", icon: UsersRoundIcon, group: "workspace", width: "centered" },
   slack: {
     label: "Slack",
     icon: SlackMark,
@@ -132,7 +139,8 @@ export const isWorkspaceSectionListed = (id: SettingsSection, role: WorkspaceRol
 
 /**
  * The first of the selected workspace's sections someone of `role` sees,
- * where "Workspace settings" opens: Workspace for owners and admins.
+ * where "Workspace settings" opens: Workspace for owners and admins, else
+ * Members.
  */
 export const firstWorkspaceSectionFor = (role: WorkspaceRole): SettingsSection | undefined =>
   settingsSectionIds.find(

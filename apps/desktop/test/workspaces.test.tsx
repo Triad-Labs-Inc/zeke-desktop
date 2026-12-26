@@ -11,6 +11,7 @@ import {
   graceAccount,
   chooseFromRailPlus,
   installDialogShims,
+  openMembers,
   openWorkspaceMenu,
   openWorkspaceSwitcher,
   stubZeke,
@@ -195,7 +196,7 @@ describe("The rail's workspace menu and switcher", () => {
     ).toBe("page");
   });
 
-  it("gives a guest Members, not Invite, in the menu and the rail", async () => {
+  it("gives a guest Members in the menu, where Workspace settings opens too, and no Invite", async () => {
     stubZeke({
       view: oneAccount,
       workspaces: {
@@ -207,9 +208,20 @@ describe("The rail's workspace menu and switcher", () => {
     render(<App />);
     const places = await screen.findByRole("navigation", { name: "Places" });
     expect(within(places).queryByRole("button", { name: "Invite" })).toBeNull();
-    expect(within(places).getByRole("button", { name: "Members" })).toBeTruthy();
+    expect(within(places).queryByRole("button", { name: "Members" })).toBeNull();
     const menu = await openWorkspaceMenu(user);
     expect(within(menu).queryByRole("menuitem", { name: "Invite teammates" })).toBeNull();
+    await user.click(within(menu).getByRole("menuitem", { name: "Workspace settings" }));
+    expect(await screen.findByRole("main", { name: "Members" })).toBeTruthy();
+    const sections = screen.getByRole("list", { name: "Workspace settings" });
+    expect(
+      within(sections)
+        .getAllByRole("button")
+        .map((row) => row.textContent),
+    ).toEqual(["Members", "Slack"]);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("main", { name: "Members" })).toBeNull());
+    await openMembers(user);
   });
 
   it("opens Join with a code from the menu once it has closed", async () => {

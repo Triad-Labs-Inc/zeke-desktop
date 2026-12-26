@@ -20,6 +20,7 @@ import {
   emptyView,
   emptyWorkspaces,
   installDialogShims,
+  openMembers,
   stubZeke,
 } from "./fakeZeke.tsx";
 
@@ -174,11 +175,6 @@ const liveView = (extra: Partial<WorkspaceLive> = {}): LiveViewEncoded => ({
     ...extra,
   },
 });
-
-const openMembers = async (user: ReturnType<typeof userEvent.setup>) => {
-  const sidebar = await screen.findByRole("complementary", { name: "Workspace" });
-  await user.click(await within(sidebar).findByRole("button", { name: "Members" }));
-};
 
 /** The presence dots of each person in `list`, by name, in order. */
 const dotsIn = (list: HTMLElement) =>

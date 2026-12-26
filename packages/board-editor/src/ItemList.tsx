@@ -54,6 +54,8 @@ export function ItemList({
       }
       tabIndex={snapshot.itemCount === 0 ? -1 : 0}
       data-board-keys="own"
+      // The selection drawn on the item says where the keyboard is; a frame round the board would say it twice.
+      data-item-marked={selected.size === 1 ? "" : undefined}
       onFocus={() => {
         setIsFocused(true);
         // Nothing is announced for an empty selection, so the first item is taken.

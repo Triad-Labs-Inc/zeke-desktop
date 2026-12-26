@@ -130,7 +130,30 @@ export interface UnsentMessage extends ChannelKey {
    * too, names the same files (`fileIds`).
    */
   readonly files?: ReadonlyArray<MessageFile>;
+  /**
+   * The draft it was written as (`drafts/draftBook.ts`), if any: every send
+   * names it, and the server ends it with the message. On the disk with the
+   * message, so neither a crash nor a restart leaves a message going out
+   * whose draft stays behind.
+   */
+  readonly draftId?: string;
 }
+
+/** The drafts the messages of `queue` were written as, each by its box and id. */
+export const draftsOf = (queue: ReadonlyArray<UnsentMessage>) =>
+  queue.flatMap(({ accountId, workspaceId, channelId, reply, draftId }) =>
+    draftId === undefined
+      ? []
+      : [
+          {
+            accountId,
+            workspaceId,
+            channelId,
+            parentMessageId: reply?.parentMessageId ?? null,
+            draftId,
+          },
+        ],
+  );
 
 /** Whether `entry` is in `workspaceId`, or in the channel `channelId` of it. */
 export const isUnsentIn = (entry: UnsentMessage, workspaceId: string, channelId?: string) =>

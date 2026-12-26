@@ -44,6 +44,7 @@ import {
 } from "./messageRoutes.ts";
 import { signedInAccess, signedInMember, signedInMemberAndChannel } from "./signedInRequests.ts";
 import { routeChannelPins, routeMessagePin } from "./pinRoutes.ts";
+import { routeChannelDraft } from "./draftRoutes.ts";
 import { routeMessageSave } from "./savedItemRoutes.ts";
 import { routeChannelThreads } from "./threadRoutes.ts";
 import { tellChannelRenamed, tellFavoriteChanged, tellNotesChanged } from "./tellRooms.ts";
@@ -383,6 +384,9 @@ export const routeChannels = (
     itemPath.length === 0
   ) {
     return routeChannelPins(method, workspaceId, decodeSegment(rawChannelId));
+  }
+  if (collection === "channels" && rawChannelId !== undefined && item === "drafts") {
+    return routeChannelDraft(method, workspaceId, decodeSegment(rawChannelId), itemPath);
   }
   if (collection === "channels" && rawChannelId !== undefined && item === "threads") {
     return routeChannelThreads(method, workspaceId, decodeSegment(rawChannelId), itemPath);

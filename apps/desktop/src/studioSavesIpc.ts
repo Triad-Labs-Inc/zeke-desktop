@@ -1,7 +1,7 @@
 /**
- * The IPC that has a window save its open Studio editors before it closes,
- * apart from `studioIpc.ts`: main asks and the window answers, and an
- * editor's edits are only in the window until it saves them.
+ * The IPC that has a window save its open Studio editors, and the words just
+ * typed in a message box, before it closes, apart from `studioIpc.ts`: main
+ * asks and the window answers, and an edit is only in the window until then.
  */
 export const StudioSavesIpcChannel = {
   /** Main to window: save, then answer with the same id. */

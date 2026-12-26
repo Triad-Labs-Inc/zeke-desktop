@@ -52,6 +52,10 @@ export const reminderPresets: ReadonlyArray<ReminderPreset> = [
 /** An instant as the server takes it: ISO 8601 in UTC, to the second. */
 export const reminderInstant = (at: Date) => `${at.toISOString().slice(0, 19)}Z`;
 
+/** The reminder an hour from `now`, for Snooze 1h, worked out at the press. */
+export const snoozedReminder = (now: Date = new Date()) =>
+  reminderInstant(new Date(now.getTime() + 3_600_000));
+
 /** Whether a reminder at `iso` may be set at `nowMs` (`savedReminderProblemOf`). */
 export const reminderAllowed = (iso: string, nowMs: number) =>
   savedReminderProblemOf(iso, nowMs) === undefined;
@@ -116,14 +120,14 @@ const sameDay = (left: Date, right: Date) =>
   left.getDate() === right.getDate();
 
 /**
- * How a reminder reads on a card and in the pane: "Overdue · 14:00" (or
- * "Overdue · 23 Nov at 14:00" from another day) once due, else "Today,
+ * How a reminder reads in Saved: "Due 14:00" (or "Due 23 Nov at 14:00"
+ * from another day) once due, else "Today,
  * 16:00", "Tomorrow, 9:00", or "17 Dec at 9:00".
  */
 export const reminderLabel = (remindAt: string, isDue: boolean, now: Date) => {
   const at = new Date(remindAt);
   if (isDue) {
-    return `Overdue · ${sameDay(at, now) ? formatTime(remindAt) : dayAndTime(remindAt, now)}`;
+    return `Due ${sameDay(at, now) ? formatTime(remindAt) : dayAndTime(remindAt, now)}`;
   }
   if (sameDay(at, now)) {
     return `Today, ${formatTime(remindAt)}`;

@@ -74,12 +74,12 @@ export interface DocsController {
   /** The workspace's Spaces and the homes opened (`useSpaces`). */
   readonly spaces: SpacesController;
   /**
-   * What the main column shows with no doc open: the Spaces overview, a
-   * home, Shared with me, or `null` for the start page.
+   * What the main column shows with no doc open: a home, Shared with me,
+   * or `null` for the Spaces page.
    */
   readonly spacesPage: SpacesPage | null;
   /**
-   * Shows one of the Spaces pages, or with `null` the start page,
+   * Shows a home or Shared with me, or with `null` the Spaces page,
    * closing the doc open.
    */
   readonly showSpaces: (page: SpacesPage | null) => void;
@@ -89,7 +89,9 @@ export interface DocsController {
   readonly showSpaceMembers: (spaceId: string | null) => void;
   /** Whether New Space (board 15) is open. */
   readonly createSpaceOpen: boolean;
-  readonly setCreateSpaceOpen: (open: boolean) => void;
+  /** The name New Space opened with, for the person to type over; `""` for none. */
+  readonly createSpaceName: string;
+  readonly setCreateSpaceOpen: (open: boolean, suggestedName?: string) => void;
   /** Opens a doc in Docs with comment `commentId` selected (an Inbox doc comment). */
   readonly openComment: (docId: string, commentId: string) => void;
   /**
@@ -275,6 +277,7 @@ interface DocsState {
   /** The kinds of the docs created this run, for one opened before the list holds it. */
   readonly createdKinds: Readonly<Record<string, DocKind>>;
   readonly createSpaceOpen: boolean;
+  readonly createSpaceName: string;
   readonly spaceMembersOf: string | null;
   /** The doc last opened from a whiteboard's card, and that board. */
   readonly fromBoard: { readonly docId: string; readonly boardId: string } | null;
@@ -304,6 +307,7 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
     creating: 0,
     createdKinds: {},
     createSpaceOpen: false,
+    createSpaceName: "",
     spaceMembersOf: null,
     fromBoard: null,
     freshBlankDocId: null,
@@ -450,9 +454,12 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
         previous.spaceMembersOf === spaceId ? previous : { ...previous, spaceMembersOf: spaceId },
       ),
     createSpaceOpen: state.createSpaceOpen,
-    setCreateSpaceOpen: (open) =>
+    createSpaceName: state.createSpaceName,
+    setCreateSpaceOpen: (open, suggestedName = "") =>
       setState((previous) =>
-        previous.createSpaceOpen === open ? previous : { ...previous, createSpaceOpen: open },
+        previous.createSpaceOpen === open
+          ? previous
+          : { ...previous, createSpaceOpen: open, createSpaceName: suggestedName },
       ),
     showSpaces: (page) => {
       if (key === null) {
@@ -463,6 +470,9 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
         return {
           ...previous,
           open: withOpen(previous.open, key, null),
+          // Chosen again, it still closes the sidebar folded over it; not one
+          // of a workspace selected meanwhile, when an answer came late.
+          openRequest: previous.openRequest + (previous.key === key ? 1 : 0),
           spacesPages: page === null ? rest : { ...rest, [key]: page },
         };
       });

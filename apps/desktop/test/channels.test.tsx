@@ -106,11 +106,9 @@ describe("The sidebar's channels", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    await user.click(await within(await findSidebar()).findByRole("button", { name: "Members" }));
+    await findSidebar();
     await user.click(within(channelList()).getByRole("button", { name: "design" }));
     expect(zeke.channelCalls).toEqual([
-      // The Members page loads the people the person may message.
-      { name: "loadConversationCandidates", arguments: [adaAccount.id, engineId] },
       { name: "selectChannel", arguments: [adaAccount.id, engineId, design.id] },
     ]);
     expect(await screen.findByRole("heading", { level: 1, name: "design" })).toBeTruthy();
@@ -196,11 +194,10 @@ describe("The sidebar's channels", () => {
     expect(chip?.getAttribute("type")).toBeNull();
     expect(chip?.getAttribute("tabindex")).toBeNull();
     expect(chip?.getAttribute("aria-hidden")).toBe("true");
-    expect(chip?.className).toContain("h-4");
-    expect(chip?.className).toContain("rounded-[4px]");
-    expect(chip?.className).toContain("text-2xs");
+    expect(chip?.className).toContain("h-3.5");
+    expect(chip?.className).toContain("text-3xs");
     expect(chip?.className).toContain("leading-none");
-    expect(chip?.className).toContain("text-pill-external-foreground");
+    expect(chip?.className).toContain("text-pill-external-quiet-foreground");
     // No nested <button> inside the channel row button.
     expect(row.querySelector("button")).toBeNull();
 

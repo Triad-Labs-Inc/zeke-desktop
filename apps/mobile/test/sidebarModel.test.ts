@@ -6,6 +6,8 @@ import {
   homeSections,
   type ReadState,
   relativeTimeLabel,
+  rowAccessibilityLabel,
+  rowNameOf,
   type SectionKey,
   type SidebarInput,
   tabBadges,
@@ -95,6 +97,10 @@ const titles = (sections: ReturnType<typeof homeSections>) =>
   Object.fromEntries(
     sections.map((section) => [section.key, section.rows.map((row) => row.title)]),
   );
+
+/** The name drawn on the notes of someone called `name`. */
+const notesOf = (name: string) =>
+  rowNameOf({ kind: "notes", title: `${name} (you)`, avatarPeople: [{ id: ada.id, name }] });
 
 describe("sidebar model", () => {
   it("groups Favorites, Channels and Direct messages, a starred row only under Favorites", () => {
@@ -216,6 +222,71 @@ describe("sidebar model", () => {
       presence: null,
       preview: "You: Thanks!",
     });
+  });
+
+  it("names one's own notes by first name and You, everyone else in full", () => {
+    expect(notesOf("Maya Lindqvist")).toEqual({ name: "Maya", isYou: true });
+    expect(notesOf("  Maya  ")).toEqual({ name: "Maya", isYou: true });
+    // No name at all: "You" alone, never an empty row.
+    expect(notesOf(" ")).toEqual({ name: "You", isYou: false });
+    expect(rowNameOf({ kind: "notes", title: " (you)", avatarPeople: [] })).toEqual({
+      name: "You",
+      isYou: false,
+    });
+    // Another Maya, a group with one in it, and a channel keep their whole names.
+    for (const [kind, title] of [
+      ["dm", "Maya Lindqvist"],
+      ["group", "Maya Lindqvist, Bram"],
+      ["channel", "maya"],
+    ] as const) {
+      expect(rowNameOf({ kind, title, avatarPeople: [] })).toEqual({ name: title, isYou: false });
+    }
+    // The title itself, which search, sharing and the chat's header show, stays whole.
+    const [notes] = dmRows(input(), [conversation(notesConversation)]);
+    expect(notes?.title).toBe("Ada (you)");
+  });
+
+  it("says what a row no longer draws: Slack, away, offline, and that the notes are one's own", () => {
+    const spoken = (body: unknown, presence: ReadonlyArray<readonly [string, LivePresence]> = []) =>
+      dmRows({ ...input([], presence), othersOffline: true }, [conversation(body)]).map(
+        rowAccessibilityLabel,
+      );
+    expect(spoken(bramDm, [[bram.id, "online"]])).toEqual(["Bram, online"]);
+    expect(spoken(bramDm, [[bram.id, "away"]])).toEqual(["Bram, away"]);
+    expect(spoken(bramDm, [[bram.id, "offline"]])).toEqual(["Bram, offline"]);
+    // The room names only who is connected: whoever it leaves out is offline too.
+    expect(spoken(bramDm)).toEqual(["Bram, offline"]);
+    expect(spoken(slackDm)).toEqual(["Lin, Synced with Slack, external"]);
+    expect(spoken(notesConversation, [[ada.id, "online"]])).toEqual(["Ada (you), online"]);
+    // A group has nobody's presence.
+    expect(spoken(groupConversation, [[bram.id, "online"]])).toEqual(["Bram, Grace"]);
+    const channels = homeSections(input(), defaultViewOptions).flatMap(({ rows }) => rows);
+    expect(channels.map(rowAccessibilityLabel)).toContain(
+      "partners channel, Synced with Slack, external",
+    );
+  });
+
+  it("says offline of nobody where it cannot be known, heard of or not", () => {
+    // No connection, or a guest's, who hears only of some people.
+    for (const [presence, spoken] of [
+      [[], "Bram"],
+      [[[bram.id, "offline"]], "Bram"],
+      [[[bram.id, "away"]], "Bram, away"],
+    ] as const) {
+      const rows = dmRows(input([], presence), [conversation(bramDm)]);
+      expect(rows.map(rowAccessibilityLabel)).toEqual([spoken]);
+    }
+  });
+
+  it("says a channel is private, and nothing of a conversation, which always is", () => {
+    const rows = homeSections(
+      input([[designChannel.id, state({ unreadCount: 1 })]]),
+      defaultViewOptions,
+    ).flatMap(({ rows: sectionRows }) => sectionRows);
+    const labels = rows.map(rowAccessibilityLabel);
+    expect(labels).toContain("design channel, private, unread");
+    expect(labels).toContain("general channel");
+    expect(labels.filter((label) => label.includes("private"))).toHaveLength(1);
   });
 
   it("counts every other person of a bigger group, Slack people included, for its avatar", () => {

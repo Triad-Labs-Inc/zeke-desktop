@@ -73,6 +73,18 @@ export interface ThreadPaneHeader {
   readonly reveal?: RevealMessageView | undefined;
 }
 
+/** What Saved adds to the side panel, which it shows beside its own list. */
+export interface ThreadBeside {
+  /** Under the panel's header: what may be done with the saved message. */
+  readonly band: ReactNode;
+  /** A reply to bring into view once it is drawn, once per `id`. */
+  readonly reveal: RevealMessageView | undefined;
+  /** Closes the panel: the list lets go of its pick, and of the thread. */
+  readonly onClose: () => void;
+  /** Where the focus goes when what opened the panel is gone. */
+  readonly focusWhenClosed: () => HTMLElement | null;
+}
+
 /**
  * The thread open beside the main list (`channel.thread` in the messages
  * view, the only state about it; the window keeps no copy): a header
@@ -128,6 +140,7 @@ export function ThreadPanel({
   composerHint = null,
   reactionNote = null,
   pane,
+  beside,
   reveal,
 }: {
   entry: AccountWorkspace;
@@ -156,10 +169,12 @@ export function ThreadPanel({
   reactionNote?: string | null;
   /** Shown as Home's Threads view's or the Inbox's pane, filling the main column. */
   pane?: ThreadPaneHeader | undefined;
+  /** Shown beside Saved's list, not the channel's. */
+  beside?: ThreadBeside | undefined;
   /**
    * The main process's ask to bring one of its replies into view (a search
    * result's reply, `RevealMessageView.threadParentId`): reported back once
-   * done, so it drops it. A pane's own `reveal` wins, and is not reported.
+   * done, so it drops it. A list's own `reveal` wins, and is not reported.
    */
   reveal?: RevealMessageView | undefined;
 }) {
@@ -171,7 +186,7 @@ export function ThreadPanel({
       ),
     [act, entry.accountId, entry.workspace.id, channel.id],
   );
-  const paneReveal = pane?.reveal;
+  const listReveal = pane?.reveal ?? beside?.reveal;
   // The page keys the panel by its thread: its edit box starts afresh too.
   const editing = useMessageEditing(thread.parentMessageId);
   // A box open already takes the focus back.
@@ -249,6 +264,11 @@ export function ThreadPanel({
     ) {
       focusWhenClosed()?.focus();
     }
+    if (beside !== undefined) {
+      // The list closes the thread with its pick.
+      beside.onClose();
+      return Promise.resolve();
+    }
     return messages.act(() =>
       window.zeke.closeThread(entry.accountId, entry.workspace.id, channel.id),
     );
@@ -311,7 +331,7 @@ export function ThreadPanel({
           ref={heading}
           tabIndex={-1}
           className={cn(
-            "text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+            "text-sm font-semibold outline-hidden",
             pane !== undefined && "min-w-0 truncate",
           )}
         >
@@ -349,6 +369,7 @@ export function ThreadPanel({
           </Button>
         ) : null}
       </header>
+      {beside?.band}
       {/* While files are dragged over the window, the drop area covers the thread. */}
       <div className="relative flex min-h-0 flex-1 flex-col">
         {hasTextBox ? <FileDropOverlay title="Drop files to attach to the reply" /> : null}
@@ -365,8 +386,8 @@ export function ThreadPanel({
           reactionNote={reactionNote}
           canPost={canPost}
           mentions={mentions}
-          reveal={paneReveal ?? reveal}
-          onRevealed={paneReveal === undefined && reveal !== undefined ? onRevealed : undefined}
+          reveal={listReveal ?? reveal}
+          onRevealed={listReveal === undefined && reveal !== undefined ? onRevealed : undefined}
         />
       </div>
       {!canReply
@@ -444,8 +465,9 @@ function ThreadBody({
     // What the person was typing stays their draft: shown, to copy.
     return (
       <ThreadDeletedRescue
+        key={thread.parentMessageId}
         unsent={thread.unsent}
-        draft={messages.draftOf(draftKeyOf(entry, channel, thread.parentMessageId)).trim()}
+        draft={messages.drafts.draftOf(draftKeyOf(entry, channel, thread.parentMessageId)).trim()}
         onDiscard={actions.deleteUnsent}
         onClose={onClose}
         focusAfterDeleted={focusAfterDeleted}
@@ -596,6 +618,9 @@ function ThreadReplies({
         thread.parentMessageId,
       ),
     );
+  const replyCount = parent.thread?.replyCount ?? 0;
+  const loadingReplies =
+    thread.status === "loading" && thread.replies.length === 0 && replyCount > 0;
   const last = thread.replies.at(-1);
   const lastUnsent = thread.unsent.at(-1);
   const { scroller, content, onScroll } = useListScroll({
@@ -603,7 +628,8 @@ function ThreadReplies({
     lastId: lastUnsent?.clientMessageId ?? last?.id,
     lastIsOwn: lastUnsent !== undefined || (last?.isOwn ?? false),
     older: { hasOlder: thread.hasOlder, status: thread.olderStatus, load: loadOlder },
-    reveal,
+    // The first message is drawn before its replies, which then open at the newest.
+    reveal: loadingReplies && reveal?.messageId === parent.id ? undefined : reveal,
     onRevealed,
   });
   const edits = messages.view?.channel?.edits ?? noEdits;
@@ -668,9 +694,6 @@ function ThreadReplies({
     () => ({ onCopyLink: null, onMarkUnread: null, onSave, onRemind, pin }),
     [onSave, onRemind, pin],
   );
-  const replyCount = parent.thread?.replyCount ?? 0;
-  const loadingReplies =
-    thread.status === "loading" && thread.replies.length === 0 && replyCount > 0;
 
   return (
     <section

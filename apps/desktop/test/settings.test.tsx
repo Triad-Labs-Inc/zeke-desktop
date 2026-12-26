@@ -128,43 +128,46 @@ describe("Opening and closing Settings", () => {
     act(() => zeke.pushOpenSettings("slack"));
     expect(await settingsPage("General")).toBeTruthy();
     expect(screen.queryByRole("main", { name: "Slack" })).toBeNull();
+    // Back leaves it by its key here too.
+    await userEvent.setup().keyboard("{Control>}[[{/Control}");
+    await waitFor(() => expect(screen.queryByRole("main", { name: "General" })).toBeNull());
+    expect(screen.getByText("Loading your workspaces…")).toBeTruthy();
   });
 
   it("returns to the page that was showing with Escape and with Back", async () => {
     stubZeke({ view: signedIn, workspaces: adaWorkspaces });
     const user = userEvent.setup();
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: "Members" }));
-    expect(screen.getByRole("heading", { level: 1, name: "Members" })).toBeTruthy();
+    const invite = await screen.findByRole("button", { name: "Invite" });
+    await user.click(invite);
+    expect(screen.getByRole("heading", { level: 1, name: "Invite people" })).toBeTruthy();
 
     await user.keyboard("{Control>},{/Control}");
     await settingsPage("General");
     await user.keyboard("{Escape}");
-    expect(await screen.findByRole("heading", { level: 1, name: "Members" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Members" }).getAttribute("aria-current")).toBe(
-      "page",
-    );
+    expect(await screen.findByRole("heading", { level: 1, name: "Invite people" })).toBeTruthy();
+    expect(invite.getAttribute("aria-current")).toBe("page");
 
     await user.keyboard("{Control>},{/Control}");
     await settingsPage("General");
     await user.click(screen.getByRole("button", { name: `Back to ${engine.name}` }));
-    expect(await screen.findByRole("heading", { level: 1, name: "Members" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { level: 1, name: "Invite people" })).toBeTruthy();
   });
 
   it("gives the focus back to the very element that had it", async () => {
     stubZeke({ view: signedIn, workspaces: adaWorkspaces });
     const user = userEvent.setup();
     render(<App />);
-    const members = await screen.findByRole("button", { name: "Members" });
-    await user.click(members);
-    expect(document.activeElement).toBe(members);
+    const newMessage = await screen.findByRole("button", { name: "New message" });
+    act(() => newMessage.focus());
+    expect(document.activeElement).toBe(newMessage);
 
     await user.keyboard("{Control>},{/Control}");
     await settingsPage("General");
     await user.click(screen.getByRole("button", { name: `Back to ${engine.name}` }));
     await waitFor(() => expect(screen.queryByRole("main", { name: "General" })).toBeNull());
     // The workspace's sidebar stayed mounted underneath: the same button, not a new one.
-    expect(document.activeElement).toBe(members);
+    expect(document.activeElement).toBe(newMessage);
   });
 
   it("does not open over a dialog, from the key or the menu, and keeps what was typed", async () => {
@@ -293,8 +296,8 @@ describe("Opening and closing Settings", () => {
     const zeke = stubZeke({ view: signedIn, workspaces: adaWorkspaces });
     const user = userEvent.setup();
     render(<App />);
-    const members = await screen.findByRole("button", { name: "Members" });
-    await user.click(members);
+    const newMessage = await screen.findByRole("button", { name: "New message" });
+    act(() => newMessage.focus());
     await user.keyboard("{Control>},{/Control}");
     const page = await settingsPage("General");
     expect(document.activeElement).toBe(within(page).getByRole("heading", { level: 1 }));
@@ -306,7 +309,7 @@ describe("Opening and closing Settings", () => {
       }),
     );
     expect(await screen.findByRole("heading", { level: 2, name: mill.name })).toBeTruthy();
-    expect(document.activeElement).toBe(members);
+    expect(document.activeElement).toBe(newMessage);
   });
 
   it("stays open when the first answer with the workspaces arrives after it opened", async () => {
@@ -349,6 +352,7 @@ describe("The Settings sidebar", () => {
       "Updates",
       // An owner's or admin's: workspace management and deletion.
       "Workspace",
+      "Members",
       "Slack",
       // An owner's: the workspace's link previews.
       "Messages",
@@ -368,13 +372,14 @@ describe("The Settings sidebar", () => {
       null,
       null,
       null,
+      null,
     ]);
     expect(within(sectionList()).getByRole("list", { name: "App" }).textContent).toBe(
       "GeneralNotificationsAccountsStudioUpdates",
     );
     expect(
       within(sectionList()).getByRole("list", { name: "Workspace settings" }).textContent,
-    ).toBe("WorkspaceSlackMessagesEmojiDocs");
+    ).toBe("WorkspaceMembersSlackMessagesEmojiDocs");
 
     await user.click(row("Accounts"));
     const page = await settingsPage("Accounts");
@@ -406,6 +411,8 @@ describe("The Settings sidebar", () => {
     await user.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(row("Workspace"));
     await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(row("Members"));
+    await user.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(row("Slack"));
     // The workspace card between the groups is for Tab, not the arrows.
     await user.keyboard("{ArrowDown}");
@@ -417,14 +424,16 @@ describe("The Settings sidebar", () => {
     await user.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(row("Docs"));
     await user.keyboard(
-      "{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}",
+      "{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}",
     );
     expect(document.activeElement).toBe(row("General"));
     await user.keyboard("{Home}");
     expect(document.activeElement).toBe(row("General"));
     await user.keyboard("{End}");
     expect(document.activeElement).toBe(row("Docs"));
-    await user.keyboard("{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{Enter}");
+    await user.keyboard(
+      "{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{Enter}",
+    );
     expect(await settingsPage("Accounts")).toBeTruthy();
   });
 

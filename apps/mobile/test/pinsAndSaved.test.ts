@@ -1,8 +1,10 @@
 import { pinLimitRefusal } from "@zeke/shared/pinRules";
 import { savedItemNotFoundRefusal } from "@zeke/shared/savedItemRules";
 import { describe, expect, it } from "vitest";
+import { metaKeys } from "../src/lib/cacheDb.ts";
 import { readSavedItem, type SavedItem } from "../src/lib/wire.ts";
 import { createChannelController } from "../src/state/channelController.ts";
+import { createInboxController } from "../src/state/inboxController.ts";
 import { createPinsController } from "../src/state/pinsController.ts";
 import { createSavedItemsController } from "../src/state/savedItemsController.ts";
 import { createThreadController } from "../src/state/threadController.ts";
@@ -23,14 +25,16 @@ const general = generalChannel.id;
 const workspacePath = `/api/workspaces/${acmeWorkspace.id}`;
 
 /**
- * The pin and "Save for later" routes beside the chat server's: a pin
+ * The pin and saved message routes beside the chat server's: a pin
  * stamps its message's change, as the server does; a save does not.
  */
 const markServer = (server: ChatServer) => {
   let change = 1000;
   const pins: Array<Record<string, unknown>> = [];
   const saved = new Map<string, Record<string, unknown>>();
-  const state = { dueCount: 0, pinLimitReached: false, pinPageSize: 100 };
+  const inProgress = () =>
+    [...saved.values()].filter((item) => item["status"] === "in_progress").length;
+  const state = { pinLimitReached: false, pinPageSize: 100 };
   const refusing = new Map<string, Response>();
 
   const answer = (request: RecordedRequest): Response | undefined => {
@@ -108,15 +112,37 @@ const markServer = (server: ChatServer) => {
       }
       return json(200, {
         _tag: "SavedItemsDueCount",
-        dueCount: state.dueCount,
-        inProgressCount: 0,
+        dueCount: 0,
+        inProgressCount: inProgress(),
       });
     }
     if (path === "/saved/due-count") {
       return json(200, {
         _tag: "SavedItemsDueCount",
-        dueCount: state.dueCount,
-        inProgressCount: saved.size,
+        dueCount: 0,
+        inProgressCount: inProgress(),
+      });
+    }
+    if (path === "/inbox") {
+      const items = [...saved.values()]
+        .filter((item) => item["status"] === "in_progress" && item["remindedAt"] !== null)
+        .map(({ id, remindedAt, text, messageCreatedAt, ...message }) => ({
+          ...message,
+          _tag: "InboxSavedReminder",
+          itemKey: `saved_reminder:${String(message["messageId"])}`,
+          activityAt: remindedAt,
+          isUnread: true,
+          savedItemId: id,
+          excerpt: text,
+          excerptCut: false,
+          createdAt: messageCreatedAt,
+        }));
+      return json(200, {
+        _tag: "InboxPage",
+        items,
+        hasMore: false,
+        nextBefore: null,
+        unreadCount: items.length,
       });
     }
     if (path === "/saved" && request.method === "GET") {
@@ -132,10 +158,10 @@ const markServer = (server: ChatServer) => {
         _tag: "SavedItemsList",
         items: page,
         counts: {
-          inProgress: [...saved.values()].filter((item) => item["status"] === "in_progress").length,
+          inProgress: inProgress(),
           archived: [...saved.values()].filter((item) => item["status"] === "archived").length,
           completed: [...saved.values()].filter((item) => item["status"] === "completed").length,
-          due: state.dueCount,
+          due: 0,
         },
         nextCursor: cursor + limit < all.length ? String(cursor + limit) : null,
       });
@@ -151,14 +177,20 @@ const markServer = (server: ChatServer) => {
         saved.delete(id);
         return json(200, {
           _tag: "SavedItemsDueCount",
-          dueCount: state.dueCount,
-          inProgressCount: 0,
+          dueCount: 0,
+          inProgressCount: inProgress(),
         });
       }
       const body: unknown = JSON.parse(request.body ?? "{}");
       const changes = typeof body === "object" && body !== null ? body : {};
       change += 1;
-      const changed = { ...item, ...changes, updatedAt: new Date(change * 60_000).toISOString() };
+      const changed = {
+        ...item,
+        ...changes,
+        // A new reminder, or none, has not fired.
+        ...("remindAt" in changes ? { remindedAt: null } : {}),
+        updatedAt: new Date(change * 60_000).toISOString(),
+      };
       saved.set(id, changed);
       return json(200, changed);
     }
@@ -179,6 +211,9 @@ const markServer = (server: ChatServer) => {
     refuse: (prefix: string, response: Response) => {
       refusing.set(prefix, response);
     },
+    allow: (prefix: string) => {
+      refusing.delete(prefix);
+    },
   };
 };
 
@@ -188,8 +223,33 @@ const marksSetup = async () => {
     server.add(general);
   }
   const marks = markServer(server);
-  const setup = await chatSetup({ server, routes: marks.answer });
-  return { ...setup, marks };
+  const late = new Map<string, Array<() => void>>();
+  const setup = await chatSetup({
+    server,
+    routes: (request) => {
+      const response = marks.answer(request);
+      const { pathname } = new URL(request.url);
+      const waiting = late.get(`${request.method} ${pathname}`);
+      return response === undefined || waiting === undefined
+        ? response
+        : new Promise((resolve) => waiting.push(() => resolve(response)));
+    },
+  });
+  return {
+    ...setup,
+    marks,
+    /** Answers `route` from now on only once the function answered is called, with what was true when asked. */
+    answerLate: (route: string) => {
+      const waiting: Array<() => void> = [];
+      late.set(route, waiting);
+      return () => {
+        late.delete(route);
+        for (const answer of waiting) {
+          answer();
+        }
+      };
+    },
+  };
 };
 
 const itemOf = (body: unknown): SavedItem => {
@@ -326,37 +386,258 @@ describe("the Pinned sheet", () => {
   });
 });
 
-describe("Later and saved marks", () => {
-  it("reads the due count on binding and follows SavedItemsChanged, the list only while open", async () => {
+describe("Saved messages", () => {
+  it("reads the number on binding and after every change, the list only while it shows", async () => {
     const setup = await marksSetup();
-    setup.marks.state.dueCount = 2;
+    setup.marks.addSaved(1);
+    setup.marks.addSaved(2);
+    setup.marks.addSaved(3, { status: "completed" });
     const saved = createSavedItemsController(setup.services);
     saved.start();
     setup.hub.bind(adaInAcme);
     await settle();
-    expect(saved.getSnapshot()).toMatchObject({ dueCount: 2, status: "idle" });
+    expect(saved.getSnapshot()).toMatchObject({ inProgressCount: 2, status: "idle" });
     expect(setup.asked(`GET ${workspacePath}/saved?`)).toHaveLength(0);
 
-    setup.hub.emit({ _tag: "SavedItemsChanged", dueCount: 3, remindedItemId: null });
+    // Saved on another device.
+    setup.marks.addSaved(4, { remindAt: localTime(8), isDue: true });
+    setup.hub.emit({ _tag: "SavedItemsChanged", dueCount: 1, remindedItemId: null });
     await settle();
-    expect(saved.getSnapshot().dueCount).toBe(3);
+    expect(saved.getSnapshot().inProgressCount).toBe(3);
     expect(setup.asked(`GET ${workspacePath}/saved?`)).toHaveLength(0);
 
-    setup.marks.addSaved(1, { remindAt: localTime(8), isDue: true });
     const close = saved.open();
     await settle();
     expect(setup.asked(`GET ${workspacePath}/saved?limit=50`)).toHaveLength(1);
     expect(saved.getSnapshot()).toMatchObject({ status: "ready", hasMore: false });
-    expect(saved.getSnapshot().items).toHaveLength(1);
+    expect(saved.getSnapshot().items).toHaveLength(3);
 
-    // A reminder that fired reads the list again.
-    setup.marks.addSaved(2);
-    setup.marks.state.dueCount = 1;
+    // Any change reads the list again, and the number with it.
+    setup.marks.addSaved(5);
     setup.hub.emit({ _tag: "SavedItemsChanged", dueCount: 1, remindedItemId: uuidOf(1, 5) });
     await settle();
-    expect(saved.getSnapshot()).toMatchObject({ dueCount: 1 });
-    expect(saved.getSnapshot().items).toHaveLength(2);
+    expect(saved.getSnapshot()).toMatchObject({ inProgressCount: 4, counts: { inProgress: 4 } });
+    expect(saved.getSnapshot().items).toHaveLength(4);
     close();
+  });
+
+  it("counts one completed from the Inbox with no list open", async () => {
+    const setup = await marksSetup();
+    const item = setup.marks.addSaved(1);
+    const saved = createSavedItemsController(setup.services);
+    saved.start();
+    setup.hub.bind(adaInAcme);
+    await settle();
+    expect(saved.getSnapshot().inProgressCount).toBe(1);
+    expect(await saved.updateItem(itemOf(item), { status: "completed" })).toMatchObject({
+      ok: true,
+    });
+    // The server tells the person's own connections, this phone's too.
+    setup.hub.emit({ _tag: "SavedItemsChanged", dueCount: 0, remindedItemId: null });
+    await settle();
+    expect(saved.getSnapshot().inProgressCount).toBe(0);
+  });
+
+  it("reads again when something saved may be out of reach, never for a new message or a reaction", async () => {
+    const setup = await marksSetup();
+    setup.marks.addSaved(1);
+    const saved = createSavedItemsController(setup.services);
+    saved.start();
+    setup.hub.bind(adaInAcme);
+    const close = saved.open();
+    await settle();
+    const counts = () => setup.asked(`GET ${workspacePath}/saved/due-count`).length;
+    const before = counts();
+    setup.hub.emit({ _tag: "ChannelMessage", channelId: general, sequence: 9 });
+    setup.hub.emit({
+      _tag: "MessagesChanged",
+      channelId: general,
+      change: 9,
+      reactionOnly: true,
+    });
+    await settle();
+    expect(counts()).toBe(before);
+
+    // Its message was deleted: the words go, and the number.
+    setup.marks.saved.clear();
+    setup.hub.emit({ _tag: "MessagesChanged", channelId: general, change: 10 });
+    await settle();
+    expect(saved.getSnapshot()).toMatchObject({ items: [], inProgressCount: 0 });
+    // With nothing saved, an edit asks nothing; a channel come back does.
+    const after = counts();
+    setup.hub.emit({ _tag: "MessagesChanged", channelId: general, change: 11 });
+    await settle();
+    expect(counts()).toBe(after);
+    setup.marks.addSaved(2);
+    setup.hub.emit({ _tag: "ChannelsChanged" });
+    await settle();
+    expect(saved.getSnapshot().items).toHaveLength(1);
+    expect(saved.getSnapshot().inProgressCount).toBe(1);
+    close();
+  });
+
+  it("keeps the newest number when an older answer comes last, in memory and in the cache", async () => {
+    const setup = await marksSetup();
+    setup.marks.addSaved(1);
+    setup.marks.addSaved(2);
+    const saved = createSavedItemsController(setup.services);
+    saved.start();
+    setup.hub.bind(adaInAcme);
+    await settle();
+    const answerList = setup.answerLate(`GET ${workspacePath}/saved`);
+    saved.open();
+    await settle();
+    // Saved on another device after the list was read, before its answer came.
+    setup.marks.addSaved(3);
+    setup.hub.emit({ _tag: "SavedItemsChanged", dueCount: 0, remindedItemId: null });
+    await settle();
+    expect(saved.getSnapshot().inProgressCount).toBe(3);
+    setup.marks.refuse(`GET ${workspacePath}/saved`, json(503, {}));
+    answerList();
+    await settle();
+    expect(saved.getSnapshot()).toMatchObject({ inProgressCount: 3, counts: { inProgress: 3 } });
+    saved.stop();
+
+    const next = createSavedItemsController(setup.services);
+    next.start();
+    setup.hub.bind(null);
+    setup.hub.bind(adaInAcme);
+    await settle();
+    expect(next.getSnapshot().inProgressCount).toBe(3);
+  });
+
+  it("moves the number with what the server took, even if nothing can be read again", async () => {
+    const setup = await marksSetup();
+    const last = setup.marks.addSaved(1);
+    const gone = setup.marks.addSaved(2);
+    const saved = createSavedItemsController(setup.services);
+    saved.start();
+    setup.hub.bind(adaInAcme);
+    await settle();
+    setup.marks.refuse(`GET ${workspacePath}/saved`, json(503, {}));
+    setup.marks.saved.delete(gone.id);
+    expect(await saved.updateItem(itemOf(gone), { status: "completed" })).toEqual({
+      ok: false,
+      problem: savedItemNotFoundRefusal,
+    });
+    expect(saved.getSnapshot().inProgressCount).toBe(1);
+    // A snooze leaves it in progress.
+    await saved.updateItem(itemOf(last), { remindAt: "2026-12-10T09:00:00Z" });
+    expect(saved.getSnapshot().inProgressCount).toBe(1);
+    await saved.updateItem(itemOf(last), { status: "completed" });
+    await settle();
+    expect(saved.getSnapshot().inProgressCount).toBe(0);
+  });
+
+  it("never counts a change twice when a read that holds it answers first", async () => {
+    const setup = await marksSetup();
+    const first = setup.marks.addSaved(1);
+    setup.marks.addSaved(2);
+    setup.marks.addSaved(3);
+    const saved = createSavedItemsController(setup.services);
+    saved.start();
+    setup.hub.bind(adaInAcme);
+    await settle();
+    const answerChange = setup.answerLate(`PATCH ${workspacePath}/saved/${first.id}`);
+    const changing = saved.updateItem(itemOf(first), { status: "completed" });
+    await settle();
+    // The room tells of it before the change's own answer comes.
+    setup.hub.emit({ _tag: "SavedItemsChanged", dueCount: 0, remindedItemId: null });
+    await settle();
+    expect(saved.getSnapshot().inProgressCount).toBe(2);
+    answerChange();
+    expect(await changing).toMatchObject({ ok: true });
+    await settle();
+    expect(saved.getSnapshot().inProgressCount).toBe(2);
+  });
+
+  it("orders a removal's number by when it was asked, in memory and in the cache", async () => {
+    for (const remove of ["removeItem", "unsaveMessage"] as const) {
+      const setup = await marksSetup();
+      const [message] = setup.server.listOf(general);
+      if (message === undefined) {
+        throw new Error("No message.");
+      }
+      const item = itemOf(setup.marks.addSaved(1, { messageId: message.id }));
+      setup.marks.addSaved(2);
+      const saved = createSavedItemsController(setup.services);
+      saved.start();
+      setup.hub.bind(adaInAcme);
+      await settle();
+      const answerRemoval = setup.answerLate(
+        remove === "removeItem"
+          ? `DELETE ${workspacePath}/saved/${item.id}`
+          : `DELETE ${generalPath}/messages/${message.id}/save`,
+      );
+      const removing =
+        remove === "removeItem"
+          ? saved.removeItem(item)
+          : saved.unsaveMessage({ channelId: general, messageId: message.id, wasSaved: true });
+      await settle();
+      // Two more were saved on another device after the removal, and read before its answer came.
+      setup.marks.addSaved(3);
+      setup.marks.addSaved(4);
+      setup.hub.emit({ _tag: "SavedItemsChanged", dueCount: 0, remindedItemId: null });
+      await settle();
+      expect(saved.getSnapshot().inProgressCount).toBe(3);
+      setup.marks.refuse(`GET ${workspacePath}/saved`, json(503, {}));
+      answerRemoval();
+      expect(await removing).toMatchObject({ ok: true });
+      await settle();
+      expect(saved.getSnapshot().inProgressCount).toBe(3);
+      expect(await setup.cache.getMeta(ada.id, metaKeys.savedInProgress(acmeWorkspace.id))).toBe(
+        "3",
+      );
+    }
+  });
+
+  it("reads the number again when one asked during a removal may have missed it", async () => {
+    const setup = await marksSetup();
+    const item = itemOf(setup.marks.addSaved(1));
+    setup.marks.addSaved(2);
+    const saved = createSavedItemsController(setup.services);
+    saved.start();
+    setup.hub.bind(adaInAcme);
+    await settle();
+    const answerRemoval = setup.answerLate(`DELETE ${workspacePath}/saved/${item.id}`);
+    const removing = saved.removeItem(item);
+    await settle();
+    // Counted before the server took the removal.
+    setup.marks.saved.set(item.id, { ...item });
+    await saved.refresh();
+    expect(saved.getSnapshot().inProgressCount).toBe(2);
+    setup.marks.saved.delete(item.id);
+    answerRemoval();
+    await removing;
+    await settle();
+    expect(saved.getSnapshot().inProgressCount).toBe(1);
+  });
+
+  it("shows the last number offline from a new start, each workspace its own, until the server says", async () => {
+    const setup = await marksSetup();
+    setup.marks.addSaved(1);
+    setup.marks.addSaved(2);
+    const before = createSavedItemsController(setup.services);
+    before.start();
+    setup.hub.bind(adaInAcme);
+    await settle();
+    before.stop();
+
+    setup.marks.refuse(`GET ${workspacePath}/saved/due-count`, json(503, {}));
+    const saved = createSavedItemsController(setup.services);
+    saved.start();
+    setup.hub.bind({ ...adaInAcme, workspaceId: designWorkspace.id });
+    await settle();
+    expect(saved.getSnapshot().inProgressCount).toBe(0);
+    setup.hub.bind(adaInAcme);
+    await settle();
+    expect(saved.getSnapshot()).toMatchObject({ inProgressCount: 2, problem: null });
+
+    // The server's word wins over the kept one, 0 too.
+    setup.marks.saved.clear();
+    setup.marks.allow(`GET ${workspacePath}/saved/due-count`);
+    await saved.refresh();
+    expect(saved.getSnapshot().inProgressCount).toBe(0);
   });
 
   it("asks each tab and the Reminders filter, and pages with the server's cursor", async () => {
@@ -444,7 +725,7 @@ describe("Later and saved marks", () => {
     thread.stop();
   });
 
-  it("removes an item from Later with its channel closed: the cached message is unsaved", async () => {
+  it("removes an item from the list with its channel closed: the cached message is unsaved", async () => {
     const setup = await marksSetup();
     const [first] = setup.server.listOf(general);
     if (first === undefined) {
@@ -458,14 +739,13 @@ describe("Later and saved marks", () => {
     channel.stop();
     await setup.cache.setMessageSaved(ada.id, first.id, true);
     setup.marks.addSaved(1, { messageId: first.id });
-    setup.marks.state.dueCount = 0;
     const saved = createSavedItemsController(setup.services);
     saved.start();
     saved.open();
     await settle();
     const item = saved.getSnapshot().items[0];
     if (item === undefined) {
-      throw new Error("Later is empty.");
+      throw new Error("The list is empty.");
     }
     expect(await saved.removeItem(item)).toEqual({ ok: true, value: undefined });
     await settle();
@@ -484,7 +764,7 @@ describe("Later and saved marks", () => {
     await settle();
     const [dueItem, other] = saved.getSnapshot().items;
     if (dueItem === undefined || other === undefined) {
-      throw new Error("Later is missing items.");
+      throw new Error("The list is missing items.");
     }
     await saved.updateItem(dueItem, { remindAt: "2026-12-09T15:00:00Z" });
     expect(saved.getSnapshot().items[0]?.remindAt).toBe("2026-12-09T15:00:00Z");
@@ -511,17 +791,20 @@ describe("Later and saved marks", () => {
 
   it("starts over in another workspace, never showing the last one's items", async () => {
     const setup = await marksSetup();
-    setup.marks.state.dueCount = 4;
     setup.marks.addSaved(1);
     const saved = createSavedItemsController(setup.services);
     saved.start();
     setup.hub.bind(adaInAcme);
     saved.open();
     await settle();
-    expect(saved.getSnapshot()).toMatchObject({ dueCount: 4 });
+    expect(saved.getSnapshot()).toMatchObject({ inProgressCount: 1 });
     expect(saved.getSnapshot().items).toHaveLength(1);
     setup.hub.bind({ ...adaInAcme, workspaceId: designWorkspace.id });
-    expect(saved.getSnapshot()).toMatchObject({ dueCount: 0, items: [], counts: null });
+    expect(saved.getSnapshot()).toMatchObject({
+      inProgressCount: 0,
+      items: [],
+      counts: null,
+    });
     await settle();
     expect(saved.getSnapshot().items).toEqual([]);
   });
@@ -582,5 +865,109 @@ describe("Later and saved marks", () => {
     pins.unpinned("m-1", 5);
     expect(pins.getSnapshot().totalCount).toBe(0);
     channel.stop();
+  });
+});
+
+/** The Inbox and Saved as the session makes them, with message 1's reminder fired, unread, and no live connection. */
+const inboxAndSaved = async () => {
+  const setup = await marksSetup();
+  const [message] = setup.server.listOf(general);
+  if (message === undefined) {
+    throw new Error("No message.");
+  }
+  const due = itemOf(
+    setup.marks.addSaved(1, {
+      messageId: message.id,
+      remindAt: localTime(8),
+      remindedAt: localTime(8),
+      isDue: true,
+    }),
+  );
+  const inbox = createInboxController(setup.services);
+  const saved = createSavedItemsController({
+    ...setup.services,
+    reminderSettled: inbox.reminderSettled,
+  });
+  inbox.start();
+  saved.start();
+  setup.hub.bind(adaInAcme);
+  setup.hub.setStatus("reconnecting");
+  await settle();
+  expect(inbox.getSnapshot()).toMatchObject({ unreadCount: 1, items: [{ savedItemId: due.id }] });
+  return { ...setup, inbox, saved, due };
+};
+type InboxAndSaved = Awaited<ReturnType<typeof inboxAndSaved>>;
+
+const targetOf = ({ due }: InboxAndSaved) => ({
+  channelId: general,
+  messageId: due.messageId,
+  wasSaved: true,
+});
+
+const settlingChanges: ReadonlyArray<
+  readonly [string, (context: InboxAndSaved) => Promise<{ readonly ok: boolean }>]
+> = [
+  ["completed", ({ saved, due }) => saved.updateItem(due, { status: "completed" })],
+  ["archived", ({ saved, due }) => saved.updateItem(due, { status: "archived" })],
+  ["snoozed", ({ saved, due }) => saved.updateItem(due, { remindAt: localTime(20) })],
+  ["cleared of its reminder", ({ saved, due }) => saved.updateItem(due, { remindAt: null })],
+  ["removed", ({ saved, due }) => saved.removeItem(due)],
+  ["unsaved at its message", (context) => context.saved.unsaveMessage(targetOf(context))],
+  [
+    "saved again with a new reminder",
+    (context) => context.saved.saveMessage(targetOf(context), localTime(20)),
+  ],
+];
+
+describe("Saved messages and the Inbox", () => {
+  it.each(settlingChanges)(
+    "lets a due one %s go from the Inbox with no live connection",
+    async (_, act) => {
+      // With the Inbox read again, and with it out of reach.
+      for (const inboxAnswers of [true, false]) {
+        const context = await inboxAndSaved();
+        if (!inboxAnswers) {
+          context.marks.refuse(`GET ${workspacePath}/inbox`, json(503, {}));
+        }
+        expect(await act(context)).toMatchObject({ ok: true });
+        expect(context.inbox.getSnapshot()).toMatchObject({ items: [], unreadCount: 0 });
+        await settle();
+        expect(context.inbox.getSnapshot()).toMatchObject({ items: [], unreadCount: 0 });
+      }
+    },
+  );
+
+  it("lets one the server no longer has go, and keeps one whose change was refused", async () => {
+    const context = await inboxAndSaved();
+    const { marks, inbox, saved, due } = context;
+    marks.refuse(`PATCH ${workspacePath}/saved`, json(503, {}));
+    expect(await saved.updateItem(due, { status: "completed" })).toMatchObject({ ok: false });
+    await settle();
+    expect(inbox.getSnapshot()).toMatchObject({ unreadCount: 1, items: [{ savedItemId: due.id }] });
+    marks.allow(`PATCH ${workspacePath}/saved`);
+    marks.saved.delete(due.id);
+    marks.refuse(`GET ${workspacePath}/inbox`, json(503, {}));
+    expect(await saved.updateItem(due, { status: "completed" })).toMatchObject({ ok: false });
+    expect(inbox.getSnapshot()).toMatchObject({ items: [], unreadCount: 0 });
+  });
+
+  it("brings one reopened back, still due, with no live connection", async () => {
+    const { inbox, saved, due } = await inboxAndSaved();
+    await saved.updateItem(due, { status: "completed" });
+    await settle();
+    expect(inbox.getSnapshot().items).toEqual([]);
+    await saved.updateItem(due, { status: "in_progress" });
+    await settle();
+    expect(inbox.getSnapshot()).toMatchObject({ unreadCount: 1, items: [{ savedItemId: due.id }] });
+  });
+
+  it("shows one completed in the Inbox as completed in Saved too", async () => {
+    const { inbox, saved, due } = await inboxAndSaved();
+    saved.open();
+    await settle();
+    expect(saved.getSnapshot()).toMatchObject({ inProgressCount: 1, items: [{ id: due.id }] });
+    await saved.updateItem({ id: due.id, messageId: due.messageId }, { status: "completed" });
+    expect(saved.getSnapshot()).toMatchObject({ inProgressCount: 0, items: [] });
+    expect(inbox.getSnapshot()).toMatchObject({ items: [], unreadCount: 0 });
   });
 });

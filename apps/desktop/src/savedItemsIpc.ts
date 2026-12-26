@@ -2,7 +2,7 @@ import type { SavedItemsViewEncoded } from "@zeke/shared";
 import type { SavedItemStatus } from "@zeke/shared/savedItemRules";
 
 /**
- * The IPC of "Save for later" ("Later" in the rail), apart from `ipc.ts`
+ * The IPC of saved messages (Saved, in Home), apart from `ipc.ts`
  * (which spreads these names into `IpcChannel` and whose `ZekeApi`
  * extends {@link SavedItemsZekeApi}), so that file stays small.
  */
@@ -15,6 +15,7 @@ export const SavedItemsIpcChannel = {
   saveMessage: "saved:save-message",
   unsaveMessage: "saved:unsave-message",
   updateSavedItem: "saved:update",
+  findSavedItem: "saved:find",
   deleteSavedItem: "saved:delete",
   openSavedItem: "saved:open",
   /** Main to window: the selected workspace's saved items changed. */
@@ -31,6 +32,7 @@ export const savedItemsChannels = [
   SavedItemsIpcChannel.saveMessage,
   SavedItemsIpcChannel.unsaveMessage,
   SavedItemsIpcChannel.updateSavedItem,
+  SavedItemsIpcChannel.findSavedItem,
   SavedItemsIpcChannel.deleteSavedItem,
   SavedItemsIpcChannel.openSavedItem,
 ] as const;
@@ -47,6 +49,11 @@ export type SavedItemEncoded = NonNullable<SavedItemsViewEncoded["workspace"]>["
 export type SavedItemAnswer =
   { readonly ok: true } | { readonly ok: false; readonly message: string };
 
+/** What a change of one saved item answers: the item as the server has it now, or why not. */
+export type SavedItemUpdateAnswer =
+  | { readonly ok: true; readonly item: SavedItemEncoded }
+  | { readonly ok: false; readonly message: string };
+
 /** A change of one saved item: its status, its reminder (ISO 8601 in UTC; `null` clears it), or both. */
 export interface SavedItemUpdate {
   readonly status?: SavedItemStatus;
@@ -56,11 +63,13 @@ export interface SavedItemUpdate {
 /**
  * Where a saved item opens: its channel, its thread's parent (the message
  * itself for one of the main list, whose thread then shows beside), and
- * the reply to bring into view (`null` for the parent itself).
+ * the reply to bring into view (`null` for the parent itself). A doc's card
+ * can have no thread: its parent is `null`, and `messageId` is the card, in
+ * the channel's list.
  */
 export interface SavedItemTarget {
   readonly channelId: string;
-  readonly parentMessageId: string;
+  readonly parentMessageId: string | null;
   readonly messageId: string | null;
 }
 
@@ -89,7 +98,7 @@ export interface SavedItemsZekeApi {
   /** "Show more". */
   loadMoreSavedItems(accountId: string, workspaceId: string): Promise<SavedItemsViewEncoded>;
   /**
-   * Saves the message for later, with a reminder at `remindAt` (ISO 8601
+   * Saves the message, with a reminder at `remindAt` (ISO 8601
    * in UTC) or none; saving it again puts it back in progress.
    */
   saveMessage(
@@ -99,7 +108,7 @@ export interface SavedItemsZekeApi {
     messageId: string,
     remindAt?: string | null,
   ): Promise<SavedItemAnswer>;
-  /** Removes the message from Later. */
+  /** Removes the message from Saved. */
   unsaveMessage(
     accountId: string,
     workspaceId: string,
@@ -112,14 +121,20 @@ export interface SavedItemsZekeApi {
     workspaceId: string,
     savedItemId: string,
     update: SavedItemUpdate,
-  ): Promise<SavedItemAnswer>;
+  ): Promise<SavedItemUpdateAnswer>;
+  /** One saved item as it is now, on whichever tab; `null` when it cannot be found. */
+  findSavedItem(
+    accountId: string,
+    workspaceId: string,
+    savedItemId: string,
+  ): Promise<SavedItemEncoded | null>;
   /** Removes one saved item. */
   deleteSavedItem(
     accountId: string,
     workspaceId: string,
     savedItemId: string,
   ): Promise<SavedItemAnswer>;
-  /** Shows the item's channel and its thread beside the Later list. */
+  /** Shows the item's channel and its thread beside the list. */
   openSavedItem(accountId: string, workspaceId: string, target: SavedItemTarget): Promise<void>;
   /** Calls `listener` with every new view; returns a function that stops it. */
   onSavedItemsChanged(listener: (view: SavedItemsViewEncoded) => void): () => void;

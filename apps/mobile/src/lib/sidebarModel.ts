@@ -1,5 +1,6 @@
 import { clippedPreviewText } from "@zeke/shared/conversationPreviews";
 import { conversationCompanyOf, conversationTitleOf } from "@zeke/shared/conversationTitles";
+import { firstNameOf } from "@zeke/shared/docPlaces";
 import { type ChannelNotify, isMutedSetting } from "@zeke/shared/notifySettings";
 import { unreadCountWords } from "@zeke/shared/unreadCounts";
 import type { LivePresence } from "./liveNotices.ts";
@@ -39,6 +40,8 @@ export interface SidebarInput {
   readonly hiddenConversations?: ReadonlyArray<Conversation>;
   readonly readState: ReadonlyMap<string, ReadState>;
   readonly presence: ReadonlyMap<string, LivePresence>;
+  /** Whether anyone missing from `presence` is offline (`liveRoom.ts`), rather than not known. */
+  readonly othersOffline?: boolean;
   /** The person's own notification settings; a channel left out is `usual`. */
   readonly notify?: ReadonlyMap<string, ChannelNotify>;
 }
@@ -82,7 +85,7 @@ export interface SidebarRow {
   /** The clay dot; never on a muted row. */
   readonly unread: boolean;
   readonly mentionCount: number;
-  /** Synced with Slack: the quiet Slack mark. */
+  /** Synced with Slack: a mark in the chat's header; Home and DMs only say it to a screen reader. */
   readonly slack: boolean;
   /** Shared with another company through Slack Connect: the `EXT` badge. */
   readonly external: boolean;
@@ -98,7 +101,10 @@ export interface SidebarRow {
    * draw the first person and the rest as a count once there are three or more.
    */
   readonly groupMemberCount?: number;
-  /** A one-to-one's other person's presence, or `null` when unknown or not a one-to-one. */
+  /**
+   * A one-to-one's other person's presence, or the person's own on their
+   * notes; `null` when unknown, or for a group or a channel.
+   */
   readonly presence: LivePresence | null;
   /** A conversation's last entry as one line, or `null`. */
   readonly preview: string | null;
@@ -202,9 +208,22 @@ export const channelRow = (channel: Channel, input: SidebarInput): SidebarRow =>
   };
 };
 
+/**
+ * What is sure of someone's presence, or `null`. "Offline" is said of
+ * everyone who is or of nobody: whether a guest heard of someone going
+ * offline would depend on when they connected.
+ */
+const presenceIn = (
+  input: Pick<SidebarInput, "presence" | "othersOffline">,
+  userId: string,
+): LivePresence | null => {
+  const known = input.presence.get(userId) ?? "offline";
+  return known === "offline" && input.othersOffline !== true ? null : known;
+};
+
 export const conversationRow = (
   conversation: Conversation,
-  input: Pick<SidebarInput, "viewerId" | "readState" | "presence" | "notify">,
+  input: Pick<SidebarInput, "viewerId" | "readState" | "presence" | "othersOffline" | "notify">,
 ): SidebarRow => {
   const state = input.readState.get(conversation.id) ?? emptyReadState;
   const kind = conversationKind(conversation, input.viewerId);
@@ -216,6 +235,7 @@ export const conversationRow = (
   ];
   const [onlyOther] = others;
   const self = conversation.people.find(({ userId }) => userId === input.viewerId);
+  const facing = kind === "notes" ? self : slackPeople.length === 0 ? onlyOther : undefined;
   return {
     id: conversation.id,
     kind,
@@ -231,10 +251,7 @@ export const conversationRow = (
         ? [{ id: self.userId, name: self.name }]
         : people.slice(0, 2),
     ...(kind === "group" ? { groupMemberCount: people.length } : {}),
-    presence:
-      kind === "dm" && onlyOther !== undefined && slackPeople.length === 0
-        ? (input.presence.get(onlyOther.userId) ?? null)
-        : null,
+    presence: kind !== "group" && facing !== undefined ? presenceIn(input, facing.userId) : null,
     preview: previewLine(conversation.lastEntryPreview, kind),
     activityAt: latest(timeOf(conversation.lastEntryAt), state.activityAt),
   };
@@ -382,7 +399,7 @@ export const homeSections = (
  * included, newest first.
  */
 export const dmRows = (
-  input: Pick<SidebarInput, "viewerId" | "readState" | "presence" | "notify">,
+  input: Pick<SidebarInput, "viewerId" | "readState" | "presence" | "othersOffline" | "notify">,
   conversations: ReadonlyArray<Conversation>,
 ): ReadonlyArray<SidebarRow> =>
   uniqueById(conversations.map((conversation) => conversationRow(conversation, input))).sort(
@@ -481,13 +498,34 @@ export const relativeTimeLabel = (at: number, now: number): string => {
   return `${monthNames[date.getMonth()] ?? ""} ${date.getDate()}`;
 };
 
-/** Spoken label for a sidebar row, including presence, unread state, and Slack/EXT badges. */
+/**
+ * A row's name as Home and DMs draw it. The person's own notes are their
+ * first name with a quiet "You" after it, or "You" alone for an account
+ * with no name; everyone else keeps their whole title, so someone who
+ * shares that first name still reads apart.
+ */
+export const rowNameOf = (
+  row: Pick<SidebarRow, "kind" | "title" | "avatarPeople">,
+): { readonly name: string; readonly isYou: boolean } => {
+  if (row.kind !== "notes") {
+    return { name: row.title, isYou: false };
+  }
+  const first = firstNameOf(row.avatarPeople[0]?.name ?? "").trim();
+  return first === "" ? { name: "You", isYou: false } : { name: first, isYou: true };
+};
+
+/**
+ * Spoken label for a sidebar row. It says what the row leaves undrawn too:
+ * the whole name, away and offline (only online has a dot), and Slack; and
+ * that a channel is private, since its lock is only drawn.
+ */
 export const rowAccessibilityLabel = (row: SidebarRow): string => {
   const parts: Array<string> = [row.kind === "channel" ? `${row.title} channel` : row.title];
-  if (row.presence === "online") {
-    parts.push("online");
-  } else if (row.presence === "away") {
-    parts.push("away");
+  if (row.kind === "channel" && row.isPrivate) {
+    parts.push("private");
+  }
+  if (row.presence !== null) {
+    parts.push(row.presence);
   }
   if (row.mentionCount > 0) {
     parts.push(unreadCountWords(row.mentionCount, "mention", "mentions"));

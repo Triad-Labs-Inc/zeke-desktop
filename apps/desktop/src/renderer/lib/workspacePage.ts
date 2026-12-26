@@ -3,7 +3,7 @@ import type { Location, Place } from "./navigationHistory.ts";
 /**
  * What the main area shows: the selected channel's page (Home, and DMs
  * with a conversation picked), a quiet line in DMs until a conversation
- * is picked, the Members page, the Invite page, the Inbox, Docs (the open
+ * is picked, the Invite page, the Inbox, Docs (the open
  * doc, which `useDocs` keeps, not the history), Home's Threads view (the
  * followed threads beside a thread opened on its own), or Browse
  * channels, the workspace's channel directory. Which channel is selected
@@ -13,10 +13,10 @@ import type { Location, Place } from "./navigationHistory.ts";
 export type WorkspacePage =
   | "channel"
   | "pick-conversation"
-  | "members"
   | "invite"
   | "inbox"
-  | "later"
+  | "drafts"
+  | "saved"
   | "docs"
   | "studio"
   | "threads"
@@ -25,10 +25,10 @@ export type WorkspacePage =
 
 /** The places that are a page of their own. */
 const pagePlaces: ReadonlySet<Place> = new Set<Place>([
-  "members",
   "browse-channels",
   "inbox",
-  "later",
+  "drafts",
+  "saved",
   "docs",
   "studio",
 ]);
@@ -36,9 +36,9 @@ const pagePlaces: ReadonlySet<Place> = new Set<Place>([
 const isPagePlace = (place: Place): place is Place & WorkspacePage => pagePlaces.has(place);
 
 /**
- * The page for a place: the search results over anything; Members in place
- * of Invite for someone who may not invite (demoted, then Back), the one
- * place that rule is applied; the Threads view in Home; a quiet line in DMs
+ * The page for a place: the search results over anything; the channel in
+ * place of Invite for someone who may not invite (demoted, then Back), the
+ * one place that rule is applied; the Threads view in Home; a quiet line in DMs
  * until a conversation is picked; else the place's own page or its
  * channel's.
  */
@@ -55,7 +55,7 @@ export function pageFor(
     return "search";
   }
   if (place === "invite") {
-    return canInvite ? "invite" : "members";
+    return canInvite ? "invite" : "channel";
   }
   if (isPagePlace(place)) {
     return place;

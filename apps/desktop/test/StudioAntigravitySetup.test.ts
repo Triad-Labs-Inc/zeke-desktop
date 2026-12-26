@@ -5,14 +5,15 @@ import {
   type RunnerProviderCapability,
 } from "@zeke/shared";
 import { Effect, Fiber } from "effect";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, assert, describe, it } from "vitest";
+import { afterEach, assert, describe, it, vi } from "vitest";
 import {
   installAntigravityCli,
   signInToAntigravity,
 } from "../src/runner/adapters/antigravitySetup.ts";
+import { antigravityColdStartGraceMillis } from "../src/runner/adapters/antigravityProtocol.ts";
 import type { CliExecResult } from "../src/runner/adapters/cliDiscovery.ts";
 import { createProbeTracker } from "../src/runner/adapters/modelDiscovery.ts";
 import { antigravityInstallCommand } from "../src/studio/providerSetup.ts";
@@ -21,6 +22,8 @@ import { agyExecOk, writeExecutableNodeScript } from "./studioAntigravityTestHel
 import {
   makeDirectRuntimeHarness,
   makeScriptedRunnerFactory,
+  passTimeOnce,
+  timersToPass,
   waitFor,
   waitForEffect,
   withReadySupervisor,
@@ -192,6 +195,35 @@ describe("Antigravity guided setup", () => {
     assert.include(timeout.message ?? "", "timed out");
     assert.strictEqual(cancel.outcome, "cancelled");
     assert.include(unsupported.message ?? "", "agy login");
+  });
+});
+
+describe("a Google sign-in nobody finishes", () => {
+  it("says it timed out because its time is over, whatever the clock says", async () => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    vi.useFakeTimers(timersToPass);
+    try {
+      const asked = path.join(makeDir(), "asked");
+      const agy = fakeAgy(`require("node:fs").writeFileSync(${JSON.stringify(asked)}, "");`);
+      const pending = signIn(agy, { timeout: 300_000 });
+      await passTimeOnce(() => existsSync(asked), 300_000);
+      assert.strictEqual((await pending).message, "Google sign-in timed out. Try again.");
+
+      // One that never says a word gets less time than a person in the browser.
+      const greeted = path.join(makeDir(), "greeted");
+      const mute = writeExecutableNodeScript(
+        makeDir(),
+        "agy",
+        `process.stdin.on("data", () => require("node:fs").writeFileSync(${JSON.stringify(greeted)}, ""));`,
+      );
+      const unanswered = signIn(mute, { timeout: 300_000 });
+      await passTimeOnce(() => existsSync(greeted), antigravityColdStartGraceMillis);
+      assert.strictEqual((await unanswered).message, "Google sign-in timed out. Try again.");
+    } finally {
+      vi.useRealTimers();
+      clock.mockRestore();
+    }
   });
 });
 

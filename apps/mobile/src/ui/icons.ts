@@ -6,7 +6,6 @@
 import type HouseIcon from "lucide-react-native/icons/house";
 
 export { default as AlarmClock } from "lucide-react-native/icons/alarm-clock";
-export { default as Archive } from "lucide-react-native/icons/archive";
 export { default as ArrowRight } from "lucide-react-native/icons/arrow-right";
 export { default as ArrowUp } from "lucide-react-native/icons/arrow-up";
 export { default as Bell } from "lucide-react-native/icons/bell";
@@ -29,6 +28,7 @@ export { default as Compass } from "lucide-react-native/icons/compass";
 export { default as Copy } from "lucide-react-native/icons/copy";
 export { default as Ellipsis } from "lucide-react-native/icons/ellipsis";
 export { default as Eye } from "lucide-react-native/icons/eye";
+export { default as FilePen } from "lucide-react-native/icons/file-pen";
 export { default as FilePlus } from "lucide-react-native/icons/file-plus";
 export { default as FileText } from "lucide-react-native/icons/file-text";
 export { default as Folder } from "lucide-react-native/icons/folder";
@@ -42,7 +42,6 @@ export { default as ImagePlus } from "lucide-react-native/icons/image-plus";
 export { default as Inbox } from "lucide-react-native/icons/inbox";
 export { default as Info } from "lucide-react-native/icons/info";
 export { default as Italic } from "lucide-react-native/icons/italic";
-export { default as Layers } from "lucide-react-native/icons/layers";
 export { default as Link } from "lucide-react-native/icons/link";
 export { default as List } from "lucide-react-native/icons/list";
 export { default as ListChecks } from "lucide-react-native/icons/list-checks";
@@ -64,6 +63,7 @@ export { default as Presentation } from "lucide-react-native/icons/presentation"
 export { default as Replace } from "lucide-react-native/icons/replace";
 export { default as RotateCcw } from "lucide-react-native/icons/rotate-ccw";
 export { default as Search } from "lucide-react-native/icons/search";
+export { default as Shapes } from "lucide-react-native/icons/shapes";
 export { default as Share } from "lucide-react-native/icons/share";
 export { default as SquarePen } from "lucide-react-native/icons/square-pen";
 export { default as Star } from "lucide-react-native/icons/star";

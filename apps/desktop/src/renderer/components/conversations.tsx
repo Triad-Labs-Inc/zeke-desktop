@@ -1,15 +1,17 @@
 import type { AddConversationPeopleOutcome, ConversationCandidatesView } from "@zeke/shared";
 import { conversationCompanyOf, conversationTitleOf } from "@zeke/shared/conversationTitles";
+import { firstNameOf } from "@zeke/shared/docPlaces";
 import { unreadCountLabel, unreadCountWords } from "@zeke/shared/unreadCounts";
 import { canHideConversation, conversationPeopleLimit } from "@zeke/shared/workspacePermissions";
 import { SquarePenIcon, UserPlusIcon, UsersRoundIcon, XIcon } from "lucide-react";
-import { type ReactNode, useId, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useId, useRef, useState } from "react";
 import {
   type ConversationEntry,
   conversationParticipants,
   isSyncedSlackDm,
   namesInWords,
 } from "../lib/conversations.ts";
+import { modalDialogIsOpen } from "../lib/modalDialog.ts";
 import {
   candidatesOf,
   type ChannelsController,
@@ -23,8 +25,8 @@ import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { useMounted } from "../lib/useMounted.ts";
 import { HeadingIconTrigger, MutedMark } from "./channels.tsx";
 import { Notice } from "./notice.tsx";
-import { InitialAvatar, PresenceDot } from "./person-avatar.tsx";
-import { SlackMark } from "./slack-mark.tsx";
+import { InitialAvatar, OnlineDot, PresenceDot, PresenceWords } from "./person-avatar.tsx";
+import { RowSlackMark } from "./sidebar-row.tsx";
 import { SlackTag } from "./slack-profile.tsx";
 import {
   AlertDialog,
@@ -79,10 +81,11 @@ export function messageableIds(candidates: Candidates): ReadonlySet<string> {
 }
 
 /**
- * A conversation's name in the sidebar: for the notes and a one-to-one,
- * the person's initial in a small circle and their name, with the other
- * person's presence dot; for a group, the others' names cut short, and how
- * many people are in it.
+ * A conversation in Home's sidebar (`HomeRow`): for a one-to-one, the
+ * person's initial in a small circle, with a dot on it while they are
+ * online, and their name; for the notes, the person's own first name and
+ * "You"; for a group, the others' names cut short, and how many people are
+ * in it. Screen readers hear the whole name, and away and offline too.
  */
 export function ConversationLabel({
   conversation,
@@ -91,7 +94,7 @@ export function ConversationLabel({
   unreadCount = 0,
   mentionCount = 0,
   muted = false,
-  hideTrailingOnHover = false,
+  isHideable = false,
 }: {
   conversation: ConversationEntry;
   viewerId: string;
@@ -102,20 +105,20 @@ export function ConversationLabel({
   mentionCount?: number;
   /**
    * Whether the person muted it ("Nothing (mute)"), treated as a muted
-   * channel is: grey, never semibold, the bell-off mark and ", muted" in
+   * channel is: never bright for it, the bell-off mark and ", muted" in
    * its accessible name, and a pill only for mentions of the person, not
    * for its unread messages (the Dock counts the same, `badgeCount`).
    */
   muted?: boolean;
-  /** Fade trailing badges on `group/row` hover/focus when an overlaid row action covers them. */
-  hideTrailingOnHover?: boolean;
+  /** Whether the row's × lies over what is at its right, which then fades under it. */
+  isHideable?: boolean;
 }) {
   const title = conversationTitleOf(conversation.conversation, viewerId);
   const company = conversationCompanyOf(conversation.conversation.slackPeople);
   const syncedWithSlack = isSyncedSlackDm(conversation);
   const trailingClass = cn(
     "ml-auto flex shrink-0 items-center gap-1.5 pl-1",
-    hideTrailingOnHover && "group-hover/row:opacity-0 group-focus-within/row:opacity-0",
+    isHideable && "group-hover/row:opacity-0 group-focus-within/row:opacity-0",
   );
   const {
     others,
@@ -125,8 +128,6 @@ export function ConversationLabel({
     otherSlack,
   } = conversationParticipants(conversation, viewerId);
   const unread = muted ? mentionCount > 0 : unreadCount > 0;
-  const bold = unread && !muted;
-  const nameClass = cn(bold && "font-semibold", muted && "text-muted-foreground");
   const fullTitle = company === null ? title : `${title} · ${company}`;
   const titleText = (
     <>
@@ -136,12 +137,6 @@ export function ConversationLabel({
       )}
     </>
   );
-  const slackBadge = syncedWithSlack ? (
-    <>
-      <span className="sr-only">, synced with Slack</span>
-      <SlackMark data-slack-mark="" className="size-[11px] shrink-0" />
-    </>
-  ) : null;
   const count =
     unread || muted ? (
       <>
@@ -160,6 +155,17 @@ export function ConversationLabel({
         ) : null}
       </>
     ) : null;
+  const trailing = (
+    <>
+      {syncedWithSlack ? <RowSlackMark /> : null}
+      {count !== null ? (
+        <span className={trailingClass}>{count}</span>
+      ) : syncedWithSlack && isHideable ? (
+        // The ×'s own room, so that it never covers the mark it shows with.
+        <span className="ml-auto w-5.5 shrink-0" />
+      ) : null}
+    </>
+  );
   if (otherCount > 1) {
     const named = [
       ...others.map((person) => ({ id: person.userId, name: person.name })),
@@ -179,7 +185,7 @@ export function ConversationLabel({
     return (
       <>
         <GroupAvatars first={named[0]} second={named[1]} />
-        <span title={fullTitle} className={cn("min-w-0 truncate", nameClass)}>
+        <span title={fullTitle} className="min-w-0 truncate">
           {more > 0 ? (
             <>
               <span aria-hidden="true">
@@ -200,35 +206,40 @@ export function ConversationLabel({
           </span>
         ) : null}
         <span className="sr-only">, {peopleCount(conversation.memberCount)}</span>
-        {count === null && slackBadge === null ? null : (
-          <span className={trailingClass}>
-            {slackBadge}
-            {count}
-          </span>
-        )}
+        {trailing}
       </>
     );
   }
+  const { isNotes, people } = conversation.conversation;
+  // The notes are the viewer's own, so they get the viewer's tint and dot.
+  const personId = isNotes ? viewerId : other?.userId;
+  const presence = personId === undefined ? undefined : presenceOf(personId);
+  const ownName = people.find((person) => person.userId === viewerId)?.name ?? "";
   return (
     <>
-      <InitialAvatar
-        // The notes are the viewer's own, so they get the viewer's tint.
-        userId={
-          conversation.conversation.isNotes ? viewerId : (other?.userId ?? otherSlack?.id ?? null)
-        }
-        name={other?.name ?? otherSlack?.name ?? title}
-        size="2xs"
-      />
-      <span title={fullTitle} className={cn("min-w-0 truncate", nameClass)}>
-        {titleText}
+      <span className="relative flex shrink-0">
+        <InitialAvatar
+          userId={personId ?? otherSlack?.id ?? null}
+          name={isNotes ? ownName || null : (other?.name ?? otherSlack?.name ?? title)}
+          size="2xs"
+        />
+        <OnlineDot presence={presence} />
       </span>
-      {other === undefined ? null : <PresenceDot presence={presenceOf(other.userId)} />}
-      {count === null && slackBadge === null ? null : (
-        <span className={trailingClass}>
-          {slackBadge}
-          {count}
+      {isNotes ? (
+        <>
+          <span aria-hidden="true" title={title} className="flex min-w-0 items-baseline gap-2">
+            <span className="truncate empty:hidden">{firstNameOf(ownName).trim()}</span>
+            <span className="text-xs font-normal text-muted-foreground">You</span>
+          </span>
+          <span className="sr-only">{title}</span>
+        </>
+      ) : (
+        <span title={fullTitle} className="min-w-0 truncate">
+          {titleText}
         </span>
       )}
+      {isNotes ? null : <PresenceWords presence={presence} />}
+      {trailing}
     </>
   );
 }
@@ -249,7 +260,7 @@ function GroupAvatars({
       <span className="absolute top-0 left-0">
         <InitialAvatar userId={first?.id ?? null} name={first?.name ?? null} size="stack" />
       </span>
-      <span className="absolute right-0 bottom-0 rounded-full ring-[1.5px] ring-sidebar">
+      <span className="absolute right-0 bottom-0 rounded-full ring-[1.5px] ring-(--row-bg)">
         <InitialAvatar userId={second?.id ?? null} name={second?.name ?? null} size="stack" />
       </span>
     </span>
@@ -588,7 +599,7 @@ export function NewMessageButton({
     setPending(false);
     if (started) {
       setOpen(false);
-      pages.show("channel");
+      pages.showChannel();
     }
   };
 
@@ -877,19 +888,17 @@ export function HideConversationButton({
  * conversation from the person's list at once, with no question (it comes
  * back with its next message, and nothing is deleted). Never for the
  * notes, which cannot be hidden. A button beside the row's own, never
- * inside it, so a press on the row still opens the conversation.
+ * inside it, so a press on the row still opens the conversation. It and its
+ * fade take the row's own colour (`--row-bg`, `HomeRow`).
  */
 export function HideConversationRowButton({
   entry,
   conversation,
   channels,
-  className,
 }: {
   entry: AccountWorkspace;
   conversation: ConversationEntry;
   channels: ChannelsController;
-  /** Row surface token (`--row-bg`) owned by the sidebar row so the overlay and fade match it. */
-  className?: string;
 }) {
   if (!canHideConversation({ isNotes: conversation.conversation.isNotes })) {
     return null;
@@ -916,7 +925,6 @@ export function HideConversationRowButton({
               "before:pointer-events-none before:absolute before:inset-y-0 before:right-full before:w-3 before:bg-linear-to-l before:from-(--row-bg) before:to-transparent",
               "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
               "[&_svg]:size-3.5",
-              className,
             )}
           />
         }
@@ -930,16 +938,20 @@ export function HideConversationRowButton({
 
 /**
  * Where the focus goes when the × hides its row, which goes with it: the
- * next row, else the one before, else the first button of the list (the
- * sidebar's Members), so the keyboard stays in the list rather than on the
- * page's body.
+ * next row, else the one before, else another section's first button, since
+ * its own section may go too, else the sidebar: never the page's body.
  */
 function rowAfterHiding(button: HTMLElement): HTMLElement | null {
   const row = button.closest("li");
   const neighbor = row?.nextElementSibling ?? row?.previousElementSibling;
+  const section = row?.closest("section");
+  const elsewhere = [...(row?.closest("nav")?.querySelectorAll<HTMLElement>("button") ?? [])].find(
+    (each) => section?.contains(each) !== true,
+  );
   return (
     neighbor?.querySelector<HTMLElement>("button") ??
-    row?.closest("nav")?.querySelector<HTMLElement>("button") ??
+    elsewhere ??
+    row?.closest<HTMLElement>("aside") ??
     null
   );
 }
@@ -954,11 +966,14 @@ export function MessagePersonButton({
   person,
   channels,
   pages,
+  listShown,
 }: {
   entry: AccountWorkspace;
   person: { readonly userId: string; readonly name: string };
   channels: ChannelsController;
   pages: WorkspacePageController;
+  /** Whether the list of people is still on screen; a search may hide the button alone. */
+  listShown: RefObject<boolean>;
 }) {
   return (
     <Button
@@ -969,8 +984,9 @@ export function MessagePersonButton({
         const opened = await channels.act(() =>
           window.zeke.startConversation(entry.accountId, entry.workspace.id, [person.userId]),
         );
-        if (opened) {
-          pages.show("channel");
+        // Whoever left the list meanwhile, or opened a dialog over it, stays where they went.
+        if (opened && listShown.current && !modalDialogIsOpen()) {
+          pages.showChannel();
         }
       }}
     >

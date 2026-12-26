@@ -105,6 +105,7 @@ const newReport = (): SettleReport => ({
   passing: undefined,
   movedToDeletion: false,
   rowsRemoved: false,
+  queueOnFile: false,
 });
 
 const withCache = <A>(folderPath: string, use: (cache: Cache["Service"]) => Effect.Effect<A>) =>

@@ -66,7 +66,7 @@ export function useMessagePerson(
   const cancelledChannelIds = useRef(new Set<string>());
   const latestNav = useRef({
     location: pages.location,
-    show: pages.show,
+    showChannel: pages.showChannel,
     shown,
     onDone,
   });
@@ -93,7 +93,7 @@ export function useMessagePerson(
     }
     latestNav.current = {
       location: pages.location,
-      show: pages.show,
+      showChannel: pages.showChannel,
       shown,
       onDone,
     };
@@ -177,7 +177,7 @@ export function useMessagePerson(
             }
             latestNav.current.onDone();
             if (opened) {
-              latestNav.current.show("channel", startedChannelId ?? undefined);
+              latestNav.current.showChannel(startedChannelId ?? undefined);
             }
           });
       },

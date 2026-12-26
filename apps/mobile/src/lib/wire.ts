@@ -2275,8 +2275,30 @@ export interface InboxDocPublicLink {
   readonly enabledBy: MessageAuthor;
 }
 
+/** A message the person saved whose reminder has fired, at `activityAt`. */
+export interface InboxSavedReminder extends InboxItemFields {
+  readonly _tag: "InboxSavedReminder";
+  readonly savedItemId: string;
+  readonly messageId: string;
+  readonly sequence: number;
+  readonly parentMessageId: string | null;
+  readonly author: MessageAuthor | null;
+  readonly slackAuthor: SlackAuthor | null;
+  readonly excerpt: string;
+  readonly excerptCut: boolean;
+  readonly createdAt: string;
+  readonly fileCount: number;
+  /** A doc card, whose excerpt is empty; `null` for any other message. */
+  readonly docShared: DocSharedCard | null;
+}
+
 export type InboxItem =
-  InboxMention | InboxThread | InboxReaction | InboxDocComment | InboxDocPublicLink;
+  | InboxMention
+  | InboxThread
+  | InboxReaction
+  | InboxDocComment
+  | InboxDocPublicLink
+  | InboxSavedReminder;
 
 export interface InboxPage {
   readonly _tag: "InboxPage";
@@ -2356,19 +2378,16 @@ const readItemFields = (value: Record<string, unknown>): InboxItemFields | undef
   return typeof isUnread === "boolean" ? { ...place, itemKey, activityAt, isUnread } : undefined;
 };
 
-const readInboxMention = (value: Record<string, unknown>): InboxMention | undefined => {
-  const fields = readItemFields(value);
-  const { messageId, sequence, parentMessageId, mentionKind, excerpt, excerptCut } = value;
+/** The message of a mention or a saved reminder. */
+const readInboxMessage = (value: Record<string, unknown>) => {
+  const { messageId, sequence, parentMessageId, excerpt, excerptCut } = value;
   const { createdAt, fileCount } = value;
   const author = readMessageAuthor(value["author"]);
   const slackAuthor = readSlackAuthor(value["slackAuthor"]);
-  if (fields === undefined || !isUuid(messageId) || !isPositive(sequence)) {
+  if (!isUuid(messageId) || !isPositive(sequence)) {
     return undefined;
   }
   if (parentMessageId !== null && !isUuid(parentMessageId)) {
-    return undefined;
-  }
-  if (mentionKind !== "direct" && mentionKind !== "channel" && mentionKind !== "here") {
     return undefined;
   }
   if (author === undefined || slackAuthor === undefined || typeof excerpt !== "string") {
@@ -2378,12 +2397,9 @@ const readInboxMention = (value: Record<string, unknown>): InboxMention | undefi
     return undefined;
   }
   return {
-    _tag: "InboxMention",
-    ...fields,
     messageId,
     sequence,
     parentMessageId,
-    mentionKind,
     author,
     slackAuthor,
     excerpt,
@@ -2391,6 +2407,31 @@ const readInboxMention = (value: Record<string, unknown>): InboxMention | undefi
     createdAt,
     fileCount,
   };
+};
+
+const readInboxMention = (value: Record<string, unknown>): InboxMention | undefined => {
+  const fields = readItemFields(value);
+  const message = readInboxMessage(value);
+  const { mentionKind } = value;
+  if (mentionKind !== "direct" && mentionKind !== "channel" && mentionKind !== "here") {
+    return undefined;
+  }
+  return fields === undefined || message === undefined
+    ? undefined
+    : { _tag: "InboxMention", ...fields, ...message, mentionKind };
+};
+
+const readInboxSavedReminder = (value: Record<string, unknown>): InboxSavedReminder | undefined => {
+  const fields = readItemFields(value);
+  const message = readInboxMessage(value);
+  const { savedItemId } = value;
+  const docShared = value["docShared"] === null ? null : readDocSharedCard(value["docShared"]);
+  if (!isUuid(savedItemId) || docShared === undefined) {
+    return undefined;
+  }
+  return fields === undefined || message === undefined
+    ? undefined
+    : { _tag: "InboxSavedReminder", ...fields, ...message, savedItemId, docShared };
 };
 
 const readInboxThread = (value: Record<string, unknown>): InboxThread | undefined => {
@@ -2540,6 +2581,8 @@ export const readInboxItem = (value: unknown): InboxItem | undefined => {
       return readInboxDocComment(value);
     case "InboxDocPublicLink":
       return readInboxDocPublicLink(value);
+    case "InboxSavedReminder":
+      return readInboxSavedReminder(value);
     default:
       return undefined;
   }
@@ -5040,5 +5083,84 @@ export const readSavedItemsDueCount = (body: unknown): SavedItemsDueCount | unde
   const { dueCount, inProgressCount } = body;
   return isCountFrom0(dueCount) && isCountFrom0(inProgressCount)
     ? { _tag: "SavedItemsDueCount", dueCount, inProgressCount }
+    : undefined;
+};
+
+// ---------------------------------------------------------------------------
+// Drafts (`MessageDrafts.ts` in `@zeke/shared`).
+
+/** Someone picked in a draft (`DraftPickedPerson`): `slack` marks someone only in Slack. */
+export interface DraftPick {
+  readonly userId: string;
+  readonly name: string;
+  readonly slack?: true;
+}
+
+/**
+ * One of the person's drafts, as the phone uses it: its box, its words and
+ * when the server saved it. Where it is, the phone reads from its own lists.
+ */
+export interface MessageDraft {
+  readonly id: string;
+  readonly channelId: string;
+  readonly parentMessageId: string | null;
+  readonly text: string;
+  readonly picked: ReadonlyArray<DraftPick>;
+  readonly updatedAt: string;
+}
+
+/** Every draft the person can still send in the workspace, last saved first. */
+export interface MessageDraftsList {
+  readonly drafts: ReadonlyArray<MessageDraft>;
+}
+
+/** What a save answers: kept as of `updatedAt`, or over (`null`: sent or deleted, now or before). */
+export interface MessageDraftAnswer {
+  readonly draftId: string;
+  readonly updatedAt: string | null;
+}
+
+export const readDraftPick = (value: unknown): DraftPick | undefined => {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { userId, name, slack } = value;
+  return typeof userId === "string" && typeof name === "string"
+    ? { userId, name, ...(slack === true ? { slack } : {}) }
+    : undefined;
+};
+
+const readMessageDraft = (value: unknown): MessageDraft | undefined => {
+  if (!isRecord(value) || value["_tag"] !== "MessageDraft") {
+    return undefined;
+  }
+  const { id, channelId, parentMessageId, text, updatedAt } = value;
+  const picked = readEach(value["picked"], readDraftPick);
+  if (!isUuid(id) || !isUuid(channelId) || !isUuidOrNull(parentMessageId)) {
+    return undefined;
+  }
+  return typeof text === "string" && picked !== undefined && isDateTimeText(updatedAt)
+    ? { id, channelId, parentMessageId, text, picked, updatedAt }
+    : undefined;
+};
+
+export const readMessageDraftsList = (body: unknown): MessageDraftsList | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "MessageDraftsList") {
+    return undefined;
+  }
+  const drafts = readEach(body["drafts"], readMessageDraft);
+  return drafts === undefined ? undefined : { drafts };
+};
+
+export const readMessageDraftAnswer = (body: unknown): MessageDraftAnswer | undefined => {
+  if (!isRecord(body) || !isUuid(body["draftId"])) {
+    return undefined;
+  }
+  const { draftId, updatedAt } = body;
+  if (body["_tag"] === "MessageDraftEnded") {
+    return { draftId, updatedAt: null };
+  }
+  return body["_tag"] === "MessageDraftSaved" && isDateTimeText(updatedAt)
+    ? { draftId, updatedAt }
     : undefined;
 };

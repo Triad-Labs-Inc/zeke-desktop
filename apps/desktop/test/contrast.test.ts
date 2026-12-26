@@ -201,6 +201,19 @@ describe.each([
     },
   );
 
+  // A row of Home's sidebar at rest, under the pointer and on screen.
+  it.each(["sidebar", "accent", "sidebar-accent"])(
+    "keeps a sidebar row's grey, bright and EXT at 4.5:1 on --%s, bright well apart from grey",
+    (surface) => {
+      const grey = ratio("muted-foreground", surface);
+      expect(grey).toBeGreaterThanOrEqual(4.5);
+      expect(ratio("sidebar-foreground", surface)).toBeGreaterThan(grey * 1.9);
+      expect(
+        ratio("pill-external-quiet-foreground", surface, "pill-external-quiet"),
+      ).toBeGreaterThanOrEqual(4.5);
+    },
+  );
+
   it("keeps a face's initial and a column's letter at 4.5:1 on each person's tint", () => {
     const page = channels(token("background"));
     for (const { strong, tint } of docPresenceColors) {

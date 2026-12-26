@@ -11,7 +11,7 @@ import { useFollowedThreads } from "../lib/useFollowedThreads.ts";
 import { useDocs } from "../lib/useDocs.ts";
 import { useStudioSync } from "../lib/studioStore.ts";
 import { inboxOf, useInbox } from "../lib/useInbox.ts";
-import { savedItemsOf, useSavedItems } from "../lib/useSavedItems.ts";
+import { useSavedItems } from "../lib/useSavedItems.ts";
 import { useAppearance } from "../lib/useAppearance.ts";
 import { useChannels } from "../lib/useChannels.ts";
 import { ComposerChoicesContext, useComposerChoices } from "../lib/useComposerChoices.ts";
@@ -262,6 +262,7 @@ export function AppShell() {
             unread={unread}
             pages={pages}
             docs={docs}
+            closeSettings={settingsOpen ? settings.close : null}
             onSearchWorkspace={pages.openSearch}
           />
           {/* Around the sidebar and the page: a doc is dragged from either to the other. */}
@@ -283,7 +284,6 @@ export function AppShell() {
                 notificationSettings={notificationSettings}
                 unread={unread}
                 inboxUnread={inboxOf(inbox.view, selectedEntry)?.unreadCount ?? 0}
-                laterDue={savedItemsOf(savedItems.view, selectedEntry)?.counts.due ?? 0}
                 onJoinWithCode={() => {
                   if (canvasScreen !== null) {
                     settings.close();
@@ -321,6 +321,7 @@ export function AppShell() {
                   threads={threads}
                   inbox={inbox}
                   savedItems={savedItems}
+                  drafts={messages.drafts}
                   docs={docs}
                   viewerName={accountNameOf(accounts.view, selectedEntry?.accountId)}
                   notificationSettings={notificationSettings}
@@ -343,7 +344,7 @@ export function AppShell() {
                   live={live}
                   updates={updates}
                   releaseNotes={releaseNotes}
-                  hasDrafts={messages.hasDrafts}
+                  drafts={messages.drafts}
                   onSeeWhatsNew={() => settings.open("updates", "release-notes")}
                   focusWhenGone={() =>
                     workspaceSidebar.current?.hidden === false
@@ -409,6 +410,9 @@ export function AppShell() {
                   channels={channels}
                   customEmoji={customEmoji}
                   docs={docs}
+                  pages={pages}
+                  live={live}
+                  notices={outlivedNotices}
                 />
               ) : null}
             </div>

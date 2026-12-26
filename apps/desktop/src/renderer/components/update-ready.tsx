@@ -1,6 +1,7 @@
 import { CircleArrowUpIcon } from "lucide-react";
 import { useId } from "react";
 import type { UpdatesController } from "../lib/useUpdates.ts";
+import type { WindowDrafts } from "../lib/windowDrafts.ts";
 import { RestartToUpdateButton } from "./restart-to-update.tsx";
 
 /**
@@ -25,10 +26,10 @@ export const sidebarCardHeadingClass = "text-detail font-semibold text-sidebar-f
  */
 export function UpdateReady({
   updates,
-  hasDrafts,
+  drafts,
 }: {
   updates: UpdatesController;
-  hasDrafts: () => boolean;
+  drafts: WindowDrafts;
 }) {
   const headingId = useId();
   const { view, notice } = updates;
@@ -61,7 +62,7 @@ export function UpdateReady({
           Restarting…
         </p>
       ) : (
-        <RestartToUpdateButton updates={updates} hasDrafts={hasDrafts} className="w-full" />
+        <RestartToUpdateButton updates={updates} drafts={drafts} className="w-full" />
       )}
     </section>
   );

@@ -52,6 +52,7 @@ import {
 } from "../src/Docs.ts";
 import { MessageNotPinnable, PinLimitReached } from "../src/Pins.ts";
 import { refusalStatuses } from "../src/refusalStatuses.ts";
+import { MessageDraftLimitReached } from "../src/MessageDrafts.ts";
 import { SavedItemNotFound } from "../src/SavedItems.ts";
 import {
   SpaceActionNotAllowed,
@@ -119,6 +120,7 @@ describe("refusalStatuses", () => {
       new PinLimitReached({ message: "" }),
       new MessageNotPinnable({ message: "" }),
       new SavedItemNotFound({ message: "" }),
+      new MessageDraftLimitReached({ message: "" }),
       new ReplyNotAllowed({ message: "" }),
       new TooManyReactions({ message: "" }),
       new ReactingTooFast({ message: "" }),

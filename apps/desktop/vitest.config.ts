@@ -5,6 +5,7 @@ import { defineConfig } from "vitest/config";
 // stay isolated; the other ~150 Node files share one module graph per worker
 // (`isolate: false`), avoiding repeated Effect/SQLite/@zeke/shared cold loads.
 const isolatedNodeTests = [
+  "test/Drafts.test.ts",
   "test/StudioBoardPermissions.test.ts",
   "test/StudioProviderEnv.test.ts",
   "test/formattingWork.test.ts",
@@ -15,6 +16,7 @@ const isolatedNodeTests = [
   "test/queueFiles.test.ts",
   "test/relativeTime.test.ts",
   "test/threadWords.test.ts",
+  "test/windowDrafts.test.ts",
 ];
 
 // Under `scripts/test-future-clock.mjs`, JS `Date.now()` is shifted +100 years

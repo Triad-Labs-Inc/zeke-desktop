@@ -56,7 +56,7 @@ import {
   tellSlackChangedAfter,
   tellSlackSyncChanged,
 } from "./tellRooms.ts";
-import { tellThreadRead } from "./tellOwnRooms.ts";
+import { tellMessageDraftChanged, tellThreadRead } from "./tellOwnRooms.ts";
 import { Slack } from "./Slack.ts";
 import { routeSlackFiles } from "./slackFileRoutes.ts";
 
@@ -79,7 +79,8 @@ import { routeSlackFiles } from "./slackFileRoutes.ts";
  *   that order (`fileRoutes.ts`), and the text may be empty; a file id
  *   that is not one is the one 404 `FileNotFound`, one still uploading
  *   409 `FileNotReady`, and nothing is sent. A retry answers the message
- *   saved, with its files.
+ *   saved, with its files. With `"draftId"`, that draft of the sender ends
+ *   with the send (`draftRoutes.ts`).
  * - `GET messages` and `GET messages?before=<sequence>`, and
  *   `GET messages?after=<sequence>`, each with an optional `limit`: answer
  *   a `MessagePage`. The first two hold main-list messages only (no plain
@@ -476,8 +477,13 @@ const sendMessage = (rawWorkspaceId: string, rawChannelId: string) =>
           : { parentMessageId: body.parentMessageId, alsoInChannel: body.alsoInChannel ?? false },
       onlineUserIds,
       fileIds: body.fileIds ?? [],
+      draftId: body.draftId,
     });
     yield* tellMessageSent(access, sent);
+    if (body.draftId !== undefined && sent.draftEnded) {
+      // On a retry too: the notice of the first try may have been lost.
+      yield* tellMessageDraftChanged(access, body.draftId, null);
+    }
     yield* (yield* Push).messageSent(access, sent);
     yield* sendToSlack(sent.slackJobId);
     if (sent.slackJobId !== undefined) {

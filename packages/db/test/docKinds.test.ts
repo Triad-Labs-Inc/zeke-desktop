@@ -100,6 +100,7 @@ describe("a workbook's comments", () => {
                 unreadsOnly: false,
                 includeDocs: true,
                 includePublicDocLinks: true,
+                includeSavedReminders: false,
                 limit: 10,
                 docKinds,
               }),
@@ -127,11 +128,13 @@ describe("a workbook's comments", () => {
             prose: yield* countInboxUnread(member, {
               includeDocs: true,
               includePublicDocLinks: true,
+              includeSavedReminders: false,
               docKinds: ["doc"],
             }),
             all: yield* countInboxUnread(member, {
               includeDocs: true,
               includePublicDocLinks: true,
+              includeSavedReminders: false,
               docKinds: ["doc", "sheets"],
             }),
           };
@@ -310,6 +313,7 @@ describe("a doc of a kind only a newer server knows", () => {
               unreadsOnly: false,
               includeDocs: true,
               includePublicDocLinks: true,
+              includeSavedReminders: false,
               limit: 10,
               docKinds: allDocKinds,
             });

@@ -51,6 +51,7 @@ import { createDiagnosticsController, type DiagnosticsSnapshot } from "./diagnos
 import { createDocServices } from "./docServices.ts";
 import { createDocsListController } from "./docsListController.ts";
 import { createPushController, noPushPlatform, type PushPlatform } from "./pushController.ts";
+import { createDraftsController } from "./draftsController.ts";
 import { createSendQueue } from "./sendQueue.ts";
 import { createSpacesController } from "./spacesController.ts";
 import { createSlackController } from "./slackController.ts";
@@ -302,11 +303,27 @@ export const createSessionController = (services: SessionServices) => {
     cache: () => cache,
     now: services.now,
     newId,
+    setTimer: services.live.setTimer,
     onSessionEnded: (accountId) => {
       void verifySession(accountId);
     },
   });
   workspaceController.attach(sendQueue);
+
+  const drafts = createDraftsController({
+    api,
+    cache: () => cache,
+    now: services.now,
+    newId,
+    setTimer: services.live.setTimer,
+    appActivity: services.live.appActivity,
+    queue: sendQueue,
+    workspace: workspaceController,
+    onSessionEnded: (accountId) => {
+      void verifySession(accountId);
+    },
+  });
+  drafts.start();
 
   const filePlatform = services.files ?? noFilePlatform;
   const uploads = createUploadController({
@@ -453,6 +470,7 @@ export const createSessionController = (services: SessionServices) => {
     newId,
     workspace: workspaceController,
     queue: sendQueue,
+    drafts,
     uploads,
     files,
     onSessionEnded: (accountId) => {
@@ -466,13 +484,14 @@ export const createSessionController = (services: SessionServices) => {
     },
     setTimer: services.live.setTimer,
     savedMarks: createSavedMarks(),
+    reminderSettled: inbox.reminderSettled,
   };
 
   // One list for Home's Threads row and the Threads screen: one fetch and one live listener.
   const threads = createThreadsController(chat);
   threads.start();
 
-  // One due count for the More button and Later, and every save of a message.
+  // One number for Home's Saved button and the Saved list, and every save of a message.
   const savedItems = createSavedItemsController(chat);
   savedItems.start();
 
@@ -528,6 +547,7 @@ export const createSessionController = (services: SessionServices) => {
     });
     await saveWorkspaces(account.id, workspaces);
     await closingDocs;
+    drafts.forget(account.id, left);
     const opened = cache;
     if (opened === null) {
       return;
@@ -750,6 +770,10 @@ export const createSessionController = (services: SessionServices) => {
         workspaces: { status: "loaded", workspaces: result.value.workspaces, problem: null },
       });
       await saveWorkspaces(account.id, result.value.workspaces);
+      // Removed from a workspace, the person keeps no draft of it on this phone.
+      const ids = result.value.workspaces.map(({ id }) => id);
+      drafts.keepOnly(account.id, ids);
+      await cache?.keepDraftsOf(account.id, ids).catch(() => undefined);
       return;
     }
     if (result.error.kind === "unauthorized") {
@@ -988,6 +1012,7 @@ export const createSessionController = (services: SessionServices) => {
      */
     start: async () => {
       stopped = false;
+      drafts.start();
       slack.start();
       stopLinks?.();
       stopLinks = services.links.subscribe((url) => {
@@ -1042,6 +1067,7 @@ export const createSessionController = (services: SessionServices) => {
       diagnostics.stop();
       badge.stop();
       bindControllers();
+      drafts.stop();
       push.stop();
       slack.stop();
       // Open docs write their copies before the cache closes.
@@ -1115,7 +1141,10 @@ export const createSessionController = (services: SessionServices) => {
     /** The threads the person follows in the workspace they are in, for Home and Threads. */
     threads,
 
-    /** The person's saved messages in the workspace they are in: Later, and the More button's dot. */
+    /** What the person wrote and did not send in the workspace they are in. */
+    drafts,
+
+    /** The person's saved messages in the workspace they are in: the list, and the number on Home's button. */
     savedItems,
 
     /** Zeke Sync for the workspace the person is in: their Slack account, DM sync and links. */
@@ -1346,6 +1375,10 @@ export const createSessionController = (services: SessionServices) => {
           if (unregistering !== null) {
             await unregistering.catch(() => undefined);
           }
+          // The words written last still go out with it.
+          if (accountId !== undefined) {
+            await drafts.left(accountId);
+          }
           // Forgotten whatever the server answers: offline, the session then
           // ends when it expires.
           await api.signOut(ending).catch(() => undefined);
@@ -1359,6 +1392,7 @@ export const createSessionController = (services: SessionServices) => {
               "You're signed out here, but Zeke couldn't clear your saved session from the Keychain.";
           }
           await closingDocs;
+          drafts.forget(accountId);
           await cache?.clearAccountData(accountId).catch(() => undefined);
           diagnostics.signedOut(accountId);
         }

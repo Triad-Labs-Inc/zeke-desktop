@@ -12,6 +12,7 @@ import {
   emptyView,
   emptyWorkspaces,
   installDialogShims,
+  openMembers,
   stubZeke,
 } from "./fakeZeke.tsx";
 
@@ -32,6 +33,14 @@ const engineSelected = {
   accounts: [{ accountId: adaAccount.id, status: "loaded", workspaces: [engine, notes] }],
   selected: { accountId: adaAccount.id, workspaceId: engine.id },
 } satisfies WorkspacesViewEncoded;
+
+/** The same workspaces, with the person `role` in the Analytical Engine. */
+const workspacesAs = (role: WorkspaceRole): WorkspacesViewEncoded => ({
+  ...engineSelected,
+  accounts: [
+    { accountId: adaAccount.id, status: "loaded", workspaces: [{ ...engine, role }, notes] },
+  ],
+});
 
 type MemberEncoded = NonNullable<MembersViewEncoded["workspace"]>["members"][number];
 type InviteEncoded = NonNullable<NonNullable<MembersViewEncoded["workspace"]>["invites"]>[number];
@@ -111,11 +120,6 @@ const membersAs = (
   },
 });
 
-const openMembers = async (user: ReturnType<typeof userEvent.setup>) => {
-  const sidebar = await screen.findByRole("complementary", { name: "Workspace" });
-  await user.click(await within(sidebar).findByRole("button", { name: "Members" }));
-};
-
 const rowOf = async (name: string) => {
   const list = await screen.findByRole("list", { name: "People" });
   const row = within(list)
@@ -142,7 +146,7 @@ const optionsOf = async (user: ReturnType<typeof userEvent.setup>, name: string)
 };
 
 describe("The members page", () => {
-  it("is reached from the sidebar, follows in the header, and lists everyone in plain words", async () => {
+  it("is a section of Settings, and lists everyone in plain words", async () => {
     stubZeke({ view: oneAccount, workspaces: engineSelected, members: membersAs("member") });
     const user = userEvent.setup();
     render(<App />);
@@ -793,41 +797,56 @@ describe("The Members page's Invite people", () => {
       view: oneAccount,
       workspaces: engineSelected,
       members: membersAs("owner"),
+      answerWorkspaces: { selectWorkspace: notesSelected },
     });
     const user = userEvent.setup();
     render(<App />);
     await openMembers(user);
-    await screen.findByRole("list", { name: "People" });
-
-    // Visit Notes once so its remembered page is Members too, then switch back to Engine.
-    act(() => {
-      zeke.pushWorkspaces(notesSelected);
-      zeke.pushMembers(notesMembers);
-    });
-    await openMembers(user);
-    await screen.findByRole("list", { name: "People" });
-
-    // Switch back to Engine (already on Members), apply search + Guest filter.
-    act(() => {
-      zeke.pushWorkspaces(engineSelected);
-      zeke.pushMembers(membersAs("owner"));
-    });
     const search = await screen.findByRole("searchbox", { name: "Search people" });
-    await user.type(search, "Mary");
-    await user.click(screen.getByRole("button", { name: /^Guest/ }));
-    expect(search).toHaveProperty("value", "Mary");
-    expect(screen.getByRole("button", { name: /^Guest/ }).getAttribute("aria-pressed")).toBe(
-      "true",
-    );
+    await user.type(search, "Alan");
+    await user.click(within(filters()).getByRole("button", { name: /^Guest/ }));
+    expect(shownNames()).toEqual(["Alan Turing"]);
 
-    // Switch to Notes (also on Members): search and role filter reset cleanly.
-    act(() => {
-      zeke.pushWorkspaces(notesSelected);
-      zeke.pushMembers(notesMembers);
-    });
-    const resetSearch = await screen.findByRole("searchbox", { name: "Search people" });
-    expect(resetSearch).toHaveProperty("value", "");
+    // Settings' own switcher stays on Members, for the other workspace.
+    await user.click(screen.getByRole("button", { name: /^Switch workspace:/ }));
+    await user.click(await screen.findByRole("option", { name: /^notes/ }));
+    act(() => zeke.pushMembers(notesMembers));
+    expect(await screen.findByRole("button", { name: `Back to ${notes.name}` })).toBeTruthy();
+    expect(screen.getByRole("main", { name: "Members" })).toBeTruthy();
+    expect(screen.getByRole("searchbox", { name: "Search people" })).toHaveProperty("value", "");
     expect(screen.getByRole("button", { name: /^All/ }).getAttribute("aria-pressed")).toBe("true");
-    expect(screen.getByText("Ada Lovelace")).toBeTruthy();
+    expect(shownNames()).toEqual(["Ada Lovelace"]);
+  });
+
+  it("follows the person's role while the page is open", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("admin"),
+      members: membersAs("admin"),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const page = await openMembers(user);
+    expect(within(page).getByRole("button", { name: "Invite people" })).toBeTruthy();
+    act(() => {
+      zeke.pushWorkspaces(workspacesAs("guest"));
+      zeke.pushMembers(membersAs("guest"));
+    });
+    expect(screen.getByRole("main", { name: "Members" })).toBe(page);
+    expect(within(page).queryByRole("button", { name: "Invite people" })).toBeNull();
+    expect(within(page).queryByRole("button", { name: /^Remove/ })).toBeNull();
+  });
+
+  it("clears the search on Escape before it closes Settings", async () => {
+    stubZeke({ view: oneAccount, workspaces: engineSelected, members: membersAs("owner") });
+    const user = userEvent.setup();
+    render(<App />);
+    await openMembers(user);
+    const search = await screen.findByRole("searchbox", { name: "Search people" });
+    await user.type(search, "Alan{Escape}");
+    expect(search).toHaveProperty("value", "");
+    expect(screen.getByRole("main", { name: "Members" })).toBeTruthy();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("main", { name: "Members" })).toBeNull());
   });
 });

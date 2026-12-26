@@ -3,6 +3,7 @@ import { extendTailwindMerge } from "tailwind-merge";
 
 /** The sizes `styles.css` adds to Tailwind's own (`--text-*`), without their prefix. */
 export const customTextSizes = [
+  "3xs",
   "2xs",
   "detail",
   "heading",

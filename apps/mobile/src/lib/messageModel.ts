@@ -392,6 +392,9 @@ export const unsentLabel = (entry: QueuedMessage, connected: boolean): string =>
   if (entry.status === "failed") {
     return "Not sent";
   }
+  if (entry.status === "discarding") {
+    return "Discarding…";
+  }
   return entry.status === "sending" || connected ? "Sending…" : "Waiting to send";
 };
 

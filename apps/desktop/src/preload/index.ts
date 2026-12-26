@@ -348,13 +348,14 @@ const api: ZekeApi = {
   refreshMessages: () => ipcRenderer.invoke(IpcChannel.refreshMessages),
   loadOlderMessages: (accountId, workspaceId, channelId) =>
     ipcRenderer.invoke(IpcChannel.loadOlderMessages, { accountId, workspaceId, channelId }),
-  sendMessage: (accountId, workspaceId, channelId, text, reply) =>
+  sendMessage: (accountId, workspaceId, channelId, text, reply, draftId) =>
     ipcRenderer.invoke(IpcChannel.sendMessage, {
       accountId,
       workspaceId,
       channelId,
       text,
       reply: reply ?? null,
+      draftId: draftId ?? null,
     }),
   openThread: (accountId, workspaceId, channelId, parentMessageId) =>
     ipcRenderer.invoke(IpcChannel.openThread, {
@@ -615,6 +616,17 @@ const api: ZekeApi = {
       ipcRenderer.off(IpcChannel.pinsChanged, handler);
     };
   },
+  getDrafts: () => ipcRenderer.invoke(IpcChannel.getDrafts),
+  keepDraft: (request) => ipcRenderer.invoke(IpcChannel.keepDraft, request),
+  deleteDraft: (draft) => ipcRenderer.invoke(IpcChannel.deleteDraft, draft),
+  openDraft: (box) => ipcRenderer.invoke(IpcChannel.openDraft, box),
+  onDraftsChanged: (listener) => {
+    const handler = (_event: unknown, change: Parameters<typeof listener>[0]) => listener(change);
+    ipcRenderer.on(IpcChannel.draftsChanged, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.draftsChanged, handler);
+    };
+  },
   savedItems: () => ipcRenderer.invoke(IpcChannel.getSavedItems),
   refreshSavedItems: (accountId, workspaceId) =>
     ipcRenderer.invoke(IpcChannel.refreshSavedItems, { accountId, workspaceId }),
@@ -645,6 +657,8 @@ const api: ZekeApi = {
       savedItemId,
       update,
     }),
+  findSavedItem: (accountId, workspaceId, savedItemId) =>
+    ipcRenderer.invoke(IpcChannel.findSavedItem, { accountId, workspaceId, savedItemId }),
   deleteSavedItem: (accountId, workspaceId, savedItemId) =>
     ipcRenderer.invoke(IpcChannel.deleteSavedItem, { accountId, workspaceId, savedItemId }),
   openSavedItem: (accountId, workspaceId, target) =>
@@ -1052,12 +1066,13 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.dismissAttachmentNotice, { draft }),
   clearAttachmentsSendEnded: (draft, clientMessageId) =>
     ipcRenderer.invoke(IpcChannel.clearAttachmentsSendEnded, { draft, clientMessageId }),
-  sendWithAttachments: (draft, text, attachmentIds, alsoInChannel) =>
+  sendWithAttachments: (draft, text, attachmentIds, alsoInChannel, draftId) =>
     ipcRenderer.invoke(IpcChannel.sendWithAttachments, {
       draft,
       text,
       attachmentIds,
       alsoInChannel,
+      draftId,
     }),
   onAttachmentsChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, view: AttachmentsViewEncoded) => listener(view);

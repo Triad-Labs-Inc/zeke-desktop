@@ -5,7 +5,6 @@ import {
   isChannelName,
   spacedChannelName,
 } from "@zeke/shared/channelNames";
-import { unreadCountLabel, unreadCountWords } from "@zeke/shared/unreadCounts";
 import { canManageSlack } from "@zeke/shared/workspacePermissions";
 import { BellOffIcon, LockIcon } from "lucide-react";
 import {
@@ -70,29 +69,13 @@ export function ChannelMark({
  * A channel's mark and name, cut short with an ellipsis when long (the
  * whole name is its `title`). A private channel's accessible name ends
  * with ", private", since the lock itself is hidden from screen readers.
- * With `unread` (the sidebar's list), the mark and the name are semibold in
- * the text colour, and the accessible name ends with ", unread". With a
- * `mentionCount` (unread mentions of the person, `@channel` and `@here`
- * included), the clay count a direct message shows sits at the right,
- * read as words ("2 mentions"), and the name is semibold too.
- *
- * A `muted` channel (the person's own setting is "Nothing (mute)") is
- * never semibold: its mark and name are grey, a bell with a line through
- * it sits at the right, and the accessible name ends with ", muted". Its
- * mention count still shows, and only a mention makes its name say
- * ", unread": its plain unread messages show nowhere.
+ * Home's sidebar draws its own (`ChannelRow`).
  */
 export function ChannelLabel({
   channel,
-  unread: unreadMessages = false,
-  mentionCount = 0,
-  muted = false,
   inHeading = false,
 }: {
   channel: Pick<ChannelEntry, "name" | "visibility" | "slack">;
-  unread?: boolean;
-  mentionCount?: number;
-  muted?: boolean;
   /**
    * The channel's heading: it says nothing of Slack, so the heading's name
    * stays the channel's; the header puts {@link SlackSyncedMark} (and, for
@@ -103,24 +86,10 @@ export function ChannelLabel({
   inHeading?: boolean;
 }) {
   const slackName = inHeading ? undefined : channel.slack?.channelName;
-  // A muted channel's plain unread messages show nowhere, not even to a
-  // screen reader: only a mention of the person makes it unread.
-  const unread = muted ? mentionCount > 0 : unreadMessages || mentionCount > 0;
-  const bold = unread && !muted;
   return (
     <>
-      <ChannelMark
-        visibility={channel.visibility}
-        className={cn(bold && "font-semibold text-foreground [&_svg]:text-foreground")}
-      />
-      <span
-        title={channel.name}
-        className={cn(
-          "min-w-0 truncate",
-          bold && "font-semibold",
-          muted && "text-muted-foreground",
-        )}
-      >
+      <ChannelMark visibility={channel.visibility} />
+      <span title={channel.name} className="min-w-0 truncate">
         {channel.name}
       </span>
       {!inHeading && channel.slack?.shared === true ? (
@@ -139,27 +108,14 @@ export function ChannelLabel({
         </>
       ) : null}
       {channel.visibility === "private" ? <span className="sr-only">, private</span> : null}
-      {slackName === undefined ? null : <span className="sr-only">, synced with Slack</span>}
-      {unread ? <span className="sr-only">, unread</span> : null}
-      {muted ? <span className="sr-only">, muted</span> : null}
-      {muted || mentionCount > 0 || slackName !== undefined ? (
-        <span className="ml-auto flex shrink-0 items-center gap-1.5 pl-1">
-          {slackName !== undefined ? (
+      {slackName === undefined ? null : (
+        <>
+          <span className="sr-only">, synced with Slack</span>
+          <span className="ml-auto flex shrink-0 items-center gap-1.5 pl-1">
             <SlackMark data-slack-mark="" className="size-[11px]" />
-          ) : null}
-          {muted ? <MutedMark /> : null}
-          {mentionCount > 0 ? (
-            <>
-              <Badge variant="count" aria-hidden="true">
-                {unreadCountLabel(mentionCount)}
-              </Badge>
-              <span className="sr-only">
-                , {unreadCountWords(mentionCount, "mention", "mentions")}
-              </span>
-            </>
-          ) : null}
-        </span>
-      ) : null}
+          </span>
+        </>
+      )}
     </>
   );
 }

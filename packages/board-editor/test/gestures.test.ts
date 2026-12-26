@@ -567,6 +567,8 @@ describe("limits", () => {
     const board = openBoard(
       boardWith([
         ...Array.from({ length: 144 }, (_, i) => sticky(`s${i}`, 0, 0, { text })),
+        // Yjs picks its client id at random, and a short one leaves up to 3,500 bytes more room.
+        sticky("filler", 0, 0, { text: "x".repeat(3_000) }),
         sticky("short", 0, 0, { text: "hi" }),
       ]),
     );

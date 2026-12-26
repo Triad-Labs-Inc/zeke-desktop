@@ -21,6 +21,7 @@ import {
   composerChoicesChannels,
   inboxChannels,
   pinsChannels,
+  draftsChannels,
   savedItemsChannels,
   IpcChannel,
   searchChannels,
@@ -174,6 +175,9 @@ import { type InboxIpcHandlers, makeInboxIpcHandlers } from "./inbox/inboxIpc.ts
 import { electronPinsListener } from "./pins/electronServices.ts";
 import { Pins } from "./pins/Pins.ts";
 import { makePinsIpcHandlers, type PinsIpcHandlers } from "./pins/pinsIpc.ts";
+import { Drafts } from "./drafts/Drafts.ts";
+import { type DraftsIpcHandlers, makeDraftsIpcHandlers } from "./drafts/draftsIpc.ts";
+import { electronDraftsListener } from "./drafts/electronServices.ts";
 import { electronSavedItemsListener } from "./savedItems/electronServices.ts";
 import { SavedItems } from "./savedItems/SavedItems.ts";
 import {
@@ -532,8 +536,9 @@ const servicesLayer = (
   const search = Search.layer.pipe(Layer.provide(server));
   // On top of `Live`, whose `PinsChanged` and `SavedItemsChanged` keep them live.
   const pins = Pins.layer.pipe(Layer.provide([server, electronPinsListener(appPageUrl())]));
+  const drafts = Drafts.layer.pipe(Layer.provide([server, electronDraftsListener(appPageUrl())]));
   const savedItems = SavedItems.layer.pipe(
-    Layer.provide([server, electronSavedItemsListener(appPageUrl())]),
+    Layer.provide([server, inbox, electronSavedItemsListener(appPageUrl())]),
   );
   // The open doc's sync, over Electron's `net.WebSocket` (main process
   // only, after `app.whenReady()`), and the docs list on top of it and of
@@ -607,6 +612,7 @@ const servicesLayer = (
     search,
     pins,
     savedItems,
+    drafts,
     docs,
     spaces,
     docMedia,
@@ -733,6 +739,7 @@ const runApp = (
     const searchHandlers = Promise.withResolvers<SearchIpcHandlers>();
     const pinsHandlers = Promise.withResolvers<PinsIpcHandlers>();
     const savedItemsHandlers = Promise.withResolvers<SavedItemsIpcHandlers>();
+    const draftsHandlers = Promise.withResolvers<DraftsIpcHandlers>();
     const docsHandlers = Promise.withResolvers<DocsIpcHandlers>();
     const spacesHandlers = Promise.withResolvers<SpacesIpcHandlers>();
     const addedFilesHandlers = Promise.withResolvers<AddedFilesIpcHandlers>();
@@ -794,6 +801,7 @@ const runApp = (
     answerWindowCalls(searchChannels, searchHandlers.promise);
     answerWindowCalls(pinsChannels, pinsHandlers.promise);
     answerWindowCalls(savedItemsChannels, savedItemsHandlers.promise);
+    answerWindowCalls(draftsChannels, draftsHandlers.promise);
     answerWindowCalls(docsChannels, docsHandlers.promise);
     answerWindowCalls(spacesChannels, spacesHandlers.promise);
     answerWindowCalls(addedFilesChannels, addedFilesHandlers.promise);
@@ -999,6 +1007,7 @@ const runApp = (
       searchHandlers.resolve(yield* makeSearchIpcHandlers);
       pinsHandlers.resolve(yield* makePinsIpcHandlers);
       savedItemsHandlers.resolve(yield* makeSavedItemsIpcHandlers);
+      draftsHandlers.resolve(yield* makeDraftsIpcHandlers);
       docsHandlers.resolve(yield* makeDocsIpcHandlers);
       spacesHandlers.resolve(yield* makeSpacesIpcHandlers);
       addedFilesHandlers.resolve(yield* makeAddedFilesIpcHandlers);
@@ -1027,7 +1036,10 @@ const runApp = (
       // The app's scope is never closed at a quit, so the cache's finalizer
       // does not run there: a text written over leaves the cache's
       // write-ahead log here, if its truncation still waits for a timer.
-      app.on("will-quit", () => Effect.runSync(cache.truncateDueLogs));
+      // Nor is what a round of drafts still under way has heard on the disk before this.
+      app.on("will-quit", () =>
+        Effect.runSync(Effect.andThen(cache.drafts.writeAll, cache.truncateDueLogs)),
+      );
       // Uploads never sent hold the person's open-upload slots on the
       // server: a clean quit asks to remove them, never waiting for it.
       // Few of those requests leave before the app exits; what they miss
@@ -1043,10 +1055,20 @@ const runApp = (
       });
       // The open doc's edits still queued in memory, and its merged copy,
       // are written inside the unified `ShutdownCoordinator` before exit.
+      // So do drafts the server does not have yet, once the windows told of
+      // the words typed last; on the disk they are already.
       const docSync = yield* DocSync;
+      const drafts = yield* Drafts;
       studioBootstrap.setDocSyncHooks({
-        needsSave: () => Effect.runSync(docSync.needsSaveAtQuit),
-        saveNow: () => runPromise(docSync.saveNow),
+        needsSave: () =>
+          Effect.runSync(docSync.needsSaveAtQuit) || Effect.runSync(drafts.needsSaveAtQuit),
+        saveNow: () =>
+          runPromise(
+            Effect.all([docSync.saveNow, drafts.saveNow], {
+              concurrency: "unbounded",
+              discard: true,
+            }),
+          ),
       });
       // The window's real focus, from Electron: the channel on screen is
       // marked read only while the person can see it.

@@ -20,9 +20,12 @@ export interface TextPromptOptions {
 export interface ActionMenuHostController {
   readonly showMenu: (title: string, items: ReadonlyArray<MenuItem>) => void;
   readonly showPrompt: (options: TextPromptOptions) => void;
+  readonly dismiss: () => void;
 }
 
 let activeHost: ActionMenuHostController | null = null;
+/** iOS warns when told to dismiss a sheet that is not there. */
+let isSheetOpen = false;
 
 /** Registers the Android modal host mounted in the root layout. */
 export const registerActionMenuHost = (host: ActionMenuHostController): (() => void) => {
@@ -45,6 +48,7 @@ export const showActionMenu = (title: string, items: ReadonlyArray<MenuItem>) =>
   }
   if (Platform.OS === "ios") {
     const destructive = items.findIndex((item) => item.destructive === true);
+    isSheetOpen = true;
     ActionSheetIOS.showActionSheetWithOptions(
       {
         title,
@@ -53,6 +57,7 @@ export const showActionMenu = (title: string, items: ReadonlyArray<MenuItem>) =>
         ...(destructive === -1 ? {} : { destructiveButtonIndex: destructive }),
       },
       (index) => {
+        isSheetOpen = false;
         items[index]?.onPress();
       },
     );
@@ -70,6 +75,15 @@ export const showActionMenu = (title: string, items: ReadonlyArray<MenuItem>) =>
     })),
     { text: "Cancel", style: "cancel" },
   ]);
+};
+
+/** Closes the action menu, choosing nothing: what it is about is no longer the person's to see. */
+export const dismissActionMenu = () => {
+  if (isSheetOpen) {
+    isSheetOpen = false;
+    ActionSheetIOS.dismissActionSheet();
+  }
+  activeHost?.dismiss();
 };
 
 /**

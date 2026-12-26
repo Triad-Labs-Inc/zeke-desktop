@@ -255,6 +255,17 @@ describe("<StudioSlidesEditor>", () => {
     expect(currentSlideNumber()).toBe(4);
   });
 
+  it("rings the whole slide for the keyboard only while nothing on it is selected", () => {
+    renderEditor(makeSession().session);
+    const stage = screen.getByTestId("slides-stage");
+    expect(stage.className).toContain("focus-visible:ring-2");
+    fireEvent.keyDown(stage, { key: "Tab" });
+    expect(screen.getByTestId("slides-selection-frame")).toBeTruthy();
+    expect(stage.className).not.toContain("focus-visible:ring");
+    fireEvent.keyDown(stage, { key: "Escape" });
+    expect(stage.className).toContain("focus-visible:ring-2");
+  });
+
   it("presents with ⌘↵, traps focus, makes the page inert and gives focus back", () => {
     const { session } = makeSession();
     const { container } = renderEditor(session);

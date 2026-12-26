@@ -1111,6 +1111,7 @@ const makeAttachments = Effect.gen(function* () {
     text: string,
     attachmentIds: ReadonlyArray<string>,
     alsoInChannel: boolean,
+    draftId: string | null = null,
   ): Effect.Effect<AttachmentsSendResult> =>
     Effect.gen(function* () {
       const key = draftKeyOf(place);
@@ -1135,6 +1136,7 @@ const makeAttachments = Effect.gen(function* () {
         place.parentMessageId === null
           ? null
           : { parentMessageId: place.parentMessageId, alsoInChannel },
+        draftId,
       );
       if (typeof prepared === "string") {
         return sendResult(prepared, null);
@@ -1362,6 +1364,8 @@ export class Attachments extends Context.Service<
       text: string,
       attachmentIds: ReadonlyArray<string>,
       alsoInChannel: boolean,
+      /** The kept draft the text was written as, which goes with the message. */
+      draftId?: string | null,
     ): Effect.Effect<AttachmentsSendResult>;
     /**
      * The bytes of the image attachment `id`, for the window to make its

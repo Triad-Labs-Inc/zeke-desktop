@@ -34,8 +34,10 @@ import {
  * - Anything that can change loaded items (a read on another device,
  *   a reaction, an edit or delete, the channel list, a reconnect): every
  *   loaded page up to `maxRefreshPages`. The loop reads `loadedPages` on
- *   each turn, so a page `loadMore` added meanwhile is read too, and rows
- *   deeper than the cap stay.
+ *   each turn, so a page `loadMore` added meanwhile is read too. Rows
+ *   deeper than the cap stay, except after what may have taken some away
+ *   from the person (`mayTakeItemsAway`): the list then ends where it was
+ *   read again, so nothing they may no longer read stays on the screen.
  *
  * The unread count never jumps back up because of an older answer: every
  * read, mark-all and list read takes a new `countEpoch`, and an answer's
@@ -115,7 +117,31 @@ const changesLoadedItems = (notice: LiveNotice, items: ReadonlyArray<InboxItem>)
     case "MessagesChanged":
     case "ChannelsChanged":
     case "ChannelNotifyChanged":
+    // A reminder fired, or a message with one was completed, snoozed or removed.
+    case "SavedItemsChanged":
       return true;
+    default:
+      return false;
+  }
+};
+
+/**
+ * Whether a notice may mean the person can no longer read some items, on
+ * any page: a channel or doc they lost, a reminder that ended, or a message
+ * deleted, by someone or by its age, in a channel an item is in. A delete
+ * does not always say it is one, so any change but a reaction counts.
+ */
+const mayTakeItemsAway = (notice: LiveNotice, items: ReadonlyArray<InboxItem>) => {
+  switch (notice["_tag"]) {
+    case "ChannelsChanged":
+    case "DocsChanged":
+    case "SavedItemsChanged":
+      return true;
+    case "MessagesChanged":
+      return (
+        notice.reactionOnly !== true &&
+        items.some((item) => "channelId" in item && item.channelId === notice.channelId)
+      );
     default:
       return false;
   }
@@ -132,6 +158,8 @@ export const createInboxController = (services: InboxServices) => {
   let loadedPages = 1;
   let pendingReset = true;
   let pendingFullRefresh = false;
+  /** The next full refresh keeps no row it did not read again. */
+  let pendingTrim = false;
   let nextBefore: InboxCursor | null = null;
   /** Grows with every read, mark-all, list read, filter change and rebind. */
   let countEpoch = 0;
@@ -139,6 +167,8 @@ export const createInboxController = (services: InboxServices) => {
   const pendingReads = new Set<string>();
   /** The epoch each item was marked read in, so a list read that started before keeps the mark. */
   const markedIn = new Map<string, number>();
+  /** The epoch each message's reminder was settled in, so a list read that started before never brings it back. */
+  const settledIn = new Map<string, number>();
   let markAllPending = false;
   let markAllEpoch = 0;
   /** A list read overlapped a write: read once more when every write is answered. */
@@ -172,6 +202,16 @@ export const createInboxController = (services: InboxServices) => {
     return keys;
   };
 
+  /** `items` of a list read that started in `startEpoch`, without the reminders settled since. */
+  const withoutSettled = (items: ReadonlyArray<InboxItem>, startEpoch: number) =>
+    settledIn.size === 0
+      ? items
+      : items.filter(
+          (item) =>
+            item["_tag"] !== "InboxSavedReminder" ||
+            (settledIn.get(item.messageId) ?? 0) <= startEpoch,
+        );
+
   const loadFirst = async () => {
     const started = generation;
     const version = listVersion;
@@ -183,7 +223,10 @@ export const createInboxController = (services: InboxServices) => {
     pendingReset = false;
     const shouldRefreshPages = pendingFullRefresh;
     pendingFullRefresh = false;
+    const shouldTrim = pendingTrim;
+    pendingTrim = false;
     const restore = () => {
+      pendingTrim ||= shouldTrim;
       if (shouldReset) {
         pendingReset = true;
       }
@@ -243,7 +286,7 @@ export const createInboxController = (services: InboxServices) => {
         more = next.value.hasMore;
         fetched += 1;
       }
-      if (fetched < loadedPages && more) {
+      if (fetched < loadedPages && more && !shouldTrim) {
         // Pages past the cap were not read again: their rows, and where they end, stay.
         items = mergedInboxHead(collected, true, snapshot.items);
       } else {
@@ -262,7 +305,7 @@ export const createInboxController = (services: InboxServices) => {
     update({
       status: "ready",
       items: withReadMarks(
-        items,
+        withoutSettled(items, startEpoch),
         readKeysSince(startEpoch, unsettled),
         markAllUnsettled || markAllPending || markAllEpoch > startEpoch,
       ),
@@ -288,8 +331,9 @@ export const createInboxController = (services: InboxServices) => {
     void refresh();
   }
 
-  const fullRefresh = () => {
+  const fullRefresh = (trim = false) => {
     pendingFullRefresh = true;
+    pendingTrim ||= trim;
     void refresh();
   };
 
@@ -309,6 +353,7 @@ export const createInboxController = (services: InboxServices) => {
     binding = next;
     pendingReads.clear();
     markedIn.clear();
+    settledIn.clear();
     markAllPending = false;
     refreshAfterWrites = false;
     if (!sameWorkspace) {
@@ -316,6 +361,7 @@ export const createInboxController = (services: InboxServices) => {
       loadedPages = 1;
       pendingReset = true;
       pendingFullRefresh = false;
+      pendingTrim = false;
       nextBefore = null;
       update({ ...initialSnapshot, connected: snapshot.connected });
     } else {
@@ -335,7 +381,7 @@ export const createInboxController = (services: InboxServices) => {
       return;
     }
     if (changesLoadedItems(notice, snapshot.items)) {
-      fullRefresh();
+      fullRefresh(mayTakeItemsAway(notice, snapshot.items));
     } else if (notice["_tag"] === "ChannelMessage" && mayBeItem(notice, binding.accountId)) {
       void refresh();
     }
@@ -345,7 +391,8 @@ export const createInboxController = (services: InboxServices) => {
     const reconnected = status === "connected" && !snapshot.connected;
     update({ connected: status === "connected" });
     if (reconnected && binding !== null && snapshot.status === "ready") {
-      fullRefresh();
+      // Any notice may have been missed.
+      fullRefresh(true);
     }
   };
 
@@ -443,7 +490,7 @@ export const createInboxController = (services: InboxServices) => {
         items: appendedPage(
           snapshot.items,
           withReadMarks(
-            result.value.items,
+            withoutSettled(result.value.items, startEpoch),
             readKeysSince(startEpoch, unsettled),
             markAllUnsettled || markAllPending || markAllEpoch > startEpoch,
           ),
@@ -452,7 +499,11 @@ export const createInboxController = (services: InboxServices) => {
       });
     },
 
-    /** Marks one item read at once (a tap opens it); the server's count follows. */
+    /**
+     * Marks one item read at once (a tap opens it); the server's count
+     * follows. `item` is the row tapped: the server is told of the reply or
+     * the reminder it showed, even if a newer one came in just before.
+     */
     markRead: async (item: InboxItem): Promise<ActionResult> => {
       const started = generation;
       const bound = binding;
@@ -473,7 +524,7 @@ export const createInboxController = (services: InboxServices) => {
       const result = await api.markInboxItemRead(
         bound.token,
         bound.workspaceId,
-        inboxReadTargetOf(shown),
+        inboxReadTargetOf(item),
       );
       if (current(started) === null) {
         return { ok: false, problem: switchedProblem };
@@ -492,6 +543,28 @@ export const createInboxController = (services: InboxServices) => {
       return result.ok
         ? { ok: true, value: undefined }
         : { ok: false, problem: failureSentence(result.error) };
+    },
+
+    /**
+     * The server took a change of a saved message, made on any screen of
+     * this phone, or no longer has it: its reminder goes at once, off the
+     * count if it was unread, whether or not the list can be read again
+     * now. One still due, as after a reopen, comes back with that read.
+     */
+    reminderSettled: (messageId: string) => {
+      if (binding === null) {
+        return;
+      }
+      const shown = snapshot.items.find(
+        (item) => item["_tag"] === "InboxSavedReminder" && item.messageId === messageId,
+      );
+      countEpoch += 1;
+      settledIn.set(messageId, countEpoch);
+      update({
+        items: snapshot.items.filter((entry) => entry !== shown),
+        unreadCount: Math.max(0, snapshot.unreadCount - (shown?.isUnread === true ? 1 : 0)),
+      });
+      fullRefresh();
     },
 
     /** Marks every item read at once; later activity is unread again. */

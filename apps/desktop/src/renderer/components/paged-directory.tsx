@@ -140,16 +140,19 @@ export function PagedDirectory({
 /**
  * One card of a paged list: a button filling its row, drawn on the
  * sidebar's accent with a hairline border while it is the one picked
- * (`aria-current="page"`).
+ * (`aria-current="page"`). Its own `actions` sit at its foot, beside the
+ * button and not inside it.
  */
 export function DirectoryCard({
   current,
   onOpen,
+  actions,
   children,
   ...data
 }: {
   current: boolean;
   onOpen: () => void;
+  actions?: ReactNode;
   children: ReactNode;
 } & { readonly [key: `data-${string}`]: string | undefined }) {
   return (
@@ -162,11 +165,18 @@ export function DirectoryCard({
           "flex w-full flex-col gap-1 rounded-md border border-transparent p-2.5 text-left text-sidebar-foreground",
           "hover:not-aria-[current=page]:bg-accent aria-[current=page]:border-border aria-[current=page]:bg-sidebar-accent",
           "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+          actions !== undefined && "pb-10",
         )}
         {...data}
       >
         {children}
       </button>
+      {actions === undefined ? null : (
+        // Over the card's own foot; a press beside the buttons still opens the card.
+        <div className="pointer-events-none relative -mt-9 px-1 pb-1.5 *:pointer-events-auto">
+          {actions}
+        </div>
+      )}
     </li>
   );
 }

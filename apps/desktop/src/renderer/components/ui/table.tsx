@@ -29,16 +29,15 @@ function TableBody({ className, ...props }: ComponentProps<"tbody">) {
   return <tbody data-slot="table-body" className={cn(className)} {...props} />;
 }
 
-/** A row of the body, with a line above it; a header row has none. */
+/**
+ * A row of the body, with a line above it; a header row has none. Nobody
+ * presses a row, so one that takes the focus from code shows no outline.
+ */
 function TableRow({ className, ...props }: ComponentProps<"tr">) {
   return (
     <tr
       data-slot="table-row"
-      className={cn(
-        "border-t in-data-[slot=table-header]:border-t-0",
-        "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
-        className,
-      )}
+      className={cn("border-t outline-hidden in-data-[slot=table-header]:border-t-0", className)}
       {...props}
     />
   );

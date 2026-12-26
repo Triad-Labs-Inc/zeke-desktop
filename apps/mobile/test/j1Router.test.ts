@@ -1,3 +1,4 @@
+import { readdirSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   currentWorkspaceId,
@@ -134,6 +135,14 @@ describe("guardRedirect", () => {
 });
 
 describe("screenOfSegments", () => {
+  it("knows every screen of the app, so links, shares and push taps are taken on each", () => {
+    const routes = readdirSync(new URL("../app", import.meta.url))
+      .map((name) => name.replace(/\.tsx$/, ""))
+      .filter((name) => !name.startsWith("_") && !name.startsWith("+"));
+    expect(routes).toContain("drafts");
+    expect(routes.filter((route) => screenOfSegments([route]) === undefined)).toEqual([]);
+  });
+
   it("names the screen of a route and leaves unknown ones unguarded", () => {
     expect(screenOfSegments([])).toBe("splash");
     expect(screenOfSegments(["invite", "[code]"])).toBe("invite");

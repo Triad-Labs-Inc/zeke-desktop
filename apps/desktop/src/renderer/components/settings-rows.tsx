@@ -40,10 +40,7 @@ export function SettingsGroup({
         ref={headingRef}
         id={labelId}
         tabIndex={headingRef === undefined ? undefined : -1}
-        className={cn(
-          sectionHeadingClass,
-          "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
-        )}
+        className={cn(sectionHeadingClass, "outline-hidden")}
       >
         {label}
       </Heading>

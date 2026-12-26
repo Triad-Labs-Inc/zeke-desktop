@@ -64,6 +64,32 @@ Every message has two monotonic coordinates inside its channel:
 - **Reminders** fire by Postgres' clock from a per-minute Cron Trigger (`savedReminderSweep.ts`):
   the claim stamps `reminded_at` with `FOR UPDATE SKIP LOCKED`, so nothing fires twice, and an item
   out of reach is stamped but never told or pushed.
+- **A reminder that fired is an Inbox item** until its message is completed, archived, removed or
+  gets a new reminder. It is read by its own `reminder_read_at`, never by comparing `reminded_at`
+  with "Mark all as read": the stamp is older than the commit that shows it, so one firing beside a
+  mark would read as read, unseen.
+- **A new kind of Inbox item is asked for by a query flag of its own** (`includeSavedReminders`) and
+  counts only with it: builds from before it refuse a page holding an item they do not know. A server
+  from before a flag refuses the flag in turn, so an app that must work with one asks again without.
+
+## Drafts
+
+- **Drafts** are one person's (`packages/db/src/messageDrafts.ts`; what an app must do is in
+  [MessageDrafts.ts](../../packages/shared/src/MessageDrafts.ts)), one per box: a channel's own or a
+  thread's. The last save to arrive wins, with no merging.
+- A sent or deleted draft must never come back, although its saves may arrive after it, from a device
+  that was offline for days or has a wrong clock. So a draft carries an id its device made, and the
+  send ends that id in the transaction that inserts the message, leaving a row without text that
+  refuses it for a month. Never replace this with a comparison of times, and never delete those
+  rows sooner than the sweep does. What the server cannot tell is that a new draft in the same box
+  came after the one before: each app sends one box's requests one at a time, in order.
+- That id is not the message's `client_message_id`: two devices can send one draft with different
+  words, and both messages must be kept.
+- On the phone every send and delete names its draft's id, also one the server may never have had, and a
+  sent draft leaves its box in the transaction that queues the message. Without either, an app closed at
+  the wrong moment brings a draft back.
+- Draft text stays between the person and Postgres: no search, notification, log, analytics event,
+  agent or room notice may carry it, and no owner or admin may read it.
 
 ## Link previews
 

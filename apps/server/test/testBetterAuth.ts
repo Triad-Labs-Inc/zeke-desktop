@@ -37,6 +37,7 @@ import { MessageFiles } from "../src/MessageFiles.ts";
 import { Messages } from "../src/Messages.ts";
 import { Inbox } from "../src/Inbox.ts";
 import { Pins } from "../src/Pins.ts";
+import { MessageDrafts } from "../src/MessageDrafts.ts";
 import { SavedItems } from "../src/SavedItems.ts";
 import { Search } from "../src/Search.ts";
 import { NotificationSettings } from "../src/NotificationSettings.ts";
@@ -122,6 +123,7 @@ export interface TestServices {
   readonly search?: Search["Service"];
   readonly pins?: Pins["Service"];
   readonly savedItems?: SavedItems["Service"];
+  readonly messageDrafts?: MessageDrafts["Service"];
   readonly routingNotes?: RoutingNotes["Service"];
   readonly rooms?: Rooms["Service"];
   readonly slack?: Slack["Service"];
@@ -185,6 +187,7 @@ export const makeTestHandler = (
           Context.add(Push, services.push ?? Push.none),
           Context.add(Pins, services.pins ?? Pins.unavailable),
           Context.add(SavedItems, services.savedItems ?? SavedItems.unavailable),
+          Context.add(MessageDrafts, services.messageDrafts ?? MessageDrafts.unavailable),
         ),
       ),
       Effect.provideService(Inbox, services.inbox ?? Inbox.unavailable),
@@ -326,6 +329,7 @@ export const makeSignInServer = Effect.gen(function* () {
     search: Search.fromDatabase(database),
     pins: Pins.fromDatabase(database),
     savedItems: SavedItems.fromDatabase(database),
+    messageDrafts: MessageDrafts.fromDatabase(database),
     routingNotes: RoutingNotes.fromDatabase(database),
     rooms: recordedRooms.rooms,
   };

@@ -10,6 +10,7 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+import { othersOffline } from "../../src/lib/liveRoom.ts";
 import {
   defaultViewOptions,
   homeSections,
@@ -19,11 +20,16 @@ import {
   type SidebarSection,
   type ViewOptions,
 } from "../../src/lib/sidebarModel.ts";
+import { draftsButtonLabel } from "../../src/lib/draftsModel.ts";
+import { savedButtonLabel } from "../../src/lib/savedItemsModel.ts";
 import { useRowActions } from "../../src/screens/useRowActions.ts";
 import { ViewOptionsSheet } from "../../src/screens/ViewOptionsSheet.tsx";
 import { WorkspaceSwitcherSheet } from "../../src/screens/WorkspaceSwitcherSheet.tsx";
 import {
   useCurrentWorkspace,
+  useDraftsCount,
+  useSavedInProgressCount,
+  useSavedItemsActions,
   useThreadsList,
   useWorkspace,
 } from "../../src/state/AppSessionProvider.tsx";
@@ -34,17 +40,25 @@ import { Avatar } from "../../src/ui/Avatar.tsx";
 import { Banner } from "../../src/ui/Banner.tsx";
 import { Divider } from "../../src/ui/Divider.tsx";
 import { dockClearance } from "../../src/ui/FloatingDock.tsx";
-import { ChevronDown, ChevronRight, ListFilter, Plus } from "../../src/ui/icons.ts";
+import {
+  Bookmark,
+  ChevronDown,
+  ChevronRight,
+  FilePen,
+  ListFilter,
+  Plus,
+} from "../../src/ui/icons.ts";
 import { LiveBanner } from "../../src/ui/LiveBanner.tsx";
 import { UnreadMarks } from "../../src/ui/Marks.tsx";
 import { RoundIconButton } from "../../src/ui/RoundIconButton.tsx";
+import { ShortcutButton } from "../../src/ui/ShortcutButton.tsx";
 import { SidebarRowView } from "../../src/ui/SidebarRowView.tsx";
 import { useMinuteClock } from "../../src/ui/useMinuteClock.ts";
 import { YouAvatarButton } from "../../src/ui/YouAvatarButton.tsx";
 
 /**
- * Home: Unread (whatever has news, newest first, hidden conversations
- * included), then the workspace's Favorites, Channels and Direct messages.
+ * Home: Drafts, while there are some, and Saved, each with its number, then Unread (whatever has
+ * news, newest first, hidden conversations included), then the workspace's Favorites, Channels and Direct messages.
  * Threads, Spaces and Browse channels wait under the dock's More.
  */
 export default function Home() {
@@ -54,6 +68,9 @@ export default function Home() {
   const { colors, spacing } = useTheme();
   const rows = useRowActions();
   const { actions: threadsActions } = useThreadsList();
+  const savedCount = useSavedInProgressCount();
+  const savedActions = useSavedItemsActions();
+  const draftsCount = useDraftsCount();
   const [view, setView] = useState<ViewOptions>(defaultViewOptions);
   const [switching, setSwitching] = useState(false);
   const [choosingView, setChoosingView] = useState(false);
@@ -65,6 +82,7 @@ export default function Home() {
   const mayCreate = current !== undefined && canCreateChannels(current.role);
   // Guests cannot open Browse channels, so their archived channels stay listed on Home.
   const includeArchived = current !== undefined && !mayBrowse;
+  const missingAreOffline = othersOffline(workspace.live, current?.role ?? null);
   const sections = useMemo(
     () =>
       homeSections(
@@ -75,6 +93,7 @@ export default function Home() {
           hiddenConversations: workspace.hiddenConversations,
           readState: workspace.readState,
           presence: workspace.live.presence,
+          othersOffline: missingAreOffline,
           notify: workspace.notify,
         },
         view,
@@ -87,6 +106,7 @@ export default function Home() {
       workspace.hiddenConversations,
       workspace.readState,
       workspace.live.presence,
+      missingAreOffline,
       workspace.notify,
       view,
       includeArchived,
@@ -107,8 +127,8 @@ export default function Home() {
 
   const pullToRefresh = () => {
     setRefreshing(true);
-    void Promise.all([actions.refresh(), threadsActions.refresh()]).finally(() =>
-      setRefreshing(false),
+    void Promise.all([actions.refresh(), threadsActions.refresh(), savedActions.refresh()]).finally(
+      () => setRefreshing(false),
     );
   };
 
@@ -166,6 +186,26 @@ export default function Home() {
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={pullToRefresh} />}
         contentContainerStyle={{ paddingBottom: dockClearance(insets.bottom, true) }}
       >
+        <View style={[styles.shortcuts, { paddingHorizontal: spacing.gutter }]}>
+          {draftsCount === 0 ? null : (
+            <ShortcutButton
+              Glyph={FilePen}
+              label="Drafts"
+              count={draftsCount}
+              accessibilityLabel={draftsButtonLabel(draftsCount)}
+              accessibilityHint="Messages you wrote and didn't send"
+              onPress={() => router.push("/drafts")}
+            />
+          )}
+          <ShortcutButton
+            Glyph={Bookmark}
+            label="Saved"
+            count={savedCount}
+            accessibilityLabel={savedButtonLabel(savedCount)}
+            accessibilityHint="Messages you saved, and their reminders"
+            onPress={() => router.push("/later")}
+          />
+        </View>
         {workspace.status === "loading" ? (
           <ActivityIndicator
             accessibilityLabel="Loading channels"
@@ -306,6 +346,7 @@ const styles = StyleSheet.create({
   chevronSlot: { width: 16, height: 16, alignItems: "center", justifyContent: "center" },
   shrink: { flexShrink: 1 },
   headerActions: { flexDirection: "row", alignItems: "center" },
+  shortcuts: { flexDirection: "row", flexWrap: "wrap", gap: 10, paddingTop: 2 },
   section: { paddingVertical: 18 },
   sectionHeader: { flexDirection: "row", alignItems: "center", minHeight: 28, gap: 8 },
   sectionToggle: { flex: 1, flexDirection: "row", alignItems: "center", minHeight: 28 },

@@ -47,9 +47,8 @@ const complaint = (stderr: string): string | null => {
 
 const attemptSignIn = async (
   deps: ProviderSignInDeps,
-  signal: AbortSignal,
   browser: SignInBrowser,
-  attempt: SignInAttempt,
+  { binaryPath, signal }: SignInAttempt,
 ): Promise<{ readonly signedIn: boolean; readonly reason: string | null }> => {
   const folder = await mkdtemp(path.join(tmpdir(), "zeke-claude-sign-in-"));
   try {
@@ -70,7 +69,7 @@ const attemptSignIn = async (
       return { signedIn: false, reason: null };
     }
     const handle = deps.tracker.spawnTrackedProbeChild(
-      attempt.binaryPath,
+      binaryPath,
       ["auth", "login", "--claudeai"],
       env,
     );
@@ -94,7 +93,6 @@ const attemptSignIn = async (
         }
         settled = true;
         clearInterval(poll);
-        clearTimeout(timer);
         signal.removeEventListener("abort", stop);
         answerCode?.(null);
         deps.tracker.terminateProbeHandle(handle);
@@ -102,7 +100,6 @@ const attemptSignIn = async (
       };
       const stop = () => settle({ signedIn: false, reason: null });
       signal.addEventListener("abort", stop, { once: true });
-      const timer = setTimeout(stop, attempt.remainingMillis());
 
       const lookForPage = async () => {
         if (polling || handedOver || settled) {
@@ -177,7 +174,7 @@ export const signInToClaude = (
   signal: AbortSignal,
   browser: SignInBrowser,
 ): Promise<ProviderSetupResult> =>
-  runSignIn(deps, signal, names, (attempt) => attemptSignIn(deps, signal, browser, attempt));
+  runSignIn(deps, signal, names, (attempt) => attemptSignIn(deps, browser, attempt));
 
 export const signOutOfClaude = (
   deps: ProviderSignInDeps,

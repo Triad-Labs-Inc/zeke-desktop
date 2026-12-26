@@ -2,6 +2,7 @@ import { Context, Layer } from "effect";
 import { makeChannelsApi, type ChannelsApi } from "./serverApi/channelsApi.ts";
 import { makeDocMediaApi, type DocMediaApi } from "./serverApi/docMediaApi.ts";
 import { makeDocsApi, type DocsApi } from "./serverApi/docsApi.ts";
+import { makeDraftsApi, type DraftsApi } from "./serverApi/draftsApi.ts";
 import { makeFilesApi, type FilesApi } from "./serverApi/filesApi.ts";
 import { makeInboxApi, type InboxApi } from "./serverApi/inboxApi.ts";
 import { makeMessagesApi, type MessagesApi } from "./serverApi/messagesApi.ts";
@@ -47,6 +48,7 @@ export class ServerApi extends Context.Service<
     InboxApi &
     PinsApi &
     SavedItemsApi &
+    DraftsApi &
     FilesApi &
     SearchApi &
     DocsApi &
@@ -74,6 +76,7 @@ const makeServerApi = (options: ServerApiOptions): ServerApi["Service"] => {
     ...makeInboxApi(transport),
     ...makePinsApi(transport),
     ...makeSavedItemsApi(transport),
+    ...makeDraftsApi(transport),
     ...makeFilesApi(transport),
     ...makeSearchApi(transport),
     ...makeDocsApi(transport),

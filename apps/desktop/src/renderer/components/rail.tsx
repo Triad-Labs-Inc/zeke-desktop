@@ -2,18 +2,17 @@ import type { UnreadViewEncoded } from "@zeke/shared";
 import { unreadCountLabel, unreadCountWords } from "@zeke/shared/unreadCounts";
 import { canBrowseChannels, canInvitePeople } from "@zeke/shared/workspacePermissions";
 import {
-  BookmarkIcon,
-  FolderIcon,
   HouseIcon,
   InboxIcon,
   type LucideIcon,
   MessagesSquareIcon,
   SettingsIcon,
+  ShapesIcon,
   UserPlusIcon,
-  UsersRoundIcon,
 } from "lucide-react";
 import { type ComponentType, useContext, useState } from "react";
 import { CreateChannelContext } from "../lib/createChannel.ts";
+import { isInHome } from "../lib/navigationHistory.ts";
 import { useStudioStore } from "../lib/studioStore.ts";
 import type { AccountsController } from "../lib/useAccounts.ts";
 import type { AppearanceController } from "../lib/useAppearance.ts";
@@ -39,12 +38,10 @@ import { CreateWorkspaceDialog } from "./workspaces.tsx";
 /**
  * The 60-pixel place rail on the far left, under the title bar: the
  * workspace on screen with its menu on top, then the places of that
- * workspace (Home, DMs, Inbox, Later, Spaces, and Invite, or Members for who
- * may not invite), and at the foot the "+" that creates a channel, browses the
+ * workspace (Home, DMs, Inbox, Spaces, and Invite for who may
+ * invite), and at the foot the "+" that creates a channel, browses the
  * channels, or creates or joins a workspace, Settings, and the account menu.
- * Inbox carries a clay count of its unread
- * items, and Later of its due reminders (never of plain saved messages),
- * none at 0. A place closes Settings, as every move in
+ * Inbox carries a clay count of its unread items, none at 0. A place closes Settings, as every move in
  * the workspace does (`useWorkspacePage`).
  */
 export function Rail({
@@ -58,7 +55,6 @@ export function Rail({
   notificationSettings,
   unread,
   inboxUnread,
-  laterDue,
   onJoinWithCode,
   onWorkspaceChosen,
   onDocsAgain,
@@ -80,8 +76,6 @@ export function Rail({
   unread: UnreadViewEncoded | undefined;
   /** How many items of the workspace's Inbox are unread, for Inbox's badge. */
   inboxUnread: number;
-  /** How many of the person's saved-message reminders are due, for Later's badge. */
-  laterDue: number;
   onJoinWithCode: () => void;
   /** Ends the fresh-sign-in launcher when a workspace is picked or created from the rail. */
   onWorkspaceChosen?: () => void;
@@ -118,7 +112,7 @@ export function Rail({
               <RailPlace
                 icon={HouseIcon}
                 label="Home"
-                active={pages.place === "home"}
+                active={isInHome(pages.place)}
                 onClick={() => pages.go("home")}
               />
               <RailPlace
@@ -138,17 +132,7 @@ export function Rail({
                 onClick={() => pages.go("inbox")}
               />
               <RailPlace
-                icon={BookmarkIcon}
-                label="Later"
-                active={pages.place === "later"}
-                badge={{
-                  count: laterDue,
-                  words: unreadCountWords(laterDue, "reminder due", "reminders due"),
-                }}
-                onClick={() => pages.go("later")}
-              />
-              <RailPlace
-                icon={FolderIcon}
+                icon={ShapesIcon}
                 label="Spaces"
                 active={pages.place === "docs"}
                 onClick={() => {
@@ -181,14 +165,7 @@ export function Rail({
                   active={pages.page === "invite"}
                   onClick={() => pages.go("invite")}
                 />
-              ) : (
-                <RailPlace
-                  icon={UsersRoundIcon}
-                  label="Members"
-                  active={pages.page === "members"}
-                  onClick={() => pages.go("members")}
-                />
-              )}
+              ) : null}
             </ul>
           </nav>
         )}

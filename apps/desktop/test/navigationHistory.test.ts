@@ -24,7 +24,7 @@ import {
 const home = (channelId: string | null): Location => ({ place: "home", channelId });
 const dms = (channelId: string | null): Location => ({ place: "dms", channelId });
 const inbox: Location = { place: "inbox", channelId: null };
-const members: Location = { place: "members", channelId: null };
+const invite: Location = { place: "invite", channelId: null };
 const browseChannels: Location = { place: "browse-channels", channelId: null };
 
 const visitAll = (locations: ReadonlyArray<Location>, from: NavigationHistory = emptyHistory) =>
@@ -51,8 +51,8 @@ describe("visit", () => {
   it("drops what was ahead once a new stop follows Back", () => {
     const walked = back(back(visitAll([home("c-general"), home("c-design"), inbox])));
     expect(currentLocation(walked)).toEqual(home("c-general"));
-    const branched = visit(walked, members);
-    expect(branched.entries).toEqual([home("c-general"), members]);
+    const branched = visit(walked, invite);
+    expect(branched.entries).toEqual([home("c-general"), invite]);
     expect(canGoForward(branched)).toBe(false);
   });
 
@@ -309,7 +309,7 @@ describe("traverse", () => {
   it("is left for a new move: the index returns to the stop on screen first", () => {
     const navigation = visited("c-general", "c-design", "c-ideas");
     const moved = traverse(navigation, back, screenOf("c-ideas"))!;
-    const branched = goTo(moved.navigation, "members", screenOf("c-ideas"));
+    const branched = goTo(moved.navigation, "invite", screenOf("c-ideas"));
     expect(branched.pending).toBeNull();
     expect(currentLocation(branched.history)).toEqual(home("c-ideas"));
     const shown = reconcile(branched, screenOf("c-ideas"));
@@ -317,7 +317,7 @@ describe("traverse", () => {
       home("c-general"),
       home("c-design"),
       home("c-ideas"),
-      members,
+      invite,
     ]);
   });
 
@@ -432,10 +432,10 @@ describe("traverse", () => {
     const step1 = traverse(onB, back, screenOf("c-b", listed))!;
     const step2 = traverse(step1.navigation, back, screenOf("c-b", listed))!;
     const step3 = traverse(step2.navigation, back, screenOf("c-b", listed))!;
-    // c-a arrives while step3 is still waiting for c-a2, then the person opens Members.
-    const branched = goTo(step3.navigation, "members", screenOf("c-a", listed));
+    // c-a arrives while step3 is still waiting for c-a2, then the person opens Invite.
+    const branched = goTo(step3.navigation, "invite", screenOf("c-a", listed));
     const shown = reconcile(branched, screenOf("c-a", listed));
-    expect(shown.history.entries).toEqual([home("c-a2"), home("c-a"), members]);
+    expect(shown.history.entries).toEqual([home("c-a2"), home("c-a"), invite]);
   });
 
   it("stays anchored after a channel disappears during an in-flight Back", () => {

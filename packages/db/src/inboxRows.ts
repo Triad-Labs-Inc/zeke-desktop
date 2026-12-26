@@ -1,6 +1,7 @@
 import type { DocCommentInboxReason } from "@zeke/shared/inboxFilters";
 import { Schema } from "effect";
 import type { MessageAuthorDetails, SlackAuthorDetails } from "./messageRowParts.ts";
+import { decodeDocCard, type SavedDocCardDetails } from "./savedItems.ts";
 import {
   type MessageRow,
   messageShownOf,
@@ -91,13 +92,31 @@ export interface InboxDocPublicLinkDetails {
   readonly enabledBy: MessageAuthorDetails;
 }
 
+/** A message the person saved whose reminder has fired. */
+export interface InboxSavedReminderDetails extends ItemBase {
+  readonly kind: "saved_reminder";
+  readonly savedItemId: string;
+  readonly messageId: string;
+  readonly sequence: number;
+  readonly parentMessageId: string | null;
+  readonly author: MessageAuthorDetails | null;
+  readonly slackAuthor: SlackAuthorDetails | null;
+  readonly excerpt: string;
+  readonly excerptCut: boolean;
+  readonly createdAt: Date;
+  readonly fileCount: number;
+  /** A doc card's event, whose message has no text; `null` for any other message. */
+  readonly docShared: SavedDocCardDetails | null;
+}
+
 /** One item of the Inbox. */
 export type InboxItemDetails =
   | InboxMentionDetails
   | InboxThreadDetails
   | InboxReactionDetails
   | InboxDocCommentDetails
-  | InboxDocPublicLinkDetails;
+  | InboxDocPublicLinkDetails
+  | InboxSavedReminderDetails;
 
 /** The single row answered when the page is empty: the unread count alone. */
 interface CountRow {
@@ -108,7 +127,7 @@ interface CountRow {
 /** One item row of the statement. */
 interface ItemRow extends PlaceRow, MessageRow {
   readonly unread_count: string | number;
-  readonly kind: "mention" | "thread" | "reaction" | "doc_comment" | "doc_public_link";
+  readonly kind: InboxItemDetails["kind"];
   readonly message_id: string;
   readonly is_unread: boolean;
   readonly last_seen_sequence: string | number;
@@ -154,6 +173,9 @@ interface ItemRow extends PlaceRow, MessageRow {
   readonly link_by_id: string | null;
   readonly link_by_name: string | null;
   readonly link_by_image: string | null;
+  /** A saved reminder item's (`savedReminderItemJoin`). */
+  readonly saved_item_id: string | null;
+  readonly saved_doc_card: unknown;
 }
 
 export type InboxRow = CountRow | ItemRow;
@@ -242,6 +264,17 @@ export const toInboxItem = (row: ItemRow): InboxItemDetails => {
       parentMessageId: row.parent_message_id,
       mentionKind: present(row.mention_kind, "mention_kind"),
       ...message,
+    };
+  }
+  if (row.kind === "saved_reminder") {
+    return {
+      ...base,
+      kind: "saved_reminder",
+      savedItemId: present(row.saved_item_id, "saved_item_id"),
+      messageId: row.message_id,
+      parentMessageId: row.parent_message_id,
+      ...message,
+      docShared: row.saved_doc_card === null ? null : decodeDocCard(row.saved_doc_card),
     };
   }
   return {

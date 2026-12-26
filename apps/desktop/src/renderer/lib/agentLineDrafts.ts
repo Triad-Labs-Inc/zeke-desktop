@@ -4,7 +4,7 @@ import { withWordsAdded } from "./studioNewThreadDrafts.ts";
 import { type AccountWorkspace, entryKey } from "./workspaces.ts";
 
 /**
- * What someone wrote on the start page's agent line and has not sent, by
+ * What someone wrote on the Spaces page's agent line and has not sent, by
  * workspace of an account, so it is still there after a look at another
  * page. In memory while the app runs, like comments: it never reaches the disk.
  */

@@ -447,7 +447,7 @@ export function PptxViewer({
       tabIndex={0}
       aria-label="Presentation viewer"
       onKeyDown={handleStageKeyDown}
-      className="flex min-h-0 flex-1 flex-col outline-none"
+      className="group/viewer flex min-h-0 flex-1 flex-col outline-none"
     >
       {/* Slide navigation, Present, Notes & optional companion PDF switcher bar */}
       <div className="flex items-center justify-between gap-2 border-b border-border bg-background px-3 py-1.5 text-xs">
@@ -628,7 +628,8 @@ export function PptxViewer({
           <div className="min-h-0 flex-1 overflow-auto p-5">
             <div
               data-testid="pptx-slide-zoom-frame"
-              className="mx-auto shrink-0"
+              // The arrow keys turn the slides: the one shown marks where the keyboard is.
+              className="mx-auto shrink-0 rounded-md group-focus-visible/viewer:outline-2 group-focus-visible/viewer:outline-offset-4 group-focus-visible/viewer:outline-ring"
               style={{
                 width: `${Math.round(zoom * 100)}%`,
                 maxWidth: `${Math.round(680 * zoom)}px`,

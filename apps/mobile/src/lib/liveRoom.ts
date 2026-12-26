@@ -16,6 +16,7 @@ import {
   liveTypingExpirySeconds,
   readLiveNotice,
 } from "./liveNotices.ts";
+import type { WorkspaceRole } from "./wire.ts";
 
 /**
  * One workspace's live connection on the phone: the WebSocket to its room,
@@ -81,11 +82,23 @@ export type LiveStatus = "connecting" | "connected" | "reconnecting" | "offline"
 
 export interface LiveRoomSnapshot {
   readonly status: LiveStatus;
-  /** What the room last said of each person; anyone missing has no dot. */
+  /** What the room last said of each person; {@link othersOffline} says what a missing one is. */
   readonly presence: ReadonlyMap<string, LivePresence>;
+  /** Whether this connection's `Hello` came: before it, and without one, `presence` says nothing. */
+  readonly presenceKnown: boolean;
   /** The people typing in each channel, by channel id. */
   readonly typing: ReadonlyMap<string, ReadonlyArray<string>>;
 }
+
+/**
+ * Whether anyone missing from `live.presence` is surely offline. The room
+ * names everyone connected, but to a guest only people who share a channel
+ * with them, and never says `offline` to one: a guest cannot know.
+ */
+export const othersOffline = (
+  live: Pick<LiveRoomSnapshot, "presenceKnown">,
+  role: WorkspaceRole | null,
+) => live.presenceKnown && role !== null && role !== "guest";
 
 export interface LiveRoomOptions {
   readonly serverOrigin: string;
@@ -157,6 +170,7 @@ export const createLiveRoom = (options: LiveRoomOptions) => {
   let snapshot: LiveRoomSnapshot = {
     status: "connecting",
     presence: emptyPresence,
+    presenceKnown: false,
     typing: emptyTyping,
   };
   let started = false;
@@ -239,6 +253,7 @@ export const createLiveRoom = (options: LiveRoomOptions) => {
       case "Hello":
         publish({
           presence: new Map(notice.people.map(({ userId, presence }) => [userId, presence])),
+          presenceKnown: true,
         });
         // Its counts of who has each document open are for the Spaces.
         options.onNotice(notice);
@@ -273,8 +288,8 @@ export const createLiveRoom = (options: LiveRoomOptions) => {
     isOpen = false;
     closing?.close(1000);
     clearTyping();
-    if (snapshot.presence.size > 0 || snapshot.typing.size > 0) {
-      publish({ presence: emptyPresence, typing: emptyTyping });
+    if (snapshot.presenceKnown || snapshot.presence.size > 0 || snapshot.typing.size > 0) {
+      publish({ presence: emptyPresence, presenceKnown: false, typing: emptyTyping });
     }
   };
 

@@ -1,7 +1,7 @@
 import {
   inboxCursorItemKey,
   type InboxItemDetails,
-  type InboxDocItems,
+  type InboxAskedKinds,
   type InboxQuery,
   type WorkspaceMember,
 } from "@zeke/db";
@@ -39,13 +39,14 @@ import { wirePersonOf, wireThreadOf } from "./threadRoutes.ts";
  *
  * - `GET …/inbox`, with an optional `filter` (`all`, `mentions`,
  *   `threads`, `reactions`), `unreadsOnly=1`, `includeDocs=1`,
- *   `includePublicDocLinks=1`, `limit` (1 to
+ *   `includePublicDocLinks=1`, `includeSavedReminders=1`, `limit` (1 to
  *   `inboxMaxLimit`) and the cursor `beforeActivityAt` with
  *   `beforeItemKey`, both or neither, as the page before answered them
  *   (`workspaceInboxPath`): answers `InboxPage`, the person's Inbox across
  *   the workspace, only of what they may read now. Doc comment items, and
- *   their part of the unread count, only with `includeDocs=1`, and doc
- *   public link items only with `includePublicDocLinks=1`: builds from
+ *   their part of the unread count, only with `includeDocs=1`, doc
+ *   public link items only with `includePublicDocLinks=1`, and saved
+ *   reminder items only with `includeSavedReminders=1`: builds from
  *   before each kind reject a whole page with an item they do not know.
  *   A doc comment item shows only on a doc of the kinds the client names
  *   (`kinds`, `parseDocKinds`): prose docs only when it names none, so an
@@ -63,12 +64,13 @@ import { wirePersonOf, wireThreadOf } from "./threadRoutes.ts";
  *   link item's doc is checked the same way; anyone but its owner, or a
  *   link that is not an item of theirs, is the one 404 `DocNotFound`.
  *   The unread count answered counts doc comments for a doc comment item
- *   or with `includeDocs: true` in the body, and doc public links for a
- *   doc public link item or with `includePublicDocLinks: true`.
+ *   or with `includeDocs: true` in the body, doc public links for a
+ *   doc public link item or with `includePublicDocLinks: true`, and saved
+ *   reminders for one of them or with `includeSavedReminders: true`.
  * - `POST …/inbox/mark-all-read`, with no body
- *   (`content-type: application/json`) and an optional `includeDocs=1`
- *   and `includePublicDocLinks=1` query: marks the whole Inbox read and
- *   answers `InboxMarkedAllRead`.
+ *   (`content-type: application/json`) and an optional `includeDocs=1`,
+ *   `includePublicDocLinks=1` and `includeSavedReminders=1` query: marks
+ *   the whole Inbox read and answers `InboxMarkedAllRead`.
  *
  * After a mark the person's own connections in the workspace hear
  * `InboxChanged` (and `ThreadRead` for a thread's seen position);
@@ -82,16 +84,17 @@ const encodeMarkedAllRead = HttpServerResponse.schemaJson(InboxMarkedAllRead);
 
 const invalidInboxRequest = new InvalidWorkspaceRequest({
   message:
-    "Ask for the Inbox with no query, or with a filter, unreadsOnly=1, includeDocs=1, includePublicDocLinks=1, a limit, and beforeActivityAt with beforeItemKey as the page before answered them.",
+    "Ask for the Inbox with no query, or with a filter, unreadsOnly=1, includeDocs=1, includePublicDocLinks=1, includeSavedReminders=1, a limit, and beforeActivityAt with beforeItemKey as the page before answered them.",
 });
 
 const invalidMarkAllReadRequest = new InvalidWorkspaceRequest({
-  message: "Mark the Inbox read with no query, or with includeDocs=1 and includePublicDocLinks=1.",
+  message:
+    "Mark the Inbox read with no query, or with includeDocs=1, includePublicDocLinks=1 and includeSavedReminders=1.",
 });
 
 const invalidReadRequest = new InvalidWorkspaceRequest({
   message:
-    'Send JSON like { "kind": "mention" | "thread" | "reaction", "channelId": "<uuid>", "messageId": "<uuid>" }, { "kind": "doc_comment", "docId": "<uuid>", "commentId": "<uuid>" }, or { "kind": "doc_public_link", "docId": "<uuid>" }.',
+    'Send JSON like { "kind": "mention" | "thread" | "reaction" | "saved_reminder", "channelId": "<uuid>", "messageId": "<uuid>" }, { "kind": "doc_comment", "docId": "<uuid>", "commentId": "<uuid>" }, or { "kind": "doc_public_link", "docId": "<uuid>" }.',
 });
 
 /**
@@ -101,13 +104,19 @@ const invalidReadRequest = new InvalidWorkspaceRequest({
  */
 const readInboxQuery = (query: URLSearchParams): InboxQuery | undefined => {
   const read = readListQuery(query, {
-    ownNames: ["filter", "includeDocs", "includePublicDocLinks", docKindsQueryName],
+    ownNames: [
+      "filter",
+      "includeDocs",
+      "includePublicDocLinks",
+      "includeSavedReminders",
+      docKindsQueryName,
+    ],
     cursorNames: ["beforeActivityAt", "beforeItemKey"],
     pageSize: inboxPageSize,
     maxLimit: inboxMaxLimit,
   });
   const filter = query.get("filter") ?? "all";
-  const kinds = readDocItems(query);
+  const kinds = readAskedKinds(query);
   if (read === undefined || !isInboxFilter(filter) || kinds === undefined) {
     return undefined;
   }
@@ -128,17 +137,20 @@ const readInboxQuery = (query: URLSearchParams): InboxQuery | undefined => {
 };
 
 /**
- * Which doc items the query asks for (`includeDocs=1`,
- * `includePublicDocLinks=1`, and the doc kinds of `kinds`), or `undefined`
- * when any has another value. Repeated names are refused by the caller.
+ * Which of the newer kinds of item the query asks for (`includeDocs=1`,
+ * `includePublicDocLinks=1`, `includeSavedReminders=1`, and the doc
+ * kinds of `kinds`), or `undefined` when any has another value. Repeated
+ * names are refused by the caller.
  */
-const readDocItems = (query: URLSearchParams): InboxDocItems | undefined => {
+const readAskedKinds = (query: URLSearchParams): InboxAskedKinds | undefined => {
   const includeDocs = query.get("includeDocs");
   const includePublicDocLinks = query.get("includePublicDocLinks");
+  const includeSavedReminders = query.get("includeSavedReminders");
   const docKinds = parseDocKinds(query.getAll(docKindsQueryName));
   if (
     (includeDocs !== null && includeDocs !== "1") ||
     (includePublicDocLinks !== null && includePublicDocLinks !== "1") ||
+    (includeSavedReminders !== null && includeSavedReminders !== "1") ||
     docKinds === undefined
   ) {
     return undefined;
@@ -146,20 +158,22 @@ const readDocItems = (query: URLSearchParams): InboxDocItems | undefined => {
   return {
     includeDocs: includeDocs === "1",
     includePublicDocLinks: includePublicDocLinks === "1",
+    includeSavedReminders: includeSavedReminders === "1",
     docKinds,
   };
 };
 
 /**
- * Which doc items the query of `POST mark-all-read` asks for in the count,
- * or `undefined` for any other query.
+ * Which of the newer kinds of item the query of `POST mark-all-read` asks
+ * for in the count, or `undefined` for any other query.
  */
-const readMarkAllReadQuery = (query: URLSearchParams): InboxDocItems | undefined =>
-  onlyKnownNamesOnce(query, markAllReadNames) ? readDocItems(query) : undefined;
+const readMarkAllReadQuery = (query: URLSearchParams): InboxAskedKinds | undefined =>
+  onlyKnownNamesOnce(query, markAllReadNames) ? readAskedKinds(query) : undefined;
 
 const markAllReadNames: ReadonlySet<string> = new Set([
   "includeDocs",
   "includePublicDocLinks",
+  "includeSavedReminders",
   docKindsQueryName,
 ]);
 
@@ -200,6 +214,17 @@ const toWireItem = (item: InboxItemDetails) => {
   if (item.kind === "thread") {
     const { kind: _kind, ...rest } = item;
     return { ...wireThreadOf(rest), _tag: "InboxThread" as const, activityAt };
+  }
+  if (item.kind === "saved_reminder") {
+    const { kind: _kind, ...rest } = item;
+    return {
+      ...rest,
+      slackPeople: wireConversationSlackPeople(item.slackPeople),
+      _tag: "InboxSavedReminder" as const,
+      activityAt,
+      author: wirePersonOf(item.author),
+      createdAt: DateTime.fromDateUnsafe(item.createdAt),
+    };
   }
   const { kind: _kind, ...rest } = item;
   return {
@@ -247,6 +272,7 @@ const markDocCommentRead = (
     const unreadCount = yield* inbox.unreadCount(member, {
       includeDocs: true,
       includePublicDocLinks: body.includePublicDocLinks === true,
+      includeSavedReminders: body.includeSavedReminders === true,
       docKinds,
     });
     // The answer names the ids as stored, never as the body wrote them.
@@ -276,6 +302,7 @@ const markDocPublicLinkRead = (
     const unreadCount = yield* inbox.unreadCount(member, {
       includeDocs: body.includeDocs !== false,
       includePublicDocLinks: true,
+      includeSavedReminders: body.includeSavedReminders === true,
       docKinds,
     });
     return yield* encodeInboxItemRead(
@@ -302,7 +329,14 @@ const markItemRead = (rawWorkspaceId: string) =>
       access,
       body.kind === "thread"
         ? { kind: "thread", messageId: body.messageId, lastReplySequence: body.lastReplySequence }
-        : { kind: body.kind, messageId: body.messageId },
+        : body.kind === "saved_reminder"
+          ? {
+              kind: "saved_reminder",
+              messageId: body.messageId,
+              remindedAt:
+                body.remindedAt === undefined ? undefined : DateTime.toDateUtc(body.remindedAt),
+            }
+          : { kind: body.kind, messageId: body.messageId },
     );
     if (marked.thread?.following === true) {
       yield* tellThreadRead(access, marked.thread);
@@ -311,6 +345,7 @@ const markItemRead = (rawWorkspaceId: string) =>
     const unreadCount = yield* inbox.unreadCount(member, {
       includeDocs: body.includeDocs === true,
       includePublicDocLinks: body.includePublicDocLinks === true,
+      includeSavedReminders: body.kind === "saved_reminder" || body.includeSavedReminders === true,
       docKinds,
     });
     // The answer names the message's id as stored, never as the body wrote it.

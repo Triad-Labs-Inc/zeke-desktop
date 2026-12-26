@@ -31,7 +31,14 @@ import {
 } from "./accountsFakes.ts";
 import { makeCacheFolder, removeCacheFolders } from "./cacheFakes.ts";
 import { installChannelRoutes, makeChannelsWorld, waitForChannels } from "./channelsFakes.ts";
-import { docCommentItem, inboxUuid, mentionItem, reactionItem, threadItem } from "./inboxFakes.ts";
+import {
+  docCommentItem,
+  inboxUuid,
+  mentionItem,
+  reactionItem,
+  savedReminderItem,
+  threadItem,
+} from "./inboxFakes.ts";
 import { installInboxRoutes } from "./inboxRoutes.ts";
 import { type LiveWorld, liveLayer, makeLiveWorld, waitForLive, waitUntil } from "./liveFakes.ts";
 import { installMemberRoutes, makeMembersWorld } from "./membersFakes.ts";
@@ -267,6 +274,10 @@ describe("The Inbox's list", () => {
             setup.inboxRoutes.listQueries.at(-1)?.get("includePublicDocLinks"),
             "1",
           );
+          assert.strictEqual(
+            setup.inboxRoutes.listQueries.at(-1)?.get("includeSavedReminders"),
+            "1",
+          );
 
           yield* inbox.loadMore(ada.id, setup.engine);
           const all = yield* inbox.view;
@@ -308,6 +319,43 @@ describe("The Inbox's list", () => {
           const view = yield* inbox.view;
           assert.strictEqual(view.workspace?.status, "loaded");
           assert.strictEqual(shownKeys(view).length, 3);
+        }),
+        { loaded: false },
+      );
+    }),
+  );
+
+  it.effect("loads and marks all read on a server from before saved reminders, with no error", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      setup.inboxRoutes.beforeReminders = true;
+      yield* run(
+        setup.world,
+        setup.liveWorld,
+        Effect.gen(function* () {
+          const inbox = yield* Inbox;
+          const view = yield* inbox.view;
+          assert.strictEqual(shownKeys(view).length, 3);
+          assert.deepInclude(view.workspace, { unreadCount: 2, error: null });
+          yield* inbox.markAllRead(ada.id, setup.engine);
+          const read = yield* inbox.view;
+          assert.deepStrictEqual(unreadKeys(read), []);
+          assert.deepInclude(read.workspace, { unreadCount: 0, error: null });
+        }),
+      );
+    }),
+  );
+
+  it.effect("says so when the server refuses for another reason than saved reminders", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      setup.inboxRoutes.refuse = true;
+      yield* run(
+        setup.world,
+        setup.liveWorld,
+        Effect.gen(function* () {
+          const view = yield* waitForInbox((each) => each.workspace?.status === "error");
+          assert.strictEqual(view.workspace?.error, inboxNotices.notLoaded);
         }),
         { loaded: false },
       );
@@ -362,6 +410,7 @@ describe("Marking read", () => {
             messageId: setup.plan.id,
             includeDocs: true,
             includePublicDocLinks: true,
+            includeSavedReminders: true,
           });
         }),
       );
@@ -406,6 +455,7 @@ describe("Marking read", () => {
             docId,
             commentId,
             includePublicDocLinks: true,
+            includeSavedReminders: true,
           });
         }),
       );
@@ -463,6 +513,36 @@ describe("Marking read", () => {
 });
 
 describe("What arrives live", () => {
+  it.effect("lists a saved reminder a moment after it fires, and marks it read", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      yield* run(
+        setup.world,
+        setup.liveWorld,
+        Effect.gen(function* () {
+          const reminder = savedReminderItem(setup.question.id, setup.general.id);
+          setup.inboxRoutes.items = [reminder, ...setup.inboxRoutes.items];
+          yield* readsAgainAfter(setup, {
+            _tag: "SavedItemsChanged",
+            dueCount: 1,
+            remindedItemId: reminder.savedItemId,
+          });
+          const inbox = yield* Inbox;
+          const view = yield* waitForInbox((each) => each.workspace?.unreadCount === 3);
+          assert.strictEqual(shownKeys(view)[0], reminder.itemKey);
+          yield* inbox.markItemRead(ada.id, setup.engine, {
+            kind: "saved_reminder",
+            channelId: setup.general.id,
+            messageId: setup.question.id,
+          });
+          const read = yield* inbox.view;
+          assert.notInclude(unreadKeys(read), reminder.itemKey);
+          assert.strictEqual(read.workspace?.unreadCount, 2);
+        }),
+      );
+    }),
+  );
+
   it.effect("reads the Inbox again a moment after a mention by someone else", () =>
     Effect.gen(function* () {
       const setup = adaWorld();

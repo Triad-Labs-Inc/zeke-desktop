@@ -56,9 +56,10 @@ import {
   type OverStore,
   useArrangingState,
 } from "./arranging-context.ts";
-import { KindIcon, SpaceIcon } from "./doc-kind-mark.tsx";
+import { KindIcon } from "./doc-kind-mark.tsx";
 import { DocPlaceDialogs, type DocPlaceRequest } from "./doc-place-dialogs.tsx";
 import { FileDropLabel } from "./file-drop-page.tsx";
+import { SpaceTile } from "./space-tile.tsx";
 import { DropdownMenuItem, DropdownMenuShortcut } from "./ui/dropdown-menu.tsx";
 
 /**
@@ -288,7 +289,7 @@ export function ArrangingProvider({
       const { place } = landed.spot;
       docs.added.add(place, landed.spot.kind === "after" ? landed.spot.after : null, files);
       setAnnouncement(addingFilesSentence(lists, place, files.length));
-      // The start page has no list for them to show up in.
+      // The Spaces page has no list for them to show up in.
       if (landed.list === "page" && docs.spacesPage === null) {
         docs.showSpaces({ kind: "personal" });
       }
@@ -443,6 +444,7 @@ function DragLabel({
   const now = useSyncExternalStore(over.subscribe, over.get);
   const verdict = now === null ? null : dropOn(context, dragged, now.spot);
   const doc = dragged.kind === "doc" ? docOf(docs.lists, dragged.id) : undefined;
+  const name = draggedName(docs.lists, dragged) ?? "";
   return (
     <div
       ref={ref}
@@ -454,13 +456,13 @@ function DragLabel({
     >
       <span className="flex min-w-0 items-center gap-1.5 text-sm font-medium [&_svg]:size-[15px] [&_svg]:shrink-0 [&_svg]:text-muted-foreground">
         {dragged.kind === "space" ? (
-          <SpaceIcon />
+          <SpaceTile name={name} />
         ) : doc === undefined ? (
           <FolderIcon strokeWidth={1.9} />
         ) : (
           <KindIcon kind={docKindOf(doc)} strokeWidth={1.9} />
         )}
-        <span className="truncate">{draggedName(docs.lists, dragged) ?? dropSentences.gone}</span>
+        <span className="truncate">{name === "" ? dropSentences.gone : name}</span>
       </span>
       {verdict?.kind === "refused" ? (
         <span className="text-xs text-muted-foreground">{verdict.reason}</span>

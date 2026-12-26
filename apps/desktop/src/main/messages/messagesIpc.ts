@@ -4,6 +4,7 @@ import {
   ChannelId,
   ClientMessageId,
   MessageCaption,
+  MessageDraftId,
   MessageId,
   type MessageSendAnswerEncoded,
   MessageText,
@@ -43,6 +44,7 @@ const decodeSend = Schema.decodeUnknownOption(
     ...onChannel,
     text: MessageText,
     reply: Schema.NullOr(SendReplyRequest),
+    draftId: Schema.optionalKey(Schema.NullOr(MessageDraftId)),
   }),
 );
 /** A thread of the channel on screen, by its parent; `Messages` checks it is the one open where it must be. */
@@ -184,6 +186,7 @@ export const makeMessagesIpcHandlers = Effect.gen(function* () {
               request.value.channelId,
               request.value.text,
               request.value.reply,
+              request.value.draftId ?? null,
             )
           : "not-valid";
         return { outcome, view: yield* messages.view };

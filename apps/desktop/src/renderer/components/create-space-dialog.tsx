@@ -63,7 +63,8 @@ function CreateSpaceForm({
   /** Reads the people who can be added again, when they could not be; else `null`. */
   onPeopleRetry: (() => void) | null;
 }) {
-  const [name, setName] = useState("");
+  const [name, setName] = useState(docs.createSpaceName);
+  const nameInput = useRef<HTMLInputElement>(null);
   const [picked, setPicked] = useState<ReadonlyArray<SpacePickPerson>>([]);
   const [query, setQuery] = useState("");
   const [role, setRole] = useState<DocRole>("edit");
@@ -72,6 +73,8 @@ function CreateSpaceForm({
   const nameId = useId();
   const peopleId = useId();
   const blocked = pending || name.trim() === "";
+  // A suggested name is there to be typed over.
+  useEffect(() => nameInput.current?.select(), []);
   // The form unmounts when the dialog closes: an answer after that opens nothing.
   const closed = useRef(false);
   useEffect(() => {
@@ -107,7 +110,11 @@ function CreateSpaceForm({
   };
 
   return (
-    <DialogContent className="sm:max-w-[480px]" showCloseButton={false}>
+    <DialogContent
+      className="sm:max-w-[480px]"
+      showCloseButton={false}
+      initialFocus={() => nameInput.current}
+    >
       <form onSubmit={(event) => void submit(event)} className="flex flex-col gap-5">
         <DialogHeader>
           <DialogTitle>New Space</DialogTitle>
@@ -117,8 +124,8 @@ function CreateSpaceForm({
             Name
           </Label>
           <Input
+            ref={nameInput}
             id={nameId}
-            autoFocus
             value={name}
             maxLength={spaceNameMaxLength}
             onValueChange={setName}

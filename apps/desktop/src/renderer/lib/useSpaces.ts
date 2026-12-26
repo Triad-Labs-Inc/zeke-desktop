@@ -15,12 +15,11 @@ export type SpaceHomeEncoded = WorkspaceSpaces["homes"][number];
 const noAnswer = "Zeke could not do that. Try again.";
 
 /**
- * What the main column shows with no doc open: the overview, one Space's
- * home, or the two pages no Space on the server is behind (`docsSidebar.ts`):
- * Personal's home and Shared with me.
+ * What the main column shows with no doc open, when it is not the Spaces
+ * page: one Space's home, or the two pages no Space on the server is behind
+ * (`docsSidebar.ts`), Personal's home and Shared with me.
  */
 export type SpacesPage =
-  | { readonly kind: "overview" }
   | { readonly kind: "space"; readonly spaceId: string }
   | { readonly kind: "personal" }
   | { readonly kind: "shared-with-me" };

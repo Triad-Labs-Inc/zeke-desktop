@@ -32,6 +32,7 @@ const linesWith = (pattern: RegExp): Record<string, number> =>
 const pixelSizesAllowed: Readonly<Record<string, number>> = {
   // Initials, sized to the circle around them.
   "components/ui/avatar.tsx": 8,
+  "components/space-tile.tsx": 2,
   "components/studio/studio-project-badge.tsx": 3,
   // Pictures of slides, whose text scales with the slide.
   "components/file-preview/pptx-viewer.tsx": 7,
@@ -44,6 +45,10 @@ describe("the type scale", () => {
       ([file, count]) => count > (pixelSizesAllowed[file] ?? 0),
     );
     expect(over, "use a text-* token (see --text-* in styles.css)").toEqual([]);
+  });
+
+  it("keeps 10px for the EXT of a sidebar's row", () => {
+    expect(Object.keys(linesWith(/\btext-3xs\b/))).toEqual(["components/ui/badge.tsx"]);
   });
 
   it("keeps 11px for counts and the rail's names", () => {

@@ -224,7 +224,7 @@ describe("Delete message… in More", () => {
       "Edit messageE",
       "Copy link",
       "Copy text",
-      "Save for laterS",
+      "SaveS",
       "Remind me about this",
       "Pin to #generalP",
       "Delete message…Backspace",
@@ -243,7 +243,7 @@ describe("Delete message… in More", () => {
     expect(within(menu).getAllByRole("menuitem").map(wordsOf)).toEqual([
       "Copy link",
       "Copy text",
-      "Save for laterS",
+      "SaveS",
       "Remind me about this",
       "Pin to #generalP",
       "Mark unreadU",
@@ -257,7 +257,7 @@ describe("Delete message… in More", () => {
     expect(within(menu).getAllByRole("menuitem").map(wordsOf)).toEqual([
       "Copy link",
       "Copy text",
-      "Save for laterS",
+      "SaveS",
       "Remind me about this",
       "Pin to #generalP",
       "Mark unreadU",
@@ -465,7 +465,7 @@ describe("A delete not done yet", () => {
     expect(within(menu).getAllByRole("menuitem").map(wordsOf)).toEqual([
       "Copy link",
       "Copy text",
-      "Save for laterS",
+      "SaveS",
       "Remind me about this",
       "Pin to #generalP",
       "Delete message…Backspace",
@@ -947,7 +947,7 @@ describe("Backspace and Delete", () => {
     const user = userEvent.setup();
     await user.hover(rowOf(list, "onboarding"));
     const sidebar = screen.getByRole("complementary", { name: "Workspace" });
-    within(sidebar).getByRole("button", { name: "Members" }).focus();
+    within(sidebar).getByRole("button", { name: "New message" }).focus();
     await user.keyboard("{Backspace}");
     await user.keyboard("{Delete}");
     expect(screen.queryByRole("alertdialog")).toBeNull();

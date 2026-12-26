@@ -6,6 +6,7 @@ import {
   FolderOpenIcon,
   type LucideIcon,
   SearchIcon,
+  ShapesIcon,
   UploadIcon,
 } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
@@ -37,7 +38,7 @@ import {
   useRefuses,
 } from "./arranging.tsx";
 import { DropListContext } from "./arranging-context.ts";
-import { KindTile, SpaceIcon } from "./doc-kind-mark.tsx";
+import { KindTile } from "./doc-kind-mark.tsx";
 import { DocsSidebarToggle } from "./docs-sidebar-toggle.tsx";
 import { HereNowBadge } from "./here-now-badge.tsx";
 import { InitialAvatar } from "./person-avatar.tsx";
@@ -96,10 +97,13 @@ export function HomeFrame({
           <DocsSidebarToggle />
           <button
             type="button"
-            onClick={() => docs.showSpaces({ kind: "overview" })}
+            onClick={() => docs.showSpaces(null)}
             className="flex shrink-0 items-center gap-2 rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
           >
-            <SpaceIcon className="size-[15px] @max-[760px]:hidden group-data-[narrow]/space:hidden" />
+            <ShapesIcon
+              aria-hidden="true"
+              className="size-[15px] @max-[760px]:hidden group-data-[narrow]/space:hidden"
+            />
             Spaces
           </button>
           <ChevronRightIcon
@@ -424,7 +428,7 @@ export function NewMenuItems({
   );
 }
 
-/** What New offers in Personal and at the sidebar's foot (board 9): the kinds, a folder, a Space. */
+/** What New offers in Personal and beside the sidebar's title: the kinds, a folder, a Space. */
 export function PersonalNewItems({
   onNew,
   onChooseFiles,
@@ -442,7 +446,7 @@ export function PersonalNewItems({
     <NewMenuItems onNew={onNew} onChooseFiles={onChooseFiles}>
       {children}
       <NewMenuAction icon={FolderPlusIcon} label="New folder" onSelect={onNewFolder} />
-      <NewMenuAction icon={SpaceIcon} label="New Space" onSelect={onNewSpace} />
+      <NewMenuAction icon={ShapesIcon} label="New Space" onSelect={onNewSpace} />
     </NewMenuItems>
   );
 }
@@ -453,7 +457,7 @@ export function NewMenuAction({
   label,
   onSelect,
 }: {
-  icon: LucideIcon | typeof SpaceIcon;
+  icon: LucideIcon;
   label: string;
   onSelect: () => void;
 }) {

@@ -263,6 +263,16 @@ export const ClientMessageId = Schema.String.check(Schema.isUUID());
 export type ClientMessageId = typeof ClientMessageId.Type;
 
 /**
+ * A draft's id: a random uuid made by the device that began it
+ * (`MessageDrafts.ts`). Never the message's {@link ClientMessageId}: two
+ * devices may send the same draft with different words, and each send must
+ * stay a message of its own.
+ */
+export const MessageDraftId = Schema.String.check(Schema.isUUID());
+
+export type MessageDraftId = typeof MessageDraftId.Type;
+
+/**
  * A message's place in its channel by time, fixed once the server saves
  * it: a whole number, odd for the channel's own messages and even for
  * Slack's history copied into it, so the two never share one. Pages by
@@ -366,8 +376,10 @@ export const tooManyMentionsMessage = `A message mentions at most ${maxMentioned
  * with `alsoInChannel: true` as well, the reply also shows in the main
  * list. `alsoInChannel: true` without a parent is refused. `fileIds`
  * attaches completed uploads ({@link MessageFileIds}; see
- * `MessageFiles.ts`); with at least one, the text may be empty. Other
- * fields are ignored.
+ * `MessageFiles.ts`); with at least one, the text may be empty. `draftId`
+ * names the draft it was written as: it is over once the message is saved,
+ * in the same transaction (`MessageDrafts.ts`). Without one, as from an app
+ * that keeps no drafts, no draft is touched. Other fields are ignored.
  */
 export const SendMessageRequest = Schema.Struct({
   clientMessageId: ClientMessageId,
@@ -375,6 +387,7 @@ export const SendMessageRequest = Schema.Struct({
   parentMessageId: Schema.optionalKey(MessageId),
   alsoInChannel: Schema.optionalKey(Schema.Boolean),
   fileIds: Schema.optionalKey(MessageFileIds),
+  draftId: Schema.optionalKey(MessageDraftId),
 }).check(
   Schema.makeFilter((body) => {
     if (body.alsoInChannel === true && body.parentMessageId === undefined) {

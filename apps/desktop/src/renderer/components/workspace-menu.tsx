@@ -47,10 +47,11 @@ import { ZekeMark } from "./zeke-mark.tsx";
  * account's alone).
  *
  * The menu: the workspace and the account it is reached through,
- * Workspace settings, Invite teammates (for who may invite) and Members,
- * then Switch workspace, a submenu of the active account's workspaces
- * with the one on screen checked, then Create a workspace and Join with
- * a code. With no workspace on screen it is the Zeke mark alone.
+ * Workspace settings, Invite teammates (for who may invite) and Members (its
+ * section of Settings), then Switch workspace, a submenu of the active
+ * account's workspaces with the one on screen checked, then Create a
+ * workspace and Join with a code. With no workspace on screen it is the Zeke
+ * mark alone.
  */
 export function WorkspaceMenu({
   accounts,
@@ -180,7 +181,7 @@ export function WorkspaceMenu({
             Invite teammates
           </DropdownMenuItem>
         ) : null}
-        <DropdownMenuItem onSelect={() => pages.go("members")}>
+        <DropdownMenuItem onSelect={() => afterMenu.afterClose(() => settings.open("members"))}>
           <UsersRoundIcon aria-hidden="true" className="text-muted-foreground" />
           Members
         </DropdownMenuItem>

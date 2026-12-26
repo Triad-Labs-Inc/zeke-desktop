@@ -393,7 +393,8 @@ type SavedItemsRow = EmptyRow | ItemRow;
 
 const isItemRow = (row: SavedItemsRow): row is ItemRow => row.item_id !== null;
 
-const decodeDocCard = Schema.decodeUnknownSync(
+/** A doc card's stored event, as a saved item (and its Inbox reminder) shows it. */
+export const decodeDocCard = Schema.decodeUnknownSync(
   Schema.Struct({
     docId: Schema.String,
     title: Schema.String,

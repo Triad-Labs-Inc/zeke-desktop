@@ -1,4 +1,4 @@
-import { EllipsisIcon, HistoryIcon, LayersIcon } from "lucide-react";
+import { EllipsisIcon, HistoryIcon, ShapesIcon } from "lucide-react";
 import { useState } from "react";
 import type { DocEncoded } from "../../docsIpc.ts";
 import { docMenuOf, spaceIdOf } from "../lib/docsSidebar.ts";
@@ -112,7 +112,7 @@ export function SheetHeaderActions({
           aria-haspopup="dialog"
           onClick={() => setDialog({ kind: "move-to-space", docId: doc.id })}
         >
-          <LayersIcon aria-hidden="true" />
+          <ShapesIcon aria-hidden="true" />
           Move to a Space
         </Button>
       ) : null}

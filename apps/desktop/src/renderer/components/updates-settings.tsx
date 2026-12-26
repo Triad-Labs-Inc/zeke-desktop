@@ -13,6 +13,7 @@ import {
 import { useNow } from "../lib/useNow.ts";
 import type { ReleaseNotesController } from "../lib/useReleaseNotes.ts";
 import type { UpdatesController } from "../lib/useUpdates.ts";
+import type { WindowDrafts } from "../lib/windowDrafts.ts";
 import { releaseOf, WhatsNew } from "./release-notes.tsx";
 import { RestartToUpdateButton } from "./restart-to-update.tsx";
 import { SettingsCard, SettingsRow } from "./settings-rows.tsx";
@@ -53,13 +54,13 @@ const checkStartsNothing: ReadonlyArray<UpdatesViewEncoded["status"]> = [
 export function UpdatesSettings({
   updates,
   releaseNotes,
-  hasDrafts,
+  drafts,
   releaseNotesButton,
   onOpenReleaseNotes,
 }: {
   updates: UpdatesController;
   releaseNotes: ReleaseNotesController;
-  hasDrafts: () => boolean;
+  drafts: WindowDrafts;
   /** The Release notes button, which takes the focus back from the notes page. */
   releaseNotesButton: RefObject<HTMLButtonElement | null>;
   onOpenReleaseNotes: () => void;
@@ -92,7 +93,7 @@ export function UpdatesSettings({
             view={view}
             updates={updates}
             releaseNotes={releaseNotes}
-            hasDrafts={hasDrafts}
+            drafts={drafts}
           />
         )}
         {problemLine === null ? null : (
@@ -217,12 +218,12 @@ function UpdateStatusCard({
   view,
   updates,
   releaseNotes,
-  hasDrafts,
+  drafts,
 }: {
   view: UpdatesViewEncoded;
   updates: UpdatesController;
   releaseNotes: ReleaseNotesController;
-  hasDrafts: () => boolean;
+  drafts: WindowDrafts;
 }) {
   const running = view.runningVersion;
   const newVersion = view.newVersion ?? "";
@@ -287,7 +288,7 @@ function UpdateStatusCard({
           // text typed and not sent lives only in the window.
           note="Messages you sent or queued are kept. If you have typed text you haven't sent, Zeke asks before restarting."
           below={whatsNew}
-          action={<RestartToUpdateButton updates={updates} hasDrafts={hasDrafts} />}
+          action={<RestartToUpdateButton updates={updates} drafts={drafts} />}
         />
       );
     case "restarting":
