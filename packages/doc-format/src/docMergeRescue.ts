@@ -1,7 +1,21 @@
+import { encodeAny } from "lib0/buffer";
+import { digest } from "lib0/hash/sha256";
 import * as Y from "yjs";
 import { decodeYDocFromUpdate } from "./docReading.ts";
 import { docYjsFragmentName } from "./docSchema.ts";
 import { isRepairClient, writeRepair } from "./docMergeClients.ts";
+import {
+  attributeItemOf,
+  charactersOf,
+  isLetGo,
+  itemOf,
+  letGoOfCopies,
+  nameOf,
+  rescueInPlace,
+  type SideView,
+  sideViewOf,
+  textsIn,
+} from "./docMergeRuns.ts";
 
 /**
  * Words written in a block that the other side deleted or replaced come back
@@ -22,31 +36,8 @@ interface Span {
 }
 
 type Holds = (id: Y.ID) => boolean;
-
-/** Yjs has no other name for the item that holds `type` in its doc. */
-// oxlint-disable-next-line eslint/no-underscore-dangle
-export const itemOf = (type: Y.XmlElement | Y.XmlText): Y.Item | null => type._item;
-
-/** `text`'s runs: `toDelta` is typed `any`, each op is `{ insert, attributes? }`. */
-export const deltaOf = (text: Y.XmlText): ReadonlyArray<object> => {
-  const delta: unknown = text.toDelta();
-  const ops: ReadonlyArray<unknown> = Array.isArray(delta) ? delta : [];
-  return ops.filter((op) => typeof op === "object" && op !== null);
-};
-
-/** `text` without its marks. */
-export const plainTextOf = (text: Y.XmlText): string =>
-  deltaOf(text)
-    .map((op): unknown => Reflect.get(op, "insert"))
-    .map((insert) => (typeof insert === "string" ? insert : ""))
-    .join("");
-
-/** The item that holds an attribute of `element`, which has no other name either. */
-const attributeItemOf = (element: Y.XmlElement, name: string): Y.Item | undefined =>
-  // oxlint-disable-next-line eslint/no-underscore-dangle
-  element._map.get(name);
-
-const nameOf = ({ client, clock }: Y.ID) => `${client}:${clock}`;
+/** `source` is the character `id` is a copy of, or itself. */
+type IsWanted = (id: Y.ID, source: Y.ID) => boolean;
 
 const fragmentOf = (ydoc: Y.Doc) => ydoc.getXmlFragment(docYjsFragmentName);
 
@@ -88,20 +79,27 @@ const spansOf = (source: Y.Doc, ids: ReadonlyArray<Y.ID>): ReadonlyArray<Span> =
 /** As long as a block id may be where one is checked (`docBlockIdPattern`). */
 const longestId = 64;
 
-/** The id of a block that holds the characters `spans`; one that cannot say them all says none. */
-const idOfSpans = (spans: ReadonlyArray<Span>): string | null => {
+const hashOf = (text: string): string =>
+  Array.from(digest(encodeAny(text)).slice(0, 16), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+
+/**
+ * The id of a block that holds the characters `spans`. When they are too many
+ * or of too many writers to name them all, it says none, but is still theirs.
+ */
+const idOfSpans = (spans: ReadonlyArray<Span>): string => {
   const [first] = spans;
-  if (first === undefined || spans.some(({ client }) => client !== first.client)) {
-    return null;
-  }
   let at = 0;
   const parts = spans.flatMap(({ from, to }) => {
     const part = [from - at, to - from];
     at = to;
     return part;
   });
-  const id = `w-${[first.client, ...parts].map((part) => part.toString(36)).join("-")}`;
-  return id.length <= longestId ? id : null;
+  const id = `w-${[first?.client ?? 0, ...parts].map((part) => part.toString(36)).join("-")}`;
+  return id.length <= longestId && spans.every(({ client }) => client === first?.client)
+    ? id
+    : `w-${hashOf(JSON.stringify(spans))}`;
 };
 
 const spansOfId = (id: unknown): ReadonlyArray<Span> => {
@@ -129,7 +127,8 @@ interface TextRun {
 
 interface Words {
   readonly runs: ReadonlyArray<TextRun>;
-  readonly ids: ReadonlyArray<Y.ID>;
+  /** Which characters they are, or are copies of. */
+  readonly sources: ReadonlyArray<Y.ID>;
 }
 
 const textOf = (runs: ReadonlyArray<TextRun>): string => runs.map((run) => run.insert).join("");
@@ -138,12 +137,14 @@ const textOf = (runs: ReadonlyArray<TextRun>): string => runs.map((run) => run.i
  * Those characters of the text block `block` that `isWanted`, with their
  * marks; a space keeps apart words that did not touch.
  */
-const wordsOf = (block: Y.XmlElement, isWanted: Holds): Words => {
+const wordsOf = (block: Y.XmlElement, isWanted: IsWanted): Words => {
   const runs: Array<TextRun> = [];
-  const ids: Array<Y.ID> = [];
+  const sources: Array<Y.ID> = [];
   let isApart = false;
   for (const text of block.toArray()) {
     const marks = new Map<string, unknown>();
+    const characters = text instanceof Y.XmlText ? charactersOf(text) : [];
+    let next = 0;
     for (const item of text instanceof Y.XmlText ? Y.getTypeChildren(text) : []) {
       if (item.deleted) {
         continue;
@@ -153,19 +154,15 @@ const wordsOf = (block: Y.XmlElement, isWanted: Holds): Words => {
         if (value === null) marks.delete(key);
         else marks.set(key, value);
       } else if (item.content instanceof Y.ContentString) {
-        const { str } = item.content;
-        let words = "";
-        for (let at = 0; at < str.length; at += 1) {
-          const id = Y.createID(item.id.client, item.id.clock + at);
-          if (isWanted(id)) {
-            words += str[at];
-            ids.push(id);
-          }
-        }
-        if (words === "") {
+        const wanted = characters
+          .slice(next, (next += item.length))
+          .filter(({ id, source }) => isWanted(id, source));
+        if (wanted.length === 0) {
           isApart = true;
           continue;
         }
+        sources.push(...wanted.map(({ source }) => source));
+        const words = wanted.map(({ char }) => char).join("");
         const before = runs.at(-1)?.insert ?? " ";
         const needsSpace = isApart && !/\s$/.test(before) && !/^\s/.test(words);
         runs.push({
@@ -177,20 +174,8 @@ const wordsOf = (block: Y.XmlElement, isWanted: Holds): Words => {
     }
     isApart = true;
   }
-  return { runs, ids };
+  return { runs, sources };
 };
-
-/** Each character `text` shows, and its id. */
-const charactersOf = (
-  text: Y.XmlText,
-): ReadonlyArray<{ readonly id: Y.ID; readonly char: string }> =>
-  Y.getTypeChildren(text).flatMap(({ deleted, id, content }) =>
-    deleted || !(content instanceof Y.ContentString)
-      ? []
-      : content.str
-          .split("")
-          .map((char, at) => ({ id: Y.createID(id.client, id.clock + at), char })),
-  );
 
 /** A block of rescued words that says which they are. */
 interface Rescued {
@@ -233,6 +218,11 @@ const removeBlock = (ydoc: Y.Doc, { element }: Rescued) => {
 const overlap = (a: ReadonlyArray<Span>, b: ReadonlyArray<Span>): boolean =>
   a.some((one) =>
     b.some((two) => one.client === two.client && one.from < two.to && two.from < one.to),
+  );
+
+const idsIn = (spans: ReadonlyArray<Span>): ReadonlyArray<Y.ID> =>
+  spans.flatMap(({ client, from, to }) =>
+    Array.from({ length: to - from }, (_, at) => Y.createID(client, from + at)),
   );
 
 /** Whether every character of `inner` is among `outer`'s. */
@@ -285,64 +275,29 @@ const shownPictureOf = (ydoc: Y.Doc, picture: Y.XmlElement): Y.XmlElement | unde
 };
 
 /**
- * Puts the lost words of `leaf` back in `block`, the same paragraph, after
- * the words they followed there: only the run they were typed in is gone,
- * joined to the one beside it (`tidy` in `docMerge.ts`).
- */
-const rescueInPlace = (
-  ydoc: Y.Doc,
-  block: Y.XmlElement,
-  leaf: Y.XmlElement,
-  isLost: Holds,
-): void => {
-  const putBack = (words: string, before: string, id: Y.ID) => {
-    const texts = block.toArray().filter((child) => child instanceof Y.XmlText);
-    const followed = texts.findLast((text) => plainTextOf(text).includes(before));
-    const text = followed ?? texts.at(-1);
-    writeRepair(ydoc, ["words", nameOf(id), words], () => {
-      if (text === undefined) {
-        block.insert(0, [new Y.XmlText(words)]);
-      } else {
-        const start = followed === undefined ? -1 : plainTextOf(text).lastIndexOf(before);
-        text.insert(start < 0 ? text.length : start + before.length, words);
-      }
-    });
-  };
-  for (const run of leaf.toArray()) {
-    let before = "";
-    let words = "";
-    let first: Y.ID | null = null;
-    for (const { id, char } of run instanceof Y.XmlText ? charactersOf(run) : []) {
-      if (isLost(id)) {
-        first ??= id;
-        words += char;
-        continue;
-      }
-      if (first !== null) putBack(words, before, first);
-      before += words + char;
-      words = "";
-      first = null;
-    }
-    if (first !== null) putBack(words, before, first);
-  }
-};
-
-/**
  * Lets go of those of `blocks` a side has no use for: it knows their words,
  * and shows them no more. The person deleted them, unless that side had
  * rescued them too (`own`): then the other side wrote these in place of its
  * own, or both still stand, and one that holds no more than another goes. Of
  * two that hold the same it is the one with the higher id, so that every copy
- * lets go of the same one. Answers whether any went.
+ * lets go of the same one. One stays, too, when the side had its words as
+ * copies in a run that is gone. Answers whether any went.
  */
 const letGo = (
   ydoc: Y.Doc,
   blocks: ReadonlyArray<Rescued>,
   rescued: ReadonlyArray<Rescued>,
-  own: ReadonlyArray<Rescued>,
+  { view, rescued: own }: Side,
 ): boolean => {
+  const hasLostCopy = (id: Y.ID) => {
+    const fate = view.fateOf(id);
+    return typeof fate !== "string" && Y.getItem(ydoc.store, fate).deleted;
+  };
   let isAnyGone = false;
   for (const block of blocks) {
+    if (idsIn(block.spans).some(hasLostCopy)) {
+      continue;
+    }
     const ownTwins = own.filter(({ spans }) => overlap(spans, block.spans));
     if (ownTwins.length === 0) {
       removeBlock(ydoc, block);
@@ -374,56 +329,73 @@ export interface MergeLosses {
   readonly isLost: Holds;
 }
 
+/** One of the two states of a merge. */
+export interface Side {
+  readonly doc: Y.Doc;
+  readonly view: SideView;
+  readonly rescued: ReadonlyArray<Rescued>;
+}
+
+export const sideOf = (state: Uint8Array): Side => {
+  const doc = decodeYDocFromUpdate(state);
+  return {
+    doc,
+    view: sideViewOf(doc, leavesIn(doc).flatMap(textsIn)),
+    rescued: rescuedIn(doc),
+  };
+};
+
+/** Lets go in `ydoc` of the copies one of `sides` has no use for. Answers whether any went. */
+export const letGoOfAnyCopies = (ydoc: Y.Doc, sides: ReadonlyArray<Side>): boolean => {
+  const texts = leavesIn(ydoc).flatMap(textsIn);
+  return sides.map(({ view }) => letGoOfCopies(ydoc, texts, view)).includes(true);
+};
+
 /**
  * Puts back in `ydoc`, two states already merged by Yjs, what was lost of
- * `side`, one of them. Answers whether it changed anything.
+ * `side`, one of them, to `otherSide`. Answers whether it changed anything.
  */
-export const rescueLost = (ydoc: Y.Doc, side: Uint8Array, losses: MergeLosses): boolean => {
+export const rescueLost = (
+  ydoc: Y.Doc,
+  side: Side,
+  otherSide: Side,
+  losses: MergeLosses,
+): boolean => {
+  const { doc: source, view } = side;
   const rescued = rescuedIn(ydoc);
-  if (!losses.areAny && rescued.length === 0) {
-    return false;
-  }
-  const known = Y.decodeStateVector(Y.encodeStateVectorFromUpdate(side));
-  const seen = (client: number) => known.get(client) ?? 0;
   // What the other side rescued of words this side has too: it says best what is left of them.
   const unseen = new Set(
     rescued.filter(
       ({ item, spans, isUntouched }) =>
         isUntouched &&
-        seen(item.id.client) === 0 &&
-        spans.every(({ client, to }) => seen(client) >= to),
+        !view.hasSeen(item.id.client) &&
+        spans.every(({ client, to }) => view.fateOf(Y.createID(client, to - 1)) !== "unknown"),
     ),
   );
-  if (!losses.areAny && unseen.size === 0) {
-    return false;
-  }
-
   const fragment = fragmentOf(ydoc);
-  const source = decodeYDocFromUpdate(side);
-  const isWanted: Holds = (id) =>
-    losses.isLost(id) || [...unseen].some(({ spans }) => spansHold(spans, id));
+  const isLost: IsWanted = (id, of) => losses.isLost(id) && !isLetGo(ydoc, id, of, otherSide.view);
+  const isWanted: IsWanted = (id, of) =>
+    isLost(id, of) || [...unseen].some(({ spans }) => spansHold(spans, of));
   /** Those of `unseen` whose words this side still shows. */
   const answered = new Set<Rescued>();
   let isChanged = false;
 
   /** Adds a block after `after`, or after what was rescued there before, which was written first. */
-  const addAfter = (after: Y.Item, what: ReadonlyArray<unknown>, make: () => Y.XmlElement) => {
+  const addAfter = (after: Y.Item, block: Y.XmlElement) => {
     let place = after;
     while (place.right !== null && isRepairClient(place.right.id.client)) {
       place = place.right;
     }
-    writeRepair(ydoc, [place.id, place.right?.id ?? null, ...what], () => {
-      fragment.insertAfter(place, [make()]);
-    });
+    writeRepair(ydoc, () => fragment.insertAfter(place, [block]));
     isChanged = true;
   };
 
-  const rescueWords = (after: Y.Item, nodeName: string, { runs, ids }: Words) => {
+  const rescueWords = (after: Y.Item, nodeName: string, { runs, sources }: Words) => {
     if (textOf(runs).trim() === "") {
       return;
     }
     const older = rescued.filter(
-      (block) => unseen.has(block) && ids.some((id) => spansHold(block.spans, id)),
+      (block) => unseen.has(block) && sources.some((id) => spansHold(block.spans, id)),
     );
     for (const block of older) answered.add(block);
     const [only] = older;
@@ -432,20 +404,16 @@ export const rescueLost = (ydoc: Y.Doc, side: Uint8Array, losses: MergeLosses): 
       older.length === 1 &&
       !only!.item.deleted &&
       only!.text === textOf(runs) &&
-      ids.every((id) => spansHold(only!.spans, id))
+      sources.every((id) => spansHold(only!.spans, id))
     ) {
       return;
     }
-    const spans = spansOf(source, ids);
-    const what = [nodeName, runs, ids.map(({ client, clock }) => [client, clock])];
-    addAfter(older.at(-1)?.item ?? after, what, () => {
-      const block = new Y.XmlElement(nodeName);
-      const text = new Y.XmlText();
-      text.applyDelta([...runs]);
-      block.setAttribute("blockId", idOfSpans(spans) ?? `w-${ydoc.clientID.toString(36)}`);
-      block.insert(0, [text]);
-      return block;
-    });
+    const added = new Y.XmlElement(nodeName);
+    const text = new Y.XmlText();
+    text.applyDelta([...runs]);
+    added.setAttribute("blockId", idOfSpans(spansOf(source, sources)));
+    added.insert(0, [text]);
+    addAfter(older.at(-1)?.item ?? after, added);
     for (const block of older) removeBlock(ydoc, block);
   };
 
@@ -453,19 +421,22 @@ export const rescueLost = (ydoc: Y.Doc, side: Uint8Array, losses: MergeLosses): 
     const item = itemOf(picture);
     const attributes = Object.entries(picture.getAttributes());
     if (item !== null && losses.isLost(item.id)) {
-      addAfter(after, ["docImage", attributes], () => {
-        const image = new Y.XmlElement("docImage");
-        for (const [name, value] of attributes) {
-          if (value !== undefined) image.setAttribute(name, value);
-        }
-        return image;
-      });
+      const image = new Y.XmlElement("docImage");
+      for (const [name, value] of attributes) {
+        if (value !== undefined) image.setAttribute(name, value);
+      }
+      addAfter(after, image);
       return;
     }
     for (const name of pictureWords) {
       const words: unknown = picture.getAttribute(name);
       const id = attributeItemOf(picture, name)?.id;
-      if (typeof words !== "string" || words.trim() === "" || id === undefined || !isWanted(id)) {
+      if (
+        typeof words !== "string" ||
+        words.trim() === "" ||
+        id === undefined ||
+        !isWanted(id, id)
+      ) {
         continue;
       }
       const shown = shownPictureOf(ydoc, picture);
@@ -476,53 +447,46 @@ export const rescueLost = (ydoc: Y.Doc, side: Uint8Array, losses: MergeLosses): 
       }
       if (shown !== undefined && words.includes(nowWords)) {
         // It was moved, or its words were only begun there.
-        writeRepair(ydoc, [itemOf(shown)?.id ?? null, name, words], () =>
-          shown.setAttribute(name, words),
-        );
+        writeRepair(ydoc, () => shown.setAttribute(name, words));
         isChanged = true;
         continue;
       }
-      rescueWords(after, "paragraph", { runs: [{ insert: words, attributes: {} }], ids: [id] });
+      rescueWords(after, "paragraph", { runs: [{ insert: words, attributes: {} }], sources: [id] });
     }
   };
 
-  try {
-    for (const top of fragmentOf(source).toArray()) {
-      const item = top instanceof Y.XmlElement ? itemOf(top) : null;
-      if (!(top instanceof Y.XmlElement) || item === null) {
+  for (const top of fragmentOf(source).toArray()) {
+    const item = top instanceof Y.XmlElement ? itemOf(top) : null;
+    if (!(top instanceof Y.XmlElement) || item === null) {
+      continue;
+    }
+    // A deleted block still marks its place in the doc.
+    const place: unknown = Y.getItem(ydoc.store, item.id);
+    if (!(place instanceof Y.Item)) {
+      continue;
+    }
+    for (const leaf of leavesOf(top)) {
+      if (leaf.nodeName === "docImage") {
+        rescuePicture(place, leaf);
         continue;
       }
-      // A deleted block still marks its place in the doc.
-      const place: unknown = Y.getItem(ydoc.store, item.id);
-      if (!(place instanceof Y.Item)) {
+      const words = wordsOf(leaf, isWanted);
+      const id = words.sources.length === 0 ? undefined : itemOf(leaf)?.id;
+      if (id === undefined) {
         continue;
       }
-      for (const leaf of leavesOf(top)) {
-        if (leaf.nodeName === "docImage") {
-          rescuePicture(place, leaf);
-          continue;
-        }
-        const words = wordsOf(leaf, isWanted);
-        const id = words.ids.length === 0 ? undefined : itemOf(leaf)?.id;
-        if (id === undefined) {
-          continue;
-        }
-        const block = Y.getItem(ydoc.store, id).deleted
-          ? undefined
-          : leavesIn(ydoc).find((other) => nameOf(itemOf(other)!.id) === nameOf(id));
-        if (block === undefined) {
-          rescueWords(place, leaf.nodeName === "codeBlock" ? "codeBlock" : "paragraph", words);
-        } else {
-          rescueInPlace(ydoc, block, leaf, losses.isLost);
-          isChanged ||= words.ids.some((lost) => losses.isLost(lost));
-        }
+      const block = Y.getItem(ydoc.store, id).deleted
+        ? undefined
+        : leavesIn(ydoc).find((other) => nameOf(itemOf(other)!.id) === nameOf(id));
+      if (block === undefined) {
+        rescueWords(place, leaf.nodeName === "codeBlock" ? "codeBlock" : "paragraph", words);
+      } else {
+        isChanged = rescueInPlace(ydoc, block, leaf, isLost) || isChanged;
       }
     }
-    const rest = [...unseen].filter((block) => !answered.has(block));
-    return letGo(ydoc, rest, rescued, rescuedIn(source)) || isChanged;
-  } finally {
-    source.destroy();
   }
+  const rest = [...unseen].filter((block) => !answered.has(block));
+  return letGo(ydoc, rest, rescued, side) || isChanged;
 };
 
 /** Lets go of a picture both sides put back, but for the one with the lowest id. */
@@ -594,7 +558,7 @@ export const rescuedPlaceOf = (
       if (at < 0) {
         continue;
       }
-      const { ids } = wordsOf(leaf, () => true);
+      const { sources: ids } = wordsOf(leaf, () => true);
       const before = texts.slice(0, at).reduce((sum, text) => sum + text.length, place.index);
       const holderOf = (id: Y.ID) => rescued.find(({ spans }) => spansHold(spans, id));
       // By the character before it, which was typed last, else by the one after.
@@ -608,7 +572,7 @@ export const rescuedPlaceOf = (
       const isBefore = new Set(ids.slice(0, before).map(nameOf));
       const { runs } = wordsOf(
         leaf,
-        (id) => spansHold(holder.spans, id) && isBefore.has(nameOf(id)),
+        (_, id) => spansHold(holder.spans, id) && isBefore.has(nameOf(id)),
       );
       const text = holder.element.get(0);
       return text instanceof Y.XmlText

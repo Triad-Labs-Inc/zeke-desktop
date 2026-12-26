@@ -26,28 +26,49 @@ export const bringsRestoredWords = (ydoc: Y.Doc, update: Uint8Array): boolean =>
     ([client, clock]) => isRestoreClient(client) && clock > Y.getState(ydoc.store, client),
   );
 
+/** Part of every repair's name: raise it when a repair is to be written another way. */
+const repairVersion = 1;
+
+/** Writes a repair until it has its name; no stored doc holds it. */
+const unnamedClient = 2 ** 42;
+
 /**
- * Lets `write` change `ydoc` as the repair that `what` names in full: what it
- * writes, and where. Two copies of a doc that find the same damage so write
- * the very same Yjs items, which merge into one, not the same words twice.
+ * Lets `write` change `ydoc` as a repair, whose client id is a hash of the
+ * very items it wrote: their content, marks and places, as Yjs stores them.
+ * Two copies of a doc that find the same damage so write the same items, which
+ * merge into one, and never the same words twice. Two repairs that differ in
+ * anything get different ids: Yjs takes an id it knows for an item it has, so
+ * one id for two items would leave two copies different for good.
  */
-export const writeRepair = (
-  ydoc: Y.Doc,
-  what: ReadonlyArray<unknown>,
-  write: () => void,
-): number => {
-  const { clientID } = ydoc;
-  let client = 0;
-  // The same repair made again, once the first was taken away, is another one.
-  for (let time = 0; client === 0 || Y.getState(ydoc.store, client) > 0; time += 1) {
-    const hash = digest(encodeAny(JSON.stringify([time, ...what])));
-    client = hash.slice(0, 5).reduce((sum, byte) => sum * 256 + byte, 0) + repairClientsFrom;
-  }
-  ydoc.clientID = client;
+export const writeRepair = (ydoc: Y.Doc, write: () => void): void => {
+  const { clientID, store } = ydoc;
+  ydoc.clientID = unnamedClient;
   try {
     ydoc.transact(write);
   } finally {
     ydoc.clientID = clientID;
   }
-  return client;
+  const items = store.clients.get(unnamedClient);
+  if (items === undefined) {
+    return;
+  }
+  const encoder = new Y.UpdateEncoderV1();
+  for (const item of items) item.write(encoder, 0);
+  const written = encoder.toUint8Array();
+  let client = 0;
+  // The same repair made again, once the first was taken away, is another one.
+  for (let time = 0; client === 0 || Y.getState(store, client) > 0; time += 1) {
+    const hash = digest(encodeAny([repairVersion, time, written]));
+    client = hash.slice(0, 5).reduce((sum, byte) => sum * 256 + byte, 0) + repairClientsFrom;
+  }
+  store.clients.delete(unnamedClient);
+  store.clients.set(client, items);
+  for (const item of items) {
+    // What was just written names itself and nothing else does yet.
+    for (const id of item instanceof Y.Item
+      ? [item.id, item.origin, item.rightOrigin]
+      : [item.id]) {
+      if (id?.client === unnamedClient) id.client = client;
+    }
+  }
 };

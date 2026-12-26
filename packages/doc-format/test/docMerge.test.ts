@@ -9,6 +9,7 @@ import {
   mergeDocStates,
   mergeIntoOpenDoc,
 } from "../src/docMerge.ts";
+import { RepairIds } from "./docMergeRepairs.ts";
 import {
   buildDocSchema,
   decodeYDocFromUpdate,
@@ -352,6 +353,60 @@ describe("Merging two states of a doc", () => {
     expect(blocksOf(person)[0]).toContain("mine too");
   });
 
+  describe("a person and an agent who typed in the same blank line", () => {
+    /** What the person does between their save and its answer, and what the line then says. */
+    const cases: ReadonlyArray<{
+      readonly name: string;
+      readonly change: (tr: Transform) => void;
+      readonly persons: ReadonlyArray<string>;
+    }> = [
+      { name: "nothing", change: () => undefined, persons: ["typo words"] },
+      {
+        name: "types on",
+        change: (tr) => tr.insert(11, schema.text(" too")),
+        persons: ["typo words too"],
+      },
+      { name: "deletes a word", change: (tr) => tr.delete(1, 6), persons: ["words"] },
+      { name: "deletes all", change: (tr) => tr.delete(1, 11), persons: [""] },
+      {
+        name: "writes one over",
+        change: (tr) => tr.replaceWith(1, 5, schema.text("right")),
+        persons: ["right words"],
+      },
+      { name: "splits the line", change: (tr) => tr.split(5), persons: ["typo", " words"] },
+      {
+        name: "makes it a heading",
+        change: (tr) => tr.setBlockType(1, 1, schema.nodes["heading"]!, { level: 1 }),
+        persons: ["typo words", ""],
+      },
+    ];
+
+    for (const { name, change, persons } of cases) {
+      it(`have each word once, when the person ${name} before the answer`, () => {
+        const start = stateOf(docWith(docOf(paragraph(""))));
+        // Which of the two runs comes first goes by their client ids.
+        for (const [mine, theirs] of [
+          [10, 20],
+          [20, 10],
+        ] as const) {
+          const [person, agent] = [decodeYDocFromUpdate(start), decodeYDocFromUpdate(start)];
+          [person.clientID, agent.clientID] = [mine, theirs];
+          edit(person, (tr) => tr.insert(1, schema.text("typo words")));
+          edit(agent, (tr) => tr.insert(1, schema.text("AGENT", [schema.mark("bold")])));
+          const answer = mergeDocStates(stateOf(agent), stateOf(person)).state;
+          edit(person, change);
+          mergeIntoOpenDoc(person, answer, "merge");
+          const { state } = mergeDocStates(answer, stateOf(person));
+          mergeIntoOpenDoc(person, state, "merge");
+          const lines = blocksOf(person).map((line) => line.replace(/^\w+: /, ""));
+          expect(lines.map((line) => line.replace("AGENT", ""))).toEqual(persons);
+          expect(lines.join("|").match(/AGENT/g)).toHaveLength(1);
+          expect(read(decodeYDocFromUpdate(state)).toJSON()).toEqual(read(person).toJSON());
+        }
+      });
+    }
+  });
+
   it("leaves no empty list, item or doc behind when each side deleted the other half", () => {
     const [mine, theirs] = twoCopies({
       type: "bulletList",
@@ -594,7 +649,7 @@ const run = (seed: number): ReadonlyArray<string> => {
   /** The file, as Main holds it: every save is merged into it. */
   let saved = stateOf(
     docWith(
-      docOf(paragraph(newWord() + newWord()), paragraph(newWord()), {
+      docOf(paragraph(newWord() + newWord()), paragraph(""), paragraph(newWord()), {
         type: "bulletList",
         content: [
           item(paragraph(newWord())),
@@ -604,11 +659,14 @@ const run = (seed: number): ReadonlyArray<string> => {
     ),
   );
   const earlier = [saved];
+  const ids = new RepairIds();
   const save = (update: Uint8Array) => {
     saved = mergeDocStates(saved, update).state;
     earlier.push(saved);
     // Never a doc the schema refuses.
-    read(decodeYDocFromUpdate(saved));
+    const file = decodeYDocFromUpdate(saved);
+    read(file);
+    ids.look(file);
   };
   const noteDeleted = (before: ProseMirrorNode, now: ProseMirrorNode) => {
     const left = wordsOf(now);
@@ -633,6 +691,7 @@ const run = (seed: number): ReadonlyArray<string> => {
         break;
       case 3:
         mergeIntoOpenDoc(editor.ydoc, saved, "merge");
+        ids.look(editor.ydoc);
         read(editor.ydoc);
         break;
       case 4: {
@@ -675,6 +734,7 @@ const run = (seed: number): ReadonlyArray<string> => {
   expect(rounds).toBeLessThan(5);
   const text = read(decodeYDocFromUpdate(saved));
   for (const { ydoc } of editors) expect(read(ydoc).toJSON()).toEqual(text.toJSON());
+  expect([...ids.clashes]).toEqual([]);
   const kept = wordsOf(text);
   return [...everTyped].filter((word) => !everDeleted.has(word) && !kept.has(word));
 };

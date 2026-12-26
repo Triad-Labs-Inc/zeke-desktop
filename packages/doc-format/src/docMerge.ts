@@ -1,13 +1,14 @@
 import * as Y from "yjs";
 import { writeRepair } from "./docMergeClients.ts";
 import {
-  deltaOf,
   dropTwinPictures,
-  itemOf,
+  letGoOfAnyCopies,
   type MergeLosses,
-  plainTextOf,
   rescueLost,
+  sideOf,
 } from "./docMergeRescue.ts";
+import { isRepairClient } from "./docMergeClients.ts";
+import { deltaOf, joinRun } from "./docMergeRuns.ts";
 import { decodeYDocFromUpdate } from "./docReading.ts";
 import { docYjsFragmentName } from "./docSchema.ts";
 
@@ -88,15 +89,7 @@ const tidy = (ydoc: Y.Doc, parent: Y.XmlFragment | Y.XmlElement): boolean => {
   for (const child of parent.toArray()) {
     if (child instanceof Y.XmlText) {
       if (previous !== null) {
-        const text: Y.XmlText = previous;
-        const words = deltaOf(child);
-        writeRepair(
-          ydoc,
-          ["join", itemOf(text)?.id, plainTextOf(text), itemOf(child)?.id, words],
-          () => {
-            text.applyDelta([{ retain: text.length }, ...words]);
-          },
-        );
+        joinRun(ydoc, previous, child);
         parent.delete(index, 1);
         isTidied = true;
         continue;
@@ -127,17 +120,44 @@ const tidy = (ydoc: Y.Doc, parent: Y.XmlFragment | Y.XmlElement): boolean => {
         !(first === undefined && goneWhenEmpty.has(parent.nodeName))
       : first === undefined;
   if (lacksParagraph) {
-    const place = parent instanceof Y.XmlElement ? (itemOf(parent)?.id ?? null) : null;
-    const before = Y.getTypeChildren(parent)[0]?.id ?? null;
-    writeRepair(ydoc, ["paragraph", place, before], () => {
-      parent.insert(0, [new Y.XmlElement("paragraph")]);
-    });
+    writeRepair(ydoc, () => parent.insert(0, [new Y.XmlElement("paragraph")]));
     isTidied = true;
   }
   return isTidied;
 };
 
-const noLosses: MergeLosses = { areAny: false, isLost: () => false };
+/** Whether one of the two states merged into `ydoc` has not seen a repair the other holds. */
+const hasUnseenRepairs = (ydoc: Y.Doc, states: ReadonlyArray<Uint8Array>): boolean => {
+  const repairs = [...ydoc.store.clients.keys()].filter(isRepairClient);
+  return (
+    repairs.length > 0 &&
+    states
+      .map((state) => Y.decodeStateVector(Y.encodeStateVectorFromUpdate(state)))
+      .some((known) => repairs.some((client) => !known.has(client)))
+  );
+};
+
+const repairLosses = (
+  ydoc: Y.Doc,
+  current: Uint8Array,
+  update: Uint8Array,
+  losses: MergeLosses,
+): boolean => {
+  if (!losses.areAny && !hasUnseenRepairs(ydoc, [current, update])) {
+    return false;
+  }
+  const mine = sideOf(current);
+  const theirs = sideOf(update);
+  try {
+    let isRepaired = letGoOfAnyCopies(ydoc, [mine, theirs]);
+    isRepaired = rescueLost(ydoc, mine, theirs, losses) || isRepaired;
+    isRepaired = rescueLost(ydoc, theirs, mine, losses) || isRepaired;
+    return isRepaired;
+  } finally {
+    mine.doc.destroy();
+    theirs.doc.destroy();
+  }
+};
 
 /**
  * What `update` holds that `ydoc` does not, `null` for nothing: Yjs reads a
@@ -157,30 +177,31 @@ export const mergeDocStates = (current: Uint8Array, update: Uint8Array): DocMerg
   const ydoc = decodeYDocFromUpdate(current);
   try {
     const news = newsFor(ydoc, update);
-    if (news === null) {
-      // It may still say that the person deleted words which were rescued here since.
-      const isRepaired = rescueLost(ydoc, update, noLosses);
-      return { state: isRepaired ? Y.encodeStateAsUpdate(ydoc) : current, repaired: isRepaired };
+    let losses: MergeLosses = { areAny: false, isLost: () => false };
+    if (news !== null) {
+      const deletedByEither = Y.mergeDeleteSets([
+        Y.createDeleteSetFromStructStore(ydoc.store),
+        Y.decodeUpdate(news).ds,
+      ]);
+      Y.applyUpdate(ydoc, news);
+      if (ydoc.store.pendingStructs !== null || ydoc.store.pendingDs !== null) {
+        throw new Error("The update builds on a state this doc does not hold.");
+      }
+      const deleted = Y.createDeleteSetFromStructStore(ydoc.store);
+      losses = {
+        areAny: !Y.equalDeleteSets(deleted, deletedByEither),
+        isLost: (id) => Y.isDeleted(deleted, id) && !Y.isDeleted(deletedByEither, id),
+      };
     }
-    const deletedByEither = Y.mergeDeleteSets([
-      Y.createDeleteSetFromStructStore(ydoc.store),
-      Y.decodeUpdate(news).ds,
-    ]);
-    Y.applyUpdate(ydoc, news);
-    if (ydoc.store.pendingStructs !== null || ydoc.store.pendingDs !== null) {
-      throw new Error("The update builds on a state this doc does not hold.");
+    // Even with no news it may say that the person deleted words which were
+    // rescued here since.
+    let isRepaired = repairLosses(ydoc, current, update, losses);
+    if (news !== null) {
+      isRepaired = dropTwinPictures(ydoc) || isRepaired;
+      isRepaired = tidy(ydoc, ydoc.getXmlFragment(docYjsFragmentName)) || isRepaired;
+    } else if (!isRepaired) {
+      return { state: current, repaired: false };
     }
-    const deleted = Y.createDeleteSetFromStructStore(ydoc.store);
-    const losses: MergeLosses = {
-      areAny: !Y.equalDeleteSets(deleted, deletedByEither),
-      isLost: (id) => Y.isDeleted(deleted, id) && !Y.isDeleted(deletedByEither, id),
-    };
-    let isRepaired = false;
-    for (const side of [current, update]) {
-      isRepaired = rescueLost(ydoc, side, losses) || isRepaired;
-    }
-    isRepaired = dropTwinPictures(ydoc) || isRepaired;
-    isRepaired = tidy(ydoc, ydoc.getXmlFragment(docYjsFragmentName)) || isRepaired;
     return { state: Y.encodeStateAsUpdate(ydoc), repaired: isRepaired };
   } finally {
     ydoc.destroy();

@@ -9,7 +9,8 @@ import {
 import * as Y from "yjs";
 import { bringsRestoredWords } from "./docMergeClients.ts";
 import { mergeIntoOpenDoc, newsFor } from "./docMerge.ts";
-import { itemOf, plainTextOf, rescuedPlaceOf } from "./docMergeRescue.ts";
+import { rescuedPlaceOf } from "./docMergeRescue.ts";
+import { charactersOf, itemOf, placeBeside, textsIn } from "./docMergeRuns.ts";
 
 /**
  * `mergeIntoOpenDoc` for the doc of a mounted `editor`, which has more to
@@ -47,7 +48,12 @@ export const mergeIntoEditor = (editor: Editor, update: Uint8Array, origin: unkn
     const item = text === null ? null : itemOf(text);
     return place === null || text === null || item === null
       ? null
-      : { text: item.id, index: place.index, block: text.parent, words: plainTextOf(text) };
+      : {
+          text: item.id,
+          index: place.index,
+          block: text.parent,
+          ids: charactersOf(text).map(({ source }) => source),
+        };
   });
   const earlier = Y.encodeStateAsUpdate(ydoc);
 
@@ -66,11 +72,12 @@ export const mergeIntoEditor = (editor: Editor, update: Uint8Array, origin: unkn
     }
     // Both sides typed the first words of a paragraph, and the person's run
     // was joined to the other's.
-    for (const text of place.block instanceof Y.XmlElement ? place.block.toArray() : []) {
-      const at = text instanceof Y.XmlText ? plainTextOf(text).lastIndexOf(place.words) : -1;
-      if (text instanceof Y.XmlText && at >= 0) return positionIn(text, at + place.index);
-    }
-    return null;
+    const { block, ids, index } = place;
+    const beside =
+      block instanceof Y.XmlElement
+        ? placeBeside(textsIn(block), ids.slice(0, index), ids.slice(index))
+        : null;
+    return beside === null ? null : positionIn(beside.text, beside.index);
   });
   const to = newHead ?? newAnchor;
   if (to !== null && to !== undefined) {

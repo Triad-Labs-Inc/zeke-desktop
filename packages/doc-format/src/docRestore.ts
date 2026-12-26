@@ -2,7 +2,7 @@ import { updateYFragment } from "@tiptap/y-tiptap";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import * as Y from "yjs";
 import { writeAsRestore } from "./docMergeClients.ts";
-import { plainTextOf } from "./docMergeRescue.ts";
+import { charactersOf } from "./docMergeRuns.ts";
 import { decodeYDocFromUpdate, readProseMirrorDocFromYDoc } from "./docReading.ts";
 import { docYjsFragmentName } from "./docSchema.ts";
 
@@ -21,7 +21,11 @@ const textOf = (element: Y.XmlElement): string =>
     .toArray()
     .map((child) => {
       if (child instanceof Y.XmlElement) return textOf(child);
-      return child instanceof Y.XmlText ? plainTextOf(child) : "";
+      return child instanceof Y.XmlText
+        ? charactersOf(child)
+            .map(({ char }) => char)
+            .join("")
+        : "";
     })
     .join("");
 

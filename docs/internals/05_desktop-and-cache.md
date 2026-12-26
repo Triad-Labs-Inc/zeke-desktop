@@ -94,9 +94,13 @@
   [docMerge.ts](../../packages/doc-format/src/docMerge.ts) puts those words back in a paragraph of
   their own and repairs the rest, and every merge of a private doc must use it. Main and an open
   editor often find the same damage at the same time, so a repair must come out the same wherever
-  it is made: its Yjs client id is a hash of what it writes and where
-  ([docMergeClients.ts](../../packages/doc-format/src/docMergeClients.ts)), and the block's id says
-  which characters it holds, so the next merge can tell that the person has deleted them since.
+  it is made: its Yjs client id is a hash of the very items it wrote
+  ([docMergeClients.ts](../../packages/doc-format/src/docMergeClients.ts)). Never hash a description
+  of them instead: Yjs takes an id it knows for an item it has, so one detail left out leaves two
+  copies different for good, with nothing to tell. What a repair copied also says which characters it
+  is a copy of, in the block's id or an attribute of the run
+  ([docMergeRuns.ts](../../packages/doc-format/src/docMergeRuns.ts)), so the next merge can tell that
+  the person has deleted them since.
 - **Restoring a doc is an edit, never the old bytes:** an open editor has seen those, and its next
   save would undo the restore. So it replaces all that was saved, block by block, and words not
   saved yet stay in theirs. It writes under client ids of its own, by which an editor knows to end

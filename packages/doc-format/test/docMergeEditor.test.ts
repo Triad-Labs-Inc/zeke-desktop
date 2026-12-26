@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { docUpdateReadingAs, mergeDocStates } from "../src/docMerge.ts";
 import { mergeIntoEditor } from "../src/docMergeEditor.ts";
+import { RepairIds } from "./docMergeRepairs.ts";
 import {
   buildDocSchema,
   createCollaborativeDocExtensions,
@@ -204,8 +205,10 @@ const run = (seed: number) => {
     })),
   });
   const earlier = [saved];
+  const ids = new RepairIds();
   const save = (state: Uint8Array) => {
     saved = mergeDocStates(saved, state).state;
+    ids.look(decodeYDocFromUpdate(saved));
     earlier.push(saved);
   };
   /** Notes what an edit took away; undo and redo may bring it back. */
@@ -286,6 +289,7 @@ const run = (seed: number) => {
       case 5:
       case 6:
         person.hear(saved);
+        ids.look(decodeYDocFromUpdate(person.state()));
         break;
       case 7:
         // It closes with its edits held, and the doc is opened again.
@@ -325,6 +329,7 @@ const run = (seed: number) => {
   for (const { editor } of people) {
     expect(blocksOf(editor.state.doc)).toEqual(blocksOf(readState(saved)));
   }
+  expect([...ids.clashes]).toEqual([]);
   const kept = wordsOf(readState(saved));
   return [...typed].filter((word) => !deleted.has(word) && !kept.has(word));
 };
