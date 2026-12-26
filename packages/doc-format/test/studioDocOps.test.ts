@@ -839,7 +839,7 @@ describe("An agent's operations on a doc", () => {
         after: null,
         markdown: "![x](https://zeke.example/x.png) [f](./f.md)",
       }).leftOut,
-    ).toEqual({ pictures: true, links: true, tables: false });
+    ).toEqual({ pictures: 1, links: true, tables: false });
     const links = (markdown: string) =>
       applied(doc, { op: "insert_blocks", after: null, markdown }).leftOut.links;
     expect(links("See [the site][1].\n\n[1]: https://zeke.example")).toBe(false);

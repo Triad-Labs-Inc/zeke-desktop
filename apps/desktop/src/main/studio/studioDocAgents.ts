@@ -157,7 +157,7 @@ const notesOf = ({
   leftOut,
   lostCommentIds,
 }: Extract<StudioDocOpsAnswer, { ok: true }>): ReadonlyArray<string> => [
-  ...(leftOut.pictures
+  ...(leftOut.pictures > 0
     ? ["Pictures in the markdown were left out, but for their words: agents can't add pictures."]
     : []),
   ...(leftOut.links

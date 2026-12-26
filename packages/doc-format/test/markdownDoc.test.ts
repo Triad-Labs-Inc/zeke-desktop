@@ -59,7 +59,7 @@ describe("A Markdown file as a doc", () => {
     ].join("\n");
     const { title, rows, leftOut } = read(report);
     expect(title).toBe("Content plan");
-    expect(leftOut).toEqual({ pictures: false, links: false, tables: false });
+    expect(leftOut).toEqual({ pictures: 0, links: false, tables: false });
     expect(rows).toEqual([
       ["paragraph", "Goal: publish one piece a week."],
       ["heading2", "Calendar"],
@@ -99,7 +99,7 @@ describe("A Markdown file as a doc", () => {
   it("shows the words of pictures and of links a doc cannot hold, and says so", () => {
     const web = read("![A chart](https://example.com/a.png)");
     expect(web.rows).toEqual([["paragraph", "A chart"]]);
-    expect(web.leftOut).toEqual({ pictures: true, links: false, tables: false });
+    expect(web.leftOut).toEqual({ pictures: 1, links: false, tables: false });
     expect(linksOf("![A chart](https://example.com/a.png)")).toEqual([
       ["A chart", "https://example.com/a.png"],
     ]);
@@ -109,7 +109,7 @@ describe("A Markdown file as a doc", () => {
 
     const local = read("See [the notes](./notes.md), [week 1](#week-1) and [it](javascript:x).");
     expect(local.rows).toEqual([["paragraph", "See the notes, week 1 and it."]]);
-    expect(local.leftOut).toEqual({ pictures: false, links: true, tables: false });
+    expect(local.leftOut).toEqual({ pictures: 0, links: true, tables: false });
     expect(linksOf("[a](./a.md) [b](https://example.com/b)")).toEqual([
       ["b", "https://example.com/b"],
     ]);

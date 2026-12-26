@@ -89,13 +89,13 @@ export const studioMarkdownNameOf = (displayName: string): string =>
 /** What a Markdown file holds that its copy in a Space, or the doc Edit makes, will not: a sentence each. */
 export const studioMarkdownNotes = (
   leftOut: {
-    readonly pictures: boolean;
+    readonly pictures: number;
     readonly links: boolean;
     readonly tables: boolean;
   },
   made: "copy" | "doc",
 ): ReadonlyArray<string> => [
-  ...(leftOut.pictures
+  ...(leftOut.pictures > 0
     ? [
         `Pictures aren't copied. The ${made} shows each one's description, linked when it's on the web.`,
       ]
