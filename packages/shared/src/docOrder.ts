@@ -136,6 +136,14 @@ export interface Ordered {
   readonly createdAt: string;
 }
 
+/**
+ * Whether the server keeps the order of `items`: each says its `position`,
+ * set or `null`. One from before the order sends none, and its lists stay
+ * in the order they had.
+ */
+export const hasOrder = (items: ReadonlyArray<Pick<Ordered, "position">>): boolean =>
+  items.every(({ position }) => position !== undefined);
+
 /** The order of the items of one place: see the top of this file. */
 export const byOrder = (first: Ordered, second: Ordered): number => {
   const [a, b] = [first.position ?? null, second.position ?? null];

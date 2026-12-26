@@ -240,6 +240,8 @@ export const createLiveRoom = (options: LiveRoomOptions) => {
         publish({
           presence: new Map(notice.people.map(({ userId, presence }) => [userId, presence])),
         });
+        // Its counts of who has each document open are for the Spaces.
+        options.onNotice(notice);
         return;
       case "Presence": {
         const presence = new Map(snapshot.presence);

@@ -1,3 +1,4 @@
+import { peopleAddableToSpace } from "@zeke/shared/docPlaces";
 import type { LiveViewEncoded, UnreadViewEncoded } from "@zeke/shared";
 import { canBrowseChannels } from "@zeke/shared/workspacePermissions";
 import { isThreadPicked } from "../lib/followedThreads.ts";
@@ -34,7 +35,6 @@ import { DocsSidebarToggleBar } from "./docs-sidebar-toggle.tsx";
 import { SheetPage } from "./sheet-page.tsx";
 import { DeckPage } from "./deck-page.tsx";
 import { WhiteboardPage } from "./whiteboard-page.tsx";
-import { peopleAddableToSpace } from "../lib/spaces.ts";
 import { type DocEditor, docListStandingOf, useOpenDocEditor } from "../lib/docEditors.ts";
 import { useDocOpenedReport } from "../lib/useAnalyticsReports.ts";
 import { PersonalHome } from "./personal-home.tsx";

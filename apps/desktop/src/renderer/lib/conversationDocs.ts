@@ -1,4 +1,5 @@
 import type { ChannelsViewEncoded, DocRole } from "@zeke/shared";
+import { notesAudience, othersCanOpen } from "@zeke/shared/docPlaces";
 import type { DocEncoded } from "../../docsIpc.ts";
 import { isConversation, otherOfOneToOne } from "./conversations.ts";
 
@@ -110,40 +111,6 @@ export function docsForDirectMessage(
     return [];
   });
 }
-
-/** A first name, as the notes' audience line writes people: "Priya" for "Priya Raman". */
-const firstName = (name: string) => name.trim().split(/\s+/)[0] ?? name;
-
-/**
- * Who the person's own doc is shared with, in a few plain words: "Jonah",
- * "Priya, #launch", "Priya, Jonah, #launch", "Priya, Jonah and 2 others",
- * then its public link: "Priya, public link", or "Public link" alone.
- */
-export function notesAudience(doc: DocEncoded): string {
-  if (!doc.hasPublicLink) {
-    return listAudience(doc);
-  }
-  return doc.isShared ? `${listAudience(doc)}, public link` : "Public link";
-}
-
-/** Who is on the doc's own list, as {@link notesAudience} names them. */
-function listAudience(doc: DocEncoded): string {
-  const names = [
-    ...doc.sharedPeople.map((person) => firstName(person.name)),
-    ...doc.sharedChannels.map((channel) => `#${channel.name}`),
-  ];
-  if (names.length === 0) {
-    // Shared, but with nobody the list names (a channel since deleted).
-    return "Shared";
-  }
-  if (names.length <= 3) {
-    return names.join(", ");
-  }
-  return `${names.slice(0, 2).join(", ")} and ${names.length - 2} others`;
-}
-
-/** Whether anyone but the owner can open a doc: its list, its Space or its public link. */
-const othersCanOpen = (doc: DocEncoded) => doc.isShared || doc.hasPublicLink;
 
 /** The person's own docs: Private ones ("Only you"), then Shared ones with who has each. */
 export function docsForNotesSpace(docs: ReadonlyArray<DocEncoded>) {

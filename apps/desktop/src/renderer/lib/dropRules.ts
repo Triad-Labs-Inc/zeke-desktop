@@ -1,8 +1,8 @@
+import { hasOrder } from "@zeke/shared/docOrder";
 import { docTitleOf, isSharedByYou } from "./docsSidebar.ts";
 import {
   docOf,
   type DocPlace,
-  hasOrder,
   homeName,
   itemsOfPlace,
   type PlacedRef,

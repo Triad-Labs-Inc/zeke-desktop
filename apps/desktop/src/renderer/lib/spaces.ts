@@ -1,4 +1,4 @@
-import type { DocKind, DocRole, WorkspaceRole } from "@zeke/shared";
+import type { DocKind, DocRole } from "@zeke/shared";
 import { byNameThenId } from "@zeke/shared/docRules";
 import type { DocEncoded } from "../../docsIpc.ts";
 import { windowLocale } from "./days.ts";
@@ -8,6 +8,8 @@ import { docTitleOf, isPersonalDoc, isSharedByYou, spaceIdOf } from "./docsSideb
 import { firstNameOf } from "./roster.ts";
 import type { WorkspaceDocs } from "./useDocs.ts";
 import type { SpaceHomeEncoded, WorkspaceSpaces } from "./useSpaces.ts";
+
+export { firstPeopleQuestion } from "@zeke/shared/docPlaces";
 
 /**
  * What the Spaces overview, the homes (a Space's, Personal's, Shared with
@@ -299,27 +301,6 @@ export interface SpacePickPerson {
   readonly accessEnded: boolean;
 }
 
-/**
- * The people a Space's pickers offer. For a guest only those they share a
- * channel with, as the server allows (`canShareDocWithPerson`): the people
- * they may message, less those only an old conversation reaches (an older
- * server doesn't say which), or nobody until those are known.
- */
-export function peopleAddableToSpace<Person extends SpacePickPerson>(
-  people: ReadonlyArray<Person>,
-  role: WorkspaceRole,
-  messageable:
-    ReadonlyArray<{ readonly userId: string; readonly canShareWith?: boolean }> | undefined,
-): ReadonlyArray<Person> {
-  if (role !== "guest") {
-    return people;
-  }
-  const reachable = new Set(
-    messageable?.filter((person) => person.canShareWith !== false).map((person) => person.userId),
-  );
-  return people.filter((person) => reachable.has(person.userId));
-}
-
 /** How many people the picker lists at once. */
 export const spacePickShown = 8;
 
@@ -348,35 +329,6 @@ export function spaceMemberCandidates(
     )
     .toSorted((a, b) => byNameThenId({ ...a, id: a.userId }, { ...b, id: b.userId }))
     .slice(0, spacePickShown);
-}
-
-/**
- * What adding the first other people to a Space that holds documents asks
- * (board 15): "Priya will be able to open all 12 things in Side project."
- * `documentCount` is `null` while nobody can say (`docsListViewOf`).
- */
-export function firstPeopleQuestion(
-  names: ReadonlyArray<string>,
-  documentCount: number | null,
-  spaceName: string,
-): { readonly title: string; readonly description: string } {
-  const [first = "", second] = names;
-  const who =
-    names.length === 1
-      ? firstNameOf(first)
-      : names.length === 2 && second !== undefined
-        ? `${firstNameOf(first)} and ${firstNameOf(second)}`
-        : `These ${names.length} people`;
-  const what =
-    documentCount === null
-      ? "everything"
-      : documentCount === 1
-        ? "the 1 thing"
-        : `all ${documentCount} things`;
-  return {
-    title: `Add ${names.length === 1 ? first : `${names.length} people`} to ${spaceName}?`,
-    description: `${who} will be able to open ${what} in ${spaceName}. Until now it was only you.`,
-  };
 }
 
 /**

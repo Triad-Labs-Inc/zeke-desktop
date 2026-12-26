@@ -1,9 +1,26 @@
 import type { DocRole, SpacesViewEncoded, WorkspaceRole } from "@zeke/shared";
+import {
+  canDeleteSpaceDoc,
+  sharedWithName,
+  sharedWithNamed,
+  sharedWithOf,
+  type SpaceOfDoc,
+} from "@zeke/shared/docPlaces";
 import { canDeleteOthersSharedDoc } from "@zeke/shared/workspacePermissions";
 import type { DocEncoded } from "../../docsIpc.ts";
 import { roleWords } from "./docShare.ts";
-import { firstNameOf } from "./roster.ts";
-import { canDeleteSpaceDoc, docPlaceActionsOf, type SpaceOfDoc } from "./spaceAccess.ts";
+import { docPlaceActionsOf } from "./spaceAccess.ts";
+
+export {
+  isPersonalDoc,
+  isSharedByYou,
+  personalAccessLine,
+  sharedFromWords,
+  type SharedWith,
+  type SharedWithMeTab,
+  sharedWithMeOf,
+  sharedWithOf,
+} from "@zeke/shared/docPlaces";
 
 /**
  * What the Spaces sidebar and its pages list, from the workspace's docs as
@@ -31,19 +48,6 @@ export const spaceDocsShownBeforeMore = 3;
 /** The Space a doc is in, or `null` (a list cached before Spaces has none). */
 export const spaceIdOf = (doc: Pick<DocEncoded, "spaceId">) => doc.spaceId ?? null;
 
-/** A doc in the person's Personal: their own, outside any Space, shared or not. */
-export const isPersonalDoc = (doc: DocEncoded) => doc.isOwner && spaceIdOf(doc) === null;
-
-/** A doc on the Shared with me page: someone else's, outside any Space. */
-export const isSharedWithMe = (doc: DocEncoded) => !doc.isOwner && spaceIdOf(doc) === null;
-
-/**
- * Whether others can open a Personal doc: it has an access list entry or a
- * public link (`isShared` alone says nothing of the link).
- */
-export const isSharedByYou = (doc: DocEncoded) =>
-  isPersonalDoc(doc) && (doc.isShared || doc.hasPublicLink);
-
 /** What a Space's sidebar row says at its end. */
 export type SpaceMark =
   /** "Can view" or "Can comment", for who cannot edit. */
@@ -62,37 +66,6 @@ export const spaceMarkOf = (space: {
       ? { kind: "only-you" }
       : { kind: "people", count: space.memberCount };
 
-/** Personal's access line: "Only you", or "Only you, except 2 docs you shared". */
-export function personalAccessLine(personalDocs: ReadonlyArray<DocEncoded>): string {
-  const shared = personalDocs.filter(isSharedByYou).length;
-  return shared === 0
-    ? "Only you"
-    : `Only you, except ${shared === 1 ? "1 doc" : `${shared} docs`} you shared`;
-}
-
-/** Someone or something a Personal doc is shared with. */
-export type SharedWith =
-  | { readonly kind: "person"; readonly userId: string; readonly name: string }
-  | { readonly kind: "channel"; readonly name: string }
-  | { readonly kind: "public-link" };
-
-/** Whom a Personal doc is shared with, by itself: people, then channels, then its public link. */
-export const sharedWithOf = (doc: DocEncoded): ReadonlyArray<SharedWith> => [
-  ...doc.sharedPeople.map(({ userId, name }) => ({ kind: "person" as const, userId, name })),
-  ...doc.sharedChannels.map(({ name }) => ({ kind: "channel" as const, name })),
-  ...(doc.hasPublicLink ? [{ kind: "public-link" as const }] : []),
-];
-
-export const sharedWithName = (target: SharedWith) =>
-  target.kind === "person"
-    ? target.name
-    : target.kind === "channel"
-      ? `#${target.name}`
-      : "public link";
-
-/** How many of them the "Shared with" column names before "+N". */
-const sharedWithNamed = 2;
-
 /**
  * The "Shared with" column's words: "Only you", "Priya Raman", "#launch,
  * public link", and how many more it does not name.
@@ -110,37 +83,6 @@ export function sharedWithWords(doc: DocEncoded): {
     names: targets.slice(0, sharedWithNamed).map(sharedWithName).join(", "),
     more: Math.max(0, targets.length - sharedWithNamed),
   };
-}
-
-/** How a doc on Shared with me reached the person; one can come both ways. */
-export type SharedWithMeTab = "all" | "people" | "channels";
-
-/** The docs a Shared with me tab lists, in the list's order. */
-export function sharedWithMeOf(
-  docs: ReadonlyArray<DocEncoded>,
-  tab: SharedWithMeTab,
-): ReadonlyArray<DocEncoded> {
-  return docs.filter((doc) => {
-    if (!isSharedWithMe(doc)) return false;
-    const inChannel = doc.sharedChannels.length > 0;
-    // The person's own entry, or nothing the list can name: still from its owner.
-    const direct = doc.sharedPeople.length > 0 || !inChannel;
-    return tab === "all" || (tab === "channels" ? inChannel : direct);
-  });
-}
-
-/**
- * Who a doc on Shared with me came from: "Priya Raman" when shared with
- * the person, "Dev, in #launch" when only through channels, "Dev, in
- * #launch +1" for one more channel.
- */
-export function sharedFromWords(doc: DocEncoded): string {
-  const [first, ...others] = doc.sharedChannels;
-  if (first === undefined || doc.sharedPeople.length > 0) {
-    return doc.ownerName;
-  }
-  const more = others.length === 0 ? "" : ` +${others.length}`;
-  return `${firstNameOf(doc.ownerName)}, in #${first.name}${more}`;
 }
 
 /**

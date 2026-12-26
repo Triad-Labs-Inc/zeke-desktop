@@ -1,5 +1,6 @@
 import {
   byOrder,
+  hasOrder,
   type OrderChange,
   type Ordered,
   type OrderedRef,
@@ -117,10 +118,6 @@ export type PlaceItem =
 
 export const itemsOfDocs = (docs: ReadonlyArray<DocEncoded>): ReadonlyArray<PlaceItem> =>
   docs.map((doc) => ({ kind: "doc", id: doc.id, doc }));
-
-/** Whether the server keeps the order of these: each says its `position`, set or not. */
-export const hasOrder = (items: ReadonlyArray<{ readonly position?: string | null | undefined }>) =>
-  items.every((item) => item.position !== undefined);
 
 /** `docs` of one place in its order; as the list has them from an older server. */
 const docsInOrder = (docs: ReadonlyArray<DocEncoded>) =>

@@ -105,12 +105,16 @@ import {
   readSpaceDeleted,
   readSpaceDetails,
   readSpaceDocList,
+  readSpaceFolder,
+  readSpaceFolderDeleted,
   readSpaceLeft,
   readSpaceList,
   type ServerNotificationSettings,
   type SpaceDeleted,
   type SpaceDetails,
   type SpaceDocList,
+  type SpaceFolder,
+  type SpaceFolderDeleted,
   type SpaceLeft,
   type SpaceList,
   type PublicChannelList,
@@ -678,6 +682,15 @@ export const apiPaths = {
   /** `spaceLeavePath` in `Spaces.ts`. */
   spaceLeave: (workspaceId: string, spaceId: string) =>
     `${workspacePath(workspaceId)}/spaces/${encodeURIComponent(spaceId)}/leave`,
+  /** `spaceFoldersPath` in `Spaces.ts`: `POST` creates a folder in the Space. */
+  spaceFolders: (workspaceId: string, spaceId: string) =>
+    `${workspacePath(workspaceId)}/spaces/${encodeURIComponent(spaceId)}/folders`,
+  /** `spaceFolderPath` in `Spaces.ts`: `PATCH` renames, `DELETE` deletes (its documents stay). */
+  spaceFolder: (workspaceId: string, spaceId: string, folderId: string) =>
+    `${workspacePath(workspaceId)}/spaces/${encodeURIComponent(spaceId)}/folders/${encodeURIComponent(folderId)}`,
+  /** `docSpaceFolderPath` in `Spaces.ts`: `PUT` puts a Space's document in one of its folders. */
+  docSpaceFolder: (workspaceId: string, docId: string) =>
+    `${docPath(workspaceId, docId)}/space-folder`,
   /** `docSpacePlacePath` in `Spaces.ts`: `PUT` moves a doc into a Space. */
   docSpacePlace: (workspaceId: string, docId: string) => `${docPath(workspaceId, docId)}/space`,
   /** `whiteboardCardsPath` in `WhiteboardCards.ts`. */
@@ -1153,7 +1166,11 @@ const spaceDocRefusals: ReadonlyArray<RefusalTag> = [
   ...spaceRefusals,
   "DocNotFound",
   "DocActionNotAllowed",
+  "SpaceFolderNotFound",
 ];
+
+/** A route of one of a Space's folders. */
+const spaceFolderRefusals: ReadonlyArray<RefusalTag> = [...spaceRefusals, "SpaceFolderNotFound"];
 
 /** How long a piece may take: up to 8 MiB on a phone's connection. */
 const pieceTimeoutMs = 5 * 60_000;
@@ -2955,11 +2972,15 @@ export const createApiClient = (options: ApiClientOptions) => {
         readSpaceList,
       ),
 
-    /** A new Space the person makes and edits; a blank description is none. */
+    /** A new Space the person makes and edits, with its first members, if any, in the same write. */
     createSpace: (
       token: string,
       workspaceId: string,
-      request: { readonly name: string; readonly description?: string | null },
+      request: {
+        readonly name: string;
+        readonly description?: string | null;
+        readonly members?: { readonly userIds: ReadonlyArray<string>; readonly role: DocRole };
+      },
     ): Promise<ApiResult<SpaceDetails>> =>
       call(
         {
@@ -3031,7 +3052,11 @@ export const createApiClient = (options: ApiClientOptions) => {
       token: string,
       workspaceId: string,
       spaceId: string,
-      request: { readonly title?: string; readonly kind?: DocKind } = {},
+      request: {
+        readonly title?: string;
+        readonly folderId?: string | null;
+        readonly kind?: DocKind;
+      } = {},
     ): Promise<ApiResult<Doc>> =>
       call(
         {
@@ -3103,6 +3128,77 @@ export const createApiClient = (options: ApiClientOptions) => {
         },
         spaceDocRefusals,
         readDocDetails,
+      ),
+
+    /**
+     * Puts a document of the Space `spaceId` in one of its folders, or out of
+     * any (`null`), on top (editors); `DocPlaceChanged` once it is in another.
+     */
+    setDocSpaceFolder: (
+      token: string,
+      workspaceId: string,
+      docId: string,
+      folderId: string | null,
+      spaceId: string,
+    ): Promise<ApiResult<Doc>> =>
+      call(
+        {
+          method: "PUT",
+          path: apiPaths.docSpaceFolder(workspaceId, docId),
+          token,
+          body: JSON.stringify({ folderId, spaceId }),
+        },
+        [...spaceDocRefusals, "DocPlaceChanged"],
+        readDoc,
+      ),
+
+    /** A new folder in a Space (editors), for everyone in it. */
+    createSpaceFolder: (
+      token: string,
+      workspaceId: string,
+      spaceId: string,
+      name: string,
+    ): Promise<ApiResult<SpaceFolder>> =>
+      call(
+        {
+          method: "POST",
+          path: apiPaths.spaceFolders(workspaceId, spaceId),
+          token,
+          body: JSON.stringify({ name }),
+        },
+        spaceRefusals,
+        readSpaceFolder,
+      ),
+
+    renameSpaceFolder: (
+      token: string,
+      workspaceId: string,
+      spaceId: string,
+      folderId: string,
+      name: string,
+    ): Promise<ApiResult<SpaceFolder>> =>
+      call(
+        {
+          method: "PATCH",
+          path: apiPaths.spaceFolder(workspaceId, spaceId, folderId),
+          token,
+          body: JSON.stringify({ name }),
+        },
+        spaceFolderRefusals,
+        readSpaceFolder,
+      ),
+
+    /** Deletes a Space's folder (editors); its documents move to the Space's top. */
+    deleteSpaceFolder: (
+      token: string,
+      workspaceId: string,
+      spaceId: string,
+      folderId: string,
+    ): Promise<ApiResult<SpaceFolderDeleted>> =>
+      call(
+        { method: "DELETE", path: apiPaths.spaceFolder(workspaceId, spaceId, folderId), token },
+        spaceFolderRefusals,
+        readSpaceFolderDeleted,
       ),
 
     /** Deletes the doc for everyone who has it. */

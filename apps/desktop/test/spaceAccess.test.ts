@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { docActionsOf, docMenuOf, docSpaceContextOf } from "../src/renderer/lib/docsSidebar.ts";
+import { canDeleteSpaceDoc } from "@zeke/shared/docPlaces";
 import {
-  canDeleteSpaceDoc,
   docPlaceActionsOf,
   lastEditorNotices,
   leaveBlockedReason,

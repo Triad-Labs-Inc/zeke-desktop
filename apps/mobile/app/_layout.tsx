@@ -172,6 +172,8 @@ function ThemedStack() {
         <Stack.Screen name="channels" options={{ animation: "slide_from_right" }} />
         <Stack.Screen name="doc/[docId]" options={{ animation: "slide_from_right" }} />
         <Stack.Screen name="space/[spaceId]" options={{ animation: "slide_from_right" }} />
+        <Stack.Screen name="personal" options={{ animation: "slide_from_right" }} />
+        <Stack.Screen name="shared-with-me" options={{ animation: "slide_from_right" }} />
         <Stack.Screen name="invites" options={{ animation: "slide_from_right" }} />
         <Stack.Screen name="members" options={{ animation: "slide_from_right" }} />
         <Stack.Screen name="workspace-settings" options={{ animation: "slide_from_right" }} />
