@@ -65,6 +65,7 @@ import {
   encodeBody,
   jsonRequest,
   type ServerApiTransport,
+  wholeDocumentTimeout,
 } from "./transport.ts";
 import type { DocDetailsReadOptions } from "../../docsIpc.ts";
 import type { DocsCallFailure } from "./types.ts";
@@ -305,7 +306,10 @@ export const makeDocsApi = ({ sendReadingRefusals }: ServerApiTransport): DocsAp
       const body = yield* encodeBody(encodeCreateDoc(request));
       return yield* sendReadingRefusals(
         workspaceDocsPath(workspaceId),
-        jsonRequest("POST", body, bearer(token)),
+        {
+          ...jsonRequest("POST", body, bearer(token)),
+          ...(request.seed === undefined ? {} : { timeout: wholeDocumentTimeout }),
+        },
         // A folder that is not the person's answers `DocFolderNotFound`.
         [noSuchWorkspace, noSuchDocFolder],
         decodeDoc,

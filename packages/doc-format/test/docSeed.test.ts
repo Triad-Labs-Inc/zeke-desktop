@@ -4,8 +4,8 @@ import { buildDocSchema, decodeYDocFromUpdate, readProseMirrorDocFromYDoc } from
 import {
   docToYjsUpdate,
   docWithoutImages,
-  insertDocImages,
   plainTextToDoc,
+  startDocImages,
 } from "../src/docSeed.ts";
 import { docYjsFragmentName } from "../src/docSchema.ts";
 
@@ -35,9 +35,6 @@ const lines = (text: string) =>
     node.children.map((each) => (each.isText ? each.text : "\n")).join(""),
   );
 
-const own = (imageId: string) =>
-  imageId === "c" ? undefined : { imageId: `own-${imageId}`, width: 300, height: 200 };
-
 describe("plain text as a doc", () => {
   it("keeps lines as they are, parts paragraphs at blank ones, and reads no Markdown", () => {
     expect(lines("\uFEFF# Not a heading\r\n\tindented  twice\n\n \n\n- not a list\n")).toEqual([
@@ -47,6 +44,24 @@ describe("plain text as a doc", () => {
     expect(lines("  \n\n")).toEqual([""]);
   });
 });
+
+/** The doc that started as `start` once `ids` of `doc`'s images are in, `each` sent on its own or not. */
+const withImages = (
+  start: Uint8Array,
+  doc: ReturnType<typeof docOf>,
+  ids: ReadonlyArray<string>,
+) => {
+  const images = startDocImages(start, doc);
+  const room = new Y.Doc();
+  Y.applyUpdate(room, start);
+  for (const id of ids) {
+    images.put(id, { imageId: `own-${id}`, width: 300, height: 200 });
+    Y.applyUpdate(room, images.unsent());
+    images.markSent();
+  }
+  images.close();
+  return Y.encodeStateAsUpdate(room);
+};
 
 describe("a doc's own images", () => {
   const doc = docOf(
@@ -63,7 +78,7 @@ describe("a doc's own images", () => {
   it("are out of the doc it starts as, and go back in where they were", () => {
     const start = docToYjsUpdate(docWithoutImages(doc));
     expect(outline(start)).toEqual(["One", "Quoted", "Still", "Item"]);
-    const whole = insertDocImages(start, doc, own);
+    const whole = withImages(start, doc, ["b", "a"]);
     expect(outline(whole)).toEqual([
       "[own-a]",
       "One",
@@ -77,10 +92,26 @@ describe("a doc's own images", () => {
     expect(first?.attrs).toMatchObject({ width: 300, caption: "Bars", widthPercent: 50 });
   });
 
+  it("go in in any order, each once, with those not sent before", () => {
+    const start = docToYjsUpdate(docWithoutImages(doc));
+    const inOrder = outline(withImages(start, doc, ["a", "b", "c"]));
+    expect(outline(withImages(start, doc, ["c", "b", "a", "a"]))).toEqual(inOrder);
+    const images = startDocImages(start, doc);
+    const own = { imageId: "own", width: 1, height: 1 };
+    images.put("a", own);
+    // Never stored: they stay unsent, and go with the next.
+    images.unsent();
+    images.put("b", own);
+    const room = new Y.Doc();
+    Y.applyUpdate(room, start);
+    Y.applyUpdate(room, images.unsent());
+    expect(outline(Y.encodeStateAsUpdate(room)).filter((row) => row === "[own]")).toHaveLength(3);
+  });
+
   it("leave a paragraph in a doc of nothing else", () => {
     const start = docToYjsUpdate(docWithoutImages(docOf(image("a"))));
     expect(outline(start)).toEqual([""]);
-    expect(outline(insertDocImages(start, docOf(image("a")), own))).toEqual(["[own-a]", ""]);
+    expect(outline(withImages(start, docOf(image("a")), ["a"]))).toEqual(["[own-a]", ""]);
   });
 
   it("keep what someone wrote before they came", () => {
@@ -90,7 +121,7 @@ describe("a doc's own images", () => {
     const written = room.getXmlFragment(docYjsFragmentName).get(0);
     const text = written instanceof Y.XmlElement ? written.get(0) : undefined;
     if (text instanceof Y.XmlText) text.insert(3, " more");
-    Y.applyUpdate(room, insertDocImages(start, doc, own));
+    Y.applyUpdate(room, withImages(start, doc, ["a", "b"]));
     expect(outline(Y.encodeStateAsUpdate(room)).slice(0, 3)).toEqual([
       "[own-a]",
       "One more",

@@ -834,7 +834,7 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
         });
       });
 
-    const sendState = (
+    const sendUpdate = (
       accountId: string,
       workspaceId: string,
       docId: string,
@@ -969,7 +969,7 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
         }),
       saveUnsentDocCopy,
       duplicateWhiteboard,
-      sendState,
+      sendUpdate,
       discardUnsentDocUpdates,
       docsListed,
       followUnsent: (follower) =>
@@ -1034,7 +1034,7 @@ export class DocSync extends Context.Service<
      * Merges `update` into a doc the person may edit, open here or not, over
      * a connection of its own; whether its room stored it.
      */
-    sendState(
+    sendUpdate(
       accountId: string,
       workspaceId: string,
       docId: string,

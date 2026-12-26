@@ -48,8 +48,7 @@ const withoutCommentAnchors = (kind: DocKind, bytes: Uint8Array): Uint8Array | u
 };
 
 /**
- * Whether the room stored `update`, a whole state, with what the doc holds
- * already. The caller checks `isRescueCopyTooLarge` first.
+ * Whether the room stored `update` with what the doc holds already. The caller checks `isRescueCopyTooLarge` first.
  */
 export const uploadDocState = (
   docSocket: DocSocket["Service"],

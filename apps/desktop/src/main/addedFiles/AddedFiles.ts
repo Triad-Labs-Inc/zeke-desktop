@@ -1,5 +1,7 @@
-import type { PlacedItem } from "@zeke/shared";
-import { insertDocImages, type OwnDocImage } from "@zeke/doc-format/docSeed";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
+import { startDocImages } from "@zeke/doc-format/docSeed";
+import type { Doc, PlacedItem } from "@zeke/shared";
+import { normalizeDocTitle } from "@zeke/shared/docRules";
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
 import { Context, Effect, Layer, Semaphore } from "effect";
 import { randomUUID } from "node:crypto";
@@ -12,6 +14,7 @@ import {
 } from "../../addedFilesIpc.ts";
 import { Accounts } from "../accounts/Accounts.ts";
 import { DocMedia } from "../docs/DocMedia.ts";
+import { docNotices } from "../docs/docNotices.ts";
 import { Docs } from "../docs/Docs.ts";
 import { DocSync } from "../docs/DocSync.ts";
 import { WorkbookCalc } from "../docs/WorkbookCalc.ts";
@@ -36,9 +39,12 @@ import {
  *   the one before it, so they end in that order.
  * - A file keeps the workspace and place it was dropped on, whatever is on
  *   screen once it is ready.
+ * - A document is made once: when the server's answer is lost, it is looked
+ *   for in what the server has before anything is made again.
  * - A doc is made with its text first; its pictures are then uploaded as its
- *   own, and put in over the doc's own sync (`DocSync.sendState`), so one
- *   that fails costs a picture, never the doc.
+ *   own, and put in a few at a time over the doc's own sync
+ *   (`DocSync.sendUpdate`), so one that fails costs a picture, never the
+ *   doc. What is still missing is said all along, as a quit may come.
  * - What becomes of each is kept in memory until the person is done with
  *   it: it outlives a page and a reload of the window, not a restart.
  *
@@ -70,10 +76,38 @@ interface KeptFile {
   readonly path: string;
   /** Those dropped together. */
   readonly batch: string;
+  /** A create whose answer never came: the server is asked about it before another. */
+  readonly attempt: Attempt | null;
 }
+
+interface Attempt {
+  readonly file: AddedFile;
+  /** What was sent: another reading of the file has the same words, but its pictures have no place there. */
+  readonly converted: ConvertedFile;
+  readonly title: string;
+  /** The docs there were before it. */
+  readonly known: ReadonlySet<string>;
+}
+
+type Made = { readonly doc: Doc } | { readonly refusal: FileRefusal };
+
+/** Each picture `doc` shows, by its id there, once for each place. */
+const picturesShown = (doc: ProseMirrorNode): ReadonlyArray<string> => {
+  const shown: Array<string> = [];
+  doc.descendants((node) => {
+    if (node.type.name === "docImage") shown.push(String(node.attrs["imageId"]));
+  });
+  return shown;
+};
+const idsOf = (list: ReadonlyArray<Doc>) => new Set(list.map(({ id }) => id));
+
+const missingOf = (shown: ReadonlyArray<string>, isIn: ReadonlySet<string>) =>
+  shown.filter((id) => !isIn.has(id)).length;
 
 /** After this many pictures in a row could not be uploaded, the others are not tried. */
 const uploadsFailedInARow = 3;
+/** How many pictures go into the doc together. */
+const picturesAtOnce = 3;
 
 const notAdded = ({ why, isUnsupported, canTryAgain }: FileRefusal) =>
   ({ status: "not-added", why, isUnsupported, canTryAgain }) as const;
@@ -120,46 +154,132 @@ const makeAddedFiles = Effect.gen(function* () {
       ),
     );
 
-  /** Gives the new doc its pictures; how many of those it shows it did not get. */
+  /** The file's document as the server has it, though its answer was lost: the only new one like it. */
+  const findMade = ({ file, title, known }: Attempt): Effect.Effect<Made | "none"> =>
+    Effect.gen(function* () {
+      const { accountId, workspaceId, place, kind, fileName } = file;
+      const read = yield* docs.readDocs(accountId, workspaceId);
+      if (read.status === "error") return { refusal: fileRefusals.notKnown(fileName) };
+      const ours = new Set(kept.map((each) => each.file.docId));
+      const found = read.value.filter(
+        (doc) =>
+          !known.has(doc.id) &&
+          !ours.has(doc.id) &&
+          doc.isOwner &&
+          doc.kind === kind &&
+          doc.title === title &&
+          (doc.spaceId ?? null) === (place.kind === "space" ? place.spaceId : null),
+      );
+      const [doc] = found;
+      if (doc === undefined) return "none";
+      if (found.length > 1) return { refusal: fileRefusals.notClear(fileName) };
+      const { after } = file;
+      if (after !== null && doc.position !== undefined) {
+        yield* docs.arrangeDoc(accountId, workspaceId, doc.id, after, {
+          spaceId: place.kind === "space" ? place.spaceId : null,
+          folderId: place.folderId,
+        });
+      }
+      return { doc };
+    });
+
+  /** Makes the file's document on the server; `earlier`, what there was before a first attempt. */
+  const make = (
+    file: AddedFile,
+    converted: ConvertedFile,
+    earlier: ReadonlySet<string> | undefined,
+  ): Effect.Effect<Made> =>
+    Effect.gen(function* () {
+      const { id, accountId, workspaceId, place, fileName, after } = file;
+      const title = (normalizeDocTitle(converted.title ?? file.title) ?? file.title).trim();
+      let known = earlier;
+      if (known === undefined) {
+        const read = yield* docs.readDocs(accountId, workspaceId);
+        // Nothing was sent: it can only be tried again.
+        if (read.status === "error") {
+          return { refusal: fileRefusals.notSaved(fileName, read.message) };
+        }
+        known = idsOf(read.value);
+      }
+      const attempt: Attempt = { file, converted, title, known };
+      const answer = yield* docs.createDocFromState(accountId, workspaceId, place, {
+        title,
+        kind: converted.kind,
+        update: converted.update,
+        after,
+      });
+      if (answer.status === "done") return { doc: answer.value };
+      if (answer.status === "error") {
+        return { refusal: fileRefusals.notSaved(fileName, answer.message) };
+      }
+      kept = kept.map((each) => (each.file.id === id ? { ...each, attempt } : each));
+      const made = yield* findMade(attempt);
+      return made === "none"
+        ? { refusal: fileRefusals.notSaved(fileName, docNotices.unreachable) }
+        : made;
+    });
+
+  /**
+   * Gives the new doc its pictures, a few at a time, and says after each few
+   * how many are still missing: the app may quit at any moment.
+   */
   const addPictures = (
     { accountId, workspaceId }: AddedFile,
     docId: string,
     update: Uint8Array,
     { doc, pictures }: NonNullable<ConvertedFile["pictured"]>,
-  ): Effect.Effect<number> =>
+    tellMissing: (count: number) => Effect.Effect<void>,
+  ): Effect.Effect<void> =>
     Effect.gen(function* () {
-      const own = new Map<string, OwnDocImage>();
+      const images = yield* Effect.acquireRelease(
+        Effect.sync(() => startDocImages(update, doc)),
+        (started) => Effect.sync(() => started.close()),
+      );
+      const shown = picturesShown(doc);
+      const isIn = new Set<string>();
+      let waiting: Array<string> = [];
+      const send = Effect.gen(function* () {
+        const isSent =
+          images.size() <= docMaxEncodedBytes &&
+          (yield* docSync.sendUpdate(accountId, workspaceId, docId, images.unsent()));
+        // Else they go with the next few, or were too much for the doc.
+        if (!isSent) return;
+        images.markSent();
+        for (const id of waiting) isIn.add(id);
+        waiting = [];
+        yield* tellMissing(missingOf(shown, isIn));
+      });
       let failed = 0;
       for (const [id, bytes] of pictures) {
         if (failed === uploadsFailedInARow) break;
         const uploaded = yield* docMedia.uploadImage(accountId, workspaceId, docId, bytes);
-        if (uploaded.status === "done") {
-          const { id: imageId, width, height } = uploaded.value.image;
-          own.set(id, { imageId, width, height });
-          failed = 0;
-        } else {
+        if (uploaded.status === "error") {
           failed += 1;
+          continue;
+        }
+        failed = 0;
+        const { id: imageId, width, height } = uploaded.value.image;
+        images.put(id, { imageId, width, height });
+        waiting.push(id);
+        if (waiting.length >= picturesAtOnce) yield* send;
+      }
+      if (waiting.length > 0) yield* send;
+    }).pipe(Effect.scoped);
+
+  /** The file read and made into a document; why not, or `null` once it is in. */
+  const addOne = (next: KeptFile): Effect.Effect<FileRefusal | null> =>
+    Effect.gen(function* () {
+      const { file, path: filePath, attempt } = next;
+      const { fileName } = file;
+      if (attempt !== null) {
+        // The server may have it from before, whatever became of the file.
+        const made = yield* findMade({ ...attempt, file });
+        if (made !== "none") {
+          return "refusal" in made
+            ? made.refusal
+            : yield* finish(next, made.doc, attempt.converted);
         }
       }
-      let shown = 0;
-      let missing = 0;
-      doc.descendants((node) => {
-        if (node.type.name !== "docImage") return;
-        shown += 1;
-        if (!own.has(String(node.attrs["imageId"]))) missing += 1;
-      });
-      if (own.size === 0) return missing;
-      const whole = insertDocImages(update, doc, (imageId) => own.get(imageId));
-      const isIn =
-        whole.byteLength <= docMaxEncodedBytes &&
-        (yield* docSync.sendState(accountId, workspaceId, docId, whole));
-      return isIn ? missing : shown;
-    });
-
-  /** Makes the file's document; why it could not, or `null` once it is in. */
-  const addOne = ({ file, path: filePath, batch }: KeptFile): Effect.Effect<FileRefusal | null> =>
-    Effect.gen(function* () {
-      const { id, accountId, workspaceId, place, fileName } = file;
       const format = addedFileFormatOf(filePath);
       if (format === undefined) {
         // Tried again: it was not there the first time.
@@ -171,23 +291,30 @@ const makeAddedFiles = Effect.gen(function* () {
       const conversion = yield* convertAddedFile(calc, fileName, format, read.bytes);
       if ("refusal" in conversion) return conversion.refusal;
       const { converted } = conversion;
-      const title = converted.title ?? file.title;
-      yield* change(id, { title });
-      const made = yield* docs.createDocFromState(accountId, workspaceId, place, {
-        title,
-        kind: converted.kind,
-        update: converted.update,
-        after: file.after,
-      });
-      if (made.status === "error") return fileRefusals.notSaved(fileName, made.message);
-      const docId = made.value.id;
-      yield* change(id, { docId });
+      yield* change(file.id, { title: converted.title ?? file.title });
+      const made = yield* make(file, converted, attempt?.known);
+      return "refusal" in made ? made.refusal : yield* finish(next, made.doc, converted);
+    });
+
+  /** The document is there: its pictures, and what is said of it. */
+  const finish = (
+    { file, batch }: KeptFile,
+    { id: docId }: Doc,
+    converted: ConvertedFile,
+  ): Effect.Effect<null> =>
+    Effect.gen(function* () {
+      const { id } = file;
+      const { pictured } = converted;
+      // Said from the start: a quit now leaves the doc without them.
+      const missing = pictured === null ? 0 : missingOf(picturesShown(pictured.doc), new Set());
+      yield* change(id, { docId, leftOut: converted.leftOut(missing) });
       yield* goAfter(batch, { kind: "doc", id: docId });
-      const missing =
-        converted.pictured === null
-          ? 0
-          : yield* addPictures(file, docId, converted.update, converted.pictured);
-      yield* change(id, { status: "added", leftOut: converted.leftOut(missing) });
+      if (pictured !== null) {
+        yield* addPictures(file, docId, converted.update, pictured, (count) =>
+          change(id, { leftOut: converted.leftOut(count) }),
+        );
+      }
+      yield* change(id, { status: "added" });
       return null;
     });
 
@@ -231,6 +358,7 @@ const makeAddedFiles = Effect.gen(function* () {
             const format = addedFileFormatOf(ownName);
             return {
               batch,
+              attempt: null,
               path: filePath,
               file: {
                 id: randomUUID(),

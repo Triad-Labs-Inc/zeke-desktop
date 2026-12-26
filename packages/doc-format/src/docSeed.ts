@@ -8,7 +8,7 @@ import { buildDocSchema, docYjsFragmentName } from "./docSchema.ts";
  * person's. A create takes no images (they are rows of a doc that is not
  * there yet), so the doc starts as its text alone ({@link docWithoutImages}),
  * and its images are put in once they are the doc's own
- * ({@link insertDocImages}).
+ * ({@link startDocImages}).
  */
 
 let sharedSchema: Schema | undefined;
@@ -72,47 +72,72 @@ export interface OwnDocImage {
   readonly height: number;
 }
 
+/** The images of a doc that is there already, put in one by one ({@link startDocImages}). */
+export interface DocImages {
+  /** Puts the image `doc` names `imageId` everywhere it is there, as the doc's own. */
+  readonly put: (imageId: string, own: OwnDocImage) => void;
+  /** Everything put in since the last {@link DocImages.markSent}, for the doc's room. */
+  readonly unsent: () => Uint8Array;
+  readonly markSent: () => void;
+  /** The size of the whole doc with them. */
+  readonly size: () => number;
+  readonly close: () => void;
+}
+
 /**
- * The whole state of a doc that started as {@link docWithoutImages} of
- * `doc` (`update`), with each of `doc`'s images put where it is there;
- * `ownImageOf` answers the doc's own by the id `doc` has, and one without
- * is left out. Only inserts, so what someone wrote meanwhile stays.
+ * A copy of the doc that started as {@link docWithoutImages} of `doc`
+ * (`update`), to put `doc`'s images where they are there. Only inserts, so
+ * what someone wrote meanwhile stays; what it has not sent stays unsent,
+ * and goes with the next.
  */
-export const insertDocImages = (
-  update: Uint8Array,
-  doc: ProseMirrorNode,
-  ownImageOf: (imageId: string) => OwnDocImage | undefined,
-): Uint8Array => {
+export const startDocImages = (update: Uint8Array, doc: ProseMirrorNode): DocImages => {
   const ydoc = new Y.Doc();
-  try {
-    Y.applyUpdate(ydoc, update);
-    ydoc.transact(() => insertInto(ydoc.getXmlFragment(docYjsFragmentName), doc, ownImageOf));
-    return Y.encodeStateAsUpdate(ydoc);
-  } finally {
-    ydoc.destroy();
-  }
+  Y.applyUpdate(ydoc, update);
+  const placed = new Set<string>();
+  let sent = Y.encodeStateVector(ydoc);
+  return {
+    put: (imageId, own) => {
+      if (placed.has(imageId)) return;
+      ydoc.transact(() =>
+        insertInto(ydoc.getXmlFragment(docYjsFragmentName), doc, { imageId, own, placed }),
+      );
+      placed.add(imageId);
+    },
+    unsent: () => Y.encodeStateAsUpdate(ydoc, sent),
+    markSent: () => {
+      sent = Y.encodeStateVector(ydoc);
+    },
+    size: () => Y.encodeStateAsUpdate(ydoc).byteLength,
+    close: () => ydoc.destroy(),
+  };
 };
 
 const insertInto = (
   target: Y.XmlFragment,
   parent: ProseMirrorNode,
-  ownImageOf: (imageId: string) => OwnDocImage | undefined,
+  next: {
+    readonly imageId: string;
+    readonly own: OwnDocImage;
+    /** The images in already, which stand between the others. */
+    readonly placed: ReadonlySet<string>;
+  },
 ) => {
   let at = 0;
   parent.forEach((child) => {
     if (!isImage(child)) {
       const same = target.get(at);
       if (!child.isTextblock && !child.isLeaf && same instanceof Y.XmlElement) {
-        insertInto(same, child, ownImageOf);
+        insertInto(same, child, next);
       }
       at += 1;
       return;
     }
-    const own = ownImageOf(String(child.attrs["imageId"]));
-    if (own === undefined) return;
+    const imageId = String(child.attrs["imageId"]);
+    if (next.placed.has(imageId)) at += 1;
+    if (imageId !== next.imageId) return;
     // y-tiptap stores an attribute as it is, though an element's are typed as text.
     const image = new Y.XmlElement<Record<string, string | number>>("docImage");
-    for (const [name, value] of Object.entries({ ...child.attrs, ...own })) {
+    for (const [name, value] of Object.entries({ ...child.attrs, ...next.own })) {
       if (typeof value === "string" || typeof value === "number") image.setAttribute(name, value);
     }
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the same element, as Yjs types one

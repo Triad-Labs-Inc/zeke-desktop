@@ -8,6 +8,8 @@ import type { AccountWorkspace } from "./workspaces.ts";
 /** Files of the computer on their way into the workspace on screen (`main/addedFiles/`). */
 export interface AddedFilesController {
   readonly files: ReadonlyArray<AddedFile>;
+  /** Whether what is said of the document's file may still change, or is not known yet. */
+  readonly isAdding: (docId: string) => boolean;
   /** Adds dropped files to `place`, right after `after` there; what became of earlier ones goes. */
   readonly add: (place: DocPlace, after: PlacedRef | null, files: ReadonlyArray<File>) => void;
   /** Asks for files and adds them on top of `place`; whether any was chosen. */
@@ -47,15 +49,15 @@ export function useAddedFiles(
       : (view?.files.filter(
           (file) => file.accountId === entry.accountId && file.workspaceId === entry.workspace.id,
         ) ?? noFiles);
-  const noted = useRef(new Set<string>());
+  const noted = useRef(new Map<string, string | null>());
   useEffect(() => {
-    // Of every workspace: one may be ready while another is on screen.
-    for (const { id, accountId, workspaceId, docId, status, leftOut } of view?.files ?? []) {
-      if (status !== "added" || docId === null || leftOut === null || noted.current.has(id)) {
-        continue;
-      }
-      noted.current.add(id);
-      addedFileNotes.keep(accountId, workspaceId, docId, leftOut);
+    // Of every workspace: one may be ready while another is on screen. From
+    // the moment its document is there, as its pictures may never all come.
+    for (const { id, accountId, workspaceId, docId, leftOut } of view?.files ?? []) {
+      if (docId === null || leftOut === (noted.current.get(id) ?? null)) continue;
+      noted.current.set(id, leftOut);
+      if (leftOut === null) addedFileNotes.forget(accountId, workspaceId, docId);
+      else addedFileNotes.keep(accountId, workspaceId, docId, leftOut);
     }
   }, [view]);
   const opened = files.find((file) => file.status === "added" && file.docId === openDocId)?.id;
@@ -75,6 +77,8 @@ export function useAddedFiles(
   const dismissEarlier = () => dismiss(files.filter((file) => file.status !== "adding"));
   return {
     files,
+    isAdding: (docId) =>
+      view === undefined || files.some((file) => file.docId === docId && file.status === "adding"),
     add: (place, after, dropped) => {
       const where = to(place, after);
       if (where === null || dropped.length === 0) return;

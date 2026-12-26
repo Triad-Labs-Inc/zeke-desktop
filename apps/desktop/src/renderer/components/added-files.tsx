@@ -104,18 +104,21 @@ export function AddedFileNote({
   entry,
   docId,
   kind,
+  isAdding,
 }: {
   entry: AccountWorkspace;
   docId: string;
+  /** Its pictures are on their way: what is missing is not settled. */
+  isAdding: boolean;
   kind: DocKind;
 }) {
   const { accountId } = entry;
   const workspaceId = entry.workspace.id;
-  const waiting = useSyncExternalStore(addedFileNotes.subscribe, () =>
+  const kept = useSyncExternalStore(addedFileNotes.subscribe, () =>
     addedFileNotes.of(accountId, workspaceId, docId),
   );
+  const waiting = isAdding ? null : kept;
   const [note, setNote] = useState(waiting);
-  // Its last pictures may be on their way while it is open already.
   if (waiting !== null && waiting !== note) setNote(waiting);
   useEffect(() => {
     if (waiting !== null) addedFileNotes.forget(accountId, workspaceId, docId);

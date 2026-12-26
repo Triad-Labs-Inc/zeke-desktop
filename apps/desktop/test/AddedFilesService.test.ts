@@ -6,6 +6,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach } from "vitest";
+import * as Y from "yjs";
 import { type AddedFile, addedFilesAtOnce, type AddFilesTo } from "../src/addedFilesIpc.ts";
 import { IpcChannel } from "../src/ipc.ts";
 import {
@@ -23,7 +24,7 @@ import { WorkbookCalc } from "../src/main/docs/WorkbookCalc.ts";
 import { DocMediaPictures } from "../src/main/docMediaPictures/DocMediaPictures.ts";
 import { ServerApi } from "../src/main/ServerApi.ts";
 import { Workspaces } from "../src/main/workspaces/Workspaces.ts";
-import { ada, scheme, settle } from "./accountsFakes.ts";
+import { ada, requestUrl, scheme, settle } from "./accountsFakes.ts";
 import { removeCacheFolders } from "./cacheFakes.ts";
 import { barsPng, docOf, pictureId } from "./docFileFixtures.ts";
 import { docUuid } from "./docsFakes.ts";
@@ -143,6 +144,43 @@ const typesIn = (update: Uint8Array) =>
   readProseMirrorDocFromYDoc(decodeYDocFromUpdate(update)).children.map((node) =>
     node.type.name === "docImage" ? String(node.attrs["imageId"]) : node.textContent,
   );
+
+/** Everything the app sent to the rooms of docs. */
+const updatesSent = (setup: Setup) =>
+  setup.docRoom.sockets
+    .flatMap(({ received }) => received)
+    .flatMap((frame) =>
+      typeof frame !== "string" && frame.kind === "Update" ? [frame.update] : [],
+    );
+
+/** Has `handle` see each request before the server's answer comes back. */
+const between = (
+  setup: Setup,
+  handle: (method: string, route: string, answer: () => Promise<Response>) => Promise<Response>,
+) => {
+  const { answer } = setup.world.server;
+  setup.world.server.answer = (input, init) =>
+    handle(init?.method ?? "GET", requestUrl(input).pathname, () => answer(input, init));
+};
+
+const pictures = (count: number) =>
+  docOf(
+    { type: "paragraph", content: [{ type: "text", text: "Words" }] },
+    ...Array.from({ length: count }, (_, at) => ({
+      type: "docImage",
+      attrs: { imageId: `p${at}` },
+    })),
+  );
+const wordWith = (count: number) =>
+  Effect.promise(() =>
+    writeDocx(
+      pictures(count),
+      "",
+      new Map(Array.from({ length: count }, (_, at) => [`p${at}`, barsPng(300 + at)])),
+    ),
+  );
+const missing = (count: number) =>
+  `Some things in the Word file could not be brought in: ${count} ${count === 1 ? "picture" : "pictures"}.`;
 
 describe("Files added to Spaces", () => {
   it.live("makes each a document in the order dropped, and sends nothing of the file itself", () =>
@@ -319,12 +357,7 @@ describe("Files added to Spaces", () => {
           assert.deepStrictEqual(typesIn(seed), ["Before", "After"]);
           assert.deepStrictEqual(setup.docRoutes.uploads, [barsPng()]);
           const [imageId] = [...setup.docRoutes.images.keys()];
-          const update = setup.docRoom.sockets
-            .flatMap(({ received }) => received)
-            .flatMap((frame) =>
-              typeof frame !== "string" && frame.kind === "Update" ? [frame.update] : [],
-            )
-            .at(-1)!;
+          const update = Y.mergeUpdates([seed, ...updatesSent(setup)]);
           assert.deepStrictEqual(typesIn(update), ["Before", imageId, "After"]);
         }),
       );
@@ -354,6 +387,203 @@ describe("Files added to Spaces", () => {
               "Some things in the Word file could not be brought in: 1 picture.",
             );
           }
+        }),
+      );
+    }),
+  );
+
+  it.live("never makes a second document when the answer to the first is lost", () =>
+    Effect.gen(function* () {
+      const setup = orderedWorld();
+      const docsPath = workspaceDocsPath(setup.engine);
+      let made = 0;
+      let isDown = false;
+      between(setup, async (method, route, answer) => {
+        if (route === docsPath && isDown) throw new TypeError("fetch failed");
+        const response = await answer();
+        if (route !== docsPath || method !== "POST") return response;
+        made += 1;
+        // The first is found at once; the second only once the server is back.
+        isDown = made === 2;
+        throw new TypeError("The connection was lost.");
+      });
+      yield* withAddedFiles(setup, (added) =>
+        Effect.gen(function* () {
+          const before = setup.docRoutes.docs.length;
+          yield* added.add(personal(setup), filesWith({ "a.md": "# Plan\n\nA", "b.md": "B" }));
+          const [found, unknown] = yield* settled(added);
+          assert.deepStrictEqual([found!.status, found!.why], ["added", null]);
+          assert.strictEqual(found!.docId, setup.docRoutes.docs[before]?.id);
+          assert.deepStrictEqual([unknown!.status, unknown!.canTryAgain], ["not-added", true]);
+          assert.match(unknown!.why ?? "", /^b\.md may have been added: /);
+          yield* added.tryAgain([unknown!.id]);
+          assert.strictEqual((yield* settled(added))[1]?.status, "not-added");
+          isDown = false;
+          yield* added.tryAgain([unknown!.id]);
+          assert.strictEqual((yield* settled(added))[1]?.status, "added");
+          assert.deepStrictEqual([made, setup.docRoutes.docs.length - before], [2, 2]);
+        }),
+      );
+    }),
+  );
+
+  it.live("gives a document found on another try its pictures, though the file is gone", () =>
+    Effect.gen(function* () {
+      const setup = orderedWorld();
+      const docsPath = workspaceDocsPath(setup.engine);
+      const files = filesWith({ "r.docx": yield* wordWith(2) });
+      let isDown = false;
+      between(setup, async (method, route, answer) => {
+        if (route === docsPath && isDown) throw new TypeError("fetch failed");
+        const response = await answer();
+        if (route !== docsPath || method !== "POST") return response;
+        isDown = true;
+        throw new TypeError("The connection was lost.");
+      });
+      yield* withAddedFiles(setup, (added) =>
+        Effect.gen(function* () {
+          yield* added.add(personal(setup), files);
+          const [unknown] = yield* settled(added);
+          rmSync(files[0]!.path);
+          isDown = false;
+          yield* added.tryAgain([unknown!.id]);
+          const [file] = yield* settled(added);
+          assert.deepStrictEqual([file!.status, file!.leftOut], ["added", null]);
+          const [created, ...others] = asked(setup, "POST", docsPath);
+          assert.lengthOf(others, 0);
+          const seed = Buffer.from(created?.seed?.snapshot ?? "", "base64");
+          assert.lengthOf(typesIn(Y.mergeUpdates([seed, ...updatesSent(setup)])), 3);
+        }),
+      );
+    }),
+  );
+
+  it.live(
+    "makes it on another try when the server had not, and leaves two alike to the person",
+    () =>
+      Effect.gen(function* () {
+        const setup = orderedWorld();
+        const docsPath = workspaceDocsPath(setup.engine);
+        let twins = 0;
+        let lose = true;
+        between(setup, async (method, route, answer) => {
+          if (route !== docsPath || method !== "POST" || !lose) return answer();
+          for (let at = 0; at < twins; at += 1) await answer();
+          throw new TypeError("The connection was lost.");
+        });
+        yield* withAddedFiles(setup, (added) =>
+          Effect.gen(function* () {
+            const before = setup.docRoutes.docs.length;
+            yield* added.add(personal(setup), filesWith({ "a.md": "A" }));
+            const [none] = yield* settled(added);
+            assert.deepStrictEqual(
+              [none!.why, none!.canTryAgain],
+              ["a.md could not be added. Zeke could not reach the server.", true],
+            );
+            lose = false;
+            yield* added.tryAgain([none!.id]);
+            assert.strictEqual((yield* settled(added))[0]?.status, "added");
+            assert.strictEqual(setup.docRoutes.docs.length - before, 1);
+
+            lose = true;
+            twins = 2;
+            yield* added.add(personal(setup), filesWith({ "b.md": "B" }));
+            const [, unclear] = yield* settled(added);
+            assert.deepStrictEqual(
+              [unclear!.why, unclear!.canTryAgain],
+              ["b.md may have been added. Look for it before you add it again.", false],
+            );
+          }),
+        );
+      }),
+  );
+
+  it.live("says what is missing from the start, and less with every few pictures", () =>
+    Effect.gen(function* () {
+      const setup = orderedWorld();
+      const word = yield* wordWith(5);
+      const waiting = Promise.withResolvers<void>();
+      let uploads = 0;
+      between(setup, async (method, route, answer) => {
+        if (method === "POST" && route.endsWith("/images")) {
+          uploads += 1;
+          if (uploads === 1 || uploads === 4) await (uploads === 1 ? first : waiting).promise;
+        }
+        return answer();
+      });
+      const first = Promise.withResolvers<void>();
+      yield* withAddedFiles(setup, (added) =>
+        Effect.gen(function* () {
+          const until = (done: () => boolean) =>
+            Effect.gen(function* () {
+              for (let turn = 0; turn < 3_000 && !done(); turn += 1) yield* settle;
+              return (yield* filesOf(added))[0]!;
+            });
+          yield* added.add(personal(setup), filesWith({ "r.docx": word }));
+          // A quit now would leave the doc without any.
+          const started = yield* until(() => uploads === 1);
+          assert.deepStrictEqual([started.status, started.leftOut], ["adding", missing(5)]);
+          assert.isNotNull(started.docId);
+          first.resolve();
+          const half = yield* until(() => uploads === 4);
+          assert.strictEqual(half.leftOut, missing(2));
+          waiting.resolve();
+          const [done] = yield* settled(added);
+          assert.deepStrictEqual([done!.status, done!.leftOut], ["added", null]);
+          const [created] = asked(setup, "POST", workspaceDocsPath(setup.engine));
+          const seed = Buffer.from(created?.seed?.snapshot ?? "", "base64");
+          assert.lengthOf(updatesSent(setup), 2);
+          assert.lengthOf(typesIn(Y.mergeUpdates([seed, ...updatesSent(setup)])), 6);
+        }),
+      );
+    }),
+  );
+
+  it.live("keeps what it said when something unexpected goes wrong after the doc is made", () =>
+    Effect.gen(function* () {
+      const setup = orderedWorld();
+      const word = yield* wordWith(1);
+      between(setup, async (method, route, answer) => {
+        if (method === "POST" && route.endsWith("/images")) {
+          // An answer no one expects, all the way through.
+          const response = await answer();
+          Object.defineProperty(response, "status", {
+            get: () => {
+              throw new Error("Unexpected.");
+            },
+          });
+          return response;
+        }
+        return answer();
+      });
+      yield* withAddedFiles(setup, (added) =>
+        Effect.gen(function* () {
+          yield* added.add(personal(setup), filesWith({ "r.docx": word }));
+          const [file] = yield* settled(added);
+          assert.deepStrictEqual([file!.status, file!.leftOut], ["added", missing(1)]);
+        }),
+      );
+    }),
+  );
+
+  it.live("adds a file whose title is too long for a doc, under its own name", () =>
+    Effect.gen(function* () {
+      const setup = orderedWorld();
+      const long = "Annual review of everything ".repeat(12).trim();
+      const word = yield* Effect.promise(() =>
+        writeDocx(docOf({ type: "paragraph" }), long, new Map()),
+      );
+      yield* withAddedFiles(setup, (added) =>
+        Effect.gen(function* () {
+          yield* added.add(personal(setup), filesWith({ "w.docx": word, "m.md": `# ${long}\n` }));
+          const files = yield* settled(added);
+          assert.deepStrictEqual(
+            files.map(({ status, title }) => [status, title]),
+            [
+              ["added", "w"],
+              ["added", "m"],
+            ],
+          );
         }),
       );
     }),

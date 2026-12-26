@@ -52,6 +52,15 @@ export const fileRefusals = {
   oldDates: (name: string) =>
     refusal(`${name} counts its dates from 1904, which sheets can't do yet.`),
   tooMany: (most: number) => refusal(`Only ${most} files can be added at once.`),
+  /** The server was lost before it said whether it made the document, and still can't be asked. */
+  notKnown: (name: string) =>
+    refusal(
+      `${name} may have been added: Zeke lost the server before it answered. Zeke looks for it first when you try again.`,
+      true,
+    ),
+  /** Several documents may be the one. */
+  notClear: (name: string) =>
+    refusal(`${name} may have been added. Look for it before you add it again.`),
   notSaved: (name: string, sentence: string) =>
     // The line it is said in has its own Try again.
     refusal(`${name} could not be added. ${sentence.replace(/ Try again[^.]*\.$/, "")}`, true),

@@ -74,7 +74,12 @@ export function useDocumentFrame(
     backToSpace: spaceId === null ? null : () => docs.showSpaces({ kind: "space", spaceId }),
     banners: (
       <>
-        <AddedFileNote entry={entry} docId={docId} kind={kind} />
+        <AddedFileNote
+          entry={entry}
+          docId={docId}
+          kind={kind}
+          isAdding={docs.added.isAdding(docId)}
+        />
         <DocBanners
           store={store}
           docKind={kind}
