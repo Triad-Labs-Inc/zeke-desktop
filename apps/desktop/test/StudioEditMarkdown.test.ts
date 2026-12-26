@@ -389,6 +389,40 @@ describe("Edit on a Markdown file", () => {
     ),
   );
 
+  it.effect("puts the doc in the file's project, wherever the file was moved to", () =>
+    withApp(() =>
+      Effect.gen(function* () {
+        const studio = yield* Studio;
+        const store = yield* StudioStore;
+        const projectOf = (name: string) =>
+          studio.createProject({ name }).pipe(Effect.map((answer) => ok(answer).projectId));
+        const [launch, rollout, old] = yield* Effect.all([
+          projectOf("Launch"),
+          projectOf("Rollout"),
+          projectOf("Old"),
+        ]);
+        const chatId = yield* newChat({ projectId: launch });
+        for (const projectId of [launch, rollout, null]) {
+          const file = yield* addFile(chatId, report);
+          yield* store.moveLibraryFileToProject(scopeA, file.fileId, projectId);
+          const { file: doc } = ok(yield* file.edit({ chatId }));
+          assert.strictEqual(doc.projectId, projectId);
+          assert.strictEqual(doc.sourceChatId, chatId);
+          // Where the person moves the doc after that, it stays.
+          yield* store.moveLibraryFileToProject(scopeA, doc.fileId, launch);
+          const opened = ok(yield* file.edit({ chatId }));
+          assert.deepStrictEqual([opened.outcome, opened.file.projectId], ["opened", launch]);
+        }
+
+        // Its project was archived since: the doc still opens, with its thread.
+        const file = yield* addFile(chatId, report);
+        yield* store.moveLibraryFileToProject(scopeA, file.fileId, old);
+        yield* store.archiveProject(scopeA, old);
+        assert.strictEqual(ok(yield* file.edit({ chatId })).file.projectId, launch);
+      }),
+    ),
+  );
+
   it.effect("tells the thread that made the file and the one it is open beside, and no other", () =>
     withApp(() =>
       Effect.gen(function* () {

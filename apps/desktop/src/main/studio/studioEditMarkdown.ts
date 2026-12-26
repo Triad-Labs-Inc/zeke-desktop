@@ -112,6 +112,10 @@ export const makeEditMarkdownFile =
           const isFound = doc !== undefined;
           const hasOther = yield* store.hasOtherEditedDoc(scope, fileId, docFileId);
           if (doc === undefined) {
+            const project =
+              file.projectId === null ? null : yield* store.getProject(scope, file.projectId);
+            // The store puts nothing new in an archived project, so the doc goes with its thread then.
+            const isProjectOpen = project === null || project?.archivedAt === null;
             const title = ownTitle.trim().slice(0, studioMaxDocumentTitleLength).trim();
             const made = yield* docOps.createDocument(
               { scope, chatId: chatIds[0] ?? null },
@@ -126,7 +130,8 @@ export const makeEditMarkdownFile =
                 ),
                 initialBody: body,
               },
-              docFileId,
+              // Beside the file, which may have been moved to another project than its thread's.
+              { fileId: docFileId, ...(isProjectOpen ? { projectId: file.projectId } : {}) },
             );
             if (!made.ok) {
               return made.error === "invalid_payload" || made.error === "limit_exceeded"
