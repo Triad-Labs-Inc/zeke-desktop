@@ -30,7 +30,8 @@ const nothing: StudioDocRunsView = { runs: [], openRunId: null, busyRunId: null,
 interface Held {
   view: StudioDocRunsView;
   readonly listeners: Set<() => void>;
-  isAsking: boolean;
+  /** Main is being asked: done once it was asked after the last request, too. */
+  asking: Promise<void> | null;
   asksAgain: boolean;
 }
 
@@ -42,12 +43,7 @@ const heldFor = (scope: StudioScope, fileId: string): Held => {
   const key = keyOf(scope, fileId);
   const known = held.get(key);
   if (known !== undefined) return known;
-  const made = {
-    view: nothing,
-    listeners: new Set<() => void>(),
-    isAsking: false,
-    asksAgain: false,
-  };
+  const made: Held = { view: nothing, listeners: new Set(), asking: null, asksAgain: false };
   held.set(key, made);
   return made;
 };
@@ -57,25 +53,31 @@ const show = (doc: Held, change: Partial<StudioDocRunsView>) => {
   for (const listener of doc.listeners) listener();
 };
 
-/** Asks Main again. Asked for while it answers, it asks once more: that answer may be too old. */
-const refresh = async (scope: StudioScope, fileId: string): Promise<void> => {
-  const doc = heldFor(scope, fileId);
-  if (doc.isAsking) {
-    doc.asksAgain = true;
-    return;
-  }
-  doc.isAsking = true;
+const ask = async (doc: Held, scope: StudioScope, fileId: string): Promise<void> => {
+  doc.asksAgain = false;
   try {
-    do {
-      doc.asksAgain = false;
-      const answer = await window.zeke.listStudioDocRuns({ fileId, expectedScope: scope });
-      if (answer.ok) show(doc, { runs: answer.data });
-    } while (doc.asksAgain);
+    const answer = await window.zeke.listStudioDocRuns({ fileId, expectedScope: scope });
+    if (answer.ok) show(doc, { runs: answer.data });
   } catch (error: unknown) {
     console.error("Could not read what agents changed in a doc", error);
-  } finally {
-    doc.isAsking = false;
   }
+};
+
+/** Asks Main again. Asked for while it answers, it asks once more: that answer may be too old. */
+const refresh = (
+  scope: StudioScope,
+  fileId: string,
+  doc = heldFor(scope, fileId),
+): Promise<void> => {
+  if (doc.asking !== null) {
+    doc.asksAgain = true;
+    return doc.asking;
+  }
+  doc.asking = ask(doc, scope, fileId).then(() => {
+    doc.asking = null;
+    return doc.asksAgain ? refresh(scope, fileId, doc) : undefined;
+  });
+  return doc.asking;
 };
 
 export const useStudioDocRuns = (

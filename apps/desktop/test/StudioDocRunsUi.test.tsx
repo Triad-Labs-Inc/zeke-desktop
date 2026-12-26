@@ -290,6 +290,52 @@ describe("Undo", () => {
     expect(zeke.studioCalls.filter(({ name }) => name === "undoStudioDocRun")).toHaveLength(1);
   });
 
+  it.each([
+    ["answers", async (list: () => Promise<unknown>) => list()],
+    ["fails", async () => Promise.reject(new Error("Gone"))],
+  ])(
+    "is offered until Main told what came of it, though it was being asked and %s",
+    async (_, first) => {
+      const opened = await open();
+      const { doc, hearing, user } = opened;
+      await editAndFinish(opened);
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const list = doc.handlers.listStudioDocRuns!;
+      const undo = doc.handlers.undoStudioDocRun!;
+      const [early, late] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+      let asked = 0;
+      Object.assign(doc.handlers, {
+        listStudioDocRuns: async (request: Parameters<typeof list>[0]) => {
+          asked += 1;
+          const isFirst = asked === 1;
+          const before = await list(request);
+          await (isFirst ? early : late).promise;
+          return isFirst ? first(async () => before) : before;
+        },
+      });
+      // A new version has the list asked for, which is slow; Undo is done meanwhile.
+      await hearing(() => doc.save());
+      expect(asked).toBe(1);
+      let isUndone = false;
+      Object.assign(doc.handlers, {
+        undoStudioDocRun: async (request: Parameters<typeof undo>[0]) => {
+          const answer = await undo(request);
+          isUndone = true;
+          return answer;
+        },
+      });
+      await user.click(button("Undo"));
+      await waitFor(() => expect(isUndone).toBe(true));
+      await act(async () => early.resolve());
+      await waitFor(() => expect(asked).toBe(2));
+      // The first answer is from before the Undo: the line may not offer it again.
+      expect(button("Undo")).toHaveProperty("disabled", true);
+      await act(async () => late.resolve());
+      await within(bar()).findByText("Put back 2 paragraphs.");
+      expect(within(bar()).queryByRole("button", { name: "Undo" })).toBeNull();
+    },
+  );
+
   it("does nothing when the last edits cannot be saved, and says why it failed", async () => {
     const opened = await open();
     const { body, user, doc, zeke } = opened;

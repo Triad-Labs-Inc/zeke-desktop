@@ -189,6 +189,8 @@ export const fakeAgentDoc = (markdown: string, title = "Plan") => {
     file,
     markdown: () => readStudioDocBlocks(doc).blocks.map((block) => block.markdown),
     version: () => versionNumber,
+    /** Saves the doc as it is once more: a new version. */
+    save: () => save(doc.update),
     /** Starts a run in `chatId`; it shows once it changed something. */
     agent: (runId: string, chatId = "chat-1", provider: StudioProvider = "claude-code") => {
       const held = {
