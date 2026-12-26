@@ -33,7 +33,7 @@ const typed =
       book,
       {
         box: place,
-        draftId: `id-${place.channelId}`,
+        draftId: `00000000-0000-4000-8000-${place.channelId.replace(/\D/g, "").padStart(12, "0")}`,
         text,
         picked: [{ userId: "u-1", name: "Linus" }],
       },
@@ -164,6 +164,40 @@ describe("the drafts' file", () => {
       yield* keeper.keepOnlyWorkspaces("u-ada", new Set(["w-1", "w-3"]));
       yield* keeper.change("u-ada", typed(box("c", "w-1"), "Back"));
       assert.strictEqual((yield* keeper.of("u-ada")).drafts.size, 2);
+    }),
+  );
+
+  it.effect("gives a draft whose id is damaged another, one the server can take", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      yield* (yield* makeDraftKeeper(folder)).change("u-ada", typed(box("c-1"), "One"));
+      const file = path.join(folder, draftFileName("u-ada"));
+      const contents = readFileSync(file, "utf8");
+      writeFileSync(file, contents.replace(/"draftId":"[^"]*"/, '"draftId":"not an id"'));
+      const [draft] = (yield* (yield* makeDraftKeeper(folder)).of("u-ada")).drafts.values();
+      assert.strictEqual(draft?.text, "One");
+      assert.match(draft?.draftId ?? "", /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
+    }),
+  );
+
+  it.effect("takes what was only noted at a quit, and no write for what came to nothing", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      const file = path.join(folder, draftFileName("u-ada"));
+      const keeper = yield* makeDraftKeeper(folder);
+      yield* keeper.change("u-ada", typed(box("c-1"), "One"));
+      const { ino } = statSync(file);
+      yield* keeper.note("u-ada", typed(box("c-2"), "Two"));
+      yield* keeper.change("u-ada", (book) => ({
+        ...book,
+        drafts: new Map([...book.drafts].filter(([, { text }]) => text !== "Two")),
+      }));
+      // A write puts a new file in its place.
+      assert.strictEqual(statSync(file).ino, ino);
+      yield* keeper.note("u-ada", typed(box("c-2"), "Three"));
+      assert.notInclude(readFileSync(file, "utf8"), "Three");
+      yield* keeper.writeAll;
+      assert.include(readFileSync(file, "utf8"), "Three");
     }),
   );
 

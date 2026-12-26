@@ -31,13 +31,14 @@ const decodeKeep = Schema.decodeUnknownOption(
       }),
     ),
     isLeft: Schema.Boolean,
+    goesOut: Schema.optionalKey(Schema.Literals(["now", "with-files"])),
   }),
 );
 
 export interface DraftsIpcHandlers {
   readonly [IpcChannel.getDrafts]: (input: unknown) => Effect.Effect<ReadonlyArray<KeptDraft>>;
   readonly [IpcChannel.keepDraft]: (input: unknown) => Effect.Effect<KeepDraftAnswer | null>;
-  readonly [IpcChannel.deleteDraft]: (input: unknown) => Effect.Effect<void>;
+  readonly [IpcChannel.deleteDraft]: (input: unknown) => Effect.Effect<boolean>;
   readonly [IpcChannel.openDraft]: (input: unknown) => Effect.Effect<void>;
 }
 
@@ -56,7 +57,7 @@ export const makeDraftsIpcHandlers = Effect.gen(function* () {
       }),
     [IpcChannel.deleteDraft]: (input) =>
       Option.match(decodeSeen(input), {
-        onNone: () => notValid,
+        onNone: () => Effect.as(notValid, false),
         onSome: (draft) => drafts.remove(draft),
       }),
     [IpcChannel.openDraft]: (input) =>

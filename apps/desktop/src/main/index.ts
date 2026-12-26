@@ -1036,7 +1036,10 @@ const runApp = (
       // The app's scope is never closed at a quit, so the cache's finalizer
       // does not run there: a text written over leaves the cache's
       // write-ahead log here, if its truncation still waits for a timer.
-      app.on("will-quit", () => Effect.runSync(cache.truncateDueLogs));
+      // Nor is what a round of drafts still under way has heard on the disk before this.
+      app.on("will-quit", () =>
+        Effect.runSync(Effect.andThen(cache.drafts.writeAll, cache.truncateDueLogs)),
+      );
       // Uploads never sent hold the person's open-upload slots on the
       // server: a clean quit asks to remove them, never waiting for it.
       // Few of those requests leave before the app exits; what they miss

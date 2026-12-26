@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import type { LiveNotice } from "@zeke/shared";
 import { draftKeyOf } from "@zeke/shared/draftKeys";
-import { DateTime, Effect, Layer, Logger, Random } from "effect";
+import { DateTime, Effect, Fiber, Layer, Logger, Random } from "effect";
 import { TestClock } from "effect/testing";
 import {
   copyFileSync,
@@ -1104,6 +1104,141 @@ describe("Drafts, when things cross", () => {
           assert.notInclude(onDisk(setup), "Not on two disks at once");
           assert.isTrue((yield* type(setup.box, "The next one")).onDisk);
           assert.deepEqual(yield* heldTexts, ["The next one"]);
+        }),
+      );
+    }),
+  );
+
+  it.effect("are in the drafts' file up to the last word when the queue's write fails", () =>
+    Effect.gen(function* () {
+      const setup = makeSetup();
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          const { accountId, workspaceId, channelId } = setup.box;
+          const drafts = yield* Drafts;
+          const messages = yield* Messages;
+          yield* type(setup.box, "One line");
+          yield* settleALot;
+          setup.world.server.mode = "down";
+          const release = holdQueueFile(setup);
+          // Enter just after the last key, twice: the window tells of the words, then sends them.
+          const first = inWindow.get(draftKeyOf(setup.box)) ?? "";
+          const now = { box: setup.box, picked: [], isLeft: false, goesOut: "now" } as const;
+          yield* drafts.keep({ ...now, draftId: first, text: "One line, and the last" });
+          assert.notInclude(onDisk(setup), "and the last");
+          yield* send(setup, "One line, and the last");
+          assert.include(onDisk(setup), "One line, and the last");
+          const answer = yield* drafts.keep({ ...now, draftId: otherId, text: "The next message" });
+          assert.strictEqual(answer?.draftId, otherId);
+          yield* messages.send(
+            accountId,
+            workspaceId,
+            channelId,
+            "The next message",
+            null,
+            otherId,
+          );
+          assert.include(onDisk(setup), "One line, and the last");
+          assert.include(onDisk(setup), "The next message");
+          assert.deepEqual(yield* heldTexts, []);
+          release();
+          yield* pass(5_000);
+          assert.notInclude(onDisk(setup), "One line");
+          assert.notInclude(onDisk(setup), "The next message");
+          const queue = yield* (yield* Cache).unsentMessages(accountId);
+          assert.deepEqual(
+            queue.map(({ text }) => text),
+            ["One line, and the last", "The next message"],
+          );
+        }),
+      );
+    }),
+  );
+
+  it.effect("sent just after the last key cost the send no write and no request", () =>
+    Effect.gen(function* () {
+      const setup = makeSetup();
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          yield* type(setup.inThread, "Another draft, so there is a file");
+          yield* settleALot;
+          vi.mocked(writePrivateFileSync).mockClear();
+          setup.server.calls.length = 0;
+          const drafts = yield* Drafts;
+          yield* drafts.keep({
+            box: setup.box,
+            draftId: otherId,
+            text: "Quick",
+            picked: [],
+            isLeft: false,
+            goesOut: "now",
+          });
+          inWindow.set(draftKeyOf(setup.box), otherId);
+          assert.strictEqual(yield* send(setup, "Quick"), "queued");
+          yield* pass(10_000);
+          assert.lengthOf(vi.mocked(writePrivateFileSync).mock.calls, 0);
+          assert.deepEqual(
+            setup.server.calls.filter((call) => call !== "list"),
+            ["send with its draft"],
+          );
+          assert.deepEqual(yield* heldTexts, ["Another draft, so there is a file"]);
+        }),
+      );
+    }),
+  );
+
+  it.effect("waiting for their files are on the disk, and not saved on the server for it", () =>
+    Effect.gen(function* () {
+      const setup = makeSetup();
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          const drafts = yield* Drafts;
+          const answer = yield* drafts.keep({
+            box: setup.box,
+            draftId: otherId,
+            text: "With a large file",
+            picked: [],
+            isLeft: false,
+            goesOut: "with-files",
+          });
+          assert.deepEqual(answer, { onDisk: true, draftId: otherId });
+          assert.include(onDisk(setup), "With a large file");
+          yield* pass(60_000);
+          assert.deepEqual(setup.server.calls.filter(isSave), []);
+        }),
+      );
+    }),
+  );
+
+  it.effect("the server has are on the disk as such at a quit, though the next save hangs", () =>
+    Effect.gen(function* () {
+      const setup = makeSetup();
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          const never = Promise.withResolvers<void>();
+          const first = Promise.withResolvers<void>();
+          setup.server.hold = (call) =>
+            call === "save First"
+              ? first.promise
+              : call === "save Second"
+                ? never.promise
+                : undefined;
+          yield* type(setup.box, "First");
+          yield* type(setup.inThread, "Second");
+          first.resolve();
+          yield* waitUntil("the second asked", () => setup.server.calls.includes("save Second"));
+          yield* settleALot;
+          assert.match(onDisk(setup), /"text":"First"[^}]*"isAhead":true/);
+          const drafts = yield* Drafts;
+          assert.isTrue(yield* drafts.needsSaveAtQuit);
+          const quitting = yield* Effect.forkChild(drafts.saveNow);
+          yield* settleALot;
+          // Nothing was waited for: the clock has not moved.
+          assert.match(onDisk(setup), /"text":"First"[^}]*"isAhead":false/);
+          assert.match(onDisk(setup), /"text":"Second"[^}]*"isAhead":true/);
+          yield* TestClock.adjust("2 seconds");
+          yield* Fiber.join(quitting);
+          never.resolve();
         }),
       );
     }),

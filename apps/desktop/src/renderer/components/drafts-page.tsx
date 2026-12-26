@@ -65,12 +65,15 @@ export function DraftsPage({
   };
   const remove = (draft: ListedDraft, index: number) => {
     deletedAt.current = index;
-    drafts.remove(draft);
-    // Its files are part of it: left in the box, they would go out with the next message. They
-    // go last: a message still waiting for them ends then, and its words are deleted by now.
-    for (const { id } of filesOf(draft)) {
-      void attachments.remove(draft.box, id);
-    }
+    const files = filesOf(draft);
+    void drafts.remove(draft).then((isDeleted) => {
+      // Its files are part of it: left in the box, they would go out with the next message. They
+      // go last: a message still waiting for them ends then, and its words are deleted by now.
+      // One that reads otherwise by now stays, with its files.
+      for (const { id } of isDeleted ? files : []) {
+        void attachments.remove(draft.box, id);
+      }
+    });
   };
   return (
     // `ph-no-capture`: drafts never reach session replay (`lib/analytics.ts`).
