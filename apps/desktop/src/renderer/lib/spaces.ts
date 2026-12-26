@@ -9,6 +9,8 @@ import { firstNameOf } from "./roster.ts";
 import type { WorkspaceDocs } from "./useDocs.ts";
 import type { SpaceHomeEncoded, WorkspaceSpaces } from "./useSpaces.ts";
 
+export { firstPeopleQuestion } from "@zeke/shared/docPlaces";
+
 /**
  * What the Spaces overview, the homes (a Space's, Personal's, Shared with
  * me) and the Spaces sidebar show, plain and pure (boards A1 to A3): the
@@ -348,35 +350,6 @@ export function spaceMemberCandidates(
     )
     .toSorted((a, b) => byNameThenId({ ...a, id: a.userId }, { ...b, id: b.userId }))
     .slice(0, spacePickShown);
-}
-
-/**
- * What adding the first other people to a Space that holds documents asks
- * (board 15): "Priya will be able to open all 12 things in Side project."
- * `documentCount` is `null` while nobody can say (`docsListViewOf`).
- */
-export function firstPeopleQuestion(
-  names: ReadonlyArray<string>,
-  documentCount: number | null,
-  spaceName: string,
-): { readonly title: string; readonly description: string } {
-  const [first = "", second] = names;
-  const who =
-    names.length === 1
-      ? firstNameOf(first)
-      : names.length === 2 && second !== undefined
-        ? `${firstNameOf(first)} and ${firstNameOf(second)}`
-        : `These ${names.length} people`;
-  const what =
-    documentCount === null
-      ? "everything"
-      : documentCount === 1
-        ? "the 1 thing"
-        : `all ${documentCount} things`;
-  return {
-    title: `Add ${names.length === 1 ? first : `${names.length} people`} to ${spaceName}?`,
-    description: `${who} will be able to open ${what} in ${spaceName}. Until now it was only you.`,
-  };
 }
 
 /**

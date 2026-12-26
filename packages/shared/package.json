@@ -24,6 +24,7 @@
     "./docLinkPreviewRules": "./src/docLinkPreviewRules.ts",
     "./docOrder": "./src/docOrder.ts",
     "./docPermalinks": "./src/docPermalinks.ts",
+    "./docPlaces": "./src/docPlaces.ts",
     "./docPresence": "./src/docPresence.ts",
     "./docRules": "./src/docRules.ts",
     "./docSyncProtocol": "./src/docSyncProtocol.ts",
