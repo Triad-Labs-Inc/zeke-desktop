@@ -39,7 +39,7 @@ import {
   signInCodeFor,
   testDeviceToken,
 } from "./fakes.ts";
-import { cachedDraft, storedDraftText, uuidOf } from "./chatSamples.ts";
+import { cachedDraft, seedDraft, storedDraftText, uuidOf } from "./chatSamples.ts";
 import { docIdOf, docOf } from "./docsSamples.ts";
 
 const serverOrigin = "https://work.zeke.so";
@@ -1051,6 +1051,31 @@ describe("session controller", () => {
     expect(kept()).toEqual([]);
   });
 
+  it("shows no draft once the session was ended elsewhere, and has them for the same person again", async () => {
+    const server = fakeServer();
+    server.workspacesOf.set(ada.id, [acmeWorkspace]);
+    const run = await setup({ server });
+    await run.controller.signInWithGoogle();
+    await settle();
+    const { drafts } = run.controller;
+    const box = drafts.openBox(() => ({ accountId: ada.id, workspaceId: acmeWorkspace.id }), {
+      channelId: uuidOf(9),
+      parentMessageId: null,
+    });
+    box.type("Half a thought", []);
+    server.tokens.clear();
+    await run.controller.refreshWorkspaces();
+    await settle();
+    expect(run.controller.getSnapshot().phase).toBe("signed-out");
+    expect(drafts.getSnapshot().drafts).toEqual([]);
+    expect(box.getSnapshot()).toMatchObject({ ready: false, text: "" });
+
+    await run.controller.signInWithGoogle();
+    await settle();
+    expect(box.getSnapshot().text).toBe("Half a thought");
+    expect(drafts.getSnapshot().drafts.map(({ text }) => text)).toEqual(["Half a thought"]);
+  });
+
   it("switches between signed-in accounts with each one's own last workspace", async () => {
     const server = fakeServer();
     server.workspacesOf.set(ada.id, [acmeWorkspace, designWorkspace]);
@@ -1829,7 +1854,8 @@ describe("session controller: workspace settings", () => {
     await cache.saveMessages(place, [
       { messageId: "m1", sequence: 1, position: 1, parentMessageId: null, payload: "{}" },
     ]);
-    await cache.saveDraft(
+    await seedDraft(
+      cache,
       ada.id,
       acmeWorkspace.id,
       cachedDraft("half a thought", { channelId: uuidOf(9) }),

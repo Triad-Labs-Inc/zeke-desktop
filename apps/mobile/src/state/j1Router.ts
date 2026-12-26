@@ -148,6 +148,7 @@ export const screenOfSegments = (segments: ReadonlyArray<string>): J1Screen | un
     case "channels":
     case "doc":
     case "docs-settings":
+    case "drafts":
     case "invites":
     case "later":
     case "members":

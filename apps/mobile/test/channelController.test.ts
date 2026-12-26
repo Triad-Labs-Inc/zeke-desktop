@@ -10,7 +10,7 @@ import {
   sentBody,
   workspaceSnapshot,
 } from "./chatServer.ts";
-import { adaAuthor, cachedDraft, messageBody, uuidOf } from "./chatSamples.ts";
+import { adaAuthor, cachedDraft, messageBody, seedDraft, uuidOf } from "./chatSamples.ts";
 import { acmeWorkspace, ada, designWorkspace, json, settle } from "./fakes.ts";
 import { generalChannel, partnersChannel } from "./shellSamples.ts";
 
@@ -63,7 +63,8 @@ describe("channel controller", () => {
         payload: JSON.stringify(messageBody(1, { text: "Cached first" })),
       },
     ]);
-    await setup.cache.saveDraft(
+    await seedDraft(
+      setup.cache,
       ada.id,
       acmeWorkspace.id,
       cachedDraft("Half a thought", { channelId: general }),

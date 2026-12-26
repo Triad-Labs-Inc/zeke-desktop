@@ -1,123 +1,26 @@
-import { DatabaseSync } from "node:sqlite";
 import { maxMessageDrafts, messageDraftLimitRefusal } from "@zeke/shared/messageDraftRules";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type CacheDb, openCacheDb } from "../src/lib/cacheDb.ts";
+import type { CacheDb } from "../src/lib/cacheDb.ts";
 import { draftRowOf, sendableDrafts } from "../src/lib/draftsModel.ts";
-import type { SetTimer } from "../src/lib/liveRoom.ts";
-import { createChannelController } from "../src/state/channelController.ts";
-import { uploadPauseMillis } from "../src/state/draftsController.ts";
+import { uploadPauseMillis } from "../src/state/draftBook.ts";
 import { createThreadController } from "../src/state/threadController.ts";
 import { sidebarInputOf } from "../src/state/workspaceController.ts";
+import { adaInAcme, chatServer, sentBody, workspaceSnapshot } from "./chatServer.ts";
+import { cachedDraft, seedDraft, storedDrafts, uuidOf } from "./chatSamples.ts";
 import {
-  adaInAcme,
-  type ChatServer,
-  chatServer,
-  chatSetup,
-  generalPath,
-  sentBody,
-  workspaceSnapshot,
-} from "./chatServer.ts";
-import { cachedDraft, storedDraftText, uuidOf } from "./chatSamples.ts";
-import {
-  acmeWorkspace,
-  ada,
-  bram,
-  designWorkspace,
-  json,
-  nodeSqliteDriver,
-  settle,
-} from "./fakes.ts";
+  deleting,
+  general,
+  idOnServer,
+  listed,
+  listing,
+  newStore,
+  onServer,
+  openPhone,
+  saving,
+  sending,
+} from "./draftPhone.ts";
+import { acmeWorkspace, ada, bram, designWorkspace, json, settle } from "./fakes.ts";
 import { bramDm, generalChannel, partnersChannel } from "./shellSamples.ts";
-
-const general = generalChannel.id;
-const place = { accountId: ada.id, workspaceId: acmeWorkspace.id };
-const generalBox = { channelId: general, parentMessageId: null };
-const draftsPath = `/api/workspaces/${acmeWorkspace.id}/drafts`;
-const listing = `GET ${draftsPath}`;
-const saving = `PUT ${generalPath}/drafts/`;
-const deleting = `DELETE ${draftsPath}/`;
-const sending = `POST ${generalPath}/messages`;
-
-/** Timers that run only when the test says so much time passed. */
-const manualTimers = () => {
-  let now = 0;
-  let timers: ReadonlyArray<{ readonly at: number; readonly run: () => void }> = [];
-  const setTimer: SetTimer = (run, ms) => {
-    const timer = { at: now + ms, run };
-    timers = [...timers, timer];
-    return () => {
-      timers = timers.filter((each) => each !== timer);
-    };
-  };
-  return {
-    setTimer,
-    pass: (ms: number) => {
-      now += ms;
-      const due = timers.filter(({ at }) => at <= now);
-      timers = timers.filter(({ at }) => at > now);
-      for (const { run } of due) {
-        run();
-      }
-    },
-  };
-};
-
-type Phone = Awaited<ReturnType<typeof openPhone>>;
-
-/** A phone on `server` with its own store (or `cache`, after the app was closed), in Acme as Ada. */
-const openPhone = async (server: ChatServer, cache?: CacheDb) => {
-  const timers = manualTimers();
-  const setup = await chatSetup({
-    server,
-    setTimer: timers.setTimer,
-    ...(cache === undefined ? {} : { cache }),
-  });
-  const open = (channelId: string = general) => {
-    const controller = createChannelController(setup.services, channelId);
-    controller.start();
-    return controller;
-  };
-  setup.hub.bind(adaInAcme);
-  await settle();
-  const chat = open();
-  await settle();
-  return {
-    ...setup,
-    timers,
-    chat,
-    open,
-    text: () => chat.draftBox.getSnapshot().text,
-    stored: () => storedDraftText(setup.cache, { ...place, ...generalBox }),
-    type: (text: string) => chat.draftBox.type(text, []),
-    /** Types, then stops for long enough to save it. */
-    write: async (text: string) => {
-      chat.draftBox.type(text, []);
-      timers.pass(uploadPauseMillis);
-      await settle();
-    },
-    /** What happens to a draft on another device, told as the room tells it. */
-    elsewhere: async (id: string, text: string | null, channelId: string = general) => {
-      const saved = text === null ? null : server.saveDraft({ id, channelId, text });
-      if (text === null) {
-        server.endDraft(id);
-      }
-      setup.hub.emit({
-        _tag: "MessageDraftChanged",
-        draftId: id,
-        updatedAt: saved?.updatedAt ?? null,
-      });
-      await settle();
-    },
-  };
-};
-
-const onServer = (server: ChatServer) => server.liveDrafts().map(({ text }) => text);
-
-const idOnServer = (server: ChatServer) => server.liveDrafts()[0]?.id ?? "";
-
-const listed = (phone: Phone) => phone.drafts.getSnapshot().drafts.map(({ text }) => text);
-
-const newStore = () => openCacheDb(nodeSqliteDriver(new DatabaseSync(":memory:")));
 
 describe("drafts, written here", () => {
   it("asks the server nothing while keys come, and saves once typing pauses", async () => {
@@ -197,16 +100,20 @@ describe("drafts, written here", () => {
   it("sends up what an older app kept, with an id of its own", async () => {
     const server = chatServer();
     const cache = await newStore();
-    await cache.saveDraft(
+    await seedDraft(
+      cache,
       ada.id,
       acmeWorkspace.id,
       cachedDraft("From before", { channelId: general, picked: null }),
     );
     const phone = await openPhone(server, cache);
-    expect(phone.chat.draftBox.getSnapshot()).toMatchObject({ text: "From before", picked: null });
+    expect(phone.chat.draftBox.getSnapshot()).toMatchObject({
+      text: "From before",
+      restored: "From before",
+    });
     expect(onServer(server)).toEqual(["From before"]);
-    const [kept] = await cache.listDrafts(ada.id, acmeWorkspace.id);
-    expect(kept).toMatchObject({ draftId: idOnServer(server), isChanged: false });
+    const [kept] = await storedDrafts(cache, ada.id, acmeWorkspace.id);
+    expect(kept).toMatchObject({ id: idOnServer(server), isChanged: false });
   });
 
   it("keeps everything on the phone, and says nothing, with a server from before drafts", async () => {
@@ -226,7 +133,7 @@ describe("drafts, written here", () => {
     expect(phone.asked(listing)).toHaveLength(asked);
     expect(await phone.stored()).toBe("Only here, still");
 
-    expect((await phone.chat.send("Only here, still")).ok).toBe(true);
+    expect((await phone.send()).ok).toBe(true);
     await settle();
     expect(sentBody(phone.asked(sending)[0]?.body)).not.toHaveProperty("draftId");
     expect(phone.text()).toBe("");
@@ -409,7 +316,7 @@ describe("drafts and sending", () => {
     const phone = await openPhone(server);
     await phone.write("Hello");
     const id = idOnServer(server);
-    expect((await phone.chat.send("Hello")).ok).toBe(true);
+    expect((await phone.send()).ok).toBe(true);
     await settle();
     expect(sentBody(phone.asked(sending)[0]?.body)).toMatchObject({ text: "Hello", draftId: id });
     expect(phone.text()).toBe("");
@@ -424,7 +331,7 @@ describe("drafts and sending", () => {
     const id = idOnServer(server);
     server.setOffline(true);
     phone.hub.setStatus("offline");
-    await phone.chat.send("Hello");
+    await phone.send();
     await settle();
     expect(listed(phone)).toEqual([]);
 
@@ -453,7 +360,7 @@ describe("drafts and sending", () => {
     phone.type("Quick");
     phone.chat.draftBox.leave();
     await settle();
-    await phone.chat.send("Quick");
+    await phone.send();
     await settle();
     expect(phone.asked(sending)).toEqual([]);
     server.release(saving);
@@ -472,7 +379,7 @@ describe("drafts and sending", () => {
     server.holdAnswer(listing);
     phone.hub.emit({ _tag: "ChannelsChanged" });
     await settle();
-    await phone.chat.send("Hello");
+    await phone.send();
     await settle();
     server.releaseAnswer(listing);
     await settle();
@@ -485,7 +392,7 @@ describe("drafts and sending", () => {
     const phone = await openPhone(server);
     await phone.write("First");
     const id = idOnServer(server);
-    const sent = phone.chat.send("First");
+    const sent = phone.send();
     phone.type("First and more");
     await sent;
     phone.timers.pass(uploadPauseMillis);
@@ -495,17 +402,17 @@ describe("drafts and sending", () => {
     expect(idOnServer(server)).not.toBe(id);
   });
 
-  it("keeps the words of a message that could not be put in line, under a new id", async () => {
+  it("keeps the draft of a message that could not be put in line as it was", async () => {
     const server = chatServer();
     const phone = await openPhone(server);
     await phone.write("Hello");
     const id = idOnServer(server);
-    const long = "x".repeat(10_001);
-    expect((await phone.chat.send(long)).ok).toBe(false);
+    const written = phone.chat.draftBox.getSnapshot();
+    expect((await phone.chat.send("x".repeat(10_001), [], written)).ok).toBe(false);
     await settle();
     expect(phone.text()).toBe("Hello");
     expect(onServer(server)).toEqual(["Hello"]);
-    expect(idOnServer(server)).not.toBe(id);
+    expect(idOnServer(server)).toBe(id);
   });
 
   it("deletes the draft with an unsent message that is given up", async () => {
@@ -513,7 +420,7 @@ describe("drafts and sending", () => {
     const phone = await openPhone(server);
     await phone.write("Hello");
     server.refuse(sending, json(403, { _tag: "WorkspaceActionNotAllowed", message: "No." }));
-    await phone.chat.send("Hello");
+    await phone.send();
     await settle();
     expect(onServer(server)).toEqual(["Hello"]);
     expect(phone.text()).toBe("");
@@ -521,14 +428,14 @@ describe("drafts and sending", () => {
     await settle();
     expect(phone.asked(deleting)).toHaveLength(1);
     expect(onServer(server)).toEqual([]);
-    expect(await phone.cache.listEndedDrafts(ada.id, acmeWorkspace.id)).toEqual([]);
+    expect(await phone.cache.loadDrafts(ada.id, acmeWorkspace.id)).toMatchObject({ ended: [] });
   });
 
   it("keeps the words once when the workspace changes while a message is put in line", async () => {
     const server = chatServer();
     const phone = await openPhone(server);
     await phone.write("Hello");
-    const sent = phone.chat.send("Hello");
+    const sent = phone.send();
     phone.hub.bind({ ...adaInAcme, workspaceId: designWorkspace.id });
     await sent;
     await settle();
@@ -562,7 +469,8 @@ describe("drafts and sending", () => {
         ["In the channel", null],
       ],
     );
-    expect((await thread.reply("In the thread", false)).ok).toBe(true);
+    const written = thread.draftBox.getSnapshot();
+    expect((await thread.reply("In the thread", false, [], written)).ok).toBe(true);
     await settle();
     expect(onServer(server)).toEqual(["In the channel"]);
     expect(phone.text()).toBe("In the channel");
@@ -588,7 +496,7 @@ describe("drafts, deleted from the list", () => {
     const phone = await openPhone(server);
     await phone.write("Hello");
     server.setOffline(true);
-    phone.drafts.remove(generalBox);
+    phone.removeRow();
     expect(phone.text()).toBe("");
     expect(listed(phone)).toEqual([]);
     await settle();
@@ -601,7 +509,7 @@ describe("drafts, deleted from the list", () => {
     server.release(deleting);
     await settle();
     expect(onServer(server)).toEqual([]);
-    expect(await again.cache.listEndedDrafts(ada.id, acmeWorkspace.id)).toEqual([]);
+    expect(await again.cache.loadDrafts(ada.id, acmeWorkspace.id)).toMatchObject({ ended: [] });
   });
 
   it("tells the server nothing of a draft it never had", async () => {
@@ -609,7 +517,8 @@ describe("drafts, deleted from the list", () => {
     const phone = await openPhone(server);
     server.setOffline(true);
     phone.type("Never left");
-    phone.drafts.remove(generalBox);
+    phone.timers.pass(300);
+    phone.removeRow();
     server.setOffline(false);
     phone.hub.setStatus("offline");
     phone.hub.setStatus("connected");
@@ -632,7 +541,7 @@ describe("drafts and places", () => {
     phone.type("Half a thou");
     await settle();
     expect(listed(phone)).toEqual([]);
-    expect(await phone.cache.listDrafts(ada.id, designWorkspace.id)).toEqual([]);
+    expect(await storedDrafts(phone.cache, ada.id, designWorkspace.id)).toEqual([]);
     expect(await phone.stored()).toBe("Half a th");
 
     phone.hub.bind(adaInAcme);
@@ -673,14 +582,17 @@ describe("drafts and places", () => {
     server.releaseAnswer(listing);
     await settle();
     expect(listed(phone)).toEqual([]);
-    expect(await phone.cache.listDrafts(bram.id, acmeWorkspace.id)).toEqual([]);
+    expect(await storedDrafts(phone.cache, bram.id, acmeWorkspace.id)).toEqual([]);
   });
 
   it("keeps the words of a new sign-in token's screen", async () => {
     const server = chatServer();
     const phone = await openPhone(server);
-    phone.hub.bind(null);
     phone.type("Between two");
+    phone.hub.bind(null);
+    expect(phone.text()).toBe("");
+    expect(listed(phone)).toEqual([]);
+    phone.type("Not mine to write");
     phone.hub.bind({ ...adaInAcme, token: "ada-token-2" });
     await settle();
     expect(phone.text()).toBe("Between two");
@@ -694,8 +606,8 @@ describe("drafts and places", () => {
     const phone = await openPhone(server);
     phone.type("Secret");
     phone.hub.bind(null);
+    phone.drafts.forget(ada.id);
     await phone.cache.clearAccountData(ada.id);
-    phone.drafts.forgetClosed();
     phone.type("Secret too");
     phone.timers.pass(uploadPauseMillis);
     await settle();
@@ -751,8 +663,8 @@ describe("drafts and places", () => {
     server.endDraft(idOnServer(server));
     server.releaseAnswer(saving);
     const cache = await newStore();
-    for (const draft of await phone.cache.listDrafts(ada.id, acmeWorkspace.id)) {
-      await cache.saveDraft(ada.id, acmeWorkspace.id, {
+    for (const draft of await storedDrafts(phone.cache, ada.id, acmeWorkspace.id)) {
+      await seedDraft(cache, ada.id, acmeWorkspace.id, {
         ...draft,
         serverUpdatedAt: null,
         isChanged: true,
@@ -830,17 +742,15 @@ describe("drafts and logs", () => {
     const cache = await newStore();
     const broken: CacheDb = {
       ...cache,
-      saveDraft: () => Promise.reject(new Error("disk full")),
-      deleteDraft: () => Promise.reject(new Error("disk full")),
-      addEndedDraft: () => Promise.reject(new Error("disk full")),
+      writeDrafts: () => Promise.reject(new Error("disk full")),
       enqueueMessage: () => Promise.reject(new Error("disk full")),
     };
     const server = chatServer();
     server.refuse(saving, json(500, {}));
     const phone = await openPhone(server, broken);
     await phone.write("Secret words");
-    const result = await phone.chat.send("Secret words");
-    phone.drafts.remove(generalBox);
+    const result = await phone.send();
+    phone.removeRow();
     await settle();
     expect(JSON.stringify(result)).not.toContain("Secret");
     for (const [, spy] of spies) {
@@ -852,6 +762,7 @@ describe("drafts and logs", () => {
 describe("the Drafts list", () => {
   const now = Date.parse("2026-12-26T10:00:00Z");
   const row = (change: { channelId: string; parentMessageId?: string | null; text?: string }) => ({
+    id: uuidOf(1, 8),
     parentMessageId: null,
     text: "Pricing page\nlooks good",
     updatedAt: now - 5 * 60_000,

@@ -18,6 +18,7 @@ import {
  */
 
 export interface ListedDraft {
+  readonly id: string;
   readonly channelId: string;
   readonly parentMessageId: string | null;
   readonly text: string;

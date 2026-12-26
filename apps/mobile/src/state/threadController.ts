@@ -23,6 +23,7 @@ import {
   withSaved,
 } from "./chatServices.ts";
 import { coalesced } from "./coalesced.ts";
+import { nothingWritten, type WrittenDraft } from "./draftBook.ts";
 import type { DraftBox } from "./draftsController.ts";
 import type { SavedMark } from "./savedMarks.ts";
 import {
@@ -155,17 +156,23 @@ export const createThreadController = (
       replies,
     );
 
+  /** What was in the box when the thread went, or typed as it did. */
+  let rescued: WrittenDraft = nothingWritten;
+  const rescue = () => {
+    const { id, text } = openedBox.getSnapshot();
+    if (text.trim() !== "") {
+      rescued = { id, text };
+      update({ rescuedDraft: text });
+    }
+  };
+
   /**
    * The thread went: nothing more can be replied. A draft in the box is
    * kept aside, so the person can copy it.
    */
   const threadGone = () => {
-    const draft = openedBox.getSnapshot().text;
-    update({
-      status: "gone",
-      problem: null,
-      rescuedDraft: draft.trim() === "" ? snapshot.rescuedDraft : draft,
-    });
+    rescue();
+    update({ status: "gone", problem: null });
   };
 
   /** Shows `parent` and `replies`, and whether the person follows the thread now. */
@@ -532,9 +539,7 @@ export const createThreadController = (
       openedBox.type(text, picked);
       if (snapshot.status === "gone") {
         // A last key, just before the box went away: the copy kept aside has it too.
-        if (text.trim() !== "") {
-          update({ rescuedDraft: text });
-        }
+        rescue();
         return;
       }
       if (text.trim() === "") {
@@ -781,18 +786,20 @@ export const createThreadController = (
 
     /**
      * Sends a reply (as sent: tokens included) with its completed `files`,
-     * also to the channel with `alsoInChannel`. With files the text may be empty.
+     * also to the channel with `alsoInChannel`. With files the text may be
+     * empty. `written` is what the person saw in the box when they sent it.
      */
     reply: async (
       text: string,
       alsoInChannel: boolean,
       files: ReadonlyArray<MessageFile> = [],
+      written: WrittenDraft = nothingWritten,
     ): Promise<ActionResult> => {
       if (snapshot.status === "gone") {
         return { ok: false, problem: "This thread isn't available any more." };
       }
       stopTyping();
-      const result = await drafts.whileSending(box, (draft) =>
+      const result = await draftBox.send(written, (draft) =>
         queue.enqueue({ ...box, text, alsoInChannel, files, draft }),
       );
       return result.ok ? { ok: true, value: undefined } : result;
@@ -846,7 +853,7 @@ export const createThreadController = (
     /** Forgets the rescued draft, once the person copied it or let it go. */
     dismissRescue: () => {
       update({ rescuedDraft: null });
-      drafts.remove(box);
+      openedBox.remove(rescued);
     },
 
     /** Searches a synced channel's Slack-only people for the picker, when it has more than listed. */

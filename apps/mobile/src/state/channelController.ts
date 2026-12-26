@@ -24,6 +24,7 @@ import {
   withSaved,
 } from "./chatServices.ts";
 import { coalesced } from "./coalesced.ts";
+import { nothingWritten, type WrittenDraft } from "./draftBook.ts";
 import type { DraftBox } from "./draftsController.ts";
 import type { SavedMark } from "./savedMarks.ts";
 import {
@@ -853,11 +854,16 @@ export const createChannelController = (
 
     /**
      * Sends `text` (as sent: tokens included) and its completed `files`
-     * through the queue, and empties the box. With files the text may be empty.
+     * through the queue; with files the text may be empty. `written` is what
+     * the person saw in the box when they sent it: the box empties of that.
      */
-    send: async (text: string, files: ReadonlyArray<MessageFile> = []): Promise<ActionResult> => {
+    send: async (
+      text: string,
+      files: ReadonlyArray<MessageFile> = [],
+      written: WrittenDraft = nothingWritten,
+    ): Promise<ActionResult> => {
       stopTyping();
-      const result = await drafts.whileSending(box, (draft) =>
+      const result = await draftBox.send(written, (draft) =>
         queue.enqueue({ ...box, text, alsoInChannel: false, files, draft }),
       );
       if (!result.ok) {

@@ -8,6 +8,7 @@ import {
   mentionCandidates,
   mentionOptions,
   picksWritten,
+  restoreDraftPicks,
   toSentText,
   toTypedText,
   withSlackSearch,
@@ -708,13 +709,28 @@ describe("mention picker", () => {
     ).toBe("channel");
   });
 
-  it("keeps the picks whose names a draft still writes, each once", () => {
+  it("reads back the picks a draft still writes, and resolves restored draft mentions once people load", () => {
     expect(
       picksWritten("Hi @Bram and @Bram", [
         { userId: bram.id, name: "Bram" },
         { userId: grace.id, name: "Grace" },
       ]),
     ).toEqual([{ userId: bram.id, name: "Bram" }]);
+
+    // Draft restored before Slack people loaded: resolves @Lin when Lin arrives, without picking hand-typed @Grace.
+    const restored = restoreDraftPicks(
+      "Hey @Lin, check this",
+      "Hey @Lin, check this @Grace",
+      [],
+      [
+        { userId: "S1", name: "Lin" },
+        { userId: grace.id, name: "Grace" },
+      ],
+    );
+    expect(restored).toEqual([{ userId: "S1", name: "Lin" }]);
+    expect(toSentText("Hey @Lin, check this @Grace", restored, true)).toBe(
+      `Hey ${personToken("S1")}, check this @Grace`,
+    );
   });
 });
 

@@ -1,5 +1,5 @@
 import type { UnsentDocUpdate } from "@zeke/doc-sync";
-import { draftKeyOf, type DraftPlaceFields } from "@zeke/shared/draftKeys";
+import { draftKeyOf } from "@zeke/shared/draftKeys";
 import type { PickedPerson } from "./mentionPicker.ts";
 import {
   type Doc,
@@ -253,22 +253,29 @@ export const cacheMigrations: ReadonlyArray<string> = [
   // Drafts follow the person between their devices (`MessageDrafts.ts` in
   // `@zeke/shared`), so each has the id the server knows it by, what the
   // server last said of it, and the people picked in it (JSON). A draft
-  // from before keeps its words: with no id yet, never sent up and changed
-  // here, it goes up like one written now. `ended_drafts` holds the ids
-  // deleted here that the server was not told of yet, and a queued message
-  // the id of the draft it was written as.
+  // from before keeps its words and gets an id here (a random version 4
+  // uuid): never sent up and changed here, it goes up like one written now.
+  // `ended_drafts` holds the ids deleted here that the server was not told
+  // of yet, and a queued message the id of the draft it was written as.
   `
   ALTER TABLE drafts ADD COLUMN draft_id TEXT;
   ALTER TABLE drafts ADD COLUMN picked TEXT;
   ALTER TABLE drafts ADD COLUMN server_updated_at TEXT;
   ALTER TABLE drafts ADD COLUMN left_phone INTEGER NOT NULL DEFAULT 0;
   ALTER TABLE drafts ADD COLUMN is_changed INTEGER NOT NULL DEFAULT 1;
+  ALTER TABLE drafts ADD COLUMN shared TEXT;
+  UPDATE drafts SET draft_id = lower(
+    hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) ||
+    '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) ||
+    '-' || hex(randomblob(6)));
   ALTER TABLE offline_queue ADD COLUMN draft_id TEXT;
 
   CREATE TABLE ended_drafts (
     account_id TEXT NOT NULL,
     workspace_id TEXT NOT NULL,
     draft_id TEXT NOT NULL,
+    channel_id TEXT NOT NULL,
+    parent_message_id TEXT,
     PRIMARY KEY (account_id, workspace_id, draft_id)
   ) WITHOUT ROWID;
   `,
@@ -368,12 +375,16 @@ export interface QueuedMessage {
   readonly draftId: string | null;
 }
 
-/** What was written in one message box and not sent, and where it stands with the server. */
-export interface CachedDraft {
+/** One message box of a workspace: a channel's own, or a thread's. */
+export interface CachedBox {
   readonly channelId: string;
   readonly parentMessageId: string | null;
-  /** Its id for the server; `null` only for one an app from before ids kept. */
-  readonly draftId: string | null;
+}
+
+/** What was written in one message box and not sent, and where it stands with the server. */
+export interface CachedDraft extends CachedBox {
+  /** Its id for the server. */
+  readonly id: string;
   readonly text: string;
   /** The people picked in it, or `null` when an app that did not keep them wrote it. */
   readonly picked: ReadonlyArray<PickedPerson> | null;
@@ -385,6 +396,16 @@ export interface CachedDraft {
   readonly leftPhone: boolean;
   /** Whether it changed here since the server took it. */
   readonly isChanged: boolean;
+  /**
+   * Text shared into the box since, when that is all that changed here: it
+   * goes after a newer copy of the server's, never over it.
+   */
+  readonly shared: string | null;
+}
+
+/** A draft over here that the server is still to be told of, and the box it was in. */
+export interface CachedEndedDraft extends CachedBox {
+  readonly id: string;
 }
 
 export interface ChannelPlace {
@@ -549,13 +570,14 @@ const readDraftRow = (row: SqlRow, prefix: string): CachedDraft => {
   return {
     channelId,
     parentMessageId: parentMessageId ?? null,
-    draftId: textOrNull(row, "draft_id"),
+    id: text(row, "draft_id"),
     text: text(row, "body"),
     picked: draftPicksOf(row),
     updatedAt: integer(row, "updated_at"),
     serverUpdatedAt: textOrNull(row, "server_updated_at"),
     leftPhone: integer(row, "left_phone") === 1,
     isChanged: integer(row, "is_changed") === 1,
+    shared: textOrNull(row, "shared"),
   };
 };
 
@@ -1073,74 +1095,88 @@ export const openCacheDb = async (driver: SqliteDriver) => {
       return row === undefined ? undefined : readMessage(row);
     },
 
-    /** The workspace's drafts, in no order. */
-    listDrafts: async (
+    /**
+     * The workspace's drafts, those over that the server is still to be
+     * told of, and the ids that wait with a queued message.
+     */
+    loadDrafts: (accountId: string, workspaceId: string) =>
+      // Behind the writes, and its three reads agree.
+      serial(async () => {
+        const prefix = draftPrefixOf(accountId, workspaceId);
+        const drafts = await driver.all(
+          "SELECT * FROM drafts WHERE account_id = ? AND substr(draft_key, 1, length(?)) = ?",
+          [accountId, prefix, prefix],
+        );
+        const ended = await driver.all(
+          `SELECT draft_id, channel_id, parent_message_id FROM ended_drafts
+           WHERE account_id = ? AND workspace_id = ?`,
+          [accountId, workspaceId],
+        );
+        const sent = await driver.all(
+          `SELECT draft_id FROM offline_queue
+           WHERE account_id = ? AND workspace_id = ? AND draft_id IS NOT NULL`,
+          [accountId, workspaceId],
+        );
+        return {
+          drafts: drafts.map((row) => readDraftRow(row, prefix)),
+          ended: ended.map((row): CachedEndedDraft => ({
+            id: text(row, "draft_id"),
+            channelId: text(row, "channel_id"),
+            parentMessageId: textOrNull(row, "parent_message_id"),
+          })),
+          sent: sent.map((row) => text(row, "draft_id")),
+        };
+      }),
+
+    /**
+     * Makes each of `boxes` hold its `draft`, or nothing, and remembers the
+     * `ended` ones the server is to be told of: all of it, or none.
+     */
+    writeDrafts: (
       accountId: string,
       workspaceId: string,
-    ): Promise<ReadonlyArray<CachedDraft>> => {
-      const prefix = draftPrefixOf(accountId, workspaceId);
-      const rows = await driver.all(
-        "SELECT * FROM drafts WHERE account_id = ? AND substr(draft_key, 1, length(?)) = ?",
-        [accountId, prefix, prefix],
-      );
-      return rows.map((row) => readDraftRow(row, prefix));
-    },
-
-    /** Keeps `draft` as its box's, in place of what the box held. */
-    saveDraft: async (
-      accountId: string,
-      workspaceId: string,
-      draft: CachedDraft,
-    ): Promise<void> => {
-      const { channelId, parentMessageId } = draft;
-      await write(
-        `INSERT OR REPLACE INTO drafts (account_id, draft_key, body, updated_at, draft_id, picked,
-           server_updated_at, left_phone, is_changed)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          accountId,
-          draftKeyOf({ accountId, workspaceId, channelId, parentMessageId }),
-          draft.text,
-          draft.updatedAt,
-          draft.draftId,
-          draft.picked === null ? null : JSON.stringify(draft.picked),
-          draft.serverUpdatedAt,
-          flag(draft.leftPhone),
-          flag(draft.isChanged),
-        ],
-      );
-    },
-
-    deleteDraft: async (place: DraftPlaceFields): Promise<void> => {
-      await write("DELETE FROM drafts WHERE account_id = ? AND draft_key = ?", [
-        place.accountId,
-        draftKeyOf(place),
-      ]);
-    },
-
-    /** Remembers that the server is to be told that the draft is over. */
-    addEndedDraft: async (
-      accountId: string,
-      workspaceId: string,
-      draftId: string,
-    ): Promise<void> => {
-      await write(
-        "INSERT OR IGNORE INTO ended_drafts (account_id, workspace_id, draft_id) VALUES (?, ?, ?)",
-        [accountId, workspaceId, draftId],
-      );
-    },
-
-    /** The ids of the workspace's drafts deleted here that the server is still to be told of. */
-    listEndedDrafts: async (
-      accountId: string,
-      workspaceId: string,
-    ): Promise<ReadonlyArray<string>> => {
-      const rows = await driver.all(
-        "SELECT draft_id FROM ended_drafts WHERE account_id = ? AND workspace_id = ?",
-        [accountId, workspaceId],
-      );
-      return rows.map((row) => text(row, "draft_id"));
-    },
+      changes: {
+        readonly boxes: ReadonlyArray<CachedBox & { readonly draft: CachedDraft | null }>;
+        readonly ended: ReadonlyArray<CachedEndedDraft>;
+      },
+    ): Promise<void> =>
+      transaction(async () => {
+        for (const { channelId, parentMessageId, draft } of changes.boxes) {
+          const key = draftKeyOf({ accountId, workspaceId, channelId, parentMessageId });
+          if (draft === null) {
+            await driver.run("DELETE FROM drafts WHERE account_id = ? AND draft_key = ?", [
+              accountId,
+              key,
+            ]);
+            continue;
+          }
+          await driver.run(
+            `INSERT OR REPLACE INTO drafts (account_id, draft_key, body, updated_at, draft_id,
+               picked, server_updated_at, left_phone, is_changed, shared)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              accountId,
+              key,
+              draft.text,
+              draft.updatedAt,
+              draft.id,
+              draft.picked === null ? null : JSON.stringify(draft.picked),
+              draft.serverUpdatedAt,
+              flag(draft.leftPhone),
+              flag(draft.isChanged),
+              draft.shared,
+            ],
+          );
+        }
+        for (const { id, channelId, parentMessageId } of changes.ended) {
+          await driver.run(
+            `INSERT OR IGNORE INTO ended_drafts (account_id, workspace_id, draft_id, channel_id,
+               parent_message_id)
+             VALUES (?, ?, ?, ?, ?)`,
+            [accountId, workspaceId, id, channelId, parentMessageId],
+          );
+        }
+      }),
 
     /** The server knows now that the draft is over. */
     forgetEndedDraft: async (
@@ -1154,9 +1190,15 @@ export const openCacheDb = async (driver: SqliteDriver) => {
       );
     },
 
-    /** Drops the drafts of the workspaces the account is no longer in: all but `workspaceIds`. */
+    /** Drops the drafts, and what is left to say of them, of all the account's workspaces but `workspaceIds`. */
     keepDraftsOf: (accountId: string, workspaceIds: ReadonlyArray<string>) =>
       transaction(async () => {
+        await driver.run(
+          `DELETE FROM ended_drafts WHERE account_id = ?${workspaceIds
+            .map(() => " AND workspace_id <> ?")
+            .join("")}`,
+          [accountId, ...workspaceIds],
+        );
         const kept = workspaceIds.map((id) => draftPrefixOf(accountId, id));
         await driver.run(
           `DELETE FROM drafts WHERE account_id = ?${kept
@@ -1204,10 +1246,12 @@ export const openCacheDb = async (driver: SqliteDriver) => {
           ],
         );
         if (writtenAs !== null) {
-          await driver.run("DELETE FROM drafts WHERE account_id = ? AND draft_id = ?", [
-            accountId,
-            writtenAs,
-          ]);
+          const prefix = draftPrefixOf(accountId, message.workspaceId);
+          await driver.run(
+            `DELETE FROM drafts
+             WHERE account_id = ? AND substr(draft_key, 1, length(?)) = ? AND draft_id = ?`,
+            [accountId, prefix, prefix, writtenAs],
+          );
         }
       }),
 
@@ -1216,18 +1260,20 @@ export const openCacheDb = async (driver: SqliteDriver) => {
       accountId: string,
       place?: Omit<ChannelPlace, "accountId">,
     ): Promise<ReadonlyArray<QueuedMessage>> => {
-      const rows =
+      // Behind the writes: a message being put in line now is in it.
+      const rows = await serial(() =>
         place === undefined
-          ? await driver.all(
+          ? driver.all(
               "SELECT * FROM offline_queue WHERE account_id = ? ORDER BY created_at, client_message_id",
               [accountId],
             )
-          : await driver.all(
+          : driver.all(
               `SELECT * FROM offline_queue
                WHERE account_id = ? AND workspace_id = ? AND channel_id = ?
                ORDER BY created_at, client_message_id`,
               [accountId, place.workspaceId, place.channelId],
-            );
+            ),
+      );
       return rows.map(readQueued);
     },
 
@@ -1266,8 +1312,9 @@ export const openCacheDb = async (driver: SqliteDriver) => {
     discardQueuedMessage: (accountId: string, clientMessageId: string) =>
       transaction(async () => {
         await driver.run(
-          `INSERT OR IGNORE INTO ended_drafts (account_id, workspace_id, draft_id)
-           SELECT account_id, workspace_id, draft_id FROM offline_queue
+          `INSERT OR IGNORE INTO ended_drafts (account_id, workspace_id, draft_id, channel_id,
+             parent_message_id)
+           SELECT account_id, workspace_id, draft_id, channel_id, parent_message_id FROM offline_queue
            WHERE account_id = ? AND client_message_id = ? AND draft_id IS NOT NULL`,
           [accountId, clientMessageId],
         );

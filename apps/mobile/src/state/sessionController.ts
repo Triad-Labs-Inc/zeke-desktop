@@ -547,6 +547,7 @@ export const createSessionController = (services: SessionServices) => {
     });
     await saveWorkspaces(account.id, workspaces);
     await closingDocs;
+    drafts.forget(account.id, left);
     const opened = cache;
     if (opened === null) {
       return;
@@ -556,7 +557,6 @@ export const createSessionController = (services: SessionServices) => {
       await opened.deleteMeta(account.id, metaKeys.lastWorkspaceId).catch(() => undefined);
     }
     await opened.clearWorkspaceData(account.id, left).catch(() => undefined);
-    drafts.forgetClosed();
   };
 
   /** What Workspace settings are made with: the management services and the session's entry. */
@@ -770,14 +770,10 @@ export const createSessionController = (services: SessionServices) => {
         workspaces: { status: "loaded", workspaces: result.value.workspaces, problem: null },
       });
       await saveWorkspaces(account.id, result.value.workspaces);
-      // Removed from a workspace, the person keeps none of their words of it on this phone.
-      await cache
-        ?.keepDraftsOf(
-          account.id,
-          result.value.workspaces.map(({ id }) => id),
-        )
-        .catch(() => undefined);
-      drafts.forgetClosed();
+      // Removed from a workspace, the person keeps no draft of it on this phone.
+      const ids = result.value.workspaces.map(({ id }) => id);
+      drafts.keepOnly(account.id, ids);
+      await cache?.keepDraftsOf(account.id, ids).catch(() => undefined);
       return;
     }
     if (result.error.kind === "unauthorized") {
@@ -1390,8 +1386,8 @@ export const createSessionController = (services: SessionServices) => {
               "You're signed out here, but Zeke couldn't clear your saved session from the Keychain.";
           }
           await closingDocs;
+          drafts.forget(accountId);
           await cache?.clearAccountData(accountId).catch(() => undefined);
-          drafts.forgetClosed();
           diagnostics.signedOut(accountId);
         }
         if (started !== generation) {

@@ -10,8 +10,10 @@ import {
   mentionOptions,
   type PickedPerson,
   picksWritten,
+  restoreDraftPicks,
   toSentText,
 } from "../lib/mentionPicker.ts";
+import type { WrittenDraft } from "../state/draftBook.ts";
 import type { DraftBox } from "../state/draftsController.ts";
 import type { StagedUpload } from "../state/uploadController.ts";
 import type { ActionResult } from "../state/workspaceController.ts";
@@ -93,7 +95,12 @@ export function MessageComposer({
   readonly editing: ComposerEdit | null;
   /** The box's files; missing where files cannot be attached. */
   readonly attachments?: ComposerAttachments;
-  readonly onSend: (sentText: string, alsoInChannel: boolean) => Promise<ActionResult>;
+  /** `written`: what the person saw in the box, its words before `sentText`'s tokens. */
+  readonly onSend: (
+    sentText: string,
+    alsoInChannel: boolean,
+    written: WrittenDraft,
+  ) => Promise<ActionResult>;
   readonly onSaveEdit: (messageId: string, sentText: string) => Promise<ActionResult>;
   readonly onCancelEdit: () => void;
   readonly onSearchSlack?: (query: string) => void;
@@ -136,9 +143,11 @@ export function MessageComposer({
   }
 
   const text = editing === null ? draft.text : edited.text;
-  // A draft from before its picks were kept: the names written in it are taken as picked.
+  // The names in a draft from before picks were kept become picks as people load.
   const picked =
-    editing === null ? (draft.picked ?? picksWritten(text, candidates)) : edited.picked;
+    editing === null
+      ? restoreDraftPicks(draft.restored, text, draft.picked, candidates)
+      : edited.picked;
 
   const active = activeMention(text, caret);
   const options =
@@ -161,11 +170,15 @@ export function MessageComposer({
     setProblem(null);
     setForcedCaret(undefined);
     // Read now, not when this was drawn: two keys may come between two frames.
-    const before = editing === null ? box.getSnapshot().picked : edited.picked;
-    const written = picksWritten(next, before ?? picked);
+    const now = box.getSnapshot();
+    const before =
+      editing === null
+        ? restoreDraftPicks(now.restored, now.text, now.picked, candidates)
+        : edited.picked;
+    const written = picksWritten(next, before);
     const people = added === null ? written : [...written, added];
     if (editing === null) {
-      box.type(next, before === null && added === null ? null : people);
+      box.type(next, people);
     } else {
       setEdited({ text: next, picked: people });
     }
@@ -208,9 +221,13 @@ export function MessageComposer({
     }
     const sentText = toSentText(text, picked, inChannel);
     const isPlainReply = alsoSendLabel !== undefined && !alsoSend;
+    // As they are now: another device may change the box while a question is open.
+    const written = { id: draft.id, text: draft.text };
     const go = () => {
       void finish(() =>
-        editing === null ? onSend(sentText, alsoSend) : onSaveEdit(editing.messageId, sentText),
+        editing === null
+          ? onSend(sentText, alsoSend, written)
+          : onSaveEdit(editing.messageId, sentText),
       );
     };
     const broadcast = broadcastToAsk({

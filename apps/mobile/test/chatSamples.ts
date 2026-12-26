@@ -64,22 +64,39 @@ export const cachedDraft = (
   change: Partial<CachedDraft> & Pick<CachedDraft, "channelId">,
 ): CachedDraft => ({
   parentMessageId: null,
-  draftId: null,
+  id: uuidOf(1, 8),
   text,
   picked: [],
   updatedAt: 1,
   serverUpdatedAt: null,
   leftPhone: false,
   isChanged: true,
+  shared: null,
   ...change,
 });
+
+/** Puts `draft` in the phone's store, as an earlier run of the app left it. */
+export const seedDraft = (
+  cache: CacheDb,
+  accountId: string,
+  workspaceId: string,
+  draft: CachedDraft,
+): Promise<void> =>
+  cache.writeDrafts(accountId, workspaceId, {
+    boxes: [{ channelId: draft.channelId, parentMessageId: draft.parentMessageId, draft }],
+    ended: [],
+  });
+
+/** The drafts the phone's store keeps of a workspace. */
+export const storedDrafts = async (cache: CacheDb, accountId: string, workspaceId: string) =>
+  (await cache.loadDrafts(accountId, workspaceId)).drafts;
 
 /** The words the phone's store keeps for a box, or `undefined`. */
 export const storedDraftText = async (
   cache: CacheDb,
   place: DraftPlaceFields,
 ): Promise<string | undefined> =>
-  (await cache.listDrafts(place.accountId, place.workspaceId)).find(
+  (await storedDrafts(cache, place.accountId, place.workspaceId)).find(
     ({ channelId, parentMessageId }) =>
       channelId === place.channelId && parentMessageId === place.parentMessageId,
   )?.text;

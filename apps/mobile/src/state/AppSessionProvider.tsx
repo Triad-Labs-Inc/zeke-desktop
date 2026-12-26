@@ -24,7 +24,8 @@ import type {
 } from "./notificationSettingsController.ts";
 import type { Member, Workspace, WorkspaceRole } from "../lib/wire.ts";
 import type { PushController, PushSnapshot } from "./pushController.ts";
-import type { DraftsController, DraftsSnapshot } from "./draftsController.ts";
+import type { DraftsSnapshot } from "./draftBook.ts";
+import type { DraftsController } from "./draftsController.ts";
 import type { SavedItemsController, SavedItemsSnapshot } from "./savedItemsController.ts";
 import type { SlackController, SlackSnapshot } from "./slackController.ts";
 import type { ThreadsController, ThreadsSnapshot } from "./threadsController.ts";

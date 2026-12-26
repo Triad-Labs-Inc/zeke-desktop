@@ -11,7 +11,6 @@ import type { LiveStatus } from "../lib/liveRoom.ts";
 import type { Message, MessageFile } from "../lib/wire.ts";
 import { coalesced } from "./coalesced.ts";
 import {
-  type ActionResult,
   type WorkspaceBinding,
   type WorkspaceParticipant,
   sameBinding,
@@ -87,6 +86,23 @@ const sendBodyOf = (entry: QueuedMessage) => ({
   draftId: entry.draftId,
 });
 
+/** What came of putting a message in line. */
+export type EnqueueResult =
+  | { readonly ok: true; readonly value: QueuedMessage }
+  | {
+      readonly ok: false;
+      readonly problem: string;
+      /** It was sent straight away, and may have arrived all the same: its draft's id is used up. */
+      readonly mayBeSent?: boolean;
+    };
+
+type Account = Pick<WorkspaceBinding, "accountId" | "workspaceId">;
+
+/** Runs a message's request in its box's turn, after the requests made in the box before it. */
+type Turn = <A>(account: Account, entry: QueuedMessage, post: () => Promise<A>) => Promise<A>;
+
+const atOnce: Turn = (_account, _entry, post) => post();
+
 const emptySnapshot: SendQueueSnapshot = { workspaceId: null, entries: [] };
 
 /** A failure that says nothing about the message: try it again later as it is. */
@@ -101,8 +117,10 @@ export const createSendQueue = (services: SendQueueServices) => {
   let status: LiveStatus = "offline";
   const listeners = new Set<() => void>();
   const sentListeners = new Set<(sent: SentMessage) => void>();
-  const discardListeners = new Set<(draftId: string) => void>();
-  let beforeSend: ((entry: QueuedMessage) => Promise<void>) | null = null;
+  const discardListeners = new Set<
+    (account: Account, entry: QueuedMessage, draftId: string) => void
+  >();
+  let inTurn: Turn = atOnce;
 
   const publish = (entries: ReadonlyArray<QueuedMessage>) => {
     snapshot = { workspaceId: binding?.workspaceId ?? null, entries };
@@ -167,17 +185,17 @@ export const createSendQueue = (services: SendQueueServices) => {
       const cache = services.cache();
       change(next.clientMessageId, { status: "sending", error: null, attempts: next.attempts + 1 });
       await cache?.markQueuedSending(bound.accountId, next.clientMessageId).catch(() => undefined);
-      await beforeSend?.(next);
-      if (current(started) === null) {
-        return;
-      }
-      const result = await services.api.sendMessage(
-        bound.token,
-        bound.workspaceId,
-        next.channelId,
-        sendBodyOf(next),
+      const result = await inTurn(bound, next, async () =>
+        current(started) === null
+          ? null
+          : services.api.sendMessage(
+              bound.token,
+              bound.workspaceId,
+              next.channelId,
+              sendBodyOf(next),
+            ),
       );
-      if (current(started) === null) {
+      if (result === null || current(started) === null) {
         return;
       }
       if (result.ok) {
@@ -271,7 +289,7 @@ export const createSendQueue = (services: SendQueueServices) => {
      * once for a text the server would refuse (an empty one only without
      * files), or past the caps of `unsentMessages.ts`.
      */
-    enqueue: async (message: NewMessage): Promise<ActionResult<QueuedMessage>> => {
+    enqueue: async (message: NewMessage): Promise<EnqueueResult> => {
       const bound = binding;
       if (bound === null) {
         return { ok: false, problem: "Choose a workspace first." };
@@ -328,21 +346,22 @@ export const createSendQueue = (services: SendQueueServices) => {
         // Without a local cache, keeping an unsent message only in memory would
         // lose it on app close or workspace switch once the composer clears its
         // draft. Send directly and report success only after delivery succeeds.
-        await beforeSend?.(entry);
-        const sent = await services.api.sendMessage(
-          bound.token,
-          bound.workspaceId,
-          entry.channelId,
-          sendBodyOf(entry),
+        const sent = await inTurn(bound, entry, () =>
+          services.api.sendMessage(
+            bound.token,
+            bound.workspaceId,
+            entry.channelId,
+            sendBodyOf(entry),
+          ),
         );
-        if (current(started) === null) {
-          return { ok: false, problem: switchedProblem };
-        }
         if (!sent.ok) {
-          if (sent.error.kind === "unauthorized") {
+          if (sent.error.kind === "unauthorized" && current(started) !== null) {
             services.onSessionEnded(bound.accountId);
           }
-          return { ok: false, problem: messageFailureSentence(sent.error) };
+          return { ok: false, problem: messageFailureSentence(sent.error), mayBeSent: true };
+        }
+        if (current(started) === null) {
+          return { ok: true, value: entry };
         }
         const delivered: SentMessage = {
           clientMessageId: entry.clientMessageId,
@@ -389,7 +408,6 @@ export const createSendQueue = (services: SendQueueServices) => {
      * keeps them. The draft it was written as goes with it.
      */
     discard: async (clientMessageId: string) => {
-      const started = generation;
       const bound = binding;
       const entry = snapshot.entries.find((each) => each.clientMessageId === clientMessageId);
       if (bound === null || entry === undefined || entry.status === "sending") {
@@ -400,9 +418,9 @@ export const createSendQueue = (services: SendQueueServices) => {
         .cache()
         ?.discardQueuedMessage(bound.accountId, clientMessageId)
         .catch(() => undefined);
-      if (entry.draftId !== null && current(started) !== null) {
+      if (entry.draftId !== null) {
         for (const listener of discardListeners) {
-          listener(entry.draftId);
+          listener(bound, entry, entry.draftId);
         }
       }
       if (entry.workspaceId !== bound.workspaceId) {
@@ -416,16 +434,16 @@ export const createSendQueue = (services: SendQueueServices) => {
     },
 
     /** Calls `listener` with the draft of each message given up from now on. */
-    onDiscarded: (listener: (draftId: string) => void) => {
+    onDiscarded: (listener: (account: Account, entry: QueuedMessage, draftId: string) => void) => {
       discardListeners.add(listener);
       return () => {
         discardListeners.delete(listener);
       };
     },
 
-    /** Runs `wait` before each message goes out: the drafts finish the save of its box first. */
-    setBeforeSend: (wait: (entry: QueuedMessage) => Promise<void>) => {
-      beforeSend = wait;
+    /** Has each message go out in the turn of its box (`draftBook.ts`). */
+    setTurn: (turn: Turn) => {
+      inTurn = turn;
     },
 
     /** Resolves once the bound workspace's waiting messages were read. */

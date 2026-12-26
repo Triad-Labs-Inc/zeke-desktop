@@ -3,7 +3,14 @@ import { chatPageSize, maxSeekPages } from "../src/state/chatServices.ts";
 import { createThreadController } from "../src/state/threadController.ts";
 import { createThreadsController } from "../src/state/threadsController.ts";
 import { adaInAcme, chatServer, chatSetup, generalPath } from "./chatServer.ts";
-import { adaAuthor, cachedDraft, localTime, storedDraftText, uuidOf } from "./chatSamples.ts";
+import {
+  adaAuthor,
+  cachedDraft,
+  localTime,
+  seedDraft,
+  storedDraftText,
+  uuidOf,
+} from "./chatSamples.ts";
 import { acmeWorkspace, ada, bram, json, settle } from "./fakes.ts";
 import { generalChannel, groupConversation } from "./shellSamples.ts";
 
@@ -316,7 +323,8 @@ describe("thread controller", () => {
     const setup = await chatSetup({ server });
     const thread = await openThread(setup, parent.id);
     thread.draftBox.type("Indoor games", []);
-    expect((await thread.reply("Indoor games", true)).ok).toBe(true);
+    const written = thread.draftBox.getSnapshot();
+    expect((await thread.reply("Indoor games", true, [], written)).ok).toBe(true);
     await settle();
     const post = setup.asked(`POST ${generalPath}/messages?positions=1`)[0];
     expect(JSON.parse(post?.body ?? "{}")).toMatchObject({
@@ -465,7 +473,8 @@ describe("thread controller", () => {
     const parent = server.add(general, { text: "Gone" });
     server.remove(general, parent.id);
     const setup = await chatSetup({ server });
-    await setup.cache.saveDraft(
+    await seedDraft(
+      setup.cache,
       ada.id,
       acmeWorkspace.id,
       cachedDraft("Saved earlier", { channelId: general, parentMessageId: parent.id }),

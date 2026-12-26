@@ -8,7 +8,7 @@ import {
   metaKeys,
   openCacheDb,
 } from "../src/lib/cacheDb.ts";
-import { cachedDraft } from "./chatSamples.ts";
+import { cachedDraft, seedDraft, storedDrafts } from "./chatSamples.ts";
 import { nodeSqliteDriver } from "./fakes.ts";
 
 const place = { accountId: "ada", workspaceId: "w1", channelId: "c1" };
@@ -62,7 +62,7 @@ const fill = async (cache: Awaited<ReturnType<typeof openCacheDb>>) => {
       { id: "w1", name: "Acme", role: "member", iconVersion: null },
       { id: "w2", name: "Beta", role: "member", iconVersion: null },
     ]);
-    await cache.saveDraft(accountId, "w1", cachedDraft("draft", { channelId: "c1" }));
+    await seedDraft(cache, accountId, "w1", cachedDraft("draft", { channelId: "c1" }));
     await cache.setMeta(accountId, metaKeys.lastWorkspaceId, "w1");
   }
   await cache.setDeviceMeta(deviceMetaKeys.installationId, "install-1");
@@ -210,25 +210,28 @@ describe("cacheDb", () => {
 
   it("keeps one draft per box with where it stands, and forgets it", async () => {
     const cache = await openCacheDb(nodeSqliteDriver());
-    const own = cachedDraft("Hello", { channelId: "c1", draftId: "d1" });
+    const own = cachedDraft("Hello", { channelId: "c1", id: "d1" });
     const reply: CachedDraft = {
-      ...cachedDraft("In thread", { channelId: "c1", parentMessageId: "m1", draftId: "d2" }),
+      ...cachedDraft("In thread", { channelId: "c1", parentMessageId: "m1", id: "d2" }),
       picked: [{ userId: "u1", name: "Bram" }],
       serverUpdatedAt: "2026-12-26T10:00:00.000Z",
       leftPhone: true,
       isChanged: false,
     };
-    await cache.saveDraft("ada", "w1", own);
-    await cache.saveDraft("ada", "w1", reply);
-    await cache.saveDraft("ada", "w1", { ...own, text: "Hello again", updatedAt: 3 });
-    const kept = await cache.listDrafts("ada", "w1");
+    await seedDraft(cache, "ada", "w1", own);
+    await seedDraft(cache, "ada", "w1", reply);
+    await seedDraft(cache, "ada", "w1", { ...own, text: "Hello again", updatedAt: 3 });
+    const kept = await storedDrafts(cache, "ada", "w1");
     expect(kept).toHaveLength(2);
     expect(kept).toEqual(
       expect.arrayContaining([{ ...own, text: "Hello again", updatedAt: 3 }, reply]),
     );
-    expect(await cache.listDrafts("bram", "w1")).toEqual([]);
-    await cache.deleteDraft({ ...place, parentMessageId: null });
-    expect(await cache.listDrafts("ada", "w1")).toEqual([reply]);
+    expect(await storedDrafts(cache, "bram", "w1")).toEqual([]);
+    await cache.writeDrafts("ada", "w1", {
+      boxes: [{ channelId: "c1", parentMessageId: null, draft: null }],
+      ended: [],
+    });
+    expect(await storedDrafts(cache, "ada", "w1")).toEqual([reply]);
   });
 
   it("keeps the drafts an older app wrote, to be sent up like new ones", async () => {
@@ -241,10 +244,16 @@ describe("cacheDb", () => {
        VALUES ('q1', 'ada', 'w1', 'c1', 'Unsent', 1);`,
     );
     const cache = await openCacheDb(nodeSqliteDriver(database));
-    const older = { picked: null, draftId: null, channelId: "c1" };
-    expect(await cache.listDrafts("ada", "w1")).toEqual([
-      cachedDraft("Half a thought", { ...older, updatedAt: 5 }),
-      cachedDraft("A reply", { ...older, updatedAt: 6, parentMessageId: "m1" }),
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+    const older = { picked: null, channelId: "c1" };
+    const kept = await storedDrafts(cache, "ada", "w1");
+    const [first = "", second = ""] = kept.map(({ id }) => id);
+    expect(first).toMatch(uuid);
+    expect(second).toMatch(uuid);
+    expect(second).not.toBe(first);
+    expect(kept).toEqual([
+      cachedDraft("Half a thought", { ...older, id: first, updatedAt: 5 }),
+      cachedDraft("A reply", { ...older, id: second, updatedAt: 6, parentMessageId: "m1" }),
     ]);
     expect(await cache.listQueuedMessages("ada")).toMatchObject([
       { body: "Unsent", draftId: null },
@@ -263,35 +272,47 @@ describe("cacheDb", () => {
       createdAt: 1,
       draftId: "d1",
     };
-    await cache.saveDraft("ada", "w1", cachedDraft("Hello", { channelId: "c1", draftId: "d1" }));
+    await seedDraft(cache, "ada", "w1", cachedDraft("Hello", { channelId: "c1", id: "d1" }));
+    await seedDraft(cache, "ada", "w2", cachedDraft("Elsewhere", { channelId: "c1", id: "d1" }));
     await cache.enqueueMessage("ada", queued, "d1");
-    expect(await cache.listDrafts("ada", "w1")).toEqual([]);
+    expect(await storedDrafts(cache, "ada", "w2")).toHaveLength(1);
+    expect(await storedDrafts(cache, "ada", "w1")).toEqual([]);
     expect(await cache.listQueuedMessages("ada")).toMatchObject([{ draftId: "d1" }]);
     // The same message cannot be kept twice: then its box keeps its words.
-    await cache.saveDraft("ada", "w1", cachedDraft("More", { channelId: "c1", draftId: "d2" }));
+    await seedDraft(cache, "ada", "w1", cachedDraft("More", { channelId: "c1", id: "d2" }));
     await expect(cache.enqueueMessage("ada", queued, "d2")).rejects.toThrow(/UNIQUE/);
-    expect(await cache.listDrafts("ada", "w1")).toHaveLength(1);
+    expect(await storedDrafts(cache, "ada", "w1")).toHaveLength(1);
 
     await cache.discardQueuedMessage("ada", "q1");
     expect(await cache.listQueuedMessages("ada")).toEqual([]);
-    expect(await cache.listEndedDrafts("ada", "w1")).toEqual(["d1"]);
+    expect(await cache.loadDrafts("ada", "w1")).toMatchObject({
+      ended: [{ id: "d1", channelId: "c1", parentMessageId: null }],
+    });
     await cache.forgetEndedDraft("ada", "w1", "d1");
-    expect(await cache.listEndedDrafts("ada", "w1")).toEqual([]);
+    expect(await cache.loadDrafts("ada", "w1")).toMatchObject({ ended: [] });
   });
 
   it("drops the drafts of workspaces the account is no longer in", async () => {
     const cache = await openCacheDb(nodeSqliteDriver());
     for (const workspaceId of ["w1", "w1x", "w2"]) {
-      await cache.saveDraft("ada", workspaceId, cachedDraft("a", { channelId: "c1" }));
-      await cache.saveDraft("bram", workspaceId, cachedDraft("b", { channelId: "c1" }));
+      await seedDraft(cache, "ada", workspaceId, cachedDraft("a", { channelId: "c1" }));
+      await seedDraft(cache, "bram", workspaceId, cachedDraft("b", { channelId: "c1" }));
+    }
+    for (const workspaceId of ["w1", "w1x"]) {
+      await cache.writeDrafts("ada", workspaceId, {
+        boxes: [],
+        ended: [{ id: "d9", channelId: "c1", parentMessageId: null }],
+      });
     }
     await cache.keepDraftsOf("ada", ["w1", "w2"]);
-    expect(await cache.listDrafts("ada", "w1x")).toEqual([]);
-    expect(await cache.listDrafts("ada", "w1")).toHaveLength(1);
-    expect(await cache.listDrafts("ada", "w2")).toHaveLength(1);
-    expect(await cache.listDrafts("bram", "w1x")).toHaveLength(1);
+    expect(await cache.loadDrafts("ada", "w1x")).toMatchObject({ ended: [] });
+    expect((await cache.loadDrafts("ada", "w1")).ended).toHaveLength(1);
+    expect(await storedDrafts(cache, "ada", "w1x")).toEqual([]);
+    expect(await storedDrafts(cache, "ada", "w1")).toHaveLength(1);
+    expect(await storedDrafts(cache, "ada", "w2")).toHaveLength(1);
+    expect(await storedDrafts(cache, "bram", "w1x")).toHaveLength(1);
     await cache.keepDraftsOf("ada", []);
-    expect(await cache.listDrafts("ada", "w1")).toEqual([]);
+    expect(await storedDrafts(cache, "ada", "w1")).toEqual([]);
   });
 
   it("queues messages offline and tracks their attempts", async () => {
@@ -412,8 +433,11 @@ describe("cacheDb", () => {
       await cache.replaceChannels(accountId, "w1", [channel("c1")]);
       await cache.replaceMembers(accountId, "w1", [{ userId: "u1", payload: "{}" }]);
       await cache.saveMessages(own, [message(1, 100)]);
-      await cache.saveDraft(accountId, "w1", cachedDraft("draft", { channelId: "c1" }));
-      await cache.addEndedDraft(accountId, "w1", "d9");
+      await seedDraft(cache, accountId, "w1", cachedDraft("draft", { channelId: "c1" }));
+      await cache.writeDrafts(accountId, "w1", {
+        boxes: [],
+        ended: [{ id: "d9", channelId: "c1", parentMessageId: null }],
+      });
       await cache.enqueueMessage(accountId, {
         clientMessageId: `q-${accountId}`,
         workspaceId: "w1",
@@ -486,13 +510,14 @@ describe("cacheDb", () => {
     await fill(cache);
     // A thread's draft in the left workspace, one in another workspace, and
     // one in a workspace whose id starts with the left one's.
-    await cache.saveDraft(
+    await seedDraft(
+      cache,
       "ada",
       "w1",
       cachedDraft("reply", { channelId: "c1", parentMessageId: "m1" }),
     );
-    await cache.saveDraft("ada", "w2", cachedDraft("other", { channelId: "c1" }));
-    await cache.saveDraft("ada", "w1x", cachedDraft("near", { channelId: "c1" }));
+    await seedDraft(cache, "ada", "w2", cachedDraft("other", { channelId: "c1" }));
+    await seedDraft(cache, "ada", "w1x", cachedDraft("near", { channelId: "c1" }));
     for (const [accountId, workspaceId] of [
       ["ada", "w1"],
       ["ada", "w1x"],
@@ -511,10 +536,10 @@ describe("cacheDb", () => {
         .map((row) => `${String(row["account_id"])}/${String(row["workspace_id"])}`);
       expect({ table, places }).toEqual({ table, places: ["ada/w2", "bram/w1", "bram/w2"] });
     }
-    expect(await cache.listDrafts("ada", "w1")).toEqual([]);
-    expect(await cache.listDrafts("ada", "w2")).toMatchObject([{ text: "other" }]);
-    expect(await cache.listDrafts("ada", "w1x")).toMatchObject([{ text: "near" }]);
-    expect(await cache.listDrafts("bram", "w1")).toMatchObject([{ text: "draft" }]);
+    expect(await storedDrafts(cache, "ada", "w1")).toEqual([]);
+    expect(await storedDrafts(cache, "ada", "w2")).toMatchObject([{ text: "other" }]);
+    expect(await storedDrafts(cache, "ada", "w1x")).toMatchObject([{ text: "near" }]);
+    expect(await storedDrafts(cache, "bram", "w1")).toMatchObject([{ text: "draft" }]);
     expect(countRows(database, "drafts")).toBe(3);
     expect(await cache.getDeviceMeta(deviceMetaKeys.installationId)).toBe("install-1");
   });

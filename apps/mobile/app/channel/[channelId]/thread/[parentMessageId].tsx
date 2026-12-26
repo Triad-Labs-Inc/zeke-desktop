@@ -427,9 +427,9 @@ function ThreadChat({
             }
             editing={editing}
             attachments={attachments}
-            onSend={(text, alsoInChannel) =>
+            onSend={(text, alsoInChannel, written) =>
               sendWith(async (files) => {
-                const result = await actions.reply(text, alsoInChannel, files);
+                const result = await actions.reply(text, alsoInChannel, files, written);
                 if (result.ok) {
                   const conversationKind = conversationKindOf(row?.kind);
                   mobileAnalytics.track("message_sent", {

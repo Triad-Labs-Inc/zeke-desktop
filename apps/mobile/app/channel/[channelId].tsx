@@ -678,9 +678,9 @@ function ChannelChat({
                 peopleInChannel={place.peopleInChannel}
                 editing={editing}
                 attachments={attachments}
-                onSend={(text) =>
+                onSend={(text, _alsoInChannel, written) =>
                   sendWith(async (files) => {
-                    const result = await actions.send(text, files);
+                    const result = await actions.send(text, files, written);
                     if (result.ok) {
                       mobileAnalytics.track("message_sent", {
                         conversation_kind: conversationKindOf(row?.kind),
