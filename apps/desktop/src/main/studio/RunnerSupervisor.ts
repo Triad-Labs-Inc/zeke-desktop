@@ -39,6 +39,7 @@ import {
   type RunnerSupervisorPhase,
   type RunnerSupervisorService,
   type RunnerSupervisorState,
+  type SignInPage,
   studioTitleProbeTimeoutMillis,
   type SupervisedStudioEvent,
   type VerifiedRunCaller,
@@ -80,6 +81,9 @@ const decodeRunnerEnvelope = Schema.decodeUnknownSync(RunnerToMainEnvelope);
 
 /** Past the runner's own limits, so its plainer timeout message arrives first. */
 const providerSetupTimeoutMillis = 12 * 60 * 1_000;
+
+const signInCodeTimeoutMillis = 10_000;
+const signInCodeUnanswered = "Studio could not pass that code on. Try again.";
 
 const setupInterrupted: ProviderSetupResult = {
   outcome: "failed",
@@ -231,6 +235,9 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
     // A cancel can arrive while a setup step still waits for the runner to start.
     const setupCancels = new Map<StudioProvider, number>();
     const setupProbes = makeProbeChannel<ProviderSetupResult>(postToRunner);
+    /** Who opens the vendor's page, by the `sign_in` step still waiting for it. */
+    const signInPageHandlers = new Map<string, (page: SignInPage) => void>();
+    const signInCodeProbes = makeProbeChannel<string | null>(postToRunner);
 
     let isPausedByLimit: IsPausedByLimit | undefined;
     let limitToSave: LimitToSave | undefined;
@@ -448,6 +455,18 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
           return;
         case "TitleGenerated":
           titleProbes.resolve(payload.probeId, payload.title);
+          ackControl();
+          return;
+        case "ProviderSignInReady":
+          signInPageHandlers.get(payload.probeId)?.({
+            url: payload.url,
+            codeUrl: payload.codeUrl ?? null,
+          });
+          signInPageHandlers.delete(payload.probeId);
+          ackControl();
+          return;
+        case "SignInCodeAnswered":
+          signInCodeProbes.resolve(payload.probeId, payload.refusal);
           ackControl();
           return;
         case "ProviderSetupFinished":
@@ -748,6 +767,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
         capabilityProbes.drain([]);
         titleProbes.drain(null);
         setupProbes.drain(setupInterrupted);
+        signInCodeProbes.drain(signInCodeUnanswered);
         resolveAllForgetStopWaiters();
         shutdownResolver?.();
         shutdownResolver = undefined;
@@ -846,6 +866,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
         capabilityProbes.drain([]);
         titleProbes.drain(null);
         setupProbes.drain(setupInterrupted);
+        signInCodeProbes.drain(signInCodeUnanswered);
         resolveAllForgetStopWaiters();
         proc?.kill();
 
@@ -1069,8 +1090,9 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
           }));
         }),
 
-      runProviderSetup: (provider, step) =>
+      runProviderSetup: (provider, step, { onSignInPage, update } = {}) =>
         Effect.gen(function* () {
+          let stepId: string | null = null;
           const cancels = setupCancels.get(provider);
           if (isShuttingDownOrStopped() || !(yield* waitUntilReadyEffect(5_000))) {
             return setupInterrupted;
@@ -1078,12 +1100,38 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
           if (setupCancels.get(provider) !== cancels) {
             return { outcome: "cancelled" as const, message: null };
           }
-          return yield* setupProbes.sendEffect(
-            providerSetupTimeoutMillis,
-            setupInterrupted,
-            (probeId) => ({ _tag: "RunProviderSetup", probeId, provider, step }),
-          );
+          return yield* setupProbes
+            .sendEffect(providerSetupTimeoutMillis, setupInterrupted, (probeId) => {
+              stepId = probeId;
+              if (onSignInPage !== undefined) {
+                signInPageHandlers.set(probeId, onSignInPage);
+              }
+              return {
+                _tag: "RunProviderSetup",
+                probeId,
+                provider,
+                step,
+                ...(update !== undefined ? { update } : {}),
+              };
+            })
+            .pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  if (stepId !== null) {
+                    signInPageHandlers.delete(stepId);
+                  }
+                }),
+              ),
+            );
         }),
+
+      submitSignInCode: (provider, code) =>
+        signInCodeProbes.sendEffect(signInCodeTimeoutMillis, signInCodeUnanswered, (probeId) => ({
+          _tag: "SubmitSignInCode",
+          probeId,
+          provider,
+          code,
+        })),
 
       cancelProviderSetup: (provider) =>
         Effect.sync(() => {

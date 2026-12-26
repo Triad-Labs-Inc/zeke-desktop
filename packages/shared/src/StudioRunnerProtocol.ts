@@ -217,14 +217,31 @@ export const GenerateTitleCommand = Schema.TaggedStruct("GenerateTitle", {
   prompt: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(8_000)),
 });
 
-export const ProviderSetupStep = Schema.Literals(["install", "sign_in"]);
+export const ProviderSetupStep = Schema.Literals(["install", "update", "sign_in", "sign_out"]);
 export type ProviderSetupStep = typeof ProviderSetupStep.Type;
 
-/** One click-started setup step for a provider Studio can install and sign in to. */
+/** The install a check found a newer version for, so an update touches that one and no other. */
+export const CliUpdateOffer = Schema.Struct({
+  realBinaryPath: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4_096)),
+  fromVersion: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(100)),
+  toVersion: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(100)),
+});
+export type CliUpdateOffer = typeof CliUpdateOffer.Type;
+
+/** One click-started setup step for a provider Studio can install, update, sign in to or sign out of. */
 export const RunProviderSetupCommand = Schema.TaggedStruct("RunProviderSetup", {
   probeId: StudioNonEmptyId,
   provider: StudioProvider,
   step: ProviderSetupStep,
+  /** What an `update` was offered for; missing for every other step. */
+  update: Schema.optionalKey(CliUpdateOffer),
+});
+
+/** The one-time code a person pasted for the provider's running `sign_in` step. Never logged. */
+export const SubmitSignInCodeCommand = Schema.TaggedStruct("SubmitSignInCode", {
+  probeId: StudioNonEmptyId,
+  provider: StudioProvider,
+  code: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4_096)),
 });
 
 export const CancelProviderSetupCommand = Schema.TaggedStruct("CancelProviderSetup", {
@@ -267,6 +284,7 @@ export const MainToRunnerMessage = Schema.Union([
   ProbeCapabilitiesCommand,
   GenerateTitleCommand,
   RunProviderSetupCommand,
+  SubmitSignInCodeCommand,
   CancelProviderSetupCommand,
   RetireSessionsCommand,
   ShutdownCommand,
@@ -409,6 +427,25 @@ export const ProviderSetupFinishedEvent = Schema.TaggedStruct("ProviderSetupFini
   message: Schema.NullOr(Schema.String.check(Schema.isMaxLength(500))),
 });
 
+/**
+ * The vendor's sign-in page for a running `sign_in` step. Main checks it and opens it;
+ * it holds the sign-in's one-time state, so it never goes to the window or a log.
+ */
+export const ProviderSignInReadyEvent = Schema.TaggedStruct("ProviderSignInReady", {
+  probeId: StudioNonEmptyId,
+  url: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(16_384)),
+  /** A page that ends in a code to paste, for a browser that can't come back to this Mac. */
+  codeUrl: Schema.optionalKey(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(16_384)),
+  ),
+});
+
+/** What became of a pasted code: why it can't be used, or `null` once the CLI has it. */
+export const SignInCodeAnsweredEvent = Schema.TaggedStruct("SignInCodeAnswered", {
+  probeId: StudioNonEmptyId,
+  refusal: Schema.NullOr(Schema.String.check(Schema.isMaxLength(500))),
+});
+
 /** What a setup step tells the window. */
 export type ProviderSetupResult = Pick<
   typeof ProviderSetupFinishedEvent.Type,
@@ -466,6 +503,8 @@ export const RunnerToMainMessage = Schema.Union([
   CapabilitiesReportEvent,
   TitleGeneratedEvent,
   ProviderSetupFinishedEvent,
+  ProviderSignInReadyEvent,
+  SignInCodeAnsweredEvent,
   ShutdownCompleteEvent,
   RunnerErrorEvent,
 ]);

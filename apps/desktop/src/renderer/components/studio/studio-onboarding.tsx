@@ -44,7 +44,7 @@ const needsText = (
       return byok ? "Add an API key or a local model" : "Sign in, in your browser";
     case "not_installed":
       if (hasGuidedSignIn(provider)) {
-        return "Studio installs its command-line tool, then you sign in with Google";
+        return "Studio installs its command-line tool, then opens sign-in in your browser";
       }
       if (hasGuidedInstall(provider)) {
         return byok
