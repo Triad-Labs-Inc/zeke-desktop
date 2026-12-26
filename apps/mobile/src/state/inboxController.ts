@@ -127,12 +127,25 @@ const changesLoadedItems = (notice: LiveNotice, items: ReadonlyArray<InboxItem>)
 
 /**
  * Whether a notice may mean the person can no longer read some items, on
- * any page: a channel or doc they lost, or a reminder that ended.
+ * any page: a channel or doc they lost, a reminder that ended, or a message
+ * deleted, by someone or by its age, in a channel an item is in. A delete
+ * does not always say it is one, so any change but a reaction counts.
  */
-const mayTakeItemsAway = (notice: LiveNotice) =>
-  notice["_tag"] === "ChannelsChanged" ||
-  notice["_tag"] === "DocsChanged" ||
-  notice["_tag"] === "SavedItemsChanged";
+const mayTakeItemsAway = (notice: LiveNotice, items: ReadonlyArray<InboxItem>) => {
+  switch (notice["_tag"]) {
+    case "ChannelsChanged":
+    case "DocsChanged":
+    case "SavedItemsChanged":
+      return true;
+    case "MessagesChanged":
+      return (
+        notice.reactionOnly !== true &&
+        items.some((item) => "channelId" in item && item.channelId === notice.channelId)
+      );
+    default:
+      return false;
+  }
+};
 
 export const createInboxController = (services: InboxServices) => {
   const { api } = services;
@@ -364,7 +377,7 @@ export const createInboxController = (services: InboxServices) => {
       return;
     }
     if (changesLoadedItems(notice, snapshot.items)) {
-      fullRefresh(mayTakeItemsAway(notice));
+      fullRefresh(mayTakeItemsAway(notice, snapshot.items));
     } else if (notice["_tag"] === "ChannelMessage" && mayBeItem(notice, binding.accountId)) {
       void refresh();
     }
@@ -482,7 +495,11 @@ export const createInboxController = (services: InboxServices) => {
       });
     },
 
-    /** Marks one item read at once (a tap opens it); the server's count follows. */
+    /**
+     * Marks one item read at once (a tap opens it); the server's count
+     * follows. `item` is the row tapped: the server is told of the reply or
+     * the reminder it showed, even if a newer one came in just before.
+     */
     markRead: async (item: InboxItem): Promise<ActionResult> => {
       const started = generation;
       const bound = binding;
@@ -503,7 +520,7 @@ export const createInboxController = (services: InboxServices) => {
       const result = await api.markInboxItemRead(
         bound.token,
         bound.workspaceId,
-        inboxReadTargetOf(shown),
+        inboxReadTargetOf(item),
       );
       if (current(started) === null) {
         return { ok: false, problem: switchedProblem };

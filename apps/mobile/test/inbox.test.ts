@@ -79,7 +79,7 @@ const range = (from: number, to: number) =>
 
 /** A first page, of mentions and doc comments as the server sends them. */
 type FirstPage = Omit<ReturnType<typeof page>, "items"> & {
-  readonly items: ReadonlyArray<ReturnType<typeof mention> | InboxDocComment>;
+  readonly items: ReadonlyArray<ReturnType<typeof mention> | InboxItem>;
 };
 
 const setup = async (first: FirstPage) => {
@@ -435,6 +435,8 @@ describe("inbox controller and saved reminders", () => {
     for (const notice of [
       { _tag: "ChannelsChanged" },
       { _tag: "SavedItemsChanged", dueCount: 0, remindedItemId: null },
+      // A reply deleted, or one past what the channel keeps: it says no more than an edit does.
+      { _tag: "MessagesChanged", channelId: general, change: 9 },
     ] as const) {
       const context = await setup(page(range(1, 10), { hasMore: true, unreadCount: 70 }));
       const { net, inbox, hub } = context;
@@ -459,6 +461,40 @@ describe("inbox controller and saved reminders", () => {
       await more;
       expect(inbox.getSnapshot().items).toHaveLength(60);
     }
+  });
+});
+
+describe("a change that takes nothing away", () => {
+  it("keeps the rows past the pages read again", async () => {
+    for (const notice of [
+      { _tag: "MessagesChanged", channelId: general, change: 9, reactionOnly: true },
+      { _tag: "MessagesChanged", channelId: uuidOf(5, 2), change: 9 },
+    ] as const) {
+      const context = await setup(page(range(1, 10), { hasMore: true, unreadCount: 70 }));
+      const { net, inbox, hub } = context;
+      await loadPages(context, 7, 80);
+      hub.emit(notice);
+      await settle();
+      for (let index = 0; index < maxRefreshPages; index += 1) {
+        const from = index * 10 + 1;
+        net
+          .next(`GET ${inboxPath}${index === 0 ? "" : "?beforeActivityAt="}`)
+          .answer(200, page(range(from, from + 9), { hasMore: true }));
+        await settle();
+      }
+      expect(inbox.getSnapshot().items).toHaveLength(70);
+    }
+  });
+});
+
+describe("a tap on a row a moment old", () => {
+  it("marks read the reminder the row showed, not one that fired since", async () => {
+    const newer = savedReminder({ activityAt: timeOf(0) });
+    const { net, inbox } = await setup({ ...page([2]), items: [newer, mention(2)] });
+    void inbox.markRead(savedReminder());
+    await settle();
+    const { request } = net.next(`POST ${inboxPath}/read`);
+    expect(JSON.parse(request.body ?? "{}")).toMatchObject({ remindedAt: timeOf(1) });
   });
 });
 
