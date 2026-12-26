@@ -87,8 +87,9 @@ export const docEditsSaved =
 /**
  * The doc as `earlier` was, as an edit on top of what it is now. All that was
  * saved since gives way; an open editor that has not saved yet merges it and
- * keeps its unsaved words. Pictures added since stay declared, since undoing
- * in that editor can show one again.
+ * keeps its unsaved words. Its pictures are the files they were then, whatever
+ * their ids name now; those added since stay declared, as that editor may show
+ * one it has not saved yet.
  */
 export const docReadingAs =
   (earlier: StudioDocumentEnvelope): StudioDocChange =>
@@ -98,6 +99,11 @@ export const docReadingAs =
     if (reading === null) {
       return failDocOp("storage_error", "That point in this file's history does not read.");
     }
+    const shown = new Map(
+      earlier.assets
+        .filter(({ assetId }) => reading.imageIds.includes(assetId))
+        .map((asset) => [asset.assetId, asset]),
+    );
     const declared = new Set(document.assets.map((asset) => asset.assetId));
     try {
       return {
@@ -105,10 +111,8 @@ export const docReadingAs =
         update: docUpdateReadingAs(update, reading.update),
         title: earlier.title,
         assets: [
-          ...document.assets,
-          ...earlier.assets.filter(
-            ({ assetId }) => !declared.has(assetId) && reading.imageIds.includes(assetId),
-          ),
+          ...document.assets.map((asset) => shown.get(asset.assetId) ?? asset),
+          ...[...shown.values()].filter(({ assetId }) => !declared.has(assetId)),
         ],
       };
     } catch {

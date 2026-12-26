@@ -215,7 +215,10 @@ const fakeLibrary = () => {
       let next = latest.document;
       for (const op of request.ops) {
         if (op.op === "set_title") next = { ...next, title: op.title };
-        if (op.op === "upsert_asset") next = { ...next, assets: [...next.assets, op.asset] };
+        if (op.op === "upsert_asset") {
+          const others = next.assets.filter(({ assetId }) => assetId !== op.asset.assetId);
+          next = { ...next, assets: [...others, op.asset] };
+        }
         if (op.op === "replace_body") next = { ...next, body: op.body };
         if (op.op === "merge_body") {
           const merged = mergePrivateDocUpdate(
@@ -738,6 +741,73 @@ describe("A private doc in Studio", () => {
     await waitFor(() => expect(library.latestText("doc-1")).toContain(" held"));
     expect(library.latestText("doc-1")).toContain("!");
     expect(again.textContent).toContain(" held");
+    expect(pendingDocSaveCountForTests()).toBe(0);
+  }, 20_000);
+
+  it("shows a picture that came with an edit held from a doc that closed", async () => {
+    const { library, user } = launch();
+    await writeNewDoc(user, library);
+    const patch = vi.spyOn(window.zeke, "patchStudioDocument");
+    patch.mockResolvedValue({
+      ok: false,
+      error: "scope_mismatch",
+      message: "Another workspace is active.",
+    });
+    const { src } = await dropImage(pngOf(8, 8));
+    act(() => studioStore.getState().actions.closeFilePreview());
+    await waitFor(() => expect(pendingDocSaveCountForTests()).toBe(1));
+    patch.mockRestore();
+    await act(async () => {
+      await studioStore.getState().actions.openFilePreview("doc-1");
+    });
+    const again = await editorBody();
+    expect(again.querySelector("img")).toBeNull();
+    await user.click(again);
+    await user.keyboard("!");
+    await leaveWindow();
+    await waitFor(() => expect(library.latestOf("doc-1").document.assets).toHaveLength(1));
+    await waitFor(() => expect(again.querySelector("img")?.src).toBe(src));
+  }, 20_000);
+
+  it("keeps an edit it took over from a doc that closed when its own save is refused", async () => {
+    const { library, user } = launch();
+    const body = await writeNewDoc(user, library);
+    await user.click(body);
+    await user.keyboard(" held");
+    const patch = vi.spyOn(window.zeke, "patchStudioDocument");
+    patch.mockResolvedValue({
+      ok: false,
+      error: "scope_mismatch",
+      message: "Another workspace is active.",
+    });
+    act(() => studioStore.getState().actions.closeFilePreview());
+    await waitFor(() => expect(pendingDocSaveCountForTests()).toBe(1));
+    await act(async () => {
+      await studioStore.getState().actions.openFilePreview("doc-1");
+    });
+    const again = await editorBody();
+    await user.click(again);
+    await user.keyboard(" too much");
+    patch.mockResolvedValue({
+      ok: false,
+      error: "limit_exceeded",
+      message: "The doc is too large.",
+    });
+    act(() => studioStore.getState().actions.closeFilePreview());
+    // Its own words are lost, and it says so; those it took over are not.
+    await waitFor(() =>
+      expect(studioStore.getState().actionError).toBe(
+        "Your last changes to “Launch plan” could not be saved.",
+      ),
+    );
+    expect(pendingDocSaveCountForTests()).toBe(1);
+    patch.mockRestore();
+    act(() => {
+      studioStore.getState().actions.setScope({ accountId: "ada-id", workspaceId: "w-other" });
+    });
+    act(() => studioStore.getState().actions.setScope(scope));
+    await waitFor(() => expect(library.latestText("doc-1")).toContain("Monday held"));
+    expect(library.latestText("doc-1")).not.toContain("too much");
     expect(pendingDocSaveCountForTests()).toBe(0);
   }, 20_000);
 
@@ -1345,6 +1415,42 @@ describe("A private doc in Studio", () => {
     await waitFor(() =>
       expect(body.querySelector("img")?.src.startsWith("data:image/png;base64,")).toBe(true),
     );
+  }, 20_000);
+
+  it("shows the other file when a picture's id names another one since", async () => {
+    const { library, user } = launch();
+    const body = await writeNewDoc(user, library);
+    const pictures: Array<string> = [];
+    const bindTo = async (width: number) => {
+      const imported = await library.handlers.importStudioDocImage!({
+        name: "picture.png",
+        bytes: pngOf(width, 10),
+        expectedScope: scope,
+      });
+      if (!imported.ok) throw new Error("The image was not imported.");
+      pictures.push(`data:image/png;base64,${bytesToBase64(pngOf(width, 10))}`);
+      const { libraryFileId } = imported.data;
+      await library.handlers.patchStudioDocument!({
+        fileId: "doc-1",
+        expectedBaseVersionNumber: library.latestOf("doc-1").version.versionNumber,
+        ops: [{ op: "upsert_asset", asset: { assetId: "a", libraryFileId } }],
+        expectedScope: scope,
+      });
+    };
+    await bindTo(20);
+    await saveElsewhere(library, (fragment) => {
+      const image = new Y.XmlElement("docImage");
+      image.setAttribute("imageId", "a");
+      fragment.push([image]);
+    });
+    await hearOfIt();
+    await waitFor(() => expect(body.querySelector("img")?.src).toBe(pictures[0]));
+    // Its own save is what tells it, as when one overtakes the notice of a restore.
+    await bindTo(30);
+    await user.click(body);
+    await user.keyboard(" mine");
+    await leaveWindow();
+    await waitFor(() => expect(body.querySelector("img")?.src).toBe(pictures[1]));
   }, 20_000);
 
   it("finds a private doc by search and opens it in the editor", async () => {

@@ -17,7 +17,7 @@ import {
 } from "@zeke/shared";
 import { studioDocBodyOf } from "@zeke/shared/studioDocs";
 import { Effect, Schema } from "effect";
-import { writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach } from "vitest";
 import * as Y from "yjs";
@@ -412,6 +412,11 @@ const editedFrom = (snapshot: string, edit: (fragment: Y.XmlFragment) => void) =
 
 const mergeOf = (update: Uint8Array) => ({ op: "merge_body" as const, body: bodyOf(update, 3) });
 
+const declare = (assetId: string, libraryFileId: string) => ({
+  op: "upsert_asset" as const,
+  asset: { assetId, libraryFileId },
+});
+
 /** Writes `words` after what the block at `index` holds. */
 const writeAt = (index: number, words: string) => (fragment: Y.XmlFragment) => {
   const text = textAt(fragment, index);
@@ -629,6 +634,77 @@ describe("Saves of a private doc that were made apart", () => {
         assert.deepStrictEqual((yield* read).text, ["First draft, then more", "End"]);
       }).pipe(Effect.provide(harness.layer));
     }),
+  );
+
+  it.effect(
+    "put the live file back when a restore finds it gone, though the doc reads the same",
+    () =>
+      Effect.gen(function* () {
+        const harness = makeStudioHarness();
+        yield* Effect.gen(function* () {
+          const { docOps, created, fileId, save, read, history, opened } = yield* openDoc([
+            { paragraph: "One" },
+          ]);
+          const directories = yield* StudioDirectories;
+          const livePath = path.join(directories.scopeDir(scopeA), created.file.storagePath);
+          const update = editedFrom(opened, writeAt(0, " and two"));
+          yield* save(update);
+          const restoreNewest = Effect.gen(function* () {
+            const { checkpointId } = (yield* history)[0]!;
+            return yield* docOps.restoreDocumentHistory(
+              { scope: scopeA },
+              { fileId, checkpointId },
+            );
+          });
+          // With the file in place there is nothing to do.
+          assert.isTrue((yield* restoreNewest).ok);
+          assert.strictEqual((yield* read).number, 2);
+
+          rmSync(livePath);
+          const restored = yield* restoreNewest;
+          assert.isTrue(restored.ok, restored.ok ? "" : restored.message);
+          const live: unknown = JSON.parse(readFileSync(livePath, "utf8"));
+          assert.deepStrictEqual(live, (yield* read).document);
+          assert.deepStrictEqual((yield* read).text, ["One and two"]);
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect(
+    "go back with a restore to the pictures of then, though their ids name others now",
+    () =>
+      Effect.gen(function* () {
+        const harness = makeStudioHarness();
+        yield* Effect.gen(function* () {
+          const { docOps, fileId, save, read, history, opened } = yield* openDoc([
+            { paragraph: "Start" },
+          ]);
+          const [red, blue] = yield* addImages([png(4, 4, "red"), png(6, 3, "blue")]);
+          const withPicture = editedFrom(opened, (fragment) => {
+            const image = new Y.XmlElement("docImage");
+            image.setAttribute("imageId", "img-a");
+            fragment.push([image]);
+          });
+          yield* save(withPicture, [declare("img-a", red!)]);
+          const { checkpointId } = (yield* history)[0]!;
+          yield* save(withPicture, [declare("img-a", blue!), declare("img-b", blue!)]);
+          const filesOf = (yield* read).document.assets.map((asset) => asset.libraryFileId);
+          assert.deepStrictEqual(filesOf, [blue, blue]);
+
+          const restored = yield* docOps.restoreDocumentHistory(
+            { scope: scopeA },
+            { fileId, checkpointId },
+          );
+          assert.isTrue(restored.ok, restored.ok ? "" : restored.message);
+          assert.deepStrictEqual(
+            (yield* read).document.assets.map((asset) => [asset.assetId, asset.libraryFileId]),
+            [
+              ["img-a", red],
+              ["img-b", blue],
+            ],
+          );
+        }).pipe(Effect.provide(harness.layer));
+      }),
   );
 
   it.effect("go on top of a file another app wrote, even one written while they are saved", () =>

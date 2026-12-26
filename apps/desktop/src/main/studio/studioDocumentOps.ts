@@ -410,6 +410,30 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       return { ok: true as const, document, canonicalJson: validated.canonicalJson };
     });
 
+  /** The doc's live copy in `current/`, `null` when it is missing or does not read. */
+  const liveCopyOf = (scope: StudioScope, fileId: string) =>
+    Effect.gen(function* () {
+      const resolved = yield* resolveContainedLibraryFile({
+        store,
+        directories,
+        scope,
+        fileId,
+        ...(onStoreError !== undefined ? { onStoreError: (err) => onStoreError(scope, err) } : {}),
+      });
+      if (!resolved.ok) {
+        return null;
+      }
+      const { absolutePath } = resolved.data;
+      const hash = yield* Effect.tryPromise({
+        try: () =>
+          sha256FileNoFollowAsync(absolutePath, studioMaxFileBytes, {
+            containmentRoot: directories.studioRoot,
+          }),
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => null));
+      return hash === null ? null : { absolutePath, hash };
+    });
+
   const reconcileLiveExternalEditUnlocked = (
     ctx: StudioDocumentExecutionContext,
     fileId: string,
@@ -459,27 +483,11 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         return failDocOp("not_found", "Studio document has no committed version.");
       }
 
-      const liveResolved = yield* resolveContainedLibraryFile({
-        store,
-        directories,
-        scope,
-        fileId,
-        ...(onStoreError !== undefined ? { onStoreError: (err) => onStoreError(scope, err) } : {}),
-      });
-      if (!liveResolved.ok) {
+      const live = yield* liveCopyOf(scope, fileId);
+      if (live === null || live.hash.sha256 === latest.sha256) {
         return { ok: true as const, file: existingFile, version: latest };
       }
-
-      const liveHash = yield* Effect.tryPromise({
-        try: () =>
-          sha256FileNoFollowAsync(liveResolved.data.absolutePath, studioMaxFileBytes, {
-            containmentRoot: directories.studioRoot,
-          }),
-        catch: () => null,
-      }).pipe(Effect.orElseSucceed(() => null));
-      if (liveHash === null || liveHash.sha256 === latest.sha256) {
-        return { ok: true as const, file: existingFile, version: latest };
-      }
+      const liveHash = live.hash;
       if (!isContextActive(ctx)) {
         return inactiveCtxError();
       }
@@ -492,7 +500,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         directories,
         scope,
         fileId,
-        sourceAbsPath: liveResolved.data.absolutePath,
+        sourceAbsPath: live.absolutePath,
         sourceContainmentRoot: directories.studioRoot,
         sourceExpectedIdentity: { dev: liveHash.dev, ino: liveHash.ino },
         expectedSha256: liveHash.sha256,
@@ -1076,7 +1084,9 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       if (
         merged === update &&
         title === base.title &&
-        canonicalJsonStringify(assets) === canonicalJsonStringify(base.assets)
+        canonicalJsonStringify(assets) === canonicalJsonStringify(base.assets) &&
+        // What was read is the saved version: a live copy that is gone is written again.
+        (yield* liveCopyOf(scope, fileId))?.hash.sha256 === latest.sha256
       ) {
         // A save that arrives twice, or after one that held it all, makes no version.
         return {

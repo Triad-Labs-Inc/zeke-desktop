@@ -2,7 +2,10 @@ import type { StudioDocumentAssetRef, StudioScope } from "@zeke/shared";
 import { DocEditor, type DocEditorHandle, type DocImageAdapter } from "@zeke/doc-editor";
 import { docUpdateContains, mergeIntoOpenDoc } from "@zeke/doc-format/docMerge";
 import { mergeIntoEditor } from "@zeke/doc-format/docMergeEditor";
-import { studioMaxDocumentTitleLength } from "@zeke/shared/studioDocumentContracts";
+import {
+  studioMaxDocumentTitleLength,
+  type StudioDocumentPatchRequest,
+} from "@zeke/shared/studioDocumentContracts";
 import { studioDocBodyOf } from "@zeke/shared/studioDocs";
 import { sameStudioScope } from "@zeke/shared/studioState";
 import {
@@ -158,7 +161,12 @@ export const StudioDocEditor = memo(function StudioDocEditor({
   const baseVersionNumber = useRef(payload.versionNumber);
   const savedTitle = useRef(payload.title);
   const savedSnapshot = useRef(payload.body.snapshot);
+  const savedAssets = useRef(payload.assets);
   const newAssets = useRef<Array<StudioDocumentAssetRef>>([]);
+  /** The last save taken over from one held, whose edits are in this doc by now. */
+  const takenSave = useRef<StudioDocumentPatchRequest>(undefined);
+  /** Whether what the last save could not send is held for the doc's own workspace. */
+  const isHeld = useRef(false);
   const changes = useRef(0);
   const savedChanges = useRef(0);
   const chain = useRef<Promise<boolean>>(Promise.resolve(true));
@@ -201,10 +209,17 @@ export const StudioDocEditor = memo(function StudioDocEditor({
     }
   }, []);
 
-  /** Takes a held save, maybe of an editor of this doc that closed, into this one's own next save. */
+  /**
+   * Takes a held save, maybe of an editor of this doc that closed, into this
+   * one's own next save. Answers it, to be held again when that one fails.
+   */
   const takeHeldSave = useCallback(() => {
     const held = docScope === undefined ? undefined : takePendingDocSave(docScope, fileId);
-    for (const op of held?.ops ?? []) {
+    if (held === undefined || held === takenSave.current) {
+      return held;
+    }
+    takenSave.current = held;
+    for (const op of held.ops) {
       if (op.op === "merge_body") {
         const body = studioDocBodyOf(op.body);
         if (body !== null) mergeIn(body.snapshot);
@@ -215,15 +230,16 @@ export const StudioDocEditor = memo(function StudioDocEditor({
       }
     }
     // Of two, the one typed last.
-    const heldTitle = held?.ops.findLast((op) => op.op === "set_title");
+    const heldTitle = held.ops.findLast((op) => op.op === "set_title");
     if (heldTitle !== undefined) takeTitle(heldTitle.title, savedTitle.current);
+    return held;
   }, [docScope, fileId, mergeIn, takeTitle]);
 
   const runSave = useCallback(async (): Promise<boolean> => {
     if (readOnly || changes.current === savedChanges.current) {
       return true;
     }
-    takeHeldSave();
+    const held = takeHeldSave();
     const upTo = changes.current;
     const sentTitle = latest.current.title;
     const sentAssets = [...newAssets.current];
@@ -254,19 +270,25 @@ export const StudioDocEditor = memo(function StudioDocEditor({
       answer = await latest.current.onPatchDocument(request, docScope);
     }
     if (!answer.ok) {
-      if (!isTransientPendingDocSaveError(answer.error) || docScope === undefined) {
+      const isTransient = isTransientPendingDocSaveError(answer.error) && docScope !== undefined;
+      const holdsAll = isTransient && changes.current === upTo;
+      if (!isTransient) {
         setError(answer.message);
-      } else if (changes.current === upTo) {
-        // The workspace moved (or none is active for a moment) before this
-        // save arrived: it is held and sent when the doc's own workspace is
-        // active. When edits were made since, a newer save of the whole doc
-        // follows on `chain` and holds them all.
-        stashPendingDocSave(docScope, request);
       }
+      // The workspace moved (or none is active for a moment) before this
+      // save arrived: it is held and sent when the doc's own workspace is
+      // active. When edits were made since, a newer save of the whole doc
+      // follows on `chain` and holds them all. Until one is saved, what it
+      // took over is held on its own: that may be saved though this never is.
+      const toHold = holdsAll ? request : held;
+      if (toHold !== undefined && docScope !== undefined) {
+        stashPendingDocSave(docScope, toHold);
+      }
+      isHeld.current = holdsAll && isDocSaveHeld(docScope, fileId);
       setStatus("unsaved");
       return false;
     }
-    const { version, document, previousVersionNumber } = answer.data;
+    const { version, document } = answer.data;
     const snapshot = studioDocBodyOf(document.body)?.snapshot;
     if (snapshot !== undefined) {
       // It holds what others had saved since, and anything Main put right.
@@ -280,11 +302,25 @@ export const StudioDocEditor = memo(function StudioDocEditor({
     savedTitle.current = document.title;
     newAssets.current = newAssets.current.filter((asset) => !sentAssets.includes(asset));
     savedChanges.current = upTo;
+    const isOneOf = (
+      assets: ReadonlyArray<StudioDocumentAssetRef>,
+      asset: StudioDocumentAssetRef,
+    ) =>
+      assets.some(
+        ({ assetId, libraryFileId }) =>
+          assetId === asset.assetId && libraryFileId === asset.libraryFileId,
+      );
+    const known = savedAssets.current;
+    savedAssets.current = document.assets;
     if (
-      previousVersionNumber !== base &&
-      document.assets.some(({ assetId }) => images.src(assetId) === null)
+      document.assets.some(
+        (asset) =>
+          !isOneOf(known, asset) &&
+          (images.src(asset.assetId) === null || !isOneOf(sentAssets, asset)),
+      )
     ) {
-      // Theirs came with a picture this window has not read.
+      // Another version, or the held save of an editor that closed, came with
+      // a picture this window has not read.
       void latest.current.onRefreshLatest();
     }
     setError(null);
@@ -334,7 +370,7 @@ export const StudioDocEditor = memo(function StudioDocEditor({
       void closing.then((isSaved) => {
         // Closed for good, not run again by StrictMode or for another `Y.Doc`.
         const isClosed = mountedYdoc.current === null;
-        if (!isSaved && isClosed && docScope !== undefined && !isDocSaveHeld(docScope, fileId)) {
+        if (!isSaved && isClosed && docScope !== undefined && !isHeld.current) {
           const { title: unsaved, onReportUnsaved: report } = latest.current;
           report(studioDocTitleOf(unsaved) || "Untitled", docScope, "failed");
         }
@@ -363,10 +399,11 @@ export const StudioDocEditor = memo(function StudioDocEditor({
     };
   }, [ydoc]);
 
-  // Pictures read since, such as one that came with a version saved elsewhere.
+  // Pictures read since, such as one that came with a version saved elsewhere,
+  // or whose id a restore gave back to another file.
   useEffect(() => {
     for (const [assetId, { dataUrl }] of Object.entries(payload.resolvedAssets)) {
-      if (images.src(assetId) === null && dataUrl.startsWith("data:")) {
+      if (images.src(assetId) !== dataUrl && dataUrl.startsWith("data:")) {
         images.set(assetId, dataUrl);
       }
     }
@@ -401,6 +438,7 @@ export const StudioDocEditor = memo(function StudioDocEditor({
         // in its place. Merging would bring back all that file left out, so
         // it is opened afresh. Over unsaved edits both are kept.
         newAssets.current = [];
+        takenSave.current = undefined;
         latest.current = { ...latest.current, title: payload.title };
         setTitle(payload.title);
         setOpened(openedFrom(payload));
@@ -410,6 +448,7 @@ export const StudioDocEditor = memo(function StudioDocEditor({
       }
       savedSnapshot.current = snapshot;
       savedTitle.current = payload.title;
+      savedAssets.current = payload.assets;
     };
     void chain.current.then(consider, consider);
     return () => {
