@@ -136,20 +136,20 @@ describe("the phone's store", () => {
   });
 });
 
+const openThread = async (phone: Phone, parentId: string) => {
+  const thread = createThreadController(phone.services, general, parentId);
+  thread.start();
+  await settle();
+  return thread;
+};
+
+const reconnect = async (phone: Phone) => {
+  phone.hub.setStatus("offline");
+  phone.hub.setStatus("connected");
+  await settle();
+};
+
 describe("a place that takes no message now", () => {
-  const openThread = async (phone: Phone, parentId: string) => {
-    const thread = createThreadController(phone.services, general, parentId);
-    thread.start();
-    await settle();
-    return thread;
-  };
-
-  const reconnect = async (phone: Phone) => {
-    phone.hub.setStatus("offline");
-    phone.hub.setStatus("connected");
-    await settle();
-  };
-
   it.each(["saved before", "typed offline"])(
     "keeps a reply %s for the person to copy, once its thread is gone, and nothing else of it",
     async (how) => {
