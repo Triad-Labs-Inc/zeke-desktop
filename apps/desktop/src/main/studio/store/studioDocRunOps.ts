@@ -40,7 +40,7 @@ export interface DocRunRecord {
   readonly calls: ReadonlyArray<StudioDocChanges>;
   readonly limit: StudioDocRunLimit | null;
   readonly undone: StudioDocUndone | null;
-  /** The person closed its line, or went on in its thread since. */
+  /** The person closed its line, or wrote in its thread since. A run the app starts itself is no such thing. */
   readonly isClosed: boolean;
 }
 
@@ -114,7 +114,7 @@ export const makeDocRunOps = (deps: {
     SELECT r.*, d.calls_json, d.limited_by, d.undone_json,
            (d.closed_at IS NOT NULL OR EXISTS (
              SELECT 1 FROM runs later
-              WHERE later.chat_id = r.chat_id
+              WHERE later.chat_id = r.chat_id AND later.origin <> 'delegation'
                 AND later.created_at > COALESCE(d.undone_at, r.finished_at)
            )) AS is_closed
       FROM doc_run_changes d
