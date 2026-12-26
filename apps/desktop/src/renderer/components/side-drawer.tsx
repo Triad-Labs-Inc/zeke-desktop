@@ -87,7 +87,7 @@ export function SideDrawer({
           id={titleId}
           ref={heading}
           tabIndex={-1}
-          className="text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          className="text-sm font-semibold outline-hidden"
         >
           {title}
         </h2>

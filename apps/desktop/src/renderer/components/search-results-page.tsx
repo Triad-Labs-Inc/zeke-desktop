@@ -480,7 +480,7 @@ function SearchQueryBar({
             input.current?.focus();
           }
         }}
-        className="flex min-h-9 min-w-0 flex-1 flex-wrap items-center gap-1.5 rounded-md border border-input bg-background px-2.5 py-[3px] focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50"
+        className="flex min-h-9 min-w-0 flex-1 flex-wrap items-center gap-1.5 rounded-md border border-input bg-background px-2.5 py-[3px] has-[input:focus]:border-ring has-[input:focus]:ring-[3px] has-[input:focus]:ring-ring/50"
       >
         <SearchIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
         {tokens.map((token) => (

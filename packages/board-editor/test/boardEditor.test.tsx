@@ -148,6 +148,18 @@ describe("the list of items", () => {
     expect(document.activeElement).toBe(list());
   });
 
+  it("frames the board only while no one item is marked", async () => {
+    const { user } = open(three);
+    act(() => list().focus());
+    expect(list().hasAttribute("data-item-marked")).toBe(true);
+    // Space lets go of the item: only the frame says where the keyboard is now.
+    await user.keyboard(" ");
+    expect(screen.queryByRole("option", { selected: true })).toBeNull();
+    expect(list().hasAttribute("data-item-marked")).toBe(false);
+    await user.keyboard("{ArrowDown}");
+    expect(list().hasAttribute("data-item-marked")).toBe(true);
+  });
+
   it("starts from the first item when the one last visited is gone", async () => {
     const { canvas, user, ydoc } = open(three);
     act(() => list().focus());

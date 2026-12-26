@@ -41,7 +41,7 @@ export function EmailInviteChips({
       data-invalid={invalid ? "" : undefined}
       className={cn(
         "flex min-h-20 flex-wrap content-start items-center gap-1.5 rounded-md border border-input bg-background px-2 py-1.5",
-        "focus-within:outline-2 focus-within:-outline-offset-1 focus-within:outline-ring",
+        "has-[input:focus]:outline-2 has-[input:focus]:-outline-offset-1 has-[input:focus]:outline-ring",
         "data-invalid:border-destructive",
         disabled && "opacity-50",
       )}

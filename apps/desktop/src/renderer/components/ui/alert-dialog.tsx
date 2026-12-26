@@ -66,7 +66,7 @@ function AlertDialogContent({ className, children, ...props }: AlertDialogConten
       <AlertDialogContentPrimitive
         className={cn(
           noCaptureClass,
-          "window-no-drag fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-lg border bg-popover p-6 text-foreground shadow-dialog sm:max-w-md",
+          "window-no-drag fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-lg border bg-popover p-6 text-foreground shadow-dialog outline-hidden sm:max-w-md",
           className,
         )}
         {...props}

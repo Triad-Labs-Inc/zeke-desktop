@@ -113,8 +113,7 @@ const directoryGapClass: Readonly<Record<WorkspaceDirectory, string | undefined>
 };
 
 /** The sidebar itself, the workspace's or Settings', filling the column above its foot. */
-export const sidebarBodyClass =
-  "flex min-h-0 flex-1 flex-col gap-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring";
+export const sidebarBodyClass = "flex min-h-0 flex-1 flex-col gap-4 outline-hidden";
 
 /** The look of a sidebar section's heading, and of a Settings group's label. */
 export const sectionHeadingClass = "text-xs font-medium text-muted-foreground";
