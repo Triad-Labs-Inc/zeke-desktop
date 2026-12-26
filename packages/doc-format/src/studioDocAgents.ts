@@ -16,8 +16,10 @@ export {
   type StudioDocSeen,
 } from "./studioDocOps.ts";
 export {
+  renameStudioDocChanges,
   type StudioDocBlockChange,
   type StudioDocChanges,
+  type StudioDocKeptReason,
   type StudioDocPlace,
   type StudioDocTakenBack,
   takeBackStudioDocChanges,

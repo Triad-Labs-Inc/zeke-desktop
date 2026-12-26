@@ -3,6 +3,7 @@ import * as Y from "yjs";
 import { mergeDocStates } from "../src/docMerge.ts";
 import { decodeYDocFromUpdate } from "../src/index.ts";
 import {
+  renameStudioDocChanges,
   type StudioDocChanges,
   type StudioDocState,
   takeBackStudioDocChanges,
@@ -37,6 +38,19 @@ const splitThenEdited = (before: string, markdown: string) => {
   const answer = applied(doc, { op: "replace_blocks", blocks: idsOf(doc), markdown });
   const since = edited(answer.doc, (fragment) => textAt(fragment, 0).insert(0, "My "));
   return takenBack(since, [answer.changes]);
+};
+
+/** How many blocks there are once `second` was deleted, the first rewritten and edited, and all taken back. */
+const blocksLeft = (second: unknown, markdown: string) => {
+  const doc = docOf([words("Launch it now."), second, words("End")]);
+  const [first, removed] = idsOf(doc);
+  const { doc: after, changes } = applied(
+    doc,
+    { op: "delete_blocks", blocks: [removed] },
+    { op: "replace_blocks", blocks: [first], markdown },
+  );
+  const since = edited(after, (fragment) => textAt(fragment, 0).insert(0, "So: "));
+  return nodeOf(takeBackStudioDocChanges(since, [changes]).doc).childCount;
 };
 
 describe("Taking back what an agent changed", () => {
@@ -212,6 +226,108 @@ describe("Taking back what an agent changed", () => {
     expect(
       splitThenEdited("Ship it now. Publish it.", "Ship it now.\n\nPublish it on Monday."),
     ).toEqual(["My Ship it now."]);
+  });
+
+  it("brings no block back whose words the agent joined to one that stays", () => {
+    const quote = "Ask two customers for a quote and Priya first";
+    const doc = docOf(["Launch the pricing page.", quote, "End"].map(words));
+    const [launch, ask] = idsOf(doc);
+    const joined = applied(doc, {
+      op: "replace_blocks",
+      blocks: [launch, ask],
+      markdown: `Launch the pricing page. ${quote}`,
+    });
+    const typed = (value: string) =>
+      edited(joined.doc, (fragment) => {
+        const block = textAt(fragment, 0);
+        block.insert(block.length, value);
+      });
+    const back = takeBackStudioDocChanges(typed(" on Monday"), [joined.changes]);
+    expect(markdownOf(back.doc)).toEqual([`Launch the pricing page. ${quote} on Monday`, "End"]);
+    expect(back.restored).toBe(0);
+    expect(back.kept.map((change) => [change.kind, back.keptReasons.get(change)])).toEqual([
+      ["changed", "edited"],
+      ["removed", "stillThere"],
+    ]);
+    // Nobody edited it, or the person deleted those words from it: the block is brought back.
+    expect(takenBack(joined.doc, [joined.changes])).toEqual(markdownOf(doc));
+    const cut = edited(joined.doc, (fragment) => {
+      textAt(fragment, 0).delete(0, "Launch the pricing page. ".length);
+    });
+    expect(takenBack(cut, [joined.changes])).toEqual(["Launch the pricing page.", quote, "End"]);
+  });
+
+  it("brings a removed block back when only some of it, or only its words, is in one that stays", () => {
+    expect(blocksLeft(words("Goals"), "Launch it now. Goals")).toBe(2);
+    expect(blocksLeft(words("Goals"), "Launch it now, for the goals.")).toBe(3);
+    expect(blocksLeft(words("Ask Ann. Ask Bo."), "Launch it now. Ask Ann.")).toBe(3);
+    const said = node("blockquote", {}, words("Goals"), picture("map"));
+    expect(blocksLeft(said, "Launch it now. Goals")).toBe(3);
+    // One the doc had twice was never the other's words.
+    expect(blocksLeft(words("Launch it now."), "Launch it now. Today.")).toBe(3);
+  });
+
+  it("tells why each change stays", () => {
+    const doc = docOf([
+      list([words("item"), picture("map")]),
+      words("Two is here. Three is there."),
+    ]);
+    const [items, two] = allBlocks(doc);
+    const { doc: after, changes } = applied(
+      doc,
+      {
+        op: "replace_blocks",
+        blocks: [items!.id],
+        markdown: `- item changed\n\n![](zeke:${items!.parts[0]!.id})`,
+      },
+      { op: "replace_blocks", blocks: [two!.id], markdown: "Two is here.\n\nThree is there." },
+    );
+    const since = edited(after, (fragment) => {
+      textAt(fragment, 0, 0, 0).insert(0, "my ");
+      textAt(fragment, 2).insert(0, "my ");
+    });
+    const { kept, keptReasons } = takeBackStudioDocChanges(since, [changes]);
+    const reasons = kept.map((change) => [change.kind, keptReasons.get(change)]);
+    expect(reasons).toHaveLength(4);
+    expect(reasons).toEqual(
+      expect.arrayContaining([
+        ["changed", "edited"],
+        ["added", "tied"],
+        ["added", "onlyCopy"],
+      ]),
+    );
+    expect(keptReasons.size).toBe(kept.length);
+  });
+
+  it("leaves an older run to be taken back after a newer one was", () => {
+    const doc = docOf(["One", "Two", "Three"].map(words));
+    const older = applied(
+      doc,
+      { op: "replace_blocks", blocks: [idsOf(doc)[1]], markdown: "Second" },
+      { op: "insert_blocks", after: idsOf(doc)[1], markdown: "Added" },
+    );
+    const second = idsOf(older.doc)[1];
+    for (const op of [
+      { op: "replace_blocks", blocks: [second], markdown: "## Second" },
+      { op: "replace_blocks", blocks: [second], markdown: "- Second" },
+      { op: "replace_blocks", blocks: [second], markdown: "Second\n\nMore" },
+      { op: "replace_blocks", blocks: [second], markdown: "Second, better" },
+      { op: "delete_blocks", blocks: [second, idsOf(older.doc)[2]] },
+      { op: "insert_blocks", after: null, markdown: `![](zeke:${second})` },
+    ]) {
+      const newer = applied(older.doc, op);
+      const first = takeBackStudioDocChanges(newer.doc, [newer.changes]);
+      expect(nodeOf(first.doc).toJSON()).toEqual(nodeOf(older.doc).toJSON());
+      const calls = renameStudioDocChanges(
+        structuredClone([older.changes]),
+        new Map(structuredClone([...first.renamed])),
+      );
+      const both = takeBackStudioDocChanges(first.doc, calls);
+      expect(both.kept).toEqual([]);
+      expect(nodeOf(both.doc).toJSON()).toEqual(nodeOf(doc).toJSON());
+    }
+    const [same] = renameStudioDocChanges([older.changes], new Map([["elsewhere", "new"]]));
+    expect(same).toBe(older.changes);
   });
 
   it("keeps the half of a sentence the agent moved, though each of its words is elsewhere too", () => {

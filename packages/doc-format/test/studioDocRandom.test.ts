@@ -6,6 +6,7 @@ import {
   readProseMirrorDocFromYDoc,
 } from "../src/index.ts";
 import {
+  renameStudioDocChanges,
   type StudioDocChanges,
   type StudioDocOp,
   type StudioDocState,
@@ -297,6 +298,21 @@ describe("Taking back what an agent did with whole sentences", { timeout: 20_000
       kept += back.kept.length;
     }
     expect(kept).toBeGreaterThan(rounds);
+  });
+
+  it("takes runs back one by one, the newest first, each on its own record", () => {
+    for (let seed = 0; seed < rounds * 5; seed += 1) {
+      const { texts, now, calls } = story(seed);
+      let doc = now;
+      let records: ReadonlyArray<StudioDocChanges> = calls;
+      while (records.length > 0) {
+        const back = takeBackStudioDocChanges(doc, records.slice(-1));
+        expect({ seed, kept: back.kept }).toEqual({ seed, kept: [] });
+        doc = back.doc;
+        records = renameStudioDocChanges(records.slice(0, -1), back.renamed);
+      }
+      expect({ seed, texts: blockTextsOf(doc) }).toEqual({ seed, texts });
+    }
   });
 
   it("puts every block back in its order around what the person added", () => {
