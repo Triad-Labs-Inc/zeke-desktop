@@ -10,7 +10,6 @@ import {
   SettingsIcon,
   ShapesIcon,
   UserPlusIcon,
-  UsersRoundIcon,
 } from "lucide-react";
 import { type ComponentType, useContext, useState } from "react";
 import { CreateChannelContext } from "../lib/createChannel.ts";
@@ -39,8 +38,8 @@ import { CreateWorkspaceDialog } from "./workspaces.tsx";
 /**
  * The 60-pixel place rail on the far left, under the title bar: the
  * workspace on screen with its menu on top, then the places of that
- * workspace (Home, DMs, Inbox, Later, Spaces, and Invite, or Members for who
- * may not invite), and at the foot the "+" that creates a channel, browses the
+ * workspace (Home, DMs, Inbox, Later, Spaces, and Invite for who may
+ * invite), and at the foot the "+" that creates a channel, browses the
  * channels, or creates or joins a workspace, Settings, and the account menu.
  * Inbox carries a clay count of its unread
  * items, and Later of its due reminders (never of plain saved messages),
@@ -181,14 +180,7 @@ export function Rail({
                   active={pages.page === "invite"}
                   onClick={() => pages.go("invite")}
                 />
-              ) : (
-                <RailPlace
-                  icon={UsersRoundIcon}
-                  label="Members"
-                  active={pages.page === "members"}
-                  onClick={() => pages.go("members")}
-                />
-              )}
+              ) : null}
             </ul>
           </nav>
         )}

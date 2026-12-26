@@ -16,6 +16,7 @@ import {
   emptyView,
   emptyWorkspaces,
   installDialogShims,
+  openMembers,
   stubZeke,
   openWorkspaceSwitcher,
 } from "./fakeZeke.tsx";
@@ -497,9 +498,9 @@ describe("The channel's page", () => {
     const user = userEvent.setup();
     render(<App />);
     await waitFor(() => expect(zeke.shownPageReports.at(-1)).toBe("channel"));
-    await user.click(within(sidebar()).getByRole("button", { name: "Members" }));
+    await openMembers(user);
     await waitFor(() => expect(zeke.shownPageReports.at(-1)).toBe("other"));
-    await user.click(within(sidebar()).getByRole("button", { name: "design" }));
+    await user.click(screen.getByRole("button", { name: /^Back to / }));
     await waitFor(() => expect(zeke.shownPageReports.at(-1)).toBe("channel"));
   });
 

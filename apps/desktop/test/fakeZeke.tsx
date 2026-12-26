@@ -1863,6 +1863,13 @@ export async function openWorkspaceMenu(user: UserEvent) {
   return screen.findByRole("menu", { name: "Workspace menu" });
 }
 
+/** Opens Members, in Settings, from the workspace menu, and resolves to its page. */
+export async function openMembers(user: UserEvent) {
+  const menu = await openWorkspaceMenu(user);
+  await user.click(within(menu).getByRole("menuitem", { name: "Members" }));
+  return screen.findByRole("main", { name: "Members" });
+}
+
 /** Chooses `item` ("Create a workspace", "Join with a code") from the rail's "+" menu. */
 export async function chooseFromRailPlus(user: UserEvent, item: string) {
   await user.click(await screen.findByRole("button", { name: "Create or join" }));

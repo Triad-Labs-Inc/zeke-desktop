@@ -7,7 +7,6 @@ import {
   canSetGuestAccessEnd,
   grantableRoles,
 } from "@zeke/shared/workspacePermissions";
-import { PlusIcon } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { formatDay } from "../lib/days.ts";
 import { externalCompanyOf } from "../lib/externalCompany.ts";
@@ -30,6 +29,7 @@ import {
   type MembersPageController,
   type WorkspaceMembers,
 } from "../lib/useMembers.ts";
+import { useMounted } from "../lib/useMounted.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
@@ -40,12 +40,7 @@ import {
   messageableIds,
 } from "./conversations.tsx";
 import { AccessEndButton, LeaveWorkspace, RemoveMemberButton } from "./member-actions.tsx";
-import {
-  CouldNotLoadPeople,
-  LoadingPeople,
-  PeoplePage,
-  peopleCountLine,
-} from "./people-status.tsx";
+import { CouldNotLoadPeople, LoadingPeople, peopleCountLine } from "./people-status.tsx";
 import { PersonAvatar } from "./person-avatar.tsx";
 import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
@@ -53,47 +48,34 @@ import { SearchInput } from "./ui/search-input.tsx";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select.tsx";
 import { Toggle } from "./ui/toggle.tsx";
 
-/** What the Members page and its directory are given. */
-interface MembersPageProps {
+/**
+ * Beside the title of Settings › Members: how many people and, for whoever
+ * may invite, "Invite people" (the Invite page, `invite-hub.tsx`).
+ */
+export function MembersHeading({
+  entry,
+  members,
+  pages,
+}: {
   entry: AccountWorkspace;
   members: MembersPageController;
-  channels: ChannelsController;
   pages: WorkspacePageController;
-  live: LiveViewEncoded | undefined;
-  /** The counts of unsent messages: leaving the workspace deletes its own. */
-  unsentCounts: MessagesViewEncoded["unsentCounts"] | undefined;
-  /** Whether Zeke could not read this account's unsent messages (`uncheckedAccounts`). */
-  unsentUnchecked: boolean;
-}
-
-/**
- * The Members page of the selected workspace: a header with how many people
- * and, for whoever may invite, "Invite people" (the Invite page,
- * `invite-hub.tsx`); then the directory below.
- */
-export function MembersPage({ notices, ...props }: MembersPageProps & { notices: ReactNode }) {
-  const { entry, members, pages } = props;
+}) {
   return (
-    <PeoplePage
-      title="Members"
-      meta={peopleCountLine(membersOf(members, entry)?.members.length)}
-      action={
-        canInvitePeople(entry.workspace.role) ? (
-          <Button
-            variant="outline"
-            size="sm"
-            className="ml-auto"
-            onClick={() => pages.go("invite")}
-          >
-            <PlusIcon aria-hidden="true" />
-            Invite people
-          </Button>
-        ) : undefined
-      }
-      notices={notices}
-    >
-      <MembersDirectory {...props} />
-    </PeoplePage>
+    <>
+      <p className="shrink-0 tabular-nums text-muted-foreground">
+        {peopleCountLine(membersOf(members, entry)?.members.length)}
+      </p>
+      {canInvitePeople(entry.workspace.role) ? (
+        <Button
+          variant="outline"
+          className="ml-auto self-center"
+          onClick={() => pages.go("invite")}
+        >
+          Invite people
+        </Button>
+      ) : null}
+    </>
   );
 }
 
@@ -111,7 +93,7 @@ export function MembersPage({ notices, ...props }: MembersPageProps & { notices:
  * chosen with `workspacePermissions.ts`, the person's own row being the
  * actor; the server decides, and a refusal comes back as the notice.
  */
-function MembersDirectory({
+export function MembersDirectory({
   entry,
   members,
   channels,
@@ -119,9 +101,20 @@ function MembersDirectory({
   live,
   unsentCounts,
   unsentUnchecked,
-}: MembersPageProps) {
+}: {
+  entry: AccountWorkspace;
+  members: MembersPageController;
+  channels: ChannelsController;
+  pages: WorkspacePageController;
+  live: LiveViewEncoded | undefined;
+  /** The counts of unsent messages: leaving the workspace deletes its own. */
+  unsentCounts: MessagesViewEncoded["unsentCounts"] | undefined;
+  /** Whether Zeke could not read this account's unsent messages (`uncheckedAccounts`). */
+  unsentUnchecked: boolean;
+}) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<RoleFilter>("all");
+  const listShown = useMounted();
   const shownLive = liveOf(live, entry);
   const candidates = candidatesOf(channels, entry);
   const messageable = useMemo(() => messageableIds(candidates), [candidates]);
@@ -212,6 +205,7 @@ function MembersDirectory({
                     person={member}
                     channels={channels}
                     pages={pages}
+                    listShown={listShown}
                   />
                 ) : null
               }

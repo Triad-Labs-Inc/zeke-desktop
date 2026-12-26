@@ -20,6 +20,7 @@ import {
   emptyWorkspaces,
   installDialogShims,
   openBrowseChannels,
+  openMembers,
   stubZeke,
 } from "./fakeZeke.tsx";
 
@@ -214,6 +215,29 @@ describe("The sidebar's direct messages", () => {
     ).toEqual(["#general", "#design"]);
   });
 
+  it("keeps the focus in the list when hiding the only favorite takes its section too", async () => {
+    const favorite = { ...withGrace, isFavorite: true };
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs(),
+      channels: channelsView(general, { channels: [general, design, notes, favorite] }),
+      answerChannels: {
+        hideConversation: channelsView(general, { channels: [general, design, notes] }),
+      },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const favorites = await within(await findSidebar()).findByRole("region", { name: "Favorites" });
+    await user.click(
+      within(favorites).getByRole("button", { name: "Hide conversation with Grace Hopper" }),
+    );
+    await waitFor(() =>
+      expect(within(sidebar()).queryByRole("region", { name: "Favorites" })).toBeNull(),
+    );
+    const pages = within(sidebar()).getByRole("navigation", { name: "Workspace pages" });
+    expect(document.activeElement).toBe(within(pages).getByRole("button", { name: "Channels" }));
+  });
+
   it("shows a conversation when it is picked", async () => {
     const zeke = stubZeke({
       view: oneAccount,
@@ -274,7 +298,7 @@ describe("New message", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    await user.click(await within(await findSidebar()).findByRole("button", { name: "Members" }));
+    await openBrowseChannels(user);
     const dialog = await openNewMessage(user);
     expect(zeke.channelCalls.at(-1)).toEqual({
       name: "loadConversationCandidates",
@@ -300,7 +324,7 @@ describe("New message", () => {
       arguments: [adaAccount.id, engineId, [alan.userId, grace.userId]],
     });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    // The conversation is on screen, even from the members page.
+    // The conversation is on screen, even from Browse channels.
     expect(
       screen.getByRole("heading", { level: 1, name: "Grace Hopper, Alan Turing" }),
     ).toBeTruthy();
@@ -420,7 +444,7 @@ describe("Message beside a person", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    await user.click(await within(await findSidebar()).findByRole("button", { name: "Members" }));
+    await openMembers(user);
     const message = await screen.findByRole("button", { name: "Message Grace Hopper" });
     expect(zeke.channelCalls[0]).toEqual({
       name: "loadConversationCandidates",
@@ -434,7 +458,158 @@ describe("Message beside a person", () => {
       name: "startConversation",
       arguments: [adaAccount.id, engineId, [grace.userId]],
     });
+    // Settings goes, and the chat is on screen.
     expect(await screen.findByRole("heading", { level: 1, name: "Grace Hopper" })).toBeTruthy();
+    expect(screen.queryByRole("navigation", { name: "Settings sections" })).toBeNull();
+  });
+
+  it("on the Members page over DMs, Message lands in the chat there", async () => {
+    const candidates = loadedCandidates([grace]);
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs(),
+      channels: channelsView(general, { candidates }),
+      members: membersView,
+      answerChannels: { startConversation: channelsView(withGrace, { candidates }) },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const places = await screen.findByRole("navigation", { name: "Places" });
+    const dms = within(places).getByRole("button", { name: "DMs" });
+    await user.click(dms);
+    const page = await openMembers(user);
+    await user.click(await within(page).findByRole("button", { name: "Message Grace Hopper" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Grace Hopper" })).toBeTruthy();
+    expect(dms.getAttribute("aria-current")).toBe("page");
+  });
+
+  it("does not leave the workspace switched to before the chat started", async () => {
+    const candidates = loadedCandidates([grace]);
+    const mill = { id: "w-mill", name: "The Mill", role: "member" } as const;
+    const both: WorkspacesViewEncoded = {
+      ...workspacesAs(),
+      accounts: workspacesAs().accounts.map((account) => ({
+        ...account,
+        workspaces: [...account.workspaces, mill],
+      })),
+    };
+    stubZeke({
+      view: oneAccount,
+      workspaces: both,
+      channels: channelsView(general, { candidates }),
+      members: membersView,
+      answerWorkspaces: {
+        selectWorkspace: {
+          ...both,
+          selected: { accountId: adaAccount.id, workspaceId: mill.id },
+        },
+      },
+    });
+    const started = Promise.withResolvers<ChannelsViewEncoded>();
+    vi.spyOn(window.zeke, "startConversation").mockReturnValue(started.promise);
+    const user = userEvent.setup();
+    render(<App />);
+    const page = await openMembers(user);
+    await user.click(await within(page).findByRole("button", { name: "Message Grace Hopper" }));
+    await user.click(screen.getByRole("button", { name: /^Switch workspace:/ }));
+    await user.click(await screen.findByRole("option", { name: /^The Mill/ }));
+    await screen.findByRole("button", { name: "Back to The Mill" });
+
+    await act(async () => started.resolve(channelsView(withGrace, { candidates })));
+    expect(screen.getByRole("main", { name: "Members" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Back to The Mill" })).toBeTruthy();
+  });
+
+  it("opens the chat although a search hides the person meanwhile", async () => {
+    const candidates = loadedCandidates([grace]);
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs(),
+      channels: channelsView(general, { candidates }),
+      members: membersView,
+    });
+    const started = Promise.withResolvers<ChannelsViewEncoded>();
+    vi.spyOn(window.zeke, "startConversation").mockReturnValue(started.promise);
+    const user = userEvent.setup();
+    render(<App />);
+    const page = await openMembers(user);
+    await user.click(await within(page).findByRole("button", { name: "Message Grace Hopper" }));
+    await user.type(within(page).getByRole("searchbox"), "nobody");
+    expect(within(page).queryByRole("button", { name: "Message Grace Hopper" })).toBeNull();
+
+    await act(async () => started.resolve(channelsView(withGrace, { candidates })));
+    expect(
+      await within(screen.getByRole("main")).findByRole("heading", { name: "Grace Hopper" }),
+    ).toBeTruthy();
+  });
+
+  it("leaves a dialog opened before the chat started open, with what was filled in", async () => {
+    const candidates = loadedCandidates([grace]);
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("owner"),
+      channels: channelsView(general, { candidates }),
+      members: {
+        ...membersView,
+        workspace: membersView.workspace && {
+          ...membersView.workspace,
+          members: membersView.workspace.members.map((member) =>
+            member.isYou ? { ...member, role: "owner" } : member,
+          ),
+        },
+      },
+    });
+    const started = Promise.withResolvers<ChannelsViewEncoded>();
+    vi.spyOn(window.zeke, "startConversation").mockReturnValue(started.promise);
+    const user = userEvent.setup();
+    render(<App />);
+    const page = await openMembers(user);
+    await user.click(await within(page).findByRole("button", { name: "Message Grace Hopper" }));
+    await user.click(within(page).getByRole("button", { name: "Set end date for Alan Turing" }));
+    const dialog = await screen.findByRole("dialog", { name: "When access ends" });
+    await user.type(within(dialog).getByLabelText("Last day"), "2030-01-31");
+
+    await act(async () => started.resolve(channelsView(withGrace, { candidates })));
+    expect(within(dialog).getByLabelText("Last day")).toHaveProperty("value", "2030-01-31");
+    expect(screen.getByRole("dialog", { name: "When access ends" })).toBe(dialog);
+  });
+
+  it("leaves the section of Settings chosen before the chat started open", async () => {
+    const candidates = loadedCandidates([grace]);
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs(),
+      channels: channelsView(general, { candidates }),
+      members: membersView,
+    });
+    const started = Promise.withResolvers<ChannelsViewEncoded>();
+    vi.spyOn(window.zeke, "startConversation").mockReturnValue(started.promise);
+    const user = userEvent.setup();
+    render(<App />);
+    const page = await openMembers(user);
+    await user.click(await within(page).findByRole("button", { name: "Message Grace Hopper" }));
+    await user.click(screen.getByRole("button", { name: "Notifications" }));
+    await screen.findByRole("main", { name: "Notifications" });
+
+    await act(async () => started.resolve(channelsView(withGrace, { candidates })));
+    expect(screen.getByRole("main", { name: "Notifications" })).toBeTruthy();
+  });
+
+  it("stays on the Members page, which says why, when a chat could not start", async () => {
+    const candidates = loadedCandidates([grace]);
+    const problem = "Zeke could not reach the server. Check your connection, then try again.";
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs(),
+      channels: channelsView(general, { candidates }),
+      members: membersView,
+      answerChannels: { startConversation: channelsView(general, { candidates }, problem) },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const page = await openMembers(user);
+    await user.click(await within(page).findByRole("button", { name: "Message Grace Hopper" }));
+    expect((await within(page).findByRole("alert")).textContent).toBe(problem);
   });
 
   it("in a channel's people, offers it only for people who may be messaged", async () => {

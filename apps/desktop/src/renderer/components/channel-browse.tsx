@@ -106,7 +106,7 @@ export function ChannelBrowsePage({
     call: () => ReturnType<typeof window.zeke.selectChannel>,
   ) => {
     if ((await act(call)) && mounted.current) {
-      pages.show("channel", channel.id);
+      pages.showChannel(channel.id);
     }
   };
   const actions: ChannelRowActions = {

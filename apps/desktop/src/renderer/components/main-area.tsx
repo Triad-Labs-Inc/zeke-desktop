@@ -46,7 +46,6 @@ import { SpaceMembersDialog } from "./space-members-dialog.tsx";
 import { SpacesPage } from "./spaces-page.tsx";
 import type { DocsController } from "../lib/useDocs.ts";
 import { InvitePage } from "./invite-hub.tsx";
-import { MembersPage } from "./members.tsx";
 import { PageHeader } from "./page-header.tsx";
 import { SearchResultsPage } from "./search-results-page.tsx";
 import { OpenStudioFileContext } from "../lib/studioPrivateCopy.ts";
@@ -54,7 +53,7 @@ import { studioStore, useStudioStore } from "../lib/studioStore.ts";
 import { StudioPage } from "./studio/studio-page.tsx";
 
 /**
- * The main column: the selected workspace's Members or Invite page, its Inbox,
+ * The main column: the selected workspace's Invite page, its Inbox,
  * Browse channels (`ChannelBrowsePage`), the doc open in Docs (`DocPage`,
  * which opens it while shown and closes it once gone), or its selected channel's page,
  * as `pages.page` says: in DMs, a quiet line
@@ -171,7 +170,7 @@ export function MainArea({
     docListStandingOf(docs.workspace),
   );
   useDocOpenedReport(showsWorkspace && pages.page === "docs" ? docs.openDocId : null, openDocKind);
-  // A notification's click shows the channel's page, from Members too.
+  // A notification's click shows the channel's page, from Invite too.
   useNotificationTarget(messages, pages);
   useFocusAfterSearch(pages.page);
   const openDocActionsRef = useRef({ open: docs.open, go: pages.go });
@@ -430,31 +429,8 @@ export function MainArea({
         ) : (
           channelPage({ kind: "channel" })
         );
-      case "members":
-        return (
-          <MembersPage
-            // Afresh for each workspace: its search and role filter start over.
-            key={`${accountId} ${workspaceId}`}
-            entry={selected}
-            members={members}
-            channels={channels}
-            pages={pages}
-            live={live}
-            unsentCounts={messages.view?.unsentCounts}
-            unsentUnchecked={messages.view?.uncheckedAccounts.includes(selected.accountId) ?? false}
-            notices={notices}
-          />
-        );
       case "invite":
-        return (
-          <InvitePage
-            entry={selected}
-            members={members}
-            slack={slack}
-            pages={pages}
-            notices={notices}
-          />
-        );
+        return <InvitePage entry={selected} members={members} slack={slack} notices={notices} />;
     }
   }
   // No workspace to show: the onboarding canvas covers the window, unless

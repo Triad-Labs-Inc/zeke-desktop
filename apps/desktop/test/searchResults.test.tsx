@@ -18,6 +18,7 @@ import {
   emptyView,
   emptyWorkspaces,
   installDialogShims,
+  openMembers,
   stubZeke,
 } from "./fakeZeke.tsx";
 import type { FakeSearchOptions } from "./fakeSearch.ts";
@@ -973,6 +974,22 @@ describe("Leaving the results", () => {
     expect(screen.queryByRole("main", { name: "Search results" })).toBeNull();
   });
 
+  it("stay as they are under Settings, which Back only closes", async () => {
+    renderEngine({
+      searchAnswer: (options) =>
+        loaded(options, [messageHit("m-1", "Mockups for the deploy", place(design))]),
+    });
+    const user = userEvent.setup();
+    const results = await openResults(user, "deploy");
+    await openMembers(user);
+    const back = screen.getByRole("button", { name: "Go back" });
+    await user.click(back);
+    expect(screen.queryByRole("main", { name: "Members" })).toBeNull();
+    expect(screen.getByRole("main", { name: "Search results" })).toBe(results);
+    await user.click(back);
+    await screen.findByRole("heading", { level: 1, name: "general" });
+  });
+
   it("closes with Escape from anywhere on the page, the focus landing on the channel", async () => {
     const zeke = renderEngine();
     const user = userEvent.setup();
@@ -1001,10 +1018,14 @@ describe("Leaving the results", () => {
     // The Jump itself stops nothing of its own.
     expect(zeke.stopOpeningSearch.calls).toBe(1);
 
-    // Its page back is still out in the main process: Members stops it.
+    // Its page back is still out in the main process: Invite stops it.
     const sidebar = screen.getByRole("complementary", { name: "Workspace" });
-    await user.click(within(sidebar).getByRole("button", { name: "Members" }));
-    expect(await screen.findByRole("heading", { level: 1, name: "Members" })).toBeTruthy();
+    await user.click(
+      within(screen.getByRole("navigation", { name: "Places" })).getByRole("button", {
+        name: "Invite",
+      }),
+    );
+    expect(await screen.findByRole("heading", { level: 1, name: "Invite people" })).toBeTruthy();
     expect(zeke.stopOpeningSearch.calls).toBe(2);
     // Once stopped, a further move asks nothing more.
     await user.click(within(sidebar).getByRole("button", { name: /^general/ }));

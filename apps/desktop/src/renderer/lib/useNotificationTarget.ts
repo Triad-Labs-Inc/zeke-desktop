@@ -5,7 +5,7 @@ import type { WorkspacePageController } from "./useWorkspacePage.ts";
 /**
  * Acts on a notification's click (`channel.reveal` in the messages view)
  * once per target: shows the channel's page, as the sidebar does when a
- * channel is picked, so a click while Members is shown lands on the
+ * channel is picked, so a click while the Inbox is shown lands on the
  * message. A channel that is not a conversation shows in Home, even from
  * DMs, and showing it closes Settings, which would hide it (`useWorkspacePage`).
  * A target that names no message (a plain reply, whose thread
@@ -23,7 +23,7 @@ export function useNotificationTarget(
   const doneFor = useRef<number | undefined>(undefined);
   const { act } = messages;
   const showChannel = useEffectEvent((targetChannelId: string | undefined) =>
-    pages.show("channel", targetChannelId),
+    pages.showChannel(targetChannelId),
   );
   const id = reveal?.id;
   const namesMessage = reveal !== undefined && reveal.messageId !== null;

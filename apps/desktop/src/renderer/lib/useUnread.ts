@@ -168,7 +168,7 @@ export function newLineIn(
  * Tells the main process what the window shows (`ShownPage`): the
  * selected channel's page, only its open thread (the Threads view, whose
  * replies are marked seen, never the channel's own messages), or another
- * page such as Members. A channel is marked read only while its page is
+ * page such as Browse channels. A channel is marked read only while its page is
  * what the window shows. Told again on every change, and `other` when the
  * component goes.
  */

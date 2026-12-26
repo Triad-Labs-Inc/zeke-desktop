@@ -262,6 +262,7 @@ export function AppShell() {
             unread={unread}
             pages={pages}
             docs={docs}
+            closeSettings={settingsOpen ? settings.close : null}
             onSearchWorkspace={pages.openSearch}
           />
           {/* Around the sidebar and the page: a doc is dragged from either to the other. */}
@@ -409,6 +410,9 @@ export function AppShell() {
                   channels={channels}
                   customEmoji={customEmoji}
                   docs={docs}
+                  pages={pages}
+                  live={live}
+                  notices={outlivedNotices}
                 />
               ) : null}
             </div>

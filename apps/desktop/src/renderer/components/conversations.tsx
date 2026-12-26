@@ -3,13 +3,14 @@ import { conversationCompanyOf, conversationTitleOf } from "@zeke/shared/convers
 import { unreadCountLabel, unreadCountWords } from "@zeke/shared/unreadCounts";
 import { canHideConversation, conversationPeopleLimit } from "@zeke/shared/workspacePermissions";
 import { SquarePenIcon, UserPlusIcon, UsersRoundIcon, XIcon } from "lucide-react";
-import { type ReactNode, useId, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useId, useRef, useState } from "react";
 import {
   type ConversationEntry,
   conversationParticipants,
   isSyncedSlackDm,
   namesInWords,
 } from "../lib/conversations.ts";
+import { modalDialogIsOpen } from "../lib/modalDialog.ts";
 import {
   candidatesOf,
   type ChannelsController,
@@ -588,7 +589,7 @@ export function NewMessageButton({
     setPending(false);
     if (started) {
       setOpen(false);
-      pages.show("channel");
+      pages.showChannel();
     }
   };
 
@@ -930,16 +931,20 @@ export function HideConversationRowButton({
 
 /**
  * Where the focus goes when the × hides its row, which goes with it: the
- * next row, else the one before, else the first button of the list (the
- * sidebar's Members), so the keyboard stays in the list rather than on the
- * page's body.
+ * next row, else the one before, else another section's first button, since
+ * its own section may go too, else the sidebar: never the page's body.
  */
 function rowAfterHiding(button: HTMLElement): HTMLElement | null {
   const row = button.closest("li");
   const neighbor = row?.nextElementSibling ?? row?.previousElementSibling;
+  const section = row?.closest("section");
+  const elsewhere = [...(row?.closest("nav")?.querySelectorAll<HTMLElement>("button") ?? [])].find(
+    (each) => section?.contains(each) !== true,
+  );
   return (
     neighbor?.querySelector<HTMLElement>("button") ??
-    row?.closest("nav")?.querySelector<HTMLElement>("button") ??
+    elsewhere ??
+    row?.closest<HTMLElement>("aside") ??
     null
   );
 }
@@ -954,11 +959,14 @@ export function MessagePersonButton({
   person,
   channels,
   pages,
+  listShown,
 }: {
   entry: AccountWorkspace;
   person: { readonly userId: string; readonly name: string };
   channels: ChannelsController;
   pages: WorkspacePageController;
+  /** Whether the list of people is still on screen; a search may hide the button alone. */
+  listShown: RefObject<boolean>;
 }) {
   return (
     <Button
@@ -969,8 +977,9 @@ export function MessagePersonButton({
         const opened = await channels.act(() =>
           window.zeke.startConversation(entry.accountId, entry.workspace.id, [person.userId]),
         );
-        if (opened) {
-          pages.show("channel");
+        // Whoever left the list meanwhile, or opened a dialog over it, stays where they went.
+        if (opened && listShown.current && !modalDialogIsOpen()) {
+          pages.showChannel();
         }
       }}
     >
