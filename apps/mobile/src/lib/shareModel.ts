@@ -222,6 +222,14 @@ export interface ShareDestinationSection {
   readonly rows: ReadonlyArray<SidebarRow>;
 }
 
+/** Spoken label for a destination; the lock of a private channel is only drawn. */
+export const shareDestinationLabel = ({
+  kind,
+  title,
+  isPrivate,
+}: Pick<SidebarRow, "kind" | "title" | "isPrivate">) =>
+  kind === "channel" ? `Share to #${title}${isPrivate ? ", private" : ""}` : `Share to ${title}`;
+
 const maxRecentDestinations = 6;
 
 const byTitle = (a: SidebarRow, b: SidebarRow) =>

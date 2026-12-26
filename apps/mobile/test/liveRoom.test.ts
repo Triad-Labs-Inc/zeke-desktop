@@ -2,7 +2,7 @@ import { openWithinMillis, pongWithinMillis } from "@zeke/shared/reconnectTiming
 import { describe, expect, it } from "vitest";
 import type { ApiResult } from "../src/lib/apiClient.ts";
 import type { LiveNotice } from "../src/lib/liveNotices.ts";
-import { createLiveRoom } from "../src/lib/liveRoom.ts";
+import { createLiveRoom, othersOffline } from "../src/lib/liveRoom.ts";
 import { webSocketFactoryOf } from "../src/platform/mobileWebSocket.ts";
 import { acmeWorkspace, fakeAppActivity, fakeClock, fakeSockets } from "./fakes.ts";
 import { generalChannel } from "./shellSamples.ts";
@@ -165,6 +165,26 @@ describe("live room", () => {
       { _tag: "ChannelsChanged" },
       { _tag: "ChannelMessage", channelId, sequence: 3 },
     ]);
+  });
+
+  it("knows who is offline only once the room said who is connected, and never for a guest", async () => {
+    const { socket, clock, room } = setup();
+    const hello = { _tag: "Hello", protocolVersion: 1, people: [] };
+    socket().open();
+    expect(othersOffline(room.getSnapshot(), "member")).toBe(false);
+    socket().receive(hello);
+    expect(othersOffline(room.getSnapshot(), "member")).toBe(true);
+    expect(othersOffline(room.getSnapshot(), "owner")).toBe(true);
+    expect(othersOffline(room.getSnapshot(), "guest")).toBe(false);
+    expect(othersOffline(room.getSnapshot(), null)).toBe(false);
+    // Nobody was named, and the connection drops: nothing is known again until the next hello.
+    socket().drop(1006);
+    expect(othersOffline(room.getSnapshot(), "member")).toBe(false);
+    await clock.advance(1000);
+    socket().open();
+    expect(othersOffline(room.getSnapshot(), "member")).toBe(false);
+    socket().receive(hello);
+    expect(othersOffline(room.getSnapshot(), "member")).toBe(true);
   });
 
   it("stops and reloads the workspaces when access ended (4001)", async () => {

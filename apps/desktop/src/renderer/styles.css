@@ -207,6 +207,8 @@
   --pill-connected-foreground: #1f6a3f;
   --pill-external: #37352f13;
   --pill-external-foreground: #1c5ab5;
+  --pill-external-quiet: #37352f0a;
+  --pill-external-quiet-foreground: #2f5b9a;
   --pill-danger: #b4412f1a;
   --pill-danger-foreground: #9a3424;
   /*
@@ -412,6 +414,8 @@
   --pill-connected-foreground: #86e0aa;
   --pill-external: #ffffff13;
   --pill-external-foreground: #7cb4f5;
+  --pill-external-quiet: #7f9fd61a;
+  --pill-external-quiet-foreground: #8ba8da;
   --pill-danger: #f0705c29;
   --pill-danger-foreground: #f6a598;
   --working: #88c39c;
@@ -501,6 +505,8 @@
   --color-pill-connected-foreground: var(--pill-connected-foreground);
   --color-pill-external: var(--pill-external);
   --color-pill-external-foreground: var(--pill-external-foreground);
+  --color-pill-external-quiet: var(--pill-external-quiet);
+  --color-pill-external-quiet-foreground: var(--pill-external-quiet-foreground);
   --color-pill-danger: var(--pill-danger);
   --color-pill-danger-foreground: var(--pill-danger-foreground);
   --color-link: var(--link);
@@ -523,6 +529,9 @@
    * `cn` takes it for a colour. No other size goes in a class
    * (test/typeScale.test.ts).
    */
+  /* The three letters of EXT on a sidebar's row, which also says it in words. */
+  --text-3xs: 10px;
+  --text-3xs--line-height: 14px;
   /* A count in a badge or a pin, and a place's name in the rail. Nothing else is under 12. */
   --text-2xs: 11px;
   --text-2xs--line-height: 14px;

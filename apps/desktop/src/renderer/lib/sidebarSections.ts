@@ -55,7 +55,7 @@ export const readRow: RowUnread = { unreadCount: 0, mentionCount: 0, muted: fals
 
 /**
  * Whether the row reads as unread: a muted one only for a mention of the
- * person, as `ChannelLabel` and `ConversationLabel` draw it.
+ * person, as `ChannelRow` and `ConversationLabel` draw it.
  */
 export function isUnreadRow(unread: RowUnread): boolean {
   return unread.muted ? unread.mentionCount > 0 : unread.unreadCount > 0 || unread.mentionCount > 0;

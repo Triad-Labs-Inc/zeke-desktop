@@ -10,6 +10,7 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+import { othersOffline } from "../../src/lib/liveRoom.ts";
 import {
   defaultViewOptions,
   homeSections,
@@ -71,6 +72,7 @@ export default function Home() {
   const mayCreate = current !== undefined && canCreateChannels(current.role);
   // Guests cannot open Browse channels, so their archived channels stay listed on Home.
   const includeArchived = current !== undefined && !mayBrowse;
+  const missingAreOffline = othersOffline(workspace.live, current?.role ?? null);
   const sections = useMemo(
     () =>
       homeSections(
@@ -81,6 +83,7 @@ export default function Home() {
           hiddenConversations: workspace.hiddenConversations,
           readState: workspace.readState,
           presence: workspace.live.presence,
+          othersOffline: missingAreOffline,
           notify: workspace.notify,
         },
         view,
@@ -93,6 +96,7 @@ export default function Home() {
       workspace.hiddenConversations,
       workspace.readState,
       workspace.live.presence,
+      missingAreOffline,
       workspace.notify,
       view,
       includeArchived,

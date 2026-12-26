@@ -12,7 +12,11 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { checkPickedFiles, extensionBadge, fileSizeLabel } from "../src/lib/fileModel.ts";
-import { isShareDismissAction, shareDestinationSections } from "../src/lib/shareModel.ts";
+import {
+  isShareDismissAction,
+  shareDestinationLabel,
+  shareDestinationSections,
+} from "../src/lib/shareModel.ts";
 import type { SidebarRow } from "../src/lib/sidebarModel.ts";
 import { WorkspaceSwitcherSheet } from "../src/screens/WorkspaceSwitcherSheet.tsx";
 import {
@@ -373,11 +377,7 @@ export default function ShareScreen() {
                           <Pressable
                             key={row.id}
                             accessibilityRole="button"
-                            accessibilityLabel={
-                              row.kind === "channel"
-                                ? `Share to #${row.title}`
-                                : `Share to ${row.title}`
-                            }
+                            accessibilityLabel={shareDestinationLabel(row)}
                             accessibilityState={{ disabled: incoming.preparing }}
                             disabled={incoming.preparing}
                             onPress={() => pickDestination(row)}

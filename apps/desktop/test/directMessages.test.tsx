@@ -195,7 +195,8 @@ describe("The sidebar's direct messages", () => {
         .getAllByRole("button")
         .map((button) => button.getAttribute("aria-label") ?? button.textContent),
     ).toEqual([
-      "AAda Lovelace (you)",
+      // "Ada You" to the eye; the whole name to screen readers.
+      "AAdaYouAda Lovelace (you)",
       "GAGrace Hopper, Alan Turing, 3 people",
       "Hide conversation with Grace Hopper, Alan Turing",
       "GGrace Hopper, online",
@@ -207,6 +208,7 @@ describe("The sidebar's direct messages", () => {
     expect(
       within(list).getByRole("button", { name: "Grace Hopper, Alan Turing, 3 people" }),
     ).toBeTruthy();
+    expect(within(list).getByRole("button", { name: "Ada Lovelace (you)" })).toBeTruthy();
     const channels = within(sidebar()).getByRole("list", { name: "Channels" });
     expect(
       within(channels)

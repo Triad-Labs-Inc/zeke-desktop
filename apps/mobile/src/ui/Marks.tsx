@@ -1,12 +1,11 @@
 import { unreadCountLabel, unreadCountWords } from "@zeke/shared/unreadCounts";
 import { StyleSheet, View } from "react-native";
-import type { LivePresence } from "../lib/liveNotices.ts";
 import { useTheme } from "../theme/ThemeProvider.tsx";
 import { AppText } from "./AppText.tsx";
 
 /**
  * The small marks of a row and a tab: the clay unread dot, the mention
- * count, a person's presence, and the quiet pill labels (`EXT`, `Archived`).
+ * count, the dot of someone online, and the quiet pill labels (`EXT`, `Archived`).
  */
 
 /** A 2-point ring in the surface behind a mark, so a mark over an icon reads as cut out of it. */
@@ -85,21 +84,15 @@ export function UnreadMarks({
   return unread ? <UnreadDot ringColor={ringColor} /> : null;
 }
 
-export function PresenceDot({ presence }: { readonly presence: LivePresence }) {
+/** The green dot of someone online. Away and offline have none: a dot means someone is there. */
+export function OnlineDot() {
   const { colors } = useTheme();
-  const fill =
-    presence === "online" ? colors.online : presence === "away" ? colors.toggleOff : "transparent";
   return (
     <View
-      accessibilityLabel={
-        presence === "online" ? "Online" : presence === "away" ? "Away" : "Offline"
-      }
+      accessibilityLabel="Online"
       style={[
         styles.presence,
-        {
-          backgroundColor: fill,
-          borderColor: presence === "offline" ? colors.secondary : colors.surfacePaper,
-        },
+        { backgroundColor: colors.online, borderColor: colors.surfacePaper },
       ]}
     />
   );

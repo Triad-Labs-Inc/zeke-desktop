@@ -1,9 +1,10 @@
 import { useMemo, useState } from "react";
 import { FlatList, RefreshControl, StyleSheet, View } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+import { othersOffline } from "../../src/lib/liveRoom.ts";
 import { dmRows, relativeTimeLabel } from "../../src/lib/sidebarModel.ts";
 import { useRowActions } from "../../src/screens/useRowActions.ts";
-import { useWorkspace } from "../../src/state/AppSessionProvider.tsx";
+import { useWorkspace, useWorkspaceRole } from "../../src/state/AppSessionProvider.tsx";
 import { useTheme } from "../../src/theme/ThemeProvider.tsx";
 import { iconStroke } from "../../src/theme/tokens.ts";
 import { AppText } from "../../src/ui/AppText.tsx";
@@ -26,6 +27,8 @@ export default function DirectMessages() {
   const rows = useRowActions();
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const role = useWorkspaceRole();
+  const missingAreOffline = othersOffline(workspace.live, role);
   const conversations = useMemo(
     () =>
       dmRows(
@@ -33,6 +36,7 @@ export default function DirectMessages() {
           viewerId: workspace.accountId ?? "",
           readState: workspace.readState,
           presence: workspace.live.presence,
+          othersOffline: missingAreOffline,
           notify: workspace.notify,
         },
         [...workspace.conversations, ...workspace.hiddenConversations],
@@ -43,6 +47,7 @@ export default function DirectMessages() {
       workspace.hiddenConversations,
       workspace.readState,
       workspace.live.presence,
+      missingAreOffline,
       workspace.notify,
     ],
   );

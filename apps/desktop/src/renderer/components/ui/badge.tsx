@@ -26,6 +26,9 @@ const badgeVariants = cva("inline-flex shrink-0 items-center whitespace-nowrap",
       // company" in words to screen readers; the three letters are for the eye.
       external:
         "h-4 rounded-[4px] bg-pill-external px-[5px] text-2xs leading-none font-semibold tracking-[0.04em] text-pill-external-foreground",
+      // The same in Home's sidebar, smaller and softer: there only what is new stands out.
+      "external-quiet":
+        "h-3.5 rounded-[3px] bg-pill-external-quiet px-1 text-3xs leading-none font-semibold tracking-[0.04em] text-pill-external-quiet-foreground",
       // A small tag beside a name, such as "Slack app" in Settings › Slack
       // › People: a round pill 20 pixels high.
       tag: "h-5 rounded-full bg-muted px-[7px] text-xs font-medium text-muted-foreground",
