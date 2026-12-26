@@ -40,6 +40,8 @@ export interface SidebarInput {
   readonly hiddenConversations?: ReadonlyArray<Conversation>;
   readonly readState: ReadonlyMap<string, ReadState>;
   readonly presence: ReadonlyMap<string, LivePresence>;
+  /** Whether anyone missing from `presence` is offline (`liveRoom.ts`), rather than not known. */
+  readonly othersOffline?: boolean;
   /** The person's own notification settings; a channel left out is `usual`. */
   readonly notify?: ReadonlyMap<string, ChannelNotify>;
 }
@@ -206,9 +208,22 @@ export const channelRow = (channel: Channel, input: SidebarInput): SidebarRow =>
   };
 };
 
+/**
+ * What is sure of someone's presence, or `null`. "Offline" is said of
+ * everyone who is or of nobody: whether a guest heard of someone going
+ * offline would depend on when they connected.
+ */
+const presenceIn = (
+  input: Pick<SidebarInput, "presence" | "othersOffline">,
+  userId: string,
+): LivePresence | null => {
+  const known = input.presence.get(userId) ?? "offline";
+  return known === "offline" && input.othersOffline !== true ? null : known;
+};
+
 export const conversationRow = (
   conversation: Conversation,
-  input: Pick<SidebarInput, "viewerId" | "readState" | "presence" | "notify">,
+  input: Pick<SidebarInput, "viewerId" | "readState" | "presence" | "othersOffline" | "notify">,
 ): SidebarRow => {
   const state = input.readState.get(conversation.id) ?? emptyReadState;
   const kind = conversationKind(conversation, input.viewerId);
@@ -236,8 +251,7 @@ export const conversationRow = (
         ? [{ id: self.userId, name: self.name }]
         : people.slice(0, 2),
     ...(kind === "group" ? { groupMemberCount: people.length } : {}),
-    presence:
-      kind !== "group" && facing !== undefined ? (input.presence.get(facing.userId) ?? null) : null,
+    presence: kind !== "group" && facing !== undefined ? presenceIn(input, facing.userId) : null,
     preview: previewLine(conversation.lastEntryPreview, kind),
     activityAt: latest(timeOf(conversation.lastEntryAt), state.activityAt),
   };
@@ -385,7 +399,7 @@ export const homeSections = (
  * included, newest first.
  */
 export const dmRows = (
-  input: Pick<SidebarInput, "viewerId" | "readState" | "presence" | "notify">,
+  input: Pick<SidebarInput, "viewerId" | "readState" | "presence" | "othersOffline" | "notify">,
   conversations: ReadonlyArray<Conversation>,
 ): ReadonlyArray<SidebarRow> =>
   uniqueById(conversations.map((conversation) => conversationRow(conversation, input))).sort(
@@ -502,10 +516,14 @@ export const rowNameOf = (
 
 /**
  * Spoken label for a sidebar row. It says what the row leaves undrawn too:
- * the whole name, away and offline (only online has a dot), and Slack.
+ * the whole name, away and offline (only online has a dot), and Slack; and
+ * that a channel is private, since its lock is only drawn.
  */
 export const rowAccessibilityLabel = (row: SidebarRow): string => {
   const parts: Array<string> = [row.kind === "channel" ? `${row.title} channel` : row.title];
+  if (row.kind === "channel" && row.isPrivate) {
+    parts.push("private");
+  }
   if (row.presence !== null) {
     parts.push(row.presence);
   }

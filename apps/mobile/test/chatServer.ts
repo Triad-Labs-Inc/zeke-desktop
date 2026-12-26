@@ -617,7 +617,7 @@ export const workspaceSnapshot = (change: Partial<WorkspaceSnapshot> = {}): Work
   readState: new Map(),
   notify: new Map(),
   members: [],
-  live: { status: "connected", presence: new Map(), typing: new Map() },
+  live: { status: "connected", presence: new Map(), presenceKnown: false, typing: new Map() },
   problem: null,
   ...change,
 });

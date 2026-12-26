@@ -248,12 +248,14 @@ describe("sidebar model", () => {
 
   it("says what a row no longer draws: Slack, away, offline, and that the notes are one's own", () => {
     const spoken = (body: unknown, presence: ReadonlyArray<readonly [string, LivePresence]> = []) =>
-      dmRows(input([], presence), [conversation(body)]).map(rowAccessibilityLabel);
+      dmRows({ ...input([], presence), othersOffline: true }, [conversation(body)]).map(
+        rowAccessibilityLabel,
+      );
     expect(spoken(bramDm, [[bram.id, "online"]])).toEqual(["Bram, online"]);
     expect(spoken(bramDm, [[bram.id, "away"]])).toEqual(["Bram, away"]);
     expect(spoken(bramDm, [[bram.id, "offline"]])).toEqual(["Bram, offline"]);
-    // Nothing known, as with no connection: nothing claimed.
-    expect(spoken(bramDm)).toEqual(["Bram"]);
+    // The room names only who is connected: whoever it leaves out is offline too.
+    expect(spoken(bramDm)).toEqual(["Bram, offline"]);
     expect(spoken(slackDm)).toEqual(["Lin, Synced with Slack, external"]);
     expect(spoken(notesConversation, [[ada.id, "online"]])).toEqual(["Ada (you), online"]);
     // A group has nobody's presence.
@@ -262,6 +264,29 @@ describe("sidebar model", () => {
     expect(channels.map(rowAccessibilityLabel)).toContain(
       "partners channel, Synced with Slack, external",
     );
+  });
+
+  it("says offline of nobody where it cannot be known, heard of or not", () => {
+    // No connection, or a guest's, who hears only of some people.
+    for (const [presence, spoken] of [
+      [[], "Bram"],
+      [[[bram.id, "offline"]], "Bram"],
+      [[[bram.id, "away"]], "Bram, away"],
+    ] as const) {
+      const rows = dmRows(input([], presence), [conversation(bramDm)]);
+      expect(rows.map(rowAccessibilityLabel)).toEqual([spoken]);
+    }
+  });
+
+  it("says a channel is private, and nothing of a conversation, which always is", () => {
+    const rows = homeSections(
+      input([[designChannel.id, state({ unreadCount: 1 })]]),
+      defaultViewOptions,
+    ).flatMap(({ rows: sectionRows }) => sectionRows);
+    const labels = rows.map(rowAccessibilityLabel);
+    expect(labels).toContain("design channel, private, unread");
+    expect(labels).toContain("general channel");
+    expect(labels.filter((label) => label.includes("private"))).toHaveLength(1);
   });
 
   it("counts every other person of a bigger group, Slack people included, for its avatar", () => {

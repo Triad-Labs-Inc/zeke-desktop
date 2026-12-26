@@ -10,6 +10,7 @@ import {
   mergeSharedDraft,
   normalizeLocalFileUri,
   replaceExtension,
+  shareDestinationLabel,
   shareDestinationSections,
   shareNavigationAction,
 } from "../src/lib/shareModel.ts";
@@ -212,6 +213,16 @@ describe("shareModel", () => {
     expect(search).toHaveLength(1);
     expect(search[0]?.key).toBe("channels");
     expect(search[0]?.rows.map((row) => row.id)).toEqual(["c-des"]);
+  });
+
+  it("says a private channel is one, whose lock is only drawn", () => {
+    for (const [kind, title, isPrivate, label] of [
+      ["channel", "design", true, "Share to #design, private"],
+      ["channel", "general", false, "Share to #general"],
+      ["dm", "Ada", true, "Share to Ada"],
+    ] as const) {
+      expect(shareDestinationLabel({ kind, title, isPrivate })).toBe(label);
+    }
   });
 
   it("opens /share only once inside a workspace and never re-opens while already on /share", () => {
