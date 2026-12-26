@@ -182,6 +182,24 @@ const wordWith = (count: number) =>
 const missing = (count: number) =>
   `Some things in the Word file could not be brought in: ${count} ${count === 1 ? "picture" : "pictures"}.`;
 
+/** Loses the answer to each create, whose number `onLost` gets with what makes the doc after all. */
+const losingCreates = (
+  setup: Setup,
+  onLost: (count: number, makeIt: () => Promise<Response>) => Promise<unknown>,
+) => {
+  let count = 0;
+  const creates = () => count;
+  between(setup, async (method, route, answer) => {
+    if (route !== workspaceDocsPath(setup.engine) || method !== "POST") return answer();
+    count += 1;
+    if ((await onLost(count, answer)) === "answered") return answer();
+    throw new TypeError("The connection was lost.");
+  });
+  return creates;
+};
+const inRoom = (setup: Setup, docId: string | null) =>
+  typesIn(Y.encodeStateAsUpdate(setup.docRoom.ydocOf(docId ?? "")));
+
 describe("Files added to Spaces", () => {
   it.live("makes each a document in the order dropped, and sends nothing of the file itself", () =>
     Effect.gen(function* () {
@@ -458,24 +476,6 @@ describe("Files added to Spaces", () => {
     }),
   );
 
-  /** Loses the answer to each create, whose number `onLost` gets with what makes the doc after all. */
-  const losingCreates = (
-    setup: Setup,
-    onLost: (count: number, makeIt: () => Promise<Response>) => Promise<unknown>,
-  ) => {
-    let count = 0;
-    const creates = () => count;
-    between(setup, async (method, route, answer) => {
-      if (route !== workspaceDocsPath(setup.engine) || method !== "POST") return answer();
-      count += 1;
-      if ((await onLost(count, answer)) === "answered") return answer();
-      throw new TypeError("The connection was lost.");
-    });
-    return creates;
-  };
-  const inRoom = (setup: Setup, docId: string | null) =>
-    typesIn(Y.encodeStateAsUpdate(setup.docRoom.ydocOf(docId ?? "")));
-
   it.live("takes no other document for the file's, whatever its title", () =>
     Effect.gen(function* () {
       const setup = orderedWorld();
@@ -532,11 +532,10 @@ describe("Files added to Spaces", () => {
   it.live("shows the pictures in the document of an earlier try, made late", () =>
     Effect.gen(function* () {
       const setup = orderedWorld();
-      let makeFirst: () => Promise<unknown> = () => Promise.resolve();
+      const late: Array<() => Promise<Response>> = [];
       losingCreates(setup, (count, makeIt) => {
-        if (count > 1) return makeFirst();
-        makeFirst = makeIt;
-        return Promise.resolve();
+        if (count === 1) late.push(makeIt);
+        return count === 1 ? Promise.resolve() : late[0]!();
       });
       const files = filesWith({ "r.docx": yield* wordWith(2) });
       yield* withAddedFiles(setup, (added) =>

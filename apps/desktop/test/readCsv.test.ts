@@ -39,6 +39,8 @@ describe("what parts the fields of a CSV file", () => {
   });
 });
 
+const shownAs = (input: string, numberFormat: string) => ({ input, numberFormat });
+
 describe("numbers in a CSV file", () => {
   it("are read with decimal commas where the file clearly has them", () => {
     const csv = read("a;b;c\n1,5;1.234,56;x\n1.234;1,234;y\n");
@@ -104,7 +106,6 @@ describe("numbers in a CSV file", () => {
   });
 
   it("have their sign and currency, whichever way they are written", () => {
-    const shownAs = (input: string, numberFormat: string) => ({ input, numberFormat });
     const comma = read("a;b\n1,5;x\n");
     expect(["-5,00 €", "£3,20", "-1.234,5", "-5,5%", "£1.234"].map(comma.of)).toEqual([
       shownAs("-5.00", '"€"#,##0.00'),
