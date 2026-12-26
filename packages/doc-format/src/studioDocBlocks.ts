@@ -6,6 +6,7 @@ import {
   type DocModelBlock,
   type DocPart,
   readDocModel,
+  roughLength,
   type StudioDocPartKind,
 } from "./studioDocModel.ts";
 
@@ -15,7 +16,7 @@ export interface StudioDocState {
   readonly update: Uint8Array;
 }
 
-/** How long one page may get, in characters: about 6,000 tokens. */
+/** About how long one page gets, in characters: some 6,000 tokens. */
 export const docPageLength = 24_000;
 
 /** One top-level block of a doc, as an agent reads it. */
@@ -98,7 +99,8 @@ export const readStudioDocBlocks = (
     let length = Infinity;
     for (const [at, block] of model.blocks.entries()) {
       if (chosen !== null && !chosen.has(at)) continue;
-      const shown = chosen === null ? Math.min(block.length, docPageLength) : block.length;
+      const rough = roughLength(block.element);
+      const shown = chosen === null ? Math.min(rough, docPageLength) : rough;
       if (length + shown > docPageLength) {
         pages.push([]);
         length = 0;

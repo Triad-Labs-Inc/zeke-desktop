@@ -13,9 +13,10 @@ export class DocWriter {
   /** Of every block as it was read, or written here since. */
   readonly #elementOf: Map<ProseMirrorNode, Y.XmlElement>;
 
-  constructor(ydoc: Y.Doc, elementOf: ReadonlyMap<ProseMirrorNode, Y.XmlElement>) {
+  /** Adds to `elementOf` what it writes. */
+  constructor(ydoc: Y.Doc, elementOf: Map<ProseMirrorNode, Y.XmlElement>) {
     this.#ydoc = ydoc;
-    this.#elementOf = new Map(elementOf);
+    this.#elementOf = elementOf;
   }
 
   /** Makes `node` a new element at `at` in `parent`. */

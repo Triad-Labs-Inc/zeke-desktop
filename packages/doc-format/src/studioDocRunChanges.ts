@@ -62,7 +62,10 @@ export interface StudioDocTakenBack {
   readonly change: Uint8Array;
   /** How many changes of a block were taken back. */
   readonly restored: number;
-  /** Those that stay, because someone edited or deleted the block since. */
+  /**
+   * Those that stay: someone edited or deleted the block since, or it alone
+   * has words or a picture that came from such a block.
+   */
   readonly kept: ReadonlyArray<StudioDocBlockChange>;
   /** The title stays, because someone changed it since. */
   readonly keepsTitle: boolean;
@@ -87,6 +90,13 @@ const blockIdsIn = (node: ProseMirrorNode, into: Set<string>) => {
 };
 
 const nodeOf = (json: unknown) => agentDocSchema().nodeFromJSON(json);
+
+const wordsIn = (nodes: ReadonlyArray<ProseMirrorNode>): Set<string> =>
+  new Set(
+    nodes.flatMap(
+      (node) => node.textBetween(0, node.content.size, " ", " ").match(/[\p{L}\p{N}]+/gu) ?? [],
+    ),
+  );
 
 /** `node` with a new id for each block whose id another block has by now. */
 const withFreeIds = (node: ProseMirrorNode, taken: ReadonlySet<string>): ProseMirrorNode => {
@@ -119,7 +129,7 @@ export const takeBackStudioDocChanges = (
     const model = readDocModel(ydoc);
     const writer = new DocWriter(ydoc, model.elementOf);
 
-    const rows = model.blocks.map(({ id, node }) => ({ id, node }));
+    const rows: Array<{ readonly id: string; readonly node: ProseMirrorNode }> = [...model.blocks];
     /** The id a block has now that it was put back as a new element. */
     const renamed = new Map<string, string>();
     const idNow = (id: string): string => {
@@ -161,12 +171,40 @@ export const takeBackStudioDocChanges = (
       return row !== undefined && isSameBlock(row.node, nodeOf(change.after));
     };
 
+    /**
+     * The agent may have moved words from one block to another. Where the
+     * first stays as it is, the other must stay too if it alone still has them.
+     */
+    const keepOnlyCopies = (
+      blocks: ReadonlyArray<StudioDocBlockChange>,
+      going: Set<StudioDocBlockChange>,
+    ) => {
+      for (let isSettled = false; !isSettled;) {
+        const staying = blocks.filter((change) => "before" in change && !going.has(change));
+        if (staying.length === 0) return;
+        const wordsBefore = (changes: Iterable<StudioDocBlockChange>) =>
+          wordsIn([...changes].flatMap((each) => ("before" in each ? [nodeOf(each.before)] : [])));
+        const written = [...going].flatMap((change) => ("id" in change ? [change] : []));
+        const ids = new Set(written.map(({ id }) => idNow(id)));
+        const moved = wordsBefore(staying);
+        const elsewhere = wordsIn(rows.flatMap(({ id, node }) => (ids.has(id) ? [] : [node])));
+        for (const word of [...elsewhere, ...wordsBefore(going)]) moved.delete(word);
+        const only = written.filter(({ after }) =>
+          [...wordsIn([nodeOf(after)])].some((word) => moved.has(word)),
+        );
+        for (const change of only) going.delete(change);
+        isSettled = only.length === 0;
+      }
+    };
+
     const takeBack = ({ blocks }: StudioDocChanges) => {
       const tiesHold = blocks.every((change) => change.isTied !== true || isUntouched(change));
       const isTakenBack = (change: StudioDocBlockChange) =>
         change.isTied === true ? tiesHold : isUntouched(change);
+      const going = new Set(blocks.filter(isTakenBack));
+      keepOnlyCopies(blocks, going);
       const back = blocks.filter((change) => {
-        const isBack = isTakenBack(change);
+        const isBack = going.has(change);
         if (isBack) restored += 1;
         // What the agent added and someone deleted is gone: nothing is left to say of it.
         else if (change.kind !== "added" || rowOf(change.id) !== -1) kept.push(change);

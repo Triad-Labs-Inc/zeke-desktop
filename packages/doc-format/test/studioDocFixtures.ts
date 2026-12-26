@@ -10,6 +10,7 @@ import {
 import {
   applyStudioDocOps,
   type StudioDocBlock,
+  type StudioDocOp,
   type StudioDocOpsAnswer,
   type StudioDocSeen,
   type StudioDocState,
@@ -274,3 +275,66 @@ const randomBlock = (dice: Dice, depth: number): unknown => {
 
 export const randomBlocks = (dice: Dice, least: number, most: number) =>
   dice.list(least, most, () => randomBlock(dice, 0));
+
+const markdownSamples = [
+  "A new line.",
+  "## New heading",
+  "- first\n- second\n  - nested\n\n    more",
+  "1. one\n2. two",
+  "- [x] done\n- [ ] to do",
+  "> said\n>\n> more",
+  "```ts\nlet a = 1;\n```",
+  "| A | B |\n| --- | :-: |\n| 1 | **2** |",
+  "One\n\n---\n\nTwo with [a link](https://zeke.example)",
+];
+
+/** `markdown` with one of its words, or a line, changed. */
+const reworded = (dice: Dice, markdown: string): string => {
+  const found = [...markdown.matchAll(/\b(?!https|mailto|zeke)[a-z]{4,}\b/g)].filter(
+    // Never in an address, nor in the line that stands for a picture.
+    ({ index }) => !/(?:https?|mailto|zeke):\S*$|\($|!\[.*$/.test(markdown.slice(0, index)),
+  );
+  if (found.length === 0) return `${markdown}\n\nadded`;
+  const { 0: word, index } = dice.pick(found);
+  return `${markdown.slice(0, index)}${dice.pick(["it", "changed", "two words"])}${markdown.slice(index + word.length)}`;
+};
+
+/** Operations an agent could send on `doc`, and the ids of the blocks they change. */
+export const randomOps = (dice: Dice, doc: StudioDocState) => {
+  const blocks = allBlocks(doc);
+  const ops: Array<StudioDocOp> = [];
+  const named = new Set<string>();
+  for (let at = 0; at < blocks.length; at += 1) {
+    const block = blocks[at]!;
+    const chance = dice.next();
+    if (chance < 0.12) {
+      ops.push({ op: "insert_blocks", after: block.id, markdown: dice.pick(markdownSamples) });
+    } else if (chance < 0.22) {
+      ops.push({ op: "delete_blocks", blocks: [block.id] });
+      named.add(block.id);
+    } else if (chance < 0.5) {
+      const run = blocks.slice(at, at + 1 + dice.below(3));
+      const texts = run.map(({ id, markdown, isPart }) => {
+        if (isPart || dice.chance(0.3)) return markdown;
+        return dice.chance(0.15) ? `![](zeke:${id})` : reworded(dice, markdown);
+      });
+      if (dice.chance(0.3))
+        texts.splice(dice.below(texts.length + 1), 0, dice.pick(markdownSamples));
+      if (dice.chance(0.2)) texts.reverse();
+      if (texts.some((each) => each.trim() !== "")) {
+        ops.push({
+          op: "replace_blocks",
+          blocks: run.map(({ id }) => id),
+          markdown: texts.join("\n\n"),
+        });
+        for (const { id } of run) named.add(id);
+        at += run.length - 1;
+      }
+    } else if (chance < 0.55 && blocks.length > 1) {
+      // The one moved must not be named by another operation: only what is behind us is settled.
+      ops.push({ op: "insert_blocks", after: null, markdown: `![](zeke:${block.id})` });
+      named.add(block.id);
+    }
+  }
+  return { ops, named };
+};

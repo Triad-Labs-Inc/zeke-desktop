@@ -3,7 +3,7 @@ import { keepWholeCharacters } from "@zeke/shared/studioSlidesPlainText";
 import * as Y from "yjs";
 import { contentMark } from "./contentMark.ts";
 import { type DocStandIn, renderDocBlockMarkdown } from "./docMarkdown.ts";
-import { readProseMirrorDocFromYDoc } from "./docReading.ts";
+import { readProseMirrorNodeOf } from "./docReading.ts";
 import { buildDocSchema, docYjsFragmentName } from "./docSchema.ts";
 import {
   docBlockAddress,
@@ -11,7 +11,6 @@ import {
   maxTableColumns,
   parseAgentMarkdown,
 } from "./markdownParse.ts";
-import { itemOf } from "./yjsItems.ts";
 
 /**
  * A prose doc as a list of blocks an agent can name. A block's id is the
@@ -36,13 +35,15 @@ export interface DocPart {
   readonly line: string;
 }
 
+/**
+ * One block. Its `node` and `shown` are read once asked for: a call is about
+ * a page or a few blocks, and reading all of a large doc holds up Main.
+ */
 export interface DocModelBlock {
   readonly id: string;
-  readonly node: ProseMirrorNode;
   readonly element: Y.XmlElement;
-  /** How long it reads in full. */
-  readonly length: number;
-  /** How an agent reads it, worked out once asked for. */
+  readonly node: ProseMirrorNode;
+  /** How an agent reads it. */
   readonly shown: ShownBlock;
 }
 
@@ -56,8 +57,8 @@ export interface ShownBlock {
 
 export interface DocModel {
   readonly blocks: ReadonlyArray<DocModelBlock>;
-  /** Of every block of the doc, nested ones too. */
-  readonly elementOf: ReadonlyMap<ProseMirrorNode, Y.XmlElement>;
+  /** Of every block read so far, nested ones too. */
+  readonly elementOf: Map<ProseMirrorNode, Y.XmlElement>;
   readonly standIn: DocStandIn;
   /** The block or the part of a block with this id. */
   readonly find: (id: string) => { readonly node: ProseMirrorNode; readonly at: number } | null;
@@ -65,7 +66,8 @@ export interface DocModel {
 
 /** The id of `element`, which must be in a doc. */
 export const elementId = (element: Y.XmlElement): string => {
-  const item = itemOf(element);
+  // oxlint-disable-next-line eslint/no-underscore-dangle -- Yjs has no public way to an element's id
+  const item = element._item;
   if (item === null) throw new Error("This element is in no doc.");
   return `${item.id.client.toString(36)}.${item.id.clock.toString(36)}`;
 };
@@ -244,73 +246,100 @@ export const pairElements = (
   });
 };
 
-/** Reads `ydoc` as blocks. Throws on content the schema cannot read. */
+/** About how long `parent` reads, told without reading it: its words, link addresses and signs. */
+export const roughLength = (parent: Y.XmlElement): number => {
+  let length = 2;
+  for (const child of parent.toArray()) {
+    if (child instanceof Y.XmlElement) length += roughLength(child) + 2;
+    if (!(child instanceof Y.XmlText)) continue;
+    for (const { deleted, content } of Y.getTypeChildren(child)) {
+      if (deleted) continue;
+      if (content instanceof Y.ContentString) length += content.str.length;
+      else if (content instanceof Y.ContentFormat) {
+        // A link has an address to write out, any other mark a sign.
+        const mark: unknown = content.value;
+        const href: unknown =
+          typeof mark === "object" && mark !== null ? Reflect.get(mark, "href") : undefined;
+        length += typeof href === "string" ? href.length + 4 : 2;
+      }
+    }
+  }
+  return length;
+};
+
+/** `make`'s answer, made at the first call. */
+const once = <T>(make: () => T): (() => T) => {
+  let made: { readonly value: T } | null = null;
+  return () => (made ??= { value: make() }).value;
+};
+
+/** Reads `ydoc` as blocks. Reading one the schema does not know throws. */
 export const readDocModel = (ydoc: Y.Doc): DocModel => {
   const fragment = ydoc.getXmlFragment(docYjsFragmentName);
+  const elements = elementsOf(fragment);
+  if (elements.length !== fragment.length) throw new Error("This doc holds text outside a block.");
   const elementOf = new Map<ProseMirrorNode, Y.XmlElement>();
   const parts = new Map<ProseMirrorNode, DocPart>();
   const standIn: DocStandIn = (node) => parts.get(node)?.line ?? null;
-  const found = new Map<string, { readonly node: ProseMirrorNode; readonly at: number }>();
+  /** The nodes of the parts in each block read so far, by their ids. */
+  const partNodesOf = new Map<DocModelBlock, ReadonlyMap<string, ProseMirrorNode>>();
 
-  // A doc nobody has typed in holds no element, and reads as one empty paragraph.
-  if (fragment.length === 0) return { blocks: [], elementOf, standIn, find: () => null };
-
-  const doc = readProseMirrorDocFromYDoc(ydoc, agentDocSchema());
-  pairElements(doc, fragment, (node, element) => {
-    elementOf.set(node, element);
-    const part = readPart(node, element);
-    if (part !== null) parts.set(node, part);
-  });
-
-  const blocks = childrenOf(doc).map((node, at): DocModelBlock => {
-    const element = elementOf.get(node)!;
+  const blockOf = (element: Y.XmlElement): DocModelBlock => {
     const id = elementId(element);
-    const inside: Array<DocPart> = [];
-    const partNodes = new Map<string, ProseMirrorNode>();
-    const own = parts.get(node);
-    if (own === undefined) {
-      node.descendants((child) => {
-        const part = parts.get(child);
-        if (part !== undefined) {
-          inside.push(part);
-          partNodes.set(part.id, child);
+    const nodeOf = once(() => {
+      const node = readProseMirrorNodeOf(element, agentDocSchema());
+      const partNodes = new Map<string, ProseMirrorNode>();
+      const see = (child: ProseMirrorNode, own: Y.XmlElement) => {
+        elementOf.set(child, own);
+        const part = readPart(child, own);
+        if (part === null) return;
+        parts.set(child, part);
+        if (child !== node) partNodes.set(part.id, child);
+      };
+      see(node, element);
+      pairElements(node, element, see);
+      partNodesOf.set(block, partNodes);
+      return node;
+    });
+    const shownOf = once((): ShownBlock => {
+      const node = nodeOf();
+      const partNodes = partNodesOf.get(block)!;
+      if (!parts.has(node)) {
+        const markdown = renderDocBlockMarkdown(node, standIn);
+        if (readsBack(node, markdown, standIn, partNodes)) {
+          const inside = [...partNodes.values()].map((child) => parts.get(child)!);
+          return { parts: inside, isPart: false, markdown };
         }
-        return part === undefined && !child.isTextblock;
-      });
-    }
-    found.set(id, { node, at });
-    for (const [partId, part] of partNodes) found.set(partId, { node: part, at });
-
-    let written: string | null = null;
-    const write = () => (written ??= renderDocBlockMarkdown(node, standIn));
-    let shown: ShownBlock | null = null;
-    const show = (): ShownBlock => {
-      if (own === undefined && readsBack(node, write(), standIn, partNodes)) {
-        return { parts: inside, isPart: false, markdown: write() };
+        parts.set(node, partOf(id, "other", "", renderDocBlockMarkdown(node, asWritten)));
       }
-      const part = own ?? partOf(id, "other", "", renderDocBlockMarkdown(node, asWritten));
-      parts.set(node, part);
+      const part = parts.get(node)!;
       return { parts: [part], isPart: true, markdown: part.line };
-    };
-    return {
+    });
+    const block: DocModelBlock = {
       id,
-      node,
       element,
-      get length() {
-        const texts = own === undefined ? inside : [own];
-        return texts.reduce((sum, { text }) => sum + text.length, write().length);
+      get node() {
+        return nodeOf();
       },
       get shown() {
-        return (shown ??= show());
+        return shownOf();
       },
     };
-  });
+    return block;
+  };
+  const blocks = elements.map(blockOf);
+  const places = new Map(blocks.map(({ id }, at) => [id, at]));
+
   const find = (id: string) => {
-    const place = found.get(id);
-    if (place === undefined) return null;
-    // Of a block that is one part as a whole, the parts in it cannot be named.
-    const block = blocks[place.at]!;
-    return place.node !== block.node && block.shown.isPart ? null : place;
+    const place = places.get(id);
+    if (place !== undefined) return { node: blocks[place]!.node, at: place };
+    // The id of a part says nothing of the block it is in.
+    for (const [at, block] of blocks.entries()) {
+      // Of a block that is one part as a whole, the parts in it cannot be named.
+      const node = block.shown.isPart ? undefined : partNodesOf.get(block)?.get(id);
+      if (node !== undefined) return { node, at };
+    }
+    return null;
   };
   return { blocks, elementOf, standIn, find };
 };

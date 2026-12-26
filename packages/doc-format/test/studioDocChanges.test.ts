@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
+import { mergeDocStates } from "../src/docMerge.ts";
 import { decodeYDocFromUpdate } from "../src/index.ts";
 import {
-  mergeDocState,
   type StudioDocChanges,
   type StudioDocState,
   takeBackStudioDocChanges,
@@ -15,25 +15,13 @@ import {
   list,
   markdownOf,
   nodeOf,
-  paragraph,
   picture,
   schema,
-  text,
   textAt,
   words,
 } from "./studioDocFixtures.ts";
 
 const idsOf = (doc: StudioDocState) => allBlocks(doc).map(({ id }) => id);
-
-/** `doc` changed on two sides at once, then merged on the first and sent back to the second. */
-const mergedBoth = (doc: StudioDocState, one: StudioDocState, two: StudioDocState) => {
-  const [first, second] = [decodeYDocFromUpdate(one.update), decodeYDocFromUpdate(two.update)];
-  const rescued = mergeDocState(first, Y.encodeStateAsUpdate(second));
-  expect(mergeDocState(second, Y.encodeStateAsUpdate(first))).toBe(0);
-  const [a, b] = [first, second].map((ydoc) => ({ ...doc, update: Y.encodeStateAsUpdate(ydoc) }));
-  expect(nodeOf(a!).toJSON()).toEqual(nodeOf(b!).toJSON());
-  return { doc: a!, rescued };
-};
 
 describe("Taking back what an agent changed", () => {
   it("puts back only the blocks nobody edited since, and tells which it left", () => {
@@ -124,12 +112,29 @@ describe("Taking back what an agent changed", () => {
       textAt(fragment, 0).insert(3, " typed");
       textAt(fragment, 1, 1, 0).insert(1, " too");
     });
-    const { doc: both, rescued } = mergedBoth(doc, back.doc, typing);
-    expect(rescued).toBe(0);
+    const { state, repaired } = mergeDocStates(typing.update, back.change);
+    expect(repaired).toBe(false);
     // Which comes first of two things written at one spot is up to Yjs.
-    const [one, items] = markdownOf(both);
+    const [one, items] = markdownOf({ ...doc, update: state });
     for (const word of ["one", "typed"]) expect(one).toContain(word);
     for (const word of ["- a\n- ", "b", "too"]) expect(items).toContain(word);
+  });
+
+  it("never loses words that went from one block to another, the first edited since", () => {
+    const doc = docOf([words("unusual"), words("two")]);
+    const { doc: after, changes } = applied(doc, {
+      op: "replace_blocks",
+      blocks: idsOf(doc),
+      markdown: "first\n\nlast unusual",
+    });
+    expect(markdownOf(after)).toEqual(["first", "last unusual"]);
+    // Whichever block has the words now, they are there after the other was edited.
+    for (const at of [0, 1]) {
+      const since = edited(after, (fragment) => textAt(fragment, at).insert(0, "my "));
+      const back = markdownOf(takeBackStudioDocChanges(since, [changes]).doc).join(" ");
+      for (const word of ["my", "unusual"]) expect(back).toContain(word);
+    }
+    expect(markdownOf(takeBackStudioDocChanges(after, [changes]).doc)).toEqual(["unusual", "two"]);
   });
 
   it("never loses a picture that went from one block to another, one of them edited since", () => {
@@ -149,82 +154,5 @@ describe("Taking back what an agent changed", () => {
     expect(nodeOf(takeBackStudioDocChanges(after, [changes]).doc).toJSON()).toEqual(
       nodeOf(doc).toJSON(),
     );
-  });
-});
-
-describe("Merging two states of a doc", () => {
-  it("keeps both people's words in one paragraph, and puts nothing back", () => {
-    const doc = docOf([words("The plan is good")]);
-    const { doc: agents } = applied(doc, {
-      op: "replace_blocks",
-      blocks: idsOf(doc),
-      markdown: "The budget is good",
-    });
-    const persons = edited(doc, (fragment) => textAt(fragment, 0).insert(16, " enough"));
-    const { doc: both, rescued } = mergedBoth(doc, agents, persons);
-    expect(markdownOf(both)).toEqual(["The budget is good enough"]);
-    expect(rescued).toBe(0);
-  });
-
-  it("puts a block back that one side deleted or turned into another while the other typed in it", () => {
-    const doc = docOf([words("one"), words("two"), list([words("a")], [words("b")]), words("end")]);
-    const [, two, items] = idsOf(doc);
-    const { doc: agents } = applied(
-      doc,
-      { op: "replace_blocks", blocks: [two], markdown: "## Two" },
-      { op: "replace_blocks", blocks: [items], markdown: "- a" },
-    );
-    const persons = edited(doc, (fragment) => {
-      textAt(fragment, 1).insert(3, " typed");
-      textAt(fragment, 2, 1, 0).insert(1, " too");
-    });
-    for (const [first, second] of [
-      [agents, persons],
-      [persons, agents],
-    ] as const) {
-      const { doc: both, rescued } = mergedBoth(doc, first, second);
-      expect(rescued).toBe(2);
-      const all = markdownOf(both);
-      expect(all.toSorted()).toEqual(["## Two", "- a", "b too", "end", "one", "two typed"]);
-      expect(all.indexOf("two typed")).toBeLessThan(all.indexOf("end"));
-    }
-  });
-
-  it("puts back what the agent wrote where the person deleted the block, and what is deleted stays so", () => {
-    const doc = docOf([words("one"), words("two")]);
-    const { doc: agents } = applied(doc, {
-      op: "replace_blocks",
-      blocks: [idsOf(doc)[0]],
-      markdown: "one and news",
-    });
-    const persons = edited(doc, (fragment) => fragment.delete(0, 2));
-    const { doc: both, rescued } = mergedBoth(doc, agents, persons);
-    expect(rescued).toBe(1);
-    expect(markdownOf(both)).toEqual(["one and news"]);
-  });
-
-  it("puts back words typed in one part of a block of which only that part went", () => {
-    const doc = docOf([
-      paragraph(text("a"), { type: "hardBreak" }, text("b"), { type: "hardBreak" }, text("c")),
-    ]);
-    const { doc: agents } = applied(doc, {
-      op: "replace_blocks",
-      blocks: idsOf(doc),
-      markdown: "a",
-    });
-    const persons = edited(doc, (fragment) => textAt(fragment, 0, 4).insert(1, " typed"));
-    expect(markdownOf(mergedBoth(doc, agents, persons).doc).join("\n")).toContain("c typed");
-  });
-
-  it("merges a large doc quickly", () => {
-    const doc = docOf(
-      Array.from({ length: 8_000 }, (_, at) => words(`Paragraph ${at} of a report`)),
-    );
-    const persons = edited(doc, (fragment) => textAt(fragment, 4_000).insert(0, "typed "));
-    const agents = edited(doc, (fragment) => fragment.delete(4_000, 1));
-    const ydoc = decodeYDocFromUpdate(agents.update);
-    const started = performance.now();
-    expect(mergeDocState(ydoc, persons.update)).toBe(1);
-    expect(performance.now() - started).toBeLessThan(2_000);
   });
 });

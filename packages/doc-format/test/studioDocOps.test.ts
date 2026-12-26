@@ -142,6 +142,19 @@ describe("An agent's operations on a doc", () => {
     expect(refused(without, below, seen).problems).toMatchObject([{ index: 0, code: "not_found" }]);
   });
 
+  it("shows what a person put between the blocks an agent replaces together", () => {
+    const doc = docOf([words("one"), words("two")]);
+    const seen = seenOf(doc);
+    const [one, two] = idsOf(doc);
+    const { doc: now } = applied(doc, { op: "insert_blocks", after: one, markdown: "between" });
+    const op = { op: "replace_blocks", blocks: [one, two], markdown: "both" };
+    const answer = refused(now, [op], seen);
+    expect(answer.problems).toMatchObject([{ index: 0, code: "version_conflict" }]);
+    expect(answer.blocks).toMatchObject([{ markdown: "between" }]);
+    // Known to it, it is the agent's own mistake.
+    expect(refused(now, [op]).problems).toMatchObject([{ code: "invalid_payload" }]);
+  });
+
   it("refuses a block, or a title, that was never read", () => {
     const doc = docOf([words("one"), words("x".repeat(30_000))]);
     const [one, long] = idsOf(doc);
@@ -217,7 +230,7 @@ describe("An agent's operations on a doc", () => {
       problem({ op: "insert_blocks", after: null, markdown: `see ![](zeke:${map})` }),
     ).toContain("line of its own");
     expect(problem({ op: "insert_blocks", after: null, markdown: "![](zeke:nope)" })).toContain(
-      "line of its own",
+      'no block "nope" now',
     );
     expect(
       problem({

@@ -22,4 +22,3 @@ export {
   type StudioDocTakenBack,
   takeBackStudioDocChanges,
 } from "./studioDocRunChanges.ts";
-export { mergeDocState } from "./docStateMerge.ts";

@@ -5,7 +5,7 @@ import { isWellFormedText } from "@zeke/shared/wellFormedText";
 import * as Y from "yjs";
 import { decodeYDocFromUpdate } from "./docReading.ts";
 import { maxMarkdownFileChars } from "./markdownDoc.ts";
-import { type MarkdownLeftOut, parseAgentMarkdown } from "./markdownParse.ts";
+import { docBlockAddress, type MarkdownLeftOut, parseAgentMarkdown } from "./markdownParse.ts";
 import { applyDocPlan, type DocPlan } from "./studioDocApply.ts";
 import { describeDocBlock, type StudioDocBlock, type StudioDocState } from "./studioDocBlocks.ts";
 import {
@@ -235,6 +235,16 @@ const planOps = (
           }
           return found.at;
         });
+        const between = blocks
+          .slice(places[0], places.at(-1)! + 1)
+          .filter(({ id }) => !op.blocks.includes(id) && !seen.blocks.has(id));
+        if (between.length > 0) {
+          throw new OpProblem(
+            "version_conflict",
+            "Something new stands between these blocks since you read them. It is given here: name it too, or change the blocks around it one by one.",
+            between.slice(0, maxProblems),
+          );
+        }
         if (places.some((at, step) => at !== places[0]! + step)) {
           throw wrong(
             "The blocks of one replace_blocks must stand one after another, in the order of the doc.",
@@ -278,10 +288,10 @@ const planOps = (
       }
       return node;
     });
-    if (misplaced.length > 0) {
-      throw wrong(
-        `${misplaced[0]!.slice(0, 80)} must be the whole of a line of its own, and name something the doc has now.`,
-      );
+    const [address] = misplaced;
+    if (address !== undefined) {
+      need(address.slice(docBlockAddress("").length));
+      throw wrong(`${address} must be the whole of a line of its own.`);
     }
     for (const [node, id] of named) {
       const found = need(id);
