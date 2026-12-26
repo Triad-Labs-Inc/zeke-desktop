@@ -145,12 +145,29 @@ export const PlacedItem = Schema.Struct({
 export type PlacedItem = typeof PlacedItem.Type;
 
 /**
+ * Where the caller has a doc: its Space (`null` for its owner's own docs),
+ * and its folder there (`null` for the top).
+ */
+export const ExpectedDocPlace = Schema.Struct({
+  spaceId: Schema.NullOr(Schema.String),
+  folderId: Schema.NullOr(Schema.String),
+});
+
+export type ExpectedDocPlace = typeof ExpectedDocPlace.Type;
+
+/**
  * `PUT` to a doc's or a folder's `…/position`: the item to go right after,
  * in the same place, or `null` for the top. An item that is not in that
- * place is refused with {@link DocPlaceChanged}. The server makes the key;
- * `placeAfter` in `docOrder.ts` makes the same one from the same list.
+ * place is refused with {@link DocPlaceChanged}, and so is a doc that is not
+ * in `place` any more: `null` would put it on top of wherever someone moved
+ * it to. Without `place` it is arranged where it is; a folder needs none.
+ * The server makes the key; `placeAfter` in `docOrder.ts` makes the same one
+ * from the same list.
  */
-export const ArrangeRequest = Schema.Struct({ after: Schema.NullOr(PlacedItem) });
+export const ArrangeRequest = Schema.Struct({
+  after: Schema.NullOr(PlacedItem),
+  place: Schema.optionalKey(ExpectedDocPlace),
+});
 
 export type ArrangeRequest = typeof ArrangeRequest.Type;
 

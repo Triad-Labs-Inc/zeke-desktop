@@ -54,12 +54,14 @@ import {
   type WorkspaceMember,
 } from "@zeke/db";
 import {
+  type ArrangeRequest,
   type DocActionNotAllowed,
   type DocKind,
   type DocNotFound,
   type DocPlaceChanged,
   type DocRole,
   InvalidWorkspaceRequest,
+  type SetDocSpaceFolderRequest,
   SpaceActionNotAllowed,
   SpaceFolderNotFound,
   SpaceLastEditor,
@@ -376,17 +378,22 @@ export class Spaces extends Context.Service<
 
     /**
      * Puts the doc after another item of the place it is in, or on top: in
-     * a Space its editors, outside one the doc's owner.
+     * a Space its editors, outside one the doc's owner. With `place`,
+     * `DocPlaceChanged` for a doc that is not there any more.
      */
     readonly arrangeDoc: (
       doc: DocAccess,
-      after: PlacedRef | null,
+      request: ArrangeRequest,
     ) => Effect.Effect<DocArranged, DocArrangeFailure>;
 
-    /** Puts a document of a Space in one of its folders, or out of any; the Space's editors only. */
+    /**
+     * Puts a document of a Space in one of its folders, or out of any; the
+     * Space's editors only. `DocPlaceChanged` for one in another Space than
+     * the request's.
+     */
     readonly setDocFolder: (
       doc: DocAccess,
-      folderId: string | null,
+      request: typeof SetDocSpaceFolderRequest.Type,
     ) => Effect.Effect<DocArranged, SpaceFolderNotFound | DocArrangeFailure>;
 
     /** Creates a folder in the Space; its editors only. */
@@ -627,8 +634,8 @@ export class Spaces extends Context.Service<
           }),
         ),
 
-      arrangeDoc: (doc, after) =>
-        run(arrangeDoc(doc, { after })).pipe(
+      arrangeDoc: (doc, request) =>
+        run(arrangeDoc(doc, request)).pipe(
           Effect.catchTags({
             ...memberFailures,
             ...roleNotAllowed,
@@ -637,8 +644,8 @@ export class Spaces extends Context.Service<
           }),
         ),
 
-      setDocFolder: (doc, folderId) =>
-        run(moveDocToSpaceFolder(doc, { folderId })).pipe(
+      setDocFolder: (doc, request) =>
+        run(moveDocToSpaceFolder(doc, request)).pipe(
           Effect.catchTags({
             ...memberFailures,
             ...roleNotAllowed,

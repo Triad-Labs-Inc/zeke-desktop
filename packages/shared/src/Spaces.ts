@@ -127,9 +127,14 @@ export const MoveDocToSpaceRequest = Schema.Struct({
   folderId: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 
-/** `PUT` to {@link docSpaceFolderPath}: `null` for the Space's top. */
+/**
+ * `PUT` to {@link docSpaceFolderPath}: `null` for the Space's top. With
+ * `spaceId`, the Space the caller has the doc in, a doc its owner moved to
+ * another one meanwhile is refused with `DocPlaceChanged`.
+ */
 export const SetDocSpaceFolderRequest = Schema.Struct({
   folderId: Schema.NullOr(Schema.String),
+  spaceId: Schema.optionalKey(Schema.String),
 });
 
 /** `POST` to {@link spaceFoldersPath} and `PATCH` to {@link spaceFolderPath}: a name as a doc folder's. */
