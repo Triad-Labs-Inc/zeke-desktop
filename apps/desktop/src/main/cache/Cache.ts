@@ -1092,6 +1092,8 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
         if (!written) {
           keeper.markDirty(accountId);
           yield* retryIfPending(accountId);
+          // The words of a message sent just now are a draft in memory: on the disk until the queue is.
+          yield* drafts.write(accountId);
         } else {
           yield* dropQueuedDrafts(accountId);
         }

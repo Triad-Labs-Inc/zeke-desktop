@@ -238,11 +238,86 @@ describe("a message on its way", () => {
     drafts.setDraft(key, "Second");
     drafts.leave(key);
     await pass(5_000);
-    expect(textsOf(main)).toEqual([]);
+    expect(textsOf(main)).toEqual(["First"]);
     drafts.sent(key);
     await pass(tellPauseMillis);
-    expect(textsOf(main)).toEqual(["Second"]);
+    expect(textsOf(main)).toEqual(["First", "Second"]);
     expect(drafts.draftOf(key)).toBe("Second");
+  });
+
+  it("is told up to its last word just before it is sent, as no draft to list or to save", async () => {
+    const { main, drafts } = await start();
+    drafts.open(key);
+    drafts.setDraft(key, "One line");
+    await pass(tellPauseMillis);
+    drafts.setDraft(key, "One line, and the last");
+    const draftId = drafts.handOver(key, false);
+    expect(main.keptCalls).toHaveLength(2);
+    expect(main.keptCalls[1]).toMatchObject({
+      draftId,
+      text: "One line, and the last",
+      isLeft: false,
+      goesOut: "now",
+    });
+    // Its draft was begun in this box: no row shows for the moment it takes.
+    await pass(0);
+    expect(drafts.kept()).toEqual([]);
+    drafts.sent(key);
+    await pass(beingWrittenMillis * 2);
+    expect(drafts.kept()).toEqual([]);
+    expect(main.keptCalls).toHaveLength(2);
+  });
+
+  it.each(["emptied", "sent again"])(
+    "put back takes the place of the draft it was at once, also when it is %s then",
+    async (next) => {
+      const { main, drafts } = await start();
+      drafts.open(key);
+      drafts.setDraft(key, "A caption");
+      const first = drafts.handOver(key, true);
+      await pass(0);
+      expect(main.keptDrafts.get(key)?.draftId).toBe(first);
+      drafts.putBack(key, "A caption", []);
+      let again: string | null = null;
+      if (next === "emptied") {
+        drafts.setDraft(key, "");
+      } else {
+        again = drafts.handOver(key, false);
+        drafts.sent(key);
+      }
+      await pass(0);
+      expect(main.keptCalls[1]).toMatchObject({ text: "A caption" });
+      expect(main.keptCalls[1]?.draftId).not.toBe(first);
+      // What is there after "sent again" goes with the queue, which names it.
+      expect(main.keptDrafts.get(key)?.draftId ?? null).toBe(again);
+    },
+  );
+
+  it("is not put back when its draft was deleted on another device while it waited", async () => {
+    const { main, drafts } = await start();
+    drafts.open(key);
+    drafts.setDraft(key, "Deleted on the phone");
+    drafts.handOver(key, true);
+    await pass(0);
+    main.pushDrafts(general, null);
+    drafts.putBack(key, "Deleted on the phone", []);
+    await pass(beingWrittenMillis * 2);
+    expect(drafts.draftOf(key)).toBe("");
+    expect(main.keptDrafts.size).toBe(0);
+    expect(main.keptCalls).toHaveLength(1);
+  });
+
+  it("is put back though another draft took its place meanwhile", async () => {
+    const { main, drafts } = await start();
+    drafts.open(key);
+    drafts.setDraft(key, "Still wanted");
+    drafts.handOver(key, true);
+    await pass(0);
+    main.pushDrafts(general, elsewhere("Theirs"));
+    drafts.putBack(key, "Still wanted", []);
+    await pass(0);
+    expect(drafts.draftOf(key)).toBe("Still wanted");
+    expect(main.keptDrafts.get(key)?.text).toBe("Still wanted");
   });
 
   it("puts a message not taken back before what was typed since, with its people", async () => {
@@ -295,8 +370,9 @@ describe("the list", () => {
     await pass(1_000);
     drafts.setDraft(key, "Not this either");
     const [row] = drafts.kept();
-    drafts.remove(row!);
+    const deleted = drafts.remove(row!);
     expect(drafts.kept()).toEqual([]);
+    expect(await deleted).toBe(true);
     await pass(beingWrittenMillis * 2);
     expect(drafts.draftOf(key)).toBe("");
     expect(main.deletedDrafts).toEqual([{ box: general, draftId: row?.draftId, text: "Not this" }]);
@@ -482,8 +558,9 @@ describe("which draft a box holds", () => {
       text: "",
       draftId: main.keptCalls.at(-2)?.draftId,
     });
+    const emptied = main.keptCalls.at(-1)?.draftId;
     drafts.setDraft(key, "A third");
-    expect(drafts.handOver(key, false)).not.toBe(main.keptCalls.at(-1)?.draftId);
+    expect(drafts.handOver(key, false)).not.toBe(emptied);
   });
 
   it("sends the words on screen as their own draft, though another took its place", async () => {
@@ -531,7 +608,7 @@ describe("which draft a box holds", () => {
     drafts.handOver(key, true);
     await pass(0);
     const [row] = drafts.kept();
-    drafts.remove(row!);
+    void drafts.remove(row!);
     drafts.putBack(key, "Not this after all", []);
     await pass(beingWrittenMillis);
     expect(drafts.draftOf(key)).toBe("");
@@ -545,7 +622,7 @@ describe("which draft a box holds", () => {
     drafts.setDraft(key, "On the row, and more");
     await pass(1_000);
     drafts.setDraft(key, "On the row, and more, not told yet");
-    drafts.remove(row!);
+    expect(await drafts.remove(row!)).toBe(false);
     await pass(beingWrittenMillis);
     expect(drafts.draftOf(key)).toBe("On the row, and more, not told yet");
     expect(main.keptDrafts.get(key)?.text).toBe("On the row, and more, not told yet");
@@ -555,7 +632,7 @@ describe("which draft a box holds", () => {
     const { main, drafts } = await start({ drafts: [kept(general, "On the row")] });
     const [row] = drafts.kept();
     main.pushDrafts(general, elsewhere("Took its place"));
-    drafts.remove(row!);
+    expect(await drafts.remove(row!)).toBe(false);
     await pass(1_000);
     expect(drafts.draftOf(key)).toBe("Took its place");
     expect(drafts.kept().map(({ text }) => text)).toEqual(["Took its place"]);

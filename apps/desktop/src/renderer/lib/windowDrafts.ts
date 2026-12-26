@@ -4,6 +4,7 @@ import {
   type DraftsChange,
   type DraftsZekeApi,
   hasWords,
+  type KeepDraftRequest,
   type KeptDraft,
   longestKeptDraft,
   type SeenDraft,
@@ -46,9 +47,10 @@ export interface WindowDrafts {
   readonly leave: (key: string) => void;
   /**
    * The box's text goes out as a message: it empties, until {@link sent} or
-   * {@link putBack}. Answers the id of its draft, for the send to name. A
-   * message that `waitsForFiles` may wait for minutes, so its words are put
-   * on the disk as a draft first.
+   * {@link putBack}. Answers the id of its draft, for the send to name. The
+   * main process hears first of words it does not have: it keeps them until
+   * the message is on the disk. One that `waitsForFiles` may take minutes, so
+   * they are written at once.
    */
   readonly handOver: (key: string, waitsForFiles: boolean) => string | null;
   /**
@@ -58,7 +60,11 @@ export interface WindowDrafts {
   readonly hold: (key: string) => () => void;
   /** The main process queued the message handed over. */
   readonly sent: (key: string) => void;
-  /** Puts the text handed over, which was not queued, back before what was typed there since. */
+  /**
+   * Puts the text handed over, which was not queued, back before what was
+   * typed there since, unless its draft was deleted meanwhile, here or on
+   * another device.
+   */
   readonly putBack: (key: string, sent: string, picked: ReadonlyArray<NamedPerson>) => void;
   /** Counts the times a box's text was replaced by something other than its own typing. */
   readonly replacedCountOf: (key: string) => number;
@@ -71,9 +77,9 @@ export interface WindowDrafts {
   /**
    * Deletes a draft, here and on every device, if it still reads as the
    * person saw it. One that goes out as a message and waits for its files is
-   * not put back once that ends.
+   * not put back once that ends. Answers whether it was deleted.
    */
-  readonly remove: (draft: SeenDraft) => void;
+  readonly remove: (draft: SeenDraft) => Promise<boolean>;
   /** Has the box of `key` take the focus, its caret at the end, as it opens. */
   readonly wantFocus: (key: string) => void;
   /** Whether the box of `key` was asked to take the focus; asked once. */
@@ -116,8 +122,12 @@ interface Box {
   telling: number;
   /** The main process had the words it was last told of on the disk. */
   isOnDisk: boolean;
-  /** A message went out of it and is not queued yet: the draft it was, if it had words. */
-  goingOut: { readonly draftId: string | null } | null;
+  /**
+   * The words that went out of it as a message, until that is queued or they
+   * are over: the draft they were, if any, and whether the list leaves it out
+   * still. Only while it is here can they be put back.
+   */
+  goingOut: { readonly draftId: string | null; readonly isBegun: boolean } | null;
   /** How often it is on screen, and the open questions about its words. */
   opens: number;
   holds: number;
@@ -244,12 +254,12 @@ export const makeWindowDrafts = (
 
   const tellMain = (
     box: Box,
-    { draftId, text, picked }: { draftId: string } & Pick<Box, "text" | "picked">,
-    isLeft: boolean,
+    words: { draftId: string } & Pick<Box, "text" | "picked">,
+    how: Pick<KeepDraftRequest, "isLeft" | "goesOut">,
   ) => {
     box.telling += 1;
     return zeke
-      .keepDraft({ box: box.place, draftId, text, picked, isLeft })
+      .keepDraft({ box: box.place, ...words, ...how })
       .catch(() => {
         console.error("A draft could not be kept");
         return null;
@@ -264,7 +274,12 @@ export const makeWindowDrafts = (
    * box is on its way, words typed since wait for the answer, but not if Zeke
    * `isClosing`; then it is also asked again for words the disk did not take.
    */
-  const tell = async (key: string, box: Box, isLeft: boolean, isClosing = false): Promise<void> => {
+  const tell = async (
+    key: string,
+    box: Box,
+    how: Pick<KeepDraftRequest, "isLeft" | "goesOut">,
+    isClosing = false,
+  ): Promise<void> => {
     const { draftId, text, picked } = box;
     const there = kept.get(key);
     // Never over a change from elsewhere: words sent from another device would come back.
@@ -282,7 +297,7 @@ export const makeWindowDrafts = (
       box.isOnDisk = false;
       return;
     }
-    const answer = await tellMain(box, { draftId, text, picked }, isLeft);
+    const answer = await tellMain(box, { draftId, text, picked }, how);
     box.isOnDisk = answer?.onDisk === true;
     if (answer === null) {
       // The words stay in the box, and are told of again, with the next key or without.
@@ -299,7 +314,7 @@ export const makeWindowDrafts = (
         box.draftId = answer.draftId;
       }
       if (box.goingOut?.draftId === draftId) {
-        box.goingOut = { draftId: answer.draftId };
+        box.goingOut = { ...box.goingOut, draftId: answer.draftId };
       }
     }
     follow(key, box);
@@ -316,7 +331,7 @@ export const makeWindowDrafts = (
     if (due > now) {
       lookAgain(key, box, due - now);
     } else {
-      void tell(key, box, false);
+      void tell(key, box, { isLeft: false });
     }
   }
 
@@ -332,12 +347,18 @@ export const makeWindowDrafts = (
   const heard = ({ boxes: changes }: DraftsChange) => {
     for (const { box: place, draft } of changes) {
       const key = draftKeyOf(place);
+      const box = boxAt(key);
       if (draft === null) {
+        const before = kept.get(key);
+        if (before !== undefined && box.goingOut?.draftId === before.draftId) {
+          // Queued, or over, maybe on another device: either way nothing of it is put back.
+          box.goingOut = null;
+        }
         kept.delete(key);
       } else {
         kept.set(key, draft);
       }
-      follow(key, boxAt(key));
+      follow(key, box);
     }
     changed();
   };
@@ -363,7 +384,9 @@ export const makeWindowDrafts = (
       // At once: the timer is for the words typed next, which are another draft.
       box.draftId = null;
       nothingToTell(box);
-      void tellMain(box, { draftId, text: "", picked: nobody }, true).then(() => follow(key, box));
+      void tellMain(box, { draftId, text: "", picked: nobody }, { isLeft: true }).then(() =>
+        follow(key, box),
+      );
     }
   };
 
@@ -389,7 +412,7 @@ export const makeWindowDrafts = (
         }
         const wasBegun = box.isBegun;
         box.isBegun = false;
-        void tell(key, box, true);
+        void tell(key, box, { isLeft: true });
         follow(key, box);
         if (wasBegun) {
           changed();
@@ -399,17 +422,15 @@ export const makeWindowDrafts = (
     leave: (key) => {
       const box = boxes.get(key);
       if (box !== undefined) {
-        void tell(key, box, true);
+        void tell(key, box, { isLeft: true });
       }
     },
     handOver: (key, waitsForFiles) => {
       const box = boxAt(key);
       const { draftId } = box;
-      if (waitsForFiles) {
-        void tell(key, box, true);
-      }
+      void tell(key, box, { isLeft: false, goesOut: waitsForFiles ? "with-files" : "now" });
       nothingToTell(box);
-      box.goingOut = { draftId };
+      box.goingOut = { draftId, isBegun: box.isBegun && !waitsForFiles };
       box.draftId = null;
       box.isBegun = false;
       box.text = "";
@@ -451,13 +472,17 @@ export const makeWindowDrafts = (
       ];
       box.replacedCount += 1;
       changed();
+      // At once: the main process still has them as the draft that went out, which this one
+      // replaces there. Sent or emptied before it heard, this one could not end that.
+      void tell(key, box, { isLeft: false });
     },
     replacedCountOf: (key) => boxes.get(key)?.replacedCount ?? 0,
     kept: () =>
       (keptList ??= [...kept]
         .filter(([key, { draftId }]) => {
           const box = boxes.get(key);
-          return box?.isBegun !== true || box.draftId !== draftId;
+          const isBegun = box?.isBegun === true && box.draftId === draftId;
+          return !isBegun && !(box?.goingOut?.isBegun === true && box.goingOut.draftId === draftId);
         })
         .map(([, draft]) => draft)
         .toSorted(newestFirst)),
@@ -479,9 +504,10 @@ export const makeWindowDrafts = (
         follow(key, box);
         changed();
       }
-      zeke
-        .deleteDraft({ box: place, draftId, text })
-        .catch(() => console.error("A draft could not be deleted"));
+      return zeke.deleteDraft({ box: place, draftId, text }).catch(() => {
+        console.error("A draft could not be deleted");
+        return false;
+      });
     },
     wantFocus: (key) => {
       wanted = { key, until: Date.now() + wantedFocusMillis };
@@ -501,7 +527,7 @@ export const makeWindowDrafts = (
           !box.isOnDisk && (box.draftId !== null || (box.goingOut?.draftId ?? null) !== null),
       ),
     tellAll: async () => {
-      await Promise.all([...boxes].map(([key, box]) => tell(key, box, true, true)));
+      await Promise.all([...boxes].map(([key, box]) => tell(key, box, { isLeft: true }, true)));
     },
     subscribe: (listener) => {
       listeners.add(listener);

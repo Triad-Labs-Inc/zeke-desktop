@@ -1,5 +1,7 @@
+import { MessageDraftId } from "@zeke/shared";
 import { draftKeyOf } from "@zeke/shared/draftKeys";
 import { Effect, Option, Schema } from "effect";
+import { randomUUID } from "node:crypto";
 import { readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import {
@@ -52,6 +54,8 @@ export interface DraftKeeper {
   ) => Effect.Effect<boolean>;
   /** Puts what the disk lacks there; answers whether it lacks nothing now. */
   readonly write: (accountId: string) => Effect.Effect<boolean>;
+  /** Puts what the disk lacks of every account there, as far as it takes it: for a quit, which waits for nothing. */
+  readonly writeAll: Effect.Effect<void>;
   /** Runs `follower` after every change, with the drafts before and after it. */
   readonly follow: (
     follower: (accountId: string, before: DraftBook, after: DraftBook) => Effect.Effect<void>,
@@ -104,6 +108,7 @@ const decodeDraft = Schema.decodeUnknownOption(
     isAhead: Schema.Boolean,
   }),
 );
+const isDraftId = Schema.is(MessageDraftId);
 const decodeEnded = Schema.decodeUnknownOption(Schema.Struct(boxFields));
 const decodeFile = Schema.decodeUnknownOption(
   Schema.fromJsonString(
@@ -131,6 +136,8 @@ const readBook = (accountId: string, contents: string): DraftBook | undefined =>
   const drafts = readAll(file.drafts, decodeDraft).map((draft): HeldDraft => ({
     ...draft,
     accountId,
+    // One the server could never take, in a damaged file, would keep the others from it too.
+    draftId: isDraftId(draft.draftId) ? draft.draftId : randomUUID(),
     formerIds: [],
     changedAt: timeOr(draft.changedAt, new Date(0).toISOString()),
     savedAt: timeOr(draft.savedAt, null),
@@ -141,6 +148,12 @@ const readBook = (accountId: string, contents: string): DraftBook | undefined =>
     ended: readAll(file.ended, decodeEnded).map((ended): NamedDraft => ({ ...ended, accountId })),
   };
 };
+
+/** Whether two books are the same on the disk. */
+const isSameBook = (one: DraftBook, other: DraftBook) =>
+  one.ended === other.ended &&
+  one.drafts.size === other.drafts.size &&
+  [...one.drafts].every(([key, draft]) => other.drafts.get(key) === draft);
 
 /** Without what only a run knows, and the account: the file is named after it. */
 const writeBook = ({ drafts, ended }: DraftBook) =>
@@ -179,6 +192,8 @@ export const makeDraftKeeper = (
     const isIn = new Map<string, (workspaceId: string) => boolean>();
     /** The accounts with changes the disk lacks. */
     const unwritten = new Set<string>();
+    /** What each account's file holds, so words that only passed through memory cost no write. */
+    const onDisk = new Map<string, DraftBook>();
     let isRetrying = false;
 
     const read = (accountId: string): Effect.Effect<Held> =>
@@ -210,6 +225,7 @@ export const makeDraftKeeper = (
           }
         }
         held.set(accountId, first);
+        onDisk.set(accountId, first.book);
         return first;
       });
 
@@ -225,7 +241,8 @@ export const makeDraftKeeper = (
       if (now === undefined || !unwritten.has(accountId)) {
         return isWritten(accountId);
       }
-      if (folder === undefined) {
+      const there = onDisk.get(accountId);
+      if (folder === undefined || (there !== undefined && isSameBook(there, now.book))) {
         unwritten.delete(accountId);
         return true;
       }
@@ -238,6 +255,7 @@ export const makeDraftKeeper = (
           writePrivateFileSync(filePath, writeBook(now.book));
         }
         unwritten.delete(accountId);
+        onDisk.set(accountId, now.book);
         return true;
       } catch {
         return false;
@@ -295,6 +313,11 @@ export const makeDraftKeeper = (
       change,
       note,
       write,
+      writeAll: Effect.sync(() => {
+        for (const accountId of unwritten) {
+          writeFile(accountId);
+        }
+      }),
       follow: (follower) =>
         Effect.sync(() => {
           followers.push(follower);
@@ -316,6 +339,7 @@ export const makeDraftKeeper = (
           held.delete(accountId);
           isIn.delete(accountId);
           unwritten.delete(accountId);
+          onDisk.delete(accountId);
           yield* tell(accountId, before, emptyDraftBook);
         }),
     };

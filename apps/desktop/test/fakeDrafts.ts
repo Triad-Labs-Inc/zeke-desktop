@@ -46,8 +46,9 @@ export function fakeDraftsApi(options: FakeDraftsOptions) {
       const { box, text, picked } = request;
       const answer = await (options.answerKeep?.(request) ??
         Promise.resolve({ onDisk: true, draftId: request.draftId }));
-      if (answer === null) {
-        return null;
+      if (answer === null || request.goesOut === "now") {
+        // Queued in the same moment, and no draft from then on.
+        return answer;
       }
       const draftId = answer.draftId ?? request.draftId;
       const before = kept.get(draftKeyOf(box));
@@ -61,12 +62,13 @@ export function fakeDraftsApi(options: FakeDraftsOptions) {
     deleteDraft: ({ box, draftId, text }) => {
       deletedDrafts.push({ box, draftId, text });
       const held = kept.get(draftKeyOf(box));
-      if (held?.draftId === draftId && held.text === text) {
+      const isDeleted = held?.draftId === draftId && held.text === text;
+      if (isDeleted) {
         pushDrafts(box, null);
       } else if (held !== undefined) {
         pushDrafts(box, held);
       }
-      return Promise.resolve();
+      return Promise.resolve(isDeleted);
     },
     openDraft: (box) => {
       openedDrafts.push(box);

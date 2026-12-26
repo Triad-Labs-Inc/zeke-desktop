@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { DraftPlaceFields } from "@zeke/shared/draftKeys";
+import { type DraftPlaceFields, draftKeyOf } from "@zeke/shared/draftKeys";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -464,7 +464,9 @@ describe("Drafts in Home", () => {
     expect(zeke.drafts.deletedDrafts).toEqual([
       { box: some[0]?.box, draftId: some[0]?.draftId, text: some[0]?.text },
     ]);
-    expect(zeke.attachmentCalls.map(({ name }) => name)).toEqual(["removeAttachment"]);
+    await waitFor(() =>
+      expect(zeke.attachmentCalls.map(({ name }) => name)).toEqual(["removeAttachment"]),
+    );
     await waitFor(() =>
       expect(document.activeElement).toBe(
         screen.getByRole("button", { name: /^Linus Torvalds.*Thanks/ }),
@@ -479,6 +481,23 @@ describe("Drafts in Home", () => {
 
 const press = async (user: ReturnType<typeof userEvent.setup>) =>
   user.click(await screen.findByRole("button", { name: "Restart to update" }));
+
+it("keeps the files of a draft that reads otherwise by the time its bin is pressed", async () => {
+  const row = keptDraft("On the row");
+  const zeke = start({ drafts: [row], attachments: oneFileIn(design.id) });
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(await screen.findByRole("button", { name: "Drafts, 1" }));
+  const bin = await screen.findByRole("button", {
+    name: "Delete the draft in #design: On the row",
+  });
+  // Changed on another device, and the window has not heard.
+  zeke.drafts.keptDrafts.set(draftKeyOf(row.box), { ...row, text: "Newer words" });
+  await user.click(bin);
+  await screen.findByRole("button", { name: "Delete the draft in #design: Newer words" });
+  expect(zeke.drafts.deletedDrafts).toHaveLength(1);
+  expect(zeke.attachmentCalls).toEqual([]);
+});
 
 it("names each bin apart, also of two threads of one channel", async () => {
   const drafts = ["First", "Second"].map((text) =>
