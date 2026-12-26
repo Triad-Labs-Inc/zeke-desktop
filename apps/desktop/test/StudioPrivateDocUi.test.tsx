@@ -302,6 +302,9 @@ const addAbove = (words: string) => (fragment: Y.XmlFragment) => {
   fragment.insert(0, [paragraph]);
 };
 
+const stateIn = ({ body }: StudioDocumentEnvelope) =>
+  base64ToBytes(studioDocBodyOf(body)!.snapshot);
+
 /** The app hears of the version just saved, as from main's notice of it. */
 const hearOfIt = () =>
   act(async () => {
@@ -736,6 +739,40 @@ describe("A private doc in Studio", () => {
     expect(library.latestText("doc-1")).toContain("!");
     expect(again.textContent).toContain(" held");
     expect(pendingDocSaveCountForTests()).toBe(0);
+  }, 20_000);
+
+  it("holds the edits of a doc that closed and of the same doc opened again", async () => {
+    const { library, user } = launch();
+    const body = await writeNewDoc(user, library);
+    const patch = vi.spyOn(window.zeke, "patchStudioDocument");
+    const refuse = Promise.withResolvers<void>();
+    patch.mockImplementation(async () => {
+      await refuse.promise;
+      return { ok: false, error: "scope_mismatch", message: "Another workspace is active." };
+    });
+    await user.click(body);
+    await user.keyboard(" closed");
+    act(() => studioStore.getState().actions.closeFilePreview());
+    await act(async () => {
+      await studioStore.getState().actions.openFilePreview("doc-1");
+    });
+    const again = await editorBody();
+    await user.click(again);
+    await user.keyboard(" reopened");
+    // The app moves to another workspace while both are on their way.
+    act(() => {
+      studioStore.getState().actions.setScope({ accountId: "ada-id", workspaceId: "w-other" });
+    });
+    await act(async () => {
+      refuse.resolve();
+    });
+    await waitFor(() => expect(pendingDocSaveCountForTests()).toBe(1));
+    patch.mockRestore();
+    act(() => studioStore.getState().actions.setScope(scope));
+    await waitFor(() => expect(pendingDocSaveCountForTests()).toBe(0));
+    expect(library.latestText("doc-1")).toContain(" closed");
+    expect(library.latestText("doc-1")).toContain(" reopened");
+    expect(studioStore.getState().actionError).toBeNull();
   }, 20_000);
 
   it("keeps the words on screen when a save fails, and sends them with the next one", async () => {
@@ -1205,7 +1242,14 @@ describe("A private doc in Studio", () => {
     expect(saved).toContain("Their line");
     expect(saved.match(/first/g)).toHaveLength(1);
     expect(saved.match(/second/g)).toHaveLength(1);
+    // In the order they were typed, though they were rescued one after the other.
+    expect(saved).toContain(" first second");
     expect(saved).not.toContain("Ship it on Monday");
+    // The caret went along: what is typed next follows them.
+    await user.keyboard(" third");
+    expect(body.textContent).toContain(" first second third");
+    await leaveWindow();
+    await waitFor(() => expect(library.latestText("doc-1")).toContain(" first second third"));
     expect(body.textContent).toContain("first");
     expect(body.textContent).toContain("second");
   }, 20_000);
@@ -1238,6 +1282,35 @@ describe("A private doc in Studio", () => {
     await leaveWindow();
     await waitFor(() => expect(library.latestText("doc-1")).toContain("Monday unsaved"));
     expect(library.latestText("doc-1")).not.toContain("Tuesday");
+  }, 20_000);
+
+  it("ends the undo history at a restore, so undo never puts words in twice", async () => {
+    const { library, user } = launch();
+    const body = await writeNewDoc(user, library);
+    const earlier = library.latestOf("doc-1").document;
+    await user.click(body);
+    await user.keyboard("{Backspace}{Backspace}{Backspace}{Backspace}{Backspace}{Backspace}");
+    await leaveWindow();
+    await waitFor(() => expect(library.latestText("doc-1")).not.toContain("Monday"));
+    const { document } = library.latestOf("doc-1");
+    await library.handlers.patchStudioDocument!({
+      fileId: "doc-1",
+      ops: studioDocSaveOps({
+        title: document.title,
+        savedTitle: document.title,
+        newAssets: [],
+        snapshot: docUpdateReadingAs(stateIn(document), stateIn(earlier)),
+      }),
+      expectedScope: scope,
+    });
+    await hearOfIt();
+    await waitFor(() => expect(body.textContent).toBe("Ship it on Monday"));
+    await user.keyboard("{Control>}z{/Control}");
+    expect(body.textContent).toBe("Ship it on Monday");
+    // What is typed from here on can be undone as ever.
+    await user.keyboard("!");
+    await user.keyboard("{Control>}z{/Control}");
+    expect(body.textContent).toBe("Ship it on Monday");
   }, 20_000);
 
   it("shows a picture that came with a version its own save was merged with", async () => {

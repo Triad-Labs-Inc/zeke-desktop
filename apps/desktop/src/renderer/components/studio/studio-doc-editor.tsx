@@ -1,6 +1,7 @@
 import type { StudioDocumentAssetRef, StudioScope } from "@zeke/shared";
 import { DocEditor, type DocEditorHandle, type DocImageAdapter } from "@zeke/doc-editor";
 import { docUpdateContains, mergeIntoOpenDoc } from "@zeke/doc-format/docMerge";
+import { mergeIntoEditor } from "@zeke/doc-format/docMergeEditor";
 import { studioMaxDocumentTitleLength } from "@zeke/shared/studioDocumentContracts";
 import { studioDocBodyOf } from "@zeke/shared/studioDocs";
 import { sameStudioScope } from "@zeke/shared/studioState";
@@ -178,7 +179,14 @@ export const StudioDocEditor = memo(function StudioDocEditor({
   /** Merges a saved state into what is shown. What it had to put back itself is one more edit. */
   const mergeIn = useCallback(
     (snapshot: string) => {
-      if (mergeIntoOpenDoc(ydoc, base64ToBytes(snapshot), savedElsewhere)) {
+      const update = base64ToBytes(snapshot);
+      const editor = editorRef.current?.getEditor();
+      // The last save of a doc that closed is answered with no editor left.
+      const isRepaired =
+        editor === undefined || editor.isDestroyed
+          ? mergeIntoOpenDoc(ydoc, update, savedElsewhere)
+          : mergeIntoEditor(editor, update, savedElsewhere);
+      if (isRepaired) {
         changed();
       }
     },
@@ -204,10 +212,11 @@ export const StudioDocEditor = memo(function StudioDocEditor({
         if (!newAssets.current.some(({ assetId }) => assetId === op.asset.assetId)) {
           newAssets.current.push(op.asset);
         }
-      } else if (op.op === "set_title") {
-        takeTitle(op.title, savedTitle.current);
       }
     }
+    // Of two, the one typed last.
+    const heldTitle = held?.ops.findLast((op) => op.op === "set_title");
+    if (heldTitle !== undefined) takeTitle(heldTitle.title, savedTitle.current);
   }, [docScope, fileId, mergeIn, takeTitle]);
 
   const runSave = useCallback(async (): Promise<boolean> => {
