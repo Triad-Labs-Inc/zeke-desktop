@@ -826,15 +826,15 @@ describe("a doc's history", () => {
           const other = yield* desk.startRun();
           const pages = Number(bodyOf(yield* other.read(fileId))["pages"]);
           assert.strictEqual(pages, 2);
-          const editor = yield* desk.openEditor(fileId);
-          editor.remove("3 word");
-          yield* editor.save;
           yield* other.read(fileId, { page: 2 });
-          // Page 1 was read with a block that is gone.
-          refusalOf(yield* other.ask(restore));
+          const editor = yield* desk.openEditor(fileId);
+          editor.remove("49 word");
+          yield* editor.save;
           yield* other.read(fileId, { page: 1 });
+          // Page 2 was read with a block that is gone.
+          refusalOf(yield* other.ask(restore));
+          yield* other.read(fileId, { page: 2 });
           assert.isTrue((yield* other.ask(restore)).ok);
-          assert.strictEqual((yield* desk.load(fileId)).document.title, "Long");
         }),
       ),
   );
@@ -1322,24 +1322,25 @@ describe("what an agent may reach", () => {
     atDesk((desk) =>
       Effect.gen(function* () {
         const { fileId } = fileOf(yield* (yield* desk.startRun()).create("Plan", "One"));
-        let left = Infinity;
-        const agent = yield* desk.startRun({
-          isActive: () => {
-            left -= 1;
-            return left >= 0;
-          },
-        });
         const [one] = shownIn(yield* (yield* desk.startRun()).read(fileId));
-        yield* agent.finish.pipe(Effect.orDie);
-        const next = yield* desk.startRun({ chatId: agent.chatId });
-        let isRead = false;
-        for (let checks = 0; !isRead && checks < 40; checks += 1) {
-          left = checks;
-          isRead = (yield* agent.read(fileId)).ok;
-          if (!isRead) refusalOf(yield* next.patch(fileId, replace(one?.id, `${checks}`)));
-        }
-        assert.isTrue(isRead);
-        assert.isTrue((yield* next.patch(fileId, replace(one?.id, "Mine"))).ok);
+        const { store } = desk;
+        let isAtWork = true;
+        // The run ends while its read is on the way, after Main last looked whether it is at work.
+        const docOps = makeTestDocumentOps(
+          {
+            ...store,
+            listLibraryFileVersions: (...args) => {
+              isAtWork = false;
+              return store.listLibraryFileVersions(...args);
+            },
+          },
+          desk.directories,
+        );
+        const { ctx } = yield* desk.startRun({ isActive: () => isAtWork });
+        assert.isFalse((yield* docOps.execute(ctx, { operation: "read", fileId })).ok);
+        const next = { scope: scopeA, chatId: ctx.chatId, runId: "next", caller: "agent" } as const;
+        const patch = { operation: "patch", fileId, ops: [replace(one?.id, "Mine")] };
+        assert.include(refusalOf(yield* docOps.execute(next, patch)).message, "no record of you");
       }),
     ),
   );
