@@ -527,14 +527,14 @@ describe("Studio private chat UI", () => {
             chatId: "chat-1",
             runId: "run-1",
             messageId: "m-stream",
-            delta: "Hello ",
+            delta: "Hello.\n\nAnd ",
             createdAt: now,
           },
         ],
       });
     });
 
-    await screen.findByText("Hello");
+    await screen.findByText("Hello.");
 
     // Type a follow-up draft while streaming; next token delta must NOT clobber the draft!
     await user.type(box, "Next question");
@@ -551,15 +551,17 @@ describe("Studio private chat UI", () => {
             chatId: "chat-1",
             runId: "run-1",
             messageId: "m-stream",
-            delta: "world!",
+            delta: "world, so",
             createdAt: now,
           },
+          { kind: "run_upserted", run: { ...activeRun, status: "waiting_approval" } },
           { kind: "approval_upserted", approval: pendingApproval },
         ],
       });
     });
 
-    await screen.findByText("Hello world!");
+    // All that is written shows at a stop, also half a sentence.
+    await screen.findByText("And world, so");
     expect(box.value).toBe("Next question");
 
     // Approval card renders with Allow / Decline and collapsible Technical details.
@@ -992,7 +994,7 @@ describe("Studio private chat UI", () => {
               chatId: "chat-1",
               runId: "r-1",
               messageId: "m-a",
-              delta: `t${i} `,
+              delta: `t${i}.\n\n`,
               createdAt: now,
             },
           ],
@@ -1000,7 +1002,7 @@ describe("Studio private chat UI", () => {
       }
     });
 
-    await screen.findByText("t1 t2 t3 t4 t5");
+    await screen.findByText("t5.");
     expect(sidebarCommits).toBe(sidebarBeforeStreaming);
     // PageHeader is an unmemoized direct child rendered by StudioPage; 0 extra calls proves
     // StudioPage itself did not re-render across 5 streaming text_delta patches.
@@ -1046,13 +1048,13 @@ describe("Studio private chat UI", () => {
             chatId: "chat-1",
             runId: "r-1",
             messageId: "m-a",
-            delta: "t6",
+            delta: "t6.\n\n",
             createdAt: now,
           },
         ],
       });
     });
-    await screen.findByText("t1 t2 t3 t4 t5 t6");
+    await screen.findByText("t6.");
     expect(composerCommits).toBe(composerBeforeDelta);
   });
 });

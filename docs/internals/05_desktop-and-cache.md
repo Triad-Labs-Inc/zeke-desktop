@@ -226,6 +226,10 @@
   open reconciles unfinished runs, partial streamed text, unsettled approvals, and active sessions
   without replaying side effects ([studioReconcile.ts](../../apps/desktop/src/main/studio/store/studioReconcile.ts)).
 
+- **A reply is held back in the window, never on its way there:** the store and the window's state get
+  text as the agent writes it, so a crash loses nothing and every harness behaves alike. Only what is
+  drawn waits for a finished block (`useStudioReplyPace`). A new place that draws a reply while it is
+  written needs the same.
 - **Linked folders are the person's, not Studio's:** a project can link folders and Git checkouts
   ([studioCodebaseOps.ts](../../apps/desktop/src/main/studio/store/studioCodebaseOps.ts)). A thread
   working in one runs with that folder as its working directory, but its chat folder stays the

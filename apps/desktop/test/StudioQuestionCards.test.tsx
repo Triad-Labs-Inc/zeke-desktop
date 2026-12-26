@@ -721,10 +721,10 @@ describe("a question's card", () => {
       chatId: "main",
       runId: "r1",
       messageId: "a-r1",
-      delta: "First words",
+      delta: "First words.\n\n",
       createdAt: now,
     });
-    const words = await screen.findByText("First words");
+    const words = await screen.findByText("First words.");
     expect(words.compareDocumentPosition(before)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     expect(await card("Who signs it off?")).toBe(before);
     expect(document.activeElement).toBe(field);
@@ -853,7 +853,7 @@ describe("a question's card", () => {
     const before = spies.draws;
     const next = run("r2", "main", { status: "running", finishedAt: null });
     chatPatch({ kind: "run_upserted", run: next });
-    for (const delta of ["More ", "and ", "more"]) {
+    for (const delta of ["More ", "and ", "more.\n\n"]) {
       chatPatch({
         kind: "text_delta",
         chatId: "main",
@@ -863,7 +863,7 @@ describe("a question's card", () => {
         createdAt: now,
       });
     }
-    await screen.findByText("More and more");
+    await screen.findByText("More and more.");
     expect(spies.draws).toBe(before);
   });
 });
