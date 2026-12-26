@@ -221,19 +221,19 @@ describe("saved reminders over the Inbox routes", () => {
           assert.deepStrictEqual(takeTold(team), [
             { kind: "InboxChanged", userId: team.ada.user.id },
           ]);
-          const [first] = (yield* inbox(team, team.ada)).items;
-          assert.isFalse(first?.isUnread);
+          assert.isFalse((yield* inbox(team, team.ada)).items[0]?.isUnread);
 
           yield* patch(team, team.ada, item.id, { remindAt: inAnHour() });
           assert.deepStrictEqual((yield* inbox(team, team.ada)).items, []);
-          yield* Effect.sleep("5 millis");
           yield* fire(team, item.id);
-          assert.strictEqual((yield* inbox(team, team.ada)).unreadCount, 1);
-          // A screen that still shows the first one marks that one alone.
+          const again = yield* inbox(team, team.ada);
+          assert.strictEqual(again.unreadCount, 1);
+          const firedAt = again.items[0]?.activityAt ?? DateTime.makeUnsafe(0);
+          // A screen that still shows an earlier one marks that one alone.
           const late = yield* expectJson(
             yield* markRead(team, team.ada, {
               ...body,
-              remindedAt: DateTime.formatIso(first?.activityAt ?? DateTime.makeUnsafe(0)),
+              remindedAt: DateTime.formatIso(DateTime.subtract(firedAt, { minutes: 1 })),
             }),
             200,
             InboxItemRead,

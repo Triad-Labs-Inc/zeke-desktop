@@ -183,11 +183,9 @@ export const markInboxItemRead = (
  * writes nothing and fails with {@link InboxMemberGone}.
  *
  * The saved reminders this statement sees unread are marked one by one: one
- * that fires beside it stays unread. A row locked meanwhile is skipped:
- * whoever holds it is taking the reminder out of the Inbox (or reading it
- * too), so nothing is left unread by it. Waiting would deadlock with the
- * deletes that cascade here, which lock the person's `workspace_members`,
- * `inbox_reads` and `saved_items` rows in an order of their own.
+ * that fires beside it stays unread. A row locked meanwhile is skipped, so
+ * it may stay unread: waiting could deadlock with the deletes that cascade
+ * here, which lock the person's rows in an order of their own.
  */
 export const markAllInboxRead = (
   member: WorkspaceMember,

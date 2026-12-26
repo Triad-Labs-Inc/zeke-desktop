@@ -411,10 +411,12 @@ describe("saved reminders in the Inbox", () => {
           const team = yield* makeTeam;
           const message = yield* team.send(team.linus, team.generalId, "again");
           const id = yield* team.saveAndFire(team.ada, team.generalId, message);
+          yield* execute(
+            sql`update saved_items set reminded_at = reminded_at - interval '1 minute' where id = ${id}::uuid`,
+          );
           const seen = (yield* team.inbox(team.ada)).items[0]?.activityAt;
           // Snoozed on another screen, and fired again.
           yield* team.update(team.ada, id, { remindAt: inAnHour() });
-          yield* Effect.sleep("5 millis");
           yield* team.fire(id);
           yield* team.markRead(team.ada, team.generalId, message, seen);
           assert.strictEqual((yield* team.shown(team.ada)).unread, 1);
