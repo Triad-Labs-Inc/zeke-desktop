@@ -1,7 +1,13 @@
 import { type OrderChange, type Ordered, type OrderedRef, placeAfter } from "@zeke/shared/docOrder";
 import { and, eq, isNull, type SQL, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
-import { type DatabaseError, type Transaction, toDatabaseError } from "./Database.ts";
+import {
+  Database,
+  DatabaseError,
+  drizzleOf,
+  type Transaction,
+  toDatabaseError,
+} from "./Database.ts";
 import { docFolders, docs, spaceFolders } from "./schema.ts";
 
 /**
@@ -39,6 +45,43 @@ export class DocPlaceChanged extends Schema.TaggedError<
   DocPlaceChanged,
   { readonly brand: unique symbol }
 >()("DocPlaceChanged", {}) {}
+
+/** How often {@link fromWhereDocIs} starts again: each time, someone moved the doc in between. */
+const followMovesMax = 5;
+
+/**
+ * Runs `move`, which takes `access`'s doc out of the Space `from` (`null` for
+ * none) wherever it goes, and locks that Space before the doc's row. When the
+ * doc went to another Space in between, `move` answers `"moved"` having
+ * written nothing, and runs again from where the doc is by then: where it was
+ * is no part of what the person asked, so the last move wins, as with one
+ * lock.
+ */
+export const fromWhereDocIs = <A, E>(
+  access: { readonly workspaceId: string; readonly docId: string; readonly spaceId: string | null },
+  move: (from: string | null) => Effect.Effect<A | "moved", E, Database>,
+): Effect.Effect<A, E | DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    let from = access.spaceId;
+    for (let again = 0; again <= followMovesMax; again += 1) {
+      const answer = yield* move(from);
+      if (answer !== "moved") {
+        return answer;
+      }
+      const [doc] = yield* drizzle
+        .select({ spaceId: docs.spaceId })
+        .from(docs)
+        .where(and(eq(docs.workspaceId, access.workspaceId), eq(docs.id, access.docId)))
+        .pipe(Effect.mapError(toDatabaseError));
+      // Deleted meanwhile: `move` answers that itself.
+      from = doc?.spaceId ?? null;
+    }
+    return yield* new DatabaseError({
+      reason: "query",
+      cause: new Error("The doc kept moving to other Spaces."),
+    });
+  });
 
 /** The docs of `place`, by an index on its owner, folder or Space. */
 export const docsOfPlace = (place: DocPlace): SQL | undefined =>

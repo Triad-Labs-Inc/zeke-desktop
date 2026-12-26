@@ -436,7 +436,7 @@ describe("the order in a Space", () => {
   );
 
   it.live(
-    "refuses a doc that changed Spaces since its access was read",
+    "moves a doc that changed Spaces since its access was read, and refuses to arrange it",
     () =>
       atLocalDatabase(
         Effect.gen(function* () {
@@ -454,14 +454,11 @@ describe("the order in a Space", () => {
           const { space: third } = yield* createSpace(yield* team.memberOf(creator), {
             name: "Third",
           });
-          assert.instanceOf(
-            yield* moveDocToSpace(inFirst, yield* team.spaceOf(creator, third.id)).pipe(
-              Effect.flip,
-            ),
-            DocPlaceChanged,
-          );
-          assert.instanceOf(yield* makeDocPrivate(inFirst).pipe(Effect.flip), DocPlaceChanged);
-          assert.strictEqual((yield* getDoc(yield* team.docOf(creator, moving))).spaceId, other.id);
+          // The access says the first Space, the doc is in the other: the move is still what was asked.
+          const toThird = yield* moveDocToSpace(inFirst, yield* team.spaceOf(creator, third.id));
+          assert.strictEqual(toThird.doc.spaceId, third.id);
+          assert.isNull((yield* makeDocPrivate(inFirst)).doc.spaceId);
+          yield* moveDocToSpace(yield* team.docOf(creator, moving), toOther);
           assert.instanceOf(
             yield* arrangeDoc(inFirst, { after: null }).pipe(Effect.flip),
             DocPlaceChanged,
@@ -921,9 +918,7 @@ describe("several people arranging at once", () => {
                 makeDocPrivate(first),
                 makeDocPrivate(second),
                 makeDocPrivate(third),
-                moveDocToSpace(fourth, yield* team.spaceOf(editor, space.spaceId)).pipe(
-                  Effect.catchTag("DocPlaceChanged", () => Effect.void),
-                ),
+                moveDocToSpace(fourth, yield* team.spaceOf(editor, space.spaceId)),
                 arrangeDoc(fourth, { after: null }).pipe(
                   // Out of the Space, or the Space gone, before its turn.
                   Effect.catchTags({

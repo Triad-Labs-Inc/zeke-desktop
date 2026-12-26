@@ -364,7 +364,7 @@ export class Docs extends Context.Service<
       access: DocAccess,
     ) => Effect.Effect<
       DocMadePrivate,
-      DocPlaceChanged | DocActionNotAllowed | DocNotFound | Unavailable
+      DocActionNotAllowed | DocNotFound | Unavailable
     >;
 
     /** Turns the doc's public link on or off; its owner and editors only. */
@@ -706,7 +706,6 @@ export class Docs extends Context.Service<
             ...memberFailures,
             ...noDocAccess,
             ...roleNotAllowed,
-            ...placeChanged,
           }),
         ),
 

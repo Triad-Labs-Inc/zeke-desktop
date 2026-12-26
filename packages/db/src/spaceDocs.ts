@@ -27,7 +27,7 @@ import {
   titleOrFail,
 } from "./docs.ts";
 import { clearDocSharingLocked } from "./docSharing.ts";
-import { DocPlaceChanged, placeOnTop } from "./placeOrder.ts";
+import { fromWhereDocIs, placeOnTop } from "./placeOrder.ts";
 import { docs } from "./schema.ts";
 import {
   lockSpaceForEdit,
@@ -175,7 +175,8 @@ export const createDocInSpace = (
  * though nothing else there changes: while this holds the doc's row it may
  * write keys to others in the new Space, and a move the other way does the
  * same, so without both locks each could wait for the other's doc. A doc in
- * neither of them any more is {@link DocPlaceChanged}. `affectedUserIds` holds
+ * neither of them by then moves from where it is (`fromWhereDocIs`).
+ * `affectedUserIds` holds
  * everyone who had the doc before (the old Space's members too) or has it
  * after.
  */
@@ -185,7 +186,6 @@ export const moveDocToSpace = (
   input: { readonly folderId?: string | null } = {},
 ): Effect.Effect<
   DocMovedToSpace,
-  | DocPlaceChanged
   | DocRoleNotAllowed
   | SpaceFolderNotFound
   | SpaceRoleNotAllowed
@@ -200,15 +200,9 @@ export const moveDocToSpace = (
       return yield* new NoSpaceAccess();
     }
     const drizzle = drizzleOf(yield* Database);
-    return yield* inTransaction(drizzle, (tx) =>
+    return yield* fromWhereDocIs(access, (from) => inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
-        yield* lockSpaceForEdit(
-          tx,
-          space,
-          "update",
-          [],
-          access.spaceId === null ? [] : [access.spaceId],
-        );
+        yield* lockSpaceForEdit(tx, space, "update", [], from === null ? [] : [from]);
         const lockedDoc = yield* lockDocRow(tx, access.workspaceId, access.userId, access.docId);
         if (lockedDoc.kind !== "access") {
           return yield* new NoDocAccess();
@@ -218,8 +212,8 @@ export const moveDocToSpace = (
         }
         // There already is fine: the same move sent again.
         const now = lockedDoc.access.spaceId;
-        if (now !== access.spaceId && now !== space.spaceId) {
-          return yield* new DocPlaceChanged();
+        if (now !== from && now !== space.spaceId) {
+          return "moved" as const;
         }
         const folderId =
           input.folderId === undefined || input.folderId === null
@@ -276,5 +270,5 @@ export const moveDocToSpace = (
             .spacesChangedFor,
         };
       }),
-    );
+    ));
   }).pipe(Effect.withSpan("moveDocToSpace"));

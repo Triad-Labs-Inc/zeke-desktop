@@ -371,7 +371,7 @@ export class Spaces extends Context.Service<
       input: { readonly folderId?: string | null },
     ) => Effect.Effect<
       DocMovedToSpace,
-      DocPlaceChanged | DocActionNotAllowed | DocNotFound | SpaceFolderNotFound | SpaceWriteFailure
+      DocActionNotAllowed | DocNotFound | SpaceFolderNotFound | SpaceWriteFailure
     >;
 
     /**
@@ -623,7 +623,6 @@ export class Spaces extends Context.Service<
             ...noSpaceAccess,
             ...roleNotAllowed,
             ...docFailures,
-            ...placeChanged,
             ...noSuchFolder,
           }),
         ),

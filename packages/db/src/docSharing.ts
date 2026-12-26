@@ -21,7 +21,7 @@ import {
   lockOwnDoc,
   NoDocAccess,
 } from "./docs.ts";
-import { DocPlaceChanged, placeOnTop } from "./placeOrder.ts";
+import { fromWhereDocIs, placeOnTop } from "./placeOrder.ts";
 import { channelMembers, channels, docAccess, docs, type WorkspaceRole } from "./schema.ts";
 import { isShareablePerson, unionOf } from "./shareTargets.ts";
 import { type NotAWorkspaceMember, uuidShape } from "./workspaces.ts";
@@ -318,20 +318,20 @@ export const unshareDoc = (
  * {@link unshareDoc}: everyone who lost the doc is among `affectedUserIds`.
  *
  * The Space it leaves is locked too, as `moveDocToSpace` does and for the
- * same reason; a doc in another Space by now is {@link DocPlaceChanged}.
+ * same reason; a doc in another Space by then leaves that one (`fromWhereDocIs`).
  */
 export const makeDocPrivate = (
   access: DocAccess,
 ): Effect.Effect<
   DocMadePrivate,
-  DocPlaceChanged | DocRoleNotAllowed | NoDocAccess | NotAWorkspaceMember | DatabaseError,
+  DocRoleNotAllowed | NoDocAccess | NotAWorkspaceMember | DatabaseError,
   Database
 > =>
-  changeSharing(access, [], access.spaceId === null ? [] : [access.spaceId], (tx, locked) =>
+  fromWhereDocIs(access, (from) => changeSharing(access, [], from === null ? [] : [from], (tx, locked) =>
     Effect.gen(function* () {
       const now = locked.access.spaceId;
-      if (now !== null && now !== access.spaceId) {
-        return yield* new DocPlaceChanged();
+      if (now !== null && now !== from) {
+        return "moved" as const;
       }
       const leftSpace = yield* tx
         .update(docs)
@@ -362,9 +362,9 @@ export const makeDocPrivate = (
       return yield* clearDocSharingLocked(tx, access.workspaceId, access.docId, access.userId);
     }),
   ).pipe(
-    Effect.map(({ changed, result }) => ({
+    Effect.map(({ changed, result }) => result === "moved" ? result : ({
       ...changed,
       ownerInboxChanged: result.ownerInboxChanged,
-    })),
+    })))).pipe(
     Effect.withSpan("makeDocPrivate"),
   );
