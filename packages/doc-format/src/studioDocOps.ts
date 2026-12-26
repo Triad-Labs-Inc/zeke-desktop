@@ -236,7 +236,7 @@ const planOps = (
     inserts: new Map(),
     gone: new Set(),
     kept: new Set(),
-    leftOut: { pictures: false, links: false, tables: false },
+    leftOut: { pictures: 0, links: false, tables: false },
   };
   const checkSeen = (at: number) => {
     const block = blocks[at]!;
@@ -395,7 +395,7 @@ const planOps = (
       }
     }
     plan.leftOut.links ||= leftOut.links;
-    plan.leftOut.pictures ||= leftOut.pictures;
+    plan.leftOut.pictures += leftOut.pictures;
     plan.leftOut.tables ||= leftOut.tables;
     if (nodes.length === 0) throw wrong("The markdown holds nothing a doc can show.");
     return nodes;

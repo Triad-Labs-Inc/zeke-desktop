@@ -31,10 +31,12 @@ import { ChannelPage, type ChannelPageView } from "./channel-page.tsx";
 import { OpenDocContext } from "./doc-message-card.tsx";
 import { CreateSpaceDialog } from "./create-space-dialog.tsx";
 import { DocPage } from "./doc-page.tsx";
+import { FileDropPage } from "./file-drop-page.tsx";
 import { DocsSidebarToggleBar } from "./docs-sidebar-toggle.tsx";
 import { SheetPage } from "./sheet-page.tsx";
 import { DeckPage } from "./deck-page.tsx";
 import { WhiteboardPage } from "./whiteboard-page.tsx";
+import { placeOfSpacesPage } from "../lib/spaces.ts";
 import { type DocEditor, docListStandingOf, useOpenDocEditor } from "../lib/docEditors.ts";
 import { useDocOpenedReport } from "../lib/useAnalyticsReports.ts";
 import { PersonalHome } from "./personal-home.tsx";
@@ -387,9 +389,16 @@ export function MainArea({
               notices={notices}
             />
           );
+        const dropPlace = docs.openDocId === null ? placeOfSpacesPage(docs.spacesPage) : null;
         return (
           <>
-            {page}
+            {dropPlace === null ? (
+              page
+            ) : (
+              <FileDropPage entry={selected} place={dropPlace}>
+                {page}
+              </FileDropPage>
+            )}
             <CreateSpaceDialog docs={docs} people={addablePeople} onPeopleRetry={onPeopleRetry} />
             <SpaceMembersDialog
               docs={docs}

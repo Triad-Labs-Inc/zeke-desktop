@@ -76,6 +76,8 @@ export interface ImportXlsxOptions {
 export interface ImportXlsxResult {
   readonly workbook: StudioSheetsWorkbook;
   readonly warnings: ReadonlyArray<string>;
+  /** The sheets the file hides, by their `sheetId` in `workbook`. */
+  readonly hiddenSheetIds: ReadonlyArray<string>;
 }
 
 export interface ExportXlsxOptions {
@@ -534,6 +536,7 @@ export const makeStudioSheetsEngine = (
           return Effect.succeed({
             workbook: response.workbook,
             warnings: response.warnings,
+            hiddenSheetIds: response.hiddenSheetIds,
           });
         }),
       ),

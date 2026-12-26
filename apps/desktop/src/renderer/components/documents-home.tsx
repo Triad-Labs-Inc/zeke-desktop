@@ -6,6 +6,7 @@ import {
   FolderOpenIcon,
   type LucideIcon,
   SearchIcon,
+  UploadIcon,
 } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
 import { type CreatableDocKind, creatableDocKinds } from "../../desktopDocKinds.ts";
@@ -17,6 +18,8 @@ import {
   type PlaceItem,
   refOf,
 } from "../lib/arrangedPlaces.ts";
+import type { AddedFile } from "../../addedFilesIpc.ts";
+import { filesOnTheWay, fromFileWords, withFilesOnTheWay } from "../lib/addedFiles.ts";
 import { docTitleOf } from "../lib/docsSidebar.ts";
 import type { DropRow } from "../lib/dropRules.ts";
 import { docKindOf, editedWhen, type HomeSort, kindLabel } from "../lib/spaces.ts";
@@ -382,7 +385,7 @@ export function NewMenu({ creating, children }: { creating: boolean; children: R
 }
 
 /** Each kind of document, as every New lists them: a home's, the sidebar's and a folder's. */
-export function NewKindItems({ onNew }: { onNew: (kind: CreatableDocKind) => void }) {
+function NewKindItems({ onNew }: { onNew: (kind: CreatableDocKind) => void }) {
   return creatableDocKinds.map((kind) => (
     <DropdownMenuItem
       key={kind}
@@ -399,19 +402,23 @@ export function NewKindItems({ onNew }: { onNew: (kind: CreatableDocKind) => voi
   ));
 }
 
-/** What New offers: each kind of document, then `children` under a separator. */
+/** What New offers: each kind of document, then files of the computer and `children` under a separator. */
 export function NewMenuItems({
   onNew,
-  children,
+  onChooseFiles,
+  children = null,
 }: {
   onNew: (kind: CreatableDocKind) => void;
+  /** Files of the computer made into documents, for who does not drag. */
+  onChooseFiles: () => void;
   /** What else New offers here ({@link NewMenuAction}). */
-  children: ReactNode;
+  children?: ReactNode;
 }) {
   return (
     <>
       <NewKindItems onNew={onNew} />
       <DropdownMenuSeparator className="my-1" />
+      <NewMenuAction icon={UploadIcon} label="Choose files…" onSelect={onChooseFiles} />
       {children}
     </>
   );
@@ -420,15 +427,17 @@ export function NewMenuItems({
 /** What New offers in Personal and at the sidebar's foot (board 9): the kinds, a folder, a Space. */
 export function PersonalNewItems({
   onNew,
+  onChooseFiles,
   onNewFolder,
   onNewSpace,
 }: {
   onNew: (kind: CreatableDocKind) => void;
+  onChooseFiles: () => void;
   onNewFolder: () => void;
   onNewSpace: () => void;
 }) {
   return (
-    <NewMenuItems onNew={onNew}>
+    <NewMenuItems onNew={onNew} onChooseFiles={onChooseFiles}>
       <NewMenuAction icon={FolderPlusIcon} label="New folder" onSelect={onNewFolder} />
       <NewMenuAction icon={SpaceIcon} label="New Space" onSelect={onNewSpace} />
     </NewMenuItems>
@@ -510,13 +519,33 @@ interface HomeListRow {
   readonly ends: DropRow | null;
 }
 
+/** A file on its way in, where its document will be. */
+interface HomeFileRow {
+  readonly file: AddedFile;
+  readonly isInFolder: boolean;
+}
+
+/** What a home shows of the files added to it. */
+export interface HomeAddedFiles {
+  /** Every file, for where a document came from. */
+  readonly files: ReadonlyArray<AddedFile>;
+  /** Those with no document yet that the list shows. */
+  readonly onTheWay: ReadonlyArray<AddedFile>;
+}
+
+const noAddedFiles: HomeAddedFiles = { files: [], onTheWay: [] };
+
 function homeListRows(
   items: ReadonlyArray<PlaceItem>,
   place: DocPlace | null,
   closedFolders: ReadonlyArray<string>,
+  files: ReadonlyArray<AddedFile>,
   inFolder: { readonly folder: AnyFolder; readonly row: DropRow | null } | null = null,
-): ReadonlyArray<HomeListRow> {
-  return items.flatMap((item, index) => {
+): ReadonlyArray<HomeListRow | HomeFileRow> {
+  // A list in another order than its own has no spots: they are all on top.
+  const here = place !== null ? filesOnTheWay(files, place) : inFolder === null ? files : [];
+  const rowsOf = (item: PlaceItem): ReadonlyArray<HomeListRow | HomeFileRow> => {
+    const index = items.indexOf(item);
     const before = items[index - 1];
     const open = item.kind === "folder" && !closedFolders.includes(item.id);
     const row =
@@ -535,6 +564,7 @@ function homeListRows(
             itemsOfDocs(item.docs),
             place === null ? null : { ...place, folderId: item.id },
             closedFolders,
+            files,
             { folder: item.folder, row },
           )
         : [];
@@ -547,7 +577,10 @@ function homeListRows(
           ? row
           : null;
     return [{ item, folder: inFolder?.folder ?? null, row, ends }, ...inside];
-  });
+  };
+  return withFilesOnTheWay(items, here).flatMap((shown) =>
+    "row" in shown ? rowsOf(shown.row) : [{ file: shown.file, isInFolder: inFolder !== null }],
+  );
 }
 
 /**
@@ -560,6 +593,7 @@ function homeListRows(
 export function HomeRows({
   items,
   place = null,
+  added = noAddedFiles,
   column,
   unsentDocIds,
   menus,
@@ -569,6 +603,7 @@ export function HomeRows({
 }: {
   items: ReadonlyArray<PlaceItem>;
   place?: DocPlace | null;
+  added?: HomeAddedFiles;
   column: HomeColumn;
   /** The docs with edits made here that have not reached the server yet. */
   unsentDocIds: ReadonlyArray<string>;
@@ -587,7 +622,7 @@ export function HomeRows({
     setClosedFolders((ids) =>
       open ? ids.filter((id) => id !== folderId) : [...new Set([...ids, folderId])],
     );
-  const rows = homeListRows(items, place, closedFolders);
+  const rows = homeListRows(items, place, closedFolders, added.onTheWay);
   const onKeyDown = (event: KeyboardEvent<HTMLUListElement>) => {
     const buttons = [...(list.current?.querySelectorAll<HTMLButtonElement>("[data-row]") ?? [])];
     const focused = document.activeElement;
@@ -625,8 +660,10 @@ export function HomeRows({
             onKeyDown={onKeyDown}
             className="flex flex-col"
           >
-            {rows.map(({ item, folder, row, ends }, index) =>
-              item.kind === "folder" ? (
+            {rows.map((shown, index) => {
+              if ("file" in shown) return <HomeFileRow key={shown.file.id} {...shown} />;
+              const { item, folder, row, ends } = shown;
+              return item.kind === "folder" ? (
                 row === null ? null : (
                   <HomeFolderRow
                     key={item.id}
@@ -651,11 +688,12 @@ export function HomeRows({
                   now={now}
                   unsent={unsentDocIds.includes(item.id)}
                   hereNow={hereNowOf(item.doc)}
+                  from={fromFileWords(added.files, item.id)}
                   onOpen={() => onOpen(item.id)}
                   menu={menus?.doc(item.doc) ?? null}
                 />
-              ),
-            )}
+              );
+            })}
           </ul>
         </DropListContext>
       )}
@@ -756,6 +794,42 @@ function nextRowOf(key: string, at: number, count: number): number | null {
   }
 }
 
+/** A file being made into a document, listed from the moment it was dropped (board 13). */
+function HomeFileRow({ file, isInFolder }: HomeFileRow) {
+  return (
+    // `ph-no-capture`: a file's name never reaches session replay.
+    <li aria-busy="true" className="ph-no-capture border-b border-border">
+      <div
+        className={cn(homeRowClass, "bg-drop-tint hover:bg-drop-tint", isInFolder && "pl-[34px]")}
+      >
+        <span className="flex min-w-0 flex-1 items-center gap-2.5 pl-2 @max-[760px]:hidden group-data-[narrow]/space:hidden">
+          <KindTile kind={file.kind} />
+          <span className="truncate text-sm font-medium text-foreground">
+            {docTitleOf(file.title)}
+          </span>
+        </span>
+        <span className="w-[110px] shrink-0 text-sm text-muted-foreground @max-[760px]:hidden group-data-[narrow]/space:hidden">
+          {kindLabel(file.kind)}
+        </span>
+        <span className="w-[310px] shrink-0 text-sm text-muted-foreground @max-[760px]:hidden group-data-[narrow]/space:hidden">
+          Adding…
+        </span>
+        <span className="hidden @max-[760px]:contents group-data-[narrow]/space:contents">
+          <KindTile kind={file.kind} size="narrow" />
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span className="truncate text-sm font-medium text-foreground">
+              {docTitleOf(file.title)}
+            </span>
+            <span className="truncate text-xs text-muted-foreground">
+              {kindLabel(file.kind)} · Adding…
+            </span>
+          </span>
+        </span>
+      </div>
+    </li>
+  );
+}
+
 function HomeRow({
   doc,
   row,
@@ -766,6 +840,7 @@ function HomeRow({
   now,
   unsent,
   hereNow,
+  from,
   onOpen,
   menu,
 }: {
@@ -778,13 +853,15 @@ function HomeRow({
   now: number;
   unsent: boolean;
   hereNow: number;
+  /** The file it was just made from, in the third column's place. */
+  from: string | null;
   onOpen: () => void;
   menu: ReactNode;
 }) {
   const kind = docKindOf(doc);
   const { dragging, drag, keys } = useDragItem({ kind: "doc", id: doc.id });
   const { mark, drop } = useDropRow(row);
-  const control = column.control?.(doc) ?? null;
+  const control = from === null ? (column.control?.(doc) ?? null) : null;
   const when = editedWhen(doc.editedAt, new Date(now));
   return (
     <li className="group/row relative border-b border-border" {...drag} {...drop}>
@@ -798,6 +875,7 @@ function HomeRow({
         {...(row === null ? {} : keys)}
         className={cn(
           homeRowClass,
+          from !== null && "bg-drop-tint",
           // Under its folder's name.
           folder !== null && "pl-[34px]",
           control !== null && "@max-[760px]:pr-18 group-data-[narrow]/space:pr-18",
@@ -817,7 +895,11 @@ function HomeRow({
           {kindLabel(kind)}
         </span>
         <span className="flex w-[200px] shrink-0 items-center gap-2 @max-[760px]:hidden group-data-[narrow]/space:hidden">
-          {column.cell(doc)}
+          {from === null ? (
+            column.cell(doc)
+          ) : (
+            <span className="ph-no-capture truncate text-sm text-muted-foreground">{from}</span>
+          )}
         </span>
         <span className="w-[110px] shrink-0 text-sm text-muted-foreground @max-[760px]:hidden group-data-[narrow]/space:hidden">
           {when}
@@ -837,7 +919,7 @@ function HomeRow({
               {unsent ? <UnsentMark /> : null}
             </span>
             <span className="truncate text-xs text-muted-foreground">
-              {[kindLabel(kind), column.words(doc), when]
+              {[kindLabel(kind), from ?? column.words(doc), when]
                 .filter((part) => part !== null && part !== "")
                 .join(" · ")}
             </span>

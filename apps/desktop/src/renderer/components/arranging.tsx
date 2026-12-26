@@ -31,6 +31,7 @@ import {
   type DropRow,
   dropSentences,
   type DropSpot,
+  type Held,
   movedSentence,
   rowsBeside,
   landingOnRow,
@@ -40,6 +41,8 @@ import {
   stepSpot,
 } from "../lib/dropRules.ts";
 import { arrangeSentences } from "../lib/useArranging.ts";
+import { isOutsideFileDrag } from "../lib/fileDrags.ts";
+import { addingFilesSentence } from "../lib/fileDrops.ts";
 import { onlyYouAcross } from "../lib/onlyYouAcross.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import { liveOf } from "../lib/useLive.ts";
@@ -55,6 +58,7 @@ import {
 } from "./arranging-context.ts";
 import { KindIcon, SpaceIcon } from "./doc-kind-mark.tsx";
 import { DocPlaceDialogs, type DocPlaceRequest } from "./doc-place-dialogs.tsx";
+import { FileDropLabel } from "./file-drop-page.tsx";
 import { DropdownMenuItem, DropdownMenuShortcut } from "./ui/dropdown-menu.tsx";
 
 /**
@@ -71,6 +75,10 @@ import { DropdownMenuItem, DropdownMenuShortcut } from "./ui/dropdown-menu.tsx";
  * place takes nothing (the system's drag image cannot change, so it is an
  * empty one). A drop that changes who can open a doc asks first, with the
  * menus' own dialogs.
+ *
+ * Files of the computer over the window are held the same way (boards 11
+ * and 12), while Spaces is on screen; `file-drop-page.tsx` has their words
+ * and the page as one target.
  */
 
 /** Marks a drag that began in this window. */
@@ -124,14 +132,17 @@ export function ArrangingProvider({
   entry,
   docs,
   live,
+  takesFiles = false,
   children,
 }: {
   entry: AccountWorkspace | undefined;
   docs: DocsController;
   live: LiveViewEncoded | undefined;
+  /** Whether Spaces is on screen, so files of the computer may be dropped. */
+  takesFiles?: boolean;
   children: ReactNode;
 }) {
-  const [dragged, setDragged] = useState<Dragged | null>(null);
+  const [dragged, setDragged] = useState<Held | null>(null);
   const [over] = useState(makeOverStore);
   const [lastMoved, setLastMoved] = useState<ArrangingState["lastMoved"]>(null);
   const [asking, setAsking] = useState<DocPlaceRequest | null>(null);
@@ -268,11 +279,41 @@ export function ArrangingProvider({
     setDragged(null);
     over.set(null);
   };
-  const drop = () => {
+  const drop = (files: ReadonlyArray<File>) => {
     const [item, landed] = [dragged, over.get()];
     end();
-    if (item !== null && landed !== null) move(item, landed.spot);
+    if (item === null || landed === null) return;
+    if (item.kind !== "files") move(item, landed.spot);
+    else if (landed.takes && landed.spot.kind !== "after-space" && files.length > 0) {
+      const { place } = landed.spot;
+      docs.added.add(place, landed.spot.kind === "after" ? landed.spot.after : null, files);
+      setAnnouncement(addingFilesSentence(lists, place, files.length));
+      // The start page has no list for them to show up in.
+      if (landed.list === "page" && docs.spacesPage === null) {
+        docs.showSpaces({ kind: "personal" });
+      }
+    }
   };
+
+  // A drag from outside starts nowhere in the window: its first move over it does.
+  useEffect(() => {
+    if (!takesFiles) return undefined;
+    const onFilesOver = (event: globalThis.DragEvent) => {
+      const { dataTransfer } = event;
+      if (dataTransfer === null || !isOutsideFileDrag(dataTransfer.types)) return;
+      const count = [...dataTransfer.items].filter((item) => item.kind === "file").length;
+      setDragged((held) =>
+        held?.kind === "files" && held.count === count ? held : { kind: "files", count },
+      );
+    };
+    window.addEventListener("dragenter", onFilesOver, true);
+    window.addEventListener("dragover", onFilesOver, true);
+    return () => {
+      window.removeEventListener("dragenter", onFilesOver, true);
+      window.removeEventListener("dragover", onFilesOver, true);
+      setDragged((held) => (held?.kind === "files" ? null : held));
+    };
+  }, [takesFiles]);
 
   // While something is dragged, the window moves the label before anything
   // else hears the event, and unmarks the target last, when no other took it.
@@ -281,6 +322,8 @@ export function ArrangingProvider({
     listeners.current = { drop, end };
   });
   const dragging = dragged !== null;
+  const holdsFiles = dragged?.kind === "files";
+  const effect = holdsFiles ? "copy" : "move";
   useEffect(() => {
     if (!dragging) return undefined;
     const onAnyDragOver = (event: globalThis.DragEvent) => {
@@ -298,17 +341,19 @@ export function ArrangingProvider({
       }
       // The hairline between two rows is the row's it was on: it takes the drop too.
       event.preventDefault();
-      if (event.dataTransfer !== null) event.dataTransfer.dropEffect = kept.takes ? "move" : "none";
+      if (event.dataTransfer !== null) event.dataTransfer.dropEffect = kept.takes ? effect : "none";
     };
     // There is no `relatedTarget` as the pointer leaves the window, and as Escape cancels.
     const onDragLeave = (event: globalThis.DragEvent) => {
       if (event.relatedTarget instanceof Node) return;
       if (label.current !== null) label.current.style.visibility = "hidden";
-      over.set(null);
+      // Files dragged out again may never come back, and nothing says so.
+      if (holdsFiles) listeners.current.end();
+      else over.set(null);
     };
     const onDrop = (event: globalThis.DragEvent) => {
       event.preventDefault();
-      listeners.current.drop();
+      listeners.current.drop([...(event.dataTransfer?.files ?? [])]);
     };
     // A row taken off the list while it was dragged gets no `dragend`: the
     // pointer's next own move says the drag is over.
@@ -327,7 +372,7 @@ export function ArrangingProvider({
       window.removeEventListener("dragend", onEnd);
       window.removeEventListener("pointermove", onEnd);
     };
-  }, [dragging, over]);
+  }, [dragging, holdsFiles, effect, over]);
 
   const state: ArrangingState = {
     context,
@@ -349,7 +394,7 @@ export function ArrangingProvider({
       if (dragged === null) return;
       event.preventDefault();
       const takes = dropOn(context, dragged, next.spot).kind !== "refused";
-      event.dataTransfer.dropEffect = takes ? "move" : "none";
+      event.dataTransfer.dropEffect = takes ? effect : "none";
       const now = over.get();
       if (now?.target !== next.target || now.takes !== takes || !sameSpot(now.spot, next.spot)) {
         over.set({ ...next, takes });
@@ -363,7 +408,9 @@ export function ArrangingProvider({
   return (
     <ArrangingContext value={state}>
       {children}
-      {dragged === null ? null : (
+      {dragged === null || entry === undefined ? null : dragged.kind === "files" ? (
+        <FileDropLabel ref={label} entry={entry} held={dragged} over={over} />
+      ) : (
         <DragLabel ref={label} docs={docs} context={context} dragged={dragged} over={over} />
       )}
       <p aria-live="polite" className="sr-only" data-testid="arranging-status">
@@ -425,6 +472,7 @@ function DragLabel({
 /** A row that can be picked up, and moved by the keys; its props are empty when it cannot. */
 export function useDragItem(item: Dragged) {
   const state = useArrangingState();
+  const held = state?.dragged ?? null;
   const movable = state !== null && canDrag(state.context, item);
   // By key it is offered while offline too, to say why it does not move.
   const known = state !== null && canDrag({ ...state.context, blocked: null }, item);
@@ -436,7 +484,7 @@ export function useDragItem(item: Dragged) {
   return {
     /** Faded: it is being dragged, or its move waits to hear who can open it. */
     dragging:
-      (state?.dragged?.kind === item.kind && state.dragged.id === item.id) ||
+      (held !== null && held.kind !== "files" && held.kind === item.kind && held.id === item.id) ||
       (item.kind === "doc" && state?.checking === item.id),
     /** For the row's element. */
     drag: movable
@@ -474,7 +522,7 @@ export type DropMark = RowZone | "refused";
  * Held over while `closed`, it opens (`onOpen`) when something can go in.
  */
 export function useDropTarget(
-  find: (dragged: Dragged, ratio: number) => { spot: DropSpot; zone: RowZone } | null,
+  find: (dragged: Held, ratio: number) => { spot: DropSpot; zone: RowZone } | null,
   { closed = false, onOpen }: { closed?: boolean; onOpen?: () => void } = {},
 ) {
   const state = useArrangingState();
@@ -576,7 +624,7 @@ export function BelowFolderTarget({ row }: { row: DropRow }) {
 /**
  * Whether a drop into `place` would be refused, while something is dragged:
  * its row is grey (board 7). A folder goes beside another, not into it, so
- * only a doc greys one.
+ * only a doc, or files that become one, grey one.
  */
 export function useRefuses(place: DocPlace) {
   const state = useArrangingState();
@@ -584,7 +632,7 @@ export function useRefuses(place: DocPlace) {
     state !== null &&
     state.dragged !== null &&
     state.dragged.kind !== "space" &&
-    (place.folderId === null || state.dragged.kind === "doc") &&
+    (place.folderId === null || state.dragged.kind !== "folder") &&
     dropOn(state.context, state.dragged, { kind: "into", place }).kind === "refused"
   );
 }

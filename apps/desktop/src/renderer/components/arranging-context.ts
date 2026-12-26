@@ -1,6 +1,6 @@
 import { createContext, type DragEvent, use } from "react";
 import type { DocPlace } from "../lib/arrangedPlaces.ts";
-import type { Dragged, DropContext, DropSpot, RowZone } from "../lib/dropRules.ts";
+import type { Dragged, DropContext, DropSpot, Held, RowZone } from "../lib/dropRules.ts";
 
 /**
  * What `arranging.tsx` shares with the rows and the move dialogs, apart
@@ -46,7 +46,7 @@ export type OverStore = ReturnType<typeof makeOverStore>;
 
 export interface ArrangingState {
   readonly context: DropContext;
-  readonly dragged: Dragged | null;
+  readonly dragged: Held | null;
   readonly over: OverStore;
   /** What was moved last, for a list that folds its end behind "N more" to show it. */
   readonly lastMoved: { readonly item: Dragged; readonly to: DocPlace | null } | null;

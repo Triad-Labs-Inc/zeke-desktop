@@ -25,6 +25,7 @@ import type {
   WorkspacesViewEncoded,
   WorkspaceStorageViewEncoded,
 } from "@zeke/shared";
+import { addedFilesHandedOver, type AddedFilesView } from "../addedFilesIpc.ts";
 import { contextBridge, type IpcRendererEvent, ipcRenderer, webUtils } from "electron";
 import type { DocCommentsChangedEvent, DocSessionEvent } from "../docsIpc.ts";
 import type { EditCommand } from "../editMenuIpc.ts";
@@ -851,6 +852,24 @@ const api: ZekeApi = {
     ipcRenderer.on(IpcChannel.spacesChanged, handler);
     return () => {
       ipcRenderer.off(IpcChannel.spacesChanged, handler);
+    };
+  },
+  addedFiles: () => ipcRenderer.invoke(IpcChannel.getAddedFiles),
+  addSpaceFiles: (to, files) =>
+    ipcRenderer.invoke(IpcChannel.addSpaceFiles, {
+      to,
+      files: files
+        .slice(0, addedFilesHandedOver)
+        .map((file) => ({ path: webUtils.getPathForFile(file), name: file.name })),
+    }),
+  chooseSpaceFiles: (to) => ipcRenderer.invoke(IpcChannel.chooseSpaceFiles, { to }),
+  tryAddedFilesAgain: (ids) => ipcRenderer.invoke(IpcChannel.tryAddedFilesAgain, { ids }),
+  dismissAddedFiles: (ids) => ipcRenderer.invoke(IpcChannel.dismissAddedFiles, { ids }),
+  onAddedFilesChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, view: AddedFilesView) => listener(view);
+    ipcRenderer.on(IpcChannel.addedFilesChanged, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.addedFilesChanged, handler);
     };
   },
   onDocSessionEvent: (listener) => {

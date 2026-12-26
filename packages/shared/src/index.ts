@@ -1922,6 +1922,7 @@ export {
   validateStudioSheetsWorkbook,
 } from "./studioSheets.ts";
 export {
+  type CsvCellInput,
   type CsvExportResult,
   type CsvImportResult,
   csvToStudioSheetsWorkbook,

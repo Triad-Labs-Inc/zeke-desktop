@@ -70,6 +70,13 @@ export function useHomeMenus({
             align="end"
             ask={setDialog}
             onCreate={(kind) => void createInFolder(docs, folder.id, kind, space?.id)}
+            onChooseFiles={() =>
+              void docs.added.choose(
+                space === undefined
+                  ? { kind: "personal", folderId: folder.id }
+                  : { kind: "space", spaceId: space.id, folderId: folder.id },
+              )
+            }
           />
         ),
     },

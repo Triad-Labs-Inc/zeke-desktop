@@ -1,5 +1,5 @@
 import { CloudOffIcon, FileTextIcon, PlusIcon } from "lucide-react";
-import { type ReactNode, useId, useState } from "react";
+import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { CreatableDocKind } from "../../desktopDocKinds.ts";
 import type { DocEncoded } from "../../docsIpc.ts";
 import {
@@ -10,9 +10,11 @@ import {
   itemsOfDocs,
   type PlaceItem,
   refOf,
+  sameHome,
   samePlace,
   shownItems,
 } from "../lib/arrangedPlaces.ts";
+import { filesOnTheWay, withFilesOnTheWay } from "../lib/addedFiles.ts";
 import type { DropRow } from "../lib/dropRules.ts";
 import {
   docsShownBeforeMore,
@@ -23,7 +25,7 @@ import {
   unsentMissingDocIds,
 } from "../lib/docsSidebar.ts";
 import { useDocsSidebarOpenState } from "../lib/docsSidebarPreferences.ts";
-import { docsListViewOf, spacesListViewOf } from "../lib/spaces.ts";
+import { docsListViewOf, placeOfSpacesPage, spacesListViewOf } from "../lib/spaces.ts";
 import { useAfterMenuClose } from "../lib/useAfterMenuClose.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import type { SpacesPage } from "../lib/useSpaces.ts";
@@ -33,7 +35,9 @@ import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { canStep, dropRowClass, StepMenuItems, useDropTarget } from "./arranging.tsx";
 import { useArrangingState } from "./arranging-context.ts";
 import { type DocDialogRequest, DocDialogs } from "./doc-dialogs.tsx";
+import { FilesNotAdded } from "./added-files.tsx";
 import {
+  AddedFileRow,
   DocMenuItems,
   DocRow,
   FolderMenu,
@@ -113,6 +117,30 @@ export function DocsSidebar({
       setOpenSpaces([...openSpaces, currentSpaceId]);
     }
   }
+  // Files dropped on a closed place open it, so they show up at once.
+  const [openedForFiles, setOpenedForFiles] = useState<ReadonlyArray<string>>([]);
+  const newlyAdded = docs.added.files.filter(
+    ({ id, status }) => status === "adding" && !openedForFiles.includes(id),
+  );
+  if (newlyAdded.length > 0) {
+    setOpenedForFiles([...openedForFiles, ...newlyAdded.map(({ id }) => id)]);
+    const spaceIds = newlyAdded.flatMap(({ place }) =>
+      place.kind === "space" ? place.spaceId : [],
+    );
+    setOpenSpaces([...new Set([...openSpaces, ...spaceIds])]);
+  }
+  const openPlaceOf = useRef((_fileId: string) => {});
+  useLayoutEffect(() => {
+    openPlaceOf.current = (fileId) => {
+      const place = docs.added.files.find(({ id }) => id === fileId)?.place;
+      if (place !== undefined) openState.openPlace(place);
+    };
+  });
+  // Those dropped together have one place: the last one's.
+  const lastAdded = openedForFiles.at(-1);
+  useEffect(() => {
+    if (lastAdded !== undefined) openPlaceOf.current(lastAdded);
+  }, [lastAdded]);
   // Search results cover the main column: opening or creating a doc leaves them.
   const leaveSearch = () => {
     if (pages.search !== null) {
@@ -147,6 +175,7 @@ export function DocsSidebar({
     <PersonalNewItems
       // After the menu gave the focus back, which the new document's title then takes.
       onNew={(kind) => then(() => createDoc(kind))}
+      onChooseFiles={() => then(() => void docs.added.choose(personalTop))}
       onNewFolder={() => then(() => setDialog({ kind: "new-folder" }))}
       onNewSpace={() => then(createSpace)}
     />
@@ -208,6 +237,7 @@ export function DocsSidebar({
                 leaveSearch();
                 void createInFolder(docs, folder.id, kind, space?.id);
               }}
+              onChooseFiles={() => void docs.added.choose(inside)}
               ask={setDialog}
             />
           )
@@ -262,15 +292,20 @@ export function DocsSidebar({
       };
     };
     const last = shown.at(-1);
+    const onTheWay = place === null ? [] : filesOnTheWay(docs.added.files, place);
     return (
       <>
-        {shown.map((item) =>
-          item.kind === "doc" || place === null
+        {withFilesOnTheWay(shown, onTheWay).map((each) => {
+          if ("file" in each) {
+            return <AddedFileRow key={each.file.id} file={each.file} indent={indent} />;
+          }
+          const item = each.row;
+          return item.kind === "doc" || place === null
             ? item.kind === "doc"
               ? docRow(item.doc, indent, ordered ? rowOf(item, place) : null)
               : null
-            : folderRow(item, rowOf(item, place), ordered && more === 0 && item === last),
-        )}
+            : folderRow(item, rowOf(item, place), ordered && more === 0 && item === last);
+        })}
         <MoreRow
           count={more}
           indent={indent}
@@ -280,6 +315,16 @@ export function DocsSidebar({
       </>
     );
   };
+
+  const isAddingTo = (place: DocPlace) => filesOnTheWay(docs.added.files, place).length > 0;
+  // What was not added to the home on screen is said there.
+  const shownPlace = pages.page === "docs" && docs.openDocId === null ? docs.spacesPage : undefined;
+  const shownHome =
+    shownPlace === undefined || shownPlace === null ? null : placeOfSpacesPage(shownPlace);
+  const notAdded = docs.added.files.filter(
+    (file) =>
+      file.status === "not-added" && (shownHome === null || !sameHome(file.place, shownHome)),
+  );
 
   const { loading, failed } = docsListViewOf(workspace);
   const nothingRead = failed && workspace?.docs.length === 0;
@@ -316,7 +361,7 @@ export function DocsSidebar({
     >
       <ul data-drop-list="" aria-label="Personal" className="flex flex-col gap-px pt-px">
         {rows(personalTop, personal)}
-        {personal.length === 0 && !nothingRead ? (
+        {personal.length === 0 && !nothingRead && !isAddingTo(personalTop) ? (
           <QuietRow status={loading} place={personalTop}>
             {loading ? "Loading docs…" : "Only you can see the docs here."}
           </QuietRow>
@@ -379,7 +424,7 @@ export function DocsSidebar({
         }
       >
         <ul data-drop-list="" aria-label={space.name} className="flex flex-col gap-px pt-px">
-          {items.length === 0 ? (
+          {items.length === 0 && !isAddingTo(place) ? (
             <QuietRow place={place}>No documents yet</QuietRow>
           ) : (
             rows(place, items, { docsBeforeMore: spaceDocsShownBeforeMore })
@@ -415,6 +460,11 @@ export function DocsSidebar({
       {docs.notice === null ? null : (
         <div className="-mt-2 px-2 text-detail">
           <Notice text={docs.notice} />
+        </div>
+      )}
+      {notAdded.length === 0 ? null : (
+        <div className="-mt-2 shrink-0">
+          <FilesNotAdded files={notAdded} added={docs.added} size="sidebar" />
         </div>
       )}
       <nav

@@ -177,6 +177,8 @@
    */
   --drop: #5b6b8c;
   --drop-fill: #e3eaf4;
+  /* A row just made from a file, and the page files are dragged over. */
+  --drop-tint: #f4f6fa;
   --shadow-drag: 0 6px 18px #37352f33;
   /*
    * A centred dialog's soft shadow (board E29), and the dark toast at a page's corner (a private copy
@@ -392,6 +394,7 @@
   --comment-draft: #c9a043; /* derived */
   --drop: #7c8db0; /* derived */
   --drop-fill: #2b313d; /* derived */
+  --drop-tint: #1f2228; /* derived */
   --shadow-drag: 0 6px 18px #00000066; /* derived */
   /* Black, as --shadow-md is in dark: a light shadow does not read there. */
   --shadow-dialog: 0 16px 48px #00000066;
@@ -574,6 +577,7 @@
   --color-comment-draft: var(--comment-draft);
   --color-drop: var(--drop);
   --color-drop-fill: var(--drop-fill);
+  --color-drop-tint: var(--drop-tint);
   --shadow-drag: var(--shadow-drag);
   --shadow-dialog: var(--shadow-dialog);
   --color-toast: var(--toast);

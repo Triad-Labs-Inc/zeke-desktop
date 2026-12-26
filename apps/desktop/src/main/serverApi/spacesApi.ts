@@ -62,6 +62,7 @@ import {
   pieceTimeout,
   type ServerApiTransport,
   unexpectedAnswer,
+  wholeDocumentTimeout,
 } from "./transport.ts";
 import type { DocsCallFailure, SpacesCallFailure } from "./types.ts";
 
@@ -84,13 +85,6 @@ const encodeFolderName = Schema.encodeEffect(SpaceFolderNameRequest);
 const encodeArrange = Schema.encodeEffect(ArrangeRequest);
 const encodeArrangeSpace = Schema.encodeEffect(ArrangeSpaceRequest);
 const encodePublishToSpace = Schema.encodeEffect(PublishToSpaceRequest);
-
-/**
- * How long a publish may take: its body holds a whole document (up to
- * `docMaxEncodedBytes`, in base64), and the server seeds the new
- * document's room before it answers.
- */
-export const publishToSpaceTimeout = "60 seconds";
 
 /** What a route of one Space can refuse with, besides a role on the workspace and a bad request. */
 const spaceRefusals = [
@@ -316,7 +310,10 @@ export const makeSpacesApi = ({ send, sendReadingRefusals }: ServerApiTransport)
       const body = yield* encodeBody(encodeCreateSpaceDoc(request));
       return yield* sendReadingRefusals(
         spaceDocsPath(workspaceId, spaceId),
-        jsonRequest("POST", body, bearer(token)),
+        {
+          ...jsonRequest("POST", body, bearer(token)),
+          ...(request.seed === undefined ? {} : { timeout: wholeDocumentTimeout }),
+        },
         folderRefusals,
         decodeDoc,
       );
@@ -460,7 +457,7 @@ export const makeSpacesApi = ({ send, sendReadingRefusals }: ServerApiTransport)
       const body = yield* encodeBody(encodePublishToSpace(request));
       return yield* sendReadingRefusals(
         spacePublishPath(workspaceId, spaceId),
-        { ...jsonRequest("POST", body, bearer(token)), timeout: publishToSpaceTimeout },
+        { ...jsonRequest("POST", body, bearer(token)), timeout: wholeDocumentTimeout },
         [...spaceRefusals, noSuchDoc],
         decodeDoc,
         withPublishRefusalSentence,

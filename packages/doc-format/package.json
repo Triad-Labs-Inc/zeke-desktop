@@ -13,6 +13,7 @@
     "./docMarkdown": "./src/docMarkdown.ts",
     "./docMerge": "./src/docMerge.ts",
     "./docMergeEditor": "./src/docMergeEditor.ts",
+    "./docSeed": "./src/docSeed.ts",
     "./markdown": "./src/markdown.ts",
     "./studioBoardAgents": "./src/studioBoardAgents.ts",
     "./studioDocAgents": "./src/studioDocAgents.ts",

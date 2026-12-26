@@ -262,6 +262,7 @@ describe("A Space's New and its empty state (A2, A3)", () => {
       "SlidesA deck to present",
       "SheetNumbers, tables, charts",
       "WhiteboardLoose ideas, sketches",
+      "Choose files…",
       "Move a document here…",
     ]);
     await user.click(screen.getByRole("menuitem", { name: /^Sheet/ }));

@@ -1,5 +1,7 @@
 import {
+  type CsvCellInput,
   csvToStudioSheetsWorkbook,
+  type ParseCsvOptions,
   sanitizeCsvSheetName,
   sanitizeDocumentFileStem,
   studioMaxDocumentTitleLength,
@@ -9,14 +11,14 @@ import {
 } from "@zeke/shared";
 import { Effect } from "effect";
 import path from "node:path";
-import { inspectXlsxFidelity } from "../../office/inspectXlsxFidelity.ts";
-import { OfficeParseError } from "../../office/ooxmlZip.ts";
+import { inspectXlsxFidelity, type XlsxFidelityReport } from "../../office/inspectXlsxFidelity.ts";
+import { isOfficeLimit, OfficeParseError } from "../../office/ooxmlZip.ts";
 import type { StudioAnswer, StudioImportSpreadsheetCopyResult } from "../../studioIpc.ts";
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
 import { readFileBytesNoFollowAsync, resolveContainedLibraryFile } from "./studioContainedFile.ts";
 import type { StudioDocumentOpsService } from "./studioDocumentOps.ts";
-import type { StudioSheetsEngineService } from "./studioSheetsEngine.ts";
+import type { StudioSheetsEngineError, StudioSheetsEngineService } from "./studioSheetsEngine.ts";
 
 /**
  * Immutable `.xlsx` and `.csv` -> editable native `.sheets.json` copy importer.
@@ -54,7 +56,43 @@ export interface ConvertedSpreadsheetWorkbook {
   readonly stem: string;
   readonly workbook: StudioSheetsWorkbook;
   readonly warnings: ReadonlyArray<string>;
+  /** What an `.xlsx` holds beside its cells; `null` for a `.csv`. */
+  readonly fidelity: XlsxFidelityReport | null;
+  /** The sheets the file hides, which `workbook` has like the others, by their `sheetId`. */
+  readonly hiddenSheetIds: ReadonlyArray<string>;
 }
+
+/** How a caller who looked at a whole CSV file has it read. */
+export interface CsvReading {
+  readonly delimiter: NonNullable<ParseCsvOptions["delimiter"]>;
+  readonly inputOf: (value: string, column: number) => CsvCellInput | null;
+}
+
+/** Why a file could not be converted, for a caller with words of its own. */
+export type SpreadsheetNotConvertedReason = "too-large" | "old-dates" | "unreadable" | "engine";
+
+type ConvertSpreadsheetAnswer =
+  | { readonly ok: true; readonly data: ConvertedSpreadsheetWorkbook }
+  | (Extract<StudioAnswer<never>, { readonly ok: false }> & {
+      readonly reason: SpreadsheetNotConvertedReason;
+    });
+
+/** A failure of the sheets engine as an answer. */
+const engineRefusal = (failure: StudioSheetsEngineError) =>
+  ({
+    ok: false,
+    error:
+      failure.code === "limit_exceeded" || failure.code === "evaluation_failed"
+        ? "invalid_request"
+        : "storage_error",
+    message: failure.message,
+    reason:
+      failure.code === "limit_exceeded"
+        ? "too-large"
+        : failure.code === "evaluation_failed"
+          ? "unreadable"
+          : "engine",
+  }) as const;
 
 const detectSpreadsheetFormat = (
   file: Pick<StudioLibraryFile, "relativePath" | "displayName" | "mimeType">,
@@ -216,23 +254,31 @@ export const prepareSpreadsheetImport = (args: {
   });
 
 export const convertSpreadsheetToWorkbook = (args: {
-  readonly prepared: PreparedSpreadsheetImport;
+  readonly prepared: Pick<PreparedSpreadsheetImport, "format" | "bytes"> & {
+    readonly sourceFile: Pick<StudioLibraryFile, "displayName" | "relativePath">;
+    readonly csv?: CsvReading;
+  };
   readonly sheetsEngine: StudioSheetsEngineService;
-}): Effect.Effect<StudioAnswer<ConvertedSpreadsheetWorkbook>> =>
+}): Effect.Effect<ConvertSpreadsheetAnswer> =>
   Effect.gen(function* () {
-    const { sourceFile, format, bytes } = args.prepared;
+    const { sourceFile, format, bytes, csv } = args.prepared;
     const title = stripSpreadsheetExtension(sourceFile.displayName || sourceFile.relativePath);
 
     if (format === "csv") {
       const text = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
       const imported = csvToStudioSheetsWorkbook(text, {
         sheetName: sanitizeCsvSheetName(title),
+        ...(csv === undefined
+          ? {}
+          : { parseOptions: { delimiter: csv.delimiter }, inputOf: csv.inputOf }),
       });
       if (!imported.ok) {
         return {
           ok: false as const,
           error: "invalid_request" as const,
           message: imported.message,
+          reason:
+            imported.code === "limit_exceeded" ? ("too-large" as const) : ("unreadable" as const),
         };
       }
       // Pre-evaluate outside `scopeSyncMutex` so Phase 3 document commit never
@@ -245,16 +291,7 @@ export const convertSpreadsheetToWorkbook = (args: {
         })
         .pipe(
           Effect.map((res) => ({ ok: true as const, workbook: res.workbook })),
-          Effect.catch((err) =>
-            Effect.succeed({
-              ok: false as const,
-              error:
-                err.code === "limit_exceeded" || err.code === "evaluation_failed"
-                  ? ("invalid_request" as const)
-                  : ("storage_error" as const),
-              message: err.message,
-            }),
-          ),
+          Effect.catch((err) => Effect.succeed(engineRefusal(err))),
         );
       if (!evaluated.ok) {
         return evaluated;
@@ -266,6 +303,8 @@ export const convertSpreadsheetToWorkbook = (args: {
           stem: title,
           workbook: evaluated.workbook,
           warnings: imported.warnings,
+          fidelity: null,
+          hiddenSheetIds: [],
         },
       };
     }
@@ -277,15 +316,19 @@ export const convertSpreadsheetToWorkbook = (args: {
       try: () => inspectXlsxFidelity(bytes),
       catch: (err) =>
         err instanceof OfficeParseError
-          ? err.message
-          : "This .xlsx file could not be read as a valid OOXML workbook.",
+          ? { message: err.message, isLimit: isOfficeLimit(err) }
+          : {
+              message: "This .xlsx file could not be read as a valid OOXML workbook.",
+              isLimit: false,
+            },
     }).pipe(
       Effect.map((report) => ({ ok: true as const, report })),
-      Effect.catch((message) =>
+      Effect.catch(({ message, isLimit }) =>
         Effect.succeed({
           ok: false as const,
           error: "invalid_request" as const,
           message,
+          reason: isLimit ? ("too-large" as const) : ("unreadable" as const),
         }),
       ),
     );
@@ -298,6 +341,7 @@ export const convertSpreadsheetToWorkbook = (args: {
         error: "invalid_request" as const,
         message:
           "This .xlsx workbook uses the legacy 1904 date system, which is not supported for editable Sheets import. Read-only preview displays its dates accurately, and the original .xlsx file is preserved untouched.",
+        reason: "old-dates" as const,
       };
     }
 
@@ -309,16 +353,7 @@ export const convertSpreadsheetToWorkbook = (args: {
       .importXlsx({ name: workerWorkbookName, xlsxBytes: bytes })
       .pipe(
         Effect.map((result) => ({ ok: true as const, result })),
-        Effect.catch((err) =>
-          Effect.succeed({
-            ok: false as const,
-            error:
-              err.code === "limit_exceeded" || err.code === "evaluation_failed"
-                ? ("invalid_request" as const)
-                : ("storage_error" as const),
-            message: err.message,
-          }),
-        ),
+        Effect.catch((err) => Effect.succeed(engineRefusal(err))),
       );
     if (!imported.ok) {
       return imported;
@@ -332,16 +367,7 @@ export const convertSpreadsheetToWorkbook = (args: {
       })
       .pipe(
         Effect.map((res) => ({ ok: true as const, workbook: res.workbook })),
-        Effect.catch((err) =>
-          Effect.succeed({
-            ok: false as const,
-            error:
-              err.code === "limit_exceeded" || err.code === "evaluation_failed"
-                ? ("invalid_request" as const)
-                : ("storage_error" as const),
-            message: err.message,
-          }),
-        ),
+        Effect.catch((err) => Effect.succeed(engineRefusal(err))),
       );
     if (!evaluated.ok) {
       return evaluated;
@@ -359,6 +385,8 @@ export const convertSpreadsheetToWorkbook = (args: {
         stem: title,
         workbook: evaluated.workbook,
         warnings,
+        fidelity: inspected.report,
+        hiddenSheetIds: imported.result.hiddenSheetIds,
       },
     };
   });

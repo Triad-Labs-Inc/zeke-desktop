@@ -39,11 +39,17 @@ import type {
   DocShareSlackPerson,
   SavedDocCopy,
 } from "../../docsIpc.ts";
+import type { AddedFilePlace } from "../../addedFilesIpc.ts";
 import { boardNotDuplicated } from "../../whiteboardIpc.ts";
 import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
 import { describeFailure, findSession } from "../accounts/accountSessions.ts";
 import { Cache } from "../cache/Cache.ts";
-import { type DocsCallFailure, ServerApi, type SpacesCallFailure } from "../ServerApi.ts";
+import {
+  type DocsCallFailure,
+  ServerApi,
+  ServerUnreachable,
+  type SpacesCallFailure,
+} from "../ServerApi.ts";
 import { makeSelectedWorkspaceCore } from "../workspaceLists/selectedWorkspaceList.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
 import { docNotices, docsNoticeOf } from "./docNotices.ts";
@@ -469,6 +475,58 @@ const makeDocs = Effect.gen(function* () {
         withDoc,
         "apply",
       ),
+    readDocs: (accountId, workspaceId) =>
+      Effect.gen(function* () {
+        const answer = yield* ask(accountId, workspaceId, "Reading the docs for a file", (token) =>
+          server.listDocs(token, workspaceId),
+        );
+        if (answer.status === "error") return answer;
+        // It may hold a doc the list does not have yet.
+        yield* list.reloadSoon(accountId, workspaceId);
+        return { status: "done", value: answer.value.docs } as const;
+      }),
+    createDocFromState: (accountId, workspaceId, place, { title: asked, kind, update, after }) =>
+      Effect.suspend(() => {
+        let isLost = false;
+        return withTitle(asked, (title) =>
+          act(
+            accountId,
+            workspaceId,
+            "Creating a doc from a file",
+            (token) =>
+              Effect.gen(function* () {
+                const request = {
+                  title,
+                  kind,
+                  seed: { snapshot: Buffer.from(update).toString("base64") },
+                  ...(place.folderId === null ? {} : { folderId: place.folderId }),
+                };
+                const create: Effect.Effect<Doc, DocsCallFailure | SpacesCallFailure> =
+                  place.kind === "personal"
+                    ? server.createDoc(token, workspaceId, request)
+                    : server.createSpaceDoc(token, workspaceId, place.spaceId, request);
+                const doc = yield* create.pipe(
+                  Effect.tapError((failure) =>
+                    Effect.sync(() => {
+                      isLost =
+                        failure instanceof ServerUnreachable && failure.reason !== "no-server";
+                    }),
+                  ),
+                );
+                // It is on top already, and a server from before the order keeps none.
+                if (after === null || doc.position === undefined) return doc;
+                return yield* server
+                  .arrangeDoc(token, workspaceId, doc.id, after, {
+                    spaceId: place.kind === "space" ? place.spaceId : null,
+                    folderId: place.folderId,
+                  })
+                  .pipe(Effect.orElseSucceed(() => doc));
+              }),
+            withDoc,
+            "apply",
+          ),
+        ).pipe(Effect.map((answer) => (isLost ? ({ status: "lost" } as const) : answer)));
+      }),
     renameDoc: (accountId, workspaceId, docId, title) =>
       withTitle(title, (normalized) =>
         act(
@@ -776,6 +834,25 @@ export class Docs extends Context.Service<
       /** The Space's folder it is made in; its top without one. */
       folderId?: string | null,
     ): Effect.Effect<DocsAnswer<Doc>>;
+    /** The workspace's docs as the server has them now, whatever is on screen. */
+    readDocs(accountId: string, workspaceId: string): Effect.Effect<DocsAnswer<ReadonlyArray<Doc>>>;
+    /**
+     * A new document holding `update`, its whole Yjs state (a file of the
+     * person's computer: `addedFiles/`), in Personal or in a Space they may
+     * edit, right after `after` there, or on top when that is gone. `lost`:
+     * no answer came, and the server may have made it all the same.
+     */
+    createDocFromState(
+      accountId: string,
+      workspaceId: string,
+      place: AddedFilePlace,
+      doc: {
+        readonly title: string;
+        readonly kind: "doc" | "sheets";
+        readonly update: Uint8Array;
+        readonly after: PlacedItem | null;
+      },
+    ): Effect.Effect<DocsAnswer<Doc> | { readonly status: "lost" }>;
     renameDoc(
       accountId: string,
       workspaceId: string,

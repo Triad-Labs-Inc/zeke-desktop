@@ -2,6 +2,7 @@ import type { DocsView, SpacesView } from "@zeke/shared";
 import { Effect, Layer, Random } from "effect";
 import { Cache } from "../src/main/cache/Cache.ts";
 import { Docs, DocsListener } from "../src/main/docs/Docs.ts";
+import type { Accounts } from "../src/main/accounts/Accounts.ts";
 import { DocMediaPictures } from "../src/main/docMediaPictures/DocMediaPictures.ts";
 import { DocSync, DocSyncListener } from "../src/main/docs/DocSync.ts";
 import { ServerApi } from "../src/main/ServerApi.ts";
@@ -72,7 +73,7 @@ export const run = <A, E>(
   setup: Setup,
   use: (
     views: Array<SpacesView>,
-  ) => Effect.Effect<A, E, Spaces | Docs | DocSync | Cache | Workspaces>,
+  ) => Effect.Effect<A, E, Spaces | Docs | DocSync | Cache | Workspaces | Accounts>,
   done: (view: SpacesView) => boolean = (view) =>
     view.workspace?.status === "loaded" && !view.workspace.fromCache,
 ) => {

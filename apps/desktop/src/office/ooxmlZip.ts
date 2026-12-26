@@ -33,6 +33,14 @@ export class OfficeParseError extends Error {
   }
 }
 
+/** Whether a file was refused for its size, once open or packed, rather than for being broken. */
+export const isOfficeLimit = ({ code, message }: OfficeParseError) =>
+  code === "archive_too_large" ||
+  code === "too_many_entries" ||
+  code === "uncompressed_cap" ||
+  // Of its XML: too many parts, or too deep.
+  (code === "malformed_xml" && message.includes("maximum"));
+
 export interface ZipSecurityLimits {
   readonly maxArchiveBytes: number;
   readonly maxEntryCount: number;

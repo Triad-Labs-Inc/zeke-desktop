@@ -212,6 +212,7 @@ describe("Personal's home (boards 14 and 18)", () => {
       "SlidesA deck to present",
       "SheetNumbers, tables, charts",
       "WhiteboardLoose ideas, sketches",
+      "Choose files…",
       "New folder",
       "New Space",
     ]);

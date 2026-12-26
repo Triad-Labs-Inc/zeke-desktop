@@ -124,7 +124,8 @@ interface MarkdownFileContext {
 
 /** What a Markdown file holds that its doc shows only the words of. */
 export interface MarkdownLeftOut {
-  pictures: boolean;
+  /** How many pictures it names, each shown as its description. */
+  pictures: number;
   /** Links to something other than a web page or an email address, such as a file beside this one. */
   links: boolean;
   /** Tables over the size a doc takes, shown as they were typed. */
@@ -165,7 +166,7 @@ export const parseMarkdownFile = (
 
 const parseWhole = (text: string, schema: Schema, agent: AgentMarkdownContext | null) => {
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
-  const leftOut: MarkdownLeftOut = { pictures: false, links: false, tables: false };
+  const leftOut: MarkdownLeftOut = { pictures: 0, links: false, tables: false };
   const file = { leftOut, references: readReferences(lines) };
   const ctx: ParseContext = { schema, hasMarkdownFormatting: false, file, agent };
   return { blocks: parseBlocks(lines, 0, lines.length, 0, ctx), leftOut };
@@ -2115,7 +2116,7 @@ const parseInlineRange = (
         ctx.agent.misplaced.push(imgLike.url);
         index = imgLike.end;
       } else if (imgLike !== undefined && ctx.file !== null) {
-        ctx.file.leftOut.pictures = true;
+        ctx.file.leftOut.pictures += 1;
         const hasWords = source.slice(index + 2, imgLike.labelEnd).trim() !== "";
         const isLink = allowLinks && isSafeDocLinkUrl(imgLike.url);
         if (hasWords) {

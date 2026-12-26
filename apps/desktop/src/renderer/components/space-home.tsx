@@ -8,7 +8,8 @@ import {
 } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { type CreatableDocKind, creatableDocKinds } from "../../desktopDocKinds.ts";
-import { docsTree, isArranged } from "../lib/arrangedPlaces.ts";
+import { type DocPlace, docsTree, isArranged } from "../lib/arrangedPlaces.ts";
+import { filesNotAdded, filesOfTab, filesOnTheWayHome } from "../lib/addedFiles.ts";
 import {
   accessNote,
   docsListViewOf,
@@ -25,6 +26,7 @@ import {
 } from "../lib/spaces.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import { cn } from "../lib/utils.ts";
+import { BringFiles, FilesNotAdded } from "./added-files.tsx";
 import { KindTile, SpaceIcon } from "./doc-kind-mark.tsx";
 import {
   type HomeColumn,
@@ -91,7 +93,10 @@ export function SpaceHome({
   const arranged = listed?.folders !== undefined && isArranged(items);
   const filters = useHomeFilters<SpaceTab>("all", spaceTabs, arranged);
   const [notice, setNotice] = useState<string | null>(null);
-  const counts = tabCounts(spaceDocs);
+  const place: DocPlace = { kind: "space", spaceId, folderId: null };
+  const { added } = docs;
+  const onTheWay = filesOnTheWayHome(added.files, place);
+  const counts = tabCounts([...spaceDocs, ...onTheWay]);
   const rows = homeItems(items, (each) => docsOfTab(each, filters.tab), filters);
   const canCreate = space?.role === "edit";
   const canMakeFolder = canCreate && listed?.folders !== undefined;
@@ -107,7 +112,7 @@ export function SpaceHome({
       docs.workspace.status === "idle" ||
       docs.workspace.status === "loading",
     failed: docsListViewOf(docs.workspace).failed,
-    count: spaceDocs.length + (listed?.folders?.length ?? 0),
+    count: spaceDocs.length + onTheWay.length + (listed?.folders?.length ?? 0),
   });
   const loadError =
     view.kind === "loading"
@@ -213,6 +218,7 @@ export function SpaceHome({
         </p>
       )}
       <HomeLoadError error={loadError} onTryAgain={tryAgain} />
+      <FilesNotAdded files={filesNotAdded(added.files, place)} added={added} />
       {view.kind === "loading" ? (
         <p role="status" className="border-t border-border py-6 text-sm text-muted-foreground">
           Loading this Space…
@@ -223,6 +229,7 @@ export function SpaceHome({
           creating={docs.creating}
           onNew={(kind) => void create(kind)}
           onMoveHere={() => setMovingHere(true)}
+          onChooseFiles={() => void added.choose(place)}
         />
       ) : (
         <>
@@ -234,7 +241,10 @@ export function SpaceHome({
             action={
               canCreate ? (
                 <NewMenu creating={docs.creating}>
-                  <NewMenuItems onNew={(kind) => void create(kind)}>
+                  <NewMenuItems
+                    onNew={(kind) => void create(kind)}
+                    onChooseFiles={() => void added.choose(place)}
+                  >
                     <NewMenuAction
                       icon={ArrowRightIcon}
                       label="Move a document here…"
@@ -254,7 +264,11 @@ export function SpaceHome({
           />
           <HomeRows
             items={rows.items}
-            place={rows.whole ? { kind: "space", spaceId, folderId: null } : null}
+            place={rows.whole ? place : null}
+            added={{
+              files: added.files,
+              onTheWay: filters.query.trim() === "" ? filesOfTab(onTheWay, filters.tab) : [],
+            }}
             menus={menus}
             column={lastEditedByColumn(viewerId)}
             unsentDocIds={docs.workspace?.unsentDocIds ?? []}
@@ -355,11 +369,13 @@ function EmptySpace({
   creating,
   onNew,
   onMoveHere,
+  onChooseFiles,
 }: {
   canCreate: boolean;
   creating: boolean;
   onNew: (kind: CreatableDocKind) => void;
   onMoveHere: () => void;
+  onChooseFiles: () => void;
 }) {
   return (
     <div className="flex flex-col gap-4 border-t border-border pt-8">
@@ -385,6 +401,7 @@ function EmptySpace({
           ))}
         </div>
       ) : null}
+      {canCreate ? <BringFiles onChoose={onChooseFiles} /> : null}
       {canCreate ? (
         <button
           type="button"

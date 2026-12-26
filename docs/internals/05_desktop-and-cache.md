@@ -81,8 +81,8 @@
   an agent's export tool offers `json` and `svg`. A doc's writers
   ([docFile.ts](../../apps/desktop/src/main/docFiles/docFile.ts)) are the same in Studio and in
   Spaces, never write its comments, and say which pictures they had to leave out.
-- **A Markdown file is shown as a doc and never written from one:** the preview pane, Edit and Publish
-  to a Space all make a doc from the same bytes
+- **A Markdown file is shown as a doc and never written from one:** the preview pane, Edit, Publish
+  to a Space and dropping one there all make a doc from the same bytes
   ([markdownDoc.ts](../../packages/doc-format/src/markdownDoc.ts)), so what a person reads is what
   they get. Both actions name the content that was shown by its hash, and Main refuses any other,
   since the agent may save at any moment. It goes one way. A doc cannot hold all of Markdown (deep
@@ -135,6 +135,20 @@
   answer never arrived tries again. So a run at work never forgets a call it saved, whatever other
   runs do, and the call is noted when SQLite has the version, as saving can still fail after that. A
   Space's doc has no agent path.
+- **A file dropped on a Space becomes a document in Main, and never leaves the computer itself:**
+  only the finished document's seed is sent
+  ([AddedFiles.ts](../../apps/desktop/src/main/addedFiles/AddedFiles.ts)). When the answer to a create
+  is lost, its document is known by the Yjs client id of its seed in the room's state vector, never by
+  its title: a server that writes a created seed afresh, under another id, would have files added
+  twice.
+- **The Word reader is the way back from the writer:**
+  [readDocx.ts](../../apps/desktop/src/main/docFiles/readDocx.ts) knows quotes and lists by the exact
+  indents the writer gives them, so change both together, or a doc downloaded from Zeke stops reading
+  back the same.
+- **Who will see something is never said from a list on screen,** which may be old: ask the server
+  who is in the Space (`membersNow` in
+  [onlyYouAcross.ts](../../apps/desktop/src/renderer/lib/onlyYouAcross.ts)), and give no number until
+  it answers.
 - **A private whiteboard's file is JSON, not Yjs state:** unlike a prose doc's, so a person can read
   it and a small edit is a small difference
   ([whiteboardFile.ts](../../packages/doc-format/src/whiteboardFile.ts)). It holds a Space board's

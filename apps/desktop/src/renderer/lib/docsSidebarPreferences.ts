@@ -1,3 +1,4 @@
+import type { DocPlace } from "./arrangedPlaces.ts";
 import { useStoredPreferences } from "./storedPreferences.ts";
 
 /**
@@ -52,6 +53,8 @@ interface DocsSidebarOpenState {
   readonly setFolderOpen: (folderId: string, open: boolean) => void;
   readonly personalOpen: boolean;
   readonly setPersonalOpen: (open: boolean) => void;
+  /** Opens Personal, when the place is in it, and the place's folder. */
+  readonly openPlace: (place: DocPlace) => void;
 }
 
 /** Whether Personal and each folder is open, saved at once as they change. */
@@ -72,5 +75,13 @@ export function useDocsSidebarOpenState(
       }),
     personalOpen: !preferences.personalClosed,
     setPersonalOpen: (open) => change({ ...preferences, personalClosed: !open }),
+    openPlace: ({ kind, folderId }) =>
+      change({
+        closedFolders:
+          folderId === null
+            ? preferences.closedFolders
+            : withClosed(preferences.closedFolders, folderId, false),
+        personalClosed: kind === "personal" ? false : preferences.personalClosed,
+      }),
   };
 }
