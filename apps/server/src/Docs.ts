@@ -362,10 +362,7 @@ export class Docs extends Context.Service<
      */
     readonly makePrivate: (
       access: DocAccess,
-    ) => Effect.Effect<
-      DocMadePrivate,
-      DocActionNotAllowed | DocNotFound | Unavailable
-    >;
+    ) => Effect.Effect<DocMadePrivate, DocActionNotAllowed | DocNotFound | Unavailable>;
 
     /** Turns the doc's public link on or off; its owner and editors only. */
     readonly setPublicLink: (

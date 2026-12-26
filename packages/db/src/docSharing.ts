@@ -327,44 +327,49 @@ export const makeDocPrivate = (
   DocRoleNotAllowed | NoDocAccess | NotAWorkspaceMember | DatabaseError,
   Database
 > =>
-  fromWhereDocIs(access, (from) => changeSharing(access, [], from === null ? [] : [from], (tx, locked) =>
-    Effect.gen(function* () {
-      const now = locked.access.spaceId;
-      if (now !== null && now !== from) {
-        return "moved" as const;
-      }
-      const leftSpace = yield* tx
-        .update(docs)
-        .set({ spaceId: null, spaceFolderId: null, position: null })
-        .where(
-          and(
-            eq(docs.workspaceId, access.workspaceId),
-            eq(docs.id, access.docId),
-            isNotNull(docs.spaceId),
-          ),
-        )
-        .returning({ id: docs.id })
-        .pipe(Effect.mapError(toDatabaseError));
-      // A shared doc of theirs was among their own already, and keeps its place.
-      if (leftSpace.length > 0) {
-        yield* placeOnTop(
-          tx,
-          {
-            kind: "own",
-            workspaceId: access.workspaceId,
-            ownerId: access.userId,
-            folderId: null,
-          },
-          access.docId,
-        );
-      }
-      // Only the owner gets here (`lockOwnDoc`), so they are `ownerId`.
-      return yield* clearDocSharingLocked(tx, access.workspaceId, access.docId, access.userId);
-    }),
-  ).pipe(
-    Effect.map(({ changed, result }) => result === "moved" ? result : ({
-      ...changed,
-      ownerInboxChanged: result.ownerInboxChanged,
-    })))).pipe(
-    Effect.withSpan("makeDocPrivate"),
-  );
+  fromWhereDocIs(access, (from) =>
+    changeSharing(access, [], from === null ? [] : [from], (tx, locked) =>
+      Effect.gen(function* () {
+        const now = locked.access.spaceId;
+        if (now !== null && now !== from) {
+          return "moved" as const;
+        }
+        const leftSpace = yield* tx
+          .update(docs)
+          .set({ spaceId: null, spaceFolderId: null, position: null })
+          .where(
+            and(
+              eq(docs.workspaceId, access.workspaceId),
+              eq(docs.id, access.docId),
+              isNotNull(docs.spaceId),
+            ),
+          )
+          .returning({ id: docs.id })
+          .pipe(Effect.mapError(toDatabaseError));
+        // A shared doc of theirs was among their own already, and keeps its place.
+        if (leftSpace.length > 0) {
+          yield* placeOnTop(
+            tx,
+            {
+              kind: "own",
+              workspaceId: access.workspaceId,
+              ownerId: access.userId,
+              folderId: null,
+            },
+            access.docId,
+          );
+        }
+        // Only the owner gets here (`lockOwnDoc`), so they are `ownerId`.
+        return yield* clearDocSharingLocked(tx, access.workspaceId, access.docId, access.userId);
+      }),
+    ).pipe(
+      Effect.map(({ changed, result }) =>
+        result === "moved"
+          ? result
+          : {
+              ...changed,
+              ownerInboxChanged: result.ownerInboxChanged,
+            },
+      ),
+    ),
+  ).pipe(Effect.withSpan("makeDocPrivate"));

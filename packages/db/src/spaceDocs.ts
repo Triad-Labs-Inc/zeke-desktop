@@ -200,75 +200,77 @@ export const moveDocToSpace = (
       return yield* new NoSpaceAccess();
     }
     const drizzle = drizzleOf(yield* Database);
-    return yield* fromWhereDocIs(access, (from) => inTransaction(drizzle, (tx) =>
-      Effect.gen(function* () {
-        yield* lockSpaceForEdit(tx, space, "update", [], from === null ? [] : [from]);
-        const lockedDoc = yield* lockDocRow(tx, access.workspaceId, access.userId, access.docId);
-        if (lockedDoc.kind !== "access") {
-          return yield* new NoDocAccess();
-        }
-        if (!lockedDoc.access.isOwner) {
-          return yield* new DocRoleNotAllowed();
-        }
-        // There already is fine: the same move sent again.
-        const now = lockedDoc.access.spaceId;
-        if (now !== from && now !== space.spaceId) {
-          return "moved" as const;
-        }
-        const folderId =
-          input.folderId === undefined || input.folderId === null
-            ? null
-            : yield* findSpaceFolder(tx, space, input.folderId);
-        if (lockedDoc.access.spaceId === space.spaceId) {
-          const told =
-            input.folderId === undefined
-              ? nobodyTold
-              : yield* moveToSpaceFolderLocked(tx, space, access.docId, folderId);
+    return yield* fromWhereDocIs(access, (from) =>
+      inTransaction(drizzle, (tx) =>
+        Effect.gen(function* () {
+          yield* lockSpaceForEdit(tx, space, "update", [], from === null ? [] : [from]);
+          const lockedDoc = yield* lockDocRow(tx, access.workspaceId, access.userId, access.docId);
+          if (lockedDoc.kind !== "access") {
+            return yield* new NoDocAccess();
+          }
+          if (!lockedDoc.access.isOwner) {
+            return yield* new DocRoleNotAllowed();
+          }
+          // There already is fine: the same move sent again.
+          const now = lockedDoc.access.spaceId;
+          if (now !== from && now !== space.spaceId) {
+            return "moved" as const;
+          }
+          const folderId =
+            input.folderId === undefined || input.folderId === null
+              ? null
+              : yield* findSpaceFolder(tx, space, input.folderId);
+          if (lockedDoc.access.spaceId === space.spaceId) {
+            const told =
+              input.folderId === undefined
+                ? nobodyTold
+                : yield* moveToSpaceFolderLocked(tx, space, access.docId, folderId);
+            const doc = yield* readDetails(tx, access);
+            return {
+              doc: doc ?? (yield* docVanished),
+              affectedUserIds: told.docsChangedFor,
+              changedUserIds: [],
+              ownerInboxChanged: false,
+              spacesChangedFor: told.spacesChangedFor,
+            };
+          }
+          const before = yield* readAudience(tx, access.workspaceId, access.docId);
+          const link =
+            lockedDoc.access.spaceId === null
+              ? yield* clearDocSharingLocked(tx, access.workspaceId, access.docId, access.userId)
+              : { ownerInboxChanged: false };
+          yield* tx
+            .update(docs)
+            .set({
+              spaceId: space.spaceId,
+              folderId: null,
+              spaceFolderId: folderId,
+              position: null,
+            })
+            .where(and(eq(docs.workspaceId, access.workspaceId), eq(docs.id, access.docId)))
+            .pipe(Effect.mapError(toDatabaseError));
+          const placed = yield* placeOnTop(
+            tx,
+            {
+              kind: "space",
+              workspaceId: space.workspaceId,
+              spaceId: space.spaceId,
+              folderId,
+            },
+            access.docId,
+          );
+          const after = yield* readAudience(tx, access.workspaceId, access.docId);
           const doc = yield* readDetails(tx, access);
+          const affectedUserIds = unionOf(before, after);
           return {
             doc: doc ?? (yield* docVanished),
-            affectedUserIds: told.docsChangedFor,
-            changedUserIds: [],
-            ownerInboxChanged: false,
-            spacesChangedFor: told.spacesChangedFor,
+            affectedUserIds,
+            changedUserIds: affectedUserIds,
+            ownerInboxChanged: link.ownerInboxChanged,
+            spacesChangedFor: (yield* toldInSpace(tx, space, { ...placed, docs: false }))
+              .spacesChangedFor,
           };
-        }
-        const before = yield* readAudience(tx, access.workspaceId, access.docId);
-        const link =
-          lockedDoc.access.spaceId === null
-            ? yield* clearDocSharingLocked(tx, access.workspaceId, access.docId, access.userId)
-            : { ownerInboxChanged: false };
-        yield* tx
-          .update(docs)
-          .set({
-            spaceId: space.spaceId,
-            folderId: null,
-            spaceFolderId: folderId,
-            position: null,
-          })
-          .where(and(eq(docs.workspaceId, access.workspaceId), eq(docs.id, access.docId)))
-          .pipe(Effect.mapError(toDatabaseError));
-        const placed = yield* placeOnTop(
-          tx,
-          {
-            kind: "space",
-            workspaceId: space.workspaceId,
-            spaceId: space.spaceId,
-            folderId,
-          },
-          access.docId,
-        );
-        const after = yield* readAudience(tx, access.workspaceId, access.docId);
-        const doc = yield* readDetails(tx, access);
-        const affectedUserIds = unionOf(before, after);
-        return {
-          doc: doc ?? (yield* docVanished),
-          affectedUserIds,
-          changedUserIds: affectedUserIds,
-          ownerInboxChanged: link.ownerInboxChanged,
-          spacesChangedFor: (yield* toldInSpace(tx, space, { ...placed, docs: false }))
-            .spacesChangedFor,
-        };
-      }),
-    ));
+        }),
+      ),
+    );
   }).pipe(Effect.withSpan("moveDocToSpace"));
