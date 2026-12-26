@@ -15,6 +15,7 @@ import { randomUUID } from "node:crypto";
 import { afterEach } from "vitest";
 import * as Y from "yjs";
 import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
+import { StudioStoreIOError } from "../src/main/studio/store/studioStoreErrors.ts";
 import { StudioDirectories } from "../src/main/studio/StudioDirectories.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
 import { refuseWritesOfReaders } from "../src/main/studio/studioReaderDocuments.ts";
@@ -83,7 +84,8 @@ const fileOf = (answer: StudioDocumentOpResponse) => {
 const openDesk = Effect.gen(function* () {
   const store = yield* StudioStore;
   const studio = yield* Studio;
-  const docOps = makeTestDocumentOps(store, yield* StudioDirectories);
+  const directories = yield* StudioDirectories;
+  const docOps = makeTestDocumentOps(store, directories);
 
   const startRun = (
     options: { readonly chatId?: string; readonly isActive?: () => boolean } = {},
@@ -187,7 +189,18 @@ const openDesk = Effect.gen(function* () {
     });
   const versionOf = (fileId: string) =>
     load(fileId).pipe(Effect.map(({ version }) => version.versionNumber));
-  return { store, studio, docOps, startRun, load, markdown, openEditor, personTypes, versionOf };
+  return {
+    store,
+    studio,
+    directories,
+    docOps,
+    startRun,
+    load,
+    markdown,
+    openEditor,
+    personTypes,
+    versionOf,
+  };
 });
 type Desk = Effect.Success<typeof openDesk>;
 
@@ -257,7 +270,7 @@ describe("an agent on a private doc", () => {
         if (!history.ok || !("checkpoints" in history.data)) return;
         assert.deepStrictEqual(
           history.data.checkpoints.map(({ summary }) => summary),
-          [...Array.from({ length: 3 }, () => "Changed by the agent"), "Created by the agent"],
+          ["Changed by the agent", "Created by the agent"],
         );
       }),
     ),
@@ -493,6 +506,8 @@ describe("what somebody else changed", () => {
           markdown: "- one",
         });
         assert.isTrue(beside.ok);
+        assert.isFalse((yield* agent.patch(fileId, op)).ok);
+        yield* agent.read(fileId, { itemIds: [ship] });
         assert.isTrue((yield* agent.patch(fileId, op)).ok);
         assert.deepStrictEqual(yield* desk.markdown(fileId), [
           "## Goals",
@@ -512,6 +527,8 @@ describe("what somebody else changed", () => {
         const title = { op: "set_title", title: "Better" };
         const renamed = refusalOf(yield* agent.patch(fileId, title));
         assert.include(renamed.message, '"Plan"');
+        assert.isFalse((yield* agent.patch(fileId, title)).ok);
+        yield* agent.read(fileId, { itemIds: [ids[0]] });
         assert.isTrue((yield* agent.patch(fileId, title)).ok);
 
         const op = { op: "delete_blocks", blocks: [ids[2]] };
@@ -520,6 +537,7 @@ describe("what somebody else changed", () => {
         const unread = refusalOf(yield* agent.patch(fileId, op));
         assert.include(unread.message, "You have not read block");
         assert.deepStrictEqual(unread.blocks, [{ id: ids[2], markdown: "- one\n- two" }]);
+        yield* agent.read(fileId, { itemIds: [ids[2]] });
         assert.isTrue((yield* agent.patch(fileId, op)).ok);
 
         // The next run of the same thread knows what the last one read.
@@ -547,7 +565,8 @@ describe("what somebody else changed", () => {
         assert.isAbove(notShown.length, 0);
         assert.isBelow(notShown.length, ids.length);
         assert.isBelow(JSON.stringify(refused.blocks).length, 30_000);
-        yield* agent.read(fileId, { itemIds: notShown });
+        yield* agent.read(fileId, { itemIds: ids.slice(0, 4) });
+        yield* agent.read(fileId, { itemIds: ids.slice(4) });
         const answer = yield* agent.patch(fileId, ...ops);
         assert.isTrue(answer.ok, answer.ok ? "" : answer.message);
       }),
@@ -597,6 +616,249 @@ describe("what somebody else changed", () => {
         const late = refusalOf(yield* second.patch(fileId, replace(one, "I")));
         assert.deepStrictEqual(late.blocks, [{ id: one, markdown: "1" }]);
         assert.deepStrictEqual(yield* desk.markdown(fileId), ["1", "2"]);
+      }),
+    ),
+  );
+});
+
+/** A doc an agent made, and the person typed in since. */
+const typedOn = (desk: Desk) =>
+  Effect.gen(function* () {
+    const agent = yield* desk.startRun();
+    const made = yield* agent.create("Plan", "One\n\nTwo");
+    const { fileId } = fileOf(made);
+    const [one, two] = writtenIn(made).map(({ id }) => id);
+    yield* desk.personTypes(fileId, "One", " of the person");
+    return { agent, fileId, one, two };
+  });
+
+describe("calls decided before an answer came", () => {
+  const kept = ["One of the person", "Two"];
+
+  it.effect("never overwrite what the person wrote, sent at once or one after another", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        const { agent, fileId, one, two } = yield* typedOn(desk);
+        const patches = [
+          replace(one, "Agent"),
+          replace(one, "Agent"),
+          replace(one, "Another"),
+          { op: "delete_blocks", blocks: [one] },
+          { op: "delete_blocks", blocks: [one, two] },
+        ].map((op) => agent.patch(fileId, op));
+        const atOnce = yield* Effect.all(patches, { concurrency: "unbounded" });
+        const inTurn = yield* Effect.all(patches);
+        for (const answer of [...atOnce, ...inTurn]) {
+          assert.strictEqual(refusalOf(answer).error, "version_conflict");
+        }
+        assert.deepStrictEqual(yield* desk.markdown(fileId), kept);
+      }),
+    ),
+  );
+
+  it.effect("go by what was seen when they arrived, whatever is read meanwhile", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        const { agent, fileId, one } = yield* typedOn(desk);
+        const list = yield* agent.ask({ operation: "history_list", fileId });
+        if (!list.ok || list.operation !== "history_list") throw new Error("not listed");
+        const { checkpointId } = list.data.checkpoints.at(-1)!;
+        const [read, patched, restored] = yield* Effect.all(
+          [
+            agent.read(fileId),
+            agent.patch(fileId, replace(one, "Agent")),
+            agent.ask({ operation: "history_restore", fileId, checkpointId }),
+          ],
+          { concurrency: "unbounded" },
+        );
+        assert.isTrue(read.ok);
+        assert.strictEqual(refusalOf(patched).error, "version_conflict");
+        assert.strictEqual(refusalOf(restored).error, "version_conflict");
+        assert.deepStrictEqual(yield* desk.markdown(fileId), kept);
+        assert.isTrue((yield* agent.patch(fileId, replace(one, "Agent"))).ok);
+      }),
+    ),
+  );
+
+  it.effect("never undo the person's new title after a change of a block", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        const { agent, fileId, two } = yield* typedOn(desk);
+        const { document } = yield* desk.load(fileId);
+        const renamed = yield* desk.studio.patchDocument({
+          expectedScope: scopeA,
+          fileId,
+          expectedBaseVersionNumber: 1,
+          ops: [
+            { op: "set_title", title: "The person's" },
+            { op: "merge_body", body: document.body! },
+          ],
+        });
+        assert.isTrue(renamed.ok);
+        assert.isTrue((yield* agent.patch(fileId, replace(two, "2"))).ok);
+        const title = { op: "set_title", title: "The agent's" };
+        for (const _ of [1, 2]) {
+          assert.include(refusalOf(yield* agent.patch(fileId, title)).message, "The person's");
+        }
+        assert.strictEqual((yield* desk.load(fileId)).document.title, "The person's");
+        yield* agent.read(fileId);
+        assert.isTrue((yield* agent.patch(fileId, title)).ok);
+      }),
+    ),
+  );
+
+  it.effect("are not helped by a create sent again", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        const { agent, fileId, one } = yield* typedOn(desk);
+        const again = yield* agent.create("Plan", "One\n\nTwo");
+        assert.strictEqual(shownIn(again)[0]?.markdown, kept[0]);
+        refusalOf(yield* agent.patch(fileId, replace(one, "Agent")));
+        assert.deepStrictEqual(yield* desk.markdown(fileId), kept);
+      }),
+    ),
+  );
+});
+
+const pointsOf = (agent: Effect.Success<ReturnType<Desk["startRun"]>>, fileId: string) =>
+  agent.ask({ operation: "history_list", fileId, limit: 25 }).pipe(
+    Effect.map((answer) => {
+      if (!answer.ok || answer.operation !== "history_list") throw new Error("not listed");
+      return answer.data.checkpoints;
+    }),
+  );
+
+describe("a doc's history", () => {
+  it.effect("goes back only over what the agent has read, all of it and the title", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        const { fileId } = fileOf(yield* agent.create("Plan", "One\n\nTwo"));
+        const [{ checkpointId } = { checkpointId: "" }] = yield* pointsOf(agent, fileId);
+        const restore = { operation: "history_restore", fileId, checkpointId };
+        yield* desk.personTypes(fileId, "Two", " typed");
+        for (const _ of [1, 2]) {
+          const refused = refusalOf(yield* agent.ask(restore));
+          assert.strictEqual(refused.error, "version_conflict");
+          assert.deepStrictEqual(
+            refused.blocks?.map(({ markdown }) => markdown),
+            ["Two typed"],
+          );
+        }
+        assert.deepStrictEqual(yield* desk.markdown(fileId), ["One", "Two typed"]);
+        yield* agent.read(fileId);
+        const restored = yield* agent.ask(restore);
+        assert.isTrue(restored.ok, restored.ok ? "" : restored.message);
+        assert.deepStrictEqual(yield* desk.markdown(fileId), ["One", "Two"]);
+        // Another thread has read nothing of it.
+        const other = refusalOf(yield* (yield* desk.startRun()).ask(restore));
+        assert.include(other.message, 'The title is now "Plan"');
+        assert.strictEqual(other.blocks?.length, 2);
+      }),
+    ),
+  );
+
+  it.effect("keeps the person's points however often one run saves", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        const first = yield* desk.startRun();
+        const { fileId } = fileOf(yield* first.create("Plan", "One"));
+        yield* desk.personTypes(fileId, "One", " typed");
+        yield* desk.personTypes(fileId, "typed", " more");
+        const agent = yield* desk.startRun();
+        const before = yield* pointsOf(agent, fileId);
+        for (let at = 0; at < 30; at += 1) {
+          yield* agent.patch(fileId, { op: "insert_blocks", after: null, markdown: `${at}` });
+        }
+        const after = yield* pointsOf(agent, fileId);
+        assert.deepStrictEqual(
+          after.map(({ summary, isCurrent }) => [summary, isCurrent]),
+          [
+            ["Changed by the agent", true],
+            ["Edited in Docs", false],
+            ["Edited in Docs", false],
+            ["Created by the agent", false],
+          ],
+        );
+        assert.deepStrictEqual(
+          after.slice(1).map((point) => point.checkpointId),
+          before.map((point) => point.checkpointId),
+        );
+
+        // A restore is a point of its own, so it can be taken back within the run.
+        yield* agent.read(fileId);
+        const back = { operation: "history_restore", fileId };
+        yield* agent.ask({ ...back, checkpointId: before[0]?.checkpointId });
+        assert.deepStrictEqual(yield* desk.markdown(fileId), ["One typed more"]);
+        yield* agent.read(fileId);
+        const undone = yield* agent.ask({ ...back, checkpointId: after[0]?.checkpointId });
+        assert.isTrue(undone.ok, undone.ok ? "" : undone.message);
+        assert.strictEqual((yield* desk.markdown(fileId)).length, 31);
+        assert.strictEqual((yield* pointsOf(agent, fileId)).length, 5);
+
+        const next = yield* desk.startRun();
+        yield* next.patch(fileId, { op: "insert_blocks", after: null, markdown: "Next" });
+        assert.strictEqual((yield* pointsOf(next, fileId)).length, 6);
+      }),
+    ),
+  );
+});
+
+describe("what is too much", () => {
+  it.effect("is told with the way to go on: a long text in parts, a huge block left alone", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        const line = `${"word ".repeat(100).trim()}\n\n`;
+        const long = refusalOf(yield* agent.create("Long", line.repeat(210)));
+        assert.strictEqual(long.error, "limit_exceeded");
+        assert.include(long.message, "insert_blocks after the last block");
+        const made = yield* agent.create("Long", `${line.repeat(50)}${"x".repeat(60_000)}`);
+        const { fileId } = fileOf(made);
+        const huge = writtenIn(made).at(-1)?.id;
+        const more = { op: "insert_blocks", after: huge, markdown: line.repeat(190) };
+        assert.isTrue((yield* agent.patch(fileId, more)).ok);
+        refusalOf(yield* agent.patch(fileId, { ...more, markdown: line.repeat(210) }));
+
+        const other = yield* desk.startRun();
+        const read = yield* other.read(fileId, { itemIds: [huge] });
+        assert.isBelow(JSON.stringify(bodyOf(read)).length, 26_000);
+        assert.include(JSON.stringify(bodyOf(read)), "too large to read in full");
+        const op = { op: "delete_blocks", blocks: [huge] };
+        const refused = refusalOf(yield* other.patch(fileId, op));
+        assert.strictEqual(refused.error, "limit_exceeded");
+        assert.include(refused.message, "before or after it");
+        const beside = yield* other.patch(fileId, { ...more, markdown: "Beside" });
+        assert.isTrue(beside.ok);
+      }),
+    ),
+  );
+});
+
+describe("a library that can't be read", () => {
+  it.effect("is no empty one: a repeated create never replaces the doc", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        const { fileId } = fileOf(yield* agent.create("Plan", "One"));
+        yield* desk.personTypes(fileId, "One", " typed");
+        const failing = makeTestDocumentOps(
+          {
+            ...desk.store,
+            getLibraryFile: () =>
+              Effect.fail(new StudioStoreIOError({ dbPath: "x", operation: "get" })),
+          },
+          desk.directories,
+        );
+        for (const request of [
+          { operation: "create", kind: "doc", title: "Plan", initialBody: { markdown: "One" } },
+          { operation: "patch", fileId, ops: [{ op: "set_title", title: "New" }] },
+        ]) {
+          const refused = refusalOf(yield* failing.execute(agent.ctx, request));
+          assert.strictEqual(refused.error, "storage_error");
+        }
+        assert.deepStrictEqual(yield* desk.markdown(fileId), ["One typed"]);
+        assert.strictEqual(yield* desk.versionOf(fileId), 2);
       }),
     ),
   );
@@ -657,7 +919,11 @@ describe("a call sent again", () => {
         assert.notStrictEqual(fileOf(next).fileId, fileId);
 
         yield* desk.studio.deleteLibraryFile({ expectedScope: scopeA, fileId });
-        assert.strictEqual(refusalOf(yield* agent.create("Plan", plan)).error, "not_found");
+        const gone = refusalOf(yield* agent.create("Plan", plan));
+        assert.strictEqual(gone.error, "not_found");
+        assert.include(gone.message, "change the title or the text");
+        const anew = yield* agent.create("Plan (new)", plan);
+        assert.strictEqual(writtenIn(anew).length, 3);
       }),
     ),
   );
@@ -758,6 +1024,59 @@ describe("what an agent may reach", () => {
         assert.isFalse((yield* agent.create("Late", "x")).ok);
       }),
     ),
+  );
+});
+
+describe("Studio's own handler of a run's calls", () => {
+  it.live("goes by what the thread had seen when a call arrived", () =>
+    Effect.gen(function* () {
+      const answers: Array<StudioDocumentOpResponse> = [];
+      const typed = Promise.withResolvers<void>();
+      const adapter: HarnessAdapter = {
+        ...makeFakeAdapter({ provider: "claude-code" }),
+        startRun: async (input) => {
+          input.emitter.emitStarted();
+          const ask = (request: Record<string, unknown>) => input.documentOps!.execute(request);
+          const work = async () => {
+            const body = { markdown: "One" };
+            const create = { operation: "create", kind: "doc", title: "Plan", initialBody: body };
+            const made = await ask(create);
+            answers.push(made);
+            await typed.promise;
+            const { fileId } = fileOf(made);
+            const [one] = writtenIn(made).map(({ id }) => id);
+            const patch = { operation: "patch", fileId, ops: [replace(one, "Agent")] };
+            answers.push(
+              ...(await Promise.all([ask({ operation: "read", fileId }), ask(patch), ask(patch)])),
+            );
+            input.emitter.emitTerminal({ status: "completed" });
+          };
+          return { cancel: async () => {}, done: work() };
+        },
+      };
+      const harness = makeStudioHarness({ adapters: () => [adapter] });
+      yield* Effect.gen(function* () {
+        const studio = yield* Studio;
+        const chat = yield* studio.createChat({ title: "Chat" });
+        if (!chat.ok) throw new Error(chat.message);
+        yield* studio.startRun({
+          chatId: chat.data.chatId,
+          clientRequestId: randomUUID(),
+          prompt: "Write",
+          target: makeBaseTarget(undefined, "claude-code"),
+        });
+        yield* waitForEffect(() => Effect.sync(() => answers.length === 1));
+        const desk = yield* openDesk;
+        yield* desk.personTypes(fileOf(answers[0]!).fileId, "One", " typed");
+        typed.resolve();
+        yield* waitForEffect(() => Effect.sync(() => answers.length === 4));
+        assert.deepStrictEqual(
+          answers.map(({ ok }) => ok),
+          [true, true, false, false],
+        );
+        assert.deepStrictEqual(yield* desk.markdown(fileOf(answers[0]!).fileId), ["One typed"]);
+      }).pipe(Effect.provide(harness.layer));
+    }),
   );
 });
 

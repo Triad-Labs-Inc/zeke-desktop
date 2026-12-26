@@ -15,6 +15,8 @@ import {
   studioDocumentToolNames,
   studioDocumentSchemaVersion,
   studioMaxBoardItemsRead,
+  studioMaxDocBlockLength,
+  studioMaxDocMarkdownLength,
   studioMaxDocumentAssets,
   studioMaxDocumentCharts,
   studioMaxDocumentPatchOps,
@@ -701,6 +703,8 @@ const docGuide: StudioDocumentGuideResult = {
     limits: {
       maxOpsPerPatch: studioMaxDocumentPatchOps,
       maxBlocksPerRead: studioMaxBoardItemsRead,
+      markdown: `${studioMaxDocMarkdownLength} characters in one create or patch. Add the rest of a longer text with insert_blocks, after the last block.`,
+      block: `One of more than ${studioMaxDocBlockLength} characters is only shown in part and can't be changed. New text can go before or after it.`,
     },
   },
   rules: [

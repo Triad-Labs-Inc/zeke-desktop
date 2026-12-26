@@ -63,6 +63,10 @@ export const studioMaxPreviewSheetCols = 26;
 export const studioBoardPreviewLongestSide = 1_568;
 /** The most items of a whiteboard, or blocks of a doc, one read may ask for by id. */
 export const studioMaxBoardItemsRead = 100;
+/** The longest block of a doc an agent can read in full, and so change: a harness cuts off a much longer answer. */
+export const studioMaxDocBlockLength = 48_000;
+/** How much Markdown one call may put in a doc in all: more would hold up Main while it is read and written. */
+export const studioMaxDocMarkdownLength = 100_000;
 
 const safeDocumentIdPattern = /^[A-Za-z0-9_.:-]{1,128}$/;
 const safeLibraryFileIdPattern = /^[A-Za-z0-9_-]{1,128}$/;
@@ -741,7 +745,7 @@ export const studioDocumentToolSchemas: ReadonlyArray<StudioDocumentToolSchema> 
           maxItems: studioMaxBoardItemsRead,
           items: { type: "string", minLength: 1, maxLength: 64 },
           description:
-            "Whiteboards and docs only: read just these items or blocks, each in full; a frame brings what lies in it.",
+            "Whiteboards and docs only: read just these items or blocks, each in full unless it is very large; a frame brings what lies in it.",
         },
       },
     },

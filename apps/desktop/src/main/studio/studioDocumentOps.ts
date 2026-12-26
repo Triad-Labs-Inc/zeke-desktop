@@ -81,7 +81,11 @@ import {
 import { sanitizeAttachmentName, type StudioDirectoriesService } from "./StudioDirectories.ts";
 import { stripControlAndBidiChars } from "./studioDirectoryPaths.ts";
 import { callKeyOf, uuidOfCall } from "./studioCallKey.ts";
-import { makeStudioDocAgents, type StudioDocAgentEdit } from "./studioDocAgents.ts";
+import {
+  makeStudioDocAgents,
+  type StudioDocAgentEdit,
+  type StudioDocsSeen,
+} from "./studioDocAgents.ts";
 import { docEditsSaved, docReadingAs, type StudioDocChange } from "./studioDocChanges.ts";
 import { mergePrivateDocUpdate } from "./studioDocYjs.ts";
 import { resolveScopedDocumentFileId } from "./studioDocumentRef.ts";
@@ -153,6 +157,8 @@ export interface StudioDocumentExecutionContext {
    * by its blocks or items, never its file. Left out for the user's own.
    */
   readonly caller?: "agent";
+  /** Of an agent's call: what its chat had seen of each doc when it arrived. `execute` fills it in. */
+  readonly seenDocs?: StudioDocsSeen;
 }
 
 /**
@@ -267,6 +273,7 @@ export interface StudioDocumentOpsService {
     ctx: StudioDocumentExecutionContext,
     rawRequest: unknown,
   ) => Effect.Effect<StudioDocumentOpResult<StudioDocumentHistoryRestoreResult>>;
+  /** An agent's call. Call it as the request arrives: the Effect goes by what the chat had seen then. */
   readonly execute: (
     ctx: StudioDocumentExecutionContext,
     rawRequest: unknown,
@@ -337,8 +344,9 @@ const isAgentDoc = (ctx: StudioDocumentExecutionContext, kind: StudioDocumentKin
   ctx.caller === "agent" && kind === "doc";
 
 /**
- * Lets Main answer the window between two steps on a doc: near the size limit
- * each takes a tenth of a second or two, and together they would be felt.
+ * Lets Main answer the window between two steps on a doc. Each step still
+ * holds it, near the size limit for a tenth of a second or more; without this
+ * they would add up.
  */
 const letMainAnswer = Effect.promise(() => setImmediate());
 
@@ -652,6 +660,8 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
     readonly boardRuns?: ReadonlyArray<BoardRunWrite>;
     /** Of an agent's change: asked last, just before it is saved, as its run may have died since. */
     readonly isStillWanted?: () => boolean;
+    /** In the file's history this takes the place of what the same run saved under the same summary. */
+    readonly onePointPerRun?: boolean;
   }
   type CommittedDocument = StudioDocumentOpResult<{
     readonly file: StudioLibraryFile;
@@ -703,6 +713,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         skipIfLatestMatches: false,
         pruneMaxVersions: studioMaxLibraryVersions,
         checkpointSummary: args.checkpointSummary,
+        ...(args.onePointPerRun === true ? { onePointPerRun: true } : {}),
         rejectDeleted: true,
         ...(args.boardRuns !== undefined ? { boardRuns: args.boardRuns } : {}),
         ...(args.isStillWanted !== undefined
@@ -982,11 +993,18 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
             return failDocOp("storage_error", "Studio session or scope is no longer active.");
           }
           if (isDocByAgent) {
-            const before = yield* store
-              .getLibraryFile(ctx.scope, fileId)
-              .pipe(Effect.orElseSucceed(() => undefined));
-            if (before !== undefined && before.deletedAt === null) {
+            const before = yield* readLibraryFile(ctx.scope, fileId);
+            if (!before.ok) {
+              return before;
+            }
+            if (before.file?.deletedAt === null) {
               return yield* docMadeBefore(ctx, fileId);
+            }
+            if (before.file !== undefined) {
+              return failDocOp(
+                "not_found",
+                "This same call made a doc before, and it was deleted since, so nothing was made. If a new one is wanted, change the title or the text and call again.",
+              );
             }
           }
           const commitArgs = {
@@ -1024,7 +1042,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
           }
           if (committed.ok && madeDoc !== null) {
             const { file, version } = committed.data;
-            const told = docAgents.saved(ctx, fileId, document, madeDoc.work);
+            const told = docAgents.saved(ctx, fileId, document, madeDoc.work, document.title);
             return { ok: true as const, data: { file, version, document: told } };
           }
           const diagnostics = kindHandler?.computeDiagnostics?.(document);
@@ -1051,6 +1069,21 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       rawRef,
       ...(onStoreError !== undefined ? { onStoreError } : {}),
     });
+
+  /** The row of a library file, a deleted one too, told apart from a library that could not be read. */
+  const readLibraryFile = (scope: StudioScope, fileId: string) =>
+    store.getLibraryFile(scope, fileId, { includeDeleted: true }).pipe(
+      Effect.map((file) => ({ ok: true as const, file })),
+      Effect.catch((err) => {
+        onStoreError?.(scope, err);
+        return Effect.succeed(
+          failDocOp(
+            "storage_error",
+            "Could not read the library, so nothing was changed. Try again.",
+          ),
+        );
+      }),
+    );
 
   const readDocument: StudioDocumentOpsService["readDocument"] = (ctx, rawRequest) =>
     Effect.gen(function* () {
@@ -1106,7 +1139,8 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
           return loaded;
         }
         const { file, version, document } = loaded.data;
-        const read = docAgents.read(ctx, fileId, document, {}, true);
+        // Shown, not read: a call decided before this answer could rewrite what is in it.
+        const read = docAgents.read(ctx, fileId, document, {}, false);
         if (!read.ok) {
           return read;
         }
@@ -1208,7 +1242,9 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         chatId: ctx.chatId ?? null,
         expectedLiveSha256: latest.sha256,
         checkpointSummary: request.checkpointSummary,
-        ...(ctx.caller === "agent" ? { isStillWanted: () => isContextActive(ctx) } : {}),
+        ...(ctx.caller === "agent"
+          ? { isStillWanted: () => isContextActive(ctx), onePointPerRun: true }
+          : {}),
       });
       if (committed.ok) {
         return {
@@ -1264,9 +1300,11 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       if (!resolved.ok) {
         return resolved;
       }
-      const file = yield* store
-        .getLibraryFile(ctx.scope, resolved.fileId)
-        .pipe(Effect.orElseSucceed(() => undefined));
+      const found = yield* readLibraryFile(ctx.scope, resolved.fileId);
+      if (!found.ok) {
+        return found;
+      }
+      const { file } = found;
       return file !== undefined && isStudioDocPath(file.relativePath)
         ? { ok: true as const, fileId: file.fileId, ops: rawRequest.ops ?? null }
         : null;
@@ -1282,14 +1320,15 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       call.fileId,
       Effect.gen(function* () {
         const { fileId, ops } = call;
-        const callKey = typeof ctx.runId === "string" ? callKeyOf(ctx.runId, "patch", call) : null;
+        const key = typeof ctx.runId === "string" ? callKeyOf(ctx.runId, "patch", call) : null;
+        const seen = ctx.seenDocs ?? docAgents.seenNow();
         // The last is the one that was saved: it is made again when the file changed meanwhile.
         const edits: Array<StudioDocAgentEdit> = [];
         const request: StudioDocChangeRequest = {
           fileId,
           checkpointSummary: "Changed by the agent",
           change: (now) => {
-            const edit = docAgents.edit(ctx, fileId, callKey, now, ops);
+            const edit = docAgents.edit(ctx, fileId, now, { key, ops, seen });
             edits.push(edit);
             return edit;
           },
@@ -1302,10 +1341,16 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         if ("answer" in edit) {
           return { ok: true as const, data: edit.answer };
         }
-        const document = docAgents.saved(ctx, fileId, saved.data.document, edit.work);
+        const document = docAgents.saved(
+          ctx,
+          fileId,
+          saved.data.document,
+          edit.work,
+          edit.changes.title?.after ?? null,
+        );
         const answer = { ...saved.data, document };
-        if (callKey !== null) {
-          docAgents.remember(callKey, answer, edit.changes);
+        if (key !== null) {
+          docAgents.remember(key, answer, edit.changes);
         }
         return { ok: true as const, data: answer };
       }),
@@ -2088,10 +2133,14 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       if (!checked.ok || Option.isNone(earlier)) {
         return null;
       }
+      const seen = ctx.seenDocs ?? docAgents.seenNow();
       const changed = yield* changeDoc(ctx, {
         fileId,
         checkpointSummary: "Restored an earlier version",
-        change: docReadingAs(earlier.value),
+        change: (now) =>
+          (ctx.caller === "agent"
+            ? docAgents.refuseRestore(ctx, fileId, now, earlier.value, seen)
+            : null) ?? docReadingAs(earlier.value)(now),
       });
       if (!changed.ok) {
         return changed.error === "invalid_payload" || changed.error === "limit_exceeded"
@@ -2111,6 +2160,32 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
             : {}),
         },
       };
+    });
+
+  /** `restoreDoc`'s check once more, under the lock, before an agent has a doc's file replaced. */
+  const refuseDocReplaced = (
+    ctx: StudioDocumentExecutionContext,
+    { fileId, relativePath }: StudioLibraryFile,
+    bytes: Buffer,
+  ): Effect.Effect<StudioDocumentOpFailureWire | null> =>
+    Effect.gen(function* () {
+      if (ctx.caller !== "agent" || !isStudioDocPath(relativePath)) {
+        return null;
+      }
+      const earlier = decodeEnvelope(parseJsonOrUndefined(bytes.toString("utf8")));
+      const loaded = yield* readDocumentUnlocked(ctx, fileId);
+      if (!loaded.ok) {
+        // A doc that does not read holds nothing an agent could have been shown.
+        return loaded.error === "invalid_payload" ? null : loaded;
+      }
+      const body = extractStudioDocBodyFromEnvelope(loaded.data.document);
+      if (body === null || Option.isNone(earlier)) {
+        return null;
+      }
+      const update = new Uint8Array(Buffer.from(body.snapshot, "base64"));
+      const seen = ctx.seenDocs ?? docAgents.seenNow();
+      const now = { document: loaded.data.document, update };
+      return docAgents.refuseRestore(ctx, fileId, now, earlier.value, seen);
     });
 
   const settleBoardRun: StudioDocumentOpsService["settleBoardRun"] = (ctx, request) =>
@@ -2272,7 +2347,12 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         {
           beforeCommit: refuseUnless(() => isContextActive(ctx)),
           validate: (file, bytes) =>
-            validateRestoredBytes(scope, file, bytes).pipe(
+            refuseDocReplaced(ctx, file, bytes).pipe(
+              Effect.flatMap((refused) =>
+                refused === null
+                  ? validateRestoredBytes(scope, file, bytes)
+                  : Effect.succeed({ ok: false as const, message: refused.message }),
+              ),
               Effect.tap((checked) =>
                 Effect.sync(() => {
                   if (checked.ok) {
@@ -2317,8 +2397,10 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       };
     });
 
-  const execute: StudioDocumentOpsService["execute"] = (ctx, rawRequest) =>
-    Effect.gen(function* () {
+  const execute: StudioDocumentOpsService["execute"] = (caller, rawRequest) => {
+    // Taken as the call arrives, not when its turn comes.
+    const ctx = { ...caller, seenDocs: docAgents.seenNow() };
+    return Effect.gen(function* () {
       if (!isPlainRecord(rawRequest) || typeof rawRequest.operation !== "string") {
         return failDocOp("invalid_payload", "Document request must specify a valid operation.");
       }
@@ -2366,6 +2448,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
           return failDocOp("invalid_payload", `Unsupported document operation "${operation}".`);
       }
     });
+  };
 
   return {
     registry,

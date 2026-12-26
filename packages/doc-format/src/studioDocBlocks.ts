@@ -1,3 +1,4 @@
+import { studioMaxDocBlockLength } from "@zeke/shared/studioDocumentContracts";
 import { keepWholeCharacters } from "@zeke/shared/studioSlidesPlainText";
 import { renderDocBlockMarkdown } from "./docMarkdown.ts";
 import { decodeYDocFromUpdate } from "./docReading.ts";
@@ -55,6 +56,10 @@ export interface StudioDocBlocks {
   readonly missingIds: ReadonlyArray<string>;
 }
 
+/** How many characters an agent reads of `block`. */
+export const docBlockLength = ({ shown }: DocModelBlock): number =>
+  shown.parts.reduce((sum, { text }) => sum + text.length, shown.markdown.length);
+
 /** `block` as an agent reads it: in full, or its start when it is longer than `room`. */
 export const describeDocBlock = (block: DocModelBlock, room: number): StudioDocBlock => {
   const { id, node } = block;
@@ -65,11 +70,11 @@ export const describeDocBlock = (block: DocModelBlock, room: number): StudioDocB
     text,
   }));
   const whole = { id, isPart, comments: commentIdsIn(node).size };
-  const length = parts.reduce((sum, { text }) => sum + text.length, markdown.length);
+  const length = docBlockLength(block);
   if (length <= room) {
     return { ...whole, markdown, parts, mark: docBlockMark(node) };
   }
-  let left = room;
+  let left = Math.min(room, docPageLength);
   const take = (text: string) => {
     const start = keepWholeCharacters(text, left);
     left -= start.length;
@@ -85,8 +90,8 @@ export const describeDocBlock = (block: DocModelBlock, room: number): StudioDocB
 };
 
 /**
- * The blocks of a doc in pages, or those named by `ids`, each in full (a
- * part's id brings the block it is in). Throws on content the schema cannot
+ * The blocks of a doc in pages, or those named by `ids`, each in full up to
+ * {@link studioMaxDocBlockLength} (a part's id brings the block it is in). Throws on content the schema cannot
  * read.
  */
 export const readStudioDocBlocks = (
@@ -117,7 +122,7 @@ export const readStudioDocBlocks = (
       page,
       pages: Math.max(1, pages.length),
       blocks: (pages[page - 1] ?? []).map((block) =>
-        describeDocBlock(block, chosen === null ? docPageLength : Infinity),
+        describeDocBlock(block, chosen === null ? docPageLength : studioMaxDocBlockLength),
       ),
       missingIds: (asked ?? []).flatMap(({ id, at }) => (at === undefined ? [id] : [])),
     };

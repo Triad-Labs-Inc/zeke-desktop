@@ -16,6 +16,7 @@ export {
   type StudioDocOpProblem,
   type StudioDocOpsAnswer,
   type StudioDocSeen,
+  unseenStudioDocBlocks,
 } from "./studioDocOps.ts";
 export {
   renameStudioDocChanges,

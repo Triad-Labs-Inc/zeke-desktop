@@ -272,6 +272,7 @@ describe("A private doc in Studio", () => {
           ],
         );
 
+        yield* docOps.readDocument({ scope: scopeA, caller: "agent" }, { fileId });
         const restored = yield* docOps.execute(
           { scope: scopeA, caller: "agent" },
           {
@@ -592,6 +593,7 @@ describe("Saves of a private doc that were made apart", () => {
         const unsaved = editedFrom(Buffer.from(saved).toString("base64"), writeAt(1, " unsaved"));
 
         const created = (yield* history).at(-1)!;
+        yield* docOps.readDocument({ scope: scopeA, caller: "agent" }, { fileId });
         const restored = yield* docOps.restoreDocumentHistory(
           { scope: scopeA, caller: "agent" },
           { fileId, checkpointId: created.checkpointId },

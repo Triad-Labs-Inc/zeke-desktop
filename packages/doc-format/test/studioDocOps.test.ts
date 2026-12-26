@@ -5,7 +5,9 @@ import {
   applyStudioDocOps,
   docPageLength,
   readStudioDocBlocks,
+  type StudioDocState,
   takeBackStudioDocChanges,
+  unseenStudioDocBlocks,
 } from "../src/studioDocAgents.ts";
 import { maxNewDocBlocks } from "../src/studioDocOps.ts";
 import {
@@ -232,6 +234,36 @@ describe("An agent's operations on a doc", () => {
     expect(refused(now, [op]).problems).toMatchObject([{ code: "invalid_payload" }]);
   });
 
+  it("never changes a block too large to be read, and puts text beside it", () => {
+    const doc = docOf([words("one"), words("x".repeat(48_001))]);
+    const [one, huge] = idsOf(doc);
+    const seen = { title: "Plan", blocks: new Map([[one!, seenOf(doc).blocks.get(one!)!]]) };
+    for (const op of [
+      { op: "delete_blocks", blocks: [huge] },
+      { op: "replace_blocks", blocks: [huge], markdown: "short" },
+    ]) {
+      const answer = refused(doc, [op], seen);
+      expect(answer.problems).toMatchObject([{ code: "limit_exceeded" }]);
+      expect(answer.problems[0]!.message).toContain("before or after it");
+      expect(answer.blocks).toEqual([]);
+    }
+    const beside = [null, huge].map((after) => ({ op: "insert_blocks", after, markdown: "New" }));
+    expect(applyStudioDocOps(doc, beside, seen).ok).toBe(true);
+  });
+
+  it("tells which blocks an earlier version would take away unread", () => {
+    const huge = "x".repeat(48_001);
+    const doc = docOf([words("one"), words("two"), words(huge)]);
+    const [one] = idsOf(doc);
+    const seen = seenOf(doc);
+    const without = { title: "Plan", blocks: new Map([[one!, seen.blocks.get(one!)!]]) };
+    const unseen = (earlier: StudioDocState) => unseenStudioDocBlocks(doc, without, earlier.update);
+    expect(unseenStudioDocBlocks(doc, seen, docOf([words("x")]).update)).toEqual([]);
+    // What is too large to be read, and stays, is in nobody's way.
+    expect(unseen(docOf([words(huge)]))).toMatchObject([{ markdown: "two" }]);
+    expect(unseen(docOf([words("two")]))).toHaveLength(2);
+  });
+
   it("refuses a block, or a title, that was never read", () => {
     const doc = docOf([words("one"), words("x".repeat(30_000))]);
     const [one, long] = idsOf(doc);
@@ -248,7 +280,7 @@ describe("An agent's operations on a doc", () => {
     const [first, second, third] = answer.problems;
     expect(new Set(answer.problems.map(({ code }) => code))).toEqual(new Set(["version_conflict"]));
     expect(first!.message).toContain("not read block");
-    expect(second!.message).toContain("read it by its id first");
+    expect(second!.message).toContain("read it by its id");
     expect(third!.message).toContain('Now: "Plan"');
     expect(answer.blocks.map(({ mark }) => mark === null)).toEqual([false, true]);
   });
@@ -781,13 +813,14 @@ describe("An agent's operations on a doc", () => {
         { op: "insert_blocks", markdown: "x" },
         { op: "insert_blocks", after: one, markdown: " " },
         { op: "insert_blocks", after: one, markdown: "\ud800" },
-        { op: "insert_blocks", after: one, markdown: "x".repeat(500_001) },
         { op: "set_title", title: "t".repeat(201) },
         { op: "set_title", title: " " },
       ),
-    ).toEqual(
-      Array.from({ length: 11 }, (_, at) => [at, at === 8 ? "limit_exceeded" : "invalid_payload"]),
-    );
+    ).toEqual(Array.from({ length: 10 }, (_, at) => [at, "invalid_payload"]));
+    const half = "x".repeat(50_001);
+    const inserts = [1, 2].map(() => ({ op: "insert_blocks", after: one, markdown: half }));
+    expect(problems(...inserts)).toEqual([[null, "limit_exceeded"]]);
+    expect(applied(doc, inserts[0]).ok).toBe(true);
     for (const ops of [
       [{ op: "replace_blocks", blocks: [one, three], markdown: "x" }],
       [{ op: "replace_blocks", blocks: [two, one], markdown: "x" }],

@@ -70,7 +70,8 @@
   The revision number and `latest_version_id` stay the optimistic lock behind `version_conflict`,
   but the window never shows them; agents bring earlier states back with `document_history_*`,
   through the same serialized, non-clobbering restore a version uses, which saves `Before restore`
-  first. Reading or exporting an older revision number answers not found once a newer save exists.
+  first. A run keeps one checkpoint of a doc for all its patches, the last, or it would push out the
+  person's own; so nothing may hold on to a checkpoint's id. Reading or exporting an older revision number answers not found once a newer save exists.
 - **No person is ever shown or given a Zeke file's own JSON:** every kind downloads in the formats
   people know, the same words and order in every menu
   ([downloadFormats.ts](../../apps/desktop/src/downloadFormats.ts)). Main refuses to open, reveal or
@@ -112,9 +113,12 @@
   and one with unsaved edits keeps what it had.
 - **Agents change a private doc by block, in Markdown, not by revision:** a patch applies to the
   doc as it is now and is refused only when a block it changes, or the title, is not as that chat
-  last saw it ([studioDocAgents.ts](../../apps/desktop/src/main/studio/studioDocAgents.ts)). It is
-  applied at once in every permission mode, without asking, but never in a thread that may only
-  read. Agents never get or send the doc's file: a raw state would bypass the block check and could
+  last saw it ([studioDocAgents.ts](../../apps/desktop/src/main/studio/studioDocAgents.ts)).
+  Harnesses send several calls at once, so only a read and the agent's own writing count as seeing,
+  never a refusal that shows the block, and a call goes by what the chat had seen when it arrived.
+  Bringing back an earlier point takes the whole doc away, so an agent must have seen all of it. A
+  patch is applied at once in every permission mode, without asking, but never in a thread that may
+  only read. Agents never get or send the doc's file: a raw state would bypass the block check and could
   name any picture. What Markdown cannot say reads as a line that moves or goes whole. The same call
   sent again in one run changes nothing while what it made is still there, since an agent whose
   answer never arrived tries again. A Space's doc has no agent path.

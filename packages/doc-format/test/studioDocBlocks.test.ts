@@ -128,7 +128,7 @@ describe("A doc's blocks for an agent", () => {
   });
 
   it("gives a large doc in pages, and a very long block in full only by its id", () => {
-    const long = "word ".repeat(12_000).trim();
+    const long = "word ".repeat(8_000).trim();
     const doc = docOf([
       ...Array.from({ length: 400 }, (_, at) => words(`Paragraph ${at} ${"x".repeat(200)}`)),
       words(long),
@@ -152,6 +152,13 @@ describe("A doc's blocks for an agent", () => {
     expect(blocks[0]!.mark).not.toBeNull();
     expect(missingIds).toEqual(["gone"]);
     expect(readStudioDocBlocks(doc, { page: 99 }).page).toBe(pages);
+
+    const huge = docOf([words("y".repeat(48_001))]);
+    const [block] = readStudioDocBlocks(huge, {
+      ids: [readStudioDocBlocks(huge).blocks[0]!.id],
+    }).blocks;
+    expect(block).toMatchObject({ mark: null, fullLength: 48_001 });
+    expect(block!.markdown).toHaveLength(docPageLength);
   });
 
   it("can be changed where an exclamation mark stands right before a link", () => {

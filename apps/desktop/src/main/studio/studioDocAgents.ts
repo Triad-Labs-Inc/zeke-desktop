@@ -6,6 +6,7 @@ import {
   type StudioDocOpsAnswer,
   type StudioDocState,
   type StudioDocWrittenBlock,
+  unseenStudioDocBlocks,
   writtenDocBlocks,
 } from "@zeke/doc-format/studioDocAgents";
 import type {
@@ -15,8 +16,13 @@ import type {
 } from "@zeke/shared";
 import { docStartFormatVersion } from "@zeke/shared/docRules";
 import { extractStudioDocBodyFromEnvelope } from "@zeke/shared/studioDocs";
-import type { StudioDocumentEnvelope } from "@zeke/shared/studioDocumentContracts";
-import { makeAgentViews, type StudioDocumentAgent } from "./studioAgentViews.ts";
+import {
+  type StudioDocumentEnvelope,
+  studioDocumentToolNames,
+  studioMaxDocBlockLength,
+  studioMaxDocMarkdownLength,
+} from "@zeke/shared/studioDocumentContracts";
+import { type AgentViewOf, makeAgentViews, type StudioDocumentAgent } from "./studioAgentViews.ts";
 import type { StudioDocNow } from "./studioDocChanges.ts";
 import { emptyPrivateDocUpdate } from "./studioDocYjs.ts";
 import { failDocOp } from "./studioDocumentValidation.ts";
@@ -24,8 +30,11 @@ import { failDocOp } from "./studioDocumentValidation.ts";
 /**
  * What an agent gets of a private prose doc, and what it may change there. It
  * reads and writes Markdown by block and never gets or sends the doc's file.
- * As on a whiteboard (`studioBoardAgents.ts`), no revision turns a change
- * away, only a block or title that is not as this chat last saw it.
+ * No revision turns a change away, only a block or title that is not as this
+ * chat last saw it. It saw what a read answered and what it wrote itself. A
+ * refusal shows what a block is now without counting as such: harnesses send
+ * several calls at once, and the next may have been decided before it. For the
+ * same reason a call goes by what the chat had seen when it arrived.
  */
 
 const guideHint =
@@ -33,9 +42,13 @@ const guideHint =
 
 /** What a chat last saw of a doc: its title, `null` while it has not, and each block's mark. */
 interface View {
-  title: string | null;
-  readonly blocks: Map<string, string>;
+  readonly title: string | null;
+  readonly blocks: ReadonlyMap<string, string>;
 }
+const nothing: View = { title: null, blocks: new Map() };
+
+/** What each chat had seen of each doc at one moment. */
+export type StudioDocsSeen = AgentViewOf<View>;
 
 /** What a call made of a doc, for the agent to hear once it is saved. */
 export interface StudioDocAgentWork {
@@ -105,7 +118,12 @@ const shownBlock = ({
   ...(parts.length === 0 ? {} : { standsFor: parts }),
   ...(comments === 0 ? {} : { comments }),
   ...(mark === null
-    ? { note: `Not all of it, which is ${fullLength} characters: read it by its id.` }
+    ? {
+        note:
+          fullLength !== undefined && fullLength > studioMaxDocBlockLength
+            ? `Not all of it: with ${fullLength} characters it is too large to read in full, so it can't be changed here. New text can go before or after it.`
+            : `Not all of it, which is ${fullLength} characters: read it by its id.`,
+      }
     : {}),
 });
 
@@ -169,20 +187,22 @@ export const makeStudioDocAgents = () => {
     title: string | null,
     blocks: ReadonlyArray<{ readonly id: string; readonly mark: string | null }>,
   ) => {
-    const view = views.get(agent, fileId) ?? { title: null, blocks: new Map() };
-    if (title !== null) view.title = title;
-    for (const { id, mark } of blocks) if (mark !== null) view.blocks.set(id, mark);
-    views.remember(agent, fileId, view);
+    const view = views.get(agent, fileId) ?? nothing;
+    const marks = new Map(view.blocks);
+    for (const { id, mark } of blocks) if (mark !== null) marks.set(id, mark);
+    views.remember(agent, fileId, { title: title ?? view.title, blocks: marks });
   };
 
   return {
-    /** The doc in blocks; what it shows counts as seen. An older version is only looked at. */
+    seenNow: (): StudioDocsSeen => views.now(),
+
+    /** The doc in blocks; what it shows counts as seen if `counts`, as of an older version it does not. */
     read: (
       agent: StudioDocumentAgent,
       fileId: string,
       document: StudioDocumentEnvelope,
       { page, itemIds }: Pick<StudioDocumentReadRequest, "page" | "itemIds">,
-      isLatest: boolean,
+      counts: boolean,
     ): { readonly ok: true; readonly document: StudioDocumentEnvelope } | typeof notRead => {
       const body = extractStudioDocBodyFromEnvelope(document);
       if (body === null) return notRead;
@@ -195,7 +215,7 @@ export const makeStudioDocAgents = () => {
             ...(itemIds === undefined ? {} : { ids: itemIds }),
           },
         );
-        if (isLatest) see(agent, fileId, document.title, blocks);
+        if (counts) see(agent, fileId, document.title, blocks);
         return {
           ok: true as const,
           document: asText(document, {
@@ -223,6 +243,12 @@ export const makeStudioDocAgents = () => {
         return failDocOp(
           "invalid_payload",
           `A doc's initialBody is { markdown: "..." } and nothing else. ${guideHint}`,
+        );
+      }
+      if (markdown.length > studioMaxDocMarkdownLength) {
+        return failDocOp(
+          "limit_exceeded",
+          `No doc was made. One call takes at most ${studioMaxDocMarkdownLength} characters of markdown, and this has ${markdown.length}. Make the doc with the first part, then add each next one with ${studioDocumentToolNames.patch} and insert_blocks after the last block.`,
         );
       }
       const { title } = document;
@@ -272,13 +298,17 @@ export const makeStudioDocAgents = () => {
     edit: (
       agent: StudioDocumentAgent,
       fileId: string,
-      callKey: string | null,
       { document, update }: StudioDocNow,
-      ops: unknown,
+      call: {
+        readonly key: string | null;
+        readonly ops: unknown;
+        /** From when it arrived. */
+        readonly seen: StudioDocsSeen;
+      },
     ): StudioDocAgentEdit =>
       reading((): StudioDocAgentEdit => {
         const doc: StudioDocState = { title: document.title, update };
-        const before = callKey === null ? undefined : savedCalls.get(callKey);
+        const before = call.key === null ? undefined : savedCalls.get(call.key);
         if (before !== undefined) {
           const { answer, madeIds: ids } = before;
           const isThere =
@@ -289,29 +319,71 @@ export const makeStudioDocAgents = () => {
             return { ok: true, update, answer: { ...answer, document: { ...told, body } } };
           }
         }
-        const seen = views.get(agent, fileId) ?? { title: null, blocks: new Map<string, string>() };
-        const answer = applyStudioDocOps(doc, ops, seen);
+        const answer = applyStudioDocOps(doc, call.ops, call.seen(agent, fileId) ?? nothing);
         if (answer.ok) {
           const { changes } = answer;
           const work = { written: writtenDocBlocks(changes), notes: notesOf(answer) };
           return { ok: true, update: answer.change, title: answer.doc.title, changes, work };
         }
-        // The refusal says how these are now, so sending the operation again is a choice made knowing it.
-        const isTitleShown = answer.problems.some(
-          ({ op, code }) => op === "set_title" && code === "version_conflict",
-        );
-        see(agent, fileId, isTitleShown ? document.title : null, answer.blocks);
         return refusalOf(answer.problems, answer.blocks);
       }),
 
-    /** What an agent is told of its own change, once it is saved: the blocks it wrote, by their ids now. */
+    /**
+     * Why an agent may not bring back `earlier` in place of `now`: all that is
+     * there goes, so it must have seen all of it. `null` when it may, and for a
+     * doc that does not read, which nobody can see or write in here.
+     */
+    refuseRestore: (
+      agent: StudioDocumentAgent,
+      fileId: string,
+      { document, update }: StudioDocNow,
+      earlier: StudioDocumentEnvelope,
+      seenDocs: StudioDocsSeen,
+    ): StudioDocumentOpFailureWire | null => {
+      const body = extractStudioDocBodyFromEnvelope(earlier);
+      if (body === null) return null;
+      const seen = seenDocs(agent, fileId) ?? nothing;
+      try {
+        const blocks = unseenStudioDocBlocks(
+          { title: document.title, update },
+          seen,
+          new Uint8Array(Buffer.from(body.snapshot, "base64")),
+        );
+        const isTitleSeen = seen.title === document.title;
+        if (blocks.length === 0 && isTitleSeen) return null;
+        const isTooLarge = blocks.some(
+          ({ fullLength = 0 }) => fullLength > studioMaxDocBlockLength,
+        );
+        const message = [
+          "Nothing was restored: it would take away what you have not read, or what somebody changed since.",
+          ...(isTitleSeen ? [] : [`The title is now ${JSON.stringify(document.title)}.`]),
+          ...(blocks.length === 0 ? [] : ["The blocks shown here are not as you last read them."]),
+          "Read the doc, every page of it, and ask again if it still makes sense.",
+          ...(isTooLarge
+            ? ["One block is too large for you to read, so tell the person it stands in the way."]
+            : []),
+        ].join(" ");
+        return {
+          ...failDocOp("version_conflict", message),
+          ...(blocks.length === 0 ? {} : { blocks: blocks.map(shownBlock) }),
+        };
+      } catch {
+        return null;
+      }
+    },
+
+    /**
+     * What an agent is told of its own change, once it is saved: the blocks it
+     * wrote, by their ids now. `title` is the one it gave, if any.
+     */
     saved: (
       agent: StudioDocumentAgent,
       fileId: string,
       document: StudioDocumentEnvelope,
       { written, notes }: StudioDocAgentWork,
+      title: string | null,
     ): StudioDocumentEnvelope => {
-      see(agent, fileId, document.title, written);
+      see(agent, fileId, title, written);
       const all = [
         ...notes,
         ...(written.length > maxNamedBlocks

@@ -1,14 +1,18 @@
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { normalizeDocTitle } from "@zeke/shared/docRules";
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
+import {
+  studioMaxDocBlockLength,
+  studioMaxDocMarkdownLength,
+} from "@zeke/shared/studioDocumentContracts";
 import { isWellFormedText } from "@zeke/shared/wellFormedText";
 import * as Y from "yjs";
 import { decodeYDocFromUpdate } from "./docReading.ts";
-import { maxMarkdownFileChars } from "./markdownDoc.ts";
 import { docBlockAddress, type MarkdownLeftOut, parseAgentMarkdown } from "./markdownParse.ts";
 import { applyDocPlan, type DocPlan } from "./studioDocApply.ts";
 import {
   describeDocBlock,
+  docBlockLength,
   docPageLength,
   type StudioDocBlock,
   type StudioDocState,
@@ -144,12 +148,6 @@ const readOp = (raw: unknown): StudioDocOp => {
   const markdownOf = (): string => {
     const markdown = textOf("markdown");
     if (markdown.trim() === "") throw wrong(`${op} needs markdown that says something.`);
-    if (markdown.length > maxMarkdownFileChars) {
-      throw new OpProblem(
-        "limit_exceeded",
-        `${op} takes at most ${maxMarkdownFileChars} characters of markdown.`,
-      );
-    }
     return markdown;
   };
   const blocksOf = (): ReadonlyArray<string> => {
@@ -236,13 +234,20 @@ const planOps = (
     const block = blocks[at]!;
     const mark = seen.blocks.get(block.id);
     if (mark === docBlockMark(block.node)) return;
+    const length = docBlockLength(block);
+    if (length > studioMaxDocBlockLength) {
+      throw new OpProblem(
+        "limit_exceeded",
+        `Block ${block.id} has ${length} characters, too many to read in full, so it can't be rewritten, moved or deleted here. New text can go before or after it with insert_blocks.`,
+      );
+    }
     const what =
       mark === undefined
         ? `You have not read block ${block.id} in full yet.`
         : `Block ${block.id} changed since you read it.`;
     throw new OpProblem(
       "version_conflict",
-      `${what} It is given here as it is now; where only its start or its id is, read it by its id first. If the operation still makes sense, send it again.`,
+      `${what} It is shown here as it is now, but that does not count as reading it: read it by its id, and if the operation still makes sense, send it again.`,
       [block],
     );
   };
@@ -268,7 +273,7 @@ const planOps = (
         if (seen.title !== title && op.title !== title) {
           throw new OpProblem(
             "version_conflict",
-            `${seen.title === null ? "You have not read the title yet" : "The title changed since you read it"}. Now: ${JSON.stringify(title)}. If yours still makes sense, send it again.`,
+            `${seen.title === null ? "You have not read the title yet" : "The title changed since you read it"}. Now: ${JSON.stringify(title)}. Read the doc again, and if yours still makes sense, send it again.`,
           );
         }
         plan.title = op.title;
@@ -286,7 +291,7 @@ const planOps = (
         if (between.length > 0) {
           throw new OpProblem(
             "version_conflict",
-            "Something new stands between these blocks since you read them. It is given here: name it too, or change the blocks around it one by one.",
+            "Something new stands between these blocks since you read them. It is shown here: read it by its id and name it too, or change the blocks around it one by one.",
             between.slice(0, maxProblems),
           );
         }
@@ -501,6 +506,13 @@ export const applyStudioDocOps = (
     attempt(index, name, () => read.push([index, readOp(raw)]));
   }
   if (problems.length > 0) return refusal();
+  const length = read.reduce((sum, [, op]) => sum + ("markdown" in op ? op.markdown.length : 0), 0);
+  if (length > studioMaxDocMarkdownLength) {
+    return whole(
+      "limit_exceeded",
+      `One call takes at most ${studioMaxDocMarkdownLength} characters of markdown, and this has ${length}. Send it in parts, each inserted after the last block of the one before.`,
+    );
+  }
 
   const ydoc = decodeYDocFromUpdate(doc.update);
   try {
@@ -538,5 +550,39 @@ export const applyStudioDocOps = (
     return whole("limit_exceeded", "This is too much for one doc. Send less at once.");
   } finally {
     ydoc.destroy();
+  }
+};
+
+/**
+ * The first blocks of `doc` that are not as `seen` has them, which bringing
+ * back `earlier` would take away unread; none when it may come back. A block
+ * too large to be read does not count when `earlier` holds the same. Throws on
+ * a doc the schema cannot read.
+ */
+export const unseenStudioDocBlocks = (
+  doc: StudioDocState,
+  seen: StudioDocSeen,
+  earlier: Uint8Array,
+): ReadonlyArray<StudioDocBlock> => {
+  const ydoc = decodeYDocFromUpdate(doc.update);
+  const before = decodeYDocFromUpdate(earlier);
+  try {
+    let kept: ReadonlySet<string> | undefined;
+    const isKept = (mark: string) =>
+      (kept ??= new Set(readDocModel(before).blocks.map(({ node }) => docBlockMark(node)))).has(
+        mark,
+      );
+    const unseen: Array<DocModelBlock> = [];
+    for (const block of readDocModel(ydoc).blocks) {
+      const mark = docBlockMark(block.node);
+      if (seen.blocks.get(block.id) === mark) continue;
+      if (docBlockLength(block) > studioMaxDocBlockLength && isKept(mark)) continue;
+      unseen.push(block);
+      if (unseen.length === maxBlocksShown) break;
+    }
+    return describeWithin(docPageLength, unseen);
+  } finally {
+    ydoc.destroy();
+    before.destroy();
   }
 };
