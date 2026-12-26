@@ -85,6 +85,31 @@
   since the agent may save at any moment. It goes one way. A doc cannot hold all of Markdown (deep
   headings, pictures, links to local files), so writing one back would lose words nobody deleted,
   and the agent keeps working on its own copy in the chat folder.
+- **A private doc's saves are merged, not locked:** an editor's save (`merge_body`) says what it
+  holds as Yjs state, and `changeDoc`
+  ([studioDocumentOps.ts](../../apps/desktop/src/main/studio/studioDocumentOps.ts)) merges it into
+  what the file holds by then, so no base version is stale. Everything that writes a doc goes
+  through it. Plain Yjs would drop what one side writes in a block the other deletes or turns into
+  another kind, and can leave a doc the schema refuses;
+  [docMerge.ts](../../packages/doc-format/src/docMerge.ts) puts those words back in a paragraph of
+  their own and repairs the rest, and every merge of a private doc must use it. Main and an open
+  editor often find the same damage at the same time, so a repair must come out the same wherever
+  it is made: its Yjs client id is a hash of the very items it wrote
+  ([docMergeClients.ts](../../packages/doc-format/src/docMergeClients.ts)). Never hash a description
+  of them instead: Yjs takes an id it knows for an item it has, so one detail left out leaves two
+  copies different for good, with nothing to tell. What a repair copied also says which characters it
+  is a copy of, in the block's id or an attribute of the run
+  ([docMergeRuns.ts](../../packages/doc-format/src/docMergeRuns.ts)), so the next merge can tell that
+  the person has deleted them since, and an editor's undo can take back words where a repair wrote
+  them again ([docMergeEditor.ts](../../packages/doc-format/src/docMergeEditor.ts)).
+- **Restoring a doc is an edit, never the old bytes:** an open editor has seen those, and its next
+  save would undo the restore. So it replaces all that was saved, block by block, and words not
+  saved yet stay in theirs. It writes under client ids of its own, by which an editor knows to end
+  its undo history: undoing would put back words the restore already did, or had taken away. A
+  restore that only deletes therefore writes something too, which nobody sees. The old bytes are used
+  only when both together are over the size limit, or the doc as it is does not read. They, like a
+  file another app put in the doc's place, have nothing to merge with: an editor opens them afresh,
+  and one with unsaved edits keeps what it had.
 - **A private whiteboard's file is JSON, not Yjs state:** unlike a prose doc's, so a person can read
   it and a small edit is a small difference
   ([whiteboardFile.ts](../../packages/doc-format/src/whiteboardFile.ts)). It holds a Space board's
@@ -92,7 +117,7 @@
   the only place for content copied from a Space; publishing goes through `withoutFrozenCards`
   ([studioBoards.ts](../../packages/shared/src/studioBoards.ts); see
   [02_auth-and-isolation.md](02_auth-and-isolation.md)). A version saved elsewhere is merged
-  into the open board item by item, so a whiteboard never shows the conflict banner a doc does
+  into the open board item by item, so a whiteboard never shows a conflict banner
   ([studioBoardSession.ts](../../apps/desktop/src/renderer/lib/studioBoardSession.ts)). One in a
   newer app's format makes the open board read-only: this app never writes over it.
 - **Agents change a private whiteboard by operations, not by revision:** `{ boardOps }`

@@ -1047,10 +1047,13 @@ export const createStudioPreviewAndSearchActions = (
         return new Blob([new Uint8Array(bytes)], { type: docImageContentTypeOf(kind) });
       },
 
-      reportUnsaved: (title, docScope) => {
+      reportUnsaved: (title, docScope, why) => {
         if (sameStudioScope(get().scope, docScope)) {
           set({
-            actionError: `Your last changes to “${title}” were not saved, because a newer version of Zeke saved it. Update Zeke to edit it.`,
+            actionError:
+              why === "newer-app"
+                ? `Your last changes to “${title}” were not saved, because a newer version of Zeke saved it. Update Zeke to edit it.`
+                : `Your last changes to “${title}” could not be saved.`,
           });
         }
       },

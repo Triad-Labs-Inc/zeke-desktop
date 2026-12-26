@@ -182,7 +182,13 @@ export type StudioDocumentPatchOp =
   | { readonly op: "remove_chart"; readonly chartId: string }
   | { readonly op: "upsert_asset"; readonly asset: StudioDocumentAssetRef }
   | { readonly op: "remove_asset"; readonly assetId: string }
-  | { readonly op: "replace_body"; readonly body: Readonly<Record<string, unknown>> };
+  | { readonly op: "replace_body"; readonly body: Readonly<Record<string, unknown>> }
+  /**
+   * A prose doc's body as the person's open editor holds it: merged into what
+   * the file holds now, whichever version that is, so it is never refused for
+   * having been saved meanwhile. Agents have no such operation.
+   */
+  | { readonly op: "merge_body"; readonly body: Readonly<Record<string, unknown>> };
 
 export interface StudioDocumentVersionMeta {
   readonly versionId: string;

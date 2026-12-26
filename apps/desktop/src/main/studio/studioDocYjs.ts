@@ -7,6 +7,7 @@ import {
   readProseMirrorDocFromYDoc,
   stripCommentMarksFromYjsUpdate,
 } from "@zeke/doc-format";
+import { mergeDocStates } from "@zeke/doc-format/docMerge";
 import { docStartFormatVersion } from "@zeke/shared/docRules";
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
 import * as Y from "yjs";
@@ -159,6 +160,22 @@ export const normalizePrivateDocUpdate = (update: Uint8Array): Uint8Array => {
     return Y.encodeStateAsUpdate(next);
   } finally {
     next.destroy();
+  }
+};
+
+/**
+ * `current` with the state `update` merged in (`docMerge.ts`): the same bytes
+ * when it holds nothing new, `null` when it does not read or builds on
+ * something `current` does not hold.
+ */
+export const mergePrivateDocUpdate = (
+  current: Uint8Array,
+  update: Uint8Array,
+): Uint8Array | null => {
+  try {
+    return mergeDocStates(current, update).state;
+  } catch {
+    return null;
   }
 };
 

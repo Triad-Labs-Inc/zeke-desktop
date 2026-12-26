@@ -120,10 +120,16 @@ const replayAgain = new Set<string>();
 // not held. One is open again when a workspace of it is active again.
 const signedOutAccounts = new Set<string>();
 
+const mergesIntoDoc = ({ ops }: StudioDocumentPatchRequest) =>
+  ops.some(({ op }) => op === "merge_body");
+
 /**
  * Holds `request` until `scope` is active again; a later one for the same
- * doc replaces it. It is never sent from here: an editor that is still open
- * retries in its own save chain, so its base version moves with the save.
+ * file replaces it, unless both are a doc's edits: the first may be of an
+ * editor that closed before the second's opened, which never saw them, so
+ * Main is sent both and merges them. It is never sent from here: an editor
+ * that is still open retries in its own save chain, so its base version moves
+ * with the save.
  */
 export const stashPendingDocSave = (
   scope: StudioScope,
@@ -133,7 +139,13 @@ export const stashPendingDocSave = (
   if (signedOutAccounts.has(scope.accountId)) {
     return;
   }
-  pendingDocSaves.set(pendingKeyOf(scope, request.fileId), { scope, request, later });
+  const key = pendingKeyOf(scope, request.fileId);
+  const held = pendingDocSaves.get(key)?.request;
+  const both =
+    held !== undefined && mergesIntoDoc(held) && mergesIntoDoc(request)
+      ? { ...request, ops: [...held.ops, ...request.ops] }
+      : request;
+  pendingDocSaves.set(key, { scope, request: both, later });
 };
 
 /** Answers whether failing with `error` means the held save may still succeed once its workspace is active. */
@@ -285,7 +297,26 @@ export const clearPendingDocSavesForAccount = (accountId: string) => {
   }
 };
 
-/** Drops the save held for `fileId` in `scope`, once a newer one of the whole doc replaces it. */
+/** Whether a save of `fileId` is held for `scope`, to be sent once that is active. */
+export const isDocSaveHeld = (scope: StudioScope, fileId: string): boolean =>
+  pendingDocSaves.has(pendingKeyOf(scope, fileId));
+
+/**
+ * The save held for `fileId` in `scope`, no longer held here: the doc's open
+ * editor takes it into its own next one. It may be of an editor that closed,
+ * so nothing else has those edits.
+ */
+export const takePendingDocSave = (
+  scope: StudioScope,
+  fileId: string,
+): StudioDocumentPatchRequest | undefined => {
+  const key = pendingKeyOf(scope, fileId);
+  const held = pendingDocSaves.get(key)?.request;
+  pendingDocSaves.delete(key);
+  return held;
+};
+
+/** Drops the save held for `fileId` in `scope`, once a newer one of the whole file replaces it. */
 export const dropPendingDocSave = (scope: StudioScope, fileId: string) => {
   pendingDocSaves.delete(pendingKeyOf(scope, fileId));
 };

@@ -477,8 +477,15 @@ export interface StudioStoreActions {
     title: string,
     contents: Pick<StudioBoardFile, "body" | "assets">,
   ) => Promise<string | null>;
-  /** Says that the last changes to the closed whiteboard `title` were not written over a newer app's file. */
-  readonly reportUnsaved: (title: string, docScope: StudioScope) => void;
+  /**
+   * Says that the last changes to the closed document `title` were not saved:
+   * a newer app's file is never written over, or saving failed.
+   */
+  readonly reportUnsaved: (
+    title: string,
+    docScope: StudioScope,
+    why: "newer-app" | "failed",
+  ) => void;
   /**
    * Copies an image for a private doc or whiteboard into `docScope`'s library,
    * or refuses; the document declares it when it next saves.

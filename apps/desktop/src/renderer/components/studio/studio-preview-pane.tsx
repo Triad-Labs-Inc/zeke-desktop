@@ -311,7 +311,8 @@ export const StudioPreviewPane = memo(function StudioPreviewPane({
         onPatchDocument={actions.patchDocument}
         onImportImage={actions.importDocImage}
         onTakeTitleFocus={actions.takeTitleFocus}
-        onReloadLatest={handleReloadLatest}
+        onRefreshLatest={handleRefreshLatest}
+        onReportUnsaved={actions.reportUnsaved}
       />
     ) : readyPayload?.kind === "whiteboard" ? (
       <Suspense fallback={null}>

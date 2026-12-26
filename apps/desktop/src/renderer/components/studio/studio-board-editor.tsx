@@ -141,7 +141,9 @@ export default function StudioBoardEditor({
               ? Promise.resolve(null)
               : actions.readLatestBoard(fileId, boardScope),
           onLeftUnsaved: (unsavedTitle) => {
-            if (boardScope !== undefined) actions.reportUnsaved(unsavedTitle, boardScope);
+            if (boardScope !== undefined) {
+              actions.reportUnsaved(unsavedTitle, boardScope, "newer-app");
+            }
           },
         },
       }),

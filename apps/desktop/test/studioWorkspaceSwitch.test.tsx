@@ -77,17 +77,17 @@ const replayHeldSave = () => {
   return { answer, lost };
 };
 
-describe("saveStudioFile while a held save is on its way", () => {
-  beforeEach(() => {
-    vi.stubGlobal("window", { zeke: { onSaveStudioEdits: () => () => undefined } });
-    vi.spyOn(console, "error").mockImplementation(() => undefined);
-  });
-  afterEach(() => {
-    resetPendingDocSavesForTests();
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-  });
+beforeEach(() => {
+  vi.stubGlobal("window", { zeke: { onSaveStudioEdits: () => () => undefined } });
+  vi.spyOn(console, "error").mockImplementation(() => undefined);
+});
+afterEach(() => {
+  resetPendingDocSavesForTests();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
+describe("saveStudioFile while a held save is on its way", () => {
   it("answers that the file has the edit once it was saved", async () => {
     const { answer } = replayHeldSave();
     const isSaved = saveStudioFile(scope, "file");
@@ -108,5 +108,36 @@ describe("saveStudioFile while a held save is on its way", () => {
     const isSaved = saveStudioFile(scope, "file");
     answer(refused("scope_mismatch"));
     expect(await isSaved).toBe(false);
+  });
+});
+
+const sentAfter = async (...requests: ReadonlyArray<StudioDocumentPatchRequest>) => {
+  for (const held of requests) stashPendingDocSave(scope, held);
+  const patch = vi.fn<PatchDocument>(async () => saved);
+  await flushPendingDocSavesForScope(scope, patch);
+  return patch.mock.calls.map(([sent]) => sent.ops);
+};
+
+const editsOf = (snapshot: string, title: string) => [
+  { op: "set_title" as const, title },
+  { op: "upsert_asset" as const, asset: { assetId: snapshot, libraryFileId: snapshot } },
+  { op: "merge_body" as const, body: { snapshot } },
+];
+
+const deckOf = (deck: string) => [{ op: "replace_body" as const, body: { deck } }];
+
+describe("Two saves of one file held for the same workspace", () => {
+  it("are both sent when they are a doc's edits, the later title last", async () => {
+    const first = editsOf("first", "First title");
+    const second = editsOf("second", "Second title");
+    expect(await sentAfter({ ...request, ops: first }, { ...request, ops: second })).toEqual([
+      [...first, ...second],
+    ]);
+  });
+
+  it("are the later one alone when that is the whole file", async () => {
+    expect(
+      await sentAfter({ ...request, ops: deckOf("first") }, { ...request, ops: deckOf("second") }),
+    ).toEqual([deckOf("second")]);
   });
 });

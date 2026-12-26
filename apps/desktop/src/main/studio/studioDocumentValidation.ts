@@ -749,6 +749,10 @@ export const applyDocumentPatchOps = (
         body = op.body;
         break;
       }
+      case "merge_body": {
+        // A doc's go through `changeDoc` (`studioDocumentOps.ts`).
+        return failDocOp("invalid_payload", "Only a Zeke doc's edits can be merged in.");
+      }
       default: {
         const exhaustive: never = op;
         void exhaustive;
