@@ -1,6 +1,7 @@
 import {
   DocRole,
   SpaceDetails,
+  SpaceFolder,
   spaceFirstMembersMax,
   SpacesView,
   type SpacesViewEncoded,
@@ -8,8 +9,9 @@ import {
 import { Effect, Option, Schema } from "effect";
 import type { DocsAnswer } from "../../docsIpc.ts";
 import { IpcChannel } from "../../ipc.ts";
-import type { SpaceDetailsEncoded } from "../../spacesIpc.ts";
+import type { SpaceDetailsEncoded, SpaceFolderEncoded } from "../../spacesIpc.ts";
 import {
+  After,
   decodeSpaceCall,
   decodeWorkspace,
   notValidSentence,
@@ -27,6 +29,7 @@ import { Spaces } from "./Spaces.ts";
 /** The view as it crosses IPC, for answers and for pushes. */
 export const encodeSpacesView = Schema.encodeSync(SpacesView);
 const encodeDetails = Schema.encodeSync(SpaceDetails);
+const encodeFolder = Schema.encodeSync(SpaceFolder);
 
 /** Sizes are checked loosely here; `Spaces` and the server apply the real limits. */
 const decodeCreate = Schema.decodeUnknownOption(
@@ -88,6 +91,27 @@ const decodeRemoveMember = Schema.decodeUnknownOption(
   }),
 );
 
+/** A folder's name: its size is checked loosely here, as a Space's. */
+const FolderName = Schema.String.check(Schema.isMaxLength(2_000));
+const decodeArrangeSpace = Schema.decodeUnknownOption(
+  Schema.Struct({ ...Workspace, spaceId: Uuid, after: Schema.NullOr(Uuid) }),
+);
+const decodeCreateFolder = Schema.decodeUnknownOption(
+  Schema.Struct({ ...Workspace, spaceId: Uuid, name: FolderName }),
+);
+const decodeRenameFolder = Schema.decodeUnknownOption(
+  Schema.Struct({ ...Workspace, spaceId: Uuid, folderId: Uuid, name: FolderName }),
+);
+const decodeFolderCall = Schema.decodeUnknownOption(
+  Schema.Struct({ ...Workspace, spaceId: Uuid, folderId: Uuid }),
+);
+const decodeArrangeFolder = Schema.decodeUnknownOption(
+  Schema.Struct({ ...Workspace, spaceId: Uuid, folderId: Uuid, after: After }),
+);
+
+const encodedFolder = (answer: DocsAnswer<SpaceFolder>): DocsAnswer<SpaceFolderEncoded> =>
+  answer.status === "error" ? answer : { status: "done", value: encodeFolder(answer.value) };
+
 /** An answer carrying a Space's details, encoded for the window. */
 const encodedDetails = (answer: DocsAnswer<SpaceDetails>): DocsAnswer<SpaceDetailsEncoded> =>
   answer.status === "error" ? answer : { status: "done", value: encodeDetails(answer.value) };
@@ -103,6 +127,11 @@ interface SpacesIpcAnswers {
   readonly [IpcChannel.setSpaceMember]: DocsAnswer<SpaceDetailsEncoded>;
   readonly [IpcChannel.removeSpaceMember]: DocsAnswer<SpaceDetailsEncoded>;
   readonly [IpcChannel.leaveSpace]: DocsAnswer<null>;
+  readonly [IpcChannel.arrangeSpace]: DocsAnswer<null>;
+  readonly [IpcChannel.createSpaceFolder]: DocsAnswer<SpaceFolderEncoded>;
+  readonly [IpcChannel.renameSpaceFolder]: DocsAnswer<SpaceFolderEncoded>;
+  readonly [IpcChannel.deleteSpaceFolder]: DocsAnswer<null>;
+  readonly [IpcChannel.arrangeSpaceFolder]: DocsAnswer<SpaceFolderEncoded>;
 }
 
 export type SpacesIpcHandlers = {
@@ -171,6 +200,45 @@ export const makeSpacesIpcHandlers = Effect.gen(function* () {
         onNone: () => Effect.succeed(notValid),
         onSome: ({ accountId, workspaceId, spaceId }) =>
           spaces.leaveSpace(accountId, workspaceId, spaceId),
+      }),
+    [IpcChannel.arrangeSpace]: (input) =>
+      Option.match(decodeArrangeSpace(input), {
+        onNone: () => Effect.succeed(notValid),
+        onSome: ({ accountId, workspaceId, spaceId, after }) =>
+          spaces.arrangeSpace(accountId, workspaceId, spaceId, after),
+      }),
+    [IpcChannel.createSpaceFolder]: (input) =>
+      Option.match(decodeCreateFolder(input), {
+        onNone: () => Effect.succeed(notValid),
+        onSome: ({ accountId, workspaceId, spaceId, name }) =>
+          Effect.map(
+            spaces.createSpaceFolder(accountId, workspaceId, spaceId, name),
+            encodedFolder,
+          ),
+      }),
+    [IpcChannel.renameSpaceFolder]: (input) =>
+      Option.match(decodeRenameFolder(input), {
+        onNone: () => Effect.succeed(notValid),
+        onSome: ({ accountId, workspaceId, spaceId, folderId, name }) =>
+          Effect.map(
+            spaces.renameSpaceFolder(accountId, workspaceId, spaceId, folderId, name),
+            encodedFolder,
+          ),
+      }),
+    [IpcChannel.deleteSpaceFolder]: (input) =>
+      Option.match(decodeFolderCall(input), {
+        onNone: () => Effect.succeed(notValid),
+        onSome: ({ accountId, workspaceId, spaceId, folderId }) =>
+          spaces.deleteSpaceFolder(accountId, workspaceId, spaceId, folderId),
+      }),
+    [IpcChannel.arrangeSpaceFolder]: (input) =>
+      Option.match(decodeArrangeFolder(input), {
+        onNone: () => Effect.succeed(notValid),
+        onSome: ({ accountId, workspaceId, spaceId, folderId, after }) =>
+          Effect.map(
+            spaces.arrangeSpaceFolder(accountId, workspaceId, spaceId, folderId, after),
+            encodedFolder,
+          ),
       }),
   };
   return handlers;

@@ -1,4 +1,10 @@
-import type { DocRole, SpaceDetails, SpacesViewEncoded } from "@zeke/shared";
+import type {
+  DocRole,
+  PlacedItem,
+  SpaceDetails,
+  SpaceFolder,
+  SpacesViewEncoded,
+} from "@zeke/shared";
 import type { DocsAnswer } from "./docsIpc.ts";
 
 /**
@@ -17,6 +23,11 @@ export const SpacesIpcChannel = {
   setSpaceMember: "spaces:set-member",
   removeSpaceMember: "spaces:remove-member",
   leaveSpace: "spaces:leave",
+  arrangeSpace: "spaces:arrange",
+  createSpaceFolder: "spaces:create-folder",
+  renameSpaceFolder: "spaces:rename-folder",
+  deleteSpaceFolder: "spaces:delete-folder",
+  arrangeSpaceFolder: "spaces:arrange-folder",
   /** Main to window: the selected workspace's Spaces or a Space's home changed. */
   spacesChanged: "spaces:changed",
 } as const;
@@ -32,11 +43,17 @@ export const spacesChannels = [
   SpacesIpcChannel.setSpaceMember,
   SpacesIpcChannel.removeSpaceMember,
   SpacesIpcChannel.leaveSpace,
+  SpacesIpcChannel.arrangeSpace,
+  SpacesIpcChannel.createSpaceFolder,
+  SpacesIpcChannel.renameSpaceFolder,
+  SpacesIpcChannel.deleteSpaceFolder,
+  SpacesIpcChannel.arrangeSpaceFolder,
 ] as const;
 
 export type SpacesChannel = (typeof spacesChannels)[number];
 
 export type SpaceDetailsEncoded = typeof SpaceDetails.Encoded;
+export type SpaceFolderEncoded = typeof SpaceFolder.Encoded;
 
 /** A new Space as the window asks for it (board A4): everyone in `memberIds` gets `role`. */
 export interface NewSpace {
@@ -93,6 +110,42 @@ export interface SpacesZekeApi {
   ): Promise<DocsAnswer<SpaceDetailsEncoded>>;
   /** Leaves a Space; refused for its last editor. */
   leaveSpace(accountId: string, workspaceId: string, spaceId: string): Promise<DocsAnswer<null>>;
+  /** Puts the Space right after another in the person's own list, or on top with `null`. */
+  arrangeSpace(
+    accountId: string,
+    workspaceId: string,
+    spaceId: string,
+    after: string | null,
+  ): Promise<DocsAnswer<null>>;
+  /** A new folder in the Space, shared by everyone in it (its editors, as each call below). */
+  createSpaceFolder(
+    accountId: string,
+    workspaceId: string,
+    spaceId: string,
+    name: string,
+  ): Promise<DocsAnswer<SpaceFolderEncoded>>;
+  renameSpaceFolder(
+    accountId: string,
+    workspaceId: string,
+    spaceId: string,
+    folderId: string,
+    name: string,
+  ): Promise<DocsAnswer<SpaceFolderEncoded>>;
+  /** Deletes the folder; its documents move to the Space's top. */
+  deleteSpaceFolder(
+    accountId: string,
+    workspaceId: string,
+    spaceId: string,
+    folderId: string,
+  ): Promise<DocsAnswer<null>>;
+  /** Puts the folder right after another item at the Space's top, or on top with `null`. */
+  arrangeSpaceFolder(
+    accountId: string,
+    workspaceId: string,
+    spaceId: string,
+    folderId: string,
+    after: PlacedItem | null,
+  ): Promise<DocsAnswer<SpaceFolderEncoded>>;
   /** Calls `listener` with every new Spaces view; returns a function that stops it. */
   onSpacesChanged(listener: (view: SpacesViewEncoded) => void): () => void;
 }

@@ -664,19 +664,32 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.renameDoc, { accountId, workspaceId, docId, title }),
   moveDoc: (accountId, workspaceId, docId, folderId) =>
     ipcRenderer.invoke(IpcChannel.moveDoc, { accountId, workspaceId, docId, folderId }),
+  setDocSpaceFolder: (accountId, workspaceId, docId, folderId, spaceId) =>
+    ipcRenderer.invoke(IpcChannel.setDocSpaceFolder, {
+      accountId,
+      workspaceId,
+      docId,
+      folderId,
+      spaceId,
+    }),
+  arrangeDoc: (accountId, workspaceId, docId, after, place) =>
+    ipcRenderer.invoke(IpcChannel.arrangeDoc, { accountId, workspaceId, docId, after, place }),
   deleteDoc: (accountId, workspaceId, docId) =>
     ipcRenderer.invoke(IpcChannel.deleteDoc, { accountId, workspaceId, docId }),
-  createSpaceDoc: (accountId, workspaceId, spaceId, kind) =>
+  createSpaceDoc: (accountId, workspaceId, spaceId, kind, folderId = null) =>
     ipcRenderer.invoke(IpcChannel.createSpaceDoc, {
       accountId,
       workspaceId,
       spaceId,
+      folderId,
       ...(kind === undefined ? {} : { kind }),
     }),
   createDocFolder: (accountId, workspaceId, name) =>
     ipcRenderer.invoke(IpcChannel.createDocFolder, { accountId, workspaceId, name }),
   renameDocFolder: (accountId, workspaceId, folderId, name) =>
     ipcRenderer.invoke(IpcChannel.renameDocFolder, { accountId, workspaceId, folderId, name }),
+  arrangeDocFolder: (accountId, workspaceId, folderId, after) =>
+    ipcRenderer.invoke(IpcChannel.arrangeDocFolder, { accountId, workspaceId, folderId, after }),
   deleteDocFolder: (accountId, workspaceId, folderId) =>
     ipcRenderer.invoke(IpcChannel.deleteDocFolder, { accountId, workspaceId, folderId }),
   getDocDetails: (accountId, workspaceId, docId, options) =>
@@ -692,8 +705,14 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.unshareDoc, { accountId, workspaceId, docId, target }),
   makeDocPrivate: (accountId, workspaceId, docId) =>
     ipcRenderer.invoke(IpcChannel.makeDocPrivate, { accountId, workspaceId, docId }),
-  moveDocToSpace: (accountId, workspaceId, docId, spaceId) =>
-    ipcRenderer.invoke(IpcChannel.moveDocToSpace, { accountId, workspaceId, docId, spaceId }),
+  moveDocToSpace: (accountId, workspaceId, docId, spaceId, folderId = null) =>
+    ipcRenderer.invoke(IpcChannel.moveDocToSpace, {
+      accountId,
+      workspaceId,
+      docId,
+      spaceId,
+      folderId,
+    }),
   setDocPublicLink: (accountId, workspaceId, docId, enabled) =>
     ipcRenderer.invoke(IpcChannel.setDocPublicLink, { accountId, workspaceId, docId, enabled }),
   searchDocShareSlackPeople: (accountId, workspaceId, query) =>
@@ -805,6 +824,28 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.removeSpaceMember, { accountId, workspaceId, spaceId, userId }),
   leaveSpace: (accountId, workspaceId, spaceId) =>
     ipcRenderer.invoke(IpcChannel.leaveSpace, { accountId, workspaceId, spaceId }),
+  arrangeSpace: (accountId, workspaceId, spaceId, after) =>
+    ipcRenderer.invoke(IpcChannel.arrangeSpace, { accountId, workspaceId, spaceId, after }),
+  createSpaceFolder: (accountId, workspaceId, spaceId, name) =>
+    ipcRenderer.invoke(IpcChannel.createSpaceFolder, { accountId, workspaceId, spaceId, name }),
+  renameSpaceFolder: (accountId, workspaceId, spaceId, folderId, name) =>
+    ipcRenderer.invoke(IpcChannel.renameSpaceFolder, {
+      accountId,
+      workspaceId,
+      spaceId,
+      folderId,
+      name,
+    }),
+  deleteSpaceFolder: (accountId, workspaceId, spaceId, folderId) =>
+    ipcRenderer.invoke(IpcChannel.deleteSpaceFolder, { accountId, workspaceId, spaceId, folderId }),
+  arrangeSpaceFolder: (accountId, workspaceId, spaceId, folderId, after) =>
+    ipcRenderer.invoke(IpcChannel.arrangeSpaceFolder, {
+      accountId,
+      workspaceId,
+      spaceId,
+      folderId,
+      after,
+    }),
   onSpacesChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, view: SpacesViewEncoded) => listener(view);
     ipcRenderer.on(IpcChannel.spacesChanged, handler);

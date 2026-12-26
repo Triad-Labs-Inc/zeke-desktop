@@ -206,7 +206,16 @@ describe("doc kinds and Spaces on the wire", () => {
     const arrange = Schema.decodeUnknownOption(ArrangeRequest);
     expect(Option.isSome(arrange({ after: null }))).toBe(true);
     expect(Option.isSome(arrange({ after: { kind: "folder", id: "f" } }))).toBe(true);
-    for (const body of [{}, { after: "d" }, { after: { kind: "space", id: "s" } }]) {
+    // Where the caller has the doc; left out by one that says nothing of it.
+    const place = { spaceId: null, folderId: "f" };
+    expect(Option.getOrThrow(arrange({ after: null, place }))).toEqual({ after: null, place });
+    for (const body of [
+      {},
+      { after: "d" },
+      { after: { kind: "space", id: "s" } },
+      { after: null, place: { spaceId: "s" } },
+      { after: null, place: null },
+    ]) {
       expect(Option.isNone(arrange(body))).toBe(true);
     }
   });

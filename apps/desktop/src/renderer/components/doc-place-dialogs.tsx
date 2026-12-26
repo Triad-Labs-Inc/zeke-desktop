@@ -1,6 +1,7 @@
 import { GlobeIcon, HashIcon } from "lucide-react";
 import { type ReactNode, useId, useState } from "react";
 import type { DocEncoded } from "../../docsIpc.ts";
+import type { PlacedRef } from "../lib/arrangedPlaces.ts";
 import { docTitleOf } from "../lib/docsSidebar.ts";
 import {
   channelPeopleNote,
@@ -17,7 +18,8 @@ import { memberCountLabel } from "../lib/spaces.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import { type SpaceMember, useSpaceMembers } from "../lib/useSpaceMembers.ts";
 import { cn } from "../lib/utils.ts";
-import { ConfirmDialog } from "./confirm-dialog.tsx";
+import { useArrangingState } from "./arranging-context.ts";
+import { type Confirmation, ConfirmDialog } from "./confirm-dialog.tsx";
 import { SpaceIcon } from "./doc-kind-mark.tsx";
 import { docDetailsVersion, useDocDetails } from "./doc-share-menu.tsx";
 import { Notice } from "./notice.tsx";
@@ -75,8 +77,16 @@ export type DocPlaceRequest =
       readonly docId: string;
       /** The Space chosen at first, as from its home's "Move a document here…". */
       readonly spaceId?: string;
+      /** Dropped on that Space (board 8): it is the only choice, and this the spot in it. */
+      readonly dropped?: DocSpot;
     }
-  | { readonly kind: "make-private"; readonly docId: string };
+  | ({ readonly kind: "make-private"; readonly docId: string } & Partial<DocSpot>);
+
+/** The spot a doc goes to in its new home: its folder, and the item to go right after. */
+export interface DocSpot {
+  readonly folderId: string | null;
+  readonly after: PlacedRef | null;
+}
 
 export function DocPlaceDialogs({
   request,
@@ -87,6 +97,9 @@ export function DocPlaceDialogs({
   docs: DocsController;
   onClose: () => void;
 }) {
+  // Once agreed, a move cannot be called back: its question stays until it is done, so
+  // what it ends never closes another question.
+  const [isOnItsWay, setOnItsWay] = useState(false);
   const doc =
     request === null ? undefined : docs.workspace?.docs.find((each) => each.id === request.docId);
   const moving = request?.kind === "move-to-space" && doc !== undefined ? doc : null;
@@ -95,7 +108,7 @@ export function DocPlaceDialogs({
       <Dialog
         open={moving !== null}
         onOpenChange={(open) => {
-          if (!open) onClose();
+          if (!open && !isOnItsWay) onClose();
         }}
       >
         {moving === null ? null : (
@@ -104,12 +117,15 @@ export function DocPlaceDialogs({
             doc={moving}
             docs={docs}
             initialSpaceId={request?.kind === "move-to-space" ? request.spaceId : undefined}
+            dropped={request?.kind === "move-to-space" ? request.dropped : undefined}
+            onItsWay={setOnItsWay}
             onDone={onClose}
           />
         )}
       </Dialog>
       <MakePrivateDialog
         doc={request?.kind === "make-private" && doc !== undefined ? doc : null}
+        spot={request?.kind === "make-private" ? request : {}}
         docs={docs}
         onClose={onClose}
       />
@@ -121,19 +137,27 @@ function MoveForm({
   doc,
   docs,
   initialSpaceId,
+  dropped,
+  onItsWay,
   onDone,
 }: {
   doc: DocEncoded;
   docs: DocsController;
   initialSpaceId: string | undefined;
+  dropped: DocSpot | undefined;
+  /** The move is on its way, or is done or refused. */
+  onItsWay: (isOnItsWay: boolean) => void;
   onDone: () => void;
 }) {
   const targets = moveTargetsOf(docs.spaces.workspace?.spaces ?? [], doc);
   const [chosenId, setChosenId] = useState<string | null>(
-    (targets.find((space) => space.id === initialSpaceId) ?? targets[0])?.id ?? null,
+    (
+      targets.find((space) => space.id === initialSpaceId) ??
+      // A Space dropped on is never swapped for another one.
+      (dropped === undefined ? targets[0] : undefined)
+    )?.id ?? null,
   );
   const chosen = targets.find((space) => space.id === chosenId) ?? null;
-  const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const labelId = useId();
   const sourceId = doc.spaceId ?? null;
@@ -169,20 +193,44 @@ function MoveForm({
             (member) => member.name,
           ),
   );
-  const known = (sourceId === null ? intoSpace : betweenSpaces).status === "known";
-  const title = docTitleOf(doc.title);
+  const live = {
+    title: docTitleOf(doc.title),
+    // As just read, once it is: the list may still have an older count.
+    chosen:
+      chosen === null
+        ? null
+        : { name: chosen.name, memberCount: targetMembers?.length ?? chosen.memberCount },
+    known: (sourceId === null ? intoSpace : betweenSpaces).status === "known",
+    fromSpace: sourceId === null ? null : (source?.name ?? ""),
+    shared: details !== null && (details.entries.length > 0 || details.hasPublicLink),
+    intoSpace,
+    betweenSpaces,
+  };
+  // The doc is in its new home before its spot there is: the question stays as it was agreed.
+  const [agreed, setAgreed] = useState<typeof live | null>(null);
+  const shown = agreed ?? live;
+  const { title, known } = shown;
+  const arranging = useArrangingState();
 
   const move = async () => {
-    if (chosen === null || pending || !known) {
+    if (chosen === null || agreed !== null || !known) {
       return;
     }
-    setPending(true);
+    setAgreed(live);
     setFailure(null);
-    const error = await docs.moveDocToSpace(doc.id, chosen.id);
-    setPending(false);
+    const to = {
+      kind: "space",
+      spaceId: chosen.id,
+      folderId: dropped?.folderId ?? null,
+    } as const;
+    onItsWay(true);
+    const error = await docs.moveDocHome(doc.id, to, dropped?.after ?? null);
+    onItsWay(false);
     if (error === null) {
+      arranging?.moved(doc.id, to);
       onDone();
     } else {
+      setAgreed(null);
       setFailure(error);
     }
   };
@@ -191,46 +239,56 @@ function MoveForm({
     <DialogContent className="gap-0 p-0 sm:max-w-[540px]">
       <DialogHeader className="gap-1 px-6 pt-5 pb-3">
         <DialogTitle>
-          {sourceId === null
-            ? `Move “${title}” to a Space`
-            : `Move “${title}” to ${chosen === null ? "another Space" : chosen.name}`}
+          {dropped !== undefined
+            ? `Move “${title}” to ${shown.chosen?.name ?? "this Space"}?`
+            : shown.fromSpace === null
+              ? `Move “${title}” to a Space`
+              : `Move “${title}” to ${shown.chosen?.name ?? "another Space"}`}
         </DialogTitle>
-        <DialogDescription id={labelId} className="text-sm">
-          Choose the Space. You can only pick Spaces where you can edit.
+        <DialogDescription id={labelId} className={dropped === undefined ? "text-sm" : "sr-only"}>
+          {dropped === undefined
+            ? "Choose the Space. You can only pick Spaces where you can edit."
+            : "Nothing moves until you agree."}
         </DialogDescription>
       </DialogHeader>
-      <RadioGroup
-        aria-labelledby={labelId}
-        value={chosenId}
-        onValueChange={(value) => setChosenId(typeof value === "string" ? value : null)}
-        className="flex flex-col gap-0 px-4"
-      >
-        {targets.map((space) => (
-          <label
-            key={space.id}
-            className={cn(
-              "flex cursor-pointer items-center gap-2.5 rounded-md px-2 py-2.5",
-              space.id === chosenId && "bg-accent",
-            )}
-          >
-            <RadioGroupItem value={space.id} />
-            <SpaceIcon
-              aria-hidden="true"
+      {dropped !== undefined ? null : (
+        <RadioGroup
+          aria-labelledby={labelId}
+          value={chosenId}
+          onValueChange={(value) => setChosenId(typeof value === "string" ? value : null)}
+          className="flex flex-col gap-0 px-4"
+        >
+          {targets.map((space) => (
+            <label
+              key={space.id}
               className={cn(
-                "size-[15px] shrink-0",
-                space.id === chosenId ? "text-foreground" : "text-muted-foreground",
+                "flex cursor-pointer items-center gap-2.5 rounded-md px-2 py-2.5",
+                space.id === chosenId && "bg-accent",
               )}
-            />
-            <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
-              {space.name}
-            </span>
-            <span className="text-detail text-muted-foreground">
-              {memberCountLabel(space.memberCount)}
-            </span>
-          </label>
-        ))}
-      </RadioGroup>
-      {chosen === null ? null : (
+            >
+              <RadioGroupItem value={space.id} />
+              <SpaceIcon
+                aria-hidden="true"
+                className={cn(
+                  "size-[15px] shrink-0",
+                  space.id === chosenId ? "text-foreground" : "text-muted-foreground",
+                )}
+              />
+              <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+                {space.name}
+              </span>
+              <span className="text-detail text-muted-foreground">
+                {memberCountLabel(space.memberCount)}
+              </span>
+            </label>
+          ))}
+        </RadioGroup>
+      )}
+      {shown.chosen === null ? (
+        dropped === undefined ? null : (
+          <p className="px-6 text-sm text-foreground/85">This Space is not available any more.</p>
+        )
+      ) : (
         <div className="px-6 pt-4 pb-1">
           <section
             aria-label="Who can open it after the move"
@@ -239,14 +297,14 @@ function MoveForm({
             <h3 className="text-sm font-semibold text-foreground">
               Who can open it after the move
             </h3>
-            {sourceId === null ? (
-              <IntoSpaceBox
-                target={chosen}
-                shared={details !== null && (details.entries.length > 0 || details.hasPublicLink)}
-                losses={intoSpace}
-              />
+            {shown.fromSpace === null ? (
+              <IntoSpaceBox target={shown.chosen} shared={shown.shared} losses={shown.intoSpace} />
             ) : (
-              <BetweenSpacesBox source={source?.name ?? ""} target={chosen} lost={betweenSpaces} />
+              <BetweenSpacesBox
+                source={shown.fromSpace}
+                target={shown.chosen}
+                lost={shown.betweenSpaces}
+              />
             )}
           </section>
         </div>
@@ -256,8 +314,11 @@ function MoveForm({
       </div>
       <DialogFooter className="px-6 pt-3 pb-5">
         <DialogClose render={<Button variant="outline" type="button" />}>Cancel</DialogClose>
-        <Button disabled={chosen === null || pending || !known} onClick={() => void move()}>
-          {chosen === null ? "Move" : `Move to ${chosen.name}`}
+        <Button
+          disabled={shown.chosen === null || agreed !== null || !known}
+          onClick={() => void move()}
+        >
+          {shown.chosen === null ? "Move" : `Move to ${shown.chosen.name}`}
         </Button>
       </DialogFooter>
     </DialogContent>
@@ -300,7 +361,12 @@ function IntoSpaceBox({
     );
   }
   if (!shared) {
-    return <p className={boxText}>{opening}</p>;
+    return (
+      <p className={boxText}>
+        {opening}
+        {target.memberCount === 1 ? null : " Right now only you can open it."}
+      </p>
+    );
   }
   if (losses.value.length === 0) {
     return (
@@ -424,10 +490,13 @@ function LossesFailed({ message }: { message: string }) {
 /** Move to Personal (A6b): names each member of the Space, besides the owner, who loses access. */
 function MakePrivateDialog({
   doc,
+  spot,
   docs,
   onClose,
 }: {
   doc: DocEncoded | null;
+  /** Where in Personal it was dropped; on top without one. */
+  spot: Partial<DocSpot>;
   docs: DocsController;
   onClose: () => void;
 }) {
@@ -439,23 +508,43 @@ function MakePrivateDialog({
     () =>
       doc === null || members === undefined ? [] : lossesOfMakingPrivate(members, doc.ownerId),
   );
+  const arranging = useArrangingState();
+  // As in `MoveForm`: once agreed, the question stays as it was until the move is done.
+  const [agreed, setAgreed] = useState<Confirmation | null>(null);
+  if (doc === null && agreed !== null) {
+    setAgreed(null);
+  }
+  const live: Confirmation | null =
+    doc === null
+      ? null
+      : {
+          title: `Move “${docTitleOf(doc.title)}” to Personal?`,
+          description: `You made this doc. It moves out of ${
+            space?.name ?? "its Space"
+          } into Personal, and only you will be able to open it.`,
+          body: <PrivateLosses lost={lost} />,
+          confirmLabel: "Move to Personal",
+          disabled: lost.status !== "known",
+          onConfirm: async () => {
+            const to = { kind: "personal", folderId: spot.folderId ?? null } as const;
+            setAgreed(live);
+            const error = await docs.moveDocHome(doc.id, to, spot.after ?? null);
+            if (error === null) {
+              arranging?.moved(doc.id, to);
+              onClose();
+            } else {
+              setAgreed(null);
+            }
+            return error;
+          },
+        };
   return (
     <ConfirmDialog
-      confirmation={
-        doc === null
-          ? null
-          : {
-              title: `Move “${docTitleOf(doc.title)}” to Personal?`,
-              description: `You made this doc. It moves out of ${
-                space?.name ?? "its Space"
-              } into Personal, and only you will be able to open it.`,
-              body: <PrivateLosses lost={lost} />,
-              confirmLabel: "Move to Personal",
-              disabled: lost.status !== "known",
-              onConfirm: () => docs.makeDocPrivate(doc.id),
-            }
-      }
-      onClose={onClose}
+      confirmation={live === null ? null : (agreed ?? live)}
+      onClose={() => {
+        // On its way: it closes once the move is done.
+        if (agreed === null) onClose();
+      }}
     />
   );
 }

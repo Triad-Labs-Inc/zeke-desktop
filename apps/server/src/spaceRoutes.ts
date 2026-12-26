@@ -351,7 +351,7 @@ export const setDocSpaceFolder = (rawWorkspaceId: string, rawDocId: string) =>
   Effect.gen(function* () {
     const { member, access } = yield* signedInMemberAndDoc(rawWorkspaceId, rawDocId);
     const body = yield* decodeJsonBody(SetDocSpaceFolderRequest, invalidSpaceFolderPlaceRequest);
-    const moved = yield* (yield* Spaces).setDocFolder(access, body.folderId);
+    const moved = yield* (yield* Spaces).setDocFolder(access, body);
     yield* tellArranged(member.workspaceId, moved);
     return yield* encodeDoc(toDoc(moved.doc), privateResponse);
   });
@@ -361,7 +361,7 @@ export const arrangeDoc = (rawWorkspaceId: string, rawDocId: string) =>
   Effect.gen(function* () {
     const { member, access } = yield* signedInMemberAndDoc(rawWorkspaceId, rawDocId);
     const body = yield* decodeJsonBody(ArrangeRequest, invalidArrangeRequest);
-    const arranged = yield* (yield* Spaces).arrangeDoc(access, body.after);
+    const arranged = yield* (yield* Spaces).arrangeDoc(access, body);
     yield* tellArranged(member.workspaceId, arranged);
     return yield* encodeDoc(toDoc(arranged.doc), privateResponse);
   });

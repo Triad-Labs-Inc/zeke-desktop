@@ -3,11 +3,21 @@ import { type ReactNode, useId, useState } from "react";
 import type { CreatableDocKind } from "../../desktopDocKinds.ts";
 import type { DocEncoded } from "../../docsIpc.ts";
 import {
+  type DocPlace,
   type DocsSpaceGroup,
   docsTree,
+  isArranged,
+  itemsOfDocs,
+  type PlaceItem,
+  refOf,
+  samePlace,
+  shownItems,
+} from "../lib/arrangedPlaces.ts";
+import type { DropRow } from "../lib/dropRules.ts";
+import {
+  docsShownBeforeMore,
   docTitleOf,
   isSharedByYou,
-  shownRows,
   spaceDocsShownBeforeMore,
   spaceMarkOf,
   unsentMissingDocIds,
@@ -20,6 +30,8 @@ import type { SpacesPage } from "../lib/useSpaces.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
+import { canStep, dropRowClass, StepMenuItems, useDropTarget } from "./arranging.tsx";
+import { useArrangingState } from "./arranging-context.ts";
 import { type DocDialogRequest, DocDialogs } from "./doc-dialogs.tsx";
 import {
   DocMenuItems,
@@ -35,19 +47,26 @@ import {
 import { SpaceIcon } from "./doc-kind-mark.tsx";
 import { DocsSidebarTopRows } from "./docs-sidebar-top-rows.tsx";
 import { newMenuClass, PersonalNewItems } from "./documents-home.tsx";
+import { createInFolder } from "./home-menus.tsx";
 import { Notice } from "./notice.tsx";
 import { InitialAvatar } from "./person-avatar.tsx";
 import { SpaceGroupRow } from "./space-sidebar-rows.tsx";
 import { Button } from "./ui/button.tsx";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "./ui/dropdown-menu.tsx";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "./ui/dropdown-menu.tsx";
 
 /**
  * The Spaces place's sidebar (board 14): its title, which opens the Spaces
  * overview, with + for a new Space; Search docs, Recents and Shared with me
  * (`docs-sidebar-top-rows.tsx`); then one list of Spaces: Personal first
- * (the person's own docs, then their folders), then the others, each
- * opening onto its documents and its home. What goes where is
- * `docsSidebar.ts`'s to say.
+ * (the person's own docs and folders), then the others in the person's own
+ * order, each opening onto its documents and folders and its home. What goes
+ * where, and in which order, is `arrangedPlaces.ts`'s to say; `arranging.tsx`
+ * drags it.
  *
  * Under the list, only while there are any: docs whose Space the list does
  * not have yet, and docs the list lost that still have unsent edits, so
@@ -70,8 +89,9 @@ export function DocsSidebar({
 }) {
   const workspace = docs.workspace;
   const spaceList = docs.spaces.workspace;
-  const folders = workspace?.folders ?? [];
-  const tree = docsTree(workspace?.docs ?? [], folders, spaceList?.spaces ?? []);
+  const tree = docsTree(docs.lists);
+  const arranging = useArrangingState();
+  const lastMoved = arranging?.lastMoved ?? null;
   // Spaces start closed; the one shown and those the person opened show their docs.
   const [openSpaces, setOpenSpaces] = useState<ReadonlyArray<string>>([]);
   const openState = useDocsSidebarOpenState(entry.accountId, entry.workspace.id);
@@ -115,9 +135,9 @@ export function DocsSidebar({
     openState.setPersonalOpen(true);
     show({ kind: "personal" });
   };
-  const createDoc = (folderId: string | null, kind?: CreatableDocKind) => {
+  const createDoc = (kind: CreatableDocKind) => {
     leaveSearch();
-    void docs.createDoc(folderId, kind);
+    void docs.createDoc(null, kind);
   };
   const createSpace = () => {
     leaveSearch();
@@ -126,16 +146,17 @@ export function DocsSidebar({
   const newItems = (then: (run: () => void) => void) => (
     <PersonalNewItems
       // After the menu gave the focus back, which the new document's title then takes.
-      onNew={(kind) => then(() => createDoc(null, kind))}
+      onNew={(kind) => then(() => createDoc(kind))}
       onNewFolder={() => then(() => setDialog({ kind: "new-folder" }))}
       onNewSpace={() => then(createSpace)}
     />
   );
 
-  const docRow = (doc: DocEncoded, indent: RowIndent) => (
+  const docRow = (doc: DocEncoded, indent: RowIndent, row: DropRow | null) => (
     <DocRow
       key={doc.id}
       doc={doc}
+      row={row}
       current={doc.id === currentId}
       unsent={unsent.has(doc.id)}
       shared={isSharedByYou(doc)}
@@ -148,7 +169,7 @@ export function DocsSidebar({
             {(then) => (
               <DocMenuItems
                 doc={doc}
-                folders={folders}
+                arrangeable
                 workspaceRole={role}
                 docs={docs}
                 then={then}
@@ -161,19 +182,99 @@ export function DocsSidebar({
       }
     />
   );
-  /** A list's rows, then "N more" until it is expanded. */
-  const rows = (
-    listKey: string,
-    docsInList: ReadonlyArray<DocEncoded>,
-    { shownBeforeMore, indent = "space" }: { shownBeforeMore?: number; indent?: RowIndent } = {},
+  const folderRow = (
+    item: Extract<PlaceItem, { readonly kind: "folder" }>,
+    row: DropRow,
+    last: boolean,
   ) => {
-    const { shown, more } = shownRows(docsInList, expanded.includes(listKey), shownBeforeMore);
+    const { folder } = item;
+    const { place } = row;
+    const inside: DocPlace = { ...place, folderId: folder.id };
+    const space = place.kind === "space" ? docs.spaces.summaryOf(place.spaceId) : undefined;
+    return (
+      <FolderRow
+        key={folder.id}
+        row={row}
+        last={last}
+        name={folder.name}
+        open={openState.isFolderOpen(folder.id)}
+        onOpenChange={(open) => openState.setFolderOpen(folder.id, open)}
+        menu={
+          space !== undefined && space.role !== "edit" ? null : (
+            <FolderMenu
+              folder={folder}
+              {...(space === undefined ? {} : { space })}
+              onCreate={(kind) => {
+                leaveSearch();
+                void createInFolder(docs, folder.id, kind, space?.id);
+              }}
+              ask={setDialog}
+            />
+          )
+        }
+      >
+        <ul data-drop-list="" aria-label={folder.name} className="flex flex-col gap-px pt-px">
+          {rows(inside, itemsOfDocs(item.docs), {
+            indent: "folder",
+            folder: row,
+            ...(space === undefined ? {} : { docsBeforeMore: spaceDocsShownBeforeMore }),
+          })}
+        </ul>
+      </FolderRow>
+    );
+  };
+  /**
+   * A list's rows, then "N more" until it is expanded, or something was put
+   * past its first few. `place` is `null` for a list nobody arranges.
+   */
+  const rows = (
+    place: DocPlace | null,
+    items: ReadonlyArray<PlaceItem>,
+    {
+      docsBeforeMore = docsShownBeforeMore,
+      indent = "space",
+      folder,
+    }: { docsBeforeMore?: number; indent?: RowIndent; folder?: DropRow } = {},
+  ) => {
+    const listKey = JSON.stringify(place);
+    const folded = shownItems(items, false, docsBeforeMore);
+    const movedPast =
+      lastMoved !== null &&
+      place !== null &&
+      lastMoved.to !== null &&
+      samePlace(lastMoved.to, place) &&
+      items.some((item) => item.id === lastMoved.item.id) &&
+      !folded.shown.some((item) => item.id === lastMoved.item.id);
+    if (movedPast && !expanded.includes(listKey)) {
+      setExpanded([...expanded, listKey]);
+    }
+    const { shown, more } =
+      movedPast || expanded.includes(listKey) ? shownItems(items, true, docsBeforeMore) : folded;
+    const ordered = place !== null && isArranged(items);
+    const rowOf = (item: PlaceItem, at: DocPlace): DropRow => {
+      const before = items[items.indexOf(item) - 1];
+      return {
+        place: at,
+        item: refOf(item),
+        previous: before === undefined ? null : refOf(before),
+        open: item.kind === "folder" && openState.isFolderOpen(item.id),
+        ...(folder === undefined ? {} : { folder }),
+      };
+    };
+    const last = shown.at(-1);
     return (
       <>
-        {shown.map((doc) => docRow(doc, indent))}
+        {shown.map((item) =>
+          item.kind === "doc" || place === null
+            ? item.kind === "doc"
+              ? docRow(item.doc, indent, ordered ? rowOf(item, place) : null)
+              : null
+            : folderRow(item, rowOf(item, place), ordered && more === 0 && item === last),
+        )}
         <MoreRow
           count={more}
           indent={indent}
+          last={ordered && last !== undefined ? rowOf(last, place) : null}
           onShow={() => setExpanded((keys) => [...keys, listKey])}
         />
       </>
@@ -184,10 +285,11 @@ export function DocsSidebar({
   const nothingRead = failed && workspace?.docs.length === 0;
   const { loading: spacesLoading, failed: spacesFailed } = spacesListViewOf(spaceList);
   const { personal } = tree;
-  const personalEmpty = personal.docs.length === 0 && personal.folders.length === 0;
   const personalShown = shownSpacesPage?.kind === "personal";
   const personalGroup = (
     <SpaceGroupRow
+      place={personalTop}
+      previous={null}
       name="Personal"
       icon={
         // 18 across, in the 16 a Space's icon takes.
@@ -212,35 +314,26 @@ export function DocsSidebar({
         </RowMenu>
       }
     >
-      <ul aria-label="Personal" className="flex flex-col gap-px pt-px">
-        {rows("personal", personal.docs)}
-        {personal.folders.map(({ folder, docs: inFolder }) => (
-          <FolderRow
-            key={folder.id}
-            name={folder.name}
-            open={openState.isFolderOpen(folder.id)}
-            onOpenChange={(open) => openState.setFolderOpen(folder.id, open)}
-            menu={<FolderMenu folder={folder} onCreateDoc={createDoc} ask={setDialog} />}
-          >
-            <ul aria-label={folder.name} className="flex flex-col gap-px pt-px">
-              {rows(`folder ${folder.id}`, inFolder, { indent: "folder" })}
-            </ul>
-          </FolderRow>
-        ))}
-        {personalEmpty && !nothingRead ? (
-          <QuietRow status={loading}>
+      <ul data-drop-list="" aria-label="Personal" className="flex flex-col gap-px pt-px">
+        {rows(personalTop, personal)}
+        {personal.length === 0 && !nothingRead ? (
+          <QuietRow status={loading} place={personalTop}>
             {loading ? "Loading docs…" : "Only you can see the docs here."}
           </QuietRow>
         ) : null}
       </ul>
     </SpaceGroupRow>
   );
-  const spaceGroup = ({ space, docs: inSpace }: DocsSpaceGroup) => {
+  const spaceGroup = ({ space, items }: DocsSpaceGroup, index: number) => {
+    const place: DocPlace = { kind: "space", spaceId: space.id, folderId: null };
+    const canEdit = space.role === "edit" && space.folders !== undefined;
     const open = openSpaces.includes(space.id);
     const current = space.id === currentSpaceId;
     return (
       <SpaceGroupRow
         key={space.id}
+        place={place}
+        previous={tree.spaces[index - 1]?.space.id ?? null}
         name={space.name}
         icon={
           <SpaceIcon
@@ -259,12 +352,37 @@ export function DocsSidebar({
           )
         }
         onOpenSpace={() => openSpace(space.id)}
+        menu={
+          canEdit || canStep(arranging, { kind: "space", id: space.id }) ? (
+            <RowMenu label={`Options for ${space.name}`} align="end">
+              {(then) => (
+                <>
+                  {canEdit ? (
+                    <DropdownMenuItem
+                      onSelect={() =>
+                        then(() =>
+                          setDialog({
+                            kind: "new-folder",
+                            space: { id: space.id, name: space.name },
+                          }),
+                        )
+                      }
+                    >
+                      New folder
+                    </DropdownMenuItem>
+                  ) : null}
+                  <StepMenuItems item={{ kind: "space", id: space.id }} then={then} />
+                </>
+              )}
+            </RowMenu>
+          ) : null
+        }
       >
-        <ul aria-label={space.name} className="flex flex-col gap-px pt-px">
-          {inSpace.length === 0 ? (
-            <QuietRow>No documents yet</QuietRow>
+        <ul data-drop-list="" aria-label={space.name} className="flex flex-col gap-px pt-px">
+          {items.length === 0 ? (
+            <QuietRow place={place}>No documents yet</QuietRow>
           ) : (
-            rows(`space ${space.id}`, inSpace, { shownBeforeMore: spaceDocsShownBeforeMore })
+            rows(place, items, { docsBeforeMore: spaceDocsShownBeforeMore })
           )}
         </ul>
       </SpaceGroupRow>
@@ -317,7 +435,7 @@ export function DocsSidebar({
             onTryAgain={docs.reload}
           />
         ) : null}
-        <ul aria-label="Spaces" className="flex flex-col gap-px">
+        <ul data-drop-list="" aria-label="Spaces" className="flex flex-col gap-px">
           {personalGroup}
           {tree.spaces.map(spaceGroup)}
         </ul>
@@ -338,7 +456,7 @@ export function DocsSidebar({
               In a Space not loaded yet
             </FootHeading>
             <ul aria-labelledby={unplacedHeading} className="flex flex-col gap-px">
-              {rows("unplaced", tree.unplaced)}
+              {rows(null, itemsOfDocs(tree.unplaced))}
             </ul>
           </section>
         )}
@@ -367,6 +485,8 @@ export function DocsSidebar({
     </>
   );
 }
+
+const personalTop: DocPlace = { kind: "personal", folderId: null };
 
 /** Why a list could not be read, with Try again. */
 function LoadFailed({ text, onTryAgain }: { text: string; onTryAgain: () => void }) {
@@ -460,10 +580,27 @@ function NewButton({
   );
 }
 
-/** A line in place of a list's rows. */
-function QuietRow({ status = false, children }: { status?: boolean; children: ReactNode }) {
+/** A line in place of a list's rows; what is dropped on it goes in `place`. */
+function QuietRow({
+  status = false,
+  place,
+  children,
+}: {
+  status?: boolean;
+  place: DocPlace;
+  children: ReactNode;
+}) {
+  const { mark, drop } = useDropTarget((dragged) =>
+    dragged.kind === "space" ? null : { spot: { kind: "into", place }, zone: "on" },
+  );
   return (
-    <li className="flex min-h-7 items-center py-1 pr-2 pl-7 text-detail text-muted-foreground">
+    <li
+      {...drop}
+      className={cn(
+        "flex min-h-7 items-center rounded-sm py-1 pr-2 pl-7 text-detail text-muted-foreground",
+        dropRowClass(mark, false),
+      )}
+    >
       <span role={status ? "status" : undefined}>{children}</span>
     </li>
   );

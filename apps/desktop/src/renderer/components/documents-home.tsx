@@ -2,18 +2,38 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
   FolderPlusIcon,
+  FolderIcon,
+  FolderOpenIcon,
   type LucideIcon,
   SearchIcon,
 } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
 import { type CreatableDocKind, creatableDocKinds } from "../../desktopDocKinds.ts";
 import type { DocEncoded } from "../../docsIpc.ts";
+import {
+  type AnyFolder,
+  type DocPlace,
+  itemsOfDocs,
+  type PlaceItem,
+  refOf,
+} from "../lib/arrangedPlaces.ts";
 import { docTitleOf } from "../lib/docsSidebar.ts";
+import type { DropRow } from "../lib/dropRules.ts";
 import { docKindOf, editedWhen, type HomeSort, kindLabel } from "../lib/spaces.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import { useNarrowSidebar } from "../lib/useNarrowWindow.ts";
 import { useNow } from "../lib/useNow.ts";
 import { cn } from "../lib/utils.ts";
+import {
+  BelowFolderTarget,
+  DropLine,
+  dropRowClass,
+  useDragItem,
+  useDropRow,
+  useLandsBelow,
+  useRefuses,
+} from "./arranging.tsx";
+import { DropListContext } from "./arranging-context.ts";
 import { KindTile, SpaceIcon } from "./doc-kind-mark.tsx";
 import { DocsSidebarToggle } from "./docs-sidebar-toggle.tsx";
 import { HereNowBadge } from "./here-now-badge.tsx";
@@ -34,8 +54,8 @@ import { UnsentMark } from "./unsent-mark.tsx";
 
 /**
  * What every home is made of (boards A2, F31b, 14, 16, 18): the page bar
- * and column, the header, the tabs with sort, search and New, and the flat
- * list. A Space's home (`space-home.tsx`), Personal's (`personal-home.tsx`)
+ * and column, the header, the tabs with sort, search and New, and the
+ * list of docs and folders. A Space's home (`space-home.tsx`), Personal's (`personal-home.tsx`)
  * and Shared with me (`shared-with-me.tsx`) each fill them their own way.
  *
  * Below 760 pixels of column, and in a window under 1,100 px, where the
@@ -164,11 +184,14 @@ export function HomeLoadError({
 /**
  * A home's tab, sort and search, as the person set them; they start over
  * with the page. A tab that leaves `tabs` (Whiteboards, with the last one)
- * gives way to `firstTab`, which is always among them.
+ * gives way to `firstTab`, which is always among them. A home people arrange
+ * (`arranged`) starts in its own order, which one that is not (yet) never
+ * offers.
  */
 export function useHomeFilters<Tab extends string>(
   firstTab: Tab,
   tabs: ReadonlyArray<{ readonly tab: Tab }>,
+  arranged = false,
 ) {
   const [chosen, setTab] = useState(firstTab);
   const tab = tabs.some((each) => each.tab === chosen) ? chosen : firstTab;
@@ -177,10 +200,25 @@ export function useHomeFilters<Tab extends string>(
   }
   /** The selected tab's button, for a row that leaves the list to give the focus to. */
   const selectedTab = useRef<HTMLButtonElement>(null);
-  const [sort, setSort] = useState<HomeSort>("edited");
+  const [chosenSort, setSort] = useState<HomeSort>("order");
+  const sort = chosenSort === "order" && !arranged ? "edited" : chosenSort;
+  const sorts: ReadonlyArray<HomeSort> = arranged
+    ? ["order", "edited", "name"]
+    : ["edited", "name"];
   const [query, setQuery] = useState("");
   const [searching, setSearching] = useState(false);
-  return { tab, setTab, selectedTab, sort, setSort, query, setQuery, searching, setSearching };
+  return {
+    tab,
+    setTab,
+    selectedTab,
+    sort,
+    sorts,
+    setSort,
+    query,
+    setQuery,
+    searching,
+    setSearching,
+  };
 }
 
 type HomeFilters<Tab extends string> = ReturnType<typeof useHomeFilters<Tab>>;
@@ -202,8 +240,18 @@ export function HomeToolbar<Tab extends string>({
   searchLabel: string;
   action?: ReactNode;
 }) {
-  const { tab, setTab, selectedTab, sort, setSort, query, setQuery, searching, setSearching } =
-    filters;
+  const {
+    tab,
+    setTab,
+    selectedTab,
+    sort,
+    sorts,
+    setSort,
+    query,
+    setQuery,
+    searching,
+    setSearching,
+  } = filters;
   return (
     <div className="flex items-end justify-between gap-3 border-b border-border">
       <Tabs<Tab>
@@ -242,7 +290,7 @@ export function HomeToolbar<Tab extends string>({
           />
         ) : null}
         <span className="contents @max-[760px]:hidden group-data-[narrow]/space:hidden">
-          <SortMenu sort={sort} editedLabel={editedLabel} onSort={setSort} />
+          <SortMenu sort={sort} sorts={sorts} editedLabel={editedLabel} onSort={setSort} />
         </span>
         {searching ? null : (
           <Button
@@ -261,19 +309,23 @@ export function HomeToolbar<Tab extends string>({
   );
 }
 
-const homeSorts: ReadonlyArray<HomeSort> = ["edited", "name"];
-
-/** Sort: Last edited ▾, its menu the orders the list can take. */
+/** Sort: Space order ▾, its menu the orders the list can take. */
 function SortMenu({
   sort,
+  sorts,
   editedLabel,
   onSort,
 }: {
   sort: HomeSort;
+  sorts: ReadonlyArray<HomeSort>;
   editedLabel: string;
   onSort: (sort: HomeSort) => void;
 }) {
-  const labels: Readonly<Record<HomeSort, string>> = { edited: editedLabel, name: "Name" };
+  const labels: Readonly<Record<HomeSort, string>> = {
+    order: "Space order",
+    edited: editedLabel,
+    name: "Name",
+  };
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -293,7 +345,7 @@ function SortMenu({
             onSort(value);
           }}
         >
-          {homeSorts.map((each) => (
+          {sorts.map((each) => (
             <DropdownMenuRadioItem key={each} value={each} closeOnSelect>
               {labels[each]}
             </DropdownMenuRadioItem>
@@ -329,6 +381,24 @@ export function NewMenu({ creating, children }: { creating: boolean; children: R
   );
 }
 
+/** Each kind of document, as every New lists them: a home's, the sidebar's and a folder's. */
+export function NewKindItems({ onNew }: { onNew: (kind: CreatableDocKind) => void }) {
+  return creatableDocKinds.map((kind) => (
+    <DropdownMenuItem
+      key={kind}
+      label={kindLabel(kind)}
+      onSelect={() => onNew(kind)}
+      className="gap-2.5 p-2"
+    >
+      <KindTile kind={kind} />
+      <span className="flex flex-col">
+        <span className="text-sm font-medium text-foreground">{kindLabel(kind)}</span>
+        <span className="text-xs text-muted-foreground">{kindLines[kind]}</span>
+      </span>
+    </DropdownMenuItem>
+  ));
+}
+
 /** What New offers: each kind of document, then `children` under a separator. */
 export function NewMenuItems({
   onNew,
@@ -340,20 +410,7 @@ export function NewMenuItems({
 }) {
   return (
     <>
-      {creatableDocKinds.map((kind) => (
-        <DropdownMenuItem
-          key={kind}
-          label={kindLabel(kind)}
-          onSelect={() => onNew(kind)}
-          className="gap-2.5 p-2"
-        >
-          <KindTile kind={kind} />
-          <span className="flex flex-col">
-            <span className="text-sm font-medium text-foreground">{kindLabel(kind)}</span>
-            <span className="text-xs text-muted-foreground">{kindLines[kind]}</span>
-          </span>
-        </DropdownMenuItem>
-      ))}
+      <NewKindItems onNew={onNew} />
       <DropdownMenuSeparator className="my-1" />
       {children}
     </>
@@ -416,6 +473,12 @@ export interface HomeColumn {
   readonly control?: (doc: DocEncoded) => ReactNode;
 }
 
+/** The menus of a home's rows, at their right end on hover or focus; `null` for a row without one. */
+export interface HomeMenus {
+  readonly doc: (doc: DocEncoded) => ReactNode;
+  readonly folder: (folder: AnyFolder) => ReactNode;
+}
+
 /** A person in a home's third column: their face, then `children`. */
 export function PersonCell({
   userId,
@@ -436,23 +499,80 @@ export function PersonCell({
   );
 }
 
+/** One row of a home's list, flat: a doc in an open folder comes after the folder's own row. */
+interface HomeListRow {
+  readonly item: PlaceItem;
+  /** The folder the doc is in; `null` at the top. */
+  readonly folder: AnyFolder | null;
+  /** Where it is, to drop beside it; `null` in a list nobody arranges. */
+  readonly row: DropRow | null;
+  /** It is the last row of this open folder, which it may be itself; `null` for any other. */
+  readonly ends: DropRow | null;
+}
+
+function homeListRows(
+  items: ReadonlyArray<PlaceItem>,
+  place: DocPlace | null,
+  closedFolders: ReadonlyArray<string>,
+  inFolder: { readonly folder: AnyFolder; readonly row: DropRow | null } | null = null,
+): ReadonlyArray<HomeListRow> {
+  return items.flatMap((item, index) => {
+    const before = items[index - 1];
+    const open = item.kind === "folder" && !closedFolders.includes(item.id);
+    const row =
+      place === null
+        ? null
+        : {
+            place,
+            item: refOf(item),
+            previous: before === undefined ? null : refOf(before),
+            open,
+            ...(inFolder === null || inFolder.row === null ? {} : { folder: inFolder.row }),
+          };
+    const inside =
+      open && item.kind === "folder"
+        ? homeListRows(
+            itemsOfDocs(item.docs),
+            place === null ? null : { ...place, folderId: item.id },
+            closedFolders,
+            { folder: item.folder, row },
+          )
+        : [];
+    const ends =
+      inFolder !== null
+        ? index === items.length - 1
+          ? inFolder.row
+          : null
+        : open && inside.length === 0
+          ? row
+          : null;
+    return [{ item, folder: inFolder?.folder ?? null, row, ends }, ...inside];
+  });
+}
+
 /**
  * The list: a header row of columns (wide only), then one row per
- * document, each a button that opens it; the arrow keys move between
- * them, Home and End to the first and last.
+ * document, each a button that opens it, and per folder, one that closes
+ * it over its documents; the arrow keys move between them, Home and End to
+ * the first and last. With a `place`, the rows are all that is in it in the
+ * order people arrange, so they can be dropped between (`arranging.tsx`).
  */
 export function HomeRows({
-  rows,
+  items,
+  place = null,
   column,
   unsentDocIds,
+  menus,
   hereNowOf,
   onOpen,
   query,
 }: {
-  rows: ReadonlyArray<DocEncoded>;
+  items: ReadonlyArray<PlaceItem>;
+  place?: DocPlace | null;
   column: HomeColumn;
   /** The docs with edits made here that have not reached the server yet. */
   unsentDocIds: ReadonlyArray<string>;
+  menus?: HomeMenus;
   /** How many people have a doc open now ("here now"). */
   hereNowOf: (doc: DocEncoded) => number;
   onOpen: (docId: string) => void;
@@ -461,12 +581,19 @@ export function HomeRows({
 }) {
   const list = useRef<HTMLUListElement>(null);
   const now = useNow(60_000);
+  // Folders start open, so a home shows all it holds.
+  const [closedFolders, setClosedFolders] = useState<ReadonlyArray<string>>([]);
+  const setOpen = (folderId: string, open: boolean) =>
+    setClosedFolders((ids) =>
+      open ? ids.filter((id) => id !== folderId) : [...new Set([...ids, folderId])],
+    );
+  const rows = homeListRows(items, place, closedFolders);
   const onKeyDown = (event: KeyboardEvent<HTMLUListElement>) => {
     const buttons = [...(list.current?.querySelectorAll<HTMLButtonElement>("[data-row]") ?? [])];
     const focused = document.activeElement;
     const at = focused instanceof HTMLButtonElement ? buttons.indexOf(focused) : -1;
-    // Keys pressed in a row's Share menu, or on its button, come here too: they are not the list's.
-    const next = at === -1 ? null : nextRowOf(event.key, at, buttons.length);
+    // Keys pressed in a row's menus, or on their buttons, come here too: they are not the list's.
+    const next = at === -1 || event.altKey ? null : nextRowOf(event.key, at, buttons.length);
     if (next !== null) {
       event.preventDefault();
       buttons[next]?.focus();
@@ -490,21 +617,126 @@ export function HomeRows({
             : `No documents match “${query.trim()}”.`}
         </p>
       ) : (
-        <ul ref={list} aria-label="Documents" onKeyDown={onKeyDown} className="flex flex-col">
-          {rows.map((doc) => (
-            <HomeRow
-              key={doc.id}
-              doc={doc}
-              column={column}
-              now={now}
-              unsent={unsentDocIds.includes(doc.id)}
-              hereNow={hereNowOf(doc)}
-              onOpen={() => onOpen(doc.id)}
-            />
-          ))}
-        </ul>
+        <DropListContext value="page">
+          <ul
+            ref={list}
+            data-drop-list=""
+            aria-label="Documents"
+            onKeyDown={onKeyDown}
+            className="flex flex-col"
+          >
+            {rows.map(({ item, folder, row, ends }, index) =>
+              item.kind === "folder" ? (
+                row === null ? null : (
+                  <HomeFolderRow
+                    key={item.id}
+                    row={row}
+                    ends={ends}
+                    last={index === rows.length - 1}
+                    folder={item.folder}
+                    count={item.docs.length}
+                    onOpenChange={(open) => setOpen(item.id, open)}
+                    menu={menus?.folder(item.folder) ?? null}
+                  />
+                )
+              ) : (
+                <HomeRow
+                  key={item.id}
+                  doc={item.doc}
+                  row={row}
+                  ends={ends}
+                  last={index === rows.length - 1}
+                  folder={folder}
+                  column={column}
+                  now={now}
+                  unsent={unsentDocIds.includes(item.id)}
+                  hereNow={hereNowOf(item.doc)}
+                  onOpen={() => onOpen(item.id)}
+                  menu={menus?.doc(item.doc) ?? null}
+                />
+              ),
+            )}
+          </ul>
+        </DropListContext>
       )}
     </div>
+  );
+}
+
+const homeRowClass =
+  "flex h-11 w-full items-center text-left hover:bg-accent/60 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring @max-[760px]:h-14 group-data-[narrow]/space:h-14 @max-[760px]:gap-3 group-data-[narrow]/space:gap-3";
+
+/** The foot of an open folder's last row: the line of a drop below it, and that drop's place at the list's end. */
+function FolderEnd({ ends, last }: { ends: DropRow | null; last: boolean }) {
+  const below = useLandsBelow(ends);
+  if (ends === null) return null;
+  return (
+    <>
+      {below ? <DropLine mark="after" /> : null}
+      {last ? <BelowFolderTarget row={ends} /> : null}
+    </>
+  );
+}
+
+/** A folder among a home's rows, as in the sidebar: it opens and closes over its documents. */
+function HomeFolderRow({
+  row,
+  ends,
+  last,
+  folder,
+  count,
+  onOpenChange,
+  menu,
+}: {
+  row: DropRow;
+  ends: DropRow | null;
+  last: boolean;
+  folder: AnyFolder;
+  count: number;
+  onOpenChange: (open: boolean) => void;
+  menu: ReactNode;
+}) {
+  const open = row.open === true;
+  const Icon = open ? FolderOpenIcon : FolderIcon;
+  const { dragging, drag, keys } = useDragItem(row.item);
+  const { mark, drop, inFolder } = useDropRow(row, {
+    closed: !open,
+    onOpen: () => onOpenChange(true),
+  });
+  const refuses = useRefuses({ ...row.place, folderId: folder.id });
+  return (
+    <li className="group/row relative border-b border-border" {...drag} {...drop}>
+      <DropLine mark={mark} inset={inFolder ? "left-[34px]" : "left-0"} />
+      <FolderEnd ends={ends} last={last} />
+      <button
+        type="button"
+        data-row=""
+        aria-expanded={open}
+        onClick={() => onOpenChange(!open)}
+        {...keys}
+        className={cn(homeRowClass, dropRowClass(mark, dragging || refuses))}
+      >
+        <span className="flex min-w-0 flex-1 items-center gap-2.5 pl-2 @max-[760px]:gap-3 group-data-[narrow]/space:gap-3 @max-[760px]:pl-0 group-data-[narrow]/space:pl-0">
+          <span
+            aria-hidden="true"
+            className="flex size-6 shrink-0 items-center justify-center rounded-sm bg-kind-doc-tile text-kind-doc @max-[760px]:size-7 group-data-[narrow]/space:size-7"
+          >
+            <Icon strokeWidth={2.2} className="size-3.5" />
+          </span>
+          <span className="truncate text-sm font-medium text-foreground">{folder.name}</span>
+          <span className="text-detail text-muted-foreground">
+            <span aria-hidden="true">{count}</span>
+            <span className="sr-only">
+              , {count} {count === 1 ? "document" : "documents"}
+            </span>
+          </span>
+        </span>
+        <span className="w-[420px] shrink-0 text-sm text-muted-foreground @max-[760px]:hidden group-data-[narrow]/space:hidden">
+          Folder
+        </span>
+      </button>
+      {menu}
+    </li>
   );
 }
 
@@ -526,37 +758,57 @@ function nextRowOf(key: string, at: number, count: number): number | null {
 
 function HomeRow({
   doc,
+  row,
+  ends,
+  last,
+  folder,
   column,
   now,
   unsent,
   hereNow,
   onOpen,
+  menu,
 }: {
   doc: DocEncoded;
+  row: DropRow | null;
+  ends: DropRow | null;
+  last: boolean;
+  folder: AnyFolder | null;
   column: HomeColumn;
   now: number;
   unsent: boolean;
   hereNow: number;
   onOpen: () => void;
+  menu: ReactNode;
 }) {
   const kind = docKindOf(doc);
+  const { dragging, drag, keys } = useDragItem({ kind: "doc", id: doc.id });
+  const { mark, drop } = useDropRow(row);
   const control = column.control?.(doc) ?? null;
   const when = editedWhen(doc.editedAt, new Date(now));
   return (
-    <li className="relative border-b border-border">
+    <li className="group/row relative border-b border-border" {...drag} {...drop}>
+      <DropLine mark={mark} inset={folder === null ? "left-0" : "left-[34px]"} />
+      <FolderEnd ends={ends} last={last} />
       <button
         type="button"
         data-row=""
         onClick={onOpen}
+        // Sorted another way, a step in the list's own order would not show.
+        {...(row === null ? {} : keys)}
         className={cn(
-          "flex h-11 w-full items-center text-left hover:bg-accent/60 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring @max-[760px]:h-14 group-data-[narrow]/space:h-14 @max-[760px]:gap-3 group-data-[narrow]/space:gap-3",
-          control !== null && "@max-[760px]:pr-10 group-data-[narrow]/space:pr-10",
+          homeRowClass,
+          // Under its folder's name.
+          folder !== null && "pl-[34px]",
+          control !== null && "@max-[760px]:pr-18 group-data-[narrow]/space:pr-18",
+          dropRowClass(mark, dragging),
         )}
       >
         <span className="flex min-w-0 flex-1 items-center gap-2.5 pl-2 @max-[760px]:hidden group-data-[narrow]/space:hidden">
           <KindTile kind={kind} />
           <span className="truncate text-sm font-medium text-foreground">
             {docTitleOf(doc.title)}
+            {folder === null ? null : <span className="sr-only">, in {folder.name}</span>}
           </span>
           <HereNowBadge count={hereNow} size="home" />
           {unsent ? <UnsentMark /> : null}
@@ -593,10 +845,11 @@ function HomeRow({
         </span>
       </button>
       {control === null ? null : (
-        <span className="absolute inset-y-0 right-[110px] flex w-[200px] items-center @max-[760px]:right-1 @max-[760px]:w-auto group-data-[narrow]/space:right-1 group-data-[narrow]/space:w-auto">
+        <span className="absolute inset-y-0 right-[110px] flex w-[200px] items-center @max-[760px]:right-9 @max-[760px]:w-auto group-data-[narrow]/space:right-9 group-data-[narrow]/space:w-auto">
           {control}
         </span>
       )}
+      {menu}
     </li>
   );
 }

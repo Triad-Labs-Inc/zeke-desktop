@@ -18,11 +18,24 @@ import {
 import { Input } from "./ui/input.tsx";
 import { Label } from "./ui/label.tsx";
 
+/** The Space a folder is in; one of the person's own in Personal without one. */
+interface FolderHome {
+  readonly space?: { readonly id: string; readonly name: string };
+}
+
 /** A dialog the Docs sidebar or the page bar asks for. */
 export type DocDialogRequest =
-  | { readonly kind: "new-folder" }
-  | { readonly kind: "rename-folder"; readonly folderId: string; readonly name: string }
-  | { readonly kind: "delete-folder"; readonly folderId: string; readonly name: string }
+  | ({ readonly kind: "new-folder" } & FolderHome)
+  | ({
+      readonly kind: "rename-folder";
+      readonly folderId: string;
+      readonly name: string;
+    } & FolderHome)
+  | ({
+      readonly kind: "delete-folder";
+      readonly folderId: string;
+      readonly name: string;
+    } & FolderHome)
   | { readonly kind: "rename-doc"; readonly docId: string; readonly title: string }
   | {
       readonly kind: "delete-doc";
@@ -85,10 +98,13 @@ const isNameRequest = (request: DocDialogRequest | null): request is NameRequest
 function dialogSpecOf(request: NameRequest) {
   if (request.kind === "new-folder") {
     return {
-      key: "new-folder",
+      key: `new-folder ${request.space?.id}`,
       initial: "",
       title: "New folder",
-      description: "Folders keep your docs in Personal together. Only you see them.",
+      description:
+        request.space === undefined
+          ? "Folders keep your docs in Personal together. Only you see them."
+          : `Everyone in ${request.space.name} sees its folders.`,
       submitLabel: "Create folder",
     };
   }
@@ -97,7 +113,10 @@ function dialogSpecOf(request: NameRequest) {
       key: `folder ${request.folderId}`,
       initial: request.name,
       title: "Rename folder",
-      description: "Only you see your folders.",
+      description:
+        request.space === undefined
+          ? "Only you see your folders."
+          : `Everyone in ${request.space.name} sees the new name.`,
       submitLabel: "Save",
     };
   }
@@ -138,11 +157,15 @@ function NameDialog({
     const name = value.trim();
     const options = { showsOwnError: true };
     const error =
-      request.kind === "new-folder"
-        ? await docs.createFolder(name, options)
-        : request.kind === "rename-folder"
-          ? await docs.renameFolder(request.folderId, name, options)
-          : await docs.renameDoc(request.docId, name, options);
+      request.kind === "rename-doc"
+        ? await docs.renameDoc(request.docId, name, options)
+        : request.kind === "new-folder"
+          ? request.space === undefined
+            ? await docs.createFolder(name, options)
+            : await docs.spaces.createFolder(request.space.id, name)
+          : request.space === undefined
+            ? await docs.renameFolder(request.folderId, name, options)
+            : await docs.spaces.renameFolder(request.space.id, request.folderId, name);
     setPending(false);
     if (error === null) {
       onClose();
@@ -214,11 +237,15 @@ function DeleteDialog({
 function deleteConfirmationOf(target: DeleteRequest, docs: DocsController): Confirmation {
   const options = { showsOwnError: true };
   if (target.kind === "delete-folder") {
+    const { space } = target;
     return {
       title: `Delete the folder “${target.name}”?`,
-      description: "Its docs stay in Personal, outside any folder. No doc is deleted.",
+      description: `Its docs stay in ${space?.name ?? "Personal"}, outside any folder. No doc is deleted.`,
       confirmLabel: "Delete folder",
-      onConfirm: () => docs.deleteFolder(target.folderId, options),
+      onConfirm: () =>
+        space === undefined
+          ? docs.deleteFolder(target.folderId, options)
+          : docs.spaces.deleteFolder(space.id, target.folderId),
     };
   }
   return {

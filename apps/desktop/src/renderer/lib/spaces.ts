@@ -3,6 +3,7 @@ import { byNameThenId } from "@zeke/shared/docRules";
 import type { DocEncoded } from "../../docsIpc.ts";
 import { windowLocale } from "./days.ts";
 import { roleWords } from "./docShare.ts";
+import { docsOfItems, itemsOfDocs, type PlaceItem } from "./arrangedPlaces.ts";
 import { docTitleOf, isPersonalDoc, isSharedByYou, spaceIdOf } from "./docsSidebar.ts";
 import { firstNameOf } from "./roster.ts";
 import type { WorkspaceDocs } from "./useDocs.ts";
@@ -141,15 +142,15 @@ export function personalTabs(
 export const docsOfPersonalTab = (docs: ReadonlyArray<DocEncoded>, tab: PersonalTab) =>
   tab === "shared" ? docs.filter(isSharedByYou) : docsOfTab(docs, tab);
 
-/** How a home orders its rows. */
-export type HomeSort = "edited" | "name";
+/** How a home orders its rows: "order" is the one people arrange (`arrangedPlaces.ts`). */
+export type HomeSort = "order" | "edited" | "name";
 
 /** A doc as the Name sort orders it: by its title as people read it. */
 const named = (doc: DocEncoded) => ({ name: docTitleOf(doc.title), id: doc.id });
 
 /**
  * The rows a home shows of its tab's `docs`: those whose title holds
- * `query` (any case), newest edit first or by name.
+ * `query` (any case), newest edit first or by name; as given with "order".
  */
 export function homeRows(
   docs: ReadonlyArray<DocEncoded>,
@@ -160,9 +161,27 @@ export function homeRows(
     needle === ""
       ? docs
       : docs.filter((doc) => docTitleOf(doc.title).toLowerCase().includes(needle));
+  if (options.sort === "order") {
+    return kept;
+  }
   return options.sort === "name"
     ? kept.toSorted((a, b) => byNameThenId(named(a), named(b)))
     : kept.toSorted((a, b) => Date.parse(b.editedAt) - Date.parse(a.editedAt));
+}
+
+/**
+ * The rows a home shows of `items`, all that is in it: everything with its
+ * folders while it is `whole`, in the order people arrange with every kind
+ * and no search; else only the documents of its tab (`docsOf`) that match.
+ */
+export function homeItems(
+  items: ReadonlyArray<PlaceItem>,
+  docsOf: (docs: ReadonlyArray<DocEncoded>) => ReadonlyArray<DocEncoded>,
+  options: { readonly tab: string; readonly sort: HomeSort; readonly query: string },
+): { readonly items: ReadonlyArray<PlaceItem>; readonly whole: boolean } {
+  return options.sort === "order" && options.tab === "all" && options.query.trim() === ""
+    ? { items, whole: true }
+    : { items: itemsOfDocs(homeRows(docsOf(docsOfItems(items)), options)), whole: false };
 }
 
 const editedTime = new Intl.DateTimeFormat(windowLocale, { hour: "2-digit", minute: "2-digit" });

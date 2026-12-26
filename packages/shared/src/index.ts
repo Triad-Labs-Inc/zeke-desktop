@@ -91,6 +91,7 @@ export {
   DocShareTarget,
   docSharePath,
   docUnsharePath,
+  ExpectedDocPlace,
   MoveDocRequest,
   PlacedItem,
   RenameDocFolderRequest,

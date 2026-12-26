@@ -171,6 +171,9 @@ trusted.
 - A row with no key shows above those with one, newest first: a Worker or an app that knows nothing of
   the order needs to write nothing. The wire leaves `position` out only on a server from before it, and
   sends `null` to anyone who has a doc without seeing its place.
+- A client that arranges a doc names the place it has it in (`ArrangeRequest.place`, and `spaceId` when
+  taking one out of a Space's folder): `after: null` would otherwise put it on top of wherever someone
+  moved it to meanwhile, and answer that it worked.
 - Arranging is not an edit: it must leave `updated_at` and `edited_at` alone, which older apps sort by.
   Drizzle's `$onUpdate` moves `updated_at` on any plain `update(docs)`.
 

@@ -61,7 +61,9 @@ import {
  *
  * The caller names the item it dropped below, never a key: that item is
  * looked up in the same place under the lock of the place (`placeOrder.ts`)
- * and refused with `DocPlaceChanged` when it is not there. The locks are in
+ * and refused with `DocPlaceChanged` when it is not there. It may also name
+ * the place it has the doc in, compared under the same lock: the doc may
+ * have been moved since it was listed. The locks are in
  * the order of `workspaces.ts`: member row, `spaces` row, `docs` rows.
  *
  * Arranging is not an edit: it leaves `updated_at` and `edited_at` alone
@@ -158,19 +160,34 @@ type DocArrangeFailure =
   | NotAWorkspaceMember
   | DatabaseError;
 
+/** Where a caller has a doc: `null` outside a Space, and at the top. */
+export interface ExpectedPlace {
+  readonly spaceId: string | null;
+  readonly folderId: string | null;
+}
+
+/** Whether `place` is the one named; ids are kept in lower case, and a client may send another. */
+const isExpected = (place: DocPlace, { spaceId, folderId }: ExpectedPlace) =>
+  (place.kind === "space" ? place.spaceId : null) === (spaceId?.toLowerCase() ?? null) &&
+  place.folderId === (folderId?.toLowerCase() ?? null);
+
 /**
  * Puts the doc right after `after` in the place it is in (its folder, or the
- * top of its Space or of its owner's docs), or on top with `null`.
+ * top of its Space or of its owner's docs), or on top with `null`. With
+ * `place`, a doc that is anywhere else by now is {@link DocPlaceChanged}.
  */
 export const arrangeDoc = (
   access: DocAccess,
-  input: { readonly after: PlacedRef | null },
+  input: { readonly after: PlacedRef | null; readonly place?: ExpectedPlace | undefined },
 ): Effect.Effect<DocArranged, DocArrangeFailure, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
         const place = yield* lockPlaceOfDoc(tx, access);
+        if (input.place !== undefined && !isExpected(place, input.place)) {
+          return yield* new DocPlaceChanged();
+        }
         const changed = yield* placeItem(tx, place, { kind: "doc", id: access.docId }, input.after);
         return yield* arrangedDoc(tx, access, yield* toldOf(tx, place, changed));
       }),
@@ -181,11 +198,12 @@ export const arrangeDoc = (
  * Moves a document of a Space into one of the Space's folders, or out of any
  * with `null`, on top of what is there. Anyone in the Space with `edit` may,
  * whoever owns the document. A doc outside a Space is
- * {@link DocNotShareable} (its owner's folders are `moveDocToFolder`).
+ * {@link DocNotShareable} (its owner's folders are `moveDocToFolder`), and
+ * one in another Space than `spaceId`, when given, {@link DocPlaceChanged}.
  */
 export const moveDocToSpaceFolder = (
   access: DocAccess,
-  input: { readonly folderId: string | null },
+  input: { readonly folderId: string | null; readonly spaceId?: string | undefined },
 ): Effect.Effect<
   DocArranged,
   DocArrangeFailure | DocNotShareable | SpaceFolderNotFound,
@@ -194,6 +212,10 @@ export const moveDocToSpaceFolder = (
   Effect.gen(function* () {
     if (!isInSpace(access)) {
       return yield* new DocNotShareable();
+    }
+    // `lockDocInSpace` refuses a doc that left the Space of `access` since.
+    if (input.spaceId !== undefined && input.spaceId.toLowerCase() !== access.spaceId) {
+      return yield* new DocPlaceChanged();
     }
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>

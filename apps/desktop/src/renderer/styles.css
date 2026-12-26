@@ -171,6 +171,14 @@
    */
   --comment-draft: #e5b94b;
   /*
+   * Dragging in Spaces (arranging.tsx, boards 6 and 7): the line where a
+   * drop lands and the edge of a row that takes it, that row's fill, and
+   * the shadow of the label by the pointer.
+   */
+  --drop: #5b6b8c;
+  --drop-fill: #e3eaf4;
+  --shadow-drag: 0 6px 18px #37352f33;
+  /*
    * A centred dialog's soft shadow (board E29), and the dark toast at a page's corner (a private copy
    * saved, a deck exported) with its text, quieter detail and button edge.
    */
@@ -382,6 +390,9 @@
   --mention-solid-foreground: #191816;
   --mention-band: #e08b6b12;
   --comment-draft: #c9a043; /* derived */
+  --drop: #7c8db0; /* derived */
+  --drop-fill: #2b313d; /* derived */
+  --shadow-drag: 0 6px 18px #00000066; /* derived */
   /* Black, as --shadow-md is in dark: a light shadow does not read there. */
   --shadow-dialog: 0 16px 48px #00000066;
   /* A step above the dark page (#191816), so the toast still stands out. */
@@ -561,6 +572,9 @@
   --color-mention-solid-foreground: var(--mention-solid-foreground);
   --color-mention-band: var(--mention-band);
   --color-comment-draft: var(--comment-draft);
+  --color-drop: var(--drop);
+  --color-drop-fill: var(--drop-fill);
+  --shadow-drag: var(--shadow-drag);
   --shadow-dialog: var(--shadow-dialog);
   --color-toast: var(--toast);
   --color-toast-foreground: var(--toast-foreground);

@@ -1,6 +1,7 @@
 import { UsersIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { sharedFromWords, type SharedWithMeTab, sharedWithMeOf } from "../lib/docsSidebar.ts";
+import { itemsOfDocs } from "../lib/arrangedPlaces.ts";
 import { docsListViewOf, homeRows } from "../lib/spaces.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import {
@@ -80,7 +81,7 @@ export function SharedWithMe({ docs, notices }: { docs: DocsController; notices:
             searchLabel="Search Shared with me"
           />
           <HomeRows
-            rows={homeRows(sharedWithMeOf(listed, filters.tab), filters)}
+            items={itemsOfDocs(homeRows(sharedWithMeOf(listed, filters.tab), filters))}
             column={fromColumn}
             unsentDocIds={docs.workspace?.unsentDocIds ?? []}
             hereNowOf={docs.spaces.hereNowOf}

@@ -32,6 +32,9 @@ export interface FakeSpace {
   description: string | null;
   readonly createdBy: string;
   readonly members: Map<string, DocRole>;
+  /** Its folders, sent (with `position`) only while the doc routes are `ordered`. */
+  readonly folders: Array<{ readonly id: string; name: string; position: string | null }>;
+  position: string | null;
   readonly docs: Array<{ readonly id: string; readonly ownerId: string; title: string }>;
 }
 
@@ -45,6 +48,12 @@ const isRole = Schema.is(DocRole);
 const decodeFirstMembers = Schema.decodeUnknownSync(
   Schema.Struct({ userIds: Schema.Array(Schema.String), role: DocRole }),
 );
+
+const decodeAfter = Schema.decodeUnknownSync(
+  Schema.Struct({ after: Schema.NullOr(Schema.Struct({ id: Schema.String })) }),
+);
+const placeChanged = () =>
+  json(409, { _tag: "DocPlaceChanged", message: "This changed in the meantime. Try again." });
 
 const spaceUuid = (n: number) => `70000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
@@ -85,12 +94,21 @@ export const installSpaceRoutes = (
           [creator.id, "edit"],
           ...members.map(([user, role]) => [user.id, role] as const),
         ]),
+        folders: [],
+        position: null,
         docs: [],
       };
       routes.spaces.push(space);
       return space;
     },
   };
+
+  const folderOf = (folder: FakeSpace["folders"][number]) => ({
+    _tag: "SpaceFolder",
+    ...folder,
+    createdAt: at,
+    updatedAt: at,
+  });
 
   const summaryOf = (space: FakeSpace, userId: string) => ({
     _tag: "SpaceSummary",
@@ -101,6 +119,9 @@ export const installSpaceRoutes = (
     role: space.members.get(userId),
     canDelete: mayDelete(space, userId),
     memberCount: space.members.size,
+    ...(docRoutes?.ordered === true
+      ? { position: space.position, folders: space.folders.map(folderOf) }
+      : {}),
     createdAt: at,
     updatedAt: at,
   });
@@ -140,7 +161,9 @@ export const installSpaceRoutes = (
 
   if (docRoutes !== undefined) {
     docRoutes.moveToSpace = (doc, user, body) => {
-      const spaceId = body === undefined ? undefined : decodeBody(JSON.parse(body))["spaceId"];
+      const moving = body === undefined ? {} : decodeBody(JSON.parse(body));
+      const spaceId = moving["spaceId"];
+      const folderId = moving["folderId"];
       const space = routes.spaces.find(
         (candidate) =>
           candidate.id === spaceId &&
@@ -155,6 +178,8 @@ export const installSpaceRoutes = (
       doc.access.clear();
       doc.publicLinkUrl = null;
       doc.spaceId = space.id;
+      doc.spaceFolderId = typeof folderId === "string" ? folderId : null;
+      doc.position = null;
       return json(200, docRoutes.detailsOf(doc, user.id));
     };
   }
@@ -163,13 +188,13 @@ export const installSpaceRoutes = (
   server.answer = async (input, init) => {
     const url = requestUrl(input);
     const matched =
-      /^\/api\/workspaces\/([^/]+)\/spaces(?:\/([^/]+)(?:\/(docs|members|leave)(?:\/([^/]+))?)?)?$/.exec(
+      /^\/api\/workspaces\/([^/]+)\/spaces(?:\/([^/]+)(?:\/(docs|members|leave|position|folders)(?:\/([^/]+))?(\/position)?)?)?$/.exec(
         url.pathname,
       );
     if (matched === null) {
       return answering(input, init);
     }
-    const [, workspaceId, spaceId, action, item] = matched;
+    const [, workspaceId, spaceId, action, item, ofItem] = matched;
     const method = init?.method ?? "GET";
     const headers = Object.fromEntries(new Headers(init?.headers).entries());
     const body = typeof init?.body === "string" ? init.body : undefined;
@@ -242,6 +267,42 @@ export const installSpaceRoutes = (
       };
       space.docs.unshift(doc);
       return json(200, docOf(space, doc, user.id));
+    }
+    if (action === "position" && method === "PUT") {
+      const after = routes.spaces.find((each) => each.id === parsed["after"]);
+      if (parsed["after"] !== null && after === undefined) return placeChanged();
+      space.position = after === undefined ? "Zz" : `${after.position ?? "a0"}V`;
+      return json(200, {
+        _tag: "SpaceList",
+        spaces: routes.spaces
+          .filter((each) => each.members.has(user.id))
+          .map((each) => summaryOf(each, user.id)),
+      });
+    }
+    if (action === "folders") {
+      if (!canEdit) return notAllowed();
+      if (item === undefined) {
+        routes.next += 1;
+        const id = `72000000-0000-4000-8000-${String(routes.next).padStart(12, "0")}`;
+        const made = { id, name: String(parsed["name"]), position: null };
+        space.folders.push(made);
+        return json(200, folderOf(made));
+      }
+      const folder = space.folders.find((each) => each.id === item);
+      if (folder === undefined) return notFound("SpaceFolderNotFound");
+      if (method === "DELETE") {
+        space.folders.splice(space.folders.indexOf(folder), 1);
+        return json(200, { _tag: "SpaceFolderDeleted", id: folder.id });
+      }
+      if (ofItem === undefined) {
+        folder.name = String(parsed["name"]);
+      } else {
+        const { after } = decodeAfter(parsed);
+        const position = docRoutes?.positionAfter(after);
+        if (position === undefined) return placeChanged();
+        folder.position = position;
+      }
+      return json(200, folderOf(folder));
     }
     if (action === undefined && method === "PATCH") {
       if (!canEdit) return notAllowed();

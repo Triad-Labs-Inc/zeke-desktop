@@ -617,6 +617,100 @@ describe("folders in a Space", () => {
   );
 });
 
+describe("a doc someone moved while another person arranges it", () => {
+  it.live(
+    "goes nowhere when it is not in the place it was dropped in, on top or after an item",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const space = yield* makeSpace;
+          const { team, creator, editor, spaceId } = space;
+          const drafts = (yield* createSpaceFolder(space.access, { name: "Drafts" })).folder.id;
+          const inDrafts = yield* space.create(creator, "In drafts", drafts);
+          const one = yield* space.create(creator, "One");
+          const moving = yield* space.create(creator, "Moving");
+          const top = { spaceId, folderId: null };
+          // Bram dragged it to the top of the list; Ada put it in Drafts first.
+          const bram = yield* team.docOf(editor, moving);
+          yield* moveDocToSpaceFolder(yield* team.docOf(creator, moving), { folderId: drafts });
+          yield* arrangeDoc(yield* team.docOf(creator, moving), { after: doc(inDrafts) });
+          for (const after of [null, doc(one), doc(inDrafts)]) {
+            assert.instanceOf(
+              yield* arrangeDoc(bram, { after, place: top }).pipe(Effect.flip),
+              DocPlaceChanged,
+            );
+          }
+          assert.deepStrictEqual(yield* space.orderFor(editor, drafts), [inDrafts, moving]);
+
+          // Where it is, in any case of letters, it is arranged; and with no place named, as before.
+          const here = { spaceId: spaceId.toUpperCase(), folderId: drafts.toUpperCase() };
+          yield* arrangeDoc(bram, { after: null, place: here });
+          assert.deepStrictEqual(yield* space.orderFor(editor, drafts), [moving, inDrafts]);
+          yield* arrangeDoc(bram, { after: doc(inDrafts) });
+          assert.deepStrictEqual(yield* space.orderFor(editor, drafts), [inDrafts, moving]);
+
+          // A person's own: another folder, or a Space by now.
+          const member = yield* team.memberOf(creator);
+          const ops = (yield* createDocFolder(member, { name: "Ops" })).id;
+          const own = (yield* createDoc(member, { title: "Own", folderId: ops })).id;
+          const ownTop = { spaceId: null, folderId: null };
+          assert.instanceOf(
+            yield* arrangeDoc(yield* team.docOf(creator, own), {
+              after: null,
+              place: ownTop,
+            }).pipe(Effect.flip),
+            DocPlaceChanged,
+          );
+          yield* arrangeDoc(yield* team.docOf(creator, own), {
+            after: null,
+            place: { spaceId: null, folderId: ops },
+          });
+          yield* moveDocToSpace(yield* team.docOf(creator, own), space.access);
+          assert.instanceOf(
+            yield* arrangeDoc(yield* team.docOf(creator, own), {
+              after: null,
+              place: ownTop,
+            }).pipe(Effect.flip),
+            DocPlaceChanged,
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "stays in its folder when it is in another Space than the one it was taken out of a folder in",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const space = yield* makeSpace;
+          const { team, creator, editor, spaceId } = space;
+          const drafts = (yield* createSpaceFolder(space.access, { name: "Drafts" })).folder.id;
+          const moving = yield* space.create(creator, "Moving", drafts);
+          const { space: made } = yield* createSpace(yield* team.memberOf(creator), {
+            name: "Other",
+          });
+          const other = yield* team.spaceOf(creator, made.id);
+          yield* setSpaceMember(other, { userId: editor, role: "edit" });
+          const later = (yield* createSpaceFolder(other, { name: "Later" })).folder.id;
+          yield* moveDocToSpace(yield* team.docOf(creator, moving), other, { folderId: later });
+          const bram = yield* team.docOf(editor, moving);
+          assert.instanceOf(
+            yield* moveDocToSpaceFolder(bram, { folderId: null, spaceId }).pipe(Effect.flip),
+            DocPlaceChanged,
+          );
+          assert.strictEqual((yield* getDoc(bram)).spaceFolderId, later);
+          const out = yield* moveDocToSpaceFolder(bram, {
+            folderId: null,
+            spaceId: made.id.toUpperCase(),
+          });
+          assert.isNull(out.doc.spaceFolderId);
+        }),
+      ),
+    timeout,
+  );
+});
+
 describe("moving a doc between places", () => {
   it.live(
     "puts it on top of the new one and out of its old folder, every way there is",

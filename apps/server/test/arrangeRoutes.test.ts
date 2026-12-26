@@ -183,6 +183,55 @@ describe("the arranging routes", () => {
   );
 
   it.live(
+    "refuse a doc that is not where the caller has it, telling nobody",
+    () =>
+      withSpace((team, people, spaceId) =>
+        Effect.gen(function* () {
+          const one = (yield* createSpaceDoc(team, people.creator, spaceId, { title: "One" })).id;
+          const drafts = (yield* makeFolder(team, people.editor, spaceId, "Drafts")).id;
+          const position = docPositionPath(team.workspaceId, one);
+          const inFolder = docSpaceFolderPath(team.workspaceId, one);
+          yield* expectJson(
+            yield* send(team, people.creator, "PUT", inFolder, { folderId: drafts, spaceId }),
+            200,
+            Doc,
+          );
+          toldOf(team);
+          // Dropped on top of the Space by someone whose list has it there still.
+          yield* expectJson(
+            yield* send(team, people.editor, "PUT", position, {
+              after: null,
+              place: { spaceId, folderId: null },
+            }),
+            409,
+            DocPlaceChanged,
+          );
+          yield* expectJson(
+            yield* send(team, people.editor, "PUT", inFolder, { folderId: null, spaceId: one }),
+            409,
+            DocPlaceChanged,
+          );
+          assert.deepStrictEqual(toldOf(team), { docs: [], spaces: [], others: 0 });
+          assert.strictEqual((yield* detailsOf(team, people.viewer, one)).spaceFolderId, drafts);
+          yield* expectJson(
+            yield* send(team, people.editor, "PUT", position, {
+              after: null,
+              place: { spaceId, folderId: drafts },
+            }),
+            200,
+            Doc,
+          );
+          yield* expectJson(
+            yield* send(team, people.editor, "PUT", position, { after: null, place: "top" }),
+            400,
+            InvalidWorkspaceRequest,
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
     "manage a Space's folders and its shared order, telling everyone in it",
     () =>
       withSpace((team, people, spaceId) =>
