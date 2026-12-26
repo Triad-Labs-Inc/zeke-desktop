@@ -47,6 +47,11 @@ import type { StudioChatDiffSummary, StudioChatFileDiff } from "@zeke/shared/stu
 import type { StudioChatPrStatus, StudioPrMergeMethod } from "@zeke/shared/studioPrLoop";
 import type { StudioBoardJobId } from "@zeke/shared/studioBoardJobs";
 import type { StudioBoardRunSummary } from "@zeke/shared/studioBoardRuns";
+import type {
+  StudioDocRunLimit,
+  StudioDocRunSummary,
+  StudioDocUndoSummary,
+} from "@zeke/shared/studioDocRuns";
 import type { StudioBoardBody } from "@zeke/shared/studioBoards";
 import type { StudioDocBody } from "@zeke/shared/studioDocs";
 import type { StudioPrivateFilesFound } from "@zeke/shared/studioPrivateFiles";
@@ -103,6 +108,9 @@ export const StudioIpcChannel = {
   listStudioBoardRuns: "studio:list-board-runs",
   settleStudioBoardRun: "studio:settle-board-run",
   stopStudioBoardRuns: "studio:stop-board-runs",
+  listStudioDocRuns: "studio:list-doc-runs",
+  undoStudioDocRun: "studio:undo-doc-run",
+  closeStudioDocRun: "studio:close-doc-run",
   exportStudioDocument: "studio:export-document",
   saveStudioDocumentExport: "studio:save-document-export",
   importStudioSpreadsheetCopy: "studio:import-spreadsheet-copy",
@@ -200,6 +208,9 @@ export const studioChannels = [
   StudioIpcChannel.listStudioBoardRuns,
   StudioIpcChannel.settleStudioBoardRun,
   StudioIpcChannel.stopStudioBoardRuns,
+  StudioIpcChannel.listStudioDocRuns,
+  StudioIpcChannel.undoStudioDocRun,
+  StudioIpcChannel.closeStudioDocRun,
   StudioIpcChannel.exportStudioDocument,
   StudioIpcChannel.saveStudioDocumentExport,
   StudioIpcChannel.importStudioSpreadsheetCopy,
@@ -1352,6 +1363,57 @@ export interface StudioStopBoardRunsResult {
   readonly left: number;
 }
 
+/** One block of a private doc that an agent's run changed. */
+export interface StudioDocMark {
+  /** The same as long as the run is listed. */
+  readonly key: string;
+  readonly kind: "added" | "changed" | "moved" | "removed";
+  /** The block's id in the doc (`docElementIds.ts`); `null` for one that is gone. */
+  readonly blockId: string | null;
+  /** The block before the run, as ProseMirror JSON; `null` for one the run added. */
+  readonly before: unknown;
+  /**
+   * Where a block that is gone was: the ids that stood above it, nearest first,
+   * and below it. Empty above means the start of the doc.
+   */
+  readonly above: ReadonlyArray<string>;
+  readonly below: ReadonlyArray<string>;
+}
+
+/** What Undo did with a run's changes of a doc. */
+export interface StudioDocUndone extends StudioDocUndoSummary {
+  /** The blocks that stay, with their wording before the run. */
+  readonly marks: ReadonlyArray<StudioDocMark>;
+}
+
+/** An agent run that changed a private doc, or that made it and still works. */
+export interface StudioDocRun {
+  readonly runId: string;
+  readonly chatId: string;
+  readonly provider: StudioProvider;
+  /** Whether it still works; what it changed can be taken back only after it ends. */
+  readonly isActive: boolean;
+  /** Whether it made this doc, all of which is new then: it has no line and no marks. */
+  readonly isMaker: boolean;
+  readonly summary: StudioDocRunSummary;
+  /** Why its changes cannot be taken back, when they cannot. */
+  readonly limit: StudioDocRunLimit | null;
+  readonly undone: StudioDocUndone | null;
+  /** The person closed its line over the doc, or wrote in its thread since. */
+  readonly isClosed: boolean;
+  /** Empty once its line is closed or its changes were taken back. */
+  readonly marks: ReadonlyArray<StudioDocMark>;
+}
+
+export interface StudioListDocRunsRequest extends StudioExpectedScopeGuard {
+  readonly fileId: string;
+}
+
+export interface StudioDocRunRequest extends StudioExpectedScopeGuard {
+  readonly fileId: string;
+  readonly runId: string;
+}
+
 export interface StudioExportDocumentIpcRequest
   extends StudioExpectedScopeGuard, StudioDocumentExportRequest {}
 
@@ -1507,6 +1569,16 @@ export interface StudioZekeApi {
   readonly stopStudioBoardRuns: (
     request: StudioListBoardRunsRequest,
   ) => Promise<StudioAnswer<StudioStopBoardRunsResult>>;
+  /** The agent runs that changed this private doc, the newest change first. */
+  readonly listStudioDocRuns: (
+    request: StudioListDocRunsRequest,
+  ) => Promise<StudioAnswer<ReadonlyArray<StudioDocRun>>>;
+  /** Takes back what an ended run changed on a private doc, but for what changed again since. */
+  readonly undoStudioDocRun: (
+    request: StudioDocRunRequest,
+  ) => Promise<StudioDocumentIpcAnswer<StudioDocUndone>>;
+  /** Closes a run's line over the doc; its reply in the thread still offers Undo. */
+  readonly closeStudioDocRun: (request: StudioDocRunRequest) => Promise<StudioAnswer<null>>;
   readonly exportStudioDocument: (
     request: StudioExportDocumentIpcRequest,
   ) => Promise<StudioDocumentIpcAnswer<StudioDocumentExportResult>>;

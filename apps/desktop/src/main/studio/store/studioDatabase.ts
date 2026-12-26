@@ -68,6 +68,12 @@ import {
   type BoardRunWrite,
   makeBoardRunOps,
 } from "./studioBoardRunOps.ts";
+import {
+  type DocRunRecord,
+  type DocRunRecords,
+  type DocRunWrite,
+  makeDocRunOps,
+} from "./studioDocRunOps.ts";
 import { makeCopiedFromOps, type RecordCopiedFromInput } from "./studioCopiedFromOps.ts";
 import { makeEditedFileOps } from "./studioEditedFileOps.ts";
 import { makePublishOps, type RecordPublishedCopyInput } from "./studioPublishOps.ts";
@@ -211,6 +217,9 @@ export type {
   BoardRunRecord,
   BoardRunRows,
   BoardRunWrite,
+  DocRunRecord,
+  DocRunRecords,
+  DocRunWrite,
   CommitLibraryFileWithVersionInput,
   CommitLibraryFileWithVersionResult,
   CreateApprovalInput,
@@ -471,6 +480,7 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       saveAllDueReportsInTx: reports.helpers.saveAllDueReportsInTx,
     });
     const boardRuns = makeBoardRunOps({ db: database, dbPath, runOp });
+    const docRuns = makeDocRunOps({ db: database, dbPath, runOp });
     const run = makeRunOps({
       db: database,
       dbPath,
@@ -558,6 +568,7 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       runSummaryOf: run.helpers.runSummaryOf,
       writeBoardRunsInTx: boardRuns.helpers.writeBoardRunsInTx,
       putBoardRunsBackInTx: boardRuns.helpers.putBoardRunsBackInTx,
+      writeDocRunInTx: docRuns.helpers.writeDocRunInTx,
     });
     const publish = makePublishOps({ db: database, dbPath, runOp });
     const copiedFrom = makeCopiedFromOps({ db: database, dbPath, runOp });
@@ -601,6 +612,7 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       ...library,
       ...publish,
       ...boardRuns.ops,
+      ...docRuns.ops,
       ...copiedFrom,
       ...editedFiles,
       ...checkpoints,

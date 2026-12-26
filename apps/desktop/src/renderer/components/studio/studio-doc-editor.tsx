@@ -26,6 +26,12 @@ import {
   studioDocSaveOps,
   studioDocTitleOf,
 } from "../../lib/studioDocEditing.ts";
+import {
+  openStudioDocRun,
+  studioDocChangeMarks,
+  studioDocPublishNotes,
+  useStudioDocRuns,
+} from "../../lib/studioDocRuns.ts";
 import { studioStore } from "../../lib/studioStore.ts";
 import type { StudioStoreActions } from "../../lib/studioStoreTypes.ts";
 import {
@@ -44,6 +50,7 @@ import {
 } from "../file-drop.tsx";
 import { StudioErrorBanner } from "./studio-document-banners.tsx";
 import { StudioCopiedFromNote } from "./studio-copied-from-note.tsx";
+import { StudioDocAgentBar } from "./studio-doc-agent-bar.tsx";
 import { openStudioDocLink, studioDocTitleClass } from "./studio-doc-parts.ts";
 import { StudioDocumentHeader } from "./studio-publish-bar.tsx";
 
@@ -166,6 +173,26 @@ export const StudioDocEditor = memo(function StudioDocEditor({
   const [docScope] = useState(() => scope ?? undefined);
   const editorRef = useRef<DocEditorHandle>(null);
   const titleRef = useRef<HTMLTextAreaElement>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const agents = useStudioDocRuns(readOnly ? undefined : docScope, fileId, payload.versionId);
+  const changeMarks = useMemo(() => studioDocChangeMarks(agents), [agents]);
+  const publishNotes = useMemo(() => studioDocPublishNotes(agents), [agents]);
+  /**
+   * What the person reads stays where it is on the screen. At the very top it
+   * may move down instead, or the bar would cover the title.
+   */
+  const keepPlace = useCallback((by: number) => {
+    if (scroller.current !== null && scroller.current.scrollTop > 0) {
+      scroller.current.scrollTop += by;
+    }
+  }, []);
+  const scrollToChange = useCallback((runId: string) => {
+    editorRef.current?.scrollToChange(runId);
+  }, []);
+  /** Typing puts the page back to normal: no earlier wording between the lines. */
+  const hideEarlierWording = useCallback(() => {
+    if (docScope !== undefined) openStudioDocRun(docScope, fileId, null);
+  }, [docScope, fileId]);
 
   const [title, setTitle] = useState(payload.title);
   const [status, setStatus] = useState<SaveStatus>("idle");
@@ -373,11 +400,13 @@ export const StudioDocEditor = memo(function StudioDocEditor({
 
   useEffect(() => {
     const onUpdate = (_update: Uint8Array, origin: unknown) => {
-      if (origin !== savedElsewhere) changed();
+      if (origin === savedElsewhere) return;
+      hideEarlierWording();
+      changed();
     };
     ydoc.on("update", onUpdate);
     return () => ydoc.off("update", onUpdate);
-  }, [ydoc, changed]);
+  }, [ydoc, changed, hideEarlierWording]);
 
   // Leaving the window, or the doc closing, saves what is left.
   useEffect(() => {
@@ -510,6 +539,13 @@ export const StudioDocEditor = memo(function StudioDocEditor({
     };
   }, [docScope, images, readOnly]);
 
+  // Publishing sends this version or none: an agent may save another while the dialog is open.
+  const sha256 = payload.version?.sha256;
+  const shownContent = useMemo(
+    () => (sha256 === undefined ? undefined : { sha256, refresh: onRefreshLatest }),
+    [sha256, onRefreshLatest],
+  );
+
   const onTitleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing) {
       return;
@@ -541,7 +577,19 @@ export const StudioDocEditor = memo(function StudioDocEditor({
         canPublish={!readOnly}
         saving={status === "idle" ? null : <SaveWord status={status} />}
         onBeforePublish={save}
+        notes={publishNotes}
+        content={shownContent}
       />
+      {readOnly || docScope === undefined ? null : (
+        <StudioDocAgentBar
+          fileId={fileId}
+          scope={docScope}
+          view={agents}
+          onResize={keepPlace}
+          onScrollToChange={scrollToChange}
+          onLeave={() => editorRef.current?.getEditor().view.focus()}
+        />
+      )}
       <StudioCopiedFromNote fileId={fileId} scope={scope} />
       {error === null ? null : (
         <StudioErrorBanner documentNoun="doc" message={error} onDismiss={() => setError(null)} />
@@ -561,7 +609,7 @@ export const StudioDocEditor = memo(function StudioDocEditor({
         className="relative flex min-h-0 flex-1 flex-col"
       >
         {readOnly ? null : <FileDropFrame />}
-        <div className="min-h-0 flex-1 overflow-y-auto px-6 pt-7 pb-24">
+        <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto px-6 pt-7 pb-24">
           <article className="mx-auto flex w-full max-w-[680px] flex-col gap-4">
             {readOnly ? (
               <h1 className={studioDocTitleClass}>{studioDocTitleOf(title) || "Untitled"}</h1>
@@ -577,6 +625,7 @@ export const StudioDocEditor = memo(function StudioDocEditor({
                   spellCheck={false}
                   onChange={(event) => {
                     setTitle(event.target.value.replace(/\n/g, " "));
+                    hideEarlierWording();
                     changed();
                   }}
                   onBlur={() => void save()}
@@ -595,6 +644,7 @@ export const StudioDocEditor = memo(function StudioDocEditor({
               editorRef={editorRef}
               onOpenLink={openStudioDocLink}
               showComments={false}
+              changeMarks={changeMarks}
               imageAdapter={imageAdapter}
             />
           </article>

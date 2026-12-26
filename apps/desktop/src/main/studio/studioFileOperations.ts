@@ -20,6 +20,10 @@ import { isNativeStudioDocumentPath } from "@zeke/shared/studioDisplayNames";
 import { Effect, type Scope } from "effect";
 import type {
   StudioBoardRun,
+  StudioDocRun,
+  StudioDocRunRequest,
+  StudioDocUndone,
+  StudioListDocRunsRequest,
   StudioListBoardRunsRequest,
   StudioSettleBoardRunRequest,
   StudioSettleBoardRunResult,
@@ -60,6 +64,7 @@ import type {
 } from "../../studioIpc.ts";
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
+import { docMakerOf, docRunOf } from "./studioDocRuns.ts";
 import { makeStudioDocumentOps, type StudioDocumentHandlerRegistry } from "./studioDocumentOps.ts";
 import { writeExportedBytesToPath } from "./studioContainedFile.ts";
 import { makeEditMarkdownFile } from "./studioEditMarkdown.ts";
@@ -202,6 +207,13 @@ export interface StudioFileOperationsService {
   readonly listBoardRuns: (
     request: StudioListBoardRunsRequest,
   ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioBoardRun>>>;
+  readonly listDocRuns: (
+    request: StudioListDocRunsRequest,
+  ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioDocRun>>>;
+  readonly undoDocRun: (
+    request: StudioDocRunRequest,
+  ) => Effect.Effect<StudioDocumentIpcAnswer<StudioDocUndone>>;
+  readonly closeDocRun: (request: StudioDocRunRequest) => Effect.Effect<StudioAnswer<null>>;
   readonly settleBoardRun: (
     request: StudioSettleBoardRunRequest,
   ) => Effect.Effect<StudioDocumentIpcAnswer<StudioSettleBoardRunResult>>;
@@ -974,6 +986,42 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
               ok: false as const,
               error: "storage_error" as const,
               message: "Could not read what changed on this whiteboard.",
+            });
+          }),
+        ),
+      ),
+
+    listDocRuns: (request: StudioListDocRunsRequest) =>
+      withActiveScope(request.expectedScope, (scope) =>
+        store.listDocRuns(scope, request.fileId).pipe(
+          Effect.map(({ records, maker }) => ({
+            ok: true as const,
+            data: [...(maker === null ? [] : [docMakerOf(maker)]), ...records.map(docRunOf)],
+          })),
+          Effect.catch((error) => {
+            recordScopeError(scope, error);
+            return Effect.succeed({
+              ok: false as const,
+              error: "storage_error" as const,
+              message: "Could not read what changed in this doc.",
+            });
+          }),
+        ),
+      ),
+
+    undoDocRun: (request: StudioDocRunRequest) =>
+      runScopedDocumentOp(request.expectedScope, (scope) => docOps.undoDocRun({ scope }, request)),
+
+    closeDocRun: ({ fileId, runId, expectedScope }: StudioDocRunRequest) =>
+      withActiveScope(expectedScope, (scope) =>
+        store.closeDocRun(scope, runId, fileId).pipe(
+          Effect.as({ ok: true as const, data: null }),
+          Effect.catch((error) => {
+            recordScopeError(scope, error);
+            return Effect.succeed({
+              ok: false as const,
+              error: "storage_error" as const,
+              message: "Could not close this.",
             });
           }),
         ),

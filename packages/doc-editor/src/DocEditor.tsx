@@ -1,7 +1,11 @@
 import { InputRule, type AnyExtension } from "@tiptap/core";
 import { Placeholder } from "@tiptap/extensions";
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
-import { createCollaborativeDocExtensions, isSafeDocLinkUrl } from "@zeke/doc-format";
+import {
+  createCollaborativeDocExtensions,
+  docYjsFragmentName,
+  isSafeDocLinkUrl,
+} from "@zeke/doc-format";
 import type { DocAccessRole } from "@zeke/shared/docRules";
 import {
   useEffect,
@@ -14,6 +18,7 @@ import {
   type Ref,
 } from "react";
 import type * as Y from "yjs";
+import { ChangeMarks, changeMarksKey, type DocChangeMark, noChangeMarks } from "./changeMarks.ts";
 import { CommentButton } from "./CommentButton.tsx";
 import {
   CommentHighlights,
@@ -74,6 +79,8 @@ export type DocEditorHandle = {
   readonly scrollToComment: (commentId: string) => void;
   /** Scrolls the block `blockId` into view. */
   readonly scrollToBlock: (blockId: string) => void;
+  /** Scrolls to the first of the changes `group` (`changeMarks`), its earlier wording if that shows. */
+  readonly scrollToChange: (group: string) => void;
   /** Uploads images and adds them at the caret (from a drop on the page or the iPhone bar). */
   readonly uploadImages: (files: ReadonlyArray<DocImageUploadFile | File>) => void;
   /** Uploads `file` as the new image of the image block `blockId`, keeping everything else. */
@@ -135,6 +142,8 @@ export type DocEditorProps = {
   readonly showSlashMenu?: boolean;
   readonly className?: string;
   readonly editorRef?: Ref<DocEditorHandle>;
+  /** What an agent changed, drawn beside the blocks and never kept in the doc. Keep it stable. */
+  readonly changeMarks?: ReadonlyArray<DocChangeMark>;
   /** The others' carets and selections to draw; read without rendering React. */
   readonly remoteCursors?: RemoteCursorStore;
   /**
@@ -272,6 +281,7 @@ export function DocEditor({
   onRequestComment,
   className,
   editorRef,
+  changeMarks = noChangeMarks,
   remoteCursors,
   onLocalCursorChange,
   fitCursorFlags = false,
@@ -314,6 +324,7 @@ export function DocEditor({
       draftRange: draftCommentRange,
     }),
   );
+  const [changes] = useState(() => createBox(changeMarks));
   const [selectComment] = useState(() => createBox(onSelectComment));
   useLayoutEffect(() => {
     selectComment.set(onSelectComment);
@@ -367,6 +378,10 @@ export function DocEditor({
         fitFlags: fitCursorFlags,
       }),
       CommentHighlights.configure({ read: comments.get, onSelectComment: selectComment.get }),
+      ChangeMarks.configure({
+        fragment: ydoc.getXmlFragment(docYjsFragmentName),
+        read: changes.get,
+      }),
       DocImageUploads.configure({ controller: uploads }),
       LinkPreviewPaste.configure({ adapter: linkPreviews.get }),
       MarkdownPaste,
@@ -381,6 +396,7 @@ export function DocEditor({
       cursorCallback,
       comments,
       selectComment,
+      changes,
       uploads,
       linkPreviews,
     ],
@@ -429,6 +445,12 @@ export function DocEditor({
     editor.view.dispatch(editor.state.tr.setMeta(commentHighlightsKey, true));
   }, [editor, comments, commentMode, openCommentIds, activeCommentId, draftCommentRange]);
 
+  useLayoutEffect(() => {
+    if (changes.get() === changeMarks) return;
+    changes.set(changeMarks);
+    editor.view.dispatch(editor.state.tr.setMeta(changeMarksKey, true));
+  }, [editor, changes, changeMarks]);
+
   useImperativeHandle(
     editorRef,
     () => ({
@@ -452,6 +474,14 @@ export function DocEditor({
       },
       scrollToBlock: (blockId) => {
         scrollIntoView(blockElementOf(editor.view.dom, blockId));
+      },
+      scrollToChange: (group) => {
+        const ofGroup = [...editor.view.dom.querySelectorAll("[data-change-group]")].filter(
+          (element) => element.getAttribute("data-change-group") === group,
+        );
+        scrollIntoView(
+          ofGroup.find((element) => element.classList.contains("zeke-doc-earlier")) ?? ofGroup[0],
+        );
       },
       uploadImages: (files) => {
         if (!uploads.canUpload()) return;

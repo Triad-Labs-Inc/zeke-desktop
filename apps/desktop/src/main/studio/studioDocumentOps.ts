@@ -65,9 +65,10 @@ import {
   sha256FileNoFollowAsync,
   studioMaxFileBytes,
 } from "../../studio/fsHelpers.ts";
-import type { StudioSettleBoardRunResult } from "../../studioIpc.ts";
+import type { StudioDocUndone, StudioSettleBoardRunResult } from "../../studioIpc.ts";
 import type {
   BoardRunWrite,
+  DocRunWrite,
   StudioLibraryCheckpoint,
   StudioStoreError,
   StudioStoreService,
@@ -87,7 +88,13 @@ import {
   type StudioDocAgentWork,
   type StudioDocsSeen,
 } from "./studioDocAgents.ts";
-import { docEditsSaved, docReadingAs, type StudioDocChange } from "./studioDocChanges.ts";
+import {
+  docEditsSaved,
+  docReadingAs,
+  type StudioDocChange,
+  type StudioDocChanged,
+} from "./studioDocChanges.ts";
+import { takeBackDocRun } from "./studioDocRuns.ts";
 import { mergePrivateDocUpdate } from "./studioDocYjs.ts";
 import { resolveScopedDocumentFileId } from "./studioDocumentRef.ts";
 import {
@@ -275,6 +282,11 @@ export interface StudioDocumentOpsService {
       readonly action: "keep" | "discard";
     },
   ) => Effect.Effect<StudioDocumentOpResult<StudioSettleBoardRunResult>>;
+  /** Takes back what an ended run changed on a private doc: the person's to ask, never an agent's. */
+  readonly undoDocRun: (
+    ctx: StudioDocumentExecutionContext,
+    request: { readonly fileId: string; readonly runId: string },
+  ) => Effect.Effect<StudioDocumentOpResult<StudioDocUndone>>;
   readonly exportDocument: (
     ctx: StudioDocumentExecutionContext,
     rawRequest: unknown,
@@ -356,6 +368,19 @@ const isAgentBoard = (ctx: StudioDocumentExecutionContext, kind: StudioDocumentK
   ctx.caller === "agent" && kind === "whiteboard";
 const isAgentDoc = (ctx: StudioDocumentExecutionContext, kind: StudioDocumentKind) =>
   ctx.caller === "agent" && kind === "doc";
+
+/** What a doc's change means for the runs that changed it before (`studioDocRunOps.ts`). */
+const docRunWriteOf = (
+  { runId = null }: StudioDocumentExecutionContext,
+  { isRestore = false }: StudioDocChangeRequest,
+  { changes, undone }: Extract<StudioDocChanged, { readonly ok: true }>,
+): DocRunWrite => {
+  if (isRestore) return { kind: "restored", runId };
+  if (undone !== undefined) return { kind: "undone", ...undone };
+  return changes === undefined || runId === null
+    ? { kind: "kept" }
+    : { kind: "changed", runId, changes };
+};
 
 /**
  * Lets Main answer the window between two steps on a doc. Each step still
@@ -673,6 +698,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
     readonly expectedLiveSha256?: string;
     readonly checkpointSummary: string;
     readonly boardRuns?: ReadonlyArray<BoardRunWrite>;
+    readonly docRun?: DocRunWrite;
     /** Of an agent's change: asked last, just before it is saved, as its run may have died since. */
     readonly isStillWanted?: () => boolean;
     /** In the file's history this takes the place of the newest point, if the same run left that alike. */
@@ -735,6 +761,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         ...(args.onCommitted !== undefined ? { onCommitted: args.onCommitted } : {}),
         rejectDeleted: true,
         ...(args.boardRuns !== undefined ? { boardRuns: args.boardRuns } : {}),
+        ...(args.docRun !== undefined ? { docRun: args.docRun } : {}),
         ...(args.isStillWanted !== undefined
           ? { beforeCommit: refuseUnless(args.isStillWanted) }
           : {}),
@@ -1273,6 +1300,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         chatId: ctx.chatId ?? null,
         expectedLiveSha256: latest.sha256,
         checkpointSummary: request.checkpointSummary,
+        docRun: docRunWriteOf(ctx, request, changed),
         ...(ctx.caller === "agent"
           ? {
               isStillWanted: () => isContextActive(ctx),
@@ -2338,6 +2366,77 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       }),
     );
 
+  const undoDocRun: StudioDocumentOpsService["undoDocRun"] = (ctx, { fileId, runId }) =>
+    fileLock(
+      ctx.scope,
+      fileId,
+      Effect.gen(function* () {
+        const { scope } = ctx;
+        const failedToRead = failDocOp("storage_error", "Could not read what the agent changed.");
+        const listed = yield* store.listDocRuns(scope, fileId).pipe(
+          Effect.catch((error) => {
+            onStoreError?.(scope, error);
+            return Effect.succeed(null);
+          }),
+        );
+        if (listed === null) {
+          return failedToRead;
+        }
+        const { records } = listed;
+        const at = records.findIndex(({ run }) => run.runId === runId);
+        const record = records[at];
+        if (record === undefined || record.limit !== null) {
+          return failDocOp("not_found", "These changes can’t be undone any more.");
+        }
+        if (record.isActive) {
+          return failDocOp(
+            "invalid_payload",
+            "The agent is still working on this doc. Stop it first, or wait until it’s done.",
+          );
+        }
+        if (record.undone !== null) {
+          // A second click, or another window that has not heard of the first.
+          return { ok: true as const, data: record.undone };
+        }
+        // The newest change is first, so those before it in the list came later.
+        const later = records.slice(0, at).flatMap(({ calls }) => calls);
+        const answers: Array<StudioDocUndone> = [];
+        const saved = yield* changeDocUnlocked(
+          ctx,
+          fileId,
+          {
+            fileId,
+            checkpointSummary: "Took back the agent's changes",
+            change: ({ document, update }) => {
+              try {
+                const doc = { title: document.title, update };
+                const { change, title, undone } = takeBackDocRun(doc, record.calls, later);
+                answers.push(undone);
+                return { ok: true, update: change, title, undone: { runId, undone } };
+              } catch {
+                return failDocOp("invalid_payload", "This doc could not be read.");
+              }
+            },
+          },
+          docChangeAttempts,
+        );
+        const undone = answers.at(-1);
+        if (!saved.ok || undone === undefined) {
+          return saved.ok ? failedToRead : saved;
+        }
+        if (saved.data.version.versionNumber === saved.data.previousVersionNumber) {
+          // All of it stays as it is, so no version was saved to carry this.
+          yield* store.noteDocRunUndone(scope, runId, fileId, undone).pipe(
+            Effect.catch((error) => {
+              onStoreError?.(scope, error);
+              return Effect.void;
+            }),
+          );
+        }
+        return { ok: true as const, data: undone };
+      }),
+    );
+
   const restoreDocumentHistory: StudioDocumentOpsService["restoreDocumentHistory"] = (
     ctx,
     rawRequest,
@@ -2394,6 +2493,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         checkpoint.checkpointId,
         {
           beforeCommit: refuseUnless(() => isContextActive(ctx)),
+          docRun: { kind: "restored", runId: ctx.runId ?? null },
           validate: (file, bytes) =>
             refuseDocReplaced(ctx, file, bytes).pipe(
               Effect.flatMap((refused) =>
@@ -2509,6 +2609,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
     prepareExport,
     exportDocument,
     settleBoardRun,
+    undoDocRun,
     listDocumentHistory,
     restoreDocumentHistory,
     execute,

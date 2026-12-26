@@ -9,6 +9,7 @@
     "./deck": "./src/deck.ts",
     "./deckMedia": "./src/deckMediaYjs.ts",
     "./deckEditing": "./src/deckEditing.ts",
+    "./docElementIds": "./src/docElementIds.ts",
     "./docMarkdown": "./src/docMarkdown.ts",
     "./docMerge": "./src/docMerge.ts",
     "./docMergeEditor": "./src/docMergeEditor.ts",

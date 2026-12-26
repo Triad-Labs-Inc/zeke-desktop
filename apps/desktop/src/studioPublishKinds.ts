@@ -147,6 +147,8 @@ export const studioPublishNotices = {
     "This file is too long or too complex to publish as a doc. Split it into smaller files and try again.",
   changed:
     "This file changed after you opened this window, so the new version wasn't sent. Go back, check it and publish again.",
+  docChanged:
+    "This doc changed after you opened this window, so nothing was sent. Go back, check it and publish again.",
   studioUnavailable: "Studio isn't open for this workspace, so nothing was published.",
   spaceGone: "This Space is not available any more. Nothing was published.",
   copyDeleted: "The earlier copy was deleted from the Space. Publish again to create a new one.",

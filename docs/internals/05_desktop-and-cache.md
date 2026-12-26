@@ -162,6 +162,21 @@
   edit in another app only counts by the values it leaves. Asking for more in the same chat after a
   run ended keeps what it changed; a message that was already queued says nothing about it, so both
   stay to settle.
+- **What an agent changed in a private doc is kept beside it, never in it:** `doc_run_changes`
+  ([studioDocRunOps.ts](../../apps/desktop/src/main/studio/store/studioDocRunOps.ts)) holds each
+  run's calls as the blocks before and after, written in the version's own transaction. It is not
+  taken from checkpoints, of which a run keeps only its latest. A version saved without saying what
+  it means for these rows forgets them: after a restore, or once another app wrote the file, what a
+  run removed may be back, and Undo would put it in twice. So a new way to save a doc goes through
+  `changeDoc`. A run's changes to a doc it made itself are not kept, as all of that is new. Undo
+  waits for the run to end, and takes back only its own changes, block by block, where nobody
+  changed them since; a later message closes the line over the doc but not Undo, which its reply
+  still offers. The marks and the earlier wording are ProseMirror decorations
+  ([changeMarks.ts](../../packages/doc-editor/src/changeMarks.ts)), so copying, publishing and
+  downloading never see them. They are found by the Yjs id of a block's element, since a change
+  that comes in through Yjs replaces the whole body in the editor.
+- **Publishing a doc sends the version on the screen or none:** an agent may save another while the
+  dialog is open, so the request names the version's hash, as it does for a Markdown file.
 - **A question from the whiteboard is an ordinary run:** its message keeps the person's words and,
   apart from them, which board and items they asked about; main writes the rest of the prompt when
   the run begins, from the board as it is then

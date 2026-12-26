@@ -20,6 +20,7 @@ import { assertContainedPath, StudioPathContainmentError } from "../../studio/pa
 import type {
   BoardRunRows,
   BoardRunWrite,
+  DocRunWrite,
   StudioStoreError,
   StudioStoreService,
 } from "./store/StudioStore.ts";
@@ -355,6 +356,8 @@ export interface PromoteFileVersionArgs {
   readonly boardRuns?: ReadonlyArray<BoardRunWrite>;
   /** Of another app's save that takes the place of a version just committed: the rows that changed. */
   readonly boardRunsBack?: BoardRunRows;
+  /** Of a private doc: what this version means for the runs that changed it (`studioDocRunOps.ts`). */
+  readonly docRun?: DocRunWrite;
   /** When true, refuse saving into a soft-deleted file so concurrent deletes stay deleted. */
   readonly rejectDeleted?: boolean;
   readonly fileLock?: StudioLibraryFileLock;
@@ -822,6 +825,7 @@ export const promoteFileVersionToLibrary = (
         ...(preserveExistingLatest ? { preserveExistingLatest: true } : {}),
         ...(args.boardRuns !== undefined ? { boardRuns: args.boardRuns } : {}),
         ...(args.boardRunsBack !== undefined ? { boardRunsBack: args.boardRunsBack } : {}),
+        ...(args.docRun !== undefined ? { docRun: args.docRun } : {}),
       });
       committed = true;
       args.onCommitted?.();

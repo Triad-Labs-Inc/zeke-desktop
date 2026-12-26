@@ -8,6 +8,7 @@ import type {
 } from "@zeke/shared";
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
 import { extractStudioDocBodyFromEnvelope, studioDocBodyOf } from "@zeke/shared/studioDocs";
+import type { StudioDocUndone } from "../../studioIpc.ts";
 import { mergePrivateDocUpdate, readPrivateDocSnapshot } from "./studioDocYjs.ts";
 import { applyDocumentPatchOps, failDocOp } from "./studioDocumentValidation.ts";
 
@@ -36,6 +37,8 @@ export type StudioDocChanged =
       readonly assets?: ReadonlyArray<StudioDocumentAssetRef>;
       /** Of an agent's call: what it changed, block by block, for the version it is saved as. */
       readonly changes?: StudioDocChanges;
+      /** Of an Undo: the run whose changes it takes back, and what came of it. */
+      readonly undone?: { readonly runId: string; readonly undone: StudioDocUndone };
     }
   | StudioDocumentOpFailureWire;
 

@@ -8,7 +8,7 @@ import type {
   StudioPatch,
   StudioRestoreLibraryFileVersionResult,
 } from "../../studioIpc.ts";
-import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
+import type { DocRunWrite, StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
 import { stageVerifiedBytesAsync } from "./studioDocumentValidation.ts";
 import {
@@ -77,6 +77,8 @@ export interface RestoreLibraryFileVersionOptions {
   readonly onCommitted?: () => void;
   readonly beforeCommit?: () => Effect.Effect<void, StudioPromotionError>;
   readonly beforePublishCurrent?: () => Effect.Effect<void, StudioPromotionError>;
+  /** Of a private doc: what the restored version means for the runs that changed it. */
+  readonly docRun?: DocRunWrite;
 }
 
 const isSafeLibraryRelativePath = (relativePath: string, requiredPrefix: string): boolean => {
@@ -763,6 +765,7 @@ const restoreLibraryFileFromSource = (
             ...(options?.restoredSummary !== undefined
               ? { checkpointSummary: options.restoredSummary }
               : {}),
+            ...(options?.docRun !== undefined ? { docRun: options.docRun } : {}),
             ...(options?.nextDisplayName?.() !== undefined
               ? { nextDisplayName: options.nextDisplayName()! }
               : {}),

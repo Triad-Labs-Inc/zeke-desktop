@@ -1,0 +1,138 @@
+/**
+ * What one agent run changed on a private doc, in the words the window says
+ * it with. The record is kept in Studio's database (`studioDocRunOps.ts` in
+ * the desktop app), never in the doc. Pure and Effect-free.
+ */
+
+export type StudioDocBlockNoun =
+  | "paragraph"
+  | "heading"
+  | "list"
+  | "quote"
+  | "code block"
+  | "table"
+  | "picture"
+  | "divider"
+  | "block";
+
+const nounOfNode: Readonly<Record<string, StudioDocBlockNoun>> = {
+  paragraph: "paragraph",
+  heading: "heading",
+  bulletList: "list",
+  orderedList: "list",
+  taskList: "list",
+  blockquote: "quote",
+  codeBlock: "code block",
+  table: "table",
+  docImage: "picture",
+  horizontalRule: "divider",
+};
+
+/** What to call blocks of these ProseMirror kinds together: "block" when they are not all one thing. */
+export const studioDocBlockNoun = (nodeNames: Iterable<string>): StudioDocBlockNoun => {
+  const nouns = new Set([...nodeNames].map((name) => nounOfNode[name] ?? "block"));
+  const [noun] = nouns;
+  return nouns.size === 1 && noun !== undefined ? noun : "block";
+};
+
+/** "1 paragraph", "3 lists". */
+export const studioDocBlockWords = (count: number, noun: StudioDocBlockNoun): string =>
+  `${count.toLocaleString("en")} ${noun}${count === 1 ? "" : "s"}`;
+
+/** "1 paragraph removed", where it was. */
+export const studioDocRemovedWords = (nodeNames: ReadonlyArray<string>): string =>
+  `${studioDocBlockWords(nodeNames.length, studioDocBlockNoun(nodeNames))} removed`;
+
+export interface StudioDocRunSummary {
+  readonly added: number;
+  readonly changed: number;
+  readonly moved: number;
+  readonly removed: number;
+  /** Of all of them together. */
+  readonly noun: StudioDocBlockNoun;
+  readonly renamed: boolean;
+}
+
+/** Why what a run did to a doc cannot be taken back block by block. */
+export type StudioDocRunLimit =
+  /** It brought back an earlier version of the whole doc. */
+  | "restored"
+  /** It changed more than is kept. */
+  | "too-much";
+
+const listed = (parts: ReadonlyArray<string>): string =>
+  parts.length < 2
+    ? (parts[0] ?? "")
+    : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+
+/** "changed 2 paragraphs and removed 1"; empty when nothing of it is left. */
+export const studioDocRunWords = (
+  summary: StudioDocRunSummary,
+  limit: StudioDocRunLimit | null = null,
+): string => {
+  if (limit === "too-much") return "changed much of this doc";
+  const parts = limit === "restored" ? ["restored an earlier version"] : [];
+  let isNamed = false;
+  for (const verb of ["added", "changed", "moved", "removed"] as const) {
+    const count = summary[verb];
+    if (count === 0) continue;
+    const what = isNamed ? count.toLocaleString("en") : studioDocBlockWords(count, summary.noun);
+    parts.push(`${verb} ${what}`);
+    isNamed = true;
+  }
+  return listed(summary.renamed ? [...parts, "renamed the doc"] : parts);
+};
+
+/** What Undo did with a run's changes. */
+export interface StudioDocUndoSummary {
+  /** How many blocks are as they were before the run. */
+  readonly restored: number;
+  /** How many stay because the person edited or deleted them since. */
+  readonly edited: number;
+  /** How many stay because another agent changed them since. */
+  readonly byOthers: number;
+  /** How many stay because they alone still hold words or a picture of a block that stays. */
+  readonly tied: number;
+  /** Of all of them together. */
+  readonly noun: StudioDocBlockNoun;
+  /** Whether the run had renamed the doc, and whether that was taken back. */
+  readonly title: "restored" | "kept" | null;
+}
+
+/** "Put back 2 paragraphs. You edited 1 since, so it stays as you left it." */
+export const studioDocUndoWords = ({
+  restored,
+  edited,
+  byOthers,
+  tied,
+  noun,
+  title,
+}: StudioDocUndoSummary): string => {
+  let isNamed = false;
+  const count = (many: number) => {
+    const words = isNamed ? many.toLocaleString("en") : studioDocBlockWords(many, noun);
+    isNamed = true;
+    return words;
+  };
+  const back = [
+    ...(restored > 0 ? [count(restored)] : []),
+    ...(title === "restored" ? ["the doc’s name"] : []),
+  ];
+  const sentences = back.length === 0 ? [] : [`Put back ${listed(back)}.`];
+  if (edited > 0) {
+    sentences.push(
+      `You edited ${count(edited)} since, so ${edited === 1 ? "it stays as you left it" : "they stay as you left them"}.`,
+    );
+  }
+  if (byOthers > 0) {
+    const stay = byOthers === 1 ? "it stays" : "they stay";
+    sentences.push(`Another agent changed ${count(byOthers)} since, so ${stay}.`);
+  }
+  if (tied > 0) {
+    // Only ever beside one that stays for a reason of its own.
+    const stay = tied === 1 ? "stays, because it holds" : "stay, because they hold";
+    sentences.push(`${count(tied)} more ${stay} something that is nowhere else now.`);
+  }
+  if (title === "kept") sentences.push("The doc’s name changed since, so it stays.");
+  return sentences.length === 0 ? "Nothing was left to put back." : sentences.join(" ");
+};

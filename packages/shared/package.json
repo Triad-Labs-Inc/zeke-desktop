@@ -83,6 +83,7 @@
     "./studioBoards": "./src/studioBoards.ts",
     "./studioCharts": "./src/studioCharts.ts",
     "./studioDiff": "./src/studioDiff.ts",
+    "./studioDocRuns": "./src/studioDocRuns.ts",
     "./studioDocs": "./src/studioDocs.ts",
     "./studioDisplayNames": "./src/studioDisplayNames.ts",
     "./studioDocumentContracts": "./src/studioDocumentContracts.ts",

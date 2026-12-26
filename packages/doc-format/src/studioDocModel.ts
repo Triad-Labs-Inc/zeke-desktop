@@ -2,6 +2,7 @@ import type { Node as ProseMirrorNode, Schema } from "@tiptap/pm/model";
 import { keepWholeCharacters } from "@zeke/shared/studioSlidesPlainText";
 import * as Y from "yjs";
 import { contentMark } from "./contentMark.ts";
+import { elementId } from "./docElementIds.ts";
 import { type DocStandIn, renderDocBlockMarkdown } from "./docMarkdown.ts";
 import { readProseMirrorNodeOf } from "./docReading.ts";
 import { buildDocSchema, docYjsFragmentName } from "./docSchema.ts";
@@ -11,6 +12,8 @@ import {
   maxTableColumns,
   parseAgentMarkdown,
 } from "./markdownParse.ts";
+
+export { elementId };
 
 /**
  * A prose doc as a list of blocks an agent can name. A block's id is the
@@ -63,14 +66,6 @@ export interface DocModel {
   /** The block or the part of a block with this id. */
   readonly find: (id: string) => { readonly node: ProseMirrorNode; readonly at: number } | null;
 }
-
-/** The id of `element`, which must be in a doc. */
-export const elementId = (element: Y.XmlElement): string => {
-  // oxlint-disable-next-line eslint/no-underscore-dangle -- Yjs has no public way to an element's id
-  const item = element._item;
-  if (item === null) throw new Error("This element is in no doc.");
-  return `${item.id.client.toString(36)}.${item.id.clock.toString(36)}`;
-};
 
 export const childrenOf = (node: ProseMirrorNode): Array<ProseMirrorNode> => {
   const children: Array<ProseMirrorNode> = [];

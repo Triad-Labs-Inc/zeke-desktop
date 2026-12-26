@@ -692,6 +692,25 @@ export const studioMigrations: ReadonlyArray<(database: DatabaseSync, dbPath: st
       CREATE INDEX edited_files_doc_idx ON edited_files (doc_file_id);
     `);
   },
+  // 17: What each agent run changed on each private doc, call by call (`studioDocRunOps.ts`),
+  // what Undo made of it, and whether the person closed its line over the doc.
+  (database) => {
+    database.exec(`
+      CREATE TABLE doc_run_changes (
+        run_id TEXT NOT NULL REFERENCES runs (run_id) ON DELETE CASCADE,
+        file_id TEXT NOT NULL REFERENCES library_files (file_id) ON DELETE CASCADE,
+        calls_json TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        limited_by TEXT,
+        undone_json TEXT,
+        undone_at TEXT,
+        closed_at TEXT,
+        changed_at TEXT NOT NULL,
+        PRIMARY KEY (run_id, file_id)
+      ) STRICT;
+      CREATE INDEX doc_run_changes_file_idx ON doc_run_changes (file_id, changed_at DESC);
+    `);
+  },
 ];
 
 export type StudioExpectedSchema = Readonly<Record<string, ReadonlyArray<string>>>;
@@ -890,6 +909,17 @@ export const studioExpectedSchema: StudioExpectedSchema = {
     "size_bytes",
     "updated_at",
   ],
+  doc_run_changes: [
+    "run_id",
+    "file_id",
+    "calls_json",
+    "size_bytes",
+    "limited_by",
+    "undone_json",
+    "undone_at",
+    "closed_at",
+    "changed_at",
+  ],
   thread_messages: [
     "id",
     "from_chat_id",
@@ -959,6 +989,7 @@ const studioTableAddedIn: Readonly<Record<string, number>> = {
   chat_clean_starts: 14,
   held_runs: 15,
   edited_files: 16,
+  doc_run_changes: 17,
 };
 
 /**
