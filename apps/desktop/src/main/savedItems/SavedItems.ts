@@ -1,6 +1,7 @@
 import {
   MessageNotFound,
   NotSignedIn,
+  type SavedItem,
   SavedItemNotFound,
   type SavedItemsView,
   type SavedItemStatus,
@@ -13,6 +14,7 @@ import { describeFailure } from "../accounts/accountSessions.ts";
 import { Accounts } from "../accounts/Accounts.ts";
 import type { ChannelKey } from "../channelKey.ts";
 import { Channels } from "../channels/Channels.ts";
+import { Inbox } from "../inbox/Inbox.ts";
 import { Live } from "../live/Live.ts";
 import { Messages } from "../messages/Messages.ts";
 import { makePagingTask, openMessageOnScreen } from "../messages/openMessageOnScreen.ts";
@@ -53,7 +55,8 @@ import {
  *   person paused notifications.
  * - Saving or unsaving a message shows on its row at once once the server
  *   took it (`Messages.markSaved`); a change of a saved item takes its new
- *   place in the list from the server's answer. A refusal answers one calm
+ *   place in the list from the server's answer, and one that ends its
+ *   reminder takes it out of the Inbox. A refusal answers one calm
  *   sentence for the window to show.
  *
  * Nothing here logs an id, a name or a text: fixed sentences, with at
@@ -119,6 +122,7 @@ const makeSavedItems = Effect.gen(function* () {
   const server = yield* ServerApi;
   const notifications = yield* Notifications;
   const live = yield* Live;
+  const inbox = yield* Inbox;
   const listener = yield* SavedItemsListener;
   const scope = yield* Effect.scope;
   const paging = yield* makePagingTask;
@@ -164,6 +168,12 @@ const makeSavedItems = Effect.gen(function* () {
       }
     });
 
+  /** Takes the reminder of `item`, as the server answered it, out of the Inbox unless it still stands there. */
+  const settleReminder = (accountId: string, workspaceId: string, item: SavedItem) =>
+    item.status === "in_progress" && item.remindedAt !== null
+      ? Effect.void
+      : inbox.reminderSettled(accountId, workspaceId, { savedItemId: item.id });
+
   const saveMessage = (
     key: ChannelKey,
     messageId: string,
@@ -193,6 +203,7 @@ const makeSavedItems = Effect.gen(function* () {
         withItemAnswered(current, answer.success),
       );
       yield* reloadIfHeld(key.accountId, key.workspaceId);
+      yield* settleReminder(key.accountId, key.workspaceId, answer.success);
       return done;
     });
 
@@ -227,6 +238,7 @@ const makeSavedItems = Effect.gen(function* () {
         return item === undefined ? current : withItemRemoved(current, item.id);
       });
       yield* reloadIfHeld(key.accountId, key.workspaceId);
+      yield* inbox.reminderSettled(key.accountId, key.workspaceId, { messageId });
       return done;
     });
 
@@ -251,6 +263,7 @@ const makeSavedItems = Effect.gen(function* () {
             withItemRemoved(current, savedItemId),
           );
           yield* reloadIfHeld(accountId, workspaceId);
+          yield* inbox.reminderSettled(accountId, workspaceId, { savedItemId });
           return failed(savedItemsNotices.itemGone);
         }
         return failed(
@@ -263,6 +276,7 @@ const makeSavedItems = Effect.gen(function* () {
         withItemAnswered(current, answer.success),
       );
       yield* reloadIfHeld(accountId, workspaceId);
+      yield* settleReminder(accountId, workspaceId, answer.success);
       return done;
     });
 
@@ -299,6 +313,7 @@ const makeSavedItems = Effect.gen(function* () {
         withItemRemoved(current, savedItemId),
       );
       yield* reloadIfHeld(accountId, workspaceId);
+      yield* inbox.reminderSettled(accountId, workspaceId, { savedItemId });
       return done;
     });
 

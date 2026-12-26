@@ -1980,6 +1980,8 @@ export const pinnedMessages = pgTable(
  * (`savedItemStatuses`), with an optional reminder (`remind_at`) and when
  * it fired (`reminded_at`, null until then; set back to null whenever the
  * reminder changes, so it fires again). Every time is Postgres' clock.
+ * `reminder_read_at` is the `reminded_at` the person has read in their
+ * Inbox (`inboxSavedReminders.ts`): any other one there is unread.
  *
  * The person's `workspace_members` key cascades, so the rows go when they
  * leave or are removed, as `inbox_reads` do; the message's cascades, and
@@ -1998,6 +2000,7 @@ export const savedItems = pgTable(
     status: text("status", { enum: savedItemStatuses }).default("in_progress").notNull(),
     remindAt: timestamp("remind_at", { withTimezone: true }),
     remindedAt: timestamp("reminded_at", { withTimezone: true }),
+    reminderReadAt: timestamp("reminder_read_at", { withTimezone: true }),
     savedAt: timestamp("saved_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
@@ -2038,6 +2041,10 @@ export const savedItems = pgTable(
       .where(
         sql`${table.status} = 'in_progress' and ${table.remindAt} is not null and ${table.remindedAt} is null`,
       ),
+    // The reminders that fired, newest first, for the person's Inbox (`savedRemindersBranch`).
+    index("saved_items_reminded_idx")
+      .on(table.workspaceId, table.userId, table.remindedAt)
+      .where(sql`${table.status} = 'in_progress' and ${table.remindedAt} is not null`),
     // The channel's foreign key when a channel is deleted (including Slack DM removal).
     index("saved_items_channel_id_idx").on(table.channelId),
     // The message's foreign key when a message is deleted.

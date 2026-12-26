@@ -31,6 +31,7 @@ const recordingInbox = (marks: Array<MarkInboxItemReadRequest>) =>
           marks.push(request);
         }),
       markAllRead: () => Effect.void,
+      reminderSettled: () => Effect.void,
       openItem: () => Effect.void,
     }),
   );

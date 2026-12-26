@@ -3,7 +3,7 @@ import { useState } from "react";
 import type { SavedItemUpdate } from "../../savedItemsIpc.ts";
 import { isConversation, placeName } from "../lib/conversations.ts";
 import { formatDay } from "../lib/days.ts";
-import { reminderInstant, reminderLabel } from "../lib/reminders.ts";
+import { reminderLabel, snoozedReminder } from "../lib/reminders.ts";
 import { useNow } from "../lib/useNow.ts";
 import { applySavedItemUpdate, type SavedItemEntry } from "../lib/useSavedItems.ts";
 import type { LaterPick } from "../lib/useWorkspacePage.ts";
@@ -29,9 +29,6 @@ export interface LaterViewPane {
     readonly isConversation: boolean;
   }) => void;
 }
-
-/** How long Snooze puts a reminder off. */
-const snoozeMillis = 60 * 60 * 1000;
 
 /**
  * Complete (or Reopen), Remind and Archive (or Move to In progress) of the
@@ -114,9 +111,7 @@ function ReminderStrip({ item, pane }: { item: SavedItemEntry; pane: LaterViewPa
         variant="ghost"
         size="sm"
         pendingAnnouncement="Snoozing"
-        onClick={() =>
-          pane.onUpdate(item.id, { remindAt: reminderInstant(new Date(Date.now() + snoozeMillis)) })
-        }
+        onClick={() => pane.onUpdate(item.id, { remindAt: snoozedReminder() })}
       >
         Snooze 1h
       </Button>

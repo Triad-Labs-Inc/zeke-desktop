@@ -499,7 +499,7 @@ describe("Later and saved marks", () => {
 
     setup.marks.saved.delete(other.id);
     const gone = await saved.updateItem(other, { status: "archived" });
-    expect(gone).toEqual({ ok: false, problem: savedItemNotFoundRefusal });
+    expect(gone).toEqual({ ok: false, problem: savedItemNotFoundRefusal, gone: true });
     expect(saved.getSnapshot()).toMatchObject({
       items: [],
       actionProblem: savedItemNotFoundRefusal,

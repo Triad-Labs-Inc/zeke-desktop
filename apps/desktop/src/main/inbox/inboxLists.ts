@@ -338,6 +338,37 @@ export const withMarkAllFailed = (state: InboxState, sentence: string): InboxSta
   };
 };
 
+/** A saved message, by its own id or by the message's, whichever is at hand. */
+export type SavedReminderRef = { readonly savedItemId: string } | { readonly messageId: string };
+
+/**
+ * The server took a change of the saved message `saved` that ends its
+ * reminder, or says it is gone: its item goes at once, off the count if it
+ * was unread. A load already out may still hold it, so its answer is
+ * dropped; the caller reads the list again.
+ */
+export const withReminderSettled = (state: InboxState, saved: SavedReminderRef): InboxState => {
+  const settled = state.items.find(
+    (item) =>
+      item["_tag"] === "InboxSavedReminder" &&
+      ("savedItemId" in saved
+        ? item.savedItemId === saved.savedItemId
+        : item.messageId === saved.messageId),
+  );
+  return settled === undefined
+    ? state
+    : {
+        ...state,
+        items: state.items.filter((item) => item !== settled),
+        unreadCount: Math.max(0, state.unreadCount - (settled.isUnread ? 1 : 0)),
+        markEpoch: state.markEpoch + 1,
+        load: 0,
+        loadingFirst: false,
+        moreLoad: undefined,
+        loadingMore: false,
+      };
+};
+
 /** What the person did elsewhere, or a change of what they may read: always read again. */
 const reloadingTags = [
   "InboxChanged",
@@ -346,6 +377,8 @@ const reloadingTags = [
   "ChannelUnread",
   "ChannelsChanged",
   "MembersChanged",
+  // A reminder fired, or a message with one was completed, snoozed or removed.
+  "SavedItemsChanged",
   // A doc deleted, unshared, or their role on it now `view`: its comment items go.
   "DocsChanged",
 ] as const;
@@ -381,7 +414,8 @@ const showsChannel = (state: InboxState, channelId: string) =>
  * - someone's reaction to the person's message (only they hear it);
  * - what the person did on another computer: Inbox items marked read,
  *   a thread followed or unfollowed, a channel muted or unmuted, a channel
- *   marked unread; and a channel or thread read, while anything is unread;
+ *   marked unread, a saved message changed (or its reminder fired); and a
+ *   channel or thread read, while anything is unread;
  * - their channels, docs, or the workspace's members changing (what they
  *   may read), or the comments of a doc an item shown is on.
  */

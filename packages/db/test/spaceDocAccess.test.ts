@@ -81,6 +81,7 @@ const docInboxOf = (member: WorkspaceMember) =>
       unreadsOnly: false,
       includeDocs: true,
       includePublicDocLinks: false,
+      includeSavedReminders: false,
       docKinds: ["doc"],
       limit: 10,
     }),
@@ -297,6 +298,7 @@ describe("Space document access role matrix", () => {
             unreadsOnly: false,
             includeDocs: true,
             includePublicDocLinks: false,
+            includeSavedReminders: false,
             docKinds: ["doc"],
             limit: 10,
           });
@@ -306,6 +308,7 @@ describe("Space document access role matrix", () => {
             unreadsOnly: false,
             includeDocs: true,
             includePublicDocLinks: false,
+            includeSavedReminders: false,
             docKinds: ["doc"],
             limit: 10,
           });

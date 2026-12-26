@@ -142,7 +142,12 @@ export const installPinsAndSavedRoutes = (server: FakeServer) => {
     }
     if (method === "PATCH") {
       const change = decodeChange(body ?? "{}");
-      const next: SavedItemEncoded = { ...held, ...change };
+      const next: SavedItemEncoded = {
+        ...held,
+        ...change,
+        // As the server: another reminder has not fired yet.
+        ...(change.remindAt === undefined ? {} : { remindedAt: null }),
+      };
       routes.saved = routes.saved.map((item) => (item.id === held.id ? next : item));
       return json(200, next);
     }

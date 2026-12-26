@@ -1,12 +1,13 @@
 import { assert, describe, it } from "@effect/vitest";
 import { type LiveNotice, pinLimitRefusal, type SavedItemsView } from "@zeke/shared";
-import { Effect, Layer, Random } from "effect";
+import { DateTime, Effect, Layer, Random } from "effect";
 import { TestClock } from "effect/testing";
 import { afterEach } from "vitest";
 import type { PinsChange } from "../src/pinsIpc.ts";
 import type { Accounts } from "../src/main/accounts/Accounts.ts";
 import { Cache } from "../src/main/cache/Cache.ts";
 import { Channels } from "../src/main/channels/Channels.ts";
+import { Inbox, InboxListener } from "../src/main/inbox/Inbox.ts";
 import type { Live } from "../src/main/live/Live.ts";
 import type { Members } from "../src/main/members/Members.ts";
 import { Messages } from "../src/main/messages/Messages.ts";
@@ -31,6 +32,8 @@ import {
 } from "./accountsFakes.ts";
 import { makeCacheFolder, removeCacheFolders } from "./cacheFakes.ts";
 import { installChannelRoutes, makeChannelsWorld, waitForChannels } from "./channelsFakes.ts";
+import { mentionItem, savedReminderItem } from "./inboxFakes.ts";
+import { installInboxRoutes } from "./inboxRoutes.ts";
 import { type LiveWorld, liveLayer, makeLiveWorld, waitForLive, waitUntil } from "./liveFakes.ts";
 import { installMemberRoutes, makeMembersWorld } from "./membersFakes.ts";
 import { installMessageRoutes, makeMessagesWorld, waitForMessages } from "./messagesFakes.ts";
@@ -50,6 +53,7 @@ import { makeWorkspacesWorld, serverAddressOf, waitForWorkspaces } from "./works
 type Services =
   | Pins
   | SavedItems
+  | Inbox
   | Unread
   | Live
   | Messages
@@ -67,6 +71,7 @@ const adaWorld = () => {
   const routes = installChannelRoutes(world.server);
   const messageRoutes = installMessageRoutes(world.server, routes);
   const pinsAndSaved = installPinsAndSavedRoutes(world.server);
+  const inboxRoutes = installInboxRoutes(world.server);
   const liveWorld = makeLiveWorld(world);
   const token = world.server.addSession(ada);
   world.file.contents = JSON.stringify({
@@ -82,7 +87,18 @@ const adaWorld = () => {
   const general = routes.generalOf(workspace);
   const plan = messageRoutes.post(general, grace, "Please read the plan");
   const key = { accountId: ada.id, workspaceId: engine, channelId: general.id };
-  return { world, liveWorld, routes, messageRoutes, pinsAndSaved, engine, general, plan, key };
+  return {
+    world,
+    liveWorld,
+    routes,
+    messageRoutes,
+    pinsAndSaved,
+    inboxRoutes,
+    engine,
+    general,
+    plan,
+    key,
+  };
 };
 
 type AdaWorld = ReturnType<typeof adaWorld>;
@@ -113,6 +129,7 @@ const run = <A, E>(
       PinsListener,
       PinsListener.of({ changed: (change) => Effect.sync(() => pinChanges.push(change)) }),
     ),
+    Layer.succeed(InboxListener, InboxListener.of({ changed: () => Effect.void })),
   );
   return Effect.gen(function* () {
     yield* waitForView((view) => view.accounts.every((account) => account.status === "signed-in"));
@@ -128,6 +145,7 @@ const run = <A, E>(
   }).pipe(
     Effect.provide(
       Layer.mergeAll(Pins.layer, SavedItems.layer).pipe(
+        Layer.provideMerge(Inbox.layer),
         Layer.provide([server, listeners]),
         Layer.provideMerge(
           liveLayer(
@@ -387,6 +405,94 @@ describe("Saved for later", () => {
             savedItemId: savedId(9),
           });
           assert.deepStrictEqual(gone, { ok: true });
+        }),
+      );
+    }),
+  );
+
+  it.effect(
+    "takes a reminder completed, snoozed or gone out of the Inbox, even if it can't be read again",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const reminder = (index: number) =>
+          savedReminderItem(savedId(index), setup.general.id, { savedItemId: savedId(index) });
+        const mention = mentionItem(setup.plan.id, setup.general.id);
+        setup.inboxRoutes.items = [reminder(1), reminder(2), reminder(3), reminder(4), mention];
+        const fired = {
+          remindAt: "2026-12-07T10:00:00.000Z",
+          remindedAt: "2026-12-07T10:00:30.000Z",
+        };
+        setup.pinsAndSaved.saved = [1, 2, 4].map((index) =>
+          savedItem(savedId(index), savedId(index), setup.general.id, fired),
+        );
+        yield* run(setup.world, setup.liveWorld, () =>
+          Effect.gen(function* () {
+            const inbox = yield* Inbox;
+            const saved = yield* SavedItems;
+            yield* waitUntil("the Inbox loaded", () => setup.inboxRoutes.listQueries.length > 0);
+            yield* settleALot;
+            const shown = Effect.map(inbox.view, (view) => ({
+              keys: view.workspace?.items.map((item) => item.itemKey),
+              unread: view.workspace?.unreadCount,
+            }));
+            assert.strictEqual((yield* shown).unread, 5);
+            setup.inboxRoutes.fail = true;
+            const update = (index: number, change: Parameters<typeof saved.updateItem>[3]) =>
+              saved.updateItem(ada.id, setup.engine, savedId(index), change);
+            assert.isTrue((yield* update(1, { status: "completed" })).ok);
+            assert.strictEqual((yield* shown).unread, 4);
+            // Not in the person's list any more, as removed on another computer.
+            assert.isFalse((yield* update(3, { status: "completed" })).ok);
+            assert.strictEqual((yield* shown).unread, 3);
+            assert.isTrue((yield* update(2, { remindAt: null })).ok);
+            assert.strictEqual((yield* shown).unread, 2);
+            // A change that leaves the reminder as it fired leaves its item.
+            assert.isTrue((yield* update(4, { status: "in_progress" })).ok);
+            yield* TestClock.adjust("500 millis");
+            yield* settleALot;
+            assert.deepStrictEqual(yield* shown, {
+              keys: [reminder(4).itemKey, mention.itemKey],
+              unread: 2,
+            });
+          }),
+        );
+      }),
+  );
+
+  it.effect("takes the reminder of a message removed, unsaved or saved anew out of the Inbox", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const reminder = (index: number) =>
+        savedReminderItem(savedId(index), setup.general.id, { savedItemId: savedId(index) });
+      setup.inboxRoutes.items = [reminder(1), reminder(2), reminder(3), reminder(4)];
+      // The third is saved no more on the server; this computer has not heard.
+      setup.pinsAndSaved.saved = [1, 2, 4].map((index) =>
+        savedItem(savedId(index), savedId(index), setup.general.id, {
+          remindAt: "2026-12-07T10:00:00.000Z",
+          remindedAt: "2026-12-07T10:00:30.000Z",
+        }),
+      );
+      yield* run(setup.world, setup.liveWorld, () =>
+        Effect.gen(function* () {
+          const inbox = yield* Inbox;
+          const saved = yield* SavedItems;
+          yield* waitUntil("the Inbox loaded", () => setup.inboxRoutes.listQueries.length > 0);
+          yield* settleALot;
+          const unread = Effect.map(inbox.view, (view) => view.workspace?.unreadCount);
+          assert.strictEqual(yield* unread, 4);
+          // Nothing else tells the Inbox: it can't be read, and no notice comes.
+          setup.inboxRoutes.fail = true;
+          yield* saved.deleteItem(ada.id, setup.engine, savedId(1));
+          assert.strictEqual(yield* unread, 3);
+          yield* saved.unsaveMessage(setup.key, savedId(2));
+          assert.strictEqual(yield* unread, 2);
+          yield* saved.unsaveMessage(setup.key, savedId(3));
+          assert.strictEqual(yield* unread, 1);
+          const later = DateTime.makeUnsafe("2026-12-09T10:00:00.000Z");
+          yield* saved.saveMessage(setup.key, savedId(4), later);
+          assert.strictEqual(yield* unread, 0);
+          assert.deepStrictEqual((yield* inbox.view).workspace?.items, []);
         }),
       );
     }),

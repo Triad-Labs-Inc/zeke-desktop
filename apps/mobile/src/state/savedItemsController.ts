@@ -447,9 +447,13 @@ export const createSavedItemsController = (services: ChatServices) => {
     /**
      * Changes a saved item's status (Done, Archive, back in progress) or its
      * reminder (Remind, Snooze, Clear). An item that no longer belongs to
-     * the tab leaves it; a refusal says why, above the list.
+     * the tab leaves it; a refusal says why, above the list, and whether the
+     * item is `gone`, so the Inbox lets it go too.
      */
-    updateItem: async (item: SavedItem, change: SavedItemChange): Promise<ActionResult> => {
+    updateItem: async (
+      item: Pick<SavedItem, "id">,
+      change: SavedItemChange,
+    ): Promise<ActionResult & { readonly gone?: boolean }> => {
       const started = generation;
       const bound = binding;
       if (bound === null || snapshot.busyIds.includes(item.id)) {
@@ -464,13 +468,12 @@ export const createSavedItemsController = (services: ChatServices) => {
       if (!result.ok) {
         failed(bound, result.error);
         const problem = savedFailureSentence(result.error);
+        const gone = result.error.kind === "refused" && result.error.tag === "SavedItemNotFound";
         update({
           actionProblem: problem,
-          ...(result.error.kind === "refused" && result.error.tag === "SavedItemNotFound"
-            ? { items: snapshot.items.filter(({ id }) => id !== item.id) }
-            : {}),
+          ...(gone ? { items: snapshot.items.filter(({ id }) => id !== item.id) } : {}),
         });
-        return { ok: false, problem };
+        return { ok: false, problem, gone };
       }
       const changed = result.value;
       update({

@@ -18,9 +18,16 @@ import {
   withMarkAllFailed,
   withMoreFailed,
   withMorePage,
+  withReminderSettled,
   withUnreadsOnly,
 } from "../src/main/inbox/inboxLists.ts";
-import { inboxUuid, mentionItem, reactionItem, threadItem } from "./inboxFakes.ts";
+import {
+  inboxUuid,
+  mentionItem,
+  reactionItem,
+  savedReminderItem,
+  threadItem,
+} from "./inboxFakes.ts";
 
 /*
  * The Inbox as pure functions (`inboxLists.ts`): loads numbered so late
@@ -240,6 +247,27 @@ describe("Marking read", () => {
   });
 });
 
+describe("A reminder completed or snoozed here", () => {
+  const encoded = savedReminderItem(inboxUuid(40), general);
+  const reminder = decodeItem(encoded);
+  const { savedItemId, messageId } = encoded;
+  const settle = (state: InboxState) => withReminderSettled(state, { savedItemId });
+
+  it("goes at once, off the count, and a load already out never brings it back", () => {
+    const listed = loaded([reminder, mention]);
+    const [reload, reloading] = startFirstPage(listed, listed.load);
+    const settled = settle(reloading);
+    expect(settled.items).toEqual([mention]);
+    expect(settled).toMatchObject({ unreadCount: 1, loadingFirst: false });
+    expect(withFirstPage(settled, reload.load, page([reminder, mention]))).toBe(settled);
+    // The message's own id finds it too.
+    expect(withReminderSettled(reloading, { messageId })).toEqual(settled);
+    // One not listed changes nothing, and one read already is on no count.
+    expect(settle(settled)).toBe(settled);
+    expect(settle(withItemMarked(listed, reminder.itemKey).state).unreadCount).toBe(1);
+  });
+});
+
 describe("What the room says", () => {
   const shown = loaded([mention, thread]);
   const read = loaded([reaction]);
@@ -331,6 +359,9 @@ describe("What the room says", () => {
       }),
     ).toBe(true);
     expect(says(shown, { _tag: "InboxChanged" })).toBe(true);
+    expect(says(shown, { _tag: "SavedItemsChanged", dueCount: 1, remindedItemId: null })).toBe(
+      true,
+    );
     expect(
       says(shown, { _tag: "ChannelNotifyChanged", channelId: general, setting: "nothing" }),
     ).toBe(true);

@@ -92,6 +92,25 @@ const reaction = {
   lastReactedAt: "2026-12-07T08:00:00.000Z",
 } as const;
 
+const savedReminder = {
+  _tag: "InboxSavedReminder",
+  itemKey: inboxItemKeyOf("saved_reminder", messageId),
+  activityAt: "2026-12-07T07:00:00.000Z",
+  isUnread: true,
+  ...place,
+  savedItemId: "55555555-5555-4555-8555-555555555555",
+  messageId,
+  sequence: 4,
+  parentMessageId: null,
+  author: mention.author,
+  slackAuthor: null,
+  excerpt: "",
+  excerptCut: false,
+  createdAt: "2026-12-01T10:00:00.000Z",
+  fileCount: 0,
+  docShared: { docId: "doc-1", title: "Launch plan", role: "view" },
+} as const;
+
 describe("the Inbox", () => {
   it("has its paths, with only the query asked for", () => {
     const base = `/api/workspaces/${workspaceId}/inbox`;
@@ -112,6 +131,14 @@ describe("the Inbox", () => {
     assert.strictEqual(
       workspaceInboxPath(workspaceId, { filter: "mentions", includeDocs: true }),
       `${base}?filter=mentions&includeDocs=1`,
+    );
+    assert.strictEqual(
+      workspaceInboxPath(workspaceId, { includeSavedReminders: true }),
+      `${base}?includeSavedReminders=1`,
+    );
+    assert.strictEqual(
+      workspaceInboxMarkAllReadPath(workspaceId, { includeSavedReminders: true }),
+      `${base}/mark-all-read?includeSavedReminders=1`,
     );
     assert.strictEqual(workspaceInboxPath(workspaceId, { includeDocs: false }), base);
     assert.strictEqual(
@@ -144,16 +171,17 @@ describe("the Inbox", () => {
     Effect.gen(function* () {
       const page = {
         _tag: "InboxPage",
-        items: [mention, thread, reaction],
+        items: [mention, thread, reaction, savedReminder],
         hasMore: true,
         nextBefore: { activityAt: "2026-12-07T08:00:00.000000Z", itemKey: reaction.itemKey },
         unreadCount: 2,
       } as const;
       const decoded = yield* Schema.decodeUnknownEffect(InboxPage)(page);
-      const [first, second, third] = decoded.items;
+      const [first, second, third, fourth] = decoded.items;
       assert.isTrue(Predicate.isTagged(first, "InboxMention"));
       assert.isTrue(Predicate.isTagged(second, "InboxThread"));
       assert.isTrue(Predicate.isTagged(third, "InboxReaction"));
+      assert.isTrue(Predicate.isTagged(fourth, "InboxSavedReminder"));
       assert.deepStrictEqual(yield* Schema.encodeEffect(InboxPage)(decoded), page);
       // A reaction item names at most `inboxReactorsNamed` people.
       const tooMany = Array.from({ length: inboxReactorsNamed + 1 }, (_, index) => ({

@@ -15,6 +15,7 @@ import {
   isInboxOf,
   type MarkAnswered,
   noticeChangesInbox,
+  type SavedReminderRef,
   type StartedInboxLoad,
   startMarkAll,
   withFilter,
@@ -25,6 +26,7 @@ import {
   withMarkAllAnswered,
   withMarkAllFailed,
   withMorePage,
+  withReminderSettled,
   withUnreadsOnly,
 } from "./inboxLists.ts";
 
@@ -39,9 +41,10 @@ import {
  * - It hears every live notice (`Live.followNotices`) and reads the first
  *   page again for those that may change it (`noticeChangesInbox`): a
  *   mention, a reply, a reaction to the person's message, a mark on
- *   another computer, a channel muted, a channel or thread read, and every
- *   catch-up after a connection opened; coalesced and a moment later, so a
- *   burst reads it once or twice, never emptying what is shown meanwhile.
+ *   another computer, a saved message's reminder, a channel muted, a
+ *   channel or thread read, and every catch-up after a connection opened;
+ *   coalesced and a moment later, so a burst reads it once or twice, never
+ *   emptying what is shown meanwhile.
  * - Marking read (`markItemRead`, `markAllRead`) shows at once, asks the
  *   server, and puts back what it changed when the server refuses, with
  *   one calm sentence in the view's `error`. The server then tells the
@@ -252,6 +255,14 @@ const makeInbox = Effect.gen(function* () {
       });
     });
 
+  const reminderSettled = (accountId: string, workspaceId: string, saved: SavedReminderRef) =>
+    Effect.gen(function* () {
+      yield* list.updateFor(accountId, workspaceId, (current) =>
+        withReminderSettled(current, saved),
+      );
+      yield* list.reloadSoon(accountId, workspaceId);
+    });
+
   yield* list.start((heard, held) =>
     noticeChangesInbox(held, heard.notice)
       ? list.reloadSoon(heard.accountId, heard.workspaceId)
@@ -268,6 +279,7 @@ const makeInbox = Effect.gen(function* () {
     loadMore: list.loadMore,
     markItemRead,
     markAllRead,
+    reminderSettled,
     openItem,
   });
 });
@@ -297,6 +309,16 @@ export class Inbox extends Context.Service<
     ): Effect.Effect<void>;
     /** "Mark all read" (see the top of this file). */
     markAllRead(accountId: string, workspaceId: string): Effect.Effect<void>;
+    /**
+     * The saved message no longer has a reminder that fired (completed,
+     * snoozed, no longer saved): its item goes now, and the list is read again
+     * a moment later.
+     */
+    reminderSettled(
+      accountId: string,
+      workspaceId: string,
+      saved: SavedReminderRef,
+    ): Effect.Effect<void>;
     /**
      * Shows channel `key` and, there, the item's thread (with a
      * `parentMessageId`) or its main list alone (`null`), then loads older
