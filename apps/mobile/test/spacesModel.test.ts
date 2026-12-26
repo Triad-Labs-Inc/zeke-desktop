@@ -423,8 +423,8 @@ describe("what is asked first", () => {
   const team = spaceOf(3, "Q1 planning", { memberCount: 6 });
 
   it("moves at once when nobody gains or loses the doc", () => {
-    expect(moveToSpaceQuestion(docOf(1), alone, null)).toBeNull();
-    expect(moveToSpaceQuestion(inSpace(1), alone, spaceOf(1, "Mine"))).toBeNull();
+    expect(moveToSpaceQuestion(docOf(1), alone, null, true)).toBeNull();
+    expect(moveToSpaceQuestion(inSpace(1), alone, spaceOf(1, "Mine"), true)).toBeNull();
   });
 
   it("says that a shared doc's own sharing ends, and with whom", () => {
@@ -435,24 +435,32 @@ describe("what is asked first", () => {
       sharedChannels: [channel(1, "launch")],
       hasPublicLink: true,
     });
-    expect(moveToSpaceQuestion(shared, alone, null)).toEqual({
+    expect(moveToSpaceQuestion(shared, alone, null, true)).toEqual({
       title: "Move “Launch checklist” to Side project?",
       message:
         "Only you will be able to open it, until you add people to Side project. Its own sharing ends: Grace Hopper, #launch, public link.",
     });
     // A public link alone is sharing too.
-    expect(moveToSpaceQuestion(docOf(1, { hasPublicLink: true }), alone, null)?.message).toContain(
-      "Its own sharing ends: public link.",
-    );
+    expect(
+      moveToSpaceQuestion(docOf(1, { hasPublicLink: true }), alone, null, true)?.message,
+    ).toContain("Its own sharing ends: public link.");
   });
 
   it("says who gets it in a Space with people, and who loses it from another one", () => {
-    expect(moveToSpaceQuestion(docOf(1), team, null)?.message).toBe(
+    expect(moveToSpaceQuestion(docOf(1), team, null, true)?.message).toBe(
       "Only the 6 members of Q1 planning will be able to open it, each with their Space role.",
     );
     expect(
-      moveToSpaceQuestion(inSpace(1), alone, spaceOf(1, "Team", { memberCount: 4 }))?.message,
+      moveToSpaceQuestion(inSpace(1), alone, spaceOf(1, "Team", { memberCount: 4 }), true)?.message,
     ).toContain("Anyone in Team who isn't in Side project loses it.");
+  });
+
+  it("asks when nobody can say whom the doc is shared with", () => {
+    expect(moveToSpaceQuestion(docOf(1), alone, null, false)?.message).toContain(
+      "Any sharing of its own ends.",
+    );
+    // A document in a Space has none.
+    expect(moveToSpaceQuestion(inSpace(1), alone, spaceOf(1, "Mine"), false)).toBeNull();
   });
 
   it("says that leaving a Space takes what the person made there too", () => {

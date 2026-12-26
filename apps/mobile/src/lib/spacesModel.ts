@@ -526,37 +526,49 @@ export const spacesToMoveTo = (
 /* What is asked first.                                                */
 /* ------------------------------------------------------------------ */
 
+/** What is asked before something changes who can open what. */
+export interface AccessQuestion {
+  readonly title: string;
+  readonly message: string;
+}
+
 /**
  * What moving `doc` into `target` asks, or `null` when nobody gains or
  * loses it: a doc only its owner has, into a Space with nobody else. A doc
- * shared by itself loses that sharing, and it says with whom.
+ * shared by itself loses that sharing, and it says with whom. The Spaces are
+ * as the server has them now, never as the phone last heard of them.
  */
 export function moveToSpaceQuestion(
   doc: Doc,
   target: Pick<SpaceSummary, "name" | "memberCount">,
+  /** The Space it is in, `null` outside one. */
   source: Pick<SpaceSummary, "name" | "memberCount"> | null,
-): { readonly title: string; readonly message: string } | null {
+  /** Whether the docs list can say whom the doc is shared with (`isListKnown`). */
+  sharingKnown: boolean,
+): AccessQuestion | null {
   const alone = target.memberCount <= 1;
   const shared = isSharedByYou(doc);
   const sharedWith = sharedWithOf(doc).map(sharedWithName);
-  const leavesOthers = doc.spaceId !== null && (source === null || source.memberCount > 1);
-  if (alone && !shared && !leavesOthers) {
+  // A document in a Space has no sharing of its own.
+  const mayBeShared = source === null && !sharingKnown;
+  const leavesOthers = source !== null && source.memberCount > 1;
+  if (alone && !shared && !mayBeShared && !leavesOthers) {
     return null;
   }
   const parts = [
     alone
       ? `Only you will be able to open it, until you add people to ${target.name}.`
       : `Only the ${target.memberCount} members of ${target.name} will be able to open it, each with their Space role.`,
-    ...(shared
-      ? [
-          sharedWith.length === 0
-            ? "Its own sharing ends."
-            : `Its own sharing ends: ${sharedWith.join(", ")}.`,
-        ]
-      : []),
-    ...(leavesOthers
-      ? [`Anyone in ${source?.name ?? "its Space"} who isn't in ${target.name} loses it.`]
-      : []),
+    ...(mayBeShared
+      ? ["Any sharing of its own ends."]
+      : shared
+        ? [
+            sharedWith.length === 0
+              ? "Its own sharing ends."
+              : `Its own sharing ends: ${sharedWith.join(", ")}.`,
+          ]
+        : []),
+    ...(leavesOthers ? [`Anyone in ${source.name} who isn't in ${target.name} loses it.`] : []),
   ];
   return { title: `Move “${docTitleOf(doc.title)}” to ${target.name}?`, message: parts.join(" ") };
 }

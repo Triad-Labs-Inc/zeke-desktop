@@ -9,7 +9,15 @@ import type { CacheDb } from "../lib/cacheDb.ts";
 import { failureSentence, spaceFailureSentence } from "../lib/failureCopy.ts";
 import type { LiveNotice } from "../lib/liveNotices.ts";
 import type { LiveStatus } from "../lib/liveRoom.ts";
-import { type HereNow, hereNowChanged, hereNowSaid, spacesInOrder } from "../lib/spacesModel.ts";
+import { isListKnown } from "../lib/docsListModel.ts";
+import {
+  type AccessQuestion,
+  type HereNow,
+  hereNowChanged,
+  hereNowSaid,
+  moveToSpaceQuestion,
+  spacesInOrder,
+} from "../lib/spacesModel.ts";
 import type {
   Doc,
   DocDetails,
@@ -94,7 +102,7 @@ export interface SpacesServices {
   >;
   readonly cache: () => Pick<CacheDb, "loadSpaceList" | "saveSpaceList"> | null;
   readonly workspace: Pick<WorkspaceController, "attach">;
-  readonly docsList: Pick<DocsListController, "keepDoc" | "refresh">;
+  readonly docsList: Pick<DocsListController, "keepDoc" | "refresh" | "getSnapshot">;
   readonly now: () => number;
   readonly onSessionEnded: (accountId: string) => void;
 }
@@ -394,6 +402,30 @@ export const createSpacesController = (services: SpacesServices) => {
     setHome(details.id, { details, missing: false });
   };
 
+  /** A Space as the server has it now, which the list and its home then show; a failure says why. */
+  const readSpace = async (spaceId: string): Promise<ActionResult<SpaceDetails>> => {
+    const startedPlace = placeVersion;
+    const bound = binding;
+    if (bound === null) {
+      return { ok: false, problem: notInWorkspace };
+    }
+    const epoch = writeEpoch;
+    const result = await api.getSpace(bound.token, bound.workspaceId, spaceId);
+    if (placeVersion !== startedPlace) {
+      return { ok: false, problem: switchedProblem };
+    }
+    if (!result.ok) {
+      failed(bound, result.error);
+      return { ok: false, problem: spaceFailureSentence(result.error) };
+    }
+    if (epoch !== writeEpoch) {
+      // A write landed while it was read: read once more, after it.
+      return readSpace(spaceId);
+    }
+    keepDetails(result.value);
+    return { ok: true, value: result.value };
+  };
+
   /** A doc the server answered: the docs list and its Space's home show it at once. */
   const keepSpaceDoc = (spaceId: string, doc: Doc) => {
     services.docsList.keepDoc(doc);
@@ -609,6 +641,42 @@ export const createSpacesController = (services: SpacesServices) => {
         void loadHome(spaceId);
       }
       return result.ok ? { ok: true, value: undefined } : result;
+    },
+
+    /**
+     * What moving `doc` into a Space asks first (`moveToSpaceQuestion`), from
+     * both Spaces read now: people may have joined since the phone last
+     * heard. A Space that cannot be read is a problem, and nothing moves.
+     */
+    questionOfMove: async (
+      doc: Doc,
+      spaceId: string,
+    ): Promise<ActionResult<AccessQuestion | null>> => {
+      const [target, source] = await Promise.all([
+        readSpace(spaceId),
+        doc.spaceId === null ? null : readSpace(doc.spaceId),
+      ]);
+      if (!target.ok) {
+        return target;
+      }
+      if (source !== null && !source.ok) {
+        return source;
+      }
+      const docsList = services.docsList.getSnapshot();
+      const known = isListKnown(docsList);
+      const latest = known ? docsList.docs.find(({ id }) => id === doc.id) : undefined;
+      if (latest !== undefined && latest.spaceId !== doc.spaceId) {
+        return { ok: false, problem: "This doc has moved since. Try again." };
+      }
+      return {
+        ok: true,
+        value: moveToSpaceQuestion(
+          latest ?? doc,
+          target.value,
+          source === null ? null : source.value,
+          latest !== undefined,
+        ),
+      };
     },
 
     /** Moves a doc of the person's own into a Space where they can edit. */

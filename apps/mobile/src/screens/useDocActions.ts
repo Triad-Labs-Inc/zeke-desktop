@@ -7,7 +7,6 @@ import {
   docActionsOf,
   type FolderPlace,
   folderPromptWords,
-  moveToSpaceQuestion,
   type PlaceFolder,
   spaceForActions,
   spacesToMoveTo,
@@ -84,13 +83,17 @@ export const useDocActions = () => {
   };
 
   /** Moves a doc into another Space, asking first when that changes who can open it. */
-  const moveToSpace = (doc: Doc, target: SpaceSummary) => {
+  const moveToSpace = async (doc: Doc, target: SpaceSummary) => {
+    const asked = await spaceActions.questionOfMove(doc, target.id);
+    if (!asked.ok) {
+      setProblem(asked.problem);
+      return;
+    }
     const move = () => void report(spaceActions.moveDocToSpace(doc.id, target.id));
-    const question = moveToSpaceQuestion(doc, target, spaceOf(doc.spaceId));
-    if (question === null) {
+    if (asked.value === null) {
       move();
     } else {
-      confirmAction({ ...question, confirmLabel: "Move", onConfirm: move });
+      confirmAction({ ...asked.value, confirmLabel: "Move", onConfirm: move });
     }
   };
 
@@ -164,7 +167,7 @@ export const useDocActions = () => {
                   "Move to Space",
                   targets.map((space) => ({
                     label: space.name,
-                    onPress: () => moveToSpace(doc, space),
+                    onPress: () => void moveToSpace(doc, space),
                   })),
                 ),
             },

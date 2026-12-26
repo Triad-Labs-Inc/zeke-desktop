@@ -16,6 +16,17 @@ export const docPath = (docId: string) => `/doc/${encodeURIComponent(docId)}`;
 /** A doc's title as people read it: "Untitled" for an empty one. */
 export const docTitleOf = (title: string) => (title.trim() === "" ? "Untitled" : title);
 
+/**
+ * Whether a list can be taken at its word: the server answered it, and
+ * nothing has failed since. One from the phone's copy, or whose latest read
+ * failed, shows what it has, but never says that something is missing.
+ */
+export const isListKnown = (list: {
+  readonly status: "idle" | "loading" | "ready";
+  readonly fromCache: boolean;
+  readonly problem: string | null;
+}): boolean => list.status === "ready" && !list.fromCache && list.problem === null;
+
 /** Delete's question and what it says will happen, as the desktop dialog words it. */
 export const deleteDocWords = (doc: Pick<Doc, "title" | "isShared">) => ({
   title: `Delete “${docTitleOf(doc.title)}”?`,
