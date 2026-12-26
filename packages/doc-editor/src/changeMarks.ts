@@ -17,7 +17,8 @@ import * as Y from "yjs";
  * A mark names its block by its Yjs id, which the agent's side knows it by.
  * A change that comes in through Yjs redraws the whole body, so the marks are
  * then found again by id; through the person's own typing they are mapped,
- * since Yjs hears of that only afterwards.
+ * since Yjs hears of that only afterwards. A mark whose block that replaced,
+ * as a new heading level does, is looked for by id once Yjs has heard.
  */
 export interface DocChangeMark {
   /** The same as long as the change is shown. */
@@ -53,6 +54,8 @@ interface PlacedMark {
 interface ChangeMarksState {
   readonly placed: ReadonlyArray<PlacedMark>;
   readonly drawn: DecorationSet;
+  /** Whether mapping lost a mark since they were last found by id. */
+  readonly hasLost: boolean;
 }
 
 /** Where each mark belongs in `doc`, found by the Yjs ids; none while the two do not hold the same blocks. */
@@ -262,8 +265,10 @@ export interface ChangeMarksOptions {
 const stateOf = (
   { doc, schema }: EditorState,
   placed: ReadonlyArray<PlacedMark>,
+  hasLost = false,
 ): ChangeMarksState => ({
   placed,
+  hasLost,
   drawn: placed.length === 0 ? DecorationSet.empty : drawMarks(doc, schema, placed),
 });
 
@@ -280,14 +285,24 @@ const changeMarksPlugin = ({ fragment, read }: ChangeMarksOptions) => {
         }
         if (!transaction.docChanged || previous.placed.length === 0) return previous;
         const { mapping, doc } = transaction;
-        return keepsBlocks(transaction)
-          ? {
-              placed: previous.placed.map(({ mark, pos }) => ({ mark, pos: mapping.map(pos) })),
-              drawn: previous.drawn.map(mapping, doc),
-            }
-          : stateOf(state, mapMarks(previous.placed, transaction));
+        if (keepsBlocks(transaction)) {
+          return {
+            ...previous,
+            placed: previous.placed.map(({ mark, pos }) => ({ mark, pos: mapping.map(pos) })),
+            drawn: previous.drawn.map(mapping, doc),
+          };
+        }
+        const placed = mapMarks(previous.placed, transaction);
+        return stateOf(state, placed, previous.hasLost || placed.length < previous.placed.length);
       },
     },
+    // Runs after the sync plugin's own, whose extension has a higher priority: Yjs has the edit by now.
+    view: () => ({
+      update: (view) => {
+        if (changeMarksKey.getState(view.state)?.hasLost !== true) return;
+        view.dispatch(view.state.tr.setMeta(changeMarksKey, true));
+      },
+    }),
     props: {
       decorations: (state) => changeMarksKey.getState(state)?.drawn,
     },

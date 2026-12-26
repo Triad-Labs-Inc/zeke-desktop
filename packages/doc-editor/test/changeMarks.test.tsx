@@ -16,6 +16,12 @@ import { docOf, paragraph, renderDocEditor, seededDoc, text } from "./helpers.ts
 
 const threeLines = () => seededDoc(["one", "two", "three"].map((words) => paragraph(text(words))));
 
+const heading = (words: string) => ({
+  type: "heading",
+  attrs: { level: 2 },
+  content: [text(words)],
+});
+
 const idAt = (ydoc: Y.Doc, at: number): string => {
   const element = ydoc.getXmlFragment("default").get(at);
   if (!(element instanceof Y.XmlElement)) throw new Error("No block there.");
@@ -123,6 +129,54 @@ describe("the marks beside what an agent changed", () => {
     act(() => void editor().commands.selectAll());
     act(() => void editor().commands.deleteSelection());
     expect(marked(body())).toEqual([]);
+  });
+
+  it("stays with a block that is replaced in place, and goes with one that is not the same", () => {
+    const picture = { type: "docImage", attrs: { alt: "A cat" } };
+    const ydoc = seededDoc([heading("one"), heading("two"), picture, heading("three")]);
+    const ids = [0, 1, 2, 3].map((at) => idAt(ydoc, at));
+    const { body, editor } = renderDocEditor(ydoc, {
+      mode: "edit",
+      changeMarks: ids.slice(1, 3).map((blockId, at) => markOf({ key: `${at}`, blockId })),
+    });
+    const markedKinds = () =>
+      [...body().querySelectorAll(".zeke-doc-change")].map(({ tagName, textContent }) =>
+        textContent === "two" ? tagName : "picture",
+      );
+    expect(markedKinds()).toEqual(["H2", "picture"]);
+    const two = "one".length + 2;
+    act(
+      () =>
+        void editor()
+          .chain()
+          .setTextSelection(two + 1)
+          .setHeading({ level: 3 })
+          .run(),
+    );
+    expect(markedKinds()).toEqual(["H3", "picture"]);
+    act(() => {
+      const at = two + "two".length + 2;
+      const { attrs } = editor().state.doc.nodeAt(at)!;
+      const { tr } = editor().state;
+      editor().view.dispatch(tr.setNodeMarkup(at, null, { ...attrs, alt: "A dog" }));
+    });
+    expect(markedKinds()).toEqual(["H3", "picture"]);
+    expect([0, 1, 2, 3].map((at) => idAt(ydoc, at))).toEqual(ids);
+
+    // A paragraph is another block to Yjs, and so to whoever takes the change back.
+    act(
+      () =>
+        void editor()
+          .chain()
+          .setTextSelection(two + 1)
+          .setParagraph()
+          .run(),
+    );
+    expect(idAt(ydoc, 1)).not.toBe(ids[1]);
+    expect(markedKinds()).toEqual(["picture"]);
+    // The next block, though of the same kind, never takes over the mark of a deleted one.
+    act(() => void editor().commands.deleteRange({ from: two, to: two + "two".length + 3 }));
+    expect(markedKinds()).toEqual([]);
   });
 
   it("draws nothing anew while the person types and styles, only once blocks change", () => {
