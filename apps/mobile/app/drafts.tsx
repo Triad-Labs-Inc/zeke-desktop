@@ -150,11 +150,15 @@ function DraftRow({
         />
         <View style={styles.words}>
           <View style={styles.heading}>
-            <AppText variant="footnote" color="secondary" numberOfLines={1} style={styles.fill}>
-              <AppText style={styles.title}>{row.title}</AppText>
-              {row.note === null ? "" : ` ${row.note}`}
+            <AppText numberOfLines={1} style={styles.title}>
+              {row.title}
             </AppText>
-            <AppText variant="caption" color="secondary">
+            {row.note === null ? null : (
+              <AppText variant="footnote" color="secondary">
+                {row.note}
+              </AppText>
+            )}
+            <AppText variant="caption" color="secondary" style={styles.time}>
               {row.time}
             </AppText>
           </View>
@@ -184,8 +188,9 @@ const styles = StyleSheet.create({
   },
   first: { borderTopWidth: StyleSheet.hairlineWidth },
   words: { flex: 1, gap: 3 },
-  heading: { flexDirection: "row", alignItems: "baseline", gap: 8 },
-  title: { fontWeight: "600" },
+  heading: { flexDirection: "row", alignItems: "baseline", gap: 6 },
+  title: { flexShrink: 1, fontWeight: "600" },
+  time: { marginLeft: "auto" },
   text: { fontWeight: "400", lineHeight: 21 },
   swiped: { justifyContent: "center", alignItems: "center" },
 });

@@ -990,6 +990,7 @@ describe("session controller", () => {
           "/inbox?includeDocs=1&includePublicDocLinks=1&includeSavedReminders=1&kinds=doc,slides,sheets,whiteboard",
         ) &&
         !url.endsWith("/threads") &&
+        !url.endsWith("/drafts") &&
         !url.endsWith("/saved/due-count") &&
         !url.endsWith("/docs?kinds=doc,slides,sheets,whiteboard") &&
         !url.endsWith("/spaces") &&
@@ -1009,6 +1010,45 @@ describe("session controller", () => {
     await run.controller.signOut();
     expect(run.controller.getSnapshot().phase).toBe("signed-out");
     expect(run.destination()).toEqual({ screen: "sign-in" });
+  });
+
+  it("keeps no draft of a signed-out account, nor of a workspace the person was removed from", async () => {
+    const server = fakeServer();
+    server.workspacesOf.set(ada.id, [acmeWorkspace, designWorkspace]);
+    const run = await setup({ server });
+    await run.controller.signInWithGoogle();
+    const { drafts } = run.controller;
+    const place = { channelId: uuidOf(9), parentMessageId: null };
+    const write = (workspaceId: string, text: string) => {
+      drafts.openBox(() => ({ accountId: ada.id, workspaceId }), place).type(text, []);
+    };
+    const kept = () =>
+      run.database
+        .prepare("SELECT body FROM drafts")
+        .all()
+        .map((row) => row["body"]);
+
+    await run.controller.enterWorkspace(acmeWorkspace.id);
+    await settle();
+    write(acmeWorkspace.id, "In Acme");
+    await run.controller.enterWorkspace(designWorkspace.id);
+    await settle();
+    expect(kept()).toEqual(["In Acme"]);
+    write(designWorkspace.id, "In Design");
+    server.workspacesOf.set(ada.id, [acmeWorkspace]);
+    await run.controller.refreshWorkspaces();
+    await settle();
+    expect(kept()).toEqual(["In Acme"]);
+    expect(drafts.getSnapshot().drafts.map(({ text }) => text)).toEqual(["In Acme"]);
+
+    write(acmeWorkspace.id, "In Acme, and then the last keys");
+    await run.controller.signOut();
+    await settle();
+    expect(kept()).toEqual([]);
+    expect(drafts.getSnapshot().drafts).toEqual([]);
+    write(acmeWorkspace.id, "Too late");
+    await settle();
+    expect(kept()).toEqual([]);
   });
 
   it("switches between signed-in accounts with each one's own last workspace", async () => {

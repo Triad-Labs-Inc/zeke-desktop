@@ -6,6 +6,7 @@ import { draftRowOf, sendableDrafts } from "../src/lib/draftsModel.ts";
 import type { SetTimer } from "../src/lib/liveRoom.ts";
 import { createChannelController } from "../src/state/channelController.ts";
 import { uploadPauseMillis } from "../src/state/draftsController.ts";
+import { createThreadController } from "../src/state/threadController.ts";
 import { sidebarInputOf } from "../src/state/workspaceController.ts";
 import {
   adaInAcme,
@@ -521,6 +522,50 @@ describe("drafts and sending", () => {
     expect(phone.asked(deleting)).toHaveLength(1);
     expect(onServer(server)).toEqual([]);
     expect(await phone.cache.listEndedDrafts(ada.id, acmeWorkspace.id)).toEqual([]);
+  });
+
+  it("keeps the words once when the workspace changes while a message is put in line", async () => {
+    const server = chatServer();
+    const phone = await openPhone(server);
+    await phone.write("Hello");
+    const sent = phone.chat.send("Hello");
+    phone.hub.bind({ ...adaInAcme, workspaceId: designWorkspace.id });
+    await sent;
+    await settle();
+    const waiting = await phone.cache.listQueuedMessages(ada.id);
+    const stored = await phone.stored();
+    expect([...waiting.map(({ body }) => body), stored].filter(Boolean)).toEqual(["Hello"]);
+    phone.hub.bind(adaInAcme);
+    await settle();
+    expect([
+      ...phone.asked(sending).map(({ body }) => sentBody(body)["text"]),
+      ...listed(phone),
+    ]).toEqual(["Hello"]);
+  });
+
+  it("keeps a thread's reply apart from the channel's own draft", async () => {
+    const server = chatServer();
+    const parent = server.add(general, { text: "Plan?" });
+    const phone = await openPhone(server);
+    await phone.write("In the channel");
+    const thread = createThreadController(phone.services, general, parent.id);
+    thread.start();
+    await settle();
+    expect(thread.draftBox.getSnapshot().text).toBe("");
+    thread.draftBox.type("In the thread", []);
+    thread.draftBox.leave();
+    await settle();
+    expect(phone.text()).toBe("In the channel");
+    expect(server.liveDrafts().map(({ text, parentMessageId }) => [text, parentMessageId])).toEqual(
+      [
+        ["In the thread", parent.id],
+        ["In the channel", null],
+      ],
+    );
+    expect((await thread.reply("In the thread", false)).ok).toBe(true);
+    await settle();
+    expect(onServer(server)).toEqual(["In the channel"]);
+    expect(phone.text()).toBe("In the channel");
   });
 
   it("leaves the draft alone while a sent message is edited", async () => {

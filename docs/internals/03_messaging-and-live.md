@@ -85,6 +85,9 @@ Every message has two monotonic coordinates inside its channel:
   came after the one before: each app sends one box's requests one at a time, in order.
 - That id is not the message's `client_message_id`: two devices can send one draft with different
   words, and both messages must be kept.
+- The phone notes that a draft may be on the server before its first save leaves, not when the answer
+  comes (`left_phone` in `cacheDb.ts`), and moves a sent draft out of its box in the transaction that
+  queues the message. Without either, an app closed at the wrong moment brings a draft back.
 - Draft text stays between the person and Postgres: no search, notification, log, analytics event,
   agent or room notice may carry it, and no owner or admin may read it.
 
