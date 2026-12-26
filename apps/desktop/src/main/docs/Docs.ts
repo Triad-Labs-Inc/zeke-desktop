@@ -11,6 +11,7 @@ import type {
   DocsView,
   DocVersionDetail,
   DocVersionList,
+  ExpectedDocPlace,
   PlacedItem,
   WorkspacePublicDocLinks,
 } from "@zeke/shared";
@@ -55,6 +56,7 @@ import {
   docsFor,
   docsViewOf,
   isDocsOf,
+  isOvertaken,
   isStaleLoad,
   noticeChangesDocs,
   withCached,
@@ -337,7 +339,10 @@ const makeDocs = Effect.gen(function* () {
 
   /**
    * {@link ask}, then on success applies `apply` to the workspace's list
-   * (and the cache).
+   * (and the cache). An answer overtaken while it was out (`isOvertaken`)
+   * goes by `overtaken`: the list is read again instead, waited for, so the
+   * window never sees the change go back and come again; a read of details
+   * is not applied; a new doc, which opens at once, and a deleted one always are.
    */
   const act = <A>(
     accountId: string,
@@ -345,13 +350,27 @@ const makeDocs = Effect.gen(function* () {
     what: string,
     call: (token: string) => Effect.Effect<A, DocsCallFailure | SpacesCallFailure>,
     apply: (latest: DocsState, answer: A) => DocsState,
+    overtaken: "read-again" | "skip" | "apply" = "read-again",
   ): Effect.Effect<DocsAnswer<A>> =>
     Effect.gen(function* () {
+      lastLoad += 1;
+      const started = lastLoad;
       const answer = yield* ask(accountId, workspaceId, what, call);
-      if (answer.status === "done") {
-        yield* updateFor(accountId, workspaceId, (latest) =>
-          withActionApplied(apply(latest, answer.value)),
-        );
+      if (answer.status === "error") {
+        return answer;
+      }
+      lastLoad += 1;
+      const answered = lastLoad;
+      let late = false;
+      yield* updateFor(accountId, workspaceId, (latest) => {
+        late = overtaken !== "apply" && isOvertaken(latest, started);
+        if (late) return latest;
+        const next = apply(latest, answer.value);
+        // Reading changes nothing: an action out meanwhile is not overtaken by it.
+        return overtaken === "skip" ? withActionApplied(next) : withActionApplied(next, answered);
+      });
+      if (late && overtaken === "read-again") {
+        yield* list.refresh(accountId, workspaceId);
       }
       return answer;
     });
@@ -434,6 +453,7 @@ const makeDocs = Effect.gen(function* () {
               ...(folderId === undefined ? {} : { folderId }),
             }),
           withDoc,
+          "apply",
         ),
       ),
     createSpaceDoc: (accountId, workspaceId, spaceId, kind = "doc", folderId = null) =>
@@ -447,6 +467,7 @@ const makeDocs = Effect.gen(function* () {
             ...(folderId === null ? {} : { folderId }),
           }),
         withDoc,
+        "apply",
       ),
     renameDoc: (accountId, workspaceId, docId, title) =>
       withTitle(title, (normalized) =>
@@ -466,20 +487,20 @@ const makeDocs = Effect.gen(function* () {
         (token) => server.moveDoc(token, workspaceId, docId, folderId),
         withDoc,
       ),
-    setDocSpaceFolder: (accountId, workspaceId, docId, folderId) =>
+    setDocSpaceFolder: (accountId, workspaceId, docId, folderId, spaceId) =>
       act(
         accountId,
         workspaceId,
         "Moving a doc in its Space",
-        (token) => server.setDocSpaceFolder(token, workspaceId, docId, folderId),
+        (token) => server.setDocSpaceFolder(token, workspaceId, docId, folderId, spaceId),
         withDoc,
       ),
-    arrangeDoc: (accountId, workspaceId, docId, after) =>
+    arrangeDoc: (accountId, workspaceId, docId, after, place) =>
       act(
         accountId,
         workspaceId,
         "Arranging a doc",
-        (token) => server.arrangeDoc(token, workspaceId, docId, after),
+        (token) => server.arrangeDoc(token, workspaceId, docId, after, place),
         withDoc,
       ),
     deleteDoc: (accountId, workspaceId, docId) =>
@@ -490,6 +511,7 @@ const makeDocs = Effect.gen(function* () {
           "Deleting a doc",
           (token) => server.deleteDoc(token, workspaceId, docId),
           (latest) => withoutDoc(latest, docId),
+          "apply",
         );
         if (answer.status === "error") {
           return answer;
@@ -544,6 +566,7 @@ const makeDocs = Effect.gen(function* () {
         "Reading a doc's details",
         (token) => server.getDoc(token, workspaceId, docId, options),
         withDetails,
+        "skip",
       ),
     shareDoc: (accountId, workspaceId, docId, target, role) =>
       act(
@@ -685,6 +708,7 @@ const makeDocs = Effect.gen(function* () {
           "Opening a doc version as a new doc",
           (token) => server.copyDocVersion(token, workspaceId, docId, versionId),
           withDoc,
+          "apply",
         );
         return withFallback(answer, docNotices.versionCopyFailed);
       }),
@@ -764,19 +788,24 @@ export class Docs extends Context.Service<
       docId: string,
       folderId: string | null,
     ): Effect.Effect<DocsAnswer<Doc>>;
-    /** Puts a document of a Space in one of the Space's folders, or out of any (its editors). */
+    /**
+     * Puts a document of the Space `spaceId` in one of its folders, or out of
+     * any (its editors); refused once the doc is in another Space.
+     */
     setDocSpaceFolder(
       accountId: string,
       workspaceId: string,
       docId: string,
       folderId: string | null,
+      spaceId: string,
     ): Effect.Effect<DocsAnswer<Doc>>;
-    /** Puts the doc right after another item of the place it is in, or on top with `null`. */
+    /** Puts the doc right after another item of `place`, where the window has it, or on top. */
     arrangeDoc(
       accountId: string,
       workspaceId: string,
       docId: string,
       after: PlacedItem | null,
+      place: ExpectedDocPlace,
     ): Effect.Effect<DocsAnswer<Doc>>;
     deleteDoc(
       accountId: string,

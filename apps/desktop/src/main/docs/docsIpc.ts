@@ -98,7 +98,15 @@ const decodeMoveToSpace = Schema.decodeUnknownOption(
 /** What an item is put right after, or `null` for the top (`spaces/spacesIpc.ts` shares it). */
 export const After = Schema.NullOr(Schema.Struct({ kind: PlacedItem.fields.kind, id: Uuid }));
 const decodeArrangeDoc = Schema.decodeUnknownOption(
-  Schema.Struct({ ...Workspace, docId: Uuid, after: After }),
+  Schema.Struct({
+    ...Workspace,
+    docId: Uuid,
+    after: After,
+    place: Schema.Struct({ spaceId: Schema.NullOr(Uuid), folderId: Schema.NullOr(Uuid) }),
+  }),
+);
+const decodeSetSpaceFolder = Schema.decodeUnknownOption(
+  Schema.Struct({ ...Workspace, docId: Uuid, folderId: Schema.NullOr(Uuid), spaceId: Uuid }),
 );
 const decodeArrangeFolder = Schema.decodeUnknownOption(
   Schema.Struct({ ...Workspace, folderId: Uuid, after: After }),
@@ -327,20 +335,20 @@ export const makeDocsIpcHandlers = Effect.gen(function* () {
       ),
     [IpcChannel.setDocSpaceFolder]: (input) =>
       onValid(
-        decodeMove(input),
+        decodeSetSpaceFolder(input),
         "a doc to move in its Space",
-        ({ accountId, workspaceId, docId, folderId }) =>
+        ({ accountId, workspaceId, docId, folderId, spaceId }) =>
           docs
-            .setDocSpaceFolder(accountId, workspaceId, docId, folderId)
+            .setDocSpaceFolder(accountId, workspaceId, docId, folderId, spaceId)
             .pipe(Effect.map(encoded(encodeDoc))),
       ),
     [IpcChannel.arrangeDoc]: (input) =>
       onValid(
         decodeArrangeDoc(input),
         "a doc to arrange",
-        ({ accountId, workspaceId, docId, after }) =>
+        ({ accountId, workspaceId, docId, after, place }) =>
           docs
-            .arrangeDoc(accountId, workspaceId, docId, after)
+            .arrangeDoc(accountId, workspaceId, docId, after, place)
             .pipe(Effect.map(encoded(encodeDoc))),
       ),
     [IpcChannel.deleteDoc]: (input) =>

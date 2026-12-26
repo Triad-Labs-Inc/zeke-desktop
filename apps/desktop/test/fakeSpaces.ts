@@ -26,6 +26,8 @@ export interface FakeSpacesOptions {
   readonly spaceHomes?: Readonly<Record<string, SpaceDetailsEncoded>>;
   /** Why a Space's home cannot be read now, by the Space's id: it opens with this error. */
   readonly homeErrors?: Readonly<Record<string, string>>;
+  /** A Space's home is read only once this settles (a slow server). */
+  readonly homesWaitFor?: Promise<unknown>;
   /** What `createSpace` answers instead of making one. */
   readonly createSpaceAnswer?: Awaited<ReturnType<SpacesZekeApi["createSpace"]>>;
   /** What every Space action (update, delete, members, leave, arranging, folders) answers instead of doing it. */
@@ -276,10 +278,10 @@ export function fakeSpacesApi(options: FakeSpacesOptions) {
       record("refreshSpaces", args);
       return Promise.resolve(view);
     },
-    openSpaceHome: (...args) => {
+    openSpaceHome: async (...args) => {
       record("openSpaceHome", args);
+      if (options.homesWaitFor !== undefined) await options.homesWaitFor;
       showHome(args[2]);
-      return Promise.resolve();
     },
     createSpace: async (...args) => {
       record("createSpace", args);

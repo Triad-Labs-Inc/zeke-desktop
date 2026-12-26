@@ -165,7 +165,7 @@ export const homeOf = (view: SpacesView, spaceId: string) =>
  * The next `GET path` answers what the server had when it came, but only
  * once `release` is called; later requests answer at once.
  */
-export const answerLate = (setup: Setup, path: string) => {
+export const answerLate = (setup: Setup, path: string, method = "GET") => {
   const late = Promise.withResolvers<void>();
   const answering = setup.world.server.answer;
   let holding = true;
@@ -173,7 +173,7 @@ export const answerLate = (setup: Setup, path: string) => {
   setup.world.server.answer = async (input, init) => {
     const reading =
       holding &&
-      (init?.method ?? "GET") === "GET" &&
+      (init?.method ?? "GET") === method &&
       new URL(String(input instanceof Request ? input.url : input)).pathname === path;
     if (reading) {
       holding = false;

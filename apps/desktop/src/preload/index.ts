@@ -664,10 +664,16 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.renameDoc, { accountId, workspaceId, docId, title }),
   moveDoc: (accountId, workspaceId, docId, folderId) =>
     ipcRenderer.invoke(IpcChannel.moveDoc, { accountId, workspaceId, docId, folderId }),
-  setDocSpaceFolder: (accountId, workspaceId, docId, folderId) =>
-    ipcRenderer.invoke(IpcChannel.setDocSpaceFolder, { accountId, workspaceId, docId, folderId }),
-  arrangeDoc: (accountId, workspaceId, docId, after) =>
-    ipcRenderer.invoke(IpcChannel.arrangeDoc, { accountId, workspaceId, docId, after }),
+  setDocSpaceFolder: (accountId, workspaceId, docId, folderId, spaceId) =>
+    ipcRenderer.invoke(IpcChannel.setDocSpaceFolder, {
+      accountId,
+      workspaceId,
+      docId,
+      folderId,
+      spaceId,
+    }),
+  arrangeDoc: (accountId, workspaceId, docId, after, place) =>
+    ipcRenderer.invoke(IpcChannel.arrangeDoc, { accountId, workspaceId, docId, after, place }),
   deleteDoc: (accountId, workspaceId, docId) =>
     ipcRenderer.invoke(IpcChannel.deleteDoc, { accountId, workspaceId, docId }),
   createSpaceDoc: (accountId, workspaceId, spaceId, kind, folderId = null) =>

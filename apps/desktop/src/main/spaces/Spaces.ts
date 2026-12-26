@@ -36,6 +36,7 @@ import {
   hereNowWithoutSpace,
   homeOf,
   noneHereNow,
+  isOvertaken,
   isSpacesOf,
   isStaleLoad,
   noticeChangesSpaces,
@@ -56,6 +57,7 @@ import {
   withSpaceChanged,
   withSpaceFolder,
   withSpaceFolders,
+  withSpacesArranged,
   withSpacesLoaded,
   withSpacesLoadFailed,
   withSpacesLoadStarted,
@@ -477,7 +479,9 @@ const makeSpaces = Effect.gen(function* () {
    * numbers: `started`, taken before the call was sent, and `answered`,
    * taken once it answered. An `update` that answers `undefined` dropped
    * the answer as older than a read since: nothing is kept, and the
-   * Spaces are read again.
+   * Spaces are read again. With `ifLatest`, so does one overtaken while it
+   * was out (`isOvertaken`), and the read is waited for, so the window
+   * never sees the change go back and come again.
    */
   const change = <A, B>(
     accountId: string,
@@ -492,6 +496,7 @@ const makeSpaces = Effect.gen(function* () {
       readonly update: (latest: SpacesState) => SpacesState | undefined;
       readonly keep: Effect.Effect<void>;
       readonly value: B;
+      readonly ifLatest?: boolean;
     },
   ): Effect.Effect<DocsAnswer<B>> =>
     Effect.gen(function* () {
@@ -518,15 +523,26 @@ const makeSpaces = Effect.gen(function* () {
         }
         return refused(spacesNoticeOf(answer.failure));
       }
-      const applied = apply(answer.success, { started, answered: yield* nextLoad });
-      // The state the answer left, "dropped", or `undefined` once another workspace is held.
-      const kept = yield* list.modify<SpacesState | "dropped" | undefined>((latest) => {
-        if (!isSpacesOf(latest, accountId, workspaceId)) {
-          return [undefined, latest];
-        }
-        const next = applied.update(latest);
-        return next === undefined ? ["dropped", latest] : [next, next];
-      });
+      const answered = yield* nextLoad;
+      const applied = apply(answer.success, { started, answered });
+      // The state the answer left, why it was dropped, or `undefined` once another workspace is held.
+      const kept = yield* list.modify<SpacesState | "dropped" | "overtaken" | undefined>(
+        (latest) => {
+          if (!isSpacesOf(latest, accountId, workspaceId)) {
+            return [undefined, latest];
+          }
+          if (applied.ifLatest === true && isOvertaken(latest, started)) {
+            return ["overtaken", latest];
+          }
+          const changed = applied.update(latest);
+          const next = changed === undefined ? undefined : { ...changed, actedAt: answered };
+          return next === undefined ? ["dropped", latest] : [next, next];
+        },
+      );
+      if (kept === "overtaken") {
+        yield* list.refresh(accountId, workspaceId);
+        return { status: "done", value: applied.value } as const;
+      }
       if (kept === "dropped") {
         yield* list.reloadSoon(accountId, workspaceId);
         return { status: "done", value: applied.value } as const;
@@ -609,6 +625,7 @@ const makeSpaces = Effect.gen(function* () {
       update: (latest) => withSpaceFolder(latest, spaceId, folder),
       keep: Effect.void,
       value: folder,
+      ifLatest: true,
     }));
 
   const updateSpace = (
@@ -663,10 +680,11 @@ const makeSpaces = Effect.gen(function* () {
         spaceId,
         "Arranging the Spaces",
         (token) => server.arrangeSpace(token, workspaceId, spaceId, after),
-        ({ spaces: listed }, { answered }) => ({
-          update: (latest) => withActionApplied(withSpacesLoaded(latest, answered, listed)),
+        ({ spaces: listed }) => ({
+          update: (latest) => withSpacesArranged(latest, listed),
           keep: Effect.void,
           value: null,
+          ifLatest: true,
         }),
       ),
     createSpaceFolder: (accountId, workspaceId, spaceId, name) =>

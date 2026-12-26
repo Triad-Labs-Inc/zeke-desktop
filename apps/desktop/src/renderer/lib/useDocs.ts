@@ -131,8 +131,8 @@ export interface DocsController {
     after?: PlacedRef | null,
     options?: { readonly atOnce?: boolean },
   ) => Promise<ActionError>;
-  /** Shows `sentence` as the sidebar's `notice`, until the next action. */
-  readonly showNotice: (sentence: string) => void;
+  /** Shows `sentence` as the sidebar's `notice` until the next action, or clears it. */
+  readonly showNotice: (sentence: string | null) => void;
   readonly deleteDoc: (docId: string, options?: DocsActionOptions) => Promise<ActionError>;
   readonly createFolder: (name: string, options?: DocsActionOptions) => Promise<ActionError>;
   readonly renameFolder: (

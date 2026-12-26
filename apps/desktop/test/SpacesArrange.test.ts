@@ -1,17 +1,19 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
   docFolderPositionPath,
+  docPath,
   docPositionPath,
   docSpaceFolderPath,
   docSpacePlacePath,
   spaceFolderPath,
   spaceFolderPositionPath,
   spaceFoldersPath,
+  spacePath,
   spacePositionPath,
   workspaceDocsPath,
   workspaceSpacesPath,
 } from "@zeke/shared";
-import { Duration, Effect } from "effect";
+import { Duration, Effect, Fiber } from "effect";
 import { TestClock } from "effect/testing";
 import { afterEach } from "vitest";
 import { IpcChannel } from "../src/ipc.ts";
@@ -24,6 +26,7 @@ import { makeSpacesIpcHandlers } from "../src/main/spaces/spacesIpc.ts";
 import { ada, grace, settle } from "./accountsFakes.ts";
 import { removeCacheFolders } from "./cacheFakes.ts";
 import {
+  answerLate,
   adaWorld,
   homeOf,
   names,
@@ -61,6 +64,9 @@ const loadedDocs = waitForDocs(
   (view) => view.workspace?.status === "loaded" && !view.workspace.fromCache,
 );
 
+/** The top of the person's own docs. */
+const ownTop = { spaceId: null, folderId: null };
+
 /** Lets a reload that waits a moment run. */
 const afterReload = Effect.gen(function* () {
   yield* TestClock.adjust(Duration.max(docsReloadDelay, spacesReloadDelay));
@@ -83,11 +89,11 @@ describe("Arranging docs and folders", () => {
           assert.strictEqual(folder.status, "done");
           if (folder.status !== "done") return;
           const after = { kind: "doc", id: first.id } as const;
-          const arranged = yield* docs.arrangeDoc(ada.id, setup.engine, second.id, after);
+          const arranged = yield* docs.arrangeDoc(ada.id, setup.engine, second.id, after, ownTop);
           assert.strictEqual(arranged.status, "done");
           yield* docs.arrangeFolder(ada.id, setup.engine, folder.value.id, null);
           assert.deepStrictEqual(sent(setup, "PUT", docPositionPath(setup.engine, second.id)), [
-            { after },
+            { after, place: ownTop },
           ]);
           assert.deepStrictEqual(
             sent(setup, "PUT", docFolderPositionPath(setup.engine, folder.value.id)),
@@ -120,7 +126,13 @@ describe("Arranging docs and folders", () => {
           first.deleted = true;
           const before = reads(setup, workspaceDocsPath(setup.engine));
           assert.deepStrictEqual(
-            yield* docs.arrangeDoc(ada.id, setup.engine, second.id, { kind: "doc", id: first.id }),
+            yield* docs.arrangeDoc(
+              ada.id,
+              setup.engine,
+              second.id,
+              { kind: "doc", id: first.id },
+              ownTop,
+            ),
             { status: "error", message: docNotices.placeChanged },
           );
           yield* afterReload;
@@ -144,10 +156,13 @@ describe("Arranging docs and folders", () => {
           const docs = yield* Docs;
           yield* loadedDocs;
           setup.world.server.mode = "down";
-          assert.deepStrictEqual(yield* docs.arrangeDoc(ada.id, setup.engine, doc.id, null), {
-            status: "error",
-            message: docNotices.unreachable,
-          });
+          assert.deepStrictEqual(
+            yield* docs.arrangeDoc(ada.id, setup.engine, doc.id, null, ownTop),
+            {
+              status: "error",
+              message: docNotices.unreachable,
+            },
+          );
           assert.strictEqual((yield* docs.view).workspace?.docs[0]?.position, "a0");
         }),
       );
@@ -274,14 +289,14 @@ describe("A Space's folders and the list of Spaces", () => {
             (view) => view.workspace?.docs.find((each) => each.id === doc.id)?.spaceFolderId,
           );
           assert.strictEqual(yield* placeNow, folderId);
-          yield* docs.setDocSpaceFolder(ada.id, setup.engine, doc.id, null);
+          yield* docs.setDocSpaceFolder(ada.id, setup.engine, doc.id, null, spaceId);
           assert.deepStrictEqual(sent(setup, "PUT", docSpaceFolderPath(setup.engine, doc.id)), [
-            { folderId: null },
+            { folderId: null, spaceId },
           ]);
           assert.isNull(yield* placeNow);
           setup.docRoutes.goneFolderId = folderId;
           assert.deepStrictEqual(
-            yield* docs.setDocSpaceFolder(ada.id, setup.engine, doc.id, folderId),
+            yield* docs.setDocSpaceFolder(ada.id, setup.engine, doc.id, folderId, spaceId),
             { status: "error", message: docNotices.folderGone },
           );
         }),
@@ -308,6 +323,199 @@ describe("A Space's folders and the list of Spaces", () => {
   );
 });
 
+describe("An answer that comes late", () => {
+  it.effect("never brings back a Space or a folder that went while the Spaces were arranged", () =>
+    Effect.gen(function* () {
+      const setup = orderedWorld();
+      setup.research.position = "a0";
+      const gone = { id: "72000000-0000-4000-8000-0000000000aa", name: "Old", position: null };
+      setup.research.folders.push(gone);
+      const board = setup.spaceRoutes.addSpace(setup.engine, grace, "Board", [[ada, "view"]]);
+      const left = setup.spaceRoutes.addSpace(setup.engine, grace, "Left", [[ada, "view"]]);
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          const spaces = yield* Spaces;
+          const cache = yield* Cache;
+          const late = answerLate(setup, spacePositionPath(setup.engine, board.id), "PUT");
+          const arranging = yield* Effect.forkChild(
+            spaces.arrangeSpace(ada.id, setup.engine, board.id, setup.research.id),
+          );
+          yield* waitForSpaces(() => late.asked());
+          left.members.delete(ada.id);
+          setup.research.folders.length = 0;
+          yield* spaces.refresh(ada.id, setup.engine);
+          late.release();
+          assert.deepStrictEqual(yield* Fiber.join(arranging), { status: "done", value: null });
+          const listed = (yield* spaces.view).workspace?.spaces;
+          assert.sameMembers(listed?.map((space) => space.name) ?? [], ["Board", "Research"]);
+          assert.isTrue(listed?.every((space) => space.folders?.length === 0));
+          assert.strictEqual(listed?.find((space) => space.id === board.id)?.position, "a0V");
+          const cached = yield* cache.spaceList(ada.id, setup.engine);
+          assert.sameMembers(cached?.spaces.map((space) => space.name) ?? [], [
+            "Board",
+            "Research",
+          ]);
+        }),
+      );
+    }),
+  );
+
+  it.effect("takes only the order from the list it holds, with nothing newer read", () =>
+    Effect.gen(function* () {
+      const setup = orderedWorld();
+      setup.research.position = "a0";
+      const board = setup.spaceRoutes.addSpace(setup.engine, grace, "Board", [[ada, "view"]]);
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          const spaces = yield* Spaces;
+          // Heard of by the answer alone: the notice of it reads the list.
+          setup.spaceRoutes.addSpace(setup.engine, grace, "New", [[ada, "view"]]);
+          yield* spaces.arrangeSpace(ada.id, setup.engine, board.id, setup.research.id);
+          const view = yield* spaces.view;
+          assert.sameMembers(names(view), ["Board", "Research"]);
+          assert.strictEqual(
+            view.workspace?.spaces.find((space) => space.id === board.id)?.position,
+            "a0V",
+          );
+        }),
+      );
+    }),
+  );
+
+  it.effect("never brings back a folder deleted while it was renamed, here or elsewhere", () =>
+    Effect.gen(function* () {
+      const setup = orderedWorld();
+      const spaceId = setup.research.id;
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          const spaces = yield* Spaces;
+          const foldersNow = Effect.map(spaces.view, (view) => view.workspace?.spaces[0]?.folders);
+          yield* spaces.openHome(ada.id, setup.engine, spaceId);
+          for (const by of ["here", "elsewhere"]) {
+            const made = yield* spaces.createSpaceFolder(ada.id, setup.engine, spaceId, by);
+            if (made.status !== "done") {
+              assert.fail("No folder was made");
+            }
+            const path = spaceFolderPath(setup.engine, spaceId, made.value.id);
+            const late = answerLate(setup, path, "PATCH");
+            const renaming = yield* Effect.forkChild(
+              spaces.renameSpaceFolder(ada.id, setup.engine, spaceId, made.value.id, "Late"),
+            );
+            yield* waitForSpaces(() => late.asked());
+            if (by === "here") {
+              yield* spaces.deleteSpaceFolder(ada.id, setup.engine, spaceId, made.value.id);
+            } else {
+              setup.research.folders.length = 0;
+              yield* spaces.refresh(ada.id, setup.engine);
+            }
+            late.release();
+            yield* Fiber.join(renaming);
+            assert.deepStrictEqual(yield* foldersNow, [], by);
+            const inHome = homeOf(yield* spaces.view, spaceId)?.details?.folders;
+            assert.deepStrictEqual(inHome, [], by);
+          }
+        }),
+      );
+    }),
+  );
+
+  it.effect("keeps a folder made while the Space's page was read, or the Space renamed", () =>
+    Effect.gen(function* () {
+      const setup = orderedWorld();
+      const spaceId = setup.research.id;
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          const spaces = yield* Spaces;
+          const foldersNow = Effect.map(spaces.view, (view) =>
+            view.workspace?.spaces[0]?.folders?.map((folder) => folder.name),
+          );
+          const path = spacePath(setup.engine, spaceId);
+          const lateRead = answerLate(setup, path);
+          const opening = yield* Effect.forkChild(spaces.openHome(ada.id, setup.engine, spaceId));
+          yield* waitForSpaces(() => lateRead.asked());
+          yield* spaces.createSpaceFolder(ada.id, setup.engine, spaceId, "One");
+          lateRead.release();
+          yield* Fiber.join(opening);
+          assert.deepStrictEqual(yield* foldersNow, ["One"]);
+
+          const lateRename = answerLate(setup, path, "PATCH");
+          const renaming = yield* Effect.forkChild(
+            spaces.updateSpace(ada.id, setup.engine, spaceId, { name: "Renamed" }),
+          );
+          yield* waitForSpaces(() => lateRename.asked());
+          yield* spaces.createSpaceFolder(ada.id, setup.engine, spaceId, "Two");
+          lateRename.release();
+          yield* Fiber.join(renaming);
+          assert.deepStrictEqual(yield* foldersNow, ["One", "Two"]);
+          const home = homeOf(yield* spaces.view, spaceId);
+          assert.strictEqual(home?.details?.name, "Renamed");
+          assert.strictEqual(home?.details?.folders?.length, 2);
+        }),
+      );
+    }),
+  );
+
+  it.effect("never brings back a doc deleted while it was arranged", () =>
+    Effect.gen(function* () {
+      const setup = orderedWorld();
+      const kept = setup.docRoutes.addDoc(setup.engine, ada, "Kept");
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          const docs = yield* Docs;
+          const cache = yield* Cache;
+          yield* loadedDocs;
+          for (const by of ["here", "elsewhere"]) {
+            const doc = setup.docRoutes.addDoc(setup.engine, ada, by);
+            yield* docs.refresh(ada.id, setup.engine);
+            const late = answerLate(setup, docPositionPath(setup.engine, doc.id), "PUT");
+            const arranging = yield* Effect.forkChild(
+              docs.arrangeDoc(ada.id, setup.engine, doc.id, null, ownTop),
+            );
+            yield* waitForDocs(() => late.asked());
+            if (by === "here") {
+              yield* docs.deleteDoc(ada.id, setup.engine, doc.id);
+            } else {
+              doc.deleted = true;
+              yield* docs.refresh(ada.id, setup.engine);
+            }
+            late.release();
+            yield* Fiber.join(arranging);
+            const listed = (yield* docs.view).workspace?.docs.map((each) => each.id);
+            assert.deepStrictEqual(listed, [kept.id], by);
+            const cached = yield* cache.docList(ada.id, setup.engine);
+            assert.deepStrictEqual(
+              cached?.docs.map((each) => each.id),
+              [kept.id],
+              by,
+            );
+          }
+        }),
+      );
+    }),
+  );
+
+  it.effect("never puts back a doc's old spot from details read before it was arranged", () =>
+    Effect.gen(function* () {
+      const setup = orderedWorld();
+      const doc = setup.docRoutes.addDoc(setup.engine, ada, "Plan");
+      doc.position = "a0";
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          const docs = yield* Docs;
+          yield* loadedDocs;
+          const late = answerLate(setup, docPath(setup.engine, doc.id));
+          const reading = yield* Effect.forkChild(docs.getDocDetails(ada.id, setup.engine, doc.id));
+          yield* waitForDocs(() => late.asked());
+          yield* docs.arrangeDoc(ada.id, setup.engine, doc.id, null, ownTop);
+          late.release();
+          assert.strictEqual((yield* Fiber.join(reading)).status, "done");
+          assert.strictEqual((yield* docs.view).workspace?.docs[0]?.position, "Zz");
+        }),
+      );
+    }),
+  );
+});
+
 describe("The window's arranging calls", () => {
   it.effect("are checked before anything is asked", () =>
     Effect.gen(function* () {
@@ -323,19 +531,22 @@ describe("The window's arranging calls", () => {
           const notValid = { status: "error", message: notValidSentence } as const;
           const before = setup.world.server.requests.length;
           const bad = [
-            docHandlers[IpcChannel.arrangeDoc]({ ...place, docId: doc.id }),
+            docHandlers[IpcChannel.arrangeDoc]({ ...place, docId: doc.id, place: ownTop }),
+            docHandlers[IpcChannel.arrangeDoc]({ ...place, docId: doc.id, after: null }),
             docHandlers[IpcChannel.arrangeDoc]({
               ...place,
               docId: doc.id,
               after: { kind: "space", id: spaceId },
+              place: ownTop,
             }),
             docHandlers[IpcChannel.arrangeDoc]({
               ...place,
               docId: doc.id,
               after: { kind: "doc", id: "../x" },
+              place: ownTop,
             }),
             docHandlers[IpcChannel.arrangeDocFolder]({ ...place, folderId: "x", after: null }),
-            docHandlers[IpcChannel.setDocSpaceFolder]({ ...place, docId: doc.id, folderId: "x" }),
+            docHandlers[IpcChannel.setDocSpaceFolder]({ ...place, docId: doc.id, folderId: null }),
             handlers[IpcChannel.arrangeSpace]({ ...place, spaceId, after: "x" }),
             handlers[IpcChannel.createSpaceFolder]({ ...place, spaceId, name: 3 }),
             handlers[IpcChannel.renameSpaceFolder]({
@@ -358,6 +569,7 @@ describe("The window's arranging calls", () => {
             ...place,
             docId: doc.id,
             after: null,
+            place: ownTop,
           });
           assert.strictEqual(arranged.status === "done" && arranged.value.position, "Zz");
         }),

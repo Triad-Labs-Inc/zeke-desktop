@@ -50,6 +50,8 @@ export interface ArrangingState {
   readonly over: OverStore;
   /** What was moved last, for a list that folds its end behind "N more" to show it. */
   readonly lastMoved: { readonly item: Dragged; readonly to: DocPlace | null } | null;
+  /** The doc whose move waits to hear who can open it, or `null`. */
+  readonly checking: string | null;
   readonly start: (event: DragEvent<HTMLElement>, dragged: Dragged) => void;
   readonly hover: (event: DragEvent<HTMLElement>, over: Omit<Over, "takes">) => void;
   readonly step: (dragged: Dragged, step: -1 | 1) => void;

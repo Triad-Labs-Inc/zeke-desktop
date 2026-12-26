@@ -128,10 +128,19 @@ const listed = (name: string) =>
     (item) => item.querySelector("button span.truncate")?.textContent ?? item.textContent,
   );
 const status = () => screen.getByTestId("arranging-status").textContent;
+/** The calls named, each with what it is about: an arranged doc's place is left out ({@link placeSent}). */
 const callsOf = (zeke: Awaited<ReturnType<typeof open>>["zeke"], ...names: Array<string>) =>
   [...zeke.docCalls, ...zeke.spaceCalls]
     .filter((call) => names.includes(call.name))
-    .map((call) => [call.name, ...call.args.slice(2)]);
+    .map((call) => [
+      call.name,
+      ...(call.name === "arrangeDoc" || call.name === "setDocSpaceFolder"
+        ? call.args.slice(2, 4)
+        : call.args.slice(2)),
+    ]);
+/** Where each arranged doc was said to be; the fake server refuses any other place. */
+const placeSent = (zeke: Awaited<ReturnType<typeof open>>["zeke"]) =>
+  zeke.docCalls.filter((call) => call.name === "arrangeDoc").map((call) => call.args[4]);
 
 const transfer = () => ({
   setData: vi.fn<DataTransfer["setData"]>(),
@@ -187,6 +196,7 @@ describe("dragging in the sidebar", () => {
     expect(callsOf(zeke, "arrangeDoc")).toEqual([
       ["arrangeDoc", "d-list", { kind: "doc", id: "d-notes" }],
     ]);
+    expect(placeSent(zeke)).toEqual([{ spaceId: null, folderId: null }]);
   });
 
   it("lights a folder up, and moves a doc into it without asking", async () => {
@@ -238,6 +248,7 @@ describe("dragging in the sidebar", () => {
       ["moveDocToSpace", "d-notes", team],
       ["arrangeDoc", "d-notes", { kind: "doc", id: "d-review" }],
     ]);
+    expect(placeSent(zeke)).toEqual([{ spaceId: team, folderId: null }]);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(listed("Q1 planning")).toEqual(["Review", "My notes", "Meetings", "Revenue model"]);
   });
@@ -333,6 +344,58 @@ describe("dragging in the sidebar", () => {
     });
   });
 
+  it("moves nothing else while it asks who can open a doc, and says so, then asks", async () => {
+    const server = Promise.withResolvers<void>();
+    const { user, zeke } = await open({
+      homesWaitFor: server.promise,
+      spaceHomes: {
+        [team]: teamDetails,
+        [side]: fakeSpaceDetails(side, "Side project", { memberCount: 2, members }),
+      },
+    });
+    pickUp(row("Talk"));
+    dropOn(row(/^Side project/));
+    const wait = "Checking who can open Talk. Try again in a moment.";
+    expect(status()).toBe("Checking who can open Talk.");
+    expect(row("Talk").className).toContain("opacity-40");
+    // A second drop, which would ask a question of its own.
+    expect(row("My notes").closest("li")?.getAttribute("draggable")).toBeNull();
+    row("My notes").focus();
+    await user.keyboard("{Alt>}{ArrowDown}{/Alt}");
+    expect(screen.getByRole("alert").textContent).toBe(wait);
+    expect(callsOf(zeke, "arrangeDoc")).toEqual([]);
+    await act(async () => server.resolve());
+    expect(
+      await screen.findByRole("dialog", { name: "Move “Talk” to Side project?" }),
+    ).toBeTruthy();
+    expect(screen.queryByText(wait)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(row("My notes").closest("li")?.getAttribute("draggable")).toBe("true");
+  });
+
+  it("forgets who it was asking about once another workspace was on screen", async () => {
+    const server = Promise.withResolvers<void>();
+    const { zeke } = await open({ homesWaitFor: server.promise });
+    pickUp(row("Talk"));
+    dropOn(row(/^Side project/));
+    const engine = workspacesAs();
+    const accounts = engine.accounts.map((account) => ({
+      ...account,
+      workspaces: [
+        ...account.workspaces,
+        { id: "w-other", name: "Other", role: "member" as const },
+      ],
+    }));
+    const selected = { accountId: adaAccount.id, workspaceId: "w-other" };
+    act(() => zeke.pushWorkspaces({ ...engine, accounts, selected }));
+    act(() => zeke.pushWorkspaces({ ...engine, accounts }));
+    await act(async () => server.resolve());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(callsOf(zeke, "moveDocToSpace")).toEqual([]);
+    expect(listed("Personal")).toContain("Talk");
+  });
+
   it("keeps the question as it was agreed until the doc is in its spot", async () => {
     const server = Promise.withResolvers<void>();
     const { user, zeke } = await open({ arrangeWaitsFor: server.promise });
@@ -343,8 +406,9 @@ describe("dragging in the sidebar", () => {
     expect(await within(dialog).findByText(/Right now only you can open it\./)).toBeTruthy();
     const words = dialog.textContent;
     await user.click(within(dialog).getByRole("button", { name: "Move to Q1 planning" }));
-    // Moved already, and waiting for its spot.
+    // Moved already, and waiting for its spot: it cannot be called back.
     expect(callsOf(zeke, "arrangeDoc")).toHaveLength(1);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(screen.getByRole("dialog").textContent).toBe(words);
     await act(async () => server.resolve());
     await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -362,6 +426,7 @@ describe("dragging in the sidebar", () => {
     const words = dialog.textContent;
     await user.click(within(dialog).getByRole("button", { name: "Move to Personal" }));
     expect(callsOf(zeke, "arrangeDoc")).toHaveLength(1);
+    await user.keyboard("{Escape}");
     expect(screen.getByRole("alertdialog").textContent).toBe(words);
     await act(async () => server.resolve());
     await vi.waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
@@ -586,6 +651,38 @@ describe("by key and from the menus", () => {
     row(/^Side project/).focus();
     await user.keyboard("{Alt>}{ArrowDown}{/Alt}");
     expect(callsOf(zeke, "arrangeSpace")).toEqual([["arrangeSpace", side, team]]);
+  });
+
+  it("takes back what was moved over a move that was refused, and says so", async () => {
+    const server = Promise.withResolvers<void>();
+    const message = "The list changed in the meantime. Try again.";
+    let asked = 0;
+    const { user, zeke } = await open({
+      docs: engineDocs([...personalDocs, ...docsNow.filter((doc) => doc.spaceId === team)]),
+      arrangeWaitsFor: server.promise,
+      arrangeAnswer: () => {
+        asked += 1;
+        return asked === 1 ? { status: "error", message } : undefined;
+      },
+    });
+    await user.click(row("Show the documents of Q1 planning"));
+    row("My notes").focus();
+    await user.keyboard("{Alt>}{ArrowDown}{/Alt}");
+    row("Checklist").focus();
+    await user.keyboard("{Alt>}{ArrowUp}{/Alt}");
+    expect(listed("Personal")).toEqual(["Talk", "Checklist", "My notes"]);
+    // In another home: made whatever happens to those.
+    row("Revenue model").focus();
+    await user.keyboard("{Alt>}{ArrowUp}{/Alt}");
+    await act(async () => server.resolve());
+    expect(listed("Personal")).toEqual(["My notes", "Talk", "Checklist"]);
+    expect(listed("Q1 planning")).toEqual(["Review", "Revenue model", "Meetings"]);
+    // The second would have been a spot it is in already, and "done".
+    expect(callsOf(zeke, "arrangeDoc").map(([, docId]) => docId)).toEqual(["d-notes", "d-model"]);
+    expect(screen.getByRole("alert").textContent).toBe(
+      `${message} What you moved after it went back too.`,
+    );
+    expect(status()).toBe("Checklist did not move.");
   });
 
   it("moves up, down and into folders from a doc's menu", async () => {

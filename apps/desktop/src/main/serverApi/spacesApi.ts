@@ -9,6 +9,7 @@ import {
   docPositionPath,
   docSpaceFolderPath,
   docSpacePlacePath,
+  type ExpectedDocPlace,
   MoveDocToSpaceRequest,
   type PlacedItem,
   PublishToSpaceRequest,
@@ -176,21 +177,27 @@ export interface SpacesApi {
     spaceId: string,
   ): Effect.Effect<SpaceLeft, SpacesCallFailure>;
   /**
-   * Puts the doc right after another item of the place it is in, or on top
-   * with `null`; `DocPlaceChanged` when that item is not there any more.
+   * Puts the doc right after another item of `place`, where the caller has
+   * it, or on top with `null`; `DocPlaceChanged` when either is not there
+   * any more.
    */
   arrangeDoc(
     token: string,
     workspaceId: string,
     docId: string,
     after: PlacedItem | null,
+    place: ExpectedDocPlace,
   ): Effect.Effect<Doc, DocsCallFailure | SpacesCallFailure>;
-  /** Puts a doc of a Space in one of the Space's folders, or out of any with `null` (its editors). */
+  /**
+   * Puts a doc of the Space `spaceId` in one of its folders, or out of any
+   * with `null` (its editors); `DocPlaceChanged` for one in another Space.
+   */
   setDocSpaceFolder(
     token: string,
     workspaceId: string,
     docId: string,
     folderId: string | null,
+    spaceId: string,
   ): Effect.Effect<Doc, DocsCallFailure | SpacesCallFailure>;
   /** Puts the Space right after another in the person's own list, or on top; answers that list. */
   arrangeSpace(
@@ -413,9 +420,9 @@ export const makeSpacesApi = ({ send, sendReadingRefusals }: ServerApiTransport)
       );
     }),
 
-  arrangeDoc: (token, workspaceId, docId, after) =>
+  arrangeDoc: (token, workspaceId, docId, after, place) =>
     Effect.gen(function* () {
-      const body = yield* encodeBody(encodeArrange({ after }));
+      const body = yield* encodeBody(encodeArrange({ after, place }));
       return yield* sendReadingRefusals(
         docPositionPath(workspaceId, docId),
         jsonRequest("PUT", body, bearer(token)),
@@ -424,9 +431,9 @@ export const makeSpacesApi = ({ send, sendReadingRefusals }: ServerApiTransport)
       );
     }),
 
-  setDocSpaceFolder: (token, workspaceId, docId, folderId) =>
+  setDocSpaceFolder: (token, workspaceId, docId, folderId, spaceId) =>
     Effect.gen(function* () {
-      const body = yield* encodeBody(encodeSetSpaceFolder({ folderId }));
+      const body = yield* encodeBody(encodeSetSpaceFolder({ folderId, spaceId }));
       return yield* sendReadingRefusals(
         docSpaceFolderPath(workspaceId, docId),
         jsonRequest("PUT", body, bearer(token)),

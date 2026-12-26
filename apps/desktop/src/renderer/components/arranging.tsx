@@ -39,6 +39,7 @@ import {
   spotBelow,
   stepSpot,
 } from "../lib/dropRules.ts";
+import { arrangeSentences } from "../lib/useArranging.ts";
 import { onlyYouAcross } from "../lib/onlyYouAcross.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import { liveOf } from "../lib/useLive.ts";
@@ -105,6 +106,16 @@ const askAbout = (docId: string, to: DocPlace, after: PlacedRef | null): DocPlac
         dropped: { folderId: to.folderId, after },
       };
 
+interface Checking {
+  readonly number: number;
+  readonly docId: string;
+  readonly name: string;
+}
+
+/** What a screen reader hears of a move that was said to be made and was refused. */
+const notMoved = (name: string, error: string) =>
+  error === arrangeSentences.movedNotPlaced ? "" : `${name} did not move.`;
+
 /** An empty picture, so the system draws nothing by the pointer beside the label. */
 const emptyPicture =
   "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
@@ -130,6 +141,10 @@ export function ArrangingProvider({
     image.src = emptyPicture;
     return image;
   });
+  // The doc whose move waits to hear who can open it: until then nothing else is moved, so
+  // its question never opens over another drop, and is never lost to one.
+  const [checking, setChecking] = useState<Checking | null>(null);
+  const checks = useRef(0);
   const key = entry === undefined ? null : entryKey(entry);
   const [shownKey, setShownKey] = useState(key);
   // Another workspace: an open question or a drag was about the last one.
@@ -138,6 +153,7 @@ export function ArrangingProvider({
     setDragged(null);
     setLastMoved(null);
     setAsking(null);
+    setChecking(null);
     setAnnouncement("");
   }
   const label = useRef<HTMLDivElement>(null);
@@ -145,7 +161,9 @@ export function ArrangingProvider({
   const { lists } = docs;
   const context: DropContext = {
     lists,
-    blocked: blockedReason(docs, live, entry),
+    blocked:
+      blockedReason(docs, live, entry) ??
+      (checking === null ? null : `Checking who can open ${checking.name}. Try again in a moment.`),
   };
 
   // Moving a row's element drops the focus inside it: the draw after a move
@@ -177,17 +195,32 @@ export function ArrangingProvider({
     }
     setLastMoved({ item, to });
     setAnnouncement(movedSentence(lists, item, spot));
-    void docs.arrange(item, spot);
+    const name = draggedName(lists, item) ?? "It";
+    void docs.arrange(item, spot).then((error) => {
+      // Said to have moved, and it went back.
+      if (error !== null && latest.current.key === key) {
+        setAnnouncement(notMoved(name, error));
+      }
+    });
   };
 
   /** Moves a doc into another home if the server agrees only the person can open it, else asks. */
   const checkThenMove = async (docId: string, to: DocPlace, after: PlacedRef | null) => {
     const from = placeOfItem(lists, { kind: "doc", id: docId });
     if (entry === undefined || from === null) return;
+    const name = draggedName(lists, { kind: "doc", id: docId }) ?? "the doc";
+    checks.current += 1;
+    const number = checks.current;
+    setChecking({ number, docId, name });
+    setAnnouncement(`Checking who can open ${name}.`);
     const answer = await onlyYouAcross(entry, docId, from, to);
-    const { docs: docsNow, key: keyNow, moved: tell } = latest.current;
-    // Another workspace is on screen: nothing moves behind the person's back.
-    if (keyNow !== key) return;
+    const { docs: docsNow, checking: checkingNow, moved: tell } = latest.current;
+    // Another workspace came on screen, whatever is there now: nothing moves behind the person's back.
+    if (checkingNow?.number !== number) return;
+    setChecking(null);
+    // A key pressed meanwhile may have said to wait.
+    docsNow.showNotice(null);
+    setAnnouncement("");
     if (answer.kind === "failed") {
       docsNow.showNotice(answer.error);
       return;
@@ -198,18 +231,22 @@ export function ArrangingProvider({
     }
     tell(docId, to);
     const error = await docsNow.moveDocHome(docId, to, after, { atOnce: true });
-    if (error !== null) latest.current.docs.showNotice(error);
+    if (error === null || latest.current.key !== key) return;
+    latest.current.docs.showNotice(error);
+    setAnnouncement(notMoved(name, error));
   };
 
   /** A doc is in its new home: said, and shown past "N more". */
   const moved = (docId: string, to: DocPlace) => {
+    // Its dialog may outlive the workspace it was opened in.
+    if (latest.current.key !== key) return;
     const item = { kind: "doc", id: docId } as const;
     setLastMoved({ item, to });
     setAnnouncement(`Moved ${draggedName(lists, item) ?? "It"} to ${placeName(lists, to)}.`);
   };
-  const latest = useRef({ docs, key, moved });
+  const latest = useRef({ docs, key, checking, moved });
   useLayoutEffect(() => {
-    latest.current = { docs, key, moved };
+    latest.current = { docs, key, checking, moved };
   });
 
   const step = (item: Dragged, by: -1 | 1) => {
@@ -297,6 +334,7 @@ export function ArrangingProvider({
     dragged,
     over,
     lastMoved,
+    checking: checking?.docId ?? null,
     start: (event, item) => {
       event.stopPropagation();
       // React bubbles a drag out of a menu or popover the row opened, which is elsewhere on screen.
@@ -331,7 +369,12 @@ export function ArrangingProvider({
       <p aria-live="polite" className="sr-only" data-testid="arranging-status">
         {announcement}
       </p>
-      <DocPlaceDialogs request={asking} docs={docs} onClose={() => setAsking(null)} />
+      <DocPlaceDialogs
+        key={key}
+        request={asking}
+        docs={docs}
+        onClose={() => setAsking((now) => (now === asking ? null : now))}
+      />
     </ArrangingContext>
   );
 }
@@ -391,7 +434,10 @@ export function useDragItem(item: Dragged) {
   const steps =
     known && (item.kind === "space" || (place !== null && canArrange(state.context.lists, place)));
   return {
-    dragging: state?.dragged?.kind === item.kind && state.dragged.id === item.id,
+    /** Faded: it is being dragged, or its move waits to hear who can open it. */
+    dragging:
+      (state?.dragged?.kind === item.kind && state.dragged.id === item.id) ||
+      (item.kind === "doc" && state?.checking === item.id),
     /** For the row's element. */
     drag: movable
       ? {

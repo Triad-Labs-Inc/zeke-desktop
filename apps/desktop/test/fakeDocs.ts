@@ -547,8 +547,9 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
     },
     setDocSpaceFolder: (...args) => {
       record("setDocSpaceFolder", args);
-      const [, , docId, spaceFolderId] = args;
+      const [, , docId, spaceFolderId, spaceId] = args;
       return arranging(() => {
+        if (findDoc(docId)?.spaceId !== spaceId) return placeChanged;
         change((docs) => ({
           docs: docs.map((doc) =>
             doc.id === docId ? { ...doc, spaceFolderId, position: null } : doc,
@@ -559,10 +560,16 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
     },
     arrangeDoc: (...args) => {
       record("arrangeDoc", args);
-      const [, , docId, after] = args;
-      return arranging(() =>
-        arrangeItem({ kind: "doc", id: docId }, after) ? docAnswer(docId) : placeChanged,
-      );
+      const [, , docId, after, place] = args;
+      return arranging(() => {
+        const doc = findDoc(docId);
+        const isThere =
+          (doc?.spaceId ?? null) === place.spaceId &&
+          (doc?.folderId ?? doc?.spaceFolderId ?? null) === place.folderId;
+        return isThere && arrangeItem({ kind: "doc", id: docId }, after)
+          ? docAnswer(docId)
+          : placeChanged;
+      });
     },
     arrangeDocFolder: (...args) => {
       record("arrangeDocFolder", args);

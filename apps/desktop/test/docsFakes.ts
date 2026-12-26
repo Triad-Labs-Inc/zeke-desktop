@@ -83,6 +83,13 @@ const RouteBody = Schema.fromJsonString(
     after: Schema.optionalKey(
       Schema.NullOr(Schema.Struct({ kind: Schema.String, id: Schema.String })),
     ),
+    spaceId: Schema.optionalKey(Schema.String),
+    place: Schema.optionalKey(
+      Schema.Struct({
+        spaceId: Schema.NullOr(Schema.String),
+        folderId: Schema.NullOr(Schema.String),
+      }),
+    ),
   }),
 );
 
@@ -661,6 +668,7 @@ export const installDocRoutes = (server: FakeServer) => {
       if (doc.spaceId === undefined || doc.spaceId === null || role !== "edit") {
         return json(403, { _tag: "SpaceActionNotAllowed", message: "No." });
       }
+      if (parsed.spaceId !== undefined && parsed.spaceId !== doc.spaceId) return placeChanged();
       if (parsed.folderId != null && parsed.folderId === routes.goneFolderId)
         return notFound("SpaceFolderNotFound");
       doc.spaceFolderId = parsed.folderId ?? null;
@@ -668,6 +676,12 @@ export const installDocRoutes = (server: FakeServer) => {
       return json(200, docOf(doc, user.id));
     }
     if (action === "position" && method === "PUT") {
+      const spaceId = doc.spaceId ?? null;
+      const folderId = spaceId === null ? doc.folderId : (doc.spaceFolderId ?? null);
+      const { place } = parsed;
+      if (place !== undefined && (place.spaceId !== spaceId || place.folderId !== folderId)) {
+        return placeChanged();
+      }
       const position = routes.positionAfter(parsed.after ?? null);
       if (position === undefined) return placeChanged();
       doc.position = position;

@@ -14,6 +14,7 @@ import type {
   DocsViewEncoded,
   DocVersionDetail,
   DocVersionList,
+  ExpectedDocPlace,
   PlacedItem,
   WorkspacePublicDocLinks,
 } from "@zeke/shared";
@@ -328,19 +329,27 @@ export interface DocsZekeApi {
     docId: string,
     folderId: string | null,
   ): Promise<DocsAnswer<DocEncoded>>;
-  /** Puts a document of a Space in one of the Space's folders, or out of any (its editors). */
+  /**
+   * Puts a document of the Space `spaceId` in one of its folders, or out of
+   * any (its editors); refused once the doc is in another Space.
+   */
   setDocSpaceFolder(
     accountId: string,
     workspaceId: string,
     docId: string,
     folderId: string | null,
+    spaceId: string,
   ): Promise<DocsAnswer<DocEncoded>>;
-  /** Puts the doc right after another item of the place it is in, or on top with `null`. */
+  /**
+   * Puts the doc right after another item of `place`, where the window has
+   * it, or on top with `null`; refused once the doc is anywhere else.
+   */
   arrangeDoc(
     accountId: string,
     workspaceId: string,
     docId: string,
     after: PlacedItem | null,
+    place: ExpectedDocPlace,
   ): Promise<DocsAnswer<DocEncoded>>;
   /** Deletes the doc for everyone; closes it here if open. */
   deleteDoc(accountId: string, workspaceId: string, docId: string): Promise<DocsAnswer<null>>;

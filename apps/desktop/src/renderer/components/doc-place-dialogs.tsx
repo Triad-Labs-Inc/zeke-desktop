@@ -97,6 +97,9 @@ export function DocPlaceDialogs({
   docs: DocsController;
   onClose: () => void;
 }) {
+  // Once agreed, a move cannot be called back: its question stays until it is done, so
+  // what it ends never closes another question.
+  const [isOnItsWay, setOnItsWay] = useState(false);
   const doc =
     request === null ? undefined : docs.workspace?.docs.find((each) => each.id === request.docId);
   const moving = request?.kind === "move-to-space" && doc !== undefined ? doc : null;
@@ -105,7 +108,7 @@ export function DocPlaceDialogs({
       <Dialog
         open={moving !== null}
         onOpenChange={(open) => {
-          if (!open) onClose();
+          if (!open && !isOnItsWay) onClose();
         }}
       >
         {moving === null ? null : (
@@ -115,6 +118,7 @@ export function DocPlaceDialogs({
             docs={docs}
             initialSpaceId={request?.kind === "move-to-space" ? request.spaceId : undefined}
             dropped={request?.kind === "move-to-space" ? request.dropped : undefined}
+            onItsWay={setOnItsWay}
             onDone={onClose}
           />
         )}
@@ -134,12 +138,15 @@ function MoveForm({
   docs,
   initialSpaceId,
   dropped,
+  onItsWay,
   onDone,
 }: {
   doc: DocEncoded;
   docs: DocsController;
   initialSpaceId: string | undefined;
   dropped: DocSpot | undefined;
+  /** The move is on its way, or is done or refused. */
+  onItsWay: (isOnItsWay: boolean) => void;
   onDone: () => void;
 }) {
   const targets = moveTargetsOf(docs.spaces.workspace?.spaces ?? [], doc);
@@ -216,7 +223,9 @@ function MoveForm({
       spaceId: chosen.id,
       folderId: dropped?.folderId ?? null,
     } as const;
+    onItsWay(true);
     const error = await docs.moveDocHome(doc.id, to, dropped?.after ?? null);
+    onItsWay(false);
     if (error === null) {
       arranging?.moved(doc.id, to);
       onDone();
@@ -502,6 +511,9 @@ function MakePrivateDialog({
   const arranging = useArrangingState();
   // As in `MoveForm`: once agreed, the question stays as it was until the move is done.
   const [agreed, setAgreed] = useState<Confirmation | null>(null);
+  if (doc === null && agreed !== null) {
+    setAgreed(null);
+  }
   const live: Confirmation | null =
     doc === null
       ? null
@@ -517,12 +529,24 @@ function MakePrivateDialog({
             const to = { kind: "personal", folderId: spot.folderId ?? null } as const;
             setAgreed(live);
             const error = await docs.moveDocHome(doc.id, to, spot.after ?? null);
-            setAgreed(null);
-            if (error === null) arranging?.moved(doc.id, to);
+            if (error === null) {
+              arranging?.moved(doc.id, to);
+              onClose();
+            } else {
+              setAgreed(null);
+            }
             return error;
           },
         };
-  return <ConfirmDialog confirmation={live === null ? null : (agreed ?? live)} onClose={onClose} />;
+  return (
+    <ConfirmDialog
+      confirmation={live === null ? null : (agreed ?? live)}
+      onClose={() => {
+        // On its way: it closes once the move is done.
+        if (agreed === null) onClose();
+      }}
+    />
+  );
 }
 
 function PrivateLosses({ lost: losses }: { lost: Losses<ReadonlyArray<SpaceMember>> }) {

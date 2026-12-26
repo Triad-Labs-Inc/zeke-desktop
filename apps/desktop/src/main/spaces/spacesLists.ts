@@ -88,6 +88,8 @@ export interface SpaceHomeState extends Loadable {
   readonly details: SpaceDetails | null;
   /** The person is not in the Space (any more), or it is gone. */
   readonly gone: boolean;
+  /** The load whose server answer `details` shows, or 0. */
+  readonly readLoad: number;
 }
 
 export interface SpacesState extends Loadable {
@@ -98,6 +100,8 @@ export interface SpacesState extends Loadable {
   readonly changedDuring: number;
   /** The list load whose server answer `spaces` shows, or 0. */
   readonly listedLoad: number;
+  /** The number of the last action whose answer was applied, taken as it answered, or 0. */
+  readonly actedAt: number;
   /** The homes opened this run in this workspace, in the order they were opened. */
   readonly homes: ReadonlyArray<SpaceHomeState>;
   /**
@@ -138,6 +142,7 @@ export const spacesFor = (accountId: string, workspaceId: string): SpacesState =
   spaces: [],
   changedDuring: -1,
   listedLoad: 0,
+  actedAt: 0,
   homes: [],
   hereNow: noneHereNow,
 });
@@ -223,7 +228,10 @@ export const withHome = (
   return held === undefined
     ? {
         ...state,
-        homes: [...state.homes, change({ ...notLoaded, spaceId, details: null, gone: false })],
+        homes: [
+          ...state.homes,
+          change({ ...notLoaded, spaceId, details: null, gone: false, readLoad: 0 }),
+        ],
       }
     : { ...state, homes: state.homes.map((home) => (home === held ? change(home) : home)) };
 };
@@ -235,13 +243,15 @@ export const withCachedHome = (home: SpaceHomeState, details: SpaceDetails | und
 export const withHomeLoadStarted = loadStarted<SpaceHomeState>;
 
 export const withHomeLoaded = (home: SpaceHomeState, load: number, details: SpaceDetails) =>
-  loaded(home, load, (latest) => ({ ...latest, details, gone: false }));
+  loaded(home, load, (latest) => ({ ...latest, details, gone: false, readLoad: load }));
 
 /**
  * The server's details for home load `load`, in the home and the list; or
  * `undefined` when the answer is dropped: a newer load of the home started,
  * or a list read that started after it no longer has the Space (the person
- * left it, or it was deleted), so a slow answer never puts it back.
+ * left it, or it was deleted), so a slow answer never puts it back. Its
+ * folders and order stay as held when an action answered meanwhile: the
+ * details may be from before it.
  */
 export const withHomeAnswer = (
   state: SpacesState,
@@ -253,12 +263,21 @@ export const withHomeAnswer = (
   if (home !== undefined && load < home.load) {
     return undefined;
   }
-  if (load < state.listedLoad && !state.spaces.some((space) => space.id === spaceId)) {
+  const listed = state.spaces.find((space) => space.id === spaceId);
+  if (load < state.listedLoad && listed === undefined) {
     return undefined;
   }
+  const latest: SpaceDetails =
+    state.actedAt > load && listed !== undefined
+      ? {
+          ...details,
+          ...(listed.folders === undefined ? {} : { folders: listed.folders }),
+          ...(listed.position === undefined ? {} : { position: listed.position }),
+        }
+      : details;
   return withSpace(
-    withHome(state, spaceId, (latest) => withHomeLoaded(latest, load, details)),
-    summaryOf(details),
+    withHome(state, spaceId, (shown) => withHomeLoaded(shown, load, latest)),
+    summaryOf(latest),
   );
 };
 
@@ -282,6 +301,33 @@ export const withSpaceChanged = (
   return answered === undefined
     ? undefined
     : withActionApplied(withHome(answered, details.id, (home) => ({ ...home, load: started })));
+};
+
+/**
+ * Whether what the state shows may be newer than the answer to an action
+ * sent when the load number was `started`: a read that began after it has
+ * answered, or another action has. Such an answer cannot say what is there
+ * now (a Space or a folder it holds may be gone since), so it is not
+ * applied, and the Spaces are read again.
+ */
+export const isOvertaken = (state: SpacesState, started: number) =>
+  state.listedLoad > started ||
+  state.actedAt > started ||
+  state.homes.some((home) => home.readLoad > started);
+
+/** The person's own order from the server's list `listed`: only the Spaces' keys are taken. */
+export const withSpacesArranged = (
+  state: SpacesState,
+  listed: ReadonlyArray<SpaceSummary>,
+): SpacesState => {
+  const positions = new Map(listed.map((space) => [space.id, space.position]));
+  return withActionApplied({
+    ...state,
+    spaces: state.spaces.map((space) => {
+      const position = positions.get(space.id);
+      return position === undefined ? space : { ...space, position };
+    }),
+  });
 };
 
 /**
@@ -441,7 +487,7 @@ export const spacesViewOf = (state: SpacesState | undefined): SpacesView => ({
           fromCache: state.fromCache,
           reloading: state.reloading,
           error: state.error,
-          homes: state.homes.map(({ load: _load, ...home }) => home),
+          homes: state.homes.map(({ load: _load, readLoad: _readLoad, ...home }) => home),
           hereNow: listedHereNow(state),
         },
 });
