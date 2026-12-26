@@ -92,11 +92,10 @@
   the two together, so nothing else may make that id.
 - **Which doc a thread works on in place of a file is kept in `edited_files`, never only in what its
   agent was told once:** a new session or another agent knows nothing of that.
-- **What an agent writes for people is a doc; what belongs to code is a file**
+- **What an agent writes for people is a doc; what belongs to code is a file:** that rule
   (`studioDocWritingRule` in
-  [studioDocumentContracts.ts](../../packages/shared/src/studioDocumentContracts.ts)): a new session
-  hears it in its instructions, and a resumed one, which may have been told otherwise, only from the
-  tools' own descriptions. So a change to such a rule belongs in both.
+  [studioDocumentContracts.ts](../../packages/shared/src/studioDocumentContracts.ts)) has to say the
+  same in the instructions and in the tools' descriptions, as a resumed session hears only the latter.
 - **A private doc's saves are merged, not locked:** an editor's save (`merge_body`) says what it
   holds as Yjs state, and `changeDoc`
   ([studioDocumentOps.ts](../../apps/desktop/src/main/studio/studioDocumentOps.ts)) merges it into
