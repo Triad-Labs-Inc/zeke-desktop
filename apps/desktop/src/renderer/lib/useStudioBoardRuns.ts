@@ -59,10 +59,13 @@ export interface StudioBoardRuns {
   readonly stopAll: () => void;
 }
 
-/** Zeke's clay for the first agent; others beside it get colours of their own. */
+/** Teal for the first agent, apart from your own steel selection; others get the colours people have. */
 const agentColors: ReadonlyArray<string> = [
-  "#C2603F",
-  ...docPresenceColors.map(({ strong }) => strong).filter((color) => color !== "#B8613F"),
+  "#2C7078",
+  // Without the teal nearly the same, and the clay, which is for whoever waits for the person.
+  ...docPresenceColors
+    .map(({ strong }) => strong)
+    .filter((color) => color !== "#2F8A8A" && color !== "#B8613F"),
 ];
 
 const notSettled = "That did not work, and nothing on the board changed. Try again.";

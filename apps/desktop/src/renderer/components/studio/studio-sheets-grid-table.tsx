@@ -200,7 +200,7 @@ export interface StudioSheetsGridTableProps {
   readonly onCellEditorBlur: () => void;
   /** Other people on this sheet (board D23): their frames, name tags and typed values. */
   readonly collaborators?: ReadonlyArray<SheetCollaborator> | undefined;
-  /** A Space workbook's comments (board D26): clay corners and the open thread's cells. */
+  /** A Space workbook's comments (board D26): corners and the open thread's cells. */
   readonly commentMarks?: SheetGridCommentMarks | null | undefined;
   readonly onSelectComment?: ((commentId: string) => void) | undefined;
   /** A cell's right-click menu; the platform's own when left out. */

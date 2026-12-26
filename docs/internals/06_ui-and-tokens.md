@@ -33,8 +33,7 @@ Zeke Desktop aims for a calm, plain-language interface:
   does and never decorates; what is selected, counted or mentioned is grey or ink; a warning is ink on
   `bg-notice`, carried by its icon and words. Clay is `--waiting`: a small dot, always beside
   words, for someone who waits for the person, and `--unread`'s ink where no words fit. Never words, an
-  edge, a tint, or work under way, which is grey (`--working`). Only the Slides and Sheets editors still
-  draw the older `--clay`. `test/contrast.test.ts` names the files that may draw it. The logo keeps its
+  edge, a tint, or work under way, which is grey (`--working`). `test/contrast.test.ts` names the files that may draw it. The logo keeps its
   own graphite, white and clay as literals, so a theme never recolours it.
 - **Contrast is tested, not judged by eye:** `test/contrast.test.ts` reads the stylesheets and holds
   text to 4.5:1 and the edge of an off control to 3:1, tinted rows included, in both themes. Never
@@ -77,7 +76,8 @@ Zeke Desktop aims for a calm, plain-language interface:
 
 - **Whiteboard colours (`packages/board-editor/src/boardTheme.ts`):** Items store a colour's name;
   the canvas cannot read CSS tokens, so both themes' values live in that one file, and its test holds
-  text to 4.5:1. Only the tools around the canvas use the app's tokens.
+  text to 4.5:1. Only the tools around the canvas use the app's tokens. The colours people draw with, and
+  the whole look of an exported board, keep their values when the app is recoloured.
 
 ## Questions agents lay out
 

@@ -47,24 +47,24 @@ export const publicDocStyles = `@font-face {
   --font-mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --font-heading: "Manrope", "Geist", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --page: #ffffff;
-  --foreground: #37352f;
-  --muted-foreground: #72716e;
-  --border: #e9e9e7;
-  --code: #f1f1ef;
-  --link: #37352f;
-  --check: #2f7d5b;
+  --foreground: #1f2024;
+  --muted-foreground: #5f636e;
+  --border: #e3e5ea;
+  --code: #edeef2;
+  --link: #416181;
+  --check: #416181;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
     color-scheme: dark;
-    --page: #191816;
-    --foreground: #f2f1ef;
-    --muted-foreground: #a39f9a;
-    --border: #373532;
-    --code: #22211f;
-    --link: #f2f1ef;
-    --check: #5fbf93;
+    --page: #151619;
+    --foreground: #ecedef;
+    --muted-foreground: #9699a3;
+    --border: #2b2d34;
+    --code: #24262c;
+    --link: #9dbddd;
+    --check: #9dbddd;
   }
 }
 

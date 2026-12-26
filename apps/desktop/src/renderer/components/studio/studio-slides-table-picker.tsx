@@ -75,7 +75,7 @@ export function SlideTableSizePicker({
               onClick={() => onPick(rows, columns)}
               className={cn(
                 "size-4 rounded-[2px] border p-0 data-highlighted:bg-transparent",
-                lit ? "border-foreground/60 bg-foreground/10" : "border-border bg-background",
+                lit ? "border-primary bg-primary-soft" : "border-border bg-background",
               )}
             />
           );

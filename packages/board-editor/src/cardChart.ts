@@ -53,16 +53,18 @@ export const chartMarks = (
 ): { readonly shapes: ReadonlyArray<CardShape>; readonly texts: ReadonlyArray<CardText> } => {
   const isCircular = chart.kind === "pie" || chart.kind === "doughnut";
   const isBar = chart.kind === "bar";
-  const [first] = chart.series;
   const isPlain =
-    chart.series.length === 1 && !isCircular && !first?.color && chart.palette === undefined;
+    chart.series.length === 1 &&
+    !isCircular &&
+    !chart.series[0]?.color &&
+    chart.palette === undefined;
   const { title: _title, subtitle: _subtitle, ...marks } = chart;
   const spec: StudioChartSpec = {
     ...marks,
     legendPosition: "none",
     showGridlines: false,
     showDataLabels: false,
-    ...(isPlain ? { palette: [theme.strokes.clay] } : {}),
+    ...(isPlain && theme.soleSeries !== null ? { palette: [theme.soleSeries] } : {}),
   };
   const named = isCircular
     ? computeStudioChartLayout({ ...spec, legendPosition: "bottom" }, { theme: themeName }).legend

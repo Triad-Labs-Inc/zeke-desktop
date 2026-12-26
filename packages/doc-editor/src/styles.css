@@ -1,8 +1,8 @@
 /*
  * The doc body and its menus. Colours read the app's tokens (theme.css and
  * styles.css in the desktop window); each fallback is the light value from
- * the Paper file, so a page that defines no tokens (the iPhone WebView)
- * still matches the design. Body type is from the "Docs workspace" boards:
+ * the Paper file, so a page that defines no tokens still matches the
+ * design. Body type is from the "Docs workspace" boards:
  * text 15/25, Heading 2 20/28 at 600, 6px under a heading, 22px before
  * the next one. Values the boards do not show are marked derived.
  */
@@ -15,23 +15,27 @@
 @import "./media.css";
 
 .zeke-doc-editor {
-  --doc-text: var(--foreground, #37352f);
-  --doc-muted-text: var(--muted-foreground, #62615e);
+  --doc-text: var(--foreground, #1f2024);
+  --doc-muted-text: var(--muted-foreground, #5f636e);
   --doc-surface: var(--background, #ffffff);
-  --doc-muted: var(--muted, #f1f1ef);
-  --doc-hover: var(--accent, #eceae5);
-  --doc-border: var(--border, #e9e9e7);
-  --doc-border-strong: var(--border-strong, #c4c3bf);
-  --doc-ring: var(--ring, #787774);
+  --doc-muted: var(--muted, #edeef2);
+  --doc-hover: var(--accent, #efeff3);
+  --doc-border: var(--border, #e3e5ea);
+  --doc-border-strong: var(--border-strong, #c5c8d0);
+  --doc-ring: var(--ring, #416181);
   --doc-popover: var(--popover, #ffffff);
-  --doc-popover-text: var(--popover-foreground, #37352f);
-  --doc-danger: var(--destructive, #b4412f);
-  --doc-shadow: var(--shadow-md, 0px 6px 20px #37352f14);
-  --doc-comment-highlight: #fdecc8;
-  /* The app's mention ink (light and dark) for commented text. */
-  --doc-comment-ink: var(--mention, #9c4a2e);
+  --doc-popover-text: var(--popover-foreground, #1f2024);
+  --doc-danger: var(--destructive, #b12f3b);
+  --doc-shadow: var(--shadow-md, 0px 6px 20px #1f202414);
+  --doc-link: var(--link, #416181);
+  --doc-primary: var(--primary, #416181);
+  /*
+   * Commented text keeps the page's ink, so it never reads as a link: only
+   * its underline, and its tint once selected, are steel.
+   */
+  --doc-comment-highlight: var(--primary-soft, #e8eef5);
   /* The line beside what an agent changed. */
-  --doc-change-line: var(--clay, #c2603f);
+  --doc-change-line: var(--control-border, #767a86);
   --doc-font: var(--font-sans, "Geist Variable", "Geist", system-ui, sans-serif);
   --doc-font-display: var(--font-display, "Manrope Variable", "Manrope", system-ui, sans-serif);
   --doc-font-mono: var(--font-mono, "Geist Mono Variable", "Geist Mono", ui-monospace, monospace);
@@ -44,12 +48,8 @@
   overflow-wrap: anywhere;
 }
 
-/*
- * The Paper file's dark comment tint (--color-dark-thread-tint). Grayscale
- * smoothing is for light text on dark alone: it thins text on a light page.
- */
+/* Grayscale smoothing is for light text on dark alone: it thins text on a light page. */
 .dark .zeke-doc-editor {
-  --doc-comment-highlight: #3a3524;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
@@ -161,7 +161,7 @@
   height: 15px;
   margin: 0;
   cursor: pointer;
-  accent-color: var(--doc-text);
+  accent-color: var(--doc-primary);
 }
 
 .zeke-doc-editor .ProseMirror li[data-checked="true"] > div {
@@ -213,9 +213,9 @@
 }
 
 .zeke-doc-editor .ProseMirror a {
-  color: inherit;
+  color: var(--doc-link);
   text-decoration: underline;
-  text-decoration-color: var(--doc-border-strong);
+  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
   text-underline-offset: 3px;
   cursor: pointer;
 }
@@ -296,13 +296,13 @@
 
 /*
  * Comments (commentHighlights.ts), from boards U4 and S5: an open
- * comment's text in the tertiary ink with a thin underline; the selected
- * one, and the text a new comment is about, on the warm highlight. A
+ * comment's text under a thin steel underline; the selected one, and the
+ * text a new comment is about, on a soft steel tint. A
  * viewer sees none of it: the plugin draws nothing for them either.
  */
 .zeke-doc-editor[data-comments] .ProseMirror .zeke-doc-comment--open {
-  color: var(--doc-comment-ink);
   text-decoration: underline 1px;
+  text-decoration-color: var(--doc-primary);
   text-underline-position: from-font;
   cursor: pointer;
 }
@@ -315,7 +315,7 @@
 
 /*
  * What an agent changed (changeMarks.ts), from the "Agents in docs" boards: a
- * 2px clay line 16px left of the block, 3px short of its top and bottom, a
+ * 2px grey line 16px left of the block, 3px short of its top and bottom, a
  * 13/18 note where one was removed, and the earlier wording struck through
  * 2px above the new. The line is a shadow because a table's scrolling box
  * would clip anything else drawn outside it; the page's own colour covers
@@ -423,8 +423,8 @@
 .zeke-doc-menu,
 .zeke-doc-comment-button {
   /* Read again here: the app's dark menus step these up from the page's. */
-  --doc-hover: var(--accent, #eceae5);
-  --doc-border: var(--border, #e9e9e7);
+  --doc-hover: var(--accent, #efeff3);
+  --doc-border: var(--border, #e3e5ea);
   position: absolute;
   z-index: 20;
   border: 1px solid var(--doc-border);

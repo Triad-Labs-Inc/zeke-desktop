@@ -81,7 +81,7 @@ import { cn } from "../lib/utils.ts";
  *
  * Someone who may comment on a workbook in a Space gets its comments on
  * cells and ranges (#440, D26; `sheet-page-comments.tsx`): a Comments
- * button in the header, clay corners on the grid, and the comments beside
+ * button in the header, corners on the grid, and the comments beside
  * it (over it, in a narrow window). A viewer, and a private workbook, get
  * nothing of them: no comments are read and nothing shows.
  *

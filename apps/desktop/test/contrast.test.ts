@@ -47,10 +47,11 @@ const ruleOf = (css: string, opening: string): string => {
   return start === -1 ? "" : css.slice(start, css.indexOf("\n}", start));
 };
 
-const readPackage = (name: string) =>
-  readFileSync(new URL(`../../../packages/${name}/src/styles.css`, import.meta.url), "utf8");
+const readPackage = (name: string, file = "styles.css") =>
+  readFileSync(new URL(`../../../packages/${name}/src/${file}`, import.meta.url), "utf8");
 
 const docStyles = readPackage("doc-editor");
+const docMediaStyles = readPackage("doc-editor", "media.css");
 const boardStyles = readPackage("board-editor");
 const theme = read("theme.css");
 const styles = read("styles.css");
@@ -441,19 +442,56 @@ describe("the one clay", () => {
     ]);
   });
 
+  it("has no other token or class of that name", () => {
+    // The words of comments and of a sheet's swatches are not the app's colours.
+    expect(filesWith(/[-"]clay\b/)).toEqual([]);
+  });
+
   it("leaves the old warm greys and yellows out of the window's own colours", () => {
     const old =
-      /#(?:f7f6f3|f1f1ef|eceae5|e9e9e7|e6e2dc|62615e|fbf4e2|22211f|282725|2a2927|a39f9a|e08b6b|9c4a2e)\b/i;
-    // A sheet's swatches are the person's to pick from, and the presenter window is still to come.
-    const kept = [
+      /#(?:f7f6f3|f1f1ef|eceae5|e9e9e7|e6e2dc|62615e|fbf4e2|22211f|282725|2a2927|a39f9a|e08b6b|9c4a2e|191816|f2f1ef)\b|\bamber-\d/i;
+    expect(filesWith(old).toSorted()).toEqual([
+      // A chart's fallbacks draw where no stylesheet reaches, as its export does.
+      "components/studio/studio-chart-svg.tsx",
+      // The person's own swatches, saved in their sheet.
       "components/studio/studio-sheets-format-controls.tsx",
-      "present/presenter-view.tsx",
-    ];
-    // A chart's fallbacks draw where no stylesheet reaches.
-    expect(
-      filesWith(old)
-        .filter((file) => !kept.includes(file))
-        .toSorted(),
-    ).toEqual(["components/studio/studio-chart-svg.tsx"]);
+    ]);
   });
+});
+
+/** Each `var(--name, #hex)` in `rules` whose hex is not the app's `--name`; at least one must be there. */
+const wrongFallbacks = (rules: string, tokens: ReadonlyMap<string, string>) => {
+  const fallbacks = [...rules.matchAll(/var\(--([\w-]+), (#[\da-f]{6})\)/g)].map(
+    ([, name = "", fallback = ""]) => ({ name, fallback, app: tokens.get(name) }),
+  );
+  expect(fallbacks).not.toEqual([]);
+  return fallbacks.filter(({ fallback, app }) => app !== fallback);
+};
+
+describe("the shared editors on a page without tokens", () => {
+  const boardInDark = ruleOf(boardStyles, '.zeke-board[data-theme="dark"] {');
+
+  it.each([
+    ["docs", docStyles],
+    ["docs' pictures", docMediaStyles],
+    ["whiteboard", boardStyles.replace(boardInDark, "")],
+  ])("draw the %s in the app's own colours", (_, rules) => {
+    expect(wrongFallbacks(rules, light)).toEqual([]);
+  });
+
+  it("draw the whiteboard's tools in dark in the colours of a menu, which float too", () => {
+    expect(wrongFallbacks(boardInDark, darkPopover)).toEqual([]);
+  });
+});
+
+it("shows a slide's selection on a white slide and, by its ring, on a dark one", () => {
+  for (const tokens of [light, dark]) {
+    expect(contrast(hex(tokens, "slide-selection"), [255, 255, 255])).toBeGreaterThanOrEqual(3);
+    expect(
+      contrast(hex(tokens, "slide-selection-ring"), channels("#191816")),
+    ).toBeGreaterThanOrEqual(3);
+    for (const mark of ["slide-selection", "slide-selected-mark"]) {
+      expect(contrast(hex(tokens, "slide-handle"), hex(tokens, mark))).toBeGreaterThanOrEqual(4.5);
+    }
+  }
 });

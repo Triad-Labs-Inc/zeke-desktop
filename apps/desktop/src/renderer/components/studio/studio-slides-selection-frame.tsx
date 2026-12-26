@@ -86,8 +86,7 @@ export function CommentSelectionFrame({
     <div
       data-testid="slides-selection-frame"
       data-look="comment"
-      // In dark, your selection's ink with its light ring, to read on light and dark slides alike.
-      className="absolute border border-foreground dark:border-slide-selection dark:shadow-slide-selection"
+      className="absolute border border-slide-selection shadow-slide-selection"
       style={boxStyle(box, scale, framePadPx)}
     />
   );
@@ -157,7 +156,7 @@ export function SelectionFrame({
   );
 }
 
-/** A gap a move matched: a clay line across it and a pill with its size. */
+/** A gap a move matched: a line across it and a pill with its size. */
 export function GapMarker({ gap, scale }: { readonly gap: GapMark; readonly scale: number }) {
   const across = gap.axis === "x";
   const length = (gap.to - gap.from) * scale;
@@ -166,7 +165,10 @@ export function GapMarker({ gap, scale }: { readonly gap: GapMark; readonly scal
     <>
       <div
         data-testid="slides-gap"
-        className={across ? "absolute h-px bg-clay" : "absolute w-px bg-clay"}
+        className={cn(
+          "absolute bg-slide-selection shadow-slide-selection",
+          across ? "h-px" : "w-px",
+        )}
         style={
           across
             ? { left: gap.from * scale, top: gap.at * scale, width: length }
@@ -174,7 +176,7 @@ export function GapMarker({ gap, scale }: { readonly gap: GapMark; readonly scal
         }
       />
       <span
-        className="absolute -translate-x-1/2 -translate-y-1/2 rounded bg-clay px-[5px] py-px text-xs font-semibold text-clay-foreground"
+        className="absolute -translate-x-1/2 -translate-y-1/2 rounded bg-slide-selection px-[5px] py-px text-xs font-semibold text-slide-handle shadow-slide-selection"
         style={
           across ? { left: middle, top: gap.at * scale } : { left: gap.at * scale, top: middle }
         }

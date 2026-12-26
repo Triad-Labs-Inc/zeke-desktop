@@ -70,14 +70,14 @@ export const PlusIcon = ({ size = 20 }: { readonly size?: number }) => (
 /** An agent's face. */
 export const AgentIcon = ({ size = 22 }: { readonly size?: number }) => (
   <svg width={size} height={size} viewBox="0 0 22 22" aria-hidden="true">
-    <circle cx="11" cy="11" r="11" fill="#8a7a55" />
-    <g fill="none" stroke="#ffffff" strokeWidth="1.200">
+    <circle cx="11" cy="11" r="11" fill="var(--board-text)" />
+    <g fill="none" stroke="var(--board-surface)" strokeWidth="1.200">
       <circle cx="7.700" cy="10.500" r="2.500" />
       <circle cx="14.300" cy="10.500" r="2.500" />
       <path d="M10.200 10.500h1.600" />
     </g>
-    <circle cx="7.700" cy="10.500" r="0.800" fill="#ffffff" />
-    <circle cx="14.300" cy="10.500" r="0.800" fill="#ffffff" />
+    <circle cx="7.700" cy="10.500" r="0.800" fill="var(--board-surface)" />
+    <circle cx="14.300" cy="10.500" r="0.800" fill="var(--board-surface)" />
   </svg>
 );
 /** A page among lines: something of Zeke on the board. */

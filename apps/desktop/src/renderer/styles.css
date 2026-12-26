@@ -167,9 +167,6 @@
   --find-mark: #dde1ea;
   --find-match: #efeff3;
   --find-active: #e4e6ec;
-  /* The Slides and Sheets editors still draw these, and nothing else may. */
-  --clay: #c2603f;
-  --clay-foreground: #ffffff;
   /* The unlit bars of Studio's working scanner (studio-working-scanner.tsx). */
   --scanner-track: #dde0e7;
   /*
@@ -310,14 +307,16 @@
   /*
    * The Slides editor (board F32b): the desk round the slide, a step darker
    * than the page so the slide reads as paper on it; the slide's own
-   * shadow; and your selection, ink with a light outer ring (in dark) and
-   * light handles, so it reads on light slides and on the dark desk alike.
-   * The slide itself keeps its deck's colours in either theme.
+   * shadow; and your selection, steel with a light outer ring and light
+   * handles. The slide keeps its deck's colours in either theme, so dark
+   * keeps this steel too (its own is 1.9:1 on a white slide), and the ring
+   * shows it on a dark slide. The selected comment's mark is ink.
    */
   --slide-stage: #edeef2;
   --slide-shadow: 0 1px 3px #1f20241f;
-  --slide-selection: #1f2024;
-  --slide-selection-ring: transparent;
+  --slide-selection: #416181;
+  --slide-selected-mark: #1f2024;
+  --slide-selection-ring: #ffffff;
   --slide-handle: #ffffff;
   /*
    * A coding thread's diff (studio-diff-view.tsx): added and removed lines
@@ -367,8 +366,6 @@
   --find-mark: #41444e;
   --find-match: #1f2126;
   --find-active: #2b2e36;
-  --clay: #d9785a;
-  --clay-foreground: #151619;
   --scanner-track: #353740;
   --mention: #ecedef;
   --mention-chip: #353740;
@@ -496,6 +493,7 @@
   --color-kind-whiteboard-tile: var(--kind-whiteboard-tile);
   --color-slide-stage: var(--slide-stage);
   --color-slide-selection: var(--slide-selection);
+  --color-slide-selected-mark: var(--slide-selected-mark);
   --color-slide-handle: var(--slide-handle);
   --shadow-slide: var(--slide-shadow);
   --shadow-slide-selection: 0 0 0 1px var(--slide-selection-ring);
@@ -565,8 +563,6 @@
   --color-inset: var(--inset);
   --color-inset-chosen: var(--inset-chosen);
   --color-control-border: var(--control-border);
-  --color-clay: var(--clay);
-  --color-clay-foreground: var(--clay-foreground);
   --color-diff-add: var(--diff-add);
   --color-diff-add-strong: var(--diff-add-strong);
   --color-diff-add-foreground: var(--diff-add-foreground);
@@ -824,7 +820,7 @@
  * each, so the text never wraps on its own, and hides the spaces the slide
  * does not draw (at a wrap, around the text, and repeated ones).
  * The bullet glyph sits where the slide draws it, in the theme's accent.
- * Selected text shows the design's clay tint.
+ * Selected text shows a steel tint.
  */
 .slide-text-editor {
   white-space: pre;
@@ -862,6 +858,6 @@
   }
 
   ::selection {
-    background: color-mix(in srgb, var(--clay) 16%, transparent);
+    background: color-mix(in srgb, var(--slide-selection) 24%, transparent);
   }
 }

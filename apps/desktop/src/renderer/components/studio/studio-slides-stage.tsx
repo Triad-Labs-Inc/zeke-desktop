@@ -938,7 +938,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       className={cn(
         "relative m-auto aspect-video shrink-0 touch-none shadow-slide outline-none",
         // What is selected shows where the keys go; the whole slide only while nothing is.
-        selected.length === 0 && "focus-visible:ring-2 focus-visible:ring-ring/50",
+        selected.length === 0 && "focus-visible:ring-2 focus-visible:ring-ring",
       )}
       style={{
         width:
@@ -1055,7 +1055,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
           <div
             key={`x${x}`}
             data-testid="slides-guide"
-            className="absolute top-0 h-full w-px bg-clay"
+            className="absolute top-0 h-full w-px bg-slide-selection shadow-slide-selection"
             style={{ left: x * scale }}
           />
         ))}
@@ -1063,7 +1063,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
           <div
             key={`y${y}`}
             data-testid="slides-guide"
-            className="absolute left-0 h-px w-full bg-clay"
+            className="absolute left-0 h-px w-full bg-slide-selection shadow-slide-selection"
             style={{ top: y * scale }}
           />
         ))}

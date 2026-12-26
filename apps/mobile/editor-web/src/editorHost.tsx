@@ -267,15 +267,14 @@ const applyTheme = (root: HTMLElement, theme: EditorConfig["theme"]) => {
     ["--accent", colors.hover],
     ["--border", colors.border],
     ["--border-strong", colors.borderStrong],
+    ["--control-border", colors.controlBorder],
     ["--ring", colors.action],
     ["--popover", colors.popover],
     ["--popover-foreground", colors.onSurface],
     ["--destructive", colors.problem],
     ["--primary", colors.action],
-    ["--primary-foreground", colors.onAction],
     ["--primary-soft", colors.actionSoft],
     ["--link", colors.action],
-    ["--mention", colors.onSurface],
     ["--caret", colors.onSurface],
   ];
   for (const [name, value] of variables) {

@@ -9,12 +9,12 @@ import {
 } from "./studio-slides-picker.tsx";
 
 // The design's fixed sketch colours: a layout's look, whatever the deck's theme.
-const ink = "bg-[#37352f]";
-const line = "bg-[#c9c7c1]";
+const ink = "bg-[#1f2024]";
+const line = "bg-[#c5c8d0]";
 
 /** A small sketch of a layout's starter boxes, as the design draws it. */
 function LayoutSketch({ layout }: { readonly layout: StudioSlideLayoutId }) {
-  const tile = "flex h-14 shrink-0 rounded-[4px] border border-border bg-[#fbfaf7]";
+  const tile = "flex h-14 shrink-0 rounded-[4px] border border-border bg-[#fcfcfd]";
   switch (layout) {
     case "title":
       return (
@@ -44,8 +44,8 @@ function LayoutSketch({ layout }: { readonly layout: StudioSlideLayoutId }) {
       );
     case "section":
       return (
-        <span className={cn(tile, "items-end bg-[#1f2a37] p-2")}>
-          <span className="h-[5px] w-[50px] bg-[#f2f1ef]" />
+        <span className={cn(tile, "items-end bg-[#1f2024] p-2")}>
+          <span className="h-[5px] w-[50px] bg-[#ecedef]" />
         </span>
       );
     case "titleAndChart":
@@ -55,14 +55,14 @@ function LayoutSketch({ layout }: { readonly layout: StudioSlideLayoutId }) {
           <span className="flex h-[26px] items-end gap-[3px]">
             <span className={cn("h-3 w-2", line)} />
             <span className={cn("h-[18px] w-2", line)} />
-            <span className="h-6 w-2 bg-clay" />
+            <span className="h-6 w-2 bg-[#416181]" />
           </span>
         </span>
       );
     case "bigNumber":
       return (
         <span className={cn(tile, "flex-col justify-center gap-1 p-2")}>
-          <span className="font-display text-[16px]/[18px] font-bold text-[#1f2a37]">61%</span>
+          <span className="font-display text-[16px]/[18px] font-bold text-[#1f2024]">61%</span>
           <span className={cn("h-[3px] w-[50px]", line)} />
         </span>
       );
@@ -73,7 +73,7 @@ function LayoutSketch({ layout }: { readonly layout: StudioSlideLayoutId }) {
             <span className={cn("h-1 w-9", ink)} />
             <span className={cn("h-[3px] w-[30px]", line)} />
           </span>
-          <span className="h-[38px] w-[34px] shrink-0 bg-[#d9d3c7]" />
+          <span className="h-[38px] w-[34px] shrink-0 bg-[#d5d9e2]" />
         </span>
       );
     case "blank":

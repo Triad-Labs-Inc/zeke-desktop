@@ -1104,7 +1104,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
         >
           {headerLead ?? (
             <div className="flex min-w-0 items-center gap-2.5">
-              <span className="flex size-7 shrink-0 items-center justify-center rounded-sm bg-clay/15 text-clay">
+              <span className="flex size-7 shrink-0 items-center justify-center rounded-sm bg-kind-slides-tile text-kind-slides">
                 <PresentationIcon aria-hidden="true" className="size-4" />
               </span>
               <div className="flex min-w-0 flex-col">
@@ -1881,7 +1881,7 @@ function OverflowBadge({
             size="sm"
             data-testid="slides-overflow-badge"
             aria-label={`Layout overflow warnings, ${words}`}
-            className="gap-1 border-amber-500/40 text-amber-700 dark:text-amber-300"
+            className="gap-1 border-control-border text-foreground"
           />
         }
       >

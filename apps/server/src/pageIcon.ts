@@ -16,11 +16,11 @@ export const pageIconPath = `${signInPagePath}/icon.svg`;
 
 /** The style block, kept on one line: the hash covers it byte for byte. */
 export const iconStyle =
-  ".tile{fill:#37352f}.person{fill:#f7f6f3}" +
-  "@media (prefers-color-scheme:dark){.tile{fill:#f7f6f3}.person{fill:#37352f}}";
+  ".tile{fill:#1f2024}.person{fill:#ffffff}" +
+  "@media (prefers-color-scheme:dark){.tile{fill:#ffffff}.person{fill:#1f2024}}";
 
 /** The base64 SHA-256 of {@link iconStyle}, as the policy names it. */
-export const iconStyleHash = "sha256-8M2GM3RI1Qq38GA5DatKnntsDRPRREUgV/pZe1+qflg=";
+export const iconStyleHash = "sha256-i2WuT3TdzJp/sJkTNUadRg+29Hs45M8tAIlWheriSIM=";
 
 const icon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><style>${iconStyle}</style><rect class="tile" width="100" height="100" rx="22.6"/><circle class="person" cx="42" cy="57" r="18"/><circle cx="63" cy="38" r="12" fill="none" stroke="#c2603f" stroke-width="7"/></svg>
 `;

@@ -84,7 +84,7 @@ const electronPresentationWindows = (presentPageUrl: string) =>
               show: false,
               frame: false,
               title: role === "presenter" ? "Presenter view" : "Slides",
-              backgroundColor: role === "presenter" ? "#191816" : "#000000",
+              backgroundColor: role === "presenter" ? "#151619" : "#000000",
               webPreferences: {
                 preload: path.join(
                   import.meta.dirname,

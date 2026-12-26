@@ -9,10 +9,10 @@
  * its width and alignment with a muted caption under it; while editing,
  * pill handles on its sides and a dark translucent toolbar over its top
  * right on hover, focus or selection. A block comment shows as a count in
- * the top left and, when selected, the warm ring of commented text.
+ * the top left and, when selected, the steel ring of commented text.
  */
 .zeke-doc-editor {
-  --doc-image-toolbar: rgb(25 25 24 / 0.86);
+  --doc-image-toolbar: rgb(21 22 25 / 0.86);
   --doc-image-toolbar-text: #ffffff;
   --doc-image-toolbar-hover: rgb(255 255 255 / 0.14);
 }
@@ -105,7 +105,7 @@
 }
 
 .zeke-doc-editor[data-comments] .zeke-doc-image[data-comment="active"] .zeke-doc-image__media {
-  outline: 3px solid var(--doc-comment-highlight);
+  outline: 3px solid var(--doc-primary);
   outline-offset: 2px;
 }
 
@@ -121,7 +121,7 @@
   border: none;
   border-radius: 12px;
   background: var(--doc-comment-highlight);
-  color: var(--doc-comment-ink);
+  color: var(--doc-text);
   font: inherit;
   font-size: 12px;
   font-weight: 600;
@@ -233,7 +233,7 @@
   max-height: 40%;
   border: 1px solid rgb(255 255 255 / 0.9);
   border-radius: 3px;
-  background: rgb(25 25 24 / 0.6);
+  background: rgb(21 22 25 / 0.6);
   opacity: 0;
   transform: translateY(-50%);
   cursor: ew-resize;
@@ -286,7 +286,7 @@
 }
 
 .zeke-doc-editor .zeke-doc-image__replacing {
-  --doc-border: var(--border, #e9e9e7);
+  --doc-border: var(--border, #e3e5ea);
   position: absolute;
   inset: auto 8px 8px;
   padding: 8px 10px;
@@ -349,7 +349,7 @@
   position: absolute;
   inset: 0 auto 0 0;
   border-radius: 2px;
-  background: var(--doc-text);
+  background: var(--doc-primary);
   transition: width 160ms ease;
 }
 

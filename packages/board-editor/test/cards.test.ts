@@ -2,7 +2,7 @@ import type { StudioChartSpec } from "@zeke/shared/studioCharts";
 import { whiteboardLooks } from "@zeke/shared/whiteboard";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { boardThemes } from "../src/boardTheme.ts";
+import { boardExportTheme, boardThemes } from "../src/boardTheme.ts";
 import { cardLayout } from "../src/cardLayout.ts";
 import type { BoardCard, BoardCardBody } from "../src/cards.ts";
 import { encodeCopiedItems, plainTextOf } from "../src/clipboard.ts";
@@ -137,6 +137,14 @@ describe("what a card draws", () => {
     const columns = new Set(texts.filter(({ text }) => text.includes(wide)).map(({ x }) => x));
     expect(columns.size).toBeGreaterThan(0);
     expect(columns.size).toBeLessThan(4);
+  });
+
+  it("draws a chart's one series in its default colour, and in an export as exports always have", () => {
+    const body = { kind: "chart", chart } as const;
+    const drawn = (theme: typeof boardExportTheme) =>
+      JSON.stringify(laid({ body }, [320, 220], { ...drawingIn(), theme }));
+    expect(drawn(boardThemes.light)).not.toContain("#C2603F");
+    expect(drawn(boardExportTheme)).toContain("#C2603F");
   });
 
   it("names what a chart's colours stand for once there are several", () => {

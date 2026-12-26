@@ -218,7 +218,7 @@ export const StudioSlidesPresentation = memo(function StudioSlidesPresentation({
       tabIndex={-1}
       data-testid="slides-present-overlay"
       // `ph-no-capture`: a portal outside Studio's page, so it says so itself (`lib/analytics.ts`).
-      className="ph-no-capture dark window-no-drag fixed inset-0 z-50 flex flex-col bg-[#191816] text-foreground outline-none"
+      className="ph-no-capture dark window-no-drag fixed inset-0 z-50 flex flex-col bg-[#151619] text-foreground outline-none"
     >
       <div className="flex shrink-0 items-center justify-between px-5 py-3 text-xs text-muted-foreground">
         <span className="truncate">
