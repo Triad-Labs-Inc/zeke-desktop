@@ -20,6 +20,9 @@ describe("a Space's letter", () => {
     ["q\u0307 plans", "Q\u0307"],
     ["हिन्दी", "हि"],
     ["श्री", "श्री"],
+    ["กำลัง", "กำ"],
+    ["ກຳ", "ກຳ"],
+    ["ខ្មែរ", "ខ្មែ"],
     // Its capital would be two letters.
     ["ßeta", "ß"],
     ["🚀 Launch", "🚀"],
@@ -31,6 +34,7 @@ describe("a Space's letter", () => {
     ["🇫🇷🇩🇪 Europe", "🇫🇷"],
     ["🏴󠁧󠁢󠁳󠁣󠁴󠁿 Scotland", "🏴󠁧󠁢󠁳󠁣󠁴󠁿"],
     ["1️⃣ First", "1️⃣"],
+    ["#️⃣ Launch", "#️⃣"],
   ])("draws %j as %j", (name, letter) => {
     expect(spaceLetter(name)).toBe(letter);
     // Never part of what a person sees as one sign.
