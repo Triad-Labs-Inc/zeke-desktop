@@ -4,6 +4,7 @@ import { buildDocSchema, decodeYDocFromUpdate, readProseMirrorDocFromYDoc } from
 import {
   docToYjsUpdate,
   docWithoutImages,
+  holdsSeed,
   plainTextToDoc,
   startDocImages,
 } from "../src/docSeed.ts";
@@ -128,4 +129,17 @@ describe("a doc's own images", () => {
       "Quoted",
     ]);
   });
+});
+
+it("knows a doc by the seed it started from, whatever was written since", () => {
+  const [seed, same] = [
+    docToYjsUpdate(plainTextToDoc("One")),
+    docToYjsUpdate(plainTextToDoc("One")),
+  ];
+  const room = new Y.Doc();
+  expect(holdsSeed(Y.encodeStateVector(room), seed)).toBe(false);
+  Y.applyUpdate(room, seed);
+  room.getXmlFragment(docYjsFragmentName).delete(0, 1);
+  expect(holdsSeed(Y.encodeStateVector(room), seed)).toBe(true);
+  expect(holdsSeed(Y.encodeStateVector(room), same)).toBe(false);
 });

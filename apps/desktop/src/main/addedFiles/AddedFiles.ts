@@ -1,5 +1,5 @@
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
-import { startDocImages } from "@zeke/doc-format/docSeed";
+import { holdsSeed, startDocImages } from "@zeke/doc-format/docSeed";
 import type { Doc, PlacedItem } from "@zeke/shared";
 import { normalizeDocTitle } from "@zeke/shared/docRules";
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
@@ -14,7 +14,6 @@ import {
 } from "../../addedFilesIpc.ts";
 import { Accounts } from "../accounts/Accounts.ts";
 import { DocMedia } from "../docs/DocMedia.ts";
-import { docNotices } from "../docs/docNotices.ts";
 import { Docs } from "../docs/Docs.ts";
 import { DocSync } from "../docs/DocSync.ts";
 import { WorkbookCalc } from "../docs/WorkbookCalc.ts";
@@ -40,7 +39,8 @@ import {
  * - A file keeps the workspace and place it was dropped on, whatever is on
  *   screen once it is ready.
  * - A document is made once: when the server's answer is lost, it is looked
- *   for in what the server has before anything is made again.
+ *   for in what the server has before anything is made again, and known by
+ *   its content (`holdsSeed`): a title may be another document's too.
  * - A doc is made with its text first; its pictures are then uploaded as its
  *   own, and put in a few at a time over the doc's own sync
  *   (`DocSync.sendUpdate`), so one that fails costs a picture, never the
@@ -76,20 +76,22 @@ interface KeptFile {
   readonly path: string;
   /** Those dropped together. */
   readonly batch: string;
-  /** A create whose answer never came: the server is asked about it before another. */
-  readonly attempt: Attempt | null;
+  /** The creates whose answer never came: the server is asked about them before another. */
+  readonly lost: LostCreates | null;
 }
 
-interface Attempt {
-  readonly file: AddedFile;
-  /** What was sent: another reading of the file has the same words, but its pictures have no place there. */
-  readonly converted: ConvertedFile;
-  readonly title: string;
-  /** The docs there were before it. */
+interface LostCreates {
+  /** The docs there were before the first. */
   readonly known: ReadonlySet<string>;
+  /** What each sent: a reading has a seed of its own, and its pictures a place in no other. */
+  readonly sent: ReadonlyArray<ConvertedFile>;
 }
 
-type Made = { readonly doc: Doc } | { readonly refusal: FileRefusal };
+/** A document of the file on the server, and what it was made from. */
+interface Made {
+  readonly doc: Doc;
+  readonly converted: ConvertedFile;
+}
 
 /** Each picture `doc` shows, by its id there, once for each place. */
 const picturesShown = (doc: ProseMirrorNode): ReadonlyArray<string> => {
@@ -154,69 +156,69 @@ const makeAddedFiles = Effect.gen(function* () {
       ),
     );
 
-  /** The file's document as the server has it, though its answer was lost: the only new one like it. */
-  const findMade = ({ file, title, known }: Attempt): Effect.Effect<Made | "none"> =>
+  /** The file's document as the server has it, though every answer was lost. */
+  const findMade = (
+    { accountId, workspaceId, place, kind, after }: AddedFile,
+    { known, sent }: LostCreates,
+  ): Effect.Effect<Made | "none" | "not-known"> =>
     Effect.gen(function* () {
-      const { accountId, workspaceId, place, kind, fileName } = file;
       const read = yield* docs.readDocs(accountId, workspaceId);
-      if (read.status === "error") return { refusal: fileRefusals.notKnown(fileName) };
-      const ours = new Set(kept.map((each) => each.file.docId));
-      const found = read.value.filter(
-        (doc) =>
-          !known.has(doc.id) &&
-          !ours.has(doc.id) &&
-          doc.isOwner &&
-          doc.kind === kind &&
-          doc.title === title &&
-          (doc.spaceId ?? null) === (place.kind === "space" ? place.spaceId : null),
-      );
-      const [doc] = found;
-      if (doc === undefined) return "none";
-      if (found.length > 1) return { refusal: fileRefusals.notClear(fileName) };
-      const { after } = file;
-      if (after !== null && doc.position !== undefined) {
-        yield* docs.arrangeDoc(accountId, workspaceId, doc.id, after, {
-          spaceId: place.kind === "space" ? place.spaceId : null,
-          folderId: place.folderId,
-        });
+      if (read.status === "error") return "not-known";
+      const others = new Set(kept.map((each) => each.file.docId));
+      for (const doc of read.value) {
+        if (known.has(doc.id) || others.has(doc.id) || !doc.isOwner || doc.kind !== kind) continue;
+        const stateVector = yield* docSync.readStateVector(accountId, workspaceId, doc.id);
+        // It may be the one.
+        if (stateVector === undefined) return "not-known";
+        const converted = sent.find(({ update }) => holdsSeed(stateVector, update));
+        if (converted === undefined) continue;
+        const spaceId = place.kind === "space" ? place.spaceId : null;
+        // Unless someone moved it meanwhile.
+        if (after !== null && doc.position !== undefined && (doc.spaceId ?? null) === spaceId) {
+          yield* docs.arrangeDoc(accountId, workspaceId, doc.id, after, {
+            spaceId,
+            folderId: place.folderId,
+          });
+        }
+        return { doc, converted };
       }
-      return { doc };
+      return "none";
     });
 
-  /** Makes the file's document on the server; `earlier`, what there was before a first attempt. */
+  /** Makes the file's document on the server. */
   const make = (
-    file: AddedFile,
+    { file, lost }: KeptFile,
     converted: ConvertedFile,
-    earlier: ReadonlySet<string> | undefined,
-  ): Effect.Effect<Made> =>
+  ): Effect.Effect<Made | { readonly refusal: FileRefusal }> =>
     Effect.gen(function* () {
       const { id, accountId, workspaceId, place, fileName, after } = file;
       const title = (normalizeDocTitle(converted.title ?? file.title) ?? file.title).trim();
-      let known = earlier;
+      const refused = (sentence: string) => ({
+        refusal:
+          lost === null
+            ? fileRefusals.notSaved(fileName, sentence)
+            : fileRefusals.notFound(fileName, sentence),
+      });
+      let known = lost?.known;
       if (known === undefined) {
         const read = yield* docs.readDocs(accountId, workspaceId);
         // Nothing was sent: it can only be tried again.
-        if (read.status === "error") {
-          return { refusal: fileRefusals.notSaved(fileName, read.message) };
-        }
+        if (read.status === "error") return refused(read.message);
         known = idsOf(read.value);
       }
-      const attempt: Attempt = { file, converted, title, known };
       const answer = yield* docs.createDocFromState(accountId, workspaceId, place, {
         title,
         kind: converted.kind,
         update: converted.update,
         after,
       });
-      if (answer.status === "done") return { doc: answer.value };
-      if (answer.status === "error") {
-        return { refusal: fileRefusals.notSaved(fileName, answer.message) };
-      }
-      kept = kept.map((each) => (each.file.id === id ? { ...each, attempt } : each));
-      const made = yield* findMade(attempt);
-      return made === "none"
-        ? { refusal: fileRefusals.notSaved(fileName, docNotices.unreachable) }
-        : made;
+      if (answer.status === "done") return { doc: answer.value, converted };
+      if (answer.status === "error") return refused(answer.message);
+      const creates: LostCreates = { known, sent: [...(lost?.sent ?? []), converted] };
+      kept = kept.map((each) => (each.file.id === id ? { ...each, lost: creates } : each));
+      const made = yield* findMade(file, creates);
+      // Not there yet says little: the server may still be making it.
+      return typeof made === "string" ? { refusal: fileRefusals.notKnown(fileName) } : made;
     });
 
   /**
@@ -266,41 +268,44 @@ const makeAddedFiles = Effect.gen(function* () {
       if (waiting.length > 0) yield* send;
     }).pipe(Effect.scoped);
 
-  /** The file read and made into a document; why not, or `null` once it is in. */
-  const addOne = (next: KeptFile): Effect.Effect<FileRefusal | null> =>
+  /** The file read and made into a document, or why not. */
+  const readAndMake = (next: KeptFile): Effect.Effect<Made | { readonly refusal: FileRefusal }> =>
     Effect.gen(function* () {
-      const { file, path: filePath, attempt } = next;
+      const { file, path: filePath, lost } = next;
       const { fileName } = file;
-      if (attempt !== null) {
-        // The server may have it from before, whatever became of the file.
-        const made = yield* findMade({ ...attempt, file });
-        if (made !== "none") {
-          return "refusal" in made
-            ? made.refusal
-            : yield* finish(next, made.doc, attempt.converted);
-        }
-      }
+      const refused = (refusal: FileRefusal) => ({
+        refusal: lost === null ? refusal : fileRefusals.notFound(fileName, refusal.why),
+      });
       const format = addedFileFormatOf(filePath);
       if (format === undefined) {
         // Tried again: it was not there the first time.
         const refusal = yield* Effect.promise(() => refusalBeforeReading(filePath));
-        return refusal ?? fileRefusals.unsupported(fileName);
+        return refused(refusal ?? fileRefusals.unsupported(fileName));
       }
       const read = yield* Effect.promise(() => readAddedFile(filePath, format));
-      if ("refusal" in read) return read.refusal;
+      if ("refusal" in read) return refused(read.refusal);
       const conversion = yield* convertAddedFile(calc, fileName, format, read.bytes);
-      if ("refusal" in conversion) return conversion.refusal;
+      if ("refusal" in conversion) return refused(conversion.refusal);
       const { converted } = conversion;
       yield* change(file.id, { title: converted.title ?? file.title });
-      const made = yield* make(file, converted, attempt?.known);
-      return "refusal" in made ? made.refusal : yield* finish(next, made.doc, converted);
+      return yield* make(next, converted);
+    });
+
+  /** Why the file was not added, or `null` once it is in. */
+  const addOne = (next: KeptFile): Effect.Effect<FileRefusal | null> =>
+    Effect.gen(function* () {
+      const { file, lost } = next;
+      // The server may have it from before, whatever became of the file.
+      const found = lost === null ? "none" : yield* findMade(file, lost);
+      if (found === "not-known") return fileRefusals.notKnown(file.fileName);
+      const made = found === "none" ? yield* readAndMake(next) : found;
+      return "refusal" in made ? made.refusal : yield* finish(next, made);
     });
 
   /** The document is there: its pictures, and what is said of it. */
   const finish = (
     { file, batch }: KeptFile,
-    { id: docId }: Doc,
-    converted: ConvertedFile,
+    { doc: { id: docId }, converted }: Made,
   ): Effect.Effect<null> =>
     Effect.gen(function* () {
       const { id } = file;
@@ -325,7 +330,11 @@ const makeAddedFiles = Effect.gen(function* () {
       const refusal = yield* addOne(next).pipe(
         Effect.catchDefect(() =>
           Effect.logWarning("Adding a file to Spaces failed.").pipe(
-            Effect.as(fileRefusals.notRead(next.file.fileName)),
+            Effect.map(() =>
+              kept.some((each) => each.file.id === id && each.lost !== null)
+                ? fileRefusals.notKnown(next.file.fileName)
+                : fileRefusals.notRead(next.file.fileName),
+            ),
           ),
         ),
       );
@@ -358,7 +367,7 @@ const makeAddedFiles = Effect.gen(function* () {
             const format = addedFileFormatOf(ownName);
             return {
               batch,
-              attempt: null,
+              lost: null,
               path: filePath,
               file: {
                 id: randomUUID(),

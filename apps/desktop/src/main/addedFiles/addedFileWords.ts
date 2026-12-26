@@ -20,6 +20,9 @@ const refusal = (why: string, canTryAgain = false): FileRefusal => ({
   canTryAgain,
 });
 
+/** The line a refusal is said in has its own Try again. */
+const withoutTryAgain = (sentence: string) => sentence.replace(/ Try again[^.]*\.$/, "");
+
 const fileKindNouns = { word: "a Word file", excel: "an Excel file", text: "a text file" } as const;
 export type FileKindNoun = keyof typeof fileKindNouns;
 
@@ -58,12 +61,11 @@ export const fileRefusals = {
       `${name} may have been added: Zeke lost the server before it answered. Zeke looks for it first when you try again.`,
       true,
     ),
-  /** Several documents may be the one. */
-  notClear: (name: string) =>
-    refusal(`${name} may have been added. Look for it before you add it again.`),
+  /** The same, once Zeke looked and did not find it: `sentence` is why it could not be made again. */
+  notFound: (name: string, sentence: string) =>
+    refusal(`${name} may have been added. ${withoutTryAgain(sentence)}`, true),
   notSaved: (name: string, sentence: string) =>
-    // The line it is said in has its own Try again.
-    refusal(`${name} could not be added. ${sentence.replace(/ Try again[^.]*\.$/, "")}`, true),
+    refusal(`${name} could not be added. ${withoutTryAgain(sentence)}`, true),
 } as const;
 
 const counted = (count: number, one: string, many = `${one}s`) =>

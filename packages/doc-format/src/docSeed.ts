@@ -53,6 +53,16 @@ export const plainTextToDoc = (text: string): ProseMirrorNode => {
   );
 };
 
+/**
+ * Whether a doc whose room has `stateVector` started from `seed`: each seed
+ * is written under a client id of its own, which its room keeps for good.
+ */
+export const holdsSeed = (stateVector: Uint8Array, seed: Uint8Array): boolean => {
+  const held = Y.decodeStateVector(stateVector);
+  const own = Y.decodeStateVector(Y.encodeStateVectorFromUpdate(seed));
+  return own.size > 0 && [...own].every(([client, clock]) => (held.get(client) ?? 0) >= clock);
+};
+
 const isImage = (node: ProseMirrorNode) => node.type.name === "docImage";
 
 /** `doc` with every image taken out, and an empty paragraph where nothing else was. */

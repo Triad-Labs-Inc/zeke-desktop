@@ -80,6 +80,7 @@ const RouteBody = Schema.fromJsonString(
     role: Schema.optionalKey(DocRole),
     enabled: Schema.optionalKey(Schema.Boolean),
     kind: Schema.optionalKey(Schema.String),
+    seed: Schema.optionalKey(Schema.Struct({ snapshot: Schema.String })),
     after: Schema.optionalKey(
       Schema.NullOr(Schema.Struct({ kind: Schema.String, id: Schema.String })),
     ),
@@ -200,6 +201,8 @@ export const installDocRoutes = (server: FakeServer) => {
     copiedFrom: new Map<string, string>(),
     /** Each doc's images, by image id. */
     images: new Map<string, { readonly docId: string } & FakePicture>(),
+    /** What each doc made from a seed started with, by its id. */
+    seeds: new Map<string, Uint8Array>(),
     /** The bytes of every image uploaded, in order. */
     uploads: [] as Array<Uint8Array>,
     /** Whether the workspace's storage is full: uploads answer `StoragePoolFull`. */
@@ -471,6 +474,9 @@ export const installDocRoutes = (server: FakeServer) => {
         const doc = routes.addDoc(workspace.id, user, parsed.title ?? "");
         if (typeof parsed.folderId === "string") doc.folderId = parsed.folderId;
         if (parsed.kind !== undefined && isDocKind(parsed.kind)) doc.kind = parsed.kind;
+        if (parsed.seed !== undefined) {
+          routes.seeds.set(doc.id, Buffer.from(parsed.seed.snapshot, "base64"));
+        }
         return json(200, docOf(doc, user.id));
       }
       return new Response("Not found", { status: 404 });
@@ -759,6 +765,8 @@ export const makeFakeDocRoom = (server: FakeServer, routes: DocRoutes) => {
     sockets: [] as Array<FakeDocSocket>,
     silent: false,
     hang: false,
+    /** Closes every new socket at once, as an unreachable room does. */
+    refuses: false,
     /** Refuses every update with `invalid_frame` while set. */
     unreadable: false,
     /** Stores updates without acknowledging them while set. */
@@ -771,6 +779,8 @@ export const makeFakeDocRoom = (server: FakeServer, routes: DocRoutes) => {
     const known = ydocs.get(docId);
     if (known !== undefined) return known;
     const created = new Y.Doc();
+    const seed = routes.seeds.get(docId);
+    if (seed !== undefined) Y.applyUpdate(created, seed);
     ydocs.set(docId, created);
     return created;
   };
@@ -838,6 +848,7 @@ export const makeFakeDocRoom = (server: FakeServer, routes: DocRoutes) => {
     const doc = routes.docs.find((candidate) => candidate.id === docId);
     const accepted =
       !room.hang &&
+      !room.refuses &&
       server.mode === "up" &&
       user !== undefined &&
       workspace !== undefined &&

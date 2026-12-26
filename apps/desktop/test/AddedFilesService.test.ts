@@ -458,41 +458,128 @@ describe("Files added to Spaces", () => {
     }),
   );
 
+  /** Loses the answer to each create, whose number `onLost` gets with what makes the doc after all. */
+  const losingCreates = (
+    setup: Setup,
+    onLost: (count: number, makeIt: () => Promise<Response>) => Promise<unknown>,
+  ) => {
+    let count = 0;
+    const creates = () => count;
+    between(setup, async (method, route, answer) => {
+      if (route !== workspaceDocsPath(setup.engine) || method !== "POST") return answer();
+      count += 1;
+      if ((await onLost(count, answer)) === "answered") return answer();
+      throw new TypeError("The connection was lost.");
+    });
+    return creates;
+  };
+  const inRoom = (setup: Setup, docId: string | null) =>
+    typesIn(Y.encodeStateAsUpdate(setup.docRoom.ydocOf(docId ?? "")));
+
+  it.live("takes no other document for the file's, whatever its title", () =>
+    Effect.gen(function* () {
+      const setup = orderedWorld();
+      losingCreates(setup, (count) => Promise.resolve(count === 1 ? "lost" : "answered"));
+      yield* withAddedFiles(setup, (added) =>
+        Effect.gen(function* () {
+          yield* added.add(personal(setup), filesWith({ "Plan.md": "From the file" }));
+          const [lost] = yield* settled(added);
+          assert.deepStrictEqual([lost!.docId, lost!.canTryAgain], [null, true]);
+          assert.match(lost!.why ?? "", /^Plan\.md may have been added: /);
+          // The person starts one of the same name meanwhile.
+          const own = setup.docRoutes.addDoc(setup.engine, ada, "Plan");
+          yield* added.tryAgain([lost!.id]);
+          const [file] = yield* settled(added);
+          assert.strictEqual(file!.status, "added");
+          assert.notStrictEqual(file!.docId, own.id);
+          assert.deepStrictEqual(inRoom(setup, file!.docId), ["From the file"]);
+        }),
+      );
+    }),
+  );
+
+  it.live("tells two files with one title apart", () =>
+    Effect.gen(function* () {
+      const setup = orderedWorld();
+      let isDown = false;
+      losingCreates(setup, async (count, makeIt) => {
+        await makeIt();
+        isDown = count === 2;
+      });
+      const { answer } = setup.world.server;
+      setup.world.server.answer = (input, init) =>
+        isDown ? Promise.reject(new TypeError("fetch failed")) : answer(input, init);
+      const [one] = filesWith({ "Plan.md": "First" });
+      const [two] = filesWith({ "Plan.md": "Second" });
+      yield* withAddedFiles(setup, (added) =>
+        Effect.gen(function* () {
+          yield* added.add(personal(setup), [one!, two!]);
+          const [first, second] = yield* settled(added);
+          assert.deepStrictEqual(inRoom(setup, first!.docId), ["First"]);
+          assert.strictEqual(second!.status, "not-added");
+          // The first is forgotten, so nothing else says whose its document is.
+          yield* added.dismiss([first!.id]);
+          isDown = false;
+          yield* added.tryAgain([second!.id]);
+          const [found] = yield* settled(added);
+          assert.deepStrictEqual(inRoom(setup, found!.docId), ["Second"]);
+          assert.lengthOf(asked(setup, "POST", workspaceDocsPath(setup.engine)), 2);
+        }),
+      );
+    }),
+  );
+
+  it.live("shows the pictures in the document of an earlier try, made late", () =>
+    Effect.gen(function* () {
+      const setup = orderedWorld();
+      let makeFirst: () => Promise<unknown> = () => Promise.resolve();
+      losingCreates(setup, (count, makeIt) => {
+        if (count > 1) return makeFirst();
+        makeFirst = makeIt;
+        return Promise.resolve();
+      });
+      const files = filesWith({ "r.docx": yield* wordWith(2) });
+      yield* withAddedFiles(setup, (added) =>
+        Effect.gen(function* () {
+          yield* added.add(personal(setup), files);
+          yield* added.tryAgain((yield* settled(added)).map(({ id }) => id));
+          const [file] = yield* settled(added);
+          assert.deepStrictEqual([file!.status, file!.leftOut], ["added", null]);
+          assert.sameMembers(inRoom(setup, file!.docId), [
+            "Words",
+            ...setup.docRoutes.images.keys(),
+          ]);
+          assert.lengthOf([...setup.docRoutes.images.keys()], 2);
+        }),
+      );
+    }),
+  );
+
   it.live(
-    "makes it on another try when the server had not, and leaves two alike to the person",
+    "never says a file was not added once an answer was lost, and says what stops it now",
     () =>
       Effect.gen(function* () {
         const setup = orderedWorld();
-        const docsPath = workspaceDocsPath(setup.engine);
-        let twins = 0;
-        let lose = true;
-        between(setup, async (method, route, answer) => {
-          if (route !== docsPath || method !== "POST" || !lose) return answer();
-          for (let at = 0; at < twins; at += 1) await answer();
-          throw new TypeError("The connection was lost.");
-        });
+        const files = filesWith({ "a.md": "A" });
+        const creates = losingCreates(setup, () => Promise.resolve());
         yield* withAddedFiles(setup, (added) =>
           Effect.gen(function* () {
-            const before = setup.docRoutes.docs.length;
-            yield* added.add(personal(setup), filesWith({ "a.md": "A" }));
-            const [none] = yield* settled(added);
+            yield* added.add(personal(setup), files);
+            const [lost] = yield* settled(added);
+            rmSync(files[0]!.path);
+            yield* added.tryAgain([lost!.id]);
+            const [gone] = yield* settled(added);
             assert.deepStrictEqual(
-              [none!.why, none!.canTryAgain],
-              ["a.md could not be added. Zeke could not reach the server.", true],
+              [gone!.why, gone!.canTryAgain],
+              ["a.md may have been added. a.md is not there any more.", true],
             );
-            lose = false;
-            yield* added.tryAgain([none!.id]);
-            assert.strictEqual((yield* settled(added))[0]?.status, "added");
-            assert.strictEqual(setup.docRoutes.docs.length - before, 1);
-
-            lose = true;
-            twins = 2;
-            yield* added.add(personal(setup), filesWith({ "b.md": "B" }));
-            const [, unclear] = yield* settled(added);
-            assert.deepStrictEqual(
-              [unclear!.why, unclear!.canTryAgain],
-              ["b.md may have been added. Look for it before you add it again.", false],
-            );
+            // Its room can't be asked whether it is the file's.
+            writeFileSync(files[0]!.path, "A");
+            setup.docRoutes.addDoc(setup.engine, ada, "a");
+            setup.docRoom.refuses = true;
+            yield* added.tryAgain([lost!.id]);
+            assert.match((yield* settled(added))[0]!.why ?? "", /^a\.md may have been added: /);
+            assert.strictEqual(creates(), 1);
           }),
         );
       }),

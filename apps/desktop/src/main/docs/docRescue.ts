@@ -10,6 +10,7 @@ import { stripDeckCommentAnchorsFromYjsUpdate } from "@zeke/doc-format/deckEditi
 import { stripWhiteboardCommentAnchorsFromYjsUpdate } from "@zeke/doc-format/whiteboardEditing";
 import { stripWorkbookCommentAnchorsFromYjsUpdate } from "@zeke/doc-format/workbookEditing";
 import type { DocKind } from "@zeke/shared/docRules";
+import { decodeDocSyncFrame } from "@zeke/shared/docSyncProtocol";
 import { desktopDocLiveSocketUrl } from "../serverApi/docKindsRoutes.ts";
 import { Effect, Exit, Queue, Result } from "effect";
 import type { DocsAnswer, SavedDocCopy } from "../../docsIpc.ts";
@@ -47,44 +48,82 @@ const withoutCommentAnchors = (kind: DocKind, bytes: Uint8Array): Uint8Array | u
   }
 };
 
+interface DocRoomTarget {
+  readonly token: string;
+  readonly workspaceId: string;
+  readonly docId: string;
+}
+type RoomStep<Answer> =
+  | { readonly kind: "wait" }
+  | { readonly kind: "send"; readonly frame: Uint8Array }
+  | { readonly kind: "answer"; readonly answer: Answer };
+
 /**
- * Whether the room stored `update` with what the doc holds already. The caller checks `isRescueCopyTooLarge` first.
+ * A short talk with a doc's room over a connection of its own: `receive`
+ * says what to do after each frame. `undefined` when the room was not
+ * reached, closed, or took too long.
  */
-export const uploadDocState = (
+const talkToRoom = <Answer>(
   docSocket: DocSocket["Service"],
   address: string,
-  target: { readonly token: string; readonly workspaceId: string; readonly docId: string },
-  update: Uint8Array,
-): Effect.Effect<boolean> =>
+  target: DocRoomTarget,
+  receive: (bytes: Uint8Array) => RoomStep<Answer>,
+): Effect.Effect<Answer | undefined> =>
   Effect.scoped(
     Effect.gen(function* () {
       const socket = yield* docSocket.open(
         desktopDocLiveSocketUrl(address, target.workspaceId, target.docId),
         target.token,
       );
-      const upload = makeDocRescueUpload(update);
       for (;;) {
         const event = yield* Queue.take(socket.events);
         if (event.kind === "closed") {
-          return false;
+          return undefined;
         }
         if (event.kind !== "binary") {
           continue;
         }
-        const step = upload.receive(event.bytes);
+        const step = receive(event.bytes);
+        if (step.kind === "answer") {
+          return step.answer;
+        }
         if (step.kind === "send") {
           yield* socket.sendBinary(step.frame);
-        } else if (step.kind !== "wait") {
-          return step.kind === "done";
         }
       }
     }),
-  ).pipe(
-    Effect.timeoutOrElse({
-      duration: docUploadWithinMillis,
-      orElse: () => Effect.succeed(false),
-    }),
-  );
+  ).pipe(Effect.timeoutOrElse({ duration: docUploadWithinMillis, orElse: () => Effect.undefined }));
+
+/**
+ * Whether the room stored `update` with what the doc holds already. The caller checks `isRescueCopyTooLarge` first.
+ */
+export const uploadDocState = (
+  docSocket: DocSocket["Service"],
+  address: string,
+  target: DocRoomTarget,
+  update: Uint8Array,
+): Effect.Effect<boolean> => {
+  const upload = makeDocRescueUpload(update);
+  return talkToRoom(docSocket, address, target, (bytes): RoomStep<boolean> => {
+    const step = upload.receive(bytes);
+    return step.kind === "done" || step.kind === "failed"
+      ? { kind: "answer", answer: step.kind === "done" }
+      : step;
+  }).pipe(Effect.map((isStored) => isStored === true));
+};
+
+/** The state vector the doc's room says on every connect; `undefined` when it was not reached. */
+export const readRoomStateVector = (
+  docSocket: DocSocket["Service"],
+  address: string,
+  target: DocRoomTarget,
+): Effect.Effect<Uint8Array | undefined> =>
+  talkToRoom(docSocket, address, target, (bytes): RoomStep<Uint8Array> => {
+    const frame = decodeDocSyncFrame(bytes);
+    return frame?.kind === "SyncStep1"
+      ? { kind: "answer", answer: frame.stateVector }
+      : { kind: "wait" };
+  });
 
 /**
  * Creates a new private doc titled "`title` (copy)" in the workspace and
