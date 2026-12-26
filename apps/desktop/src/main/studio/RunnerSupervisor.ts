@@ -1090,7 +1090,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
           }));
         }),
 
-      runProviderSetup: (provider, step, onSignInPage) =>
+      runProviderSetup: (provider, step, { onSignInPage, update } = {}) =>
         Effect.gen(function* () {
           let stepId: string | null = null;
           const cancels = setupCancels.get(provider);
@@ -1106,7 +1106,13 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
               if (onSignInPage !== undefined) {
                 signInPageHandlers.set(probeId, onSignInPage);
               }
-              return { _tag: "RunProviderSetup", probeId, provider, step };
+              return {
+                _tag: "RunProviderSetup",
+                probeId,
+                provider,
+                step,
+                ...(update !== undefined ? { update } : {}),
+              };
             })
             .pipe(
               Effect.ensuring(

@@ -1,4 +1,5 @@
 import {
+  type CliUpdateOffer,
   defaultRunnerLimits,
   type MainToRunnerMessage,
   type ProviderSetupResult,
@@ -172,7 +173,10 @@ export interface RunnerSupervisorService {
   readonly runProviderSetup: (
     provider: StudioProvider,
     step: ProviderSetupStep,
-    onSignInPage?: (page: SignInPage) => void,
+    options?: {
+      readonly onSignInPage?: (page: SignInPage) => void;
+      readonly update?: CliUpdateOffer;
+    },
   ) => Effect.Effect<ProviderSetupResult>;
   /** Passes a pasted code to the provider's running sign-in: why it can't be used, or `null`. */
   readonly submitSignInCode: (

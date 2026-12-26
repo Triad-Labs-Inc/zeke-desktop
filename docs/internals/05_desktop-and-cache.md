@@ -417,6 +417,11 @@
   input and keeps nowhere. A CLI that did not answer also reads as signed out, so a sign-out goes by
   the CLI's own answer, never by the status Studio shows. Signing out is for the whole
   Mac, so main first ends that provider's runs in every workspace.
+- **Updating the CLIs (`studioCliUpdates.ts`):** looked up only when the person asks. A CLI updates
+  itself only when its own installer put it there, since running it over Homebrew's or npm's copy
+  would leave two; those get that package manager's command to copy, and an unrecognised install gets
+  nothing. The newest version comes from where that very install updates from: Homebrew is often
+  behind the vendor. OpenCode 2 changes OpenCode 1's saved chats, so no update crosses between them.
 - **Antigravity setup and terms (`antigravitySetup.ts`):** Studio installs and signs in to `agy`
   itself, only after a click: Google's own installer, then ACP `authenticate`, so `agy` keeps the
   login. [Google's terms](https://antigravity.google/terms) allow the unmodified program through

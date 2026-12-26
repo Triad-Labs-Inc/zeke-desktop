@@ -1467,6 +1467,7 @@ export {
   ApprovalSettledEvent,
   SubmitSignInCodeCommand,
   CancelProviderSetupCommand,
+  CliUpdateOffer,
   CancelRunCommand,
   CapabilitiesReportEvent,
   ChildExitedEvent,

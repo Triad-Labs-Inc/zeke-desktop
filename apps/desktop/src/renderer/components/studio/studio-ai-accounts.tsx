@@ -1,6 +1,5 @@
 import type { RunnerProviderCapability, StudioProvider } from "@zeke/shared";
 import { isStudioByokProvider, studioProviders } from "@zeke/shared/studioState";
-import { RefreshCwIcon } from "lucide-react";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { hasGuidedSignOut } from "../../../studio/providerSetup.ts";
 import type { StudioProviderActionKind } from "../../../studioIpc.ts";
@@ -11,6 +10,7 @@ import {
   studioProviderVendors,
 } from "../../lib/studioModels.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
+import type { StudioProviderUpdateState } from "../../lib/studioStoreTypes.ts";
 import { cn } from "../../lib/utils.ts";
 import { type Confirmation, ConfirmDialog } from "../confirm-dialog.tsx";
 import { Button } from "../ui/button.tsx";
@@ -25,8 +25,36 @@ import {
 } from "./studio-provider-setup.tsx";
 
 /** Every row's buttons sit in the same two columns, so they line up whatever each one says. */
-const columnsClass = "grid shrink-0 grid-cols-[6rem_7.5rem] gap-2";
+const columnsClass = "ml-auto grid shrink-0 gap-2";
 const columnButtonClass = "w-full px-0 text-xs";
+
+/** How the newer version a check found can be had, or `null` once there is none for this version. */
+const studioUpdateAvailable = (
+  update: StudioProviderUpdateState | undefined,
+  capability: RunnerProviderCapability | undefined,
+): "update" | "copy" | null =>
+  update !== undefined && update.checkedVersion === capability?.version ? update.action : null;
+
+const studioUpdateNote = (
+  update: StudioProviderUpdateState | undefined,
+  capability: RunnerProviderCapability | undefined,
+): string | null => {
+  const version = capability?.version ?? null;
+  if (update === undefined || version === null) {
+    return null;
+  }
+  if (version === update.latestVersion) {
+    return "Up to date";
+  }
+  if (version !== update.checkedVersion) {
+    return null;
+  }
+  return update.latestVersion === null
+    ? "Couldn't check for updates"
+    : update.action === null
+      ? "Up to date"
+      : `v${update.latestVersion} available`;
+};
 
 /**
  * One AI in AI Accounts: its consumer name, the tool Studio drives it with,
@@ -40,10 +68,13 @@ const columnButtonClass = "w-full px-0 text-xs";
 function StudioAiAccountRow({
   provider,
   capability,
+  showsUpdates,
   onAction,
 }: {
   readonly provider: StudioProvider;
   readonly capability: RunnerProviderCapability | undefined;
+  /** Whether any row has an update, so every row leaves the same room for one. */
+  readonly showsUpdates: boolean;
   readonly onAction: StudioProviderActionHandler;
 }) {
   const { busy, copiedAction, run } = useStudioProviderActionRunner(provider, onAction);
@@ -56,7 +87,12 @@ function StudioAiAccountRow({
   const status = capability?.status;
   const needsInstall = status === "not_installed" || status === "unsupported_version";
   const guided = useStudioGuidedSetup(provider, status);
-  const running = guided?.running === true;
+  const update = useStudioStore((s) => s.providerUpdates[provider]);
+  const actions = useStudioStore((s) => s.actions);
+  const available = studioUpdateAvailable(update, capability);
+  const versionNote = studioUpdateNote(update, capability);
+  const updating = update?.updating === true;
+  const running = guided?.running === true || updating;
   const titleId = useId();
   const detailParts = [
     harness,
@@ -120,7 +156,20 @@ function StudioAiAccountRow({
 
   let first: ReactNode = null;
   let second: ReactNode = null;
-  if (guided !== null && running) {
+  if (updating) {
+    second = (
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        aria-label={`Cancel ${name} update`}
+        onClick={() => actions.cancelProviderUpdate(provider)}
+        className={columnButtonClass}
+      >
+        Cancel
+      </Button>
+    );
+  } else if (guided !== null && running) {
     first =
       guided.openAgain !== null ? (
         <Button
@@ -226,14 +275,46 @@ function StudioAiAccountRow({
     second = checkAgain;
   }
 
+  const updateButton =
+    available === null || updating ? (
+      <span />
+    ) : available === "update" ? (
+      <Button
+        type="button"
+        size="sm"
+        aria-label={`Update ${name}`}
+        disabled={running}
+        onClick={() => {
+          void actions.updateProvider(provider);
+        }}
+        className={columnButtonClass}
+      >
+        Update
+      </Button>
+    ) : (
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        aria-label={`Copy update command for ${name}`}
+        title="Installed with a package manager. Copies its command for you to run in Terminal."
+        onClick={() => {
+          void run("copy_update");
+        }}
+        className={columnButtonClass}
+      >
+        {copiedAction === "copy_update" ? "Copied" : "Copy update"}
+      </Button>
+    );
+
   return (
     <li
       aria-labelledby={titleId}
       data-provider={provider}
       data-status={status ?? "checking"}
-      className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3"
+      className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-3"
     >
-      <div className="flex min-w-0 flex-1 basis-40 items-start gap-2.5">
+      <div className="flex min-w-0 flex-1 basis-32 items-start gap-2.5">
         <StudioProviderIcon provider={provider} className="mt-0.5 size-4" />
         <div className="flex min-w-0 flex-col">
           <span id={titleId} className="text-detail font-medium text-foreground">
@@ -244,6 +325,16 @@ function StudioAiAccountRow({
             </span>
           </span>
           <span className="truncate text-xs text-muted-foreground">{detailParts.join(" · ")}</span>
+          {versionNote !== null ? (
+            <span
+              className={cn(
+                "truncate text-xs",
+                available !== null ? "font-medium text-foreground" : "text-muted-foreground",
+              )}
+            >
+              {versionNote}
+            </span>
+          ) : null}
           {capability?.providerInstanceId !== undefined ? (
             <span
               className="truncate text-xs text-muted-foreground"
@@ -255,7 +346,7 @@ function StudioAiAccountRow({
         </div>
       </div>
 
-      <span className="inline-flex w-28 shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+      <span className="inline-flex w-24 shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
         <span
           aria-hidden="true"
           className={cn(
@@ -263,16 +354,22 @@ function StudioAiAccountRow({
             running ? "bg-clay" : status === "ready" ? "bg-online" : "bg-muted-foreground/50",
           )}
         />
-        {running && guided !== null
-          ? guided.step === "sign_in"
-            ? "Signing in…"
-            : guided.updating
-              ? "Updating…"
+        {updating || (running && guided?.updating === true && guided.step === "install")
+          ? "Updating…"
+          : running
+            ? guided?.step === "sign_in"
+              ? "Signing in…"
               : "Installing…"
-          : studioProviderStatusText(capability)}
+            : studioProviderStatusText(capability)}
       </span>
 
-      <div className={columnsClass}>
+      <div
+        className={cn(
+          columnsClass,
+          showsUpdates ? "grid-cols-[5.25rem_5.5rem_7.25rem]" : "grid-cols-[6rem_7.5rem]",
+        )}
+      >
+        {showsUpdates ? updateButton : null}
         {first ?? <span />}
         {second ?? <span />}
       </div>
@@ -295,6 +392,11 @@ function StudioAiAccountRow({
           )}
         </div>
       ) : null}
+      {update?.error != null ? (
+        <p role="alert" className="basis-full pl-6.5 text-xs text-destructive">
+          {update.error}
+        </p>
+      ) : null}
       {guided?.error != null ? (
         <p role="alert" className="basis-full pl-6.5 text-xs text-destructive">
           {guided.error}
@@ -315,7 +417,14 @@ function StudioAiAccountRow({
 export function StudioAiAccounts() {
   const capabilities = useStudioStore((s) => s.capabilities);
   const actions = useStudioStore((s) => s.actions);
+  const updates = useStudioStore((s) => s.providerUpdates);
   const [refreshing, setRefreshing] = useState(false);
+  const [updateCheck, setUpdateCheck] = useState<"none" | "running" | "done">("none");
+  const capabilityOf = (provider: StudioProvider) =>
+    capabilities.find((cap) => cap.provider === provider);
+  const available = studioProviders.filter(
+    (provider) => studioUpdateAvailable(updates[provider], capabilityOf(provider)) !== null,
+  ).length;
   const mountedRef = useRef(true);
   // Only on open: later changes arrive through the store.
   const emptyOnOpenRef = useRef(capabilities.length === 0);
@@ -344,6 +453,14 @@ export function StudioAiAccounts() {
     }
   };
 
+  const checkForUpdates = async () => {
+    setUpdateCheck("running");
+    await actions.checkProviderUpdates();
+    if (mountedRef.current) {
+      setUpdateCheck("done");
+    }
+  };
+
   return (
     <section
       aria-labelledby={headingId}
@@ -354,34 +471,50 @@ export function StudioAiAccounts() {
           <h2 id={headingId} className="text-detail font-medium text-foreground">
             AI Accounts
           </h2>
-          <p className="text-xs text-muted-foreground">
-            The AI you already use on this Mac. Zeke never stores your passwords or tokens.
+          <p role="status" className="text-xs text-muted-foreground">
+            {updateCheck === "running"
+              ? "Checking for updates…"
+              : updateCheck === "done" && available > 0
+                ? `${available} ${available === 1 ? "update" : "updates"} available`
+                : "The AI you already use on this Mac. Zeke never stores your passwords or tokens."}
           </p>
         </div>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          aria-busy={refreshing || undefined}
-          disabled={refreshing}
-          onClick={() => {
-            void refresh();
-          }}
-          className="shrink-0 text-xs"
-        >
-          <RefreshCwIcon
-            aria-hidden="true"
-            className={refreshing ? "size-3 animate-spin" : "size-3"}
-          />
-          Refresh
-        </Button>
+        <div className={cn(columnsClass, "grid-cols-[6rem_7.5rem]")}>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            aria-busy={refreshing || undefined}
+            disabled={refreshing}
+            onClick={() => {
+              void refresh();
+            }}
+            className={columnButtonClass}
+          >
+            {refreshing ? "Refreshing…" : "Refresh"}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            aria-busy={updateCheck === "running" || undefined}
+            disabled={updateCheck === "running"}
+            onClick={() => {
+              void checkForUpdates();
+            }}
+            className={columnButtonClass}
+          >
+            {updateCheck === "running" ? "Checking…" : "Check for updates"}
+          </Button>
+        </div>
       </div>
       <ul aria-label="AI Accounts" className="flex flex-col divide-y divide-border">
         {studioProviders.map((provider) => (
           <StudioAiAccountRow
             key={provider}
             provider={provider}
-            capability={capabilities.find((cap) => cap.provider === provider)}
+            capability={capabilityOf(provider)}
+            showsUpdates={available > 0}
             onAction={actions.triggerProviderAction}
           />
         ))}

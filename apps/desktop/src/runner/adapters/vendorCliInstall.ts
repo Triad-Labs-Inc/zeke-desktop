@@ -1,5 +1,11 @@
-import type { ProviderSetupResult, RunnerProviderCapability } from "@zeke/shared";
-import { type GuidedInstallProvider, vendorInstallCommands } from "../../studio/providerSetup.ts";
+import type { CliUpdateOffer, ProviderSetupResult, RunnerProviderCapability } from "@zeke/shared";
+import { realpath } from "node:fs/promises";
+import semver from "semver";
+import {
+  type GuidedInstallProvider,
+  selfUpdateArgs,
+  vendorInstallCommands,
+} from "../../studio/providerSetup.ts";
 import { buildSanitizedChildEnv, resolveFinderSafePathAsync } from "../pathResolver.ts";
 import { resolveConfigDir } from "../providerEnv.ts";
 import { type CliDiscoveryDeps, type CliExecResult, defaultExecProbe } from "./cliDiscovery.ts";
@@ -166,6 +172,79 @@ export const installVendorCli = async (
     );
   }
   return done;
+};
+
+/**
+ * Lets a CLI its vendor's installer put in place update itself. Main offers this
+ * only for such an install: over a package manager's copy it would leave two.
+ */
+export const updateVendorCli = async (
+  deps: VendorCliInstallDeps & {
+    /** Variables the updater needs to find the install it belongs to. */
+    readonly envFor?: (realBinaryPath: string) => Readonly<Record<string, string>>;
+  },
+  offer: CliUpdateOffer | undefined,
+  signal: AbortSignal,
+): Promise<ProviderSetupResult> => {
+  const before = await deps.probe(signal);
+  if (signal.aborted) {
+    return cancelled;
+  }
+  const realBinaryPath =
+    before.binaryPath === null ? null : await realpath(before.binaryPath).catch(() => null);
+  if (
+    offer === undefined ||
+    before.binaryPath === null ||
+    realBinaryPath !== offer.realBinaryPath ||
+    before.version !== offer.fromVersion
+  ) {
+    return failed(`${deps.cliLabel} changed since that check. Check for updates again.`);
+  }
+  const env = {
+    ...(await buildVendorInstallerEnv(deps)),
+    ...deps.envFor?.(realBinaryPath),
+  };
+  if (signal.aborted) {
+    return cancelled;
+  }
+  const result = await (deps.discoveryDeps?.execProbe ?? defaultExecProbe)(
+    before.binaryPath,
+    selfUpdateArgs(deps.provider, offer.toVersion),
+    {
+      env,
+      timeoutMillis: deps.installTimeoutMillis ?? vendorCliInstallTimeoutMillis,
+      signal,
+      tracker: deps.tracker,
+      allowLargeOutput: true,
+    },
+  );
+  if (signal.aborted) {
+    return cancelled;
+  }
+  if (result.timedOut) {
+    return failed("The update took too long. Check your connection, then try again.");
+  }
+  if (result.exitCode !== 0) {
+    const reason = failureReason(result);
+    return failed(
+      reason === null
+        ? "The update did not finish. Try again."
+        : `The update did not finish: ${reason}`,
+    );
+  }
+  const after = await deps.probe(signal);
+  if (signal.aborted) {
+    return cancelled;
+  }
+  const version = semver.valid(after.version);
+  if (after.binaryPath === null || version === null) {
+    return failed(
+      `The update finished, but Studio can't read ${deps.cliLabel}'s version now. Check again.`,
+    );
+  }
+  return semver.gt(version, offer.fromVersion)
+    ? done
+    : failed(`${deps.cliLabel} found no newer version to install, and is on ${version}.`);
 };
 
 /** A step this tool leaves to the person, who runs its own command. */

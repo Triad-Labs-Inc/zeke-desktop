@@ -67,7 +67,7 @@ import {
 } from "./jsonRpcTransport.ts";
 import { type CodexModelCatalog, createProbeTracker } from "./modelDiscovery.ts";
 import { withParagraphBreaks } from "./paragraphBreaks.ts";
-import { installVendorCli } from "./vendorCliInstall.ts";
+import { installVendorCli, updateVendorCli } from "./vendorCliInstall.ts";
 
 /**
  * Codex harness adapter backed by user-installed `codex app-server --stdio`.
@@ -622,23 +622,34 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
 
     probeCapability: (): Promise<RunnerProviderCapability> => prober.probeFresh(),
 
-    runSetupStep: (step, abortSignal, browser) => {
+    runSetupStep: (step, abortSignal, browser, update) => {
       const deps = {
         configDir: options.configDir ?? null,
         probe: (signal: AbortSignal) => prober.probeForRun({ bypassCache: true, signal }),
         tracker: probeTracker,
         ...(options.discoveryDeps !== undefined ? { discoveryDeps: options.discoveryDeps } : {}),
       };
+      const cli = {
+        ...deps,
+        provider: "codex" as const,
+        cliLabel: "Codex CLI",
+        installerLabel: "OpenAI's installer",
+        configDirEnvKey: "CODEX_HOME",
+      };
       switch (step) {
         case "install":
-          return installVendorCli(
+          return installVendorCli(cli, abortSignal);
+        case "update":
+          return updateVendorCli(
             {
-              ...deps,
-              provider: "codex",
-              cliLabel: "Codex CLI",
-              installerLabel: "OpenAI's installer",
-              configDirEnvKey: "CODEX_HOME",
+              ...cli,
+              // Codex looks for the install to update under CODEX_HOME, which may be another's.
+              envFor: (realBinaryPath) => {
+                const home = /^(.+)\/packages\/standalone\//.exec(realBinaryPath)?.[1];
+                return home !== undefined ? { CODEX_HOME: home } : {};
+              },
             },
+            update,
             abortSignal,
           );
         case "sign_in":

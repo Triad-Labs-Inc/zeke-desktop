@@ -23,6 +23,7 @@ import {
   type HarnessAdapter,
   type HarnessRegistryService,
   type ProviderSessionsService,
+  type SignInBrowser,
 } from "./HarnessAdapter.ts";
 import { makeProcessHost, type ProcessHostService } from "./ProcessHost.ts";
 import { readOnlyDenial, readOnlyDocumentTools, readOnlyTarget } from "./readOnlyRun.ts";
@@ -1043,7 +1044,7 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
         return;
       }
       case "RunProviderSetup": {
-        const { probeId, provider, step } = payload;
+        const { probeId, provider, step, update } = payload;
         const run = registry.get(provider)?.runSetupStep;
         if (shuttingDown || run === undefined) {
           queue.emit({
@@ -1059,7 +1060,7 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
         const abort = new AbortController();
         const setup: NonNullable<ReturnType<typeof activeSetups.get>> = { abort };
         activeSetups.set(provider, setup);
-        void run(step, abort.signal, {
+        const browser: SignInBrowser = {
           openPage: (page) => {
             if (!abort.signal.aborted) {
               queue.emit({ _tag: "ProviderSignInReady", probeId, ...page });
@@ -1068,7 +1069,8 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
           onCode: (handler) => {
             setup.submitCode = handler;
           },
-        })
+        };
+        void run(step, abort.signal, browser, update)
           .catch(() => ({
             outcome: "failed" as const,
             message: "That setup step stopped unexpectedly. Try again.",

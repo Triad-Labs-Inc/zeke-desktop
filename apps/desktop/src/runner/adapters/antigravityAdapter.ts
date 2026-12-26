@@ -33,7 +33,11 @@ import {
   type TrackedAcpToolCall,
   validateGoogleAuthUrl,
 } from "./antigravityProtocol.ts";
-import { installAntigravityCli, signInToAntigravity } from "./antigravitySetup.ts";
+import {
+  installAntigravityCli,
+  signInToAntigravity,
+  updateAntigravityCli,
+} from "./antigravitySetup.ts";
 import {
   findAntigravityTurnFailure,
   isAntigravityWork,
@@ -394,7 +398,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
 
     probeCapability: (): Promise<RunnerProviderCapability> => prober.probeFresh(),
 
-    runSetupStep: (step, abortSignal) => {
+    runSetupStep: (step, abortSignal, _browser, update) => {
       const deps = {
         probe: (signal: AbortSignal) => prober.probeForRun({ bypassCache: true, signal }),
         tracker: probeTracker,
@@ -404,6 +408,8 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
       switch (step) {
         case "install":
           return installAntigravityCli(deps, abortSignal);
+        case "update":
+          return updateAntigravityCli(deps, update, abortSignal);
         case "sign_in":
           return signInToAntigravity(deps, abortSignal);
         case "sign_out":
