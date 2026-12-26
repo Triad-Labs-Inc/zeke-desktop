@@ -3,7 +3,7 @@ import { chatPageSize, maxSeekPages } from "../src/state/chatServices.ts";
 import { createThreadController } from "../src/state/threadController.ts";
 import { createThreadsController } from "../src/state/threadsController.ts";
 import { adaInAcme, chatServer, chatSetup, generalPath } from "./chatServer.ts";
-import { adaAuthor, localTime, uuidOf } from "./chatSamples.ts";
+import { adaAuthor, cachedDraft, localTime, storedDraftText, uuidOf } from "./chatSamples.ts";
 import { acmeWorkspace, ada, bram, json, settle } from "./fakes.ts";
 import { generalChannel, groupConversation } from "./shellSamples.ts";
 
@@ -300,7 +300,7 @@ describe("thread controller", () => {
     const { server, parent } = threadServer();
     const setup = await chatSetup({ server });
     const thread = await openThread(setup, parent.id);
-    expect(thread.getSnapshot()).toMatchObject({ status: "ready", following: false, draft: "" });
+    expect(thread.getSnapshot()).toMatchObject({ status: "ready", following: false });
     expect(thread.getSnapshot().parent?.text).toBe("Plan for Friday?");
     expect(thread.getSnapshot().replies.map(({ text }) => text)).toEqual([
       "Picnic",
@@ -315,7 +315,7 @@ describe("thread controller", () => {
     const { server, parent } = threadServer();
     const setup = await chatSetup({ server });
     const thread = await openThread(setup, parent.id);
-    await thread.saveDraft("Indoor games");
+    thread.draftBox.type("Indoor games", []);
     expect((await thread.reply("Indoor games", true)).ok).toBe(true);
     await settle();
     const post = setup.asked(`POST ${generalPath}/messages?positions=1`)[0];
@@ -330,9 +330,11 @@ describe("thread controller", () => {
       "Indoor games",
     ]);
     expect(thread.getSnapshot().parent?.thread?.replyCount).toBe(3);
-    expect(thread.getSnapshot().draft).toBe("");
+    expect(thread.draftBox.getSnapshot().text).toBe("");
     const place = { accountId: ada.id, workspaceId: acmeWorkspace.id, channelId: general };
-    expect(await setup.cache.getDraft({ ...place, parentMessageId: parent.id })).toBeUndefined();
+    expect(
+      await storedDraftText(setup.cache, { ...place, parentMessageId: parent.id }),
+    ).toBeUndefined();
   });
 
   it("queues a reply offline with its parent, and shows it as waiting", async () => {
@@ -396,7 +398,7 @@ describe("thread controller", () => {
     const reply = server.add(general, { text: "Only reply", parentId: parent.id });
     const setup = await chatSetup({ server });
     const thread = await openThread(setup, parent.id);
-    await thread.saveDraft("A long answer I typed");
+    thread.draftBox.type("A long answer I typed", []);
 
     server.remove(general, parent.id);
     server.remove(general, reply.id);
@@ -405,14 +407,16 @@ describe("thread controller", () => {
     expect(thread.getSnapshot()).toMatchObject({
       status: "gone",
       rescuedDraft: "A long answer I typed",
-      draft: "",
     });
     expect((await thread.reply("Too late", false)).ok).toBe(false);
 
-    await thread.dismissRescue();
+    thread.dismissRescue();
+    await settle();
     expect(thread.getSnapshot().rescuedDraft).toBeNull();
     const place = { accountId: ada.id, workspaceId: acmeWorkspace.id, channelId: general };
-    expect(await setup.cache.getDraft({ ...place, parentMessageId: parent.id })).toBeUndefined();
+    expect(
+      await storedDraftText(setup.cache, { ...place, parentMessageId: parent.id }),
+    ).toBeUndefined();
   });
 
   it("promotes a late debounced draft flush into rescuedDraft once the thread is gone", async () => {
@@ -421,7 +425,7 @@ describe("thread controller", () => {
     const reply = server.add(general, { text: "Only reply", parentId: parent.id });
     const setup = await chatSetup({ server });
     const thread = await openThread(setup, parent.id);
-    await thread.saveDraft("A long answer");
+    thread.draftBox.type("A long answer", []);
 
     server.remove(general, parent.id);
     server.remove(general, reply.id);
@@ -430,27 +434,30 @@ describe("thread controller", () => {
     expect(thread.getSnapshot()).toMatchObject({
       status: "gone",
       rescuedDraft: "A long answer",
-      draft: "",
     });
 
     const sentBefore = setup.hub.events.sent.length;
     setup.advance(4000);
-    await thread.saveDraft("A long answer I finished typing");
+    thread.draftBox.type("A long answer I finished typing", []);
     expect(thread.getSnapshot()).toMatchObject({
       status: "gone",
       rescuedDraft: "A long answer I finished typing",
-      draft: "",
     });
     expect(setup.hub.events.sent).toHaveLength(sentBefore);
+    thread.draftBox.leave();
+    await settle();
 
     const place = { accountId: ada.id, workspaceId: acmeWorkspace.id, channelId: general };
-    expect(await setup.cache.getDraft({ ...place, parentMessageId: parent.id })).toBe(
+    expect(await storedDraftText(setup.cache, { ...place, parentMessageId: parent.id })).toBe(
       "A long answer I finished typing",
     );
 
-    await thread.dismissRescue();
+    thread.dismissRescue();
+    await settle();
     expect(thread.getSnapshot().rescuedDraft).toBeNull();
-    expect(await setup.cache.getDraft({ ...place, parentMessageId: parent.id })).toBeUndefined();
+    expect(
+      await storedDraftText(setup.cache, { ...place, parentMessageId: parent.id }),
+    ).toBeUndefined();
   });
 
   it("rescues the draft when the thread is already gone on open", async () => {
@@ -458,8 +465,11 @@ describe("thread controller", () => {
     const parent = server.add(general, { text: "Gone" });
     server.remove(general, parent.id);
     const setup = await chatSetup({ server });
-    const place = { accountId: ada.id, workspaceId: acmeWorkspace.id, channelId: general };
-    await setup.cache.saveDraft({ ...place, parentMessageId: parent.id }, "Saved earlier", 1);
+    await setup.cache.saveDraft(
+      ada.id,
+      acmeWorkspace.id,
+      cachedDraft("Saved earlier", { channelId: general, parentMessageId: parent.id }),
+    );
     const thread = await openThread(setup, parent.id);
     expect(thread.getSnapshot()).toMatchObject({ status: "gone", rescuedDraft: "Saved earlier" });
   });

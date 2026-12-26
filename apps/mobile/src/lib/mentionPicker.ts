@@ -18,6 +18,7 @@ import type { ChannelSlackPerson } from "./wire.ts";
 export interface PickedPerson {
   readonly userId: string;
   readonly name: string;
+  readonly slack?: boolean;
 }
 
 /** Someone the picker offers. */
@@ -237,7 +238,11 @@ export const insertMention = (
     caret: active.start + words.length + 1,
     picked:
       option.kind === "person"
-        ? { userId: option.candidate.userId, name: option.candidate.name }
+        ? {
+            userId: option.candidate.userId,
+            name: option.candidate.name,
+            ...(option.candidate.slack ? { slack: true } : {}),
+          }
         : null,
   };
 };
@@ -446,27 +451,4 @@ export const picksWritten = (
     seen.add(person.userId);
     return true;
   });
-};
-
-/**
- * Re-matches `@Name` mentions that were already present in a restored draft
- * as channel members and Slack-only people finish loading, without turning
- * newly hand-typed names into unpicked mentions.
- */
-export const restoreDraftPicks = (
-  restoredDraft: string | null,
-  currentText: string,
-  currentPicked: ReadonlyArray<PickedPerson>,
-  candidates: ReadonlyArray<PickedPerson>,
-): ReadonlyArray<PickedPerson> => {
-  if (restoredDraft === null || !restoredDraft.includes("@") || !currentText.includes("@")) {
-    return currentPicked;
-  }
-  const fromDraft = picksWritten(currentText, picksWritten(restoredDraft, candidates));
-  if (fromDraft.length === 0) {
-    return currentPicked;
-  }
-  const known = new Set(currentPicked.map(({ userId }) => userId));
-  const added = fromDraft.filter(({ userId }) => !known.has(userId));
-  return added.length === 0 ? currentPicked : [...currentPicked, ...added];
 };

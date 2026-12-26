@@ -1,3 +1,5 @@
+import type { DraftPlaceFields } from "@zeke/shared/draftKeys";
+import type { CacheDb, CachedDraft } from "../src/lib/cacheDb.ts";
 import { ada, bram } from "./fakes.ts";
 import { generalChannel, grace } from "./shellSamples.ts";
 
@@ -55,3 +57,29 @@ export const messageBody = (
 
 export const adaAuthor = person(ada);
 export const graceAuthor = person(grace);
+
+/** A draft as the phone's store keeps it: written here, never sent up. */
+export const cachedDraft = (
+  text: string,
+  change: Partial<CachedDraft> & Pick<CachedDraft, "channelId">,
+): CachedDraft => ({
+  parentMessageId: null,
+  draftId: null,
+  text,
+  picked: [],
+  updatedAt: 1,
+  serverUpdatedAt: null,
+  leftPhone: false,
+  isChanged: true,
+  ...change,
+});
+
+/** The words the phone's store keeps for a box, or `undefined`. */
+export const storedDraftText = async (
+  cache: CacheDb,
+  place: DraftPlaceFields,
+): Promise<string | undefined> =>
+  (await cache.listDrafts(place.accountId, place.workspaceId)).find(
+    ({ channelId, parentMessageId }) =>
+      channelId === place.channelId && parentMessageId === place.parentMessageId,
+  )?.text;

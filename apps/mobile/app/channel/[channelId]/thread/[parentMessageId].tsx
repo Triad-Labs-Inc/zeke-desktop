@@ -337,13 +337,7 @@ function ThreadChat({
                     Copy
                   </AppText>
                 </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => {
-                    void actions.dismissRescue();
-                  }}
-                  hitSlop={8}
-                >
+                <Pressable accessibilityRole="button" onPress={actions.dismissRescue} hitSlop={8}>
                   <AppText variant="footnote" color="secondary">
                     Dismiss
                   </AppText>
@@ -420,7 +414,7 @@ function ThreadChat({
           </View>
         ) : !canPost ? null : (
           <MessageComposer
-            draft={thread.draft}
+            box={actions.draftBox}
             placeholder="Reply"
             candidates={place.candidates}
             inChannel={isChannel}
@@ -433,9 +427,6 @@ function ThreadChat({
             }
             editing={editing}
             attachments={attachments}
-            onChangeDraft={(text) => {
-              void actions.saveDraft(text);
-            }}
             onSend={(text, alsoInChannel) =>
               sendWith(async (files) => {
                 const result = await actions.reply(text, alsoInChannel, files);

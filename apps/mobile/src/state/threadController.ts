@@ -23,6 +23,7 @@ import {
   withSaved,
 } from "./chatServices.ts";
 import { coalesced } from "./coalesced.ts";
+import type { DraftBox } from "./draftsController.ts";
 import type { SavedMark } from "./savedMarks.ts";
 import {
   type ActionResult,
@@ -59,8 +60,6 @@ export interface ThreadChatSnapshot {
   readonly loadingOlder: boolean;
   readonly following: boolean;
   readonly unsent: ReadonlyArray<QueuedMessage>;
-  /** The box's draft, or `null` until it was read. */
-  readonly draft: string | null;
   /** What the box held when the thread went: shown with Copy and Dismiss until dismissed. */
   readonly rescuedDraft: string | null;
   /** The channel's people, for the `@` picker. */
@@ -80,7 +79,6 @@ const initialSnapshot: ThreadChatSnapshot = {
   loadingOlder: false,
   following: false,
   unsent: [],
-  draft: null,
   rescuedDraft: null,
   people: null,
   slackSearch: [],
@@ -99,7 +97,7 @@ export const createThreadController = (
     readonly targetSequence?: number | null;
   } = {},
 ) => {
-  const { api, workspace, queue } = services;
+  const { api, workspace, queue, drafts } = services;
   const targetMessageId = options.targetMessageId ?? null;
   const targetSequence = options.targetSequence ?? null;
   let snapshot: ThreadChatSnapshot = {
@@ -144,7 +142,8 @@ export const createThreadController = (
     channelId,
   });
 
-  const draftPlace = (bound: WorkspaceBinding) => ({ ...placeOf(bound), parentMessageId });
+  const box = { channelId, parentMessageId };
+  const openedBox = drafts.openBox(() => place, box);
 
   const isReplyHere = (message: Message) => message.reply?.parentMessageId === parentMessageId;
 
@@ -161,12 +160,11 @@ export const createThreadController = (
    * kept aside, so the person can copy it.
    */
   const threadGone = () => {
-    const draft = snapshot.draft ?? "";
+    const draft = openedBox.getSnapshot().text;
     update({
       status: "gone",
       problem: null,
       rescuedDraft: draft.trim() === "" ? snapshot.rescuedDraft : draft,
-      draft: "",
     });
   };
 
@@ -499,13 +497,13 @@ export const createThreadController = (
   const hydrate = async (started: number, bound: WorkspaceBinding) => {
     const cache = services.cache();
     if (cache === null) {
-      update({ draft: "" });
       return;
     }
-    const [parentRow, rows, draft] = await Promise.all([
+    const [parentRow, rows] = await Promise.all([
       cache.getMessage(bound.accountId, parentMessageId).catch(() => undefined),
       cache.listReplies(placeOf(bound), parentMessageId).catch(() => []),
-      cache.getDraft(draftPlace(bound)).catch(() => undefined),
+      // A thread gone already still shows what was written in it.
+      drafts.ready(),
     ]);
     if (current(started) === null) {
       return;
@@ -518,7 +516,6 @@ export const createThreadController = (
       );
       update({ status: "ready" });
     }
-    update({ draft: snapshot.draft ?? draft ?? "" });
   };
 
   const stopTyping = () => {
@@ -526,6 +523,31 @@ export const createThreadController = (
       typingSent = false;
       workspace.sendLive({ _tag: "ThreadTyping", channelId, parentMessageId, typing: false });
     }
+  };
+
+  /** The reply box, whose typing the room is told of. */
+  const draftBox: DraftBox = {
+    ...openedBox,
+    type: (text, picked) => {
+      openedBox.type(text, picked);
+      if (snapshot.status === "gone") {
+        // A last key, just before the box went away: the copy kept aside has it too.
+        if (text.trim() !== "") {
+          update({ rescuedDraft: text });
+        }
+        return;
+      }
+      if (text.trim() === "") {
+        stopTyping();
+      } else if (services.now() - typingSentAt >= liveTypingRepeatSeconds * 1000) {
+        if (
+          workspace.sendLive({ _tag: "ThreadTyping", channelId, parentMessageId, typing: true })
+        ) {
+          typingSent = true;
+          typingSentAt = services.now();
+        }
+      }
+    },
   };
 
   const findMessage = (messageId: string) =>
@@ -687,7 +709,7 @@ export const createThreadController = (
     // Closed for good: the screen goes back, and never shows another place's messages.
     if (snapshot.status === "closed" || !samePlace(place, next)) {
       binding = null;
-      update({ ...initialSnapshot, status: "closed", draft: "" });
+      update({ ...initialSnapshot, status: "closed" });
       return;
     }
     place = next;
@@ -700,17 +722,9 @@ export const createThreadController = (
     });
   };
 
-  const saveDraftText = async (text: string) => {
-    const bound = binding;
-    if (bound !== null) {
-      await services
-        .cache()
-        ?.saveDraft(draftPlace(bound), text, services.now())
-        .catch(() => undefined);
-    }
-  };
-
   return {
+    draftBox,
+
     getSnapshot: () => snapshot,
 
     subscribe: (listener: () => void) => {
@@ -765,33 +779,6 @@ export const createThreadController = (
       await readChanges();
     },
 
-    saveDraft: async (text: string) => {
-      if (snapshot.status === "closed") {
-        return;
-      }
-      if (snapshot.status === "gone") {
-        // A debounced composer flush on unmount can arrive right after `threadGone()`
-        // removes the composer: promote those final characters into the rescue copy.
-        if (text.trim() !== "") {
-          update({ rescuedDraft: text });
-          await saveDraftText(text);
-        }
-        return;
-      }
-      update({ draft: text });
-      if (text.trim() === "") {
-        stopTyping();
-      } else if (services.now() - typingSentAt >= liveTypingRepeatSeconds * 1000) {
-        if (
-          workspace.sendLive({ _tag: "ThreadTyping", channelId, parentMessageId, typing: true })
-        ) {
-          typingSent = true;
-          typingSentAt = services.now();
-        }
-      }
-      await saveDraftText(text);
-    },
-
     /**
      * Sends a reply (as sent: tokens included) with its completed `files`,
      * also to the channel with `alsoInChannel`. With files the text may be empty.
@@ -805,22 +792,10 @@ export const createThreadController = (
         return { ok: false, problem: "This thread isn't available any more." };
       }
       stopTyping();
-      const draftBefore = snapshot.draft;
-      const result = await queue.enqueue({
-        channelId,
-        text,
-        parentMessageId,
-        alsoInChannel,
-        files,
-      });
-      if (!result.ok) {
-        return result;
-      }
-      if (snapshot.draft === draftBefore) {
-        update({ draft: "" });
-        await saveDraftText("");
-      }
-      return { ok: true, value: undefined };
+      const result = await drafts.whileSending(box, (draft) =>
+        queue.enqueue({ ...box, text, alsoInChannel, files, draft }),
+      );
+      return result.ok ? { ok: true, value: undefined } : result;
     },
 
     /** Follows the thread, or stops following it. */
@@ -869,9 +844,9 @@ export const createThreadController = (
     },
 
     /** Forgets the rescued draft, once the person copied it or let it go. */
-    dismissRescue: async () => {
+    dismissRescue: () => {
       update({ rescuedDraft: null });
-      await saveDraftText("");
+      drafts.remove(box);
     },
 
     /** Searches a synced channel's Slack-only people for the picker, when it has more than listed. */

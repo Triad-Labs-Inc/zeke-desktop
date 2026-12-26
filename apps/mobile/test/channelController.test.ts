@@ -10,7 +10,7 @@ import {
   sentBody,
   workspaceSnapshot,
 } from "./chatServer.ts";
-import { adaAuthor, messageBody, uuidOf } from "./chatSamples.ts";
+import { adaAuthor, cachedDraft, messageBody, uuidOf } from "./chatSamples.ts";
 import { acmeWorkspace, ada, designWorkspace, json, settle } from "./fakes.ts";
 import { generalChannel, partnersChannel } from "./shellSamples.ts";
 
@@ -63,10 +63,15 @@ describe("channel controller", () => {
         payload: JSON.stringify(messageBody(1, { text: "Cached first" })),
       },
     ]);
-    await setup.cache.saveDraft({ ...place, parentMessageId: null }, "Half a thought", 1);
+    await setup.cache.saveDraft(
+      ada.id,
+      acmeWorkspace.id,
+      cachedDraft("Half a thought", { channelId: general }),
+    );
     server.hold("GET");
     const controller = await open(setup);
-    expect(controller.getSnapshot()).toMatchObject({ status: "ready", draft: "Half a thought" });
+    expect(controller.getSnapshot()).toMatchObject({ status: "ready" });
+    expect(controller.draftBox.getSnapshot().text).toBe("Half a thought");
     expect(texts(controller)).toEqual(["Cached first"]);
 
     server.release("GET");
@@ -162,7 +167,7 @@ describe("channel controller", () => {
     expect(controller.getSnapshot().unsent).toMatchObject([
       { body: "Hello from the train", status: "queued", parentMessageId: null },
     ]);
-    expect(controller.getSnapshot().draft).toBe("");
+    expect(controller.draftBox.getSnapshot().text).toBe("");
     const queued = await setup.cache.listQueuedMessages(ada.id);
     expect(queued).toHaveLength(1);
     const clientMessageId = queued[0]?.clientMessageId;
@@ -238,11 +243,11 @@ describe("channel controller", () => {
   it("keeps the draft in the cache, and a new screen opens with it", async () => {
     const setup = await chatSetup({ server: serverWith(0) });
     const controller = await open(setup);
-    await controller.saveDraft("Remember the milk");
+    controller.draftBox.type("Remember the milk", []);
     controller.stop();
 
     const again = await open(setup);
-    expect(again.getSnapshot().draft).toBe("Remember the milk");
+    expect(again.draftBox.getSnapshot().text).toBe("Remember the milk");
   });
 
   it("shows a reaction at once, takes it back when refused, and keeps the server's answer", async () => {
@@ -337,10 +342,10 @@ describe("channel controller", () => {
   it("tells the room it types, at most every three seconds, and that it stopped on send", async () => {
     const setup = await chatSetup({ server: serverWith(0) });
     const controller = await open(setup);
-    await controller.saveDraft("H");
-    await controller.saveDraft("He");
+    controller.draftBox.type("H", []);
+    controller.draftBox.type("He", []);
     setup.advance(3000);
-    await controller.saveDraft("Hey");
+    controller.draftBox.type("Hey", []);
     await controller.send("Hey");
     expect(setup.hub.events.sent).toEqual([
       { _tag: "Typing", channelId: general, typing: true },
@@ -686,10 +691,10 @@ describe("channel controller", () => {
     controller.start();
     await settle();
 
-    await controller.saveDraft("Important note");
+    controller.draftBox.type("Important note", []);
     const result = await controller.send("Important note");
     expect(result.ok).toBe(false);
-    expect(controller.getSnapshot().draft).toBe("Important note");
+    expect(controller.draftBox.getSnapshot().text).toBe("Important note");
     expect(controller.getSnapshot().unsent).toEqual([]);
 
     // Without any SQLite cache at all, online sending sends directly and clears draft only once delivered,
@@ -713,10 +718,10 @@ describe("channel controller", () => {
     expect(texts(online)).toEqual(["Sent without cache"]);
 
     server.setOffline(true);
-    await online.saveDraft("Keep me offline");
+    online.draftBox.type("Keep me offline", []);
     const offlineSend = await online.send("Keep me offline");
     expect(offlineSend.ok).toBe(false);
-    expect(online.getSnapshot().draft).toBe("Keep me offline");
+    expect(online.draftBox.getSnapshot().text).toBe("Keep me offline");
     expect(online.getSnapshot().unsent).toEqual([]);
   });
 

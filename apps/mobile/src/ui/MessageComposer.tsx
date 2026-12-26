@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Alert, Pressable, StyleSheet, TextInput, View } from "react-native";
 import {
   activeMention,
@@ -10,9 +10,9 @@ import {
   mentionOptions,
   type PickedPerson,
   picksWritten,
-  restoreDraftPicks,
   toSentText,
 } from "../lib/mentionPicker.ts";
+import type { DraftBox } from "../state/draftsController.ts";
 import type { StagedUpload } from "../state/uploadController.ts";
 import type { ActionResult } from "../state/workspaceController.ts";
 import { useTheme } from "../theme/ThemeProvider.tsx";
@@ -30,12 +30,6 @@ export interface ComposerEdit {
   readonly picked: ReadonlyArray<PickedPerson>;
   /** The text as saved, so a broadcast it already counted asks nothing again. */
   readonly savedText: string;
-}
-
-/** Text handed into the composer from outside (such as an incoming share from another app). */
-export interface ComposerPrefill {
-  readonly key: number;
-  readonly text: string;
 }
 
 /** Where a file is attached from. */
@@ -61,19 +55,10 @@ const attachChoices: ReadonlyArray<{ readonly label: string; readonly source: At
 /** How long the picker waits after a key before it searches Slack's people. */
 const slackSearchDelayMillis = 250;
 
-/** How long rapid typing waits before persisting the draft to SQLite. */
-const draftSaveDelayMillis = 250;
-
-/**
- * Longest a continuous typing burst may defer a draft flush. Kept well below
- * `liveTypingRepeatSeconds` (3s) so typing indicators renew before the 6s
- * expiry even when the person types without pausing.
- */
-const draftMaxWaitMillis = 1500;
-
 /**
  * The message box: one floating pill of `+`, a growing text field that
- * keeps its draft, and a round Send, with the `@` picker, the Editing
+ * shows and keeps its draft (`box`; the text of an edit is never one), and
+ * a round Send, with the `@` picker, the Editing
  * banner, and in a thread the "Also send to #channel" choice above it. What it sends is `toSentText`'s: each picked name as
  * its person's token, nothing else changed. With `attachments`, a `+`
  * opens Photo library, Take photo and Choose file; the files ride above
@@ -81,9 +66,7 @@ const draftMaxWaitMillis = 1500;
  * waits until every file is ready.
  */
 export function MessageComposer({
-  draft,
-  prefill = null,
-  onPrefillApplied,
+  box,
   placeholder,
   candidates,
   inChannel,
@@ -92,18 +75,13 @@ export function MessageComposer({
   alsoSendLabel,
   editing,
   attachments,
-  onChangeDraft,
   onSend,
   onSaveEdit,
   onCancelEdit,
   onSearchSlack,
 }: {
-  /** The saved draft, or `null` until it was read. */
-  readonly draft: string | null;
-  /** External text to replace the composer's value once per `key` (e.g. a share handoff). */
-  readonly prefill?: ComposerPrefill | null;
-  /** Called once `prefill` has been applied so the parent can clear it across remounts. */
-  readonly onPrefillApplied?: (key: number) => void;
+  /** What the box holds, which it writes to on every key: the same one for its life. */
+  readonly box: DraftBox;
   readonly placeholder: string;
   readonly candidates: ReadonlyArray<MentionCandidate>;
   /** A channel, not a conversation: `@channel` and `@here` count. */
@@ -115,122 +93,52 @@ export function MessageComposer({
   readonly editing: ComposerEdit | null;
   /** The box's files; missing where files cannot be attached. */
   readonly attachments?: ComposerAttachments;
-  readonly onChangeDraft: (text: string) => void;
   readonly onSend: (sentText: string, alsoInChannel: boolean) => Promise<ActionResult>;
   readonly onSaveEdit: (messageId: string, sentText: string) => Promise<ActionResult>;
   readonly onCancelEdit: () => void;
   readonly onSearchSlack?: (query: string) => void;
 }) {
   const { colors, radii, spacing, typography } = useTheme();
-  const [restored, setRestored] = useState(false);
-  const [restoredDraft, setRestoredDraft] = useState<string | null>(null);
-  const [text, setText] = useState("");
-  const [picked, setPicked] = useState<ReadonlyArray<PickedPerson>>([]);
+  const draft = useSyncExternalStore(box.subscribe, box.getSnapshot);
+  const [edited, setEdited] = useState<Pick<ComposerEdit, "text" | "picked">>({
+    text: "",
+    picked: [],
+  });
   const [caret, setCaret] = useState(0);
   const [forcedCaret, setForcedCaret] = useState<number | undefined>(undefined);
   const [alsoSend, setAlsoSend] = useState(false);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [prefillKey, setPrefillKey] = useState<number | null>(null);
-  const latestText = useRef(text);
+  const [seen, setSeen] = useState({ ready: draft.ready, revision: draft.revision });
   const sending = useRef(false);
-  const onChangeDraftRef = useRef(onChangeDraft);
-  useLayoutEffect(() => {
-    onChangeDraftRef.current = onChangeDraft;
-  });
-  const pendingDraftRef = useRef<string | null>(null);
-  const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const lastDraftFlushAtRef = useRef(Number.NEGATIVE_INFINITY);
 
-  const flushPendingDraft = useCallback(() => {
-    if (draftTimerRef.current !== null) {
-      clearTimeout(draftTimerRef.current);
-      draftTimerRef.current = null;
-    }
-    const pending = pendingDraftRef.current;
-    if (pending !== null) {
-      pendingDraftRef.current = null;
-      lastDraftFlushAtRef.current = Date.now();
-      onChangeDraftRef.current(pending);
-    }
-  }, []);
+  // Leaving the screen is leaving the box: no blur comes with it.
+  useEffect(() => box.leave, [box]);
 
-  const cancelPendingDraft = useCallback(() => {
-    if (draftTimerRef.current !== null) {
-      clearTimeout(draftTimerRef.current);
-      draftTimerRef.current = null;
-    }
-    pendingDraftRef.current = null;
-    lastDraftFlushAtRef.current = Number.NEGATIVE_INFINITY;
-  }, []);
-
-  // Flush in `useLayoutEffect` so unmount runs strictly before parent `useEffect`
-  // cleanups (`controller.stop()` sets `binding = null`), keeping final keystrokes
-  // persisted and avoiding a dangling `Typing: true` after `stopTyping()`.
-  useLayoutEffect(() => flushPendingDraft, [flushPendingDraft]);
-
-  useLayoutEffect(() => {
-    if (editing !== null) {
-      flushPendingDraft();
-    }
-  }, [editing, flushPendingDraft]);
-
-  // The draft read from the cache fills the box once.
-  if (!restored && draft !== null) {
-    setRestored(true);
-    setText(draft);
-    setRestoredDraft(draft);
-    setPicked(picksWritten(draft, candidates));
-  }
-
-  // Entering or leaving the Editing state swaps what the box holds.
+  // Entering or leaving the Editing state swaps what the field holds.
   const nextEditingId = editing?.messageId ?? null;
   if (nextEditingId !== editingId) {
     setEditingId(nextEditingId);
     setProblem(null);
     if (editing !== null) {
-      setText(editing.text);
-      setPicked(editing.picked);
-    } else {
-      setText(draft ?? "");
-      setRestoredDraft(draft ?? "");
-      setPicked(picksWritten(draft ?? "", candidates));
+      setEdited({ text: editing.text, picked: editing.picked });
     }
   }
 
-  // External prefill (such as a share handed off to this channel) applies once per key.
-  if (editing === null && prefill !== null && prefill.key !== prefillKey) {
-    setPrefillKey(prefill.key);
-    setRestored(true);
-    setText(prefill.text);
-    setRestoredDraft(prefill.text);
-    setPicked(picksWritten(prefill.text, candidates));
-    setCaret(prefill.text.length);
-    setForcedCaret(prefill.text.length);
-    setProblem(null);
+  // Text that came by itself (shared, or written on another device): the caret goes after it.
+  if (draft.ready && (!seen.ready || draft.revision !== seen.revision)) {
+    setSeen({ ready: true, revision: draft.revision });
+    if (seen.ready && editing === null) {
+      setCaret(draft.text.length);
+      setForcedCaret(draft.text === "" ? undefined : draft.text.length);
+    }
   }
 
-  // Cancel any pending debounced draft synchronously at commit so an older timer
-  // cannot fire and overwrite the newly applied share prefill.
-  useLayoutEffect(() => {
-    if (prefill !== null && prefillKey === prefill.key) {
-      cancelPendingDraft();
-    }
-  }, [prefill, prefillKey, cancelPendingDraft]);
-
-  // Clear the parent's prefill once applied so remounting the composer (e.g.
-  // returning from a conversation's Docs tab) never replays an older share.
-  useEffect(() => {
-    if (prefill !== null && prefillKey === prefill.key) {
-      onPrefillApplied?.(prefill.key);
-    }
-  }, [prefill, prefillKey, onPrefillApplied]);
-
-  // Derive restored-draft mentions from the latest candidates so names loaded
-  // asynchronously (channel members, Slack people) still become mention tokens on send.
-  const effectivePicked =
-    editing !== null ? picked : restoreDraftPicks(restoredDraft, text, picked, candidates);
+  const text = editing === null ? draft.text : edited.text;
+  // A draft from before its picks were kept: the names written in it are taken as picked.
+  const picked =
+    editing === null ? (draft.picked ?? picksWritten(text, candidates)) : edited.picked;
 
   const active = activeMention(text, caret);
   const options =
@@ -248,41 +156,18 @@ export function MessageComposer({
     return () => clearTimeout(timer);
   }, [query, onSearchSlack]);
 
-  const change = (next: string) => {
-    latestText.current = next;
-    setText(next);
+  /** The field holds `next`, with `added` just picked. */
+  const change = (next: string, added: PickedPerson | null = null) => {
     setProblem(null);
-    if (next === "") {
-      setRestoredDraft(null);
-    }
-    setPicked((current) => picksWritten(next, current));
+    setForcedCaret(undefined);
+    // Read now, not when this was drawn: two keys may come between two frames.
+    const before = editing === null ? box.getSnapshot().picked : edited.picked;
+    const written = picksWritten(next, before ?? picked);
+    const people = added === null ? written : [...written, added];
     if (editing === null) {
-      if (next.trim() === "") {
-        cancelPendingDraft();
-        onChangeDraftRef.current(next);
-      } else {
-        const now = Date.now();
-        const elapsed = now - lastDraftFlushAtRef.current;
-        if (elapsed < 0 || elapsed >= draftMaxWaitMillis) {
-          // Flush immediately on the first keystroke and whenever a continuous
-          // burst reaches `draftMaxWaitMillis` so typing notices start and renew
-          // reliably without per-keystroke SQLite writes.
-          if (draftTimerRef.current !== null) {
-            clearTimeout(draftTimerRef.current);
-            draftTimerRef.current = null;
-          }
-          pendingDraftRef.current = null;
-          lastDraftFlushAtRef.current = now;
-          onChangeDraftRef.current(next);
-        } else {
-          pendingDraftRef.current = next;
-          if (draftTimerRef.current !== null) {
-            clearTimeout(draftTimerRef.current);
-          }
-          const delay = Math.min(draftSaveDelayMillis, draftMaxWaitMillis - elapsed);
-          draftTimerRef.current = setTimeout(flushPendingDraft, delay);
-        }
-      }
+      box.type(next, before === null && added === null ? null : people);
+    } else {
+      setEdited({ text: next, picked: people });
     }
   };
 
@@ -291,20 +176,12 @@ export function MessageComposer({
       return;
     }
     const inserted = insertMention(text, active, option);
-    change(inserted.text);
-    const person = inserted.picked;
-    if (person !== null) {
-      setPicked((current) => [...current, person]);
-    }
+    change(inserted.text, inserted.picked);
     setCaret(inserted.caret);
     setForcedCaret(inserted.caret);
   };
 
-  const finish = async (
-    work: () => Promise<ActionResult>,
-    submittedText: string,
-    droppedDraft: string | null,
-  ) => {
+  const finish = async (work: () => Promise<ActionResult>) => {
     // `busy` lands on the next render: two taps in one frame must not send twice.
     if (sending.current) {
       return;
@@ -315,26 +192,8 @@ export function MessageComposer({
       sending.current = false;
     });
     setBusy(false);
-    if (!result.ok) {
-      setProblem(result.problem);
-      if (
-        editing === null &&
-        droppedDraft !== null &&
-        pendingDraftRef.current === null &&
-        latestText.current === submittedText
-      ) {
-        // Re-persist the pending draft skipped right before the failed send.
-        lastDraftFlushAtRef.current = Date.now();
-        onChangeDraftRef.current(droppedDraft);
-      }
-      return;
-    }
-    setProblem(null);
-    if (editing === null && latestText.current === submittedText) {
-      latestText.current = "";
-      setText("");
-      setPicked([]);
-      setRestoredDraft(null);
+    setProblem(result.ok ? null : result.problem);
+    if (result.ok && editing === null) {
       setAlsoSend(false);
     }
   };
@@ -347,21 +206,11 @@ export function MessageComposer({
     if (!hasContent || !filesReady || busy || sending.current) {
       return;
     }
-    const submittedText = text;
-    latestText.current = submittedText;
-    const sentText = toSentText(text, effectivePicked, inChannel);
+    const sentText = toSentText(text, picked, inChannel);
     const isPlainReply = alsoSendLabel !== undefined && !alsoSend;
     const go = () => {
-      const droppedDraft = editing === null ? pendingDraftRef.current : null;
-      if (editing === null) {
-        // Drop any debounced draft save so it cannot race with `onSend` clearing the draft.
-        cancelPendingDraft();
-      }
-      void finish(
-        () =>
-          editing === null ? onSend(sentText, alsoSend) : onSaveEdit(editing.messageId, sentText),
-        submittedText,
-        droppedDraft,
+      void finish(() =>
+        editing === null ? onSend(sentText, alsoSend) : onSaveEdit(editing.messageId, sentText),
       );
     };
     const broadcast = broadcastToAsk({
@@ -514,7 +363,11 @@ export function MessageComposer({
         <TextInput
           accessibilityLabel={placeholder}
           value={text}
-          onChangeText={change}
+          // Until the phone's store was read: typing sooner would hide what waits there.
+          editable={editing !== null || draft.ready}
+          onFocus={box.focus}
+          onBlur={box.leave}
+          onChangeText={(next) => change(next)}
           onSelectionChange={(event) => {
             setCaret(event.nativeEvent.selection.end);
             setForcedCaret(undefined);

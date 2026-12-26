@@ -67,6 +67,14 @@ export interface NewMessage {
   readonly alsoInChannel: boolean;
   /** Completed uploads it carries, in order (`uploadController.ts`); with one, `text` may be empty. */
   readonly files?: ReadonlyArray<MessageFile>;
+  /** The draft it was written as (`draftsController.ts`): it leaves its box as the message is kept. */
+  readonly draft?: SentDraft | null;
+}
+
+/** A draft being sent: its id, and whether the server may have it, so the send must end it there. */
+export interface SentDraft {
+  readonly id: string;
+  readonly leftPhone: boolean;
 }
 
 /** The send's body of a queued message: its files go as `fileIds`. */
@@ -76,6 +84,7 @@ const sendBodyOf = (entry: QueuedMessage) => ({
   parentMessageId: entry.parentMessageId,
   alsoInChannel: entry.broadcastToChannel,
   fileIds: entry.files.map(({ id }) => id),
+  draftId: entry.draftId,
 });
 
 const emptySnapshot: SendQueueSnapshot = { workspaceId: null, entries: [] };
@@ -92,6 +101,8 @@ export const createSendQueue = (services: SendQueueServices) => {
   let status: LiveStatus = "offline";
   const listeners = new Set<() => void>();
   const sentListeners = new Set<(sent: SentMessage) => void>();
+  const discardListeners = new Set<(draftId: string) => void>();
+  let beforeSend: ((entry: QueuedMessage) => Promise<void>) | null = null;
 
   const publish = (entries: ReadonlyArray<QueuedMessage>) => {
     snapshot = { workspaceId: binding?.workspaceId ?? null, entries };
@@ -156,6 +167,10 @@ export const createSendQueue = (services: SendQueueServices) => {
       const cache = services.cache();
       change(next.clientMessageId, { status: "sending", error: null, attempts: next.attempts + 1 });
       await cache?.markQueuedSending(bound.accountId, next.clientMessageId).catch(() => undefined);
+      await beforeSend?.(next);
+      if (current(started) === null) {
+        return;
+      }
       const result = await services.api.sendMessage(
         bound.token,
         bound.workspaceId,
@@ -263,6 +278,7 @@ export const createSendQueue = (services: SendQueueServices) => {
       }
       const started = generation;
       const files = message.files ?? [];
+      const draft = message.draft ?? null;
       const problem = messageTextProblem(message.text, { withFiles: files.length > 0 });
       if (problem !== undefined) {
         return {
@@ -306,11 +322,13 @@ export const createSendQueue = (services: SendQueueServices) => {
         createdAt: services.now(),
         attempts: 0,
         files,
+        draftId: draft?.leftPhone === true ? draft.id : null,
       };
       if (cache === null) {
         // Without a local cache, keeping an unsent message only in memory would
         // lose it on app close or workspace switch once the composer clears its
         // draft. Send directly and report success only after delivery succeeds.
+        await beforeSend?.(entry);
         const sent = await services.api.sendMessage(
           bound.token,
           bound.workspaceId,
@@ -336,19 +354,15 @@ export const createSendQueue = (services: SendQueueServices) => {
         return { ok: true, value: entry };
       }
       try {
-        await cache.enqueueMessage(bound.accountId, entry);
+        await cache.enqueueMessage(bound.accountId, entry, draft?.id ?? null);
       } catch {
         return { ok: false, problem: "Couldn't save your message on this device. Try again." };
       }
-      if (current(started) === null) {
-        // Undo the row written before the switch so returning never sends it alongside the draft.
-        await cache
-          .removeQueuedMessage(bound.accountId, entry.clientMessageId)
-          .catch(() => undefined);
-        return { ok: false, problem: switchedProblem };
+      if (current(started) !== null) {
+        publish([...snapshot.entries, entry]);
+        void flush();
       }
-      publish([...snapshot.entries, entry]);
-      void flush();
+      // After a switch it goes out once its workspace is open again: its draft is gone with it.
       return { ok: true, value: entry };
     },
 
@@ -372,9 +386,10 @@ export const createSendQueue = (services: SendQueueServices) => {
      * uploads on the server, with the session of the workspace it was
      * written in, so they give back their open-upload slots. A removal
      * that fails is left to the next sign-in's sweep, which no longer
-     * keeps them.
+     * keeps them. The draft it was written as goes with it.
      */
     discard: async (clientMessageId: string) => {
+      const started = generation;
       const bound = binding;
       const entry = snapshot.entries.find((each) => each.clientMessageId === clientMessageId);
       if (bound === null || entry === undefined || entry.status === "sending") {
@@ -383,8 +398,13 @@ export const createSendQueue = (services: SendQueueServices) => {
       remove(clientMessageId);
       await services
         .cache()
-        ?.removeQueuedMessage(bound.accountId, clientMessageId)
+        ?.discardQueuedMessage(bound.accountId, clientMessageId)
         .catch(() => undefined);
+      if (entry.draftId !== null && current(started) !== null) {
+        for (const listener of discardListeners) {
+          listener(entry.draftId);
+        }
+      }
       if (entry.workspaceId !== bound.workspaceId) {
         return;
       }
@@ -394,6 +414,22 @@ export const createSendQueue = (services: SendQueueServices) => {
           .catch(() => undefined);
       }
     },
+
+    /** Calls `listener` with the draft of each message given up from now on. */
+    onDiscarded: (listener: (draftId: string) => void) => {
+      discardListeners.add(listener);
+      return () => {
+        discardListeners.delete(listener);
+      };
+    },
+
+    /** Runs `wait` before each message goes out: the drafts finish the save of its box first. */
+    setBeforeSend: (wait: (entry: QueuedMessage) => Promise<void>) => {
+      beforeSend = wait;
+    },
+
+    /** Resolves once the bound workspace's waiting messages were read. */
+    ready: () => loaded,
 
     /** Tries what is in line now: after a reconnect, or when a screen opens. */
     flush,

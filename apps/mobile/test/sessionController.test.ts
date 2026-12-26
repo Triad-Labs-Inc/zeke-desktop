@@ -39,7 +39,7 @@ import {
   signInCodeFor,
   testDeviceToken,
 } from "./fakes.ts";
-import { uuidOf } from "./chatSamples.ts";
+import { cachedDraft, storedDraftText, uuidOf } from "./chatSamples.ts";
 import { docIdOf, docOf } from "./docsSamples.ts";
 
 const serverOrigin = "https://work.zeke.so";
@@ -1789,7 +1789,11 @@ describe("session controller: workspace settings", () => {
     await cache.saveMessages(place, [
       { messageId: "m1", sequence: 1, position: 1, parentMessageId: null, payload: "{}" },
     ]);
-    await cache.saveDraft({ ...place, parentMessageId: null }, "half a thought", 1);
+    await cache.saveDraft(
+      ada.id,
+      acmeWorkspace.id,
+      cachedDraft("half a thought", { channelId: uuidOf(9) }),
+    );
     await cache.enqueueMessage(ada.id, {
       clientMessageId: "q-1",
       workspaceId: acmeWorkspace.id,
@@ -1807,7 +1811,9 @@ describe("session controller: workspace settings", () => {
     expect(wipes).toEqual(["downloads"]);
     expect(await cache.listChannels(ada.id, acmeWorkspace.id)).toEqual([]);
     expect(await cache.listMessages(place, { limit: 10 })).toEqual([]);
-    expect(await cache.getDraft({ ...place, parentMessageId: null })).toBe("half a thought");
+    expect(await storedDraftText(cache, { ...place, parentMessageId: null })).toBe(
+      "half a thought",
+    );
     expect(
       (await cache.listQueuedMessages(ada.id)).map(({ clientMessageId }) => clientMessageId),
     ).toEqual(["q-1"]);

@@ -51,6 +51,7 @@ import { createDiagnosticsController, type DiagnosticsSnapshot } from "./diagnos
 import { createDocServices } from "./docServices.ts";
 import { createDocsListController } from "./docsListController.ts";
 import { createPushController, noPushPlatform, type PushPlatform } from "./pushController.ts";
+import { createDraftsController } from "./draftsController.ts";
 import { createSendQueue } from "./sendQueue.ts";
 import { createSpacesController } from "./spacesController.ts";
 import { createSlackController } from "./slackController.ts";
@@ -308,6 +309,22 @@ export const createSessionController = (services: SessionServices) => {
   });
   workspaceController.attach(sendQueue);
 
+  // After the queue: a draft waits for the messages in line, so those are read first.
+  const drafts = createDraftsController({
+    api,
+    cache: () => cache,
+    now: services.now,
+    newId,
+    setTimer: services.live.setTimer,
+    appActivity: services.live.appActivity,
+    queue: sendQueue,
+    workspace: workspaceController,
+    onSessionEnded: (accountId) => {
+      void verifySession(accountId);
+    },
+  });
+  drafts.start();
+
   const filePlatform = services.files ?? noFilePlatform;
   const uploads = createUploadController({
     api,
@@ -453,6 +470,7 @@ export const createSessionController = (services: SessionServices) => {
     newId,
     workspace: workspaceController,
     queue: sendQueue,
+    drafts,
     uploads,
     files,
     onSessionEnded: (accountId) => {
@@ -538,6 +556,7 @@ export const createSessionController = (services: SessionServices) => {
       await opened.deleteMeta(account.id, metaKeys.lastWorkspaceId).catch(() => undefined);
     }
     await opened.clearWorkspaceData(account.id, left).catch(() => undefined);
+    drafts.forgetClosed();
   };
 
   /** What Workspace settings are made with: the management services and the session's entry. */
@@ -751,6 +770,14 @@ export const createSessionController = (services: SessionServices) => {
         workspaces: { status: "loaded", workspaces: result.value.workspaces, problem: null },
       });
       await saveWorkspaces(account.id, result.value.workspaces);
+      // Removed from a workspace, the person keeps none of their words of it on this phone.
+      await cache
+        ?.keepDraftsOf(
+          account.id,
+          result.value.workspaces.map(({ id }) => id),
+        )
+        .catch(() => undefined);
+      drafts.forgetClosed();
       return;
     }
     if (result.error.kind === "unauthorized") {
@@ -1116,6 +1143,9 @@ export const createSessionController = (services: SessionServices) => {
     /** The threads the person follows in the workspace they are in, for Home and Threads. */
     threads,
 
+    /** What the person wrote and did not send in the workspace they are in. */
+    drafts,
+
     /** The person's saved messages in the workspace they are in: the list, and the number on Home's button. */
     savedItems,
 
@@ -1361,6 +1391,7 @@ export const createSessionController = (services: SessionServices) => {
           }
           await closingDocs;
           await cache?.clearAccountData(accountId).catch(() => undefined);
+          drafts.forgetClosed();
           diagnostics.signedOut(accountId);
         }
         if (started !== generation) {
