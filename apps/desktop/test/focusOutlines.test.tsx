@@ -26,12 +26,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** Hidden, and nothing that draws one again on focus. */
-const expectNoOutline = (element: Element | null) => {
-  const classes = element?.className.split(/\s+/) ?? [];
-  expect(classes).toContain("outline-hidden");
-  expect(classes.filter((name) => /^focus(-visible)?:(outline|ring)/.test(name))).toEqual([]);
-};
+/** The classes of `element` that say what is drawn round it when it has the focus. */
+const outlineOf = (element: Element | null) =>
+  (element?.className.split(/\s+/) ?? []).filter((name) =>
+    /^(?:focus(?:-visible)?:)?(?:outline|ring)-/.test(name),
+  );
+const none = ["outline-hidden"];
 
 it("hands the focus to the sidebar when Settings closes, without a frame round it", async () => {
   const engine = { id: "w-engine", name: "Analytical Engine", role: "owner" } as const;
@@ -51,10 +51,10 @@ it("hands the focus to the sidebar when Settings closes, without a frame round i
   // Opened from the menu, with the focus nowhere: there is nothing to give it back to.
   act(() => zeke.pushOpenSettings("general"));
   await screen.findByRole("main", { name: "General" });
-  expectNoOutline(screen.getByRole("complementary", { name: "Settings" }));
+  expect(outlineOf(screen.getByRole("complementary", { name: "Settings" }))).toEqual(none);
   await user.keyboard("{Escape}");
   await waitFor(() => expect(document.activeElement).toBe(sidebar));
-  expectNoOutline(sidebar);
+  expect(outlineOf(sidebar)).toEqual(none);
 });
 
 it("draws no frame round a dialog that has the focus itself", async () => {
@@ -65,7 +65,7 @@ it("draws no frame round a dialog that has the focus itself", async () => {
       </DialogContent>
     </Dialog>,
   );
-  expectNoOutline(await screen.findByRole("dialog"));
+  expect(outlineOf(await screen.findByRole("dialog"))).toEqual(none);
   cleanup();
 
   render(
@@ -75,7 +75,7 @@ it("draws no frame round a dialog that has the focus itself", async () => {
       </AlertDialogContent>
     </AlertDialog>,
   );
-  expectNoOutline(await screen.findByRole("alertdialog"));
+  expect(outlineOf(await screen.findByRole("alertdialog"))).toEqual(none);
 });
 
 it("draws no frame round a select's list", async () => {
@@ -89,5 +89,7 @@ it("draws no frame round a select's list", async () => {
       </SelectContent>
     </Select>,
   );
-  expectNoOutline((await screen.findByRole("option")).closest('[data-slot="select-content"]'));
+  expect(
+    outlineOf((await screen.findByRole("option")).closest('[data-slot="select-content"]')),
+  ).toEqual(none);
 });
