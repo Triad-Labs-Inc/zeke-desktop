@@ -79,7 +79,7 @@ const inOrder = (
   for (let index = tails.at(-1) ?? -1; index >= 0; index = previous[index]!) {
     run.push(pairs[index]!);
   }
-  return run.toReversed();
+  return run.reverse();
 };
 
 /** For each of `wanted` the one of `current` it is, by index, in order; `undefined` for a new one. */
@@ -205,7 +205,16 @@ export const docUpdateReadingAs = (current: Uint8Array, wanted: Uint8Array): Uin
   try {
     writeAsRestore(ydoc);
     const node = readProseMirrorDocFromYDoc(source);
-    ydoc.transact(() => writeBlocks(ydoc, ydoc.getXmlFragment(docYjsFragmentName), node));
+    const fragment = ydoc.getXmlFragment(docYjsFragmentName);
+    ydoc.transact(({ deleteSet }) => {
+      writeBlocks(ydoc, fragment, node);
+      if (deleteSet.clients.size > 0 && Y.getState(ydoc.store, ydoc.clientID) === 0) {
+        // It only took words away, which says nothing of who did. An editor has
+        // to see that this was a restore, so it writes something nobody sees.
+        fragment.insert(0, [new Y.XmlText()]);
+        fragment.delete(0, 1);
+      }
+    });
     return Y.encodeStateAsUpdate(ydoc);
   } finally {
     source.destroy();

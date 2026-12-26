@@ -147,7 +147,7 @@ export const placeBeside = (
       places.set(nameOf(source), { text, index });
     }
   }
-  const last = before.findLast((id) => places.has(nameOf(id)));
+  const last = [...before].reverse().find((id) => places.has(nameOf(id)));
   if (last !== undefined) {
     const { text, index } = places.get(nameOf(last))!;
     return { text, index: index + 1 };

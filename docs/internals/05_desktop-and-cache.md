@@ -100,11 +100,13 @@
   copies different for good, with nothing to tell. What a repair copied also says which characters it
   is a copy of, in the block's id or an attribute of the run
   ([docMergeRuns.ts](../../packages/doc-format/src/docMergeRuns.ts)), so the next merge can tell that
-  the person has deleted them since.
+  the person has deleted them since, and an editor's undo can take back words where a repair wrote
+  them again ([docMergeEditor.ts](../../packages/doc-format/src/docMergeEditor.ts)).
 - **Restoring a doc is an edit, never the old bytes:** an open editor has seen those, and its next
   save would undo the restore. So it replaces all that was saved, block by block, and words not
   saved yet stay in theirs. It writes under client ids of its own, by which an editor knows to end
-  its undo history: undoing would put back words the restore already did. The old bytes are used
+  its undo history: undoing would put back words the restore already did, or had taken away. A
+  restore that only deletes therefore writes something too, which nobody sees. The old bytes are used
   only when both together are over the size limit, or the doc as it is does not read. They, like a
   file another app put in the doc's place, have nothing to merge with: an editor opens them afresh,
   and one with unsaved edits keeps what it had.

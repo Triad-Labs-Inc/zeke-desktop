@@ -63,9 +63,8 @@ const isOnlyMarksBetween = (ydoc: Y.Doc, client: number, from: number, to: numbe
 
 const spansOf = (source: Y.Doc, ids: ReadonlyArray<Y.ID>): ReadonlyArray<Span> => {
   const spans: Array<Span> = [];
-  for (const { client, clock } of ids.toSorted(
-    (a, b) => a.client - b.client || a.clock - b.clock,
-  )) {
+  const sorted = [...ids].sort((a, b) => a.client - b.client || a.clock - b.clock);
+  for (const { client, clock } of sorted) {
     const last = spans.at(-1);
     if (last?.client === client && isOnlyMarksBetween(source, client, last.to, clock)) {
       spans[spans.length - 1] = { ...last, to: clock + 1 };
@@ -129,6 +128,8 @@ interface Words {
   readonly runs: ReadonlyArray<TextRun>;
   /** Which characters they are, or are copies of. */
   readonly sources: ReadonlyArray<Y.ID>;
+  /** The same for each character of `runs`: `null` for a space that keeps words apart. */
+  readonly letters: ReadonlyArray<Y.ID | null>;
 }
 
 const textOf = (runs: ReadonlyArray<TextRun>): string => runs.map((run) => run.insert).join("");
@@ -139,7 +140,7 @@ const textOf = (runs: ReadonlyArray<TextRun>): string => runs.map((run) => run.i
  */
 const wordsOf = (block: Y.XmlElement, isWanted: IsWanted): Words => {
   const runs: Array<TextRun> = [];
-  const sources: Array<Y.ID> = [];
+  const letters: Array<Y.ID | null> = [];
   let isApart = false;
   for (const text of block.toArray()) {
     const marks = new Map<string, unknown>();
@@ -161,10 +162,11 @@ const wordsOf = (block: Y.XmlElement, isWanted: IsWanted): Words => {
           isApart = true;
           continue;
         }
-        sources.push(...wanted.map(({ source }) => source));
         const words = wanted.map(({ char }) => char).join("");
         const before = runs.at(-1)?.insert ?? " ";
         const needsSpace = isApart && !/\s$/.test(before) && !/^\s/.test(words);
+        if (needsSpace) letters.push(null);
+        for (const { source } of wanted) letters.push(source);
         runs.push({
           insert: needsSpace ? ` ${words}` : words,
           attributes: Object.fromEntries(marks),
@@ -174,7 +176,7 @@ const wordsOf = (block: Y.XmlElement, isWanted: IsWanted): Words => {
     }
     isApart = true;
   }
-  return { runs, sources };
+  return { runs, sources: letters.filter((id) => id !== null), letters };
 };
 
 /** A block of rescued words that says which they are. */
@@ -390,7 +392,11 @@ export const rescueLost = (
     isChanged = true;
   };
 
-  const rescueWords = (after: Y.Item, nodeName: string, { runs, sources }: Words) => {
+  const rescueWords = (
+    after: Y.Item,
+    nodeName: string,
+    { runs, sources }: Pick<Words, "runs" | "sources">,
+  ) => {
     if (textOf(runs).trim() === "") {
       return;
     }
@@ -563,7 +569,10 @@ export const rescuedPlaceOf = (
       const holderOf = (id: Y.ID) => rescued.find(({ spans }) => spansHold(spans, id));
       // By the character before it, which was typed last, else by the one after.
       const block =
-        ids.slice(0, before).findLast((id) => holderOf(id) !== undefined) ??
+        ids
+          .slice(0, before)
+          .reverse()
+          .find((id) => holderOf(id) !== undefined) ??
         ids.slice(before).find((id) => holderOf(id) !== undefined);
       const holder = block === undefined ? undefined : holderOf(block);
       if (holder === undefined) {
@@ -580,6 +589,64 @@ export const rescuedPlaceOf = (
         : null;
     }
     return null;
+  } finally {
+    source.destroy();
+  }
+};
+
+/** Words a repair wrote again. */
+export interface Rewritten {
+  /** Each character it wrote, and the one that is a copy of. */
+  readonly copies: ReadonlyArray<{ readonly id: Y.ID; readonly of: Y.ID }>;
+  /** The paragraph made for them and its run, of no use without them. */
+  readonly holders: ReadonlyArray<Y.ID>;
+}
+
+/**
+ * What repairs wrote again in `ydoc` of the words of `earlier`, the doc as it
+ * was before them. Leaves out a block that does not say which words it holds,
+ * or holds them no more as they were written.
+ */
+export const rewrittenSince = (ydoc: Y.Doc, earlier: Uint8Array): ReadonlyArray<Rewritten> => {
+  const known = Y.decodeStateVector(Y.encodeStateVectorFromUpdate(earlier));
+  const isNew = ({ client }: Y.ID) => isRepairClient(client) && !known.has(client);
+  if (![...ydoc.store.clients.keys()].some((client) => isNew(Y.createID(client, 0)))) {
+    return [];
+  }
+  const joined = leavesIn(ydoc)
+    .flatMap(textsIn)
+    .flatMap(charactersOf)
+    .filter(({ id, source }) => id !== source && isNew(id))
+    .map(({ id, source }) => ({ id, of: source }));
+  const source = decodeYDocFromUpdate(earlier);
+  try {
+    const leaves = leavesIn(source);
+    const blocks = rescuedIn(ydoc)
+      .filter(({ item }) => isNew(item.id))
+      .flatMap(({ element, item, spans }): ReadonlyArray<Rewritten> => {
+        const text = element.get(0);
+        const run = text instanceof Y.XmlText ? itemOf(text) : null;
+        if (!(text instanceof Y.XmlText) || run === null) {
+          return [];
+        }
+        const written = charactersOf(text).filter(({ id }) => id.client === item.id.client);
+        const words = written.map(({ char }) => char).join("");
+        for (const leaf of leaves) {
+          const { runs, letters } = wordsOf(leaf, (_, id) => spansHold(spans, id));
+          if (words !== "" && textOf(runs) === words) {
+            const copies = written.flatMap(({ id }, at) => {
+              // A space that keeps words apart goes with the one after it.
+              const of = letters[at] ?? letters[at + 1];
+              return of === null || of === undefined ? [] : [{ id, of }];
+            });
+            // Undo leaves a paragraph that still holds something, but takes any other block.
+            const isParagraph = element.nodeName === "paragraph";
+            return [{ copies, holders: isParagraph ? [item.id, run.id] : [] }];
+          }
+        }
+        return [];
+      });
+    return joined.length === 0 ? blocks : [{ copies: joined, holders: [] }, ...blocks];
   } finally {
     source.destroy();
   }

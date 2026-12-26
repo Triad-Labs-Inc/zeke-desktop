@@ -1,7 +1,7 @@
 import { updateYFragment } from "@tiptap/y-tiptap";
 import { Fragment, type Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { canJoin, canSplit, Transform } from "@tiptap/pm/transform";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import {
   docUpdateContains,
@@ -9,6 +9,8 @@ import {
   mergeDocStates,
   mergeIntoOpenDoc,
 } from "../src/docMerge.ts";
+import { rescuedPlaceOf } from "../src/docMergeRescue.ts";
+import { charactersOf, itemOf, placeBeside } from "../src/docMergeRuns.ts";
 import { RepairIds } from "./docMergeRepairs.ts";
 import {
   buildDocSchema,
@@ -456,6 +458,52 @@ describe("Merging two states of a doc", () => {
     expect(blocksOf(mine)).toEqual(["paragraph: Theirs One mine"]);
     undo.undo();
     expect(blocksOf(mine)).toEqual(["paragraph: Theirs One"]);
+  });
+});
+
+describe("On a phone, whose engine stops at ES2022", () => {
+  it("rescues, finds a place among the rescued words and restores", () => {
+    const start = [paragraph("Top"), paragraph("Old"), paragraph("End")];
+    const [mine, theirs] = twoCopies(...start);
+    const earlier = stateOf(mine);
+    edit(mine, (tr) => tr.insert(after(tr.doc, "Old"), schema.text(" words")));
+    const typed = stateOf(mine);
+    const text = fragmentOf(mine).get(1);
+    const run = text instanceof Y.XmlElement ? text.get(0) : null;
+    if (!(run instanceof Y.XmlText)) throw new Error("The paragraph holds no text.");
+    edit(theirs, (tr) => tr.delete(tr.doc.child(0).nodeSize, after(tr.doc, "Old") + 1));
+
+    for (const name of [
+      "toSorted",
+      "toReversed",
+      "toSpliced",
+      "findLast",
+      "findLastIndex",
+    ] as const) {
+      vi.spyOn(Array.prototype, name).mockImplementation(() => {
+        throw new TypeError(`${name} is not a function`);
+      });
+    }
+    let index: number | undefined;
+    let beside: number | undefined;
+    let restored: Uint8Array;
+    try {
+      const place = { text: itemOf(run)!.id, index: run.length };
+      const ids = charactersOf(run).map(({ id }) => id);
+      beside = placeBeside([run], ids.slice(0, 3), ids.slice(3))?.index;
+      mergeIntoOpenDoc(mine, stateOf(theirs), "theirs");
+      index = rescuedPlaceOf(mine, typed, place)?.index;
+      restored = docUpdateReadingAs(stateOf(mine), earlier);
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect(blocksOf(mine)).toEqual(["paragraph: Top", "paragraph:  words", "paragraph: End"]);
+    expect([beside, index]).toEqual([3, " words".length]);
+    expect(blocksOf(decodeYDocFromUpdate(restored))).toEqual([
+      "paragraph: Top",
+      "paragraph: Old",
+      "paragraph: End",
+    ]);
   });
 });
 

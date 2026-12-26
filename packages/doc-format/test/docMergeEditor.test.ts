@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { Editor } from "@tiptap/core";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
-import type { Transaction } from "@tiptap/pm/state";
+import { TextSelection, type Transaction } from "@tiptap/pm/state";
 import { canSplit } from "@tiptap/pm/transform";
 import { updateYFragment, yUndoPluginKey } from "@tiptap/y-tiptap";
 import { afterEach, describe, expect, it } from "vitest";
@@ -80,6 +80,15 @@ const caretAfter = (editor: Editor, words: string) => {
   editor.commands.setTextSelection(found);
 };
 
+/** Selects from after the text `from` up to after `to`, which may stand before it. */
+const select = (person: ReturnType<typeof open>, from: string, to: string) => {
+  caretAfter(person.editor, from);
+  const anchor = person.editor.state.selection.head;
+  caretAfter(person.editor, to);
+  const { doc, tr, selection } = person.editor.state;
+  person.editor.view.dispatch(tr.setSelection(TextSelection.create(doc, anchor, selection.head)));
+};
+
 /** The second block taken away by someone else. */
 const withoutSecond = (state: Uint8Array) => {
   const agent = open(state);
@@ -112,6 +121,110 @@ describe("mergeIntoEditor", () => {
     person.hear(withoutSecond(start));
     const { from, to } = person.editor.state.selection;
     expect(person.editor.state.doc.textBetween(from, to)).toBe("one");
+  });
+
+  it("keeps the end of a selection that stays when the other is in rescued words", () => {
+    const start = stateOfJson(paragraph("Top"), paragraph("Old"), paragraph("End of it"));
+    for (const [from, to, selected] of [
+      ["one", "End", " two|End"],
+      ["End", "one", " two|End"],
+      ["Top", "one", "| one"],
+      ["one", "Top", "| one"],
+    ] as const) {
+      const person = open(start);
+      caretAfter(person.editor, "Old");
+      person.type(" one two");
+      select(person, from, to);
+      person.hear(withoutSecond(start));
+      const { doc, selection } = person.editor.state;
+      expect(blocksOf(doc)).toEqual(["Top", " one two", "End of it"]);
+      expect(doc.textBetween(selection.from, selection.to, "|")).toBe(selected);
+      expect(selection.anchor < selection.head).toBe(from === "Top" || to === "End");
+    }
+  });
+
+  it("undoes and redoes typed words that were rescued, step by step", () => {
+    const start = stateOfJson(paragraph("Top"), paragraph("Old"), paragraph("End"));
+    const person = open(start);
+    const read = () => blocksOf(person.editor.state.doc);
+    caretAfter(person.editor, "Top");
+    person.type(" line");
+    person.pause();
+    caretAfter(person.editor, "Old");
+    person.type(" one");
+    person.pause();
+    person.type(" two");
+    person.hear(withoutSecond(start));
+    expect(read()).toEqual(["Top line", " one two", "End"]);
+
+    person.editor.commands.undo();
+    expect(read()).toEqual(["Top line", " one", "End"]);
+    person.editor.commands.undo();
+    expect(read()).toEqual(["Top line", "End"]);
+    person.editor.commands.undo();
+    expect(read()).toEqual(["Top", "End"]);
+    for (let time = 0; time < 3; time += 1) person.editor.commands.redo();
+    expect(read()).toEqual(["Top line", " one two", "End"]);
+
+    // What it saves then reads the same, and says nothing new to it.
+    const saved = mergeDocStates(withoutSecond(start), person.state()).state;
+    expect(blocksOf(readState(saved))).toEqual(read());
+    person.hear(saved);
+    expect(read()).toEqual(["Top line", " one two", "End"]);
+  });
+
+  it("undoes rescued words that were typed, undone and redone, or rescued twice", () => {
+    const start = stateOfJson(paragraph("Top"), paragraph("Old"), paragraph("End"));
+    const person = open(start);
+    const read = () => blocksOf(person.editor.state.doc);
+    caretAfter(person.editor, "Old");
+    person.type(" one");
+    person.pause();
+    caretAfter(person.editor, " one");
+    const { head } = person.editor.state.selection;
+    person.change((tr) => tr.delete(head - 4, head));
+    person.editor.commands.undo();
+    const first = withoutSecond(start);
+    person.hear(first);
+    expect(read()).toEqual(["Top", " one", "End"]);
+
+    // The block they were rescued to goes too, while the person writes in it.
+    const saved = mergeDocStates(first, person.state()).state;
+    caretAfter(person.editor, " one");
+    person.pause();
+    person.type(" two");
+    person.hear(withoutSecond(saved));
+    expect(read()).toEqual(["Top", " two", "End"]);
+    person.editor.commands.undo();
+    expect(read()).toEqual(["Top", "End"]);
+  });
+
+  it("undoes only the person's words in a run joined to the other side's", () => {
+    // Which of the two comes first is up to Yjs, so try until both have.
+    for (let time = 0; time < 12; time += 1) {
+      const start = stateOfJson(paragraph(""));
+      const [person, other] = [open(start), open(start)];
+      person.type("mine");
+      other.type("theirs");
+      person.hear(mergeDocStates(other.state(), person.state()).state);
+      person.editor.commands.undo();
+      expect(blocksOf(person.editor.state.doc)).toEqual(["theirs"]);
+    }
+  });
+
+  it("keeps what someone else wrote among the rescued words when they are undone", () => {
+    const start = stateOfJson(paragraph("Top"), paragraph("Old"), paragraph("End"));
+    const person = open(start);
+    caretAfter(person.editor, "Old");
+    person.type(" mine");
+    const saved = mergeDocStates(withoutSecond(start), person.state()).state;
+    const agent = open(saved);
+    caretAfter(agent.editor, " mine");
+    agent.type(" theirs");
+    person.hear(mergeDocStates(saved, agent.state()).state);
+    expect(blocksOf(person.editor.state.doc)).toEqual(["Top", " mine theirs", "End"]);
+    person.editor.commands.undo();
+    expect(blocksOf(person.editor.state.doc)).toEqual(["Top", " theirs", "End"]);
   });
 
   it("keeps the caret in words joined to what the other side typed in the same paragraph", () => {
@@ -157,6 +270,26 @@ describe("mergeIntoEditor", () => {
     person.type("new ");
     person.editor.commands.undo();
     expect(blocksOf(person.editor.state.doc)).toEqual(["one foo two", "End"]);
+  });
+
+  it("ends the undo history at a restore that only takes words away", () => {
+    const start = stateOfJson(paragraph("A"), paragraph("End"));
+    const person = open(start);
+    caretAfter(person.editor, "A");
+    person.type("B");
+    person.pause();
+    const { head } = person.editor.state.selection;
+    person.change((tr) => tr.insertText("C", head - 1, head));
+    const saved = mergeDocStates(start, person.state()).state;
+    expect(blocksOf(readState(saved))).toEqual(["AC", "End"]);
+    person.hear(saved);
+    person.hear(docUpdateReadingAs(saved, start));
+    person.editor.commands.undo();
+    expect(blocksOf(person.editor.state.doc)).toEqual(["A", "End"]);
+
+    // One that changes nothing says nothing.
+    const same = docUpdateReadingAs(start, start);
+    expect(Y.encodeStateVectorFromUpdate(same)).toEqual(Y.encodeStateVectorFromUpdate(start));
   });
 });
 
@@ -333,6 +466,76 @@ const run = (seed: number) => {
   const kept = wordsOf(readState(saved));
   return [...typed].filter((word) => !deleted.has(word) && !kept.has(word));
 };
+
+/**
+ * A person who only types, while an agent takes away or remakes the blocks they
+ * type in. Undoing it all leaves none of their words, and redoing it all brings
+ * back those that were there. An agent that remakes a block writes its words
+ * again as its own, so it only does that to one without theirs. Answers the
+ * words that were wrong.
+ */
+const undoAll = (seed: number): ReadonlyArray<string> => {
+  const random = randomOf(seed);
+  let saved = stateOfJson(paragraph("Top"), paragraph("Old"), paragraph(""), paragraph("End"));
+  const person = open(saved);
+  const own = person.editor.schema;
+  const typed: Array<string> = [];
+  const left = () => wordsOf(person.editor.state.doc);
+  for (let step = 0; step < 14; step += 1) {
+    if (random(3) > 0) {
+      const places: Array<number> = [];
+      person.editor.state.doc.descendants((node, position) => {
+        if (node.isTextblock) places.push(position + 1 + random(node.content.size + 1));
+      });
+      const word = String.fromCodePoint(0x4e00 + typed.length);
+      typed.push(word);
+      person.change((tr) => tr.insert(places[random(places.length)]!, own.text(word)));
+      if (random(2) === 0) person.pause();
+      if (random(3) === 0) saved = mergeDocStates(saved, person.state()).state;
+      continue;
+    }
+    const agent = open(saved);
+    const { doc } = agent.editor.state;
+    const $block = doc.resolve(doc.resolve(1 + random(doc.content.size - 1)).before(1) + 1);
+    const isTheirs = typed.some((word) => $block.parent.textContent.includes(word));
+    agent.change((tr) =>
+      isTheirs || random(2) === 0
+        ? doc.childCount > 1
+          ? tr.delete($block.before(1), $block.after(1))
+          : tr
+        : tr.setBlockType($block.pos, $block.pos, own.nodes["heading"]!, { level: 2 }),
+    );
+    saved = mergeDocStates(saved, agent.state()).state;
+    person.hear(saved);
+  }
+  person.hear(saved);
+  const { commands } = person.editor;
+  const shown = typed.filter((word) => left().has(word));
+  const undoManager = yUndoPluginKey.getState(person.editor.state)!.undoManager;
+  while (undoManager.undoStack.length > 0) commands.undo();
+  const wrong = typed.filter((word) => left().has(word));
+  while (undoManager.redoStack.length > 0) commands.redo();
+  for (const state of [saved, mergeDocStates(saved, person.state()).state]) {
+    person.hear(state);
+    const now = left();
+    wrong.push(...typed.filter((word) => (now.get(word) ?? 0) !== (shown.includes(word) ? 1 : 0)));
+  }
+  return wrong;
+};
+
+describe("Random typing in blocks that go, all undone and redone", () => {
+  it("takes back every word, wherever it was rescued to, and brings each back once", () => {
+    for (let seed = 1; seed <= 60; seed += 1) {
+      try {
+        expect(undoAll(seed)).toEqual([]);
+      } catch (error) {
+        throw new Error(`Seed ${seed} failed`, { cause: error });
+      } finally {
+        for (const editor of editors.splice(0)) editor.destroy();
+      }
+    }
+  }, 60_000);
+});
 
 describe("Random edits, undo and restores in real editors", () => {
   it("lose no word nobody deleted, and end the same everywhere", () => {

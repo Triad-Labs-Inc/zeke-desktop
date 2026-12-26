@@ -20,7 +20,7 @@ export const isRepairClient = (client: number): boolean => client >= repairClien
 const isRestoreClient = (client: number): boolean =>
   client >= restoreClientsFrom && client < repairClientsFrom;
 
-/** Whether `update` brings `ydoc` something a restore wrote back. */
+/** Whether `update` brings `ydoc` a restore, which writes something even when it only deletes. */
 export const bringsRestoredWords = (ydoc: Y.Doc, update: Uint8Array): boolean =>
   [...Y.decodeStateVector(Y.encodeStateVectorFromUpdate(update))].some(
     ([client, clock]) => isRestoreClient(client) && clock > Y.getState(ydoc.store, client),
