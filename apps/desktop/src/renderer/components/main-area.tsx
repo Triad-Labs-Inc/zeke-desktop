@@ -31,6 +31,7 @@ import { ChannelPage, type ChannelPageView } from "./channel-page.tsx";
 import { OpenDocContext } from "./doc-message-card.tsx";
 import { CreateSpaceDialog } from "./create-space-dialog.tsx";
 import { DocPage } from "./doc-page.tsx";
+import { DraftsPage } from "./drafts-page.tsx";
 import { FileDropPage } from "./file-drop-page.tsx";
 import { DocsSidebarToggleBar } from "./docs-sidebar-toggle.tsx";
 import { SheetPage } from "./sheet-page.tsx";
@@ -300,6 +301,17 @@ export function MainArea({
           },
         });
       }
+      case "drafts":
+        return (
+          <DraftsPage
+            key={`${accountId} ${workspaceId}`}
+            entry={selected}
+            channels={channels}
+            pages={pages}
+            drafts={messages.drafts}
+            notices={notices}
+          />
+        );
       case "saved":
         return channelPage({
           kind: "saved",

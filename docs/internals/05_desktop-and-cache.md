@@ -48,6 +48,15 @@
 - **Offline send queue (`unsentMessages.ts`, `queueKeeper.ts`):** Persisted with `fullfsync`. When
   offline or paused by repeated server errors (`sendPauses.ts`), messages queue locally and send in
   order when back online (or on "Retry all"); sign-out warns about unsent messages.
+- **Drafts (`draftKeeper.ts`, `Drafts.ts`):** Not in the cache file but in a file of their own beside
+  it, since a draft can be words only this computer has, and a cache file may be thrown away. The
+  file is on the disk before the window's call answers; the server comes after. A key press costs
+  neither: the window keeps its own copy and tells main once the typing pauses
+  ([windowDrafts.ts](../../apps/desktop/src/renderer/lib/windowDrafts.ts)). The
+  window gives a draft its id and names it in every call, the send too. Never look a draft up by its
+  box instead: one from another device may have taken its place meanwhile. An end and what replaces
+  it are one write, and a draft leaves the disk before its message leaves the computer, or a crash
+  in between would bring sent words back.
 - **Schema migrations (`cacheMigrations.ts`):** Forward-only numbered layouts. Any cache query
   change should be verified against `pnpm --filter @zeke/desktop cache-benchmark`.
 

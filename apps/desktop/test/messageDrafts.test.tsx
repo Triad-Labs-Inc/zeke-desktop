@@ -25,6 +25,7 @@ import {
   plan,
   threadBox,
   updateReady,
+  withLinus,
   workspacesFor,
 } from "./draftsTestWindow.tsx";
 import { adaAccount, graceAccount, installDialogShims, stubZeke } from "./fakeZeke.tsx";
@@ -171,6 +172,10 @@ const keptDraft = (
 });
 const generalBox = keptDraft("", { channelId: general.id }).box;
 const draftsRow = () => screen.queryByRole("button", { name: /^Drafts/ });
+const listed = async () =>
+  within(await screen.findByRole("list", { name: "Drafts" }))
+    .getAllByRole("listitem")
+    .map((row) => row.textContent);
 
 describe("a box with a draft", () => {
   it("shows what is on this computer's disk as the app opens, and after a message is sent stays empty", async () => {
@@ -345,6 +350,116 @@ describe("a message and the draft it was", () => {
       ).toEqual(["Ask @Linus Torvalds", `Ask <@${linus.userId}>`]),
     );
     expect(zeke.sentDraftIds).toEqual([byHand.draftId, picked.draftId]);
+  });
+});
+
+describe("Drafts in Home", () => {
+  const some = [
+    keptDraft("Pricing page\n\nlooks  good", { minutesAgo: 5 }),
+    keptDraft("Thanks! Can you also", {
+      channelId: withLinus.id,
+      parentMessageId: "m-old",
+      minutesAgo: 90,
+    }),
+    keptDraft("In a channel left", { channelId: "c-left" }),
+    keptDraft("In another workspace", { workspaceId: compilersId }),
+    keptDraft("Of another account", { accountId: graceAccount.id }),
+    keptDraft("  ", { channelId: general.id }),
+  ];
+
+  it("is there only while there are some, with its number, above Saved", async () => {
+    const zeke = start();
+    const user = userEvent.setup();
+    render(<App />);
+    const box = await boxOf("#general");
+    expect(draftsRow()).toBeNull();
+    // Nothing moves in the sidebar while a message is being written.
+    await user.type(box, "Begun");
+    await waitFor(() => expect(zeke.drafts.keptCalls).not.toHaveLength(0));
+    expect(draftsRow()).toBeNull();
+    act(() => zeke.pushChannels(channelsFor(design)));
+    const row = await screen.findByRole("button", { name: "Drafts, 1" });
+    const saved = screen.getByRole("button", { name: /^Saved/ });
+    expect(row.compareDocumentPosition(saved)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    act(() => zeke.drafts.pushDrafts(generalBox, null));
+    await waitFor(() => expect(draftsRow()).toBeNull());
+  });
+
+  it("lists this workspace's, newest first: where, when and the words on one line", async () => {
+    start({ drafts: some, attachments: oneFileIn(design.id) });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Drafts, 2" }));
+    screen.getByRole("heading", { name: "Drafts" });
+    screen.getByText("Only you can see this");
+    expect(await listed()).toEqual([
+      "#design · 5 minutes ago · 1 filePricing page looks good",
+      "LLinus Torvalds · reply in a thread · 1 hour agoThanks! Can you also",
+    ]);
+    expect(draftsRow()?.getAttribute("aria-current")).toBe("page");
+  });
+
+  it("says nothing of files that are gone after a restart", async () => {
+    start({ drafts: some.slice(0, 1) });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Drafts, 1" }));
+    expect(await listed()).toEqual(["#design · 5 minutes agoPricing page looks good"]);
+  });
+
+  it("opens the chat with the words in the box and the caret after them", async () => {
+    const zeke = start({ drafts: some });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Drafts, 2" }));
+    await user.click(await screen.findByRole("button", { name: /Pricing page/ }));
+    await waitFor(() => expect(zeke.drafts.openedDrafts).toEqual([some[0]?.box]));
+    act(() => {
+      zeke.pushChannels(channelsFor(design));
+      zeke.pushMessages(messagesFor(design));
+    });
+    const box = await boxOf("#design");
+    await waitFor(() => expect(document.activeElement).toBe(box));
+    expect(box.value).toBe("Pricing page\n\nlooks  good");
+    expect([box.selectionStart, box.selectionEnd]).toEqual([box.value.length, box.value.length]);
+  });
+
+  it("opens the thread of a thread's draft, its box focused, not the channel's", async () => {
+    const zeke = start({
+      drafts: [keptDraft("A reply", { channelId: general.id, parentMessageId: plan.id })],
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Drafts, 1" }));
+    await user.click(await screen.findByRole("button", { name: /reply in a thread/ }));
+    await waitFor(() => expect(zeke.drafts.openedDrafts).toHaveLength(1));
+    act(() =>
+      zeke.pushMessages(messagesFor(undefined, undefined, undefined, { thread: openThread })),
+    );
+    await holds(threadBox, "A reply");
+    const box = await threadBox();
+    await waitFor(() => expect(document.activeElement).toBe(box));
+    expect(box.selectionStart).toBe("A reply".length);
+  });
+
+  it("deletes at once with the bin, files too, and the focus goes to the next", async () => {
+    const zeke = start({ drafts: some, attachments: oneFileIn(design.id) });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Drafts, 2" }));
+    await user.click(await screen.findByRole("button", { name: "Delete the draft in #design" }));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(zeke.drafts.deletedDrafts).toEqual([{ box: some[0]?.box, draftId: some[0]?.draftId }]);
+    expect(zeke.attachmentCalls.map(({ name }) => name)).toEqual(["removeAttachment"]);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: /^Linus Torvalds.*Thanks/ }),
+      ),
+    );
+    await user.click(screen.getByRole("button", { name: "Delete the draft in Linus Torvalds" }));
+    await screen.findByText("No drafts");
+    expect(draftsRow()).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Drafts" }));
   });
 });
 

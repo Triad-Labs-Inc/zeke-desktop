@@ -1,7 +1,14 @@
 import type { FollowedThreadsViewEncoded, LiveViewEncoded, UnreadViewEncoded } from "@zeke/shared";
 import { unreadCountLabel, unreadCountWords } from "@zeke/shared/unreadCounts";
 import { canBrowseChannels, canHideConversation } from "@zeke/shared/workspacePermissions";
-import { BookmarkIcon, ChevronRightIcon, EllipsisIcon, ListFilterIcon, XIcon } from "lucide-react";
+import {
+  BookmarkIcon,
+  ChevronRightIcon,
+  EllipsisIcon,
+  FilePenLineIcon,
+  ListFilterIcon,
+  XIcon,
+} from "lucide-react";
 import { type ReactNode, type RefObject, useId, useRef } from "react";
 import { followedThreadsOf } from "../lib/useFollowedThreads.ts";
 import type { MainProcessView } from "../lib/useMainProcessView.ts";
@@ -34,7 +41,9 @@ import type { DocsController } from "../lib/useDocs.ts";
 import { useStudioStore } from "../lib/studioStore.ts";
 import { StudioSidebar } from "./studio/studio-sidebar.tsx";
 import { InboxDirectory } from "./inbox-directory.tsx";
+import { useDrafts } from "../lib/useDrafts.ts";
 import { type SavedItemsController, savedItemsOf } from "../lib/useSavedItems.ts";
+import type { WindowDrafts } from "../lib/windowDrafts.ts";
 import type { InboxController } from "../lib/useInbox.ts";
 import type { NotificationSettingsController } from "../lib/useNotificationSettings.ts";
 import { ChannelRow, HomeRow, RowMark, sidebarRowClass } from "./sidebar-row.tsx";
@@ -147,6 +156,7 @@ export function Sidebar({
   threads,
   inbox,
   savedItems,
+  drafts,
   docs,
   viewerName,
   notificationSettings,
@@ -165,6 +175,8 @@ export function Sidebar({
   inbox: InboxController;
   /** The saved messages, for the count on Home's Saved. */
   savedItems: SavedItemsController;
+  /** What the person typed and has not sent, counted on Home's Drafts. */
+  drafts: WindowDrafts;
   /** The workspace's docs, listed in the Docs place. */
   docs: DocsController;
   /** The selected account's name, for its face on Personal. */
@@ -248,6 +260,7 @@ export function Sidebar({
               unread={unread}
               threads={threads}
               savedCount={savedItemsOf(savedItems.view, selected)?.counts.inProgress ?? 0}
+              drafts={drafts}
             />
           )}
         </>
@@ -331,6 +344,7 @@ function HomeSidebar({
   unread,
   threads,
   savedCount,
+  drafts,
 }: {
   entry: AccountWorkspace;
   channels: ChannelsController;
@@ -341,6 +355,7 @@ function HomeSidebar({
   threads: MainProcessView<FollowedThreadsViewEncoded>;
   /** How many saved messages are in progress. */
   savedCount: number;
+  drafts: WindowDrafts;
 }) {
   const inThreads = pages.homeView === "threads";
   const threadsUnread = followedThreadsOf(threads.view, entry)?.hasUnread ?? false;
@@ -379,15 +394,43 @@ function HomeSidebar({
           setPreferences={setPreferences}
           viewMenuButton={viewMenuButton}
           savedCount={savedCount}
+          drafts={drafts}
         />
       )}
     </>
   );
 }
 
+/** Drafts and its number, there only while the person has some. */
+function DraftsRow({
+  entry,
+  shown,
+  pages,
+  drafts,
+}: {
+  entry: AccountWorkspace;
+  shown: ReturnType<typeof channelsOf>;
+  pages: WorkspacePageController;
+  drafts: WindowDrafts;
+}) {
+  const count = useDrafts(drafts, entry, shown).length;
+  return count === 0 ? null : (
+    <HomeRow isCurrent={pages.page === "drafts"} onClick={() => pages.go("drafts")}>
+      <RowMark>
+        <FilePenLineIcon />
+      </RowMark>
+      Drafts
+      <span aria-hidden="true" data-drafts-count="" className="ml-auto text-xs tabular-nums">
+        {count}
+      </span>
+      <span className="sr-only">, {count}</span>
+    </HomeRow>
+  );
+}
+
 /**
  * Chats view under the Home switcher: the "Unreads only" chip while that
- * filter is on, Saved, then the four collapsible channel/DM sections.
+ * filter is on, Drafts, Saved, then the four collapsible channel/DM sections.
  */
 function HomeChatsNav({
   entry,
@@ -399,6 +442,7 @@ function HomeChatsNav({
   setPreferences,
   viewMenuButton,
   savedCount,
+  drafts,
 }: {
   entry: AccountWorkspace;
   channels: ChannelsController;
@@ -409,6 +453,7 @@ function HomeChatsNav({
   setPreferences: (next: SidebarPreferences) => void;
   viewMenuButton: RefObject<HTMLButtonElement | null>;
   savedCount: number;
+  drafts: WindowDrafts;
 }) {
   const shown = channelsOf(channels, entry);
   const shownLive = liveOf(live, entry);
@@ -468,6 +513,7 @@ function HomeChatsNav({
         className="flex min-h-0 flex-col overflow-y-auto [scrollbar-gutter:stable]"
       >
         <ul className="flex flex-col gap-0.5">
+          <DraftsRow entry={entry} shown={shown} pages={pages} drafts={drafts} />
           <HomeRow isCurrent={pages.page === "saved"} onClick={() => pages.go("saved")}>
             <RowMark>
               <BookmarkIcon />

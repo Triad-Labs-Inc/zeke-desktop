@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { type ComponentType, useContext, useState } from "react";
 import { CreateChannelContext } from "../lib/createChannel.ts";
+import { isInHome } from "../lib/navigationHistory.ts";
 import { useStudioStore } from "../lib/studioStore.ts";
 import type { AccountsController } from "../lib/useAccounts.ts";
 import type { AppearanceController } from "../lib/useAppearance.ts";
@@ -111,7 +112,7 @@ export function Rail({
               <RailPlace
                 icon={HouseIcon}
                 label="Home"
-                active={pages.place === "home" || pages.place === "saved"}
+                active={isInHome(pages.place)}
                 onClick={() => pages.go("home")}
               />
               <RailPlace

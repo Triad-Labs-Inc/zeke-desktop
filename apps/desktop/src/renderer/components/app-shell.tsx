@@ -321,6 +321,7 @@ export function AppShell() {
                   threads={threads}
                   inbox={inbox}
                   savedItems={savedItems}
+                  drafts={messages.drafts}
                   docs={docs}
                   viewerName={accountNameOf(accounts.view, selectedEntry?.accountId)}
                   notificationSettings={notificationSettings}
