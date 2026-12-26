@@ -31,6 +31,8 @@ import {
  * - A save or unsave shows on every open conversation and thread at once
  *   (`savedMarks`) and on the cached message, whether or not its channel is
  *   open, and is taken back if the server refuses it.
+ * - Every change the server took, from any screen, tells the Inbox
+ *   (`reminderSettled`), so it is right without the live connection too.
  */
 
 export interface SavedItemsSnapshot {
@@ -256,6 +258,18 @@ export const createSavedItemsController = (services: ChatServices) => {
   let refreshCount = coalesced(loadCount);
 
   /**
+   * Takes the number a removal, asked as `ask`, answered. One asked since
+   * wins, but may have been counted before the removal: it is read again.
+   */
+  const countAfterRemoval = (bound: WorkspaceBinding, inProgressCount: number, ask: number) => {
+    if (ask < countShown) {
+      void refreshCount();
+    } else {
+      setCount(bound, inProgressCount, ask);
+    }
+  };
+
+  /**
    * The server took a change, asked as `ask`, that moves the number by `by`,
    * and says no number itself. One read since may hold the change already:
    * then only the next read decides.
@@ -263,7 +277,7 @@ export const createSavedItemsController = (services: ChatServices) => {
   const moveCount = (bound: WorkspaceBinding, by: number, ask: number) => {
     const known = countKnown || snapshot.inProgressCount > 0;
     if (by !== 0 && known && countShown < ask) {
-      setCount(bound, Math.max(0, snapshot.inProgressCount + by), nextAsk());
+      setCount(bound, Math.max(0, snapshot.inProgressCount + by), ask);
     } else {
       void refreshCount();
     }
@@ -503,6 +517,7 @@ export const createSavedItemsController = (services: ChatServices) => {
             : snapshot.items.filter(({ id }) => id !== saved.id),
         });
       }
+      services.reminderSettled(target.messageId);
       afterChange();
       return { ok: true, value: saved };
     },
@@ -514,6 +529,7 @@ export const createSavedItemsController = (services: ChatServices) => {
       if (bound === null) {
         return { ok: false, problem: switchedProblem };
       }
+      const ask = nextAsk();
       mark(bound, target.channelId, target.messageId, false);
       const result = await api.unsaveMessage(
         bound.token,
@@ -530,10 +546,11 @@ export const createSavedItemsController = (services: ChatServices) => {
         return { ok: false, problem: savedFailureSentence(result.error) };
       }
       mark(bound, target.channelId, target.messageId, false);
-      setCount(bound, result.value.inProgressCount, nextAsk());
+      countAfterRemoval(bound, result.value.inProgressCount, ask);
       update({
         items: snapshot.items.filter(({ messageId }) => messageId !== target.messageId),
       });
+      services.reminderSettled(target.messageId);
       afterChange();
       return { ok: true, value: undefined };
     },
@@ -541,19 +558,18 @@ export const createSavedItemsController = (services: ChatServices) => {
     /**
      * Changes a saved item's status (Complete, Archive, back in progress) or its
      * reminder (Remind, Snooze, Clear). An item that no longer belongs to
-     * the tab leaves it; a refusal says why, above the list, and whether the
-     * item is `gone`, so the Inbox lets it go too.
+     * the tab leaves it; a refusal says why, above the list.
      */
     updateItem: async (
-      item: Pick<SavedItem, "id">,
+      item: Pick<SavedItem, "id" | "messageId">,
       change: SavedItemChange,
-    ): Promise<ActionResult & { readonly gone?: boolean }> => {
+    ): Promise<ActionResult> => {
       const started = generation;
       const bound = binding;
       if (bound === null || snapshot.busyIds.includes(item.id)) {
         return { ok: false, problem: bound === null ? switchedProblem : "Wait a moment." };
       }
-      // The Inbox names an item by its id alone: one there is always in progress.
+      // The Inbox may change one the list does not hold: one there is always in progress.
       const listed = snapshot.items.find(({ id }) => id === item.id);
       const wasInProgress = listed === undefined || listed.status === "in_progress" ? 1 : 0;
       const ask = nextAsk();
@@ -573,8 +589,9 @@ export const createSavedItemsController = (services: ChatServices) => {
         });
         if (gone) {
           moveCount(bound, -wasInProgress, ask);
+          services.reminderSettled(item.messageId);
         }
-        return { ok: false, problem, gone };
+        return { ok: false, problem };
       }
       const changed = result.value;
       update({
@@ -584,6 +601,7 @@ export const createSavedItemsController = (services: ChatServices) => {
           : snapshot.items.filter(({ id }) => id !== changed.id),
       });
       moveCount(bound, (changed.status === "in_progress" ? 1 : 0) - wasInProgress, ask);
+      services.reminderSettled(item.messageId);
       afterChange();
       return { ok: true, value: undefined };
     },
@@ -615,15 +633,17 @@ export const createSavedItemsController = (services: ChatServices) => {
         });
         if (gone) {
           moveCount(bound, item.status === "in_progress" ? -1 : 0, ask);
+          services.reminderSettled(item.messageId);
         }
         return { ok: false, problem };
       }
       mark(bound, item.channelId, item.messageId, false);
-      setCount(bound, result.value.inProgressCount, nextAsk());
+      countAfterRemoval(bound, result.value.inProgressCount, ask);
       update({
         actionProblem: null,
         items: snapshot.items.filter(({ id }) => id !== item.id),
       });
+      services.reminderSettled(item.messageId);
       afterChange();
       return { ok: true, value: undefined };
     },

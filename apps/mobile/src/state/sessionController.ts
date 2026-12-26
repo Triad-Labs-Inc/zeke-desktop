@@ -466,6 +466,7 @@ export const createSessionController = (services: SessionServices) => {
     },
     setTimer: services.live.setTimer,
     savedMarks: createSavedMarks(),
+    reminderSettled: inbox.reminderSettled,
   };
 
   // One list for Home's Threads row and the Threads screen: one fetch and one live listener.
