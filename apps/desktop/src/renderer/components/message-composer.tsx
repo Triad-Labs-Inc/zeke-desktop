@@ -243,13 +243,15 @@ export function MessageComposer(props: MessageComposerProps) {
 /** A box that sends: its files follow the attachments' view (`useComposerFiles`). */
 function SendBox(props: MessageComposerProps) {
   const { entry, channel, messages, reply, onQueued } = props;
+  const areDraftsRead = useSyncExternalStore(messages.drafts.subscribe, messages.drafts.isRead);
   const files = useComposerFiles({
     place: draftPlaceOf(entry, channel, reply?.parentMessageId),
     draftKey: draftKeyOf(entry, channel, reply?.parentMessageId),
     messages,
     onQueued,
   });
-  return <ComposerBox {...props} files={files} />;
+  // No box to type in before it can show what is in it: the two would have to be joined.
+  return areDraftsRead ? <ComposerBox {...props} files={files} /> : null;
 }
 
 interface MessageComposerProps {
@@ -615,7 +617,7 @@ function ComposerBox({
     setState((current) => handOver(current, sent));
     // No longer a draft from here on: switching away and back while the
     // call is out must not show it again. Put back below if not queued.
-    const draftId = windowDrafts.handOver(draftKey);
+    const draftId = windowDrafts.handOver(draftKey, hasFiles);
     reportTyping(false);
     // Send moves focus to its button, which turns off: the box takes it
     // back, so the person can write the next message.

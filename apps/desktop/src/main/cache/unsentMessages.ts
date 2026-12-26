@@ -139,6 +139,22 @@ export interface UnsentMessage extends ChannelKey {
   readonly draftId?: string;
 }
 
+/** The drafts the messages of `queue` were written as, each by its box and id. */
+export const draftsOf = (queue: ReadonlyArray<UnsentMessage>) =>
+  queue.flatMap(({ accountId, workspaceId, channelId, reply, draftId }) =>
+    draftId === undefined
+      ? []
+      : [
+          {
+            accountId,
+            workspaceId,
+            channelId,
+            parentMessageId: reply?.parentMessageId ?? null,
+            draftId,
+          },
+        ],
+  );
+
 /** Whether `entry` is in `workspaceId`, or in the channel `channelId` of it. */
 export const isUnsentIn = (entry: UnsentMessage, workspaceId: string, channelId?: string) =>
   entry.workspaceId === workspaceId && (channelId === undefined || entry.channelId === channelId);

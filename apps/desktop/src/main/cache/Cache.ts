@@ -37,6 +37,7 @@ import type {
   ThreadCursor,
   ThreadStretch,
 } from "./messageRuns.ts";
+import { withoutDrafts } from "../drafts/draftBook.ts";
 import { type DraftKeeper, makeDraftKeeper } from "./draftKeeper.ts";
 import { disabledDocCache, type DocCacheMethods, makeDocCache } from "./docCache.ts";
 import { disabledSpaceCache, makeSpaceCache, type SpaceCacheMethods } from "./spaceCache.ts";
@@ -46,6 +47,7 @@ import { makePreviewStore, previewCacheMaxBytes } from "./previewFiles.ts";
 import { makeQueueKeeper, type SettleReport } from "./queueKeeper.ts";
 import { retentionPositionBelow } from "./retentionRuns.ts";
 import {
+  draftsOf,
   hasOlderExcerpt,
   isSavedIn,
   isUnsentIn,
@@ -262,12 +264,16 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
     // The background deletions and retries run in the layer's scope.
     const scope = yield* Effect.scope;
     const keeper = yield* makeQueueKeeper;
-    const drafts = yield* makeDraftKeeper(folder);
     const connections = new Map<string, Connection>();
     /** The accounts whose dropped messages are being deleted now. */
     const deleting = new Set<string>();
     /** The accounts forgotten this run (see {@link Forgotten}), until a new sign-in allows them again. */
     const forgotten = new Map<string, Forgotten>();
+    // Of a sign-in lost by itself, the drafts stay as the queue does (`Forgotten`).
+    const drafts = yield* makeDraftKeeper(
+      folder,
+      (accountId) => forgotten.get(accountId)?.clear === "delete",
+    );
     /** When a passing failure was last logged, by account, for {@link passingLogInterval}. */
     const passingLogged = new Map<string, number>();
     /**
@@ -489,6 +495,15 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
     };
 
     /**
+     * The one place a draft leaves its file for the message it became: only
+     * when that message is on the queue's file, or a crash in between would
+     * lose the words. Asked again whenever the queue is read from its file, a
+     * crash after the queue's write included, before anything of it is sent.
+     */
+    const dropQueuedDrafts = (accountId: string) =>
+      drafts.change(accountId, (book) => withoutDrafts(book, draftsOf(keeper.queueOf(accountId))));
+
+    /**
      * Runs `work` on the account's file, after the queue is settled with
      * it (`QueueKeeper.settle`) and its pending removals are done, and
      * logs what went wrong, if anything; `fallback` is the answer when
@@ -513,6 +528,7 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
           passing: undefined,
           movedToDeletion: false,
           rowsRemoved: false,
+          queueOnFile: false,
         };
         const outcome = { removed: false, textOverwritten: false };
         const result = yield* Effect.sync((): A => {
@@ -594,6 +610,9 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
           yield* startDeletingIfDropped(accountId);
         }
         yield* retryIfPending(accountId);
+        if (problems.queueOnFile) {
+          yield* dropQueuedDrafts(accountId);
+        }
         yield* keeper.tell;
         return result;
       });
@@ -1073,6 +1092,8 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
         if (!written) {
           keeper.markDirty(accountId);
           yield* retryIfPending(accountId);
+        } else {
+          yield* dropQueuedDrafts(accountId);
         }
         yield* keeper.tell;
       });
@@ -1735,7 +1756,6 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
       forgetAccount: (accountId, options) =>
         Effect.gen(function* () {
           const keepUnsent = options?.keepUnsent === true;
-          yield* drafts.forget(accountId, keepUnsent);
           if (keepUnsent) {
             // Read the file's queue first, if this run has not, and carry
             // over its kept files, so memory holds the queue the files are
@@ -1768,12 +1788,14 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
               allowWhenCleared: false,
             });
           }
+          if (!keepUnsent) {
+            yield* drafts.forget(accountId);
+          }
           close(accountId);
           yield* clearAccountFiles(accountId);
         }),
       allowAccount: (accountId) =>
         Effect.gen(function* () {
-          yield* drafts.allow(accountId);
           const entry = forgotten.get(accountId);
           if (entry !== undefined && !entry.cleared) {
             // The old files must be cleared before the name is used again:
@@ -2300,11 +2322,21 @@ export class Cache extends Context.Service<
     Cache,
     Effect.gen(function* () {
       const keeper = yield* makeQueueKeeper;
-      const drafts = yield* makeDraftKeeper(undefined);
+      const signedOut = new Set<string>();
+      const drafts = yield* makeDraftKeeper(undefined, (accountId) => signedOut.has(accountId));
       const change = (
         accountId: string,
         update: (queue: ReadonlyArray<UnsentMessage>) => ReadonlyArray<UnsentMessage>,
-      ) => Effect.sync(() => keeper.change(accountId, update)).pipe(Effect.andThen(keeper.tell));
+      ) =>
+        Effect.sync(() => keeper.change(accountId, update)).pipe(
+          // Memory is all the disk there is.
+          Effect.andThen(
+            drafts.change(accountId, (book) =>
+              withoutDrafts(book, draftsOf(keeper.queueOf(accountId))),
+            ),
+          ),
+          Effect.andThen(keeper.tell),
+        );
       const removeSaved = (key: ChannelKey, messages: ReadonlyArray<Message>) => {
         const saved = ownClientIds(key, messages);
         return change(key.accountId, (queue) =>
@@ -2386,11 +2418,11 @@ export class Cache extends Context.Service<
         forgetAccount: (accountId, options) =>
           options?.keepUnsent === true
             ? Effect.void
-            : Effect.sync(() => keeper.forget(accountId)).pipe(
-                Effect.andThen(keeper.tell),
-                Effect.andThen(drafts.forget(accountId, false)),
-              ),
-        allowAccount: drafts.allow,
+            : Effect.sync(() => {
+                keeper.forget(accountId);
+                signedOut.add(accountId);
+              }).pipe(Effect.andThen(keeper.tell), Effect.andThen(drafts.forget(accountId))),
+        allowAccount: (accountId) => Effect.sync(() => void signedOut.delete(accountId)),
         keepOnlyAccounts: () => Effect.void,
         startDeletingDropped: () => Effect.void,
         truncateDueLogs: Effect.void,

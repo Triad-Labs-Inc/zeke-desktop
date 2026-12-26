@@ -5,7 +5,7 @@ import type {
   KeepDraftAnswer,
   KeepDraftRequest,
   KeptDraft,
-  KeptDraftName,
+  SeenDraft,
 } from "../src/draftsIpc.ts";
 
 /**
@@ -19,14 +19,14 @@ export interface FakeDraftsOptions {
   /** What is on this computer's disk as the window opens. */
   readonly drafts?: ReadonlyArray<KeptDraft>;
   /** What a call that keeps a draft answers; on the disk by default. */
-  readonly answerKeep?: (request: KeepDraftRequest) => Promise<KeepDraftAnswer>;
+  readonly answerKeep?: (request: KeepDraftRequest) => Promise<KeepDraftAnswer | null>;
 }
 
 export function fakeDraftsApi(options: FakeDraftsOptions) {
   const kept = new Map((options.drafts ?? []).map((draft) => [draftKeyOf(draft.box), draft]));
   const listeners = new Set<(change: DraftsChange) => void>();
   const keptCalls: Array<KeepDraftRequest> = [];
-  const deletedDrafts: Array<KeptDraftName> = [];
+  const deletedDrafts: Array<SeenDraft> = [];
   const openedDrafts: Array<DraftPlaceFields> = [];
   const pushDrafts = (box: DraftPlaceFields, draft: Omit<KeptDraft, "box"> | null) => {
     const next = draft === null ? null : { ...draft, box };
@@ -46,6 +46,9 @@ export function fakeDraftsApi(options: FakeDraftsOptions) {
       const { box, text, picked } = request;
       const answer = await (options.answerKeep?.(request) ??
         Promise.resolve({ onDisk: true, draftId: request.draftId }));
+      if (answer === null) {
+        return null;
+      }
       const draftId = answer.draftId ?? request.draftId;
       const before = kept.get(draftKeyOf(box));
       if (text !== "" && (before?.text !== text || before.draftId !== draftId)) {
@@ -55,10 +58,13 @@ export function fakeDraftsApi(options: FakeDraftsOptions) {
       }
       return answer;
     },
-    deleteDraft: ({ box, draftId }) => {
-      deletedDrafts.push({ box, draftId });
-      if (kept.get(draftKeyOf(box))?.draftId === draftId) {
+    deleteDraft: ({ box, draftId, text }) => {
+      deletedDrafts.push({ box, draftId, text });
+      const held = kept.get(draftKeyOf(box));
+      if (held?.draftId === draftId && held.text === text) {
         pushDrafts(box, null);
+      } else if (held !== undefined) {
+        pushDrafts(box, held);
       }
       return Promise.resolve();
     },

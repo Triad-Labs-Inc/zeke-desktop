@@ -23,9 +23,10 @@ import {
   type DraftsChange,
   type KeepDraftAnswer,
   type KeepDraftRequest,
-  type KeptDraftName,
   type KeptDraft,
+  hasWords,
   longestKeptDraft,
+  type SeenDraft,
 } from "../../draftsIpc.ts";
 import { Accounts } from "../accounts/Accounts.ts";
 import { describeFailure } from "../accounts/accountSessions.ts";
@@ -39,22 +40,20 @@ import { makePagingTask, openMessageOnScreen } from "../messages/openMessageOnSc
 import { RouteMissing, ServerApi, ServerUnreachable } from "../ServerApi.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
 import {
-  type DraftBook,
-  currentIdOf,
-  hasWords,
   type HeldDraft,
+  holdsSame,
+  isDraft,
   type ServerDraft,
   withDeleted,
+  withEmptied,
   withEndHeard,
   withNewId,
-  withoutQueued,
   withOver,
   withOverHeard,
   withSaveTaken,
   withSaveTried,
   withServerList,
   withTyped,
-  withUnsentDeleted,
 } from "./draftBook.ts";
 
 /**
@@ -68,9 +67,16 @@ import {
  * `@zeke/shared`. One worker per workspace asks one thing at a time, which
  * keeps the order of each box: first the list, whenever the connection came
  * back or something may have changed; then the drafts that are over; then
- * the words the server does not have. A new draft waits while a message
- * written in its box before is still to be sent (`Messages` sends it, and
- * names the draft it was).
+ * the words the server does not have, once their pause in the typing is
+ * over. A new draft waits while a message written in its box before is still
+ * to be sent, so nothing goes before the queue of those was read. What a
+ * round changes is on the disk in one write at its end.
+ *
+ * `Messages` sends a message, which ends the draft it was, without a turn of
+ * the worker's: it may overtake a delete, or an older save of its box. That
+ * does no harm. The save's id is over by then or soon will be, and what it
+ * left in the box goes with the delete that follows it, before the box's
+ * next save.
  *
  * Nothing here is ever told to the person: offline, or with a server that
  * keeps no drafts, they stay on this computer, and go once it can. Logs are
@@ -98,9 +104,10 @@ const rememberedOver = 1_000;
 
 /** How the drafts of one workspace stand with the server. */
 interface WorkspaceSync {
-  /** Counts what asks for the list again; the list is as new as `read`. */
-  wanted: number;
-  read: number;
+  /** One permit: held by whoever talks to the server about its drafts. */
+  readonly turn: Semaphore.Semaphore;
+  /** The server's list may have changed since it was read. */
+  isListOld: boolean;
   /** The server keeps no drafts, as far as this connection knows. */
   isMissing: boolean;
   /** Calls in a row that failed for a passing reason. */
@@ -148,25 +155,12 @@ const isOfBox = (message: UnsentMessage, box: DraftPlaceFields) =>
   message.channelId === box.channelId &&
   (message.reply?.parentMessageId ?? null) === box.parentMessageId;
 
-/** The next draft of `book` in the workspace whose words the server should get. */
-const nextToSave = (
-  book: DraftBook,
-  workspaceId: string,
-  queue: ReadonlyArray<UnsentMessage>,
-  refused: WorkspaceSync["refused"],
-) =>
-  [...book.drafts].find(
-    ([key, draft]) =>
-      draft.workspaceId === workspaceId &&
-      draft.isAhead &&
-      hasWords(draft.text) &&
-      canGoToServer(draft.text) &&
-      refused.get(key)?.draft !== draft &&
-      !queue.some(
-        (message) =>
-          message.status === "waiting" && message.draftId !== undefined && isOfBox(message, draft),
-      ),
-  )?.[1];
+/** Whether a message written in the box as a draft is still to be sent. */
+const isBoxSending = (queue: ReadonlyArray<UnsentMessage>, box: DraftPlaceFields) =>
+  queue.some(
+    (message) =>
+      message.status === "waiting" && message.draftId !== undefined && isOfBox(message, box),
+  );
 
 const makeDrafts = Effect.gen(function* () {
   const accounts = yield* Accounts;
@@ -182,13 +176,16 @@ const makeDrafts = Effect.gen(function* () {
   const paging = yield* makePagingTask;
   const timers = yield* FiberMap.make<string>();
   const syncs = new Map<string, WorkspaceSync>();
-  const turns = new Map<string, Semaphore.Semaphore>();
-  /** Tokens the server refused: not used again before `Accounts` has checked them. */
-  const refusedTokens = new Set<string>();
   /** The accounts whose drafts the windows were told of. */
   const shown = new Set<string>();
-  /** Drafts sent or deleted here, for a list the server answered before it knew. */
+  /** Boxes typed in a moment ago, whose words the server gets once that pauses. */
+  const beingTyped = new Set<string>();
+  /**
+   * Drafts sent, deleted or said to be over, each with its account: a list or
+   * the answer to a save may have left the server before it knew.
+   */
   const over = new Set<string>();
+  const isOver = (accountId: string) => (draftId: string) => over.has(`${accountId} ${draftId}`);
   let lastOpen = 0;
 
   const syncOf = (accountId: string, workspaceId: string): WorkspaceSync => {
@@ -197,9 +194,9 @@ const makeDrafts = Effect.gen(function* () {
     if (known !== undefined) {
       return known;
     }
-    const made = {
-      wanted: 1,
-      read: 0,
+    const made: WorkspaceSync = {
+      turn: Semaphore.makeUnsafe(1),
+      isListOld: true,
       isMissing: false,
       failures: 0,
       refused: new Map(),
@@ -209,9 +206,8 @@ const makeDrafts = Effect.gen(function* () {
     return made;
   };
 
-  const noteOver = (draftId: string) => {
-    over.delete(draftId);
-    over.add(draftId);
+  const noteOver = (accountId: string, draftId: string) => {
+    over.add(`${accountId} ${draftId}`);
     const [oldest] = over;
     if (over.size > rememberedOver && oldest !== undefined) {
       over.delete(oldest);
@@ -227,13 +223,6 @@ const makeDrafts = Effect.gen(function* () {
     }
   };
 
-  /** The drafts that are on their way as messages. */
-  const queuedDraftIds = (accountId: string) =>
-    Effect.map(
-      cache.unsentMessages(accountId),
-      (queue) => new Set(queue.flatMap(({ draftId }) => draftId ?? [])),
-    );
-
   /** Runs `work` once `pause` has passed with nobody asking again under `name`. */
   const later = (name: string, pause: Duration.Input, work: Effect.Effect<void>) =>
     Effect.asVoid(FiberMap.run(timers, name, Effect.andThen(Effect.sleep(pause), work)));
@@ -243,13 +232,12 @@ const makeDrafts = Effect.gen(function* () {
     sentence: string,
     accountId: string,
     workspaceId: string,
-    token: string,
     failure: Parameters<typeof describeFailure>[0],
   ) =>
     Effect.gen(function* () {
       yield* Effect.logWarning(`${sentence}: ${describeFailure(failure)}`);
       if (failure instanceof NotSignedIn) {
-        refusedTokens.add(token);
+        // The account has no session meanwhile, and its workers are asked again once it does.
         yield* Effect.forkIn(accounts.checkAccounts, scope);
         return;
       }
@@ -265,7 +253,7 @@ const makeDrafts = Effect.gen(function* () {
     Effect.suspend(() => {
       const sync = syncOf(accountId, workspaceId);
       // Whatever was missed meanwhile is in the list once the server answers again.
-      sync.wanted += 1;
+      sync.isListOld = true;
       sync.failures += 1;
       const pause = Math.min(firstRetryMillis * 2 ** (sync.failures - 1), longestRetryMillis);
       return later(
@@ -284,45 +272,28 @@ const makeDrafts = Effect.gen(function* () {
         [...before.drafts.values()].map(({ draftId, savedAt }) => [draftId, savedAt]),
       );
       if ([...sync.heard].some(([draftId, at]) => at > (savedAts.get(draftId) ?? ""))) {
-        sync.wanted += 1;
+        sync.isListOld = true;
       }
       sync.heard.clear();
-      if (sync.read === sync.wanted) {
+      if (!sync.isListOld) {
         return true;
       }
-      const { wanted } = sync;
-      // Those queued now and those queued once it answers: a message that arrives in
-      // between ends a draft the answer still lists.
-      const queuedBefore = yield* queuedDraftIds(accountId);
+      // Before it is asked for: what changes from now on asks for it again.
+      sync.isListOld = false;
       const answer = yield* server.listDrafts(token, workspaceId).pipe(Effect.result);
       if (Result.isFailure(answer)) {
         if (answer.failure instanceof RouteMissing) {
           sync.isMissing = true;
           return false;
         }
-        yield* failed("Reading the drafts failed", accountId, workspaceId, token, answer.failure);
+        sync.isListOld = true;
+        yield* failed("Reading the drafts failed", accountId, workspaceId, answer.failure);
         return false;
       }
-      sync.read = wanted;
       const listed = answer.success.drafts.map(serverDraftOf);
-      const queued = new Set([...queuedBefore, ...(yield* queuedDraftIds(accountId))]);
-      yield* cache.drafts.change(accountId, (book) => {
-        const ended = new Set(book.ended.map(({ draftId }) => draftId));
-        const isOver = (id: string) => queued.has(id) || ended.has(id) || over.has(id);
-        // One that is over here with nothing left to tell the server of it:
-        // an older server took its message and knew nothing of drafts.
-        const untold = listed.filter(({ id }) => over.has(id) && !queued.has(id) && !ended.has(id));
-        return withUnsentDeleted(
-          withServerList(book, accountId, workspaceId, listed, isOver),
-          untold.map(({ id, channelId, parentMessageId }) => ({
-            accountId,
-            workspaceId,
-            channelId,
-            parentMessageId,
-            draftId: id,
-          })),
-        );
-      });
+      yield* cache.drafts.note(accountId, (book) =>
+        withServerList(book, { accountId, workspaceId }, listed, isOver(accountId)),
+      );
       return true;
     });
 
@@ -332,29 +303,20 @@ const makeDrafts = Effect.gen(function* () {
       const answer = yield* server.deleteDraft(token, workspaceId, draftId).pipe(Effect.result);
       // An id the server does not take is no draft of its either.
       if (Result.isFailure(answer) && !(answer.failure instanceof InvalidWorkspaceRequest)) {
-        yield* failed("Deleting a draft failed", accountId, workspaceId, token, answer.failure);
+        yield* failed("Deleting a draft failed", accountId, workspaceId, answer.failure);
         return false;
       }
-      yield* cache.drafts.change(accountId, (book) => withEndHeard(book, draftId));
+      yield* cache.drafts.note(accountId, (book) => withEndHeard(book, draftId));
       // There may be room for one it refused at the limit.
       roomMade(syncOf(accountId, workspaceId));
       return true;
     });
 
   /** Saves one draft on the server. */
-  const save = (accountId: string, workspaceId: string, token: string, chosen: HeldDraft) =>
+  const save = (accountId: string, workspaceId: string, token: string, sent: HeldDraft) =>
     Effect.gen(function* () {
-      const key = draftKeyOf(chosen);
-      // On the disk before the call goes out, or not at all: were Zeke to stop after it, a
-      // draft emptied then would not be deleted there, and would come back.
-      if (!(yield* cache.drafts.change(accountId, (book) => withSaveTried(book, chosen)))) {
-        yield* tryLater(accountId, workspaceId);
-        return false;
-      }
-      const sent = (yield* cache.drafts.of(accountId)).drafts.get(key);
-      if (sent?.draftId !== chosen.draftId) {
-        return true;
-      }
+      const key = draftKeyOf(sent);
+      yield* cache.drafts.note(accountId, (book) => withSaveTried(book, sent));
       const answer = yield* server
         .saveDraft(token, workspaceId, sent.channelId, sent.draftId, {
           text: sent.text,
@@ -366,13 +328,19 @@ const makeDrafts = Effect.gen(function* () {
         const result = answer.success;
         const now = yield* Clock.currentTimeMillis;
         if (Predicate.isTagged(result, "MessageDraftEnded")) {
-          noteOver(sent.draftId);
+          noteOver(accountId, sent.draftId);
+          // On the disk now, not at the end of the round: words that go on under a new id are lost
+          // under the old one.
+          yield* cache.drafts.change(accountId, (book) =>
+            withOver(book, sent, crypto.randomUUID(), now),
+          );
+          return true;
         }
-        yield* cache.drafts.change(accountId, (book) =>
-          Predicate.isTagged(result, "MessageDraftSaved")
-            ? withSaveTaken(book, sent, isoOf(result.updatedAt))
-            : withOver(book, sent, crypto.randomUUID(), now),
-        );
+        yield* cache.drafts.note(accountId, (book) => {
+          const taken = withSaveTaken(book, sent, isoOf(result.updatedAt));
+          // Another device may have ended it since the server took it, and that news come first.
+          return isOver(accountId)(sent.draftId) ? withOverHeard(taken, sent.draftId) : taken;
+        });
         return true;
       }
       const { failure } = answer;
@@ -381,7 +349,7 @@ const makeDrafts = Effect.gen(function* () {
         failure instanceof WorkspaceNotFound ||
         failure instanceof ServerUnreachable
       ) {
-        yield* failed("Saving a draft failed", accountId, workspaceId, token, failure);
+        yield* failed("Saving a draft failed", accountId, workspaceId, failure);
         return false;
       }
       // Refused for good as it is: it stays on this computer. An id the server
@@ -391,12 +359,9 @@ const makeDrafts = Effect.gen(function* () {
       const isIdTaken = failure instanceof InvalidWorkspaceRequest && !refused.has(key);
       if (isIdTaken) {
         yield* cache.drafts.change(accountId, (book) => withNewId(book, sent, crypto.randomUUID()));
-        refused.set(key, { draft: sent, isForRoom: false });
-        return true;
       }
-      const held = (yield* cache.drafts.of(accountId)).drafts.get(key);
       refused.set(key, {
-        draft: held?.text === sent.text ? held : sent,
+        draft: sent,
         isForRoom: failure instanceof MessageDraftLimitReached,
       });
       return true;
@@ -410,27 +375,42 @@ const makeDrafts = Effect.gen(function* () {
         const session = (yield* accounts.signedInSessions).find(
           (candidate) => candidate.accountId === accountId,
         );
-        if (session === undefined || refusedTokens.has(session.token) || sync.isMissing) {
+        if (session === undefined || sync.isMissing) {
           return;
         }
         const { token } = session;
+        yield* cache.unsentMessages(accountId);
+        if (yield* cache.queueUnread(accountId)) {
+          // It may hold a message whose draft is still listed, or one the next save must wait for.
+          yield* tryLater(accountId, workspaceId);
+          return;
+        }
         if (!(yield* readList(accountId, workspaceId, token))) {
           return;
         }
         const book = yield* cache.drafts.of(accountId);
+        const queue = yield* cache.unsentMessages(accountId);
         const ended = book.ended.find((each) => each.workspaceId === workspaceId);
-        const chosen =
-          ended === undefined
-            ? nextToSave(book, workspaceId, yield* cache.unsentMessages(accountId), sync.refused)
-            : undefined;
+        const chosen = [...book.drafts].find(([key, draft]) => {
+          const refused = sync.refused.get(key)?.draft;
+          return (
+            draft.workspaceId === workspaceId &&
+            draft.isAhead &&
+            canGoToServer(draft.text) &&
+            !beingTyped.has(key) &&
+            (refused === undefined || !holdsSame(refused, draft)) &&
+            !isBoxSending(queue, draft)
+          );
+        })?.[1];
         if (ended === undefined && chosen === undefined) {
           sync.failures = 0;
           return;
         }
+        // What is over goes first: the next draft of its box would take its place there.
         const goesOn =
-          ended === undefined
-            ? chosen === undefined || (yield* save(accountId, workspaceId, token, chosen))
-            : yield* tellEnded(accountId, workspaceId, token, ended.draftId);
+          ended !== undefined
+            ? yield* tellEnded(accountId, workspaceId, token, ended.draftId)
+            : chosen !== undefined && (yield* save(accountId, workspaceId, token, chosen));
         if (!goesOn) {
           return;
         }
@@ -440,12 +420,10 @@ const makeDrafts = Effect.gen(function* () {
 
   /** {@link syncOnce}, in turn: a box's calls never overtake each other. */
   const inTurn = (accountId: string, workspaceId: string) =>
-    Effect.gen(function* () {
-      const key = workspaceKey(accountId, workspaceId);
-      const turn = turns.get(key) ?? (yield* Semaphore.make(1));
-      turns.set(key, turn);
-      yield* syncOnce(accountId, workspaceId).pipe(Semaphore.withPermit(turn));
-    });
+    syncOnce(accountId, workspaceId).pipe(
+      Effect.ensuring(cache.drafts.write(accountId)),
+      Semaphore.withPermit(syncOf(accountId, workspaceId).turn),
+    );
 
   /** Has the workspace's worker run, in the background, once more if it does already. */
   function ask(accountId: string, workspaceId: string): Effect.Effect<void> {
@@ -457,7 +435,7 @@ const makeDrafts = Effect.gen(function* () {
     Effect.map(cache.drafts.of(accountId), ({ drafts, ended }) => [
       ...new Set([
         ...[...drafts.values()]
-          .filter(({ isAhead, text }) => isAhead && hasWords(text) && canGoToServer(text))
+          .filter(({ isAhead, text }) => isAhead && canGoToServer(text))
           .map(({ workspaceId }) => workspaceId),
         ...ended.map(({ workspaceId }) => workspaceId),
       ]),
@@ -473,14 +451,21 @@ const makeDrafts = Effect.gen(function* () {
     view.accounts.filter(({ status }) => status !== "signed-out").map(({ id }) => id),
   );
 
-  /** An account's drafts as the windows are first told of them. */
+  /**
+   * An account's drafts as the windows are first told of them, without one
+   * that goes out as a message and only waits for the queue to reach the disk.
+   */
   const show = (accountId: string) =>
     Effect.gen(function* () {
       shown.add(accountId);
-      // Zeke may have stopped just after a message was queued, before its draft went.
-      const queued = yield* queuedDraftIds(accountId);
-      yield* cache.drafts.change(accountId, (book) => withoutQueued(book, queued));
-      return [...(yield* cache.drafts.of(accountId)).drafts.values()].map(keptDraftOf);
+      const queue = yield* cache.unsentMessages(accountId);
+      const { drafts, ended } = yield* cache.drafts.of(accountId);
+      for (const { draftId } of ended) {
+        noteOver(accountId, draftId);
+      }
+      return [...drafts.values()]
+        .filter((held) => !queue.some(({ draftId }) => draftId === held.draftId))
+        .map(keptDraftOf);
     });
 
   const all = Effect.gen(function* () {
@@ -511,7 +496,7 @@ const makeDrafts = Effect.gen(function* () {
       }
       for (const ended of after.ended) {
         if (!before.ended.includes(ended)) {
-          noteOver(ended.draftId);
+          noteOver(accountId, ended.draftId);
           yield* ask(accountId, ended.workspaceId);
         }
       }
@@ -521,15 +506,6 @@ const makeDrafts = Effect.gen(function* () {
   yield* accounts.follow(
     Effect.gen(function* () {
       const sessions = yield* accounts.signedInSessions;
-      const tokens = new Set(sessions.map(({ token }) => token));
-      const isChecking = (yield* accounts.view).accounts.some(
-        ({ status }) => status === "checking",
-      );
-      for (const token of refusedTokens) {
-        if (!tokens.has(token) || !isChecking) {
-          refusedTokens.delete(token);
-        }
-      }
       const ids = new Set(yield* shownAccounts);
       for (const accountId of shown) {
         if (!ids.has(accountId)) {
@@ -550,15 +526,20 @@ const makeDrafts = Effect.gen(function* () {
     }),
   );
 
+  /** The drafts that are messages now: the queue names them until the server has them. */
+  const noteQueued = Effect.map(cache.allUnsent, (queue) => {
+    for (const { accountId, draftId } of queue) {
+      if (draftId !== undefined) {
+        noteOver(accountId, draftId);
+      }
+    }
+  });
+  yield* noteQueued;
+
   // A message that left the queue lets the next draft of its box go.
   yield* cache.followUnsent(
     Effect.gen(function* () {
-      const unsent = yield* cache.allUnsent;
-      for (const { draftId } of unsent) {
-        if (draftId !== undefined) {
-          noteOver(draftId);
-        }
-      }
+      yield* noteQueued;
       // One that arrived ended its draft there.
       for (const sync of syncs.values()) {
         roomMade(sync);
@@ -591,14 +572,14 @@ const makeDrafts = Effect.gen(function* () {
       );
       if (notice === "caught-up") {
         // The connection is back, maybe to a newer server: all of it anew.
-        sync.wanted += 1;
+        sync.isListOld = true;
         sync.isMissing = false;
         sync.failures = 0;
         sync.refused.clear();
         yield* ask(accountId, workspaceId);
       } else if (Predicate.isTagged(notice, "ChannelsChanged")) {
         // Where the person may write may have changed, and with it what is listed.
-        sync.wanted += 1;
+        sync.isListOld = true;
         sync.refused.clear();
         yield* soon;
       } else if (Predicate.isTagged(notice, "MessageDraftChanged")) {
@@ -606,7 +587,7 @@ const makeDrafts = Effect.gen(function* () {
         const draftId = notice.draftId.toLowerCase();
         if (updatedAt === null) {
           sync.heard.delete(draftId);
-          noteOver(draftId);
+          noteOver(accountId, draftId);
           roomMade(sync);
           yield* cache.drafts.change(accountId, (book) => withOverHeard(book, draftId));
           yield* soon;
@@ -632,35 +613,66 @@ const makeDrafts = Effect.gen(function* () {
         if (!isKnown || text.length > longestKeptDraft) {
           return { onDisk: false, draftId: null };
         }
-        const queued = yield* queuedDraftIds(accountId);
-        const now = isoOf(yield* DateTime.now);
-        const onDisk = yield* cache.drafts.change(accountId, (book) =>
+        if (!hasWords(text)) {
+          const onDisk = yield* cache.drafts.change(accountId, (book) =>
+            withEmptied(book, box, draftId),
+          );
+          return { onDisk, draftId: null };
+        }
+        const key = draftKeyOf(box);
+        const before = (yield* cache.drafts.of(accountId)).drafts.get(key);
+        const queue = yield* cache.unsentMessages(accountId);
+        if (
+          before !== undefined &&
+          !isDraft(before, draftId) &&
+          queue.some((message) => message.draftId === before.draftId)
+        ) {
+          return null;
+        }
+        const changedAt = isoOf(yield* DateTime.now);
+        yield* cache.drafts.note(accountId, (book) =>
           withTyped(
             book,
             { box, draftId, text, picked },
-            {
-              newId: crypto.randomUUID(),
-              changedAt: now,
-              isOver: (id) =>
-                over.has(id) || queued.has(id) || book.ended.some((ended) => ended.draftId === id),
-            },
+            { newId: crypto.randomUUID(), changedAt, isOver: isOver(accountId) },
           ),
         );
-        const keptId = currentIdOf(yield* cache.drafts.of(accountId), box, draftId) ?? null;
-        const work = ask(accountId, workspaceId);
-        const name = `typed ${workspaceKey(accountId, workspaceId)}`;
-        if (isLeft) {
-          yield* FiberMap.remove(timers, name);
-          if ((yield* workspacesAhead(accountId)).includes(workspaceId)) {
-            yield* work;
-          }
-        } else {
-          yield* later(name, draftSavePause, work);
+        // Also when nothing changed: words the disk did not take may be told again.
+        const onDisk = yield* cache.drafts.write(accountId);
+        const held = (yield* cache.drafts.of(accountId)).drafts.get(key);
+        if (held === undefined) {
+          // Not in the workspace any more, or signed out; or signed in again, and the file
+          // from before is still to be deleted.
+          const isSignedIn = (yield* accounts.signedInSessions).some(
+            (session) => session.accountId === accountId,
+          );
+          return isSignedIn && !onDisk ? null : { onDisk: false, draftId: null };
         }
-        return { onDisk, draftId: keptId };
+        if (held.isAhead) {
+          const pauseOver = Effect.suspend(() => {
+            beingTyped.delete(key);
+            return ask(accountId, workspaceId);
+          });
+          if (isLeft) {
+            yield* FiberMap.remove(timers, key);
+            yield* pauseOver;
+          } else {
+            beingTyped.add(key);
+            yield* later(key, draftSavePause, pauseOver);
+          }
+        }
+        return { onDisk, draftId: held.draftId };
       }),
-    remove: ({ box, draftId }) =>
-      Effect.asVoid(cache.drafts.change(box.accountId, (book) => withDeleted(book, box, draftId))),
+    remove: (seen) =>
+      Effect.gen(function* () {
+        const { box } = seen;
+        yield* cache.drafts.change(box.accountId, (book) => withDeleted(book, seen));
+        const held = (yield* cache.drafts.of(box.accountId)).drafts.get(draftKeyOf(box));
+        if (held !== undefined) {
+          // Not what the person saw: the window took it off its list, and hears of it again.
+          yield* listener.changed({ boxes: [{ box, draft: keptDraftOf(held) }] });
+        }
+      }),
     open: (box) =>
       Effect.gen(function* () {
         lastOpen += 1;
@@ -693,6 +705,7 @@ const makeDrafts = Effect.gen(function* () {
       return false;
     }),
     saveNow: Effect.gen(function* () {
+      beingTyped.clear();
       const waiting: Array<Effect.Effect<void>> = [];
       for (const { accountId } of yield* accounts.signedInSessions) {
         for (const workspaceId of yield* workspacesAhead(accountId)) {
@@ -709,10 +722,14 @@ export class Drafts extends Context.Service<
   {
     /** Every draft of the accounts shown in the app. */
     readonly all: Effect.Effect<ReadonlyArray<KeptDraft>>;
-    /** Keeps what a window's box holds; answers whether it is on the disk, and under which id. */
-    keep(request: KeepDraftRequest): Effect.Effect<KeepDraftAnswer>;
-    /** Deletes a draft, here and on the server; one that took its place since stays. */
-    remove(draft: KeptDraftName): Effect.Effect<void>;
+    /**
+     * Keeps what a window's box holds; answers whether it is on the disk, and
+     * under which id. `null`: not now. Above all, the draft in the file may be
+     * a message whose queue the disk has not taken, whose words would be lost.
+     */
+    keep(request: KeepDraftRequest): Effect.Effect<KeepDraftAnswer | null>;
+    /** Deletes a draft, here and on the server, if it still reads as the person saw it. */
+    remove(draft: SeenDraft): Effect.Effect<void>;
     /** Shows a draft's channel and thread. */
     open(box: DraftPlaceFields): Effect.Effect<void>;
     /** Whether the server lacks words it would take now, for the quit to wait a moment. */

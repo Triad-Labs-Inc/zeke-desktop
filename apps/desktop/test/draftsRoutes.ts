@@ -42,6 +42,8 @@ export const installDraftRoutes = (server: FakeServer) => {
     /** A list holds what there was as it was asked for, not as its answer goes out. */
     listsEarly: false,
     hold: undefined as ((call: string) => Promise<void> | undefined) | undefined,
+    /** Keeps the answer of a save waiting, once the server took it. */
+    holdAnswer: undefined as Promise<void> | undefined,
     saves: 0,
     end: (draftId: string) => {
       routes.ended.add(draftId);
@@ -144,6 +146,7 @@ export const installDraftRoutes = (server: FakeServer) => {
       text,
       ...(picked === undefined ? {} : { picked }),
     });
+    await routes.holdAnswer;
     return json(200, { _tag: "MessageDraftSaved", draftId, updatedAt: saved.updatedAt });
   };
   return routes;

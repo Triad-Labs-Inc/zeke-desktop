@@ -65,11 +65,12 @@ export function DraftsPage({
   };
   const remove = (draft: ListedDraft, index: number) => {
     deletedAt.current = index;
-    // Its files are part of it: left in the box, they would go out with the next message.
+    drafts.remove(draft);
+    // Its files are part of it: left in the box, they would go out with the next message. They
+    // go last: a message still waiting for them ends then, and its words are deleted by now.
     for (const { id } of filesOf(draft)) {
       void attachments.remove(draft.box, id);
     }
-    drafts.remove(draft);
   };
   return (
     // `ph-no-capture`: drafts never reach session replay (`lib/analytics.ts`).
@@ -194,7 +195,8 @@ function DraftRow({
             <Button
               variant="ghost"
               size="icon-sm"
-              aria-label={`Delete the draft in ${placeName(channel, viewerId)}`}
+              // With its words: a channel and each of its threads may have one.
+              aria-label={`Delete the draft in ${placeName(channel, viewerId)}: ${draftLine(draft.text)}`}
               className="absolute top-1/2 right-0 -translate-y-1/2 text-muted-foreground"
               onClick={onDelete}
             />

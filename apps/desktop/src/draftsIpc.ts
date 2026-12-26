@@ -43,22 +43,29 @@ export interface DraftPick {
   readonly slack?: true;
 }
 
-/** A draft by its box and its id: the box may hold another by the time a call arrives. */
-export interface KeptDraftName {
-  readonly box: DraftPlaceFields;
-  readonly draftId: string;
-}
-
-/** What a box holds. */
-export interface KeptDraft extends KeptDraftName {
+/** What a person typed: the text, and the people picked in it. */
+export interface TypedWords {
   readonly text: string;
   readonly picked: ReadonlyArray<DraftPick>;
+}
+
+/** Whether a text is a draft: more than blanks, which no box is remembered for. */
+export const hasWords = (text: string) => text.trim() !== "";
+
+/** What a box holds. */
+export interface KeptDraft extends TypedWords {
+  readonly box: DraftPlaceFields;
+  readonly draftId: string;
   /** When its words last changed, in ISO 8601. */
   readonly changedAt: string;
 }
 
+/** A draft as the person saw it: the box may hold another, or newer words, by the time a call arrives. */
+export type SeenDraft = Pick<KeptDraft, "box" | "draftId" | "text">;
+
 /**
- * What a window tells of one of its boxes; an empty text for an emptied one.
+ * What a window tells of one of its boxes; an empty text once the words of
+ * the draft it names are gone from the box.
  * The window gives a draft its id as words enter an empty box, and names it
  * in every call after, the send too, so that nothing looks a draft up by its
  * box, which may hold another by then.
@@ -86,9 +93,13 @@ export interface DraftsChange {
 export interface DraftsZekeApi {
   /** Every draft of every account signed in on this computer. */
   getDrafts(): Promise<ReadonlyArray<KeptDraft>>;
-  keepDraft(request: KeepDraftRequest): Promise<KeepDraftAnswer>;
-  /** Deletes a draft, here and on every device; one that took its place since stays. */
-  deleteDraft(draft: KeptDraftName): Promise<void>;
+  /**
+   * Keeps what a box holds. `null`: not now, tell of it again a little later;
+   * the disk still has to do with what was in the box before.
+   */
+  keepDraft(request: KeepDraftRequest): Promise<KeepDraftAnswer | null>;
+  /** Deletes a draft, here and on every device, if it still reads as the person saw it. */
+  deleteDraft(draft: SeenDraft): Promise<void>;
   /** Shows a draft's channel and, for a thread's, its thread. */
   openDraft(box: DraftPlaceFields): Promise<void>;
   /** Calls `listener` with every change; returns a function that stops it. */

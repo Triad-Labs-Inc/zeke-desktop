@@ -18,12 +18,11 @@ const Box = Schema.Struct({
   parentMessageId: Schema.NullOr(MessageId),
 });
 const decodeBox = Schema.decodeUnknownOption(Box);
-const Named = Schema.Struct({ box: Box, draftId: MessageDraftId });
-const decodeNamed = Schema.decodeUnknownOption(Named);
+const Seen = Schema.Struct({ box: Box, draftId: MessageDraftId, text: Schema.String });
+const decodeSeen = Schema.decodeUnknownOption(Seen);
 const decodeKeep = Schema.decodeUnknownOption(
   Schema.Struct({
-    ...Named.fields,
-    text: Schema.String,
+    ...Seen.fields,
     picked: Schema.Array(
       Schema.Struct({
         userId: Schema.String,
@@ -37,7 +36,7 @@ const decodeKeep = Schema.decodeUnknownOption(
 
 export interface DraftsIpcHandlers {
   readonly [IpcChannel.getDrafts]: (input: unknown) => Effect.Effect<ReadonlyArray<KeptDraft>>;
-  readonly [IpcChannel.keepDraft]: (input: unknown) => Effect.Effect<KeepDraftAnswer>;
+  readonly [IpcChannel.keepDraft]: (input: unknown) => Effect.Effect<KeepDraftAnswer | null>;
   readonly [IpcChannel.deleteDraft]: (input: unknown) => Effect.Effect<void>;
   readonly [IpcChannel.openDraft]: (input: unknown) => Effect.Effect<void>;
 }
@@ -56,7 +55,7 @@ export const makeDraftsIpcHandlers = Effect.gen(function* () {
         onSome: (request) => drafts.keep(request),
       }),
     [IpcChannel.deleteDraft]: (input) =>
-      Option.match(decodeNamed(input), {
+      Option.match(decodeSeen(input), {
         onNone: () => notValid,
         onSome: (draft) => drafts.remove(draft),
       }),

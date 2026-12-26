@@ -1,42 +1,57 @@
-import { type DraftPlaceFields, draftKeyOf } from "@zeke/shared/draftKeys";
+import { draftKeyOf } from "@zeke/shared/draftKeys";
 import { Effect, Option, Schema } from "effect";
-import { readdirSync, readFileSync, rmSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import {
   type DraftBook,
   emptyDraftBook,
-  type EndedDraft,
   type HeldDraft,
+  type NamedDraft,
   withWorkspaces,
 } from "../drafts/draftBook.ts";
 import { writePrivateFileSync } from "../privateFile.ts";
-import { cacheFileName } from "./cacheFiles.ts";
+import { draftFileName } from "./cacheFiles.ts";
 
 /**
  * Each account's drafts ({@link DraftBook}), in memory and in a file of
- * their own beside its cache file, `<hash>.drafts.json`. Not in the cache
- * file: that one is a copy of the server's which may be thrown away, and a
- * draft can be words only this computer has.
+ * their own beside its cache file (`draftFileName`). Not in the cache file:
+ * that one is a copy of the server's which may be thrown away, and a draft
+ * can be words only this computer has.
  *
- * The file is replaced whole with every change, before the call answers, so
- * whatever was kept outlives a crash of the app. The caller keeps the
- * changes few (the window waits for a pause in typing).
+ * The file is replaced whole, before the call answers, so whatever was kept
+ * outlives a crash of the app. The caller keeps the writes few: the window
+ * waits for a pause in typing, and a round of calls to the server is one
+ * write (`note`). A write that fails is tried again until it goes.
  *
- * The file goes when the person signs out or removes the account, and a
- * workspace's drafts when they leave it or are no longer in it: a box still
- * on screen then can't bring one back. When the sign-in is lost without them choosing it, their drafts stay on this
- * computer, as unsent messages do (`forget` with `keepUnsent`), and show
- * again once the same account signs in.
+ * The file goes with the account's others when the person signs out or
+ * removes the account (`cacheFiles.ts`), and a workspace's drafts when they
+ * are no longer in it: a box still on screen then can't bring one back. When
+ * the sign-in is lost without them choosing it, their drafts stay on this
+ * computer, as unsent messages do, and show again once the same account
+ * signs in.
  *
  * Logs are fixed sentences: never an id, a path or a word of a draft.
  */
 export interface DraftKeeper {
   readonly of: (accountId: string) => Effect.Effect<DraftBook>;
-  /** Makes `update` of the account's drafts; answers whether they are on the disk after it. */
+  /**
+   * Makes `update` of the account's drafts; answers whether they are on the
+   * disk after it. One that changes nothing writes nothing.
+   */
   readonly change: (
     accountId: string,
     update: (book: DraftBook) => DraftBook,
   ) => Effect.Effect<boolean>;
+  /**
+   * Makes `update` in memory alone, for the next write to take to the disk;
+   * answers whether it changed anything.
+   */
+  readonly note: (
+    accountId: string,
+    update: (book: DraftBook) => DraftBook,
+  ) => Effect.Effect<boolean>;
+  /** Puts what the disk lacks there; answers whether it lacks nothing now. */
+  readonly write: (accountId: string) => Effect.Effect<boolean>;
   /** Runs `follower` after every change, with the drafts before and after it. */
   readonly follow: (
     follower: (accountId: string, before: DraftBook, after: DraftBook) => Effect.Effect<void>,
@@ -45,22 +60,27 @@ export interface DraftKeeper {
 
 /** What `Cache.ts` calls as an account or a workspace comes and goes. */
 export interface DraftKeeperLife extends DraftKeeper {
-  /** The account's workspaces are these: drafts of any other go. */
+  /** The account's workspaces are these: drafts of any other go, and none is taken. */
   readonly keepOnlyWorkspaces: (
     accountId: string,
     workspaceIds: ReadonlySet<string>,
   ) => Effect.Effect<void>;
   readonly leaveWorkspace: (accountId: string, workspaceId: string) => Effect.Effect<void>;
-  readonly forget: (accountId: string, keepUnsent: boolean) => Effect.Effect<void>;
-  readonly allow: (accountId: string) => Effect.Effect<void>;
+  /** The account is signed out (`isSignedOut` says so by now): nothing of it is left in memory. */
+  readonly forget: (accountId: string) => Effect.Effect<void>;
 }
 
-/** The account's file, in the cache's folder. */
-export const draftFileName = (accountId: string) =>
-  cacheFileName(accountId).replace(/\.sqlite$/, ".drafts.json");
+/** The version of the file's form: one with a higher number is a newer app's, and is left alone. */
+const fileVersion = 1;
 
-/** What a write that stopped halfway leaves beside the file (`writePrivateFileSync`). */
-const unfinishedWrite = /\.drafts\.json\..+\.tmp$/;
+/** How long after a write that failed it is tried again. */
+const writeRetryPause = "10 seconds";
+
+/** A time of the file. One that does not read is given up for `fallback`, not the words with it. */
+const timeOr = <Fallback>(value: unknown, fallback: Fallback) => {
+  const millis = typeof value === "string" ? Date.parse(value) : NaN;
+  return Number.isNaN(millis) ? fallback : new Date(millis).toISOString();
+};
 
 const boxFields = {
   workspaceId: Schema.String,
@@ -68,90 +88,98 @@ const boxFields = {
   parentMessageId: Schema.NullOr(Schema.String),
   draftId: Schema.String,
 };
-const StoredDraft = Schema.Struct({
-  ...boxFields,
-  formerIds: Schema.Array(Schema.String),
-  text: Schema.String,
-  picked: Schema.Array(
-    Schema.Struct({
-      userId: Schema.String,
-      name: Schema.String,
-      slack: Schema.optionalKey(Schema.Literal(true)),
-    }),
-  ),
-  changedAt: Schema.String,
-  savedAt: Schema.NullOr(Schema.String),
-  isAhead: Schema.Boolean,
-  mayBeOnServer: Schema.Boolean,
-});
+const decodeDraft = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...boxFields,
+    text: Schema.String,
+    picked: Schema.Array(
+      Schema.Struct({
+        userId: Schema.String,
+        name: Schema.String,
+        slack: Schema.optionalKey(Schema.Literal(true)),
+      }),
+    ),
+    changedAt: Schema.optionalKey(Schema.Unknown),
+    savedAt: Schema.optionalKey(Schema.Unknown),
+    isAhead: Schema.Boolean,
+  }),
+);
+const decodeEnded = Schema.decodeUnknownOption(Schema.Struct(boxFields));
 const decodeFile = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
-      drafts: Schema.Array(Schema.Unknown),
-      ended: Schema.Array(Schema.Unknown),
+      version: Schema.Number,
+      drafts: Schema.optionalKey(Schema.Unknown),
+      ended: Schema.optionalKey(Schema.Unknown),
     }),
   ),
 );
-const decodeDraft = Schema.decodeUnknownOption(StoredDraft);
-const decodeEnded = Schema.decodeUnknownOption(Schema.Struct(boxFields));
 
-/** The drafts in `contents`; one that does not read is left out, never the others with it. */
+/** The entries of a list of the file that read; one that does not costs only itself. */
+const readAll = <Read>(list: unknown, decode: (entry: unknown) => Option.Option<Read>) =>
+  Array.isArray(list) ? list.flatMap((entry) => Option.toArray(decode(entry))) : [];
+
+/** The drafts in `contents`; `undefined` when nothing of it reads. Throws for a newer app's. */
 const readBook = (accountId: string, contents: string): DraftBook | undefined => {
   const file = Option.getOrUndefined(decodeFile(contents));
   if (file === undefined) {
     return undefined;
   }
-  const own = <Read extends Omit<DraftPlaceFields, "accountId">>(read: Option.Option<Read>) =>
-    Option.isSome(read) ? [{ ...read.value, accountId }] : [];
-  const drafts = file.drafts.flatMap((each): ReadonlyArray<HeldDraft> => own(decodeDraft(each)));
+  if (file.version > fileVersion) {
+    throw new Error("The drafts file is of a newer version.");
+  }
+  const drafts = readAll(file.drafts, decodeDraft).map((draft): HeldDraft => ({
+    ...draft,
+    accountId,
+    formerIds: [],
+    changedAt: timeOr(draft.changedAt, new Date(0).toISOString()),
+    savedAt: timeOr(draft.savedAt, null),
+    mayBeOnServer: true,
+  }));
   return {
     drafts: new Map(drafts.map((draft) => [draftKeyOf(draft), draft])),
-    ended: file.ended.flatMap((each): ReadonlyArray<EndedDraft> => own(decodeEnded(each))),
+    ended: readAll(file.ended, decodeEnded).map((ended): NamedDraft => ({ ...ended, accountId })),
   };
 };
 
-/** `accountId` is left out: the file is named after it and holds nobody else's. */
-const stored = <Each extends DraftPlaceFields>({ accountId: _accountId, ...rest }: Each) => rest;
-
-const writeBook = ({ drafts, ended }: DraftBook): string => {
-  return JSON.stringify({
-    version: 1,
-    drafts: [...drafts.values()].map(stored),
-    ended: ended.map(stored),
+/** Without what only a run knows, and the account: the file is named after it. */
+const writeBook = ({ drafts, ended }: DraftBook) =>
+  JSON.stringify({
+    version: fileVersion,
+    drafts: [...drafts.values()].map(
+      ({ accountId: _accountId, formerIds: _formerIds, mayBeOnServer: _mayBe, ...draft }) => draft,
+    ),
+    ended: ended.map(({ accountId: _accountId, ...named }) => named),
   });
-};
 
 const isMissing = (error: unknown) =>
   typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
 
 interface Held {
   readonly book: DraftBook;
-  /** The file could not be read this run, and may hold drafts: it is left as it is. */
-  readonly isUnread: boolean;
+  /** The file is a newer app's, or could not be read and may hold drafts: it is left as it is. */
+  readonly isFileLeft: boolean;
 }
 
-/** `folder` is the cache's; without one (tests), drafts live in memory for the run. */
-export const makeDraftKeeper = (folder: string | undefined): Effect.Effect<DraftKeeperLife> =>
-  Effect.sync(() => {
+/**
+ * `folder` is the cache's; without one (tests), drafts live in memory for
+ * the run. `isSignedOut` says of an account that the person signed out or
+ * removed it: nothing is kept for it, and its file is the cache's to delete,
+ * until it signs in again and the old file is gone.
+ */
+export const makeDraftKeeper = (
+  folder: string | undefined,
+  isSignedOut: (accountId: string) => boolean,
+) =>
+  Effect.gen(function* () {
+    const scope = yield* Effect.scope;
     const held = new Map<string, Held>();
-    /** Signed out this run: nothing is kept for them until they sign in again. */
-    const forgotten = new Set<string>();
     const followers: Array<Parameters<DraftKeeper["follow"]>[0]> = [];
-    /** Each account's workspaces, as last listed, and those it is no longer in. */
-    const members = new Map<string, ReadonlySet<string>>();
-    const left = new Map<string, Set<string>>();
-
-    if (folder !== undefined) {
-      try {
-        for (const name of readdirSync(folder)) {
-          if (unfinishedWrite.test(name)) {
-            rmSync(path.join(folder, name), { force: true });
-          }
-        }
-      } catch {
-        // No folder yet, or one the cache will say is out of reach.
-      }
-    }
+    /** Whether an account is in a workspace, as far as this run was told. */
+    const isIn = new Map<string, (workspaceId: string) => boolean>();
+    /** The accounts with changes the disk lacks. */
+    const unwritten = new Set<string>();
+    let isRetrying = false;
 
     const read = (accountId: string): Effect.Effect<Held> =>
       Effect.gen(function* () {
@@ -159,20 +187,24 @@ export const makeDraftKeeper = (folder: string | undefined): Effect.Effect<Draft
         if (known !== undefined) {
           return known;
         }
-        let first: Held = { book: emptyDraftBook, isUnread: false };
-        if (folder !== undefined && !forgotten.has(accountId)) {
+        let first: Held = { book: emptyDraftBook, isFileLeft: false };
+        if (isSignedOut(accountId)) {
+          return first;
+        }
+        if (folder !== undefined) {
           try {
             const contents = readFileSync(path.join(folder, draftFileName(accountId)), "utf8");
             const book = readBook(accountId, contents);
-            first = { book: book ?? emptyDraftBook, isUnread: false };
             if (book === undefined) {
               yield* Effect.logWarning("The drafts file could not be understood; it starts anew.");
+            } else {
+              first = { book, isFileLeft: false };
             }
           } catch (error) {
             if (!isMissing(error)) {
-              first = { book: emptyDraftBook, isUnread: true };
+              first = { book: emptyDraftBook, isFileLeft: true };
               yield* Effect.logWarning(
-                "The drafts file could not be read; drafts are not kept on the disk this run.",
+                "The drafts file could not be read, or is a newer Zeke's; drafts are not kept on the disk this run.",
               );
             }
           }
@@ -181,102 +213,111 @@ export const makeDraftKeeper = (folder: string | undefined): Effect.Effect<Draft
         return first;
       });
 
-    /** Puts `book` on the disk: whether it is there. A file with nothing to hold goes. */
-    const write = (accountId: string, book: DraftBook): Effect.Effect<boolean> =>
+    /** Whether the file has every change now. */
+    const isWritten = (accountId: string) =>
+      !unwritten.has(accountId) &&
+      held.get(accountId)?.isFileLeft !== true &&
+      !isSignedOut(accountId);
+
+    /** Writes the changes the file lacks: whether it has them all now. A file with nothing to hold goes. */
+    const writeFile = (accountId: string) => {
+      const now = held.get(accountId);
+      if (now === undefined || !unwritten.has(accountId)) {
+        return isWritten(accountId);
+      }
+      if (folder === undefined) {
+        unwritten.delete(accountId);
+        return true;
+      }
+      const filePath = path.join(folder, draftFileName(accountId));
+      try {
+        if (now.book.drafts.size === 0 && now.book.ended.length === 0) {
+          // Tried again a few times: another program may hold it for a moment (Windows).
+          rmSync(filePath, { force: true, maxRetries: 3, retryDelay: 20 });
+        } else {
+          writePrivateFileSync(filePath, writeBook(now.book));
+        }
+        unwritten.delete(accountId);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    const retry = Effect.gen(function* () {
+      do {
+        yield* Effect.sleep(writeRetryPause);
+      } while (![...unwritten].map(writeFile).every((isDone) => isDone));
+      isRetrying = false;
+    });
+
+    const write = (accountId: string) =>
       Effect.gen(function* () {
-        if (folder === undefined) {
-          return true;
-        }
-        const filePath = path.join(folder, draftFileName(accountId));
-        try {
-          if (book.drafts.size === 0 && book.ended.length === 0) {
-            // Tried again a few times: another program may hold it for a moment (Windows).
-            rmSync(filePath, { force: true, maxRetries: 3, retryDelay: 20 });
-          } else {
-            writePrivateFileSync(filePath, writeBook(book));
-          }
-          return true;
-        } catch {
+        const isDone = writeFile(accountId);
+        if (!isDone && unwritten.has(accountId) && !isRetrying) {
+          isRetrying = true;
           yield* Effect.logWarning("The drafts could not be written to the disk.");
-          return false;
+          yield* Effect.forkIn(retry, scope);
         }
+        return isDone;
       });
 
-    /** The accounts whose latest change is not on the disk. */
-    const notOnDisk = new Set<string>();
+    const tell = (accountId: string, before: DraftBook, after: DraftBook) =>
+      Effect.forEach(followers, (follower) => follower(accountId, before, after), {
+        discard: true,
+      });
+
+    const note: DraftKeeper["note"] = (accountId, update) =>
+      Effect.gen(function* () {
+        const { book: before, isFileLeft } = yield* read(accountId);
+        if (isSignedOut(accountId)) {
+          return false;
+        }
+        const after = withWorkspaces(update(before), isIn.get(accountId) ?? (() => true));
+        if (after === before) {
+          return false;
+        }
+        held.set(accountId, { book: after, isFileLeft });
+        if (!isFileLeft) {
+          unwritten.add(accountId);
+        }
+        yield* tell(accountId, before, after);
+        return true;
+      });
 
     const change: DraftKeeper["change"] = (accountId, update) =>
-      Effect.gen(function* () {
-        if (forgotten.has(accountId)) {
-          return false;
-        }
-        const { book: before, isUnread } = yield* read(accountId);
-        const gone = left.get(accountId);
-        const updated = update(before);
-        const after =
-          gone === undefined || gone.size === 0
-            ? updated
-            : withWorkspaces(updated, (workspaceId) => !gone.has(workspaceId));
-        if (after === before && !notOnDisk.has(accountId)) {
-          return !isUnread;
-        }
-        held.set(accountId, { book: after, isUnread });
-        const onDisk = !isUnread && (yield* write(accountId, after));
-        if (onDisk) {
-          notOnDisk.delete(accountId);
-        } else {
-          notOnDisk.add(accountId);
-        }
-        if (after !== before) {
-          yield* Effect.forEach(followers, (follower) => follower(accountId, before, after), {
-            discard: true,
-          });
-        }
-        return onDisk;
-      });
+      Effect.flatMap(note(accountId, update), (isChanged) =>
+        isChanged ? write(accountId) : Effect.sync(() => isWritten(accountId)),
+      );
 
-    return {
+    const keeper: DraftKeeperLife = {
       of: (accountId) => Effect.map(read(accountId), ({ book }) => book),
       change,
+      note,
+      write,
       follow: (follower) =>
         Effect.sync(() => {
           followers.push(follower);
         }),
       keepOnlyWorkspaces: (accountId, workspaceIds) =>
-        Effect.gen(function* () {
-          const gone = left.get(accountId) ?? new Set<string>();
-          for (const workspaceId of members.get(accountId) ?? []) {
-            gone.add(workspaceId);
-          }
-          for (const workspaceId of workspaceIds) {
-            gone.delete(workspaceId);
-          }
-          left.set(accountId, gone);
-          members.set(accountId, new Set(workspaceIds));
-          yield* change(accountId, (book) =>
-            withWorkspaces(book, (workspaceId) => workspaceIds.has(workspaceId)),
-          );
+        Effect.suspend(() => {
+          isIn.set(accountId, (workspaceId) => workspaceIds.has(workspaceId));
+          return Effect.asVoid(change(accountId, (book) => book));
         }),
-      leaveWorkspace: (accountId, workspaceId) =>
-        Effect.gen(function* () {
-          left.set(accountId, (left.get(accountId) ?? new Set<string>()).add(workspaceId));
-          yield* change(accountId, (book) => book);
+      leaveWorkspace: (accountId, left) =>
+        Effect.suspend(() => {
+          const wasIn = isIn.get(accountId) ?? (() => true);
+          isIn.set(accountId, (workspaceId) => workspaceId !== left && wasIn(workspaceId));
+          return Effect.asVoid(change(accountId, (book) => book));
         }),
-      forget: (accountId, keepUnsent) =>
+      forget: (accountId) =>
         Effect.gen(function* () {
-          if (keepUnsent) {
-            return;
-          }
-          yield* change(accountId, () => emptyDraftBook);
-          forgotten.add(accountId);
+          const before = held.get(accountId)?.book ?? emptyDraftBook;
           held.delete(accountId);
-          notOnDisk.delete(accountId);
-          // Also a file that could not be read.
-          yield* write(accountId, emptyDraftBook);
-        }),
-      allow: (accountId) =>
-        Effect.sync(() => {
-          forgotten.delete(accountId);
+          isIn.delete(accountId);
+          unwritten.delete(accountId);
+          yield* tell(accountId, before, emptyDraftBook);
         }),
     };
+    return keeper;
   });

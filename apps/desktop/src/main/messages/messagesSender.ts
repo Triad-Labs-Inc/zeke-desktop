@@ -3,8 +3,8 @@ import { Clock, Effect, Ref, Result, type Scope, Semaphore } from "effect";
 import type { Accounts, SignedInSession } from "../accounts/Accounts.ts";
 import { describeFailure } from "../accounts/accountSessions.ts";
 import type { Cache } from "../cache/Cache.ts";
-import type { UnsentMessage, UnsentReply } from "../cache/unsentMessages.ts";
-import { currentIdOf, withoutQueued, withUnsentDeleted } from "../drafts/draftBook.ts";
+import { draftsOf, type UnsentMessage, type UnsentReply } from "../cache/unsentMessages.ts";
+import { idToSend, withEnded, withoutDrafts } from "../drafts/draftBook.ts";
 import { type ChannelKey, isSameChannel } from "../channelKey.ts";
 import type { Channels } from "../channels/Channels.ts";
 import type { ServerApi } from "../ServerApi.ts";
@@ -175,12 +175,6 @@ export const makeMessagesSender = (deps: {
     ): Effect.Effect<"answered" | Exclude<DrainEnd, "done">> =>
       Effect.gen(function* () {
         const { clientMessageId } = entry;
-        if (entry.draftId !== undefined) {
-          // Off the disk before the message leaves, should Zeke have stopped just after
-          // queueing it: once the message is gone from the queue, nothing says it was sent.
-          const gone = new Set([entry.draftId]);
-          yield* cache.drafts.change(key.accountId, (book) => withoutQueued(book, gone));
-        }
         const answer = yield* server
           .sendMessage(session.token, key.workspaceId, key.channelId, {
             clientMessageId,
@@ -204,6 +198,11 @@ export const makeMessagesSender = (deps: {
           unexpectedAnswers.delete(clientMessageId);
           failedOnce.delete(clientMessageId);
           const { message, latestPosition } = answer.success;
+          // On the server, its words are safe there too: a queue that never reached its file
+          // still held on to the draft (`Cache.drafts`).
+          yield* cache.drafts.change(key.accountId, (book) =>
+            withoutDrafts(book, draftsOf([entry])),
+          );
           if (message.deletedAt !== undefined && message.deletedAt !== null) {
             yield* sendControl.recordSavedAndDeleted(key, entry, message);
           } else {
@@ -658,14 +657,12 @@ export const makeMessagesSender = (deps: {
           return "queue-full";
         }
         // The draft goes out as this message: the one it was written as, never whatever its
-        // box holds by now. In the queue first, with the draft's id: should Zeke stop between
-        // the two, the next start knows the draft was sent, and the message is never lost.
-        const named = prepared.draftId;
+        // box holds by now. The cache takes it out of the drafts' file once the queue's has it.
         const box = { ...key, parentMessageId: prepared.reply?.parentMessageId ?? null };
         const draftId =
-          named === null
+          prepared.draftId === null
             ? undefined
-            : (currentIdOf(yield* cache.drafts.of(key.accountId), box, named) ?? named);
+            : idToSend(yield* cache.drafts.of(key.accountId), box, prepared.draftId);
         // The window hears of it from the cache (`followUnsent`).
         yield* cache.queueUnsent({
           ...key,
@@ -679,11 +676,6 @@ export const makeMessagesSender = (deps: {
           ...(files.length === 0 ? {} : { files }),
           ...(draftId === undefined ? {} : { draftId }),
         });
-        if (draftId !== undefined) {
-          yield* cache.drafts.change(key.accountId, (book) =>
-            withoutQueued(book, new Set([draftId])),
-          );
-        }
         yield* tryNow(key.accountId, key);
         return "queued";
       });
@@ -789,24 +781,17 @@ export const makeMessagesSender = (deps: {
         }
       });
 
-    /** The person deleted messages that were not sent: the server forgets the drafts they were. */
-    const endDraftsOf = (accountId: string, deleted: ReadonlyArray<UnsentMessage>) =>
-      cache.drafts.change(accountId, (book) =>
-        withUnsentDeleted(
-          book,
-          deleted.flatMap(({ workspaceId, channelId, reply, draftId }) =>
-            draftId === undefined
-              ? []
-              : [
-                  {
-                    accountId,
-                    workspaceId,
-                    channelId,
-                    parentMessageId: reply?.parentMessageId ?? null,
-                    draftId,
-                  },
-                ],
-          ),
+    /**
+     * Takes messages the person deleted out of the queue. That the drafts they
+     * were are over is noted first: should Zeke stop between the two, a message
+     * is still there to delete again, where a draft would come back unasked.
+     */
+    const deleteWithDrafts = (accountId: string, deleted: ReadonlyArray<UnsentMessage>) =>
+      Effect.andThen(
+        cache.drafts.change(accountId, (book) => withEnded(book, draftsOf(deleted))),
+        cache.deleteUnsent(
+          accountId,
+          deleted.map((entry) => entry.clientMessageId),
         ),
       );
 
@@ -834,8 +819,7 @@ export const makeMessagesSender = (deps: {
             );
             return false;
           }
-          yield* cache.deleteUnsent(accountId, [clientMessageId]);
-          yield* endDraftsOf(accountId, [entry]);
+          yield* deleteWithDrafts(accountId, [entry]);
           return entry.status === "waiting";
         }).pipe(Semaphore.withPermit(sendStartLock));
         if (deletedWaiting) {
@@ -872,11 +856,7 @@ export const makeMessagesSender = (deps: {
             );
           }
           if (deletable.length > 0) {
-            yield* cache.deleteUnsent(
-              accountId,
-              deletable.map((entry) => entry.clientMessageId),
-            );
-            yield* endDraftsOf(accountId, deletable);
+            yield* deleteWithDrafts(accountId, deletable);
           }
         }).pipe(Semaphore.withPermit(sendStartLock));
       });

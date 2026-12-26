@@ -53,10 +53,10 @@
   file is on the disk before the window's call answers; the server comes after. A key press costs
   neither: the window keeps its own copy and tells main once the typing pauses
   ([windowDrafts.ts](../../apps/desktop/src/renderer/lib/windowDrafts.ts)). The
-  window gives a draft its id and names it in every call, the send too. Never look a draft up by its
-  box instead: one from another device may have taken its place meanwhile. An end and what replaces
-  it are one write, and a draft leaves the disk before its message leaves the computer, or a crash
-  in between would bring sent words back.
+  window gives a draft its id and names it, its box and what it read in every call, the send too, and
+  main checks that they belong together: another device may have put another draft in the box
+  meanwhile. Words leave the file only once they are safe elsewhere: written in the queue's file, or
+  ended by the person. An end and what replaces it are one write.
 - **Schema migrations (`cacheMigrations.ts`):** Forward-only numbered layouts. Any cache query
   change should be verified against `pnpm --filter @zeke/desktop cache-benchmark`.
 

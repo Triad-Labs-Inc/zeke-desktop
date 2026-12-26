@@ -100,6 +100,8 @@ export interface SettleReport {
   movedToDeletion: boolean;
   /** Rows of the queue were taken off the file: truncate the write-ahead log. */
   rowsRemoved: boolean;
+  /** The whole queue was read from the file or written there: every message in memory is on it. */
+  queueOnFile: boolean;
 }
 
 export const makeQueueKeeper = Effect.gen(function* () {
@@ -369,6 +371,7 @@ export const makeQueueKeeper = Effect.gen(function* () {
         const queuedMeanwhile = record.queue.length > 0;
         setQueue(record, mergeQueues(fromFile, record.queue));
         setFile(record, queuedMeanwhile ? "dirty" : "saved");
+        report.queueOnFile = !queuedMeanwhile;
       }
       if (record.rescueDue || (record.rescueAt !== undefined && now >= record.rescueAt)) {
         carryOverKeptFiles(accountId, record, database, folder, now, report);
@@ -378,6 +381,7 @@ export const makeQueueKeeper = Effect.gen(function* () {
           report.rowsRemoved = true;
         }
         setFile(record, "saved");
+        report.queueOnFile = true;
       }
       if (deleteHeld(record, folder, "all")) {
         report.movedToDeletion = true;

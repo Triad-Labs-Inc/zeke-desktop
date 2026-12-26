@@ -1,5 +1,5 @@
 import { type DraftPlaceFields, draftKeyOf } from "@zeke/shared/draftKeys";
-import { beingWrittenMillis, type DraftPick } from "../../draftsIpc.ts";
+import { beingWrittenMillis, type TypedWords } from "../../draftsIpc.ts";
 
 /**
  * What one account typed in its message boxes and has not sent, as the main
@@ -7,102 +7,102 @@ import { beingWrittenMillis, type DraftPick } from "../../draftsIpc.ts";
  * every way it changes, as pure functions. `Drafts.ts` brings it in line
  * with the server by the rules in `MessageDrafts.ts` of `@zeke/shared`: what
  * a draft's id is for, and why the requests of one box go one at a time.
+ *
+ * Whatever takes a draft away names its box and its id, and both must fit:
+ * an id that belongs to another box names nothing.
  */
 
-/** The draft of one box. */
-export interface HeldDraft extends DraftPlaceFields {
+/** The draft of one box: it always has words. */
+export interface HeldDraft extends DraftPlaceFields, TypedWords {
   /** What the server knows it by. */
   readonly draftId: string;
-  /** Ids it had before, now over: a window or a message may still name it by one. */
+  /** Ids it had before, now over: a window's call or send may still name it by one. */
   readonly formerIds: ReadonlyArray<string>;
-  readonly text: string;
-  readonly picked: ReadonlyArray<DraftPick>;
   /** When its words last changed, in ISO 8601: this computer's clock, or the server's for one read from it. */
   readonly changedAt: string;
   /** When the server last took it, as it answered; `null` before it did. */
   readonly savedAt: string | null;
   /** It holds words the server has not taken. */
   readonly isAhead: boolean;
-  /** The server may hold it: a save of it was tried, or it came from there. */
+  /** The server may hold it: a save of it was tried, it came from there, or an earlier run left it. */
   readonly mayBeOnServer: boolean;
 }
 
-/** A draft that is over here, which the server may not have heard yet. */
-export interface EndedDraft extends DraftPlaceFields {
+/** A draft by its box and its id. */
+export interface NamedDraft extends DraftPlaceFields {
   readonly draftId: string;
 }
 
 export interface DraftBook {
-  /** By box ({@link draftKeyOf}), least recently changed first. */
+  /** By box ({@link draftKeyOf}). */
   readonly drafts: ReadonlyMap<string, HeldDraft>;
-  /** To be deleted on the server, in the order it happened. */
-  readonly ended: ReadonlyArray<EndedDraft>;
+  /** Drafts that are over here, to be deleted on the server, in the order it happened. */
+  readonly ended: ReadonlyArray<NamedDraft>;
 }
 
 export const emptyDraftBook: DraftBook = { drafts: new Map(), ended: [] };
 
 /** A draft the server listed. */
-export interface ServerDraft {
+export interface ServerDraft extends TypedWords {
   readonly id: string;
   readonly channelId: string;
   readonly parentMessageId: string | null;
-  readonly text: string;
-  readonly picked: ReadonlyArray<DraftPick>;
   readonly updatedAt: string;
 }
 
-/** `book` with `draft` as the newest of its boxes, or without one for `null`. */
-const withDraftAt = (book: DraftBook, key: string, draft: HeldDraft | null): DraftBook => {
-  const drafts = new Map(book.drafts);
-  drafts.delete(key);
-  if (draft !== null) {
-    drafts.set(key, draft);
-  }
-  return { ...book, drafts };
-};
-
-const boxOf = ({ accountId, workspaceId, channelId, parentMessageId }: DraftPlaceFields) => ({
-  accountId,
-  workspaceId,
-  channelId,
-  parentMessageId,
-});
-
-/** `draft` among the ended ones, if the server may hold it. */
-const withEndedTold = (book: DraftBook, draft: HeldDraft): DraftBook =>
-  draft.mayBeOnServer && !book.ended.some((ended) => ended.draftId === draft.draftId)
-    ? { ...book, ended: [...book.ended, { ...boxOf(draft), draftId: draft.draftId }] }
-    : book;
-
-/** Whether a text is a draft on the server too: more than blanks. */
-export const hasWords = (text: string) => text.trim() !== "";
-
 /** Whether `held` is the draft `draftId` names, by its id now or one it had before. */
-const isDraft = (held: HeldDraft, draftId: string) =>
+export const isDraft = (held: HeldDraft, draftId: string) =>
   held.draftId === draftId || held.formerIds.includes(draftId);
 
-/** What a window says a box holds: its draft, by the id the window gave it, and its words. */
-export interface TypedDraft {
+const withDraft = (book: DraftBook, draft: HeldDraft): DraftBook => ({
+  ...book,
+  drafts: new Map(book.drafts).set(draftKeyOf(draft), draft),
+});
+
+/** `book` without the drafts `gone` names, by the ids they have now: words that went on under another stay. */
+export const withoutDrafts = (book: DraftBook, gone: ReadonlyArray<NamedDraft>): DraftBook => {
+  const drafts = new Map(book.drafts);
+  for (const named of gone) {
+    const key = draftKeyOf(named);
+    if (drafts.get(key)?.draftId === named.draftId) {
+      drafts.delete(key);
+    }
+  }
+  return drafts.size === book.drafts.size ? book : { ...book, drafts };
+};
+
+/** `book` without the drafts `over` names, which the server is to hear are over. */
+export const withEnded = (book: DraftBook, over: ReadonlyArray<NamedDraft>): DraftBook => {
+  const known = new Set(book.ended.map(({ draftId }) => draftId));
+  const added = over.flatMap(({ accountId, workspaceId, channelId, parentMessageId, draftId }) =>
+    known.has(draftId) ? [] : [{ accountId, workspaceId, channelId, parentMessageId, draftId }],
+  );
+  const without = withoutDrafts(book, over);
+  return added.length === 0 ? without : { ...without, ended: [...book.ended, ...added] };
+};
+
+/** `held` is over: the server hears of it if it may hold it. */
+const withHeldEnded = (book: DraftBook, held: HeldDraft) =>
+  held.mayBeOnServer ? withEnded(book, [held]) : withoutDrafts(book, [held]);
+
+/** What a window says a box holds: its draft, by the id the window knows, and its words. */
+export interface TypedDraft extends TypedWords {
   readonly box: DraftPlaceFields;
   readonly draftId: string;
-  readonly text: string;
-  readonly picked: ReadonlyArray<DraftPick>;
 }
 
 /**
- * The person typed: the box holds `typed` now, an empty text nothing. The
- * draft it names goes on; any other in the box gives way and is over, but
- * never to blanks or to an emptied box, which say nothing about a draft from
- * another device. A draft left with no words is over, the blanks staying
- * here alone. All of it is one change: an end and what comes after it are
- * never on the disk apart.
+ * The person typed: the box holds `typed` now. The draft it names goes on;
+ * any other in the box gives way and is over. Both are one change: an end
+ * and what comes after it are never on the disk apart.
  *
- * `newId` is for words whose own id is over ({@link isOver}, or with a draft
- * just ended here): they are a new draft, which answers to the old id too.
+ * `newId` is for words whose own id cannot be used, as it is over
+ * (`isOver`) or another box's: they are a new draft, which answers to the
+ * old id too.
  */
 export const withTyped = (
   book: DraftBook,
-  { box, draftId, ...typed }: TypedDraft,
+  { box, draftId, text, picked }: TypedDraft,
   {
     newId,
     changedAt,
@@ -113,94 +113,85 @@ export const withTyped = (
     readonly isOver: (draftId: string) => boolean;
   },
 ): DraftBook => {
-  const key = draftKeyOf(box);
-  const held = book.drafts.get(key);
-  const same = held !== undefined && isDraft(held, draftId) ? held : undefined;
-  if (same !== undefined && typed.text !== "" && (hasWords(typed.text) || !hasWords(same.text))) {
-    return same.text === typed.text && JSON.stringify(same.picked) === JSON.stringify(typed.picked)
-      ? book
-      : withDraftAt(book, key, { ...same, ...typed, changedAt, isAhead: true });
-  }
-  if (held !== undefined && held !== same && hasWords(held.text) && !hasWords(typed.text)) {
-    return book;
-  }
-  const without = held === undefined ? book : withEndedTold(withDraftAt(book, key, null), held);
-  const isIdOver = same !== undefined || isOver(draftId);
-  return typed.text === ""
-    ? without
-    : withDraftAt(without, key, {
-        ...boxOf(box),
-        ...typed,
-        draftId: isIdOver ? newId : draftId,
-        formerIds: isIdOver ? [draftId] : [],
-        changedAt,
-        savedAt: null,
-        isAhead: true,
-        mayBeOnServer: false,
-      });
-};
-
-/** The id the box's draft has now, if it is still the one `draftId` names. */
-export const currentIdOf = (book: DraftBook, box: DraftPlaceFields, draftId: string) => {
   const held = book.drafts.get(draftKeyOf(box));
-  return held !== undefined && isDraft(held, draftId) ? held.draftId : undefined;
+  if (held !== undefined && isDraft(held, draftId)) {
+    return held.text === text && JSON.stringify(held.picked) === JSON.stringify(picked)
+      ? book
+      : withDraft(book, { ...held, text, picked, changedAt, isAhead: true });
+  }
+  const isTaken =
+    isOver(draftId) || [...book.drafts.values()].some((other) => isDraft(other, draftId));
+  const { accountId, workspaceId, channelId, parentMessageId } = box;
+  return withDraft(held === undefined ? book : withHeldEnded(book, held), {
+    accountId,
+    workspaceId,
+    channelId,
+    parentMessageId,
+    text,
+    picked,
+    draftId: isTaken ? newId : draftId,
+    formerIds: isTaken ? [draftId] : [],
+    changedAt,
+    savedAt: null,
+    isAhead: true,
+    mayBeOnServer: false,
+  });
 };
 
-/** The person deleted the draft `draftId` of `box`; one that took its place since stays. */
-export const withDeleted = (book: DraftBook, box: DraftPlaceFields, draftId: string): DraftBook => {
-  const key = draftKeyOf(box);
-  const held = book.drafts.get(key);
-  return held !== undefined && isDraft(held, draftId)
-    ? withEndedTold(withDraftAt(book, key, null), held)
-    : book;
+/** The person emptied the box while it held the draft `draftId`; another one there stays. */
+export const withEmptied = (book: DraftBook, box: DraftPlaceFields, draftId: string): DraftBook => {
+  const held = book.drafts.get(draftKeyOf(box));
+  return held !== undefined && isDraft(held, draftId) ? withHeldEnded(book, held) : book;
 };
 
-/** `book` without the drafts `draftIds`: messages hold their words, and end them on the server. */
-export const withoutQueued = (book: DraftBook, draftIds: ReadonlySet<string>): DraftBook => {
-  const drafts = new Map([...book.drafts].filter(([, { draftId }]) => !draftIds.has(draftId)));
-  return drafts.size === book.drafts.size ? book : { ...book, drafts };
+/**
+ * The person deleted the draft `draftId` from the list, where it read
+ * `text`. Anything else in the box, newer words of the same draft too, is
+ * not what they deleted.
+ */
+export const withDeleted = (
+  book: DraftBook,
+  { box, draftId, text }: Omit<TypedDraft, "picked">,
+): DraftBook => {
+  const held = book.drafts.get(draftKeyOf(box));
+  return held?.draftId === draftId && held.text === text ? withHeldEnded(book, held) : book;
 };
 
-/** Messages that were not sent were deleted, and their drafts with them. */
-export const withUnsentDeleted = (book: DraftBook, ended: ReadonlyArray<EndedDraft>): DraftBook => {
-  const known = new Set(book.ended.map(({ draftId }) => draftId));
-  const added = ended.filter(({ draftId }) => !known.has(draftId));
-  return added.length === 0 ? book : { ...book, ended: [...book.ended, ...added] };
+/**
+ * The id a message written in `box` as the draft `draftId` names: the one
+ * that draft has now, the same if none is held; none if it is another box's.
+ */
+export const idToSend = (book: DraftBook, box: DraftPlaceFields, draftId: string) => {
+  const held = [...book.drafts.values()].find((draft) => isDraft(draft, draftId));
+  if (held === undefined) {
+    return draftId;
+  }
+  return draftKeyOf(held) === draftKeyOf(box) ? held.draftId : undefined;
 };
 
 /** The server heard that `draftId` is over. */
-export const withEndHeard = (book: DraftBook, draftId: string): DraftBook =>
-  book.ended.some((ended) => ended.draftId === draftId)
-    ? { ...book, ended: book.ended.filter((ended) => ended.draftId !== draftId) }
-    : book;
+export const withEndHeard = (book: DraftBook, draftId: string): DraftBook => ({
+  ...book,
+  ended: book.ended.filter((ended) => ended.draftId !== draftId),
+});
 
-/** `book` with `change` made to the draft `draftId`, if its box still holds it. */
+/** `book` with `change` made to the draft `named`, if its box still holds it under that id. */
 const withChanged = (
   book: DraftBook,
-  { draftId, ...box }: Pick<HeldDraft, "draftId"> & DraftPlaceFields,
-  change: (held: HeldDraft) => HeldDraft | null,
+  named: NamedDraft,
+  change: (held: HeldDraft) => HeldDraft,
 ): DraftBook => {
-  const key = draftKeyOf(box);
-  const held = book.drafts.get(key);
-  if (held?.draftId !== draftId) {
-    return book;
-  }
-  const next = change(held);
-  if (next === null) {
-    return withDraftAt(book, key, null);
-  }
-  // In its place: only typing makes a draft the newest.
-  return next === held ? book : { ...book, drafts: new Map(book.drafts).set(key, next) };
+  const held = book.drafts.get(draftKeyOf(named));
+  return held?.draftId === named.draftId ? withDraft(book, change(held)) : book;
 };
 
-/** A save of `draft` is about to go out: from now on the server may hold it. */
+/** A save of `draft` goes out: from now on the server may hold it. */
 export const withSaveTried = (book: DraftBook, draft: HeldDraft): DraftBook =>
-  withChanged(book, draft, (held) =>
-    held.mayBeOnServer ? held : { ...held, mayBeOnServer: true },
-  );
+  withChanged(book, draft, (held) => ({ ...held, mayBeOnServer: true }));
 
-const holdsSame = (one: HeldDraft, other: HeldDraft) =>
-  one.text === other.text && one.picked === other.picked;
+/** Whether nothing was typed between the two, which are the same draft. */
+export const holdsSame = (one: HeldDraft, other: HeldDraft) =>
+  one.draftId === other.draftId && one.text === other.text && one.picked === other.picked;
 
 /** The server took `sent` at `savedAt`; words typed since are still ahead of it. */
 export const withSaveTaken = (book: DraftBook, sent: HeldDraft, savedAt: string): DraftBook =>
@@ -221,9 +212,8 @@ export const withNewId = (book: DraftBook, draft: HeldDraft, newId: string): Dra
   }));
 
 /**
- * The server answered a save of `sent` that this draft is over: it was sent
- * or deleted from another device. It goes here too, unless the person is
- * still writing it.
+ * The server said that `sent` is over: it was sent or deleted from another
+ * device. It goes here too, unless the person is still writing it.
  */
 export const withOver = (
   book: DraftBook,
@@ -232,90 +222,66 @@ export const withOver = (
   nowMillis: number,
 ): DraftBook => {
   const held = book.drafts.get(draftKeyOf(sent));
-  return held !== undefined &&
-    (!holdsSame(held, sent) || nowMillis - Date.parse(held.changedAt) < beingWrittenMillis)
-    ? withNewId(book, sent, newId)
-    : withChanged(book, sent, () => null);
+  const isBeingWritten =
+    held !== undefined &&
+    (!holdsSame(held, sent) || nowMillis - Date.parse(held.changedAt) < beingWrittenMillis);
+  return isBeingWritten ? withNewId(book, sent, newId) : withoutDrafts(book, [sent]);
 };
 
 /** The room said `draftId` is over. One with words the server has not taken waits for its own answer. */
 export const withOverHeard = (book: DraftBook, draftId: string): DraftBook => {
   const held = [...book.drafts.values()].find((draft) => draft.draftId === draftId);
-  return held === undefined || held.isAhead ? book : withChanged(book, held, () => null);
+  return held === undefined || held.isAhead ? book : withoutDrafts(book, [held]);
 };
 
 /**
- * The drafts of `workspaceId` as the server lists them, which is all it has
+ * The drafts of a workspace as the server lists them, which is all it has
  * that the person can still send. Words it has not taken stay: their own
- * save says what becomes of them; blanks alone hide no draft. Anything else here gives way to the list,
+ * save says what becomes of them. Anything else here gives way to the list,
  * so a draft the server had and lists no more is gone. `isOver` says of a
  * listed draft that it was sent or deleted here: the server has not heard
  * yet, and it stays out.
  */
 export const withServerList = (
   book: DraftBook,
-  accountId: string,
-  workspaceId: string,
+  { accountId, workspaceId }: Pick<DraftPlaceFields, "accountId" | "workspaceId">,
   listed: ReadonlyArray<ServerDraft>,
   isOver: (draftId: string) => boolean,
 ): DraftBook => {
-  const live = listed.filter(({ id }) => !isOver(id));
-  const byBox = new Map(
-    live.map((draft) => {
-      const { channelId, parentMessageId } = draft;
-      const box = { accountId, workspaceId, channelId, parentMessageId };
-      return [draftKeyOf(box), { box, draft }] as const;
-    }),
+  const adopted = new Map(
+    listed
+      .filter(({ id }) => !isOver(id))
+      .map(({ id, updatedAt, ...draft }) => {
+        const box = { accountId, workspaceId, ...draft };
+        const held = book.drafts.get(draftKeyOf(box));
+        return [
+          draftKeyOf(box),
+          {
+            ...box,
+            draftId: id,
+            formerIds: held?.draftId === id ? held.formerIds : [],
+            changedAt: updatedAt,
+            savedAt: updatedAt,
+            isAhead: false,
+            mayBeOnServer: true,
+          },
+        ] as const;
+      }),
   );
-  const drafts = new Map<string, HeldDraft>();
-  let changed = false;
-  for (const [key, held] of book.drafts) {
-    const there = held.workspaceId === workspaceId ? byBox.get(key)?.draft : undefined;
-    const isBlank = !hasWords(held.text);
-    if (held.workspaceId !== workspaceId || (held.isAhead && !(isBlank && there !== undefined))) {
-      const isListed = there?.id === held.draftId && !held.mayBeOnServer;
-      drafts.set(key, isListed ? { ...held, mayBeOnServer: true } : held);
-      changed ||= isListed;
-      byBox.delete(key);
-    } else if (there?.id === held.draftId && there.updatedAt === held.savedAt) {
-      drafts.set(key, held);
-      byBox.delete(key);
-    } else {
-      changed = true;
+  const kept = [...book.drafts].filter(([key, held]) => {
+    const there = adopted.get(key);
+    const isKept =
+      held.workspaceId !== workspaceId ||
+      held.isAhead ||
+      (there?.draftId === held.draftId && there.savedAt === held.savedAt);
+    if (isKept) {
+      adopted.delete(key);
     }
-  }
-  const formerIdsOf = (key: string, draftId: string) => {
-    const held = book.drafts.get(key);
-    return held?.draftId === draftId ? held.formerIds : [];
-  };
-  const adopted = [...byBox].map(
-    ([key, { box, draft }]) =>
-      [
-        key,
-        {
-          ...box,
-          draftId: draft.id,
-          formerIds: formerIdsOf(key, draft.id),
-          text: draft.text,
-          picked: draft.picked,
-          changedAt: draft.updatedAt,
-          savedAt: draft.updatedAt,
-          isAhead: false,
-          mayBeOnServer: true,
-        },
-      ] as const,
-  );
-  if (!changed && adopted.length === 0) {
-    return book;
-  }
-  return {
-    ...book,
-    drafts: new Map(
-      [...drafts, ...adopted].toSorted(([, one], [, other]) =>
-        one.changedAt < other.changedAt ? -1 : one.changedAt > other.changedAt ? 1 : 0,
-      ),
-    ),
-  };
+    return isKept;
+  });
+  return kept.length === book.drafts.size && adopted.size === 0
+    ? book
+    : { ...book, drafts: new Map([...kept, ...adopted]) };
 };
 
 /** `book` with only what is of the workspaces `keep` picks. */

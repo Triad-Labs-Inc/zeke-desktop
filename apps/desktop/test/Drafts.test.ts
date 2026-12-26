@@ -3,18 +3,29 @@ import type { LiveNotice } from "@zeke/shared";
 import { draftKeyOf } from "@zeke/shared/draftKeys";
 import { DateTime, Effect, Layer, Logger, Random } from "effect";
 import { TestClock } from "effect/testing";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import path from "node:path";
-import { afterEach } from "vitest";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, vi } from "vitest";
 import { beingWrittenMillis, type DraftsChange } from "../src/draftsIpc.ts";
 import { Accounts } from "../src/main/accounts/Accounts.ts";
 import { Cache } from "../src/main/cache/Cache.ts";
-import { draftFileName } from "../src/main/cache/draftKeeper.ts";
+import { cacheFileName, draftFileName } from "../src/main/cache/cacheFiles.ts";
 import { Channels } from "../src/main/channels/Channels.ts";
 import { Drafts, DraftsListener, draftSavePause } from "../src/main/drafts/Drafts.ts";
 import { makeDraftsIpcHandlers } from "../src/main/drafts/draftsIpc.ts";
 import type { Live } from "../src/main/live/Live.ts";
 import { Messages } from "../src/main/messages/Messages.ts";
+import { writePrivateFileSync } from "../src/main/privateFile.ts";
 import { ServerApi } from "../src/main/ServerApi.ts";
 import { Workspaces } from "../src/main/workspaces/Workspaces.ts";
 import { IpcChannel } from "../src/ipc.ts";
@@ -45,6 +56,15 @@ import { makeWorkspacesWorld, serverAddressOf, waitForWorkspaces } from "./works
  * room and real files: kept on the disk before anything else, brought in
  * line with the server in order, and gone with the sign-in or the workspace.
  */
+
+// Counted, for what a round of saves costs the disk.
+vi.mock("../src/main/privateFile.ts", async (original) => {
+  const real = await original<typeof import("../src/main/privateFile.ts")>();
+  return {
+    ...real,
+    writePrivateFileSync: vi.fn<typeof real.writePrivateFileSync>(real.writePrivateFileSync),
+  };
+});
 
 type Services = Drafts | Live | Messages | Channels | Workspaces | Accounts | Cache;
 
@@ -175,12 +195,12 @@ const type = (box: Box, text: string, isLeft = true) =>
     const shown = (yield* drafts.all).find((draft) => draftKeyOf(draft.box) === key);
     const draftId = inWindow.get(key) ?? shown?.draftId ?? crypto.randomUUID();
     const answer = yield* drafts.keep({ box, draftId, text, picked: [], isLeft });
-    if (text === "" || answer.draftId === null) {
+    if (text === "" || answer === null || answer.draftId === null) {
       inWindow.delete(key);
     } else {
       inWindow.set(key, answer.draftId);
     }
-    return answer;
+    return { onDisk: answer?.onDisk === true, isKept: answer !== null };
   });
 const keptIn = (box: Box) =>
   Effect.map(
@@ -189,9 +209,9 @@ const keptIn = (box: Box) =>
   );
 const remove = (box: Box) =>
   Effect.gen(function* () {
-    const draftId = (yield* keptIn(box))?.draftId ?? "";
+    const { draftId = "", text = "" } = (yield* keptIn(box)) ?? {};
     inWindow.delete(draftKeyOf(box));
-    yield* (yield* Drafts).remove({ box, draftId });
+    yield* (yield* Drafts).remove({ box, draftId, text });
   });
 const heldTexts = Effect.gen(function* () {
   return (yield* (yield* Drafts).all).map(({ text }) => text);
@@ -206,7 +226,9 @@ const send = ({ box }: Setup, text: string) =>
     }),
   );
 const draftFiles = ({ folder }: Setup) =>
-  existsSync(folder) ? readdirSync(folder).filter((name) => name.includes(".drafts.json")) : [];
+  existsSync(folder)
+    ? readdirSync(folder).filter((name) => /\.drafts\.json(\..+\.tmp)?$/.test(name))
+    : [];
 const onDisk = (setup: Setup) =>
   draftFiles(setup)
     .map((name) => path.join(setup.folder, name))
@@ -224,6 +246,29 @@ const savedAt = (draftId: string, updatedAt: string): LiveNotice => ({
   updatedAt: DateTime.makeUnsafe(updatedAt),
 });
 const otherId = "11111111-1111-4111-8111-111111111111";
+
+/** Another program holds the queue's file: nothing is written to it, or read; answers the release. */
+const holdQueueFile = ({ folder }: Setup, against: "writing" | "reading" = "writing") => {
+  const file = path.join(folder, cacheFileName(ada.id));
+  if (against === "reading") {
+    // An earlier run of the test still has it open: a lock on a copy in its place keeps out the next.
+    for (const suffix of ["", "-wal"]) {
+      copyFileSync(file + suffix, `${file}.copy`);
+      renameSync(`${file}.copy`, file + suffix);
+    }
+    rmSync(`${file}-shm`, { force: true });
+  }
+  const raw = new DatabaseSync(file);
+  if (against === "reading") {
+    raw.exec("PRAGMA locking_mode = EXCLUSIVE;");
+  }
+  raw.exec("BEGIN EXCLUSIVE");
+  raw.exec("UPDATE unsent_messages SET status = status");
+  return () => {
+    raw.exec("COMMIT");
+    raw.close();
+  };
+};
 
 afterEach(() => {
   inWindow.clear();
@@ -281,12 +326,12 @@ describe("Drafts", () => {
             setup.server.drafts[1]?.parentMessageId,
             setup.inThread.parentMessageId,
           );
-          // Emptied: gone there too. Blanks alone stay here.
+          // Emptied: gone there too, and blanks alone are no draft.
           yield* type(setup.box, "");
           yield* type(setup.inThread, "  ");
           yield* settleALot;
           assert.deepEqual(onServer(setup), []);
-          assert.deepEqual(yield* heldTexts, ["  "]);
+          assert.deepEqual(yield* heldTexts, []);
         }),
       );
       assert.strictEqual(draftSavePause, "2 seconds");
@@ -723,8 +768,7 @@ describe("Drafts, when things cross", () => {
           yield* type(setup.box, "First");
           yield* settleALot;
           setup.world.server.mode = "down";
-          const writes: Array<string> = [];
-          yield* (yield* Cache).drafts.follow(() => Effect.sync(() => writes.push(onDisk(setup))));
+          vi.mocked(writePrivateFileSync).mockClear();
           // Emptied and begun anew within one pause: the window tells of the new one alone.
           inWindow.clear();
           const first = (yield* keptIn(setup.box))?.draftId ?? "";
@@ -735,6 +779,7 @@ describe("Drafts, when things cross", () => {
             picked: [],
             isLeft: false,
           });
+          const writes = vi.mocked(writePrivateFileSync).mock.calls.map(([, contents]) => contents);
           assert.lengthOf(writes, 1);
           assert.include(writes[0], "Second");
           const { ended } = yield* (yield* Cache).drafts.of(ada.id);
@@ -828,7 +873,7 @@ describe("Drafts, when things cross", () => {
           const typed = { box: setup.box, picked: [], isLeft: true };
           const drafts = yield* Drafts;
           const answer = yield* drafts.keep({ ...typed, draftId: first, text: "And more here" });
-          assert.notStrictEqual(answer.draftId, first);
+          assert.notStrictEqual(answer?.draftId, first);
           yield* settleALot;
           assert.deepEqual(onServer(setup), ["And more here"]);
           // The window had not heard of the new id when Enter was pressed.
@@ -901,7 +946,7 @@ describe("Drafts, when things cross", () => {
     }),
   );
 
-  it.effect("are not uploaded while the disk cannot note that they were", () =>
+  it.effect("the disk does not take are written once it does, with nothing else done", () =>
     Effect.gen(function* () {
       const setup = makeSetup();
       yield* run(setup, () =>
@@ -909,13 +954,11 @@ describe("Drafts, when things cross", () => {
           const file = path.join(setup.folder, draftFileName(ada.id));
           // Nothing can be renamed over a folder that holds something.
           mkdirSync(path.join(file, "in the way"), { recursive: true });
-          setup.server.calls.length = 0;
           assert.isFalse((yield* type(setup.box, "On no disk")).onDisk);
-          yield* pass(5_000);
-          assert.deepEqual(setup.server.calls.filter(isSave), []);
-          rmSync(file, { recursive: true });
           yield* pass(60_000);
           assert.deepEqual(onServer(setup), ["On no disk"]);
+          rmSync(file, { recursive: true });
+          yield* pass(10_000);
           assert.include(onDisk(setup), "On no disk");
         }),
       );
@@ -978,7 +1021,7 @@ describe("Drafts, when things cross", () => {
   it.effect("stay when Delete meant the one before them", () =>
     Effect.gen(function* () {
       const setup = makeSetup();
-      yield* run(setup, ({ say }) =>
+      yield* run(setup, ({ say, changes }) =>
         Effect.gen(function* () {
           yield* type(setup.box, "On the row");
           yield* settleALot;
@@ -991,10 +1034,32 @@ describe("Drafts, when things cross", () => {
           });
           say(savedAt(otherId, there.updatedAt));
           yield* pass(1_000);
-          yield* (yield* Drafts).remove({ box: setup.box, draftId: row?.draftId ?? "" });
+          const drafts = yield* Drafts;
+          yield* drafts.remove({ box: setup.box, draftId: row?.draftId ?? "", text: "On the row" });
+          // Nor newer words of the draft on the row; and the window hears that it is still there.
+          changes.length = 0;
+          yield* drafts.remove({ box: setup.box, draftId: otherId, text: "Older words of it" });
+          assert.deepEqual(
+            changes.map(({ boxes }) => boxes[0]?.draft?.text),
+            ["Took its place"],
+          );
           yield* pass(1_000);
           assert.deepEqual(yield* heldTexts, ["Took its place"]);
           assert.deepEqual(onServer(setup), ["Took its place"]);
+          // Ended on the phone while they were typed on here: what goes on is another draft.
+          setup.server.end(otherId);
+          say(over(otherId));
+          yield* settleALot;
+          yield* drafts.keep({
+            box: setup.box,
+            draftId: otherId,
+            text: "Typed on",
+            picked: [],
+            isLeft: true,
+          });
+          yield* drafts.remove({ box: setup.box, draftId: otherId, text: "Took its place" });
+          yield* pass(1_000);
+          assert.deepEqual(yield* heldTexts, ["Typed on"]);
         }),
       );
     }),
@@ -1019,33 +1084,211 @@ describe("Drafts, when things cross", () => {
     }),
   );
 
-  it.effect("from another device show in a box that holds only blanks here", () =>
+  it.effect("stay in their file until their message is in the queue's", () =>
+    Effect.gen(function* () {
+      const setup = makeSetup();
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          yield* type(setup.box, "Not on two disks at once");
+          yield* settleALot;
+          setup.world.server.mode = "down";
+          const release = holdQueueFile(setup);
+          assert.strictEqual(yield* send(setup, "Not on two disks at once"), "queued");
+          assert.include(onDisk(setup), "Not on two disks at once");
+          assert.deepEqual(yield* heldTexts, []);
+          // The next words of the box wait in the window: they would take its place in the file.
+          assert.isFalse((yield* type(setup.box, "The next one")).isKept);
+          assert.include(onDisk(setup), "Not on two disks at once");
+          release();
+          yield* pass(5_000);
+          assert.notInclude(onDisk(setup), "Not on two disks at once");
+          assert.isTrue((yield* type(setup.box, "The next one")).onDisk);
+          assert.deepEqual(yield* heldTexts, ["The next one"]);
+        }),
+      );
+    }),
+  );
+
+  it.effect("go with their message once the server has it, if the queue's file never did", () =>
+    Effect.gen(function* () {
+      const setup = makeSetup();
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          yield* type(setup.box, "Sent all the same");
+          yield* settleALot;
+          const release = holdQueueFile(setup);
+          yield* send(setup, "Sent all the same");
+          yield* settleALot;
+          assert.notInclude(onDisk(setup), "Sent all the same");
+          assert.deepEqual(yield* heldTexts, []);
+          assert.deepEqual(onServer(setup), []);
+          release();
+        }),
+      );
+    }),
+  );
+
+  it.effect("are noted as over before their unsent message leaves the queue", () =>
+    Effect.gen(function* () {
+      const setup = makeSetup();
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          const { accountId, workspaceId, channelId } = setup.box;
+          const cache = yield* Cache;
+          const messages = yield* Messages;
+          yield* type(setup.box, "Refused");
+          yield* settleALot;
+          answerSendsWith(setup.world.server, 403);
+          yield* send(setup, "Refused");
+          yield* waitForMessages(
+            (view) => view.channel?.unsent.some(({ status }) => status === "not-sent") === true,
+          );
+          const queuedThen: Array<number> = [];
+          yield* cache.drafts.follow((_accountId, before, after) =>
+            after.ended.length > before.ended.length
+              ? Effect.map(cache.unsentMessages(accountId), (queue) => {
+                  queuedThen.push(queue.length);
+                })
+              : Effect.void,
+          );
+          const [unsent] = (yield* messages.view).channel?.unsent ?? [];
+          yield* messages.deleteUnsent(
+            accountId,
+            workspaceId,
+            channelId,
+            unsent?.clientMessageId ?? "",
+          );
+          assert.deepEqual(queuedThen, [1]);
+          assert.deepEqual(yield* cache.unsentMessages(accountId), []);
+        }),
+      );
+    }),
+  );
+
+  it.effect("are not saved before the queue of unsent messages was read", () =>
+    Effect.gen(function* () {
+      const setup = makeSetup();
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          yield* type(setup.box, "First");
+          yield* settleALot;
+          setup.world.server.mode = "down";
+          yield* send(setup, "First");
+          yield* type(setup.box, "Second");
+          yield* settleALot;
+        }),
+      );
+      setup.world.server.mode = "up";
+      setup.server.calls.length = 0;
+      const release = holdQueueFile(setup, "reading");
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          yield* pass(30_000);
+          assert.deepEqual(setup.server.calls, []);
+          release();
+          yield* pass(5 * 60_000);
+          assert.deepEqual(
+            setup.server.calls.filter((call) => call !== "list"),
+            ["send with its draft", "save Second"],
+          );
+          assert.deepEqual(onServer(setup), ["Second"]);
+        }),
+      );
+    }),
+  );
+
+  it.effect("are never ended by a message or a notice that names another box's or account's", () =>
     Effect.gen(function* () {
       const setup = makeSetup();
       yield* run(setup, ({ say }) =>
         Effect.gen(function* () {
-          yield* type(setup.box, "  \n");
+          const { accountId, workspaceId, channelId } = setup.box;
+          yield* type(setup.inThread, "In the thread");
           yield* settleALot;
-          const there = setup.server.save({
-            id: otherId,
-            channelId: setup.box.channelId,
-            parentMessageId: null,
-            text: "Words",
-          });
-          say(savedAt(otherId, there.updatedAt));
+          const id = (yield* keptIn(setup.inThread))?.draftId ?? "";
+          yield* (yield* Messages).send(accountId, workspaceId, channelId, "Hello", null, id);
+          yield* settleALot;
+          assert.include(setup.server.calls, "send");
+          assert.deepEqual(yield* heldTexts, ["In the thread"]);
+          assert.deepEqual(onServer(setup), ["In the thread"]);
+          // Nor do words told under it for another box take it.
+          const drafts = yield* Drafts;
+          const words = { text: "Elsewhere", picked: [], isLeft: false };
+          const answer = yield* drafts.keep({ box: setup.box, draftId: id, ...words });
+          assert.notStrictEqual(answer?.draftId, id);
+          assert.deepEqual((yield* heldTexts).toSorted(), ["Elsewhere", "In the thread"]);
+          // Over for Ada, an id is not over for Grace.
+          say(over(otherId));
+          yield* settleALot;
+          const graces = { ...setup.box, accountId: grace.id };
+          const kept = yield* drafts.keep({ box: graces, draftId: otherId, ...words });
+          assert.strictEqual(kept?.draftId, otherId);
+        }),
+      );
+    }),
+  );
+
+  it.effect("ended elsewhere while the answer to their save is on its way go", () =>
+    Effect.gen(function* () {
+      const setup = makeSetup();
+      yield* run(setup, ({ say }) =>
+        Effect.gen(function* () {
+          const answer = Promise.withResolvers<void>();
+          setup.server.holdAnswer = answer.promise;
+          yield* type(setup.box, "Sent from the phone at once");
+          yield* waitUntil("saved", () => setup.server.drafts.length === 1);
+          const [saved] = setup.server.drafts;
+          setup.server.end(saved?.id ?? "");
+          say(over(saved?.id ?? ""));
           yield* pass(1_000);
-          assert.deepEqual(yield* heldTexts, ["Words"]);
-          // Nor do blanks told late take their place.
-          yield* (yield* Drafts).keep({
-            box: setup.box,
-            draftId: crypto.randomUUID(),
-            text: " ",
-            picked: [],
-            isLeft: true,
-          });
+          answer.resolve();
           yield* pass(1_000);
-          assert.deepEqual(yield* heldTexts, ["Words"]);
-          assert.deepEqual(onServer(setup), ["Words"]);
+          assert.deepEqual(yield* heldTexts, []);
+        }),
+      );
+    }),
+  );
+
+  it.effect("go to the server in one write of the disk, however many they are", () =>
+    Effect.gen(function* () {
+      const setup = makeSetup();
+      setup.world.server.mode = "down";
+      const boxes = Array.from({ length: 20 }, () => ({
+        ...setup.box,
+        parentMessageId: crypto.randomUUID(),
+      }));
+      yield* run(
+        setup,
+        () => Effect.forEach(boxes, (box, index) => type(box, `Draft ${index}`), { discard: true }),
+        { offline: true },
+      );
+      setup.world.server.mode = "up";
+      vi.mocked(writePrivateFileSync).mockClear();
+      yield* run(setup, () =>
+        waitUntil("all saved", () => setup.server.drafts.length === boxes.length),
+      );
+      assert.lengthOf(vi.mocked(writePrivateFileSync).mock.calls, 1);
+      assert.notInclude(onDisk(setup), '"isAhead":true');
+    }),
+  );
+
+  it.effect("typed a moment ago do not go along with the save of another", () =>
+    Effect.gen(function* () {
+      const setup = makeSetup();
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          const slow = Promise.withResolvers<void>();
+          setup.server.hold = (call) => (call === "save Slow" ? slow.promise : undefined);
+          setup.server.calls.length = 0;
+          yield* type(setup.box, "Slow");
+          yield* settleALot;
+          yield* type(setup.inThread, "Half a w", false);
+          slow.resolve();
+          yield* pass(1_000);
+          assert.deepEqual(setup.server.calls, ["save Slow"]);
+          yield* type(setup.inThread, "Half a word", false);
+          yield* pass(3_000);
+          assert.deepEqual(setup.server.calls, ["save Slow", "save Half a word"]);
         }),
       );
     }),

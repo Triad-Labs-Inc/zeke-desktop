@@ -9,6 +9,7 @@ import {
 import {
   longestUntoldMillis,
   makeWindowDrafts,
+  tellAgainMillis,
   tellPauseMillis,
 } from "../src/renderer/lib/windowDrafts.ts";
 import { type FakeDraftsOptions, fakeDraftsApi } from "./fakeDrafts.ts";
@@ -218,7 +219,7 @@ describe("a message on its way", () => {
     drafts.open(key);
     drafts.setDraft(key, "Send me");
     await pass(1_000);
-    drafts.handOver(key);
+    drafts.handOver(key, false);
     expect(drafts.draftOf(key)).toBe("");
     drafts.sent(key);
     expect(drafts.kept()).toEqual([]);
@@ -233,7 +234,7 @@ describe("a message on its way", () => {
     const { main, drafts } = await start();
     drafts.open(key);
     drafts.setDraft(key, "First");
-    drafts.handOver(key);
+    drafts.handOver(key, false);
     drafts.setDraft(key, "Second");
     drafts.leave(key);
     await pass(5_000);
@@ -248,7 +249,7 @@ describe("a message on its way", () => {
     const { main, drafts } = await start();
     drafts.setDraft(key, "Ask @Linus Torvalds");
     drafts.setPicked(key, [linus]);
-    drafts.handOver(key);
+    drafts.handOver(key, false);
     drafts.setDraft(key, "More");
     drafts.putBack(key, "Ask @Linus Torvalds", [linus]);
     expect(drafts.draftOf(key)).toBe("Ask @Linus Torvalds\nMore");
@@ -269,7 +270,6 @@ describe("the list", () => {
       drafts: [
         kept(general, "Oldest", 1),
         kept(box("c-design"), "Newest", 3),
-        kept(box("c-blank"), "  \n", 4),
         kept(box("c-general", { parentMessageId: "m-1" }), "In a thread", 2),
       ],
     });
@@ -299,7 +299,7 @@ describe("the list", () => {
     expect(drafts.kept()).toEqual([]);
     await pass(beingWrittenMillis * 2);
     expect(drafts.draftOf(key)).toBe("");
-    expect(main.deletedDrafts).toEqual([{ box: general, draftId: row?.draftId }]);
+    expect(main.deletedDrafts).toEqual([{ box: general, draftId: row?.draftId, text: "Not this" }]);
     expect(textsOf(main)).toEqual(["Not this"]);
   });
 });
@@ -325,14 +325,22 @@ describe("words that could be lost", () => {
     ]);
   });
 
-  it("are both kept when someone types before the drafts were read", async () => {
-    const main = fakeDraftsApi({ drafts: [kept(general, "From last time")] });
-    const drafts = makeWindowDrafts(main.api);
-    drafts.setDraft(key, "Quick");
+  it("are the newest told, also when a change comes before the answer with all of them", async () => {
+    const main = fakeDraftsApi({ drafts: [kept(general, "Old"), kept(box("c-design"), "Gone")] });
+    const old = main.api.getDrafts();
+    const answer = Promise.withResolvers<ReadonlyArray<KeptDraft>>();
+    const drafts = makeWindowDrafts({ ...main.api, getDrafts: () => answer.promise });
     drafts.start();
-    await pass(tellPauseMillis);
-    expect(drafts.draftOf(key)).toBe("From last time\nQuick");
-    expect(textsOf(main)).toEqual(["From last time\nQuick"]);
+    main.pushDrafts(general, elsewhere("New"));
+    main.pushDrafts(box("c-design"), null);
+    await pass(1_000);
+    expect(drafts.isRead()).toBe(false);
+    answer.resolve(await old);
+    await pass(0);
+    expect(drafts.isRead()).toBe(true);
+    expect(drafts.kept().map(({ text }) => text)).toEqual(["New"]);
+    expect(drafts.draftOf(key)).toBe("New");
+    expect(drafts.draftOf(keyIn("c-design"))).toBe("");
   });
 
   it("are said to be so only while the disk does not have them", async () => {
@@ -344,9 +352,51 @@ describe("words that could be lost", () => {
     await pass(tellPauseMillis);
     expect(drafts.wouldLoseText()).toBe(true);
     onDisk = true;
-    drafts.setDraft(key, "On the disk");
-    await pass(tellPauseMillis);
+    // Asked once more before an update, without another key.
+    await drafts.tellAll();
     expect(drafts.wouldLoseText()).toBe(false);
+  });
+
+  it("are told again a little later when they were not kept, with no other key", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    let answers = 0;
+    const { main, drafts } = await start({
+      answerKeep: ({ draftId }) => {
+        answers += 1;
+        return answers === 1
+          ? Promise.reject(new Error("Not now"))
+          : Promise.resolve(answers === 2 ? null : { onDisk: true, draftId });
+      },
+    });
+    drafts.setDraft(key, "Words");
+    await pass(tellPauseMillis);
+    expect(drafts.wouldLoseText()).toBe(true);
+    // Nothing from elsewhere takes their place meanwhile.
+    main.pushDrafts(general, null);
+    expect(drafts.draftOf(key)).toBe("Words");
+    await pass(tellAgainMillis * 2);
+    expect(textsOf(main)).toEqual(["Words", "Words", "Words"]);
+    expect(drafts.wouldLoseText()).toBe(false);
+    expect(main.keptDrafts.get(key)?.text).toBe("Words");
+  });
+
+  it("are on the disk as a draft while their message waits for its files", async () => {
+    let onDisk = true;
+    const { main, drafts } = await start({
+      answerKeep: ({ draftId }) => Promise.resolve({ onDisk, draftId }),
+    });
+    drafts.setDraft(key, "With a large file");
+    const draftId = drafts.handOver(key, true);
+    expect(main.keptCalls).toMatchObject([{ text: "With a large file", draftId }]);
+    await pass(60_000);
+    expect(main.keptDrafts.get(key)?.text).toBe("With a large file");
+    expect(drafts.wouldLoseText()).toBe(false);
+    drafts.sent(key);
+    onDisk = false;
+    drafts.setDraft(key, "And one for no disk");
+    drafts.handOver(key, true);
+    await pass(0);
+    expect(drafts.wouldLoseText()).toBe(true);
   });
 
   it("stay in the box when they are too long to keep, or the main process does not answer", async () => {
@@ -376,6 +426,41 @@ describe("words that could be lost", () => {
   });
 });
 
+describe("a draft emptied by hand", () => {
+  it.each(["sent", "emptied too"])(
+    "stays over, though what was typed after it was %s at once",
+    async (next) => {
+      const { main, drafts } = await start({ drafts: [kept(general, "Old words")] });
+      drafts.open(key);
+      drafts.setDraft(key, "");
+      drafts.setDraft(key, "New");
+      if (next === "sent") {
+        drafts.handOver(key, false);
+        drafts.sent(key);
+      } else {
+        drafts.setDraft(key, "");
+      }
+      await pass(beingWrittenMillis * 2);
+      expect(drafts.draftOf(key)).toBe("");
+      expect(main.keptDrafts.size).toBe(0);
+      expect(drafts.kept()).toEqual([]);
+    },
+  );
+
+  it("is over with its last word: blanks stay in the box alone", async () => {
+    const { main, drafts } = await start();
+    drafts.open(key);
+    drafts.setDraft(key, "Word");
+    await pass(tellPauseMillis);
+    drafts.setDraft(key, "  ");
+    await pass(beingWrittenMillis * 2);
+    expect(main.keptDrafts.size).toBe(0);
+    expect(drafts.draftOf(key)).toBe("  ");
+    main.pushDrafts(general, elsewhere("Theirs"));
+    expect(drafts.draftOf(key)).toBe("Theirs");
+  });
+});
+
 describe("which draft a box holds", () => {
   it("has an id from its first words, the same in every call until it is sent or emptied", async () => {
     const { main, drafts } = await start();
@@ -385,7 +470,7 @@ describe("which draft a box holds", () => {
     await pass(1_000);
     const [first, second] = main.keptCalls.map(({ draftId }) => draftId);
     expect(second).toBe(first);
-    expect(drafts.handOver(key)).toBe(first);
+    expect(drafts.handOver(key, false)).toBe(first);
     drafts.sent(key);
     drafts.setDraft(key, "Another");
     await pass(1_000);
@@ -398,7 +483,7 @@ describe("which draft a box holds", () => {
       draftId: main.keptCalls.at(-2)?.draftId,
     });
     drafts.setDraft(key, "A third");
-    expect(drafts.handOver(key)).not.toBe(main.keptCalls.at(-1)?.draftId);
+    expect(drafts.handOver(key, false)).not.toBe(main.keptCalls.at(-1)?.draftId);
   });
 
   it("sends the words on screen as their own draft, though another took its place", async () => {
@@ -410,13 +495,13 @@ describe("which draft a box holds", () => {
     const theirs = elsewhere("Theirs");
     main.pushDrafts(general, theirs);
     expect(drafts.draftOf(key)).toBe("Mine");
-    expect(drafts.handOver(key)).toBe(mine);
+    expect(drafts.handOver(key, false)).toBe(mine);
     drafts.sent(key);
     // The other one is still there, and shows once the person is done here.
     expect(drafts.kept().map(({ draftId }) => draftId)).toEqual([theirs.draftId]);
     await pass(beingWrittenMillis);
     expect(drafts.draftOf(key)).toBe("Theirs");
-    expect(drafts.handOver(key)).toBe(theirs.draftId);
+    expect(drafts.handOver(key, false)).toBe(theirs.draftId);
   });
 
   it("takes the id the main process gives it when its own was over", async () => {
@@ -425,19 +510,32 @@ describe("which draft a box holds", () => {
     });
     drafts.setDraft(key, "Words");
     await pass(1_000);
-    expect(drafts.handOver(key)).toBe("a-new-one");
+    expect(drafts.handOver(key, false)).toBe("a-new-one");
   });
 
   it("puts a text that was not queued back as a new draft", async () => {
     const { main, drafts } = await start();
     drafts.setDraft(key, "Not taken");
     await pass(1_000);
-    const first = drafts.handOver(key);
+    const first = drafts.handOver(key, false);
     drafts.putBack(key, "Not taken", []);
     await pass(1_000);
     expect(drafts.draftOf(key)).toBe("Not taken");
-    expect(drafts.handOver(key)).not.toBe(first);
+    expect(drafts.handOver(key, false)).not.toBe(first);
     expect(main.keptCalls.map(({ text }) => text)).toContain("Not taken");
+  });
+
+  it("does not put a message back that was deleted while it waited for its files", async () => {
+    const { main, drafts } = await start();
+    drafts.setDraft(key, "Not this after all");
+    drafts.handOver(key, true);
+    await pass(0);
+    const [row] = drafts.kept();
+    drafts.remove(row!);
+    drafts.putBack(key, "Not this after all", []);
+    await pass(beingWrittenMillis);
+    expect(drafts.draftOf(key)).toBe("");
+    expect(main.keptDrafts.size).toBe(0);
   });
 
   it("does not delete the draft that took the place of the row's", async () => {
@@ -463,7 +561,7 @@ describe("a box the person is in", () => {
     expect(drafts.draftOf(key)).toBe("Theirs");
     // Sent without a key pressed: long after the last one, and still they are here.
     await pass(beingWrittenMillis * 2);
-    drafts.handOver(key);
+    drafts.handOver(key, false);
     drafts.sent(key);
     main.pushDrafts(general, elsewhere("Theirs again"));
     await pass(5_000);
@@ -481,6 +579,21 @@ describe("a box the person is in", () => {
     expect(drafts.draftOf(key)).toBe("@channel lunch?");
     release();
     expect(drafts.draftOf(key)).toBe("Theirs");
+  });
+
+  it("does not give back a mention taken out elsewhere, just by being left", async () => {
+    const { main, drafts } = await start();
+    const close = drafts.open(key);
+    drafts.setDraft(key, "Ask @Linus Torvalds");
+    drafts.setPicked(key, [linus]);
+    await pass(1_000);
+    const [told] = main.keptCalls;
+    main.pushDrafts(general, { ...elsewhere("Ask @Linus Torvalds"), draftId: told!.draftId });
+    drafts.leave(key);
+    close();
+    await pass(1_000);
+    expect(main.keptCalls).toHaveLength(1);
+    expect(drafts.pickedOf(key)).toEqual([]);
   });
 
   it("in one of two windows, is not given old words by the other as that one is left", async () => {

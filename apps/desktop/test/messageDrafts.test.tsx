@@ -318,6 +318,19 @@ describe("a message and the draft it was", () => {
     );
   });
 
+  it("is on the disk before a message with files leaves the box", async () => {
+    const zeke = start({ attachments: oneFileIn(general.id) });
+    const user = userEvent.setup();
+    render(<App />);
+    await like.type(await boxOf("#general"), "The numbers");
+    expect(zeke.drafts.keptCalls).toEqual([]);
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(zeke.sentDraftIds).toHaveLength(1));
+    expect(zeke.drafts.keptCalls).toMatchObject([
+      { text: "The numbers", draftId: zeke.sentDraftIds[0] },
+    ]);
+  });
+
   it("names it with files too", async () => {
     const zeke = start({ attachments: oneFileIn(general.id) });
     const user = userEvent.setup();
@@ -364,7 +377,6 @@ describe("Drafts in Home", () => {
     keptDraft("In a channel left", { channelId: "c-left" }),
     keptDraft("In another workspace", { workspaceId: compilersId }),
     keptDraft("Of another account", { accountId: graceAccount.id }),
-    keptDraft("  ", { channelId: general.id }),
   ];
 
   it("is there only while there are some, with its number, above Saved", async () => {
@@ -412,7 +424,7 @@ describe("Drafts in Home", () => {
     const user = userEvent.setup();
     render(<App />);
     await user.click(await screen.findByRole("button", { name: "Drafts, 2" }));
-    await user.click(await screen.findByRole("button", { name: /Pricing page/ }));
+    await user.click(await screen.findByRole("button", { name: /minutes ago.*Pricing page/ }));
     await waitFor(() => expect(zeke.drafts.openedDrafts).toEqual([some[0]?.box]));
     act(() => {
       zeke.pushChannels(channelsFor(design));
@@ -447,16 +459,18 @@ describe("Drafts in Home", () => {
     const user = userEvent.setup();
     render(<App />);
     await user.click(await screen.findByRole("button", { name: "Drafts, 2" }));
-    await user.click(await screen.findByRole("button", { name: "Delete the draft in #design" }));
+    await user.click(await screen.findByRole("button", { name: /^Delete the draft in #design: / }));
     expect(screen.queryByRole("alertdialog")).toBeNull();
-    expect(zeke.drafts.deletedDrafts).toEqual([{ box: some[0]?.box, draftId: some[0]?.draftId }]);
+    expect(zeke.drafts.deletedDrafts).toEqual([
+      { box: some[0]?.box, draftId: some[0]?.draftId, text: some[0]?.text },
+    ]);
     expect(zeke.attachmentCalls.map(({ name }) => name)).toEqual(["removeAttachment"]);
     await waitFor(() =>
       expect(document.activeElement).toBe(
         screen.getByRole("button", { name: /^Linus Torvalds.*Thanks/ }),
       ),
     );
-    await user.click(screen.getByRole("button", { name: "Delete the draft in Linus Torvalds" }));
+    await user.click(screen.getByRole("button", { name: /^Delete the draft in Linus Torvalds: / }));
     await screen.findByText("No drafts");
     expect(draftsRow()).toBeNull();
     expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Drafts" }));
@@ -465,6 +479,37 @@ describe("Drafts in Home", () => {
 
 const press = async (user: ReturnType<typeof userEvent.setup>) =>
   user.click(await screen.findByRole("button", { name: "Restart to update" }));
+
+it("names each bin apart, also of two threads of one channel", async () => {
+  const drafts = ["First", "Second"].map((text) =>
+    keptDraft(text, { channelId: general.id, parentMessageId: `m-${text}` }),
+  );
+  start({ drafts });
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(await screen.findByRole("button", { name: "Drafts, 2" }));
+  await screen.findByRole("list", { name: "Drafts" });
+  const bins = screen.getAllByRole("button", { name: /^Delete the draft/ });
+  expect(new Set(bins.map((bin) => bin.getAttribute("aria-label")))).toEqual(
+    new Set(["Delete the draft in #general: First", "Delete the draft in #general: Second"]),
+  );
+});
+
+it("shows no box to type in before the drafts were read", async () => {
+  const zeke = start({ drafts: [keptDraft("From yesterday", { channelId: general.id })] });
+  const all = await window.zeke.getDrafts();
+  const read = Promise.withResolvers<void>();
+  window.zeke.getDrafts = () => read.promise.then(() => all);
+  render(<App />);
+  await screen.findByText("The plan");
+  expect(screen.queryByRole("textbox", { name: "Message #general" })).toBeNull();
+  await act(async () => {
+    read.resolve();
+    await read.promise;
+  });
+  await holds(() => boxOf("#general"), "From yesterday");
+  expect(zeke.drafts.keptCalls).toEqual([]);
+});
 
 describe("Restart to update", () => {
   it("restarts at once with text typed: it is told first, and is there after", async () => {
