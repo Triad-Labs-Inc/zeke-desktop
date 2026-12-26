@@ -424,6 +424,51 @@ describe("dragging in the sidebar", () => {
     ]);
   });
 
+  it("puts a doc below an open folder that ends the list, and first inside it at its foot", async () => {
+    const inside = fakeDoc("d-plan", "Plan", { folderId: hiring, position: "a0" });
+    const { zeke } = await open({
+      docs: engineDocs([...personalDocs, inside], [fakeFolder(hiring, "Hiring", "a9")]),
+    });
+    pickUp(row("Talk"));
+    // Inside: the line starts where the folder's docs do.
+    over(row("Hiring"), 0.9);
+    expect(lines()[0]?.className).toContain("left-[41px]");
+    const foot = document.querySelector("[data-below-folder]");
+    if (foot === null) throw new Error("The list has no end to drop on");
+    over(foot);
+    expect(lines()).toHaveLength(1);
+    expect(lines()[0]?.className).toContain("left-5");
+    dropOn(foot);
+    await act(async () => {});
+    expect(callsOf(zeke, "arrangeDoc")).toEqual([
+      ["arrangeDoc", "d-talk", { kind: "folder", id: hiring }],
+    ]);
+    expect(listed("Personal")).toEqual(["My notes", "Checklist", "Hiring", "Talk"]);
+    expect(document.querySelector("[data-below-folder]")).toBeNull();
+  });
+
+  it("puts a folder below an open one from any of its rows", async () => {
+    const taxes = "80000000-0000-4000-8000-00000000000c";
+    const inside = fakeDoc("d-plan", "Plan", { folderId: hiring, position: "a0" });
+    const { zeke } = await open({
+      docs: engineDocs(
+        [...personalDocs, inside],
+        [fakeFolder(taxes, "Taxes", "Zz"), fakeFolder(hiring, "Hiring", "a1")],
+      ),
+    });
+    pickUp(row("Taxes"));
+    over(row("Plan"), 0.1);
+    expect(screen.getByTestId("drag-label").textContent).toBe("Taxes");
+    // Under the whole folder.
+    expect(lines()[0]?.parentElement?.textContent).toContain("Plan");
+    expect(row("Hiring").className).not.toContain("opacity-40");
+    dropOn(row("Plan"), 0.1);
+    await act(async () => {});
+    expect(callsOf(zeke, "arrangeDocFolder")).toEqual([
+      ["arrangeDocFolder", taxes, { kind: "folder", id: hiring }],
+    ]);
+  });
+
   it("greys a place that takes nothing, says why, and moves nothing there", async () => {
     const { user, zeke } = await open();
     pickUp(row("Talk"));
@@ -608,6 +653,26 @@ describe("a home", () => {
     pickUp(homeRow(/^Revenue model/));
     dropOn(row("My notes"), 0.9);
     expect(await screen.findByRole("alertdialog")).toBeTruthy();
+  });
+
+  it("shows the line below an open folder only in the list pointed at", async () => {
+    const taxes = "80000000-0000-4000-8000-00000000000c";
+    const inside = fakeDoc("d-plan", "Plan", { folderId: hiring, position: "a0" });
+    const { user } = await open({
+      docs: engineDocs(
+        [...personalDocs, inside],
+        [fakeFolder(taxes, "Taxes", "Zz"), fakeFolder(hiring, "Hiring", "a1")],
+      ),
+    });
+    await user.click(row("Personal"));
+    const documents = within(await home("Personal")).getByRole("list", { name: "Documents" });
+    pickUp(row(/^Taxes/, documents));
+    over(row(/^Plan/, documents), 0.1);
+    expect(lines()).toHaveLength(1);
+    expect(documents.contains(lines()[0] ?? null)).toBe(true);
+    over(row("Plan"), 0.1);
+    expect(lines()).toHaveLength(1);
+    expect(docsNav().contains(lines()[0] ?? null)).toBe(true);
   });
 
   it("offers no spots between rows in another sort", async () => {

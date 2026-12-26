@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import type { CreatableDocKind } from "../../desktopDocKinds.ts";
 import type { DocEncoded } from "../../docsIpc.ts";
 import { type AnyFolder, type DocPlace, foldersOf, placeOfDoc } from "../lib/arrangedPlaces.ts";
-import { canArrange, type DropRow } from "../lib/dropRules.ts";
+import { canArrange, type DropRow, spotBelow } from "../lib/dropRules.ts";
 import { docMenuOf, docTitleOf, spaceIdOf } from "../lib/docsSidebar.ts";
 import { docKindOf } from "../lib/spaces.ts";
 import { useAfterMenuClose } from "../lib/useAfterMenuClose.ts";
@@ -12,16 +12,18 @@ import type { DocsController } from "../lib/useDocs.ts";
 import { useSpaceMembers } from "../lib/useSpaceMembers.ts";
 import { cn } from "../lib/utils.ts";
 import {
+  BelowFolderTarget,
   canStep,
   DropLine,
   dropRowClass,
   StepMenuItems,
-  useArrangingState,
   useDragItem,
   useDropRow,
   useDropTarget,
+  useLandsBelow,
   useRefuses,
 } from "./arranging.tsx";
+import { useArrangingState } from "./arranging-context.ts";
 import { newMenuClass, NewKindItems } from "./documents-home.tsx";
 import { HereNowBadge } from "./here-now-badge.tsx";
 import type { DocDialogRequest } from "./doc-dialogs.tsx";
@@ -390,6 +392,7 @@ export function DocRow({
 /** A folder in Personal or in a Space: its row opens and closes it, and takes docs dropped on it. */
 export function FolderRow({
   row,
+  last = false,
   name,
   open,
   onOpenChange,
@@ -397,6 +400,8 @@ export function FolderRow({
   children,
 }: {
   row: DropRow;
+  /** Nothing comes after it in its list: open, its foot takes a doc below it. */
+  last?: boolean;
   name: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -405,12 +410,17 @@ export function FolderRow({
 }) {
   const Icon = open ? FolderOpenIcon : FolderIcon;
   const { dragging, drag, keys } = useDragItem(row.item);
-  const { mark, drop } = useDropRow(row, { closed: !open, onOpen: () => onOpenChange(true) });
+  const { mark, drop, inFolder } = useDropRow(row, {
+    closed: !open,
+    onOpen: () => onOpenChange(true),
+  });
   const refuses = useRefuses({ ...row.place, folderId: row.item.id });
+  const below = useLandsBelow(row);
   return (
-    <Collapsible render={<li />} open={open} onOpenChange={onOpenChange} className="gap-0">
+    <Collapsible render={<li />} open={open} onOpenChange={onOpenChange} className="relative gap-0">
+      {below ? <DropLine mark="after" inset={lineIndentClass.space} /> : null}
       <div className="group/row relative" {...drag} {...drop}>
-        <DropLine mark={mark} inset={lineIndentClass.space} />
+        <DropLine mark={mark} inset={lineIndentClass[inFolder ? "folder" : "space"]} />
         <CollapsibleTrigger
           {...keys}
           className={cn(
@@ -426,6 +436,7 @@ export function FolderRow({
         {menu}
       </div>
       <CollapsiblePanel>{children}</CollapsiblePanel>
+      {last && open ? <BelowFolderTarget row={row} /> : null}
     </Collapsible>
   );
 }
@@ -443,11 +454,12 @@ export function MoreRow({
   last?: DropRow | null;
   onShow: () => void;
 }) {
-  const { mark, drop } = useDropTarget((dragged) =>
-    last === null || dragged.kind === "space"
-      ? null
-      : { spot: { kind: "after", place: last.place, after: last.item }, zone: "before" },
-  );
+  const { mark, drop } = useDropTarget((dragged) => {
+    if (last === null || dragged.kind === "space") return null;
+    return dragged.kind === "folder" && last.folder !== undefined
+      ? { spot: spotBelow(last.folder), zone: "below" }
+      : { spot: spotBelow(last), zone: "before" };
+  });
   if (count === 0) {
     return null;
   }

@@ -30,13 +30,8 @@ import type { SpacesPage } from "../lib/useSpaces.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
-import {
-  canStep,
-  dropRowClass,
-  StepMenuItems,
-  useArrangingState,
-  useDropTarget,
-} from "./arranging.tsx";
+import { canStep, dropRowClass, StepMenuItems, useDropTarget } from "./arranging.tsx";
+import { useArrangingState } from "./arranging-context.ts";
 import { type DocDialogRequest, DocDialogs } from "./doc-dialogs.tsx";
 import {
   DocMenuItems,
@@ -187,7 +182,11 @@ export function DocsSidebar({
       }
     />
   );
-  const folderRow = (item: Extract<PlaceItem, { readonly kind: "folder" }>, row: DropRow) => {
+  const folderRow = (
+    item: Extract<PlaceItem, { readonly kind: "folder" }>,
+    row: DropRow,
+    last: boolean,
+  ) => {
     const { folder } = item;
     const { place } = row;
     const inside: DocPlace = { ...place, folderId: folder.id };
@@ -196,6 +195,7 @@ export function DocsSidebar({
       <FolderRow
         key={folder.id}
         row={row}
+        last={last}
         name={folder.name}
         open={openState.isFolderOpen(folder.id)}
         onOpenChange={(open) => openState.setFolderOpen(folder.id, open)}
@@ -216,6 +216,7 @@ export function DocsSidebar({
         <ul data-drop-list="" aria-label={folder.name} className="flex flex-col gap-px pt-px">
           {rows(inside, itemsOfDocs(item.docs), {
             indent: "folder",
+            folder: row,
             ...(space === undefined ? {} : { docsBeforeMore: spaceDocsShownBeforeMore }),
           })}
         </ul>
@@ -232,7 +233,8 @@ export function DocsSidebar({
     {
       docsBeforeMore = docsShownBeforeMore,
       indent = "space",
-    }: { docsBeforeMore?: number; indent?: RowIndent } = {},
+      folder,
+    }: { docsBeforeMore?: number; indent?: RowIndent; folder?: DropRow } = {},
   ) => {
     const listKey = JSON.stringify(place);
     const folded = shownItems(items, false, docsBeforeMore);
@@ -256,6 +258,7 @@ export function DocsSidebar({
         item: refOf(item),
         previous: before === undefined ? null : refOf(before),
         open: item.kind === "folder" && openState.isFolderOpen(item.id),
+        ...(folder === undefined ? {} : { folder }),
       };
     };
     const last = shown.at(-1);
@@ -266,7 +269,7 @@ export function DocsSidebar({
             ? item.kind === "doc"
               ? docRow(item.doc, indent, ordered ? rowOf(item, place) : null)
               : null
-            : folderRow(item, rowOf(item, place)),
+            : folderRow(item, rowOf(item, place), ordered && more === 0 && item === last),
         )}
         <MoreRow
           count={more}

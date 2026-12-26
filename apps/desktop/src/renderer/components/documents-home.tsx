@@ -24,7 +24,16 @@ import type { DocsController } from "../lib/useDocs.ts";
 import { useNarrowSidebar } from "../lib/useNarrowWindow.ts";
 import { useNow } from "../lib/useNow.ts";
 import { cn } from "../lib/utils.ts";
-import { DropLine, dropRowClass, useDragItem, useDropRow, useRefuses } from "./arranging.tsx";
+import {
+  BelowFolderTarget,
+  DropLine,
+  dropRowClass,
+  useDragItem,
+  useDropRow,
+  useLandsBelow,
+  useRefuses,
+} from "./arranging.tsx";
+import { DropListContext } from "./arranging-context.ts";
 import { KindTile, SpaceIcon } from "./doc-kind-mark.tsx";
 import { DocsSidebarToggle } from "./docs-sidebar-toggle.tsx";
 import { HereNowBadge } from "./here-now-badge.tsx";
@@ -497,13 +506,15 @@ interface HomeListRow {
   readonly folder: AnyFolder | null;
   /** Where it is, to drop beside it; `null` in a list nobody arranges. */
   readonly row: DropRow | null;
+  /** It is the last row of this open folder, which it may be itself; `null` for any other. */
+  readonly ends: DropRow | null;
 }
 
 function homeListRows(
   items: ReadonlyArray<PlaceItem>,
   place: DocPlace | null,
   closedFolders: ReadonlyArray<string>,
-  folder: AnyFolder | null = null,
+  inFolder: { readonly folder: AnyFolder; readonly row: DropRow | null } | null = null,
 ): ReadonlyArray<HomeListRow> {
   return items.flatMap((item, index) => {
     const before = items[index - 1];
@@ -511,17 +522,31 @@ function homeListRows(
     const row =
       place === null
         ? null
-        : { place, item: refOf(item), previous: before === undefined ? null : refOf(before), open };
+        : {
+            place,
+            item: refOf(item),
+            previous: before === undefined ? null : refOf(before),
+            open,
+            ...(inFolder === null || inFolder.row === null ? {} : { folder: inFolder.row }),
+          };
     const inside =
       open && item.kind === "folder"
         ? homeListRows(
             itemsOfDocs(item.docs),
             place === null ? null : { ...place, folderId: item.id },
             closedFolders,
-            item.folder,
+            { folder: item.folder, row },
           )
         : [];
-    return [{ item, folder, row }, ...inside];
+    const ends =
+      inFolder !== null
+        ? index === items.length - 1
+          ? inFolder.row
+          : null
+        : open && inside.length === 0
+          ? row
+          : null;
+    return [{ item, folder: inFolder?.folder ?? null, row, ends }, ...inside];
   });
 }
 
@@ -592,41 +617,47 @@ export function HomeRows({
             : `No documents match “${query.trim()}”.`}
         </p>
       ) : (
-        <ul
-          ref={list}
-          data-drop-list=""
-          aria-label="Documents"
-          onKeyDown={onKeyDown}
-          className="flex flex-col"
-        >
-          {rows.map(({ item, folder, row }) =>
-            item.kind === "folder" ? (
-              row === null ? null : (
-                <HomeFolderRow
+        <DropListContext value="page">
+          <ul
+            ref={list}
+            data-drop-list=""
+            aria-label="Documents"
+            onKeyDown={onKeyDown}
+            className="flex flex-col"
+          >
+            {rows.map(({ item, folder, row, ends }, index) =>
+              item.kind === "folder" ? (
+                row === null ? null : (
+                  <HomeFolderRow
+                    key={item.id}
+                    row={row}
+                    ends={ends}
+                    last={index === rows.length - 1}
+                    folder={item.folder}
+                    count={item.docs.length}
+                    onOpenChange={(open) => setOpen(item.id, open)}
+                    menu={menus?.folder(item.folder) ?? null}
+                  />
+                )
+              ) : (
+                <HomeRow
                   key={item.id}
+                  doc={item.doc}
                   row={row}
-                  folder={item.folder}
-                  count={item.docs.length}
-                  onOpenChange={(open) => setOpen(item.id, open)}
-                  menu={menus?.folder(item.folder) ?? null}
+                  ends={ends}
+                  last={index === rows.length - 1}
+                  folder={folder}
+                  column={column}
+                  now={now}
+                  unsent={unsentDocIds.includes(item.id)}
+                  hereNow={hereNowOf(item.doc)}
+                  onOpen={() => onOpen(item.id)}
+                  menu={menus?.doc(item.doc) ?? null}
                 />
-              )
-            ) : (
-              <HomeRow
-                key={item.id}
-                doc={item.doc}
-                row={row}
-                folder={folder}
-                column={column}
-                now={now}
-                unsent={unsentDocIds.includes(item.id)}
-                hereNow={hereNowOf(item.doc)}
-                onOpen={() => onOpen(item.id)}
-                menu={menus?.doc(item.doc) ?? null}
-              />
-            ),
-          )}
-        </ul>
+              ),
+            )}
+          </ul>
+        </DropListContext>
       )}
     </div>
   );
@@ -635,15 +666,31 @@ export function HomeRows({
 const homeRowClass =
   "flex h-11 w-full items-center text-left hover:bg-accent/60 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring @max-[760px]:h-14 group-data-[narrow]/space:h-14 @max-[760px]:gap-3 group-data-[narrow]/space:gap-3";
 
+/** The foot of an open folder's last row: the line of a drop below it, and that drop's place at the list's end. */
+function FolderEnd({ ends, last }: { ends: DropRow | null; last: boolean }) {
+  const below = useLandsBelow(ends);
+  if (ends === null) return null;
+  return (
+    <>
+      {below ? <DropLine mark="after" /> : null}
+      {last ? <BelowFolderTarget row={ends} /> : null}
+    </>
+  );
+}
+
 /** A folder among a home's rows, as in the sidebar: it opens and closes over its documents. */
 function HomeFolderRow({
   row,
+  ends,
+  last,
   folder,
   count,
   onOpenChange,
   menu,
 }: {
   row: DropRow;
+  ends: DropRow | null;
+  last: boolean;
   folder: AnyFolder;
   count: number;
   onOpenChange: (open: boolean) => void;
@@ -652,11 +699,15 @@ function HomeFolderRow({
   const open = row.open === true;
   const Icon = open ? FolderOpenIcon : FolderIcon;
   const { dragging, drag, keys } = useDragItem(row.item);
-  const { mark, drop } = useDropRow(row, { closed: !open, onOpen: () => onOpenChange(true) });
+  const { mark, drop, inFolder } = useDropRow(row, {
+    closed: !open,
+    onOpen: () => onOpenChange(true),
+  });
   const refuses = useRefuses({ ...row.place, folderId: folder.id });
   return (
     <li className="group/row relative border-b border-border" {...drag} {...drop}>
-      <DropLine mark={mark} />
+      <DropLine mark={mark} inset={inFolder ? "left-[34px]" : "left-0"} />
+      <FolderEnd ends={ends} last={last} />
       <button
         type="button"
         data-row=""
@@ -708,6 +759,8 @@ function nextRowOf(key: string, at: number, count: number): number | null {
 function HomeRow({
   doc,
   row,
+  ends,
+  last,
   folder,
   column,
   now,
@@ -718,6 +771,8 @@ function HomeRow({
 }: {
   doc: DocEncoded;
   row: DropRow | null;
+  ends: DropRow | null;
+  last: boolean;
   folder: AnyFolder | null;
   column: HomeColumn;
   now: number;
@@ -734,6 +789,7 @@ function HomeRow({
   return (
     <li className="group/row relative border-b border-border" {...drag} {...drop}>
       <DropLine mark={mark} inset={folder === null ? "left-0" : "left-[34px]"} />
+      <FolderEnd ends={ends} last={last} />
       <button
         type="button"
         data-row=""
