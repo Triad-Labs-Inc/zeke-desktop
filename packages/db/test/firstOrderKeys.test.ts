@@ -1,10 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
 import { byOrder, orderKeyBetween } from "@zeke/shared/docOrder";
 import { sql } from "drizzle-orm";
-import { Effect } from "effect";
+import { Deferred, Effect } from "effect";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { drizzleOf, toDatabaseError } from "../src/Database.ts";
+import { drizzleOf, inTransaction, toDatabaseError } from "../src/Database.ts";
 import {
   createDoc,
   createDocFolder,
@@ -20,14 +20,27 @@ import { docs } from "../src/schema.ts";
 import { makeSpaceTeam } from "./spaceFixtures.ts";
 import { atDisposablePlanDatabase, migrationsFolder, planTestTimeout } from "./testDatabase.ts";
 
-/** The migration that gave the first order keys, run again over rows that have none. */
-const statements = () => {
-  const name = readdirSync(migrationsFolder).find((each) => each.endsWith("_first_order_keys"));
-  assert.isDefined(name);
-  return readFileSync(join(migrationsFolder, name ?? "", "migration.sql"), "utf8").split(
+/** The statements of the migration `name`, run again over rows with no key. */
+const statementsOf = (name: string) => {
+  const folder = readdirSync(migrationsFolder).find((each) => each.endsWith(`_${name}`));
+  assert.isDefined(folder);
+  return readFileSync(join(migrationsFolder, folder ?? "", "migration.sql"), "utf8").split(
     "--> statement-breakpoint",
   );
 };
+
+/** Each migration in a transaction of its own, as a deploy runs them. */
+const migrate = (name: string) =>
+  Effect.gen(function* () {
+    yield* inTransaction(drizzleOf(yield* Database), (tx) =>
+      Effect.forEach(statementsOf(name), (statement) => tx.execute(sql.raw(statement))).pipe(
+        Effect.mapError(toDatabaseError),
+      ),
+    );
+  });
+
+const takeOutOfFolders = (condition: ReturnType<typeof sql>) =>
+  sql`update ${docs} set folder_id = null where ${condition}`;
 
 interface Listed {
   readonly id: string;
@@ -103,9 +116,9 @@ describe("the first order keys", () => {
           const before = yield* times;
 
           for (let run = 0; run < 2; run += 1) {
-            for (const statement of statements()) {
-              yield* execute(sql.raw(statement));
-            }
+            yield* migrate("docs_leave_place");
+            yield* migrate("first_doc_order_keys");
+            yield* migrate("first_space_order_keys");
             const list = yield* listDocs(member);
             const own = list.docs.filter((each) => each.spaceId === null);
             assert.deepStrictEqual(
@@ -137,6 +150,56 @@ describe("the first order keys", () => {
           // A doc made after it has none, and is on top.
           const late = (yield* createDocInSpace(space, { title: "Late" })).doc.id;
           assert.deepStrictEqual(inOrder(yield* listSpaceDocs(space)), [late, inZoo, inZooToo]);
+        }),
+      ),
+    planTestTimeout,
+  );
+
+  it.live(
+    "wait for a live write of many docs instead of deadlocking with it",
+    () =>
+      atDisposablePlanDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeSpaceTeam("Fernhill");
+          const drizzle = drizzleOf(yield* Database);
+          const ada = yield* team.add("Ada");
+          const member = yield* team.memberOf(ada);
+          const ids: Array<string> = [];
+          for (let n = 0; n < 20; n += 1) {
+            ids.push((yield* createDoc(member, { title: `Doc ${n}` })).id);
+          }
+          // Holds the oldest doc, then wants all the others, as a folder's deletion may:
+          // the migration reaches that one last, when it would hold the others.
+          const oldestHeld = yield* Deferred.make<void>();
+          const migrationWaits = Effect.gen(function* () {
+            for (let tries = 0; tries < 200; tries += 1) {
+              // Read afresh: a transaction keeps the first answer otherwise.
+              yield* drizzle.execute(sql`select pg_stat_clear_snapshot()`);
+              const { rows } = yield* drizzle.execute(
+                sql`select 1 from pg_stat_activity
+                    where datname = current_database() and wait_event_type = 'Lock'`,
+              );
+              if (rows.length > 0) return;
+              yield* Effect.sleep("10 millis");
+            }
+            assert.fail("The migration never met the live write.");
+          }).pipe(Effect.mapError(toDatabaseError));
+          yield* Effect.all(
+            [
+              inTransaction(drizzle, (tx) =>
+                Effect.gen(function* () {
+                  yield* tx.execute(takeOutOfFolders(sql`${docs.id} = ${ids[0]}::uuid`));
+                  yield* Deferred.succeed(oldestHeld, undefined);
+                  yield* migrationWaits;
+                  yield* tx.execute(takeOutOfFolders(sql`${docs.ownerId} = ${ada}`));
+                }).pipe(Effect.mapError((error) => toDatabaseError({ cause: error }))),
+              ),
+              Effect.andThen(Deferred.await(oldestHeld), migrate("first_doc_order_keys")),
+            ],
+            { concurrency: "unbounded" },
+          );
+          const { docs: listed } = yield* listDocs(member);
+          assert.isTrue(listed.every((each) => each.position !== null));
         }),
       ),
     planTestTimeout,
