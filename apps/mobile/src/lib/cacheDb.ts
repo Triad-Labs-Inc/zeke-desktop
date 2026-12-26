@@ -261,7 +261,6 @@ export const cacheMigrations: ReadonlyArray<string> = [
   ALTER TABLE drafts ADD COLUMN draft_id TEXT;
   ALTER TABLE drafts ADD COLUMN picked TEXT;
   ALTER TABLE drafts ADD COLUMN server_updated_at TEXT;
-  ALTER TABLE drafts ADD COLUMN left_phone INTEGER NOT NULL DEFAULT 0;
   ALTER TABLE drafts ADD COLUMN is_changed INTEGER NOT NULL DEFAULT 1;
   ALTER TABLE drafts ADD COLUMN shared TEXT;
   UPDATE drafts SET draft_id = lower(
@@ -371,7 +370,7 @@ export interface QueuedMessage {
   readonly attempts: number;
   /** Its completed uploads, in the order it shows them; empty for a message of text alone. */
   readonly files: ReadonlyArray<MessageFile>;
-  /** The draft it was written as, when the server may have it: the send ends it there. */
+  /** The draft it was written as: the send ends it on the server. */
   readonly draftId: string | null;
 }
 
@@ -392,13 +391,11 @@ export interface CachedDraft extends CachedBox {
   readonly updatedAt: number;
   /** The server's time of its last save there, or `null` before one was answered. */
   readonly serverUpdatedAt: string | null;
-  /** Whether a save of it was ever sent, so the server may have it. */
-  readonly leftPhone: boolean;
-  /** Whether it changed here since the server took it. */
+  /** Whether the person changed it here since the server took it. */
   readonly isChanged: boolean;
   /**
-   * Text shared into the box since, when that is all that changed here: it
-   * goes after a newer copy of the server's, never over it.
+   * Text shared into it, until the server took a save that has it: it goes
+   * after a newer copy of the server's, and stays when that one ends.
    */
   readonly shared: string | null;
 }
@@ -575,7 +572,6 @@ const readDraftRow = (row: SqlRow, prefix: string): CachedDraft => {
     picked: draftPicksOf(row),
     updatedAt: integer(row, "updated_at"),
     serverUpdatedAt: textOrNull(row, "server_updated_at"),
-    leftPhone: integer(row, "left_phone") === 1,
     isChanged: integer(row, "is_changed") === 1,
     shared: textOrNull(row, "shared"),
   };
@@ -1152,8 +1148,8 @@ export const openCacheDb = async (driver: SqliteDriver) => {
           }
           await driver.run(
             `INSERT OR REPLACE INTO drafts (account_id, draft_key, body, updated_at, draft_id,
-               picked, server_updated_at, left_phone, is_changed, shared)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+               picked, server_updated_at, is_changed, shared)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
               accountId,
               key,
@@ -1162,7 +1158,6 @@ export const openCacheDb = async (driver: SqliteDriver) => {
               draft.id,
               draft.picked === null ? null : JSON.stringify(draft.picked),
               draft.serverUpdatedAt,
-              flag(draft.leftPhone),
               flag(draft.isChanged),
               draft.shared,
             ],
@@ -1209,9 +1204,9 @@ export const openCacheDb = async (driver: SqliteDriver) => {
       }),
 
     /**
-     * Adds a message to send when the server can be reached. `writtenAs`,
-     * the id of the draft it was written as, leaves its box in the same
-     * transaction: closed at any moment, the app has the words once.
+     * Adds a message to send when the server can be reached. The draft it
+     * was written as leaves its box in the same transaction: closed at any
+     * moment, the app has the words once.
      */
     enqueueMessage: (
       accountId: string,
@@ -1225,7 +1220,6 @@ export const openCacheDb = async (driver: SqliteDriver) => {
         | "broadcastToChannel"
         | "createdAt"
       > & { readonly files?: ReadonlyArray<MessageFile>; readonly draftId?: string | null },
-      writtenAs: string | null = null,
     ): Promise<void> =>
       transaction(async () => {
         await driver.run(
@@ -1245,12 +1239,12 @@ export const openCacheDb = async (driver: SqliteDriver) => {
             message.draftId ?? null,
           ],
         );
-        if (writtenAs !== null) {
+        if (typeof message.draftId === "string") {
           const prefix = draftPrefixOf(accountId, message.workspaceId);
           await driver.run(
             `DELETE FROM drafts
              WHERE account_id = ? AND substr(draft_key, 1, length(?)) = ? AND draft_id = ?`,
-            [accountId, prefix, prefix, writtenAs],
+            [accountId, prefix, prefix, message.draftId],
           );
         }
       }),

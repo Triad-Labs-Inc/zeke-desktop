@@ -46,7 +46,7 @@ export default function DraftsScreen() {
       )}
       <FlatList
         data={listed}
-        keyExtractor={(draft) => `${draft.channelId} ${draft.parentMessageId ?? ""}`}
+        keyExtractor={(draft) => draft.id}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={pullToRefresh} />}
         contentContainerStyle={{ paddingBottom: spacing.xl }}
         renderItem={({ item, index }) => {

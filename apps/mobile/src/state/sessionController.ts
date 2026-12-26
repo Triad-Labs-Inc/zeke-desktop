@@ -303,13 +303,13 @@ export const createSessionController = (services: SessionServices) => {
     cache: () => cache,
     now: services.now,
     newId,
+    setTimer: services.live.setTimer,
     onSessionEnded: (accountId) => {
       void verifySession(accountId);
     },
   });
   workspaceController.attach(sendQueue);
 
-  // After the queue: a draft waits for the messages in line, so those are read first.
   const drafts = createDraftsController({
     api,
     cache: () => cache,
@@ -1012,6 +1012,7 @@ export const createSessionController = (services: SessionServices) => {
      */
     start: async () => {
       stopped = false;
+      drafts.start();
       slack.start();
       stopLinks?.();
       stopLinks = services.links.subscribe((url) => {
@@ -1066,6 +1067,7 @@ export const createSessionController = (services: SessionServices) => {
       diagnostics.stop();
       badge.stop();
       bindControllers();
+      drafts.stop();
       push.stop();
       slack.stop();
       // Open docs write their copies before the cache closes.
@@ -1373,6 +1375,8 @@ export const createSessionController = (services: SessionServices) => {
           if (unregistering !== null) {
             await unregistering.catch(() => undefined);
           }
+          // The words written last still go out with it.
+          await drafts.left();
           // Forgotten whatever the server answers: offline, the session then
           // ends when it expires.
           await api.signOut(ending).catch(() => undefined);

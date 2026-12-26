@@ -787,15 +787,16 @@ export const chatSetup = async (
     ids += 1;
     return uuidOf(ids, 9);
   };
+  const setTimer = options.setTimer ?? realTimer;
   const queue = createSendQueue({
     api,
     cache: () => cache,
     now: () => clock,
     newId,
+    setTimer,
     onSessionEnded: (accountId) => sessionEnded.push(accountId),
   });
   hub.attach(queue);
-  const setTimer = options.setTimer ?? realTimer;
   const activity = fakeAppActivity();
   const drafts = createDraftsController({
     api,

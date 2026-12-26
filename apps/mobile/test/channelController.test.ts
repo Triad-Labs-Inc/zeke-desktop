@@ -681,6 +681,7 @@ describe("channel controller", () => {
       cache: () => failingCache,
       now: setup.services.now,
       newId: setup.services.newId,
+      setTimer: setup.services.setTimer,
       onSessionEnded: setup.services.onSessionEnded,
     });
     setup.hub.attach(queue);
@@ -705,6 +706,7 @@ describe("channel controller", () => {
       cache: () => null,
       now: setup.services.now,
       newId: setup.services.newId,
+      setTimer: setup.services.setTimer,
       onSessionEnded: setup.services.onSessionEnded,
     });
     setup.hub.attach(memoryQueue);

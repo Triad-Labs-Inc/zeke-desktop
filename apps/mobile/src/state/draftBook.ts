@@ -8,25 +8,22 @@ import { type PickedPerson, picksWritten } from "../lib/mentionPicker.ts";
 import { mergeSharedDraft } from "../lib/shareModel.ts";
 import type { DraftPick, MessageDraft } from "../lib/wire.ts";
 import { coalesced } from "./coalesced.ts";
-import type { EnqueueResult, SendQueue, SentDraft } from "./sendQueue.ts";
+import { readStored } from "./readStored.ts";
+import type { EnqueueResult } from "./sendQueue.ts";
 import type { WorkspaceBinding } from "./workspaceController.ts";
 
 /**
- * The drafts of one account in one workspace, a box each. It lives on while
- * another workspace is open, so what was begun in it ends in it: an answer,
- * a message being put in line, a write to the phone's store.
+ * The drafts of one account in one workspace, a box each. What is under way
+ * when another workspace opens still ends here.
  *
- * - Memory changes first, at once. What must be true together in the
- *   phone's store is one write (`write`), and nothing is uploaded before
- *   the store holds that the server may have it.
- * - Each box has one line of requests, and each waits for the one before:
- *   its saves, its deletes and its messages (`inTurn`). Beside the
- *   messages, the book asks one thing at a time: the list, then what is to
- *   be deleted, then what is to be saved.
- * - A send and a delete name the draft they were begun with, its id and its
- *   words. Whatever the box holds by then, if it is not that, stays.
- * - An id sent or deleted is `over`: words still in the box go on as a new
- *   draft.
+ * - Memory changes first, at once; the phone's store and the server follow.
+ *   What must be true together in the store is one write (`write`).
+ * - The book asks the server one thing at a time (`sync`): the list, then
+ *   what is to be deleted, then what is to be saved. Beside it only the
+ *   messages go, each in the line of its box (`inTurn`).
+ * - An id sent or deleted is `over`, from the moment Send is pressed: a key
+ *   after that begins a new draft, so what a send or an answer is about is
+ *   told by the id alone.
  *
  * Nothing here logs, and no text goes anywhere but the store and the server.
  */
@@ -37,7 +34,6 @@ export interface DraftBookServices {
   readonly now: () => number;
   readonly newId: () => string;
   readonly setTimer: SetTimer;
-  readonly queue: Pick<SendQueue, "getSnapshot" | "ready">;
   readonly onSessionEnded: (accountId: string) => void;
 }
 
@@ -87,19 +83,13 @@ export interface DraftsSnapshot {
 interface Box extends DraftPlace {
   /** The draft in it; `null` when it holds nothing, or only spaces. */
   draft: CachedDraft | null;
-  /** The words taken out to be put in line as a message, until they are, or go back in. */
-  outgoing: CachedDraft | null;
   shown: BoxText;
   /** The openings of the box the cursor is in, and whether anything was typed in each. */
   readonly inside: Map<object, boolean>;
-  /** It did not take a change from elsewhere, because someone was in it. */
-  isBehind: boolean;
+  /** How many messages written in it are being put in line now. */
+  sends: number;
   /** Why its last save was refused: not tried again before the list is read, or there is room. */
   refusal: "limit" | "other" | null;
-  /** It got a new id because the server knew its own in another box. */
-  isRenamed: boolean;
-  /** Texts of its draft whose saves got no answer: one may still arrive there, after a newer one. */
-  readonly unanswered: Set<string>;
   /** Its last request: the next one waits for it. */
   line: Promise<unknown>;
 }
@@ -115,14 +105,13 @@ const emptyText: BoxText = {
 
 export const emptyDrafts: DraftsSnapshot = { drafts: [], problem: null };
 
-/** How long after the last key the phone's store is written, and the most it waits while typing goes on. */
+/** How long after a key the phone's store is written, with the keys that came since. */
 const storeDelayMillis = 250;
-const storeMaxWaitMillis = 1500;
 
 /** The pause in typing after which a draft goes to the server. */
 export const uploadPauseMillis = 2000;
 
-/** While connected, how long after the server could not answer it is asked again. */
+/** How long after the server, or the phone's store, could not take something it is asked again. */
 const retryMillis = 60_000;
 
 export const placeKeyOf = ({ channelId, parentMessageId }: DraftPlace) =>
@@ -152,34 +141,36 @@ export const createDraftBook = (
 ) => {
   const { api } = services;
   const { accountId, workspaceId } = account;
-  /** The session to ask with; `null` while another workspace is open: then nothing new is asked. */
+  /** The last session, with which what is left goes out also after the workspace closed. */
   let token: string | null = null;
+  let isOpen = false;
   let isReady = false;
-  /** Its account or workspace is gone from this phone: it writes nothing more. */
+  /** Let go of: it writes and asks nothing more. */
   let isClosed = false;
 
   const boxes = new Map<string, Box>();
   /** The ids sent or deleted, here or elsewhere. */
   const over = new Set<string>();
   /** The drafts deleted here that the server is still to be told of. */
-  const ending = new Map<string, { readonly place: DraftPlace; isRefused: boolean }>();
-  /** What changed since the phone's store was last written. */
+  const ending = new Map<string, DraftPlace & { isStored: boolean }>();
+  /** The boxes that changed since the phone's store took them. */
   const unwritten = new Set<Box>();
-  const unwrittenEnds = new Set<string>();
 
   let typingIn: Box | null = null;
-  let unwrittenSince: number | null = null;
   let cancelStore: (() => void) | null = null;
   let cancelUpload: (() => void) | null = null;
   let cancelRetry: (() => void) | null = null;
 
-  /** Whether the server's list is to be read before anything is sent. */
+  /** Whether the server's list is to be read before anything is saved. */
   let isStale = true;
+  /** A box did not take what the server has, because someone was in it. */
+  let isBehind = false;
   /** The server keeps no drafts, as of this connection. */
   let isUnsupported = false;
-  let isConnected = false;
-  /** The save on its way, and the latest time heard for its draft meanwhile. */
-  let saving: { readonly id: string; heard: string | null } | null = null;
+  /** The times other saves were heard of since the list was read, this phone's own included. */
+  const news = new Map<string, string>();
+  /** The id whose save is on its way. */
+  let saving: string | null = null;
 
   let snapshot = emptyDrafts;
 
@@ -187,7 +178,7 @@ export const createDraftBook = (
     const all = [...boxes.values()];
     snapshot = {
       drafts: all
-        .flatMap(({ draft }) => (draft === null ? [] : [draft]))
+        .flatMap(({ draft }) => (draft === null || over.has(draft.id) ? [] : [draft]))
         .sort((a, b) => b.updatedAt - a.updatedAt),
       problem: all.some(({ refusal }) => refusal === "limit") ? messageDraftLimitRefusal : null,
     };
@@ -202,13 +193,10 @@ export const createDraftBook = (
         channelId,
         parentMessageId,
         draft: null,
-        outgoing: null,
         shown: emptyText,
         inside: new Map(),
-        isBehind: false,
+        sends: 0,
         refusal: null,
-        isRenamed: false,
-        unanswered: new Set(),
         line: Promise.resolve(),
       };
       boxes.set(key, box);
@@ -216,63 +204,49 @@ export const createDraftBook = (
     return box;
   };
 
+  const boxOf = (id: string) => [...boxes.values()].find(({ draft }) => draft?.id === id);
+
   // ------------------------------------------------------------------------
   // The phone's store.
 
-  /** Writes all that changed, together; answers whether the store holds it. */
-  const write = async (): Promise<boolean> => {
+  /** Shows the list as it is, and writes all that changed, together. */
+  const write = async (): Promise<void> => {
     cancelStore?.();
     cancelStore = null;
-    unwrittenSince = null;
     if (isClosed) {
-      return false;
+      return;
     }
-    // A box whose words are being put in line keeps its row: that step takes the row away.
-    const changed = [...unwritten].filter((box) => box.draft !== null || box.outgoing === null);
-    const ended = [...unwrittenEnds];
-    if (changed.length === 0 && ended.length === 0) {
-      return true;
-    }
-    for (const box of changed) {
-      unwritten.delete(box);
-    }
-    unwrittenEnds.clear();
     publish();
+    const changed = [...unwritten].map((box) => ({ box, draft: box.draft }));
+    const ended = [...ending].filter(([, { isStored }]) => !isStored);
+    if (changed.length === 0 && ended.length === 0) {
+      return;
+    }
     try {
       await services.cache()?.writeDrafts(accountId, workspaceId, {
-        boxes: changed.map(({ channelId, parentMessageId, draft }) => ({
+        boxes: changed.map(({ box: { channelId, parentMessageId }, draft }) => ({
           channelId,
           parentMessageId,
           draft,
         })),
-        ended: ended.flatMap((id) => {
-          const place = ending.get(id)?.place;
-          return place === undefined ? [] : [{ id, ...place }];
-        }),
+        ended: ended.map(([id, place]) => ({ id, ...place })),
       });
-      return true;
+      for (const { box, draft } of changed) {
+        if (box.draft === draft) {
+          unwritten.delete(box);
+        }
+      }
+      for (const [, each] of ended) {
+        each.isStored = true;
+      }
     } catch {
-      for (const box of changed) {
-        unwritten.add(box);
-      }
-      for (const id of ended) {
-        unwrittenEnds.add(id);
-      }
-      // A key sooner writes it too.
-      cancelStore ??= isClosed ? null : services.setTimer(() => void write(), retryMillis);
-      return false;
+      writeSoon(retryMillis);
     }
   };
 
-  const writeSoon = () => {
-    const now = services.now();
-    unwrittenSince ??= now;
-    cancelStore?.();
-    cancelStore = services.setTimer(
-      () => void write(),
-      Math.max(0, Math.min(storeDelayMillis, unwrittenSince + storeMaxWaitMillis - now)),
-    );
-  };
+  function writeSoon(ms = storeDelayMillis) {
+    cancelStore ??= isClosed ? null : services.setTimer(() => void write(), ms);
+  }
 
   // ------------------------------------------------------------------------
   // One box.
@@ -292,7 +266,6 @@ export const createDraftBook = (
   const put = (box: Box, draft: CachedDraft | null) => {
     if (box.draft?.id !== draft?.id) {
       box.refusal = null;
-      box.unanswered.clear();
     }
     box.draft = draft;
     unwritten.add(box);
@@ -303,11 +276,10 @@ export const createDraftBook = (
 
   const fill = (box: Box, draft: CachedDraft | null) => {
     put(box, draft);
-    box.isBehind = false;
     show(box, { text: draft?.text ?? "", picked: draft?.picked ?? [], restored: null });
   };
 
-  const begun = ({ channelId, parentMessageId }: DraftPlace, text: string): CachedDraft => ({
+  const begun = ({ channelId, parentMessageId }: DraftPlace, text = ""): CachedDraft => ({
     channelId,
     parentMessageId,
     id: services.newId(),
@@ -315,50 +287,46 @@ export const createDraftBook = (
     picked: [],
     updatedAt: services.now(),
     serverUpdatedAt: null,
-    leftPhone: false,
-    isChanged: true,
+    isChanged: false,
     shared: null,
   });
 
   /** Goes on with `draft`'s words under a new id. */
   const renewed = (draft: CachedDraft): CachedDraft => ({
-    ...begun(draft, draft.text),
-    picked: draft.picked,
-    updatedAt: draft.updatedAt,
+    ...draft,
+    id: services.newId(),
+    serverUpdatedAt: null,
+    isChanged: true,
   });
 
-  /** `draft` is over: the server is told, if it may have it. */
-  const end = (draft: CachedDraft) => {
-    over.add(draft.id);
-    if (draft.leftPhone) {
-      ending.set(draft.id, { place: draft, isRefused: false });
-      unwrittenEnds.add(draft.id);
-    }
+  /** The person ended `draft`: the server is to be told, whether it has it or not. */
+  const end = ({ id, channelId, parentMessageId }: CachedDraft) => {
+    over.add(id);
+    ending.set(id, { channelId, parentMessageId, isStored: false });
   };
 
   /** Someone typed in the box, or stands in words of theirs: nothing from elsewhere changes it. */
   const isInUse = (box: Box) =>
-    box.outgoing !== null ||
     [...box.inside.values()].some((hasTyped) => hasTyped || box.shown.text !== "");
 
-  /** The draft in the box was sent or deleted elsewhere: gone here too, unless someone is typing on. */
-  const endedElsewhere = (box: Box, draft: CachedDraft, isTyping: boolean) => {
-    if (!isTyping) {
-      fill(box, null);
-    } else if (draft.isChanged) {
+  /**
+   * The server has the box's draft no more: it goes here too. What the
+   * person typed on in it meanwhile (`isTypedOn`) goes on as a new draft,
+   * and so does text shared into it that the server never took.
+   */
+  const gone = (box: Box, draft: CachedDraft, isTypedOn = isInUse(box)) => {
+    if (draft.isChanged && isTypedOn) {
       put(box, renewed(draft));
+    } else if (draft.shared !== null) {
+      fill(box, { ...begun(draft, draft.shared), shared: draft.shared });
+    } else if (isInUse(box)) {
+      isBehind = true;
     } else {
-      box.isBehind = true;
+      fill(box, null);
     }
   };
 
-  /** The box holds `text` now, by the person's hand or a share. */
-  const edit = (
-    box: Box,
-    text: string,
-    picked: ReadonlyArray<PickedPerson>,
-    shared: string | null = null,
-  ) => {
+  const edit = (box: Box, text: string, picked: ReadonlyArray<PickedPerson>) => {
     const before = box.draft;
     if (isEmptyDraftText(text)) {
       if (before !== null) {
@@ -368,20 +336,30 @@ export const createDraftBook = (
       return;
     }
     // Words typed on into a draft that is over are a new one.
-    const draft = before === null || over.has(before.id) ? begun(box, text) : before;
-    put(box, { ...draft, text, picked, updatedAt: services.now(), isChanged: true, shared });
+    const draft = before === null || over.has(before.id) ? begun(box) : before;
+    const { shared } = draft;
+    put(box, {
+      ...draft,
+      text,
+      picked,
+      updatedAt: services.now(),
+      isChanged: true,
+      shared: shared !== null && text.includes(shared) ? shared : null,
+    });
   };
 
   const addShared = (box: Box, added: string) => {
-    const { text: before, picked } = box.shown;
+    const isOver = box.draft !== null && over.has(box.draft.id);
+    // Words sent or deleted elsewhere, which only the cursor keeps on screen, don't go out again.
+    const { text: before, picked } = isOver && box.sends === 0 ? emptyText : box.shown;
     const text = mergeSharedDraft(before, added);
     if (text === before) {
       return;
     }
-    const { draft } = box;
-    const isOnlyShared = draft === null || draft.shared !== null || !draft.isChanged;
-    edit(box, text, picked, isOnlyShared ? mergeSharedDraft(draft?.shared ?? "", added) : null);
-    show(box, { text });
+    const draft = box.draft === null || isOver ? begun(box) : box.draft;
+    const shared = mergeSharedDraft(draft.shared ?? "", added);
+    put(box, { ...draft, text, picked, updatedAt: services.now(), shared });
+    show(box, { text, picked });
   };
 
   const adopt = (box: Box, listed: MessageDraft) => {
@@ -389,7 +367,6 @@ export const createDraftBook = (
       ...listed,
       updatedAt: Date.parse(listed.updatedAt),
       serverUpdatedAt: listed.updatedAt,
-      leftPhone: true,
       isChanged: false,
       shared: null,
     });
@@ -397,6 +374,9 @@ export const createDraftBook = (
 
   // ------------------------------------------------------------------------
   // The server.
+
+  /** The session to ask with, or `null` while there is nobody to ask. */
+  const session = () => (isClosed || isUnsupported ? null : token);
 
   /** Runs `work` once the box's requests before it are answered. */
   const inLine = <A>(box: Box, work: () => Promise<A>): Promise<A> => {
@@ -406,10 +386,23 @@ export const createDraftBook = (
   };
 
   const failed = (failure: ApiFailure) => {
-    if (failure.kind === "unauthorized" && token !== null) {
+    if (failure.kind === "unauthorized" || failure.kind === "offline") {
+      // The list goes first again: while that fails too, nothing else is tried.
+      isStale = true;
+    }
+    if (failure.kind === "unauthorized" && isOpen) {
       services.onSessionEnded(accountId);
     } else if (failure.kind === "server" && failure.status === 404) {
       isUnsupported = true;
+    }
+  };
+
+  /** A draft ended, wherever: there may be room for one the server had none for. */
+  const madeRoom = () => {
+    for (const box of boxes.values()) {
+      if (box.refusal === "limit") {
+        box.refusal = null;
+      }
     }
   };
 
@@ -420,45 +413,36 @@ export const createDraftBook = (
     }
     const box = boxAt(listed);
     const mine = box.draft;
-    const isSame = mine?.id === listed.id;
-    if (mine !== null && isSame && !isLater(listed.updatedAt, mine.serverUpdatedAt)) {
-      return;
+    if (mine?.id === listed.id) {
+      if (!isLater(listed.updatedAt, mine.serverUpdatedAt)) {
+        return;
+      }
+      if (mine.isChanged || mine.text === listed.text) {
+        // Our own save whose answer was lost, or one that ours, still to come, goes over.
+        const isSaved = mine.text === listed.text;
+        put(box, {
+          ...mine,
+          serverUpdatedAt: listed.updatedAt,
+          isChanged: !isSaved,
+          shared: isSaved ? null : mine.shared,
+        });
+        return;
+      }
     }
-    if (mine !== null && mine.shared !== null) {
+    if (mine !== null && !mine.isChanged && mine.shared !== null) {
       adopt(box, listed);
       addShared(box, mine.shared);
-    } else if (mine !== null && isSame && box.unanswered.delete(listed.text)) {
-      // Our own older words, saved there after the newer ones: those go up again.
-      put(box, { ...mine, serverUpdatedAt: listed.updatedAt, isChanged: true });
-    } else if (mine?.isChanged === true) {
-      // The last save wins, and this one is still to come.
-      if (isSame) {
-        put(box, { ...mine, serverUpdatedAt: listed.updatedAt });
-      }
-    } else if (isInUse(box)) {
-      box.isBehind = true;
+    } else if (mine?.isChanged === true || box.sends > 0 || isInUse(box)) {
+      isBehind = true;
     } else {
       adopt(box, listed);
     }
   };
 
-  /** The server had the box's draft and lists it no more: over or replaced, or not writable now. */
-  const missing = (box: Box, draft: CachedDraft) => {
-    if (draft.shared !== null) {
-      fill(box, { ...begun(draft, draft.shared), shared: draft.shared });
-    } else if (draft.isChanged) {
-      // Its save is still to come, and the answer says whether it is over.
-      return;
-    } else if (isInUse(box)) {
-      box.isBehind = true;
-    } else {
-      fill(box, null);
-    }
-  };
-
-  const readList = async (session: string): Promise<boolean> => {
+  const readList = async (asking: string): Promise<boolean> => {
     isStale = false;
-    const result = await api.listDrafts(session, workspaceId);
+    news.clear();
+    const result = await api.listDrafts(asking, workspaceId);
     if (!result.ok) {
       isStale = true;
       failed(result.error);
@@ -466,51 +450,35 @@ export const createDraftBook = (
     }
     const listed = result.value.drafts;
     const ids = new Set(listed.map(({ id }) => id));
-    for (const each of ending.values()) {
-      each.isRefused = false;
-    }
     for (const box of boxes.values()) {
+      const { draft } = box;
       box.refusal = null;
-      if (box.draft !== null && box.draft.serverUpdatedAt !== null && !ids.has(box.draft.id)) {
-        missing(box, box.draft);
+      // One changed here is saved, and the answer says whether it is over.
+      if (draft !== null && !draft.isChanged && draft.serverUpdatedAt !== null) {
+        if (!ids.has(draft.id) && box.sends === 0) {
+          gone(box, draft);
+        }
       }
     }
     for (const draft of listed) {
       take(draft);
     }
-    for (const box of boxes.values()) {
-      if (box.draft !== null && box.draft.shared !== null) {
-        put(box, { ...box.draft, shared: null });
-      }
-    }
-    publish();
     void write();
     return true;
   };
 
-  /** There may be room for a draft the server had none for. */
-  const madeRoom = () => {
-    for (const box of boxes.values()) {
-      if (box.refusal === "limit") {
-        box.refusal = null;
-      }
-    }
-  };
-
   /** Tells the server that a draft is over. Only a clear answer ends it, never a busy server. */
-  const askEnd = async (id: string): Promise<boolean> => {
-    const each = ending.get(id);
-    if (each === undefined || token === null) {
-      return true;
+  const askEnd = async (id: string): Promise<void> => {
+    const asking = session();
+    if (asking === null || !ending.has(id)) {
+      return;
     }
-    const result = await api.deleteDraft(token, workspaceId, id);
+    const result = await api.deleteDraft(asking, workspaceId, id);
     if (!result.ok && result.error.kind !== "refused") {
       failed(result.error);
-      each.isRefused = true;
-      return !isPassing(result.error);
+      return;
     }
     ending.delete(id);
-    unwrittenEnds.delete(id);
     madeRoom();
     if (!isClosed) {
       await services
@@ -518,138 +486,109 @@ export const createDraftBook = (
         ?.forgetEndedDraft(accountId, workspaceId, id)
         .catch(() => undefined);
     }
-    return true;
   };
 
-  const askSave = async (box: Box, session: string, sent: CachedDraft): Promise<boolean> => {
-    const mine = { id: sent.id, heard: null as string | null };
-    saving = mine;
-    const result = await api.saveDraft(session, workspaceId, {
-      ...sent,
-      picked: picksToSave(sent),
-    });
+  const askSave = async (box: Box, asking: string, sent: CachedDraft): Promise<void> => {
+    saving = sent.id;
+    const result = await api.saveDraft(asking, workspaceId, { ...sent, picked: picksToSave(sent) });
     saving = null;
     const draft = box.draft?.id === sent.id ? box.draft : null;
+    const isTypedOn =
+      draft !== null &&
+      draft.isChanged &&
+      (draft.text !== sent.text || draft.picked !== sent.picked);
     if (!result.ok) {
-      if (mine.heard !== null) {
-        isStale = true;
-      }
       failed(result.error);
-      if (isPassing(result.error)) {
-        if (draft !== null) {
-          box.unanswered.add(sent.text);
+      if (draft !== null && !isPassing(result.error)) {
+        const tag = result.error.kind === "refused" ? result.error.tag : null;
+        if (tag === "InvalidWorkspaceRequest") {
+          // The server may know the id in another box.
+          put(box, renewed(draft));
         }
-        return false;
-      }
-      const tag = result.error.kind === "refused" ? result.error.tag : null;
-      if (tag === "InvalidWorkspaceRequest" && draft !== null && !box.isRenamed) {
-        box.isRenamed = true;
-        put(box, renewed(draft));
-        void write();
-      } else if (draft !== null) {
         box.refusal = tag === "MessageDraftLimitReached" ? "limit" : "other";
-        publish();
       }
-      return true;
-    }
-    const { updatedAt } = result.value;
-    const isUntouched = draft !== null && draft.text === sent.text && draft.picked === sent.picked;
-    if (updatedAt === null) {
+    } else if (result.value.updatedAt === null) {
       over.add(sent.id);
-      if (draft !== null) {
-        endedElsewhere(box, draft, box.inside.size > 0 || !isUntouched);
-      }
-    } else {
-      box.isRenamed = false;
-      if (draft !== null) {
-        put(box, {
-          ...draft,
-          serverUpdatedAt: updatedAt,
-          isChanged: !isUntouched,
-          shared: isUntouched ? null : draft.shared,
-        });
-      }
-      if (mine.heard !== null && isLater(mine.heard, updatedAt)) {
-        isStale = true;
-      }
+      madeRoom();
+    } else if (draft !== null) {
+      put(box, {
+        ...draft,
+        serverUpdatedAt: result.value.updatedAt,
+        isChanged: isTypedOn,
+        // What was shared while this save was on its way is still to be joined.
+        shared: draft.shared?.replace(sent.shared ?? "", "").trim() || null,
+      });
     }
-    publish();
+    // Over by this answer, or by a notice that came before it.
+    if (box.draft?.id === sent.id && over.has(sent.id) && box.sends === 0) {
+      gone(box, box.draft, isTypedOn || isInUse(box));
+    }
     void write();
-    return true;
   };
 
   /**
-   * Saves the box's draft, once the store holds that the server may have
-   * it: an app closed before the answer must know the id is to be ended.
+   * Whether a message written in the box is still going out, by the phone's
+   * store: it knows of a workspace not open too. The next draft waits for it.
    */
-  const save = async (box: Box, draft: CachedDraft): Promise<boolean> => {
-    if (!draft.leftPhone) {
-      put(box, { ...draft, leftPhone: true });
-      if (!(await write())) {
-        if (box.draft?.id === draft.id) {
-          put(box, { ...box.draft, leftPhone: false });
-        }
-        return false;
-      }
+  const hasMessageWaiting = async ({ channelId, parentMessageId }: DraftPlace) => {
+    try {
+      const queued = await services
+        .cache()
+        ?.listQueuedMessages(accountId, { workspaceId, channelId });
+      return (queued ?? []).some(
+        (entry) => entry.status !== "failed" && entry.parentMessageId === parentMessageId,
+      );
+    } catch {
+      return true;
     }
-    return inLine(box, async () => {
-      const sent = box.draft;
-      return token === null || sent === null || sent.id !== draft.id || over.has(sent.id)
-        ? true
-        : askSave(box, token, sent);
-    });
   };
 
-  /** Whether a message written in the box is still going out: the next draft waits for it. */
-  const hasMessageWaiting = (box: Box) =>
-    services.queue
-      .getSnapshot()
-      .entries.some(
-        (entry) =>
-          entry.status !== "failed" &&
-          entry.channelId === box.channelId &&
-          entry.parentMessageId === box.parentMessageId,
-      );
+  const draftToSave = (box: Box): CachedDraft | null => {
+    const { draft } = box;
+    return draft !== null &&
+      (draft.isChanged || draft.shared !== null) &&
+      !over.has(draft.id) &&
+      box !== typingIn &&
+      box.refusal === null &&
+      messageTextProblem(draft.text) === undefined
+      ? draft
+      : null;
+  };
 
-  const nextToEnd = () => [...ending].find(([, { isRefused }]) => !isRefused);
-
-  const nextToSave = () =>
-    [...boxes.values()].find(
-      (box) =>
-        box.draft?.isChanged === true &&
-        box.outgoing === null &&
-        box !== typingIn &&
-        box.refusal === null &&
-        messageTextProblem(box.draft.text) === undefined &&
-        !hasMessageWaiting(box),
+  const hasNews = () =>
+    [...news].some(
+      ([id, at]) => !over.has(id) && isLater(at, boxOf(id)?.draft?.serverUpdatedAt ?? null),
     );
 
-  /** Asks the server the one next thing there is to ask; answers whether there may be more. */
-  const askNext = async (): Promise<boolean> => {
-    // The messages in line are read with each workspace opened, and a draft waits for them.
-    await services.queue.ready();
-    if (token === null || isClosed || isUnsupported) {
-      return false;
+  /** What is to be asked next, leaving out the drafts `tried`. */
+  const nextToAsk = (tried: ReadonlySet<string>) => {
+    for (const [id, place] of ending) {
+      if (!tried.has(id)) {
+        return { id, box: boxAt(place), isEnd: true };
+      }
     }
-    if (isStale) {
-      return readList(token);
+    for (const box of boxes.values()) {
+      const draft = draftToSave(box);
+      if (draft !== null && !tried.has(draft.id)) {
+        return { id: draft.id, box, isEnd: false };
+      }
     }
-    const ended = nextToEnd();
-    if (ended !== undefined) {
-      return inLine(boxAt(ended[1].place), () => askEnd(ended[0]));
-    }
-    const box = nextToSave();
-    return box !== undefined && box.draft !== null && save(box, box.draft);
+    return undefined;
   };
 
   const load = async () => {
-    const kept = await services
-      .cache()
-      ?.loadDrafts(accountId, workspaceId)
-      .catch(() => undefined);
+    const cache = services.cache();
+    const kept =
+      cache === null
+        ? undefined
+        : await readStored(
+            () => cache.loadDrafts(accountId, workspaceId),
+            services.setTimer,
+            () => !isClosed,
+          );
     for (const { id, channelId, parentMessageId } of kept?.ended ?? []) {
       over.add(id);
-      ending.set(id, { place: { channelId, parentMessageId }, isRefused: false });
+      ending.set(id, { channelId, parentMessageId, isStored: true });
     }
     for (const id of kept?.sent ?? []) {
       over.add(id);
@@ -676,59 +615,86 @@ export const createDraftBook = (
 
   const loaded = load();
 
+  /** Asks the server all there is to ask, each thing once: one that fails holds up no other. */
   const sync = async () => {
     cancelRetry?.();
     cancelRetry = null;
     await loaded;
-    let goesOn = true;
-    while (goesOn) {
-      goesOn = await askNext();
-    }
-    const isLeft = isStale || ending.size > 0 || nextToSave() !== undefined;
-    if (token !== null && !isClosed && isConnected && !isUnsupported && isLeft) {
-      cancelRetry = services.setTimer(() => {
-        for (const each of ending.values()) {
-          each.isRefused = false;
+    const tried = new Set<string>();
+    for (;;) {
+      const asking = session();
+      if (asking === null) {
+        return;
+      }
+      if (isStale || hasNews()) {
+        if (await readList(asking)) {
+          continue;
         }
-        syncNow();
-      }, retryMillis);
+        break;
+      }
+      const next = nextToAsk(tried);
+      if (next === undefined) {
+        break;
+      }
+      const { id, box, isEnd } = next;
+      if (await hasMessageWaiting(box)) {
+        tried.add(id);
+        continue;
+      }
+      await inLine(box, async () => {
+        // Its turn may come late: after more keys, a send, or a new connection.
+        const draft = draftToSave(box);
+        if (isStale) {
+          return;
+        }
+        tried.add(id);
+        if (isEnd) {
+          await askEnd(id);
+        } else if (draft?.id === id) {
+          await askSave(box, asking, draft);
+        }
+      });
+    }
+    if (isOpen && (isStale || nextToAsk(new Set()) !== undefined)) {
+      cancelRetry = services.setTimer(() => void syncNow(), retryMillis);
     }
   };
 
   const runSync = coalesced(sync);
 
-  function syncNow() {
-    if (token !== null) {
-      void runSync();
-    }
+  function syncNow(): Promise<void> {
+    return session() === null ? Promise.resolve() : runSync();
   }
 
   /** The typing is over for now: everything is written, and goes to the server. */
-  const pause = () => {
+  const pause = (): Promise<void> => {
     cancelUpload?.();
     cancelUpload = null;
     typingIn = null;
     void write();
-    syncNow();
+    return syncNow();
+  };
+
+  /** Reads the list again, then saves what there is. */
+  const refresh = (): Promise<void> => {
+    isStale = true;
+    return syncNow();
   };
 
   const pauseSoon = (box: Box) => {
     typingIn = box;
     writeSoon();
     cancelUpload?.();
-    cancelUpload = services.setTimer(pause, uploadPauseMillis);
+    cancelUpload = services.setTimer(() => void pause(), uploadPauseMillis);
   };
 
-  /** Takes up what the box let pass while someone was in it. */
+  /** Nobody is in `box` now: takes up what was let pass while someone was. */
   const catchUp = (box: Box) => {
-    if (box.isBehind && box.outgoing === null && box.inside.size === 0) {
-      box.isBehind = false;
+    if (isBehind && box.inside.size === 0) {
+      isBehind = false;
       isStale = true;
     }
   };
-
-  const boxOfDraft = (id: string) =>
-    [...boxes.values()].find(({ draft, outgoing }) => draft?.id === id || outgoing?.id === id);
 
   return {
     account,
@@ -738,65 +704,55 @@ export const createDraftBook = (
     /** Resolves once the drafts were read from the phone's store. */
     loaded,
 
-    /** Its workspace opens, with `session`, or closes (`null`): what is under way still ends here. */
-    open: (session: string | null) => {
-      if (session === null) {
-        // The last keys, which wait for no timer.
-        pause();
-        cancelRetry?.();
-        cancelRetry = null;
-      }
-      token = session;
-      isStale = true;
+    /** Its workspace opens, or connects again, with `opened`: notices were missed until now. */
+    open: (opened: string) => {
+      token = opened;
+      isOpen = true;
       isUnsupported = false;
-      // The next room says so itself: until then its notices are missed.
-      isConnected = false;
-      syncNow();
+      void refresh();
     },
 
-    /** Its account or workspace is gone from this phone. */
+    /**
+     * Its workspace closes: the words it holds go out with the session it
+     * had. Answers whether nothing is left that only this book knows.
+     */
+    leave: async (): Promise<boolean> => {
+      isOpen = false;
+      await pause();
+      await write();
+      return (
+        unwritten.size === 0 &&
+        [...ending.values()].every(({ isStored }) => isStored) &&
+        [...boxes.values()].every(({ sends }) => sends === 0)
+      );
+    },
+
+    /** Nothing more is written or asked: its rows are going, or it is not needed any more. */
     close: () => {
       isClosed = true;
-      token = null;
       for (const cancel of [cancelStore, cancelUpload, cancelRetry]) {
         cancel?.();
       }
     },
 
-    setConnected: (connected: boolean) => {
-      const connects = connected && !isConnected;
-      isConnected = connected;
-      if (connects) {
-        isStale = true;
-        isUnsupported = false;
-        syncNow();
-      }
-    },
-
-    /** Something the list depends on changed: channels won or lost, or the person asked. */
-    refresh: async () => {
-      isStale = true;
-      if (token !== null) {
-        await runSync();
-      }
-    },
+    /** Something the list depends on changed, notices may have been missed, or the person asked. */
+    refresh,
 
     /** Another device, or this one, saved draft `id` at `updatedAt`, or ended it (`null`). */
     heard: (id: string, updatedAt: string | null) => {
-      const box = boxOfDraft(id);
       if (updatedAt === null) {
         over.add(id);
-        if (box !== undefined && box.draft?.id === id) {
-          endedElsewhere(box, box.draft, box.inside.size > 0 || typingIn === box);
-          publish();
-          void write();
+        madeRoom();
+        const box = boxOf(id);
+        // While its save is on its way, the answer says what to do; while it is being sent, the send.
+        if (box !== undefined && box.draft !== null && saving !== id && box.sends === 0) {
+          gone(box, box.draft);
         }
-      } else if (saving?.id === id) {
-        saving.heard = isLater(updatedAt, saving.heard) ? updatedAt : saving.heard;
-      } else if (!over.has(id) && isLater(updatedAt, box?.draft?.serverUpdatedAt ?? null)) {
-        isStale = true;
-        syncNow();
+        void write();
+      } else if (isLater(updatedAt, news.get(id) ?? null)) {
+        news.set(id, updatedAt);
       }
+      void syncNow();
     },
 
     pause,
@@ -826,82 +782,67 @@ export const createDraftBook = (
       inside.set(by, inside.get(by) ?? false);
     },
 
-    leave: (place: DraftPlace, by: object) => {
+    exit: (place: DraftPlace, by: object) => {
       const box = boxAt(place);
       if (box.inside.delete(by) || typingIn === box) {
         catchUp(box);
-        pause();
+        void pause();
       }
     },
 
     /**
-     * Has `enqueue` put `sent` in line as a message. If the box still holds
-     * exactly that, it goes with the message and the box empties, unless
-     * more was typed meanwhile; anything else in it stays. Not put in line,
-     * the words go back.
+     * Has `enqueue` put `seen` in line as a message. If the box still holds
+     * exactly that, it goes with the message; anything else in it stays, and
+     * so does what is typed meanwhile.
      */
     send: async (
       place: DraftPlace,
-      sent: WrittenDraft,
-      enqueue: (draft: SentDraft | null) => Promise<EnqueueResult>,
+      seen: WrittenDraft,
+      enqueue: (draftId: string | null) => Promise<EnqueueResult>,
     ): Promise<EnqueueResult> => {
       const box = boxAt(place);
       const { draft } = box;
       const mine =
-        draft !== null && draft.id === sent.id && draft.text === sent.text ? draft : null;
+        draft !== null && draft.id === seen.id && draft.text === seen.text ? draft : null;
+      const wasOver = mine !== null && over.has(mine.id);
+      box.sends += 1;
       if (mine !== null) {
-        // First written, then taken out of the box by the write that puts it in line.
+        over.add(mine.id);
+        // First written, then taken out of the store by the write that puts it in line.
         void write();
-        box.outgoing = mine;
-        box.draft = null;
-        publish();
       }
-      const result = await enqueue(mine).catch((): EnqueueResult => ({
+      const result = await enqueue(mine?.id ?? null).catch((): EnqueueResult => ({
         ok: false,
         problem: "Couldn't send your message. Try again.",
         mayBeSent: true,
       }));
-      const more = box.draft;
-      if (mine === null) {
-        // Spaces around a message of files alone.
-        if (result.ok && more === null && box.shown.text === sent.text) {
-          show(box, { text: "", picked: [], restored: null });
-        }
-        return result;
-      }
-      box.outgoing = null;
-      unwritten.add(box);
+      box.sends -= 1;
+      const isStillThere = mine !== null && box.draft?.id === mine.id;
       if (result.ok) {
-        over.add(mine.id);
-        if (box.shown.text === sent.text) {
-          if (more !== null) {
-            end(more);
-          }
+        // Without a draft: spaces around a message of files alone.
+        if (isStillThere || (mine === null && box.draft === null && box.shown.text === seen.text)) {
           fill(box, null);
         }
-      } else if (more !== null) {
+      } else if (mine !== null && isStillThere && !wasOver && result.mayBeSent !== true) {
+        over.delete(mine.id);
+      } else if (mine !== null) {
         end(mine);
-      } else if (result.mayBeSent === true || over.has(mine.id)) {
-        end(mine);
-        put(box, renewed(mine));
-        show(box, { text: mine.text, picked: mine.picked ?? [] }, box.shown.text === mine.text);
-      } else {
-        put(box, mine);
-        show(box, { text: mine.text, picked: mine.picked ?? [] }, box.shown.text === mine.text);
+        if (isStillThere) {
+          put(box, renewed(mine));
+        }
       }
       catchUp(box);
-      publish();
       void write();
-      syncNow();
+      void syncNow();
       return result;
     },
 
     /** Runs a message's request in its box's line, after the deletes made in the box before it. */
     inTurn: <A>(place: DraftPlace, post: () => Promise<A>): Promise<A> => {
-      const key = placeKeyOf(place);
-      return inLine(boxAt(place), async () => {
-        for (const [id, { place: of }] of ending) {
-          if (placeKeyOf(of) === key) {
+      const box = boxAt(place);
+      return inLine(box, async () => {
+        for (const [id, of] of ending) {
+          if (boxAt(of) === box) {
             await askEnd(id);
           }
         }
@@ -917,25 +858,21 @@ export const createDraftBook = (
         fill(box, null);
         end(draft);
         void write();
-        syncNow();
+        void syncNow();
       }
-      publish();
     },
 
-    /** A message written as draft `id` was given up: the draft goes with it. */
-    gaveUp: (place: DraftPlace, id: string) => {
+    /** A message written as draft `id` was given up, and the store told that the draft goes with it. */
+    gaveUp: ({ channelId, parentMessageId }: DraftPlace, id: string) => {
       over.add(id);
-      ending.set(id, { place, isRefused: false });
-      unwrittenEnds.add(id);
-      void write();
-      syncNow();
+      ending.set(id, { channelId, parentMessageId, isStored: true });
     },
 
     /** A message was sent, and its draft with it. */
     sent: () => {
       madeRoom();
       publish();
-      syncNow();
+      void syncNow();
     },
   };
 };

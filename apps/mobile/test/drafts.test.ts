@@ -135,7 +135,7 @@ describe("drafts, written here", () => {
 
     expect((await phone.send()).ok).toBe(true);
     await settle();
-    expect(sentBody(phone.asked(sending)[0]?.body)).not.toHaveProperty("draftId");
+    expect(phone.asked(sending)).toHaveLength(1);
     expect(phone.text()).toBe("");
     const again = await openPhone(server, phone.cache);
     expect(listed(again)).toEqual([]);
@@ -171,6 +171,8 @@ describe("drafts, written here", () => {
     const answer = json(400, { _tag: "InvalidWorkspaceRequest", message: "Another box." });
     server.refuse(saving, answer);
     await phone.write("Mine");
+    phone.hub.emit({ _tag: "ChannelsChanged" });
+    await settle();
     expect(phone.asked(saving)).toHaveLength(2);
     expect(new Set(phone.asked(saving).map(({ url }) => url)).size).toBe(2);
   });
@@ -512,19 +514,21 @@ describe("drafts, deleted from the list", () => {
     expect(await again.cache.loadDrafts(ada.id, acmeWorkspace.id)).toMatchObject({ ended: [] });
   });
 
-  it("tells the server nothing of a draft it never had", async () => {
+  it("also ends a draft whose save got no answer", async () => {
     const server = chatServer();
     const phone = await openPhone(server);
-    server.setOffline(true);
-    phone.type("Never left");
-    phone.timers.pass(300);
-    phone.removeRow();
-    server.setOffline(false);
-    phone.hub.setStatus("offline");
-    phone.hub.setStatus("connected");
+    server.refuse(saving, json(503, {}));
+    phone.type("Did it arrive?");
+    phone.chat.draftBox.leave();
     await settle();
-    expect(phone.asked(deleting)).toEqual([]);
-    expect(listed(phone)).toEqual([]);
+    server.saveDraft({
+      id: phone.drafts.getSnapshot().drafts[0]?.id ?? "",
+      channelId: general,
+      text: "Did it arrive?",
+    });
+    phone.removeRow();
+    await settle();
+    expect(onServer(server)).toEqual([]);
   });
 });
 

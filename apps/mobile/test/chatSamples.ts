@@ -69,7 +69,6 @@ export const cachedDraft = (
   picked: [],
   updatedAt: 1,
   serverUpdatedAt: null,
-  leftPhone: false,
   isChanged: true,
   shared: null,
   ...change,

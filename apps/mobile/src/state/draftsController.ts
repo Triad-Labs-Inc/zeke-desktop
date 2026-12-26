@@ -14,7 +14,7 @@ import {
   placeKeyOf,
   type WrittenDraft,
 } from "./draftBook.ts";
-import type { EnqueueResult, SendQueue, SentDraft } from "./sendQueue.ts";
+import type { EnqueueResult, SendQueue } from "./sendQueue.ts";
 import {
   type WorkspaceBinding,
   type WorkspaceParticipant,
@@ -24,8 +24,7 @@ import {
 
 /**
  * What the person wrote and did not send, for the message boxes and the
- * Drafts list: the open workspace's drafts (`draftBook.ts` holds each
- * workspace's, for each account, and keeps them with the server). With no
+ * Drafts list: the drafts of the open workspace (`draftBook.ts`). With no
  * workspace open there is nothing to read, and a box shows and takes words
  * only while the account and workspace it was opened in are.
  */
@@ -51,7 +50,7 @@ export interface DraftBox {
   /** Has `enqueue` put what the person saw in the box in line as a message (`DraftBook.send`). */
   readonly send: (
     sent: WrittenDraft,
-    enqueue: (draft: SentDraft | null) => Promise<EnqueueResult>,
+    enqueue: (draftId: string | null) => Promise<EnqueueResult>,
   ) => Promise<EnqueueResult>;
   /** Deletes what the person saw in the box. */
   readonly remove: (seen: WrittenDraft) => void;
@@ -66,21 +65,37 @@ const notReady: BoxText = {
   revision: 0,
 };
 
+/** The most a sign-out waits for the last words to go out. */
+const leavingMillis = 5000;
+
 const bookKeyOf = ({ accountId, workspaceId }: DraftAccount) => `${accountId} ${workspaceId}`;
 
 export const createDraftsController = (services: DraftsServices) => {
   const { queue } = services;
   const listeners = new Set<() => void>();
   const boxListeners = new Map<string, Set<() => void>>();
-  /** Every book opened since the app started: one closed for now may still have something under way. */
+  /** The open workspace's book, and those of others until what was under way in them has ended. */
   const books = new Map<string, DraftBook>();
   let binding: WorkspaceBinding | null = null;
   let current: DraftBook | null = null;
   let detach: (() => void) | null = null;
+  /** Resolves once the workspace left last has sent the words it held. */
+  let leaving: Promise<void> = Promise.resolve();
 
   const tellList = () => {
     for (const listener of listeners) {
       listener();
+    }
+  };
+
+  const drop = (book: DraftBook) => {
+    book.close();
+    if (books.get(bookKeyOf(book.account)) === book) {
+      books.delete(bookKeyOf(book.account));
+    }
+    if (current === book) {
+      current = null;
+      tellList();
     }
   };
 
@@ -106,14 +121,25 @@ export const createDraftsController = (services: DraftsServices) => {
     return book;
   };
 
+  /** Lets the open book go, once it has ended all it has to. */
+  const leave = async (book: DraftBook) => {
+    if ((await book.leave()) && book !== current) {
+      drop(book);
+    }
+  };
+
   const bind = (next: WorkspaceBinding | null) => {
     if (sameBinding(binding, next)) {
       return;
     }
-    current?.open(null);
+    if (current !== null) {
+      leaving = leave(current);
+    }
     binding = next;
     current = next === null ? null : bookOf(next);
-    current?.open(next?.token ?? null);
+    if (next !== null) {
+      current?.open(next.token);
+    }
     tellList();
     for (const key of boxListeners.keys()) {
       tellBox(key);
@@ -129,19 +155,16 @@ export const createDraftsController = (services: DraftsServices) => {
   };
 
   const liveStatus = (status: LiveStatus) => {
-    current?.setConnected(status === "connected");
+    if (status === "connected" && binding !== null) {
+      current?.open(binding.token);
+    }
   };
 
-  /** Lets go of the books `isGone` names, for good: they write nothing more. */
+  /** Lets go of the books `isGone` names, whatever is under way: they write nothing more. */
   const forget = (isGone: (account: DraftAccount) => boolean) => {
-    for (const [key, book] of books) {
+    for (const book of books.values()) {
       if (isGone(book.account)) {
-        book.close();
-        books.delete(key);
-        if (current === book) {
-          current = null;
-          tellList();
-        }
+        drop(book);
       }
     }
   };
@@ -164,12 +187,14 @@ export const createDraftsController = (services: DraftsServices) => {
       const joined = [
         services.workspace.attach({ bind, heard, liveStatus }),
         // A message answered may let the next draft of its box go.
-        queue.subscribe(() => current?.syncNow()),
+        queue.subscribe(() => void current?.syncNow()),
         queue.onSent(() => current?.sent()),
         queue.onDiscarded((account, entry, draftId) => {
           books.get(bookKeyOf(account))?.gaveUp(entry, draftId);
         }),
-        services.appActivity.subscribe(() => current?.pause()),
+        services.appActivity.subscribe((state) => {
+          void (state === "active" ? current?.refresh() : current?.pause());
+        }),
       ];
       queue.setTurn(
         (account, entry, post) => books.get(bookKeyOf(account))?.inTurn(entry, post) ?? post(),
@@ -180,6 +205,22 @@ export const createDraftsController = (services: DraftsServices) => {
         }
       };
     },
+
+    /** Lets go of all of it, once no workspace is open any more. */
+    stop: () => {
+      detach?.();
+      detach = null;
+      forget(() => true);
+    },
+
+    /** Resolves once the workspace left last has sent the words it held, or had a while to. */
+    left: () =>
+      Promise.race([
+        leaving,
+        new Promise<void>((resolve) => {
+          services.setTimer(resolve, leavingMillis);
+        }),
+      ]),
 
     /** Opens the box at `place` of the account and workspace `whose` names, once it is known. */
     openBox: (whose: () => DraftAccount | null, place: DraftPlace): DraftBox => {
@@ -219,7 +260,7 @@ export const createDraftsController = (services: DraftsServices) => {
         },
         focus: () => opened()?.enter(place, opening),
         // Also of a workspace no longer open: its screen goes after it.
-        leave: () => own()?.leave(place, opening),
+        leave: () => own()?.exit(place, opening),
         send: (sent, enqueue) =>
           opened()?.send(place, sent, enqueue) ??
           Promise.resolve({ ok: false, problem: switchedProblem }),

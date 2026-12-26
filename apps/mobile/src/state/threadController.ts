@@ -171,8 +171,13 @@ export const createThreadController = (
    * kept aside, so the person can copy it.
    */
   const threadGone = () => {
-    rescue();
     update({ status: "gone", problem: null });
+    // The box may still be read from the phone's store.
+    void drafts.ready().then(() => {
+      if (snapshot.status === "gone") {
+        rescue();
+      }
+    });
   };
 
   /** Shows `parent` and `replies`, and whether the person follows the thread now. */
@@ -509,8 +514,6 @@ export const createThreadController = (
     const [parentRow, rows] = await Promise.all([
       cache.getMessage(bound.accountId, parentMessageId).catch(() => undefined),
       cache.listReplies(placeOf(bound), parentMessageId).catch(() => []),
-      // A thread gone already still shows what was written in it.
-      drafts.ready(),
     ]);
     if (current(started) === null) {
       return;
@@ -799,8 +802,8 @@ export const createThreadController = (
         return { ok: false, problem: "This thread isn't available any more." };
       }
       stopTyping();
-      const result = await draftBox.send(written, (draft) =>
-        queue.enqueue({ ...box, text, alsoInChannel, files, draft }),
+      const result = await draftBox.send(written, (draftId) =>
+        queue.enqueue({ ...box, text, alsoInChannel, files, draftId }),
       );
       return result.ok ? { ok: true, value: undefined } : result;
     },

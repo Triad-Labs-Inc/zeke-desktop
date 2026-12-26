@@ -1042,8 +1042,14 @@ describe("session controller", () => {
     expect(drafts.getSnapshot().drafts.map(({ text }) => text)).toEqual(["In Acme"]);
 
     write(acmeWorkspace.id, "In Acme, and then the last keys");
+    const before = run.requests.length;
     await run.controller.signOut();
     await settle();
+    // They still go out, before the session ends.
+    const asked = run.requests.slice(before).map(({ method, url }) => `${method} ${url}`);
+    const saved = asked.findIndex((each) => each.startsWith("PUT ") && each.includes("/drafts/"));
+    expect(saved).toBeGreaterThanOrEqual(0);
+    expect(saved).toBeLessThan(asked.findIndex((each) => each.endsWith("/api/auth/sign-out")));
     expect(kept()).toEqual([]);
     expect(drafts.getSnapshot().drafts).toEqual([]);
     write(acmeWorkspace.id, "Too late");
@@ -1146,6 +1152,7 @@ describe("session controller", () => {
     const first = controller.signOut();
     expect(controller.getSnapshot().signingOut).toBe(true);
     const second = controller.signOut();
+    await settle();
     releaseSignOut?.();
     await Promise.all([first, second]);
 

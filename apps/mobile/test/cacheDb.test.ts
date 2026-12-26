@@ -215,7 +215,6 @@ describe("cacheDb", () => {
       ...cachedDraft("In thread", { channelId: "c1", parentMessageId: "m1", id: "d2" }),
       picked: [{ userId: "u1", name: "Bram" }],
       serverUpdatedAt: "2026-12-26T10:00:00.000Z",
-      leftPhone: true,
       isChanged: false,
     };
     await seedDraft(cache, "ada", "w1", own);
@@ -274,13 +273,13 @@ describe("cacheDb", () => {
     };
     await seedDraft(cache, "ada", "w1", cachedDraft("Hello", { channelId: "c1", id: "d1" }));
     await seedDraft(cache, "ada", "w2", cachedDraft("Elsewhere", { channelId: "c1", id: "d1" }));
-    await cache.enqueueMessage("ada", queued, "d1");
+    await cache.enqueueMessage("ada", queued);
     expect(await storedDrafts(cache, "ada", "w2")).toHaveLength(1);
     expect(await storedDrafts(cache, "ada", "w1")).toEqual([]);
     expect(await cache.listQueuedMessages("ada")).toMatchObject([{ draftId: "d1" }]);
     // The same message cannot be kept twice: then its box keeps its words.
     await seedDraft(cache, "ada", "w1", cachedDraft("More", { channelId: "c1", id: "d2" }));
-    await expect(cache.enqueueMessage("ada", queued, "d2")).rejects.toThrow(/UNIQUE/);
+    await expect(cache.enqueueMessage("ada", { ...queued, draftId: "d2" })).rejects.toThrow(/UNIQUE/);
     expect(await storedDrafts(cache, "ada", "w1")).toHaveLength(1);
 
     await cache.discardQueuedMessage("ada", "q1");

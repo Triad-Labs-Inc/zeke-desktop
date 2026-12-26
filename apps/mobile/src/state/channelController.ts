@@ -863,8 +863,8 @@ export const createChannelController = (
       written: WrittenDraft = nothingWritten,
     ): Promise<ActionResult> => {
       stopTyping();
-      const result = await draftBox.send(written, (draft) =>
-        queue.enqueue({ ...box, text, alsoInChannel: false, files, draft }),
+      const result = await draftBox.send(written, (draftId) =>
+        queue.enqueue({ ...box, text, alsoInChannel: false, files, draftId }),
       );
       if (!result.ok) {
         return result;

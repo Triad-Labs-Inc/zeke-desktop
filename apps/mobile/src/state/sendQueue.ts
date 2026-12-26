@@ -7,9 +7,10 @@ import { messageTextProblem } from "@zeke/shared/messageText";
 import type { ApiClient } from "../lib/apiClient.ts";
 import type { CacheDb, QueuedMessage } from "../lib/cacheDb.ts";
 import { messageFailureSentence } from "../lib/failureCopy.ts";
-import type { LiveStatus } from "../lib/liveRoom.ts";
+import type { LiveStatus, SetTimer } from "../lib/liveRoom.ts";
 import type { Message, MessageFile } from "../lib/wire.ts";
 import { coalesced } from "./coalesced.ts";
+import { readStored } from "./readStored.ts";
 import {
   type WorkspaceBinding,
   type WorkspaceParticipant,
@@ -43,6 +44,7 @@ export interface SendQueueServices {
   readonly cache: () => CacheDb | null;
   readonly now: () => number;
   readonly newId: () => string;
+  readonly setTimer: SetTimer;
   readonly onSessionEnded: (accountId: string) => void;
 }
 
@@ -66,14 +68,8 @@ export interface NewMessage {
   readonly alsoInChannel: boolean;
   /** Completed uploads it carries, in order (`uploadController.ts`); with one, `text` may be empty. */
   readonly files?: ReadonlyArray<MessageFile>;
-  /** The draft it was written as (`draftsController.ts`): it leaves its box as the message is kept. */
-  readonly draft?: SentDraft | null;
-}
-
-/** A draft being sent: its id, and whether the server may have it, so the send must end it there. */
-export interface SentDraft {
-  readonly id: string;
-  readonly leftPhone: boolean;
+  /** The draft it was written as: it leaves the phone's store as the message is kept, and the send ends it. */
+  readonly draftId?: string | null;
 }
 
 /** The send's body of a queued message: its files go as `fileIds`. */
@@ -149,8 +145,12 @@ export const createSendQueue = (services: SendQueueServices) => {
     if (cache === null) {
       return;
     }
-    const rows = await cache.listQueuedMessages(bound.accountId).catch(() => []);
-    if (current(started) === null) {
+    const rows = await readStored(
+      () => cache.listQueuedMessages(bound.accountId),
+      services.setTimer,
+      () => current(started) !== null,
+    );
+    if (rows === undefined || current(started) === null) {
       return;
     }
     const entries: Array<QueuedMessage> = [];
@@ -241,6 +241,8 @@ export const createSendQueue = (services: SendQueueServices) => {
       const started = generation;
       runFlush = coalesced(sendAll);
       binding = next;
+      // Its room says so itself, once it connects.
+      status = "offline";
       publish([]);
       if (next === null) {
         loaded = Promise.resolve();
@@ -296,7 +298,6 @@ export const createSendQueue = (services: SendQueueServices) => {
       }
       const started = generation;
       const files = message.files ?? [];
-      const draft = message.draft ?? null;
       const problem = messageTextProblem(message.text, { withFiles: files.length > 0 });
       if (problem !== undefined) {
         return {
@@ -340,7 +341,7 @@ export const createSendQueue = (services: SendQueueServices) => {
         createdAt: services.now(),
         attempts: 0,
         files,
-        draftId: draft?.leftPhone === true ? draft.id : null,
+        draftId: message.draftId ?? null,
       };
       if (cache === null) {
         // Without a local cache, keeping an unsent message only in memory would
@@ -373,7 +374,7 @@ export const createSendQueue = (services: SendQueueServices) => {
         return { ok: true, value: entry };
       }
       try {
-        await cache.enqueueMessage(bound.accountId, entry, draft?.id ?? null);
+        await cache.enqueueMessage(bound.accountId, entry);
       } catch {
         return { ok: false, problem: "Couldn't save your message on this device. Try again." };
       }
@@ -405,7 +406,8 @@ export const createSendQueue = (services: SendQueueServices) => {
      * uploads on the server, with the session of the workspace it was
      * written in, so they give back their open-upload slots. A removal
      * that fails is left to the next sign-in's sweep, which no longer
-     * keeps them. The draft it was written as goes with it.
+     * keeps them. The draft it was written as goes with it. One the phone
+     * could not forget stays, marked as not sent.
      */
     discard: async (clientMessageId: string) => {
       const bound = binding;
@@ -413,16 +415,20 @@ export const createSendQueue = (services: SendQueueServices) => {
       if (bound === null || entry === undefined || entry.status === "sending") {
         return;
       }
-      remove(clientMessageId);
-      await services
-        .cache()
-        ?.discardQueuedMessage(bound.accountId, clientMessageId)
-        .catch(() => undefined);
+      // Not in line from now on: it must not leave while the phone forgets it.
+      change(clientMessageId, { status: "failed" });
+      try {
+        await services.cache()?.discardQueuedMessage(bound.accountId, clientMessageId);
+      } catch {
+        change(clientMessageId, { error: "Couldn't discard this message. Try again." });
+        return;
+      }
       if (entry.draftId !== null) {
         for (const listener of discardListeners) {
           listener(bound, entry, entry.draftId);
         }
       }
+      remove(clientMessageId);
       if (entry.workspaceId !== bound.workspaceId) {
         return;
       }
@@ -445,9 +451,6 @@ export const createSendQueue = (services: SendQueueServices) => {
     setTurn: (turn: Turn) => {
       inTurn = turn;
     },
-
-    /** Resolves once the bound workspace's waiting messages were read. */
-    ready: () => loaded,
 
     /** Tries what is in line now: after a reconnect, or when a screen opens. */
     flush,

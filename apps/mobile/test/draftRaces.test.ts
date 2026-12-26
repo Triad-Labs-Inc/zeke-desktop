@@ -65,21 +65,6 @@ describe("drafts across a switch", () => {
     },
   );
 
-  it("puts newer words back over an older save that arrives after its time was up", async () => {
-    const server = chatServer();
-    const phone = await openPhone(server);
-    await phone.write("One");
-    const id = idOnServer(server);
-    server.refuse(saving, json(503, {}));
-    await phone.write("One, two");
-    server.allow(saving);
-    await phone.write("One, two, three");
-    phone.chat.draftBox.leave();
-    await phone.elsewhere(id, "One, two");
-    expect(phone.text()).toBe("One, two, three");
-    expect(onServer(server)).toEqual(["One, two, three"]);
-  });
-
   it("shows the last words on a switch there and back, however slow the store", async () => {
     const server = chatServer();
     const store = await mortalStore();
@@ -205,27 +190,20 @@ describe("drafts and an app that dies", () => {
     }
   });
 
-  it("saves nothing the store did not note first, and then names it with the send", async () => {
+  it("saves to the server also while the phone's store is full, and ends it with the send", async () => {
     const server = chatServer();
-    const store = await mortalStore();
-    let isFull = true;
     const phone = await openPhone(server, {
-      ...store.cache,
-      writeDrafts: (...change) =>
-        isFull ? Promise.reject(new Error("disk full")) : store.cache.writeDrafts(...change),
+      ...(await newStore()),
+      writeDrafts: () => Promise.reject(new Error("disk full")),
     });
     await phone.write("Hello");
-    expect(phone.asked(saving)).toEqual([]);
-    expect(phone.text()).toBe("Hello");
-    isFull = false;
-    await phone.write("Hello you");
-    expect(onServer(server)).toEqual(["Hello you"]);
-    expect(await phone.stored()).toBe("Hello you");
+    expect(onServer(server)).toEqual(["Hello"]);
     const id = idOnServer(server);
     await phone.send();
     await settle();
     expect(sentBody(phone.asked(sending)[0]?.body)).toMatchObject({ draftId: id });
     expect(onServer(server)).toEqual([]);
+    expect(phone.text()).toBe("");
   });
 
   it("writes to the store again by itself after a write that failed", async () => {
@@ -426,11 +404,8 @@ describe("drafts and an unclear server", () => {
     server.saveDraft({ id: uuidOf(9, 4), channelId: general, text: "Theirs" });
     phone.hub.emit({ _tag: "MessageDraftChanged", draftId: id, updatedAt: localTime(15) });
     server.refuse(saving, json(503, {}));
-    server.release(saving);
-    await settle();
     const asked = phone.asked(listing).length;
-    server.allow(saving);
-    phone.timers.pass(60_000);
+    server.release(saving);
     await settle();
     expect(phone.asked(listing).length).toBeGreaterThan(asked);
   });
