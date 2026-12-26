@@ -147,6 +147,8 @@ export const createStudioPreloadApi = (
     ipcRenderer.invoke(StudioIpcChannel.exportStudioDocument, request),
   saveStudioDocumentExport: (request) =>
     ipcRenderer.invoke(StudioIpcChannel.saveStudioDocumentExport, request),
+  editStudioMarkdownFile: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.editStudioMarkdownFile, request),
   importStudioSpreadsheetCopy: (request) =>
     ipcRenderer.invoke(StudioIpcChannel.importStudioSpreadsheetCopy, request),
   saveStudioDocumentExportToDownloads: (request) =>

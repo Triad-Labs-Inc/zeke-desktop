@@ -233,7 +233,7 @@ describe("an agent on a private doc", () => {
       Effect.gen(function* () {
         const agent = yield* desk.startRun();
         const made = yield* agent.create("Launch plan", `# Launch  Plan\n\n${plan}`);
-        assert.strictEqual(fileOf(made).displayName, "Launch-plan.doc.json");
+        assert.strictEqual(fileOf(made).displayName, "Launch plan.doc.json");
         const { fileId } = fileOf(made);
         assert.deepStrictEqual(
           writtenIn(made).map(({ start }) => start),

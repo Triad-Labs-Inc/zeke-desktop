@@ -475,9 +475,11 @@ describe("A private doc in Studio", () => {
       },
     });
     const preview = screen.getByRole("complementary", { name: /^Preview of/ });
-    for (const name of ["Open in app", "Show in Finder", "Save copy"]) {
-      expect(within(preview).queryByRole("button", { name })).toBeNull();
-    }
+    await user.click(within(preview).getByRole("button", { name: "File options" }));
+    expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent)).not.toContain(
+      "Save a copy",
+    );
+    await user.keyboard("{Escape}");
     await user.click(body);
     await user.keyboard("One more. ");
     await user.click(within(preview).getByRole("button", { name: "Download" }));
@@ -597,7 +599,7 @@ describe("A private doc in Studio", () => {
     expect(older.textContent).not.toContain("and Tuesday");
     // Read-only: no title box and no Publish for an older version.
     expect(screen.queryByRole("textbox", { name: "Title" })).toBeNull();
-    expect(screen.queryByTestId("studio-publish-bar")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Publish to a Space" })).toBeNull();
     await user.click(older);
     await user.keyboard("No edits");
     expect(older.textContent).not.toContain("No edits");
@@ -616,7 +618,7 @@ describe("A private doc in Studio", () => {
     expect(editor.querySelector(".collaboration-carets__caret, [data-remote-cursor]")).toBeNull();
     expect(within(editor).queryByRole("button", { name: "Share" })).toBeNull();
     expect(within(editor).queryByText(/public link/i)).toBeNull();
-    expect(screen.getByTestId("studio-publish-bar").textContent).toContain("Studio · Only you");
+    expect(screen.getByText("Only you").closest("p")?.textContent).toContain("Studio·Only you");
 
     // A pasted link stays a link: there is nobody to ask for its preview.
     const pasted = "https://example.com/launch";

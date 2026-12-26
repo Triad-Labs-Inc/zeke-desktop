@@ -26,6 +26,7 @@ import type { StudioStoreService } from "./store/StudioStore.ts";
 import { StudioStore } from "./store/StudioStore.ts";
 import { Studio, type StudioService } from "./Studio.ts";
 import { studioStoreFailed } from "./studioCallParts.ts";
+import { pickFreeRelativePath } from "./studioFreePath.ts";
 import { checkDocImage, type CheckedDocImage, type ImportedDocImages } from "./studioDocImages.ts";
 import {
   cardPictureKey,
@@ -141,31 +142,6 @@ const copyTitleOf = (title: string) => {
   const trimmed = title.trim().slice(0, studioMaxDocumentTitleLength).trim();
   return trimmed === "" ? "Untitled" : trimmed;
 };
-
-/** `<stem><extension>`, or `<stem>-copy-<n><extension>` when a live file in the library has it. */
-const pickFreeRelativePath = (
-  store: StudioPrivateCopierDeps["store"],
-  scope: StudioScope,
-  stem: string,
-  extension: string,
-) =>
-  Effect.gen(function* () {
-    // Every candidate ends with the (ASCII) extension, so this reads every
-    // live file it could collide with, however large the library.
-    const paths = yield* store.listActiveRelativePathsEndingWith(scope, extension);
-    const taken = new Set(paths.map((path) => path.toLowerCase()));
-    const first = `${stem}${extension}`;
-    if (!taken.has(first.toLowerCase())) {
-      return first;
-    }
-    for (let n = 2; n <= 1_000; n += 1) {
-      const candidate = `${stem}-copy-${n}${extension}`;
-      if (!taken.has(candidate.toLowerCase())) {
-        return candidate;
-      }
-    }
-    return `${stem}-${Date.now()}${extension}`;
-  });
 
 /** One image of the Space document, downloaded and checked. */
 interface DownloadedImage {

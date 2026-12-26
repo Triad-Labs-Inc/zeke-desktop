@@ -270,6 +270,8 @@ export interface StudioStoreState {
   readonly filesDrawerChatId: string | null;
   /** The doc a New doc just made: its title takes the caret when its editor opens. */
   readonly pendingTitleFocusFileId: string | null;
+  /** The doc Edit just opened: its text takes the caret when its editor opens. */
+  readonly pendingTextFocusFileId: string | null;
   readonly fileSearchQuery: string;
   readonly fileSearchFilter: StudioFilesUiFilter;
   readonly fileSearchResults: ReadonlyArray<StudioLibrarySearchMatch> | null;
@@ -421,6 +423,8 @@ export interface StudioStoreActions {
     versionNumber?: number,
     sheetId?: string,
   ) => Promise<boolean>;
+  /** Opens the Zeke doc with a Markdown file's words, made now or before, ready to type in. */
+  readonly editMarkdownFile: (fileId: string, contentSha256: string) => Promise<void>;
   readonly importSpreadsheetCopy: (
     fileId: string,
     versionNumber?: number,
@@ -490,6 +494,8 @@ export interface StudioStoreActions {
    * for the doc New doc just made.
    */
   readonly takeTitleFocus: (fileId: string) => boolean;
+  /** The same for the text of a doc Edit just opened. */
+  readonly takeTextFocus: (fileId: string) => boolean;
   /**
    * Saves a version. `docScope` is the workspace the document was opened
    * in, when the editor knows it: a save never lands in another one.
@@ -734,6 +740,7 @@ export const initialScopedFields = (): Omit<
   prPanelChatId: null,
   filesDrawerChatId: null,
   pendingTitleFocusFileId: null,
+  pendingTextFocusFileId: null,
   fileSearchQuery: "",
   fileSearchFilter: "all",
   fileSearchResults: null,

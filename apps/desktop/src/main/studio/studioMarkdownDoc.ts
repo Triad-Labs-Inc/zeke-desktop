@@ -1,27 +1,35 @@
-import { markdownToDoc } from "@zeke/doc-format/markdown";
+import { markdownToDoc, type MarkdownDoc } from "@zeke/doc-format/markdown";
 import type { StudioDocumentEnvelope, StudioScope } from "@zeke/shared";
 import { newestDocFormatVersionOf } from "@zeke/shared/docRules";
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
 import { Effect } from "effect";
 import type { StudioPublishFailureReason } from "../../studioPublishIpc.ts";
-import { isStudioMarkdownFile, studioPublishNotices } from "../../studioPublishKinds.ts";
-import type { StudioStore } from "./store/StudioStore.ts";
-import type { Studio } from "./Studio.ts";
+import {
+  isStudioMarkdownFile,
+  studioMarkdownNameOf,
+  studioPublishNotices,
+} from "../../studioPublishKinds.ts";
+import type { StudioStoreService } from "./store/StudioStore.ts";
 import { sha256Hex } from "./studioDocImages.ts";
+import type { StudioFileOperationsService } from "./studioFileOperations.ts";
 
 export type MarkdownAsDoc =
-  | { readonly ok: true; readonly envelope: StudioDocumentEnvelope }
+  | {
+      readonly ok: true;
+      readonly envelope: StudioDocumentEnvelope;
+      readonly bytes: Uint8Array;
+      readonly leftOut: MarkdownDoc["leftOut"];
+    }
   | { readonly ok: false; readonly reason: StudioPublishFailureReason; readonly message: string };
 
 /**
  * The latest bytes of the library file `fileId` as the doc the window shows
- * them as, for publishing; `null` when it is not a Markdown file. The doc is
- * made here and dropped after: the file itself is only ever read, and stays
- * the one the agent keeps working on.
+ * them as, for publishing and for Edit; `null` when it is not a Markdown file.
+ * The file itself is only ever read.
  */
 export const readMarkdownAsDoc = (
-  studio: Studio["Service"],
-  store: StudioStore["Service"],
+  studio: Pick<StudioFileOperationsService, "readLibraryFilePreview">,
+  store: Pick<StudioStoreService, "getLibraryFile">,
   scope: StudioScope,
   {
     fileId,
@@ -55,11 +63,13 @@ export const readMarkdownAsDoc = (
     }
     return {
       ok: true,
+      bytes: read.data.bytes,
+      leftOut: doc.leftOut,
       envelope: {
         schemaVersion: 1,
         kind: "doc",
         docId: fileId,
-        title: doc.title ?? file.displayName,
+        title: doc.title ?? studioMarkdownNameOf(file.displayName),
         elements: [],
         assets: [],
         charts: [],

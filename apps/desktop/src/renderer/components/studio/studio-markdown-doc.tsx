@@ -5,29 +5,35 @@ import { memo, useMemo } from "react";
 import * as Y from "yjs";
 import type { StudioLibraryFilePreviewPayload } from "../../../studioIpc.ts";
 import { studioMarkdownKind, studioMarkdownNotes } from "../../../studioPublishKinds.ts";
+import type { StudioStoreActions } from "../../lib/studioStoreTypes.ts";
 import { TextPreview } from "../file-preview/text-preview.tsx";
+import { Button } from "../ui/button.tsx";
 import { openStudioDocLink, studioDocTitleClass } from "./studio-doc-parts.ts";
-import { StudioPublishBar } from "./studio-publish-bar.tsx";
+import { StudioDocumentHeader } from "./studio-publish-bar.tsx";
 
 /**
  * A Markdown file in Studio's preview pane, shown as the Zeke doc it makes,
- * with Publish to a Space. Publishing sends the same doc
- * (`main/studio/studioMarkdownDoc.ts`), so what is read here is what arrives.
+ * with Edit and Publish to a Space. Both make that same doc
+ * (`main/studio/studioMarkdownDoc.ts`), so what is read here is what comes.
  *
- * It is read-only: the file stays the one saved copy, which the agent keeps
- * working on, and a doc cannot be turned back into it without losing some of
- * it (`markdownDoc.ts`).
+ * The file itself is read-only: a doc cannot be turned back into it without
+ * losing some of it (`markdownDoc.ts`), so Edit makes a doc beside it.
  */
 export const StudioMarkdownDoc = memo(function StudioMarkdownDoc({
   payload,
   name,
   scope,
+  busy,
+  onEdit,
   onRefresh,
 }: {
   readonly payload: StudioLibraryFilePreviewPayload;
   /** The file's name without its extension: the title of a file that opens with none. */
   readonly name: string;
   readonly scope: StudioScope | null;
+  readonly busy: boolean;
+  /** Opens a Zeke doc with the words shown, by their hash, to type in. */
+  readonly onEdit: StudioStoreActions["editMarkdownFile"];
   /** Reads the file again, in place. */
   readonly onRefresh: () => Promise<void>;
 }) {
@@ -40,7 +46,7 @@ export const StudioMarkdownDoc = memo(function StudioMarkdownDoc({
     }
     const ydoc = new Y.Doc();
     Y.applyUpdate(ydoc, doc.update);
-    return { ydoc, title: doc.title, notes: studioMarkdownNotes(doc.leftOut) };
+    return { ydoc, title: doc.title, notes: studioMarkdownNotes(doc.leftOut, "copy") };
   }, [text]);
   const title = shown?.title ?? name;
   const sha256 = "contentSha256" in payload ? payload.contentSha256 : undefined;
@@ -51,17 +57,27 @@ export const StudioMarkdownDoc = memo(function StudioMarkdownDoc({
 
   return (
     <div data-testid="studio-markdown-doc" className="flex min-h-0 flex-1 flex-col">
-      {/* Publishing reads the latest saved version, so only it offers to. */}
-      {payload.isLatest ? (
-        <StudioPublishBar
-          fileId={payload.fileId}
-          documentKind={studioMarkdownKind}
-          title={title}
-          scope={scope}
-          notes={shown?.notes ?? []}
-          content={content}
-        />
-      ) : null}
+      <StudioDocumentHeader
+        fileId={payload.fileId}
+        documentKind={studioMarkdownKind}
+        title={title}
+        scope={scope}
+        canPublish={payload.isLatest}
+        buttons={
+          payload.isLatest && sha256 !== undefined ? (
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busy}
+              onClick={() => void onEdit(payload.fileId, sha256)}
+            >
+              Edit
+            </Button>
+          ) : null
+        }
+        notes={shown?.notes ?? []}
+        content={content}
+      />
       {shown === null ? (
         <TextPreview bytes={payload.bytes} mode="markdown" relativePath={payload.relativePath} />
       ) : (

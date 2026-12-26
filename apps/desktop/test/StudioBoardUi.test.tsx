@@ -897,7 +897,7 @@ describe("asking an agent from the open whiteboard", () => {
     expect(screen.getAllByRole("option").map(({ textContent }) => textContent)).toEqual([
       "SlidesA new private deck",
       "A sheetA new private spreadsheet",
-      "A written pageA new Markdown file",
+      "A written pageA new private doc",
     ]);
     await user.keyboard("{Escape}");
     expect(screen.getAllByRole("option")).toHaveLength(6);

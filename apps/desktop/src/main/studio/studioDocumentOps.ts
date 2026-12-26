@@ -224,6 +224,8 @@ export interface StudioDocumentOpsService {
   readonly createDocument: (
     ctx: StudioDocumentExecutionContext,
     rawRequest: unknown,
+    /** The new file's id where Main has one that finds it again; never from a request. */
+    newFileId?: string,
   ) => Effect.Effect<StudioDocumentOpResult<StudioDocumentCreateResult>>;
   readonly readDocument: (
     ctx: StudioDocumentExecutionContext,
@@ -851,7 +853,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       return yield* commitDocumentUnlocked({ ...args, boardRuns });
     });
 
-  const createDocument: StudioDocumentOpsService["createDocument"] = (ctx, rawRequest) =>
+  const createDocument: StudioDocumentOpsService["createDocument"] = (ctx, rawRequest, newFileId) =>
     Effect.gen(function* () {
       const parsed = decodeCreateRequest(rawRequest);
       if (Option.isNone(parsed)) {
@@ -870,7 +872,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       const fileId =
         isDocByAgent && typeof ctx.runId === "string"
           ? uuidOfCall(callKeyOf(ctx.runId, "create", req))
-          : randomUUID();
+          : (newFileId ?? randomUUID());
 
       let sourceChatId = ctx.chatId ?? null;
       let sourceChatTitle: string | null = null;
@@ -993,6 +995,9 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       document = checked.document;
 
       const displayName = sanitizeAttachmentName(path.posix.basename(relPath));
+      // A doc goes by its title from the start, as it does once the title is edited.
+      const titledName =
+        req.kind === "doc" ? studioDocumentDisplayNameFor(document.title, "doc") : undefined;
       return yield* fileLock(
         ctx.scope,
         fileId,
@@ -1021,6 +1026,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
             document,
             canonicalJson: checked.canonicalJson,
             displayName,
+            ...(titledName !== undefined ? { nextDisplayName: titledName } : {}),
             relativePath: relPath,
             sourceChatId,
             sourceChatTitle,

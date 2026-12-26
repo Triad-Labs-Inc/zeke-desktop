@@ -677,6 +677,21 @@ export const studioMigrations: ReadonlyArray<(database: DatabaseSync, dbPath: st
       ) STRICT;
     `);
   },
+  // 16: The Zeke doc the person edits in place of a Markdown file, and the thread whose agent has
+  // to work on it from then on (`studioEditedFileOps.ts`): none for a file of no thread.
+  (database) => {
+    database.exec(`
+      CREATE TABLE edited_files (
+        edit_id INTEGER PRIMARY KEY,
+        file_id TEXT NOT NULL REFERENCES library_files (file_id) ON DELETE CASCADE,
+        chat_id TEXT REFERENCES chats (chat_id) ON DELETE CASCADE,
+        doc_file_id TEXT NOT NULL REFERENCES library_files (file_id) ON DELETE CASCADE
+      ) STRICT;
+      CREATE INDEX edited_files_file_idx ON edited_files (file_id);
+      CREATE INDEX edited_files_chat_idx ON edited_files (chat_id);
+      CREATE INDEX edited_files_doc_idx ON edited_files (doc_file_id);
+    `);
+  },
 ];
 
 export type StudioExpectedSchema = Readonly<Record<string, ReadonlyArray<string>>>;
@@ -920,6 +935,7 @@ export const studioExpectedSchema: StudioExpectedSchema = {
     "resets_at",
     "tries",
   ],
+  edited_files: ["edit_id", "file_id", "chat_id", "doc_file_id"],
 };
 
 export const studioExpectedTables: ReadonlyArray<string> = Object.keys(studioExpectedSchema);
@@ -942,6 +958,7 @@ const studioTableAddedIn: Readonly<Record<string, number>> = {
   thread_wakes: 13,
   chat_clean_starts: 14,
   held_runs: 15,
+  edited_files: 16,
 };
 
 /**

@@ -82,15 +82,22 @@ const markdownPublishKind: StudioPublishKind = {
   neverIncluded: neverIncludedFor("doc"),
 };
 
-/** What a Markdown file holds that its copy in a Space will not, a sentence each. */
-export const studioMarkdownNotes = (leftOut: {
-  readonly pictures: boolean;
-  readonly links: boolean;
-  readonly tables: boolean;
-}): ReadonlyArray<string> => [
+/** A Markdown file's name without its extension: the title of one that opens with none. */
+export const studioMarkdownNameOf = (displayName: string): string =>
+  displayName.replace(/\.(?:md|markdown)$/i, "");
+
+/** What a Markdown file holds that its copy in a Space, or the doc Edit makes, will not: a sentence each. */
+export const studioMarkdownNotes = (
+  leftOut: {
+    readonly pictures: boolean;
+    readonly links: boolean;
+    readonly tables: boolean;
+  },
+  made: "copy" | "doc",
+): ReadonlyArray<string> => [
   ...(leftOut.pictures
     ? [
-        "Pictures aren't copied. The copy shows each one's description, linked when it's on the web.",
+        `Pictures aren't copied. The ${made} shows each one's description, linked when it's on the web.`,
       ]
     : []),
   ...(leftOut.links

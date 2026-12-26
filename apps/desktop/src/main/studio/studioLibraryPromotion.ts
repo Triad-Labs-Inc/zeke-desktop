@@ -801,10 +801,7 @@ export const promoteFileVersionToLibrary = (
           relativePath: existingFile === undefined ? args.relativePath : existingFile.relativePath,
           storagePath: storageRelPath,
           originalPath: originalRelPath,
-          displayName:
-            existingFile === undefined
-              ? safeName
-              : (args.nextDisplayName ?? existingFile.displayName),
+          displayName: args.nextDisplayName ?? existingFile?.displayName ?? safeName,
           mimeType: existingFile === undefined ? args.mimeType : existingFile.mimeType,
           sizeBytes: staged.sizeBytes,
           ...(args.rejectDeleted === true ? { rejectDeleted: true } : {}),
