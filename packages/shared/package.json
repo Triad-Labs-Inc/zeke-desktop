@@ -76,6 +76,7 @@
     "./slackReadMarks": "./src/slackReadMarks.ts",
     "./slackSharedChannels": "./src/slackSharedChannels.ts",
     "./slackText": "./src/slackText.ts",
+    "./spaceLetter": "./src/spaceLetter.ts",
     "./storagePool": "./src/storagePool.ts",
     "./studioBoardOpRules": "./src/studioBoardOpRules.ts",
     "./studioBoardJobs": "./src/studioBoardJobs.ts",

@@ -27,14 +27,13 @@ import {
 import type { DocsController } from "../lib/useDocs.ts";
 import { cn } from "../lib/utils.ts";
 import { BringFiles, FilesNotAdded } from "./added-files.tsx";
-import { KindTile, SpaceIcon } from "./doc-kind-mark.tsx";
+import { KindTile } from "./doc-kind-mark.tsx";
 import {
   type HomeColumn,
   HomeFrame,
   HomeHeader,
   HomeLoadError,
   HomeRows,
-  HomeTile,
   HomeToolbar,
   NewMenu,
   NewMenuAction,
@@ -47,6 +46,7 @@ import { useHomeMenus } from "./home-menus.tsx";
 import { MoveHereDialog } from "./move-here-dialog.tsx";
 import { InitialAvatar } from "./person-avatar.tsx";
 import { SpaceMenu } from "./space-dialogs.tsx";
+import { SpaceTile } from "./space-tile.tsx";
 import { Button } from "./ui/button.tsx";
 
 /**
@@ -189,11 +189,7 @@ export function SpaceHome({
     >
       {notices}
       <HomeHeader
-        mark={
-          <HomeTile>
-            <SpaceIcon className="size-[26px]" strokeWidth={1.7} />
-          </HomeTile>
-        }
+        mark={<SpaceTile name={name} size="home" />}
         name={name}
         description={space?.description ?? null}
         access={

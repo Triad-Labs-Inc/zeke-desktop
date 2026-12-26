@@ -125,6 +125,11 @@ const launchEngine = (options: Parameters<typeof stubZeke>[0] = {}) => {
 };
 
 const spacesList = () => within(docsNav()).getByRole("list", { name: "Spaces" });
+const tilesIn = (element: HTMLElement) => [
+  ...element.querySelectorAll<HTMLElement>('[data-slot="space-tile"]'),
+];
+/** The square of a Space's row in the sidebar. */
+const tileOf = (name: RegExp) => tilesIn(within(spacesList()).getByRole("button", { name }))[0];
 const homeOf = (name: string) => screen.findByRole("main", { name });
 const rowsOf = (main: HTMLElement) =>
   [...within(main).getByRole("list", { name: "Documents" }).querySelectorAll("[data-row]")].map(
@@ -163,6 +168,37 @@ describe("The sidebar's one list of Spaces (board 14)", () => {
     expect(within(docs).getByText("Q4 business review")).toBeTruthy();
     expect(docs.querySelector('svg[data-kind="slides"]')).not.toBeNull();
   });
+
+  it("draws Spaces in general as shapes, each Space as its letter, and Personal as a face", async () => {
+    launchEngine();
+    const user = userEvent.setup();
+    await openDocsPlace(user);
+    const place = within(screen.getByRole("navigation", { name: "Places" })).getByRole("button", {
+      name: "Spaces",
+    });
+    expect(place.querySelector(".lucide-shapes")).not.toBeNull();
+    const list = spacesList();
+    expect(tilesIn(list).map((tile) => tile.textContent)).toEqual(["B", "Q"]);
+    // The row says the name: a letter read before it would only be noise.
+    expect(tilesIn(list).every((tile) => tile.ariaHidden === "true")).toBe(true);
+    const personal = within(list).getByRole("button", { name: "Personal" });
+    expect(tilesIn(personal)).toEqual([]);
+    expect(personal.querySelector('[data-shape="circle"]')?.textContent).toBe("A");
+
+    await user.click(within(list).getByRole("button", { name: /^Q1 planning/ }));
+    const main = await homeOf("Q1 planning");
+    expect(tilesIn(main).map((tile) => tile.textContent)).toEqual(["Q"]);
+    expect(within(main).getByRole("heading", { level: 1, name: "Q1 planning" })).toBeTruthy();
+  });
+
+  it("draws a Space whose name has no letter as shapes", async () => {
+    launchEngine({
+      spaces: adaSpaces([fakeSpaceSummary(q1, "—"), fakeSpaceSummary(board, "🚀 Go")]),
+    });
+    await openDocsPlace(userEvent.setup());
+    expect(tileOf(/^—/)?.querySelector(".lucide-shapes")).not.toBeNull();
+    expect(tileOf(/^🚀 Go/)?.textContent).toBe("🚀");
+  });
 });
 
 describe("The Spaces overview (A1)", () => {
@@ -188,8 +224,8 @@ describe("The Spaces overview (A1)", () => {
       ),
     ).toEqual([
       ["APersonal", "1 doc", "Only you", ""],
-      ["Q1 planningBusiness review, revenue model, offsite", "2 docs · 1 deck", "6", "Can edit"],
-      ["Board materials", "Empty", "4", "Can view"],
+      ["QQ1 planningBusiness review, revenue model, offsite", "2 docs · 1 deck", "6", "Can edit"],
+      ["BBoard materials", "Empty", "4", "Can view"],
     ]);
     await user.click(within(main).getByRole("button", { name: "Board materials" }));
     expect(await homeOf("Board materials")).toBeTruthy();

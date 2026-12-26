@@ -53,6 +53,7 @@ import {
   useSheetGridComments,
 } from "./sheet-page-comments.tsx";
 import { SheetVersionPreview } from "./sheet-version-preview.tsx";
+import { SpaceTile } from "./space-tile.tsx";
 import { StudioSheetsRoleBar } from "./studio/studio-sheets-role-bar.tsx";
 import type { SheetsToolbarSlot } from "./studio/studio-sheets-toolbar.tsx";
 import { StudioSheetsViewer } from "./studio/studio-sheets-viewer.tsx";
@@ -505,8 +506,12 @@ function SheetHeader({
           {docTitleOf(doc?.title ?? "")}
         </h1>
         {line === "" && waiting === null ? null : (
-          <p className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
-            {isPrivate ? <LockIcon aria-hidden="true" className="size-[11px] shrink-0" /> : null}
+          <p className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+            {isPrivate ? (
+              <LockIcon aria-hidden="true" className="size-[11px] shrink-0" />
+            ) : spaceName === null ? null : (
+              <SpaceTile name={spaceName} size="line" />
+            )}
             <span className="truncate">
               {line}
               {waiting === null ? null : (

@@ -23,30 +23,6 @@ const tiles: Record<DocKind, string> = {
   whiteboard: "bg-kind-whiteboard-tile",
 };
 
-/** The Space mark: two stacked layers. */
-export function SpaceIcon({
-  className,
-  strokeWidth = 1.9,
-}: {
-  className?: string;
-  strokeWidth?: number;
-}) {
-  return (
-    <svg
-      aria-hidden="true"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={strokeWidth}
-      strokeLinejoin="round"
-      className={cn("shrink-0", className)}
-    >
-      <path d="M12 3 3 8l9 5 9-5z" />
-      <path d="m3 13 9 5 9-5" />
-    </svg>
-  );
-}
-
 /** A kind's icon in its colour; `strokeWidth` as the board draws it at that size. */
 export function KindIcon({
   kind,

@@ -20,10 +20,10 @@ import { type SpaceMember, useSpaceMembers } from "../lib/useSpaceMembers.ts";
 import { cn } from "../lib/utils.ts";
 import { useArrangingState } from "./arranging-context.ts";
 import { type Confirmation, ConfirmDialog } from "./confirm-dialog.tsx";
-import { SpaceIcon } from "./doc-kind-mark.tsx";
 import { docDetailsVersion, useDocDetails } from "./doc-share-menu.tsx";
 import { Notice } from "./notice.tsx";
 import { InitialAvatar } from "./person-avatar.tsx";
+import { SpaceTile } from "./space-tile.tsx";
 import { Button } from "./ui/button.tsx";
 import {
   Dialog,
@@ -267,12 +267,9 @@ function MoveForm({
               )}
             >
               <RadioGroupItem value={space.id} />
-              <SpaceIcon
-                aria-hidden="true"
-                className={cn(
-                  "size-[15px] shrink-0",
-                  space.id === chosenId ? "text-foreground" : "text-muted-foreground",
-                )}
+              <SpaceTile
+                name={space.name}
+                className={space.id === chosenId ? "text-foreground" : undefined}
               />
               <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
                 {space.name}

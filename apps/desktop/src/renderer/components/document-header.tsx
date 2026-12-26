@@ -14,9 +14,10 @@ import {
 } from "../lib/useDocSession.ts";
 import { useNow } from "../lib/useNow.ts";
 import { docNoticeOf } from "./doc-banners.tsx";
-import { KindTile, SpaceIcon } from "./doc-kind-mark.tsx";
+import { KindTile } from "./doc-kind-mark.tsx";
 import { syncWordOf } from "./doc-save-word.tsx";
 import type { DocumentFrameState } from "./document-frame.tsx";
+import { SpaceTile } from "./space-tile.tsx";
 import { Button } from "./ui/button.tsx";
 
 /**
@@ -195,7 +196,7 @@ function DocumentStatusLine({
       {isPrivate ? (
         <LockIcon aria-hidden="true" strokeWidth={2.2} className="size-[11px] shrink-0" />
       ) : spaceName === null ? null : (
-        <SpaceIcon strokeWidth={2.2} className="size-[11px]" />
+        <SpaceTile name={spaceName} size="line" />
       )}
       <span className="truncate">
         {lead}
