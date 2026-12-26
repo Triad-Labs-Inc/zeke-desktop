@@ -17,7 +17,7 @@ import type { StudioAnswer, StudioImportSpreadsheetCopyResult } from "../../stud
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
 import { readFileBytesNoFollowAsync, resolveContainedLibraryFile } from "./studioContainedFile.ts";
-import type { StudioDocumentOpsService } from "./studioDocumentOps.ts";
+import { projectBeside, type StudioDocumentOpsService } from "./studioDocumentOps.ts";
 import type { StudioSheetsEngineError, StudioSheetsEngineService } from "./studioSheetsEngine.ts";
 
 /**
@@ -408,6 +408,30 @@ export const commitImportedSheetsCopy = (args: {
       ...(args.onStoreError !== undefined ? { onStoreError: args.onStoreError } : {}),
     });
 
+    // Read again: the file may have been moved, or deleted, while it was converted.
+    const found = yield* Effect.gen(function* () {
+      const file = yield* args.store.getLibraryFile(args.scope, args.sourceFile.fileId);
+      return file === undefined || file.deletedAt !== null
+        ? {
+            ok: false as const,
+            error: "not_found" as const,
+            message: "This file is no longer in Studio.",
+          }
+        : { ok: true as const, place: yield* projectBeside(args.store, args.scope, file) };
+    }).pipe(
+      Effect.catch((error) => {
+        args.onStoreError?.(error);
+        return Effect.succeed({
+          ok: false as const,
+          error: "storage_error" as const,
+          message: "Could not make an editable copy of this spreadsheet. Try again.",
+        });
+      }),
+    );
+    if (!found.ok) {
+      return found;
+    }
+
     const created = yield* args.docOps.createDocument(
       {
         scope: args.scope,
@@ -421,6 +445,7 @@ export const commitImportedSheetsCopy = (args: {
           workbook: args.converted.workbook,
         },
       },
+      found.place,
     );
     if (!created.ok) {
       return {

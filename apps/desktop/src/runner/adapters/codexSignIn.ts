@@ -3,6 +3,7 @@ import type { SignInBrowser } from "../HarnessAdapter.ts";
 import { isRecord, studioClientVersion } from "./adapterUtils.ts";
 import { parseCodexAccount } from "./codexAccount.ts";
 import {
+  isJsonRpcRequestTimeout,
   type JsonRpcNotification,
   type JsonRpcTransport,
   JsonRpcTransportError,
@@ -13,6 +14,7 @@ import {
   resolveSignInEnv,
   runSignIn,
   runSignOut,
+  signInTimedOut,
 } from "./providerSetupStep.ts";
 
 /**
@@ -64,7 +66,7 @@ export const signInToCodex = (
   signal: AbortSignal,
   browser: SignInBrowser,
 ): Promise<ProviderSetupResult> =>
-  runSignIn(deps, signal, names, async ({ binaryPath, remainingMillis: timeLeft }) => {
+  runSignIn(deps, signal, names, async ({ binaryPath, signal: stop, limitMillis }) => {
     let reason: string | null = null;
     // Codex can report the end before Studio has read which sign-in it started.
     const ends: Array<LoginEnd> = [];
@@ -76,9 +78,9 @@ export const signInToCodex = (
       binaryPath,
       args: ["app-server", "--stdio"],
       env,
-      timeoutMillis: timeLeft(),
+      timeoutMillis: limitMillis,
       tracker: deps.tracker,
-      signal,
+      signal: stop,
       onNotification: (notification) => {
         const end = parseLoginEnd(notification);
         if (end !== null) {
@@ -90,13 +92,14 @@ export const signInToCodex = (
         closed = true;
         wake?.();
       },
-      run: async (transport, remainingMillis) => {
+      run: async (transport) => {
         try {
-          await initialize(transport, remainingMillis);
+          // `stop` ends these too: a limit reckoned from the clock could come a moment before it.
+          await initialize(transport, () => limitMillis);
           const started = await transport.request(
             "account/login/start",
             { type: "chatgpt" },
-            Math.min(remainingMillis(), requestTimeoutMillis),
+            requestTimeoutMillis,
           );
           if (
             !isRecord(started) ||
@@ -122,7 +125,9 @@ export const signInToCodex = (
             });
           }
         } catch (error) {
-          reason = refusalReason(error);
+          reason = isJsonRpcRequestTimeout(error)
+            ? signInTimedOut(names.product)
+            : refusalReason(error);
           return null;
         }
       },
