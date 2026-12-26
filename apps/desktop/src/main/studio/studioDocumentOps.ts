@@ -225,11 +225,27 @@ export interface StudioDocChangeRequest {
 }
 
 export interface StudioNewDocumentFile {
-  /** An id that finds the file again. */
-  readonly fileId: string;
+  /** An id that finds the file again. Left out, it gets a new one. */
+  readonly fileId?: string;
   /** The project it goes in, or `null` for none. Left out, it is its thread's. */
   readonly projectId?: string | null;
 }
+
+/**
+ * Where a document made from the file `source` goes: beside it, as it may have
+ * been moved to another project than its thread's. The store puts nothing new
+ * in an archived project, so the document goes with its thread then.
+ */
+export const projectBeside = (
+  store: Pick<StudioStoreService, "getProject">,
+  scope: StudioScope,
+  { projectId }: Pick<StudioLibraryFile, "projectId">,
+): Effect.Effect<Pick<StudioNewDocumentFile, "projectId">, StudioStoreError> =>
+  projectId === null
+    ? Effect.succeed({ projectId })
+    : store
+        .getProject(scope, projectId)
+        .pipe(Effect.map((project) => (project?.archivedAt === null ? { projectId } : {})));
 
 export interface StudioDocumentOpsService {
   readonly registry: StudioDocumentHandlerRegistry;

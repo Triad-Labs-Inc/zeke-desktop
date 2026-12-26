@@ -17,7 +17,7 @@ import type { StudioAnswer, StudioImportSpreadsheetCopyResult } from "../../stud
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
 import { readFileBytesNoFollowAsync, resolveContainedLibraryFile } from "./studioContainedFile.ts";
-import type { StudioDocumentOpsService } from "./studioDocumentOps.ts";
+import { projectBeside, type StudioDocumentOpsService } from "./studioDocumentOps.ts";
 import type { StudioSheetsEngineError, StudioSheetsEngineService } from "./studioSheetsEngine.ts";
 
 /**
@@ -408,6 +408,20 @@ export const commitImportedSheetsCopy = (args: {
       ...(args.onStoreError !== undefined ? { onStoreError: args.onStoreError } : {}),
     });
 
+    const place = yield* projectBeside(args.store, args.scope, args.sourceFile).pipe(
+      Effect.catch((error) => {
+        args.onStoreError?.(error);
+        return Effect.succeed(null);
+      }),
+    );
+    if (place === null) {
+      return {
+        ok: false as const,
+        error: "storage_error" as const,
+        message: "Could not make an editable copy of this spreadsheet. Try again.",
+      };
+    }
+
     const created = yield* args.docOps.createDocument(
       {
         scope: args.scope,
@@ -421,6 +435,7 @@ export const commitImportedSheetsCopy = (args: {
           workbook: args.converted.workbook,
         },
       },
+      place,
     );
     if (!created.ok) {
       return {

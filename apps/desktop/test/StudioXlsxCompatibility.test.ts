@@ -7,6 +7,7 @@ import path from "node:path";
 import { deflateRawSync } from "node:zlib";
 import { afterEach } from "vitest";
 import { Studio } from "../src/main/studio/Studio.ts";
+import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
 import { StudioDirectories } from "../src/main/studio/StudioDirectories.ts";
 import { inspectXlsxFidelity } from "../src/office/inspectXlsxFidelity.ts";
 import { OfficeParseError, openSafeZip } from "../src/office/ooxmlZip.ts";
@@ -524,6 +525,42 @@ describe("Issue #390 · XLSX and CSV compatibility, immutability, and fidelity d
         return result;
       }),
     { timeout: 20_000 },
+  );
+
+  it.effect("puts the sheet in the file's project, wherever the file was moved to", () =>
+    Effect.gen(function* () {
+      const studio = yield* Studio;
+      const store = yield* StudioStore;
+      const projectOf = (name: string) =>
+        Effect.map(store.createProject(scopeA, { name }), ({ projectId }) => projectId);
+      const launch = yield* projectOf("Launch");
+      const rollout = yield* projectOf("Rollout");
+      const old = yield* projectOf("Old");
+      const { chatId } = yield* store.createChat(scopeA, { title: "Plan", projectId: launch });
+      const source = path.join(makeTempDir("zeke-csv-src-"), "Sales.csv");
+      writeFileSync(source, "Region,Amount\nNorth,420\n");
+      const added = yield* studio.importAttachments({
+        chatId,
+        filePaths: [source],
+        expectedScope: scopeA,
+      });
+      if (!added.ok) return assert.fail(added.message);
+      const fileId = added.data[0]!.fileId!;
+      const makeSheet = Effect.gen(function* () {
+        const made = yield* studio.importSpreadsheetCopy({ fileId, expectedScope: scopeA });
+        if (!made.ok) return assert.fail(made.message);
+        assert.strictEqual(made.data.file.sourceChatId, chatId);
+        return made.data.file.projectId;
+      });
+      for (const projectId of [launch, rollout, null]) {
+        yield* store.moveLibraryFileToProject(scopeA, fileId, projectId);
+        assert.strictEqual(yield* makeSheet, projectId);
+      }
+      // Its project was archived since: the sheet is still made, with its thread.
+      yield* store.moveLibraryFileToProject(scopeA, fileId, old);
+      yield* store.archiveProject(scopeA, old);
+      return assert.strictEqual(yield* makeSheet, launch);
+    }).pipe(Effect.provide(makeStudioHarness().layer)),
   );
 
   it.effect(
