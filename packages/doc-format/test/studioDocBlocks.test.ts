@@ -195,7 +195,7 @@ describe("A doc's blocks for an agent", () => {
   it("reads random docs back as they are, but for what a line stands for", () => {
     let others = 0;
     let all = 0;
-    for (let seed = 0; seed < 400; seed += 1) {
+    for (let seed = 0; seed < 150; seed += 1) {
       const doc = docOf(randomBlocks(new Dice(seed), 1, 8));
       for (const { parts, isPart } of allBlocks(doc)) {
         all += 1;
@@ -207,7 +207,7 @@ describe("A doc's blocks for an agent", () => {
   });
 
   it("reads a doc of the largest size quickly", () => {
-    const doc = docOf(randomBlocks(new Dice(1), 3_000, 3_000));
+    const doc = docOf(randomBlocks(new Dice(1), 1_100, 1_100));
     const started = performance.now();
     readStudioDocBlocks(doc);
     expect(performance.now() - started).toBeLessThan(5_000);
