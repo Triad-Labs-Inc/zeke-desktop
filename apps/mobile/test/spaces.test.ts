@@ -26,9 +26,13 @@ import { openCacheDb } from "../src/lib/cacheDb.ts";
 import { mobileDocLiveSocketUrl, withDocKindsOnDocRoutes } from "../src/lib/docKindsRoutes.ts";
 import { conversationDocsOf, recentDocsOf, spaceDocsOf } from "../src/lib/docsListModel.ts";
 import type { LiveNotice } from "../src/lib/liveNotices.ts";
+import { docActionsOf, moveTargetsOf, spaceForActions } from "../src/lib/spacesModel.ts";
 import type { LiveStatus } from "../src/lib/liveRoom.ts";
 import {
   type Doc,
+  type DocDetails,
+  docOfDetails,
+  type DocList,
   readDoc,
   readSpaceDeleted,
   readSpaceDetails,
@@ -47,6 +51,10 @@ import {
   type SpaceList,
   type SpaceSummary,
 } from "../src/lib/wire.ts";
+import {
+  createDocsListController,
+  type DocsListServices,
+} from "../src/state/docsListController.ts";
 import { createSpacesController, type SpacesServices } from "../src/state/spacesController.ts";
 import type { WorkspaceBinding, WorkspaceParticipant } from "../src/state/workspaceController.ts";
 import { docIdOf, docOf, editedAt, folderIdOf } from "./docsSamples.ts";
@@ -85,6 +93,14 @@ const detailsOf = (summary: SpaceSummary): SpaceDetails => ({
     { userId: ada.id, name: ada.name, image: null, role: "edit" },
     { userId: bram.id, name: bram.name, image: "https://work.zeke.so/a.png", role: "view" },
   ],
+});
+
+const detailsOfDoc = (doc: Doc): DocDetails => ({
+  ...doc,
+  _tag: "DocDetails",
+  ownerImage: null,
+  entries: [],
+  publicLink: null,
 });
 
 const namesOf = (spaces: ReadonlyArray<SpaceSummary> | undefined) =>
@@ -197,6 +213,15 @@ describe("Space wire contracts", () => {
     const { kind: _kind, spaceId: _spaceId, ...older } = docOf(2);
     expect(readDoc(older)).toEqual(docOf(2));
     expect(readDoc(deck)).toEqual(deck);
+  });
+});
+
+describe("a doc from its details", () => {
+  it("is the doc a list has, with its folder and its place in the order", () => {
+    const doc = docOf(1, { spaceId, isShared: true, spaceFolderId: folderIdOf(1), position: "a1" });
+    expect(docOfDetails(detailsOfDoc(doc))).toEqual(doc);
+    // An older server says neither, and nothing is made up.
+    expect(docOfDetails(detailsOfDoc(docOf(2)))).toEqual(docOf(2));
   });
 });
 
@@ -328,54 +353,6 @@ describe("the Spaces hub's lists", () => {
     expect(recentDocsOf([prose, older], "all", 1).map(({ id }) => id)).toEqual([older.id]);
   });
 
-  const knownList = { status: "ready", fromCache: false, problem: null } as const;
-  const spaceDocs = (
-    docsList: Parameters<typeof spaceDocsOf>[0]["docsList"],
-    home?: Parameters<typeof spaceDocsOf>[0]["home"],
-  ) => {
-    const { docs: found, known } = spaceDocsOf({ docsList, home }, spaceId);
-    return { ids: found.map(({ id }) => id), known };
-  };
-  const fresh = docOf(0, { kind: "sheets", spaceId, isShared: true, title: "Fresh" });
-
-  it("lists a Space's docs as a known docs list says, with those only its own list has", () => {
-    const listed = { ...knownList, docs };
-    expect(spaceDocs(listed, { docs: [fresh, otherSpaceDoc], read: true })).toEqual({
-      ids: [deck.id, sheet.id, fresh.id],
-      known: true,
-    });
-    // Moved elsewhere since the Space's own list was read.
-    const moved = { ...knownList, docs: [{ ...deck, spaceId: otherSpaceId }] };
-    expect(spaceDocs(moved, { docs: [deck], read: true })).toEqual({ ids: [], known: true });
-  });
-
-  it("lets a freshly read Space decide while the docs list is a copy or failed", () => {
-    for (const change of [{ fromCache: true }, { problem: "Offline." }]) {
-      const listed = { ...knownList, docs, ...change };
-      // The sheet left the Space since, and Fresh came.
-      expect(spaceDocs(listed, { docs: [deck, fresh], read: true })).toEqual({
-        ids: [deck.id, fresh.id],
-        known: true,
-      });
-      expect(spaceDocs(listed, { docs: [], read: true })).toEqual({ ids: [], known: true });
-    }
-  });
-
-  it("knows nothing from a copy and an earlier visit, but shows both", () => {
-    const copy = { ...knownList, docs, fromCache: true };
-    expect(spaceDocs(copy)).toEqual({ ids: [deck.id, sheet.id], known: false });
-    expect(spaceDocs(copy, { docs: [fresh], read: false })).toEqual({
-      ids: [deck.id, sheet.id, fresh.id],
-      known: false,
-    });
-    expect(spaceDocs({ ...knownList, status: "loading", docs: [] }).known).toBe(false);
-    // What an earlier visit read adds nothing to a list that is known.
-    expect(spaceDocs({ ...knownList, docs }, { docs: [fresh], read: false }).ids).toEqual([
-      deck.id,
-      sheet.id,
-    ]);
-  });
-
   it("never offers a deck or a Space's doc to share in a conversation", () => {
     const tab = conversationDocsOf(
       { kind: "channel", channelId: "c1", name: "launch" },
@@ -418,10 +395,16 @@ describe("cacheDb Spaces", () => {
 const setup = async (listed: ReadonlyArray<SpaceSummary>) => {
   let served = listed;
   const cache = await openCacheDb(nodeSqliteDriver());
-  const kept: Array<Doc> = [];
-  let docsRefreshed = 0;
-  let servedDoc: Doc | null = null;
-  let participant: WorkspaceParticipant | null = null;
+  /** Every doc the person has on the server; each list answers from it. */
+  let servedDocs: ReadonlyArray<Doc> = [
+    docOf(1, { kind: "slides", spaceId, isShared: true, spaceFolderId: null }),
+  ];
+  const serveDoc = (doc: Doc) => {
+    servedDocs = [doc, ...servedDocs.filter(({ id }) => id !== doc.id)];
+    return doc;
+  };
+  let docsRead = 0;
+  const participants = new Set<WorkspaceParticipant>();
   const homes = new Map<string, ApiResult<SpaceDetails>>();
   const created: Array<unknown> = [];
   const refusedFolder: ApiResult<never> = {
@@ -451,19 +434,19 @@ const setup = async (listed: ReadonlyArray<SpaceSummary>) => {
     listSpaceDocs: (_token, _workspaceId, id) => {
       const home = homes.get(id);
       return Promise.resolve(
-        home?.ok === false
-          ? home
-          : ok({ _tag: "SpaceDocList", docs: [docOf(1, { kind: "slides", spaceId: id })] }),
+        home?.ok === false ? home : ok({ _tag: "SpaceDocList", docs: spaceDocsOf(servedDocs, id) }),
       );
     },
     createSpaceDoc: (_token, _workspaceId, id, request) =>
       Promise.resolve(
         ok(
-          docOf(9, {
-            kind: request?.kind ?? "doc",
-            spaceId: id,
-            spaceFolderId: request?.folderId ?? null,
-          }),
+          serveDoc(
+            docOf(9, {
+              kind: request?.kind ?? "doc",
+              spaceId: id,
+              spaceFolderId: request?.folderId ?? null,
+            }),
+          ),
         ),
       ),
     setSpaceMember: unexpected,
@@ -473,22 +456,18 @@ const setup = async (listed: ReadonlyArray<SpaceSummary>) => {
       return Promise.resolve(ok({ _tag: "SpaceLeft", id }));
     },
     moveDocToSpace: unexpected,
-    getDocDetails: (_token, _workspaceId, docId) =>
-      Promise.resolve(
-        servedDoc?.id === docId
-          ? ok({
-              ...servedDoc,
-              _tag: "DocDetails",
-              ownerImage: null,
-              entries: [],
-              publicLink: null,
-            })
-          : { ok: false, error: { kind: "refused", tag: "DocNotFound", status: 404 } },
-      ),
+    getDocDetails: (_token, _workspaceId, docId) => {
+      const doc = servedDocs.find(({ id }) => id === docId);
+      return Promise.resolve(
+        doc === undefined
+          ? { ok: false, error: { kind: "refused", tag: "DocNotFound", status: 404 } }
+          : ok(detailsOfDoc(doc)),
+      );
+    },
     setDocSpaceFolder: (_token, _workspaceId, docId, folderId) =>
       Promise.resolve(
         folderId === null || folders.some(({ id }) => id === folderId)
-          ? ok(docOf(1, { id: docId, kind: "slides", spaceId, spaceFolderId: folderId }))
+          ? ok(serveDoc(docOf(1, { id: docId, kind: "slides", spaceId, spaceFolderId: folderId })))
           : refusedFolder,
       ),
     createSpaceFolder: (_token, _workspaceId, _spaceId, name) => {
@@ -507,41 +486,65 @@ const setup = async (listed: ReadonlyArray<SpaceSummary>) => {
       return Promise.resolve(ok({ _tag: "SpaceFolderDeleted", id: folderId }));
     },
   };
-  const spaces = createSpacesController({
-    api,
+  const docsApi: DocsListServices["api"] = {
+    listDocs: () => {
+      docsRead += 1;
+      // Nobody lists a doc of a Space they are not in.
+      const docs = servedDocs.filter(
+        (doc) =>
+          doc.spaceId === null ||
+          (served.some(({ id }) => id === doc.spaceId) && homes.get(doc.spaceId)?.ok !== false),
+      );
+      return Promise.resolve(ok({ _tag: "DocList", docs, folders: [] }));
+    },
+    createDoc: unexpected,
+    renameDoc: unexpected,
+    moveDoc: unexpected,
+    deleteDoc: (_token, _workspaceId, docId) => {
+      servedDocs = servedDocs.filter(({ id }) => id !== docId);
+      return Promise.resolve(ok({ _tag: "DocDeleted", id: docId }));
+    },
+    createDocFolder: unexpected,
+    renameDocFolder: unexpected,
+    deleteDocFolder: unexpected,
+  };
+  const shared = {
     cache: () => cache,
     workspace: {
-      attach: (next) => {
-        participant = next;
+      attach: (next: WorkspaceParticipant) => {
+        participants.add(next);
         return () => {
-          participant = null;
+          participants.delete(next);
         };
       },
     },
-    docsList: {
-      mark: () => 0,
-      keepDoc: (doc) => {
-        kept.push(doc);
-        return Promise.resolve();
-      },
-      refresh: () => {
-        docsRefreshed += 1;
-        return Promise.resolve();
-      },
-    },
     now: () => 1,
-    onSessionEnded: () => undefined,
+    onSessionEnded: noop,
+  };
+  const docsList = createDocsListController({
+    ...shared,
+    api: docsApi,
+    docs: { onDocsChanged: () => noop, closeAndForget: () => Promise.resolve() },
   });
+  docsList.start();
+  const spaces = createSpacesController({ ...shared, api, docsList });
   spaces.start();
-  const bind = (binding: WorkspaceBinding | null) => participant?.bind(binding);
-  const hear = (notice: LiveNotice) => participant?.heard(notice);
-  const connect = (status: LiveStatus) => participant?.liveStatus(status);
+  const bind = (binding: WorkspaceBinding | null) => {
+    for (const participant of participants) participant.bind(binding);
+  };
+  const hear = (notice: LiveNotice) => {
+    for (const participant of participants) participant.heard(notice);
+  };
+  const connect = (status: LiveStatus) => {
+    for (const participant of participants) participant.liveStatus(status);
+  };
   return {
     spaces,
+    docsList,
     /** The server's answers; a test may put its own in place of one. */
     api,
+    docsApi,
     cache,
-    kept,
     homes,
     bind,
     hear,
@@ -550,11 +553,11 @@ const setup = async (listed: ReadonlyArray<SpaceSummary>) => {
     serve: (next: ReadonlyArray<SpaceSummary>) => {
       served = next;
     },
-    docsRefreshed: () => docsRefreshed,
-    /** The doc the server has from now on. */
-    serveDoc: (next: Doc) => {
-      servedDoc = next;
-    },
+    docsRead: () => docsRead,
+    /** A doc as the server has it from now on. */
+    serveDoc,
+    /** The docs a Space's page shows, by id. */
+    docsIn: (id: string) => spaceDocsOf(docsList.getSnapshot().docs, id).map((doc) => doc.id),
   };
 };
 
@@ -615,11 +618,12 @@ describe("Spaces controller", () => {
     await run.spaces.openHome(spaceId);
     const home = run.spaces.getSnapshot().homes[spaceId];
     expect(home?.details?.members.map(({ name }) => name)).toEqual([ada.name, bram.name]);
-    expect(home?.docs?.map(({ kind }) => kind)).toEqual(["slides"]);
+    expect(run.docsIn(spaceId)).toEqual([docIdOf(1)]);
     run.homes.set(spaceId, gone);
     await run.spaces.openHome(spaceId);
     expect(run.spaces.getSnapshot().homes[spaceId]?.missing).toBe(true);
     expect(run.spaces.getSnapshot().spaces).toEqual([]);
+    expect(run.docsIn(spaceId)).toEqual([]);
   });
 
   it("makes a Space, refuses a blank name, and makes a deck in it that the docs list keeps", async () => {
@@ -635,10 +639,7 @@ describe("Spaces controller", () => {
     expect(run.spaces.getSnapshot().spaces.map(({ id }) => id)).toEqual([otherSpaceId]);
     const deck = await run.spaces.createSpaceDoc(otherSpaceId, "slides");
     expect(deck.ok && [deck.value.kind, deck.value.spaceId]).toEqual(["slides", otherSpaceId]);
-    expect(run.kept.map(({ id }) => id)).toEqual([docIdOf(9)]);
-    expect(run.spaces.getSnapshot().homes[otherSpaceId]?.docs?.map(({ id }) => id)).toEqual([
-      docIdOf(9),
-    ]);
+    expect(run.docsIn(otherSpaceId)).toEqual([docIdOf(9)]);
   });
 
   it("makes a Space with its first people in the one request, or with nobody", async () => {
@@ -711,14 +712,10 @@ describe("Spaces controller", () => {
     const made = await run.spaces.createSpaceDoc(spaceId, "doc", folderIdOf(1));
     expect(made.ok && made.value.spaceFolderId).toBe(folderIdOf(1));
     expect((await run.spaces.moveDocToFolder(spaceId, docIdOf(1), folderIdOf(1))).ok).toBe(true);
-    expect(run.kept.map(({ id, spaceFolderId }) => [id, spaceFolderId])).toEqual([
-      [docIdOf(9), folderIdOf(1)],
-      [docIdOf(1), folderIdOf(1)],
-    ]);
-    expect(run.spaces.getSnapshot().homes[spaceId]?.docs?.[0]).toMatchObject({
-      id: docIdOf(1),
-      spaceFolderId: folderIdOf(1),
-    });
+    const inFolder = spaceDocsOf(run.docsList.getSnapshot().docs, spaceId).filter(
+      (doc) => doc.spaceFolderId === folderIdOf(1),
+    );
+    expect(new Set(inFolder.map(({ id }) => id))).toEqual(new Set([docIdOf(9), docIdOf(1)]));
     expect(await run.spaces.moveDocToFolder(spaceId, docIdOf(1), folderIdOf(7))).toEqual({
       ok: false,
       problem: "That folder isn't there any more.",
@@ -749,7 +746,7 @@ describe("Spaces controller", () => {
     const run = await setup([summaryOf(spaceId, "Launch"), summaryOf(otherSpaceId, "Design")]);
     run.bind(acme);
     await settle();
-    const doc = docOf(1);
+    const doc = docOf(4);
     // The server answers no such doc.
     expect((await run.spaces.questionOfMove(doc, spaceId)).ok).toBe(false);
     run.serveDoc({ ...doc, spaceId: otherSpaceId });
@@ -766,7 +763,10 @@ describe("Spaces controller", () => {
   });
 
   it("names the doc's Space when it moves in it, and reads all again when it is not there", async () => {
-    const run = await setup([summaryOf(spaceId, "Launch", { position: null, folders: [] })]);
+    const run = await setup([
+      summaryOf(spaceId, "Launch", { position: null, folders: [] }),
+      summaryOf(otherSpaceId, "Design", { position: null, folders: [] }),
+    ]);
     run.bind(acme);
     await settle();
     await run.spaces.openHome(spaceId);
@@ -779,16 +779,16 @@ describe("Spaces controller", () => {
       });
     };
     // Its owner moved it elsewhere, unheard.
-    run.api.listSpaceDocs = () => Promise.resolve(ok({ _tag: "SpaceDocList", docs: [] }));
+    run.serveDoc(docOf(1, { spaceId: otherSpaceId, isShared: true }));
+    const before = run.docsRead();
     expect(await run.spaces.moveDocToFolder(spaceId, docIdOf(1), null)).toEqual({
       ok: false,
       problem: "The list changed in the meantime. Try again.",
     });
     expect(asked).toEqual([[docIdOf(1), null, spaceId]]);
     await settle();
-    expect(run.docsRefreshed()).toBe(1);
-    expect(run.kept).toEqual([]);
-    expect(run.spaces.getSnapshot().homes[spaceId]?.docs).toEqual([]);
+    expect(run.docsRead()).toBeGreaterThan(before);
+    expect([run.docsIn(spaceId), run.docsIn(otherSpaceId)]).toEqual([[], [docIdOf(1)]]);
   });
 
   describe("late answers", () => {
@@ -876,20 +876,137 @@ describe("Spaces controller", () => {
       expect(run.spaces.getSnapshot().homes[spaceId]?.missing).toBe(true);
     });
 
-    it("of a page never bring back a document deleted or moved out meanwhile", async () => {
+    it("of a page never bring back a document deleted meanwhile", async () => {
       const { run } = await openLaunch();
-      const docs = () => run.spaces.getSnapshot().homes[spaceId]?.docs?.map(({ id }) => id);
-      expect(docs()).toEqual([docIdOf(1)]);
+      expect(run.docsIn(spaceId)).toEqual([docIdOf(1)]);
       const page = deferred<ApiResult<SpaceDocList>>();
       const older = ok<SpaceDocList>({ _tag: "SpaceDocList", docs: [docOf(1, { spaceId })] });
       run.api.listSpaceDocs = () => page.promise;
       const reading = run.spaces.refreshHome(spaceId);
-      run.spaces.forgetDoc(docIdOf(1));
-      expect(docs()).toEqual([]);
-      run.api.listSpaceDocs = () => Promise.resolve(ok({ _tag: "SpaceDocList", docs: [] }));
+      await run.docsList.deleteDoc(docIdOf(1));
+      expect(run.docsIn(spaceId)).toEqual([]);
       page.resolve(older);
       await reading;
-      expect(docs()).toEqual([]);
+      expect(run.docsIn(spaceId)).toEqual([]);
+    });
+  });
+
+  describe("two answers about the same thing", () => {
+    it("show a doc that moved in at once, when only the Space's list has it yet", async () => {
+      const { run } = await openLaunch();
+      const own = docOf(2, { title: "From Personal" });
+      run.serveDoc(own);
+      await run.docsList.refresh();
+      expect(run.docsIn(spaceId)).toEqual([docIdOf(1)]);
+      // It moves into the Space on another device, and the docs list does not answer yet.
+      run.docsApi.listDocs = () => deferred<ApiResult<DocList>>().promise;
+      run.serveDoc({ ...own, spaceId, isShared: true });
+      await run.spaces.refreshHome(spaceId);
+      expect(new Set(run.docsIn(spaceId))).toEqual(new Set([docIdOf(1), docIdOf(2)]));
+      const { docs, problem } = run.docsList.getSnapshot();
+      expect(problem).toBeNull();
+      // It is in one place, not in Personal too.
+      expect(docs.filter(({ id }) => id === docIdOf(2))).toHaveLength(1);
+    });
+
+    it("let the docs list say it when its read started last, whichever answers first", async () => {
+      const { run } = await openLaunch();
+      const page = deferred<ApiResult<SpaceDocList>>();
+      const list = deferred<ApiResult<DocList>>();
+      run.api.listSpaceDocs = () => page.promise;
+      run.docsApi.listDocs = () => list.promise;
+      const reading = run.spaces.refreshHome(spaceId);
+      const listing = run.docsList.refresh();
+      const inSpace = docOf(1, { spaceId, isShared: true });
+      // The doc was renamed, and another came, between the two reads.
+      list.resolve(
+        ok({
+          _tag: "DocList",
+          docs: [{ ...inSpace, title: "Renamed" }, docOf(3, { spaceId, isShared: true })],
+          folders: [],
+        }),
+      );
+      await listing;
+      page.resolve(ok({ _tag: "SpaceDocList", docs: [{ ...inSpace, title: "Old" }] }));
+      await reading;
+      expect(
+        spaceDocsOf(run.docsList.getSnapshot().docs, spaceId).map(({ title }) => title),
+      ).toEqual(["Renamed", "Doc 3"]);
+    });
+
+    it("drop a doc its Space no longer has, and ask the docs list where it is", async () => {
+      const { run } = await openLaunch();
+      run.serveDoc(docOf(1));
+      const before = run.docsRead();
+      await run.spaces.refreshHome(spaceId);
+      expect(run.docsIn(spaceId)).toEqual([]);
+      await settle();
+      expect(run.docsRead()).toBe(before + 1);
+      expect(run.docsList.getSnapshot().docs.map((doc) => doc.spaceId)).toEqual([null]);
+    });
+
+    it("keep a deleted folder off the page when only the list has said it is gone", async () => {
+      const { run, folders } = await openLaunch();
+      const page = deferred<ApiResult<SpaceDetails>>();
+      const read = run.api.getSpace;
+      run.api.getSpace = () => page.promise;
+      // The page is read while the folder is there, the list after it went.
+      const reading = run.spaces.refreshHome(spaceId);
+      const before = await read("t", "w", spaceId);
+      run.serve([
+        summaryOf(spaceId, "Launch", {
+          position: null,
+          folders: [],
+          role: "view",
+          memberCount: 9,
+        }),
+      ]);
+      await run.spaces.refresh();
+      page.resolve(before);
+      await reading;
+      expect(folders()).toEqual([[], []]);
+      // So with every other thing both of them say.
+      const { spaces, homes } = run.spaces.getSnapshot();
+      for (const space of [spaces[0], homes[spaceId]?.details]) {
+        expect(space).toMatchObject({ role: "view", memberCount: 9 });
+      }
+    });
+
+    it("let the page say it when its read started last, in the list too", async () => {
+      const { run, folders } = await openLaunch();
+      run.serve([summaryOf(spaceId, "Renamed", { position: null, folders: [], role: "comment" })]);
+      await run.spaces.refreshHome(spaceId);
+      expect(folders()).toEqual([[], []]);
+      expect(run.spaces.getSnapshot().spaces[0]).toMatchObject({
+        name: "Renamed",
+        role: "comment",
+      });
+    });
+
+    it("offer a doc's folders in a Space only its page could be read of", async () => {
+      const run = await setup([
+        summaryOf(spaceId, "Launch", { position: null, folders: [folderOf(1, "Research")] }),
+      ]);
+      run.api.listSpaces = () =>
+        Promise.resolve({ ok: false, error: { kind: "offline", reason: "network" } });
+      run.bind(acme);
+      await settle();
+      expect(run.spaces.getSnapshot()).toMatchObject({ spaces: [] });
+      await run.spaces.openHome(spaceId);
+      const { spaces, homes, problem } = run.spaces.getSnapshot();
+      expect(problem).not.toBeNull();
+      const [doc] = spaceDocsOf(run.docsList.getSnapshot().docs, spaceId);
+      if (doc === undefined) {
+        throw new Error("The page has no doc.");
+      }
+      // What the menu and the Move to folder sheet read (`useDocActions.ts`).
+      const space = spaceForActions(doc, spaces, (id) => homes[id]?.details ?? null);
+      const actions = docActionsOf(doc, { id: ada.id, role: "member" }, space);
+      expect(actions.canMoveToFolder).toBe(true);
+      expect(moveTargetsOf(doc, space?.folders ?? []).map(({ name }) => name)).toEqual([
+        "Not in a folder",
+        "Research",
+      ]);
     });
   });
 
@@ -920,7 +1037,8 @@ describe("Spaces controller", () => {
     expect(home()?.read).toBe(true);
     const visit = run.spaces.openHome(spaceId);
     // The earlier visit's docs still show, and say nothing for sure.
-    expect(home()).toMatchObject({ read: false, docs: [{ id: docIdOf(1) }] });
+    expect(home()?.read).toBe(false);
+    expect(run.docsIn(spaceId)).toEqual([docIdOf(1)]);
     await visit;
     expect(home()?.read).toBe(true);
     run.homes.set(spaceId, { ok: false, error: { kind: "offline", reason: "network" } });
@@ -971,10 +1089,14 @@ describe("Spaces controller", () => {
     const run = await setup([summaryOf(spaceId, "Launch")]);
     run.bind(acme);
     await settle();
+    expect(run.docsIn(spaceId)).toEqual([docIdOf(1)]);
+    const before = run.docsRead();
     expect(await run.spaces.leaveSpace(spaceId)).toEqual({ ok: true, value: undefined });
+    // Not as in a Space the list has not loaded: they went with it.
+    expect(run.docsIn(spaceId)).toEqual([]);
     await settle();
     expect(run.spaces.getSnapshot().spaces).toEqual([]);
-    expect(run.docsRefreshed()).toBe(1);
+    expect(run.docsRead()).toBeGreaterThan(before);
   });
 
   it("forgets everything when signed out", async () => {

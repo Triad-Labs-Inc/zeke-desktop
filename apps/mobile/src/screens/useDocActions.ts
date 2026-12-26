@@ -134,12 +134,7 @@ export const useDocActions = () => {
       ...words,
       confirmLabel: `Delete ${docKindNounOf(doc.kind)}`,
       onConfirm: () => {
-        void actions.deleteDoc(doc.id).then((deleted) => {
-          setProblem(deleted.ok ? null : deleted.problem);
-          if (deleted.ok) {
-            spaceActions.forgetDoc(doc.id);
-          }
-        });
+        void report(actions.deleteDoc(doc.id));
       },
     });
   };

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { RefusalTag } from "@zeke/shared/refusalStatuses";
 import type { ApiResult } from "../src/lib/apiClient.ts";
 import { type CacheDb, openCacheDb } from "../src/lib/cacheDb.ts";
+import { nextNumber } from "../src/lib/newestAnswers.ts";
 import type { LiveStatus } from "../src/lib/liveRoom.ts";
 import type { Doc, DocDeleted, DocFolder, DocFolderDeleted, DocList } from "../src/lib/wire.ts";
 import {
@@ -475,7 +476,7 @@ describe("docs list controller", () => {
     harness.answers.moveDoc = () => moved.promise;
     const making = harness.controller.createFolder("Drafts");
     const moving = harness.controller.moveDoc(docIdOf(1), plans.id);
-    const sentAt = harness.controller.mark();
+    const sentAt = nextNumber();
     // Since then doc 1 went to the top again, and doc 2 and both folders went, on another device.
     harness.serve([docOf(1)], []);
     harness.docsChanged();

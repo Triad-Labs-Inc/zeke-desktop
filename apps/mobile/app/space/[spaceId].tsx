@@ -100,20 +100,18 @@ export default function SpaceScreen() {
   );
 
   const home = spaces.homes[spaceId];
-  const listed = spaces.spaces.find(({ id }) => id === spaceId);
   const details = home?.details ?? null;
-  const space = details ?? listed ?? null;
-  const missing = home?.missing === true && listed === undefined;
+  const space = spaces.spaces.find(({ id }) => id === spaceId) ?? null;
+  const missing = home?.missing === true;
   const canEdit = space?.role === "edit";
   const viewerId = workspace.accountId ?? "";
-  const { docs, known: docsKnown } = useMemo(
-    () => spaceDocsOf({ docsList, home }, spaceId),
-    [docsList, home, spaceId],
-  );
+  const docs = useMemo(() => spaceDocsOf(docsList.docs, spaceId), [docsList.docs, spaceId]);
+  /** Whether those are surely all of its documents. */
+  const docsKnown = home?.read === true || isListKnown(docsList);
   /** Whether the Space itself (who is in it, its folders) is as the server says, by its home or the list. */
   const spaceKnown = home?.read === true || isListKnown(spaces);
   const folders = space?.folders;
-  const items = useMemo(() => placeItems(docs, folders ?? []), [docs, folders]);
+  const items = useMemo(() => placeItems(docs, space?.folders ?? []), [docs, space]);
   const unsent = useMemo(() => new Set(docsList.unsentDocIds), [docsList.unsentDocIds]);
 
   const report = async (result: Promise<ActionResult<unknown>>) => {

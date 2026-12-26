@@ -3,6 +3,19 @@ import type { ApiClient, ApiFailure, ApiResult } from "../lib/apiClient.ts";
 import type { CacheDb } from "../lib/cacheDb.ts";
 import { docFailureSentence, failureSentence } from "../lib/failureCopy.ts";
 import type { LiveStatus } from "../lib/liveRoom.ts";
+import {
+  type DocAnswers,
+  type ListAnswers,
+  newestDocs,
+  newestItems,
+  nextNumber,
+  noAnswers,
+  noDocAnswers,
+  numberOf,
+  withItem,
+  withList,
+  withSpaceDocs,
+} from "../lib/newestAnswers.ts";
 import type { Doc, DocFolder } from "../lib/wire.ts";
 import { coalesced } from "./coalesced.ts";
 import type { DocServices } from "./docServices.ts";
@@ -26,11 +39,13 @@ import {
  *
  * Every bind grows `generation`, and every answer is checked against the
  * one it started in, so a list or a write of one workspace or account
- * never shows in another. A write the server confirmed shows at once; a
- * list read that started before that is dropped and read again, so an older
- * list never undoes it. A write's answer that a newer read or write has
- * overtaken is not shown either: what it holds may be gone, or elsewhere,
- * since, so the list is read again instead.
+ * never shows in another.
+ *
+ * What each opened Space's own list said (`keepSpaceDocs`) is held beside
+ * the workspace's, with every confirmed write: of each doc and folder the
+ * answer that started last shows (`newestAnswers.ts`). A write's answer
+ * that a newer one has overtaken is not shown: what it holds may be gone,
+ * or elsewhere, since, so the list is read again instead.
  */
 
 export interface DocsListSnapshot {
@@ -85,19 +100,14 @@ const notInWorkspace = "You're no longer in this workspace.";
 const titleTooLong = "A title can be at most 200 characters.";
 const folderNameProblem = "A folder name needs 1 to 100 characters.";
 
-const replaced = <A extends { readonly id: string }>(items: ReadonlyArray<A>, item: A) =>
-  items.map((each) => (each.id === item.id ? item : each));
-
 export const createDocsListController = (services: DocsListServices) => {
   const { api } = services;
   let snapshot: DocsListSnapshot = initialSnapshot;
   let binding: WorkspaceBinding | null = null;
   let generation = 0;
-  /** Numbers what is sent and what answers, in order. */
-  let clock = 0;
-  /** When the last confirmed write answered, and when the read the list shows was sent. */
-  let wroteAt = 0;
-  let listedAt = 0;
+  /** What the server said of the docs and folders; the snapshot shows the newest of it. */
+  let docAnswers = noDocAnswers;
+  let folderAnswers: ListAnswers<DocFolder> = noAnswers;
   /** Whether the server answered a list for this binding: the cache's copy then stays unread. */
   let serverAnswered = false;
   let connected = false;
@@ -114,6 +124,25 @@ export const createDocsListController = (services: DocsListServices) => {
       listener();
     }
   };
+
+  /** Takes what an answer said, and shows the newest of all of them. */
+  const keep = (
+    answers: { readonly docs?: DocAnswers; readonly folders?: ListAnswers<DocFolder> },
+    change: Partial<DocsListSnapshot> = {},
+  ) => {
+    docAnswers = answers.docs ?? docAnswers;
+    folderAnswers = answers.folders ?? folderAnswers;
+    update({
+      ...change,
+      docs: newestDocs(docAnswers).docs,
+      folders: newestItems(folderAnswers),
+    });
+  };
+
+  const withDoc = (at: number, docId: string, doc: Doc | null): DocAnswers => ({
+    ...docAnswers,
+    ...withItem(docAnswers, docId, { at, value: doc }),
+  });
 
   /** The binding, while it is still the one a call started with. */
   const current = (started: number) => (started === generation ? binding : null);
@@ -159,15 +188,19 @@ export const createDocsListController = (services: DocsListServices) => {
     if (cache === null) {
       return;
     }
-    // A write confirmed while the copy was read is newer than the copy.
-    const sentAt = ++clock;
     const saved = await cache
       .loadDocList(bound.accountId, bound.workspaceId)
       .catch(() => undefined);
-    if (saved === undefined || current(started) === null || serverAnswered || wroteAt > sentAt) {
+    if (saved === undefined || current(started) === null || serverAnswered) {
       return;
     }
-    update({ status: "ready", fromCache: true, docs: saved.docs, folders: saved.folders });
+    keep(
+      {
+        docs: { ...docAnswers, ...withList(docAnswers, { at: 0, value: saved.docs }) },
+        folders: withList(folderAnswers, { at: 0, value: saved.folders }),
+      },
+      { status: "ready", fromCache: true },
+    );
   };
 
   const load = async () => {
@@ -176,7 +209,7 @@ export const createDocsListController = (services: DocsListServices) => {
     if (bound === null) {
       return;
     }
-    const sentAt = ++clock;
+    const at = nextNumber();
     const result = await api.listDocs(bound.token, bound.workspaceId);
     if (current(started) === null) {
       return;
@@ -186,20 +219,14 @@ export const createDocsListController = (services: DocsListServices) => {
       update({ status: "ready", problem: failureSentence(result.error) });
       return;
     }
-    if (wroteAt > sentAt) {
-      // A write landed while this list was read: read once more, after it.
-      void refresh();
-      return;
-    }
     serverAnswered = true;
-    listedAt = sentAt;
-    update({
-      status: "ready",
-      fromCache: false,
-      docs: result.value.docs,
-      folders: result.value.folders,
-      problem: null,
-    });
+    keep(
+      {
+        docs: { ...docAnswers, ...withList(docAnswers, { at, value: result.value.docs }) },
+        folders: withList(folderAnswers, { at, value: result.value.folders }),
+      },
+      { status: "ready", fromCache: false, problem: null },
+    );
     await saveCopy(started, bound);
     await readUnsent(started, bound);
   };
@@ -222,6 +249,8 @@ export const createDocsListController = (services: DocsListServices) => {
     if (!sameWorkspace) {
       placeVersion += 1;
       serverAnswered = false;
+      docAnswers = noDocAnswers;
+      folderAnswers = noAnswers;
       creatingCount = 0;
       update(next === null ? initialSnapshot : { ...initialSnapshot, status: "loading" });
     }
@@ -241,27 +270,25 @@ export const createDocsListController = (services: DocsListServices) => {
     }
   };
 
-  /** Whether the list may be newer than the answer to something sent at `sentAt`. */
-  const isOvertaken = (sentAt: number) => listedAt > sentAt || wroteAt > sentAt;
-
   /**
    * Runs one write against the bound workspace: a confirmed one changes
-   * the list at once (`apply`), is saved as the phone's copy, and the
-   * list is read again. One overtaken while it was out waits for that read
-   * instead; with `always`, it is shown whatever came since (a new doc,
-   * which opens at once, and what takes something away for good).
+   * the list at once (`apply`, with the number of its answer), is saved as
+   * the phone's copy, and the list is read again. One whose doc or folder a
+   * newer answer has decided on while it was out (`decidedAt`) waits for
+   * that read instead; without `decidedAt` it always shows (a new doc, which
+   * opens at once, and what takes something away for good).
    */
   const write = async <A>(
     send: (bound: WorkspaceBinding) => Promise<ApiResult<A>>,
-    apply: (value: A) => Partial<DocsListSnapshot>,
-    always = false,
+    apply: (value: A, at: number) => Parameters<typeof keep>[0],
+    decidedAt: (value: A) => number = () => -1,
   ): Promise<ActionResult<A>> => {
     const startedPlace = placeVersion;
     const bound = binding;
     if (bound === null) {
       return { ok: false, problem: notInWorkspace };
     }
-    const sentAt = ++clock;
+    const sentAt = nextNumber();
     const result = await send(bound);
     // A new token alone (`generation` grew, `placeVersion` did not) is the same
     // workspace: the write still shows, saved under the binding of now.
@@ -275,17 +302,22 @@ export const createDocsListController = (services: DocsListServices) => {
       void refresh();
       return { ok: false, problem: docFailureSentence(result.error) };
     }
-    const overtaken = !always && isOvertaken(sentAt);
-    wroteAt = ++clock;
-    if (overtaken) {
+    if (decidedAt(result.value) > sentAt) {
       await refresh();
       return { ok: true, value: result.value };
     }
-    update(apply(result.value));
+    keep(apply(result.value, nextNumber()));
     void saveCopy(generation, now);
     void refresh();
     return { ok: true, value: result.value };
   };
+
+  const numberOfDoc = ({ id }: Doc) => newestDocs(docAnswers).numberOfDoc(id);
+  const numberOfFolder = ({ id }: DocFolder) => numberOf(folderAnswers, id);
+  const showDoc = (doc: Doc, at: number) => ({ docs: withDoc(at, doc.id, doc) });
+  const showFolder = (folder: DocFolder, at: number) => ({
+    folders: withItem(folderAnswers, folder.id, { at, value: folder }),
+  });
 
   return {
     getSnapshot: () => snapshot,
@@ -323,28 +355,40 @@ export const createDocsListController = (services: DocsListServices) => {
     /** Reads the list again: pull to refresh. */
     refresh: () => refresh(),
 
-    /** The moment something is sent elsewhere whose answer `keepDoc` gets. */
-    mark: () => ++clock,
-
     /**
-     * A doc the server answered elsewhere (made in a Space, moved in one):
-     * it shows at once, and is saved as the phone's copy. With `sentAt`, an
-     * answer overtaken since is not shown: the list is read again instead.
+     * A doc a change elsewhere answered (made in a Space, moved in one): it
+     * shows at once, and is saved as the phone's copy. With `sentAt`, one a
+     * newer answer has decided on since is not shown: the list is read again.
      */
     keepDoc: async (doc: Doc, sentAt?: number): Promise<void> => {
       const bound = binding;
       if (bound === null) {
         return;
       }
-      const overtaken = sentAt !== undefined && isOvertaken(sentAt);
-      wroteAt = ++clock;
-      if (overtaken) {
+      if (sentAt !== undefined && numberOfDoc(doc) > sentAt) {
         await refresh();
         return;
       }
-      update({ docs: [doc, ...snapshot.docs.filter(({ id }) => id !== doc.id)] });
+      keep(showDoc(doc, nextNumber()));
       void saveCopy(generation, bound);
       void refresh();
+    },
+
+    /**
+     * What a Space's own list (`listSpaceDocs`) said, whose read had the
+     * number `at`; empty for a Space that is gone for the person.
+     */
+    keepSpaceDocs: (spaceId: string, docs: ReadonlyArray<Doc>, at: number) => {
+      if (binding === null) {
+        return;
+      }
+      const before = snapshot.docs;
+      keep({ docs: withSpaceDocs(docAnswers, spaceId, { at, value: docs }) });
+      const shown = new Set(snapshot.docs.map(({ id }) => id));
+      if (before.some(({ id }) => !shown.has(id))) {
+        // It is not in that Space any more: the docs list says where it is.
+        void refresh();
+      }
     },
 
     /** Reads again which docs have unsent edits (a doc screen closed). */
@@ -372,11 +416,7 @@ export const createDocsListController = (services: DocsListServices) => {
       creatingCount += 1;
       update({ creating: true });
       try {
-        return await write(
-          (bound) => api.createDoc(bound.token, bound.workspaceId, body),
-          (doc) => ({ docs: [doc, ...snapshot.docs.filter(({ id }) => id !== doc.id)] }),
-          true,
-        );
+        return await write((bound) => api.createDoc(bound.token, bound.workspaceId, body), showDoc);
       } finally {
         if (place === placeVersion) {
           creatingCount -= 1;
@@ -393,7 +433,8 @@ export const createDocsListController = (services: DocsListServices) => {
       }
       return write(
         (bound) => api.renameDoc(bound.token, bound.workspaceId, docId, normalized),
-        (doc) => ({ docs: replaced(snapshot.docs, doc) }),
+        showDoc,
+        numberOfDoc,
       );
     },
 
@@ -401,7 +442,8 @@ export const createDocsListController = (services: DocsListServices) => {
     moveDoc: (docId: string, folderId: string | null): Promise<ActionResult<Doc>> =>
       write(
         (bound) => api.moveDoc(bound.token, bound.workspaceId, docId, folderId),
-        (doc) => ({ docs: replaced(snapshot.docs, doc) }),
+        showDoc,
+        numberOfDoc,
       ),
 
     /**
@@ -412,15 +454,12 @@ export const createDocsListController = (services: DocsListServices) => {
       const place = placeVersion;
       const result = await write(
         (bound) => api.deleteDoc(bound.token, bound.workspaceId, docId),
-        () => ({
-          docs: snapshot.docs.filter(({ id }) => id !== docId),
-          unsentDocIds: snapshot.unsentDocIds.filter((id) => id !== docId),
-        }),
-        true,
+        (_deleted, at) => ({ docs: withDoc(at, docId, null) }),
       );
       if (!result.ok) {
         return result;
       }
+      update({ unsentDocIds: snapshot.unsentDocIds.filter((id) => id !== docId) });
       await services.docs.closeAndForget(docId);
       const bound = binding;
       if (bound !== null && place === placeVersion) {
@@ -437,9 +476,8 @@ export const createDocsListController = (services: DocsListServices) => {
       }
       return write(
         (bound) => api.createDocFolder(bound.token, bound.workspaceId, normalized),
-        (folder) => ({
-          folders: [...snapshot.folders.filter(({ id }) => id !== folder.id), folder],
-        }),
+        showFolder,
+        numberOfFolder,
       );
     },
 
@@ -450,7 +488,8 @@ export const createDocsListController = (services: DocsListServices) => {
       }
       return write(
         (bound) => api.renameDocFolder(bound.token, bound.workspaceId, folderId, normalized),
-        (folder) => ({ folders: replaced(snapshot.folders, folder) }),
+        showFolder,
+        numberOfFolder,
       );
     },
 
@@ -458,13 +497,18 @@ export const createDocsListController = (services: DocsListServices) => {
     deleteFolder: async (folderId: string): Promise<ActionResult> => {
       const result = await write(
         (bound) => api.deleteDocFolder(bound.token, bound.workspaceId, folderId),
-        () => ({
-          folders: snapshot.folders.filter(({ id }) => id !== folderId),
-          docs: snapshot.docs.map((doc) =>
-            doc.folderId === folderId ? { ...doc, folderId: null } : doc,
-          ),
+        (_deleted, at) => ({
+          docs: snapshot.docs
+            .filter((doc) => doc.folderId === folderId)
+            .reduce<DocAnswers>(
+              (answers, doc) => ({
+                ...answers,
+                ...withItem(answers, doc.id, { at, value: { ...doc, folderId: null } }),
+              }),
+              docAnswers,
+            ),
+          folders: withItem(folderAnswers, folderId, { at, value: null }),
         }),
-        true,
       );
       return result.ok ? { ok: true, value: undefined } : result;
     },

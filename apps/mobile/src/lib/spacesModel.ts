@@ -448,7 +448,7 @@ export const spaceAccessLine = (
 /**
  * What adding `name` to a Space asks: once, for the first other person in
  * one that holds documents. `documentCount` is `null` while nobody can say
- * how many (`spaceDocsOf`), which is never none.
+ * how many, which is never none.
  */
 export function firstPersonQuestion(
   name: string,

@@ -4222,6 +4222,14 @@ export const readDocDetails = (body: unknown): DocDetails | undefined => {
     : { _tag: "DocDetails", ...fields, ownerImage, entries, publicLink };
 };
 
+/** The doc as a docs list has it, from its details. */
+export const docOfDetails = ({
+  ownerImage: _ownerImage,
+  entries: _entries,
+  publicLink: _publicLink,
+  ...doc
+}: DocDetails): Doc => ({ ...doc, _tag: "Doc" });
+
 export const readDocFolder = (body: unknown): DocFolder | undefined => {
   if (!isRecord(body) || body["_tag"] !== "DocFolder") {
     return undefined;
