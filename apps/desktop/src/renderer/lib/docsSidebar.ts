@@ -1,7 +1,6 @@
 import type { DocRole, SpacesViewEncoded, WorkspaceRole } from "@zeke/shared";
-import { byNameThenId } from "@zeke/shared/docRules";
 import { canDeleteOthersSharedDoc } from "@zeke/shared/workspacePermissions";
-import type { DocEncoded, DocFolderEncoded } from "../../docsIpc.ts";
+import type { DocEncoded } from "../../docsIpc.ts";
 import { roleWords } from "./docShare.ts";
 import { firstNameOf } from "./roster.ts";
 import { canDeleteSpaceDoc, docPlaceActionsOf, type SpaceOfDoc } from "./spaceAccess.ts";
@@ -9,7 +8,8 @@ import { canDeleteSpaceDoc, docPlaceActionsOf, type SpaceOfDoc } from "./spaceAc
 /**
  * What the Spaces sidebar and its pages list, from the workspace's docs as
  * the main process keeps them (most recently changed first), plain and
- * pure. Every doc has exactly one home:
+ * pure (`arrangedPlaces.ts` puts them in their places and order). Every doc has
+ * exactly one home:
  *
  * - Personal: the person's own docs outside any Space, shared one by one
  *   or not, some in their folders. It shows as the first Space but is not
@@ -22,42 +22,11 @@ import { canDeleteSpaceDoc, docPlaceActionsOf, type SpaceOfDoc } from "./spaceAc
  *   until it does, so it stays reachable.
  */
 
-/** How many rows a list shows before its quiet "N more" row. */
+/** How many docs a list shows before its quiet "N more" row. */
 export const docsShownBeforeMore = 5;
 
 /** How many documents an open Space shows before its quiet "N more" (board A2). */
 export const spaceDocsShownBeforeMore = 3;
-
-export interface DocsFolderGroup {
-  readonly folder: DocFolderEncoded;
-  readonly docs: ReadonlyArray<DocEncoded>;
-}
-
-/** A Space as the sidebar lists it: what the Spaces list says of it. */
-export interface DocsSpace {
-  readonly id: string;
-  readonly name: string;
-  readonly role: DocRole;
-  readonly memberCount: number;
-}
-
-export interface DocsSpaceGroup {
-  readonly space: DocsSpace;
-  readonly docs: ReadonlyArray<DocEncoded>;
-}
-
-export interface DocsTree {
-  readonly personal: {
-    /** Personal docs in no folder (or whose folder is gone). */
-    readonly docs: ReadonlyArray<DocEncoded>;
-    /** The person's folders, by name, each with its docs. */
-    readonly folders: ReadonlyArray<DocsFolderGroup>;
-  };
-  /** The person's Spaces, by name, each with its documents. */
-  readonly spaces: ReadonlyArray<DocsSpaceGroup>;
-  /** Docs in a Space the Spaces list does not have. */
-  readonly unplaced: ReadonlyArray<DocEncoded>;
-}
 
 /** The Space a doc is in, or `null` (a list cached before Spaces has none). */
 export const spaceIdOf = (doc: Pick<DocEncoded, "spaceId">) => doc.spaceId ?? null;
@@ -83,44 +52,15 @@ export type SpaceMark =
   | { readonly kind: "only-you" }
   | { readonly kind: "people"; readonly count: number };
 
-export const spaceMarkOf = (space: Pick<DocsSpace, "role" | "memberCount">): SpaceMark =>
+export const spaceMarkOf = (space: {
+  readonly role: DocRole;
+  readonly memberCount: number;
+}): SpaceMark =>
   space.role !== "edit"
     ? { kind: "role", words: roleWords[space.role] }
     : space.memberCount <= 1
       ? { kind: "only-you" }
       : { kind: "people", count: space.memberCount };
-
-export function docsTree(
-  docs: ReadonlyArray<DocEncoded>,
-  folders: ReadonlyArray<DocFolderEncoded>,
-  spaces: ReadonlyArray<DocsSpace>,
-): DocsTree {
-  const spaceDocs = new Map<string, Array<DocEncoded>>(spaces.map((space) => [space.id, []]));
-  const folderDocs = new Map<string, Array<DocEncoded>>(folders.map((folder) => [folder.id, []]));
-  const personalDocs: Array<DocEncoded> = [];
-  const unplaced: Array<DocEncoded> = [];
-  for (const doc of docs) {
-    const spaceId = spaceIdOf(doc);
-    if (spaceId !== null) {
-      (spaceDocs.get(spaceId) ?? unplaced).push(doc);
-    } else if (isPersonalDoc(doc)) {
-      const inFolder = doc.folderId === null ? undefined : folderDocs.get(doc.folderId);
-      (inFolder ?? personalDocs).push(doc);
-    }
-  }
-  return {
-    personal: {
-      docs: personalDocs,
-      folders: folders
-        .toSorted(byNameThenId)
-        .map((folder) => ({ folder, docs: folderDocs.get(folder.id) ?? [] })),
-    },
-    spaces: spaces
-      .toSorted(byNameThenId)
-      .map((space) => ({ space, docs: spaceDocs.get(space.id) ?? [] })),
-    unplaced,
-  };
-}
 
 /** Personal's access line: "Only you", or "Only you, except 2 docs you shared". */
 export function personalAccessLine(personalDocs: ReadonlyArray<DocEncoded>): string {
@@ -216,18 +156,6 @@ export function unsentMissingDocIds(
   return [...new Set(unsentDocIds)].filter((docId) => !listed.has(docId));
 }
 
-/** A list's rows: all of them once expanded, else the first few and how many more. */
-export function shownRows<A>(
-  rows: ReadonlyArray<A>,
-  expanded: boolean,
-  shownBeforeMore: number = docsShownBeforeMore,
-): { readonly shown: ReadonlyArray<A>; readonly more: number } {
-  if (expanded || rows.length <= shownBeforeMore) {
-    return { shown: rows, more: 0 };
-  }
-  return { shown: rows.slice(0, shownBeforeMore), more: rows.length - shownBeforeMore };
-}
-
 /** A doc's title as people read it: "Untitled" for an empty one. */
 export const docTitleOf = (title: string) => (title.trim() === "" ? "Untitled" : title);
 
@@ -238,8 +166,7 @@ export interface DocSpaceContext extends SpaceOfDoc {
 
 /**
  * What the person may do with a doc from its menus (the server decides):
- * rename it with `edit`; move a Personal doc between their folders, which
- * leaves its sharing as it is; delete their own, or (an owner or admin) a
+ * rename it with `edit`; delete their own, or (an owner or admin) a
  * Shared one of someone else's. A doc in a Space follows the Space's rule instead
  * (`canDeleteSpaceDoc`), never the workspace role: `space` is what the
  * Spaces list knows of it, or `null` while it knows nothing (only the
@@ -253,7 +180,6 @@ export function docActionsOf(
   const inSpace = spaceIdOf(doc) !== null;
   return {
     canRename: doc.role === "edit",
-    canMove: isPersonalDoc(doc),
     canDelete: inSpace
       ? space === null
         ? doc.isOwner

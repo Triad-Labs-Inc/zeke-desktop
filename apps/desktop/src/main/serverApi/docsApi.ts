@@ -1,4 +1,5 @@
 import {
+  ArrangeRequest,
   CreateDocCommentReplyRequest,
   CreateDocCommentRequest,
   CreateDocFolderRequest,
@@ -17,6 +18,7 @@ import {
   DocFolderDeleted,
   docFolderPath,
   docFolderPlacePath,
+  docFolderPositionPath,
   DocList,
   DocLiveChecked,
   docLiveCheckPath,
@@ -26,6 +28,7 @@ import {
   docSharePath,
   docUnsharePath,
   MoveDocRequest,
+  type PlacedItem,
   RenameDocFolderRequest,
   RenameDocRequest,
   ResolveDocCommentRequest,
@@ -47,6 +50,7 @@ import {
 import { Effect, Schema } from "effect";
 import {
   docNotAllowed,
+  docPlaceChanged,
   noSuchDoc,
   noSuchDocComment,
   noSuchDocFolder,
@@ -75,6 +79,7 @@ const decodeDocLiveChecked = Schema.decodeUnknownEffect(DocLiveChecked);
 const encodeCreateDoc = Schema.encodeEffect(CreateDocRequest);
 const encodeRenameDoc = Schema.encodeEffect(RenameDocRequest);
 const encodeMoveDoc = Schema.encodeEffect(MoveDocRequest);
+const encodeArrange = Schema.encodeEffect(ArrangeRequest);
 const encodeShareDoc = Schema.encodeEffect(ShareDocRequest);
 const encodeUnshareDoc = Schema.encodeEffect(UnshareDocRequest);
 const encodeSetPublicLink = Schema.encodeEffect(SetDocPublicLinkRequest);
@@ -175,6 +180,13 @@ export interface DocsApi {
     workspaceId: string,
     folderId: string,
     name: string,
+  ): Effect.Effect<DocFolder, DocsCallFailure>;
+  /** Puts the folder right after another of the person's own docs and folders, or on top. */
+  arrangeDocFolder(
+    token: string,
+    workspaceId: string,
+    folderId: string,
+    after: PlacedItem | null,
   ): Effect.Effect<DocFolder, DocsCallFailure>;
   /** Deletes the folder; its docs move to the top level. */
   deleteDocFolder(
@@ -389,6 +401,17 @@ export const makeDocsApi = ({ sendReadingRefusals }: ServerApiTransport): DocsAp
         docFolderPath(workspaceId, folderId),
         jsonRequest("PATCH", body, bearer(token)),
         folderRefusals,
+        decodeDocFolder,
+      );
+    }),
+
+  arrangeDocFolder: (token, workspaceId, folderId, after) =>
+    Effect.gen(function* () {
+      const body = yield* encodeBody(encodeArrange({ after }));
+      return yield* sendReadingRefusals(
+        docFolderPositionPath(workspaceId, folderId),
+        jsonRequest("PUT", body, bearer(token)),
+        [...folderRefusals, docPlaceChanged],
         decodeDocFolder,
       );
     }),

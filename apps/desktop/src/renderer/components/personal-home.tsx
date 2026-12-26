@@ -1,6 +1,7 @@
 import { GlobeIcon, HashIcon, LockIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import type { DocEncoded } from "../../docsIpc.ts";
+import { docsTree, type DocPlace, isArranged } from "../lib/arrangedPlaces.ts";
 import type { DocShareSources } from "../lib/docShare.ts";
 import {
   isPersonalDoc,
@@ -14,13 +15,12 @@ import {
   docKindOf,
   docsListViewOf,
   docsOfPersonalTab,
-  homeRows,
+  homeItems,
   type PersonalTab,
   personalTabs,
 } from "../lib/spaces.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
-import { DocDialogs } from "./doc-dialogs.tsx";
 import { DocsNoticeWhileFolded } from "./docs-sidebar-toggle.tsx";
 import { SharedWithButton } from "./doc-share-menu.tsx";
 import {
@@ -35,11 +35,12 @@ import {
   PersonCell,
   useHomeFilters,
 } from "./documents-home.tsx";
+import { useHomeMenus } from "./home-menus.tsx";
 import { InitialAvatar } from "./person-avatar.tsx";
 
 /**
  * Personal's home (boards 14 and 18): the person's own docs outside any
- * Space, in a flat list as in a Space's home. Its third column says whom
+ * Space and their folders, in a list as in a Space's home. Its third column says whom
  * each doc is shared with, by itself, and opens that doc's Share menu;
  * "Shared by you" keeps only those. Decks, sheets and whiteboards are
  * shared only through a Space, so theirs is no button.
@@ -63,13 +64,22 @@ export function PersonalHome({
   notices: ReactNode;
 }) {
   const personalDocs = (docs.workspace?.docs ?? []).filter(isPersonalDoc);
-  const tabs = personalTabs(personalDocs);
-  const filters = useHomeFilters<PersonalTab>("all", tabs);
   const { failed, known } = docsListViewOf(docs.workspace);
+  const { personal } = docsTree(docs.lists);
+  // An older server keeps no order: its folders then show in the sidebar only.
+  const arranged = isArranged(personal) && personal.length > 0;
+  const tabs = personalTabs(personalDocs);
+  const filters = useHomeFilters<PersonalTab>("all", tabs, arranged);
   // The doc whose Share menu is open stays in Shared by you until it closes.
   const [sharing, setSharing] = useState<string | null>(null);
-  const inTab = docsOfPersonalTab(personalDocs, filters.tab);
-  const shown = personalDocs.filter((doc) => inTab.includes(doc) || doc.id === sharing);
+  const rows = homeItems(
+    personal,
+    (each) => {
+      const inTab = docsOfPersonalTab(each, filters.tab);
+      return each.filter((doc) => inTab.includes(doc) || doc.id === sharing);
+    },
+    filters,
+  );
   const column = sharedWithColumn(entry, shareSources, {
     onOpenChange: (doc, open) =>
       setSharing((previous) => (open ? doc.id : previous === doc.id ? null : previous)),
@@ -77,12 +87,16 @@ export function PersonalHome({
     focusAfter: (doc) =>
       filters.tab === "shared" && !isSharedByYou(doc) ? filters.selectedTab.current : null,
   });
-  const [namingFolder, setNamingFolder] = useState(false);
+  const { menus, dialogs, newFolder } = useHomeMenus({
+    docs,
+    workspaceRole: entry.workspace.role,
+    arrangeable: rows.whole,
+  });
   const newMenu = (
     <NewMenu creating={docs.creating}>
       <PersonalNewItems
         onNew={(kind) => void docs.createDoc(null, kind)}
-        onNewFolder={() => setNamingFolder(true)}
+        onNewFolder={newFolder}
         onNewSpace={() => docs.setCreateSpaceOpen(true)}
       />
     </NewMenu>
@@ -108,7 +122,7 @@ export function PersonalHome({
         error={failed ? (docs.workspace?.error ?? "Zeke could not load your docs.") : null}
         onTryAgain={docs.reload}
       />
-      {personalDocs.length > 0 ? (
+      {personalDocs.length > 0 || arranged ? (
         <>
           <HomeToolbar
             tabs={tabs}
@@ -118,7 +132,9 @@ export function PersonalHome({
             action={newMenu}
           />
           <HomeRows
-            rows={homeRows(shown, filters)}
+            items={rows.items}
+            place={rows.whole ? personalTop : null}
+            menus={menus}
             column={column}
             unsentDocIds={docs.workspace?.unsentDocIds ?? []}
             hereNowOf={docs.spaces.hereNowOf}
@@ -138,14 +154,12 @@ export function PersonalHome({
           Loading your docs…
         </p>
       )}
-      <DocDialogs
-        request={namingFolder ? { kind: "new-folder" } : null}
-        docs={docs}
-        onClose={() => setNamingFolder(false)}
-      />
+      {dialogs}
     </HomeFrame>
   );
 }
+
+const personalTop: DocPlace = { kind: "personal", folderId: null };
 
 /** What Personal does as a doc's Share menu opens and closes. */
 interface ShareMenuEvents {

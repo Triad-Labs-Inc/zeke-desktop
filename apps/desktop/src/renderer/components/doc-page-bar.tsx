@@ -228,7 +228,6 @@ export function DocPageBar({
                 )}
                 <DocMenuItems
                   doc={doc}
-                  folders={docs.workspace?.folders ?? []}
                   workspaceRole={role}
                   docs={docs}
                   then={then}

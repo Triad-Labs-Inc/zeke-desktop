@@ -2,6 +2,7 @@ import type {
   DocsStatus,
   LiveNotice,
   LiveSpaceDocCount,
+  SpaceFolder,
   SpaceDetails,
   SpaceSummary,
   SpacesView,
@@ -282,6 +283,35 @@ export const withSpaceChanged = (
     ? undefined
     : withActionApplied(withHome(answered, details.id, (home) => ({ ...home, load: started })));
 };
+
+/**
+ * The Space's folders changed by `change`, in the list and in its home. The
+ * server tells of the change too, so a slower read is put right by the next.
+ */
+export const withSpaceFolders = (
+  state: SpacesState,
+  spaceId: string,
+  change: (folders: ReadonlyArray<SpaceFolder>) => ReadonlyArray<SpaceFolder>,
+): SpacesState =>
+  withActionApplied({
+    ...state,
+    spaces: state.spaces.map((space) =>
+      space.id === spaceId ? { ...space, folders: change(space.folders ?? []) } : space,
+    ),
+    homes: state.homes.map((home) =>
+      home.spaceId === spaceId && home.details !== null
+        ? { ...home, details: { ...home.details, folders: change(home.details.folders ?? []) } }
+        : home,
+    ),
+  });
+
+/** `folder` in place of the one with its id, or last when new: `position` says where it shows. */
+export const withSpaceFolder = (state: SpacesState, spaceId: string, folder: SpaceFolder) =>
+  withSpaceFolders(state, spaceId, (folders) =>
+    folders.some((each) => each.id === folder.id)
+      ? folders.map((each) => (each.id === folder.id ? folder : each))
+      : [...folders, folder],
+  );
 
 /**
  * The person is not in the Space any more (they left it, deleted it, or

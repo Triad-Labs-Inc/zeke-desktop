@@ -356,6 +356,7 @@ export function MainArea({
               key={`${accountId} ${workspaceId} ${docs.spacesPage.spaceId}`}
               docs={docs}
               spaceId={docs.spacesPage.spaceId}
+              workspaceRole={selected.workspace.role}
               viewerId={accountId}
               notices={notices}
             />

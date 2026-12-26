@@ -1,8 +1,10 @@
 import { ChevronRightIcon, LockIcon } from "lucide-react";
 import type { ReactNode } from "react";
+import type { DocPlace } from "../lib/arrangedPlaces.ts";
 import type { SpaceMark } from "../lib/docsSidebar.ts";
 import { memberCountLabel } from "../lib/spaces.ts";
 import { cn } from "../lib/utils.ts";
+import { DropLine, dropRowClass, useDragItem, useDropTarget, useRefuses } from "./arranging.tsx";
 import { Collapsible, CollapsiblePanel } from "./ui/collapsible.tsx";
 
 /**
@@ -11,8 +13,14 @@ import { Collapsible, CollapsiblePanel } from "./ui/collapsible.tsx";
  * the row's end, a lock when only the person is in it, how many people are,
  * or in words that they can only view or comment. The Space on screen takes
  * the sidebar's selection, as an open doc does.
+ *
+ * A doc dropped on the row goes on top of the Space, and the row opens when
+ * one is held over it. Another Space goes above or below the whole of it,
+ * its documents too; nothing goes above Personal.
  */
 export function SpaceGroupRow({
+  place,
+  previous,
   name,
   icon,
   mark,
@@ -23,6 +31,10 @@ export function SpaceGroupRow({
   menu = null,
   children,
 }: {
+  /** The top of the Space, or of Personal. */
+  place: DocPlace;
+  /** The Space above it in the list; `null` for the first after Personal, and for Personal. */
+  previous: string | null;
   name: string;
   /** 16 wide: the Space mark, or for Personal the person's face. */
   icon: ReactNode;
@@ -36,12 +48,36 @@ export function SpaceGroupRow({
   menu?: ReactNode;
   children: ReactNode;
 }) {
+  const spaceId = place.kind === "space" ? place.spaceId : null;
+  const { dragging, drag, keys } = useDragItem({ kind: "space", id: spaceId ?? "personal" });
+  const into = useDropTarget(
+    (dragged) => (dragged.kind === "space" ? null : { spot: { kind: "into", place }, zone: "on" }),
+    { closed: !open, onOpen: () => onOpenChange(true) },
+  );
+  const beside = useDropTarget((dragged, ratio) =>
+    dragged.kind !== "space"
+      ? null
+      : spaceId !== null && ratio < 0.5
+        ? { spot: { kind: "after-space", after: previous }, zone: "before" }
+        : { spot: { kind: "after-space", after: spaceId }, zone: "after" },
+  );
+  const refuses = useRefuses(place);
   return (
-    <Collapsible render={<li />} open={open} onOpenChange={onOpenChange} className="gap-0">
+    <Collapsible
+      render={<li />}
+      open={open}
+      onOpenChange={onOpenChange}
+      className="relative gap-0"
+      {...beside.drop}
+    >
+      <DropLine mark={beside.mark} />
       <div
+        {...drag}
+        {...into.drop}
         className={cn(
           "group/row relative flex h-[30px] min-w-0 items-center gap-1.5 rounded-sm pl-2 text-sm font-normal text-sidebar-foreground",
           current ? "bg-sidebar-accent" : "hover:bg-accent",
+          dropRowClass(into.mark, dragging || refuses),
         )}
       >
         <button
@@ -61,6 +97,7 @@ export function SpaceGroupRow({
           type="button"
           aria-current={current ? "page" : undefined}
           onClick={onOpenSpace}
+          {...keys}
           className={cn(
             "flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-sm pr-2 text-left",
             "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
@@ -70,7 +107,18 @@ export function SpaceGroupRow({
         >
           {icon}
           <span className="min-w-0 flex-1 truncate">{name}</span>
-          {mark === null ? null : <SpaceMarkWords mark={mark} />}
+          {mark === null ? null : (
+            <span
+              className={cn(
+                "flex shrink-0",
+                // Over the room kept for the ⋯, which takes its place.
+                menu !== null &&
+                  "-mr-6 group-focus-within/row:opacity-0 group-hover/row:opacity-0 group-has-aria-expanded/row:opacity-0",
+              )}
+            >
+              <SpaceMarkWords mark={mark} />
+            </span>
+          )}
         </button>
         {menu}
       </div>

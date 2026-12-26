@@ -151,7 +151,7 @@ const deckOpen = async (title: string) => {
 const openQ4 = async (user: ReturnType<typeof userEvent.setup>) => {
   await openDocsPlace(user);
   const home = await openSpace(user, "Q1 planning");
-  await user.click(within(home).getByRole("button", { name: /Q4 business review/ }));
+  await user.click(within(home).getByRole("button", { name: /^Q4 business review/ }));
   return deckOpen("Q4 business review");
 };
 const railButtons = (main: HTMLElement) =>
@@ -509,7 +509,7 @@ describe("A Space deck loading (C22, in deck words)", () => {
     const user = userEvent.setup();
     await openDocsPlace(user);
     const home = await openSpace(user, "Q1 planning");
-    await user.click(within(home).getByRole("button", { name: /Q4 business review/ }));
+    await user.click(within(home).getByRole("button", { name: /^Q4 business review/ }));
     const main = await screen.findByRole("main", { name: "Q4 business review" });
     expect(within(main).getByRole("heading", { name: "Q4 business review" })).toBeTruthy();
     expect(within(main).getByRole("status", { name: "Opening Q4 business review…" })).toBeTruthy();
@@ -532,7 +532,7 @@ describe("A Space deck loading (C22, in deck words)", () => {
     const user = userEvent.setup();
     await openDocsPlace(user);
     let home = await openSpace(user, "Q1 planning");
-    await user.click(within(home).getByRole("button", { name: /Q4 business review/ }));
+    await user.click(within(home).getByRole("button", { name: /^Q4 business review/ }));
     const failed = await screen.findByRole("alert");
     expect(within(failed).getByRole("heading").textContent).toBe("This deck couldn't be opened");
     expect(failed.textContent).toContain(
@@ -552,7 +552,7 @@ describe("A Space deck loading (C22, in deck words)", () => {
     const user = userEvent.setup();
     await openDocsPlace(user);
     const home = await openSpace(user, "Q1 planning");
-    await user.click(within(home).getByRole("button", { name: /Q4 business review/ }));
+    await user.click(within(home).getByRole("button", { name: /^Q4 business review/ }));
     const failed = await screen.findByRole("alert");
     expect(within(failed).getByRole("heading").textContent).toBe("This deck couldn't be opened");
     expect(failed.textContent).toContain("This deck is too large to open.");
@@ -568,7 +568,7 @@ describe("A Space deck loading (C22, in deck words)", () => {
     const user = userEvent.setup();
     await openDocsPlace(user);
     const home = await openSpace(user, "Q1 planning");
-    await user.click(within(home).getByRole("button", { name: /Q4 business review/ }));
+    await user.click(within(home).getByRole("button", { name: /^Q4 business review/ }));
     const main = await screen.findByRole("main", { name: "Q4 business review" });
     expect(
       await within(main).findByRole("status", { name: "Opening Q4 business review…" }),
@@ -588,7 +588,7 @@ describe("A Space deck's states", () => {
     const user = userEvent.setup();
     await openDocsPlace(user);
     const home = await openSpace(user, "Q1 planning");
-    await user.click(within(home).getByRole("button", { name: /Q4 business review/ }));
+    await user.click(within(home).getByRole("button", { name: /^Q4 business review/ }));
     const main = await screen.findByRole("main", { name: "Q4 business review" });
     expect(await within(main).findByText("This deck has no slides.")).toBeTruthy();
     await user.click(within(main).getByRole("button", { name: "Add slide" }));
@@ -608,7 +608,7 @@ describe("A Space deck's states", () => {
     const user = userEvent.setup();
     await openDocsPlace(user);
     const home = await openSpace(user, "Q1 planning");
-    await user.click(within(home).getByRole("button", { name: /Q4 business review/ }));
+    await user.click(within(home).getByRole("button", { name: /^Q4 business review/ }));
     const main = await screen.findByRole("main", { name: "Q4 business review" });
     expect(await within(main).findByText("This deck has no slides.")).toBeTruthy();
     expect(within(main).queryByRole("button", { name: "Add slide" })).toBeNull();
@@ -671,7 +671,7 @@ describe("A Space deck's states", () => {
     const user = userEvent.setup();
     await openDocsPlace(user);
     const home = await openSpace(user, "Q1 planning");
-    await user.click(within(home).getByRole("button", { name: /Q4 business review/ }));
+    await user.click(within(home).getByRole("button", { name: /^Q4 business review/ }));
     const main = await screen.findByRole("main", { name: "Q4 business review" });
     const add = await within(main).findByRole("button", { name: "Add slide" });
     // Main says the role is gone; the click comes before the page has heard it.

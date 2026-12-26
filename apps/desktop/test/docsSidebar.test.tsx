@@ -1,7 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  docActionsOf,
-  docsTree,
   isSharedByYou,
   personalAccessLine,
   sharedFromWords,
@@ -9,6 +7,7 @@ import {
   sharedWithWords,
   spaceMarkOf,
 } from "../src/renderer/lib/docsSidebar.ts";
+import { docsTree } from "../src/renderer/lib/arrangedPlaces.ts";
 import { docsForNotesSpace, notesAudience } from "../src/renderer/lib/conversationDocs.ts";
 import { parseDocsSidebarPreferences } from "../src/renderer/lib/docsSidebarPreferences.ts";
 import {
@@ -19,6 +18,7 @@ import {
   personalTabs,
 } from "../src/renderer/lib/spaces.ts";
 import { fakeDoc, fakeFolder } from "./fakeDocs.ts";
+import { fakeSpaceSummary } from "./fakeSpaces.ts";
 
 const launch = { channelId: "c-launch", name: "launch", role: "comment" as const };
 const design = { channelId: "c-design", name: "design", role: "view" as const };
@@ -39,12 +39,8 @@ const theirs = { isOwner: false, isShared: true, ownerId: "u-dev", ownerName: "D
 const inChannel = fakeDoc("in-channel", "Announcement", { ...theirs, sharedChannels: [launch] });
 const toMe = fakeDoc("to-me", "Offer letter", { ...theirs, sharedPeople: [ada] });
 
-const space = (id: string, name: string, memberCount = 1) => ({
-  id,
-  name,
-  role: "edit" as const,
-  memberCount,
-});
+const space = (id: string, name: string, memberCount = 1) =>
+  fakeSpaceSummary(id, name, { memberCount });
 const ids = (docs: ReadonlyArray<{ readonly id: string }>) => docs.map((doc) => doc.id);
 
 const labels = (docs: Parameters<typeof personalTabs>[0]) =>
@@ -58,18 +54,24 @@ describe("the one list of Spaces", () => {
     const early = fakeDoc("early", "Early", { spaceId: "s-new", isShared: true });
     const lostFolder = fakeDoc("lost-folder", "Orphan", { folderId: "f-gone" });
     const all = [notes, inSpace, checklist, early, lostFolder, inChannel, toMe];
-    const tree = docsTree(
-      all,
-      [fakeFolder("f-z", "Zoo"), fakeFolder("f-hiring", "Hiring")],
-      [space("s-side", "Side project"), space("s-q1", "Q1 planning")],
-    );
-    expect(ids(tree.personal.docs)).toEqual(["notes", "lost-folder"]);
-    // Shared with a channel and by link, it stays in its owner's folder.
-    expect(tree.personal.folders.map(({ folder, docs }) => [folder.name, ids(docs)])).toEqual([
+    const tree = docsTree({
+      docs: all,
+      folders: [fakeFolder("f-z", "Zoo"), fakeFolder("f-hiring", "Hiring")],
+      spaces: [space("s-side", "Side project"), space("s-q1", "Q1 planning")],
+    });
+    // From a server from before the order: docs as listed, then folders by name.
+    expect(
+      tree.personal.map((item) =>
+        item.kind === "doc" ? item.id : [item.folder.name, ids(item.docs)],
+      ),
+    ).toEqual([
+      "notes",
+      "lost-folder",
+      // Shared with a channel and by link, it stays in its owner's folder.
       ["Hiring", ["checklist"]],
       ["Zoo", []],
     ]);
-    expect(tree.spaces.map(({ space: { name }, docs }) => [name, ids(docs)])).toEqual([
+    expect(tree.spaces.map(({ space: { name }, items }) => [name, ids(items)])).toEqual([
       ["Q1 planning", ["in-space"]],
       ["Side project", []],
     ]);
@@ -84,12 +86,6 @@ describe("the one list of Spaces", () => {
       kind: "role",
       words: "Can comment",
     });
-  });
-
-  it("lets the owner put a shared doc in a folder, but not one in a Space or someone else's", () => {
-    expect(docActionsOf(checklist, "member").canMove).toBe(true);
-    expect(docActionsOf({ ...notes, spaceId: "s-q1" }, "member").canMove).toBe(false);
-    expect(docActionsOf(toMe, "owner").canMove).toBe(false);
   });
 
   it("keeps folders closed before this version closed, and Personal open", () => {

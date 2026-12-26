@@ -11,13 +11,16 @@ import type {
   DocsView,
   DocVersionDetail,
   DocVersionList,
+  PlacedItem,
   WorkspacePublicDocLinks,
 } from "@zeke/shared";
 import {
   DocFolderNotFound,
   DocNotFound,
+  DocPlaceChanged,
   PublicDocLinkNotFound,
   PublicDocLinksDisabled,
+  SpaceFolderNotFound,
   SpaceNotFound,
 } from "@zeke/shared";
 import {
@@ -81,7 +84,7 @@ import {
  *   a connection opened (a notice may have been lost): coalesced and a
  *   moment later, so a burst reads it once, never emptying what is shown
  *   meanwhile.
- * - An action (create, rename, move, delete, folders, sharing) asks the
+ * - An action (create, rename, move, arrange, delete, folders, sharing) asks the
  *   server and applies its answer to the list and the cache, and a load
  *   that started before it is not applied (`docsLists.ts`); it answers a
  *   calm sentence when it fails, never a thrown error. An action may name
@@ -172,7 +175,7 @@ const mentionsOf = (ids: ReadonlyArray<string> | undefined) =>
   [...new Set(ids ?? [])].slice(0, docCommentMaxMentions);
 
 /** Runs `then` with the folder name as it is stored, or refuses one that cannot be. */
-const withFolderName = <A>(
+export const withFolderName = <A>(
   name: string,
   then: (normalized: string) => Effect.Effect<DocsAnswer<A>>,
 ) => {
@@ -315,10 +318,12 @@ const makeDocs = Effect.gen(function* () {
           answer.failure instanceof DocNotFound ||
           answer.failure instanceof DocFolderNotFound ||
           answer.failure instanceof SpaceNotFound ||
+          answer.failure instanceof SpaceFolderNotFound ||
+          answer.failure instanceof DocPlaceChanged ||
           answer.failure instanceof PublicDocLinkNotFound
         ) {
           // The list holds something gone (a doc, a folder, a public-link
-          // mark): read it again.
+          // mark) or no longer in its place: read it again.
           yield* list.reloadSoon(accountId, workspaceId);
         }
         if (answer.failure instanceof PublicDocLinksDisabled) {
@@ -431,12 +436,16 @@ const makeDocs = Effect.gen(function* () {
           withDoc,
         ),
       ),
-    createSpaceDoc: (accountId, workspaceId, spaceId, kind = "doc") =>
+    createSpaceDoc: (accountId, workspaceId, spaceId, kind = "doc", folderId = null) =>
       act(
         accountId,
         workspaceId,
         "Creating a doc in a Space",
-        (token) => server.createSpaceDoc(token, workspaceId, spaceId, newSpaceDocRequest(kind)),
+        (token) =>
+          server.createSpaceDoc(token, workspaceId, spaceId, {
+            ...newSpaceDocRequest(kind),
+            ...(folderId === null ? {} : { folderId }),
+          }),
         withDoc,
       ),
     renameDoc: (accountId, workspaceId, docId, title) =>
@@ -455,6 +464,22 @@ const makeDocs = Effect.gen(function* () {
         workspaceId,
         "Moving a doc",
         (token) => server.moveDoc(token, workspaceId, docId, folderId),
+        withDoc,
+      ),
+    setDocSpaceFolder: (accountId, workspaceId, docId, folderId) =>
+      act(
+        accountId,
+        workspaceId,
+        "Moving a doc in its Space",
+        (token) => server.setDocSpaceFolder(token, workspaceId, docId, folderId),
+        withDoc,
+      ),
+    arrangeDoc: (accountId, workspaceId, docId, after) =>
+      act(
+        accountId,
+        workspaceId,
+        "Arranging a doc",
+        (token) => server.arrangeDoc(token, workspaceId, docId, after),
         withDoc,
       ),
     deleteDoc: (accountId, workspaceId, docId) =>
@@ -491,6 +516,14 @@ const makeDocs = Effect.gen(function* () {
           (token) => server.renameDocFolder(token, workspaceId, folderId, normalized),
           withFolder,
         ),
+      ),
+    arrangeFolder: (accountId, workspaceId, folderId, after) =>
+      act(
+        accountId,
+        workspaceId,
+        "Arranging a doc folder",
+        (token) => server.arrangeDocFolder(token, workspaceId, folderId, after),
+        withFolder,
       ),
     deleteFolder: (accountId, workspaceId, folderId) =>
       Effect.map(
@@ -536,12 +569,12 @@ const makeDocs = Effect.gen(function* () {
         (token) => server.makeDocPrivate(token, workspaceId, docId),
         withDetails,
       ),
-    moveDocToSpace: (accountId, workspaceId, docId, spaceId) =>
+    moveDocToSpace: (accountId, workspaceId, docId, spaceId, folderId = null) =>
       act(
         accountId,
         workspaceId,
         "Moving a doc to a Space",
-        (token) => server.moveDocToSpace(token, workspaceId, docId, spaceId),
+        (token) => server.moveDocToSpace(token, workspaceId, docId, spaceId, folderId),
         withDetails,
       ),
     setDocPublicLink: (accountId, workspaceId, docId, enabled) =>
@@ -716,6 +749,8 @@ export class Docs extends Context.Service<
       workspaceId: string,
       spaceId: string,
       kind?: CreatableDocKind,
+      /** The Space's folder it is made in; its top without one. */
+      folderId?: string | null,
     ): Effect.Effect<DocsAnswer<Doc>>;
     renameDoc(
       accountId: string,
@@ -728,6 +763,20 @@ export class Docs extends Context.Service<
       workspaceId: string,
       docId: string,
       folderId: string | null,
+    ): Effect.Effect<DocsAnswer<Doc>>;
+    /** Puts a document of a Space in one of the Space's folders, or out of any (its editors). */
+    setDocSpaceFolder(
+      accountId: string,
+      workspaceId: string,
+      docId: string,
+      folderId: string | null,
+    ): Effect.Effect<DocsAnswer<Doc>>;
+    /** Puts the doc right after another item of the place it is in, or on top with `null`. */
+    arrangeDoc(
+      accountId: string,
+      workspaceId: string,
+      docId: string,
+      after: PlacedItem | null,
     ): Effect.Effect<DocsAnswer<Doc>>;
     deleteDoc(
       accountId: string,
@@ -744,6 +793,13 @@ export class Docs extends Context.Service<
       workspaceId: string,
       folderId: string,
       name: string,
+    ): Effect.Effect<DocsAnswer<DocFolder>>;
+    /** Puts the folder right after another of the person's own docs and folders, or on top. */
+    arrangeFolder(
+      accountId: string,
+      workspaceId: string,
+      folderId: string,
+      after: PlacedItem | null,
     ): Effect.Effect<DocsAnswer<DocFolder>>;
     deleteFolder(
       accountId: string,
@@ -781,6 +837,8 @@ export class Docs extends Context.Service<
       workspaceId: string,
       docId: string,
       spaceId: string,
+      /** The Space's folder it goes in; its top without one. */
+      folderId?: string | null,
     ): Effect.Effect<DocsAnswer<DocDetails>>;
     /** Turns the doc's public link on (a new address each time) or off; its owner and editors only. */
     setDocPublicLink(

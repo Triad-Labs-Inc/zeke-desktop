@@ -222,7 +222,7 @@ const spaceHome = async (user: UserEvent) => {
 const openBoard = async (name = "Why new users leave") => {
   const user = userEvent.setup();
   const home = await spaceHome(user);
-  await user.click(within(home).getByRole("button", { name: new RegExp(name) }));
+  await user.click(within(home).getByRole("button", { name: new RegExp(`^${name}`) }));
   const main = await screen.findByRole("main", { name });
   return { user, main };
 };
@@ -269,7 +269,7 @@ describe("Making and finding whiteboards", () => {
     const user = userEvent.setup();
     const home = await spaceHome(user);
     await user.click(within(home).getByRole("tab", { name: "Whiteboards 2" }));
-    const row = within(home).getByRole("button", { name: /Why new users leave/ });
+    const row = within(home).getByRole("button", { name: /^Why new users leave/ });
     expect(row.textContent).toContain("Whiteboard");
     expect(row.querySelector('svg[data-kind="whiteboard"]')).not.toBeNull();
     await user.click(row);

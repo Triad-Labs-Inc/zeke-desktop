@@ -13,8 +13,10 @@ import type {
   DocImageNotFound,
   DocLinkPreviewNotFound,
   DocNotFound,
+  DocPlaceChanged,
   DocVersionNotFound,
   SpaceActionNotAllowed,
+  SpaceFolderNotFound,
   SpaceLastEditor,
   SpaceMemberNotAddable,
   SpaceNotFound,
@@ -389,6 +391,7 @@ export type DocsCallFailure =
   | DocNotFound
   | DocFolderNotFound
   | DocActionNotAllowed
+  | DocPlaceChanged
   | DocCommentNotFound
   | DocVersionNotFound
   | PublicDocLinksDisabled
@@ -400,6 +403,8 @@ export type SpacesCallFailure =
   | WorkspaceCallFailure
   | SpaceNotFound
   | SpaceActionNotAllowed
+  | SpaceFolderNotFound
+  | DocPlaceChanged
   | SpaceLastEditor
   | SpaceMemberNotAddable
   | RequestNotEncoded;

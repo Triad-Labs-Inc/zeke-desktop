@@ -12,6 +12,7 @@ import {
   DocImageNotFound,
   DocLinkPreviewNotFound,
   DocNotFound,
+  DocPlaceChanged,
   DocVersionNotFound,
   PublicDocLinkNotFound,
   PublicDocLinksDisabled,
@@ -64,6 +65,7 @@ import {
   SlackPersonNotFound,
   SlackSharedChannelFailed,
   SpaceActionNotAllowed,
+  SpaceFolderNotFound,
   SpaceLastEditor,
   SpaceMemberNotAddable,
   SpaceNotFound,
@@ -224,6 +226,8 @@ export const noSuchWorkspace = new WorkspaceNotFound({ message: "No such workspa
 export const noSuchDoc = new DocNotFound({ message: "No such doc." });
 /** The folder routes' one answer for a folder that is not the person's (`DocFolderNotFound`). */
 export const noSuchDocFolder = new DocFolderNotFound({ message: "No such folder." });
+/** What is arranged, or the item to put it after, is not in that place any more (`DocPlaceChanged`). */
+export const docPlaceChanged = new DocPlaceChanged({ message: "This changed in the meantime." });
 /** The comment routes' one answer for a comment that is not on the doc (`DocCommentNotFound`). */
 export const noSuchDocComment = new DocCommentNotFound({ message: "No such comment." });
 /** The version routes' one answer for a version that is not on the doc (`DocVersionNotFound`). */
@@ -243,6 +247,8 @@ export const noSuchSpace = new SpaceNotFound({ message: "No such Space." });
 export const spaceNotAllowed = new SpaceActionNotAllowed({
   message: "Not allowed in this Space.",
 });
+/** The Space has no such folder (`SpaceFolderNotFound`). */
+export const noSuchSpaceFolder = new SpaceFolderNotFound({ message: "No such folder." });
 /** The change would leave the Space with nobody who can edit it (`SpaceLastEditor`). */
 export const spaceLastEditor = new SpaceLastEditor({ message: "A Space needs an editor." });
 /** The person cannot be added to the Space: not a member of its workspace, say (`SpaceMemberNotAddable`). */

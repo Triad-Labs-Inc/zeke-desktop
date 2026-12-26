@@ -1,14 +1,21 @@
-import type { DocRole } from "@zeke/shared";
-import { ArrowRightIcon, EyeIcon, MessageSquareIcon, PencilIcon } from "lucide-react";
+import type { DocRole, WorkspaceRole } from "@zeke/shared";
+import {
+  ArrowRightIcon,
+  EyeIcon,
+  FolderPlusIcon,
+  MessageSquareIcon,
+  PencilIcon,
+} from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { type CreatableDocKind, creatableDocKinds } from "../../desktopDocKinds.ts";
+import { docsTree, isArranged } from "../lib/arrangedPlaces.ts";
 import {
   accessNote,
   docsListViewOf,
   docsOfSpace,
   docsOfTab,
   editedByName,
-  homeRows,
+  homeItems,
   memberCountLabel,
   roleLine,
   spaceHomeViewOf,
@@ -33,14 +40,16 @@ import {
   PersonCell,
   useHomeFilters,
 } from "./documents-home.tsx";
+import { DocsNoticeWhileFolded } from "./docs-sidebar-toggle.tsx";
+import { useHomeMenus } from "./home-menus.tsx";
 import { MoveHereDialog } from "./move-here-dialog.tsx";
 import { InitialAvatar } from "./person-avatar.tsx";
 import { SpaceMenu } from "./space-dialogs.tsx";
 import { Button } from "./ui/button.tsx";
 
 /**
- * A Space's home (boards A2, A3, F31b, F32a): a flat list of everything in
- * it, with a kind tile, name, kind, who made its latest edit and when.
+ * A Space's home (boards A2, A3, F31b, F32a): everything in it, its
+ * folders among its documents in the order its editors arrange, with a kind tile, name, kind, who made its latest edit and when.
  * A document whose latest editor is not recorded leaves that cell empty,
  * never its owner.
  * Tabs filter by kind with counts; Sort and the search box order and
@@ -61,10 +70,12 @@ export function SpaceHome({
   docs,
   spaceId,
   viewerId,
+  workspaceRole,
   notices,
 }: {
   docs: DocsController;
   spaceId: string;
+  workspaceRole: WorkspaceRole;
   /** The person looking: their own rows say "You". */
   viewerId: string;
   notices: ReactNode;
@@ -74,18 +85,29 @@ export function SpaceHome({
   const space = home?.details ?? docs.spaces.summaryOf(spaceId);
   const name = space?.name ?? "";
   const spaceDocs = docsOfSpace(docs.workspace?.docs ?? [], spaceId);
-  const filters = useHomeFilters<SpaceTab>("all", spaceTabs);
+  const listed = docs.spaces.summaryOf(spaceId);
+  const items = docsTree(docs.lists).spaces.find((each) => each.space.id === spaceId)?.items ?? [];
+  // An older server has neither an order nor folders in Spaces.
+  const arranged = listed?.folders !== undefined && isArranged(items);
+  const filters = useHomeFilters<SpaceTab>("all", spaceTabs, arranged);
   const [notice, setNotice] = useState<string | null>(null);
   const counts = tabCounts(spaceDocs);
-  const rows = homeRows(docsOfTab(spaceDocs, filters.tab), filters);
+  const rows = homeItems(items, (each) => docsOfTab(each, filters.tab), filters);
   const canCreate = space?.role === "edit";
+  const canMakeFolder = canCreate && listed?.folders !== undefined;
+  const { menus, dialogs, newFolder } = useHomeMenus({
+    docs,
+    workspaceRole,
+    space: { id: spaceId, name, canEdit: canCreate },
+    arrangeable: rows.whole,
+  });
   const view = spaceHomeViewOf(home, {
     loading:
       docs.workspace === undefined ||
       docs.workspace.status === "idle" ||
       docs.workspace.status === "loading",
     failed: docsListViewOf(docs.workspace).failed,
-    count: spaceDocs.length,
+    count: spaceDocs.length + (listed?.folders?.length ?? 0),
   });
   const loadError =
     view.kind === "loading"
@@ -184,6 +206,7 @@ export function SpaceHome({
           )
         }
       />
+      <DocsNoticeWhileFolded notice={docs.notice} />
       {notice === null ? null : (
         <p role="alert" className="pb-3 text-detail text-destructive">
           {notice}
@@ -217,13 +240,22 @@ export function SpaceHome({
                       label="Move a document here…"
                       onSelect={() => setMovingHere(true)}
                     />
+                    {canMakeFolder ? (
+                      <NewMenuAction
+                        icon={FolderPlusIcon}
+                        label="New folder"
+                        onSelect={newFolder}
+                      />
+                    ) : null}
                   </NewMenuItems>
                 </NewMenu>
               ) : null
             }
           />
           <HomeRows
-            rows={rows}
+            items={rows.items}
+            place={rows.whole ? { kind: "space", spaceId, folderId: null } : null}
+            menus={menus}
             column={lastEditedByColumn(viewerId)}
             unsentDocIds={docs.workspace?.unsentDocIds ?? []}
             hereNowOf={docs.spaces.hereNowOf}
@@ -239,6 +271,7 @@ export function SpaceHome({
         open={movingHere}
         onClose={() => setMovingHere(false)}
       />
+      {dialogs}
     </HomeFrame>
   );
 }

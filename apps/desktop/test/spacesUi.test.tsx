@@ -127,9 +127,9 @@ const launchEngine = (options: Parameters<typeof stubZeke>[0] = {}) => {
 const spacesList = () => within(docsNav()).getByRole("list", { name: "Spaces" });
 const homeOf = (name: string) => screen.findByRole("main", { name });
 const rowsOf = (main: HTMLElement) =>
-  within(within(main).getByRole("list", { name: "Documents" }))
-    .getAllByRole("button")
-    .map((row) => row.querySelector(".truncate")?.textContent);
+  [...within(main).getByRole("list", { name: "Documents" }).querySelectorAll("[data-row]")].map(
+    (row) => row.querySelector(".truncate")?.textContent,
+  );
 
 describe("The sidebar's one list of Spaces (board 14)", () => {
   it("lists Personal first, then each Space with how many are in it or what the person may do", async () => {
@@ -234,7 +234,7 @@ describe("A Space's home (A2)", () => {
     expect(within(main).queryByText("Owner")).toBeNull();
     const rowOf = (name: string) =>
       within(within(main).getByRole("list", { name: "Documents" })).getByRole("button", {
-        name: new RegExp(name),
+        name: new RegExp(`^${name}`),
       });
     const first = rowOf("Q4 business review");
     expect(first.textContent).toContain("Slides");
@@ -265,9 +265,7 @@ describe("A Space's home (A2)", () => {
     expect(within(main).getByText("No documents match “offsitezzz”.")).toBeTruthy();
     await user.keyboard("{Escape}");
 
-    const rows = within(within(main).getByRole("list", { name: "Documents" })).getAllByRole(
-      "button",
-    );
+    const rows = [...main.querySelectorAll<HTMLElement>("[data-row]")];
     rows[0]?.focus();
     await user.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(rows[1]);
@@ -403,7 +401,7 @@ describe("Last edited by on a Space's home (A2)", () => {
     const main = await homeOf("Q1 planning");
     const rowOf = (name: string) =>
       within(within(main).getByRole("list", { name: "Documents" })).getByRole("button", {
-        name: new RegExp(name),
+        name: new RegExp(`^${name}`),
       });
     expect(rowOf("Planning offsite notes").textContent).toContain("You");
 
@@ -617,7 +615,7 @@ describe("A Space's docs in ⌘T", () => {
     await user.keyboard("{Control>}t{/Control}");
     let dialog = await screen.findByRole("dialog", { name: "Search Analytical Engine" });
     const recent = within(dialog).getByRole("group", { name: "Recent docs" });
-    const row = within(recent).getByRole("option", { name: /Q4 business review/ });
+    const row = within(recent).getByRole("option", { name: /^Q4 business review/ });
     expect(row.textContent).toContain("Slides · Q1 planning");
     expect(row.querySelector('svg[data-kind="slides"]')).not.toBeNull();
     await user.keyboard("{Escape}");
@@ -629,7 +627,7 @@ describe("A Space's docs in ⌘T", () => {
     dialog = await screen.findByRole("dialog", { name: "Search Analytical Engine" });
     await user.keyboard("offsite");
     const docs = within(dialog).getByRole("group", { name: "Docs" });
-    const match = within(docs).getByRole("option", { name: /Planning offsite notes/ });
+    const match = within(docs).getByRole("option", { name: /^Planning offsite notes/ });
     expect(match.textContent).toContain("Doc · Q1 planning");
     expect(match.querySelector('svg[data-kind="doc"]')).not.toBeNull();
     await user.keyboard("{Enter}");

@@ -136,6 +136,9 @@ export const docOfDetails = (details: DocDetails): Doc => ({
   hasPublicLink: details.hasPublicLink,
   role: details.role,
   folderId: details.folderId,
+  // Missing from a server from before the order: they stay missing.
+  ...(details.spaceFolderId === undefined ? {} : { spaceFolderId: details.spaceFolderId }),
+  ...(details.position === undefined ? {} : { position: details.position }),
   sharedChannelIds: details.sharedChannelIds,
   sharedChannels: details.sharedChannels,
   sharedPeople: details.sharedPeople,
@@ -156,7 +159,7 @@ export const withFolder = (state: DocsState, folder: DocFolder): DocsState =>
     ? { ...state, folders: state.folders.map((each) => (each.id === folder.id ? folder : each)) }
     : { ...state, folders: [...state.folders, folder] };
 
-/** The folder is gone; its docs (`movedDocIds`) are at the top level now. */
+/** The folder is gone; its docs (`movedDocIds`) are on top of the top level now, as new ones. */
 export const withoutFolder = (
   state: DocsState,
   folderId: string,
@@ -167,7 +170,9 @@ export const withoutFolder = (
     ...state,
     folders: state.folders.filter((each) => each.id !== folderId),
     docs: state.docs.map((each) =>
-      moved.has(each.id) || each.folderId === folderId ? { ...each, folderId: null } : each,
+      moved.has(each.id) || each.folderId === folderId
+        ? { ...each, folderId: null, ...(each.position === undefined ? {} : { position: null }) }
+        : each,
     ),
   };
 };

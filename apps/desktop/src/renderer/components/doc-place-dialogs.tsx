@@ -1,6 +1,7 @@
 import { GlobeIcon, HashIcon } from "lucide-react";
 import { type ReactNode, useId, useState } from "react";
 import type { DocEncoded } from "../../docsIpc.ts";
+import type { PlacedRef } from "../lib/arrangedPlaces.ts";
 import { docTitleOf } from "../lib/docsSidebar.ts";
 import {
   channelPeopleNote,
@@ -75,8 +76,16 @@ export type DocPlaceRequest =
       readonly docId: string;
       /** The Space chosen at first, as from its home's "Move a document here…". */
       readonly spaceId?: string;
+      /** Dropped on that Space (board 8): it is the only choice, and this the spot in it. */
+      readonly dropped?: DocSpot;
     }
-  | { readonly kind: "make-private"; readonly docId: string };
+  | ({ readonly kind: "make-private"; readonly docId: string } & Partial<DocSpot>);
+
+/** The spot a doc goes to in its new home: its folder, and the item to go right after. */
+export interface DocSpot {
+  readonly folderId: string | null;
+  readonly after: PlacedRef | null;
+}
 
 export function DocPlaceDialogs({
   request,
@@ -104,12 +113,14 @@ export function DocPlaceDialogs({
             doc={moving}
             docs={docs}
             initialSpaceId={request?.kind === "move-to-space" ? request.spaceId : undefined}
+            dropped={request?.kind === "move-to-space" ? request.dropped : undefined}
             onDone={onClose}
           />
         )}
       </Dialog>
       <MakePrivateDialog
         doc={request?.kind === "make-private" && doc !== undefined ? doc : null}
+        spot={request?.kind === "make-private" ? request : {}}
         docs={docs}
         onClose={onClose}
       />
@@ -121,16 +132,22 @@ function MoveForm({
   doc,
   docs,
   initialSpaceId,
+  dropped,
   onDone,
 }: {
   doc: DocEncoded;
   docs: DocsController;
   initialSpaceId: string | undefined;
+  dropped: DocSpot | undefined;
   onDone: () => void;
 }) {
   const targets = moveTargetsOf(docs.spaces.workspace?.spaces ?? [], doc);
   const [chosenId, setChosenId] = useState<string | null>(
-    (targets.find((space) => space.id === initialSpaceId) ?? targets[0])?.id ?? null,
+    (
+      targets.find((space) => space.id === initialSpaceId) ??
+      // A Space dropped on is never swapped for another one.
+      (dropped === undefined ? targets[0] : undefined)
+    )?.id ?? null,
   );
   const chosen = targets.find((space) => space.id === chosenId) ?? null;
   const [pending, setPending] = useState(false);
@@ -178,7 +195,11 @@ function MoveForm({
     }
     setPending(true);
     setFailure(null);
-    const error = await docs.moveDocToSpace(doc.id, chosen.id);
+    const error = await docs.moveDocHome(
+      doc.id,
+      { kind: "space", spaceId: chosen.id, folderId: dropped?.folderId ?? null },
+      dropped?.after ?? null,
+    );
     setPending(false);
     if (error === null) {
       onDone();
@@ -191,46 +212,56 @@ function MoveForm({
     <DialogContent className="gap-0 p-0 sm:max-w-[540px]">
       <DialogHeader className="gap-1 px-6 pt-5 pb-3">
         <DialogTitle>
-          {sourceId === null
-            ? `Move “${title}” to a Space`
-            : `Move “${title}” to ${chosen === null ? "another Space" : chosen.name}`}
+          {dropped !== undefined
+            ? `Move “${title}” to ${chosen?.name ?? "this Space"}?`
+            : sourceId === null
+              ? `Move “${title}” to a Space`
+              : `Move “${title}” to ${chosen === null ? "another Space" : chosen.name}`}
         </DialogTitle>
-        <DialogDescription id={labelId} className="text-sm">
-          Choose the Space. You can only pick Spaces where you can edit.
+        <DialogDescription id={labelId} className={dropped === undefined ? "text-sm" : "sr-only"}>
+          {dropped === undefined
+            ? "Choose the Space. You can only pick Spaces where you can edit."
+            : "Nothing moves until you agree."}
         </DialogDescription>
       </DialogHeader>
-      <RadioGroup
-        aria-labelledby={labelId}
-        value={chosenId}
-        onValueChange={(value) => setChosenId(typeof value === "string" ? value : null)}
-        className="flex flex-col gap-0 px-4"
-      >
-        {targets.map((space) => (
-          <label
-            key={space.id}
-            className={cn(
-              "flex cursor-pointer items-center gap-2.5 rounded-md px-2 py-2.5",
-              space.id === chosenId && "bg-accent",
-            )}
-          >
-            <RadioGroupItem value={space.id} />
-            <SpaceIcon
-              aria-hidden="true"
+      {dropped !== undefined ? null : (
+        <RadioGroup
+          aria-labelledby={labelId}
+          value={chosenId}
+          onValueChange={(value) => setChosenId(typeof value === "string" ? value : null)}
+          className="flex flex-col gap-0 px-4"
+        >
+          {targets.map((space) => (
+            <label
+              key={space.id}
               className={cn(
-                "size-[15px] shrink-0",
-                space.id === chosenId ? "text-foreground" : "text-muted-foreground",
+                "flex cursor-pointer items-center gap-2.5 rounded-md px-2 py-2.5",
+                space.id === chosenId && "bg-accent",
               )}
-            />
-            <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
-              {space.name}
-            </span>
-            <span className="text-detail text-muted-foreground">
-              {memberCountLabel(space.memberCount)}
-            </span>
-          </label>
-        ))}
-      </RadioGroup>
-      {chosen === null ? null : (
+            >
+              <RadioGroupItem value={space.id} />
+              <SpaceIcon
+                aria-hidden="true"
+                className={cn(
+                  "size-[15px] shrink-0",
+                  space.id === chosenId ? "text-foreground" : "text-muted-foreground",
+                )}
+              />
+              <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+                {space.name}
+              </span>
+              <span className="text-detail text-muted-foreground">
+                {memberCountLabel(space.memberCount)}
+              </span>
+            </label>
+          ))}
+        </RadioGroup>
+      )}
+      {chosen === null ? (
+        dropped === undefined ? null : (
+          <p className="px-6 text-sm text-foreground/85">This Space is not available any more.</p>
+        )
+      ) : (
         <div className="px-6 pt-4 pb-1">
           <section
             aria-label="Who can open it after the move"
@@ -424,10 +455,13 @@ function LossesFailed({ message }: { message: string }) {
 /** Move to Personal (A6b): names each member of the Space, besides the owner, who loses access. */
 function MakePrivateDialog({
   doc,
+  spot,
   docs,
   onClose,
 }: {
   doc: DocEncoded | null;
+  /** Where in Personal it was dropped; on top without one. */
+  spot: Partial<DocSpot>;
   docs: DocsController;
   onClose: () => void;
 }) {
@@ -452,7 +486,12 @@ function MakePrivateDialog({
               body: <PrivateLosses lost={lost} />,
               confirmLabel: "Move to Personal",
               disabled: lost.status !== "known",
-              onConfirm: () => docs.makeDocPrivate(doc.id),
+              onConfirm: () =>
+                docs.moveDocHome(
+                  doc.id,
+                  { kind: "personal", folderId: spot.folderId ?? null },
+                  spot.after ?? null,
+                ),
             }
       }
       onClose={onClose}

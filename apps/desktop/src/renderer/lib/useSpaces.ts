@@ -48,6 +48,15 @@ export interface SpacesController {
   readonly updateSpace: (spaceId: string, edit: SpaceEdit) => Promise<string | null>;
   /** Deletes a Space; its documents go back to their owners. */
   readonly deleteSpace: (spaceId: string) => Promise<string | null>;
+  /** A new folder in a Space, for everyone in it (its editors, as each folder call). */
+  readonly createFolder: (spaceId: string, name: string) => Promise<string | null>;
+  readonly renameFolder: (
+    spaceId: string,
+    folderId: string,
+    name: string,
+  ) => Promise<string | null>;
+  /** Deletes a folder; its documents move to the Space's top. */
+  readonly deleteFolder: (spaceId: string, folderId: string) => Promise<string | null>;
   /** Adds a member with a role, or changes a member's role. */
   readonly setMember: (spaceId: string, userId: string, role: DocRole) => Promise<string | null>;
   readonly removeMember: (spaceId: string, userId: string) => Promise<string | null>;
@@ -150,6 +159,18 @@ export function useSpaces(entry: AccountWorkspace | undefined): SpacesController
     deleteSpace: (spaceId) =>
       act("Deleting a Space", (account, inWorkspace) =>
         window.zeke.deleteSpace(account, inWorkspace, spaceId),
+      ),
+    createFolder: (spaceId, name) =>
+      act("Creating a Space folder", (account, inWorkspace) =>
+        window.zeke.createSpaceFolder(account, inWorkspace, spaceId, name),
+      ),
+    renameFolder: (spaceId, folderId, name) =>
+      act("Renaming a Space folder", (account, inWorkspace) =>
+        window.zeke.renameSpaceFolder(account, inWorkspace, spaceId, folderId, name),
+      ),
+    deleteFolder: (spaceId, folderId) =>
+      act("Deleting a Space folder", (account, inWorkspace) =>
+        window.zeke.deleteSpaceFolder(account, inWorkspace, spaceId, folderId),
       ),
     setMember: (spaceId, userId, role) =>
       act("Setting a Space member", (account, inWorkspace) =>

@@ -300,7 +300,6 @@ describe("a doc's menu, from what the Spaces list knows", () => {
     const home = fakeSpaceDetails("s-q1", "Q1 planning", { members: [dev] });
     expect(docMenuOf(priyasDoc, "member", listed([q1, crit], { "s-q1": home }))).toEqual({
       canRename: true,
-      canMove: false,
       canDelete: true,
       canMoveToSpace: false,
       canMakePrivate: false,
@@ -309,7 +308,6 @@ describe("a doc's menu, from what the Spaces list knows", () => {
     expect(docMenuOf(priyasDoc, "admin", listed([q1, crit])).canDelete).toBe(false);
     expect(docMenuOf({ ...priyasDoc, isOwner: true }, "member", listed([q1, crit]))).toEqual({
       canRename: true,
-      canMove: false,
       canDelete: true,
       canMoveToSpace: true,
       canMakePrivate: true,
