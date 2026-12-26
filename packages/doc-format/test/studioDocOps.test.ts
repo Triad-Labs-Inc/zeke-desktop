@@ -216,7 +216,7 @@ describe("An agent's operations on a doc", () => {
       { op: "insert_blocks", after: two, markdown: "below" },
       { op: "delete_blocks", blocks: [one] },
     ];
-    expect(applyStudioDocOps(edited, below, seen).ok).toBe(true);
+    expect(applyStudioDocOps(now, below, seen).ok).toBe(true);
 
     const { doc: without } = applied(doc, { op: "delete_blocks", blocks: [two] });
     expect(refused(without, below, seen).problems).toMatchObject([{ index: 0, code: "not_found" }]);
