@@ -449,11 +449,11 @@ describe("the one clay", () => {
       "components/studio/studio-sheets-format-controls.tsx",
       "present/presenter-view.tsx",
     ];
-    // A chart's fallbacks draw where no stylesheet reaches, and the logo keeps its own colours.
+    // A chart's fallbacks draw where no stylesheet reaches.
     expect(
       filesWith(old)
         .filter((file) => !kept.includes(file))
         .toSorted(),
-    ).toEqual(["components/studio/studio-chart-svg.tsx", "components/zeke-mark.tsx"]);
+    ).toEqual(["components/studio/studio-chart-svg.tsx"]);
   });
 });
