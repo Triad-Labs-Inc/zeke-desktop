@@ -20,12 +20,14 @@ import {
   type SidebarSection,
   type ViewOptions,
 } from "../../src/lib/sidebarModel.ts";
+import { draftsButtonLabel } from "../../src/lib/draftsModel.ts";
 import { savedButtonLabel } from "../../src/lib/savedItemsModel.ts";
 import { useRowActions } from "../../src/screens/useRowActions.ts";
 import { ViewOptionsSheet } from "../../src/screens/ViewOptionsSheet.tsx";
 import { WorkspaceSwitcherSheet } from "../../src/screens/WorkspaceSwitcherSheet.tsx";
 import {
   useCurrentWorkspace,
+  useDraftsCount,
   useSavedInProgressCount,
   useSavedItemsActions,
   useThreadsList,
@@ -38,7 +40,14 @@ import { Avatar } from "../../src/ui/Avatar.tsx";
 import { Banner } from "../../src/ui/Banner.tsx";
 import { Divider } from "../../src/ui/Divider.tsx";
 import { dockClearance } from "../../src/ui/FloatingDock.tsx";
-import { Bookmark, ChevronDown, ChevronRight, ListFilter, Plus } from "../../src/ui/icons.ts";
+import {
+  Bookmark,
+  ChevronDown,
+  ChevronRight,
+  FilePen,
+  ListFilter,
+  Plus,
+} from "../../src/ui/icons.ts";
 import { LiveBanner } from "../../src/ui/LiveBanner.tsx";
 import { UnreadMarks } from "../../src/ui/Marks.tsx";
 import { RoundIconButton } from "../../src/ui/RoundIconButton.tsx";
@@ -48,7 +57,7 @@ import { useMinuteClock } from "../../src/ui/useMinuteClock.ts";
 import { YouAvatarButton } from "../../src/ui/YouAvatarButton.tsx";
 
 /**
- * Home: Saved with how many are in progress, then Unread (whatever has
+ * Home: Drafts, while there are some, and Saved, each with its number, then Unread (whatever has
  * news, newest first, hidden conversations included), then the workspace's Favorites, Channels and Direct messages.
  * Threads, Spaces and Browse channels wait under the dock's More.
  */
@@ -61,6 +70,7 @@ export default function Home() {
   const { actions: threadsActions } = useThreadsList();
   const savedCount = useSavedInProgressCount();
   const savedActions = useSavedItemsActions();
+  const draftsCount = useDraftsCount();
   const [view, setView] = useState<ViewOptions>(defaultViewOptions);
   const [switching, setSwitching] = useState(false);
   const [choosingView, setChoosingView] = useState(false);
@@ -177,6 +187,16 @@ export default function Home() {
         contentContainerStyle={{ paddingBottom: dockClearance(insets.bottom, true) }}
       >
         <View style={[styles.shortcuts, { paddingHorizontal: spacing.gutter }]}>
+          {draftsCount === 0 ? null : (
+            <ShortcutButton
+              Glyph={FilePen}
+              label="Drafts"
+              count={draftsCount}
+              accessibilityLabel={draftsButtonLabel(draftsCount)}
+              accessibilityHint="Messages you wrote and didn't send"
+              onPress={() => router.push("/drafts")}
+            />
+          )}
           <ShortcutButton
             Glyph={Bookmark}
             label="Saved"
