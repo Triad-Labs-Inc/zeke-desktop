@@ -439,7 +439,7 @@ describe("a board that changed since it was read", () => {
   });
 
   it("refuses a change to one that changed, was deleted or was never read, and says what it is now", () => {
-    const { problems, shownIds } = refusal(
+    const { problems } = refusal(
       now,
       [
         { op: "set_text", item: "a", text: "Mine" },
@@ -458,17 +458,17 @@ describe("a board that changed since it was read", () => {
     );
     expect(problems[1]!.message).toMatch(/gone was deleted/);
     expect(problems[2]!.message).toMatch(/not read new yet/);
-    expect(shownIds).toEqual(["a", "new"]);
+    expect(problems[0]!.message).toMatch(/does not count as reading/);
   });
 
   it("describes a few of many, and counts the rest", () => {
     const many = boardOf(...Array.from({ length: 30 }, (_, at) => sticky(`i${at}`, at * 200, 0)));
-    const { problems, shownIds } = refusal(
+    const { problems } = refusal(
       many,
       [{ op: "delete", items: many.items.map(({ id }) => id) }],
       new Map(),
     );
-    expect(shownIds).toHaveLength(8);
+    expect(problems[0]!.message.match(/you have not read/g)).toHaveLength(8);
     expect(problems[0]!.message).toMatch(/22 more are not as you read them/);
   });
 
@@ -663,9 +663,8 @@ describe("groups beside each other", () => {
       seen.set(id, "as it was");
       expect(apply(board, ops, seen).box(id)[2]).toBeGreaterThan(500);
       seen.delete(id);
-      const { problems, shownIds } = refusal(board, ops, seen);
+      const { problems } = refusal(board, ops, seen);
       expect(problems[0]!.message).toContain(`you have not read ${id} yet`);
-      expect(shownIds).toEqual([id]);
     }
   });
 

@@ -54,9 +54,37 @@ export interface ProviderSignInNames {
   readonly loginCommand: string;
 }
 
+/**
+ * Runs `work` until it ends by itself, `signal` cancels it, or `limitMillis`
+ * have passed; the last two reach it as the signal it gets. `isTimeUp` is what
+ * the timer itself says: a timer can fire a moment before the clock has moved
+ * on that far, and the clock can be set while a person is away in the browser.
+ */
+export const withTimeLimit = async <T>(
+  signal: AbortSignal,
+  limitMillis: number,
+  work: (signal: AbortSignal) => Promise<T>,
+): Promise<{ readonly result: T; readonly isTimeUp: boolean }> => {
+  const timeUp = new AbortController();
+  const timer = setTimeout(() => timeUp.abort(), limitMillis);
+  try {
+    const result = await work(AbortSignal.any([signal, timeUp.signal]));
+    return { result, isTimeUp: timeUp.signal.aborted };
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+/** Its whole time is over, or the tool left a request unanswered for longer than it may. */
+export const signInTimedOut = (product: string): string =>
+  `${product} sign-in timed out. Try again.`;
+
 export interface SignInAttempt {
   readonly binaryPath: string;
-  readonly remainingMillis: () => number;
+  /** Ends the attempt: the person cancelled, or its time is up. */
+  readonly signal: AbortSignal;
+  /** All the time it has. `signal` keeps it: an attempt needs no timer of its own. */
+  readonly limitMillis: number;
 }
 
 /** Runs a sign-in only when one is needed, and believes it only once a fresh check agrees. */
@@ -79,19 +107,20 @@ export const runSignIn = async (
   if (before.status !== "signed_out" || before.binaryPath === null) {
     return setupFailed(`Install ${names.cli} before signing in.`);
   }
-  const deadline = Date.now() + (deps.signInTimeoutMillis ?? signInTimeoutMillis);
-  const { signedIn, reason } = await attempt({
-    binaryPath: before.binaryPath,
-    remainingMillis: () => Math.max(1, deadline - Date.now()),
-  });
+  const { binaryPath } = before;
+  const limitMillis = deps.signInTimeoutMillis ?? signInTimeoutMillis;
+  const { result, isTimeUp } = await withTimeLimit(signal, limitMillis, (stop) =>
+    attempt({ binaryPath, signal: stop, limitMillis }),
+  );
+  const { signedIn, reason } = result;
   if (signal.aborted) {
     return setupCancelled;
   }
   if (!signedIn) {
     return setupFailed(
       reason ??
-        (Date.now() >= deadline
-          ? `${names.product} sign-in timed out. Try again.`
+        (isTimeUp
+          ? signInTimedOut(names.product)
           : `${names.product} sign-in did not finish. Try again.`),
     );
   }

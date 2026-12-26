@@ -491,19 +491,19 @@ describe("a file that is not added", () => {
 
   it("notices one that changes while it is read", async () => {
     const growing = fileWith("log.txt", "line\n".repeat(1_000_000));
-    const outcomes = new Set<string>();
-    // Grown before it was opened it is whole, else it is refused: never cut short.
-    for (let turn = 0; turn < 20; turn += 1) {
-      const reading = readAddedFile(growing, "text");
-      for (let more = 0; more < 5; more += 1) {
-        appendFileSync(growing, "more\n");
-        await new Promise((resolve) => setImmediate(resolve));
-      }
-      const read = await reading;
-      outcomes.add("refusal" in read ? read.refusal.why : String(read.bytes.at(-1)));
+    const state = { isRead: false };
+    const reading = readAddedFile(growing, "text").finally(() => {
+      state.isRead = true;
+    });
+    // Until it is read, however slowly: a few writes could all come before it is opened.
+    while (!state.isRead) {
+      appendFileSync(growing, "more\n");
+      await new Promise((resolve) => setImmediate(resolve));
     }
-    expect(outcomes).toContain("log.txt changed while Zeke read it.");
-    expect([...outcomes].every((each) => each === "10" || each.includes("changed"))).toBe(true);
+    const read = await reading;
+    expect("refusal" in read ? read.refusal.why : `${read.bytes.length} bytes`).toBe(
+      "log.txt changed while Zeke read it.",
+    );
   });
 
   it.skipIf(process.getuid?.() === 0)("says so for one it may not read", async () => {

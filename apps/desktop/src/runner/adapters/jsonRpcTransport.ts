@@ -64,6 +64,14 @@ export class JsonRpcTransportError extends Error {
   }
 }
 
+const requestTimeoutCode = -32001;
+
+/** Whether nothing answered a request within its own time; an answer that says so is no such thing. */
+export const isJsonRpcRequestTimeout = (error: unknown): boolean =>
+  error instanceof JsonRpcTransportError &&
+  error.isTransportFailure &&
+  error.code === requestTimeoutCode;
+
 export const isJsonRpcTransportFailure = (transport: JsonRpcTransport, error: unknown): boolean =>
   transport.isClosed() || (error instanceof JsonRpcTransportError && error.isTransportFailure);
 
@@ -299,7 +307,9 @@ export const createJsonRpcTransport = (options: JsonRpcTransportOptions): JsonRp
         const id = nextId;
         const timer = setTimeout(() => {
           pending.delete(id);
-          reject(new JsonRpcTransportError(`JSON-RPC request timed out: ${method}`, -32001, true));
+          reject(
+            new JsonRpcTransportError(`JSON-RPC request timed out: ${method}`, requestTimeoutCode),
+          );
         }, timeoutMillis);
         pending.set(id, { resolve, reject, timer });
         writeMessage({

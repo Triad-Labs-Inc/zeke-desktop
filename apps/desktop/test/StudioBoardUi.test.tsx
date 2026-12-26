@@ -691,6 +691,23 @@ describe("the agents on an open whiteboard", () => {
     ]);
   });
 
+  it("says so when Keep could not be saved, and still offers the choice", async () => {
+    const message = "Zeke could not save this. Try again.";
+    const { user } = await openBoard(
+      { body: boardOf(sticky("a", "Sorted")) },
+      {
+        runs: [agentRun()],
+        studio: {
+          settleStudioBoardRun: async () => ({ ok: false, error: "storage_error", message }),
+        },
+      },
+    );
+    await user.click(await screen.findByRole("button", { name: "Keep" }));
+    await screen.findByText(message);
+    screen.getByText("Claude Code added 3 groups and moved 10 stickies.");
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Keep" }).disabled).toBe(false);
+  });
+
   it("settles once, however fast the second click comes", async () => {
     const { settled } = await openWith(agentRun());
     const discard = await screen.findByRole("button", { name: "Discard" });
