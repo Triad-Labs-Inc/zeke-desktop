@@ -87,11 +87,11 @@
   they get. Both actions name the content that was shown by its hash, and Main refuses any other,
   since the agent may save at any moment. It goes one way. A doc cannot hold all of Markdown (deep
   headings, pictures, links to local files), so writing one back would lose words nobody deleted.
-- **Edit makes a doc beside the file, whose id comes from the file and its content**
-  ([studioEditMarkdown.ts](../../apps/desktop/src/main/studio/studioEditMarkdown.ts)): that is how
-  pressing it again, or after a step that failed, finds the doc made before, so nothing else may make
-  that id. `edited_files` keeps which doc a thread works on in place of the file, and its agent is
-  told with every message, not once, or a new session or another agent would go on with the file.
+- **The id of a doc made by Edit comes from the file and its content**
+  ([studioEditMarkdown.ts](../../apps/desktop/src/main/studio/studioEditMarkdown.ts)): it is what ties
+  the two together, so nothing else may make that id.
+- **Which doc a thread works on in place of a file is kept in `edited_files`, never only in what its
+  agent was told once:** a new session or another agent knows nothing of that.
 - **What an agent writes for people is a doc; what belongs to code is a file**
   (`studioDocWritingRule` in
   [studioDocumentContracts.ts](../../packages/shared/src/studioDocumentContracts.ts)): a new session
