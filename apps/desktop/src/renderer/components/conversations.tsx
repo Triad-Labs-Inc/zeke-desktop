@@ -3,7 +3,7 @@ import { conversationCompanyOf, conversationTitleOf } from "@zeke/shared/convers
 import { unreadCountLabel, unreadCountWords } from "@zeke/shared/unreadCounts";
 import { canHideConversation, conversationPeopleLimit } from "@zeke/shared/workspacePermissions";
 import { SquarePenIcon, UserPlusIcon, UsersRoundIcon, XIcon } from "lucide-react";
-import { type ReactNode, useId, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useId, useRef, useState } from "react";
 import {
   type ConversationEntry,
   conversationParticipants,
@@ -958,13 +958,15 @@ export function MessagePersonButton({
   person,
   channels,
   pages,
+  listShown,
 }: {
   entry: AccountWorkspace;
   person: { readonly userId: string; readonly name: string };
   channels: ChannelsController;
   pages: WorkspacePageController;
+  /** Whether the list of people is still on screen; a search may hide the button alone. */
+  listShown: RefObject<boolean>;
 }) {
-  const mounted = useMounted();
   return (
     <Button
       variant="ghost"
@@ -974,8 +976,8 @@ export function MessagePersonButton({
         const opened = await channels.act(() =>
           window.zeke.startConversation(entry.accountId, entry.workspace.id, [person.userId]),
         );
-        // Whoever left the page meanwhile stays where they went.
-        if (opened && mounted.current) {
+        // Whoever left the list meanwhile stays where they went.
+        if (opened && listShown.current) {
           pages.showChannel();
         }
       }}

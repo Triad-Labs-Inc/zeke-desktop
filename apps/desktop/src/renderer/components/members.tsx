@@ -29,6 +29,7 @@ import {
   type MembersPageController,
   type WorkspaceMembers,
 } from "../lib/useMembers.ts";
+import { useMounted } from "../lib/useMounted.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
@@ -113,6 +114,7 @@ export function MembersDirectory({
 }) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<RoleFilter>("all");
+  const listShown = useMounted();
   const shownLive = liveOf(live, entry);
   const candidates = candidatesOf(channels, entry);
   const messageable = useMemo(() => messageableIds(candidates), [candidates]);
@@ -203,6 +205,7 @@ export function MembersDirectory({
                     person={member}
                     channels={channels}
                     pages={pages}
+                    listShown={listShown}
                   />
                 ) : null
               }

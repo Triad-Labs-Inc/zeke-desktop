@@ -520,6 +520,29 @@ describe("Message beside a person", () => {
     expect(screen.getByRole("button", { name: "Back to The Mill" })).toBeTruthy();
   });
 
+  it("opens the chat although a search hides the person meanwhile", async () => {
+    const candidates = loadedCandidates([grace]);
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs(),
+      channels: channelsView(general, { candidates }),
+      members: membersView,
+    });
+    const started = Promise.withResolvers<ChannelsViewEncoded>();
+    vi.spyOn(window.zeke, "startConversation").mockReturnValue(started.promise);
+    const user = userEvent.setup();
+    render(<App />);
+    const page = await openMembers(user);
+    await user.click(await within(page).findByRole("button", { name: "Message Grace Hopper" }));
+    await user.type(within(page).getByRole("searchbox"), "nobody");
+    expect(within(page).queryByRole("button", { name: "Message Grace Hopper" })).toBeNull();
+
+    await act(async () => started.resolve(channelsView(withGrace, { candidates })));
+    expect(
+      await within(screen.getByRole("main")).findByRole("heading", { name: "Grace Hopper" }),
+    ).toBeTruthy();
+  });
+
   it("leaves the section of Settings chosen before the chat started open", async () => {
     const candidates = loadedCandidates([grace]);
     stubZeke({

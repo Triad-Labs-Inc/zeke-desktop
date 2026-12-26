@@ -13,6 +13,7 @@ import {
 } from "../lib/useChannels.ts";
 import { liveOf, presenceOf } from "../lib/useLive.ts";
 import type { MembersController } from "../lib/useMembers.ts";
+import { useMounted } from "../lib/useMounted.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import {
@@ -68,6 +69,7 @@ export function ChannelDetailsMembers({
   const shownLive = liveOf(live, entry);
   const [query, setQuery] = useState("");
   const list = useRef<HTMLUListElement>(null);
+  const listShown = useMounted();
   // The Remove button that opened the confirmation, to give focus back to.
   const opener = useRef<HTMLElement | null>(null);
   const [removing, setRemoving] = useState<ChannelPerson | undefined>(undefined);
@@ -174,6 +176,7 @@ export function ChannelDetailsMembers({
                     person={person}
                     channels={channels}
                     pages={pages}
+                    listShown={listShown}
                   />
                 ) : null}
                 {canRemoveFromChannel({
