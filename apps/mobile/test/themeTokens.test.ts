@@ -113,9 +113,9 @@ it("raises what sits on what in dark", () => {
 });
 
 describe("beside Zeke Desktop", () => {
-  const read = (file: string) =>
-    readFileSync(new URL(`../../desktop/src/renderer/${file}`, import.meta.url), "utf8");
-  const sheets = [read("theme.css"), read("styles.css")];
+  const sheets = ["theme.css", "styles.css"].map((file) =>
+    readFileSync(new URL(`../../desktop/src/renderer/${file}`, import.meta.url), "utf8"),
+  );
   /** The value `selector`'s block gives `--name` on the Mac. */
   const onTheMac = (selector: ":root" | ".dark", name: string): string | undefined =>
     sheets
