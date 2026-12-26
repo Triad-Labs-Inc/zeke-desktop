@@ -76,7 +76,10 @@ export const appendedPage = (
   return [...loaded, ...page.filter(({ itemKey }) => !known.has(itemKey))];
 };
 
-/** What `POST …/inbox/read` takes for `item`: a thread up to the last reply it showed. */
+/**
+ * What `POST …/inbox/read` takes for `item`: a thread up to the last reply
+ * it showed, a reminder as it fired then.
+ */
 export const inboxReadTargetOf = (item: InboxItem): InboxReadTarget => {
   switch (item["_tag"]) {
     case "InboxMention":
@@ -93,7 +96,12 @@ export const inboxReadTargetOf = (item: InboxItem): InboxReadTarget => {
     case "InboxDocPublicLink":
       return { kind: "doc_public_link", docId: item.docId };
     case "InboxSavedReminder":
-      return { kind: "saved_reminder", channelId: item.channelId, messageId: item.messageId };
+      return {
+        kind: "saved_reminder",
+        channelId: item.channelId,
+        messageId: item.messageId,
+        remindedAt: item.activityAt,
+      };
     default:
       return { kind: "reaction", channelId: item.channelId, messageId: item.messageId };
   }

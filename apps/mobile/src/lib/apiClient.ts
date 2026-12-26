@@ -807,7 +807,7 @@ export interface InboxQuery {
 /**
  * An item to mark read: an item about a message by its channel and
  * message (`lastReplySequence` is the last reply of a thread the person
- * saw), a doc comment by its doc and comment, or a doc public link by its
+ * saw, `remindedAt` when the reminder they saw fired), a doc comment by its doc and comment, or a doc public link by its
  * doc.
  */
 export type InboxReadTarget =
@@ -816,6 +816,7 @@ export type InboxReadTarget =
       readonly channelId: string;
       readonly messageId: string;
       readonly lastReplySequence?: number;
+      readonly remindedAt?: string;
     }
   | { readonly kind: "doc_comment"; readonly docId: string; readonly commentId: string }
   | { readonly kind: "doc_public_link"; readonly docId: string };
@@ -2425,6 +2426,7 @@ export const createApiClient = (options: ApiClientOptions) => {
                     ...(item.lastReplySequence === undefined
                       ? {}
                       : { lastReplySequence: item.lastReplySequence }),
+                    ...(item.remindedAt === undefined ? {} : { remindedAt: item.remindedAt }),
                     includeDocs: true,
                     includePublicDocLinks: true,
                     includeSavedReminders: true,

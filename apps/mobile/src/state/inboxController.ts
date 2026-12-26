@@ -34,8 +34,10 @@ import {
  * - Anything that can change loaded items (a read on another device,
  *   a reaction, an edit or delete, the channel list, a reconnect): every
  *   loaded page up to `maxRefreshPages`. The loop reads `loadedPages` on
- *   each turn, so a page `loadMore` added meanwhile is read too, and rows
- *   deeper than the cap stay.
+ *   each turn, so a page `loadMore` added meanwhile is read too. Rows
+ *   deeper than the cap stay, except after what may have taken some away
+ *   from the person (`mayTakeItemsAway`): the list then ends where it was
+ *   read again, so nothing they may no longer read stays on the screen.
  *
  * The unread count never jumps back up because of an older answer: every
  * read, mark-all and list read takes a new `countEpoch`, and an answer's
@@ -123,6 +125,15 @@ const changesLoadedItems = (notice: LiveNotice, items: ReadonlyArray<InboxItem>)
   }
 };
 
+/**
+ * Whether a notice may mean the person can no longer read some items, on
+ * any page: a channel or doc they lost, or a reminder that ended.
+ */
+const mayTakeItemsAway = (notice: LiveNotice) =>
+  notice["_tag"] === "ChannelsChanged" ||
+  notice["_tag"] === "DocsChanged" ||
+  notice["_tag"] === "SavedItemsChanged";
+
 export const createInboxController = (services: InboxServices) => {
   const { api } = services;
   let snapshot: InboxSnapshot = initialSnapshot;
@@ -134,6 +145,8 @@ export const createInboxController = (services: InboxServices) => {
   let loadedPages = 1;
   let pendingReset = true;
   let pendingFullRefresh = false;
+  /** The next full refresh keeps no row it did not read again. */
+  let pendingTrim = false;
   let nextBefore: InboxCursor | null = null;
   /** Grows with every read, mark-all, list read, filter change and rebind. */
   let countEpoch = 0;
@@ -141,6 +154,8 @@ export const createInboxController = (services: InboxServices) => {
   const pendingReads = new Set<string>();
   /** The epoch each item was marked read in, so a list read that started before keeps the mark. */
   const markedIn = new Map<string, number>();
+  /** The epoch each reminder was settled in, so a list read that started before never brings it back. */
+  const settledIn = new Map<string, number>();
   let markAllPending = false;
   let markAllEpoch = 0;
   /** A list read overlapped a write: read once more when every write is answered. */
@@ -174,6 +189,12 @@ export const createInboxController = (services: InboxServices) => {
     return keys;
   };
 
+  /** `items` of a list read that started in `startEpoch`, without the reminders settled since. */
+  const withoutSettled = (items: ReadonlyArray<InboxItem>, startEpoch: number) =>
+    settledIn.size === 0
+      ? items
+      : items.filter(({ itemKey }) => (settledIn.get(itemKey) ?? 0) <= startEpoch);
+
   const loadFirst = async () => {
     const started = generation;
     const version = listVersion;
@@ -185,7 +206,10 @@ export const createInboxController = (services: InboxServices) => {
     pendingReset = false;
     const shouldRefreshPages = pendingFullRefresh;
     pendingFullRefresh = false;
+    const shouldTrim = pendingTrim;
+    pendingTrim = false;
     const restore = () => {
+      pendingTrim ||= shouldTrim;
       if (shouldReset) {
         pendingReset = true;
       }
@@ -245,7 +269,7 @@ export const createInboxController = (services: InboxServices) => {
         more = next.value.hasMore;
         fetched += 1;
       }
-      if (fetched < loadedPages && more) {
+      if (fetched < loadedPages && more && !shouldTrim) {
         // Pages past the cap were not read again: their rows, and where they end, stay.
         items = mergedInboxHead(collected, true, snapshot.items);
       } else {
@@ -264,7 +288,7 @@ export const createInboxController = (services: InboxServices) => {
     update({
       status: "ready",
       items: withReadMarks(
-        items,
+        withoutSettled(items, startEpoch),
         readKeysSince(startEpoch, unsettled),
         markAllUnsettled || markAllPending || markAllEpoch > startEpoch,
       ),
@@ -290,8 +314,9 @@ export const createInboxController = (services: InboxServices) => {
     void refresh();
   }
 
-  const fullRefresh = () => {
+  const fullRefresh = (trim = false) => {
     pendingFullRefresh = true;
+    pendingTrim ||= trim;
     void refresh();
   };
 
@@ -311,6 +336,7 @@ export const createInboxController = (services: InboxServices) => {
     binding = next;
     pendingReads.clear();
     markedIn.clear();
+    settledIn.clear();
     markAllPending = false;
     refreshAfterWrites = false;
     if (!sameWorkspace) {
@@ -318,6 +344,7 @@ export const createInboxController = (services: InboxServices) => {
       loadedPages = 1;
       pendingReset = true;
       pendingFullRefresh = false;
+      pendingTrim = false;
       nextBefore = null;
       update({ ...initialSnapshot, connected: snapshot.connected });
     } else {
@@ -337,7 +364,7 @@ export const createInboxController = (services: InboxServices) => {
       return;
     }
     if (changesLoadedItems(notice, snapshot.items)) {
-      fullRefresh();
+      fullRefresh(mayTakeItemsAway(notice));
     } else if (notice["_tag"] === "ChannelMessage" && mayBeItem(notice, binding.accountId)) {
       void refresh();
     }
@@ -347,7 +374,8 @@ export const createInboxController = (services: InboxServices) => {
     const reconnected = status === "connected" && !snapshot.connected;
     update({ connected: status === "connected" });
     if (reconnected && binding !== null && snapshot.status === "ready") {
-      fullRefresh();
+      // Any notice may have been missed.
+      fullRefresh(true);
     }
   };
 
@@ -445,7 +473,7 @@ export const createInboxController = (services: InboxServices) => {
         items: appendedPage(
           snapshot.items,
           withReadMarks(
-            result.value.items,
+            withoutSettled(result.value.items, startEpoch),
             readKeysSince(startEpoch, unsettled),
             markAllUnsettled || markAllPending || markAllEpoch > startEpoch,
           ),
@@ -497,11 +525,18 @@ export const createInboxController = (services: InboxServices) => {
     },
 
     /**
-     * The saved message of a reminder was completed or snoozed here: its
-     * item goes at once, and the server's list and count follow.
+     * The saved message of a reminder was completed or snoozed here, or is
+     * gone: its item goes at once, off the count if it was unread, whether
+     * or not the list can be read again now.
      */
     reminderSettled: (item: InboxItem) => {
-      update({ items: snapshot.items.filter(({ itemKey }) => itemKey !== item.itemKey) });
+      const shown = snapshot.items.find(({ itemKey }) => itemKey === item.itemKey);
+      countEpoch += 1;
+      settledIn.set(item.itemKey, countEpoch);
+      update({
+        items: snapshot.items.filter((entry) => entry !== shown),
+        unreadCount: Math.max(0, snapshot.unreadCount - (shown?.isUnread === true ? 1 : 0)),
+      });
       fullRefresh();
     },
 

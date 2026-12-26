@@ -1778,6 +1778,21 @@ describe("inbox, notification settings and push device wire contracts", () => {
     expect(requests).toHaveLength(4);
   });
 
+  it("says a refusal of the Inbox that has another reason", async () => {
+    const { fetch } = fakeFetch(() =>
+      json(400, { _tag: "InvalidWorkspaceRequest", message: "No." }),
+    );
+    const api = createApiClient({
+      serverOrigin: "https://work.zeke.so",
+      scheme: "zeke-mobile",
+      fetch,
+      getRetries: 0,
+    });
+    const refused = { ok: false, error: { kind: "refused", tag: "InvalidWorkspaceRequest" } };
+    expect(await api.listInbox("t", workspaceId)).toMatchObject(refused);
+    expect(await api.markAllInboxRead("t", workspaceId)).toMatchObject(refused);
+  });
+
   it("asks for doc comment and doc public link items, and counts them when marking read", async () => {
     const { fetch, requests } = fakeFetch((request) =>
       request.method === "GET"

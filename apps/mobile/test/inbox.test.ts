@@ -392,6 +392,7 @@ describe("saved reminder rows", () => {
       kind: "saved_reminder",
       channelId: general,
       messageId: uuidOf(1, 4),
+      remindedAt: timeOf(1),
     });
   });
 });
@@ -409,14 +410,55 @@ describe("inbox controller and saved reminders", () => {
     expect(reminder?.["_tag"]).toBe("InboxSavedReminder");
     expect(inbox.getSnapshot().unreadCount).toBe(2);
 
+    // A read that started before the change answers after it.
+    hub.emit({ _tag: "InboxChanged" });
+    await settle();
     if (reminder !== undefined) {
       inbox.reminderSettled(reminder);
     }
     expect(numbersOf(inbox.getSnapshot().items)).toEqual([2]);
-    await settle();
-    net.next(`GET ${inboxPath}`).answer(200, page([2]));
-    await settle();
     expect(inbox.getSnapshot().unreadCount).toBe(1);
+    net
+      .next(`GET ${inboxPath}`)
+      .answer(200, { ...page([2], { unreadCount: 2 }), items: [savedReminder(), mention(2)] });
+    await settle();
+    expect(numbersOf(inbox.getSnapshot().items)).toEqual([2]);
+    expect(inbox.getSnapshot().unreadCount).toBe(1);
+    // The list cannot be read again: what the server took stands all the same.
+    net.next(`GET ${inboxPath}`).answer(503, {});
+    await settle();
+    expect(numbersOf(inbox.getSnapshot().items)).toEqual([2]);
+    expect(inbox.getSnapshot().unreadCount).toBe(1);
+  });
+
+  it("keeps no row past the pages read again once something may be out of the person's reach", async () => {
+    for (const notice of [
+      { _tag: "ChannelsChanged" },
+      { _tag: "SavedItemsChanged", dueCount: 0, remindedItemId: null },
+    ] as const) {
+      const context = await setup(page(range(1, 10), { hasMore: true, unreadCount: 70 }));
+      const { net, inbox, hub } = context;
+      await loadPages(context, 7, 80);
+      expect(inbox.getSnapshot().items).toHaveLength(70);
+      hub.emit(notice);
+      await settle();
+      for (let index = 0; index < maxRefreshPages; index += 1) {
+        const from = index * 10 + 1;
+        net
+          .next(`GET ${inboxPath}${index === 0 ? "" : "?beforeActivityAt="}`)
+          .answer(200, page(range(from, from + 9), { hasMore: true }));
+        await settle();
+      }
+      expect(numbersOf(inbox.getSnapshot().items)).toEqual(range(1, 50));
+      // The rest is one scroll away, read afresh from there.
+      const more = inbox.loadMore();
+      await settle();
+      const next = net.next(`GET ${inboxPath}?beforeActivityAt=`);
+      expect(next.request.url).toContain(encodeURIComponent(cursorAfter(50).itemKey));
+      next.answer(200, page(range(51, 60), { hasMore: true }));
+      await more;
+      expect(inbox.getSnapshot().items).toHaveLength(60);
+    }
   });
 });
 

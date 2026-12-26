@@ -85,7 +85,7 @@ export default function Inbox() {
     change: Parameters<typeof savedActions.updateItem>[1],
   ) => {
     const result = await savedActions.updateItem({ id: item.savedItemId }, change);
-    if (result.ok) {
+    if (result.ok || result.gone === true) {
       actions.reminderSettled(item);
     }
   };
