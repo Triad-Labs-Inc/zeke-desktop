@@ -141,6 +141,11 @@ describe("numbers in a CSV file", () => {
       "'00,50",
     ]);
     expect(csv.kept()).toBe(0);
+    // Decimals of any length are a number, as a program wrote it.
+    expect(["0.30000000000000004", "0,30000000000000004"].map(csv.of)).toEqual([
+      "'0.30000000000000004",
+      "0.30000000000000004",
+    ]);
     // Nor do they say how the numbers beside them are written.
     expect(read("a;b\n1,5;00.50\n").of("1,5")).toBe("1.5");
   });

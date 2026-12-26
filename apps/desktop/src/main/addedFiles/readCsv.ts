@@ -30,7 +30,12 @@ const judgedCharacters = 64 * 1024;
 const judgedLines = 50;
 /** No number or date is longer: nothing past it is looked at. */
 const longestValue = 48;
-/** The engine keeps 15 digits: a longer number is a code. */
+/**
+ * The engine counts with 15 digits, as Excel does. A longer whole number is a
+ * code, whose last digits matter. Decimals may be longer, as programs write
+ * them (`0.30000000000000004`): the cell keeps them all, and as text they would
+ * add up to nothing.
+ */
 const exactDigits = 15;
 
 /** The line Excel reads what parts the fields from. */

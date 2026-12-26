@@ -381,6 +381,23 @@ describe("what a sheet must not show, or say wrongly", () => {
   });
 });
 
+it("counts with long decimals of a CSV file, and keeps them as they were written", async () => {
+  const { update } = await converted(
+    fileWith("a.csv", "Share\n0.30000000000000004\n0.123456789012345678\n"),
+  );
+  const evaluated = await Effect.runPromise(
+    Effect.gen(function* () {
+      return yield* (yield* WorkbookCalc).evaluate(workbookFromYjsUpdate(update));
+    }).pipe(Effect.provide(WorkbookCalc.layer())),
+  );
+  const { cells } = evaluated.sheets[0]!;
+  expect(["A2", "A3"].map((at) => cells[at]?.value)).toEqual([0.3, 0.123456789012346]);
+  expect(inputsOf(update)[0]?.inputs).toMatchObject({
+    A2: "0.30000000000000004",
+    A3: "0.123456789012345678",
+  });
+});
+
 it("shows a price of a CSV file with its sign and currency, as a number", async () => {
   const { update, leftOut } = await converted(
     fileWith("ventas.csv", "Ref;Precio\na;12,50 €\nb;-5,00 €\nc;£3,20\nd;-1.234,50\n"),

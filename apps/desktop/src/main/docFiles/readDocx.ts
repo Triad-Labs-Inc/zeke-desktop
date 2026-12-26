@@ -216,8 +216,9 @@ interface Inline {
 /** How a run is read, from what it lies in. */
 interface RunPlace {
   readonly href: string | null;
-  /** The bold and italic of the paragraph's own style, which a heading's text does not have. */
+  /** The paragraph's own style. */
   readonly style: string | undefined;
+  /** Whether the text goes without that style's looks, such as a heading's bold. */
   readonly plain: boolean;
 }
 
@@ -301,7 +302,7 @@ class DocxReader {
       blocks.length === 0 ? [this.#schema.node("paragraph")] : blocks,
     );
     doc.check();
-    return { title, doc, pictures: this.#pictures, leftOut: this.#leftOut };
+    return { title, doc, pictures: this.#picturesIn(doc), leftOut: this.#leftOut };
   }
 
   // The file's parts.
@@ -422,6 +423,15 @@ class DocxReader {
       this.#pictures.set(id, bytes);
       this.#parts.set(path, id);
     }
+  }
+
+  /** The pictures `doc` shows, and never one that was deleted or hidden: these leave the computer. */
+  #picturesIn(doc: ProseMirrorNode): ReadonlyMap<string, Uint8Array> {
+    const shown = new Set<unknown>();
+    doc.descendants((node) => {
+      if (node.type.name === "docImage") shown.add(node.attrs["imageId"]);
+    });
+    return new Map([...this.#pictures].filter(([id]) => shown.has(id)));
   }
 
   /** The part a picture element shows; `null` for any other element, and one that is not in the file. */
@@ -1096,7 +1106,8 @@ class DocxReader {
 
   #run(run: XmlNode, place: RunPlace, into: Inline) {
     const properties = xmlChild(run, "rPr");
-    const isHidden = this.#look(properties, place, "vanish");
+    // A heading's text goes without its style's looks, but not if the style hides it.
+    const isHidden = this.#look(properties, { ...place, plain: false }, "vanish");
     const raised =
       valOf(child(properties, "vertAlign")) ??
       this.#fromStyle(

@@ -406,6 +406,31 @@ describe("a Word file Word wrote", () => {
     };
     expect(contentOf(doc)).toEqual([{ paragraph: [{ text: "See" }] }, image, image]);
   });
+
+  it("gives only the pictures the doc shows, none that was deleted or is hidden", async () => {
+    const hidden = picture("hidden").replace("<w:r>", "<w:r><w:rPr><w:vanish/></w:rPr>");
+    const boxed = `<w:r><w:drawing><wp:anchor><wps:txbx><w:txbxContent><w:p>${picture("boxed")}</w:p></w:txbxContent></wps:txbx></wp:anchor></w:drawing></w:r>`;
+    const either = `<mc:AlternateContent><mc:Choice Requires="wps">${picture("bars")}</mc:Choice><mc:Fallback>${picture("other")}</mc:Fallback></mc:AlternateContent>`;
+    const names = ["deleted", "moved", "row", "hidden", "styled", "boxed", "other", "bars"];
+    const { doc, pictures } = await readDocx(
+      await wordFile(
+        `<w:p><w:del>${picture("deleted")}</w:del><w:moveFrom>${picture("moved")}</w:moveFrom>${hidden}${boxed}${either}</w:p>
+         <w:p><w:pPr><w:pStyle w:val="Hidden"/></w:pPr>${picture("styled")}</w:p>
+         <w:tbl><w:tr>${cell(words("a"))}</w:tr><w:tr><w:trPr><w:del/></w:trPr>${cell(`<w:p>${picture("row")}</w:p>`)}</w:tr></w:tbl>`,
+        {
+          styles:
+            '<w:style w:type="paragraph" w:styleId="Hidden"><w:name w:val="Hidden"/><w:rPr><w:vanish/></w:rPr></w:style>',
+          // Each with bytes of its own, to be told apart.
+          pictures: Object.fromEntries(
+            names.map((name, at) => [name, [`${name}.png`, new Uint8Array([...barsPng(), at])]]),
+          ),
+        },
+      ),
+    );
+    expect([...pictures.values()].map((bytes) => names[bytes.at(-1)!])).toEqual(["bars"]);
+    const shown = contentOf(doc).filter((each) => "docImage" in each);
+    expect(shown).toMatchObject([{ attrs: { imageId: [...pictures.keys()][0] } }]);
+  });
 });
 
 const runOf = (inside: string, properties = "") =>
@@ -507,6 +532,27 @@ describe("a paragraph in the Title style", () => {
     expect(title).toBe("Plan");
     expect(content).toMatchObject([{ attrs: { imageId: "picture-1" } }, one("Then")]);
     expect(leftOut).toEqual(nothingLeftOut);
+  });
+
+  it("stays out when its style hides it, as a heading's and code's text does", async () => {
+    const hide = "<w:rPr><w:vanish/></w:rPr></w:style>";
+    const names = ["Title", "heading 1", "Code"];
+    const { title, content, leftOut } = await lines(
+      `${names.map((_, at) => styled(`s${at}`, `Secret ${at}`)).join("")}
+       <w:p><w:pPr><w:pStyle w:val="s1"/></w:pPr>${run('<w:vanish w:val="0"/>', "Shown")}</w:p>`,
+      {
+        styles: names
+          .map(
+            (name, at) =>
+              `<w:style w:type="paragraph" w:styleId="s${at}"><w:name w:val="${name}"/>${hide}`,
+          )
+          .join(""),
+      },
+    );
+    expect(title).toBeNull();
+    expect(leftOut.hiddenText).toBe(true);
+    expect(JSON.stringify(content)).not.toContain("Secret");
+    expect(content.at(-1)).toMatchObject({ heading: [{ text: "Shown" }] });
   });
 
   it("is read once when it is no title after all", async () => {
