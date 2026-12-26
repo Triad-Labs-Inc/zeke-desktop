@@ -203,6 +203,8 @@ const roleNotAllowed = { DocRoleNotAllowed: () => Effect.fail(docActionNotAllowe
 /** A doc that cannot take a change of who has it: answered as a refused action too. */
 const notShareable = { DocNotShareable: () => Effect.fail(docActionNotAllowed) };
 
+const placeChanged = { DocPlaceChanged: () => Effect.fail(docPlaceChanged) };
+
 const folderNotFound = () => Effect.fail(docFolderNotFound);
 
 const commentNotFound = { DocCommentNotFound: () => Effect.fail(docCommentNotFound) };
@@ -360,7 +362,10 @@ export class Docs extends Context.Service<
      */
     readonly makePrivate: (
       access: DocAccess,
-    ) => Effect.Effect<DocMadePrivate, DocActionNotAllowed | DocNotFound | Unavailable>;
+    ) => Effect.Effect<
+      DocMadePrivate,
+      DocPlaceChanged | DocActionNotAllowed | DocNotFound | Unavailable
+    >;
 
     /** Turns the doc's public link on or off; its owner and editors only. */
     readonly setPublicLink: (
@@ -697,7 +702,12 @@ export class Docs extends Context.Service<
 
       makePrivate: (access) =>
         run(makeDocPrivate(access)).pipe(
-          Effect.catchTags({ ...memberFailures, ...noDocAccess, ...roleNotAllowed }),
+          Effect.catchTags({
+            ...memberFailures,
+            ...noDocAccess,
+            ...roleNotAllowed,
+            ...placeChanged,
+          }),
         ),
 
       setPublicLink: (access, enabled) =>
@@ -779,7 +789,7 @@ export class Docs extends Context.Service<
           Effect.catchTags({
             ...memberFailures,
             DocFolderNotFound: folderNotFound,
-            DocPlaceChanged: () => Effect.fail(docPlaceChanged),
+            ...placeChanged,
           }),
         ),
 

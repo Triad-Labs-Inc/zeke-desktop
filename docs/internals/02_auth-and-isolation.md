@@ -107,7 +107,8 @@ trusted.
 - **Folders in a Space** (`space_folders`) are the Space's, one level: anyone who can edit in it
   makes, renames and deletes them and puts any of its documents in one, whoever owns it. A folder
   grants nothing. The composite foreign key keeps a document in a folder of its own Space, and the
-  `docs_leave_space_folder` trigger takes it out when a Worker from before Space folders moves it.
+  `docs_leave_place` trigger takes it out, and drops its old key, when a Worker from before Space
+  folders moves it.
 - Decks, workbooks and whiteboards outside a Space are Private to their owner: a Space is the only
   way to share them (`canHaveDocAccessList`).
 - A whiteboard's card may point at anything, whatever the board's other readers may open. Its content
@@ -164,8 +165,9 @@ trusted.
   of the Spaces list is each member's own, whatever their role. A workspace role arranges nothing.
 - A client names the item to go after, never a key. The server looks it up in the same place under
   that place's lock (`placeOrder.ts`) and answers the one `DocPlaceChanged` for any that is not there,
-  so an id tells nothing about a doc elsewhere. A doc can leave a Space without the Space's lock, so
-  every write of a key names the place again.
+  so an id tells nothing about a doc elsewhere. A move holds the locks of the place a doc leaves and
+  the one it enters: placing it may write keys to other docs there, and two opposite moves would
+  otherwise wait for each other.
 - A row with no key shows above those with one, newest first: a Worker or an app that knows nothing of
   the order needs to write nothing. The wire leaves `position` out only on a server from before it, and
   sends `null` to anyone who has a doc without seeing its place.

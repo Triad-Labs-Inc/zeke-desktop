@@ -26,7 +26,7 @@ import {
 } from "./docReads.ts";
 import { placeOnTop } from "./placeOrder.ts";
 import { docImages, docs } from "./schema.ts";
-import { mayDeleteInSpace, readSpaceDeleteContext } from "./spaces.ts";
+import { lockSpaceRows, mayDeleteInSpace, readSpaceDeleteContext } from "./spaces.ts";
 import {
   findWorkspaceMember,
   lockActor,
@@ -345,7 +345,8 @@ export const lockDocRow = (
  * The checks every write to one doc starts with, inside its transaction,
  * in the lock order at the top of this file: locks the member rows of the
  * actor and of `otherUserIds`, refuses an actor who is no longer active,
- * locks the doc row, and reads the actor's access again under those locks.
+ * locks the `spaces` rows of `spaceIds` (for a write that also writes other
+ * docs), locks the doc row, and reads the actor's access again under those locks.
  * It is up to the caller which error a `not-found` or `no-access` is.
  */
 export const lockDoc = (
@@ -354,9 +355,11 @@ export const lockDoc = (
   userId: string,
   docId: string,
   otherUserIds: ReadonlyArray<string> = [],
+  spaceIds: ReadonlyArray<string> = [],
 ) =>
   Effect.gen(function* () {
     const { actor, memberRows } = yield* lockActorAmong(tx, workspaceId, userId, otherUserIds);
+    yield* lockSpaceRows(tx, workspaceId, spaceIds, "update");
     const doc = yield* lockDocRow(tx, workspaceId, userId, docId);
     return { actor, memberRows, doc };
   });
@@ -366,6 +369,7 @@ export const lockOwnDoc = (
   tx: Transaction,
   access: DocAccess,
   otherUserIds: ReadonlyArray<string> = [],
+  spaceIds: ReadonlyArray<string> = [],
 ) =>
   Effect.gen(function* () {
     const locked = yield* lockDoc(
@@ -374,6 +378,7 @@ export const lockOwnDoc = (
       access.userId,
       access.docId,
       otherUserIds,
+      spaceIds,
     );
     if (locked.doc.kind !== "access") {
       return yield* new NoDocAccess();

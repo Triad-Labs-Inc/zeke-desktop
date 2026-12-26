@@ -27,7 +27,7 @@ import {
   titleOrFail,
 } from "./docs.ts";
 import { clearDocSharingLocked } from "./docSharing.ts";
-import { placeOnTop } from "./placeOrder.ts";
+import { DocPlaceChanged, placeOnTop } from "./placeOrder.ts";
 import { docs } from "./schema.ts";
 import {
   lockSpaceForEdit,
@@ -171,9 +171,11 @@ export const createDocInSpace = (
  * changes nothing, except its folder when one (or `null`) is named.
  *
  * Only the document's owner may move it, and only into a Space where they
- * have `edit` role. Only the destination Space row is locked (after the
- * member rows, before the doc row), never the one it leaves, so two moves
- * never lock two `spaces` rows in different orders. `affectedUserIds` holds
+ * have `edit` role. The Space it leaves is locked with the one it goes to,
+ * though nothing else there changes: while this holds the doc's row it may
+ * write keys to others in the new Space, and a move the other way does the
+ * same, so without both locks each could wait for the other's doc. A doc in
+ * neither of them any more is {@link DocPlaceChanged}. `affectedUserIds` holds
  * everyone who had the doc before (the old Space's members too) or has it
  * after.
  */
@@ -183,6 +185,7 @@ export const moveDocToSpace = (
   input: { readonly folderId?: string | null } = {},
 ): Effect.Effect<
   DocMovedToSpace,
+  | DocPlaceChanged
   | DocRoleNotAllowed
   | SpaceFolderNotFound
   | SpaceRoleNotAllowed
@@ -199,14 +202,24 @@ export const moveDocToSpace = (
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
-        // Placing the doc may give keys to what is there (`placeOrder.ts`).
-        yield* lockSpaceForEdit(tx, space, "update");
+        yield* lockSpaceForEdit(
+          tx,
+          space,
+          "update",
+          [],
+          access.spaceId === null ? [] : [access.spaceId],
+        );
         const lockedDoc = yield* lockDocRow(tx, access.workspaceId, access.userId, access.docId);
         if (lockedDoc.kind !== "access") {
           return yield* new NoDocAccess();
         }
         if (!lockedDoc.access.isOwner) {
           return yield* new DocRoleNotAllowed();
+        }
+        // There already is fine: the same move sent again.
+        const now = lockedDoc.access.spaceId;
+        if (now !== access.spaceId && now !== space.spaceId) {
+          return yield* new DocPlaceChanged();
         }
         const folderId =
           input.folderId === undefined || input.folderId === null

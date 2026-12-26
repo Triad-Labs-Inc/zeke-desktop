@@ -13,10 +13,12 @@ import { docFolders, docs, spaceFolders } from "./schema.ts";
  * Whoever calls {@link placeItem} holds the lock everyone else who arranges
  * the place waits for: the owner's `workspace_members` row for a person's
  * own place, the `spaces` row `FOR UPDATE` for one in a Space. So two drops
- * take turns, and the second reads the first's keys. A doc may still leave
- * the place meanwhile (its owner makes it private, or deletes it, without
- * the Space's lock), so each write names the place again and never gives a
- * key of one place to a doc now in another.
+ * take turns, and the second reads the first's keys. A write that takes a
+ * doc from one place and puts it in another holds the locks of both, taken
+ * before the doc's row: it writes to other docs while it holds that one. A
+ * doc may still leave meanwhile (deleted, or moved by a Worker from before
+ * the order), so each write names the place again and never gives a key of
+ * one place to a doc now in another.
  */
 
 /** A place docs are arranged in: `folderId` is `null` for its top, where its folders are too. */

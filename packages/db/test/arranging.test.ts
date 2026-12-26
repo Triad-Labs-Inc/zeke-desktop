@@ -447,13 +447,29 @@ describe("the order in a Space", () => {
           });
           const moving = yield* space.create(creator, "Moving");
           const inFirst = yield* team.docOf(creator, moving);
-          yield* moveDocToSpace(inFirst, yield* team.spaceOf(creator, other.id));
+          const toOther = yield* team.spaceOf(creator, other.id);
+          yield* moveDocToSpace(inFirst, toOther);
+          // Sent again, it is there already.
+          assert.deepStrictEqual((yield* moveDocToSpace(inFirst, toOther)).affectedUserIds, []);
+          const { space: third } = yield* createSpace(yield* team.memberOf(creator), {
+            name: "Third",
+          });
+          assert.instanceOf(
+            yield* moveDocToSpace(inFirst, yield* team.spaceOf(creator, third.id)).pipe(
+              Effect.flip,
+            ),
+            DocPlaceChanged,
+          );
+          assert.instanceOf(yield* makeDocPrivate(inFirst).pipe(Effect.flip), DocPlaceChanged);
+          assert.strictEqual((yield* getDoc(yield* team.docOf(creator, moving))).spaceId, other.id);
           assert.instanceOf(
             yield* arrangeDoc(inFirst, { after: null }).pipe(Effect.flip),
             DocPlaceChanged,
           );
           const inOther = yield* team.docOf(creator, moving);
           yield* makeDocPrivate(inOther);
+          // Out already: Private is what was asked.
+          assert.isNull((yield* makeDocPrivate(inOther)).doc.spaceId);
           assert.instanceOf(
             yield* arrangeDoc(inOther, { after: null }).pipe(Effect.flip),
             DocPlaceChanged,
@@ -676,41 +692,78 @@ describe("moving a doc between places", () => {
   );
 
   it.live(
-    "works for a Worker from before Space folders, which knows neither column",
+    "leaves the old place behind when a Worker from before the order moves it",
     () =>
       atLocalDatabase(
         Effect.gen(function* () {
           const space = yield* makeSpace;
           const { team, creator } = space;
+          const member = yield* team.memberOf(creator);
           const drizzle = drizzleOf(yield* Database);
-          const { space: other } = yield* createSpace(yield* team.memberOf(creator), {
-            name: "Other",
-          });
+          const { space: other } = yield* createSpace(member, { name: "Other" });
           const drafts = (yield* createSpaceFolder(space.access, { name: "Drafts" })).folder.id;
-          const moving = yield* space.create(creator, "Moving", drafts);
-          const leaving = yield* space.create(creator, "Leaving", drafts);
-          const olderMove = (docId: string, spaceId: string | null) =>
+          const ops = (yield* createDocFolder(member, { name: "Ops" })).id;
+          const plans = (yield* createDocFolder(member, { name: "Plans" })).id;
+          /** That Worker's update: it names neither `position` nor `space_folder_id`. */
+          const older = (docId: string, set: ReturnType<typeof sql>) =>
             drizzle
-              .execute(
-                sql`update ${docs} set space_id = ${spaceId}::uuid, folder_id = null where ${docs.id} = ${docId}::uuid`,
-              )
+              .execute(sql`update ${docs} set ${set}, updated_at = now() where id = ${docId}::uuid`)
               .pipe(Effect.mapError(toDatabaseError));
-          yield* olderMove(moving, other.id);
-          yield* olderMove(leaving, null);
-          for (const [docId, spaceId] of [
-            [moving, other.id],
-            [leaving, null],
-          ] as const) {
-            const now = yield* getDoc(yield* team.docOf(creator, docId));
-            assert.deepStrictEqual([now.spaceId, now.spaceFolderId], [spaceId, null]);
+          const placedAt = (docId: string) =>
+            older(docId, sql`position = 'a5'`).pipe(Effect.as(docId));
+          const own = (title: string, folderId: string | null) =>
+            Effect.flatMap(createDoc(member, { title, folderId }), (made) => placedAt(made.id));
+          const inSpace = (title: string, folderId?: string) =>
+            Effect.flatMap(space.create(creator, title, folderId), placedAt);
+          const placeOf = (docId: string) =>
+            Effect.gen(function* () {
+              const now = yield* getDoc(yield* team.docOf(creator, docId));
+              return [now.spaceId, now.spaceFolderId, now.folderId, now.position];
+            });
+
+          // Into a Space, from an own folder and from the top.
+          for (const folderId of [ops, null]) {
+            const moving = yield* own("In", folderId);
+            yield* older(moving, sql`space_id = ${space.spaceId}::uuid, folder_id = null`);
+            assert.deepStrictEqual(yield* placeOf(moving), [space.spaceId, null, null, null]);
           }
-          // Its deletion of the Space: documents out, then the row.
-          const third = yield* space.create(creator, "Third", drafts);
-          yield* olderMove(third, null);
-          yield* drizzle
-            .execute(sql`delete from spaces where id = ${space.spaceId}::uuid`)
-            .pipe(Effect.mapError(toDatabaseError));
-          assert.isNull((yield* getDoc(yield* team.docOf(creator, third))).spaceId);
+          // Between Spaces, and made private, from a folder and from the top.
+          for (const folderId of [drafts, undefined]) {
+            const across = yield* inSpace("Across", folderId);
+            yield* older(across, sql`space_id = ${other.id}::uuid, folder_id = null`);
+            assert.deepStrictEqual(yield* placeOf(across), [other.id, null, null, null]);
+            const out = yield* inSpace("Out", folderId);
+            yield* older(out, sql`space_id = null`);
+            assert.deepStrictEqual(yield* placeOf(out), [null, null, null, null]);
+          }
+          // Between own folders; into the one it is in, or renamed, it keeps its place.
+          const between = yield* own("Between", ops);
+          yield* older(between, sql`folder_id = ${ops}::uuid`);
+          yield* older(between, sql`title = 'Renamed'`);
+          assert.deepStrictEqual(yield* placeOf(between), [null, null, ops, "a5"]);
+          yield* older(between, sql`folder_id = ${plans}::uuid`);
+          assert.deepStrictEqual(yield* placeOf(between), [null, null, plans, null]);
+
+          // Deleting an own folder: its docs out, then the row.
+          const inPlans = yield* own("In plans", plans);
+          yield* older(between, sql`position = 'a6'`);
+          const run = (statement: ReturnType<typeof sql>) =>
+            drizzle.execute(statement).pipe(Effect.mapError(toDatabaseError));
+          yield* run(sql`update ${docs} set folder_id = null where folder_id = ${plans}::uuid`);
+          yield* run(sql`delete from ${docFolders} where id = ${plans}::uuid`);
+          for (const docId of [between, inPlans]) {
+            assert.deepStrictEqual(yield* placeOf(docId), [null, null, null, null]);
+          }
+
+          // Deleting a Space with folders: its docs out, then the row.
+          const last = [yield* inSpace("Top"), yield* inSpace("Inside", drafts)];
+          yield* run(
+            sql`update ${docs} set space_id = null where space_id = ${space.spaceId}::uuid`,
+          );
+          yield* run(sql`delete from spaces where id = ${space.spaceId}::uuid`);
+          for (const docId of last) {
+            assert.deepStrictEqual(yield* placeOf(docId), [null, null, null, null]);
+          }
         }),
       ),
     timeout,
@@ -797,6 +850,102 @@ describe("the order of a person's own list of Spaces", () => {
 });
 
 describe("several people arranging at once", () => {
+  it.live(
+    "move docs between the same two Spaces in opposite directions without deadlock",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const space = yield* makeSpace;
+          const { team, creator, editor } = space;
+          for (let round = 0; round < 10; round += 1) {
+            const spaceNamed = (name: string) =>
+              Effect.map(
+                Effect.flatMap(team.memberOf(creator), (member) =>
+                  createSpace(member, { name, members: { userIds: [editor], role: "edit" } }),
+                ),
+                (made) => made.space.id,
+              );
+            const [a, b] = [yield* spaceNamed("A"), yield* spaceNamed("B")];
+            const createIn = (userId: string, spaceId: string) =>
+              Effect.flatMap(team.spaceOf(userId, spaceId), (access) =>
+                Effect.map(createDocInSpace(access, {}), (made) => made.doc.id),
+              );
+            // Nobody placed any of them, and each one moved goes above the other's: with two
+            // docs only one of the moves writes a key to the other's doc.
+            const x = yield* createIn(creator, a);
+            const z = yield* createIn(editor, b);
+            const w = yield* createIn(creator, a);
+            const [ofX, toB] = [yield* team.docOf(creator, x), yield* team.spaceOf(creator, b)];
+            const [ofZ, toA] = [yield* team.docOf(editor, z), yield* team.spaceOf(editor, a)];
+            yield* Effect.all([moveDocToSpace(ofX, toB), moveDocToSpace(ofZ, toA)], {
+              concurrency: "unbounded",
+            });
+            const idsIn = (spaceId: string) =>
+              Effect.map(Effect.flatMap(team.spaceOf(creator, spaceId), listSpaceDocs), inOrder);
+            assert.deepStrictEqual([yield* idsIn(a), yield* idsIn(b)], [[z, w], [x]]);
+          }
+        }),
+      ),
+    timeout * 3,
+  );
+
+  it.live(
+    "leave or lose a Space at once without deadlock, each doc whole",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const space = yield* makeSpace;
+          const { team, creator, editor } = space;
+          const creatorMember = yield* team.memberOf(creator);
+          for (let round = 0; round < 8; round += 1) {
+            const { space: made } = yield* createSpace(creatorMember, {
+              name: "Going",
+              members: { userIds: [editor], role: "edit" },
+            });
+            const going = yield* team.spaceOf(creator, made.id);
+            const asEditor = yield* team.spaceOf(editor, made.id);
+            const ids: Array<string> = [];
+            for (let n = 0; n < 6; n += 1) {
+              const { doc: created } = yield* createDocInSpace(n % 2 === 0 ? going : asEditor, {});
+              ids.push(created.id);
+            }
+            const ofNth = (n: number) => team.docOf(n % 2 === 0 ? creator : editor, ids[n] ?? "");
+            const [first, second, third, fourth] = [
+              yield* ofNth(0),
+              yield* ofNth(1),
+              yield* ofNth(2),
+              yield* ofNth(3),
+            ];
+            yield* Effect.all(
+              [
+                makeDocPrivate(first),
+                makeDocPrivate(second),
+                makeDocPrivate(third),
+                moveDocToSpace(fourth, yield* team.spaceOf(editor, space.spaceId)).pipe(
+                  Effect.catchTag("DocPlaceChanged", () => Effect.void),
+                ),
+                arrangeDoc(fourth, { after: null }).pipe(
+                  // Out of the Space, or the Space gone, before its turn.
+                  Effect.catchTags({
+                    NoDocAccess: () => Effect.void,
+                    DocPlaceChanged: () => Effect.void,
+                  }),
+                ),
+                deleteSpace(going),
+              ],
+              { concurrency: "unbounded" },
+            );
+            for (const [n, id] of ids.entries()) {
+              const kept = yield* getDoc(yield* team.docOf(n % 2 === 0 ? creator : editor, id));
+              assert.isTrue(kept.spaceId === null || (n === 3 && kept.spaceId === space.spaceId));
+              assert.isNull(kept.spaceFolderId);
+            }
+          }
+        }),
+      ),
+    timeout * 3,
+  );
+
   it.live(
     "never lose or repeat an item, and leave no two on one key",
     () =>

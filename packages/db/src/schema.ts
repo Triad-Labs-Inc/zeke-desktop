@@ -4804,10 +4804,10 @@ export const spacePublishes = pgTable(
  * null `workspace_id` too, so `deleteDocFolder`, `deleteSpace` and
  * `deleteSpaceFolder` clear their column before deleting the parent row.
  *
- * A trigger (`docs_leave_space_folder`, in the migration that placed the
- * first keys) clears `space_folder_id` when `space_id` changes and the
- * write left it: a Worker from before Space folders does not know the
- * column, and its moves would fail on the foreign key or the check.
+ * A trigger (`docs_leave_place`, in its own migration) clears `position`
+ * and `space_folder_id` when a write moves the doc to another place and
+ * left them: a Worker from before the order knows neither column, and its
+ * moves would keep the old place's key, or fail on the foreign key.
  *
  * `updated_at` moves with any change of the row; `edited_at` with a change
  * of the text. `edited_by_user_id` is who made the latest edit the doc's

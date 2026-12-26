@@ -21,7 +21,7 @@ import {
   lockOwnDoc,
   NoDocAccess,
 } from "./docs.ts";
-import { placeOnTop } from "./placeOrder.ts";
+import { DocPlaceChanged, placeOnTop } from "./placeOrder.ts";
 import { channelMembers, channels, docAccess, docs, type WorkspaceRole } from "./schema.ts";
 import { isShareablePerson, unionOf } from "./shareTargets.ts";
 import { type NotAWorkspaceMember, uuidShape } from "./workspaces.ts";
@@ -158,11 +158,13 @@ export const clearDocSharingLocked = (
 /**
  * Runs `change` on the doc's access list inside one write by its owner,
  * and answers the doc as its owner then sees it, with everyone who had it
- * before or has it after.
+ * before or has it after. `spaceIds` are locked first, for a change that
+ * takes the doc out of one.
  */
 const changeSharing = <A, E>(
   access: DocAccess,
   otherUserIds: ReadonlyArray<string>,
+  spaceIds: ReadonlyArray<string>,
   change: (
     tx: Transaction,
     locked: Effect.Success<ReturnType<typeof lockOwnDoc>>,
@@ -172,7 +174,7 @@ const changeSharing = <A, E>(
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
-        const locked = yield* lockOwnDoc(tx, access, otherUserIds);
+        const locked = yield* lockOwnDoc(tx, access, otherUserIds, spaceIds);
         const before = yield* readAudience(tx, access.workspaceId, access.docId);
         const result = yield* change(tx, locked);
         const after = yield* readAudience(tx, access.workspaceId, access.docId);
@@ -216,6 +218,7 @@ export const shareDoc = (
     const { changed, result } = yield* changeSharing(
       access,
       target.kind === "user" ? [target.userId] : [],
+      [],
       (tx, locked) =>
         Effect.gen(function* () {
           if (!isShareableDoc(locked.access)) {
@@ -282,7 +285,7 @@ export const unshareDoc = (
   DocRoleNotAllowed | DocNotShareable | NoDocAccess | NotAWorkspaceMember | DatabaseError,
   Database
 > =>
-  changeSharing(access, [], (tx, locked) =>
+  changeSharing(access, [], [], (tx, locked) =>
     Effect.gen(function* () {
       if (!isShareableDoc(locked.access)) {
         return yield* new DocNotShareable();
@@ -313,16 +316,23 @@ export const unshareDoc = (
  * Private again and back in its owner's folder if it had one. A doc already
  * Private with no link changes nothing. Its owner only. Answers as
  * {@link unshareDoc}: everyone who lost the doc is among `affectedUserIds`.
+ *
+ * The Space it leaves is locked too, as `moveDocToSpace` does and for the
+ * same reason; a doc in another Space by now is {@link DocPlaceChanged}.
  */
 export const makeDocPrivate = (
   access: DocAccess,
 ): Effect.Effect<
   DocMadePrivate,
-  DocRoleNotAllowed | NoDocAccess | NotAWorkspaceMember | DatabaseError,
+  DocPlaceChanged | DocRoleNotAllowed | NoDocAccess | NotAWorkspaceMember | DatabaseError,
   Database
 > =>
-  changeSharing(access, [], (tx) =>
+  changeSharing(access, [], access.spaceId === null ? [] : [access.spaceId], (tx, locked) =>
     Effect.gen(function* () {
+      const now = locked.access.spaceId;
+      if (now !== null && now !== access.spaceId) {
+        return yield* new DocPlaceChanged();
+      }
       const leftSpace = yield* tx
         .update(docs)
         .set({ spaceId: null, spaceFolderId: null, position: null })

@@ -484,6 +484,30 @@ export const findSpaceAccess = (
 export type DocInSpace = DocAccess & { readonly spaceId: string };
 
 /**
+ * Locks the `spaces` rows of `spaceIds` in one statement, in id order, as a
+ * departure and the editors sweep take several (`spaceSettling.ts`), and
+ * answers the ids that exist. After the member rows, before any `docs` row.
+ */
+export const lockSpaceRows = (
+  tx: Transaction,
+  workspaceId: string,
+  spaceIds: ReadonlyArray<string>,
+  mode: "update" | "share",
+) =>
+  spaceIds.length === 0
+    ? Effect.succeed([])
+    : tx
+        .select({ id: spaces.id })
+        .from(spaces)
+        .where(and(eq(spaces.workspaceId, workspaceId), inArray(spaces.id, [...spaceIds])))
+        .orderBy(asc(spaces.id))
+        .for(mode)
+        .pipe(
+          Effect.mapError(toDatabaseError),
+          Effect.map((rows) => rows.map((row) => row.id)),
+        );
+
+/**
  * The checks every Space write starts with, inside its transaction: locks the
  * member rows of the actor and of `otherUserIds` ({@link lockActorAmong}),
  * locks the `spaces` row, and reads the actor's Space access again under
@@ -491,12 +515,14 @@ export type DocInSpace = DocAccess & { readonly spaceId: string };
  * that changes the Space or its members (writers serialize), `"share"` for
  * one that only needs it to stay put, such as adding a document to it. A
  * write that starts from a doc of the Space passes its {@link DocInSpace}.
+ * `otherSpaceIds` are locked with it, unchecked: the Space a doc leaves.
  */
 export const lockSpace = (
   tx: Transaction,
   access: SpaceAccess | DocInSpace,
   mode: "update" | "share",
   otherUserIds: ReadonlyArray<string> = [],
+  otherSpaceIds: ReadonlyArray<string> = [],
 ) =>
   Effect.gen(function* () {
     const { actor, memberRows } = yield* lockActorAmong(
@@ -505,13 +531,13 @@ export const lockSpace = (
       access.userId,
       otherUserIds,
     );
-    const [locked] = yield* tx
-      .select({ id: spaces.id })
-      .from(spaces)
-      .where(and(eq(spaces.workspaceId, access.workspaceId), eq(spaces.id, access.spaceId)))
-      .for(mode)
-      .pipe(Effect.mapError(toDatabaseError));
-    if (locked === undefined) {
+    const locked = yield* lockSpaceRows(
+      tx,
+      access.workspaceId,
+      [access.spaceId, ...otherSpaceIds],
+      mode,
+    );
+    if (!locked.includes(access.spaceId)) {
       return yield* new NoSpaceAccess();
     }
     const read = yield* readSpaceAccess(tx, access.workspaceId, access.userId, access.spaceId);
@@ -531,9 +557,10 @@ export const lockSpaceForEdit = (
   access: SpaceAccess | DocInSpace,
   mode: "update" | "share",
   otherUserIds: ReadonlyArray<string> = [],
+  otherSpaceIds: ReadonlyArray<string> = [],
 ) =>
   Effect.gen(function* () {
-    const locked = yield* lockSpace(tx, access, mode, otherUserIds);
+    const locked = yield* lockSpace(tx, access, mode, otherUserIds, otherSpaceIds);
     if (!canEditWithDocRole(locked.access.spaceRole)) {
       return yield* new SpaceRoleNotAllowed();
     }
