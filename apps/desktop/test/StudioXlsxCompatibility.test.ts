@@ -7,8 +7,9 @@ import path from "node:path";
 import { deflateRawSync } from "node:zlib";
 import { afterEach } from "vitest";
 import { Studio } from "../src/main/studio/Studio.ts";
-import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
+import { StudioStore, type StudioStoreError } from "../src/main/studio/store/StudioStore.ts";
 import { StudioDirectories } from "../src/main/studio/StudioDirectories.ts";
+import { makeNodeSheetsWorkerFactory } from "../src/main/studio/studioSheetsEngine.ts";
 import { inspectXlsxFidelity } from "../src/office/inspectXlsxFidelity.ts";
 import { OfficeParseError, openSafeZip } from "../src/office/ooxmlZip.ts";
 import { parseXlsxWorkbook } from "../src/office/parseXlsx.ts";
@@ -562,6 +563,58 @@ describe("Issue #390 · XLSX and CSV compatibility, immutability, and fidelity d
       return assert.strictEqual(yield* makeSheet, launch);
     }).pipe(Effect.provide(makeStudioHarness().layer)),
   );
+
+  it.effect("goes by where the file is once it is converted, and copies no deleted one", () => {
+    const startWorker = makeNodeSheetsWorkerFactory();
+    let meanwhile: (() => void) | null = null;
+    const harness = makeStudioHarness({
+      sheetsWorkerFactory: () => {
+        const worker = startWorker();
+        return {
+          ...worker,
+          send: (message) => {
+            meanwhile?.();
+            worker.send(message);
+          },
+        };
+      },
+    });
+    return Effect.gen(function* () {
+      const studio = yield* Studio;
+      const store = yield* StudioStore;
+      const launch = yield* store.createProject(scopeA, { name: "Launch" });
+      const rollout = yield* store.createProject(scopeA, { name: "Rollout" });
+      const { projectId } = launch;
+      const { chatId } = yield* store.createChat(scopeA, { title: "Plan", projectId });
+      const source = path.join(makeTempDir("zeke-csv-src-"), "Sales.csv");
+      writeFileSync(source, "Region,Amount\nNorth,420\n");
+      const added = yield* studio.importAttachments({
+        chatId,
+        filePaths: [source],
+        expectedScope: scopeA,
+      });
+      if (!added.ok) return assert.fail(added.message);
+      const fileId = added.data[0]!.fileId!;
+      const makeSheetWhile = (change: Effect.Effect<unknown, StudioStoreError>) =>
+        Effect.gen(function* () {
+          let isChanged = false;
+          meanwhile = () => {
+            if (isChanged) return;
+            isChanged = true;
+            Effect.runSync(change);
+          };
+          const made = yield* studio.importSpreadsheetCopy({ fileId, expectedScope: scopeA });
+          assert.isTrue(isChanged);
+          return made;
+        });
+      const moved = yield* makeSheetWhile(
+        store.moveLibraryFileToProject(scopeA, fileId, rollout.projectId),
+      );
+      assert.isTrue(moved.ok && moved.data.file.projectId === rollout.projectId);
+      const deleted = yield* makeSheetWhile(store.deleteLibraryFile(scopeA, fileId));
+      return assert.isTrue(!deleted.ok && deleted.error === "not_found");
+    }).pipe(Effect.provide(harness.layer));
+  });
 
   it.effect(
     "imports .csv safely without executing leading '=' formulas and preserves the original .csv untouched",

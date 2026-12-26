@@ -408,18 +408,28 @@ export const commitImportedSheetsCopy = (args: {
       ...(args.onStoreError !== undefined ? { onStoreError: args.onStoreError } : {}),
     });
 
-    const place = yield* projectBeside(args.store, args.scope, args.sourceFile).pipe(
+    // Read again: the file may have been moved, or deleted, while it was converted.
+    const found = yield* Effect.gen(function* () {
+      const file = yield* args.store.getLibraryFile(args.scope, args.sourceFile.fileId);
+      return file === undefined || file.deletedAt !== null
+        ? {
+            ok: false as const,
+            error: "not_found" as const,
+            message: "This file is no longer in Studio.",
+          }
+        : { ok: true as const, place: yield* projectBeside(args.store, args.scope, file) };
+    }).pipe(
       Effect.catch((error) => {
         args.onStoreError?.(error);
-        return Effect.succeed(null);
+        return Effect.succeed({
+          ok: false as const,
+          error: "storage_error" as const,
+          message: "Could not make an editable copy of this spreadsheet. Try again.",
+        });
       }),
     );
-    if (place === null) {
-      return {
-        ok: false as const,
-        error: "storage_error" as const,
-        message: "Could not make an editable copy of this spreadsheet. Try again.",
-      };
+    if (!found.ok) {
+      return found;
     }
 
     const created = yield* args.docOps.createDocument(
@@ -435,7 +445,7 @@ export const commitImportedSheetsCopy = (args: {
           workbook: args.converted.workbook,
         },
       },
-      place,
+      found.place,
     );
     if (!created.ok) {
       return {
