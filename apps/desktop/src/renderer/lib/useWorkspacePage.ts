@@ -522,9 +522,18 @@ export function useWorkspacePage(
     if (channelId === null || waiting === null) {
       return;
     }
+    const threadBefore = keepsThread ? null : (state.savedPick?.threadBefore ?? null);
     // A channel the main process does not select never arrives: once it
     // has answered, the move gives way to whatever is on screen.
-    void act(() => window.zeke.selectChannel(accountId, workspaceId, channelId)).finally(() =>
+    void act(async () => {
+      const answered = await window.zeke.selectChannel(accountId, workspaceId, channelId);
+      // The pick was in another channel: this one's thread closed when that was selected.
+      if (threadBefore?.channelId === channelId) {
+        const { parentMessageId } = threadBefore;
+        await window.zeke.openThread(accountId, workspaceId, channelId, parentMessageId);
+      }
+      return answered;
+    }).finally(() =>
       setState((previous) =>
         withNavigation(previous, key, settle(navigationOf(previous, key), waiting)),
       ),

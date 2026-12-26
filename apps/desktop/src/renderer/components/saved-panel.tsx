@@ -242,13 +242,14 @@ export function SavedPanel({
   if (isPickedSaved === true && !wasSaved) {
     setWasSaved(true);
   }
-  const [wasRemovedHere, setWasRemovedHere] = useState(false);
-  const isRemoved =
-    listed === undefined && (wasRemovedHere || (wasSaved && isPickedSaved === false));
   // An item that left the tab (completed, archived) stays here, as the server
   // last answered it, until the panel closes. One removed is let go of:
   // saved again, the message is another item, without the old reminder.
   const [kept, setKept] = useState(listed);
+  const [removedId, setRemovedId] = useState<string | null>(null);
+  const wasRemovedHere = removedId !== null && (kept === undefined || kept.id === removedId);
+  const isRemoved =
+    listed === undefined && (wasRemovedHere || (wasSaved && isPickedSaved === false));
   if (listed !== undefined && listed !== kept) {
     setKept(listed);
   } else if (isRemoved && kept !== undefined) {
@@ -306,7 +307,7 @@ export function SavedPanel({
     item === undefined ? Promise.resolve() : onUpdate(item.id, change);
   const remove = async () => {
     if (item !== undefined && (await onRemove(item.id)).ok) {
-      setWasRemovedHere(true);
+      setRemovedId(item.id);
     }
   };
   const band = (

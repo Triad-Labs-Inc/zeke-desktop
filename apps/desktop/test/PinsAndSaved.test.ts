@@ -547,6 +547,32 @@ describe("Saved messages", () => {
     }),
   );
 
+  it.effect("finds an item in progress behind more reminders than one page holds", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      // In the server's order: every reminder, then the ones without.
+      setup.pinsAndSaved.saved = Array.from({ length: 160 }, (_, index) =>
+        savedItem(savedId(index), savedId(index), setup.general.id, {
+          remindAt: index < 60 ? "2026-12-30T10:00:00.000Z" : null,
+        }),
+      );
+      yield* run(setup.world, setup.liveWorld, () =>
+        Effect.gen(function* () {
+          const saved = yield* SavedItems;
+          const find = (index: number) =>
+            saved
+              .findItem(ada.id, setup.engine, savedId(index))
+              .pipe(Effect.map((item) => item?.id));
+          assert.strictEqual(yield* find(60), savedId(60));
+          // One gone is not looked for among all without a reminder.
+          const before = setup.pinsAndSaved.listQueries.length;
+          assert.isUndefined(yield* find(200));
+          assert.strictEqual(setup.pinsAndSaved.listQueries.length - before, 4);
+        }),
+      );
+    }),
+  );
+
   it.effect("reads again when a message was deleted or a channel lost, not for ordinary news", () =>
     Effect.gen(function* () {
       const setup = adaWorld();
