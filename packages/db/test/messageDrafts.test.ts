@@ -309,21 +309,19 @@ describe("a sent draft", () => {
             clientMessageId,
           });
           assert.strictEqual(retried.message.id, sent.message.id);
-          // A first try that an older server took without its draft: the retry ends it.
-          const olderId = newId();
-          const olderDraft = newId();
-          yield* team.send(team.ada, team.generalId, "old", {
-            clientMessageId: olderId,
-            parentMessageId: sent.message.id,
-          });
-          yield* team.save(team.ada, team.generalId, olderDraft, "old", {
-            parentMessageId: sent.message.id,
-          });
-          yield* team.send(team.ada, team.generalId, "old", {
-            clientMessageId: olderId,
-            draftId: olderDraft,
-          });
           assert.deepStrictEqual(yield* team.textsOf(team.ada), ["next"]);
+          // A retry writes no message, so a newer draft it names stays.
+          const newer = newId();
+          yield* team.save(team.ada, team.generalId, newer, "newer");
+          const misnamed = yield* team.send(team.ada, team.generalId, "to all", {
+            draftId: newer,
+            clientMessageId,
+          });
+          assert.deepStrictEqual(
+            [misnamed.message.id, misnamed.draftEnded],
+            [sent.message.id, false],
+          );
+          assert.deepStrictEqual(yield* team.textsOf(team.ada), ["newer"]);
 
           // Two devices that send one draft with different words lose neither message.
           const other = yield* team.send(team.ada, team.generalId, "to everyone", { draftId });
@@ -614,33 +612,14 @@ describe("a draft's one box", () => {
             }
           }
 
-          const clientMessageId = newId();
-          const elsewhere = { draftId: here, clientMessageId };
           const inThread = { draftId: here, parentMessageId: parent };
           const sent = [
-            yield* team.send(team.ada, other, "not from here", elsewhere),
-            yield* team.send(team.ada, other, "not from here", elsewhere),
+            yield* team.send(team.ada, other, "not from here", { draftId: here }),
             yield* team.send(team.ada, team.generalId, "a reply", inThread),
           ];
           for (const { draftEnded } of sent) {
             assert.isFalse(draftEnded);
           }
-          assert.deepStrictEqual(yield* team.textsOf(team.ada), all);
-
-          // A repeat is judged by the message saved, whatever thread it names itself.
-          const again = newId();
-          const reply = yield* team.send(team.ada, team.generalId, "in", {
-            clientMessageId: again,
-            parentMessageId: parent,
-          });
-          const repeated = yield* team.send(team.ada, team.generalId, "in", {
-            clientMessageId: again,
-            draftId: here,
-          });
-          assert.deepStrictEqual(
-            [repeated.message.id, repeated.draftEnded],
-            [reply.message.id, false],
-          );
           assert.deepStrictEqual(yield* team.textsOf(team.ada), all);
 
           const own = yield* team.send(team.ada, team.generalId, "from here", { draftId: here });

@@ -162,7 +162,7 @@ export interface SentMessage {
    * answered with the message saved before, which writes nothing.
    */
   readonly mentionRows: MentionRowsWritten | null;
-  /** The draft the send named is over: `false` for none, and for one of another box. */
+  /** This send ended the draft it named: `false` for none, one of another box, and a retry. */
   readonly draftEnded: boolean;
   /**
    * In a channel synced with Slack, the job that posts it there as its
@@ -373,19 +373,11 @@ export const sendMessage = (
           // before you post in it."
           return yield* new WorkspaceRoleNotAllowed();
         }
-        /** Ends the draft it was written as, if that is of the box the message went to. */
-        const endDraft = (sentTo: string | null) =>
-          input.draftId === undefined
-            ? Effect.succeed(false)
-            : endMessageDraft(tx, access, input.draftId, {
-                channelId: access.channelId,
-                parentMessageId: sentTo,
-              });
         // A deleted message is found too, so a retry never saves its text again.
         // Probe the unique index first so the >99.9% non-retry path skips the
         // heavyweight `selectMessages` query and its correlated subqueries.
         const [existing] = yield* tx
-          .select({ id: messages.id, parentMessageId: messages.parentMessageId })
+          .select({ id: messages.id })
           .from(messages)
           .where(
             and(
@@ -410,8 +402,8 @@ export const sendMessage = (
               latestPosition: latest.latestPosition,
               conversationPeopleIds,
               mentionRows: null,
-              // A Worker from before drafts may have saved the message and left its draft.
-              draftEnded: yield* endDraft(existing.parentMessageId),
+              // The send that saved the message ended its draft; this one may name another.
+              draftEnded: false,
             };
           }
         }
@@ -454,7 +446,13 @@ export const sendMessage = (
         if (fileIds.length > 0) {
           yield* attachFiles(tx, access, { messageId: inserted.messageId, fileIds });
         }
-        const draftEnded = yield* endDraft(parentMessageId);
+        // The draft it was written as is over, if that is of the box the message goes to.
+        const draftEnded =
+          input.draftId !== undefined &&
+          (yield* endMessageDraft(tx, access, input.draftId, {
+            channelId: access.channelId,
+            parentMessageId,
+          }));
         // The job decides when it runs what can go (`slackOutbound.ts` in
         // `apps/server`): a reply needs its thread in Slack; files go with
         // the text.
