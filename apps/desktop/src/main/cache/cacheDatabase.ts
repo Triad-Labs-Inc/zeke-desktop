@@ -4,7 +4,6 @@ import {
   ChannelView,
   ConversationView,
   type Message,
-  MessageFile,
   WorkspaceView,
 } from "@zeke/shared";
 import { isRetentionChoice, type RetentionChoice } from "@zeke/shared/messageRetention";
@@ -51,7 +50,7 @@ import {
 } from "./messageRuns.ts";
 import { keepOfCachedChannel, positionAtMillis, retentionLookRows } from "./retentionRuns.ts";
 import type { UnsentMessage } from "./unsentMessages.ts";
-import { toUnsentMessages, unsentQueueQueryFor } from "./unsentRows.ts";
+import { toUnsentMessages, toUnsentRow, unsentQueueQueryFor } from "./unsentRows.ts";
 
 /**
  * One account's local cache file, through the SQLite built into Electron's
@@ -234,8 +233,6 @@ const withoutPreview = (view: ChannelView): ChannelView => {
   const { lastEntryPreview: _expired, ...conversation } = view.conversation;
   return { ...view, conversation };
 };
-
-const encodeUnsentFiles = Schema.encodeSync(Schema.Array(MessageFile));
 
 /**
  * Reads only what a file holds of the person's own writing, the queue of
@@ -621,7 +618,9 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
          (client_message_id, workspace_id, channel_id, text, status, problem,
           workspace_name, channel_name, parent_message_id, parent_excerpt, parent_excerpt_cut,
           also_in_channel, files, draft_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       VALUES (:client_message_id, :workspace_id, :channel_id, :text, :status, :problem,
+          :workspace_name, :channel_name, :parent_message_id, :parent_excerpt,
+          :parent_excerpt_cut, :also_in_channel, :files, :draft_id)
        ON CONFLICT (client_message_id) DO UPDATE SET
          status = excluded.status, problem = excluded.problem`,
     ),
@@ -667,24 +666,7 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
 
   /** Inserts or updates one queued message. Inside a transaction or alone. */
   const saveUnsentRow = (message: UnsentMessage) => {
-    statements.saveUnsent.run(
-      message.clientMessageId,
-      message.workspaceId,
-      message.channelId,
-      message.text,
-      message.status,
-      message.problem,
-      message.workspaceName,
-      message.channelName,
-      message.reply?.parentMessageId ?? null,
-      message.reply?.parentExcerpt ?? "",
-      message.reply?.parentExcerptCut === true ? 1 : 0,
-      message.reply?.alsoInChannel === true ? 1 : 0,
-      message.files === undefined || message.files.length === 0
-        ? null
-        : JSON.stringify(encodeUnsentFiles(message.files)),
-      message.draftId ?? null,
-    );
+    statements.saveUnsent.run(toUnsentRow(message));
   };
 
   const rows = makeMessageRows(database, () => {

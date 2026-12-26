@@ -94,7 +94,8 @@ import path from "node:path";
  *   At start-up: kept for an account saved with a token; moved to
  *   deletion for any other, also when no other file of it is left
  *   ({@link previewsFolderNamesIn}).
- * - `<hash>.drafts.json`, the account's drafts (`draftKeeper.ts`), and
+ * - `<hash>.drafts.json`, the account's drafts (`draftKeeper.ts`), with the
+ *   send queue while `<hash>.sqlite` could not take it, and
  *   `<hash>.drafts.json.<id>.tmp`, one being written.
  *   Words only this computer may have, so start-up leaves the file of an
  *   account not saved: whether the person signed out or only lost the

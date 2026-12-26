@@ -4,13 +4,35 @@ import type { Row } from "./cacheSql.ts";
 import { unsentDraftsLayoutVersion } from "./cacheMigrations.ts";
 import { type UnsentMessage, unsentProblems } from "./unsentMessages.ts";
 
-const decodeFiles = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(MessageFile)));
+const FilesColumn = Schema.fromJsonString(Schema.Array(MessageFile));
+const decodeFiles = Schema.decodeUnknownOption(FilesColumn);
+const encodeFiles = Schema.encodeSync(FilesColumn);
 
 /**
- * Reading the send queue's rows (`unsent_messages`) of a cache file, of
- * any layout from 2 up: for `cacheDatabase.ts`, which reads the queue of
- * the account's open file, and of a file it only reads (`readCarriedFrom`).
+ * The send queue's rows (`unsent_messages`) of a cache file, read from any
+ * layout from 2 up: for `cacheDatabase.ts`, which reads the queue of the
+ * account's open file, and of a file it only reads (`readCarriedFrom`), and
+ * for `draftKeeper.ts`, which keeps the messages that file did not take.
  */
+
+/** A queued message as its row, by column: what {@link toUnsentMessages} reads back. */
+export const toUnsentRow = (message: UnsentMessage) => ({
+  client_message_id: message.clientMessageId,
+  workspace_id: message.workspaceId,
+  channel_id: message.channelId,
+  text: message.text,
+  status: message.status,
+  problem: message.problem,
+  workspace_name: message.workspaceName,
+  channel_name: message.channelName,
+  parent_message_id: message.reply?.parentMessageId ?? null,
+  parent_excerpt: message.reply?.parentExcerpt ?? "",
+  parent_excerpt_cut: message.reply?.parentExcerptCut === true ? 1 : 0,
+  also_in_channel: message.reply?.alsoInChannel === true ? 1 : 0,
+  files:
+    message.files === undefined || message.files.length === 0 ? null : encodeFiles(message.files),
+  draft_id: message.draftId ?? null,
+});
 
 /**
  * The query that reads the queue of a file of layout `version` (2 or

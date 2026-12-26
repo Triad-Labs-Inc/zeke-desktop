@@ -42,7 +42,6 @@ import { Workspaces } from "../workspaces/Workspaces.ts";
 import {
   type HeldDraft,
   holdsSame,
-  isDraft,
   type ServerDraft,
   withDeleted,
   withEmptied,
@@ -178,7 +177,7 @@ const makeDrafts = Effect.gen(function* () {
   const syncs = new Map<string, WorkspaceSync>();
   /** The accounts whose drafts the windows were told of. */
   const shown = new Set<string>();
-  /** Boxes typed in a moment ago, whose words the server gets once that pauses, or being sent. */
+  /** Boxes typed in a moment ago, whose words the server gets once that pauses, or waiting for files. */
   const beingTyped = new Set<string>();
   /**
    * Drafts sent, deleted or said to be over, each with its account: a list or
@@ -451,21 +450,17 @@ const makeDrafts = Effect.gen(function* () {
     view.accounts.filter(({ status }) => status !== "signed-out").map(({ id }) => id),
   );
 
-  /**
-   * An account's drafts as the windows are first told of them, without one
-   * that goes out as a message and only waits for the queue to reach the disk.
-   */
+  /** An account's drafts as the windows are first told of them. */
   const show = (accountId: string) =>
     Effect.gen(function* () {
       shown.add(accountId);
-      const queue = yield* cache.unsentMessages(accountId);
+      // Read first: a draft that is a message by now is none after it (`Cache.ts`).
+      yield* cache.unsentMessages(accountId);
       const { drafts, ended } = yield* cache.drafts.of(accountId);
       for (const { draftId } of ended) {
         noteOver(accountId, draftId);
       }
-      return [...drafts.values()]
-        .filter((held) => !queue.some(({ draftId }) => draftId === held.draftId))
-        .map(keptDraftOf);
+      return [...drafts.values()].map(keptDraftOf);
     });
 
   const all = Effect.gen(function* () {
@@ -478,18 +473,12 @@ const makeDrafts = Effect.gen(function* () {
 
   yield* cache.drafts.follow((accountId, before, after) =>
     Effect.gen(function* () {
-      const queue = yield* cache.allUnsent;
       const boxes = [...new Set([...before.drafts.keys(), ...after.drafts.keys()])].flatMap(
         (key) => {
           const was = before.drafts.get(key);
           const is = after.drafts.get(key);
           const draft = is ?? was;
           return draft === undefined ||
-            // It is a message now, and here only until the queue is on the disk.
-            (is !== undefined &&
-              queue.some(
-                (message) => message.accountId === accountId && message.draftId === is.draftId,
-              )) ||
             (was?.text === is?.text &&
               was?.picked === is?.picked &&
               was?.changedAt === is?.changedAt)
@@ -611,7 +600,7 @@ const makeDrafts = Effect.gen(function* () {
 
   return Drafts.of({
     all,
-    keep: ({ box, draftId, text, picked, isLeft, goesOut }) =>
+    keep: ({ box, draftId, text, picked, isLeft, waitsForFiles }) =>
       Effect.gen(function* () {
         const { accountId, workspaceId } = box;
         // One whose sign-in was just lost too: its last words stay with the rest.
@@ -626,40 +615,16 @@ const makeDrafts = Effect.gen(function* () {
           return { onDisk, draftId: null };
         }
         const key = draftKeyOf(box);
-        const before = (yield* cache.drafts.of(accountId)).drafts.get(key);
-        const queue = yield* cache.unsentMessages(accountId);
-        const isQueued = (id: string) => queue.some((message) => message.draftId === id);
-        if (goesOut !== undefined && isQueued(draftId)) {
-          // The message came first after all: its words are not a draft any more.
-          return { onDisk: false, draftId };
-        }
-        // A message of this box that is not in the queue's file yet has its words here alone.
-        const unsafe =
-          before !== undefined && !isDraft(before, draftId) && isQueued(before.draftId)
-            ? before
-            : undefined;
-        if (unsafe !== undefined && goesOut === undefined) {
-          return null;
-        }
-        // The next message joins it: the queue's file gets both in one write, and they go together.
-        const words =
-          unsafe === undefined
-            ? { draftId, text, picked }
-            : {
-                draftId: unsafe.draftId,
-                text: `${unsafe.text}\n${text}`,
-                picked: [...unsafe.picked, ...picked],
-              };
         const changedAt = isoOf(yield* DateTime.now);
         yield* cache.drafts.note(accountId, (book) =>
           withTyped(
             book,
-            { box, ...words },
+            { box, draftId, text, picked },
             { newId: crypto.randomUUID(), changedAt, isOver: isOver(accountId) },
           ),
         );
         // Also when nothing changed: words the disk did not take may be told again.
-        const onDisk = goesOut !== "now" && (yield* cache.drafts.write(accountId));
+        const onDisk = yield* cache.drafts.write(accountId);
         const held = (yield* cache.drafts.of(accountId)).drafts.get(key);
         if (held === undefined) {
           // Not in the workspace any more, or signed out; or signed in again, and the file
@@ -669,14 +634,12 @@ const makeDrafts = Effect.gen(function* () {
           );
           return isSignedIn && !onDisk ? null : { onDisk: false, draftId: null };
         }
-        if (goesOut !== undefined) {
+        if (waitsForFiles === true) {
           // Left out of the saves until the box is told of again: the message ends the draft, or its
           // words come back into the box.
           yield* FiberMap.remove(timers, key);
           beingTyped.add(key);
-          return { onDisk, draftId: unsafe === undefined ? held.draftId : draftId };
-        }
-        if (held.isAhead) {
+        } else if (held.isAhead) {
           const pauseOver = Effect.suspend(() => {
             beingTyped.delete(key);
             return ask(accountId, workspaceId);
@@ -759,8 +722,8 @@ export class Drafts extends Context.Service<
     readonly all: Effect.Effect<ReadonlyArray<KeptDraft>>;
     /**
      * Keeps what a window's box holds; answers whether it is on the disk, and
-     * under which id. `null`: not now. Above all, the draft in the file may be
-     * a message whose queue the disk has not taken, whose words would be lost.
+     * under which id. `null`: not now, as the file from before the person
+     * signed in again is still to be deleted.
      */
     keep(request: KeepDraftRequest): Effect.Effect<KeepDraftAnswer | null>;
     /** Deletes a draft, here and on the server, if it still reads as the person saw it: whether it did. */

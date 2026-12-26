@@ -16,6 +16,7 @@ const isolatedNodeTests = [
   "test/queueFiles.test.ts",
   "test/relativeTime.test.ts",
   "test/threadWords.test.ts",
+  "test/windowDrafts.test.ts",
 ];
 
 // Under `scripts/test-future-clock.mjs`, JS `Date.now()` is shifted +100 years

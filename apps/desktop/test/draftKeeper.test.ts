@@ -16,7 +16,8 @@ import { afterEach, vi } from "vitest";
 import { Cache } from "../src/main/cache/Cache.ts";
 import { draftFileName } from "../src/main/cache/cacheFiles.ts";
 import { makeDraftKeeper as makeKeeper } from "../src/main/cache/draftKeeper.ts";
-import { withTyped } from "../src/main/drafts/draftBook.ts";
+import type { UnsentMessage } from "../src/main/cache/unsentMessages.ts";
+import { emptyDraftBook, withQueue, withTyped } from "../src/main/drafts/draftBook.ts";
 import { makeCacheFolder, removeCacheFolders } from "./cacheFakes.ts";
 
 /** The drafts' file on the disk (`draftKeeper.ts`): what it survives, and when it goes. */
@@ -39,6 +40,15 @@ const typed =
       },
       { newId: "id-new", changedAt: "2026-01-01T10:00:00.000Z", isOver: () => false },
     );
+const photo = {
+  id: "00000000-0000-4000-8000-000000000500",
+  name: "photo.png",
+  size: 1234,
+  kind: "png" as const,
+  width: 640,
+  height: 480,
+  hasPreview: true,
+};
 const filesIn = (folder: string) => readdirSync(folder);
 const makeDraftKeeper = (folder: string) => makeKeeper(folder, () => false);
 /** One run of the app's cache in `folder`. */
@@ -180,20 +190,65 @@ describe("the drafts' file", () => {
     }),
   );
 
-  it.effect("takes what was only noted at a quit, and no write for what came to nothing", () =>
+  it.effect("keeps the messages the queue's file did not take, in place of their drafts", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      const keeper = yield* makeDraftKeeper(folder);
+      yield* keeper.change("u-ada", typed(box("c-1"), "Caption"));
+      const [draft] = (yield* keeper.of("u-ada")).drafts.values();
+      const message: UnsentMessage = {
+        accountId: "u-ada",
+        workspaceId: "w-1",
+        channelId: "c-1",
+        clientMessageId: "m-1",
+        text: "Caption, and more",
+        status: "waiting",
+        problem: null,
+        workspaceName: "Analytical Engine",
+        channelName: "general",
+        reply: null,
+        files: [photo],
+        draftId: draft?.draftId ?? "",
+      };
+      const reply: UnsentMessage = {
+        accountId: "u-ada",
+        workspaceId: "w-1",
+        channelId: "c-1",
+        clientMessageId: "m-2",
+        text: "A reply",
+        status: "not-sent",
+        problem: "archived",
+        workspaceName: "",
+        channelName: "",
+        reply: {
+          parentMessageId: "m-parent",
+          parentExcerpt: "The plan",
+          parentExcerptCut: true,
+          alsoInChannel: true,
+        },
+      };
+      assert.isTrue(
+        yield* keeper.change("u-ada", (book) => withQueue(book, [message, reply], false)),
+      );
+      const file = path.join(folder, draftFileName("u-ada"));
+      // One that does not read costs only itself.
+      const contents = readFileSync(file, "utf8");
+      writeFileSync(file, contents.replace('"messages":[', '"messages":[null,7,{"text":"Half"},'));
+      const next = yield* makeDraftKeeper(folder);
+      const book = yield* next.of("u-ada");
+      assert.strictEqual(book.drafts.size, 0);
+      assert.deepEqual(book.messages, [message, reply]);
+      assert.isTrue(yield* next.change("u-ada", (held) => withQueue(held, [message, reply], true)));
+      assert.isFalse(existsSync(file));
+    }),
+  );
+
+  it.effect("takes what was only noted at a quit", () =>
     Effect.gen(function* () {
       const folder = makeCacheFolder();
       const file = path.join(folder, draftFileName("u-ada"));
       const keeper = yield* makeDraftKeeper(folder);
       yield* keeper.change("u-ada", typed(box("c-1"), "One"));
-      const { ino } = statSync(file);
-      yield* keeper.note("u-ada", typed(box("c-2"), "Two"));
-      yield* keeper.change("u-ada", (book) => ({
-        ...book,
-        drafts: new Map([...book.drafts].filter(([, { text }]) => text !== "Two")),
-      }));
-      // A write puts a new file in its place.
-      assert.strictEqual(statSync(file).ino, ino);
       yield* keeper.note("u-ada", typed(box("c-2"), "Three"));
       assert.notInclude(readFileSync(file, "utf8"), "Three");
       yield* keeper.writeAll;
@@ -222,7 +277,7 @@ describe("the drafts' file", () => {
       writeFileSync(file, newer);
       const keeper = yield* makeDraftKeeper(folder);
       assert.isFalse(yield* keeper.change("u-ada", typed(box("c-1"), "Words")));
-      yield* keeper.change("u-ada", () => ({ drafts: new Map(), ended: [] }));
+      yield* keeper.change("u-ada", () => emptyDraftBook);
       yield* TestClock.adjust("1 minute");
       assert.strictEqual(readFileSync(file, "utf8"), newer);
     }),

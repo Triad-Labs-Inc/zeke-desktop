@@ -46,9 +46,8 @@ export function fakeDraftsApi(options: FakeDraftsOptions) {
       const { box, text, picked } = request;
       const answer = await (options.answerKeep?.(request) ??
         Promise.resolve({ onDisk: true, draftId: request.draftId }));
-      if (answer === null || request.goesOut === "now") {
-        // Queued in the same moment, and no draft from then on.
-        return answer;
+      if (answer === null) {
+        return null;
       }
       const draftId = answer.draftId ?? request.draftId;
       const before = kept.get(draftKeyOf(box));

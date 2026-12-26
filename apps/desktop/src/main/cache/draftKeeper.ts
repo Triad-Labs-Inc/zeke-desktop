@@ -13,6 +13,7 @@ import {
 } from "../drafts/draftBook.ts";
 import { writePrivateFileSync } from "../privateFile.ts";
 import { draftFileName } from "./cacheFiles.ts";
+import { toUnsentMessages, toUnsentRow } from "./unsentRows.ts";
 
 /**
  * Each account's drafts ({@link DraftBook}), in memory and in a file of
@@ -24,6 +25,10 @@ import { draftFileName } from "./cacheFiles.ts";
  * outlives a crash of the app. The caller keeps the writes few: the window
  * waits for a pause in typing, and a round of calls to the server is one
  * write (`note`). A write that fails is tried again until it goes.
+ *
+ * It also holds the queue of unsent messages while the queue's own file, in
+ * the cache, could not be written: the cache puts them in here and takes
+ * them out (`withQueue`), and back into the queue at the next start.
  *
  * The file goes with the account's others when the person signs out or
  * removes the account (`cacheFiles.ts`), and a workspace's drafts when they
@@ -116,8 +121,13 @@ const decodeFile = Schema.decodeUnknownOption(
       version: Schema.Number,
       drafts: Schema.optionalKey(Schema.Unknown),
       ended: Schema.optionalKey(Schema.Unknown),
+      messages: Schema.optionalKey(Schema.Unknown),
     }),
   ),
+);
+
+const decodeRow = Schema.decodeUnknownOption(
+  Schema.Record(Schema.String, Schema.Union([Schema.String, Schema.Finite, Schema.Null])),
 );
 
 /** The entries of a list of the file that read; one that does not costs only itself. */
@@ -146,23 +156,19 @@ const readBook = (accountId: string, contents: string): DraftBook | undefined =>
   return {
     drafts: new Map(drafts.map((draft) => [draftKeyOf(draft), draft])),
     ended: readAll(file.ended, decodeEnded).map((ended): NamedDraft => ({ ...ended, accountId })),
+    messages: toUnsentMessages(readAll(file.messages, decodeRow), accountId),
   };
 };
 
-/** Whether two books are the same on the disk. */
-const isSameBook = (one: DraftBook, other: DraftBook) =>
-  one.ended === other.ended &&
-  one.drafts.size === other.drafts.size &&
-  [...one.drafts].every(([key, draft]) => other.drafts.get(key) === draft);
-
 /** Without what only a run knows, and the account: the file is named after it. */
-const writeBook = ({ drafts, ended }: DraftBook) =>
+const writeBook = ({ drafts, ended, messages }: DraftBook) =>
   JSON.stringify({
     version: fileVersion,
     drafts: [...drafts.values()].map(
       ({ accountId: _accountId, formerIds: _formerIds, mayBeOnServer: _mayBe, ...draft }) => draft,
     ),
     ended: ended.map(({ accountId: _accountId, ...named }) => named),
+    messages: messages.map(toUnsentRow),
   });
 
 const isMissing = (error: unknown) =>
@@ -192,8 +198,6 @@ export const makeDraftKeeper = (
     const isIn = new Map<string, (workspaceId: string) => boolean>();
     /** The accounts with changes the disk lacks. */
     const unwritten = new Set<string>();
-    /** What each account's file holds, so words that only passed through memory cost no write. */
-    const onDisk = new Map<string, DraftBook>();
     let isRetrying = false;
 
     const read = (accountId: string): Effect.Effect<Held> =>
@@ -225,7 +229,6 @@ export const makeDraftKeeper = (
           }
         }
         held.set(accountId, first);
-        onDisk.set(accountId, first.book);
         return first;
       });
 
@@ -241,21 +244,20 @@ export const makeDraftKeeper = (
       if (now === undefined || !unwritten.has(accountId)) {
         return isWritten(accountId);
       }
-      const there = onDisk.get(accountId);
-      if (folder === undefined || (there !== undefined && isSameBook(there, now.book))) {
+      if (folder === undefined) {
         unwritten.delete(accountId);
         return true;
       }
       const filePath = path.join(folder, draftFileName(accountId));
+      const { drafts, ended, messages } = now.book;
       try {
-        if (now.book.drafts.size === 0 && now.book.ended.length === 0) {
+        if (drafts.size + ended.length + messages.length === 0) {
           // Tried again a few times: another program may hold it for a moment (Windows).
           rmSync(filePath, { force: true, maxRetries: 3, retryDelay: 20 });
         } else {
           writePrivateFileSync(filePath, writeBook(now.book));
         }
         unwritten.delete(accountId);
-        onDisk.set(accountId, now.book);
         return true;
       } catch {
         return false;
@@ -339,7 +341,6 @@ export const makeDraftKeeper = (
           held.delete(accountId);
           isIn.delete(accountId);
           unwritten.delete(accountId);
-          onDisk.delete(accountId);
           yield* tell(accountId, before, emptyDraftBook);
         }),
     };

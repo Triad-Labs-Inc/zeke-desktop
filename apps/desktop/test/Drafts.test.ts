@@ -200,7 +200,7 @@ const type = (box: Box, text: string, isLeft = true) =>
     } else {
       inWindow.set(key, answer.draftId);
     }
-    return { onDisk: answer?.onDisk === true, isKept: answer !== null };
+    return { onDisk: answer?.onDisk === true };
   });
 const keptIn = (box: Box) =>
   Effect.map(
@@ -698,6 +698,10 @@ describe("Drafts", () => {
 });
 
 const isSave = (call: string) => call.startsWith("save");
+const isSend = (call: string) => call.startsWith("send");
+const queuedTexts = Effect.gen(function* () {
+  return (yield* (yield* Cache).unsentMessages(ada.id)).map(({ text }) => text);
+});
 
 /** What went wrong elsewhere, or easily could: each keeps words, or keeps sent ones away. */
 describe("Drafts, when things cross", () => {
@@ -849,8 +853,8 @@ describe("Drafts, when things cross", () => {
           });
           say(savedAt(otherId, there.updatedAt));
           yield* pass(1_000);
-          // The box still shows the person's own words, and they press Enter.
-          assert.strictEqual(yield* send(setup, "Mine"), "queued");
+          // The box still shows the person's own words: one more key, and Enter at once.
+          assert.strictEqual(yield* send(setup, "Mine!"), "queued");
           yield* pass(1_000);
           assert.deepEqual(onServer(setup), ["Begun on the phone"]);
           assert.deepEqual(yield* heldTexts, ["Begun on the phone"]);
@@ -1084,104 +1088,143 @@ describe("Drafts, when things cross", () => {
     }),
   );
 
-  it.effect("stay in their file until their message is in the queue's", () =>
+  it.effect("are in the file as their message while the queue's fails, and back in it once", () =>
     Effect.gen(function* () {
       const setup = makeSetup();
-      yield* run(setup, () =>
+      const release = yield* run(setup, () =>
         Effect.gen(function* () {
-          yield* type(setup.box, "Not on two disks at once");
-          yield* settleALot;
-          setup.world.server.mode = "down";
-          const release = holdQueueFile(setup);
-          assert.strictEqual(yield* send(setup, "Not on two disks at once"), "queued");
-          assert.include(onDisk(setup), "Not on two disks at once");
-          assert.deepEqual(yield* heldTexts, []);
-          // The next words of the box wait in the window: they would take its place in the file.
-          assert.isFalse((yield* type(setup.box, "The next one")).isKept);
-          assert.include(onDisk(setup), "Not on two disks at once");
-          release();
-          yield* pass(5_000);
-          assert.notInclude(onDisk(setup), "Not on two disks at once");
-          assert.isTrue((yield* type(setup.box, "The next one")).onDisk);
-          assert.deepEqual(yield* heldTexts, ["The next one"]);
-        }),
-      );
-    }),
-  );
-
-  it.effect("are in the drafts' file up to the last word when the queue's write fails", () =>
-    Effect.gen(function* () {
-      const setup = makeSetup();
-      yield* run(setup, () =>
-        Effect.gen(function* () {
-          const { accountId, workspaceId, channelId } = setup.box;
-          const drafts = yield* Drafts;
-          const messages = yield* Messages;
           yield* type(setup.box, "One line");
           yield* settleALot;
           setup.world.server.mode = "down";
-          const release = holdQueueFile(setup);
-          // Enter just after the last key, twice: the window tells of the words, then sends them.
-          const first = inWindow.get(draftKeyOf(setup.box)) ?? "";
-          const now = { box: setup.box, picked: [], isLeft: false, goesOut: "now" } as const;
-          yield* drafts.keep({ ...now, draftId: first, text: "One line, and the last" });
-          assert.notInclude(onDisk(setup), "and the last");
-          yield* send(setup, "One line, and the last");
-          assert.include(onDisk(setup), "One line, and the last");
-          const answer = yield* drafts.keep({ ...now, draftId: otherId, text: "The next message" });
-          assert.strictEqual(answer?.draftId, otherId);
-          yield* messages.send(
-            accountId,
-            workspaceId,
-            channelId,
-            "The next message",
-            null,
-            otherId,
-          );
-          assert.include(onDisk(setup), "One line, and the last");
-          assert.include(onDisk(setup), "The next message");
+          const locked = holdQueueFile(setup);
+          // Enter just after the last key: the message alone has the last words.
+          assert.strictEqual(yield* send(setup, "One line, and the last"), "queued");
+          assert.include(onDisk(setup), '"text":"One line, and the last"');
+          assert.notInclude(onDisk(setup), '"text":"One line"');
           assert.deepEqual(yield* heldTexts, []);
-          release();
+          return locked;
+        }),
+      );
+      release();
+      yield* run(
+        setup,
+        () =>
+          Effect.gen(function* () {
+            assert.deepEqual(yield* queuedTexts, ["One line, and the last"]);
+            assert.deepEqual(yield* heldTexts, []);
+            assert.notInclude(onDisk(setup), "One line");
+          }),
+        { offline: true },
+      );
+      setup.world.server.mode = "up";
+      setup.server.calls.length = 0;
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          yield* waitUntil("sent", () => setup.server.calls.includes("send with its draft"));
           yield* pass(5_000);
-          assert.notInclude(onDisk(setup), "One line");
-          assert.notInclude(onDisk(setup), "The next message");
-          const queue = yield* (yield* Cache).unsentMessages(accountId);
-          assert.deepEqual(
-            queue.map(({ text }) => text),
-            ["One line, and the last", "The next message"],
-          );
+          assert.lengthOf(setup.server.calls.filter(isSend), 1);
+          assert.deepEqual(yield* queuedTexts, []);
         }),
       );
     }),
   );
 
-  it.effect("sent just after the last key cost the send no write and no request", () =>
+  it.effect("keep the second of two such messages when the server has the first", () =>
+    Effect.gen(function* () {
+      const setup = makeSetup();
+      const release = yield* run(setup, () =>
+        Effect.gen(function* () {
+          const locked = holdQueueFile(setup);
+          const answers = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+          let sends = 0;
+          setup.server.hold = (call) => {
+            if (!isSend(call)) return undefined;
+            sends += 1;
+            return answers[sends - 1]?.promise;
+          };
+          yield* type(setup.box, "Message one");
+          yield* send(setup, "Message one");
+          yield* type(setup.box, "Message two");
+          yield* send(setup, "Message two");
+          assert.include(onDisk(setup), "Message one");
+          assert.include(onDisk(setup), "Message two");
+          answers[0]?.resolve();
+          yield* waitUntil("the second asked for", () => sends === 2);
+          assert.notInclude(onDisk(setup), "Message one");
+          assert.include(onDisk(setup), "Message two");
+          assert.deepEqual(yield* heldTexts, []);
+          return locked;
+        }),
+      );
+      release();
+      setup.world.server.mode = "down";
+      yield* run(
+        setup,
+        () =>
+          Effect.gen(function* () {
+            assert.deepEqual(yield* queuedTexts, ["Message two"]);
+            assert.deepEqual(yield* heldTexts, []);
+          }),
+        { offline: true },
+      );
+    }),
+  );
+
+  it.effect("stay beside such a message when the next one still waits for its file", () =>
+    Effect.gen(function* () {
+      const setup = makeSetup();
+      const release = yield* run(setup, () =>
+        Effect.gen(function* () {
+          setup.world.server.mode = "down";
+          const locked = holdQueueFile(setup);
+          yield* send(setup, "Message one");
+          const answer = yield* (yield* Drafts).keep({
+            box: setup.box,
+            draftId: otherId,
+            text: "A caption",
+            picked: [],
+            isLeft: false,
+            waitsForFiles: true,
+          });
+          assert.deepEqual(answer, { onDisk: true, draftId: otherId });
+          assert.include(onDisk(setup), "Message one");
+          assert.include(onDisk(setup), "A caption");
+          return locked;
+        }),
+      );
+      release();
+      yield* run(
+        setup,
+        () =>
+          Effect.gen(function* () {
+            assert.deepEqual(yield* queuedTexts, ["Message one"]);
+            assert.deepEqual(yield* heldTexts, ["A caption"]);
+            assert.notInclude(onDisk(setup), "Message one");
+            assert.include(onDisk(setup), "A caption");
+          }),
+        { offline: true },
+      );
+    }),
+  );
+
+  it.effect("no longer have a message its queue took after all, or that was discarded", () =>
     Effect.gen(function* () {
       const setup = makeSetup();
       yield* run(setup, () =>
         Effect.gen(function* () {
-          yield* type(setup.inThread, "Another draft, so there is a file");
-          yield* settleALot;
-          vi.mocked(writePrivateFileSync).mockClear();
-          setup.server.calls.length = 0;
-          const drafts = yield* Drafts;
-          yield* drafts.keep({
-            box: setup.box,
-            draftId: otherId,
-            text: "Quick",
-            picked: [],
-            isLeft: false,
-            goesOut: "now",
-          });
-          inWindow.set(draftKeyOf(setup.box), otherId);
-          assert.strictEqual(yield* send(setup, "Quick"), "queued");
-          yield* pass(10_000);
-          assert.lengthOf(vi.mocked(writePrivateFileSync).mock.calls, 0);
-          assert.deepEqual(
-            setup.server.calls.filter((call) => call !== "list"),
-            ["send with its draft"],
-          );
-          assert.deepEqual(yield* heldTexts, ["Another draft, so there is a file"]);
+          const cache = yield* Cache;
+          setup.world.server.mode = "down";
+          const release = holdQueueFile(setup);
+          yield* send(setup, "Message one");
+          yield* send(setup, "Message two");
+          const [first] = yield* cache.unsentMessages(ada.id);
+          yield* cache.deleteUnsent(ada.id, [first?.clientMessageId ?? ""]);
+          assert.notInclude(onDisk(setup), "Message one");
+          assert.include(onDisk(setup), "Message two");
+          release();
+          yield* pass(5_000);
+          assert.notInclude(onDisk(setup), "Message two");
+          assert.deepEqual(yield* queuedTexts, ["Message two"]);
         }),
       );
     }),
@@ -1199,7 +1242,7 @@ describe("Drafts, when things cross", () => {
             text: "With a large file",
             picked: [],
             isLeft: false,
-            goesOut: "with-files",
+            waitsForFiles: true,
           });
           assert.deepEqual(answer, { onDisk: true, draftId: otherId });
           assert.include(onDisk(setup), "With a large file");
@@ -1239,25 +1282,6 @@ describe("Drafts, when things cross", () => {
           yield* TestClock.adjust("2 seconds");
           yield* Fiber.join(quitting);
           never.resolve();
-        }),
-      );
-    }),
-  );
-
-  it.effect("go with their message once the server has it, if the queue's file never did", () =>
-    Effect.gen(function* () {
-      const setup = makeSetup();
-      yield* run(setup, () =>
-        Effect.gen(function* () {
-          yield* type(setup.box, "Sent all the same");
-          yield* settleALot;
-          const release = holdQueueFile(setup);
-          yield* send(setup, "Sent all the same");
-          yield* settleALot;
-          assert.notInclude(onDisk(setup), "Sent all the same");
-          assert.deepEqual(yield* heldTexts, []);
-          assert.deepEqual(onServer(setup), []);
-          release();
         }),
       );
     }),
