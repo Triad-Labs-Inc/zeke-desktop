@@ -826,6 +826,32 @@ describe("A saved message on the right of the list", () => {
     });
   });
 
+  it("puts back the thread of the channel gone back to, from a message of another", async () => {
+    const before = { ...dueThread, parentMessageId: "m-2", parent: message(2, "Lunch?") };
+    const elsewhere = { ...dueItem, channelId: design.id };
+    const zeke = renderWith({
+      savedItems: savedView([elsewhere]),
+      messages: messagesWith([message(2, "Lunch?")], { thread: before }),
+    });
+    const user = userEvent.setup();
+    await panel();
+    await openSaved(user);
+    await user.click(itemButton(elsewhere.id));
+    // The main process selects the message's channel.
+    act(() => zeke.pushChannels(channelsWith([general, design], design.id)));
+    await user.click(screen.getByRole("button", { name: "Go back" }));
+    await waitFor(() =>
+      expect(zeke.messageCalls.at(-1)).toEqual({
+        name: "openThread",
+        arguments: [adaAccount.id, engineId, general.id, "m-2"],
+      }),
+    );
+    expect(zeke.channelCalls.at(-1)).toEqual({
+      name: "selectChannel",
+      arguments: [adaAccount.id, engineId, general.id],
+    });
+  });
+
   it("brings the saved first message of a long thread into view, once its replies are there", async () => {
     // jsdom lays nothing out; a list with no height counts as hidden.
     vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(400);
@@ -917,6 +943,14 @@ describe("A saved message on the right of the list", () => {
     act(() => zeke.pushSavedItems(savedView([])));
     expect(await within(side).findByText("Removed from Saved")).toBeTruthy();
     expect(within(side).queryByRole("button", { name: "Archive" })).toBeNull();
+
+    // Saved again on another device and completed there: it left the tab, but is saved.
+    const again = { ...card, id: "55555555-5555-4555-8555-555555555555" };
+    act(() => zeke.pushSavedItems(savedView([again])));
+    await within(side).findByRole("button", { name: "Archive" });
+    act(() => zeke.pushSavedItems(savedView([])));
+    expect(within(side).queryByText("Removed from Saved")).toBeNull();
+    expect(within(side).getByRole("button", { name: "Archive" })).toBeTruthy();
     await user.click(within(side).getByRole("button", { name: "Close" }));
     expect(screen.queryByRole("complementary", { name: "Saved message" })).toBeNull();
   });
