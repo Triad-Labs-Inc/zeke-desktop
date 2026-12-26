@@ -22,7 +22,6 @@ describe("a Space's letter", () => {
     ["श्री", "श्री"],
     ["กำลัง", "กำ"],
     ["ກຳ", "ກຳ"],
-    ["ខ្មែរ", "ខ្មែ"],
     // Its capital would be two letters.
     ["ßeta", "ß"],
     ["🚀 Launch", "🚀"],
@@ -40,6 +39,11 @@ describe("a Space's letter", () => {
     // Never part of what a person sees as one sign.
     const segments = new Intl.Segmenter("en", { granularity: "grapheme" }).segment(letter);
     expect(Array.from(segments)).toHaveLength(1);
+  });
+
+  // Apart from the list above: `Intl.Segmenter` keeps this sign whole only since Unicode 17.
+  it("keeps a Khmer sign whole", () => {
+    expect(spaceLetter("ខ្មែរ")).toBe("ខ្មែ");
   });
 
   it.each(["", "   ", "—", "!?", "\u0301"])("has none for %j", (name) => {
