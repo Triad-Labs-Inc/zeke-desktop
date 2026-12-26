@@ -501,6 +501,18 @@ describe("publishing while an agent works on the doc", () => {
     expect(requests.map(({ contentSha256 }) => contentSha256)).toEqual([shown]);
   });
 
+  it("sends the version its own save made just before", async () => {
+    const requests: Array<StudioPublishRequest> = [];
+    const { doc, user, body } = await open({ publish: (request) => requests.push(request) });
+    await user.click(body);
+    await user.keyboard("x");
+    await user.click(screen.getByRole("button", { name: "Publish to a Space" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    await user.click(dialog.getByRole("button", { name: "Publish to Operations" }));
+    expect(doc.version()).toBe(2);
+    expect(requests.map(({ contentSha256 }) => contentSha256)).toEqual(["sha-2"]);
+  });
+
   it("says nothing of the kind once agents are done", async () => {
     const opened = await open();
     await editAndFinish(opened);
