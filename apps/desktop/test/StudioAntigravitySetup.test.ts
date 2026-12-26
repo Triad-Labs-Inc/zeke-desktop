@@ -8,7 +8,7 @@ import { Effect, Fiber } from "effect";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, assert, describe, it } from "vitest";
+import { afterEach, assert, describe, it, vi } from "vitest";
 import {
   installAntigravityCli,
   signInToAntigravity,
@@ -192,6 +192,19 @@ describe("Antigravity guided setup", () => {
     assert.include(timeout.message ?? "", "timed out");
     assert.strictEqual(cancel.outcome, "cancelled");
     assert.include(unsupported.message ?? "", "agy login");
+  });
+});
+
+describe("a Google sign-in nobody finishes", () => {
+  it("says it timed out because its time is over, whatever the clock says", async () => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      const result = await signIn(fakeAgy(""), { timeout: 300 });
+      assert.strictEqual(result.message, "Google sign-in timed out. Try again.");
+    } finally {
+      clock.mockRestore();
+    }
   });
 });
 

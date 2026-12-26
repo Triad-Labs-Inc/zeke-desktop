@@ -2,7 +2,7 @@ import type { RunnerProviderCapability } from "@zeke/shared";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, assert, describe, it } from "vitest";
+import { afterEach, assert, describe, it, vi } from "vitest";
 import { signInToCodex, signOutOfCodex } from "../src/runner/adapters/codexSignIn.ts";
 import { createProbeTracker } from "../src/runner/adapters/modelDiscovery.ts";
 import { validateSignInUrl } from "../src/studio/providerSetup.ts";
@@ -158,6 +158,25 @@ describe("Codex sign-in", () => {
     assert.deepStrictEqual(cancelled.result, { outcome: "cancelled", message: null });
     assert.include(crashed.result.message ?? "", "did not finish");
     assert.include(unknown.result.message ?? "", "codex login");
+  });
+});
+
+describe("a Codex sign-in nobody finishes", () => {
+  it("says it timed out because its time is over, whatever the clock says", async () => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      const started = { statuses: ["signed_out"], timeout: 300 } as const;
+      const [waiting, silent] = [
+        await run("sign_in", "if (login) started(msg.id);", started),
+        await run("sign_in", "", started),
+      ];
+      for (const { result } of [waiting, silent]) {
+        assert.strictEqual(result.message, "ChatGPT sign-in timed out. Try again.");
+      }
+    } finally {
+      clock.mockRestore();
+    }
   });
 });
 

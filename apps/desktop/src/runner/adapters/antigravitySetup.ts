@@ -10,6 +10,7 @@ import {
   setupDone as done,
   setupFailed as failed,
   signInTimeoutMillis,
+  withTimeLimit,
 } from "./providerSetupStep.ts";
 import {
   installVendorCli,
@@ -82,46 +83,49 @@ export const signInToAntigravity = async (
     return failed("Install the Antigravity CLI before signing in.");
   }
 
+  const { binaryPath } = before;
   const timeoutMillis = deps.signInTimeoutMillis ?? signInTimeoutMillis;
-  const deadline = Date.now() + timeoutMillis;
   let reason: string | null = null;
-  const signedIn = await runJsonRpcProbe<true>({
-    binaryPath: before.binaryPath,
-    args: ["acp"],
-    env: await resolveSignInEnv(deps, "antigravity", "ANTIGRAVITY_HOME"),
-    timeoutMillis,
-    tracker: deps.tracker,
-    signal,
-    run: async (transport, remainingMillis) => {
-      const initResult = await transport.request(
-        "initialize",
-        {
-          protocolVersion: 1,
-          clientInfo: { name: "zeke-desktop", version: studioClientVersion },
-          clientCapabilities: {},
-        },
-        Math.min(remainingMillis(), antigravityColdStartGraceMillis),
-      );
-      if (!offersGoogleSignIn(initResult)) {
-        reason =
-          "This Antigravity CLI can't sign in from Studio. Run `agy login` in Terminal instead.";
-        return null;
-      }
-      try {
-        await transport.request(
-          "authenticate",
-          { methodId: googleSignInMethodId },
-          remainingMillis(),
+  const { result: signedIn, isTimeUp } = await withTimeLimit(signal, timeoutMillis, async (stop) =>
+    runJsonRpcProbe<true>({
+      binaryPath,
+      args: ["acp"],
+      env: await resolveSignInEnv(deps, "antigravity", "ANTIGRAVITY_HOME"),
+      timeoutMillis,
+      tracker: deps.tracker,
+      signal: stop,
+      run: async (transport) => {
+        // `stop` ends these requests too: a limit reckoned from the clock could come a moment before it.
+        const initResult = await transport.request(
+          "initialize",
+          {
+            protocolVersion: 1,
+            clientInfo: { name: "zeke-desktop", version: studioClientVersion },
+            clientCapabilities: {},
+          },
+          antigravityColdStartGraceMillis,
         );
-        return true;
-      } catch (error) {
-        if (error instanceof JsonRpcTransportError && !error.isTransportFailure) {
-          reason = sanitizeModelText(error.message, 300);
+        if (!offersGoogleSignIn(initResult)) {
+          reason =
+            "This Antigravity CLI can't sign in from Studio. Run `agy login` in Terminal instead.";
+          return null;
         }
-        return null;
-      }
-    },
-  });
+        try {
+          await transport.request(
+            "authenticate",
+            { methodId: googleSignInMethodId },
+            timeoutMillis,
+          );
+          return true;
+        } catch (error) {
+          if (error instanceof JsonRpcTransportError && !error.isTransportFailure) {
+            reason = sanitizeModelText(error.message, 300);
+          }
+          return null;
+        }
+      },
+    }),
+  );
   if (signal.aborted) {
     return cancelled;
   }
@@ -130,7 +134,7 @@ export const signInToAntigravity = async (
       return failed(reason);
     }
     return failed(
-      Date.now() >= deadline
+      isTimeUp
         ? "Google sign-in timed out. Try again."
         : "Google sign-in did not finish. Try again.",
     );

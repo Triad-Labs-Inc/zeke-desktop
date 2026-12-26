@@ -2,7 +2,7 @@ import type { RunnerProviderCapability } from "@zeke/shared";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, assert, describe, it } from "vitest";
+import { afterEach, assert, describe, it, vi } from "vitest";
 import { signInToClaude, signOutOfClaude } from "../src/runner/adapters/claudeSignIn.ts";
 import { createProbeTracker } from "../src/runner/adapters/modelDiscovery.ts";
 import { validateSignInUrl } from "../src/studio/providerSetup.ts";
@@ -159,6 +159,34 @@ describe("Claude sign-in", () => {
     assert.include(timedOut.result.message ?? "", "timed out");
     assert.strictEqual(ready.result.outcome, "done");
     assert.deepStrictEqual(ready.calls, []);
+  });
+});
+
+describe("a sign-in nobody finishes", () => {
+  it("says it timed out because its time is over, whatever the clock says", async () => {
+    // Timers don't go by this clock, and may be a moment ahead of it.
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      const { result } = await signIn("onCode(() => {});", { timeout: 300 });
+      assert.deepStrictEqual(result, {
+        outcome: "failed",
+        message: "Claude sign-in timed out. Try again.",
+      });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("says it did not finish when Claude itself gave up, however late", async () => {
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => (now += 60 * 60 * 1_000));
+    try {
+      const { result } = await signIn("process.exit(1);");
+      assert.strictEqual(result.message, "Claude sign-in did not finish. Try again.");
+    } finally {
+      clock.mockRestore();
+    }
   });
 });
 
