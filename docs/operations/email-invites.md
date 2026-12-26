@@ -50,6 +50,9 @@ production, `dev` if you want real sending locally):
   `tracking: { opens: false, clicks: false }`. PostHog stores no copy of the
   email body/subject and never rewrites one-time invite URLs through
   click-tracking redirects.
+- **One picture, the same for everyone:** the logo is a PNG our own Worker
+  serves (`emailLogo.ts`), because Gmail drops inline ones. Its address never
+  differs between emails, so it cannot say who opened one. Keep it that way.
 - **Deterministic idempotency:** Each send passes
   `Idempotency-Key: workspace-invite-<invite.id>`, derived from the invite's
   Postgres row ID. A manual **Resend** creates a new invite row ID (and revokes

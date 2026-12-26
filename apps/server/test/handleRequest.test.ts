@@ -17,6 +17,7 @@ import { Docs } from "../src/Docs.ts";
 import { Spaces } from "../src/Spaces.ts";
 import { Downloads } from "../src/Downloads.ts";
 import { handleRequest } from "../src/handleRequest.ts";
+import { emailLogoPath } from "../src/email/emailLogo.ts";
 import { iconStyle, iconStyleHash } from "../src/pageIcon.ts";
 import { pageFontPath } from "../src/pageFonts/pageFonts.ts";
 import { Invites } from "../src/Invites.ts";
@@ -446,6 +447,18 @@ describe("the files every page shares", () => {
         const hash = createHash("sha256").update(bytes).digest("hex").slice(0, 8);
         assert.match(path, new RegExp(`^/sign-in/fonts/[a-z-]+-${hash}\\.woff2$`));
       }
+    }),
+  );
+
+  it.effect("serves an email's logo to anyone, named by its own bytes", () =>
+    Effect.gen(function* () {
+      const response = yield* fetchFrom(Auth.unavailable, emailLogoPath);
+      assert.strictEqual(response.status, 200);
+      assert.strictEqual(response.headers.get("content-type"), "image/png");
+      assert.include(response.headers.get("cache-control"), "immutable");
+      const bytes = new Uint8Array(yield* Effect.promise(() => response.arrayBuffer()));
+      const hash = createHash("sha256").update(bytes).digest("hex").slice(0, 8);
+      assert.strictEqual(emailLogoPath, `/sign-in/email-logo-${hash}.png`);
     }),
   );
 

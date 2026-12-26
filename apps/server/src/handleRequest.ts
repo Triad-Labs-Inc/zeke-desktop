@@ -23,6 +23,7 @@ import { DatabaseHealth } from "./DatabaseHealth.ts";
 import { handleDownloadsRequest, isDownloadsPath } from "./downloads/downloadRoutes.ts";
 import { invitePageResponse } from "./invitePage/invitePage.ts";
 import { handleInvitesRequest, isInvitesPath } from "./inviteRoutes.ts";
+import { emailLogoPath, emailLogoResponse } from "./email/emailLogo.ts";
 import { pageFontResponse } from "./pageFonts/pageFonts.ts";
 import { pageIconPath, pageIconResponse } from "./pageIcon.ts";
 import { pageStylePath, pageStyleResponse, pageThemeResponse } from "./pages.ts";
@@ -171,6 +172,9 @@ const routeRequest = Effect.gen(function* () {
     }
     if (pathname === pageIconPath) {
       return pageIconResponse();
+    }
+    if (pathname === emailLogoPath) {
+      return emailLogoResponse();
     }
     if (pathname === appleAppSiteAssociationPath) {
       return yield* appleAppSiteAssociationResponse;

@@ -11,6 +11,7 @@ import {
   workspaceInviteIdempotencyKey,
   workspaceInviteTemplateKey,
 } from "../src/email/inviteEmailTemplate.ts";
+import { emailLogoPath } from "../src/email/emailLogo.ts";
 import { makePostHogEmail } from "../src/email/postHogEmail.ts";
 
 describe("emailSetUp", () => {
@@ -120,7 +121,11 @@ describe("inviteEmailTemplate", () => {
     assert.include(rendered.html, "Guest access ends December 31, 2026 (UTC).");
     assert.include(rendered.html, "https://work.zeke.so/invite#abc_123");
     assert.include(rendered.html, "This link works once and expires in 7 days.");
-    assert.notInclude(rendered.html, "<img");
+    // One picture, the same address for every recipient: it must say nothing about who opened it.
+    assert.deepStrictEqual(
+      [...rendered.html.matchAll(/<img src="([^"]*)"/g)].map((match) => match[1]),
+      [`https://work.zeke.so${emailLogoPath}`],
+    );
 
     assert.include(
       rendered.text,
