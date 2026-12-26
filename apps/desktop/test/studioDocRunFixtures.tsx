@@ -13,7 +13,13 @@ import type {
   StudioRun,
 } from "@zeke/shared";
 import { studioDocBodyOf } from "@zeke/shared/studioDocs";
-import { docMakerOf, docRunOf, takeBackDocRun } from "../src/main/studio/studioDocRuns.ts";
+import type { DocCallTrace } from "../src/main/studio/store/StudioStore.ts";
+import {
+  docMakerOf,
+  docRunOf,
+  docTraceOf,
+  takeBackDocRun,
+} from "../src/main/studio/studioDocRuns.ts";
 import { base64ToBytes, bytesToBase64 } from "../src/renderer/lib/studioDocEditing.ts";
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
 import type {
@@ -50,6 +56,7 @@ export const fakeAgentDoc = (markdown: string, title = "Plan") => {
   let versionNumber = 1;
   let maker: StudioRun | null = null;
   const runs = new Map<string, FakeDocRun>();
+  const traces: Array<DocCallTrace> = [];
 
   const file = (): StudioLibraryFile => ({
     fileId: docFileId,
@@ -148,16 +155,11 @@ export const fakeAgentDoc = (markdown: string, title = "Plan") => {
     }),
     undoStudioDocRun: async ({ runId }) => {
       const held = runs.get(runId)!;
-      const later = listed().slice(0, listed().indexOf(held));
       const {
         change,
         title: nextTitle,
         undone,
-      } = takeBackDocRun(
-        doc,
-        held.calls,
-        later.flatMap(({ calls }) => calls),
-      );
+      } = takeBackDocRun(doc, { runId, calls: held.calls }, traces);
       save(change, nextTitle);
       Object.assign(held, { undone, isClosed: false });
       return { ok: true, data: undone };
@@ -204,6 +206,7 @@ export const fakeAgentDoc = (markdown: string, title = "Plan") => {
           save(answer.change, answer.doc.title);
           const known = runs.get(runId) ?? held;
           known.calls.push(answer.changes);
+          traces.push({ runId, steps: docTraceOf(answer.changes) });
           runs.delete(runId);
           runs.set(runId, known);
           showActive();

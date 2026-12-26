@@ -3,7 +3,7 @@ import { isTerminalRunStatus, type StudioRun, studioTerminalRunStatuses } from "
 import type { StudioDocRunLimit } from "@zeke/shared/studioDocRuns";
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import type { StudioDocUndone } from "../../../studioIpc.ts";
-import { decodeRunRow, nowIso, readTextColumn } from "./studioRows.ts";
+import { decodeRunRow, inStudioTransaction, nowIso, readTextColumn } from "./studioRows.ts";
 import { assertNonEmptyId } from "./studioValidation.ts";
 
 /**
@@ -18,6 +18,9 @@ export const studioMaxDocRunRecords = 60;
 export const studioMaxDocRunRecordBytes = 48 * 1024 * 1024;
 /** How much one run's changes of one doc may take; past that they are not kept at all. */
 export const studioMaxDocRunBytes = 12 * 1024 * 1024;
+/** How many calls are remembered as traces for one workspace, and how much those may take in all. */
+export const studioMaxDocTraces = 5000;
+export const studioMaxDocTraceBytes = 16 * 1024 * 1024;
 
 /**
  * What a new version of a doc's file means for the runs that changed it. A
@@ -28,10 +31,38 @@ export type DocRunWrite =
   /** The person's own edits, merged in. */
   | { readonly kind: "kept" }
   /** One call of an agent's run. */
-  | { readonly kind: "changed"; readonly runId: string; readonly changes: StudioDocChanges }
+  | {
+      readonly kind: "changed";
+      readonly runId: string;
+      readonly changes: StudioDocChanges;
+      readonly trace: DocCallTrace["steps"];
+    }
   /** The doc reads as an earlier version again: brought back by a run, or by the person (`null`). */
   | { readonly kind: "restored"; readonly runId: string | null }
-  | { readonly kind: "undone"; readonly runId: string; readonly undone: StudioDocUndone };
+  | ({ readonly kind: "undone"; readonly runId: string } & DocRunUndone);
+
+/** What Undo made of a run. */
+export interface DocRunUndone {
+  readonly undone: StudioDocUndone;
+  /** What the run's calls changed and still stands: the rest is as if it never was. */
+  readonly standing: ReadonlyArray<DocBlockTrace>;
+}
+
+/** That a call changed a block, told by hashes of it (`docBlockMark`). */
+export interface DocBlockTrace {
+  /** `null` for a block the call added. */
+  readonly wasId: string | null;
+  readonly before: string | null;
+  /** `null` for a block the call removed. */
+  readonly id: string | null;
+  readonly after: string | null;
+}
+
+/** One call of any agent's run, of a thread that is deleted too. */
+export interface DocCallTrace {
+  readonly runId: string;
+  readonly steps: ReadonlyArray<DocBlockTrace>;
+}
 
 export interface DocRunRecord {
   readonly run: StudioRun;
@@ -65,6 +96,12 @@ const isChanges = (value: unknown): value is StudioDocChanges =>
   isRecord(value) && value["version"] === 1 && Array.isArray(value["blocks"]);
 const isUndone = (value: unknown): value is StudioDocUndone =>
   isRecord(value) && typeof value["restored"] === "number" && Array.isArray(value["marks"]);
+
+const isTrace = (value: unknown): value is DocBlockTrace =>
+  isRecord(value) &&
+  ["wasId", "before", "id", "after"].every(
+    (key) => value[key] === null || typeof value[key] === "string",
+  );
 
 const hasEndedSql = `r.status IN (${studioTerminalRunStatuses.map((status) => `'${status}'`).join()})`;
 
@@ -110,6 +147,26 @@ export const makeDocRunOps = (deps: {
     UPDATE doc_run_changes SET calls_json = '[]', size_bytes = 0, limited_by = NULL
      WHERE file_id = ?
   `);
+  const addTraceStmt = db.prepare(
+    "INSERT INTO doc_call_traces (file_id, run_id, steps_json, size_bytes) VALUES (?, ?, ?, ?)",
+  );
+  const pruneTracesStmt = db.prepare(`
+    DELETE FROM doc_call_traces WHERE seq IN (
+      SELECT seq FROM (
+        SELECT seq, row_number() OVER newest AS place, sum(size_bytes) OVER newest AS total
+          FROM doc_call_traces
+        WINDOW newest AS (ORDER BY seq DESC)
+      ) WHERE place > 1 AND (place > ${studioMaxDocTraces} OR total > ${studioMaxDocTraceBytes})
+    )
+  `);
+  const tracesStmt = db.prepare(
+    "SELECT seq, run_id, steps_json FROM doc_call_traces WHERE file_id = ? ORDER BY seq",
+  );
+  const setTraceStmt = db.prepare(
+    "UPDATE doc_call_traces SET steps_json = ?, size_bytes = ? WHERE seq = ?",
+  );
+  const deleteTraceStmt = db.prepare("DELETE FROM doc_call_traces WHERE seq = ?");
+  const forgetTracesStmt = db.prepare("DELETE FROM doc_call_traces WHERE file_id = ?");
   const listStmt = db.prepare(`
     SELECT r.*, d.calls_json, d.limited_by, d.undone_json,
            (d.closed_at IS NOT NULL OR EXISTS (
@@ -152,6 +209,32 @@ export const makeDocRunOps = (deps: {
   const forget = (fileId: string) => {
     forgetEndedStmt.run(fileId);
     forgetCallsStmt.run(fileId);
+    forgetTracesStmt.run(fileId);
+  };
+
+  const tracesOf = (fileId: string) =>
+    tracesStmt.all(fileId).map((row) => {
+      const steps = parseJson(text(row.steps_json));
+      return {
+        seq: Number(row.seq),
+        runId: text(row.run_id),
+        steps: Array.isArray(steps) ? steps.filter(isTrace) : [],
+      };
+    });
+
+  const undo = (fileId: string, runId: string, { undone, standing }: DocRunUndone) => {
+    undoneStmt.run(JSON.stringify(undone), nowIso(), runId, fileId);
+    const pairOf = ({ wasId, id }: DocBlockTrace) => `${wasId} ${id}`;
+    const stands = new Set(standing.map(pairOf));
+    for (const { seq, runId: by, steps } of tracesOf(fileId)) {
+      if (by !== runId) continue;
+      const left = steps.filter((step) => stands.has(pairOf(step)));
+      if (left.length === 0) deleteTraceStmt.run(seq);
+      else {
+        const json = JSON.stringify(left);
+        setTraceStmt.run(json, Buffer.byteLength(json, "utf8"), seq);
+      }
+    }
   };
 
   /** Nothing is kept of a run's changes to a doc it made: all of that is new. */
@@ -167,7 +250,7 @@ export const makeDocRunOps = (deps: {
       case "kept":
         return;
       case "undone":
-        undoneStmt.run(JSON.stringify(write.undone), nowIso(), write.runId, fileId);
+        undo(fileId, write.runId, write);
         return;
       case "restored":
         forget(fileId);
@@ -177,7 +260,12 @@ export const makeDocRunOps = (deps: {
         }
         return;
       case "changed": {
-        const { runId, changes } = write;
+        const { runId, changes, trace } = write;
+        if (trace.length > 0) {
+          const steps = JSON.stringify(trace);
+          addTraceStmt.run(fileId, runId, steps, Buffer.byteLength(steps, "utf8"));
+          pruneTracesStmt.run();
+        }
         const isNothing = changes.blocks.length === 0 && changes.title === null;
         if (isNothing || isMaker(runId, fileId)) return;
         const json = JSON.stringify(changes);
@@ -219,6 +307,12 @@ export const makeDocRunOps = (deps: {
             maker: maker === undefined ? null : decodeRunRow(dbPath, maker),
           };
         }),
+      /** What every agent's call changed in this doc, oldest first, as far back as is remembered. */
+      listDocTraces: (fileId: string): ReadonlyArray<DocCallTrace> =>
+        runOp("list_doc_traces", () => {
+          assertNonEmptyId("library_file", "fileId", fileId);
+          return tracesOf(fileId);
+        }),
       /** The person needs its line no more. Its reply still offers Undo. */
       closeDocRun: (runId: string, fileId: string): void =>
         runOp("close_doc_run", () => {
@@ -227,11 +321,11 @@ export const makeDocRunOps = (deps: {
           closeStmt.run(nowIso(), runId, fileId);
         }),
       /** For an Undo that had nothing to save: `undone` otherwise goes with its version. */
-      noteDocRunUndone: (runId: string, fileId: string, undone: StudioDocUndone): void =>
+      noteDocRunUndone: (runId: string, fileId: string, what: DocRunUndone): void =>
         runOp("note_doc_run_undone", () => {
           assertNonEmptyId("run", "runId", runId);
           assertNonEmptyId("library_file", "fileId", fileId);
-          writeInTx(fileId, { kind: "undone", runId, undone });
+          inStudioTransaction(db, () => writeInTx(fileId, { kind: "undone", runId, ...what }));
         }),
     },
   };

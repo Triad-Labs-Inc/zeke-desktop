@@ -68,6 +68,7 @@ import {
 import type { StudioDocUndone, StudioSettleBoardRunResult } from "../../studioIpc.ts";
 import type {
   BoardRunWrite,
+  DocRunUndone,
   DocRunWrite,
   StudioLibraryCheckpoint,
   StudioStoreError,
@@ -94,7 +95,7 @@ import {
   type StudioDocChange,
   type StudioDocChanged,
 } from "./studioDocChanges.ts";
-import { takeBackDocRun } from "./studioDocRuns.ts";
+import { docTraceOf, takeBackDocRun } from "./studioDocRuns.ts";
 import { mergePrivateDocUpdate } from "./studioDocYjs.ts";
 import { resolveScopedDocumentFileId } from "./studioDocumentRef.ts";
 import {
@@ -379,7 +380,7 @@ const docRunWriteOf = (
   if (undone !== undefined) return { kind: "undone", ...undone };
   return changes === undefined || runId === null
     ? { kind: "kept" }
-    : { kind: "changed", runId, changes };
+    : { kind: "changed", runId, changes, trace: docTraceOf(changes) };
 };
 
 /**
@@ -2373,7 +2374,10 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       Effect.gen(function* () {
         const { scope } = ctx;
         const failedToRead = failDocOp("storage_error", "Could not read what the agent changed.");
-        const listed = yield* store.listDocRuns(scope, fileId).pipe(
+        const listed = yield* Effect.all({
+          runs: store.listDocRuns(scope, fileId),
+          traces: store.listDocTraces(scope, fileId),
+        }).pipe(
           Effect.catch((error) => {
             onStoreError?.(scope, error);
             return Effect.succeed(null);
@@ -2382,9 +2386,8 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         if (listed === null) {
           return failedToRead;
         }
-        const { records } = listed;
-        const at = records.findIndex(({ run }) => run.runId === runId);
-        const record = records[at];
+        const { runs, traces } = listed;
+        const record = runs.records.find(({ run }) => run.runId === runId);
         if (record === undefined || record.limit !== null) {
           return failDocOp("not_found", "These changes can’t be undone any more.");
         }
@@ -2398,9 +2401,8 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
           // A second click, or another window that has not heard of the first.
           return { ok: true as const, data: record.undone };
         }
-        // The newest change is first, so those before it in the list came later.
-        const later = records.slice(0, at).flatMap(({ calls }) => calls);
-        const answers: Array<StudioDocUndone> = [];
+        const { calls } = record;
+        const answers: Array<DocRunUndone> = [];
         const saved = yield* changeDocUnlocked(
           ctx,
           fileId,
@@ -2410,9 +2412,9 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
             change: ({ document, update }) => {
               try {
                 const doc = { title: document.title, update };
-                const { change, title, undone } = takeBackDocRun(doc, record.calls, later);
-                answers.push(undone);
-                return { ok: true, update: change, title, undone: { runId, undone } };
+                const { change, title, ...what } = takeBackDocRun(doc, { runId, calls }, traces);
+                answers.push(what);
+                return { ok: true, update: change, title, undone: { runId, ...what } };
               } catch {
                 return failDocOp("invalid_payload", "This doc could not be read.");
               }
@@ -2420,20 +2422,20 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
           },
           docChangeAttempts,
         );
-        const undone = answers.at(-1);
-        if (!saved.ok || undone === undefined) {
+        const what = answers.at(-1);
+        if (!saved.ok || what === undefined) {
           return saved.ok ? failedToRead : saved;
         }
         if (saved.data.version.versionNumber === saved.data.previousVersionNumber) {
           // All of it stays as it is, so no version was saved to carry this.
-          yield* store.noteDocRunUndone(scope, runId, fileId, undone).pipe(
+          yield* store.noteDocRunUndone(scope, runId, fileId, what).pipe(
             Effect.catch((error) => {
               onStoreError?.(scope, error);
               return Effect.void;
             }),
           );
         }
-        return { ok: true as const, data: undone };
+        return { ok: true as const, data: what.undone };
       }),
     );
 

@@ -69,8 +69,11 @@ import {
   makeBoardRunOps,
 } from "./studioBoardRunOps.ts";
 import {
+  type DocBlockTrace,
+  type DocCallTrace,
   type DocRunRecord,
   type DocRunRecords,
+  type DocRunUndone,
   type DocRunWrite,
   makeDocRunOps,
 } from "./studioDocRunOps.ts";
@@ -217,8 +220,11 @@ export type {
   BoardRunRecord,
   BoardRunRows,
   BoardRunWrite,
+  DocBlockTrace,
+  DocCallTrace,
   DocRunRecord,
   DocRunRecords,
+  DocRunUndone,
   DocRunWrite,
   CommitLibraryFileWithVersionInput,
   CommitLibraryFileWithVersionResult,

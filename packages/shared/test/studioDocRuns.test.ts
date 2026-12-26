@@ -20,6 +20,7 @@ const noUndo: StudioDocUndoSummary = {
   restored: 0,
   edited: 0,
   byOthers: 0,
+  unknown: 0,
   tied: 0,
   noun: "paragraph",
   title: null,
@@ -71,6 +72,8 @@ describe("what Undo did, in words", () => {
       { restored: 1, byOthers: 1 },
       "Put back 1 paragraph. Another agent changed 1 since, so it stays.",
     ],
+    [{ restored: 1, unknown: 2 }, "Put back 1 paragraph. 2 changed since, so they stay."],
+    [{ unknown: 1 }, "1 paragraph changed since, so it stays."],
     [
       { restored: 1, edited: 1, tied: 2 },
       "Put back 1 paragraph. You edited 1 since, so it stays as you left it. 2 more stay, because they hold something that is nowhere else now.",

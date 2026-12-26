@@ -425,6 +425,119 @@ describe("taking back what a run changed", () => {
   );
 });
 
+describe("who changed a block since", () => {
+  it.effect("goes by the block, not by which run was last at work", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        const [a, b] = [yield* desk.startRun(), yield* desk.startRun()];
+        yield* a.rewrite("One", "First");
+        yield* b.rewrite("First", "First by B");
+        yield* b.rewrite("Two", "Second by B");
+        yield* a.rewrite("Second by B", "Second by A");
+        yield* a.rewrite("Three", "Third");
+        yield* b.rewrite("Four", "Fourth");
+        yield* a.finish;
+        // B was at this one before A, and only the person since.
+        yield* desk.typeAfter("Second by A", " mine");
+        assert.strictEqual(
+          yield* desk.undoneWords(a.runId),
+          "Put back 1 paragraph. You edited 1 since, so it stays as you left it. Another agent changed 1 since, so it stays.",
+        );
+        assert.deepStrictEqual(yield* desk.markdown, [
+          "First by B",
+          "Second by A mine",
+          "Three",
+          "Fourth",
+        ]);
+      }),
+    ),
+  );
+
+  it.effect("is the person when they edited it beside an agent, before or after", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        const a = yield* desk.startRun();
+        yield* a.rewrite("One", "First");
+        yield* a.rewrite("Two", "Second");
+        yield* a.finish;
+        yield* desk.typeAfter("First", " mine");
+        const b = yield* desk.startRun();
+        yield* b.rewrite("First mine", "First by B");
+        yield* b.rewrite("Second", "## Second by B");
+        yield* desk.typeAfter("Second by B", " and mine");
+        assert.strictEqual(
+          yield* desk.undoneWords(a.runId),
+          "You edited 2 paragraphs since, so they stay as you left them.",
+        );
+      }),
+    ),
+  );
+
+  it.effect(
+    "is still known once the other thread is deleted, and nothing of its words is kept",
+    () =>
+      atDesk((desk) =>
+        Effect.gen(function* () {
+          const a = yield* desk.startRun();
+          yield* a.rewrite("One", "First");
+          yield* a.rewrite("Two", "Second");
+          yield* a.finish;
+          const b = yield* desk.startRun();
+          yield* b.rewrite("First", "Secret words");
+          yield* b.remove("Second");
+          yield* b.finish;
+          yield* desk.store.deleteChat(scopeA, b.chatId);
+          inDatabase(desk, (db) => {
+            const left = JSON.stringify([
+              db.prepare("SELECT * FROM doc_call_traces").all(),
+              db.prepare("SELECT * FROM doc_run_changes").all(),
+            ]);
+            assert.include(left, b.runId);
+            assert.notInclude(left, "Secret");
+          });
+          assert.strictEqual(
+            yield* desk.undoneWords(a.runId),
+            "Another agent changed 2 paragraphs since, so they stay.",
+          );
+        }),
+      ),
+  );
+
+  it.effect("forgets an agent that was undone meanwhile", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        const [a, b, c] = [yield* desk.startRun(), yield* desk.startRun(), yield* desk.startRun()];
+        yield* a.rewrite("One", "First");
+        yield* b.rewrite("First", "First by B");
+        yield* b.finish;
+        assert.strictEqual(yield* desk.undoneWords(b.runId), "Put back 1 paragraph.");
+        yield* c.rewrite("First", "First by C");
+        yield* a.finish;
+        assert.strictEqual(
+          yield* desk.undoneWords(a.runId),
+          "Another agent changed 1 paragraph since, so it stays.",
+        );
+      }),
+    ),
+  );
+
+  it.effect("is not said when it is not known", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        const a = yield* desk.startRun();
+        yield* a.rewrite("One", "First");
+        yield* a.finish;
+        inDatabase(desk, (db) => db.exec("DELETE FROM doc_call_traces"));
+        yield* desk.typeAfter("First", " mine");
+        assert.strictEqual(
+          yield* desk.undoneWords(a.runId),
+          "1 paragraph changed since, so it stays.",
+        );
+      }),
+    ),
+  );
+});
+
 describe("when the doc is another one than the runs left", () => {
   it.effect("says that an agent restored a version, with nothing of it to undo", () =>
     atDesk((desk) =>

@@ -709,6 +709,17 @@ export const studioMigrations: ReadonlyArray<(database: DatabaseSync, dbPath: st
         PRIMARY KEY (run_id, file_id)
       ) STRICT;
       CREATE INDEX doc_run_changes_file_idx ON doc_run_changes (file_id, changed_at DESC);
+
+      -- Which blocks each call changed, without a word of them, so it can outlive the thread:
+      -- run_id is no reference.
+      CREATE TABLE doc_call_traces (
+        seq INTEGER PRIMARY KEY,
+        file_id TEXT NOT NULL REFERENCES library_files (file_id) ON DELETE CASCADE,
+        run_id TEXT NOT NULL,
+        steps_json TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL
+      ) STRICT;
+      CREATE INDEX doc_call_traces_file_idx ON doc_call_traces (file_id, seq);
     `);
   },
 ];
@@ -909,6 +920,7 @@ export const studioExpectedSchema: StudioExpectedSchema = {
     "size_bytes",
     "updated_at",
   ],
+  doc_call_traces: ["seq", "file_id", "run_id", "steps_json", "size_bytes"],
   doc_run_changes: [
     "run_id",
     "file_id",
@@ -990,6 +1002,7 @@ const studioTableAddedIn: Readonly<Record<string, number>> = {
   held_runs: 15,
   edited_files: 16,
   doc_run_changes: 17,
+  doc_call_traces: 17,
 };
 
 /**

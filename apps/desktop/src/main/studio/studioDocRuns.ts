@@ -9,8 +9,13 @@ import {
 } from "@zeke/doc-format/studioDocAgents";
 import type { StudioRun } from "@zeke/shared";
 import { studioDocBlockNoun, type StudioDocRunSummary } from "@zeke/shared/studioDocRuns";
-import type { StudioDocMark, StudioDocRun, StudioDocUndone } from "../../studioIpc.ts";
-import type { DocRunRecord } from "./store/StudioStore.ts";
+import type { StudioDocMark, StudioDocRun } from "../../studioIpc.ts";
+import type {
+  DocBlockTrace,
+  DocCallTrace,
+  DocRunRecord,
+  DocRunUndone,
+} from "./store/StudioStore.ts";
 
 /**
  * An agent run's calls on a private doc as one change, the way the person
@@ -179,57 +184,108 @@ export const docMakerOf = (run: StudioRun): StudioDocRun => ({
   marks: [],
 });
 
-const idsIn = (calls: ReadonlyArray<StudioDocChanges>): ReadonlySet<string> =>
-  new Set(
-    calls.flatMap(({ blocks }) =>
-      blocks.flatMap((step) => [
-        ...(step.kind === "added" ? [] : [step.wasId]),
-        ...(step.kind === "removed" ? [] : [step.id]),
-      ]),
-    ),
-  );
+/** Tells a block's content without a word of it, as `readStudioDocBlocks` marks it. */
+const markOfBlock = (json: unknown): string | null => {
+  const place = { above: null, below: null };
+  const change = { kind: "added", id: "", after: json, place } as const;
+  return writtenDocBlocks({ version: 1, title: null, blocks: [change] })[0]?.mark ?? null;
+};
+
+const traceOf = (step: StudioDocBlockChange): DocBlockTrace => ({
+  wasId: step.kind === "added" ? null : step.wasId,
+  before: step.kind === "added" ? null : markOfBlock(step.before),
+  id: step.kind === "removed" ? null : step.id,
+  after: step.kind === "removed" ? null : markOfBlock(step.after),
+});
+
+/** What a call changed, to be told apart later from what others did to the same blocks. */
+export const docTraceOf = ({ blocks }: StudioDocChanges): ReadonlyArray<DocBlockTrace> =>
+  blocks.map(traceOf);
+
+/** Where a block a run changed is after all later calls, if nobody else touched it. */
+interface Followed {
+  readonly id: string | null;
+  readonly mark: string | null;
+  readonly byAgent: boolean;
+  /** One of the calls found it other than the one before left it. */
+  readonly byPerson: boolean;
+}
+
+/** Follows the block that has `id` since `runId` through the calls after; `null` when that is not remembered. */
+const followBlock = (
+  id: string,
+  runId: string,
+  traces: ReadonlyArray<DocCallTrace>,
+): Followed | null => {
+  const isIts = (step: DocBlockTrace) => step.id === id;
+  const from = traces.findLastIndex((trace) => trace.runId === runId && trace.steps.some(isIts));
+  const own = traces[from]?.steps.find(isIts);
+  if (own === undefined) return null;
+  let now: Followed = { id, mark: own.after, byAgent: false, byPerson: false };
+  for (const { steps } of traces.slice(from + 1)) {
+    const step = steps.find(({ wasId }) => wasId !== null && wasId === now.id);
+    if (step === undefined) continue;
+    const byPerson = now.byPerson || step.before !== now.mark;
+    now = { id: step.id, mark: step.after, byAgent: true, byPerson };
+  }
+  return now;
+};
+
+type KeptFor = "edited" | "byOthers" | "unknown" | "tied";
 
 /**
- * `doc` with what `calls` changed taken back as far as nobody changed it
- * since, and what to say of it. `later` are the calls other runs made after
- * these. Throws on a doc the schema cannot read.
+ * `doc` with what `calls` of the run `runId` changed taken back as far as
+ * nobody changed it since, and what to say of it. `traces` are all calls on
+ * the doc. Throws on a doc the schema cannot read.
  */
 export const takeBackDocRun = (
   doc: StudioDocState,
-  calls: ReadonlyArray<StudioDocChanges>,
-  later: ReadonlyArray<StudioDocChanges>,
-): { readonly change: Uint8Array; readonly title: string; readonly undone: StudioDocUndone } => {
+  { runId, calls }: { readonly runId: string; readonly calls: ReadonlyArray<StudioDocChanges> },
+  traces: ReadonlyArray<DocCallTrace>,
+): { readonly change: Uint8Array; readonly title: string } & DocRunUndone => {
   const net = netChangesOf(calls);
   const back = takeBackStudioDocChanges(doc, calls);
   const keptSteps = new Set(back.kept);
   const isKept = ({ steps }: NetChange) => steps.some((step) => keptSteps.has(step));
 
-  const ids = net.blocks.flatMap(({ id }) => (id === null ? [] : [id]));
-  const now = readStudioDocBlocks(doc, { ids });
-  const marksNow = new Map(now.blocks.map(({ id, mark }) => [id, mark]));
-  const isAsLeft = ({ id, steps }: NetChange) => {
-    const last = steps.at(-1);
-    if (id === null || last === undefined) return true;
-    const [left] = writtenDocBlocks({ version: 1, title: null, blocks: [last] });
-    return marksNow.get(id) === left?.mark;
+  const followed = new Map(
+    net.blocks.flatMap((each) =>
+      each.id === null ? [] : [[each, followBlock(each.id, runId, traces)] as const],
+    ),
+  );
+  const ids = [...followed].flatMap(([each, now]) =>
+    [each.id, now?.id ?? null].filter((id) => id !== null),
+  );
+  const { blocks } = readStudioDocBlocks(doc, { ids });
+  const marksNow = new Map(blocks.map(({ id, mark }) => [id, mark]));
+  const markNow = (id: string | null) => (id === null ? null : (marksNow.get(id) ?? null));
+
+  const reasonFor = (each: NetChange): KeptFor => {
+    const last = each.steps.at(-1);
+    if (each.id === null || last === undefined || last.kind === "removed") return "tied";
+    if (markNow(each.id) === markOfBlock(last.after)) return "tied";
+    const now = followed.get(each) ?? null;
+    if (now === null) return "unknown";
+    return now.byPerson || markNow(now.id) !== now.mark ? "edited" : "byOthers";
   };
-  const changedLater = idsIn(later);
 
   const kept = net.blocks.filter(isKept);
+  const reasons = kept.map(reasonFor);
+  const count = (reason: KeptFor) => reasons.filter((each) => each === reason).length;
   // A block it added that someone deleted is gone either way: there is nothing to say of it.
   const restored = net.blocks.filter(
     (each) => !isKept(each) && (each.kind !== "added" || marksNow.has(each.id ?? "")),
   );
-  const changed = kept.filter((each) => !isAsLeft(each));
-  const byOthers = changed.filter(({ id }) => id !== null && changedLater.has(id)).length;
   return {
     change: back.change,
     title: back.doc.title,
+    standing: back.kept.map(traceOf),
     undone: {
       restored: restored.length,
-      edited: changed.length - byOthers,
-      byOthers,
-      tied: kept.length - changed.length,
+      edited: count("edited"),
+      byOthers: count("byOthers"),
+      unknown: count("unknown"),
+      tied: count("tied"),
       noun: studioDocBlockNoun(namesOf([...restored, ...kept])),
       title: !net.isRenamed ? null : back.keepsTitle ? "kept" : "restored",
       marks: kept.map((each) => ({

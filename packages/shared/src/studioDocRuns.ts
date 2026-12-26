@@ -91,6 +91,8 @@ export interface StudioDocUndoSummary {
   readonly edited: number;
   /** How many stay because another agent changed them since. */
   readonly byOthers: number;
+  /** How many stay because someone changed them since, when it is not known who. */
+  readonly unknown: number;
   /** How many stay because they alone still hold words or a picture of a block that stays. */
   readonly tied: number;
   /** Of all of them together. */
@@ -104,6 +106,7 @@ export const studioDocUndoWords = ({
   restored,
   edited,
   byOthers,
+  unknown,
   tied,
   noun,
   title,
@@ -127,6 +130,10 @@ export const studioDocUndoWords = ({
   if (byOthers > 0) {
     const stay = byOthers === 1 ? "it stays" : "they stay";
     sentences.push(`Another agent changed ${count(byOthers)} since, so ${stay}.`);
+  }
+  if (unknown > 0) {
+    const stay = unknown === 1 ? "it stays" : "they stay";
+    sentences.push(`${count(unknown)} changed since, so ${stay}.`);
   }
   if (tied > 0) {
     // Only ever beside one that stays for a reason of its own.
