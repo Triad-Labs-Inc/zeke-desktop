@@ -785,6 +785,11 @@ describe("Settings › Studio › AI Accounts", () => {
     await act(async () => finishUpdate?.(false));
     expect((await within(accounts).findByRole("alert")).textContent).toContain("offline");
     await user.click(within(accounts).getByRole("button", { name: "Update ChatGPT" }));
+    // The update is this Mac's: another workspace shows it, can cancel it, and hears its end.
+    act(() => {
+      studioStore.getState().actions.setScope({ ...scopeA, workspaceId: "ws-other" });
+    });
+    expect(within(accounts).getByRole("button", { name: "Cancel ChatGPT update" })).toBeTruthy();
     await act(async () => finishUpdate?.(true));
     await waitFor(() => expect(accounts.textContent).toContain("Up to date"));
     expect(within(accounts).queryByRole("button", { name: "Update ChatGPT" })).toBeNull();

@@ -364,7 +364,7 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
 
     probeCapability: (): Promise<RunnerProviderCapability> => prober.probeFresh(),
 
-    runSetupStep: (step, abortSignal, browser) => {
+    runSetupStep: (step, abortSignal, browser, update) => {
       const deps = {
         configDir: configuredDir,
         probe: (signal: AbortSignal) => prober.probeForRun({ bypassCache: true, signal }),
@@ -382,7 +382,7 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
         case "install":
           return installVendorCli(cli, abortSignal);
         case "update":
-          return updateVendorCli(cli, abortSignal);
+          return updateVendorCli(cli, update, abortSignal);
         case "sign_in":
           return signInToClaude(deps, abortSignal, browser);
         case "sign_out":

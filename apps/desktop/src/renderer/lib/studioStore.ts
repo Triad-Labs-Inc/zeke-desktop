@@ -900,7 +900,6 @@ export const createStudioStore = (
           action === "disconnect" ||
           action === "recheck" ||
           action === "install" ||
-          action === "update" ||
           action === "sign_in" ||
           action === "sign_out";
         const reqSeq = mutatesCapabilities ? ++capabilitiesRequestSeq : capabilitiesRequestSeq;
@@ -1037,17 +1036,25 @@ export const createStudioStore = (
           }
         };
         set((prev) => ({ providerUpdates: { ...prev.providerUpdates, [provider]: working } }));
-        const { scopeGeneration } = get();
-        const result = await get().actions.triggerProviderAction(provider, "update");
-        const outcome = result?.setup?.outcome;
+        // Asked of Main directly: it goes on, and its answer counts, after a workspace switch.
+        const { scope } = get();
+        const answer =
+          scope === null
+            ? undefined
+            : await getApi()
+                ?.triggerStudioProviderAction({ provider, action: "update", expectedScope: scope })
+                .catch(() => undefined);
+        const setup = answer?.ok === true ? answer.data.setup : undefined;
+        await get().actions.refreshCapabilities(false);
         settle({
           ...found,
           error:
-            outcome === "done" ||
-            outcome === "cancelled" ||
-            get().scopeGeneration !== scopeGeneration
+            setup?.outcome === "done" || setup?.outcome === "cancelled"
               ? null
-              : (result?.setup?.message ?? "Could not finish the update. Try again."),
+              : (setup?.message ??
+                (answer?.ok === false
+                  ? answer.message
+                  : "Could not finish the update. Try again.")),
         });
       },
 

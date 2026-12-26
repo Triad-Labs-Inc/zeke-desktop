@@ -1,4 +1,4 @@
-import type { StudioProvider } from "@zeke/shared";
+import type { CliUpdateOffer, StudioProvider } from "@zeke/shared";
 import { Effect } from "effect";
 import { realpath } from "node:fs/promises";
 import semver from "semver";
@@ -71,12 +71,15 @@ const antigravitySource = (): CliInstall["source"] => ({
 const openCodePackage = (version: string): string =>
   version.startsWith("1.") ? "opencode-ai" : "@opencode/cli";
 
+const oldPiPackage = "@mariozechner/pi-coding-agent";
+const piPackage = "@earendil-works/pi-coding-agent";
+
 const npmPackages: Readonly<Record<StudioProvider, ReadonlyArray<string>>> = {
   "claude-code": ["@anthropic-ai/claude-code"],
   codex: ["@openai/codex"],
   antigravity: [],
   opencode: ["@opencode/cli", "opencode-ai"],
-  pi: ["@earendil-works/pi-coding-agent", "@mariozechner/pi-coding-agent"],
+  pi: [piPackage, oldPiPackage],
 };
 
 const casks: Partial<Record<StudioProvider, string>> = {
@@ -109,18 +112,22 @@ const selfInstalled = (
 };
 
 const packageManagerCommand = (provider: StudioProvider, name: string, path: string) => {
-  if (path.includes("/.bun/install/global/")) {
-    return `bun add -g ${name}@latest`;
-  }
-  if (/\/pnpm\/|\/\.pnpm\//.test(path)) {
-    return `pnpm add -g ${name}@latest`;
+  const manager = path.includes("/.bun/install/global/")
+    ? "bun"
+    : /\/pnpm\/|\/\.pnpm\//.test(path)
+      ? "pnpm"
+      : null;
+  if (manager !== null) {
+    return name === oldPiPackage
+      ? `${manager} remove -g ${oldPiPackage} && ${manager} add -g ${piPackage}@latest`
+      : `${manager} add -g ${name}@latest`;
   }
   // Volta and mise keep npm packages in folders that npm itself doesn't update.
   if (/\/\.volta\/|\/mise\/installs\/npm-/.test(path) || !path.includes("/lib/node_modules/")) {
     return null;
   }
   if (provider === "pi") {
-    return name === "@earendil-works/pi-coding-agent" ? piInstallCommand : piUpdateCommand;
+    return name === piPackage ? piInstallCommand : piUpdateCommand;
   }
   return `npm install -g ${name}@latest`;
 };
@@ -163,7 +170,7 @@ export const recognizeCliInstall = (
   }
   const command = packageManagerCommand(provider, name, path);
   // Pi moved to a new package; the old one gets no more versions.
-  const current = provider === "pi" ? "@earendil-works/pi-coding-agent" : name;
+  const current = provider === "pi" ? piPackage : name;
   return command === null ? null : { source: npmSource(current), command };
 };
 
@@ -171,7 +178,23 @@ export interface CheckedCliUpdate {
   readonly update: StudioCliUpdate;
   /** The command `copy_update` copies. It stays in Main. */
   readonly command: string | null;
+  /** The install that was checked, which the offer is for; `null` without an offer. */
+  readonly offer: CliUpdateOffer | null;
 }
+
+/** Whether the CLI found at `binaryPath` is still the install an offer was made for. */
+export const isSameInstall = (
+  offer: CliUpdateOffer,
+  installed: { readonly binaryPath: string | null; readonly version: string | null },
+): Effect.Effect<boolean> => {
+  const { binaryPath, version } = installed;
+  return binaryPath === null || version !== offer.fromVersion
+    ? Effect.succeed(false)
+    : Effect.tryPromise(() => realpath(binaryPath)).pipe(
+        Effect.map((path) => path === offer.realBinaryPath),
+        Effect.orElseSucceed(() => false),
+      );
+};
 
 /** Looks up the newest version for one installed CLI. Never fails: not knowing is an answer. */
 export const checkCliUpdate = (
@@ -183,13 +206,15 @@ export const checkCliUpdate = (
   const unknown: CheckedCliUpdate = {
     update: { checkedVersion: version, latestVersion: null, action: null },
     command: null,
+    offer: null,
   };
   const current = semver.valid(version);
   if (binaryPath === null || current === null) {
     return Effect.succeed(unknown);
   }
   return Effect.tryPromise(async (): Promise<CheckedCliUpdate> => {
-    const install = recognizeCliInstall(provider, await realpath(binaryPath), current);
+    const realBinaryPath = await realpath(binaryPath);
+    const install = recognizeCliInstall(provider, realBinaryPath, current);
     if (install === null) {
       return unknown;
     }
@@ -207,6 +232,7 @@ export const checkCliUpdate = (
         action: !newer ? null : install.command === null ? "update" : "copy",
       },
       command: newer ? install.command : null,
+      offer: newer ? { realBinaryPath, fromVersion: current, toVersion: latestVersion } : null,
     };
   }).pipe(Effect.orElseSucceed(() => unknown));
 };

@@ -622,7 +622,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
 
     probeCapability: (): Promise<RunnerProviderCapability> => prober.probeFresh(),
 
-    runSetupStep: (step, abortSignal, browser) => {
+    runSetupStep: (step, abortSignal, browser, update) => {
       const deps = {
         configDir: options.configDir ?? null,
         probe: (signal: AbortSignal) => prober.probeForRun({ bypassCache: true, signal }),
@@ -649,6 +649,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
                 return home !== undefined ? { CODEX_HOME: home } : {};
               },
             },
+            update,
             abortSignal,
           );
         case "sign_in":

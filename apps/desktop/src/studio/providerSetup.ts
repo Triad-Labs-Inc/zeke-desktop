@@ -35,13 +35,15 @@ export const antigravityInstallCommand = vendorInstallCommands.antigravity;
 export const hasGuidedInstall = (provider: StudioProvider): provider is GuidedInstallProvider =>
   Object.hasOwn(vendorInstallCommands, provider);
 
-/** How a CLI its vendor's installer put in place updates itself. Pi's own does not, so it is absent. */
-export const selfUpdateArgs = {
-  "claude-code": ["update"],
-  codex: ["update"],
-  antigravity: ["update"],
-  opencode: ["upgrade", "--method", "curl"],
-} as const satisfies Record<GuidedInstallProvider, ReadonlyArray<string>>;
+/**
+ * How a CLI its vendor's installer put in place updates itself. OpenCode is told the
+ * version: left to choose, OpenCode 1 can pick a 2.x release, which it then refuses.
+ */
+export const selfUpdateArgs = (
+  provider: GuidedInstallProvider,
+  toVersion: string,
+): ReadonlyArray<string> =>
+  provider === "opencode" ? ["upgrade", toVersion, "--method", "curl"] : ["update"];
 
 /** Providers Studio can also sign in to from the app (via the vendor's own protocol). */
 const guidedSignInProviders: ReadonlySet<StudioProvider> = new Set([

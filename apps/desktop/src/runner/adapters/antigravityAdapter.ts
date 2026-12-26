@@ -398,7 +398,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
 
     probeCapability: (): Promise<RunnerProviderCapability> => prober.probeFresh(),
 
-    runSetupStep: (step, abortSignal) => {
+    runSetupStep: (step, abortSignal, _browser, update) => {
       const deps = {
         probe: (signal: AbortSignal) => prober.probeForRun({ bypassCache: true, signal }),
         tracker: probeTracker,
@@ -409,7 +409,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
         case "install":
           return installAntigravityCli(deps, abortSignal);
         case "update":
-          return updateAntigravityCli(deps, abortSignal);
+          return updateAntigravityCli(deps, update, abortSignal);
         case "sign_in":
           return signInToAntigravity(deps, abortSignal);
         case "sign_out":

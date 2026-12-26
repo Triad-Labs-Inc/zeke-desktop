@@ -692,7 +692,13 @@ export type StudioApiProvider = () => StudioZekeApi | undefined;
 
 export const initialScopedFields = (): Omit<
   StudioStoreState,
-  "scope" | "scopeGeneration" | "visible" | "enabled" | "capabilities" | "runnerPhase"
+  | "scope"
+  | "scopeGeneration"
+  | "visible"
+  | "enabled"
+  | "capabilities"
+  | "runnerPhase"
+  | "providerUpdates"
 > => ({
   loadingSnapshot: false,
   snapshotLoaded: false,
@@ -767,7 +773,6 @@ export const initialScopedFields = (): Omit<
   pendingHandoff: null,
   actionError: null,
   providerSetup: {},
-  providerUpdates: {},
 });
 
 /**
@@ -818,5 +823,6 @@ export const initialStudioStoreState = (): StudioStoreState => ({
   enabled: false,
   capabilities: [],
   runnerPhase: "idle",
+  providerUpdates: {},
   ...initialScopedFields(),
 });

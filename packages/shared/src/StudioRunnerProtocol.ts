@@ -220,11 +220,21 @@ export const GenerateTitleCommand = Schema.TaggedStruct("GenerateTitle", {
 export const ProviderSetupStep = Schema.Literals(["install", "update", "sign_in", "sign_out"]);
 export type ProviderSetupStep = typeof ProviderSetupStep.Type;
 
+/** The install a check found a newer version for, so an update touches that one and no other. */
+export const CliUpdateOffer = Schema.Struct({
+  realBinaryPath: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4_096)),
+  fromVersion: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(100)),
+  toVersion: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(100)),
+});
+export type CliUpdateOffer = typeof CliUpdateOffer.Type;
+
 /** One click-started setup step for a provider Studio can install, update, sign in to or sign out of. */
 export const RunProviderSetupCommand = Schema.TaggedStruct("RunProviderSetup", {
   probeId: StudioNonEmptyId,
   provider: StudioProvider,
   step: ProviderSetupStep,
+  /** What an `update` was offered for; missing for every other step. */
+  update: Schema.optionalKey(CliUpdateOffer),
 });
 
 /** The one-time code a person pasted for the provider's running `sign_in` step. Never logged. */

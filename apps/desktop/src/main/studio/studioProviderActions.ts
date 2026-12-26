@@ -1,4 +1,5 @@
 import {
+  type CliUpdateOffer,
   defaultProviderInstanceId,
   type ProviderSetupResult,
   type ProviderSetupStep,
@@ -29,7 +30,12 @@ import type { SignInPage } from "./runnerSupervisorTypes.ts";
 import type { StudioStoreService } from "./store/StudioStore.ts";
 import type { makeStudioCapabilities } from "./studioCapabilities.ts";
 import type { makeStudioDispatcher, PreparedRunCancellation } from "./studioDispatch.ts";
-import { type CheckedCliUpdate, checkCliUpdate, type FetchText } from "./studioCliUpdates.ts";
+import {
+  type CheckedCliUpdate,
+  checkCliUpdate,
+  type FetchText,
+  isSameInstall,
+} from "./studioCliUpdates.ts";
 import { normalizeCapabilityIdentity } from "./studioCapabilitySanitize.ts";
 import { scopeKeyOf, studioDisabledAnswer } from "./studioProjection.ts";
 
@@ -331,11 +337,12 @@ const runSetupStep = (deps: {
   readonly supervisor: Pick<RunnerSupervisorService, "runProviderSetup" | "cancelProviderSetup">;
   readonly browser: SystemBrowser["Service"];
   readonly signIns: RunningSignIns;
+  readonly update: CliUpdateOffer | null;
 }): Effect.Effect<ProviderSetupResult> =>
   Effect.gen(function* () {
-    const { provider, step, supervisor, browser, signIns } = deps;
+    const { provider, step, supervisor, browser, signIns, update } = deps;
     if (step !== "sign_in") {
-      return yield* supervisor.runProviderSetup(provider, step);
+      return yield* supervisor.runProviderSetup(provider, step, update !== null ? { update } : {});
     }
     const handedOver = yield* Deferred.make<SignInPage>();
     const signIn: RunningSignIn = { ready: yield* Deferred.make<SignInPage | null>(), page: null };
@@ -368,8 +375,10 @@ const runSetupStep = (deps: {
     const result = yield* Effect.scoped(
       Effect.gen(function* () {
         yield* Effect.forkScoped(openPage);
-        return yield* supervisor.runProviderSetup(provider, step, (page) => {
-          Deferred.doneUnsafe(handedOver, Effect.succeed(page));
+        return yield* supervisor.runProviderSetup(provider, step, {
+          onSignInPage: (page) => {
+            Deferred.doneUnsafe(handedOver, Effect.succeed(page));
+          },
         });
       }),
     ).pipe(
@@ -448,6 +457,7 @@ const runProviderAction = (deps: {
           readonly kind: "setup";
           readonly step: ProviderSetupStep;
           readonly activeScope: StudioScope;
+          readonly update: CliUpdateOffer | null;
           /** The runs a sign-out ends: the CLI is signed out for every workspace at once. */
           readonly preparedCancel: PreparedRunCancellation | null;
         }
@@ -544,10 +554,17 @@ const runProviderAction = (deps: {
         }
         if (request.action === "copy_update" || request.action === "update") {
           const offered = cliUpdates.get(request.provider);
-          if (request.action === "copy_update" && offered?.command != null) {
+          const installed = capabilities
+            .cached(activeScope)
+            .find((cap) => cap.provider === request.provider);
+          const offer = offered?.offer ?? null;
+          // The tool may have been replaced since, by one that is updated another way.
+          const stands =
+            offer !== null && installed !== undefined && (yield* isSameInstall(offer, installed));
+          if (stands && request.action === "copy_update" && offered?.command != null) {
             return { kind: "copy_update" as const, command: offered.command };
           }
-          if (request.action !== "update" || offered?.update.action !== "update") {
+          if (!stands || request.action !== "update" || offered?.update.action !== "update") {
             return {
               kind: "answer" as const,
               answer: {
@@ -622,6 +639,10 @@ const runProviderAction = (deps: {
             kind: "setup" as const,
             step: request.action,
             activeScope,
+            update:
+              request.action === "update"
+                ? (cliUpdates.get(request.provider)?.offer ?? null)
+                : null,
             preparedCancel:
               request.action === "sign_out"
                 ? dispatcher.prepareCancelMatchingRuns(
@@ -721,6 +742,7 @@ const runProviderAction = (deps: {
         supervisor,
         browser,
         signIns,
+        update: phase.update,
       });
       // A sign-out can remove the login and still end as failed, when something else gives access.
       if (setup.outcome !== "done" && phase.step !== "sign_out") {

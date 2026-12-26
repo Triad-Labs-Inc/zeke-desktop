@@ -1,7 +1,15 @@
 import { it as effectIt } from "@effect/vitest";
 import type { RunnerProviderCapability, StudioProvider } from "@zeke/shared";
 import { Effect } from "effect";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, assert, describe, it } from "vitest";
@@ -90,6 +98,12 @@ describe("recognizeCliInstall", () => {
       "/Users/a/Library/pnpm/global/5/.pnpm/x/node_modules/@openai/codex/bin/codex.js",
       "0.120.0",
       "pnpm add -g @openai/codex@latest",
+    ],
+    [
+      "pi",
+      "/Users/a/.bun/install/global/node_modules/@mariozechner/pi-coding-agent/dist/cli.js",
+      "0.73.1",
+      "bun remove -g @mariozechner/pi-coding-agent && bun add -g @earendil-works/pi-coding-agent@latest",
     ],
   ])("knows who updates %s at %s", (provider, file, version, command) => {
     const install = recognizeCliInstall(provider, file, version);
@@ -192,27 +206,37 @@ const codexAt = (version: string | null): RunnerProviderCapability => ({
 const runUpdate = async (
   versions: ReadonlyArray<string | null>,
   result: Partial<CliExecResult>,
+  options?: { readonly provider?: "codex" | "opencode"; readonly offeredFor?: string },
 ) => {
   let index = 0;
   const calls: Array<ReadonlyArray<string>> = [];
+  const binaryPath = installAt("bin/codex");
   const answer = await updateVendorCli(
     {
-      provider: "codex",
+      provider: options?.provider ?? "codex",
       cliLabel: "Codex CLI",
       installerLabel: "OpenAI's installer",
       configDirEnvKey: "CODEX_HOME",
       configDir: null,
       tracker: createProbeTracker(),
-      probe: async () => codexAt(versions[Math.min(index++, versions.length - 1)] ?? null),
+      probe: async () => {
+        const version = versions[Math.min(index++, versions.length - 1)] ?? null;
+        return { ...codexAt(version), binaryPath: version === null ? null : binaryPath };
+      },
       discoveryDeps: {
         baseEnv: { HOME: "/Users/a", OPENAI_API_KEY: "secret" },
         resolvedPath: () => "/usr/bin",
-        execProbe: async (binary, args, options) => {
-          calls.push([binary, ...args]);
-          assert.notProperty(options.env, "OPENAI_API_KEY");
+        execProbe: async (_binary, args, execOptions) => {
+          calls.push(args);
+          assert.notProperty(execOptions.env, "OPENAI_API_KEY");
           return { exitCode: 0, stdout: "", stderr: "", timedOut: false, ...result };
         },
       },
+    },
+    {
+      realBinaryPath: options?.offeredFor ?? realpathSync(binaryPath),
+      fromVersion: "0.180.0",
+      toVersion: "0.181.0",
     },
     new AbortController().signal,
   );
@@ -220,15 +244,42 @@ const runUpdate = async (
 };
 
 describe("updateVendorCli", () => {
-  it("lets the CLI update itself and goes by the version it has afterwards", async () => {
+  it("lets the CLI update itself and is done only on a newer version it can read", async () => {
     const updated = await runUpdate(["0.180.0", "0.181.0"], {});
     assert.deepStrictEqual(updated.answer, { outcome: "done", message: null });
-    assert.deepStrictEqual(updated.calls, [["/Users/a/.local/bin/codex", "update"]]);
-    const unchanged = await runUpdate(["0.180.0"], {});
-    assert.include(unchanged.answer.message ?? "", "stays on 0.180.0");
+    assert.deepStrictEqual(updated.calls, [["update"]]);
+    for (const [after, why] of [
+      ["0.180.0", "is on 0.180.0"],
+      ["0.179.0", "is on 0.179.0"],
+      ["garbled", "can't read"],
+      [null, "can't read"],
+    ] as const) {
+      const { answer } = await runUpdate(["0.180.0", after], {});
+      assert.strictEqual(answer.outcome, "failed");
+      assert.include(answer.message ?? "", why);
+    }
     const broken = await runUpdate(["0.180.0"], { exitCode: 1, stderr: "no space left\n" });
     assert.include(broken.answer.message ?? "", "no space left");
-    assert.strictEqual((await runUpdate([null], {})).answer.outcome, "failed");
+  });
+
+  it("runs nothing when the install is no longer the one that was checked", async () => {
+    for (const changed of [
+      await runUpdate(["0.179.0"], {}),
+      await runUpdate([null], {}),
+      await runUpdate(
+        ["0.180.0"],
+        {},
+        { offeredFor: "/opt/homebrew/Caskroom/codex/0.180.0/codex" },
+      ),
+    ]) {
+      assert.include(changed.answer.message ?? "", "changed since");
+      assert.deepStrictEqual(changed.calls, []);
+    }
+  });
+
+  it("tells OpenCode which version, so OpenCode 1 can't pick a 2.x release", async () => {
+    const { calls } = await runUpdate(["0.180.0", "0.181.0"], {}, { provider: "opencode" });
+    assert.deepStrictEqual(calls, [["upgrade", "0.181.0", "--method", "curl"]]);
   });
 });
 
@@ -263,6 +314,15 @@ describe("Updating a CLI from Studio", () => {
         const checked = yield* act("check_update");
         assert.strictEqual(checked.ok && checked.data.update?.action, "update");
         assert.isFalse((yield* act("copy_update")).ok);
+        // Replaced by Homebrew's copy of the same version since: the offer no longer stands.
+        const native = binaryPath;
+        binaryPath = installAt("Caskroom/codex/0.180.0/codex");
+        yield* studio.getCapabilities(true);
+        assert.isFalse((yield* act("update")).ok);
+        assert.deepStrictEqual(steps, []);
+        binaryPath = native;
+        yield* studio.getCapabilities(true);
+
         const updated = yield* act("update");
         assert.strictEqual(updated.ok && updated.data.capabilities?.[0]?.version, "0.181.0");
         assert.deepStrictEqual(steps, ["update"]);

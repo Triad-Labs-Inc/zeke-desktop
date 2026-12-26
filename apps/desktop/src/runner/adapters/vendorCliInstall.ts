@@ -1,5 +1,6 @@
-import type { ProviderSetupResult, RunnerProviderCapability } from "@zeke/shared";
+import type { CliUpdateOffer, ProviderSetupResult, RunnerProviderCapability } from "@zeke/shared";
 import { realpath } from "node:fs/promises";
+import semver from "semver";
 import {
   type GuidedInstallProvider,
   selfUpdateArgs,
@@ -182,26 +183,33 @@ export const updateVendorCli = async (
     /** Variables the updater needs to find the install it belongs to. */
     readonly envFor?: (realBinaryPath: string) => Readonly<Record<string, string>>;
   },
+  offer: CliUpdateOffer | undefined,
   signal: AbortSignal,
 ): Promise<ProviderSetupResult> => {
   const before = await deps.probe(signal);
   if (signal.aborted) {
     return cancelled;
   }
-  if (before.binaryPath === null) {
-    return failed(`Studio can't find ${deps.cliLabel}.`);
+  const realBinaryPath =
+    before.binaryPath === null ? null : await realpath(before.binaryPath).catch(() => null);
+  if (
+    offer === undefined ||
+    before.binaryPath === null ||
+    realBinaryPath !== offer.realBinaryPath ||
+    before.version !== offer.fromVersion
+  ) {
+    return failed(`${deps.cliLabel} changed since that check. Check for updates again.`);
   }
-  const realBinaryPath = await realpath(before.binaryPath).catch(() => null);
   const env = {
     ...(await buildVendorInstallerEnv(deps)),
-    ...(realBinaryPath !== null ? deps.envFor?.(realBinaryPath) : {}),
+    ...deps.envFor?.(realBinaryPath),
   };
   if (signal.aborted) {
     return cancelled;
   }
   const result = await (deps.discoveryDeps?.execProbe ?? defaultExecProbe)(
     before.binaryPath,
-    selfUpdateArgs[deps.provider],
+    selfUpdateArgs(deps.provider, offer.toVersion),
     {
       env,
       timeoutMillis: deps.installTimeoutMillis ?? vendorCliInstallTimeoutMillis,
@@ -228,9 +236,15 @@ export const updateVendorCli = async (
   if (signal.aborted) {
     return cancelled;
   }
-  return after.version !== null && after.version === before.version
-    ? failed(`${deps.cliLabel} found no newer version to install, and stays on ${after.version}.`)
-    : done;
+  const version = semver.valid(after.version);
+  if (after.binaryPath === null || version === null) {
+    return failed(
+      `The update finished, but Studio can't read ${deps.cliLabel}'s version now. Check again.`,
+    );
+  }
+  return semver.gt(version, offer.fromVersion)
+    ? done
+    : failed(`${deps.cliLabel} found no newer version to install, and is on ${version}.`);
 };
 
 /** A step this tool leaves to the person, who runs its own command. */

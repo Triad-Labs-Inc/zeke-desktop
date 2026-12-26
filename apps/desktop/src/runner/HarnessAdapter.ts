@@ -1,4 +1,5 @@
 import type {
+  CliUpdateOffer,
   ProviderSetupResult,
   RunProviderLimit,
   ProviderSetupStep,
@@ -314,12 +315,14 @@ export interface HarnessAdapter extends ExecutionBackend {
   readonly generateTitle?: (input: AdapterTitleInput) => Promise<string | null>;
   /**
    * Installs, signs in to or signs out of the CLI after a click. Optional: others copy a
-   * command instead. A `sign_in` uses `browser` when the CLI leaves the page to its client.
+   * command instead. A `sign_in` uses `browser` when the CLI leaves the page to its client;
+   * an `update` is for the install in `update` only.
    */
   readonly runSetupStep?: (
     step: ProviderSetupStep,
     abortSignal: AbortSignal,
     browser: SignInBrowser,
+    update?: CliUpdateOffer,
   ) => Promise<ProviderSetupResult>;
 }
 

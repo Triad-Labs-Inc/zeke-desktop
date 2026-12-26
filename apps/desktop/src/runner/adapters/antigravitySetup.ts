@@ -1,4 +1,4 @@
-import type { ProviderSetupResult } from "@zeke/shared";
+import type { CliUpdateOffer, ProviderSetupResult } from "@zeke/shared";
 import { isRecord, studioClientVersion } from "./adapterUtils.ts";
 import { antigravityColdStartGraceMillis } from "./antigravityProtocol.ts";
 import { JsonRpcTransportError } from "./jsonRpcTransport.ts";
@@ -57,8 +57,9 @@ export const installAntigravityCli = (
 
 export const updateAntigravityCli = (
   deps: AntigravitySetupDeps,
+  offer: CliUpdateOffer | undefined,
   signal: AbortSignal,
-): Promise<ProviderSetupResult> => updateVendorCli(installDepsFor(deps), signal);
+): Promise<ProviderSetupResult> => updateVendorCli(installDepsFor(deps), offer, signal);
 
 const offersGoogleSignIn = (initResult: unknown): boolean =>
   isRecord(initResult) &&

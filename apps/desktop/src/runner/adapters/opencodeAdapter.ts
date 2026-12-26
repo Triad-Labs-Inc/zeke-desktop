@@ -768,7 +768,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
     probeCapability: async (): Promise<RunnerProviderCapability> =>
       (await probeOpenCodeCapability({ useCache: false })).capability,
 
-    runSetupStep: (step, abortSignal) => {
+    runSetupStep: (step, abortSignal, _browser, update) => {
       const cli = {
         provider: "opencode" as const,
         cliLabel: "OpenCode CLI",
@@ -786,7 +786,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
         case "install":
           return installVendorCli(cli, abortSignal);
         case "update":
-          return updateVendorCli(cli, abortSignal);
+          return updateVendorCli(cli, update, abortSignal);
         case "sign_in":
           return Promise.resolve(unsupportedSetupStep("opencode auth login"));
         case "sign_out":
