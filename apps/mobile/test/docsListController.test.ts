@@ -490,6 +490,27 @@ describe("docs list controller", () => {
     expect(folders).toEqual([]);
   });
 
+  it("never brings back a doc its Space's page no longer has, from a rename that answers late", async () => {
+    const inLaunch = docOf(1, { spaceId: "s-launch", isShared: true });
+    const offline = { ok: false, error: { kind: "offline", reason: "network" } } as const;
+    const harness = await setup();
+    harness.bind(acme);
+    await harness.answerList(ok(listOf([inLaunch])));
+    harness.controller.keepSpaceDocs("s-launch", [inLaunch], nextNumber());
+    const renamed = deferred<ApiResult<Doc>>();
+    harness.answers.renameDoc = () => renamed.promise;
+    const renaming = harness.controller.renameDoc(docIdOf(1), "Plan");
+    // Someone deletes it, and the Space's page is read before the docs list, which fails.
+    harness.controller.keepSpaceDocs("s-launch", [], nextNumber());
+    await harness.answerList(offline);
+    expect(harness.controller.getSnapshot().docs).toEqual([]);
+    renamed.resolve(ok({ ...inLaunch, title: "Plan" }));
+    await settle();
+    await harness.answerList(offline);
+    expect((await renaming).ok).toBe(true);
+    expect(harness.controller.getSnapshot().docs).toEqual([]);
+  });
+
   it("keeps the later of two moves of a doc when the earlier one answers last", async () => {
     const [plans, drafts] = [folderOf(1, "Plans"), folderOf(2, "Drafts")];
     const harness = await setup({ autoList: listOf([docOf(1)], [plans, drafts]) });

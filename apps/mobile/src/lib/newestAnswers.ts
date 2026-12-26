@@ -113,14 +113,17 @@ export const withSpaceDocs = (
 };
 
 /**
- * The docs as the newest answer on each has them, and the number that
- * decided on any of them. A doc a later read of its Space leaves out is in
- * none of them: it is somewhere else by then, which only the next read of
- * the docs list says.
+ * The docs as the newest answer on each has them. A doc a later read of its
+ * Space leaves out is in none of them: it is somewhere else by then, which
+ * only the next read of the docs list says.
+ *
+ * `numberOfDoc` is the number of the newest answer that speaks against
+ * `doc`, a doc as a change answered it: the one that decided on it, or a
+ * read of the Space it says it is in that leaves it out.
  */
 export const newestDocs = (
   answers: DocAnswers,
-): { readonly docs: ReadonlyArray<Doc>; readonly numberOfDoc: (docId: string) => number } => {
+): { readonly docs: ReadonlyArray<Doc>; readonly numberOfDoc: (doc: Doc) => number } => {
   let known: ListAnswers<Doc> = { list: answers.list, changes: answers.changes };
   for (const { at, value } of answers.spaces.values()) {
     const changes = new Map(known.changes);
@@ -140,9 +143,6 @@ export const newestDocs = (
   const items = newestItems(known);
   return {
     docs: items.filter((doc) => leftOutAt(doc) === -1),
-    numberOfDoc: (docId) => {
-      const doc = items.find(({ id }) => id === docId);
-      return Math.max(numberOf(known, docId), doc === undefined ? -1 : leftOutAt(doc));
-    },
+    numberOfDoc: (doc) => Math.max(numberOf(known, doc.id), leftOutAt(doc)),
   };
 };

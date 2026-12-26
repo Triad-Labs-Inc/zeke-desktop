@@ -312,7 +312,7 @@ export const createDocsListController = (services: DocsListServices) => {
     return { ok: true, value: result.value };
   };
 
-  const numberOfDoc = ({ id }: Doc) => newestDocs(docAnswers).numberOfDoc(id);
+  const numberOfDoc = (doc: Doc) => newestDocs(docAnswers).numberOfDoc(doc);
   const numberOfFolder = ({ id }: DocFolder) => numberOf(folderAnswers, id);
   const showDoc = (doc: Doc, at: number) => ({ docs: withDoc(at, doc.id, doc) });
   const showFolder = (folder: DocFolder, at: number) => ({

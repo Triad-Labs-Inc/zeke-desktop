@@ -64,7 +64,7 @@ describe("the answer that started last decides", () => {
       value: [],
     });
     expect(shown(both)).toEqual([["Doc 2", design]]);
-    expect(newestDocs(both).numberOfDoc(docIdOf(1))).toBe(7);
+    expect(newestDocs(both).numberOfDoc(inSpace(1, launch))).toBe(7);
     // The list asked for before says the doc is elsewhere: nothing speaks against that.
     expect(shown(listed(6, [docOf(1)], both))).toEqual([["Doc 1", null]]);
     // And a later list has the last word on every doc.
@@ -90,6 +90,9 @@ describe("the answer that started last decides", () => {
     expect(shown(gone)).toEqual([]);
     // Nor when the two reads answer the other way round.
     expect(shown(withSpaceDocs(withSpaceDocs(personal, launch, left), launch, seen))).toEqual([]);
+    // A change that answers late with the doc still there is older than the read without it.
+    expect(newestDocs(gone).numberOfDoc(inSpace(1, launch, "Renamed"))).toBe(5);
+    expect(newestDocs(gone).numberOfDoc(docOf(1))).toBe(3);
     // One started after it was seen there says where it went, whenever it comes.
     expect(shown(listed(4, [docOf(1)], gone))).toEqual([["Doc 1", null]]);
     const elsewhere = { at: 4, value: [inSpace(1, design)] };
