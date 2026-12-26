@@ -1376,7 +1376,9 @@ export const createSessionController = (services: SessionServices) => {
             await unregistering.catch(() => undefined);
           }
           // The words written last still go out with it.
-          await drafts.left();
+          if (accountId !== undefined) {
+            await drafts.left(accountId);
+          }
           // Forgotten whatever the server answers: offline, the session then
           // ends when it expires.
           await api.signOut(ending).catch(() => undefined);

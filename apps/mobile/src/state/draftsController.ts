@@ -79,8 +79,6 @@ export const createDraftsController = (services: DraftsServices) => {
   let binding: WorkspaceBinding | null = null;
   let current: DraftBook | null = null;
   let detach: (() => void) | null = null;
-  /** Resolves once the workspace left last has sent the words it held. */
-  let leaving: Promise<void> = Promise.resolve();
 
   const tellList = () => {
     for (const listener of listeners) {
@@ -133,7 +131,7 @@ export const createDraftsController = (services: DraftsServices) => {
       return;
     }
     if (current !== null) {
-      leaving = leave(current);
+      void leave(current);
     }
     binding = next;
     current = next === null ? null : bookOf(next);
@@ -213,10 +211,14 @@ export const createDraftsController = (services: DraftsServices) => {
       forget(() => true);
     },
 
-    /** Resolves once the workspace left last has sent the words it held, or had a while to. */
-    left: () =>
+    /** Resolves once the account's closed workspaces have sent the words they held, or had a while to. */
+    left: (accountId: string): Promise<unknown> =>
       Promise.race([
-        leaving,
+        Promise.all(
+          [...books.values()]
+            .filter((book) => book !== current && book.account.accountId === accountId)
+            .map((book) => book.leave()),
+        ),
         new Promise<void>((resolve) => {
           services.setTimer(resolve, leavingMillis);
         }),

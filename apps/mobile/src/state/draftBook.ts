@@ -119,6 +119,13 @@ export const placeKeyOf = ({ channelId, parentMessageId }: DraftPlace) =>
 
 const isLater = (a: string, b: string | null) => b === null || Date.parse(a) > Date.parse(b);
 
+/**
+ * Kept only to be copied, as its thread takes no reply any more: the server
+ * has no such draft, and there is nothing to save. Not a draft of the list.
+ */
+const isOnlyHere = ({ serverUpdatedAt, isChanged, shared }: CachedDraft) =>
+  serverUpdatedAt === null && !isChanged && shared === null;
+
 /** The picked people as the server takes them (`SaveMessageDraftRequest`): those still written. */
 const picksToSave = ({ text, picked }: CachedDraft): ReadonlyArray<DraftPick> =>
   picksWritten(text, picked ?? [])
@@ -178,7 +185,9 @@ export const createDraftBook = (
     const all = [...boxes.values()];
     snapshot = {
       drafts: all
-        .flatMap(({ draft }) => (draft === null || over.has(draft.id) ? [] : [draft]))
+        .flatMap(({ draft }) =>
+          draft === null || over.has(draft.id) || isOnlyHere(draft) ? [] : [draft],
+        )
         .sort((a, b) => b.updatedAt - a.updatedAt),
       problem: all.some(({ refusal }) => refusal === "limit") ? messageDraftLimitRefusal : null,
     };
@@ -443,6 +452,25 @@ export const createDraftBook = (
     }
   };
 
+  /**
+   * Whether the thread that draft `id` of `box` replies in is there, so the
+   * draft can end elsewhere. One that is gone for good leaves the words on
+   * this phone alone (`isOnlyHere`); without a clear answer they stay as
+   * they are until the next list.
+   */
+  const isPlaceThere = async (box: Box, id: string, asking: string): Promise<boolean> => {
+    if (box.parentMessageId === null) {
+      return true;
+    }
+    const result = await api.listReplies(asking, workspaceId, box.channelId, box.parentMessageId);
+    const isGone =
+      !result.ok && result.error.kind === "refused" && result.error.tag === "MessageNotFound";
+    if (isGone && box.draft?.id === id) {
+      put(box, { ...box.draft, serverUpdatedAt: null, isChanged: false, shared: null });
+    }
+    return result.ok;
+  };
+
   const readList = async (asking: string): Promise<boolean> => {
     isStale = false;
     news.clear();
@@ -455,16 +483,22 @@ export const createDraftBook = (
     const listed = result.value.drafts;
     const ids = new Set(listed.map(({ id }) => id));
     for (const box of boxes.values()) {
-      const { draft } = box;
       box.refusal = null;
-      const isListed = draft === null || draft.serverUpdatedAt === null || ids.has(draft.id);
-      // One changed here is saved, and the answer says whether it is over.
-      if (!isListed && !draft.isChanged && box.sends === 0) {
-        gone(box, draft);
-      }
     }
     for (const draft of listed) {
       take(draft);
+    }
+    void write();
+    for (const box of boxes.values()) {
+      const { draft } = box;
+      const isListed = draft === null || draft.serverUpdatedAt === null || ids.has(draft.id);
+      // One changed here is saved, and the answer says whether it is over. One in a channel the
+      // person can't write in now is listed again when they can.
+      if (!isListed && !draft.isChanged && (await isPlaceThere(box, draft.id, asking))) {
+        if (box.draft === draft && box.sends === 0) {
+          gone(box, draft);
+        }
+      }
     }
     void write();
     return true;
@@ -509,6 +543,9 @@ export const createDraftBook = (
           put(box, renewed(draft));
         }
         box.refusal = tag === "MessageDraftLimitReached" ? "limit" : "other";
+        if (tag === "WorkspaceActionNotAllowed") {
+          await isPlaceThere(box, sent.id, asking);
+        }
       }
     } else if (result.value.updatedAt === null) {
       over.add(sent.id);

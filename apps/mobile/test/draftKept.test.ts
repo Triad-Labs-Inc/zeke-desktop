@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { WorkspaceBinding } from "../src/state/workspaceController.ts";
 import { uploadPauseMillis } from "../src/state/draftBook.ts";
 import { readAgainMillis } from "../src/state/readStored.ts";
+import { createThreadController } from "../src/state/threadController.ts";
+import type { WorkspaceBinding } from "../src/state/workspaceController.ts";
 import {
   adaInAcme,
   type ChatServer,
@@ -24,7 +25,7 @@ import {
   saving,
   sending,
 } from "./draftPhone.ts";
-import { acmeWorkspace, ada, designWorkspace, json, settle } from "./fakes.ts";
+import { acmeWorkspace, ada, bram, designWorkspace, json, settle } from "./fakes.ts";
 import { designChannel, generalChannel } from "./shellSamples.ts";
 
 /** What the phone's store, the server and other devices do at bad moments: the words stay, once. */
@@ -132,6 +133,112 @@ describe("the phone's store", () => {
     expect(phone.queue.getSnapshot().entries).toEqual([]);
     expect(methodsSince(phone, before)).toEqual(["DELETE", "PUT"]);
     expect(onServer(server)).toEqual(["Rather this"]);
+  });
+});
+
+describe("a place that takes no message now", () => {
+  const openThread = async (phone: Phone, parentId: string) => {
+    const thread = createThreadController(phone.services, general, parentId);
+    thread.start();
+    await settle();
+    return thread;
+  };
+
+  const reconnect = async (phone: Phone) => {
+    phone.hub.setStatus("offline");
+    phone.hub.setStatus("connected");
+    await settle();
+  };
+
+  it.each(["saved before", "typed offline"])(
+    "keeps a reply %s for the person to copy, once its thread is gone, and nothing else of it",
+    async (how) => {
+      const server = chatServer();
+      const parent = server.add(general, { text: "Plan?" });
+      const cache = await newStore();
+      const phone = await openPhone(server, cache);
+      const thread = await openThread(phone, parent.id);
+      if (how === "typed offline") {
+        phone.hub.setStatus("offline");
+        server.setOffline(true);
+      }
+      thread.draftBox.type("My long answer", []);
+      thread.draftBox.leave();
+      await settle();
+      thread.stop();
+      server.setOffline(false);
+      server.remove(general, parent.id);
+      await reconnect(phone);
+      expect(listed(phone)).toEqual([]);
+      const saves = phone.asked(saving).length;
+      await reconnect(phone);
+      expect(phone.asked(saving)).toHaveLength(saves);
+
+      const again = await openPhone(server, cache);
+      expect(listed(again)).toEqual([]);
+      expect(again.asked(saving)).toEqual([]);
+      const opened = await openThread(again, parent.id);
+      expect(opened.getSnapshot()).toMatchObject({
+        status: "gone",
+        rescuedDraft: "My long answer",
+      });
+      opened.dismissRescue();
+      await settle();
+      expect((await cache.loadDrafts(ada.id, acmeWorkspace.id)).drafts).toEqual([]);
+      expect(server.liveDrafts()).toEqual([]);
+    },
+  );
+
+  it("lets go of a reply sent elsewhere unheard, as its thread is there", async () => {
+    const server = chatServer();
+    const parent = server.add(general, { text: "Plan?" });
+    const phone = await openPhone(server);
+    const thread = await openThread(phone, parent.id);
+    thread.draftBox.type("Sent from the computer", []);
+    thread.draftBox.leave();
+    await settle();
+    server.endDraft(idOnServer(server));
+    await reconnect(phone);
+    expect(thread.draftBox.getSnapshot().text).toBe("");
+    expect(listed(phone)).toEqual([]);
+  });
+
+  it("has the words of a channel again once the person may write there again", async () => {
+    const server = chatServer();
+    const phone = await openPhone(server);
+    await phone.write("For later");
+    // Its message box goes away with the channel.
+    phone.chat.draftBox.leave();
+    server.setClosed(general, true);
+    phone.hub.emit({ _tag: "ChannelsChanged" });
+    await settle();
+    expect(listed(phone)).toEqual([]);
+    server.setClosed(general, false);
+    phone.hub.emit({ _tag: "ChannelsChanged" });
+    await settle();
+    expect(phone.text()).toBe("For later");
+    expect(listed(phone)).toEqual(["For later"]);
+    expect(phone.asked(saving)).toHaveLength(1);
+  });
+
+  it("saves words changed offline once a channel closed meanwhile opens again", async () => {
+    const server = chatServer();
+    const phone = await openPhone(server);
+    await phone.write("For later");
+    phone.hub.setStatus("offline");
+    server.setOffline(true);
+    phone.type("For later, and longer");
+    phone.chat.draftBox.leave();
+    await settle();
+    server.setOffline(false);
+    server.setClosed(general, true);
+    await reconnect(phone);
+    expect(phone.text()).toBe("For later, and longer");
+    server.setClosed(general, false);
+    phone.hub.emit({ _tag: "ChannelsChanged" });
+    await settle();
+    expect(phone.text()).toBe("For later, and longer");
+    expect(onServer(server)).toEqual(["For later, and longer"]);
   });
 });
 
@@ -386,6 +493,44 @@ describe("a box in use", () => {
 });
 
 describe("the order of requests", () => {
+  it("lets neither Retry nor Discard touch a message while the phone forgets it", async () => {
+    const server = chatServer();
+    const cache = await newStore();
+    let forget: (() => void) | undefined;
+    const isSlow = new Promise<void>((resolve) => {
+      forget = resolve;
+    });
+    let discards = 0;
+    const phone = await openPhone(server, {
+      ...cache,
+      discardQueuedMessage: async (...of) => {
+        discards += 1;
+        await isSlow;
+        return cache.discardQueuedMessage(...of);
+      },
+    });
+    server.refuse(sending, json(403, { _tag: "WorkspaceActionNotAllowed", message: "No." }));
+    phone.type("Not that");
+    await phone.send();
+    await settle();
+    server.allow(sending);
+    const id = phone.queue.getSnapshot().entries[0]?.clientMessageId ?? "";
+    const discarding = phone.chat.discardUnsent(id);
+    await phone.chat.retryUnsent(id);
+    await phone.chat.discardUnsent(id);
+    phone.hub.setStatus("offline");
+    phone.hub.setStatus("connected");
+    await settle();
+    expect(phone.queue.getSnapshot().entries).toMatchObject([{ status: "discarding" }]);
+    forget?.();
+    await discarding;
+    await settle();
+    expect(phone.queue.getSnapshot().entries).toEqual([]);
+    expect(discards).toBe(1);
+    expect(phone.asked(sending)).toHaveLength(1);
+    expect(server.listOf(general)).toEqual([]);
+  });
+
   it("sends a message again that failed after the connection came back", async () => {
     const server = chatServer();
     const phone = await openPhone(server);
@@ -454,6 +599,35 @@ describe("the order of requests", () => {
 });
 
 describe("another workspace", () => {
+  it("has a sign-out wait for every one of the account's that is still leaving, but not for long", async () => {
+    const server = chatServer();
+    const phone = await openPhone(server);
+    server.hold(saving);
+    phone.type("Last words");
+    phone.hub.bind(inDesign);
+    await settle();
+    phone.hub.bind(null);
+    await settle();
+    const done: Array<string> = [];
+    const wait = (name: string, accountId: string) =>
+      phone.drafts.left(accountId).then(() => done.push(name));
+    const other = wait("other account", bram.id);
+    const first = wait("in time", ada.id);
+    await settle();
+    expect(done).toEqual(["other account"]);
+    phone.timers.pass(5000);
+    await settle();
+    expect(done).toEqual(["other account", "in time"]);
+
+    const second = wait("sent", ada.id);
+    await settle();
+    expect(done).toHaveLength(2);
+    server.release(saving);
+    await Promise.all([other, first, second]);
+    expect(done).toEqual(["other account", "in time", "sent"]);
+    expect(onServer(server)).toEqual(["Last words"]);
+  });
+
   it("gets the messages in line there once it connects, though the one before was connected", async () => {
     const server = chatServer();
     const phone = await openPhone(server);

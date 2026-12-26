@@ -355,7 +355,8 @@ export interface CachedMessage {
   readonly isSaved?: boolean;
 }
 
-export type QueueStatus = "queued" | "sending" | "failed";
+/** `discarding` is never stored: the phone is forgetting the message now. */
+export type QueueStatus = "queued" | "sending" | "failed" | "discarding";
 
 export interface QueuedMessage {
   readonly clientMessageId: string;

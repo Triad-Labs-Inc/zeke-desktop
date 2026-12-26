@@ -80,6 +80,8 @@ export const chatServer = () => {
   /** Every person's drafts, by id; an ended one has no box any more (`packages/db`'s `messageDrafts.ts`). */
   const drafts = new Map<string, ServerDraft>();
   let keepsDrafts = true;
+  /** The channels nobody may write in now: their drafts are kept, neither listed nor saved. */
+  const closedChannels = new Set<string>();
   let draftSaves = 0;
   const threadsLists = new Map<string, Body>();
   const channelMembers = new Map<string, Body>();
@@ -246,6 +248,15 @@ export const chatServer = () => {
       .filter((draft) => !draft.isOver && draft.userId === userId)
       .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 
+  /** Whether a draft's box takes a message now (`writablePlace` in `packages/db`). */
+  const isWritable = ({
+    channelId,
+    parentMessageId,
+  }: Pick<ServerDraft, "channelId" | "parentMessageId">) => {
+    const parent = parentMessageId === null ? undefined : find(channelId, parentMessageId);
+    return !closedChannels.has(channelId) && (parent === undefined || !isDropped(parent));
+  };
+
   const answerDrafts = (
     method: string,
     id: string,
@@ -256,16 +267,23 @@ export const chatServer = () => {
     if (method === "GET") {
       return json(200, {
         _tag: "MessageDraftsList",
-        drafts: liveDrafts(userId).map(({ userId: _userId, isOver: _isOver, ...draft }) => ({
-          _tag: "MessageDraft",
-          ...draft,
-          channelKind: "channel",
-          channelName: "general",
-          channelVisibility: "public",
-          people: [],
-          slackPeople: [],
-        })),
+        drafts: liveDrafts(userId)
+          .filter(isWritable)
+          .map(({ userId: _userId, isOver: _isOver, ...draft }) => ({
+            _tag: "MessageDraft",
+            ...draft,
+            channelKind: "channel",
+            channelName: "general",
+            channelVisibility: "public",
+            people: [],
+            slackPeople: [],
+          })),
       });
+    }
+    const parentMessageId =
+      typeof body["parentMessageId"] === "string" ? body["parentMessageId"] : null;
+    if (method === "PUT" && !isWritable({ channelId, parentMessageId })) {
+      return json(403, { _tag: "WorkspaceActionNotAllowed", message: "Not here." });
     }
     const saved =
       method === "PUT" && String(body["text"]).trim() !== ""
@@ -274,8 +292,7 @@ export const chatServer = () => {
             channelId,
             userId,
             text: String(body["text"]),
-            parentMessageId:
-              typeof body["parentMessageId"] === "string" ? body["parentMessageId"] : null,
+            parentMessageId,
             picked: Array.isArray(body["picked"]) ? body["picked"] : [],
           })
         : null;
@@ -598,6 +615,14 @@ export const chatServer = () => {
     saveDraft,
     endDraft,
     liveDrafts,
+    /** Archives a channel, or opens it again; the test tells the phone. */
+    setClosed: (channelId: string, isClosed: boolean) => {
+      if (isClosed) {
+        closedChannels.add(channelId);
+      } else {
+        closedChannels.delete(channelId);
+      }
+    },
     /** A server from before drafts: its routes are not there. */
     keepNoDrafts: () => {
       keepsDrafts = false;

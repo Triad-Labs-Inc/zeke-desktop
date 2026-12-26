@@ -105,6 +105,9 @@ const emptySnapshot: SendQueueSnapshot = { workspaceId: null, entries: [] };
 const isPassing = (kind: string) =>
   kind === "offline" || kind === "server" || kind === "unauthorized";
 
+/** On its way, or being given up: neither Retry nor Discard may touch it. */
+const isBusy = ({ status }: QueuedMessage) => status === "sending" || status === "discarding";
+
 export const createSendQueue = (services: SendQueueServices) => {
   let snapshot: SendQueueSnapshot = emptySnapshot;
   let binding: WorkspaceBinding | null = null;
@@ -391,7 +394,7 @@ export const createSendQueue = (services: SendQueueServices) => {
     retry: async (clientMessageId: string) => {
       const bound = binding;
       const entry = snapshot.entries.find((each) => each.clientMessageId === clientMessageId);
-      if (bound === null || entry === undefined || entry.status === "sending") {
+      if (bound === null || entry === undefined || isBusy(entry)) {
         return;
       }
       change(clientMessageId, { status: "queued", error: null });
@@ -413,15 +416,18 @@ export const createSendQueue = (services: SendQueueServices) => {
     discard: async (clientMessageId: string) => {
       const bound = binding;
       const entry = snapshot.entries.find((each) => each.clientMessageId === clientMessageId);
-      if (bound === null || entry === undefined || entry.status === "sending") {
+      if (bound === null || entry === undefined || isBusy(entry)) {
         return;
       }
       // Not in line from now on: it must not leave while the phone forgets it.
-      change(clientMessageId, { status: "failed" });
+      change(clientMessageId, { status: "discarding", error: null });
       try {
         await services.cache()?.discardQueuedMessage(bound.accountId, clientMessageId);
       } catch {
-        change(clientMessageId, { error: "Couldn't discard this message. Try again." });
+        change(clientMessageId, {
+          status: "failed",
+          error: "Couldn't discard this message. Try again.",
+        });
         return;
       }
       if (entry.draftId !== null) {
