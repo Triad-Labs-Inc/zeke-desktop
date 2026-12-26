@@ -1142,6 +1142,7 @@ function CopyableMarkdownCodeBlock({
     return (
       <div className={cn("min-w-0 overflow-hidden", blockBoxClass[surface])}>
         <div
+          data-not-copied=""
           className={cn(
             "flex items-center justify-between gap-2 border-b border-border/70 px-3 py-1.5",
             surface === "chat" ? "bg-card-fill" : "bg-muted/40",
@@ -1174,6 +1175,7 @@ function CopyableMarkdownCodeBlock({
       <button
         type="button"
         data-code-copy=""
+        data-not-copied=""
         aria-label={copied ? "Copied" : "Copy code"}
         className={cn(codeCopyButtonClass, "absolute top-2 right-2")}
         onClick={() => void copy(code)}
@@ -1310,7 +1312,10 @@ export const MarkdownContent = memo(function MarkdownContent({
       lastBlock.kind === "hr");
 
   return (
-    <div className={cn("flex min-w-0 flex-col gap-3 wrap-anywhere text-foreground", className)}>
+    <div
+      data-markdown=""
+      className={cn("flex min-w-0 flex-col gap-3 wrap-anywhere text-foreground", className)}
+    >
       {blocks.map((block, idx) => {
         const trailing = idx === lastIndex && !afterBelow ? after : null;
         if (block.kind === "heading") {
@@ -1365,6 +1370,7 @@ export const MarkdownContent = memo(function MarkdownContent({
                     {block.headers.map((header, colIdx) => (
                       <th
                         key={colIdx}
+                        data-align={block.alignments[colIdx]}
                         className={cn(
                           "px-3 py-2 font-medium text-foreground",
                           tableAlignClass(block.alignments[colIdx]),
@@ -1381,6 +1387,7 @@ export const MarkdownContent = memo(function MarkdownContent({
                       {row.map((cell, colIdx) => (
                         <td
                           key={colIdx}
+                          data-align={block.alignments[colIdx]}
                           className={cn(
                             "px-3 py-2 align-top text-foreground",
                             tableAlignClass(block.alignments[colIdx]),
@@ -1402,7 +1409,7 @@ export const MarkdownContent = memo(function MarkdownContent({
             return (
               <ol key={idx} start={block.start} className="list-decimal space-y-1 pl-6">
                 {block.items.map((item, itemIdx) => (
-                  <li key={itemIdx} className={listIndentClass(item.depth)}>
+                  <li key={itemIdx} data-depth={item.depth} className={listIndentClass(item.depth)}>
                     {renderInlineMarkdown(item.text, inlineOptions)}
                     {itemIdx === block.items.length - 1 ? trailing : null}
                   </li>
@@ -1418,6 +1425,8 @@ export const MarkdownContent = memo(function MarkdownContent({
               {block.items.map((item, itemIdx) => (
                 <li
                   key={itemIdx}
+                  data-depth={item.depth}
+                  data-checked={item.checked}
                   className={cn(
                     listIndentClass(item.depth),
                     item.checked !== undefined ? "flex items-baseline gap-2" : undefined,
@@ -1436,7 +1445,7 @@ export const MarkdownContent = memo(function MarkdownContent({
                       >
                         ✓
                       </span>
-                      <span className="sr-only">
+                      <span data-not-copied="" className="sr-only">
                         {item.checked ? "Completed task: " : "Incomplete task: "}
                       </span>
                     </>

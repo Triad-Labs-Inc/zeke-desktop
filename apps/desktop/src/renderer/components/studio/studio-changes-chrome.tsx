@@ -265,7 +265,7 @@ export function StudioUndoTurn({ run }: { readonly run: StudioRun }) {
         data-studio-undo-turn="confirm"
         className={cn(
           studioStrongCardClass,
-          "flex flex-wrap items-center gap-3 px-4 py-3 text-detail",
+          "flex w-full flex-wrap items-center gap-3 px-4 py-3 text-detail",
         )}
       >
         <span className="text-foreground">

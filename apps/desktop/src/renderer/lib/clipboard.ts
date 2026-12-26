@@ -17,6 +17,29 @@ export const copyToClipboard = (text: string, failureLog: string): Promise<boole
     );
 
 /**
+ * The same with `html` beside `text`: a doc or an email takes the HTML, with
+ * its headings and lists, and a code editor the text.
+ */
+export const copyRichToClipboard = (
+  text: string,
+  html: string,
+  failureLog: string,
+): Promise<boolean> =>
+  Promise.resolve()
+    .then(() =>
+      navigator.clipboard.write([
+        new ClipboardItem({
+          "text/plain": new Blob([text], { type: "text/plain" }),
+          "text/html": new Blob([html], { type: "text/html" }),
+        }),
+      ]),
+    )
+    .then(
+      () => true,
+      () => copyToClipboard(text, failureLog),
+    );
+
+/**
  * Copies the picture `image` shows, as the main process copies the image
  * under a point of the window (`copyImageAt`, Electron's own Copy Image):
  * a canvas could not read it, the `zeke-file:` scheme being another
