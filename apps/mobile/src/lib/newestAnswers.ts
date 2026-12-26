@@ -87,15 +87,30 @@ export interface DocAnswers extends ListAnswers<Doc> {
 
 export const noDocAnswers: DocAnswers = { ...noAnswers, spaces: new Map() };
 
-/** With a Space's own list of documents, unless one started later is there. */
+/**
+ * With a Space's own list of documents, unless one started later is there.
+ *
+ * Of two reads of a Space, the earlier may have a doc the later leaves out:
+ * it was there when the earlier started, so an answer from before that,
+ * which has it elsewhere, is out of date, and the doc counts as gone since
+ * then. An answer started in between may still say where it went.
+ */
 export const withSpaceDocs = (
   answers: DocAnswers,
   spaceId: string,
   docs: Numbered<ReadonlyArray<Doc>>,
-): DocAnswers =>
-  docs.at < (answers.spaces.get(spaceId)?.at ?? -1)
-    ? answers
-    : { ...answers, spaces: new Map(answers.spaces).set(spaceId, docs) };
+): DocAnswers => {
+  const held = answers.spaces.get(spaceId);
+  const [earlier, later] =
+    held === undefined ? [undefined, docs] : docs.at < held.at ? [docs, held] : [held, docs];
+  const inLater = new Set(later.value.map(({ id }) => id));
+  const left = (earlier?.value ?? []).filter(({ id }) => !inLater.has(id));
+  const known = left.reduce<ListAnswers<Doc>>(
+    (all, { id }) => withItem(all, id, { at: earlier?.at ?? -1, value: null }),
+    answers,
+  );
+  return { ...answers, ...known, spaces: new Map(answers.spaces).set(spaceId, later) };
+};
 
 /**
  * The docs as the newest answer on each has them, and the number that

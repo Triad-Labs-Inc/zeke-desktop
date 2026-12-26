@@ -80,6 +80,25 @@ describe("the answer that started last decides", () => {
     expect(shown(both)).toEqual([["Doc 1", design]]);
   });
 
+  it("on a doc that was in a Space and left it: no older answer puts it back where it was before", () => {
+    const personal = listed(1, [docOf(1)]);
+    const seen = { at: 3, value: [inSpace(1, launch)] };
+    const left = { at: 5, value: [] };
+    const moved = withSpaceDocs(personal, launch, seen);
+    expect(shown(moved)).toEqual([["Doc 1", launch]]);
+    const gone = withSpaceDocs(moved, launch, left);
+    expect(shown(gone)).toEqual([]);
+    // Nor when the two reads answer the other way round.
+    expect(shown(withSpaceDocs(withSpaceDocs(personal, launch, left), launch, seen))).toEqual([]);
+    // One started after it was seen there says where it went, whenever it comes.
+    expect(shown(listed(4, [docOf(1)], gone))).toEqual([["Doc 1", null]]);
+    const elsewhere = { at: 4, value: [inSpace(1, design)] };
+    expect(shown(withSpaceDocs(gone, design, elsewhere))).toEqual([["Doc 1", design]]);
+    expect(shown(withSpaceDocs(withSpaceDocs(moved, design, elsewhere), launch, left))).toEqual([
+      ["Doc 1", design],
+    ]);
+  });
+
   it("on a change: over reads that started before it answered, until a later one", () => {
     const answers = withSpaceDocs(listed(1, [inSpace(1, launch)]), launch, {
       at: 2,
