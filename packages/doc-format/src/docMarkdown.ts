@@ -169,7 +169,11 @@ const joinPieces = (
       if (longest === null || end > longest.end) longest = { mark, end };
     }
     if (longest === null) {
-      add(piece.text);
+      const isBeforeLink = [...(pieces[at + 1]?.marks ?? [])].some(
+        (mark) => !open.has(mark) && !Object.hasOwn(emphases, mark),
+      );
+      // Right before a link's bracket it would make a picture of the link.
+      add(isBeforeLink ? piece.text.replace(/!$/, "\\!") : piece.text);
       at += 1;
       continue;
     }
