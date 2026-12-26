@@ -4,6 +4,7 @@ import {
   deleteMessageDraft,
   listMessageDrafts,
   type MessageDraftDetails,
+  type MessageDraftSweepScope,
   type MessageDraftToSave,
   saveMessageDraft,
   sweepMessageDrafts,
@@ -33,6 +34,9 @@ const inOtherBox = new InvalidWorkspaceRequest({
   message: "This draft belongs to another message box. Give a new draft a new uuid.",
 });
 const placeNotWritable = new WorkspaceActionNotAllowed({ message: messageDraftPlaceRefusal });
+/** The most batches one run takes: 200,000 ended drafts an hour, far more than are made. */
+const maxSweepBatches = 100;
+
 const limitReached = new MessageDraftLimitReached({ message: messageDraftLimitRefusal });
 
 export class MessageDrafts extends Context.Service<
@@ -63,7 +67,7 @@ export class MessageDrafts extends Context.Service<
       member: WorkspaceMember,
       draftId: string,
     ) => Effect.Effect<void, WorkspaceNotFound | WorkspacesUnavailable>;
-    /** The hourly sweep (`sweepMessageDrafts` in `@zeke/db`). */
+    /** The hourly sweep: batches of `sweepMessageDrafts` until none is full. */
     readonly sweep: Effect.Effect<void, WorkspacesUnavailable>;
   }
 >()("@zeke/server/MessageDrafts") {
@@ -75,8 +79,11 @@ export class MessageDrafts extends Context.Service<
     sweep: Effect.void,
   });
 
-  /** For a server with a database. */
-  static readonly fromDatabase = (database: Database["Service"]) => {
+  /** For a server with a database. `sweepScope` keeps the sweep to a test's own rows. */
+  static readonly fromDatabase = (
+    database: Database["Service"],
+    sweepScope: MessageDraftSweepScope = {},
+  ) => {
     const run = runOn(database);
     return MessageDrafts.of({
       list: (member) => run(listMessageDrafts(member)).pipe(Effect.catchTags(databaseFailures)),
@@ -91,7 +98,14 @@ export class MessageDrafts extends Context.Service<
         ),
       remove: (member, draftId) =>
         run(deleteMessageDraft(member, draftId)).pipe(Effect.catchTags(memberFailures)),
-      sweep: run(sweepMessageDrafts()).pipe(Effect.catchTags(databaseFailures)),
+      // Each batch has the query timeout to itself.
+      sweep: Effect.gen(function* () {
+        for (let batch = 0; batch < maxSweepBatches; batch += 1) {
+          if (!(yield* run(sweepMessageDrafts(sweepScope)))) {
+            return;
+          }
+        }
+      }).pipe(Effect.catchTags(databaseFailures)),
     });
   };
 }

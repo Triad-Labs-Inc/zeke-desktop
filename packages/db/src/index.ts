@@ -526,6 +526,7 @@ export {
   MessageDraftInOtherBox,
   MessageDraftLimitExceeded,
   MessageDraftPlaceNotWritable,
+  type MessageDraftSweepScope,
   type MessageDraftToSave,
   saveMessageDraft,
   sweepMessageDrafts,

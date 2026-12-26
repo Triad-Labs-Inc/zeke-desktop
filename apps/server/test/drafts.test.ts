@@ -16,8 +16,10 @@ import {
   WorkspaceNotFound,
   workspaceSearchPath,
 } from "@zeke/shared";
+import { ageEndedMessageDraftsForTests, messageDraftRowsForTests } from "@zeke/db/testing";
 import { DateTime, Effect } from "effect";
 import type { RoomCommand } from "../src/live/roomProtocol.ts";
+import { MessageDrafts } from "../src/MessageDrafts.ts";
 import { generalOf, send } from "./pushTestKit.ts";
 import type { TestSession } from "./testBetterAuth.ts";
 import {
@@ -26,6 +28,7 @@ import {
   expectJson,
   jsonHeaders,
   jsonRequest,
+  onDatabase,
   type Team,
   timeout,
   withTeam,
@@ -211,6 +214,26 @@ describe("the draft routes", () => {
             0,
           );
           assert.lengthOf(yield* drafts(team, team.ada), 1);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "sweep in as many batches as it takes",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          for (let count = 0; count < 5; count += 1) {
+            yield* remove(team, team.ada, crypto.randomUUID());
+          }
+          yield* onDatabase(team.database, ageEndedMessageDraftsForTests(team.workspaceId, 400));
+          yield* MessageDrafts.fromDatabase(team.database, {
+            onlyWorkspaceIds: [team.workspaceId],
+            limit: 2,
+          }).sweep;
+          const left = yield* onDatabase(team.database, messageDraftRowsForTests(team.workspaceId));
+          assert.lengthOf(left, 0);
         }),
       ),
     timeout,

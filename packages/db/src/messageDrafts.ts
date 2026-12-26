@@ -110,10 +110,10 @@ export interface MessageDraftDetails extends PlaceDetails {
 }
 
 /** How long the row of an ended draft stays to refuse a late save of it. */
-export const endedDraftKeptDays = 180;
+export const endedDraftKeptDays = 30;
 
 /** The most rows of each kind one {@link sweepMessageDrafts} removes. */
-const draftsPerSweep = 1_000;
+const draftsPerSweep = 2_000;
 
 /**
  * Joins the place of a draft of `owner`: `place` (its channel), `own` (their
@@ -368,36 +368,59 @@ export const listMessageDrafts = (
     }));
   }).pipe(Effect.withSpan("listMessageDrafts"));
 
+/** Deletes at most `limit` drafts that are `outdated`, passing over those being written. */
+const deleteDrafts = (outdated: SQL, limit: number) =>
+  sql`delete from ${messageDrafts} where ctid = any(array(
+    select ctid from ${messageDrafts}
+    where ${outdated}
+    limit ${limit}
+    for update skip locked))`;
+
 /**
- * The hourly sweep, acting for nobody on our own rows: removes ended drafts
- * past {@link endedDraftKeptDays}, and drafts of a thread whose parent was
- * deleted with no reply left (`isShownRow`), which deleting a message only
- * hides. A bounded number a run. `onlyWorkspaceIds` keeps it to those
- * workspaces' rows, for tests, which share one database.
+ * Deletes drafts of threads whose parent was deleted with no reply left
+ * (`isShownRow`), which deleting a message only hides. The parent is read by
+ * a subquery that answers a value, not by `exists`: that is asked draft by
+ * draft, while Postgres turns an `exists` into a join and may read every
+ * message there is. Exported for its plan test.
+ */
+export const deletedThreadDraftsStatement = (limit: number, ofWorkspaces: SQL = sql`true`) =>
+  deleteDrafts(
+    sql`${messageDrafts.parentMessageId} is not null and ${ofWorkspaces} and (
+      select not ${isShownRow} from ${messages}
+      where ${messages.id} = ${messageDrafts.parentMessageId})`,
+    limit,
+  );
+
+/** What a test keeps {@link sweepMessageDrafts} to: its own workspaces, and a smaller batch. */
+export interface MessageDraftSweepScope {
+  readonly limit?: number;
+  readonly onlyWorkspaceIds?: ReadonlyArray<string>;
+}
+
+/**
+ * One batch of the hourly sweep, acting for nobody on our own rows: ended
+ * drafts past {@link endedDraftKeptDays}, and drafts of deleted threads
+ * ({@link deletedThreadDraftsStatement}). Answers whether a batch was full,
+ * so more may be left.
  */
 export const sweepMessageDrafts = (
-  options: { readonly limit?: number; readonly onlyWorkspaceIds?: ReadonlyArray<string> } = {},
-): Effect.Effect<void, DatabaseError, Database> =>
+  scope: MessageDraftSweepScope = {},
+): Effect.Effect<boolean, DatabaseError, Database> =>
   Effect.gen(function* () {
-    const limit = options.limit ?? draftsPerSweep;
+    const limit = scope.limit ?? draftsPerSweep;
     const ofWorkspaces = onlyWorkspacesOf(
-      options.onlyWorkspaceIds?.filter((id) => uuidShape.test(id)),
+      scope.onlyWorkspaceIds?.filter((id) => uuidShape.test(id)),
     );
     const drizzle = drizzleOf(yield* Database);
-    const remove = (outdated: SQL) =>
-      drizzle
-        .execute(
-          sql`delete from ${messageDrafts} where ctid = any(array(
-            select ctid from ${messageDrafts}
-            where ${outdated} and ${ofWorkspaces}
-            limit ${limit}
-            for update skip locked))`,
-        )
-        .pipe(Effect.mapError(toDatabaseError));
-    yield* remove(
-      sql`${messageDrafts.endedAt} < now() - ${sql.raw(`interval '${String(endedDraftKeptDays)} days'`)}`,
-    );
-    yield* remove(sql`${messageDrafts.parentMessageId} is not null and exists (
-      select 1 from ${messages}
-      where ${messages.id} = ${messageDrafts.parentMessageId} and not ${isShownRow})`);
+    const isFull = (statement: SQL) =>
+      drizzle.execute(statement).pipe(
+        Effect.mapError(toDatabaseError),
+        Effect.map(({ rowCount }) => (rowCount ?? 0) >= limit),
+      );
+    const isOld = sql`${messageDrafts.endedAt} < now() - make_interval(days => ${endedDraftKeptDays})`;
+    const [ended, ofDeletedThreads] = [
+      yield* isFull(deleteDrafts(sql`${isOld} and ${ofWorkspaces}`, limit)),
+      yield* isFull(deletedThreadDraftsStatement(limit, ofWorkspaces)),
+    ];
+    return ended || ofDeletedThreads;
   }).pipe(Effect.withSpan("sweepMessageDrafts"));

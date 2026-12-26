@@ -22,14 +22,25 @@ import {
   sweepMessageDrafts,
 } from "../src/index.ts";
 import { Database, drizzleOf, inTransaction, toDatabaseError } from "../src/Database.ts";
-import { endedDraftKeptDays } from "../src/messageDrafts.ts";
+import { deletedThreadDraftsStatement, endedDraftKeptDays } from "../src/messageDrafts.ts";
 import {
   addWorkspaceMemberForTests,
   ageEndedMessageDraftsForTests,
+  insertMessagesForTests,
   messageDraftRowsForTests,
   setChannelArchivedForTests,
 } from "../src/testing.ts";
-import { atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
+import {
+  analyzePlanDatabase,
+  atLocalDatabase,
+  atPlanDatabase,
+  decodeExplained,
+  insertUser,
+  planNodes,
+  planTestTimeout,
+  rowsVisited,
+  timeout,
+} from "./testDatabase.ts";
 
 /**
  * Drafts against the real local Postgres: one per person and box, the last
@@ -697,6 +708,64 @@ describe("a save while its conversation is deleted", () => {
 });
 
 describe("the draft sweep", () => {
+  it.live(
+    "takes a batch at a time and says while more is left",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          for (let count = 0; count < 5; count += 1) {
+            yield* team.remove(team.ada, newId());
+          }
+          yield* ageEndedMessageDraftsForTests(team.workspaceId, endedDraftKeptDays + 1);
+          const batch = sweepMessageDrafts({ onlyWorkspaceIds: [team.workspaceId], limit: 2 });
+          assert.deepStrictEqual([yield* batch, yield* batch, yield* batch], [true, true, false]);
+          assert.lengthOf(yield* messageDraftRowsForTests(team.workspaceId), 0);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "looks for drafts of deleted threads from the drafts, never through every message",
+    () =>
+      atPlanDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          yield* insertMessagesForTests({
+            workspaceId: team.workspaceId,
+            channelId: team.generalId,
+            authorUserId: team.ada,
+            count: 10_000,
+          });
+          const drizzle = drizzleOf(yield* Database);
+          yield* drizzle.execute(
+            sql`insert into message_drafts (workspace_id, user_id, id, channel_id, parent_message_id, text, updated_at)
+              select workspace_id, ${team.ada}, gen_random_uuid(), channel_id, id, 'a reply', now()
+              from messages where channel_id = ${team.generalId}::uuid order by sequence limit 300`,
+          );
+          yield* analyzePlanDatabase;
+          const { rows } = yield* drizzle.execute(
+            sql`explain (analyze, format json) ${deletedThreadDraftsStatement(1_000)}`,
+          );
+          const [
+            {
+              "QUERY PLAN": [explained],
+            },
+          ] = decodeExplained(rows);
+          const reads = planNodes(explained.Plan).filter(
+            (node) => node["Relation Name"] === "messages",
+          );
+          assert.isNotEmpty(reads);
+          for (const read of reads) {
+            assert.include(read["Node Type"], "Index");
+            assert.isAtMost(rowsVisited(read), 300);
+          }
+        }),
+      ),
+    planTestTimeout,
+  );
+
   it.live(
     "forgets an ended draft only once it is old, and never a live one",
     () =>
