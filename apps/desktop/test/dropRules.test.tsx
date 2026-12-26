@@ -377,6 +377,20 @@ describe("places and their order", () => {
     ]);
   });
 
+  it("changes only a doc's folder with a server from before the order, never the list's", () => {
+    const older: PlaceLists = {
+      docs: [fakeDoc("z", "Z"), fakeDoc("a", "A"), fakeDoc("m", "M", { folderId: "hiring" })],
+      folders: [fakeFolder("hiring", "Hiring")],
+      spaces: [],
+    };
+    const plan = planMove(older, doc("z"), personal("hiring"), null);
+    if (plan === null || plan === "changed") throw new Error("It was to move");
+    expect(plan.positions.size).toBe(0);
+    const shown = withEdits(older, [plan]);
+    expect(shown.docs.some((each) => Object.hasOwn(each, "position"))).toBe(false);
+    expect(names(docsTree(shown).personal)).toEqual(["a", "hiring"]);
+  });
+
   it("gives items never placed keys when something goes under them", () => {
     const fresh: PlaceLists = {
       ...lists,

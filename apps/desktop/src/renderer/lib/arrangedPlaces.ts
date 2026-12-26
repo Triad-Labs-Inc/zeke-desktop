@@ -275,6 +275,10 @@ export function planMove(
   const from = placeOfItem(lists, item);
   if (from === null) return "changed";
   const stays = samePlace(from, to);
+  if (!hasOrder([...itemsOfPlace(lists, from), ...itemsOfPlace(lists, to)])) {
+    // An older server keeps no order to show: only the folder changes.
+    return stays ? null : editOf({ docId: item.id, to }, []);
+  }
   const changes = placeAfter(itemsOfPlace(lists, to), item, after);
   if (changes === undefined) return "changed";
   if (stays && changes.length === 0) return null;
