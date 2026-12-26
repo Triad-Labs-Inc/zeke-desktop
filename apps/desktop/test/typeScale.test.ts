@@ -47,6 +47,10 @@ describe("the type scale", () => {
     expect(over, "use a text-* token (see --text-* in styles.css)").toEqual([]);
   });
 
+  it("keeps 10px for the EXT of a sidebar's row", () => {
+    expect(Object.keys(linesWith(/\btext-3xs\b/))).toEqual(["components/ui/badge.tsx"]);
+  });
+
   it("keeps 11px for counts and the rail's names", () => {
     expect(Object.keys(linesWith(/\btext-2xs\b/)).toSorted()).toEqual([
       "components/anchored-comments-panel.tsx",

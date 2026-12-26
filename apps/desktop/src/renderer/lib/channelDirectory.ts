@@ -134,7 +134,7 @@ export function directoryRows(
 }
 
 /**
- * The quiet count beside the sidebar's Browse channels row: the active
+ * What the sidebar's Browse channels says to screen readers: the active
  * channels the person is in. Archived ones and conversations do not count.
  */
 export function joinedChannelCount(channels: ReadonlyArray<ChannelEntry>): number {

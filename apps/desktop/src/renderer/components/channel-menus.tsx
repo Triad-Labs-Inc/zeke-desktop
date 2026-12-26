@@ -5,7 +5,7 @@ import { useContext } from "react";
 import { CreateChannelContext } from "../lib/createChannel.ts";
 import { useAfterMenuClose } from "../lib/useAfterMenuClose.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
-import { cn } from "../lib/utils.ts";
+import { HomeRow, RowMark } from "./sidebar-row.tsx";
 import { Button } from "./ui/button.tsx";
 import {
   DropdownMenu,
@@ -88,9 +88,8 @@ export function ChannelsAddMenu({
 }
 
 /**
- * The Browse channels button under the sidebar's channels: a bordered fill,
- * so it never reads as one more channel, on screen while Browse channels is
- * (`aria-current="page"`), with a count pill of the active channels the
+ * Browse channels under the sidebar's channels, on screen while its page is
+ * (`aria-current="page"`). Screen readers also hear how many channels the
  * person is in.
  */
 export function BrowseChannelsRow({
@@ -101,27 +100,17 @@ export function BrowseChannelsRow({
   joinedCount: number;
 }) {
   return (
-    <button
-      type="button"
-      aria-current={pages.page === "browse-channels" ? "page" : undefined}
+    <HomeRow
+      isCurrent={pages.page === "browse-channels"}
       onClick={() => pages.go("browse-channels")}
-      className={cn(
-        "flex h-8 w-full items-center gap-2 rounded-lg border border-border/80 bg-muted/40 px-2.5 text-left text-detail font-medium text-foreground/90",
-        "hover:bg-muted/80 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
-        "aria-[current=page]:border-border aria-[current=page]:bg-sidebar-accent aria-[current=page]:text-sidebar-foreground",
-      )}
     >
-      <CompassIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
-      <span className="min-w-0 flex-1 truncate">Browse channels</span>
-      <span
-        aria-hidden="true"
-        className="flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full border border-border bg-muted px-1.5 text-xs text-muted-foreground"
-      >
-        {joinedCount}
-      </span>
+      <RowMark>
+        <PlusIcon />
+      </RowMark>
+      <span className="min-w-0 truncate">Browse channels</span>
       <span className="sr-only">
         , {joinedCount === 1 ? "in 1 channel" : `in ${joinedCount} channels`}
       </span>
-    </button>
+    </HomeRow>
   );
 }

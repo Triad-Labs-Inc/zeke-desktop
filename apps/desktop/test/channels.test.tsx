@@ -194,11 +194,10 @@ describe("The sidebar's channels", () => {
     expect(chip?.getAttribute("type")).toBeNull();
     expect(chip?.getAttribute("tabindex")).toBeNull();
     expect(chip?.getAttribute("aria-hidden")).toBe("true");
-    expect(chip?.className).toContain("h-4");
-    expect(chip?.className).toContain("rounded-[4px]");
-    expect(chip?.className).toContain("text-2xs");
+    expect(chip?.className).toContain("h-3.5");
+    expect(chip?.className).toContain("text-3xs");
     expect(chip?.className).toContain("leading-none");
-    expect(chip?.className).toContain("text-pill-external-foreground");
+    expect(chip?.className).toContain("text-pill-external-quiet-foreground");
     // No nested <button> inside the channel row button.
     expect(row.querySelector("button")).toBeNull();
 
