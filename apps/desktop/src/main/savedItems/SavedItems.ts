@@ -3,6 +3,7 @@ import {
   NotSignedIn,
   type SavedItem,
   SavedItemNotFound,
+  type SavedItemsList,
   type SavedItemsView,
   type SavedItemStatus,
   type UpdateSavedItemRequest,
@@ -20,6 +21,7 @@ import { Messages } from "../messages/Messages.ts";
 import { makePagingTask, openMessageOnScreen } from "../messages/openMessageOnScreen.ts";
 import { Notifications } from "../notifications/Notifications.ts";
 import { ServerApi } from "../ServerApi.ts";
+import type { WorkspaceCallFailure } from "../serverApi/types.ts";
 import { makeSelectedWorkspaceList } from "../workspaceLists/selectedWorkspaceList.ts";
 import {
   isSavedItemsOf,
@@ -292,23 +294,33 @@ const makeSavedItems = Effect.gen(function* () {
       if (token === undefined) {
         return undefined;
       }
-      // The server reads no single item. One just changed is on its tab's first page.
+      // The server reads no single item. One just changed is on its tab's
+      // first page, except in progress, where all with a reminder come first.
       for (const status of ["completed", "archived", "in_progress"] as const) {
-        const answer = yield* server
-          .listSavedItems(token, workspaceId, {
-            status,
-            remindersOnly: false,
-            limit: savedItemsMaxLimit,
-          })
-          .pipe(Effect.result);
-        if (Result.isFailure(answer)) {
-          yield* callFailed("Looking a saved message up failed", answer.failure);
-          return undefined;
-        }
-        const item = answer.success.items.find((each) => each.id === savedItemId);
-        if (item !== undefined) {
-          return item;
-        }
+        let cursor: string | null = null;
+        do {
+          const answer: Result.Result<SavedItemsList, WorkspaceCallFailure> = yield* server
+            .listSavedItems(token, workspaceId, {
+              status,
+              remindersOnly: false,
+              limit: savedItemsMaxLimit,
+              ...(cursor === null ? {} : { cursor }),
+            })
+            .pipe(Effect.result);
+          if (Result.isFailure(answer)) {
+            yield* callFailed("Looking a saved message up failed", answer.failure);
+            return undefined;
+          }
+          const { items, nextCursor }: SavedItemsList = answer.success;
+          const item = items.find((each) => each.id === savedItemId);
+          if (item !== undefined) {
+            return item;
+          }
+          cursor =
+            status === "in_progress" && (items.at(-1)?.remindAt ?? null) !== null
+              ? nextCursor
+              : null;
+        } while (cursor !== null);
       }
       return undefined;
     });
