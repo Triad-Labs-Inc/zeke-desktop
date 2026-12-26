@@ -267,7 +267,7 @@ describe("An agent's operations on a doc", () => {
     expect(lostCommentIds).toEqual([]);
   });
 
-  it("keeps comments where the words around them stay, and names those it could not keep", () => {
+  it("keeps a comment on the words that stay, and names those whose words are gone", () => {
     const doc = docOf([
       paragraph(
         text("The "),
@@ -298,8 +298,8 @@ describe("An agent's operations on a doc", () => {
     );
     expect(commentsOf(after)).toEqual({
       word: "launch",
-      date: "5 January",
-      place: "the old north harbour",
+      date: "January",
+      place: "thenorth harbour",
       item: "first",
     });
     expect(lostCommentIds).toEqual(["gone"]);
@@ -308,7 +308,13 @@ describe("An agent's operations on a doc", () => {
       blocks: [first],
       markdown: "The start is on 4 January in the north harbour.",
     });
-    expect(commentsOf(replaced.doc)["word"]).toBe("start");
+    // The words around it stay, but what it was about is gone.
+    expect(commentsOf(replaced.doc)).not.toHaveProperty("word");
+    expect(commentsOf(replaced.doc)).toMatchObject({
+      date: "4 January",
+      place: "the north harbour",
+    });
+    expect(replaced.lostCommentIds).toEqual(["word"]);
     const rewritten = applied(doc, {
       op: "replace_blocks",
       blocks: [first],

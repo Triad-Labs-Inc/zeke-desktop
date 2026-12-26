@@ -365,44 +365,17 @@ export const placeBlocks = (
       shownTokens.map(({ text }) => text),
       isTokens.map(({ text }) => text),
     );
-    const commentsAt = (at: number | undefined) =>
-      at === undefined ? [] : (was.marks[at] ?? []).filter(isComment);
-    const comment = (from: number, to: number, comments: ReadonlyArray<Mark>) => {
-      for (let at = from; comments.length > 0 && at < to; at += 1) {
-        marks[at] = addMarks(marks[at]!, comments);
-      }
-    };
-
-    // Between two words that stayed: a comment on both, or on all that was replaced, stays too.
-    let shownFrom = 0;
-    let isFrom = 0;
-    const carryGap = (shownTo: number, isTo: number) => {
-      const before = shownFrom === 0 ? [] : commentsAt(wasAt.get(shownFrom - 1));
-      const after = shownTo === shown.text.length ? [] : commentsAt(wasAt.get(shownTo));
-      comment(
-        isFrom,
-        isTo,
-        before.filter((mark) => mark.isInSet(after)),
-      );
-      const replaced = [];
-      for (let at = shownFrom; at < shownTo; at += 1) {
-        const oldAt = wasAt.get(at);
-        if (oldAt !== undefined) replaced.push(commentsAt(oldAt));
-      }
-      const [first, ...others] = replaced;
-      if (first === undefined || same.length === 0) return;
-      const text = is.text.slice(isFrom, isTo);
-      for (const mark of first.filter((each) => others.every((other) => each.isInSet(other)))) {
-        // The space at an end belongs to the comment only where it goes on there.
-        const start = mark.isInSet(before) ? 0 : text.length - text.trimStart().length;
-        const end = mark.isInSet(after) ? text.length : text.trimEnd().length;
-        comment(isFrom + start, isFrom + end, [mark]);
-      }
-    };
+    let previous: Pair | null = null;
+    let gapFrom = 0;
     for (const [shownIndex, isIndex] of same) {
       const token = shownTokens[shownIndex]!;
       const { at: isAt } = isTokens[isIndex]!;
-      carryGap(token.at, isAt);
+      if (previous?.[0] === shownIndex - 1 && previous[1] === isIndex - 1) {
+        // Two words that stayed side by side: a comment on both is on the space between them.
+        const after = was.marks[wasAt.get(token.at)!]!;
+        const both = marks[gapFrom - 1]!.filter((mark) => isComment(mark) && mark.isInSet(after));
+        for (let at = gapFrom; at < isAt; at += 1) marks[at] = addMarks(marks[at]!, both);
+      }
       for (let step = 0; step < token.text.length; step += 1) {
         const before = was.marks[wasAt.get(token.at + step)!]!;
         const own = is.marks[isAt + step]!;
@@ -410,25 +383,15 @@ export const placeBlocks = (
           ? before
           : addMarks(own, before.filter(isComment));
       }
-      shownFrom = token.at + token.text.length;
-      isFrom = isAt + token.text.length;
+      previous = [shownIndex, isIndex];
+      gapFrom = isAt + token.text.length;
     }
-    carryGap(shown.text.length, is.text.length);
-    // Left on a comma or a dash alone, a comment would be about nothing.
-    const onWords = new Set(
-      marks.flatMap((own, at) =>
-        /[\p{L}\p{N}\p{Cs}]/u.test(is.text[at]!)
-          ? own.filter(isComment).map(({ attrs: { commentId } }): unknown => commentId)
-          : [],
-      ),
-    );
-    const isAboutWords = (mark: Mark) => !isComment(mark) || onWords.has(mark.attrs["commentId"]);
 
     const content: Array<ProseMirrorNode> = [];
     let from = 0;
     const endRun = (to: number) => {
       if (to > from) {
-        const own = next.type.allowedMarks(marks[from]!.filter(isAboutWords));
+        const own = next.type.allowedMarks(marks[from]!);
         content.push(agentDocSchema().text(is.text.slice(from, to), own));
       }
       from = to;
