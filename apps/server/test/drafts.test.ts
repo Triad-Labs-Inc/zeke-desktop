@@ -42,6 +42,9 @@ import {
  * of arrival are in `packages/db/test/messageDrafts.test.ts`.
  */
 
+/** The longest `length` characters are in JSON: six bytes each. */
+const long = (length: number) => "\\u4e2d".repeat(length);
+
 const save = (
   team: Team,
   session: TestSession,
@@ -297,8 +300,7 @@ describe("the draft routes", () => {
           assert.deepStrictEqual(takeTold(team), []);
           assert.lengthOf(yield* drafts(team, team.ada), 0);
 
-          // The longest there is of each, each character six bytes in JSON.
-          const long = (length: number) => "\\u4e2d".repeat(length);
+          // The longest there is of each.
           const person = `{"userId":"${long(500)}","name":"${long(500)}","slack":true}`;
           const picked = Array.from({ length: maxMentionedPeople }, () => person).join(",");
           const longest = yield* team.fetch(channelDraftPath(team.workspaceId, general, draftId), {
