@@ -22,6 +22,7 @@ import {
   type FilePreviewDisclosure,
   FilePreviewHeader,
   FilePreviewHeaderContext,
+  FilePreviewNotes,
 } from "./file-preview-header.tsx";
 import { PdfPreview } from "./pdf-preview.tsx";
 import { PptxViewer } from "./pptx-viewer.tsx";
@@ -386,8 +387,9 @@ export function FilePreviewShell({
           />
         ) : null}
 
-        {customViewer !== undefined &&
-        (customViewerHasHeader || source.loaded.status === "ready") ? null : (
+        {customViewer !== undefined && customViewerHasHeader ? (
+          <FilePreviewNotes notice={notice} disclosure={disclosure} />
+        ) : customViewer !== undefined && source.loaded.status === "ready" ? null : (
           <FilePreviewHeader
             zoom={zoom}
             onZoomChange={viewerSupportsZoom(viewer) ? setZoom : undefined}

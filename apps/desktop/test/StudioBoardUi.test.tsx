@@ -335,6 +335,25 @@ describe("New whiteboard", () => {
 });
 
 describe("a private whiteboard's header", () => {
+  it("has over it what a download from the board's row left out", async () => {
+    const { user } = await openBoard(
+      { body: boardOf(sticky("a", "Setup")) },
+      {
+        studio: {
+          saveStudioDocumentExport: async () => ({
+            ok: true,
+            data: { saved: true, fileName: "Board.png", warnings: ["2 pictures were left out."] },
+          }),
+        },
+      },
+    );
+    await user.click(screen.getByRole("button", { name: /^Actions for / }));
+    await user.click(await screen.findByRole("menuitem", { name: /^Picture/ }));
+    const preview = screen.getByRole("complementary", { name: /^Preview of/ });
+    expect(await within(preview).findByText("2 pictures were left out.")).toBeTruthy();
+    expect(within(preview).getAllByTestId("file-preview-disclosure")).toHaveLength(1);
+  });
+
   it("says it is only yours, and has nothing meant for others", async () => {
     await openBoard({ body: boardOf(sticky("a", "Setup")) });
     const editor = screen.getByTestId("studio-board-editor");

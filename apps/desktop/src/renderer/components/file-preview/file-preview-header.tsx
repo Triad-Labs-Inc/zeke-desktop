@@ -176,6 +176,28 @@ function Disclosure({ title, warnings, onDismiss }: FilePreviewDisclosure) {
   );
 }
 
+/** What to say of the open file: under its header, or above a viewer with a header of its own. */
+export function FilePreviewNotes({
+  notice,
+  disclosure,
+}: Pick<FilePreviewHeaderValue, "notice" | "disclosure">) {
+  return (
+    <>
+      {notice !== undefined ? (
+        <div
+          role="status"
+          className="shrink-0 border-b border-border bg-muted/40 px-3.5 py-2 text-xs text-muted-foreground"
+        >
+          {notice}
+        </div>
+      ) : null}
+      {disclosure !== undefined && disclosure.warnings.length > 0 ? (
+        <Disclosure {...disclosure} />
+      ) : null}
+    </>
+  );
+}
+
 /**
  * The one row above an open file: its title over where it is and who can see
  * it, the buttons people reach for, and everything else in the ⋯ menu. In a
@@ -300,17 +322,7 @@ export function FilePreviewHeader({
           </div>
         </div>
       </header>
-      {notice !== undefined ? (
-        <div
-          role="status"
-          className="shrink-0 border-b border-border bg-muted/40 px-3.5 py-2 text-xs text-muted-foreground"
-        >
-          {notice}
-        </div>
-      ) : null}
-      {disclosure !== undefined && disclosure.warnings.length > 0 ? (
-        <Disclosure {...disclosure} />
-      ) : null}
+      <FilePreviewNotes notice={notice} disclosure={disclosure} />
     </>
   );
 }
