@@ -131,12 +131,7 @@ export function ChannelRow({
           <Tooltip>
             <TooltipTrigger
               render={({ type: _type, ...triggerProps }) => (
-                <Badge
-                  {...triggerProps}
-                  variant="external-quiet"
-                  aria-hidden="true"
-                  data-ext-chip=""
-                >
+                <Badge {...triggerProps} variant="external-sm" aria-hidden="true" data-ext-chip="">
                   EXT
                 </Badge>
               )}

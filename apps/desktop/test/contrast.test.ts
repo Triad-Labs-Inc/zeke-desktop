@@ -289,7 +289,23 @@ describe.each([
     expect(ratio("mention", "background", "mention-chip-selected")).toBeGreaterThanOrEqual(4.5);
   });
 
+  it("tells the person's own mention from anyone else's by its chip alone", () => {
+    expect(ratio("mention", "background", "mention-chip-you")).toBeGreaterThanOrEqual(4.5);
+    expect(
+      contrast(channels(token("mention-chip")), channels(token("mention-chip-you"))),
+    ).toBeGreaterThan(1.1);
+  });
+
+  it("keeps the edge of a toast's button at 3:1, under the pointer too", () => {
+    const toast = channels(token("toast"));
+    // `hover:bg-white/10` (`private-copy-notice.tsx`).
+    for (const surface of [toast, over("#ffffff1a", toast)]) {
+      expect(contrast(channels(token("toast-border")), surface)).toBeGreaterThanOrEqual(3);
+    }
+  });
+
   it("shows a quiet button's hover clearly", () => {
+    // In dark the design's own next step up, 1.11:1; the button's edge says the rest.
     expect(ratio("quiet-button-hover", "quiet-button")).toBeGreaterThan(1.1);
     expect(ratio("muted-foreground", "quiet-button-hover")).toBeGreaterThanOrEqual(4.5);
   });
@@ -325,6 +341,7 @@ describe("the dark theme's surfaces", () => {
   ] as const)("raises what sits on --%s: --%s is lighter", (under, raised) => {
     const [below, above] = [hex(dark, under), hex(dark, raised)];
     expect(luminance(above)).toBeGreaterThan(luminance(below));
+    // The design sets the rail 1.04:1 under the sidebar, with a line between them.
     expect(contrast(above, below)).toBeGreaterThan(1.03);
   });
 
@@ -345,7 +362,7 @@ describe("the dark theme's surfaces", () => {
   it("keeps a menu's edge, muted fills, hover, text and controls apart from its surface", () => {
     const popover = hex(darkPopover, "popover");
     expect(contrast(hex(darkPopover, "border"), popover)).toBeGreaterThan(1.3);
-    for (const name of ["muted", "secondary", "card-fill", "accent"]) {
+    for (const name of ["muted", "secondary", "card-fill", "notice", "accent"]) {
       const fill = hex(darkPopover, name);
       expect(contrast(fill, popover)).toBeGreaterThan(1.05);
       expect(contrast(hex(darkPopover, "muted-foreground"), fill)).toBeGreaterThanOrEqual(4.5);

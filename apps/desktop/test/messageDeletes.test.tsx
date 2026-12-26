@@ -232,7 +232,7 @@ describe("Delete message… in More", () => {
     expect(within(menu).getByRole("separator")).toBeTruthy();
     const item = within(menu).getByRole("menuitem", { name: /Delete message/ });
     expect(item.getAttribute("aria-keyshortcuts")).toBe("Backspace Delete");
-    // The key's hint is for the eye, in the item's own clay; the item says the key.
+    // The key's hint is for the eye, in the item's own red; the item says the key.
     const hint = item.querySelector("[data-slot=dropdown-menu-shortcut]");
     expect(hint?.getAttribute("aria-hidden")).toBe("true");
     expect(hint?.className).toContain("text-destructive");

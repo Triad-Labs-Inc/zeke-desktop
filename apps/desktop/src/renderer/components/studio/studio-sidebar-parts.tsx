@@ -88,11 +88,19 @@ export function StudioSidebarScroll({ children }: { readonly children: ReactNode
  * The mark of a thread that waits on the person, or of a fold that hides
  * some: how many approvals to answer, else a dot for a question, for one that
  * was interrupted or failed, or for messages that wait. Only a thread that
- * cannot go on without the person's word has the clay one (`--waiting`). For
- * the eye only: say
+ * cannot go on without the person's word has the clay one (`--waiting`), and
+ * only beside words that say so: `isAlone` where the row has none. For the
+ * eye only: say
  * `studioNeedsYouWords` beside it.
  */
-export function StudioNeedsYouMark({ needs }: { readonly needs: StudioNeedsYou }) {
+export function StudioNeedsYouMark({
+  needs,
+  isAlone = false,
+}: {
+  readonly needs: StudioNeedsYou;
+  readonly isAlone?: boolean;
+}) {
+  const waiting = isAlone ? "bg-unread" : "bg-waiting";
   if (needs.approvals > 0) {
     return (
       <Badge variant="count" aria-hidden="true">
@@ -102,7 +110,7 @@ export function StudioNeedsYouMark({ needs }: { readonly needs: StudioNeedsYou }
   }
   const dot =
     needs.questions > 0
-      ? { title: "Needs an answer", className: "size-2 bg-waiting" }
+      ? { title: "Needs an answer", className: cn("size-2", waiting) }
       : needs.interrupted > 0
         ? { title: "Interrupted — click to continue or retry", className: "size-1.5 bg-unread" }
         : needs.failed > 0
@@ -115,7 +123,7 @@ export function StudioNeedsYouMark({ needs }: { readonly needs: StudioNeedsYou }
             : needs.paused > 0
               ? {
                   title: "Paused — open it to say whether to keep going",
-                  className: "size-1.5 bg-waiting",
+                  className: cn("size-1.5", waiting),
                 }
               : null;
   return dot === null ? null : (
@@ -255,7 +263,7 @@ export function StudioThreadGroup({
           </button>
         )}
         <span className="flex shrink-0 empty:hidden @max-[230px]:mr-1">
-          <StudioNeedsYouMark needs={needs} />
+          <StudioNeedsYouMark needs={needs} isAlone />
         </span>
         {/* In the narrowest sidebars the name needs this room more. */}
         <span className="shrink-0 px-1.5 text-xs text-muted-foreground tabular-nums @max-[230px]:hidden">

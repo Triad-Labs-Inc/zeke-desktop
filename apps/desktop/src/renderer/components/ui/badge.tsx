@@ -5,7 +5,7 @@ import { cn } from "../../lib/utils.ts";
 // UI SDK has no badge part: a badge has no behaviour, so this is a plain
 // span in shadcn's shape (its name, `data-slot`, `cva` variants).
 
-/** The pill every variant but `count` shares. */
+/** The pill every variant with words shares. */
 const pill = "rounded-full px-2 py-0.5 text-xs font-medium";
 
 const badgeVariants = cva("inline-flex shrink-0 items-center whitespace-nowrap", {
@@ -17,7 +17,7 @@ const badgeVariants = cva("inline-flex shrink-0 items-center whitespace-nowrap",
       muted: `${pill} bg-muted text-muted-foreground`,
       // Status pills, each a tint of its hue with deeper ink (styles.css,
       // `--pill-*`), with room for a `StatusDot` before the word: a link
-      // that works ("Connected"), and something that needs the person.
+      // that works ("Connected"), and one that does not ("Needs attention").
       connected: `${pill} gap-1.5 bg-pill-connected text-pill-connected-foreground`,
       danger: `${pill} gap-1.5 bg-pill-danger text-pill-danger-foreground`,
       // "EXT" beside a Slack channel shared with another company: a compact
@@ -26,7 +26,7 @@ const badgeVariants = cva("inline-flex shrink-0 items-center whitespace-nowrap",
       external:
         "h-4 rounded-[4px] bg-pill-external px-[5px] text-2xs leading-none font-semibold tracking-[0.04em] text-pill-external-foreground",
       // The same in Home's sidebar, smaller: there only what is new stands out.
-      "external-quiet":
+      "external-sm":
         "h-3.5 rounded-[3px] bg-pill-external px-1 text-3xs leading-none font-semibold tracking-[0.04em] text-pill-external-foreground",
       // A small tag beside a name, such as "Slack app" in Settings › Slack
       // › People: a round pill 20 pixels high.

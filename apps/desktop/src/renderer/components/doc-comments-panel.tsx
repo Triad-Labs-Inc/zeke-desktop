@@ -18,7 +18,7 @@ import { Button } from "./ui/button.tsx";
  * The comments beside an open doc, from boards U4, S5 and C4: 332 wide,
  * a 44-high header ("Comments" and the open count, Open and Resolved once
  * something is resolved, and ×), then the new comment being written (its
- * quote on a yellow bar) and the comments, oldest first. The selected
+ * quote on a grey bar) and the comments, oldest first. The selected
  * comment opens with its replies, a reply box and Resolve (or Reopen);
  * the others show their first message and how many replies they have.
  * A comment on an image (board b20IB) shows a quiet Image chip beside its
@@ -210,7 +210,7 @@ function Quote({ text, bar }: { text: string; bar: "draft" | "active" | "resting
         className={cn(
           "w-[3px] shrink-0 rounded-[2px]",
           bar === "draft" && "bg-control-border",
-          bar === "active" && "bg-primary",
+          bar === "active" && "bg-foreground",
           bar === "resting" && "bg-border",
         )}
       />

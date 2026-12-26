@@ -341,7 +341,7 @@ export function StudioProviderStatusDot({
   return (
     <>
       {status !== "ready" ? (
-        <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-away" />
+        <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-muted-foreground" />
       ) : null}
       <span className="sr-only">
         {status === "signed_out" && isStudioByokProvider(provider)

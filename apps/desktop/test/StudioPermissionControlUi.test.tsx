@@ -117,7 +117,7 @@ describe("StudioPermissionControl UI", () => {
     expect(screen.getByText(/outside the sandbox, with your user permissions/i)).toBeTruthy();
   });
 
-  it("renders concise descriptions, disables unsupported tiers per provider, skips confirmation once acknowledged, and shows amber cue for Full access", async () => {
+  it("renders concise descriptions, disables unsupported tiers per provider, skips confirmation once acknowledged, and shows a cue for Full access", async () => {
     const user = userEvent.setup();
     const onSelect = vi.fn<(mode: StudioPermissionMode) => void>();
     const onAcknowledge = vi.fn<() => void>();
@@ -153,7 +153,7 @@ describe("StudioPermissionControl UI", () => {
     expect(onSelect).toHaveBeenCalledWith("full_access");
     expect(onAcknowledge).not.toHaveBeenCalled();
 
-    // Active Full access renders calm amber styling and labeled trigger.
+    // Active Full access renders its cue and labeled trigger.
     rerender(
       <StudioPermissionControl
         mode="full_access"
@@ -167,7 +167,7 @@ describe("StudioPermissionControl UI", () => {
     );
     const fullTrigger = screen.getByRole("button", { name: "Permissions: Full access" });
     expect(fullTrigger.getAttribute("data-full-access")).toBe("true");
-    expect(fullTrigger.className).toContain("bg-away");
+    expect(fullTrigger.className).toContain("bg-muted");
   });
 
   it.each([false, true])(

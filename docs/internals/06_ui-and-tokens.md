@@ -30,10 +30,11 @@ Zeke Desktop aims for a calm, plain-language interface:
   titles of 20px and up, Geist Mono for code, paths and diffs. A count is Geist with `tabular-nums`.
 - **Colour says one thing each time:** steel blue (`--primary`, `--link`, `--ring`) marks what a press
   does and never decorates; what is selected, counted or mentioned is grey or ink; a warning is ink on
-  `bg-notice`, carried by its icon and words. Clay is `--waiting` alone: a small dot, always beside
-  words, for someone who waits for the person. Never words, an edge, a tint, or work under way, which
-  is grey (`--working`). `test/contrast.test.ts` names the files that may draw it. The logo keeps its
-  own ink, paper and clay as literals, so a theme never recolours it.
+  `bg-notice`, carried by its icon and words. Clay is `--waiting`: a small dot, always beside
+  words, for someone who waits for the person, and `--unread`'s ink where no words fit. Never words, an
+  edge, a tint, or work under way, which is grey (`--working`). Only the Slides and Sheets editors still
+  draw the older `--clay`. `test/contrast.test.ts` names the files that may draw it. The logo keeps its
+  own graphite, white and clay as literals, so a theme never recolours it.
 - **Contrast is tested, not judged by eye:** `test/contrast.test.ts` reads the stylesheets and holds
   text to 4.5:1 and the edge of an off control to 3:1, tinted rows included, in both themes. Never
   fade muted text with an opacity (`text-muted-foreground/60`). `--accent` (a hover) and `--muted` are

@@ -79,8 +79,8 @@
 :root {
   --font-display: "Manrope Variable", "Manrope", system-ui, sans-serif;
   /*
-   * Steel blue under the pointer and while pressed, and as the soft fill of
-   * what is the person's own: their reaction, a place that takes a drop.
+   * Steel blue under the pointer and while pressed, and its soft fill: the
+   * person's own reaction, an update to install, a row that takes a drop.
    */
   --primary-hover: #365270;
   --primary-pressed: #2d465f;
@@ -106,10 +106,9 @@
    */
   --notice: #f6f6f8;
   /*
-   * A step stronger than --border: the message box's border while its text
-   * has the focus, and Send's icon while there is nothing to send
-   * (message-composer.tsx). In dark it is level with --input, so it says
-   * nothing as the hover of a button or a field, whose edge is --input.
+   * A step stronger than --border, for what is there but quiet: the rule of
+   * the "NEW" line, and Send's icon while there is nothing to send. Level
+   * with --input, so it says nothing as the hover of a button or a field.
    */
   --border-strong: #c5c8d0;
   /*
@@ -156,7 +155,8 @@
   /*
    * Counts (components/ui/badge.tsx). Ink says something needs the person: a
    * mention, the Inbox, an approval. The quiet one counts a direct message's
-   * unread messages. `--unread` is the dot of what is new but not counted.
+   * unread messages. `--unread` is the dot of what is
+   * new but not counted, or of what waits where no words can say so.
    */
   --count: #1f2024;
   --count-foreground: #ffffff;
@@ -167,30 +167,29 @@
   --find-mark: #dde1ea;
   --find-match: #efeff3;
   --find-active: #e4e6ec;
-  /* Only the Slides and Sheets editors still draw these. */
+  /* The Slides and Sheets editors still draw these, and nothing else may. */
   --clay: #c2603f;
   --clay-foreground: #ffffff;
   /* The unlit bars of Studio's working scanner (studio-working-scanner.tsx). */
   --scanner-track: #dde0e7;
   /*
    * Mention chips, in a message's text and in the message box
-   * (mention-chip.tsx): ink on grey for everyone. The person's own is told
-   * apart by weight, and by the faint band behind its message
-   * (message-rows.tsx). A chip the box's selection holds is a step stronger,
+   * (mention-chip.tsx): ink on grey for everyone. The person's own is a step
+   * stronger, with a faint band behind its message (message-rows.tsx). A chip the box's selection holds is a step stronger,
    * with a ring.
    */
   --mention: #1f2024;
   --mention-chip: #eceef2;
+  --mention-chip-you: #dde1ea;
   --mention-chip-selected: #d5d9e2;
   --mention-chip-ring: #767a86;
   --mention-band: #f9f9fb;
   /*
    * Dragging in Spaces (arranging.tsx, boards 6 and 7): the line where a
-   * drop lands and the edge of a row that takes it, that row's fill, and
-   * the shadow of the label by the pointer.
+   * drop lands and the edge of a row that takes it (filled with
+   * --primary-soft), and the shadow of the label by the pointer.
    */
   --drop: #416181;
-  --drop-fill: #e8eef5;
   /* A row just made from a file, and the page files are dragged over. */
   --drop-tint: #f4f7fa;
   --shadow-drag: 0 6px 18px #1f202433;
@@ -202,7 +201,7 @@
   --toast: #3a3d47;
   --toast-foreground: #ffffff;
   --toast-muted-foreground: #d5d7de;
-  --toast-border: #6b6f7c;
+  --toast-border: #a0a4b0;
   /*
    * The dot of a link that works, such as "Connected" beside a workspace's
    * Slack (slack-settings.tsx): the design's green, a step deeper than
@@ -373,17 +372,17 @@
   --scanner-track: #353740;
   --mention: #ecedef;
   --mention-chip: #353740;
+  --mention-chip-you: #41444e;
   --mention-chip-selected: #4a4d5a;
   --mention-chip-ring: #80848f;
   --mention-band: #191a1e;
   --drop: #9dbddd;
-  --drop-fill: #25303c;
   --drop-tint: #1a1f26; /* derived */
   --shadow-drag: 0 6px 18px #00000066; /* derived */
   /* Black, as --shadow-md is in dark: a light shadow does not read there. */
   --shadow-dialog: 0 16px 48px #00000066;
   --toast: #3b3e4a;
-  --toast-border: #6b6f7c;
+  --toast-border: #a0a4b0;
   /* Lighter, so it stands out on the dark page. */
   --connected: #86e0aa;
   --pill-connected: #1e3329;
@@ -445,6 +444,7 @@
   --secondary: #2b2e36;
   --muted: #2b2e36;
   --muted-foreground: #a9acb6;
+  --notice: #2b2e36;
   --control-border: #8d919c;
   --card-fill: #2b2e36;
   --kind-doc-tile: #2b2e36;
@@ -461,10 +461,12 @@
  */
 :is([data-thread-open], [data-editing], [data-find-match="active"]) {
   --mention-chip: #dde1ea;
+  --mention-chip-you: #d1d5df;
 }
 
 .dark :is([data-thread-open], [data-editing], [data-find-match="active"]) {
   --mention-chip: #41444e;
+  --mention-chip-you: #4a4d5a;
 }
 
 @theme inline {
@@ -573,11 +575,11 @@
   --color-diff-del-foreground: var(--diff-del-foreground);
   --color-mention: var(--mention);
   --color-mention-chip: var(--mention-chip);
+  --color-mention-chip-you: var(--mention-chip-you);
   --color-mention-chip-selected: var(--mention-chip-selected);
   --color-mention-chip-ring: var(--mention-chip-ring);
   --color-mention-band: var(--mention-band);
   --color-drop: var(--drop);
-  --color-drop-fill: var(--drop-fill);
   --color-drop-tint: var(--drop-tint);
   --shadow-drag: var(--shadow-drag);
   --shadow-dialog: var(--shadow-dialog);

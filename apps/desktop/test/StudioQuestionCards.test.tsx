@@ -1030,7 +1030,7 @@ describe("a new question", () => {
     });
     const title = within(notice).getByText("Landing page");
     expect(title.parentElement?.textContent).toBe("Question from Landing page");
-    // The title is the agent's; the amber is the app's. It is cut off at its own end.
+    // The title is the agent's; the dot is the app's. It is cut off at its own end.
     expect(title.tagName).toBe("BDI");
     expect(title.className).toBe("min-w-0 truncate text-foreground");
     expect(voice()).toBe("Question from Landing page needs your answer");

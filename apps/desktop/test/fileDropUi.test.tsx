@@ -202,7 +202,7 @@ describe("Files over Spaces", () => {
     const { zeke } = await open();
     await over(row("Hiring"));
     expect(label()?.textContent).toBe("Add 2 files to HiringOnly you will see them");
-    expect(row("Hiring").className).toContain("bg-drop-fill!");
+    expect(row("Hiring").className).toContain("bg-primary-soft!");
     expect(cover()).toBeNull();
     await over(row("Side project"));
     expect(label()?.textContent).toBe("Add 2 files to Side projectOnly you will see them");

@@ -22,7 +22,7 @@ import {
 import { mentionItem, reactionItem, savedReminderItem, threadItem } from "./inboxFakes.ts";
 
 /*
- * The Inbox in the window: its clay count on the rail, the sidebar-width list
+ * The Inbox in the window: its count on the rail, the sidebar-width list
  * with Unreads, Mark all read, the filters and the paused line, its
  * cards, and an item picked into the pane beside it, a mention in its
  * channel's list and a reply in its thread, each with Mark read and the
