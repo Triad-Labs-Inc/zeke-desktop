@@ -18,6 +18,8 @@ import { StudioProviderIcon } from "./studio-provider-icons.tsx";
 import {
   type StudioProviderActionHandler,
   studioSignInLabel,
+  StudioSignInCode,
+  StudioUseCodeButton,
   useStudioProviderActionRunner,
   useStudioGuidedSetup,
 } from "./studio-provider-setup.tsx";
@@ -46,6 +48,7 @@ function StudioAiAccountRow({
 }) {
   const { busy, copiedAction, run } = useStudioProviderActionRunner(provider, onAction);
   const signOutProvider = useStudioStore((s) => s.actions.signOutProvider);
+  const [codeAsked, setCodeAsked] = useState(false);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const name = studioProviderConsumerLabels[provider];
   const harness = studioProviderLabels[provider];
@@ -149,7 +152,10 @@ function StudioAiAccountRow({
         type="button"
         size="sm"
         aria-label={status === "signed_out" ? studioSignInLabel(provider) : guided.startLabel}
-        onClick={guided.start}
+        onClick={() => {
+          setCodeAsked(false);
+          guided.start();
+        }}
         className={columnButtonClass}
       >
         {status === "signed_out"
@@ -275,6 +281,19 @@ function StudioAiAccountRow({
         <p role="status" className="basis-full pl-6.5 text-xs text-muted-foreground">
           {guided.progressLabel}
         </p>
+      ) : null}
+      {guided?.openCodePage != null ? (
+        <div className="basis-full pl-6.5 text-detail">
+          {codeAsked ? (
+            <StudioSignInCode provider={provider} onOpenPage={guided.openCodePage} />
+          ) : (
+            <StudioUseCodeButton
+              onOpenPage={guided.openCodePage}
+              onOpened={() => setCodeAsked(true)}
+              className="-ml-2.5 text-xs"
+            />
+          )}
+        </div>
       ) : null}
       {guided?.error != null ? (
         <p role="alert" className="basis-full pl-6.5 text-xs text-destructive">

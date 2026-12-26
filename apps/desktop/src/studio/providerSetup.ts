@@ -36,7 +36,11 @@ export const hasGuidedInstall = (provider: StudioProvider): provider is GuidedIn
   Object.hasOwn(vendorInstallCommands, provider);
 
 /** Providers Studio can also sign in to from the app (via the vendor's own protocol). */
-const guidedSignInProviders: ReadonlySet<StudioProvider> = new Set(["antigravity", "codex"]);
+const guidedSignInProviders: ReadonlySet<StudioProvider> = new Set([
+  "antigravity",
+  "claude-code",
+  "codex",
+]);
 
 export const hasGuidedSignIn = (provider: StudioProvider): boolean =>
   guidedSignInProviders.has(provider);
@@ -46,6 +50,7 @@ export const hasGuidedSignIn = (provider: StudioProvider): boolean =>
  * not listed opens the browser itself, so Studio has no link to open again.
  */
 const signInHosts: Partial<Record<StudioProvider, ReadonlyArray<string>>> = {
+  "claude-code": ["claude.ai", "claude.com"],
   codex: ["auth.openai.com"],
 };
 
@@ -65,8 +70,11 @@ export const validateSignInUrl = (provider: StudioProvider, rawUrl: string): str
     : null;
 };
 
+/** Providers whose sign-in can end in a code to paste, for a browser that can't come back. */
+export const hasSignInCode = (provider: StudioProvider): boolean => provider === "claude-code";
+
 /** Providers Studio can sign out of the CLI itself, after asking. */
-const guidedSignOutProviders: ReadonlySet<StudioProvider> = new Set(["codex"]);
+const guidedSignOutProviders: ReadonlySet<StudioProvider> = new Set(["claude-code", "codex"]);
 
 export const hasGuidedSignOut = (provider: StudioProvider): boolean =>
   guidedSignOutProviders.has(provider);

@@ -227,6 +227,13 @@ export const RunProviderSetupCommand = Schema.TaggedStruct("RunProviderSetup", {
   step: ProviderSetupStep,
 });
 
+/** The one-time code a person pasted for the provider's running `sign_in` step. Never logged. */
+export const SubmitSignInCodeCommand = Schema.TaggedStruct("SubmitSignInCode", {
+  probeId: StudioNonEmptyId,
+  provider: StudioProvider,
+  code: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4_096)),
+});
+
 export const CancelProviderSetupCommand = Schema.TaggedStruct("CancelProviderSetup", {
   provider: StudioProvider,
 });
@@ -267,6 +274,7 @@ export const MainToRunnerMessage = Schema.Union([
   ProbeCapabilitiesCommand,
   GenerateTitleCommand,
   RunProviderSetupCommand,
+  SubmitSignInCodeCommand,
   CancelProviderSetupCommand,
   RetireSessionsCommand,
   ShutdownCommand,
@@ -416,6 +424,16 @@ export const ProviderSetupFinishedEvent = Schema.TaggedStruct("ProviderSetupFini
 export const ProviderSignInReadyEvent = Schema.TaggedStruct("ProviderSignInReady", {
   probeId: StudioNonEmptyId,
   url: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(16_384)),
+  /** A page that ends in a code to paste, for a browser that can't come back to this Mac. */
+  codeUrl: Schema.optionalKey(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(16_384)),
+  ),
+});
+
+/** What became of a pasted code: why it can't be used, or `null` once the CLI has it. */
+export const SignInCodeAnsweredEvent = Schema.TaggedStruct("SignInCodeAnswered", {
+  probeId: StudioNonEmptyId,
+  refusal: Schema.NullOr(Schema.String.check(Schema.isMaxLength(500))),
 });
 
 /** What a setup step tells the window. */
@@ -476,6 +494,7 @@ export const RunnerToMainMessage = Schema.Union([
   TitleGeneratedEvent,
   ProviderSetupFinishedEvent,
   ProviderSignInReadyEvent,
+  SignInCodeAnsweredEvent,
   ShutdownCompleteEvent,
   RunnerErrorEvent,
 ]);

@@ -408,10 +408,14 @@
   ([claudePermissionMediator.ts](../../apps/desktop/src/runner/adapters/claudePermissionMediator.ts),
   [codexProtocol.ts](../../apps/desktop/src/runner/adapters/codexProtocol.ts),
   [shellCommandPolicy.ts](../../apps/desktop/src/runner/adapters/shellCommandPolicy.ts)).
-- **Signing in from Studio (`providerSetupStep.ts`, `codexSignIn.ts`):** the unmodified CLI runs its
+- **Signing in from Studio (`providerSetupStep.ts`, `codexSignIn.ts`, `claudeSignIn.ts`):** the unmodified CLI runs its
   own sign-in and Studio believes only a fresh check of it. When the CLI leaves opening its page to
   Studio, main opens it and only if `validateSignInUrl` knows the host. That address holds the
-  sign-in's one-time state, so it never reaches the window or a log. Signing out is for the whole
+  sign-in's one-time state, so it never reaches the window or a log. Claude Code's page
+  comes back to this Mac by itself only when it is the one Claude asks a browser to open, so a stand-in
+  `BROWSER` notes that one; the page Claude prints ends in a code, which Studio passes to Claude's
+  input and keeps nowhere. A CLI that did not answer also reads as signed out, so a sign-out goes by
+  the CLI's own answer, never by the status Studio shows. Signing out is for the whole
   Mac, so main first ends that provider's runs in every workspace.
 - **Antigravity setup and terms (`antigravitySetup.ts`):** Studio installs and signs in to `agy`
   itself, only after a click: Google's own installer, then ACP `authenticate`, so `agy` keeps the

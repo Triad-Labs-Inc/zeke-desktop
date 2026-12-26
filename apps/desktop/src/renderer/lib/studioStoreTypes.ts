@@ -353,6 +353,8 @@ export interface StudioStoreActions {
   readonly setUpProvider: (provider: StudioProvider) => Promise<void>;
   /** Stops setup at work, or clears why it failed. */
   readonly cancelProviderSetup: (provider: StudioProvider) => void;
+  /** Passes on the code pasted for a running sign-in: `null` once taken, else why not. */
+  readonly submitSignInCode: (provider: StudioProvider, code: string) => Promise<string | null>;
   /** Signs the CLI itself out: `null` once done, else the reason it did not. */
   readonly signOutProvider: (provider: StudioProvider) => Promise<string | null>;
   readonly sendPrompt: (prompt: string, targetOverride?: RunTarget) => Promise<boolean>;

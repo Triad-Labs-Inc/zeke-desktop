@@ -121,7 +121,7 @@ import type { StudioSlidesPdfPrinter } from "./studioSlidesPdfExport.ts";
 import type { StudioBoardPreviewRenderer } from "./studioBoardPreview.ts";
 import type { StudioSlidesPreviewRenderer } from "./studioSlidesPreview.ts";
 import { recoverInterruptedScopeStorage } from "./studioScopeRecovery.ts";
-import { type OpenSignInPages, runScopedStudioProviderAction } from "./studioProviderActions.ts";
+import { type RunningSignIns, runScopedStudioProviderAction } from "./studioProviderActions.ts";
 import {
   buildEmptyStudioSnapshot,
   buildPatchesInside,
@@ -341,7 +341,7 @@ const makeStudio = Effect.gen(function* () {
   const accounts = yield* Accounts;
   const workspaces = yield* Workspaces;
   const browser = yield* SystemBrowser;
-  const signInPages: OpenSignInPages = new Map();
+  const signIns: RunningSignIns = new Map();
   const signingOut = new Set<StudioProvider>();
   const clipboard = yield* Clipboard;
   const store = yield* StudioStore;
@@ -1866,7 +1866,7 @@ const makeStudio = Effect.gen(function* () {
         supervisor,
         browser,
         clipboard,
-        signInPages,
+        signIns,
         signingOut,
       }),
 

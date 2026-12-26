@@ -1,4 +1,5 @@
 import type { ProviderSetupResult } from "@zeke/shared";
+import type { SignInBrowser } from "../HarnessAdapter.ts";
 import { isRecord, studioClientVersion } from "./adapterUtils.ts";
 import { parseCodexAccount } from "./codexAccount.ts";
 import {
@@ -10,10 +11,8 @@ import { runJsonRpcProbe, sanitizeModelText } from "./modelDiscovery.ts";
 import {
   type ProviderSignInDeps,
   resolveSignInEnv,
-  setupCancelled,
-  setupDone,
-  setupFailed,
-  signInTimeoutMillis,
+  runSignIn,
+  runSignOut,
 } from "./providerSetupStep.ts";
 
 /**
@@ -23,6 +22,8 @@ import {
  */
 
 const requestTimeoutMillis = 30_000;
+
+const names = { cli: "Codex", product: "ChatGPT", loginCommand: "codex login" };
 
 /** Codex's own reason for a refusal; a transport that broke has none worth showing. */
 const refusalReason = (error: unknown): string | null =>
@@ -58,108 +59,76 @@ const parseLoginEnd = ({ method, params }: JsonRpcNotification): LoginEnd | null
     : null;
 
 /** Asks Codex for a ChatGPT sign-in page, hands it over, and waits for the browser step. */
-export const signInToCodex = async (
+export const signInToCodex = (
   deps: ProviderSignInDeps,
   signal: AbortSignal,
-  onSignInUrl: (url: string) => void,
-): Promise<ProviderSetupResult> => {
-  const before = await deps.probe(signal);
-  if (signal.aborted) {
-    return setupCancelled;
-  }
-  if (before.status === "ready") {
-    return setupDone;
-  }
-  if (before.status !== "signed_out" || before.binaryPath === null) {
-    return setupFailed("Install the Codex CLI before signing in.");
-  }
+  browser: SignInBrowser,
+): Promise<ProviderSetupResult> =>
+  runSignIn(deps, signal, names, async ({ binaryPath, remainingMillis: timeLeft }) => {
+    let reason: string | null = null;
+    // Codex can report the end before Studio has read which sign-in it started.
+    const ends: Array<LoginEnd> = [];
+    let closed = false;
+    let wake: (() => void) | undefined;
 
-  const env = await resolveSignInEnv(deps, "codex", "CODEX_HOME");
-  const timeoutMillis = deps.signInTimeoutMillis ?? signInTimeoutMillis;
-  const deadline = Date.now() + timeoutMillis;
-  let reason: string | null = null;
-  // Codex can report the end before Studio has read which sign-in it started.
-  const ends: Array<LoginEnd> = [];
-  let closed = false;
-  let wake: (() => void) | undefined;
-
-  const signedIn = await runJsonRpcProbe<true>({
-    binaryPath: before.binaryPath,
-    args: ["app-server", "--stdio"],
-    env,
-    timeoutMillis,
-    tracker: deps.tracker,
-    signal,
-    onNotification: (notification) => {
-      const end = parseLoginEnd(notification);
-      if (end !== null) {
-        ends.push(end);
-        wake?.();
-      }
-    },
-    onClose: () => {
-      closed = true;
-      wake?.();
-    },
-    run: async (transport, remainingMillis) => {
-      try {
-        await initialize(transport, remainingMillis);
-        const started = await transport.request(
-          "account/login/start",
-          { type: "chatgpt" },
-          Math.min(remainingMillis(), requestTimeoutMillis),
-        );
-        if (
-          !isRecord(started) ||
-          typeof started.authUrl !== "string" ||
-          typeof started.loginId !== "string"
-        ) {
-          reason =
-            "This Codex CLI can't sign in from Studio. Run `codex login` in Terminal instead.";
-          return null;
+    const env = await resolveSignInEnv(deps, "codex", "CODEX_HOME");
+    const signedIn = await runJsonRpcProbe<true>({
+      binaryPath,
+      args: ["app-server", "--stdio"],
+      env,
+      timeoutMillis: timeLeft(),
+      tracker: deps.tracker,
+      signal,
+      onNotification: (notification) => {
+        const end = parseLoginEnd(notification);
+        if (end !== null) {
+          ends.push(end);
+          wake?.();
         }
-        const { authUrl, loginId } = started;
-        onSignInUrl(authUrl);
-        for (;;) {
-          const end = ends.find((entry) => entry.loginId === loginId);
-          if (end !== undefined) {
-            reason = end.reason;
-            return end.success ? true : null;
-          }
-          if (closed) {
+      },
+      onClose: () => {
+        closed = true;
+        wake?.();
+      },
+      run: async (transport, remainingMillis) => {
+        try {
+          await initialize(transport, remainingMillis);
+          const started = await transport.request(
+            "account/login/start",
+            { type: "chatgpt" },
+            Math.min(remainingMillis(), requestTimeoutMillis),
+          );
+          if (
+            !isRecord(started) ||
+            typeof started.authUrl !== "string" ||
+            typeof started.loginId !== "string"
+          ) {
+            reason = `This Codex CLI can't sign in from Studio. Run \`${names.loginCommand}\` in Terminal instead.`;
             return null;
           }
-          await new Promise<void>((resolve) => {
-            wake = resolve;
-          });
+          const { authUrl, loginId } = started;
+          browser.openPage({ url: authUrl });
+          for (;;) {
+            const end = ends.find((entry) => entry.loginId === loginId);
+            if (end !== undefined) {
+              reason = end.reason;
+              return end.success ? true : null;
+            }
+            if (closed) {
+              return null;
+            }
+            await new Promise<void>((resolve) => {
+              wake = resolve;
+            });
+          }
+        } catch (error) {
+          reason = refusalReason(error);
+          return null;
         }
-      } catch (error) {
-        reason = refusalReason(error);
-        return null;
-      }
-    },
+      },
+    });
+    return { signedIn: signedIn === true, reason };
   });
-  if (signal.aborted) {
-    return setupCancelled;
-  }
-  if (signedIn === null) {
-    if (reason !== null) {
-      return setupFailed(reason);
-    }
-    return setupFailed(
-      Date.now() >= deadline
-        ? "ChatGPT sign-in timed out. Try again."
-        : "ChatGPT sign-in did not finish. Try again.",
-    );
-  }
-  const after = await deps.probe(signal);
-  if (signal.aborted) {
-    return setupCancelled;
-  }
-  return after.status === "ready"
-    ? setupDone
-    : setupFailed("ChatGPT sign-in finished, but Codex still reports signed out. Try again.");
-};
 
 /** One request to a fresh `codex app-server`; `null` when it broke, with its reason if it gave one. */
 const askCodex = async <T>(
@@ -189,45 +158,29 @@ const askCodex = async <T>(
   return { answer, reason };
 };
 
-/**
- * Signs Codex out on this Mac. The status Studio shows also says "signed out"
- * when Codex did not answer, so this never goes by it: it always asks Codex to
- * sign out, and is done only once a fresh Codex itself says nobody is signed in.
- */
-export const signOutOfCodex = async (
+export const signOutOfCodex = (
   deps: ProviderSignInDeps,
   signal: AbortSignal,
-): Promise<ProviderSetupResult> => {
-  const { binaryPath } = await deps.probe(signal);
-  if (signal.aborted) {
-    return setupCancelled;
-  }
-  if (binaryPath === null) {
-    return setupFailed("Studio can't find the Codex CLI.");
-  }
-  const signedOut = await askCodex(deps, signal, binaryPath, async (transport, timeoutMillis) => {
-    await transport.request("account/logout", undefined, timeoutMillis);
-    return true;
+): Promise<ProviderSetupResult> =>
+  runSignOut(deps, signal, names, {
+    signOut: async (binaryPath) => {
+      const { answer, reason } = await askCodex(
+        deps,
+        signal,
+        binaryPath,
+        async (transport, timeoutMillis) => {
+          await transport.request("account/logout", undefined, timeoutMillis);
+          return true;
+        },
+      );
+      return { signedOut: answer === true, reason };
+    },
+    isSignedIn: async (binaryPath) => {
+      const { answer } = await askCodex(deps, signal, binaryPath, (transport, timeoutMillis) =>
+        transport.request("account/read", { refreshToken: false }, timeoutMillis),
+      );
+      return isRecord(answer) && answer.account !== undefined
+        ? parseCodexAccount(answer).signedIn
+        : null;
+    },
   });
-  if (signal.aborted) {
-    return setupCancelled;
-  }
-  if (signedOut.answer === null) {
-    return setupFailed(signedOut.reason ?? "Codex did not sign out. Try again.");
-  }
-  const left = await askCodex(deps, signal, binaryPath, async (transport, timeoutMillis) => {
-    const account = await transport.request("account/read", { refreshToken: false }, timeoutMillis);
-    return isRecord(account) && account.account !== undefined ? parseCodexAccount(account) : null;
-  });
-  if (signal.aborted) {
-    return setupCancelled;
-  }
-  if (left.answer === null) {
-    return setupFailed("Studio couldn't check that Codex signed out. Try again.");
-  }
-  return left.answer.signedIn
-    ? setupFailed(
-        "Codex signed out, but it still has access through its own config or an API key set on this Mac.",
-      )
-    : setupDone;
-};

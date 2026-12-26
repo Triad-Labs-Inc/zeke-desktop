@@ -121,6 +121,12 @@ export interface RunnerSupervisorOptions {
   readonly ackRetryMaxMillis?: number;
 }
 
+/** A vendor's sign-in page, and one that ends in a code to paste if there is one. */
+export interface SignInPage {
+  readonly url: string;
+  readonly codeUrl: string | null;
+}
+
 export interface RunnerSupervisorService {
   readonly start: Effect.Effect<void>;
   readonly waitUntilReady: (timeoutMillis?: number) => Effect.Effect<boolean>;
@@ -166,8 +172,13 @@ export interface RunnerSupervisorService {
   readonly runProviderSetup: (
     provider: StudioProvider,
     step: ProviderSetupStep,
-    onSignInUrl?: (url: string) => void,
+    onSignInPage?: (page: SignInPage) => void,
   ) => Effect.Effect<ProviderSetupResult>;
+  /** Passes a pasted code to the provider's running sign-in: why it can't be used, or `null`. */
+  readonly submitSignInCode: (
+    provider: StudioProvider,
+    code: string,
+  ) => Effect.Effect<string | null>;
   readonly cancelProviderSetup: (provider: StudioProvider) => Effect.Effect<void>;
   readonly retireSessions: (input: {
     readonly provider: StudioProvider;

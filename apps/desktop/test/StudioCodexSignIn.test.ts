@@ -82,7 +82,10 @@ const run = async (
   const urls: Array<string> = [];
   const result =
     step === "sign_in"
-      ? await signInToCodex(deps, signal, (url) => urls.push(url))
+      ? await signInToCodex(deps, signal, {
+          openPage: ({ url }) => urls.push(url),
+          onCode: () => {},
+        })
       : await signOutOfCodex(deps, signal);
   const methods = () => {
     try {

@@ -36,6 +36,7 @@ import {
   isRecord,
   resolveEffectivePrompt,
 } from "./adapterUtils.ts";
+import { signInToClaude, signOutOfClaude } from "./claudeSignIn.ts";
 import {
   hasStudioTools,
   makeStudioDocumentSdkMcpServer,
@@ -62,7 +63,7 @@ import {
   makeCredentialLock,
 } from "./credentialLock.ts";
 import { type ActiveProbeHandle, createProbeTracker } from "./modelDiscovery.ts";
-import { installVendorCli, unsupportedSetupStep } from "./vendorCliInstall.ts";
+import { installVendorCli } from "./vendorCliInstall.ts";
 
 /**
  * Claude Code adapter backed by `@anthropic-ai/claude-agent-sdk`.
@@ -363,26 +364,32 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
 
     probeCapability: (): Promise<RunnerProviderCapability> => prober.probeFresh(),
 
-    runSetupStep: (step, abortSignal) =>
-      step === "install"
-        ? installVendorCli(
+    runSetupStep: (step, abortSignal, browser) => {
+      const deps = {
+        configDir: configuredDir,
+        probe: (signal: AbortSignal) => prober.probeForRun({ bypassCache: true, signal }),
+        tracker: probeTracker,
+        ...(options.discoveryDeps !== undefined ? { discoveryDeps: options.discoveryDeps } : {}),
+      };
+      switch (step) {
+        case "install":
+          return installVendorCli(
             {
+              ...deps,
               provider: "claude-code",
               cliLabel: "Claude Code",
               installerLabel: "Anthropic's installer",
               configDirEnvKey: "CLAUDE_CONFIG_DIR",
-              configDir: configuredDir,
-              probe: (signal) => prober.probeForRun({ bypassCache: true, signal }),
-              tracker: probeTracker,
-              ...(options.discoveryDeps !== undefined
-                ? { discoveryDeps: options.discoveryDeps }
-                : {}),
             },
             abortSignal,
-          )
-        : Promise.resolve(
-            unsupportedSetupStep(step === "sign_in" ? "claude auth login" : "claude auth logout"),
-          ),
+          );
+        case "sign_in":
+          return signInToClaude(deps, abortSignal, browser);
+        case "sign_out":
+          return signOutOfClaude(deps, abortSignal);
+      }
+      return step satisfies never;
+    },
 
     retireSessions: async ({ configDir, credentialGeneration }) => {
       await credentialLock.withWriteLock(
