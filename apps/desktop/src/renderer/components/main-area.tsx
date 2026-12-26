@@ -121,14 +121,18 @@ export function MainArea({
   const signedIn = hasUsableAccount(accounts.view);
   const showsWorkspace = signedIn && selected !== undefined;
   // In the Threads view and the Inbox only the picked thread is on
-  // screen, once open — or a thread opened from a main-list Inbox item.
+  // screen, once open — or a thread opened from an item of the channel's
+  // list in the Inbox or Saved.
   const shownChannel = messages.view?.channel;
   const openThread = shownChannel?.thread;
-  const inboxSideThread =
-    pages.page === "inbox" &&
-    pages.inboxPick !== null &&
-    pages.inboxPick.choice.target.parentMessageId === null &&
-    shownChannel?.channelId === pages.inboxPick.choice.target.channelId;
+  const pickedTarget =
+    pages.page === "inbox"
+      ? pages.inboxPick?.choice.target
+      : pages.page === "saved"
+        ? pages.savedPick?.target
+        : undefined;
+  const isSideThread =
+    pickedTarget?.parentMessageId === null && shownChannel?.channelId === pickedTarget.channelId;
   const threadShown =
     showsWorkspace &&
     !coveredBySettings &&
@@ -138,7 +142,7 @@ export function MainArea({
     shownChannel.workspaceId === selected.workspace.id &&
     openThread !== null &&
     openThread !== undefined &&
-    (inboxSideThread ||
+    (isSideThread ||
       isThreadPicked(
         { channelId: shownChannel.channelId, parentMessageId: openThread.parentMessageId },
         pages.pickedThread,

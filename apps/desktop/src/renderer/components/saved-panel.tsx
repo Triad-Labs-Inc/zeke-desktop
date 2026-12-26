@@ -1,3 +1,4 @@
+import type { RevealMessageView } from "@zeke/shared";
 import {
   AlarmClockIcon,
   ArchiveIcon,
@@ -6,9 +7,9 @@ import {
   RotateCcwIcon,
   XIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import type { SavedItemUpdate } from "../../savedItemsIpc.ts";
-import { isConversation } from "../lib/conversations.ts";
+import { isConversation, placeName } from "../lib/conversations.ts";
 import { formatDay } from "../lib/days.ts";
 import { reminderLabel, snoozedReminder } from "../lib/reminders.ts";
 import { useNow } from "../lib/useNow.ts";
@@ -115,26 +116,45 @@ function ReminderStrip({ item, update }: { item: SavedItemEntry; update: Update 
   );
 }
 
-/** The words in place of a message that is not on screen, in a panel as wide as its thread. */
-function EmptyPanel({ words, onClose }: { words: string; onClose: () => void }) {
+/** A panel as wide as a thread's, for what is not one: `title`, with Close. */
+function SidePanel({
+  title,
+  onClose,
+  children,
+}: {
+  title: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
   return (
     <aside
       aria-label="Saved message"
       className="flex w-[400px] min-w-0 shrink flex-col border-l border-pane-border"
     >
-      <div className="flex h-12 shrink-0 items-center justify-between border-b border-pane-border pr-2 pl-4">
-        <p className="text-sm font-semibold">Thread</p>
-        <Button variant="ghost" size="icon-sm" aria-label="Close thread" onClick={onClose}>
+      <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-pane-border pr-2 pl-4">
+        <h2 title={title} className="truncate text-sm font-semibold">
+          {title}
+        </h2>
+        <Button variant="ghost" size="icon-sm" aria-label="Close" onClick={onClose}>
           <XIcon aria-hidden="true" />
         </Button>
       </div>
+      {children}
+    </aside>
+  );
+}
+
+/** The words in place of a message that is not on screen. */
+function EmptyPanel({ words, onClose }: { words: string; onClose: () => void }) {
+  return (
+    <SidePanel title="Saved message" onClose={onClose}>
       <p
         role="status"
         className="flex flex-1 items-center justify-center px-8 text-center text-sm text-muted-foreground"
       >
         {words}
       </p>
-    </aside>
+    </SidePanel>
   );
 }
 
@@ -143,7 +163,9 @@ function EmptyPanel({ words, onClose }: { words: string; onClose: () => void }) 
  * in the channel page's own side panel, so replying and Close work as
  * anywhere, with a band under its header: when it was saved, "Open in
  * channel", Complete, Remind and Archive, and, while it has a reminder, a
- * strip saying when, with Snooze 1h and Clear.
+ * strip saying when, with Snooze 1h and Clear. A doc's card, which can have
+ * no thread, shows in its channel's list under the same band, as the Inbox
+ * shows a message of the main list.
  */
 export function SavedPanel({
   pick,
@@ -152,6 +174,7 @@ export function SavedPanel({
   lastUpdate,
   isPickedSaved,
   parts,
+  listColumn,
   onUpdate,
   onOpenIn,
   onClose,
@@ -164,9 +187,10 @@ export function SavedPanel({
   item: SavedItemEntry | undefined;
   /** The last change of it that the server took. */
   lastUpdate: SavedItemUpdate | undefined;
-  /** Whether the message in the open thread is saved now, once it shows. */
+  /** Whether the message is saved now, once it shows. */
   isPickedSaved: boolean | undefined;
   parts: PickedPaneParts;
+  listColumn: (reveal: RevealMessageView | undefined) => ReactNode;
   onUpdate: Update;
   onOpenIn: SavedViewPane["onOpenIn"];
   onClose: () => void;
@@ -207,49 +231,61 @@ export function SavedPanel({
       />
     );
   }
+  const conversation = isConversation(channel);
+  // The message of the channel's list that "Open in channel" goes to.
+  const openedId = target.parentMessageId ?? target.messageId;
+  const reveal =
+    target.messageId === null ? undefined : { messageId: target.messageId, id: pick.pick };
+  const band = (
+    <>
+      <div className="flex shrink-0 flex-col gap-2 border-b border-border px-4 py-2.5">
+        <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+          <p role={isRemoved ? "status" : undefined} className="truncate">
+            {isRemoved
+              ? "Removed from Saved"
+              : item === undefined
+                ? null
+                : `Saved ${formatDay(item.savedAt)}`}
+          </p>
+          <Button
+            variant="link"
+            size="inline"
+            className="shrink-0 text-muted-foreground"
+            onClick={() =>
+              openedId !== null &&
+              onOpenIn({
+                channelId: channel.id,
+                messageId: openedId,
+                isConversation: conversation,
+              })
+            }
+          >
+            {conversation ? "Open in DM" : "Open in channel"}
+            <ArrowUpRightIcon aria-hidden="true" />
+          </Button>
+        </div>
+        {item === undefined ? null : (
+          <div className="flex flex-wrap gap-1.5">
+            <SavedActions item={item} update={onUpdate} />
+          </div>
+        )}
+      </div>
+      {item === undefined ? null : <ReminderStrip item={item} update={onUpdate} />}
+    </>
+  );
+  if (target.parentMessageId === null) {
+    // A thread opened from the list takes its place until it is closed.
+    return parts.openThreadParentId === null ? (
+      <SidePanel title={placeName(channel, parts.viewerId)} onClose={close}>
+        {band}
+        <div className="flex min-h-0 flex-1">{listColumn(reveal)}</div>
+      </SidePanel>
+    ) : (
+      parts.threadPanel(channel, undefined)
+    );
+  }
   if (parts.openThreadParentId !== target.parentMessageId) {
     return <EmptyPanel words="Opening the saved message…" onClose={close} />;
   }
-  const conversation = isConversation(channel);
-  return parts.threadPanel(channel, undefined, {
-    band: (
-      <>
-        <div className="flex shrink-0 flex-col gap-2 border-b border-border px-4 py-2.5">
-          <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-            <p role={isRemoved ? "status" : undefined} className="truncate">
-              {isRemoved
-                ? "Removed from Saved"
-                : item === undefined
-                  ? null
-                  : `Saved ${formatDay(item.savedAt)}`}
-            </p>
-            <Button
-              variant="link"
-              size="inline"
-              className="shrink-0 text-muted-foreground"
-              onClick={() =>
-                onOpenIn({
-                  channelId: channel.id,
-                  messageId: target.parentMessageId,
-                  isConversation: conversation,
-                })
-              }
-            >
-              {conversation ? "Open in DM" : "Open in channel"}
-              <ArrowUpRightIcon aria-hidden="true" />
-            </Button>
-          </div>
-          {item === undefined ? null : (
-            <div className="flex flex-wrap gap-1.5">
-              <SavedActions item={item} update={onUpdate} />
-            </div>
-          )}
-        </div>
-        {item === undefined ? null : <ReminderStrip item={item} update={onUpdate} />}
-      </>
-    ),
-    reveal: target.messageId === null ? undefined : { messageId: target.messageId, id: pick.pick },
-    onClose,
-    focusWhenClosed,
-  });
+  return parts.threadPanel(channel, undefined, { band, reveal, onClose, focusWhenClosed });
 }

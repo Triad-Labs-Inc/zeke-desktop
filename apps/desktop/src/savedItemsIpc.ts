@@ -56,11 +56,13 @@ export interface SavedItemUpdate {
 /**
  * Where a saved item opens: its channel, its thread's parent (the message
  * itself for one of the main list, whose thread then shows beside), and
- * the reply to bring into view (`null` for the parent itself).
+ * the reply to bring into view (`null` for the parent itself). A doc's card
+ * can have no thread: its parent is `null`, and `messageId` is the card, in
+ * the channel's list.
  */
 export interface SavedItemTarget {
   readonly channelId: string;
-  readonly parentMessageId: string;
+  readonly parentMessageId: string | null;
   readonly messageId: string | null;
 }
 

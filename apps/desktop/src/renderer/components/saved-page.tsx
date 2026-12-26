@@ -1,10 +1,11 @@
+import type { RevealMessageView } from "@zeke/shared";
 import {
   type SavedItemStatus,
   savedItemStatusLabels,
   savedItemStatuses,
 } from "@zeke/shared/savedItemRules";
 import { AlarmClockIcon, BellIcon, CheckIcon, RotateCcwIcon } from "lucide-react";
-import { useRef } from "react";
+import { type ReactNode, useRef } from "react";
 import type { SavedItemUpdate } from "../../savedItemsIpc.ts";
 import { filesWords } from "../lib/followedThreads.ts";
 import { plainExcerpt } from "../lib/mentions.ts";
@@ -68,13 +69,16 @@ export function SavedPage({
   parts,
   pane,
   isPickedSaved,
+  listColumn,
 }: {
   entry: AccountWorkspace;
   pages: WorkspacePageController;
   parts: PickedPaneParts;
   pane: SavedViewPane;
-  /** Whether the picked message in the open thread is saved now, once it shows. */
+  /** Whether the picked message is saved now, once it shows. */
   isPickedSaved: boolean | undefined;
+  /** The channel page's list and text box, bringing `reveal` into view. */
+  listColumn: (reveal: RevealMessageView | undefined) => ReactNode;
 }) {
   const { savedItems } = pane;
   const heading = useRef<HTMLHeadingElement>(null);
@@ -131,6 +135,7 @@ export function SavedPage({
             lastUpdate={savedItems.lastUpdateFor(accountId, workspaceId, pickedId)}
             isPickedSaved={isPickedSaved}
             parts={parts}
+            listColumn={listColumn}
             onUpdate={(change) => update(pick.savedItemId, change)}
             onOpenIn={pane.onOpenIn}
             onClose={pages.closeSavedItem}

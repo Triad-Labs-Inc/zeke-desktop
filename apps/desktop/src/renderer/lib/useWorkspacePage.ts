@@ -242,9 +242,10 @@ const withoutPicks = (state: PagesState): PagesState =>
     ? state
     : { ...state, threadsView: null, inboxPick: null, savedPick: null, search: null };
 
-/** The thread an Inbox pick opens, for a reply or a thread. */
-const threadOfPick = (pick: InboxPick | null): ThreadChoice | null => {
-  const target = pick?.choice.target;
+/** The thread a pick of the Inbox or of Saved opens, if any. */
+const threadOfTarget = (
+  target: InboxChoice["target"] | SavedItemTarget | undefined,
+): ThreadChoice | null => {
   return target === undefined || target.parentMessageId === null
     ? null
     : { channelId: target.channelId, parentMessageId: target.parentMessageId };
@@ -712,12 +713,7 @@ export function useWorkspacePage(
   const pickedThread =
     page === "threads"
       ? (threadsView?.thread ?? null)
-      : savedPick !== null
-        ? {
-            channelId: savedPick.target.channelId,
-            parentMessageId: savedPick.target.parentMessageId,
-          }
-        : threadOfPick(inboxPick);
+      : threadOfTarget(savedPick?.target ?? inboxPick?.choice.target);
   return {
     place,
     location,

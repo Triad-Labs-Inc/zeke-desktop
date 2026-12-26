@@ -62,7 +62,7 @@ const decodeOpen = Schema.decodeUnknownOption(
     ...Workspace.fields,
     target: Schema.Struct({
       channelId: ChannelId,
-      parentMessageId: MessageId,
+      parentMessageId: Schema.NullOr(MessageId),
       messageId: Schema.NullOr(MessageId),
     }),
   }),

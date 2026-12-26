@@ -1,6 +1,6 @@
 import type { SavedItemsViewEncoded } from "@zeke/shared";
 import { useCallback, useState } from "react";
-import type { SavedItemAnswer, SavedItemUpdate } from "../../savedItemsIpc.ts";
+import type { SavedItemAnswer, SavedItemTarget, SavedItemUpdate } from "../../savedItemsIpc.ts";
 import { type MainProcessView, useMainProcessView } from "./useMainProcessView.ts";
 import type { AccountWorkspace } from "./workspaces.ts";
 
@@ -160,12 +160,18 @@ export function savedItemsOf(
     : undefined;
 }
 
-/** Where a saved item opens: its thread (its own for a message of the main list). */
-export const savedItemTargetOf = (item: SavedItemEntry) => ({
-  channelId: item.channelId,
-  parentMessageId: item.parentMessageId ?? item.messageId,
-  messageId: item.parentMessageId === null ? null : item.messageId,
-});
+/**
+ * Where a saved item opens: its thread, its own for a message of the main
+ * list, but a doc's card, which can have none, in the channel's list.
+ */
+export const savedItemTargetOf = (item: SavedItemEntry): SavedItemTarget => {
+  const ownThread = item.parentMessageId === null && item.docShared === null;
+  return {
+    channelId: item.channelId,
+    parentMessageId: ownThread ? item.messageId : item.parentMessageId,
+    messageId: ownThread ? null : item.messageId,
+  };
+};
 
 /** Where a saved message is: "in #launch", or which kind of conversation it is in. */
 export function savedPlaceWords(item: SavedItemEntry, viewerId: string): string {

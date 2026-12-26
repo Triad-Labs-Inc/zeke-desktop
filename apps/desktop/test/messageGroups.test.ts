@@ -304,20 +304,21 @@ describe("the NEW line", () => {
   });
 });
 
-describe("shortDay", () => {
-  // A Saturday.
-  const now = new Date(2026, 11, 26, 12, 0);
-  const at = (year: number, month: number, day: number) =>
-    new Date(year, month - 1, day, 23, 59).toISOString();
+const saturday = new Date(2026, 11, 26, 12, 0);
 
+/** The last minute of a day here. */
+const lateOn = (year: number, month: number, day: number) =>
+  new Date(year, month - 1, day, 23, 59).toISOString();
+
+describe("shortDay", () => {
   it("says the time today, then yesterday, the weekday, and the day", () => {
     const early = new Date(2026, 11, 26, 0, 1).toISOString();
-    expect(shortDay(early, now)).toBe(formatTime(early));
-    expect(shortDay(at(2026, 12, 25), now)).toBe("yesterday");
-    expect(shortDay(at(2026, 12, 21), now)).toBe("Monday");
-    expect(shortDay(at(2026, 12, 20), now)).toBe("Sunday");
+    expect(shortDay(early, saturday)).toBe(formatTime(early));
+    expect(shortDay(lateOn(2026, 12, 25), saturday)).toBe("yesterday");
+    expect(shortDay(lateOn(2026, 12, 21), saturday)).toBe("Monday");
+    expect(shortDay(lateOn(2026, 12, 20), saturday)).toBe("Sunday");
     // A week ago has the same weekday as today: its date tells them apart.
-    expect(shortDay(at(2026, 12, 19), now)).toBe("19 Dec");
-    expect(shortDay(at(2025, 12, 12), now)).toBe("12 Dec 2025");
+    expect(shortDay(lateOn(2026, 12, 19), saturday)).toBe("19 Dec");
+    expect(shortDay(lateOn(2025, 12, 12), saturday)).toBe("12 Dec 2025");
   });
 });

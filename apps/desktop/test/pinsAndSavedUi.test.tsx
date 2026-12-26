@@ -463,7 +463,7 @@ const dueThread = {
   unsent: [],
   newAfterSequence: null,
   following: false,
-} as const;
+} satisfies NonNullable<ChannelMessages["thread"]>;
 
 /** The messages view once the main process opened the due item's thread. */
 const dueOpened = (parent: MessageEncoded = dueThread.parent) =>
@@ -493,8 +493,8 @@ describe("Saved in Home", () => {
     const page = await openSaved(user);
     expect((await savedRow()).getAttribute("aria-current")).toBe("page");
     expect(placeButton("Home").getAttribute("aria-current")).toBe("page");
-    const general = within(sidebar()).getByRole("button", { name: "general" });
-    expect(general.getAttribute("aria-current")).toBeNull();
+    const generalRow = within(sidebar()).getByRole("button", { name: "general" });
+    expect(generalRow.getAttribute("aria-current")).toBeNull();
 
     expect(page.textContent).toContain("Only you can see this");
     const rows = within(within(page).getByRole("list", { name: "Saved messages" })).getAllByRole(
@@ -507,7 +507,7 @@ describe("Saved in Home", () => {
     expect(rows[1]?.querySelector("[data-reminder-chip]")).toBeNull();
 
     // A channel leaves it.
-    await user.click(general);
+    await user.click(generalRow);
     expect(await screen.findByRole("heading", { level: 1, name: "general" })).toBeTruthy();
     expect((await savedRow()).getAttribute("aria-current")).toBeNull();
   });
@@ -654,7 +654,7 @@ describe("A saved message on the right of the list", () => {
     const side = await panel();
     act(() => {
       zeke.pushSavedItems(savedView([]));
-      zeke.pushMessages(dueOpened({ ...dueThread.parent, isSaved: false }));
+      zeke.pushMessages(dueOpened(message(1, "Deploy is scheduled for Friday")));
     });
     expect(await within(side).findByText("Removed from Saved")).toBeTruthy();
     expect(within(side).queryByRole("button", { name: "Archive" })).toBeNull();
@@ -669,9 +669,46 @@ describe("A saved message on the right of the list", () => {
     const page = await openSaved(user);
     await user.click(itemButton(elsewhere.id));
     expect(await within(page).findByText(/Zeke could not open this message/)).toBeTruthy();
-    await user.click(within(page).getByRole("button", { name: "Close thread" }));
+    await user.click(within(page).getByRole("button", { name: "Close" }));
     expect(within(page).queryByRole("complementary")).toBeNull();
     expect(document.activeElement).toBe(itemButton(elsewhere.id));
+  });
+
+  it("shows a doc's card in its channel's list, and asks for no thread", async () => {
+    const docShared = { docId: "d-plan", title: "The plan", role: "view" } as const;
+    const card = savedItem("44444444-4444-4444-8444-444444444444", "m-2", general.id, {
+      text: "",
+      docShared,
+    });
+    const shared = message(2, "Shared a doc", { docShared, isSaved: true });
+    const zeke = renderWith({ savedItems: savedView([card]) });
+    const user = userEvent.setup();
+    await openSaved(user);
+    await user.click(itemButton(card.id));
+    expect(zeke.savedCalls.at(-1)).toEqual({
+      name: "openSavedItem",
+      args: [
+        adaAccount.id,
+        engineId,
+        { channelId: general.id, parentMessageId: null, messageId: "m-2" },
+      ],
+    });
+    act(() => zeke.pushMessages(messagesWith([message(1, "Lunch?"), shared])));
+    const side = await screen.findByRole("complementary", { name: "Saved message" });
+    const list = within(side).getByRole("region", { name: "Messages in #general" });
+    expect(list.textContent).toContain("The plan");
+    expect(within(side).getByRole("button", { name: "Archive" })).toBeTruthy();
+
+    // Unsaved from its own row there.
+    act(() => {
+      zeke.pushSavedItems(savedView([]));
+      zeke.pushMessages(
+        messagesWith([message(1, "Lunch?"), message(2, "Shared a doc", { docShared })]),
+      );
+    });
+    expect(await within(side).findByText("Removed from Saved")).toBeTruthy();
+    await user.click(within(side).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("complementary", { name: "Saved message" })).toBeNull();
   });
 
   it("goes to where the message was written with Open in channel", async () => {

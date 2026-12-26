@@ -632,7 +632,10 @@ export function ChannelPage({
         {/* A list that could not load still shows its channels, and says so
             in the sidebar; the messages say for themselves if they may be
             out of date, so nothing here stands in front of them. */}
-        <div className="flex flex-col gap-2 px-6 pt-3 empty:hidden">{notices}</div>
+        <div className="flex flex-col gap-2 px-6 pt-3 empty:hidden">
+          {/* Saved shows them over its own list. */}
+          {view.kind === "saved" ? null : notices}
+        </div>
         {/* While files are dragged over the window, the drop area covers the list. */}
         <div className="relative flex min-h-0 flex-1 flex-col">
           {canPost ? (
@@ -734,11 +737,13 @@ export function ChannelPage({
     };
     const savedTarget = view.kind === "saved" ? pages.savedPick?.target : undefined;
     const pickedSavedMessage =
-      savedTarget === undefined || thread === null
+      savedTarget === undefined
         ? undefined
-        : [...(thread.parent === null ? [] : [thread.parent]), ...thread.replies].find(
-            (each) => each.id === (savedTarget.messageId ?? savedTarget.parentMessageId),
-          );
+        : [
+            ...(shownMessages?.messages ?? noMessages),
+            ...(thread === null || thread.parent === null ? [] : [thread.parent]),
+            ...(thread?.replies ?? noMessages),
+          ].findLast((each) => each.id === (savedTarget.messageId ?? savedTarget.parentMessageId));
     const isPickedSaved =
       pickedSavedMessage === undefined ? undefined : pickedSavedMessage.isSaved === true;
     return (
@@ -754,6 +759,7 @@ export function ChannelPage({
             parts={parts}
             pane={view.pane}
             isPickedSaved={isPickedSaved}
+            listColumn={listColumn}
           />
         ) : (
           <InboxPane parts={parts} pane={view.pane} listColumn={listColumn} />

@@ -498,6 +498,32 @@ describe("Saved messages", () => {
     }),
   );
 
+  it.effect("opens an item's thread, and a doc's card in its channel's list alone", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      yield* run(setup.world, setup.liveWorld, () =>
+        Effect.gen(function* () {
+          const handlers = yield* makeSavedItemsIpcHandlers;
+          const messages = yield* Messages;
+          const { channelId, ...workspace } = setup.key;
+          const threadOnScreen = Effect.map(
+            messages.view,
+            (view) => view.channel?.thread?.parentMessageId ?? null,
+          );
+          const open = (parentMessageId: string | null, messageId: string | null) =>
+            handlers[IpcChannel.openSavedItem]({
+              ...workspace,
+              target: { channelId, parentMessageId, messageId },
+            });
+          yield* open(setup.plan.id, null);
+          assert.strictEqual(yield* threadOnScreen, setup.plan.id);
+          yield* open(null, setup.plan.id);
+          assert.isNull(yield* threadOnScreen);
+        }),
+      );
+    }),
+  );
+
   it.effect("shows the room's due count at once, then reads the list again", () =>
     Effect.gen(function* () {
       const setup = adaWorld();
