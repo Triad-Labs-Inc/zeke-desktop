@@ -173,7 +173,7 @@ export function FloatingDock({
                 icon={
                   <Glyph
                     size={22}
-                    color={focused ? colors.onSurface : colors.secondary}
+                    color={focused ? colors.onSurface : colors.popoverSecondary}
                     strokeWidth={focused ? iconStroke.strong : iconStroke.regular}
                   />
                 }
@@ -202,7 +202,7 @@ export function FloatingDock({
               ) : (
                 <ChevronsUpDown
                   size={22}
-                  color={focusedName === "docs" ? colors.onSurface : colors.secondary}
+                  color={focusedName === "docs" ? colors.onSurface : colors.popoverSecondary}
                   strokeWidth={iconStroke.regular}
                 />
               )
@@ -373,7 +373,10 @@ function DockSlot({
             variant="caption"
             maxFontSizeMultiplier={1.2}
             numberOfLines={1}
-            style={[styles.slotLabel, { color: selected ? colors.onSurface : colors.secondary }]}
+            style={[
+              styles.slotLabel,
+              { color: selected ? colors.onSurface : colors.popoverSecondary },
+            ]}
           >
             {label}
           </AppText>

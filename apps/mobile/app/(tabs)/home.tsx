@@ -156,11 +156,7 @@ export default function Home() {
             selected={view.filter === "unreads"}
             onPress={() => setChoosingView(true)}
           >
-            <ListFilter
-              size={18}
-              color={view.filter === "unreads" ? colors.action : colors.onSurface}
-              strokeWidth={iconStroke.regular}
-            />
+            <ListFilter size={18} color={colors.onSurface} strokeWidth={iconStroke.regular} />
           </RoundIconButton>
           <YouAvatarButton />
         </View>

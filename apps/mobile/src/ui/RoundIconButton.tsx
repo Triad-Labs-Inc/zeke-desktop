@@ -45,7 +45,7 @@ export function RoundIconButton({
             : pressed
               ? colors.hover
               : selected === true
-                ? colors.surfaceMuted
+                ? colors.selected
                 : colors.surface,
           opacity: disabled ? 0.45 : filled && pressed ? 0.85 : 1,
         },

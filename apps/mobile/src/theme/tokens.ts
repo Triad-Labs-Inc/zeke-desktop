@@ -16,6 +16,8 @@ export interface ColorTokens {
   /** What is under the finger or chosen on `popover`, where `hover` would not show. */
   readonly popoverSelected: string;
   readonly popoverBorder: string;
+  /** `secondary` on what floats: it has to read on `popoverSelected` too. */
+  readonly popoverSecondary: string;
   readonly border: string;
   /** The edge of a field or a secondary button, stronger than a card's. */
   readonly borderStrong: string;
@@ -78,6 +80,7 @@ export const lightColors: ColorTokens = {
   popover: "#FFFFFF",
   popoverSelected: "#E4E6EC",
   popoverBorder: "#E3E5EA",
+  popoverSecondary: "#5F636E",
   border: "#E3E5EA",
   borderStrong: "#C5C8D0",
   controlBorder: "#767A86",
@@ -128,6 +131,7 @@ export const darkColors: ColorTokens = {
   popover: "#24262C",
   popoverSelected: "#353740",
   popoverBorder: "#41444E",
+  popoverSecondary: "#A9ACB6",
   border: "#2B2D34",
   borderStrong: "#41444E",
   controlBorder: "#80848F",

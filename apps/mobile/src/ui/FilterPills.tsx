@@ -63,7 +63,10 @@ export function FilterPills({
                 <View
                   accessibilityElementsHidden
                   importantForAccessibility="no-hide-descendants"
-                  style={[styles.dot, { backgroundColor: pill.dotColor }]}
+                  style={[
+                    styles.dot,
+                    { backgroundColor: pill.selected ? colors.onBadge : pill.dotColor },
+                  ]}
                 />
               )}
               <AppText

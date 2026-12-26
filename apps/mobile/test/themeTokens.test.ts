@@ -48,6 +48,8 @@ const words: ReadonlyArray<Pair> = [
     (ground): Pair => ["action", ground],
   ),
   ["onSurface", "popoverSelected"],
+  ["popoverSecondary", "popover"],
+  ["popoverSecondary", "popoverSelected"],
   ["onSurface", "mentionChip"],
   ["onSurface", "mentionChipYou"],
   ["onSurface", "findMark"],

@@ -108,7 +108,7 @@ export function ActionMenuHost() {
               >
                 <AppText
                   variant="footnote"
-                  color="secondary"
+                  color="popoverSecondary"
                   accessibilityRole="header"
                   numberOfLines={2}
                   align="center"
@@ -150,7 +150,7 @@ export function ActionMenuHost() {
                 pressed && { backgroundColor: colors.popoverSelected },
               ]}
             >
-              <AppText variant="body" color="secondary" style={styles.strong}>
+              <AppText variant="body" color="popoverSecondary" style={styles.strong}>
                 Cancel
               </AppText>
             </Pressable>
@@ -197,7 +197,7 @@ export function ActionMenuHost() {
                 {options.title}
               </AppText>
               {options.message === undefined ? null : (
-                <AppText variant="footnote" color="secondary">
+                <AppText variant="footnote" color="popoverSecondary">
                   {options.message}
                 </AppText>
               )}
@@ -253,7 +253,7 @@ export function ActionMenuHost() {
                     pressed && { backgroundColor: colors.popoverSelected },
                   ]}
                 >
-                  <AppText variant="callout" color="secondary">
+                  <AppText variant="callout" color="popoverSecondary">
                     Cancel
                   </AppText>
                 </Pressable>

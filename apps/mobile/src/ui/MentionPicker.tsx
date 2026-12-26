@@ -78,7 +78,7 @@ export function MentionPicker({
             >
               {option.kind === "broadcast" ? (
                 <View style={[styles.symbol, { backgroundColor: colors.selected }]}>
-                  <AppText variant="callout" color="secondary">
+                  <AppText variant="callout" color="popoverSecondary">
                     @
                   </AppText>
                 </View>
@@ -100,7 +100,7 @@ export function MentionPicker({
                   ) : null}
                 </View>
                 {subtitle === null ? null : (
-                  <AppText variant="caption" color="secondary" numberOfLines={1}>
+                  <AppText variant="caption" color="popoverSecondary" numberOfLines={1}>
                     {subtitle}
                   </AppText>
                 )}

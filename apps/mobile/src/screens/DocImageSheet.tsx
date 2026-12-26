@@ -221,7 +221,7 @@ function SheetBody({
                       styles.preset,
                       {
                         borderRadius: radii.sm,
-                        borderColor: selected ? colors.action : colors.border,
+                        borderColor: selected ? colors.onSurface : colors.border,
                         backgroundColor: selected ? colors.selected : "transparent",
                       },
                     ]}
