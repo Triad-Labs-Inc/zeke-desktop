@@ -17,6 +17,8 @@ import type { StudioDocumentOpsService } from "./studioDocumentOps.ts";
 import type { StudioFileOperationsService } from "./studioFileOperations.ts";
 import { pickFreeRelativePath } from "./studioFreePath.ts";
 import { readMarkdownAsDoc } from "./studioMarkdownDoc.ts";
+import { titleIsOnlyAName } from "./studioMentionNote.ts";
+import { cleanThreadLabel } from "./studioThreadReading.ts";
 
 /**
  * Edit on a Markdown file: a Zeke doc with the same words, for the person to
@@ -171,18 +173,22 @@ export const editedFilesNote = (
         ? null
         : [
             "<edited_as_docs>",
-            "The person now edits these files as Zeke docs. Read and change the doc, by its fileId, and leave the file as it is unless they ask for the file itself.",
+            `The person now edits these files as Zeke docs. Read and change the doc, by its fileId, and leave the file as it is unless they ask for the file itself. ${titleIsOnlyAName}`,
             ...files.map((file) => {
               // JSON, so no name can end its line and start another.
               const line = JSON.stringify({
                 // One the person brought has a path of Zeke's own, which its agent never saw.
-                file: file.relativePath.startsWith("imports/")
-                  ? file.displayName
-                  : file.relativePath,
-                doc: studioDisplayTitle({
-                  displayName: file.docDisplayName,
-                  relativePath: file.docRelativePath,
-                }),
+                file: cleanThreadLabel(
+                  file.relativePath.startsWith("imports/") ? file.displayName : file.relativePath,
+                  "Untitled file",
+                ),
+                doc: cleanThreadLabel(
+                  studioDisplayTitle({
+                    displayName: file.docDisplayName,
+                    relativePath: file.docRelativePath,
+                  }),
+                  "Untitled doc",
+                ),
                 fileId: file.docFileId,
               });
               return `- ${line.replaceAll("<", "\\u003c")}`;
