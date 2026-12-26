@@ -571,7 +571,11 @@ export interface StudioDocUnseen {
   readonly blocks: ReadonlyArray<StudioDocBlock>;
   /** Whether it was shown every block there is, with none gone, new or moved since. */
   readonly isOutlineSeen: boolean;
-  /** Whether the doc holds just what the earlier state does, so that nothing would change. */
+  /**
+   * Whether the doc holds just what the earlier state does, so that nothing
+   * would change: its comments and the ids of its blocks too, which a block's
+   * mark leaves out and going back would replace.
+   */
   readonly isSame: boolean;
 }
 
@@ -591,8 +595,8 @@ export const unseenStudioDocBlocks = (
   try {
     const { blocks } = readDocModel(ydoc);
     const marks = blocks.map(({ node }) => docBlockMark(node));
-    const earlierMarks = readDocModel(before).blocks.map(({ node }) => docBlockMark(node));
-    const kept = new Set(earlierMarks);
+    const earlierNodes = readDocModel(before).blocks.map(({ node }) => node);
+    const kept = new Set(earlierNodes.map(docBlockMark));
     const unseen = blocks.filter(
       (block, at) =>
         seen.blocks.get(block.id) !== marks[at] &&
@@ -605,8 +609,8 @@ export const unseenStudioDocBlocks = (
         outline?.mark === docOutlineMark(blocks.map(({ id }) => id)) &&
         blocks.every(({ id }) => outline.shownIds.has(id)),
       isSame:
-        marks.length === earlierMarks.length &&
-        marks.every((mark, at) => mark === earlierMarks[at]),
+        blocks.length === earlierNodes.length &&
+        blocks.every(({ node }, at) => node.eq(earlierNodes[at]!)),
     };
   } finally {
     ydoc.destroy();

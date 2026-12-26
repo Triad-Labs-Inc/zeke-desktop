@@ -45,6 +45,9 @@ const replaceWith = (blocks: ReadonlyArray<unknown>, markdown: string) => ({
   markdown,
 });
 
+const paragraphOf = (blockId: string, ...content: unknown[]) =>
+  node("paragraph", { blockId }, ...content);
+
 /** The line that stands for a block or a part. */
 const lineOf = (id: string | undefined) => `![](zeke:${id})`;
 const tableWith = (cells: string) => ({
@@ -290,6 +293,21 @@ describe("An agent's operations on a doc", () => {
     // Nor was all of it read when only some of it was shown as it stands now.
     const some = { ...seen, outline: { ...seen.outline!, shownIds: new Set([one!]) } };
     expect(against(doc, some).isOutlineSeen).toBe(false);
+  });
+
+  it("takes a doc for the same as before only when going back would change nothing", () => {
+    const doc = docOf([paragraphOf("a", text("one")), paragraphOf("b", text("two"))]);
+    const isSame = (now: StudioDocState) =>
+      unseenStudioDocBlocks(now, seenOf(now), doc.update).isSame;
+    expect(isSame(doc)).toBe(true);
+    // Deleted and typed again: the words are the same, the block is another.
+    expect(isSame(docOf([paragraphOf("a", text("one")), paragraphOf("c", text("two"))]))).toBe(
+      false,
+    );
+    // Going back would take the comment away.
+    expect(
+      isSame(docOf([paragraphOf("a", text("one")), paragraphOf("b", commented("two", "why"))])),
+    ).toBe(false);
   });
 
   it("says how the blocks stand before and after a change", () => {
