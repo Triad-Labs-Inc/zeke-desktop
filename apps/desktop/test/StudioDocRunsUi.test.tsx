@@ -391,6 +391,14 @@ describe("Undo", () => {
   });
 });
 
+/** The bar of the view that `body` is in. */
+const barIn = (body: HTMLElement) =>
+  within(
+    within(body.closest<HTMLElement>("[data-testid=studio-doc-editor]")!).getByTestId(
+      "studio-doc-agent-bar",
+    ),
+  );
+
 describe("two views of one doc", () => {
   it("show the same line and marks, and one Undo counts what was typed in either", async () => {
     const opened = await open();
@@ -403,12 +411,6 @@ describe("two views of one doc", () => {
       return element;
     });
     const first = opened.body;
-    const barIn = (body: HTMLElement) =>
-      within(
-        within(body.closest<HTMLElement>("[data-testid=studio-doc-editor]")!).getByTestId(
-          "studio-doc-agent-bar",
-        ),
-      );
     await waitFor(() => expect(marked(second)).toEqual(["Launch week"]));
     await user.click(barIn(second).getByRole("button", { name: "Show changes" }));
     for (const body of [first, second]) {

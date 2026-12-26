@@ -3,6 +3,7 @@ import { markdownToDoc } from "@zeke/doc-format/markdown";
 import {
   applyStudioDocOps,
   readStudioDocBlocks,
+  renameStudioDocChanges,
   type StudioDocChanges,
 } from "@zeke/doc-format/studioDocAgents";
 import type {
@@ -161,8 +162,12 @@ export const fakeAgentDoc = (markdown: string, title = "Plan") => {
         change,
         title: nextTitle,
         undone,
+        renamed,
       } = takeBackDocRun(doc, { runId, calls: held.calls }, traces);
       save(change, nextTitle);
+      for (const other of runs.values()) {
+        other.calls.splice(0, Infinity, ...renameStudioDocChanges(other.calls, renamed));
+      }
       Object.assign(held, { undone, isClosed: false });
       return { ok: true, data: undone };
     },

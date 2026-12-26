@@ -23,6 +23,8 @@ const noUndo: StudioDocUndoSummary = {
   byOthers: 0,
   unknown: 0,
   tied: 0,
+  onlyCopy: 0,
+  stillThere: 0,
   noun: "paragraph",
   title: null,
 };
@@ -76,10 +78,23 @@ describe("what Undo did, in words", () => {
     [{ restored: 1, unknown: 2 }, "Put back 1 paragraph. 2 changed since, so they stay."],
     [{ unknown: 1 }, "1 paragraph changed since, so it stays."],
     [
-      { restored: 1, edited: 1, tied: 2 },
+      { restored: 1, edited: 1, onlyCopy: 2 },
       "Put back 1 paragraph. You edited 1 since, so it stays as you left it. 2 more stay, because they hold something that is nowhere else now.",
     ],
     [{ restored: 3, title: "restored", noun: "block" }, "Put back 3 blocks and the doc’s name."],
+    [{ onlyCopy: 1 }, "1 paragraph stays, because it holds something that is nowhere else now."],
+    [
+      { edited: 1, tied: 1 },
+      "You edited 1 paragraph since, so it stays as you left it. 1 more stays, because it belongs with one that stays.",
+    ],
+    [
+      { edited: 1, stillThere: 1 },
+      "You edited 1 paragraph since, so it stays as you left it. 1 that was removed is not back, because its words are in one that stays.",
+    ],
+    [
+      { restored: 1, edited: 1, stillThere: 2 },
+      "Put back 1 paragraph. You edited 1 since, so it stays as you left it. 2 that were removed are not back, because their words are in one that stays.",
+    ],
     [{ removed: 1 }, "Removed 1 added paragraph."],
     [
       { removed: 2, edited: 1, noun: "list" },

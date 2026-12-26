@@ -98,8 +98,12 @@ export interface StudioDocUndoSummary {
   readonly byOthers: number;
   /** How many stay because someone changed them since, when it is not known who. */
   readonly unknown: number;
-  /** How many stay because they alone still hold words or a picture of a block that stays. */
+  /** How many stay because they share a picture or such with a block that stays. */
   readonly tied: number;
+  /** How many stay because they alone still have a sentence of a block that stays. */
+  readonly onlyCopy: number;
+  /** How many blocks the run removed are not back, as their words are in a block that stays. */
+  readonly stillThere: number;
   /** Of all of them together. */
   readonly noun: StudioDocBlockNoun;
   /** Whether the run had renamed the doc, and whether that was taken back. */
@@ -114,6 +118,8 @@ export const studioDocUndoWords = ({
   byOthers,
   unknown,
   tied,
+  onlyCopy,
+  stillThere,
   noun,
   title,
 }: StudioDocUndoSummary): string => {
@@ -151,10 +157,21 @@ export const studioDocUndoWords = ({
     const stay = unknown === 1 ? "it stays" : "they stay";
     sentences.push(`${count(unknown)} changed since, so ${stay}.`);
   }
+  /** "1 more", or "1 paragraph" where none was named before. */
+  const others = (many: number) => (isNamed ? `${count(many)} more` : count(many));
   if (tied > 0) {
-    // Only ever beside one that stays for a reason of its own.
-    const stay = tied === 1 ? "stays, because it holds" : "stay, because they hold";
-    sentences.push(`${count(tied)} more ${stay} something that is nowhere else now.`);
+    const stay = tied === 1 ? "stays, because it belongs" : "stay, because they belong";
+    sentences.push(`${others(tied)} ${stay} with one that stays.`);
+  }
+  if (onlyCopy > 0) {
+    const stay = onlyCopy === 1 ? "stays, because it holds" : "stay, because they hold";
+    sentences.push(`${others(onlyCopy)} ${stay} something that is nowhere else now.`);
+  }
+  if (stillThere > 0) {
+    const [are, their] = stillThere === 1 ? ["is", "its"] : ["are", "their"];
+    sentences.push(
+      `${count(stillThere)} that ${stillThere === 1 ? "was" : "were"} removed ${are} not back, because ${their} words are in one that stays.`,
+    );
   }
   if (title === "kept") sentences.push("The doc’s name changed since, so it stays.");
   return sentences.length === 0 ? "Nothing was left to put back." : sentences.join(" ");

@@ -1,8 +1,8 @@
-import type { StudioDocChanges } from "@zeke/doc-format/studioDocAgents";
+import { renameStudioDocChanges, type StudioDocChanges } from "@zeke/doc-format/studioDocAgents";
 import { isTerminalRunStatus, type StudioRun, studioTerminalRunStatuses } from "@zeke/shared";
 import type { StudioDocRunLimit } from "@zeke/shared/studioDocRuns";
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
-import type { StudioDocUndone } from "../../../studioIpc.ts";
+import type { StudioDocMark, StudioDocUndone } from "../../../studioIpc.ts";
 import { decodeRunRow, inStudioTransaction, nowIso, readTextColumn } from "./studioRows.ts";
 import { assertNonEmptyId } from "./studioValidation.ts";
 
@@ -46,6 +46,8 @@ export interface DocRunUndone {
   readonly undone: StudioDocUndone;
   /** What the run's calls changed and still stands: the rest is as if it never was. */
   readonly standing: ReadonlyArray<DocBlockTrace>;
+  /** The ids of blocks that are back as new ones, each with the one it has now. */
+  readonly renamed: ReadonlyMap<string, string>;
 }
 
 /** That a call changed a block, told by hashes of it (`docBlockMark`). */
@@ -103,6 +105,8 @@ const isTrace = (value: unknown): value is DocBlockTrace =>
     (key) => value[key] === null || typeof value[key] === "string",
   );
 
+const pairOf = ({ wasId, id }: DocBlockTrace) => `${wasId} ${id}`;
+
 const hasEndedSql = `r.status IN (${studioTerminalRunStatuses.map((status) => `'${status}'`).join()})`;
 
 export const makeDocRunOps = (deps: {
@@ -132,6 +136,13 @@ export const makeDocRunOps = (deps: {
   `);
   const undoneStmt = db.prepare(`
     UPDATE doc_run_changes SET undone_json = ?, undone_at = ?, closed_at = NULL
+     WHERE run_id = ? AND file_id = ?
+  `);
+  const othersStmt = db.prepare(
+    "SELECT run_id, calls_json, undone_json FROM doc_run_changes WHERE file_id = ? AND run_id <> ?",
+  );
+  const setRowStmt = db.prepare(`
+    UPDATE doc_run_changes SET calls_json = ?, size_bytes = ?, undone_json = ?
      WHERE run_id = ? AND file_id = ?
   `);
   const closeStmt = db.prepare(
@@ -212,6 +223,16 @@ export const makeDocRunOps = (deps: {
     forgetTracesStmt.run(fileId);
   };
 
+  const readRow = (
+    row: Record<string, SQLOutputValue>,
+  ): Pick<DocRunRecord, "calls" | "undone"> | null => {
+    const calls = parseJson(text(row.calls_json));
+    // A newer app's record says nothing here that could be relied on.
+    if (!Array.isArray(calls) || !calls.every(isChanges)) return null;
+    const undone = row.undone_json === null ? null : parseJson(text(row.undone_json));
+    return { calls, undone: isUndone(undone) ? undone : null };
+  };
+
   const tracesOf = (fileId: string) =>
     tracesStmt.all(fileId).map((row) => {
       const steps = parseJson(text(row.steps_json));
@@ -222,18 +243,51 @@ export const makeDocRunOps = (deps: {
       };
     });
 
-  const undo = (fileId: string, runId: string, { undone, standing }: DocRunUndone) => {
+  /** Has what is on record of the other runs name the blocks that an Undo made anew by their new ids. */
+  const renameInOthers = (fileId: string, runId: string, renamed: ReadonlyMap<string, string>) => {
+    if (renamed.size === 0) return;
+    const idNow = (id: string) => renamed.get(id) ?? id;
+    const markNow = (mark: StudioDocMark): StudioDocMark => ({
+      ...mark,
+      blockId: mark.blockId === null ? null : idNow(mark.blockId),
+      above: mark.above.map(idNow),
+      below: mark.below.map(idNow),
+    });
+    for (const row of othersStmt.all(fileId, runId)) {
+      const record = readRow(row);
+      if (record === null) continue;
+      const calls = renameStudioDocChanges(record.calls, renamed);
+      const isSame = calls.every((call, at) => call === record.calls[at]);
+      if (isSame && record.undone === null) continue;
+      const json = JSON.stringify(calls);
+      const undone =
+        record.undone === null
+          ? null
+          : JSON.stringify({ ...record.undone, marks: record.undone.marks.map(markNow) });
+      setRowStmt.run(json, Buffer.byteLength(json, "utf8"), undone, text(row.run_id), fileId);
+    }
+  };
+
+  const undo = (
+    fileId: string,
+    runId: string,
+    { undone, standing, renamed }: DocRunUndone,
+  ): void => {
     undoneStmt.run(JSON.stringify(undone), nowIso(), runId, fileId);
-    const pairOf = ({ wasId, id }: DocBlockTrace) => `${wasId} ${id}`;
+    renameInOthers(fileId, runId, renamed);
     const stands = new Set(standing.map(pairOf));
+    const idNow = (id: string | null) => (id === null ? null : (renamed.get(id) ?? id));
     for (const { seq, runId: by, steps } of tracesOf(fileId)) {
-      if (by !== runId) continue;
-      const left = steps.filter((step) => stands.has(pairOf(step)));
-      if (left.length === 0) deleteTraceStmt.run(seq);
-      else {
-        const json = JSON.stringify(left);
-        setTraceStmt.run(json, Buffer.byteLength(json, "utf8"), seq);
+      const left = by === runId ? steps.filter((step) => stands.has(pairOf(step))) : steps;
+      if (left.length === 0) {
+        deleteTraceStmt.run(seq);
+        continue;
       }
+      if (left.length === steps.length && renamed.size === 0) continue;
+      const json = JSON.stringify(
+        left.map((step) => ({ ...step, wasId: idNow(step.wasId), id: idNow(step.id) })),
+      );
+      setTraceStmt.run(json, Buffer.byteLength(json, "utf8"), seq);
     }
   };
 
@@ -280,17 +334,14 @@ export const makeDocRunOps = (deps: {
   };
 
   const fromRow = (row: Record<string, SQLOutputValue>): DocRunRecord | null => {
-    const calls = parseJson(text(row.calls_json));
-    // A newer app's record says nothing here that could be relied on.
-    if (!Array.isArray(calls) || !calls.every(isChanges)) return null;
-    const undone = row.undone_json === null ? null : parseJson(text(row.undone_json));
+    const record = readRow(row);
+    if (record === null) return null;
     const run = decodeRunRow(dbPath, row);
     return {
       run,
       isActive: !isTerminalRunStatus(run.status),
-      calls,
+      ...record,
       limit: row.limited_by === "restored" || row.limited_by === "too-much" ? row.limited_by : null,
-      undone: isUndone(undone) ? undone : null,
       isClosed: Number(row.is_closed) === 1,
     };
   };

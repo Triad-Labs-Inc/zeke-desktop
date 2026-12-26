@@ -356,23 +356,138 @@ describe("taking back what a run changed", () => {
       (desk) =>
         Effect.gen(function* () {
           const agent = yield* desk.startRun();
-          const [first, second] = [yield* desk.idOf("unusual"), yield* desk.idOf("Plain")];
-          yield* agent.patch({
-            op: "replace_blocks",
-            blocks: [first, second],
-            markdown: "Short\n\nPlain and unusual",
-          });
+          yield* agent.rewrite("Plain", "Plain. An unusual word");
+          const [first] = yield* desk.markdown;
+          yield* agent.rewrite(first!, "Short");
           yield* agent.finish;
           yield* desk.typeAfter("Short", " of mine");
           assert.strictEqual(
             yield* desk.undoneWords(agent.runId),
             "You edited 1 paragraph since, so it stays as you left it. 1 more stays, because it holds something that is nowhere else now.",
           );
-          assert.deepStrictEqual(yield* desk.markdown, ["Short of mine", "Plain and unusual"]);
+          assert.deepStrictEqual(yield* desk.markdown, ["Short of mine", "Plain. An unusual word"]);
         }),
       "An unusual word\n\nPlain",
     ),
   );
+
+  it.effect("leaves a removed block out whose words are in one that stays", () =>
+    atDesk(
+      (desk) =>
+        Effect.gen(function* () {
+          const agent = yield* desk.startRun();
+          const [first, second] = [yield* desk.idOf("Launch"), yield* desk.idOf("Ask")];
+          yield* agent.patch({
+            op: "replace_blocks",
+            blocks: [first, second],
+            markdown: "Launch the page. Ask two customers.",
+          });
+          yield* agent.finish;
+          yield* desk.typeAfter("Launch", " On Monday.");
+          assert.strictEqual(
+            yield* desk.undoneWords(agent.runId),
+            "You edited 1 paragraph since, so it stays as you left it. 1 that was removed is not back, because its words are in one that stays.",
+          );
+          assert.deepStrictEqual(yield* desk.markdown, [
+            "Launch the page. Ask two customers. On Monday.",
+          ]);
+          assert.lengthOf((yield* desk.runs)[0]?.undone?.marks ?? [], 2);
+        }),
+      "Launch the page.\n\nAsk two customers.",
+    ),
+  );
+
+  it.effect("puts back two of a plan's three changes when the person edited the third", () => {
+    const guide =
+      "Publish the guide to approval-controlled agents. It answers the question we get most from larger teams.";
+    const quotes = "Ask two customers for a quote each.";
+    const compare = "Publish Pricing and fit, and update the comparison table.";
+    return atDesk(
+      (desk) =>
+        Effect.gen(function* () {
+          const agent = yield* desk.startRun();
+          yield* agent.rewrite(
+            guide,
+            "Launch week for the new pricing. Publish Pricing and fit on Monday, with the comparison table at the top.",
+          );
+          yield* agent.remove(quotes);
+          yield* agent.rewrite(
+            compare,
+            "Publish the guide to approval-controlled agents, moved here from week 2.",
+          );
+          yield* agent.finish;
+          assert.strictEqual(
+            yield* desk.wordsOf(agent.runId),
+            "changed 2 paragraphs and removed 1",
+          );
+          yield* desk.typeAfter("moved here", " Ask Priya to review it first.");
+          assert.strictEqual(
+            yield* desk.undoneWords(agent.runId),
+            "Put back 2 paragraphs. You edited 1 since, so it stays as you left it.",
+          );
+          assert.deepStrictEqual((yield* desk.markdown).slice(0, 2), [guide, quotes]);
+        }),
+      [guide, quotes, compare].join("\n\n"),
+    );
+  });
+
+  for (const [made, text] of [
+    ["a heading", "## Second"],
+    ["a list", "- Second"],
+    ["two blocks", "Second\n\nMore"],
+    ["other words", "Second, better"],
+    ["nothing", null],
+  ] as const) {
+    it.effect(`can go on with the older run once a newer that made ${made} is undone`, () =>
+      atDesk((desk) =>
+        Effect.gen(function* () {
+          const older = yield* desk.startRun();
+          yield* older.rewrite("Two", "Second");
+          yield* older.remove("Three");
+          yield* older.finish;
+          const newer = yield* desk.startRun();
+          yield* text === null ? newer.remove("Second") : newer.rewrite("Second", text);
+          yield* newer.finish;
+          yield* desk.undo(newer.runId);
+          assert.deepStrictEqual(yield* desk.markdown, ["One", "Second", "Four"]);
+
+          const second = yield* desk.idOf("Second");
+          const marks = (yield* desk.runs).find(({ runId }) => runId === older.runId)?.marks;
+          assert.strictEqual(marks?.[0]?.blockId, second);
+          assert.strictEqual(marks?.[1]?.above[0], second);
+          // An agent after that is told apart by the new id too.
+          const last = yield* desk.startRun();
+          yield* last.rewrite("Second", "Last");
+          assert.strictEqual(
+            yield* desk.undoneWords(older.runId),
+            "Put back 1 paragraph. Another agent changed 1 since, so it stays.",
+          );
+          assert.deepStrictEqual(yield* desk.markdown, ["One", "Last", "Three", "Four"]);
+          yield* last.finish;
+          yield* desk.undo(last.runId);
+          // What the older run's Undo left is found again as well.
+          const kept = (yield* desk.runs).find(({ runId }) => runId === older.runId)?.undone;
+          assert.strictEqual(kept?.marks[0]?.blockId, yield* desk.idOf("Second"));
+        }),
+      ),
+    );
+
+    it.effect(`takes all back, the newer first, that made ${made}`, () =>
+      atDesk((desk) =>
+        Effect.gen(function* () {
+          const older = yield* desk.startRun();
+          yield* older.rewrite("Two", "Second");
+          yield* older.finish;
+          const newer = yield* desk.startRun();
+          yield* text === null ? newer.remove("Second") : newer.rewrite("Second", text);
+          yield* newer.finish;
+          yield* desk.undo(newer.runId);
+          assert.strictEqual(yield* desk.undoneWords(older.runId), "Put back 1 paragraph.");
+          assert.deepStrictEqual(yield* desk.markdown, ["One", "Two", "Three", "Four"]);
+        }),
+      ),
+    );
+  }
 
   it.effect("tells where a block was that the person deleted since", () =>
     atDesk((desk) =>
@@ -469,6 +584,54 @@ describe("who changed a block since", () => {
           "Three",
           "Fourth",
         ]);
+      }),
+    ),
+  );
+
+  it.effect("is the person when they edited it between two calls of the run", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        yield* agent.rewrite("Two", "Second");
+        yield* desk.typeAfter("Second", " mine");
+        yield* agent.remove("Second mine");
+        yield* agent.finish;
+        assert.strictEqual(
+          yield* desk.undoneWords(agent.runId),
+          "You edited 1 paragraph since, so it stays as you left it.",
+        );
+        assert.deepStrictEqual(yield* desk.markdown, ["One", "Second mine", "Three", "Four"]);
+      }),
+    ),
+  );
+
+  it.effect("offers the person's own words of that moment, once Undo leaves them out", () =>
+    atDesk((desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        yield* agent.add("Draft");
+        yield* agent.rewrite("Two", "Second");
+        yield* desk.typeAfter("Second", " mine");
+        yield* desk.typeAfter("Draft", " of mine");
+        yield* agent.rewrite("Second mine", "Third version");
+        yield* agent.remove("Draft of mine");
+        // The draft was there for the person by then, with words of theirs.
+        assert.strictEqual(yield* desk.wordsOf(agent.runId), "changed 1 paragraph and removed 1");
+        const before = (yield* desk.runs)[0]?.marks.map((mark) => JSON.stringify(mark.before));
+        assert.isTrue(before?.some((words) => words.includes("Second mine")));
+        assert.isTrue(before?.some((words) => words.includes("Draft of mine")));
+        yield* agent.finish;
+        yield* desk.typeAfter("Third version", ", edited");
+        yield* desk.undo(agent.runId);
+        assert.deepStrictEqual(yield* desk.markdown, [
+          "Draft of mine",
+          "One",
+          "Third version, edited",
+          "Three",
+          "Four",
+        ]);
+        const kept = (yield* desk.runs)[0]?.undone?.marks.map(({ before: words }) => words);
+        assert.include(JSON.stringify(kept), "Second mine");
       }),
     ),
   );

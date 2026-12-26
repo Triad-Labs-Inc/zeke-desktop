@@ -2,6 +2,7 @@ import {
   readStudioDocBlocks,
   type StudioDocBlockChange,
   type StudioDocChanges,
+  type StudioDocKeptReason,
   type StudioDocPlace,
   type StudioDocState,
   takeBackStudioDocChanges,
@@ -58,14 +59,16 @@ const nodeNameOf = (node: unknown): string => {
 const namesOf = (blocks: ReadonlyArray<NetChange>): ReadonlyArray<string> =>
   blocks.map(({ before, after }) => nodeNameOf(before ?? after));
 
-const joined = (net: NetChange, step: StudioDocBlockChange): NetChange => {
-  const steps = [...net.steps, step];
-  if (step.kind === "removed") {
-    return { ...net, kind: "removed", id: null, after: null, place: step.place, steps };
-  }
-  const kind = net.kind === "changed" && step.kind === "moved" ? "moved" : net.kind;
-  return { ...net, kind, id: step.id, after: step.after, steps };
+/** Tells a block's content without a word of it, as `readStudioDocBlocks` marks it. */
+const markOfBlock = (json: unknown): string | null => {
+  const place = { above: null, below: null };
+  const change = { kind: "added", id: "", after: json, place } as const;
+  return writtenDocBlocks({ version: 1, title: null, blocks: [change] })[0]?.mark ?? null;
 };
+
+/** Whether two states of a block say the same. Runs of text may be cut elsewhere, which only the mark sees through. */
+const isSame = (a: unknown, b: unknown): boolean =>
+  saidBy(a) === saidBy(b) || markOfBlock(a) === markOfBlock(b);
 
 const begun = (step: StudioDocBlockChange): NetChange => ({
   kind: step.kind,
@@ -75,6 +78,19 @@ const begun = (step: StudioDocBlockChange): NetChange => ({
   place: step.place,
   steps: [step],
 });
+
+const joined = (net: NetChange, step: StudioDocBlockChange): NetChange => {
+  const steps = [...net.steps, step];
+  if (step.kind !== "added" && !isSame(net.after, step.before)) {
+    // Someone wrote there between the two calls: what the run changed is what they left.
+    return { ...begun(step), steps };
+  }
+  if (step.kind === "removed") {
+    return { ...net, kind: "removed", id: null, after: null, place: step.place, steps };
+  }
+  const kind = net.kind === "changed" && step.kind === "moved" ? "moved" : net.kind;
+  return { ...net, kind, id: step.id, after: step.after, steps };
+};
 
 const netChangesOf = (calls: ReadonlyArray<StudioDocChanges>): NetChanges => {
   /** In the order they were first changed. */
@@ -92,16 +108,15 @@ const netChangesOf = (calls: ReadonlyArray<StudioDocChanges>): NetChanges => {
       keyOf.delete(wasId);
       if (step.kind === "removed") {
         removedFrom.set(wasId, step.place);
-        if (known?.kind === "added") {
-          // It was never there for the person.
-          nets.delete(key);
-          continue;
-        }
       } else {
         keyOf.set(step.id, key);
         if (step.id !== wasId) renamed.set(wasId, step.id);
       }
-      nets.set(key, known === undefined ? begun(step) : joined(known, step));
+      const next = known === undefined ? begun(step) : joined(known, step);
+      if (next.kind === "removed" && next.before === null) {
+        // It was never there for the person.
+        nets.delete(key);
+      } else nets.set(key, next);
     }
   }
   const first = calls.find(({ title }) => title !== null)?.title;
@@ -185,13 +200,6 @@ export const docMakerOf = (run: StudioRun): StudioDocRun => ({
   marks: [],
 });
 
-/** Tells a block's content without a word of it, as `readStudioDocBlocks` marks it. */
-const markOfBlock = (json: unknown): string | null => {
-  const place = { above: null, below: null };
-  const change = { kind: "added", id: "", after: json, place } as const;
-  return writtenDocBlocks({ version: 1, title: null, blocks: [change] })[0]?.mark ?? null;
-};
-
 const traceOf = (step: StudioDocBlockChange): DocBlockTrace => ({
   wasId: step.kind === "added" ? null : step.wasId,
   before: step.kind === "added" ? null : markOfBlock(step.before),
@@ -207,32 +215,43 @@ export const docTraceOf = ({ blocks }: StudioDocChanges): ReadonlyArray<DocBlock
 interface Followed {
   readonly id: string | null;
   readonly mark: string | null;
+  /** Whether one of the calls was another run's. */
   readonly byAgent: boolean;
   /** One of the calls found it other than the one before left it. */
   readonly byPerson: boolean;
 }
 
-/** Follows the block that has `id` since `runId` through the calls after; `null` when that is not remembered. */
+/** Follows a block from where `change` of `runId` left it through the calls after; `null` when that is not remembered. */
 const followBlock = (
-  id: string,
+  change: StudioDocBlockChange,
   runId: string,
   traces: ReadonlyArray<DocCallTrace>,
 ): Followed | null => {
-  const isIts = (step: DocBlockTrace) => step.id === id;
+  const made = traceOf(change);
+  const isIts = (step: DocBlockTrace) =>
+    step.id !== null &&
+    step.id === made.id &&
+    step.wasId === made.wasId &&
+    step.before === made.before &&
+    step.after === made.after;
   const from = traces.findLastIndex((trace) => trace.runId === runId && trace.steps.some(isIts));
   const own = traces[from]?.steps.find(isIts);
   if (own === undefined) return null;
-  let now: Followed = { id, mark: own.after, byAgent: false, byPerson: false };
-  for (const { steps } of traces.slice(from + 1)) {
+  let now: Followed = { id: own.id, mark: own.after, byAgent: false, byPerson: false };
+  for (const { runId: by, steps } of traces.slice(from + 1)) {
     const step = steps.find(({ wasId }) => wasId !== null && wasId === now.id);
     if (step === undefined) continue;
     const byPerson = now.byPerson || step.before !== now.mark;
-    now = { id: step.id, mark: step.after, byAgent: true, byPerson };
+    now = { id: step.id, mark: step.after, byAgent: now.byAgent || by !== runId, byPerson };
   }
   return now;
 };
 
-type KeptFor = "edited" | "byOthers" | "unknown" | "tied";
+/** What a block said before the run's `steps`: as whoever wrote there last, between them maybe, left it. */
+const wordingBefore = ([first, ...others]: ReadonlyArray<StudioDocBlockChange>): unknown =>
+  first === undefined ? null : others.reduce(joined, begun(first)).before;
+
+type KeptFor = StudioDocKeptReason | "byOthers" | "unknown";
 
 /**
  * `doc` with what `calls` of the run `runId` changed taken back as far as
@@ -246,41 +265,44 @@ export const takeBackDocRun = (
 ): { readonly change: Uint8Array; readonly title: string } & DocRunUndone => {
   const net = netChangesOf(calls);
   const back = takeBackStudioDocChanges(doc, calls);
-  const keptSteps = new Set(back.kept);
-  const isKept = ({ steps }: NetChange) => steps.some((step) => keptSteps.has(step));
+  const { keptReasons, renamed } = back;
+  const lastKept = ({ steps }: NetChange) => steps.findLast((step) => keptReasons.has(step));
 
   const followed = new Map(
-    net.blocks.flatMap((each) =>
-      each.id === null ? [] : [[each, followBlock(each.id, runId, traces)] as const],
-    ),
+    net.blocks.map((each) => {
+      const step = lastKept(each);
+      return [each, step === undefined ? null : followBlock(step, runId, traces)] as const;
+    }),
   );
   const ids = [...followed].flatMap(([each, now]) =>
     [each.id, now?.id ?? null].filter((id) => id !== null),
   );
   const { blocks } = readStudioDocBlocks(doc, { ids });
   const marksNow = new Map(blocks.map(({ id, mark }) => [id, mark]));
-  const markNow = (id: string | null) => (id === null ? null : (marksNow.get(id) ?? null));
 
   const reasonFor = (each: NetChange): KeptFor => {
-    const last = each.steps.at(-1);
-    if (each.id === null || last === undefined || last.kind === "removed") return "tied";
-    if (markNow(each.id) === markOfBlock(last.after)) return "tied";
+    const step = lastKept(each);
+    const reason = step === undefined ? undefined : keptReasons.get(step);
+    if (reason !== undefined && reason !== "edited") return reason;
     const now = followed.get(each) ?? null;
     if (now === null) return "unknown";
-    return now.byPerson || markNow(now.id) !== now.mark ? "edited" : "byOthers";
+    const mark = now.id === null ? null : (marksNow.get(now.id) ?? null);
+    return now.byPerson || mark !== now.mark ? "edited" : now.byAgent ? "byOthers" : "unknown";
   };
 
-  const kept = net.blocks.filter(isKept);
+  const kept = net.blocks.filter((each) => lastKept(each) !== undefined);
   const reasons = kept.map(reasonFor);
   const count = (reason: KeptFor) => reasons.filter((each) => each === reason).length;
-  const undone = net.blocks.filter((each) => !isKept(each));
+  const undone = net.blocks.filter((each) => lastKept(each) === undefined);
   const restored = undone.filter(({ kind }) => kind !== "added");
   // One that someone deleted is gone either way: there is nothing to say of it.
   const removed = undone.filter(({ kind, id }) => kind === "added" && marksNow.has(id ?? ""));
+  const idNow = (id: string) => renamed.get(id) ?? id;
   return {
     change: back.change,
     title: back.doc.title,
     standing: back.kept.map(traceOf),
+    renamed,
     undone: {
       restored: restored.length,
       removed: removed.length,
@@ -288,13 +310,21 @@ export const takeBackDocRun = (
       byOthers: count("byOthers"),
       unknown: count("unknown"),
       tied: count("tied"),
+      onlyCopy: count("onlyCopy"),
+      stillThere: count("stillThere"),
       noun: studioDocBlockNoun(namesOf([...restored, ...removed, ...kept])),
       title: !net.isRenamed ? null : back.keepsTitle ? "kept" : "restored",
-      marks: kept.map((each) => ({
-        ...markOf(each, net.neighbours),
-        // Its words before the run are shown where it was.
-        ...(each.id !== null && !marksNow.has(each.id) ? { blockId: null } : {}),
-      })),
+      marks: kept.map((each) => {
+        const mark = markOf(each, net.neighbours);
+        return {
+          ...mark,
+          before: wordingBefore(each.steps.slice(0, each.steps.indexOf(lastKept(each)!) + 1)),
+          // Of one that is gone, its words before the run are shown where it was.
+          blockId: each.id !== null && marksNow.has(each.id) ? idNow(each.id) : null,
+          above: mark.above.map(idNow),
+          below: mark.below.map(idNow),
+        };
+      }),
     },
   };
 };
