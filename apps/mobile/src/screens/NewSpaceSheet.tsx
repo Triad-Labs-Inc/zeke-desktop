@@ -2,10 +2,10 @@ import { spaceNameMaxLength } from "@zeke/shared/docRules";
 import { useRef, useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import { roleWords } from "../lib/docsListModel.ts";
-import { sharePeopleOf, shareRoles } from "../lib/docShareModel.ts";
+import { shareRoles } from "../lib/docShareModel.ts";
 import { peopleForSpace } from "../lib/spacesModel.ts";
 import type { DocRole, SpaceDetails } from "../lib/wire.ts";
-import { useSpaces, useWorkspace } from "../state/AppSessionProvider.tsx";
+import { useSpaces } from "../state/AppSessionProvider.tsx";
 import { useTheme } from "../theme/ThemeProvider.tsx";
 import { AppText } from "../ui/AppText.tsx";
 import { Avatar } from "../ui/Avatar.tsx";
@@ -16,6 +16,7 @@ import { Chip } from "../ui/Chip.tsx";
 import { CompactSheet } from "../ui/CompactSheet.tsx";
 import { SegmentedControl } from "../ui/SegmentedControl.tsx";
 import { TextInputField } from "../ui/TextInputField.tsx";
+import { useAddablePeople } from "./useAddablePeople.ts";
 
 /**
  * New Space, as the desktop dialog has it: a name (Create waits for one)
@@ -37,7 +38,6 @@ export function NewSpaceSheet({
 }) {
   const { spacing } = useTheme();
   const { actions } = useSpaces();
-  const { workspace } = useWorkspace();
   const [name, setName] = useState("");
   const [query, setQuery] = useState("");
   const [picked, setPicked] = useState<ReadonlyArray<{ userId: string; name: string }>>([]);
@@ -47,8 +47,9 @@ export function NewSpaceSheet({
   /** Grows each time the sheet opens or closes: an answer from before opens nothing. */
   const opens = useRef(0);
 
+  const addable = useAddablePeople(visible, now);
   const matches = peopleForSpace(
-    sharePeopleOf(workspace.members, workspace.accountId, now),
+    addable.people,
     picked.map(({ userId }) => userId),
     query,
   );
@@ -113,7 +114,13 @@ export function NewSpaceSheet({
             placeholder={picked.length === 0 ? "Add people, or leave it empty" : "Add people"}
             autoCapitalize="none"
           />
-          {query.trim() === "" ? null : matches.length === 0 ? (
+          {addable.status === "failed" ? (
+            <PeopleNotLoaded onTryAgain={addable.retry} />
+          ) : query.trim() === "" ? null : addable.status === "loading" ? (
+            <AppText variant="footnote" color="secondary">
+              Loading people…
+            </AppText>
+          ) : matches.length === 0 ? (
             <AppText variant="footnote" color="secondary">
               No one matches that.
             </AppText>
@@ -163,6 +170,18 @@ export function NewSpaceSheet({
         <Button label="Create" busy={busy} disabled={name.trim() === ""} onPress={create} />
       </View>
     </CompactSheet>
+  );
+}
+
+/** Why a picker finds nobody: the people who can be added could not be read. */
+export function PeopleNotLoaded({ onTryAgain }: { readonly onTryAgain: () => void }) {
+  return (
+    <Banner
+      tone="offline"
+      message="Zeke could not load the people you can add."
+      actionLabel="Try again"
+      onAction={onTryAgain}
+    />
   );
 }
 

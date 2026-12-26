@@ -422,6 +422,11 @@ export interface ConversationCandidate {
   readonly email: string;
   readonly image: string | null;
   readonly role: WorkspaceRole;
+  /**
+   * Whether the person may add them to a Space: not when only an old
+   * conversation still reaches them. Missing from a server from before it.
+   */
+  readonly canShareWith?: boolean;
 }
 
 export interface ConversationCandidateList {
@@ -927,7 +932,15 @@ const readCandidate = (value: unknown): ConversationCandidate | undefined => {
     return undefined;
   }
   const fields = readPersonFields(value);
-  return fields === undefined ? undefined : { _tag: "ConversationCandidate", ...fields };
+  const { canShareWith } = value;
+  if (fields === undefined || (canShareWith !== undefined && !isBoolean(canShareWith))) {
+    return undefined;
+  }
+  return {
+    _tag: "ConversationCandidate",
+    ...fields,
+    ...(canShareWith === undefined ? {} : { canShareWith }),
+  };
 };
 
 export const readConversationCandidateList = (

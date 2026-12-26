@@ -15,6 +15,7 @@ import {
   leaveSpaceWords,
   moveTargetsOf,
   moveToSpaceQuestion,
+  peopleAddableToSpace,
   peopleForSpace,
   personalLine,
   type PlaceItem,
@@ -31,7 +32,13 @@ import {
   spacesToMoveTo,
   unplacedDocs,
 } from "../src/lib/spacesModel.ts";
-import type { Doc, SpaceDetails, SpaceFolder, SpaceSummary } from "../src/lib/wire.ts";
+import type {
+  Doc,
+  SpaceDetails,
+  SpaceFolder,
+  SpaceSummary,
+  WorkspaceRole,
+} from "../src/lib/wire.ts";
 import { uuidOf } from "./chatSamples.ts";
 import { bramsDocOf, docIdOf, docOf, editedAt, folderIdOf, folderOf } from "./docsSamples.ts";
 import { ada, bram } from "./fakes.ts";
@@ -529,6 +536,28 @@ describe("a Space's people", () => {
     expect(spaceAccessLine({ role: "comment", memberCount: 6 }, true)).toBe(
       "You can comment · 6 people",
     );
+  });
+
+  it("offers a guest only the people they may message, and nobody before those are known", () => {
+    const people = ["u2", "u3"].map((userId) => ({
+      userId,
+      name: userId,
+      isYou: false,
+      accessEnded: false,
+    }));
+    const ids = (...args: [WorkspaceRole | null, Parameters<typeof peopleAddableToSpace>[2]]) =>
+      peopleAddableToSpace(people, ...args).map(({ userId }) => userId);
+    expect(ids("member", null)).toEqual(["u2", "u3"]);
+    expect(ids("guest", [{ userId: "u3" }, { userId: "u9" }])).toEqual(["u3"]);
+    // Only an old conversation reaches u2: they may be messaged, not added.
+    expect(
+      ids("guest", [
+        { userId: "u2", canShareWith: false },
+        { userId: "u3", canShareWith: true },
+      ]),
+    ).toEqual(["u3"]);
+    expect(ids("guest", null)).toEqual([]);
+    expect(ids(null, null)).toEqual([]);
   });
 
   it("offers active people by name as one types, never the person or someone picked", () => {

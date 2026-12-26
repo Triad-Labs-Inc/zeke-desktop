@@ -702,6 +702,16 @@ describe("workspace shell wire contracts", () => {
     };
     expect(sharedDecodes(SharedConversationCandidateList, candidates)).toBe(true);
     expect(readConversationCandidateList(candidates)).toEqual(candidates);
+    // Whether they can be added to a Space, which an older server leaves out.
+    for (const [canShareWith, accepted] of [
+      [true, true],
+      [false, true],
+      ["no", false],
+    ] as const) {
+      const said = { ...candidates, people: [{ ...candidates.people[0], canShareWith }] };
+      expect(sharedDecodes(SharedConversationCandidateList, said)).toBe(accepted);
+      expect(readConversationCandidateList(said)).toEqual(accepted ? said : undefined);
+    }
     const opened = { _tag: "OpenedConversation", conversation: groupConversation, created: true };
     expect(sharedDecodes(SharedOpenedConversation, opened)).toBe(true);
     expect(readOpenedConversation(opened)).toEqual(opened);

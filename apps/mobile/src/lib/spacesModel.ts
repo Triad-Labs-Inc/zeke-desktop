@@ -476,6 +476,27 @@ export function peopleForSpace(
     .slice(0, peopleShown);
 }
 
+/**
+ * The people a Space's pickers offer. For a guest only those they share a
+ * channel with, as the server allows (`canShareDocWithPerson`): the people
+ * they may message, less those only an old conversation reaches (an older
+ * server doesn't say which), or nobody until those (`null`) or their role
+ * are known.
+ */
+export function peopleAddableToSpace(
+  people: ReadonlyArray<SharePerson>,
+  role: WorkspaceRole | null,
+  messageable: ReadonlyArray<{ readonly userId: string; readonly canShareWith?: boolean }> | null,
+): ReadonlyArray<SharePerson> {
+  if (role !== null && role !== "guest") {
+    return people;
+  }
+  const reachable = new Set(
+    messageable?.filter((each) => each.canShareWith !== false).map(({ userId }) => userId),
+  );
+  return people.filter(({ userId }) => reachable.has(userId));
+}
+
 /** Everyone who can be added beside those of `takenIds`, by name. */
 export const peopleAddable = (
   people: ReadonlyArray<SharePerson>,

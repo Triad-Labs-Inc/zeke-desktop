@@ -386,6 +386,142 @@ describe("cacheDb Spaces", () => {
   });
 });
 
+const setup = async (listed: ReadonlyArray<SpaceSummary>) => {
+  let served = listed;
+  const cache = await openCacheDb(nodeSqliteDriver());
+  const kept: Array<Doc> = [];
+  let docsRefreshed = 0;
+  let docsList: DocsListSnapshot = {
+    status: "ready",
+    fromCache: false,
+    docs: [],
+    folders: [],
+    unsentDocIds: [],
+    problem: null,
+    creating: false,
+  };
+  let participant: WorkspaceParticipant | null = null;
+  const homes = new Map<string, ApiResult<SpaceDetails>>();
+  const created: Array<unknown> = [];
+  const refusedFolder: ApiResult<never> = {
+    ok: false,
+    error: { kind: "refused", tag: "SpaceFolderNotFound", status: 404 },
+  };
+  let folders: ReadonlyArray<SpaceFolder> = [];
+  /** The server's folders of every Space changed: its lists say so from now on. */
+  const serveFolders = (next: ReadonlyArray<SpaceFolder>) => {
+    folders = next;
+    served = served.map((space) => ({ ...space, folders }));
+  };
+  const api: SpacesServices["api"] = {
+    listSpaces: () => Promise.resolve(ok({ _tag: "SpaceList", spaces: served })),
+    createSpace: (_token, _workspaceId, request) => {
+      created.push(request);
+      const made = detailsOf(summaryOf(otherSpaceId, request.name));
+      served = [...served, summaryOf(otherSpaceId, request.name)];
+      return Promise.resolve(ok(made));
+    },
+    getSpace: (_token, _workspaceId, id) =>
+      Promise.resolve(
+        homes.get(id) ?? ok(detailsOf(served.find((s) => s.id === id) ?? summaryOf(id, "Launch"))),
+      ),
+    updateSpace: unexpected,
+    deleteSpace: unexpected,
+    listSpaceDocs: (_token, _workspaceId, id) => {
+      const home = homes.get(id);
+      return Promise.resolve(
+        home?.ok === false
+          ? home
+          : ok({ _tag: "SpaceDocList", docs: [docOf(1, { kind: "slides", spaceId: id })] }),
+      );
+    },
+    createSpaceDoc: (_token, _workspaceId, id, request) =>
+      Promise.resolve(
+        ok(
+          docOf(9, {
+            kind: request?.kind ?? "doc",
+            spaceId: id,
+            spaceFolderId: request?.folderId ?? null,
+          }),
+        ),
+      ),
+    setSpaceMember: unexpected,
+    removeSpaceMember: unexpected,
+    leaveSpace: (_token, _workspaceId, id) => {
+      served = served.filter((space) => space.id !== id);
+      return Promise.resolve(ok({ _tag: "SpaceLeft", id }));
+    },
+    moveDocToSpace: unexpected,
+    setDocSpaceFolder: (_token, _workspaceId, docId, folderId) =>
+      Promise.resolve(
+        folderId === null || folders.some(({ id }) => id === folderId)
+          ? ok(docOf(1, { id: docId, kind: "slides", spaceId, spaceFolderId: folderId }))
+          : refusedFolder,
+      ),
+    createSpaceFolder: (_token, _workspaceId, _spaceId, name) => {
+      const folder = folderOf(folders.length + 1, name);
+      serveFolders([...folders, folder]);
+      return Promise.resolve(ok(folder));
+    },
+    renameSpaceFolder: (_token, _workspaceId, _spaceId, folderId, name) => {
+      const folder = folders.find(({ id }) => id === folderId);
+      if (folder === undefined) return Promise.resolve(refusedFolder);
+      serveFolders(folders.map((each) => (each === folder ? { ...each, name } : each)));
+      return Promise.resolve(ok({ ...folder, name }));
+    },
+    deleteSpaceFolder: (_token, _workspaceId, _spaceId, folderId) => {
+      serveFolders(folders.filter(({ id }) => id !== folderId));
+      return Promise.resolve(ok({ _tag: "SpaceFolderDeleted", id: folderId }));
+    },
+  };
+  const spaces = createSpacesController({
+    api,
+    cache: () => cache,
+    workspace: {
+      attach: (next) => {
+        participant = next;
+        return () => {
+          participant = null;
+        };
+      },
+    },
+    docsList: {
+      getSnapshot: () => docsList,
+      keepDoc: (doc) => {
+        kept.push(doc);
+      },
+      refresh: () => {
+        docsRefreshed += 1;
+        return Promise.resolve();
+      },
+    },
+    now: () => 1,
+    onSessionEnded: () => undefined,
+  });
+  spaces.start();
+  const bind = (binding: WorkspaceBinding | null) => participant?.bind(binding);
+  const hear = (notice: LiveNotice) => participant?.heard(notice);
+  const connect = (status: LiveStatus) => participant?.liveStatus(status);
+  return {
+    spaces,
+    cache,
+    kept,
+    homes,
+    bind,
+    hear,
+    connect,
+    created,
+    serve: (next: ReadonlyArray<SpaceSummary>) => {
+      served = next;
+    },
+    docsRefreshed: () => docsRefreshed,
+    /** What the docs list holds from now on. */
+    listDocs: (change: Partial<DocsListSnapshot>) => {
+      docsList = { ...docsList, ...change };
+    },
+  };
+};
+
 describe("Spaces controller", () => {
   const acme: WorkspaceBinding = {
     accountId: ada.id,
@@ -395,143 +531,6 @@ describe("Spaces controller", () => {
   const gone: ApiResult<never> = {
     ok: false,
     error: { kind: "refused", tag: "SpaceNotFound", status: 404 },
-  };
-
-  const setup = async (listed: ReadonlyArray<SpaceSummary>) => {
-    let served = listed;
-    const cache = await openCacheDb(nodeSqliteDriver());
-    const kept: Array<Doc> = [];
-    let docsRefreshed = 0;
-    let docsList: DocsListSnapshot = {
-      status: "ready",
-      fromCache: false,
-      docs: [],
-      folders: [],
-      unsentDocIds: [],
-      problem: null,
-      creating: false,
-    };
-    let participant: WorkspaceParticipant | null = null;
-    const homes = new Map<string, ApiResult<SpaceDetails>>();
-    const created: Array<unknown> = [];
-    const refusedFolder: ApiResult<never> = {
-      ok: false,
-      error: { kind: "refused", tag: "SpaceFolderNotFound", status: 404 },
-    };
-    let folders: ReadonlyArray<SpaceFolder> = [];
-    /** The server's folders of every Space changed: its lists say so from now on. */
-    const serveFolders = (next: ReadonlyArray<SpaceFolder>) => {
-      folders = next;
-      served = served.map((space) => ({ ...space, folders }));
-    };
-    const api: SpacesServices["api"] = {
-      listSpaces: () => Promise.resolve(ok({ _tag: "SpaceList", spaces: served })),
-      createSpace: (_token, _workspaceId, request) => {
-        created.push(request);
-        const made = detailsOf(summaryOf(otherSpaceId, request.name));
-        served = [...served, summaryOf(otherSpaceId, request.name)];
-        return Promise.resolve(ok(made));
-      },
-      getSpace: (_token, _workspaceId, id) =>
-        Promise.resolve(
-          homes.get(id) ??
-            ok(detailsOf(served.find((s) => s.id === id) ?? summaryOf(id, "Launch"))),
-        ),
-      updateSpace: unexpected,
-      deleteSpace: unexpected,
-      listSpaceDocs: (_token, _workspaceId, id) => {
-        const home = homes.get(id);
-        return Promise.resolve(
-          home?.ok === false
-            ? home
-            : ok({ _tag: "SpaceDocList", docs: [docOf(1, { kind: "slides", spaceId: id })] }),
-        );
-      },
-      createSpaceDoc: (_token, _workspaceId, id, request) =>
-        Promise.resolve(
-          ok(
-            docOf(9, {
-              kind: request?.kind ?? "doc",
-              spaceId: id,
-              spaceFolderId: request?.folderId ?? null,
-            }),
-          ),
-        ),
-      setSpaceMember: unexpected,
-      removeSpaceMember: unexpected,
-      leaveSpace: (_token, _workspaceId, id) => {
-        served = served.filter((space) => space.id !== id);
-        return Promise.resolve(ok({ _tag: "SpaceLeft", id }));
-      },
-      moveDocToSpace: unexpected,
-      setDocSpaceFolder: (_token, _workspaceId, docId, folderId) =>
-        Promise.resolve(
-          folderId === null || folders.some(({ id }) => id === folderId)
-            ? ok(docOf(1, { id: docId, kind: "slides", spaceId, spaceFolderId: folderId }))
-            : refusedFolder,
-        ),
-      createSpaceFolder: (_token, _workspaceId, _spaceId, name) => {
-        const folder = folderOf(folders.length + 1, name);
-        serveFolders([...folders, folder]);
-        return Promise.resolve(ok(folder));
-      },
-      renameSpaceFolder: (_token, _workspaceId, _spaceId, folderId, name) => {
-        const folder = folders.find(({ id }) => id === folderId);
-        if (folder === undefined) return Promise.resolve(refusedFolder);
-        serveFolders(folders.map((each) => (each === folder ? { ...each, name } : each)));
-        return Promise.resolve(ok({ ...folder, name }));
-      },
-      deleteSpaceFolder: (_token, _workspaceId, _spaceId, folderId) => {
-        serveFolders(folders.filter(({ id }) => id !== folderId));
-        return Promise.resolve(ok({ _tag: "SpaceFolderDeleted", id: folderId }));
-      },
-    };
-    const spaces = createSpacesController({
-      api,
-      cache: () => cache,
-      workspace: {
-        attach: (next) => {
-          participant = next;
-          return () => {
-            participant = null;
-          };
-        },
-      },
-      docsList: {
-        getSnapshot: () => docsList,
-        keepDoc: (doc) => {
-          kept.push(doc);
-        },
-        refresh: () => {
-          docsRefreshed += 1;
-          return Promise.resolve();
-        },
-      },
-      now: () => 1,
-      onSessionEnded: () => undefined,
-    });
-    spaces.start();
-    const bind = (binding: WorkspaceBinding | null) => participant?.bind(binding);
-    const hear = (notice: LiveNotice) => participant?.heard(notice);
-    const connect = (status: LiveStatus) => participant?.liveStatus(status);
-    return {
-      spaces,
-      cache,
-      kept,
-      homes,
-      bind,
-      hear,
-      connect,
-      created,
-      serve: (next: ReadonlyArray<SpaceSummary>) => {
-        served = next;
-      },
-      docsRefreshed: () => docsRefreshed,
-      /** What the docs list holds from now on. */
-      listDocs: (change: Partial<DocsListSnapshot>) => {
-        docsList = { ...docsList, ...change };
-      },
-    };
   };
 
   it("opens from the phone's copy, then lists the server's Spaces by name and keeps them", async () => {

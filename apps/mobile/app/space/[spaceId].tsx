@@ -3,12 +3,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import {
+  isListKnown,
   memberCountLabel,
   roleWords,
   spaceDocsOf,
   spacePath,
 } from "../../src/lib/docsListModel.ts";
-import { sharePeopleOf, shareRoles } from "../../src/lib/docShareModel.ts";
+import { shareRoles } from "../../src/lib/docShareModel.ts";
 import {
   firstPersonQuestion,
   hereNowOfOthers,
@@ -23,7 +24,9 @@ import {
 import type { Doc, DocRole, SpaceMember } from "../../src/lib/wire.ts";
 import { MoveToFolderSheet } from "../../src/screens/MoveToFolderSheet.tsx";
 import { NewSheet } from "../../src/screens/NewSheet.tsx";
+import { PeopleNotLoaded } from "../../src/screens/NewSpaceSheet.tsx";
 import { DocRow, PlaceHome, PlaceRows, PlaceTopBar } from "../../src/screens/PlaceHome.tsx";
+import { useAddablePeople } from "../../src/screens/useAddablePeople.ts";
 import { type DocPlace, useDocActions } from "../../src/screens/useDocActions.ts";
 import { useLeave } from "../../src/screens/useLeave.ts";
 import { useDocsList, useSpaces, useWorkspace } from "../../src/state/AppSessionProvider.tsx";
@@ -107,8 +110,8 @@ export default function SpaceScreen() {
     () => spaceDocsOf({ docsList, home }, spaceId),
     [docsList, home, spaceId],
   );
-  /** Whether the Space itself (who is in it, its folders) was read on this visit. */
-  const known = home?.read === true;
+  /** Whether the Space itself (who is in it, its folders) is as the server says, by its home or the list. */
+  const spaceKnown = home?.read === true || isListKnown(spaces);
   const folders = space?.folders;
   const items = useMemo(() => placeItems(docs, folders ?? []), [docs, folders]);
   const unsent = useMemo(() => new Set(docsList.unsentDocIds), [docsList.unsentDocIds]);
@@ -125,17 +128,14 @@ export default function SpaceScreen() {
     setSheet(null);
   };
 
-  const addableMembers = useMemo(
-    () =>
-      !canEdit || details === null
-        ? []
-        : // Workspace members already reflect the server's guest visibility rule.
-          peopleAddable(
-            sharePeopleOf(workspace.members, viewerId, now),
-            details.members.map(({ userId }) => userId),
-          ),
-    [canEdit, details, workspace.members, viewerId, now],
-  );
+  const addable = useAddablePeople(sheet === "members" && canEdit, now);
+  const addableMembers =
+    !canEdit || details === null
+      ? []
+      : peopleAddable(
+          addable.people,
+          details.members.map(({ userId }) => userId),
+        );
 
   if (missing || space === null) {
     const loadProblem = home?.problem ?? null;
@@ -316,7 +316,7 @@ export default function SpaceScreen() {
       <PlaceHome
         title={inFolder ? (folder?.folder.name ?? "Folder") : space.name}
         description={inFolder ? null : space.description}
-        access={inFolder ? `Folder in ${space.name}` : spaceAccessLine(space, known)}
+        access={inFolder ? `Folder in ${space.name}` : spaceAccessLine(space, spaceKnown)}
         buttons={
           <>
             {inFolder ? (
@@ -371,7 +371,7 @@ export default function SpaceScreen() {
         listProblem={
           listProblem === null ? null : { message: listProblem, onTryAgain: () => void refresh() }
         }
-        known={known}
+        known={inFolder && folder === null ? spaceKnown : docsKnown}
         empty={
           rows.length > 0
             ? null
@@ -467,8 +467,12 @@ export default function SpaceScreen() {
               ))}
             </View>
             {canEdit ? (
-              addableMembers.length === 0 ? (
-                <DocsQuietLine>Everyone in this workspace is already in this Space.</DocsQuietLine>
+              addable.status === "failed" ? (
+                <PeopleNotLoaded onTryAgain={addable.retry} />
+              ) : addable.status === "loading" ? (
+                <DocsQuietLine>Loading the people you can add…</DocsQuietLine>
+              ) : addableMembers.length === 0 ? (
+                <DocsQuietLine>Everyone you can add is already in this Space.</DocsQuietLine>
               ) : (
                 <View style={{ gap: spacing.xs }}>
                   <AppText variant="label" color="secondary" style={styles.sectionLabel}>
