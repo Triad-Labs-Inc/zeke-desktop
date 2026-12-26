@@ -964,6 +964,7 @@ export function MessagePersonButton({
   channels: ChannelsController;
   pages: WorkspacePageController;
 }) {
+  const mounted = useMounted();
   return (
     <Button
       variant="ghost"
@@ -973,7 +974,8 @@ export function MessagePersonButton({
         const opened = await channels.act(() =>
           window.zeke.startConversation(entry.accountId, entry.workspace.id, [person.userId]),
         );
-        if (opened) {
+        // Whoever left the page meanwhile stays where they went.
+        if (opened && mounted.current) {
           pages.showChannel();
         }
       }}

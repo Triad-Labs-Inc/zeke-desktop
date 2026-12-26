@@ -520,6 +520,27 @@ describe("Message beside a person", () => {
     expect(screen.getByRole("button", { name: "Back to The Mill" })).toBeTruthy();
   });
 
+  it("leaves the section of Settings chosen before the chat started open", async () => {
+    const candidates = loadedCandidates([grace]);
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs(),
+      channels: channelsView(general, { candidates }),
+      members: membersView,
+    });
+    const started = Promise.withResolvers<ChannelsViewEncoded>();
+    vi.spyOn(window.zeke, "startConversation").mockReturnValue(started.promise);
+    const user = userEvent.setup();
+    render(<App />);
+    const page = await openMembers(user);
+    await user.click(await within(page).findByRole("button", { name: "Message Grace Hopper" }));
+    await user.click(screen.getByRole("button", { name: "Notifications" }));
+    await screen.findByRole("main", { name: "Notifications" });
+
+    await act(async () => started.resolve(channelsView(withGrace, { candidates })));
+    expect(screen.getByRole("main", { name: "Notifications" })).toBeTruthy();
+  });
+
   it("stays on the Members page, which says why, when a chat could not start", async () => {
     const candidates = loadedCandidates([grace]);
     const problem = "Zeke could not reach the server. Check your connection, then try again.";
