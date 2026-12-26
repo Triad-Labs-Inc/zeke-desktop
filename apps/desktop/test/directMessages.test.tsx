@@ -543,6 +543,37 @@ describe("Message beside a person", () => {
     ).toBeTruthy();
   });
 
+  it("leaves a dialog opened before the chat started open, with what was filled in", async () => {
+    const candidates = loadedCandidates([grace]);
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("owner"),
+      channels: channelsView(general, { candidates }),
+      members: {
+        ...membersView,
+        workspace: membersView.workspace && {
+          ...membersView.workspace,
+          members: membersView.workspace.members.map((member) =>
+            member.isYou ? { ...member, role: "owner" } : member,
+          ),
+        },
+      },
+    });
+    const started = Promise.withResolvers<ChannelsViewEncoded>();
+    vi.spyOn(window.zeke, "startConversation").mockReturnValue(started.promise);
+    const user = userEvent.setup();
+    render(<App />);
+    const page = await openMembers(user);
+    await user.click(await within(page).findByRole("button", { name: "Message Grace Hopper" }));
+    await user.click(within(page).getByRole("button", { name: "Set end date for Alan Turing" }));
+    const dialog = await screen.findByRole("dialog", { name: "When access ends" });
+    await user.type(within(dialog).getByLabelText("Last day"), "2030-01-31");
+
+    await act(async () => started.resolve(channelsView(withGrace, { candidates })));
+    expect(within(dialog).getByLabelText("Last day")).toHaveProperty("value", "2030-01-31");
+    expect(screen.getByRole("dialog", { name: "When access ends" })).toBe(dialog);
+  });
+
   it("leaves the section of Settings chosen before the chat started open", async () => {
     const candidates = loadedCandidates([grace]);
     stubZeke({

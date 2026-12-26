@@ -10,6 +10,7 @@ import {
   isSyncedSlackDm,
   namesInWords,
 } from "../lib/conversations.ts";
+import { modalDialogIsOpen } from "../lib/modalDialog.ts";
 import {
   candidatesOf,
   type ChannelsController,
@@ -976,8 +977,8 @@ export function MessagePersonButton({
         const opened = await channels.act(() =>
           window.zeke.startConversation(entry.accountId, entry.workspace.id, [person.userId]),
         );
-        // Whoever left the list meanwhile stays where they went.
-        if (opened && listShown.current) {
+        // Whoever left the list meanwhile, or opened a dialog over it, stays where they went.
+        if (opened && listShown.current && !modalDialogIsOpen()) {
           pages.showChannel();
         }
       }}
