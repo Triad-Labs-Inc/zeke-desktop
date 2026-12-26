@@ -7,7 +7,8 @@ const kinds = {
   InboxReaction: "reaction",
   InboxDocComment: "doc_comment",
   InboxDocPublicLink: "doc_public_link",
-} as const;
+  InboxSavedReminder: "saved_reminder",
+} as const satisfies Record<Encoded["_tag"], string>;
 
 /** What an item's kind is, as the read route names it. */
 const kindOf = (item: Encoded) => kinds[item["_tag"]];
@@ -26,6 +27,8 @@ export const installInboxRoutes = (server: FakeServer) => {
     items: [] as Array<Encoded>,
     fail: false,
     failMarks: false,
+    /** A server from before saved reminders in the Inbox: refuses a query that asks for them. */
+    beforeReminders: false,
     listQueries: [] as Array<URLSearchParams>,
   };
   const unreadCount = () => routes.items.filter((item) => item.isUnread).length;
@@ -45,6 +48,9 @@ export const installInboxRoutes = (server: FakeServer) => {
       return json(401, { _tag: "NotSignedIn", message: "Sign in." });
     }
     const action = match[1];
+    if (routes.beforeReminders && url.searchParams.has("includeSavedReminders")) {
+      return json(400, { _tag: "InvalidWorkspaceRequest", message: "No." });
+    }
     if (action === undefined && method === "GET") {
       routes.listQueries.push(url.searchParams);
       if (routes.fail) {
@@ -61,6 +67,8 @@ export const installInboxRoutes = (server: FakeServer) => {
         (item) =>
           (includeDocs || item["_tag"] !== "InboxDocComment") &&
           (includePublicDocLinks || item["_tag"] !== "InboxDocPublicLink") &&
+          (url.searchParams.has("includeSavedReminders") ||
+            item["_tag"] !== "InboxSavedReminder") &&
           (filter === "all" || `${kindOf(item)}s` === filter) &&
           (!unreadsOnly || item.isUnread),
       );

@@ -346,6 +346,8 @@ const reloadingTags = [
   "ChannelUnread",
   "ChannelsChanged",
   "MembersChanged",
+  // A reminder fired, or a message with one was completed, snoozed or removed.
+  "SavedItemsChanged",
   // A doc deleted, unshared, or their role on it now `view`: its comment items go.
   "DocsChanged",
 ] as const;
@@ -381,7 +383,8 @@ const showsChannel = (state: InboxState, channelId: string) =>
  * - someone's reaction to the person's message (only they hear it);
  * - what the person did on another computer: Inbox items marked read,
  *   a thread followed or unfollowed, a channel muted or unmuted, a channel
- *   marked unread; and a channel or thread read, while anything is unread;
+ *   marked unread, a saved message changed (or its reminder fired); and a
+ *   channel or thread read, while anything is unread;
  * - their channels, docs, or the workspace's members changing (what they
  *   may read), or the comments of a doc an item shown is on.
  */

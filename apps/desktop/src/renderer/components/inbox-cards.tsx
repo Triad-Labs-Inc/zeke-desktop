@@ -1,4 +1,6 @@
-import type { ReactNode } from "react";
+import { AlarmClockIcon, CheckIcon } from "lucide-react";
+import { type ReactNode, useRef, useState } from "react";
+import type { SavedItemAnswer, SavedItemUpdate } from "../../savedItemsIpc.ts";
 import { threadLatestReplyLine, threadParentLine, threadPlaceOf } from "../lib/followedThreads.ts";
 import { docTitleOf } from "../lib/docsSidebar.ts";
 import {
@@ -10,13 +12,16 @@ import {
   type InboxMentionEntry,
   type InboxMessageEntry,
   type InboxReactionEntry,
+  type InboxSavedReminderEntry,
   type InboxThreadEntry,
   isInboxItem,
   mentionBadgeWords,
-  mentionLine,
   reactedMessageLine,
   reactorsLine,
+  writtenLine,
 } from "../lib/inboxItems.ts";
+import { usePressInPlace } from "../lib/pressInPlace.ts";
+import { snoozedReminder } from "../lib/reminders.ts";
 import { repliesCount } from "../lib/threads.ts";
 import type { InboxEntry } from "../lib/useInbox.ts";
 import { cn } from "../lib/utils.ts";
@@ -24,6 +29,7 @@ import { DirectoryCard, DirectoryCardTop } from "./paged-directory.tsx";
 import { ReactionFace } from "./custom-emoji.tsx";
 import { ReplierAvatar } from "./slack-profile.tsx";
 import { AvatarGroup } from "./ui/avatar.tsx";
+import { Button } from "./ui/button.tsx";
 
 /**
  * One Inbox item, as a card in the list: where it is, what kind it is and
@@ -36,22 +42,33 @@ export function InboxCard({
   current,
   now,
   onOpen,
+  onUpdateSaved,
 }: {
   item: InboxEntry;
   viewerId: string;
   current: boolean;
   now: number;
   onOpen: () => void;
+  /** Completes or snoozes the saved message of a reminder; answers once the list has it. */
+  onUpdateSaved: (savedItemId: string, update: SavedItemUpdate) => Promise<SavedItemAnswer>;
 }) {
   return (
     <DirectoryCard
       current={current}
       onOpen={onOpen}
+      actions={
+        isInboxItem(item, "InboxSavedReminder") ? (
+          <ReminderActions
+            writer={writtenLine(item, viewerId).writer}
+            onUpdate={(update) => onUpdateSaved(item.savedItemId, update)}
+          />
+        ) : undefined
+      }
       data-inbox-item={item.itemKey}
       data-unread={item.isUnread ? "" : undefined}
     >
-      {isInboxItem(item, "InboxMention") ? (
-        <MentionCard item={item} viewerId={viewerId} now={now} />
+      {isInboxItem(item, "InboxMention") || isInboxItem(item, "InboxSavedReminder") ? (
+        <WrittenCard item={item} viewerId={viewerId} now={now} />
       ) : isInboxItem(item, "InboxThread") ? (
         <ThreadCard item={item} viewerId={viewerId} now={now} />
       ) : isInboxItem(item, "InboxDocComment") ? (
@@ -142,23 +159,24 @@ function AuthorAvatar({
   return <ReplierAvatar replier={{ userId: "", name: null }} />;
 }
 
-function MentionCard({
+/** A message someone wrote: a mention of the person, or one they saved whose reminder fired. */
+function WrittenCard({
   item,
   viewerId,
   now,
 }: {
-  item: InboxMentionEntry;
+  item: InboxMentionEntry | InboxSavedReminderEntry;
   viewerId: string;
   now: number;
 }) {
-  const line = mentionLine(item, viewerId);
+  const line = writtenLine(item, viewerId);
   return (
     <>
       <CardTop
         item={item}
         viewerId={viewerId}
         now={now}
-        tag={mentionBadgeWords[item.mentionKind]}
+        tag={isInboxItem(item, "InboxMention") ? mentionBadgeWords[item.mentionKind] : "Reminder"}
       />
       <WriterLine
         avatar={<AuthorAvatar author={item.author} slackAuthor={item.slackAuthor} />}
@@ -171,6 +189,59 @@ function MentionCard({
         <span className="text-xs text-muted-foreground">In a thread</span>
       )}
     </>
+  );
+}
+
+/**
+ * Complete and Snooze 1h at the foot of a reminder's card, which either
+ * takes off the list; a refusal says why there.
+ */
+function ReminderActions({
+  writer,
+  onUpdate,
+}: {
+  writer: string;
+  onUpdate: (update: SavedItemUpdate) => Promise<SavedItemAnswer>;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  usePressInPlace(box);
+  const [problem, setProblem] = useState<string | null>(null);
+  const update = async (change: SavedItemUpdate) => {
+    setProblem(null);
+    const answer = await onUpdate(change);
+    if (!answer.ok) {
+      setProblem(answer.message);
+    }
+  };
+  const whose = writer === "You" ? "your message" : `${writer}'s message`;
+  return (
+    <div ref={box} className="flex w-fit flex-wrap items-center gap-1 text-muted-foreground">
+      <Button
+        variant="ghost"
+        size="sm"
+        aria-label={`Complete ${whose}`}
+        pendingAnnouncement="Completing"
+        onClick={() => update({ status: "completed" })}
+      >
+        <CheckIcon aria-hidden="true" />
+        Complete
+      </Button>
+      <Button
+        variant="ghost"
+        size="sm"
+        aria-label={`Snooze 1h, ${whose}`}
+        pendingAnnouncement="Snoozing"
+        onClick={() => update({ remindAt: snoozedReminder() })}
+      >
+        <AlarmClockIcon aria-hidden="true" />
+        Snooze 1h
+      </Button>
+      {problem === null ? null : (
+        <p role="alert" className="px-1.5 text-xs">
+          {problem}
+        </p>
+      )}
+    </div>
   );
 }
 

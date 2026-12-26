@@ -1,6 +1,7 @@
 import { inboxFilterLabels, inboxFilterValues, isInboxFilter } from "@zeke/shared/inboxFilters";
 import { isNotificationsPaused } from "@zeke/shared/notifySettings";
 import { CheckCheckIcon } from "lucide-react";
+import type { SavedItemUpdate } from "../../savedItemsIpc.ts";
 import { formatUntil } from "../lib/days.ts";
 import {
   emptyInboxWords,
@@ -11,7 +12,7 @@ import {
   markReadRequestOf,
 } from "../lib/inboxItems.ts";
 import type { DocsController } from "../lib/useDocs.ts";
-import { type InboxController, inboxOf } from "../lib/useInbox.ts";
+import { type InboxController, type InboxEntry, inboxOf } from "../lib/useInbox.ts";
 import {
   type NotificationSettingsController,
   saveSettings,
@@ -34,8 +35,9 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
  * the Unreads switch and Mark all read, the filter (All, Mentions,
  * Threads, Reactions), a quiet line while notifications are paused, then
  * each item, newest first, as a card (`PagedDirectory`). Picking one opens it beside the list
- * (`InboxPane`); a doc comment instead opens its doc in Docs, its comment
- * selected, and reads as read. "Show older activity" asks for the next page. The main
+ * (`InboxPane`), and a saved reminder reads as read; a doc comment
+ * instead opens its doc in Docs, its comment selected, and reads as read.
+ * "Show older activity" asks for the next page. The main
  * process keeps the list (`Inbox`), the filter and the switch included,
  * which start over in each workspace.
  */
@@ -66,20 +68,41 @@ export function InboxDirectory({
     act(() => window.zeke.setInboxUnreadsOnly(accountId, workspaceId, on));
   const picked = pages.inboxPick?.choice.itemKey ?? null;
   const markAllOff = unreadCount === 0 || shown?.markingAllRead === true;
-  // A doc has no place beside the list: it opens in Docs, which the person
-  // came for, so it reads as read at once (there is no Mark read there).
-  const openDocItem = (item: InboxDocEntry) => {
+  const readOnOpen = (item: InboxEntry) => {
     if (item.isUnread) {
       void act(() =>
         window.zeke.markInboxItemRead(accountId, workspaceId, markReadRequestOf(item)),
       );
     }
+  };
+  // A doc has no place beside the list: it opens in Docs, which the person
+  // came for, so it reads as read at once (there is no Mark read there).
+  const openDocItem = (item: InboxDocEntry) => {
+    readOnOpen(item);
     if (isInboxItem(item, "InboxDocComment")) {
       docs.openComment(item.docId, item.commentId);
     } else {
       docs.open(item.docId);
     }
     pages.go("docs");
+  };
+  const openItem = (item: InboxEntry) => {
+    if (isInboxDocItem(item)) {
+      openDocItem(item);
+      return;
+    }
+    // Nothing else reads a reminder: the channel's own unread marks don't know it.
+    if (isInboxItem(item, "InboxSavedReminder")) {
+      readOnOpen(item);
+    }
+    pages.openInboxItem(inboxChoiceOf(item));
+  };
+  const updateSaved = async (savedItemId: string, update: SavedItemUpdate) => {
+    const answer = await window.zeke.updateSavedItem(accountId, workspaceId, savedItemId, update);
+    if (answer.ok) {
+      await act(() => window.zeke.refreshInbox(accountId, workspaceId));
+    }
+    return answer;
   };
 
   return (
@@ -160,9 +183,8 @@ export function InboxDirectory({
           viewerId={accountId}
           current={item.itemKey === picked}
           now={now}
-          onOpen={() =>
-            isInboxDocItem(item) ? openDocItem(item) : pages.openInboxItem(inboxChoiceOf(item))
-          }
+          onOpen={() => openItem(item)}
+          onUpdateSaved={updateSaved}
         />
       ))}
     </PagedDirectory>

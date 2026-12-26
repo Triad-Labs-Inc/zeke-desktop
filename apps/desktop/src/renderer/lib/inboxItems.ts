@@ -1,6 +1,7 @@
 import type { InboxFilter } from "@zeke/shared/inboxFilters";
 import type { InboxItemReadRequest, InboxItemTarget } from "../../inboxIpc.ts";
 import { messageLine, writerOf } from "./followedThreads.ts";
+import { docTitleOf } from "./docsSidebar.ts";
 import type { InboxEntry } from "./useInbox.ts";
 
 /**
@@ -13,6 +14,7 @@ export type InboxThreadEntry = Extract<InboxEntry, { readonly _tag: "InboxThread
 export type InboxReactionEntry = Extract<InboxEntry, { readonly _tag: "InboxReaction" }>;
 export type InboxDocCommentEntry = Extract<InboxEntry, { readonly _tag: "InboxDocComment" }>;
 export type InboxDocPublicLinkEntry = Extract<InboxEntry, { readonly _tag: "InboxDocPublicLink" }>;
+export type InboxSavedReminderEntry = Extract<InboxEntry, { readonly _tag: "InboxSavedReminder" }>;
 /** An item about a doc: it opens in Docs. */
 export type InboxDocEntry = InboxDocCommentEntry | InboxDocPublicLinkEntry;
 /** An item about a message: it opens beside the list, in its channel. */
@@ -36,7 +38,9 @@ export const isInboxItem = <Tag extends InboxEntry["_tag"]>(
  * (`target`: its channel, the thread for a reply or a thread, and the
  * message to bring into view beside the list, which it loads first); and
  * its message, where "Open channel" and "View in" land (a thread's parent
- * for a thread).
+ * for a thread). A saved reminder opens its message's thread, as the list
+ * of saved messages does: its message can be too old for the main list to
+ * page back to.
  */
 export interface InboxChoice {
   readonly itemKey: string;
@@ -55,6 +59,18 @@ export function inboxChoiceOf(item: InboxMessageEntry): InboxChoice {
         messageId: item.latestReply?.messageId ?? null,
       },
       messageId: item.parentMessageId,
+    };
+  }
+  if (isInboxItem(item, "InboxSavedReminder")) {
+    const parentMessageId = item.parentMessageId ?? item.messageId;
+    return {
+      itemKey: item.itemKey,
+      target: {
+        channelId: item.channelId,
+        parentMessageId,
+        messageId: item.parentMessageId === null ? null : item.messageId,
+      },
+      messageId: parentMessageId,
     };
   }
   return {
@@ -89,7 +105,11 @@ export function markReadRequestOf(item: InboxEntry): InboxItemReadRequest {
     };
   }
   return {
-    kind: isInboxItem(item, "InboxMention") ? "mention" : "reaction",
+    kind: isInboxItem(item, "InboxMention")
+      ? "mention"
+      : isInboxItem(item, "InboxSavedReminder")
+        ? "saved_reminder"
+        : "reaction",
     channelId: item.channelId,
     messageId: item.messageId,
   };
@@ -102,10 +122,15 @@ export const mentionBadgeWords: Readonly<Record<InboxMentionEntry["mentionKind"]
   here: "@here",
 };
 
-/** A mention's message on its card: who wrote it, and what it says. */
-export function mentionLine(item: InboxMentionEntry, viewerId: string) {
+/** A mention's or a saved reminder's message on its card: who wrote it, and what it says. */
+export function writtenLine(item: InboxMentionEntry | InboxSavedReminderEntry, viewerId: string) {
+  const writer = writerOf(item.author, item.slackAuthor, viewerId);
+  // A doc card has no text of its own.
+  if (isInboxItem(item, "InboxSavedReminder") && item.docShared !== null) {
+    return { writer, text: `Shared ${docTitleOf(item.docShared.title)}`, quiet: false };
+  }
   return {
-    writer: writerOf(item.author, item.slackAuthor, viewerId),
+    writer,
     ...messageLine(
       { parentExcerpt: item.excerpt, parentExcerptCut: item.excerptCut },
       item.fileCount,
@@ -168,7 +193,7 @@ export function reactorsLine(item: InboxReactionEntry): string {
 const emptyFilterWords: Readonly<Record<InboxFilter, { title: string; line: string }>> = {
   all: {
     title: "You're all caught up",
-    line: "Mentions, replies in threads you follow, reactions to your messages, and comments on your docs show up here.",
+    line: "Mentions, replies in threads you follow, reactions to your messages, comments on your docs, and reminders you set show up here.",
   },
   mentions: {
     title: "No mentions yet",

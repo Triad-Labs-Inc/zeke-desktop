@@ -39,9 +39,10 @@ import {
  * - It hears every live notice (`Live.followNotices`) and reads the first
  *   page again for those that may change it (`noticeChangesInbox`): a
  *   mention, a reply, a reaction to the person's message, a mark on
- *   another computer, a channel muted, a channel or thread read, and every
- *   catch-up after a connection opened; coalesced and a moment later, so a
- *   burst reads it once or twice, never emptying what is shown meanwhile.
+ *   another computer, a saved message's reminder, a channel muted, a
+ *   channel or thread read, and every catch-up after a connection opened;
+ *   coalesced and a moment later, so a burst reads it once or twice, never
+ *   emptying what is shown meanwhile.
  * - Marking read (`markItemRead`, `markAllRead`) shows at once, asks the
  *   server, and puts back what it changed when the server refuses, with
  *   one calm sentence in the view's `error`. The server then tells the

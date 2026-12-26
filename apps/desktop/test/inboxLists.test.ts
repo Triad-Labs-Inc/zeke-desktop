@@ -331,6 +331,9 @@ describe("What the room says", () => {
       }),
     ).toBe(true);
     expect(says(shown, { _tag: "InboxChanged" })).toBe(true);
+    expect(says(shown, { _tag: "SavedItemsChanged", dueCount: 1, remindedItemId: null })).toBe(
+      true,
+    );
     expect(
       says(shown, { _tag: "ChannelNotifyChanged", channelId: general, setting: "nothing" }),
     ).toBe(true);

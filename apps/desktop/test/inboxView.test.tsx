@@ -19,7 +19,7 @@ import {
   installDialogShims,
   stubZeke,
 } from "./fakeZeke.tsx";
-import { mentionItem, reactionItem, threadItem } from "./inboxFakes.ts";
+import { mentionItem, reactionItem, savedReminderItem, threadItem } from "./inboxFakes.ts";
 
 /*
  * The Inbox in the window: its clay count on the rail, the sidebar-width list
@@ -612,6 +612,81 @@ function layOutLists() {
   });
   return scrolledTo;
 }
+
+describe("A saved reminder in the Inbox", () => {
+  const reminder = savedReminderItem(shipIt.id, general.id, { excerpt: "Shall we ship it?" });
+
+  /** Its card and its two buttons, once a press on them counts (`usePressInPlace`). */
+  const openReminder = async (options: Parameters<typeof renderApp>[0] = {}) => {
+    const user = userEvent.setup();
+    const zeke = renderApp({ inbox: inboxView([reminder, planItem]), ...options });
+    const list = await openInbox(user);
+    const complete = within(list).getByRole("button", { name: "Complete Grace Hopper's message" });
+    const snooze = within(list).getByRole("button", {
+      name: "Snooze 1h, Grace Hopper's message",
+    });
+    await new Promise((resolve) => {
+      setTimeout(resolve, 600);
+    });
+    return { user, zeke, list, complete, snooze, card: within(list).getAllByRole("button")[0]! };
+  };
+
+  it("says whose message, where, its words and that it is a reminder", async () => {
+    const { list, card } = await openReminder();
+    expect(card.textContent).toContain("general");
+    expect(card.textContent).toContain("Reminder");
+    expect(card.textContent).toContain("Grace Hopper");
+    expect(card.textContent).toContain("Shall we ship it?");
+    // Only a reminder has the two buttons.
+    expect(within(list).getAllByRole("button", { name: /^Complete/ })).toHaveLength(1);
+    cleanup();
+
+    const shared = { docId: "d-1", title: "Launch plan", role: "view" } as const;
+    const withCard = await openReminder({
+      inbox: inboxView([{ ...reminder, excerpt: "", docShared: shared }]),
+    });
+    expect(withCard.card.textContent).toContain("Shared Launch plan");
+  });
+
+  it("opens its message with its thread, and reads as read", async () => {
+    const { user, zeke, card } = await openReminder();
+    await user.click(card);
+    expect(callsNamed(zeke, "openInboxItem")).toEqual([
+      [...at, { channelId: general.id, parentMessageId: shipIt.id, messageId: null }],
+    ]);
+    expect(callsNamed(zeke, "markInboxItemRead")).toEqual([
+      [...at, { kind: "saved_reminder", channelId: general.id, messageId: shipIt.id }],
+    ]);
+  });
+
+  it("completes and snoozes for an hour, then reads the list again", async () => {
+    const { user, zeke, complete, snooze } = await openReminder();
+    await user.click(complete);
+    await waitFor(() => expect(callsNamed(zeke, "refreshInbox")).toEqual([at]));
+    await user.click(snooze);
+    await waitFor(() => expect(callsNamed(zeke, "refreshInbox")).toEqual([at, at]));
+    expect(zeke.savedCalls).toEqual([
+      { name: "updateSavedItem", args: [...at, reminder.savedItemId, { status: "completed" }] },
+      {
+        name: "updateSavedItem",
+        args: [...at, reminder.savedItemId, { remindAt: "2026-12-07T13:00:00Z" }],
+      },
+    ]);
+    // Neither opens the message.
+    expect(callsNamed(zeke, "openInboxItem")).toEqual([]);
+  });
+
+  it("stays and says why when it could not be completed, as offline", async () => {
+    const why = "Zeke could not change that saved message. Try again in a moment.";
+    const { user, zeke, complete, list } = await openReminder({
+      savedAnswer: { ok: false, message: why },
+    });
+    await user.click(complete);
+    expect((await within(list).findByRole("alert")).textContent).toBe(why);
+    expect(callsNamed(zeke, "refreshInbox")).toEqual([]);
+    expect(within(list).getByText("Shall we ship it?")).toBeTruthy();
+  });
+});
 
 describe("Bringing an Inbox item into view", () => {
   afterEach(() => {
