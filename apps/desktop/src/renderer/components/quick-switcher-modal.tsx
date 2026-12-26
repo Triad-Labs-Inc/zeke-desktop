@@ -290,7 +290,7 @@ function QuickSwitcher({
             aria-label="Jump to a channel or person"
             aria-keyshortcuts={searchable ? searchAllHint.ariaKeyshortcuts : undefined}
             placeholder="Jump to or search for anything"
-            className="h-9 pr-9 text-sm/5"
+            className="h-9 pr-9 text-sm"
             onKeyDown={onKeyDown}
           />
           {query === "" ? null : (
@@ -300,7 +300,7 @@ function QuickSwitcher({
               // The focus stays in the box.
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => changeQuery("")}
-              className="absolute top-1/2 right-1.5 flex size-6 -translate-y-1/2 items-center justify-center rounded-[5px] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              className="absolute top-1/2 right-1 flex size-7 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
             >
               <XIcon aria-hidden="true" className="size-3.5" />
             </button>
@@ -313,7 +313,7 @@ function QuickSwitcher({
               type="button"
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => changeQuery(withOperator(query, hint.insert))}
-              className="h-6 rounded-[5px] border border-border bg-background px-2 font-mono text-[11px]/[14px] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+              className="h-7 rounded-sm border border-input bg-quiet-button px-2 text-xs text-muted-foreground hover:bg-quiet-button-hover hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
             >
               {hint.label}
             </button>
@@ -377,7 +377,7 @@ function QuickSwitcher({
       </div>
       <div
         aria-hidden="true"
-        className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border px-3 py-2 text-[11px]/[14px] text-muted-foreground"
+        className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border px-3 py-2 text-xs text-muted-foreground"
       >
         <span>
           <Keys>↑↓</Keys> Move
@@ -398,7 +398,11 @@ function QuickSwitcher({
 
 /** Keys as the footer and the search row show them. */
 function Keys({ children }: { children: ReactNode }) {
-  return <span className="font-mono text-[11px]/[14px] font-medium">{children}</span>;
+  return (
+    <span data-keys="" className="text-xs font-medium">
+      {children}
+    </span>
+  );
 }
 
 function SwitcherRow({
@@ -434,9 +438,9 @@ function SwitcherRow({
           aria-hidden="true"
           data-forget=""
           title="Remove from recent searches"
-          className="flex size-5 shrink-0 items-center justify-center rounded-[4px] text-muted-foreground opacity-0 group-hover/row:opacity-100 group-data-highlighted/row:opacity-100 hover:bg-background hover:text-foreground"
+          className="-my-0.5 flex size-6 shrink-0 items-center justify-center rounded-[4px] text-muted-foreground opacity-0 group-hover/row:opacity-100 group-data-highlighted/row:opacity-100 hover:bg-background hover:text-foreground"
         >
-          <XIcon className="size-3" />
+          <XIcon className="size-3.5" />
         </span>
       </CommandItem>
     );
@@ -450,7 +454,7 @@ function SwitcherRow({
         <span title={item.name} className="min-w-0 flex-1 truncate">
           <Highlighted segments={matchSegments(item.name, needle)} />
         </span>
-        <span className="shrink-0 text-xs/4 text-muted-foreground">
+        <span className="shrink-0 text-xs text-muted-foreground">
           {kindLabel(item.docKind)}
           {item.spaceName === null ? "" : ` · ${item.spaceName}`}
         </span>

@@ -209,7 +209,7 @@ body {
 
 /*
  * Other people's cursors, from the M2/M3 boards: a 2×24 caret in the
- * person's colour with their name on an 18pt flag above it (11/14 at 600,
+ * person's colour with their name on an 18pt flag above it (12 at 600,
  * white, 6pt in, 4pt corners but the one at the caret). Colours and the
  * dark theme's selection come from `@zeke/doc-editor`'s styles. Derived:
  * a long name ends in an ellipsis rather than running off the phone.

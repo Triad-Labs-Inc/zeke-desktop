@@ -45,22 +45,19 @@ export function PdfToolbar({
 }) {
   const { file, place } = request;
   return (
-    <header className="flex h-[52px] shrink-0 items-center justify-between gap-4 border-b bg-card pr-4 pl-5">
+    <header className="flex h-[52px] shrink-0 items-center justify-between gap-4 border-b border-pane-border bg-background pr-4 pl-5">
       <div className="flex min-w-0 flex-1 basis-0 items-center gap-2.5">
         <span
           aria-hidden="true"
-          className="shrink-0 rounded-sm border border-border bg-secondary px-1.5 text-[10.5px]/4 font-semibold tracking-wide text-muted-foreground"
+          className="shrink-0 rounded-sm border border-border bg-secondary px-1.5 text-xs font-semibold tracking-wide text-muted-foreground"
         >
           PDF
         </span>
         <div className="flex min-w-0 flex-col">
-          <DialogTitle
-            title={file.name}
-            className="truncate font-sans text-[13px]/[18px] font-semibold"
-          >
+          <DialogTitle title={file.name} className="truncate font-sans text-detail font-semibold">
             {file.name}
           </DialogTitle>
-          <DialogDescription className="truncate text-xs/4">
+          <DialogDescription className="truncate text-xs">
             {`${fileOriginLine({
               authorName: request.authorName ?? deletedAccountName,
               placeName: place.placeName,
@@ -75,7 +72,7 @@ export function PdfToolbar({
           <div className="flex items-center gap-0.5" role="group" aria-label="Pages">
             <Button
               variant="ghost"
-              size="icon-md"
+              size="icon"
               aria-label="Previous page"
               aria-keyshortcuts="PageUp"
               focusableWhenDisabled
@@ -86,14 +83,14 @@ export function PdfToolbar({
             </Button>
             <span
               role="status"
-              className="min-w-[52px] px-1 text-center text-[13px]/[18px] font-medium whitespace-nowrap tabular-nums"
+              className="min-w-[52px] px-1 text-center text-detail font-medium whitespace-nowrap tabular-nums"
             >
               <span className="sr-only">{pdfPageWords(open.page, open.count)}</span>
               <span aria-hidden="true">{pdfPageReadout(open.page, open.count)}</span>
             </span>
             <Button
               variant="ghost"
-              size="icon-md"
+              size="icon"
               aria-label="Next page"
               aria-keyshortcuts="PageDown"
               focusableWhenDisabled
@@ -107,7 +104,7 @@ export function PdfToolbar({
           <div className="flex items-center gap-1" role="group" aria-label="Zoom">
             <Button
               variant="ghost"
-              size="icon-md"
+              size="icon"
               aria-label="Zoom out"
               aria-keyshortcuts="Meta+-"
               disabled={open.zoom <= minPdfZoom}
@@ -115,12 +112,12 @@ export function PdfToolbar({
             >
               <MinusIcon aria-hidden="true" />
             </Button>
-            <span className="w-[46px] text-center text-[13px]/[18px] tabular-nums">
+            <span className="w-[46px] text-center text-detail tabular-nums">
               {pdfZoomWords(open.zoom)}
             </span>
             <Button
               variant="ghost"
-              size="icon-md"
+              size="icon"
               aria-label="Zoom in"
               aria-keyshortcuts="Meta+="
               disabled={open.zoom >= maxPdfZoom}
@@ -130,7 +127,7 @@ export function PdfToolbar({
             </Button>
             <Button
               variant="ghost"
-              size="md"
+              size="sm"
               className="text-muted-foreground"
               aria-keyshortcuts="Meta+0"
               aria-pressed={open.fitting}
@@ -143,7 +140,7 @@ export function PdfToolbar({
       )}
       <div className="flex min-w-0 flex-1 basis-0 items-center justify-end gap-1">
         <ViewerDownload request={request} file={file} />
-        <Button variant="ghost" size="icon-md" aria-label="Close" onClick={onClose}>
+        <Button variant="ghost" size="icon" aria-label="Close" onClick={onClose}>
           <XIcon aria-hidden="true" />
         </Button>
       </div>

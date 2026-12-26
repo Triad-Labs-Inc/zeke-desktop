@@ -3,6 +3,7 @@ import type {
   RunTarget,
   StudioActivityItem,
   StudioApproval,
+  StudioBoardAsk,
   StudioApprovalDecision,
   StudioHandoffReceipt,
   StudioLibraryFile,
@@ -10,19 +11,45 @@ import type {
   StudioRun,
   StudioRunStatus,
 } from "@zeke/shared";
+import { studioBoardJobWords } from "@zeke/shared/studioBoardJobs";
+import { isStudioBoardPath } from "@zeke/shared/studioBoards";
 import { isTerminalRunStatus } from "@zeke/shared/studioState";
+import { tellingRunOf } from "@zeke/shared/studioThreadProgress";
 import { ArrowDownIcon, Loader2Icon } from "lucide-react";
-import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  memo,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type {
   RunnerSupervisorPhase,
   StudioChatPage,
   StudioRecoverMode,
 } from "../../../studioIpc.ts";
 import { splitStudioTurn, studioBurstEndMs } from "../../lib/studioActivityBursts.ts";
+import {
+  focusAfterStudioArrival,
+  keepStudioPlace,
+  restoreStudioPlace,
+  type StudioConversation,
+  StudioConversationContext,
+  takeStudioArrival,
+} from "../../lib/studioConversationPlace.ts";
 import { buildRunTarget } from "../../lib/studioModels.ts";
 import { computeStudioTimelineSwitches } from "../../lib/studioModelSwitch.ts";
 import { isStudioOnboardingActive } from "../../lib/studioOnboarding.ts";
+import { placeStudioQuestions } from "../../lib/studioQuestionView.ts";
+import { studioRunWaitWords, useStudioRunWaitWords } from "../../lib/studioRunWaits.ts";
+import { isStudioThreadSettled } from "../../lib/studioSettled.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
+import type { StudioStoreState } from "../../lib/studioStoreTypes.ts";
+import { cn } from "../../lib/utils.ts";
 import { Notice } from "../notice.tsx";
 import { PageHeader } from "../page-header.tsx";
 import { Button } from "../ui/button.tsx";
@@ -31,26 +58,40 @@ import { modalDialogIsOpen } from "../../lib/modalDialog.ts";
 import {
   StudioActiveBurstCard,
   StudioBurstReceipt,
+  StudioLiveMark,
   StudioPlanCard,
   StudioRunFailure,
   studioBurstSpan,
   studioLiveHeadline,
+  studioLiveTextClass,
   studioRunStartMs,
 } from "./studio-activity-and-plan.tsx";
+import { isSpentStudioWake, StudioStoppedMail, StudioThreadMail } from "./studio-thread-mail.tsx";
+import { isStudioRunCutOff } from "./studio-limit-wait.tsx";
+import { StudioReadThreadsLines } from "./studio-read-threads.tsx";
+import { StudioSentMail } from "./studio-sent-mail.tsx";
 import { StudioApprovalCard, StudioInterruptedBanner } from "./studio-approval-card.tsx";
 import { StudioRunArtifacts } from "./studio-artifact-cards.tsx";
-import { StudioComposer } from "./studio-composer.tsx";
-import { StudioClayScanner } from "./studio-clay-scanner.tsx";
-import { StudioChatFilesBar, StudioMessageAttachmentChips } from "./studio-file-chips.tsx";
+import { studioColumnClass, studioGutterClass } from "./studio-chat-layout.ts";
+import { StudioRunCodebaseReceipts } from "./studio-codebase-receipt.tsx";
+import { StudioQuestionCards } from "./studio-question-card.tsx";
+import { StudioQuestionWatch } from "./studio-question-notices.tsx";
+import { StudioStartedThreads } from "./studio-started-threads.tsx";
+import { StudioTaskBrief } from "./studio-task-brief.tsx";
+import { StudioThreadHeaderMenu } from "./studio-copy-id.tsx";
+import { StudioMessageBox } from "./studio-message-box.tsx";
+import { StudioMessageAttachmentChips } from "./studio-file-chips.tsx";
 import { StudioElapsedTimer } from "./studio-elapsed-timer.tsx";
 import { studioAskStudioShortcut, studioExpandPreviewShortcut } from "./studio-focus-controls.tsx";
+import { StudioCodebasesView } from "./studio-codebases-view.tsx";
 import { StudioFilesView } from "./studio-files-view.tsx";
 import { StudioHandoffDialog, StudioHandoffReceiptCard } from "./studio-handoff-dialog.tsx";
 import { StudioPageHeading } from "./studio-page-heading.tsx";
 import { StudioThreadCheckoutActions } from "./studio-thread-checkout-actions.tsx";
+import { StudioThreadFilesButton, StudioThreadFilesPane } from "./studio-thread-files-pane.tsx";
 import { type StudioPreviewFocus, StudioPreviewPane } from "./studio-preview-pane.tsx";
 import { StudioChangesSummaryBar, StudioUndoTurn } from "./studio-changes-chrome.tsx";
-import { StudioDiffPane } from "./studio-diff-pane.tsx";
+import { StudioThreadsButton, StudioWorkPane } from "./studio-work-pane.tsx";
 import { StudioPrPanel } from "./studio-pr-panel.tsx";
 import { useStudioDiffAutoRefresh } from "../../lib/studioGitReview.ts";
 import { StudioProjectHome } from "./studio-project-home.tsx";
@@ -75,12 +116,47 @@ const baseNameOf = (normalizedPath: string): string => {
 };
 
 const autoScrollThresholdPx = 80;
+/** Nothing the person scrolled: only an end that is really in view counts, short of rounding. */
+const endInViewPx = 2;
+/**
+ * Where to start reading the open questions the conversation ends in, when
+ * they are too tall for the view; else `null`.
+ */
+const tallQuestionsStart = (el: HTMLElement): number | null => {
+  const cards = [...el.querySelectorAll<HTMLElement>("[data-studio-question]")];
+  let first = cards.pop();
+  if (first === undefined) {
+    return null;
+  }
+  const topOf = (y: number) => y - el.getBoundingClientRect().top + el.scrollTop;
+  const below = el.scrollHeight - topOf(first.getBoundingClientRect().bottom);
+  for (let above = cards.pop(); above?.nextElementSibling === first; above = cards.pop()) {
+    first = above;
+  }
+  // A little above it, so its own edge shows.
+  const start = topOf(first.getBoundingClientRect().top) - 12;
+  return below <= autoScrollThresholdPx && start < el.scrollHeight - el.clientHeight ? start : null;
+};
+
+/** Shows the end of the conversation, or the start of the tall questions it ends in. */
+const scrollToEnd = (el: HTMLElement) => {
+  const start = tallQuestionsStart(el);
+  if (start === null) {
+    el.scrollTop = el.scrollHeight;
+    return;
+  }
+  // Whoever is filling one in stays where they are in it.
+  if (document.activeElement?.parentElement?.closest("[data-studio-question]") == null) {
+    el.scrollTop = start;
+  }
+};
 const emptyLibraryFiles: ReadonlyArray<StudioLibraryFile> = [];
 const emptyActivities: ReadonlyArray<StudioActivityItem> = [];
 
 const unusualStatusMeta = (
   activeRunStatus: StudioRunStatus | null,
   runnerPhase: RunnerSupervisorPhase,
+  waitWords: string | null,
 ): string | undefined => {
   if (runnerPhase === "restarting") {
     return "Restarting…";
@@ -97,7 +173,7 @@ const unusualStatusMeta = (
     case "cancelling":
       return "Stopping…";
     case "queued":
-      return "Queued";
+      return waitWords ?? "Queued";
     case "starting":
     case "running":
       return "Working…";
@@ -106,10 +182,20 @@ const unusualStatusMeta = (
   }
 };
 
+/** The open chat's run at work or next in line. */
+const activeRunOf = (s: StudioStoreState): StudioRun | undefined =>
+  s.activeView !== "chats" || s.selectedChatId === null
+    ? undefined
+    : s.chatPages[s.selectedChatId]?.runs.find((run) => !isTerminalRunStatus(run.status));
+
+const hasBoard = (files: ReadonlyArray<StudioLibraryFile> | undefined): boolean =>
+  files?.some(({ relativePath }) => isStudioBoardPath(relativePath)) === true;
+
 /**
  * One turn of the agent's work in the order it happened: prose and bursts of
  * steps interleaved (`splitStudioTurn`), the burst at the bottom of a running
  * turn as the live card, then approvals, a failure, and the harness's plan.
+ * The threads it started are one card, where the first of them was started.
  */
 function StudioTurn({
   run,
@@ -119,8 +205,11 @@ function StudioTurn({
   approvals,
   onDecideApproval,
   resolveLocalLink,
+  isOnBoard,
 }: {
   readonly run: StudioRun | undefined;
+  /** Whether the turn has changed a whiteboard. */
+  readonly isOnBoard: boolean;
   readonly content: string;
   readonly streaming: boolean;
   readonly activities: ReadonlyArray<StudioActivityItem>;
@@ -139,6 +228,20 @@ function StudioTurn({
   const segments = useMemo(() => splitStudioTurn(content, activities), [content, activities]);
   const working = run !== undefined && !isTerminalRunStatus(run.status);
   const lastSegment = segments.at(-1);
+  // How the turn ended belongs to its last steps, also with a card of threads under them.
+  const lastIndex = working
+    ? segments.length - 1
+    : segments.findLastIndex(({ kind }) => kind !== "threads");
+  const startedThreads =
+    run === undefined ? null : (
+      <StudioStartedThreads
+        key="threads"
+        chatId={run.chatId}
+        runId={run.runId}
+        ownProvider={run.target.provider}
+        items={activities}
+      />
+    );
   const endsInBurst = lastSegment?.kind === "burst";
   const caret = streaming ? (
     <span
@@ -152,6 +255,7 @@ function StudioTurn({
     working &&
     !endsInBurst &&
     (lastSegment === undefined ||
+      lastSegment.kind === "threads" ||
       run.status === "waiting_approval" ||
       run.status === "queued" ||
       run.status === "cancelling");
@@ -159,17 +263,20 @@ function StudioTurn({
   // Stopped and interrupted turns already say so below.
   const showsEmptyReceipt =
     run !== undefined &&
-    activities.length === 0 &&
+    segments.every(({ kind }) => kind !== "burst") &&
     (run.status === "completed" || run.status === "failed");
 
   return (
     <>
       {run !== undefined ? <StudioPlanCard run={run} /> : null}
       {showsEmptyReceipt ? (
-        <StudioBurstReceiptForRun run={run} items={activities} first last />
+        <StudioBurstReceiptForRun run={run} items={emptyActivities} first last />
       ) : null}
       {segments.map((segment, index) => {
-        const last = index === segments.length - 1;
+        const last = index === lastIndex;
+        if (segment.kind === "threads") {
+          return startedThreads;
+        }
         if (segment.kind === "prose") {
           return (
             <MarkdownContent
@@ -179,7 +286,8 @@ function StudioTurn({
               onOpenLink={openStudioLink}
               resolveLocalLink={resolveLocalLink}
               after={last ? caret : null}
-              className="text-[14px]/6"
+              surface="chat"
+              className="gap-2.5 text-reading text-foreground/87"
             />
           );
         }
@@ -190,27 +298,35 @@ function StudioTurn({
         if (working && last) {
           const { startMs } = studioBurstSpan({ run, items: segment.burst.items, first, last });
           return (
-            <StudioActiveBurstCard
-              key={segment.key}
-              run={run}
-              items={segment.burst.items}
-              sinceMs={startMs ?? studioRunStartMs(run)}
-            />
+            <Fragment key={segment.key}>
+              <StudioActiveBurstCard
+                run={run}
+                items={segment.burst.items}
+                sinceMs={startMs ?? studioRunStartMs(run)}
+                isOnBoard={isOnBoard}
+              />
+              <StudioReadThreadsLines items={segment.burst.items} />
+            </Fragment>
           );
         }
         return (
-          <StudioBurstReceiptForRun
-            key={segment.key}
-            run={run}
-            items={segment.burst.items}
-            first={first}
-            last={last}
-          />
+          <Fragment key={segment.key}>
+            <StudioBurstReceiptForRun
+              run={run}
+              items={segment.burst.items}
+              first={first}
+              last={last}
+            />
+            <StudioReadThreadsLines items={segment.burst.items} />
+          </Fragment>
         );
       })}
+      {/* No step told of them: the threads themselves still name this turn. */}
+      {segments.some(({ kind }) => kind === "threads") ? null : startedThreads}
       {showsEmptyLiveCard ? (
         <StudioActiveBurstCard
           run={run}
+          isOnBoard={isOnBoard}
           items={emptyActivities}
           sinceMs={
             lastSegment === undefined
@@ -228,7 +344,7 @@ function StudioTurn({
       ))}
       {run !== undefined ? <StudioRunFailure run={run} /> : null}
       {run?.status === "cancelled" ? (
-        <p className="text-[12px]/4 text-muted-foreground">Task stopped.</p>
+        <p className="text-detail text-muted-foreground">Task stopped.</p>
       ) : null}
     </>
   );
@@ -252,6 +368,33 @@ function StudioBurstReceiptForRun({
   return <StudioBurstReceipt run={run} items={items} startMs={startMs} endMs={endMs} last={last} />;
 }
 
+/** "On Why new users leave · 10 stickies", under what the person asked from a whiteboard. */
+function StudioBoardAskLine({
+  ask: { fileId, title, about, job },
+  words,
+  onPreviewFile,
+}: {
+  readonly ask: StudioBoardAsk;
+  readonly words: string;
+  readonly onPreviewFile: (fileId: string) => void;
+}) {
+  const picked = job === null ? "" : studioBoardJobWords[job];
+  const rest = [about, picked === words ? "" : picked].filter((part) => part !== "");
+  return (
+    <p className="mt-0.5 text-detail wrap-anywhere text-muted-foreground">
+      On{" "}
+      <button
+        type="button"
+        onClick={() => onPreviewFile(fileId)}
+        className="rounded-sm text-left hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+      >
+        {title}
+      </button>
+      {rest.map((part) => ` · ${part}`).join("")}
+    </p>
+  );
+}
+
 function StudioMessageTimeline({
   messages,
   runs,
@@ -260,6 +403,11 @@ function StudioMessageTimeline({
   handoffReceipts,
   libraryFiles,
   filesByRun,
+  threadMessagesByRun,
+  stoppedMessagesByRun,
+  questions,
+  sentThreadMessages,
+  brief,
   capabilities,
   composerTarget,
   busyAction,
@@ -267,6 +415,7 @@ function StudioMessageTimeline({
   onRecoverRun,
   onStartNewChatWithFile,
   onPreviewFile,
+  onOpenFilesPanel,
 }: {
   readonly messages: ReadonlyArray<StudioMessage>;
   readonly runs: ReadonlyArray<StudioRun>;
@@ -275,6 +424,11 @@ function StudioMessageTimeline({
   readonly handoffReceipts: Readonly<Record<string, StudioHandoffReceipt>>;
   readonly libraryFiles: ReadonlyArray<StudioLibraryFile>;
   readonly filesByRun: Readonly<Record<string, ReadonlyArray<StudioLibraryFile>>> | undefined;
+  readonly threadMessagesByRun: StudioChatPage["threadMessagesByRun"];
+  readonly stoppedMessagesByRun: StudioChatPage["stoppedMessagesByRun"];
+  readonly questions: StudioChatPage["questions"];
+  readonly sentThreadMessages: StudioChatPage["sentThreadMessages"];
+  readonly brief: StudioChatPage["brief"];
   readonly capabilities: ReadonlyArray<RunnerProviderCapability>;
   readonly composerTarget: RunTarget;
   readonly busyAction: boolean;
@@ -286,6 +440,7 @@ function StudioMessageTimeline({
   readonly onRecoverRun: (chatId: string, runId: string, mode: StudioRecoverMode) => Promise<void>;
   readonly onStartNewChatWithFile: (fileId: string) => Promise<unknown>;
   readonly onPreviewFile: (fileId: string) => void;
+  readonly onOpenFilesPanel: () => void;
 }) {
   const runsById = useMemo(() => new Map(runs.map((run) => [run.runId, run])), [runs]);
   const hasActiveRun = useMemo(() => runs.some((run) => !isTerminalRunStatus(run.status)), [runs]);
@@ -358,114 +513,212 @@ function StudioMessageTimeline({
     };
   }, [libraryFiles, onPreviewFile]);
 
-  const latestRun = runs.at(-1);
+  const newestRun = runs.at(-1);
+  /** What says how the thread is doing, in the sidebar and to the thread above as well. */
+  const tellingRun = useMemo(() => tellingRunOf(runs), [runs]);
+  // What only a thread that goes on can do: the next message, and picking up an interrupted task.
+  const isSettled = useStudioStore((s) => isStudioThreadSettled(s, s.selectedChatId));
+  const asked = useMemo(
+    () => placeStudioQuestions(questions, messages, threadMessagesByRun),
+    [questions, messages, threadMessagesByRun],
+  );
 
-  return (
-    <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
-      {messages.map((message) => {
-        const run = message.runId !== null ? runsById.get(message.runId) : undefined;
-        const handoff = switches.handoffByMessageId.get(message.messageId);
-        const sameProviderSwitch = switches.sameProviderSwitchByMessageId.get(message.messageId);
-        const receipt = run !== undefined ? handoffReceipts[run.runId] : undefined;
-        if (message.role === "user") {
-          const runHasNoAssistantYet = run !== undefined && !assistantMessageRunIds.has(run.runId);
-          const runApprovals = run !== undefined ? (approvalsByRun.get(run.runId) ?? []) : [];
-          const runActivities = run !== undefined ? (activitiesByRun[run.runId] ?? []) : [];
-          return (
-            <div key={message.messageId} className="flex min-w-0 flex-col gap-3">
-              {handoff !== undefined ? (
-                <div
-                  role="separator"
-                  aria-label={`Switched from ${handoff.fromLabel} to ${handoff.toLabel}`}
-                  className="flex items-center gap-2 text-[11px]/4 text-muted-foreground"
-                >
-                  <span className="h-px flex-1 bg-border" />
-                  <span className="min-w-0 truncate">
-                    {handoff.fromLabel} → {handoff.toLabel}
-                  </span>
-                  <span className="h-px flex-1 bg-border" />
-                </div>
-              ) : sameProviderSwitch !== undefined ? (
-                <p className="text-center text-[11px]/4 text-muted-foreground">
-                  Switched to {sameProviderSwitch}
-                </p>
-              ) : null}
-              {receipt !== undefined ? (
-                <StudioHandoffReceiptCard receipt={receipt} capabilities={capabilities} />
-              ) : null}
-              <div className="flex justify-end">
-                <div className="max-w-[85%] rounded-2xl border border-border bg-muted/50 px-4 py-2.5 text-[14px]/6 text-foreground">
-                  {message.content.trim().length > 0 ? (
-                    <MarkdownContent
-                      text={message.content}
-                      showCopyButton
-                      surface="muted"
-                      onOpenLink={openStudioLink}
-                      resolveLocalLink={resolveLocalLink}
-                      className="gap-2 text-[14px]/6"
-                    />
-                  ) : null}
-                  <StudioMessageAttachmentChips
-                    attachments={message.attachments}
-                    disabled={busyAction}
-                    onStartNewChatWithFile={onStartNewChatWithFile}
-                    onPreviewFile={onPreviewFile}
-                  />
-                </div>
-              </div>
-
-              {runHasNoAssistantYet && run !== undefined ? (
-                <div className="flex min-w-0 flex-col gap-2.5">
-                  <StudioTurn
-                    run={run}
-                    content=""
-                    streaming={false}
-                    activities={runActivities}
-                    approvals={runApprovals}
-                    onDecideApproval={onDecideApproval}
-                    resolveLocalLink={resolveLocalLink}
-                  />
-                  <StudioRunArtifacts files={filesByRun?.[run.runId]} onOpen={onPreviewFile} />
-                  <StudioUndoTurn run={run} />
-                </div>
-              ) : null}
+  const drawMessage = (message: StudioMessage) => {
+    const run = message.runId !== null ? runsById.get(message.runId) : undefined;
+    const handoff = switches.handoffByMessageId.get(message.messageId);
+    const sameProviderSwitch = switches.sameProviderSwitchByMessageId.get(message.messageId);
+    const stoppedCount = run !== undefined ? (stoppedMessagesByRun?.[run.runId] ?? 0) : 0;
+    const receipt = run !== undefined ? handoffReceipts[run.runId] : undefined;
+    if (message.role === "user") {
+      const runHasNoAssistantYet = run !== undefined && !assistantMessageRunIds.has(run.runId);
+      const runApprovals = run !== undefined ? (approvalsByRun.get(run.runId) ?? []) : [];
+      const runActivities =
+        run !== undefined ? (activitiesByRun[run.runId] ?? emptyActivities) : emptyActivities;
+      const mail = run !== undefined ? threadMessagesByRun?.[run.runId] : undefined;
+      // A run other threads' messages started has none of the person's words.
+      const isTyped = run?.origin !== "delegation";
+      if (
+        run !== undefined &&
+        run !== newestRun &&
+        !asked.askingRunIds.has(run.runId) &&
+        runActivities.length === 0 &&
+        isSpentStudioWake(run, mail, stoppedCount) &&
+        !sentThreadMessages?.some(({ fromRunId }) => fromRunId === run.runId)
+      ) {
+        return null;
+      }
+      return (
+        <div
+          key={message.messageId}
+          data-studio-part={message.messageId}
+          className="flex min-w-0 flex-col gap-4.5 empty:hidden"
+        >
+          {handoff !== undefined ? (
+            <div
+              role="separator"
+              aria-label={`Switched from ${handoff.fromLabel} to ${handoff.toLabel}`}
+              className="flex items-center gap-3 text-xs text-muted-foreground"
+            >
+              <span className="h-px flex-1 bg-border" />
+              <span className="min-w-0 truncate">
+                {handoff.fromLabel} → {handoff.toLabel}
+              </span>
+              <span className="h-px flex-1 bg-border" />
             </div>
-          );
-        }
-
-        const runApprovals = run !== undefined ? (approvalsByRun.get(run.runId) ?? []) : [];
-        const runActivities = run !== undefined ? (activitiesByRun[run.runId] ?? []) : [];
-
-        return (
-          <article
-            key={message.messageId}
-            aria-label="Studio response"
-            className="flex min-w-0 flex-col gap-2.5"
-          >
-            <StudioTurn
+          ) : sameProviderSwitch !== undefined ? (
+            <p className="text-center text-xs text-muted-foreground">
+              Switched to {sameProviderSwitch}
+            </p>
+          ) : null}
+          {receipt !== undefined ? (
+            <StudioHandoffReceiptCard receipt={receipt} capabilities={capabilities} />
+          ) : null}
+          {run !== undefined ? (
+            <StudioThreadMail
               run={run}
-              content={message.content}
-              streaming={!message.finalized}
-              activities={runActivities}
-              approvals={runApprovals}
-              onDecideApproval={onDecideApproval}
+              messages={mail}
+              answersShown={asked.answerIds}
+              isAnswerWaiting={asked.isAnswerWaiting}
+              brief={brief}
+              isFirst={run === runs[0]}
+              stoppedCount={stoppedCount}
+              isAfterLimit={isStudioRunCutOff(runsById.get(run.recoveryOfRunId ?? ""))}
+              onOpenLink={openStudioLink}
               resolveLocalLink={resolveLocalLink}
             />
-            {run !== undefined ? (
-              <>
-                <StudioRunArtifacts files={filesByRun?.[run.runId]} onOpen={onPreviewFile} />
-                <StudioUndoTurn run={run} />
-              </>
-            ) : null}
-          </article>
-        );
-      })}
+          ) : null}
+          {isTyped ? (
+            <div className="flex justify-end">
+              <div className="max-w-[min(520px,90%)] min-w-0 rounded-2xl bg-muted px-4.5 py-3 text-reading text-foreground">
+                {message.content.trim().length > 0 ? (
+                  <MarkdownContent
+                    text={message.content}
+                    showCopyButton
+                    surface="muted"
+                    onOpenLink={openStudioLink}
+                    resolveLocalLink={resolveLocalLink}
+                    className="gap-2 text-reading"
+                  />
+                ) : null}
+                {message.board === undefined ? null : (
+                  <StudioBoardAskLine
+                    ask={message.board}
+                    words={message.content}
+                    onPreviewFile={onPreviewFile}
+                  />
+                )}
+                <StudioMessageAttachmentChips
+                  attachments={message.attachments}
+                  disabled={busyAction}
+                  onStartNewChatWithFile={onStartNewChatWithFile}
+                  onPreviewFile={onPreviewFile}
+                />
+              </div>
+            </div>
+          ) : null}
 
-      {switches.pendingHandoff !== null ? (
+          {runHasNoAssistantYet && run !== undefined ? (
+            <div className="flex min-w-0 flex-col gap-2.5">
+              <StudioTurn
+                run={run}
+                isOnBoard={hasBoard(filesByRun?.[run.runId])}
+                content=""
+                streaming={false}
+                activities={runActivities}
+                approvals={runApprovals}
+                onDecideApproval={onDecideApproval}
+                resolveLocalLink={resolveLocalLink}
+              />
+              <StudioSentMail
+                runId={run.runId}
+                messages={sentThreadMessages}
+                onOpenLink={openStudioLink}
+                resolveLocalLink={resolveLocalLink}
+              />
+              <StudioRunArtifacts
+                runId={run.runId}
+                files={filesByRun?.[run.runId]}
+                onOpen={onPreviewFile}
+                onOpenFilesPanel={onOpenFilesPanel}
+              />
+              <StudioRunCodebaseReceipts chatId={run.chatId} runId={run.runId} />
+              <StudioStoppedMail count={stoppedCount} />
+              <StudioUndoTurn run={run} />
+            </div>
+          ) : null}
+        </div>
+      );
+    }
+
+    const runApprovals = run !== undefined ? (approvalsByRun.get(run.runId) ?? []) : [];
+    const runActivities =
+      run !== undefined ? (activitiesByRun[run.runId] ?? emptyActivities) : emptyActivities;
+
+    return (
+      <article
+        key={message.messageId}
+        aria-label="Studio response"
+        data-studio-part={message.messageId}
+        className="flex min-w-0 flex-col gap-2.5"
+      >
+        <StudioTurn
+          run={run}
+          isOnBoard={run !== undefined && hasBoard(filesByRun?.[run.runId])}
+          content={message.content}
+          streaming={!message.finalized}
+          activities={runActivities}
+          approvals={runApprovals}
+          onDecideApproval={onDecideApproval}
+          resolveLocalLink={resolveLocalLink}
+        />
+        {run !== undefined ? (
+          <>
+            <StudioSentMail
+              runId={run.runId}
+              messages={sentThreadMessages}
+              onOpenLink={openStudioLink}
+              resolveLocalLink={resolveLocalLink}
+            />
+            <StudioRunArtifacts
+              runId={run.runId}
+              files={filesByRun?.[run.runId]}
+              onOpen={onPreviewFile}
+              onOpenFilesPanel={onOpenFilesPanel}
+            />
+            <StudioRunCodebaseReceipts chatId={run.chatId} runId={run.runId} />
+            <StudioStoppedMail count={stoppedCount} />
+            <StudioUndoTurn run={run} />
+          </>
+        ) : null}
+      </article>
+    );
+  };
+
+  return (
+    <div className={cn(studioColumnClass, "flex flex-col gap-4.5")}>
+      {brief === undefined ? null : (
+        <StudioTaskBrief
+          brief={brief}
+          onOpenLink={openStudioLink}
+          resolveLocalLink={resolveLocalLink}
+        />
+      )}
+      {/* One list, so a run's questions stay the same elements when its reply comes in above them. */}
+      {[
+        ...messages.flatMap((message) => {
+          const group = asked.afterMessage.get(message.messageId);
+          return group === undefined
+            ? [drawMessage(message)]
+            : [drawMessage(message), <StudioQuestionCards key={group.key} group={group} />];
+        }),
+        ...asked.unplaced.map((group) => <StudioQuestionCards key={group.key} group={group} />),
+      ]}
+
+      {switches.pendingHandoff !== null && !isSettled ? (
         <div
           role="separator"
           aria-label={`Next message will switch from ${switches.pendingHandoff.fromLabel} to ${switches.pendingHandoff.toLabel}`}
-          className="flex items-center gap-2 text-[11px]/4 text-muted-foreground"
+          className="flex items-center gap-3 text-xs text-muted-foreground"
         >
           <span className="h-px flex-1 bg-border" />
           <span className="min-w-0 truncate">
@@ -476,16 +729,13 @@ function StudioMessageTimeline({
         </div>
       ) : null}
 
-      {latestRun?.status === "interrupted" ? (
-        <StudioInterruptedBanner run={latestRun} busy={busyAction} onRecover={onRecoverRun} />
+      {tellingRun?.status === "interrupted" ? (
+        <StudioInterruptedBanner
+          run={tellingRun}
+          busy={busyAction}
+          onRecover={isSettled ? undefined : onRecoverRun}
+        />
       ) : null}
-
-      <StudioChatFilesBar
-        files={libraryFiles}
-        disabled={busyAction}
-        onStartNewChatWithFile={onStartNewChatWithFile}
-        onPreviewFile={onPreviewFile}
-      />
     </div>
   );
 }
@@ -509,6 +759,7 @@ function StudioChatViewportInner({
   onRecoverRun,
   onStartNewChatWithFile,
   onPreviewFile,
+  onOpenFilesPanel,
 }: {
   readonly selectedChatId: string | null;
   readonly page: StudioChatPage | undefined;
@@ -527,12 +778,21 @@ function StudioChatViewportInner({
   readonly onRecoverRun: (chatId: string, runId: string, mode: StudioRecoverMode) => Promise<void>;
   readonly onStartNewChatWithFile: (fileId: string) => Promise<unknown>;
   readonly onPreviewFile: (fileId: string) => void;
+  readonly onOpenFilesPanel: () => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const pinnedRef = useRef(true);
   const lastObservedHeightRef = useRef<number | null>(null);
+  const lastViewHeightRef = useRef<number | null>(null);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
+
+  const [conversation] = useState<StudioConversation>(() => ({
+    openedAt: Date.now(),
+    stopFollowing: () => {
+      pinnedRef.current = false;
+    },
+  }));
 
   const lastMessageContentLength = page?.messages.at(-1)?.content.length ?? 0;
   const messageCount = page?.messages.length ?? 0;
@@ -553,13 +813,51 @@ function StudioChatViewportInner({
   useEffect(() => {
     const el = scrollRef.current;
     if (el !== null && pinnedRef.current && scrollTrigger.length > 0) {
-      el.scrollTop = el.scrollHeight;
+      scrollToEnd(el);
     }
   }, [scrollTrigger]);
 
   const liveRun = page?.runs.find((run) => !isTerminalRunStatus(run.status));
+  const liveRunWaitWords = useStudioRunWaitWords(liveRun);
   const liveRunActivities =
     liveRun !== undefined ? (page?.activities[liveRun.runId] ?? emptyActivities) : emptyActivities;
+
+  /** Follows the newest text while the end is `within` so many pixels of the view. */
+  const updateFollowing = useCallback((within: number) => {
+    const el = scrollRef.current;
+    // Hidden workspace columns under Settings measure 0px height; never unpin while hidden.
+    if (el === null || el.clientHeight === 0) {
+      return;
+    }
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const isNearBottom = distanceFromBottom <= within;
+    pinnedRef.current = isNearBottom;
+    // Whoever reads the questions at the end is at the latest already.
+    const endStart = isNearBottom ? null : tallQuestionsStart(el);
+    const isAtLatest =
+      isNearBottom || (endStart !== null && el.scrollTop >= endStart - autoScrollThresholdPx);
+    setShowJumpToLatest(!isAtLatest);
+  }, []);
+
+  const showsTimeline =
+    page !== undefined &&
+    (page.messages.length > 0 || page.brief !== undefined) &&
+    (snapshotLoaded || !loadingSnapshot);
+  // Before the scroll to the end above, which is only for one that follows it.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!showsTimeline || el === null || selectedChatId === null) {
+      return undefined;
+    }
+    const arrival = takeStudioArrival(selectedChatId);
+    if (arrival !== null) {
+      if (arrival.kind === "back" && restoreStudioPlace(selectedChatId, el)) {
+        updateFollowing(autoScrollThresholdPx);
+      }
+      focusAfterStudioArrival(arrival, el);
+    }
+    return () => keepStudioPlace(selectedChatId, el, pinnedRef.current);
+  }, [selectedChatId, showsTimeline, updateFollowing]);
 
   const hasMessages = messageCount > 0;
   useEffect(() => {
@@ -579,102 +877,129 @@ function StudioChatViewportInner({
         nextHeight > previousHeight &&
         pinnedRef.current
       ) {
-        el.scrollTop = el.scrollHeight;
+        scrollToEnd(el);
+      } else if (previousHeight !== null && !pinnedRef.current) {
+        // Closing a file list can bring the end back into view without a scroll event.
+        updateFollowing(endInViewPx);
       }
     });
     observer.observe(content);
+    const view = scrollRef.current;
+    const viewObserver = new ResizeObserver(() => {
+      // Hidden under Settings it measures 0px; it is compared again once it shows.
+      if (view === null || view.clientHeight === 0) {
+        return;
+      }
+      const lost = (lastViewHeightRef.current ?? view.clientHeight) - view.clientHeight;
+      lastViewHeightRef.current = view.clientHeight;
+      if (!pinnedRef.current) {
+        updateFollowing(endInViewPx);
+      } else if (lost > 0) {
+        // A taller message box covers the end, not what was being read above it.
+        view.scrollTop += lost;
+      }
+    });
+    if (view !== null) {
+      viewObserver.observe(view);
+    }
     return () => {
       lastObservedHeightRef.current = null;
+      lastViewHeightRef.current = null;
       observer.disconnect();
+      viewObserver.disconnect();
     };
-  }, [hasMessages]);
-
-  const handleScroll = () => {
-    const el = scrollRef.current;
-    // Hidden workspace columns under Settings measure 0px height; never unpin while hidden.
-    if (el === null || el.clientHeight === 0) {
-      return;
-    }
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const isNearBottom = distanceFromBottom <= autoScrollThresholdPx;
-    pinnedRef.current = isNearBottom;
-    setShowJumpToLatest((prev) => (prev === !isNearBottom ? prev : !isNearBottom));
-  };
+  }, [hasMessages, updateFollowing]);
 
   const jumpToLatest = () => {
     const el = scrollRef.current;
     pinnedRef.current = true;
     setShowJumpToLatest(false);
     if (el !== null) {
-      el.scrollTop = el.scrollHeight;
+      scrollToEnd(el);
     }
   };
 
   return (
-    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+    <div className="@container relative flex min-h-0 min-w-0 flex-1 flex-col">
       <div
         ref={scrollRef}
         data-studio-scroll-viewport="true"
-        onScroll={handleScroll}
-        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-4 py-6 sm:px-6"
+        onScroll={() => updateFollowing(autoScrollThresholdPx)}
+        className={cn(
+          "flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto pt-6.5 pb-6 short:py-3",
+          studioGutterClass,
+        )}
       >
         {loadingSnapshot && !snapshotLoaded ? (
-          <div className="flex flex-1 items-center justify-center text-[13px]/5 text-muted-foreground">
+          <div className="flex flex-1 items-center justify-center text-detail text-muted-foreground">
             <Loader2Icon aria-hidden="true" className="mr-2 size-4 animate-spin" />
             Loading Studio…
           </div>
         ) : selectedChatId !== null && chatLoading && page === undefined ? (
-          <div className="flex flex-1 items-center justify-center text-[13px]/5 text-muted-foreground">
+          <div className="flex flex-1 items-center justify-center text-detail text-muted-foreground">
             <Loader2Icon aria-hidden="true" className="mr-2 size-4 animate-spin" />
-            Loading conversation…
+            Loading thread…
           </div>
-        ) : page === undefined || page.messages.length === 0 ? (
+        ) : !showsTimeline ? (
           <StudioEmptyConversation chatId={selectedChatId} coveredBySettings={coveredBySettings} />
         ) : (
           <div ref={contentRef} className="min-w-0">
-            <StudioMessageTimeline
-              messages={page.messages}
-              runs={page.runs}
-              approvals={page.approvals}
-              activitiesByRun={page.activities}
-              handoffReceipts={page.handoffReceipts}
-              libraryFiles={page.libraryFiles ?? emptyLibraryFiles}
-              filesByRun={page.filesByRun}
-              capabilities={capabilities}
-              composerTarget={composerTarget}
-              busyAction={busyAction}
-              onDecideApproval={onDecideApproval}
-              onRecoverRun={onRecoverRun}
-              onStartNewChatWithFile={onStartNewChatWithFile}
-              onPreviewFile={onPreviewFile}
-            />
+            <StudioConversationContext value={conversation}>
+              <StudioMessageTimeline
+                messages={page.messages}
+                runs={page.runs}
+                approvals={page.approvals}
+                activitiesByRun={page.activities}
+                handoffReceipts={page.handoffReceipts}
+                libraryFiles={page.libraryFiles ?? emptyLibraryFiles}
+                filesByRun={page.filesByRun}
+                threadMessagesByRun={page.threadMessagesByRun}
+                stoppedMessagesByRun={page.stoppedMessagesByRun}
+                questions={page.questions}
+                sentThreadMessages={page.sentThreadMessages}
+                brief={page.brief}
+                capabilities={capabilities}
+                composerTarget={composerTarget}
+                busyAction={busyAction}
+                onDecideApproval={onDecideApproval}
+                onRecoverRun={onRecoverRun}
+                onStartNewChatWithFile={onStartNewChatWithFile}
+                onPreviewFile={onPreviewFile}
+                onOpenFilesPanel={onOpenFilesPanel}
+              />
+            </StudioConversationContext>
           </div>
         )}
       </div>
 
       {showJumpToLatest && liveRun !== undefined ? (
-        <div className="pointer-events-none absolute right-0 bottom-3 left-0 flex justify-center px-4">
+        <div className="pointer-events-none absolute right-0 bottom-3 left-0 flex short:bottom-1 justify-center px-4">
           <div
             data-studio-live-pill=""
-            className="pointer-events-auto flex max-w-full min-w-0 items-center gap-2 rounded-full border border-border bg-background py-1 pr-1 pl-3 text-[12px]/4 shadow-xs"
+            className="pointer-events-auto flex max-w-full min-w-0 items-center gap-2 rounded-full border border-border bg-popover py-1 pr-1 pl-3 text-xs shadow-xs"
           >
-            <StudioClayScanner size="sm" />
-            <span className="min-w-0 truncate text-foreground/90">
-              {studioLiveHeadline(liveRun.status, liveRunActivities)}
+            <StudioLiveMark status={liveRun.status} />
+            <span className={cn("min-w-0 truncate", studioLiveTextClass(liveRun.status))}>
+              {liveRunWaitWords ??
+                studioLiveHeadline(
+                  liveRun.status,
+                  liveRunActivities,
+                  hasBoard(page?.filesByRun?.[liveRun.runId]) ? liveRun.plan : undefined,
+                )}
             </span>
             <span aria-hidden="true" className="shrink-0 text-muted-foreground">
               ·
             </span>
             <StudioElapsedTimer
               sinceMs={studioRunStartMs(liveRun)}
-              className="shrink-0 text-[11.5px] text-muted-foreground"
+              className="shrink-0 text-xs text-muted-foreground"
             />
             <Button
               type="button"
-              variant="secondary"
-              size="md"
+              variant="outline"
+              size="sm"
               onClick={jumpToLatest}
-              className="h-6 shrink-0 gap-1 rounded-full px-2.5 text-[12px]/4"
+              className="shrink-0 gap-1 rounded-full"
             >
               <ArrowDownIcon aria-hidden="true" className="size-3.5" />
               Jump to live
@@ -682,13 +1007,13 @@ function StudioChatViewportInner({
           </div>
         </div>
       ) : showJumpToLatest ? (
-        <div className="pointer-events-none absolute right-0 bottom-3 left-0 flex justify-center">
+        <div className="pointer-events-none absolute right-0 bottom-3 left-0 flex short:bottom-1 justify-center">
           <Button
             type="button"
-            variant="secondary"
-            size="md"
+            variant="outline"
+            size="sm"
             onClick={jumpToLatest}
-            className="pointer-events-auto h-7 gap-1.5 rounded-full border border-border px-3 text-[12px]/4 shadow-xs"
+            className="pointer-events-auto rounded-full shadow-xs"
           >
             <ArrowDownIcon aria-hidden="true" className="size-3.5" />
             Jump to latest
@@ -722,6 +1047,7 @@ function StudioChatViewport({ coveredBySettings }: { readonly coveredBySettings:
   const selectedProvider = useStudioStore((s) => s.selectedProvider);
   const selectedModel = useStudioStore((s) => s.selectedModel);
   const selectedReasoningEffort = useStudioStore((s) => s.selectedReasoningEffort);
+  const selectedModelOptions = useStudioStore((s) => s.selectedModelOptions);
   const selectedPermissionMode = useStudioStore((s) => s.selectedPermissionMode);
   const actions = useStudioStore((s) => s.actions);
 
@@ -732,6 +1058,7 @@ function StudioChatViewport({ coveredBySettings }: { readonly coveredBySettings:
           provider: selectedProvider,
           model: selectedModel,
           reasoningEffort: selectedReasoningEffort,
+          extra: selectedModelOptions,
         },
         selectedPermissionMode,
         capabilities,
@@ -740,6 +1067,7 @@ function StudioChatViewport({ coveredBySettings }: { readonly coveredBySettings:
       selectedProvider,
       selectedModel,
       selectedReasoningEffort,
+      selectedModelOptions,
       selectedPermissionMode,
       capabilities,
     ],
@@ -751,6 +1079,12 @@ function StudioChatViewport({ coveredBySettings }: { readonly coveredBySettings:
     },
     [actions],
   );
+
+  const handleOpenFilesPanel = useCallback(() => {
+    if (selectedChatId !== null) {
+      actions.openFilesDrawer(selectedChatId);
+    }
+  }, [actions, selectedChatId]);
 
   return (
     <StudioChatViewportInner
@@ -768,6 +1102,7 @@ function StudioChatViewport({ coveredBySettings }: { readonly coveredBySettings:
       onRecoverRun={actions.recoverRun}
       onStartNewChatWithFile={actions.startNewChatWithFile}
       onPreviewFile={handlePreviewFile}
+      onOpenFilesPanel={handleOpenFilesPanel}
     />
   );
 }
@@ -784,6 +1119,12 @@ const StudioEmptyConversation = memo(function StudioEmptyConversation({
   readonly coveredBySettings: boolean;
 }) {
   const onboarding = useStudioStore(isStudioOnboardingActive);
+  const isSettled = useStudioStore((s) => isStudioThreadSettled(s, chatId));
+  if (isSettled) {
+    return (
+      <p className="m-auto text-detail text-muted-foreground">Nothing was said in this thread.</p>
+    );
+  }
   return onboarding ? (
     <StudioOnboarding coveredBySettings={coveredBySettings} />
   ) : (
@@ -801,17 +1142,18 @@ const StudioProviderSetupSlot = memo(function StudioProviderSetupSlot() {
   const capabilities = useStudioStore((s) => s.capabilities);
   const runnerPhase = useStudioStore((s) => s.runnerPhase);
   const onboarding = useStudioStore(isStudioOnboardingActive);
+  const isSettled = useStudioStore((s) => isStudioThreadSettled(s, s.selectedChatId));
   const actions = useStudioStore((s) => s.actions);
   const cap = capabilities.find((entry) => entry.provider === selectedProvider);
   // With no answer yet there is nothing to recover; once others answered, or
   // the helper stopped, a missing AI is unavailable.
   const unanswered =
     capabilities.length === 0 && runnerPhase !== "circuit_open" && runnerPhase !== "stopped";
-  if (onboarding || cap?.status === "ready" || (cap === undefined && unanswered)) {
+  if (onboarding || isSettled || cap?.status === "ready" || (cap === undefined && unanswered)) {
     return null;
   }
   return (
-    <div className="shrink-0 px-4 pb-3 sm:px-6">
+    <div className={cn("shrink-0 overflow-hidden pb-3", studioGutterClass)}>
       <StudioProviderSetupCard
         provider={selectedProvider}
         capability={cap}
@@ -843,6 +1185,9 @@ export function StudioPage({
     if (s.activeView === "files") {
       return "Private files";
     }
+    if (s.activeView === "codebases") {
+      return "Repos";
+    }
     if (s.activeView === "project") {
       return s.projects.find((p) => p.projectId === s.selectedProjectId)?.name ?? "Studio";
     }
@@ -856,13 +1201,8 @@ export function StudioPage({
     const summaryTitle = s.chats.find((c) => c.chat.chatId === s.selectedChatId)?.chat.title;
     return summaryTitle || "Studio";
   });
-  const activeRunStatus = useStudioStore((s) => {
-    if (s.activeView !== "chats" || s.selectedChatId === null) {
-      return null;
-    }
-    const page = s.chatPages[s.selectedChatId];
-    return page?.runs.find((run) => !isTerminalRunStatus(run.status))?.status ?? null;
-  });
+  const activeRunStatus = useStudioStore((s) => activeRunOf(s)?.status ?? null);
+  const activeRunWaitWords = useStudioStore((s) => studioRunWaitWords(s, activeRunOf(s)));
   const chatError = useStudioStore((s) =>
     s.selectedChatId !== null ? (s.chatErrors[s.selectedChatId] ?? null) : null,
   );
@@ -872,10 +1212,11 @@ export function StudioPage({
   const runnerPhase = useStudioStore((s) => s.runnerPhase);
   const actions = useStudioStore((s) => s.actions);
 
-  const meta = unusualStatusMeta(activeRunStatus, runnerPhase);
+  const meta = unusualStatusMeta(activeRunStatus, runnerPhase, activeRunWaitWords);
   const errorText = actionError ?? chatError ?? snapshotError ?? notice;
 
   useStudioDiffAutoRefresh();
+  const paneRowRef = useRef<HTMLDivElement>(null);
 
   // Expanded for one preview open: closing it, reopening the same file, or opening another goes back to split.
   // The diff viewer stays expanded while its files are switched, so it is keyed by its thread.
@@ -888,7 +1229,8 @@ export function StudioPage({
   const expandKey: object | string | null = previewTarget ?? diffPaneKey;
   const [expandedTarget, setExpandedTarget] = useState<object | string | null>(null);
   const expanded = expandKey !== null && expandedTarget === expandKey;
-  const hasComposer = activeView !== "files";
+  const isSettled = useStudioStore((s) => isStudioThreadSettled(s, s.selectedChatId));
+  const hasComposer = activeView !== "files" && activeView !== "codebases" && !isSettled;
   // Closing or replacing the pane forgets its expansion, so the next one opens beside the chat.
   const [lastExpandKey, setLastExpandKey] = useState(expandKey);
   if (lastExpandKey !== expandKey) {
@@ -920,9 +1262,11 @@ export function StudioPage({
       backLabel:
         activeView === "files"
           ? "Back to files"
-          : homeProjectId !== null
-            ? "Back to project"
-            : "Back to chat",
+          : activeView === "codebases"
+            ? "Back to repos"
+            : homeProjectId !== null
+              ? "Back to project"
+              : "Back to thread",
       onAskStudio: hasComposer ? askStudio : undefined,
     }),
     [expanded, toggleExpanded, activeView, homeProjectId, hasComposer, askStudio],
@@ -935,19 +1279,27 @@ export function StudioPage({
         title={title}
         heading={<StudioPageHeading fallbackTitle={title} />}
         meta={meta}
-        action={<StudioThreadCheckoutActions />}
+        roomy
+        action={
+          <div className="-mr-2.5 ml-auto flex shrink-0 items-center gap-0.5">
+            <StudioThreadsButton />
+            <StudioThreadFilesButton />
+            <StudioThreadCheckoutActions />
+            <StudioThreadHeaderMenu />
+          </div>
+        }
       />
       {notices}
 
       {errorText !== null ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/30 px-4 py-2 text-[13px]/5 sm:px-6">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/30 px-4 py-2 text-detail sm:px-6">
           <Notice text={errorText} />
           <div className="flex items-center gap-2">
             {snapshotError !== null ? (
               <Button
                 type="button"
                 variant="outline"
-                size="md"
+                size="sm"
                 onClick={() => {
                   void actions.loadSnapshot();
                 }}
@@ -958,7 +1310,7 @@ export function StudioPage({
               <Button
                 type="button"
                 variant="outline"
-                size="md"
+                size="sm"
                 onClick={() => {
                   void actions.loadChatPage(selectedChatId);
                 }}
@@ -967,7 +1319,7 @@ export function StudioPage({
               </Button>
             ) : null}
             {actionError !== null ? (
-              <Button type="button" variant="ghost" size="md" onClick={actions.dismissError}>
+              <Button type="button" variant="ghost" size="sm" onClick={actions.dismissError}>
                 Dismiss
               </Button>
             ) : null}
@@ -975,7 +1327,7 @@ export function StudioPage({
         </div>
       ) : null}
 
-      <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
+      <div ref={paneRowRef} className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
         {/* Folded away, never unmounted, while a preview is expanded: runs keep streaming in. */}
         <div
           inert={expanded}
@@ -984,26 +1336,38 @@ export function StudioPage({
         >
           {activeView === "files" ? (
             <StudioFilesView />
+          ) : activeView === "codebases" ? (
+            <StudioCodebasesView />
           ) : homeProjectId !== null ? (
             <StudioProjectHome projectId={homeProjectId} />
           ) : (
-            <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            <div className="@container flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
               <StudioChatViewport coveredBySettings={coveredBySettings} />
 
-              <StudioProviderSetupSlot />
+              {/*
+                In a low window what stands under the conversation leaves it a share of the height
+                and scrolls by itself, from its end (`flex-col-reverse`): Send and Stop show first.
+              */}
+              <div className="contents short:flex short:max-h-3/5 short:shrink-0 short:flex-col-reverse short:overflow-y-auto short:[scrollbar-width:thin]">
+                <div className="contents short:block short:shrink-0">
+                  <StudioProviderSetupSlot />
 
-              <StudioChangesSummaryBar />
+                  <StudioChangesSummaryBar />
 
-              <StudioComposer />
+                  <StudioMessageBox />
+                </div>
+              </div>
             </div>
           )}
         </div>
 
         <StudioPreviewPane focus={focus} />
-        <StudioDiffPane focus={focus} />
+        <StudioWorkPane focus={focus} pageRef={paneRowRef} />
         <StudioPrPanel />
+        <StudioThreadFilesPane />
       </div>
 
+      <StudioQuestionWatch isCovered={coveredBySettings} />
       <StudioHandoffDialog />
     </main>
   );

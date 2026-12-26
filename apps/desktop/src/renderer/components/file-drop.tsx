@@ -108,10 +108,10 @@ export function FileDropOverlay({ title }: { title: string }) {
             with its text. Kept so on purpose: one always mounted, empty,
             would be a second status in the list and the thread panel,
             beside their loading lines. */}
-        <p role="status" className="text-sm/[22px] font-semibold wrap-anywhere">
+        <p role="status" className="text-sm font-semibold wrap-anywhere">
           {title}
         </p>
-        <p className="text-xs/[18px] text-muted-foreground">{dropLimitsLine}</p>
+        <p className="text-xs text-muted-foreground">{dropLimitsLine}</p>
       </div>
     </div>
   );

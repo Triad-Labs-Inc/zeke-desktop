@@ -124,7 +124,7 @@ export function CustomReminderDialog({
           }}
         >
           <div className="flex gap-3">
-            <label htmlFor={dayId} className="flex flex-1 flex-col gap-1 text-[13px]/4">
+            <label htmlFor={dayId} className="flex flex-1 flex-col gap-1 text-detail">
               Date
               <input
                 id={dayId}
@@ -135,7 +135,7 @@ export function CustomReminderDialog({
                 className="h-8 rounded-md border border-input bg-background px-2 text-sm"
               />
             </label>
-            <label htmlFor={timeId} className="flex w-28 flex-col gap-1 text-[13px]/4">
+            <label htmlFor={timeId} className="flex w-28 flex-col gap-1 text-detail">
               Time
               <input
                 id={timeId}
@@ -147,7 +147,7 @@ export function CustomReminderDialog({
             </label>
           </div>
           {problem === null ? null : (
-            <p role="status" className="text-xs/4 text-muted-foreground">
+            <p role="status" className="text-xs text-muted-foreground">
               {problem}
             </p>
           )}
@@ -174,7 +174,7 @@ export function RemindButton({
   onRemove,
   children,
   className,
-  size = "md",
+  size = "sm",
   label = "Remind me",
 }: {
   onRemind: (remindAt: string) => void;
@@ -182,7 +182,7 @@ export function RemindButton({
   /** The button's face; the clock and "Remind" by default. */
   children?: ReactNode;
   className?: string;
-  size?: "md" | "icon-sm";
+  size?: "sm" | "icon-sm";
   label?: string;
 }) {
   const [custom, setCustom] = useState(false);
@@ -192,7 +192,7 @@ export function RemindButton({
         <DropdownMenuTrigger
           render={
             <Button
-              variant={size === "md" ? "outline" : "ghost"}
+              variant={size === "sm" ? "outline" : "ghost"}
               size={size}
               aria-label={label}
               {...(className === undefined ? {} : { className })}
@@ -206,7 +206,7 @@ export function RemindButton({
             </>
           )}
         </DropdownMenuTrigger>
-        <DropdownMenuContent size="sm" className="w-56">
+        <DropdownMenuContent className="w-56">
           <RemindMeItems onPick={onRemind} onCustom={() => setCustom(true)} onRemove={onRemove} />
         </DropdownMenuContent>
       </DropdownMenu>

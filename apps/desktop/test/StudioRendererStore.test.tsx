@@ -6,7 +6,10 @@ import type {
   StudioRun,
   StudioScope,
 } from "@zeke/shared";
+import { topLevelStudioChatPlace } from "@zeke/shared/studioState";
 import { describe, expect, it, vi } from "vitest";
+import { applyScopePatches, withPatchedPageChats } from "../src/renderer/lib/studioPatches.ts";
+import { initialStudioStoreState } from "../src/renderer/lib/studioStoreTypes.ts";
 import { createStudioStore, draftKeyOf } from "../src/renderer/lib/studioStore.ts";
 import {
   type StudioAnswer,
@@ -46,6 +49,7 @@ const makeChat = (
   chatId,
   title,
   titleSource: "auto",
+  ...topLevelStudioChatPlace,
   projectId: null,
   codebaseId: null,
   executionMode: "project_only" as const,
@@ -555,7 +559,7 @@ describe("Studio Zustand store revisioning, scope isolation & draft/capability l
     expect(snapshotCalls).toBe(3);
   });
 
-  it("resets selectedPermissionMode to supervised when deleting or archiving active chat even if chat_deleted arrives before IPC reply", async () => {
+  it("resets selectedPermissionMode to supervised when deleting the open chat even if chat_deleted arrives before IPC reply, and keeps one that is archived", async () => {
     const chat1 = makeChat("chat-1", "Full access chat", {
       lastTarget: {
         providerInstanceId: "claude-code:default",
@@ -640,10 +644,11 @@ describe("Studio Zustand store revisioning, scope isolation & draft/capability l
     expect(store.getState().selectedPermissionMode).toBe("full_access");
     store.getState().actions.setDraft("chat-2", "Archive draft");
     await store.getState().actions.archiveChat("chat-2");
-    expect(store.getState().selectedChatId).toBeNull();
-    expect(store.getState().selectedPermissionMode).toBe("supervised");
-    expect(store.getState().draftsByChat["chat-2"]).toBeUndefined();
-    expect(store.getState().chatPages["chat-2"]).toBeUndefined();
+    // A settled one stays open to read, with what was typed, but leaves the list.
+    expect(store.getState().selectedChatId).toBe("chat-2");
+    expect(store.getState().draftsByChat["chat-2"]).toBe("Archive draft");
+    expect(store.getState().chatPages["chat-2"]?.chat.status).toBe("archived");
+    expect(store.getState().chats).toEqual([]);
   });
 
   it("automatically discovers installed provider capabilities when snapshot returns empty capabilities", async () => {
@@ -706,7 +711,7 @@ describe("Studio Zustand store revisioning, scope isolation & draft/capability l
     pendingResolvers.shift()?.({ ok: false, error: "storage_error", message: "Disk busy" });
     expect(await failedSend).toBe(false);
     expect(store.getState().draftsByChat["chat-created"]).toBe("Draft that fails");
-    expect(store.getState().draftsByChat[draftKeyOf(null)] ?? "").toBe("");
+    expect(store.getState().draftsByChat[draftKeyOf(null, null)] ?? "").toBe("");
 
     // 2. Typing new text while startStudioRun is pending must NOT be wiped when send succeeds.
     const okSend = store.getState().actions.sendPrompt("Draft that fails");
@@ -1033,6 +1038,141 @@ describe("Studio Zustand store revisioning, scope isolation & draft/capability l
     expect(store.getState().defaultPermissionMode).toBe("auto");
     expect(store.getState().selectedPermissionMode).toBe("allow_edits");
   });
+
+  it("scopes Full access selected in the composer to the current thread without overwriting defaultPermissionMode", async () => {
+    const fake = fakeStudioApi({
+      studioSnapshot: {
+        ...emptyStudioSnapshot(scopeA),
+        scopeRevision: 1,
+        capabilities: [
+          makeReadyCap("claude-code", ["claude-sonnet-4-6", "claude-opus-4-6"]),
+          makeReadyCap("codex", ["gpt-5.4"]),
+        ],
+      },
+    });
+
+    const store = createStudioStore(() => fake.api);
+    store.getState().actions.setScope(scopeA);
+    await vi.waitFor(() => expect(store.getState().snapshotLoaded).toBe(true));
+
+    expect(store.getState().defaultPermissionMode).toBe("supervised");
+    expect(store.getState().selectedPermissionMode).toBe("supervised");
+
+    // Switching to Full access in the composer keeps `defaultPermissionMode` unchanged.
+    store.getState().actions.setPermissionMode("full_access");
+    expect(store.getState().selectedPermissionMode).toBe("full_access");
+    expect(store.getState().defaultPermissionMode).toBe("supervised");
+
+    // Picking a different model or late capability switching default provider on the same new-thread draft
+    // preserves the thread-scoped Full access choice without touching `defaultPermissionMode`.
+    store.getState().actions.setModelSelection("claude-code", "claude-opus-4-6");
+    expect(store.getState().selectedPermissionMode).toBe("full_access");
+    expect(store.getState().defaultPermissionMode).toBe("supervised");
+
+    store.getState().actions.applyChangedEvent({
+      accountId: scopeA.accountId,
+      workspaceId: scopeA.workspaceId,
+      stream: "scope",
+      baseRevision: 1,
+      nextRevision: 2,
+      patches: [
+        {
+          kind: "capabilities_updated",
+          capabilities: [
+            {
+              ...makeReadyCap("claude-code", []),
+              status: "not_installed",
+              binaryPath: null,
+              models: [],
+              modelInfos: [],
+            },
+            makeReadyCap("codex", ["gpt-5.4"]),
+          ],
+        },
+      ],
+    });
+    expect(store.getState().selectedPermissionMode).toBe("full_access");
+    expect(store.getState().defaultPermissionMode).toBe("supervised");
+
+    // Starting a new chat returns to the sticky default (`supervised`), never leaking Full access.
+    store.getState().actions.startNewChat();
+    expect(store.getState().selectedPermissionMode).toBe("supervised");
+    expect(store.getState().defaultPermissionMode).toBe("supervised");
+
+    // Setting Full access explicitly in Settings › Studio (`setDefaultPermissionMode`) with `.v2`
+    // acknowledgment persists Full access for new threads across reloads.
+    const backing = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => backing.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        backing.set(key, value);
+      },
+    });
+    try {
+      store.getState().actions.acknowledgeFullAccess();
+      store.getState().actions.setDefaultPermissionMode("full_access");
+      expect(store.getState().defaultPermissionMode).toBe("full_access");
+      expect(store.getState().selectedPermissionMode).toBe("full_access");
+      store.getState().actions.startNewChat();
+      expect(store.getState().selectedPermissionMode).toBe("full_access");
+
+      const reloadedConfirmed = createStudioStore(() => fake.api);
+      reloadedConfirmed.getState().actions.setScope(scopeA);
+      expect(reloadedConfirmed.getState().fullAccessAcknowledged).toBe(true);
+      expect(reloadedConfirmed.getState().defaultPermissionMode).toBe("full_access");
+      expect(reloadedConfirmed.getState().selectedPermissionMode).toBe("full_access");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("downgrades legacy v1 Full access defaults to supervised until the v2 unsandboxed disclosure is acknowledged", () => {
+    const scopeKey = `${scopeA.accountId}:${scopeA.workspaceId}`;
+    const backing = new Map<string, string>([
+      [`zeke.studio.defaultPermissionMode.v1:${scopeKey}`, JSON.stringify("full_access")],
+      [`zeke.studio.fullAccessAcknowledged.v1:${scopeKey}`, JSON.stringify(true)],
+    ]);
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => backing.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        backing.set(key, value);
+      },
+    });
+    try {
+      const fake = fakeStudioApi({ studioSnapshot: emptyStudioSnapshot(scopeA) });
+      const store = createStudioStore(() => fake.api);
+      store.getState().actions.setScope(scopeA);
+
+      expect(store.getState().fullAccessAcknowledged).toBe(false);
+      expect(store.getState().defaultPermissionMode).toBe("supervised");
+      expect(store.getState().selectedPermissionMode).toBe("supervised");
+
+      // Confirming Full access for ONE thread in the composer writes `.v2` acknowledgment
+      // ONLY — it must NEVER resurrect the legacy `.v1` `"full_access"` default on reload!
+      store.getState().actions.acknowledgeFullAccess();
+      store.getState().actions.setPermissionMode("full_access");
+      expect(store.getState().selectedPermissionMode).toBe("full_access");
+      expect(store.getState().defaultPermissionMode).toBe("supervised");
+
+      const afterThreadOnlyReload = createStudioStore(() => fake.api);
+      afterThreadOnlyReload.getState().actions.setScope(scopeA);
+      expect(afterThreadOnlyReload.getState().fullAccessAcknowledged).toBe(true);
+      expect(afterThreadOnlyReload.getState().defaultPermissionMode).toBe("supervised");
+      expect(afterThreadOnlyReload.getState().selectedPermissionMode).toBe("supervised");
+
+      // Non-Full-access legacy defaults (`allow_edits`) still restore without requiring `.v2` consent.
+      backing.set(
+        `zeke.studio.defaultPermissionMode.v1:${scopeKey}`,
+        JSON.stringify("allow_edits"),
+      );
+      const storeAllowEdits = createStudioStore(() => fake.api);
+      storeAllowEdits.getState().actions.setScope(scopeA);
+      expect(storeAllowEdits.getState().defaultPermissionMode).toBe("allow_edits");
+      expect(storeAllowEdits.getState().selectedPermissionMode).toBe("allow_edits");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 const project = (projectId: string, name: string, archivedAt: string | null = null) => ({
@@ -1052,6 +1192,94 @@ const scopeEvent = (baseRevision: number, patches: StudioChangedEvent["patches"]
   baseRevision,
   nextRevision: baseRevision + 1,
   patches,
+});
+
+const chatInside = (id: string, minute: number, parentChatId: string | null) =>
+  makeChat(id, id, {
+    parentChatId,
+    rootChatId: parentChatId,
+    updatedAt: `2026-01-01T00:0${minute}:00.000Z`,
+  });
+
+describe("Studio store: one event about many threads", () => {
+  it("takes the deleted thread out, puts the rest in order, and updates their open pages", () => {
+    const before = [
+      chatInside("main", 9, null),
+      chatInside("b", 5, "main"),
+      chatInside("a", 5, "main"),
+    ];
+    const kept = makeSummary(chatInside("kept", 3, null));
+    const current = {
+      ...initialStudioStoreState(),
+      chats: [...before.map((entry) => makeSummary(entry)), kept],
+    };
+    const patches = [
+      { kind: "chat_deleted" as const, chatId: "main" },
+      ...[chatInside("a", 5, null), chatInside("b", 5, null), chatInside("c", 7, null)].map(
+        (moved) => ({
+          kind: "chat_upserted" as const,
+          summary: makeSummary(moved),
+        }),
+      ),
+    ];
+    const { next, deletedChatIds } = applyScopePatches(current, patches);
+    expect(next.chats.map((summary) => summary.chat.chatId)).toEqual(["c", "a", "b", "kept"]);
+    expect(next.chats.at(-1)).toBe(kept);
+    expect(deletedChatIds).toEqual(["main"]);
+    expect(applyScopePatches(current, []).next.chats).toBe(current.chats);
+
+    const pages = {
+      a: makeChatPage(chatInside("a", 5, "main"), 1),
+      kept: makeChatPage(kept.chat, 1),
+    };
+    const patched = withPatchedPageChats(pages, patches);
+    expect(patched["a"]?.chat.parentChatId).toBeNull();
+    expect(patched["kept"]).toBe(pages.kept);
+    expect(withPatchedPageChats({ kept: pages.kept }, patches)).toEqual({ kept: pages.kept });
+  });
+
+  it("updates the pages it holds from the whole list too, when the event was missed", async () => {
+    const inside = chatInside("inside", 5, "main");
+    const snapshots = [
+      { scopeRevision: 2, chats: [chatInside("main", 9, null), inside] },
+      { scopeRevision: 8, chats: [chatInside("inside", 5, null)] },
+    ];
+    const page = makeChatPage(inside, 3, {
+      messages: [makeMessage("m-1", "inside", "user", "Hi")],
+    });
+    const fake = fakeStudioApi({
+      studioHandlers: {
+        getStudioSnapshot: () => {
+          const { scopeRevision, chats } = snapshots.shift()!;
+          return Promise.resolve({
+            ...emptyStudioSnapshot(scopeA),
+            scopeRevision,
+            chats: chats.map((chat) => makeSummary(chat)),
+          });
+        },
+        getStudioChatPage: () => Promise.resolve({ ok: true, data: page }),
+      },
+    });
+    const store = createStudioStore(() => fake.api);
+    store.getState().actions.setScope(scopeA);
+    store.getState().actions.setVisible(true);
+    await vi.waitFor(() => expect(store.getState().scopeRevision).toBe(2));
+    await store.getState().actions.selectChat("inside");
+    expect(store.getState().chatPages["inside"]?.chat.parentChatId).toBe("main");
+
+    store.getState().actions.applyChangedEvent({
+      accountId: scopeA.accountId,
+      workspaceId: scopeA.workspaceId,
+      stream: "scope",
+      baseRevision: 7,
+      nextRevision: 8,
+      patches: [{ kind: "chat_deleted", chatId: "main" }],
+    });
+    await vi.waitFor(() => expect(store.getState().scopeRevision).toBe(8));
+    const updated = store.getState().chatPages["inside"];
+    expect(updated?.chat.parentChatId).toBeNull();
+    expect(updated?.messages).toBe(page.messages);
+  });
 });
 
 describe("Studio store: projects, Settled count, and settings", () => {
@@ -1130,6 +1358,42 @@ describe("Studio store: projects, Settled count, and settings", () => {
     expect(store.getState().newChatProjectId).toBeNull();
     store.getState().actions.startNewChat("p-a");
     expect(store.getState().newChatProjectId).toBe("p-a");
+  });
+
+  it("leaves the person where they went while a new thread was being made", async () => {
+    const created = Promise.withResolvers<StudioAnswer<StudioChat>>();
+    const fake = fakeStudioApi({
+      studioSnapshot: {
+        ...emptyStudioSnapshot(scopeA),
+        projects: [project("p-a", "Alpha"), project("p-m", "Mid")],
+      },
+      studioHandlers: {
+        createStudioChat: () => created.promise,
+        getStudioChatPage: async () => ({
+          ok: true,
+          data: makeChatPage(makeChat("chat-a", "For Alpha"), 1),
+        }),
+      },
+    });
+    const store = createStudioStore(() => fake.api);
+    const { actions } = store.getState();
+    actions.setScope(scopeA);
+    await vi.waitFor(() => expect(store.getState().snapshotLoaded).toBe(true));
+
+    actions.startNewChat("p-a");
+    actions.setDraft(null, "For Alpha");
+    const sent = actions.sendPrompt("For Alpha");
+    actions.startNewChat("p-m");
+    actions.setDraft(null, "For Mid");
+    created.resolve({ ok: true, data: makeChat("chat-a", "For Alpha") });
+    expect(await sent).toBe(true);
+    expect(store.getState().selectedChatId).toBeNull();
+    expect(store.getState().newChatProjectId).toBe("p-m");
+    expect(store.getState().draftsByChat[draftKeyOf(null, "p-m")]).toBe("For Mid");
+    expect(fake.studioCalls.find((c) => c.name === "startStudioRun")?.args[0]).toMatchObject({
+      chatId: "chat-a",
+      prompt: "For Alpha",
+    });
   });
 
   it("keeps a renamed or reopened thread in the sidebar and the open page", async () => {

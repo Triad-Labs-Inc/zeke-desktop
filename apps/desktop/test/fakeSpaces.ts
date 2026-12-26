@@ -1,5 +1,6 @@
 import type { SpacesViewEncoded } from "@zeke/shared";
-import type { SpaceDetailsEncoded, SpacesZekeApi } from "../src/spacesIpc.ts";
+import { placeAfter } from "@zeke/shared/docOrder";
+import type { SpaceDetailsEncoded, SpaceFolderEncoded, SpacesZekeApi } from "../src/spacesIpc.ts";
 
 /**
  * Spaces' part of the fake `window.zeke` (`stubZeke`): a small in-memory
@@ -23,9 +24,13 @@ export interface FakeSpacesOptions {
   readonly spaces?: SpacesViewEncoded;
   /** Each Space's details as the server has them; a Space not here stays loading. */
   readonly spaceHomes?: Readonly<Record<string, SpaceDetailsEncoded>>;
+  /** Why a Space's home cannot be read now, by the Space's id: it opens with this error. */
+  readonly homeErrors?: Readonly<Record<string, string>>;
+  /** A Space's home is read only once this settles (a slow server). */
+  readonly homesWaitFor?: Promise<unknown>;
   /** What `createSpace` answers instead of making one. */
   readonly createSpaceAnswer?: Awaited<ReturnType<SpacesZekeApi["createSpace"]>>;
-  /** What every Space action (update, delete, members, leave) answers instead of doing it. */
+  /** What every Space action (update, delete, members, leave, arranging, folders) answers instead of doing it. */
   readonly spaceActionAnswer?: { readonly status: "error"; readonly message: string };
   /** `createSpace` answers only once this settles (a slow server). */
   readonly createSpaceWaitsFor?: Promise<unknown>;
@@ -53,6 +58,20 @@ export const fakeSpaceDetails = (
   updatedAt: at,
   members: [{ userId: "ada-id", name: "Ada Lovelace", image: null, role: "edit" }],
   ...extra,
+});
+
+/** A folder of a Space. */
+export const fakeSpaceFolder = (
+  id: string,
+  name: string,
+  position: string | null = null,
+): SpaceFolderEncoded => ({
+  _tag: "SpaceFolder",
+  id,
+  name,
+  position,
+  createdAt: at,
+  updatedAt: at,
 });
 
 /** A Space as the list has it, from its details. */
@@ -85,6 +104,8 @@ export const adaSpaces = (
   },
 });
 
+const spaceRef = (id: string) => ({ kind: "space" as const, id });
+
 export function fakeSpacesApi(options: FakeSpacesOptions) {
   let view = options.spaces ?? emptySpaces;
   const listeners = new Set<(view: SpacesViewEncoded) => void>();
@@ -104,13 +125,19 @@ export function fakeSpacesApi(options: FakeSpacesOptions) {
   const showHome = (spaceId: string) =>
     change((workspace) => {
       const held = homes.get(spaceId);
+      const error = options.homeErrors?.[spaceId] ?? null;
       const home = {
         spaceId,
         details: held ?? null,
-        status: held === undefined ? ("loading" as const) : ("loaded" as const),
+        status:
+          error !== null
+            ? ("error" as const)
+            : held === undefined
+              ? ("loading" as const)
+              : ("loaded" as const),
         fromCache: false,
         reloading: false,
-        error: null,
+        error,
         gone: false,
       };
       return {
@@ -159,7 +186,89 @@ export function fakeSpacesApi(options: FakeSpacesOptions) {
     return { status: "done", value: null };
   };
 
+  /** One change of a Space's folders, in the list; `answer` is the folder it is about. */
+  const changeFolders = (
+    spaceId: string,
+    edit: (folders: ReadonlyArray<SpaceFolderEncoded>) => ReadonlyArray<SpaceFolderEncoded>,
+  ) =>
+    change((workspace) => ({
+      ...workspace,
+      spaces: workspace.spaces.map((space) =>
+        space.id === spaceId ? { ...space, folders: edit(space.folders ?? []) } : space,
+      ),
+    }));
+  const folderAnswer = (
+    spaceId: string,
+    folderId: string,
+  ): Awaited<ReturnType<SpacesZekeApi["createSpaceFolder"]>> => {
+    const folder = view.workspace?.spaces
+      .find((space) => space.id === spaceId)
+      ?.folders?.find((each) => each.id === folderId);
+    return folder === undefined
+      ? { status: "error", message: "This folder is not available any more." }
+      : { status: "done", value: folder };
+  };
+
   const api: SpacesZekeApi = {
+    arrangeSpace: (...args) => {
+      record("arrangeSpace", args);
+      if (options.spaceActionAnswer !== undefined)
+        return Promise.resolve(options.spaceActionAnswer);
+      const [, , spaceId, after] = args;
+      const changes = placeAfter(
+        (view.workspace?.spaces ?? []).map(({ id, position, createdAt }) => ({
+          ...spaceRef(id),
+          position,
+          createdAt,
+        })),
+        spaceRef(spaceId),
+        after === null ? null : spaceRef(after),
+      );
+      const keys = new Map(changes?.map((each) => [each.id, each.position]));
+      change((workspace) => ({
+        ...workspace,
+        spaces: workspace.spaces.map((space) =>
+          keys.has(space.id) ? { ...space, position: keys.get(space.id) ?? null } : space,
+        ),
+      }));
+      return Promise.resolve({ status: "done", value: null });
+    },
+    createSpaceFolder: (...args) => {
+      record("createSpaceFolder", args);
+      if (options.spaceActionAnswer !== undefined)
+        return Promise.resolve(options.spaceActionAnswer);
+      created += 1;
+      const id = `80000000-0000-4000-8000-${String(created).padStart(12, "0")}`;
+      changeFolders(args[2], (folders) => [...folders, fakeSpaceFolder(id, args[3])]);
+      return Promise.resolve(folderAnswer(args[2], id));
+    },
+    renameSpaceFolder: (...args) => {
+      record("renameSpaceFolder", args);
+      const [, , spaceId, folderId, name] = args;
+      changeFolders(spaceId, (folders) =>
+        folders.map((folder) => (folder.id === folderId ? { ...folder, name } : folder)),
+      );
+      return Promise.resolve(folderAnswer(spaceId, folderId));
+    },
+    deleteSpaceFolder: (...args) => {
+      record("deleteSpaceFolder", args);
+      const [, , spaceId, folderId] = args;
+      changeFolders(spaceId, (folders) => folders.filter((folder) => folder.id !== folderId));
+      return Promise.resolve({ status: "done", value: null });
+    },
+    arrangeSpaceFolder: (...args) => {
+      record("arrangeSpaceFolder", args);
+      if (options.spaceActionAnswer !== undefined)
+        return Promise.resolve(options.spaceActionAnswer);
+      // Its key only moves it where the test looks: on top, or after the item with the last key.
+      const [, , spaceId, folderId, after] = args;
+      changeFolders(spaceId, (folders) =>
+        folders.map((folder) =>
+          folder.id === folderId ? { ...folder, position: after === null ? "Zz" : "z9" } : folder,
+        ),
+      );
+      return Promise.resolve(folderAnswer(spaceId, folderId));
+    },
     spaces: () => Promise.resolve(view),
     onSpacesChanged: (listener) => {
       listeners.add(listener);
@@ -169,10 +278,10 @@ export function fakeSpacesApi(options: FakeSpacesOptions) {
       record("refreshSpaces", args);
       return Promise.resolve(view);
     },
-    openSpaceHome: (...args) => {
+    openSpaceHome: async (...args) => {
       record("openSpaceHome", args);
+      if (options.homesWaitFor !== undefined) await options.homesWaitFor;
       showHome(args[2]);
-      return Promise.resolve();
     },
     createSpace: async (...args) => {
       record("createSpace", args);

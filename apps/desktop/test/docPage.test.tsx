@@ -13,7 +13,7 @@ import {
   engineId,
   installEditorShims,
   oneAccount,
-  openDocsPlace,
+  pickDoc,
   workspacesAs,
 } from "./docsFixtures.tsx";
 import { fakeDoc } from "./fakeDocs.ts";
@@ -39,8 +39,7 @@ const readOnly = fakeDoc("d-read", "Pricing", {
 
 /** Opens Docs and the doc called `title` in it; answers its page and its body. */
 async function openDoc(user: ReturnType<typeof userEvent.setup>, title: string) {
-  const nav = await openDocsPlace(user);
-  await user.click(within(nav).getByRole("button", { name: title }));
+  await pickDoc(user, title);
   const page = await screen.findByRole("main", { name: title });
   const body = await waitFor(() => {
     const element = page.querySelector<HTMLElement>(".ProseMirror");
@@ -90,7 +89,7 @@ describe("An open doc", () => {
     const { page, body } = await openDoc(user, "Board notes");
 
     const bar = within(page).getByRole("navigation", { name: "Where this doc is" });
-    expect(bar.textContent).toBe("PrivateBoard notes");
+    expect(bar.textContent).toBe("PersonalBoard notes");
     // Synced: nothing about syncing, and no role chip for an editor.
     expect(within(page).queryByText("You can view")).toBeNull();
     expect(within(page).getByText(/^Edited /)).toBeTruthy();
@@ -222,6 +221,57 @@ describe("An open doc", () => {
   });
 });
 
+const launchDoc = (openState: Partial<DocSessionState>, snapshot?: Uint8Array) =>
+  stubZeke({
+    view: oneAccount,
+    workspaces: workspacesAs(),
+    channels: channelsView(),
+    docs: engineDocs([boardNotes]),
+    openState: (base) => ({ ...base, ...openState }),
+    openDocSnapshot: () => snapshot,
+  });
+
+const openDownloads = async () => {
+  const user = userEvent.setup();
+  render(<App />);
+  const { page } = await openDoc(user, "Board notes");
+  await user.click(within(page).getByRole("button", { name: "Doc options" }));
+  return { user, pdf: await screen.findByRole("menuitem", { name: /^PDF/ }) };
+};
+
+describe("Downloading a doc", () => {
+  it.each([
+    ["still connecting", { status: "connecting", synced: false }],
+    ["connected, its text not here yet", { status: "live", synced: false }],
+    ["offline with no copy here", { status: "offline", synced: false }],
+  ] as const)("waits for the doc while it is %s", async (_name, state) => {
+    const zeke = launchDoc(state);
+    const { user, pdf } = await openDownloads();
+    expect(pdf.getAttribute("aria-disabled")).toBe("true");
+    await user.click(pdf);
+    expect(zeke.docCalls.filter((call) => call.name === "downloadDoc")).toEqual([]);
+
+    // Its text arrives: now there is something to download.
+    act(() =>
+      zeke.pushDocSessionEvent({
+        kind: "update",
+        sessionId: "s-1",
+        update: remoteParagraph("Here"),
+      }),
+    );
+    await waitFor(() => expect(pdf.getAttribute("aria-disabled")).not.toBe("true"));
+  });
+
+  it("downloads the copy kept on this computer while offline, or still connecting", async () => {
+    const zeke = launchDoc({ status: "connecting", synced: false }, remoteParagraph("Kept here"));
+    const { user, pdf } = await openDownloads();
+    await user.click(pdf);
+    await waitFor(() =>
+      expect(zeke.docCalls.filter((call) => call.name === "downloadDoc")).toHaveLength(1),
+    );
+  });
+});
+
 describe("A doc the person may only view", () => {
   it("says so in the bar, and takes no edits", async () => {
     const zeke = stubZeke({
@@ -235,13 +285,25 @@ describe("A doc the person may only view", () => {
     const { page, body } = await openDoc(user, "Pricing");
     expect(within(page).getByText("You can view")).toBeTruthy();
     expect(within(page).getByRole("navigation", { name: "Where this doc is" }).textContent).toBe(
-      "SharedPricing",
+      "Shared with mePricing",
     );
     expect(within(page).queryByRole("textbox", { name: "Title" })).toBeNull();
     expect(within(page).getByRole("heading", { level: 1, name: "Pricing" })).toBeTruthy();
     expect(body.getAttribute("contenteditable")).toBe("false");
-    // A viewer has no ⋯ at all: nothing to rename, move or delete, and no Version history.
-    expect(within(page).queryByRole("button", { name: "Doc options" })).toBeNull();
+    // A viewer's ⋯ only downloads: nothing to rename, move or delete, and no Version history.
+    await user.click(within(page).getByRole("button", { name: "Doc options" }));
+    expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent)).toEqual([
+      "Word.docx",
+      "PDF.pdf",
+      "Markdown.mdPictures become their descriptions",
+    ]);
+    await user.click(screen.getByRole("menuitem", { name: /^Word/ }));
+    await waitFor(() =>
+      expect(zeke.docCalls.find((call) => call.name === "downloadDoc")?.args[0]).toMatchObject({
+        title: "Pricing",
+        format: "docx",
+      }),
+    );
 
     await user.click(body);
     await user.keyboard("No edits");
@@ -260,8 +322,9 @@ describe("A doc the person may only view", () => {
     render(<App />);
     const { page } = await openDoc(user, "Pricing");
     expect(within(page).getByText("You can comment")).toBeTruthy();
-    // No Version history either, so no ⋯ for a doc they can't rename, move or delete.
-    expect(within(page).queryByRole("button", { name: "Doc options" })).toBeNull();
+    // No Version history either: their ⋯ only downloads.
+    await user.click(within(page).getByRole("button", { name: "Doc options" }));
+    expect(await screen.findAllByRole("menuitem")).toHaveLength(3);
   });
 });
 
@@ -277,6 +340,23 @@ const lose = (zeke: ReturnType<typeof stubZeke>, status: "access-ended" | "delet
 const boardNotesRow = () => within(docsNav()).getByRole("button", { name: "Board notes" });
 
 describe("A doc lost with edits not saved", () => {
+  it("says Not synced where it was, as the sidebar does, never Personal", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs(),
+      channels: channelsView(),
+      docs: engineDocs([boardNotes]),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const { page } = await openDoc(user, "Board notes");
+    lose(zeke, "access-ended");
+    act(() => zeke.pushDocs(engineDocs([], [], [boardNotes.id])));
+    const bar = within(page).getByRole("navigation", { name: "Where this doc is" });
+    await waitFor(() => expect(bar.textContent).toContain("Not synced"));
+    expect(bar.textContent).not.toContain("Personal");
+  });
+
   it("saves them as a new private doc, and opens it", async () => {
     const zeke = stubZeke({
       view: oneAccount,

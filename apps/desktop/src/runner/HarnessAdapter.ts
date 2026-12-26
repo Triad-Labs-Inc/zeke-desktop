@@ -1,4 +1,8 @@
 import type {
+  CliUpdateOffer,
+  ProviderSetupResult,
+  RunProviderLimit,
+  ProviderSetupStep,
   RunnerModelInfo,
   RunnerModelOptionDescriptor,
   RunnerProviderCapability,
@@ -26,6 +30,8 @@ import type {
   StudioPlan,
   StudioProvider,
   StudioReasoningEffort,
+  ZekeToolDefinition,
+  ZekeToolResponse,
 } from "@zeke/shared";
 import {
   clampPermissionModeToSupported,
@@ -175,10 +181,32 @@ export interface AdapterDocumentOpsBridge {
   readonly execute: (request: Record<string, unknown>) => Promise<StudioDocumentOpResponse>;
 }
 
+/**
+ * Zeke's own tools for any harness. A call crosses to Main like a document
+ * operation, and Main answers it for the run it came from.
+ */
+export interface AdapterZekeToolsBridge {
+  readonly definitions: ReadonlyArray<ZekeToolDefinition>;
+  readonly execute: (tool: string, args: Record<string, unknown>) => Promise<ZekeToolResponse>;
+}
+
+/** A tool call as the harness reports it, by the harness's own name for the tool. */
+export interface AdapterToolCall {
+  readonly name: string;
+  readonly input?: unknown;
+}
+
 export interface AdapterRunEmitter {
+  /** The run is being set up: its process, sign-in and session may still fail. */
   readonly emitStarted: () => void;
+  /**
+   * Call it right before the prompt leaves for the agent. A run that ends
+   * without it is taken as never read, and messages it carried are sent again.
+   */
+  readonly emitPromptHandedOver: () => void;
   readonly emitTextDelta: (delta: string) => void;
-  readonly emitActivity: (item: StudioActivityItem) => void;
+  /** `call` is the tool call a step stands for, so a call to one of Zeke's own tools reads plainly. */
+  readonly emitActivity: (item: StudioActivityItem, call?: AdapterToolCall) => void;
   readonly emitPlan: (plan: StudioPlan) => void;
   readonly requestApproval: (request: AdapterApprovalRequest) => Promise<AdapterApprovalOutcome>;
   readonly emitApprovalSettled: (approvalId: string) => void;
@@ -193,6 +221,8 @@ export interface AdapterRunEmitter {
     readonly status: StudioTerminalRunStatus;
     readonly errorCode?: string | null;
     readonly errorMessage?: string | null;
+    /** Set when the run failed because its account hit a limit that ends by itself. */
+    readonly limit?: RunProviderLimit | null;
   }) => void;
 }
 
@@ -217,6 +247,18 @@ export interface AdapterRunInput {
    * (including `full_access`): a project's other attached codebases.
    */
   readonly readOnlyRoots?: ReadonlyArray<string>;
+  /**
+   * The run may change nothing. The runner denies every approval it asks for, so an
+   * adapter only has to see that its harness asks before anything that isn't a read.
+   */
+  readonly readOnly?: boolean;
+  /**
+   * An agent on another harness, or in another repository, started this thread, and it may
+   * only do unasked what that one may. So nothing loads that the folder OR the person set up
+   * for this harness and that acts unasked, be it only by starting: rules, hooks, plugins,
+   * extensions, tools, MCP servers, programs to notify. Sign-ins, models and providers stay. The same goes for `readOnly`.
+   */
+  readonly withoutOwnSetup?: boolean;
   readonly inputsDir: string | null;
   readonly attachments: ReadonlyArray<StudioAttachmentRef>;
   readonly target: RunTarget;
@@ -229,6 +271,7 @@ export interface AdapterRunInput {
   readonly emitter: AdapterRunEmitter;
   readonly documentOps?: AdapterDocumentOpsBridge;
   readonly documentToolSchemas?: ReadonlyArray<StudioDocumentToolSchema>;
+  readonly zekeTools?: AdapterZekeToolsBridge;
   readonly abortSignal: AbortSignal;
 }
 
@@ -243,6 +286,14 @@ export interface AdapterRunHandle {
 export interface ExecutionBackend {
   readonly kind: "local_cli" | "fake";
   readonly startRun: (input: AdapterRunInput) => Promise<AdapterRunHandle>;
+}
+
+/** The browser side of a CLI's sign-in, which Main and the window stand in for. */
+export interface SignInBrowser {
+  /** Opens the vendor's page. `codeUrl` is one that ends in a code to paste, if there is one. */
+  readonly openPage: (page: { readonly url: string; readonly codeUrl?: string }) => void;
+  /** Hears a pasted code; answers why it can't be used, or `null` once the CLI has it. */
+  readonly onCode: (handler: (code: string) => Promise<string | null>) => void;
 }
 
 export interface HarnessAdapter extends ExecutionBackend {
@@ -262,6 +313,17 @@ export interface HarnessAdapter extends ExecutionBackend {
    * on any failure; never throws for a provider error.
    */
   readonly generateTitle?: (input: AdapterTitleInput) => Promise<string | null>;
+  /**
+   * Installs, signs in to or signs out of the CLI after a click. Optional: others copy a
+   * command instead. A `sign_in` uses `browser` when the CLI leaves the page to its client;
+   * an `update` is for the install in `update` only.
+   */
+  readonly runSetupStep?: (
+    step: ProviderSetupStep,
+    abortSignal: AbortSignal,
+    browser: SignInBrowser,
+    update?: CliUpdateOffer,
+  ) => Promise<ProviderSetupResult>;
 }
 
 export interface AdapterTitleInput {

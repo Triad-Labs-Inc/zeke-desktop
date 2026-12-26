@@ -12,6 +12,7 @@ import {
   validateStudioSheetsWorkbook,
   validateStudioSlidesDeck,
 } from "../src/index.ts";
+import { studioBoardOpFields } from "../src/studioBoardOpRules.ts";
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -106,6 +107,64 @@ describe("studioDocumentGuide", () => {
       const revalidated = validateStudioSheetsWorkbook(applied.workbook);
       assert.isTrue(revalidated.ok);
     }
+  });
+
+  it("doc guide validates against its wire schema, and its examples are what the tools take", () => {
+    const guide = getStudioDocumentGuide("doc");
+    assert.isTrue(
+      Option.isSome(Schema.decodeUnknownOption(StudioDocumentGuideResultSchema)(guide)),
+    );
+    const { create, patch } = guide.examples;
+    const created = Schema.decodeUnknownOption(StudioDocumentCreateRequestSchema)(create);
+    assert.isTrue(Option.isSome(created));
+    const ops = isRecord(patch) && Array.isArray(patch["ops"]) ? patch["ops"] : [];
+    const { docOps } = guide.contract;
+    const schema = JSON.stringify(studioDocumentToolSchemas);
+    assert.strictEqual(ops.length, 3);
+    for (const op of ops) {
+      if (!isRecord(op) || typeof op["op"] !== "string" || !isRecord(docOps)) throw new Error("op");
+      const { op: name, ...fields } = op;
+      assert.deepStrictEqual(Object.keys(fields), Object.keys(docOps[name] ?? {}));
+      assert.include(schema, `"op":{"const":"${name}"}`);
+    }
+  });
+
+  it("document tools say what they do in no more words than every harness takes", () => {
+    for (const { name, description } of studioDocumentToolSchemas) {
+      assert.isAtMost(description.length, 1_024, name);
+    }
+  });
+
+  it("whiteboard guide validates against its wire schema and documents what every operation of its examples takes", () => {
+    const guide = getStudioDocumentGuide("whiteboard");
+    assert.isTrue(
+      Option.isSome(Schema.decodeUnknownOption(StudioDocumentGuideResultSchema)(guide)),
+    );
+    const { create, patch } = guide.examples;
+    const created = Schema.decodeUnknownOption(StudioDocumentCreateRequestSchema)(create);
+    const patched = Schema.decodeUnknownOption(StudioDocumentPatchRequestSchema)({
+      ...(isRecord(patch) ? patch : {}),
+      fileId: "file-example-3",
+    });
+    assert.isTrue(Option.isSome(created) && Option.isSome(patched));
+    if (Option.isNone(created) || Option.isNone(patched)) return;
+    const [firstOp] = patched.value.ops;
+    const examples = [
+      created.value.initialBody?.boardOps,
+      firstOp?.op === "replace_body" ? firstOp.body.boardOps : undefined,
+    ];
+    for (const ops of examples) {
+      assert.isTrue(Array.isArray(ops) && ops.length > 0);
+      for (const op of Array.isArray(ops) ? (ops as ReadonlyArray<unknown>) : []) {
+        if (!isRecord(op)) throw new Error("not an operation");
+        const { op: name, ...fields } = op;
+        const known = Object.entries(studioBoardOpFields).find(([each]) => each === name)?.[1];
+        assert.isDefined(known);
+        for (const field of Object.keys(fields)) assert.property(known, field);
+      }
+    }
+    // Read by an agent before its first edit: it stays short.
+    assert.isBelow(JSON.stringify(guide).length, 9_000);
   });
 
   it("exposes guide and preview tools in canonical schemas and points create/patch at studio_document_guide", () => {

@@ -69,7 +69,7 @@ export function SlideColourChoices({
       aria-label={`${name}, ${color}`}
       aria-pressed={shown?.toLowerCase() === color.toLowerCase()}
       onClick={() => onColor(color)}
-      className="size-[26px] shrink-0 rounded-[6px] border border-border outline-offset-2 outline-foreground aria-pressed:outline-2 focus-visible:outline-2 focus-visible:outline-ring"
+      className="size-[26px] shrink-0 rounded-sm border border-border outline-offset-2 outline-foreground aria-pressed:outline-2 focus-visible:outline-2 focus-visible:outline-ring"
       style={{ backgroundColor: color }}
     />
   );
@@ -101,7 +101,7 @@ export function SlideColourChoices({
           type="button"
           aria-pressed={shown === null}
           onClick={onNone}
-          className="rounded-[5px] px-1 py-0.5 text-left text-[13px]/[18px] text-foreground hover:bg-muted aria-pressed:font-semibold focus-visible:outline-2 focus-visible:outline-ring"
+          className="rounded-sm px-1 py-0.5 text-left text-detail text-foreground hover:bg-muted aria-pressed:font-semibold focus-visible:outline-2 focus-visible:outline-ring"
         >
           None
         </button>
@@ -111,12 +111,12 @@ export function SlideColourChoices({
           type="button"
           aria-pressed={reset.pressed}
           onClick={reset.onReset}
-          className="rounded-[5px] px-1 py-0.5 text-left text-[13px]/[18px] text-foreground hover:bg-muted aria-pressed:font-semibold focus-visible:outline-2 focus-visible:outline-ring"
+          className="rounded-sm px-1 py-0.5 text-left text-detail text-foreground hover:bg-muted aria-pressed:font-semibold focus-visible:outline-2 focus-visible:outline-ring"
         >
           {reset.label}
         </button>
       ) : null}
-      <label className="flex items-center justify-between gap-2 text-[13px]/[18px] text-foreground">
+      <label className="flex items-center justify-between gap-2 text-detail text-foreground">
         Custom colour…
         <input
           aria-label="Custom colour"
@@ -125,7 +125,7 @@ export function SlideColourChoices({
           spellCheck={false}
           onChange={(event) => setCustom(event.target.value)}
           onKeyDown={onCustomKeyDown}
-          className="w-20 bg-transparent text-right font-mono text-[12px] text-muted-foreground outline-none placeholder:text-muted-foreground"
+          className="w-20 bg-transparent text-right font-mono text-xs text-muted-foreground outline-none placeholder:text-muted-foreground"
         />
       </label>
     </>

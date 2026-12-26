@@ -1,9 +1,11 @@
 import type { StudioPermissionMode } from "@zeke/shared/studioState";
 import path from "node:path";
+import { isInGitFolder } from "./gitFolders.ts";
 import {
   canonicalizePathWithMissingTail,
   collectAllowedAncestorSymlinks,
   foldPathSegment,
+  isPathWithinRoot,
   isWithinDirectory,
   isWithinDirectoryCaseInsensitive,
   resolveExistingDirectory,
@@ -12,7 +14,8 @@ import {
 
 /**
  * Shared Studio file-write policy evaluator and protected-root guards for
- * Electron main and all runner adapters (`claude-code`, `codex`, `antigravity`).
+ * Electron main and all runner adapters (`claude-code`, `codex`, `antigravity`,
+ * `opencode`, `pi`).
  *
  * Plain Node/TypeScript with zero Electron, Effect, or `node:sqlite` imports.
  */
@@ -32,6 +35,7 @@ export type PathContainmentDenialReason =
   | "stat_failed";
 
 export type StudioFileWritePromptReason =
+  | "git_folder_requires_approval"
   | "existing_file_requires_approval"
   | "new_file_enforcement_unavailable"
   | "supervised_requires_approval";
@@ -93,6 +97,8 @@ type InspectedWorkDirTarget =
       readonly protectedReason: ProtectedFolderReason | null;
       readonly readOnlyDenial: "read_only_root" | null;
       readonly containmentDenial: PathContainmentDenialReason | null;
+      /** `workDir` and the extra writable roots that hold the target. */
+      readonly rootsHoldingTarget: ReadonlyArray<string>;
     };
 
 /** The extra roots a write may be checked against beside `workDir`. */
@@ -138,18 +144,23 @@ export const checkProtectedStudioFolder = (
   resolvedPath: string,
   canonicalWorkDir: string,
   canonicalProtectedRoots: ReadonlyArray<string>,
+  canonicalExtraRoots: ReadonlyArray<string> = [],
 ): ProtectedFolderReason | null => {
+  const insideExtraRoot = canonicalExtraRoots.some((extra) =>
+    isWithinDirectory(extra, resolvedPath),
+  );
   for (const root of canonicalProtectedRoots) {
     if (!isWithinDirectoryCaseInsensitive(root, resolvedPath)) {
       continue;
     }
     // When a protected root encloses `workDir` (e.g. `~/.zeke/studio`), allow
-    // writes strictly inside the active `workDir` while protecting every other
-    // account, workspace, chat, `imports/`, and `library/` under that root.
+    // writes strictly inside the active `workDir` (or a verified sibling extra
+    // writable root such as a managed repo's `.git` common dir) while protecting
+    // every other account, workspace, chat, `imports/`, and `library/` under that root.
     if (
       isWithinDirectory(root, canonicalWorkDir) &&
       root !== canonicalWorkDir &&
-      isWithinDirectory(canonicalWorkDir, resolvedPath)
+      (isWithinDirectory(canonicalWorkDir, resolvedPath) || insideExtraRoot)
     ) {
       continue;
     }
@@ -216,8 +227,9 @@ export const filterVerifiedExtraWritableRoots = (
       isWithinDirectory(canonical, canonicalWorkDir) ||
       canonicalProtected.some(
         (root) =>
-          isWithinDirectoryCaseInsensitive(root, canonical) ||
-          isWithinDirectoryCaseInsensitive(canonical, root),
+          isWithinDirectoryCaseInsensitive(canonical, root) ||
+          (isWithinDirectoryCaseInsensitive(root, canonical) &&
+            !(isWithinDirectory(root, canonicalWorkDir) && root !== canonicalWorkDir)),
       ) ||
       canonicalReadOnly.some((root) => isWithinDirectoryCaseInsensitive(canonical, root))
     ) {
@@ -257,11 +269,14 @@ const inspectWorkDirTarget = (
     walked.resolvedPath,
     canonicalWorkDir,
     canonicalProtectedRoots,
+    canonicalExtraRoots,
   );
   const insideExtraRoot = canonicalExtraRoots.some((root) =>
     isWithinDirectory(root, walked.resolvedPath),
   );
-  const insideWorkDir = isWithinDirectory(canonicalWorkDir, walked.resolvedPath) || insideExtraRoot;
+  const rootsHoldingTarget = [canonicalWorkDir, ...canonicalExtraRoots].filter((root) =>
+    isWithinDirectory(root, walked.resolvedPath),
+  );
   const readOnlyDenial =
     !insideExtraRoot &&
     canonicalReadOnlyRoots.some(
@@ -277,7 +292,7 @@ const inspectWorkDirTarget = (
       : null;
   const containmentDenial: PathContainmentDenialReason | null = walked.danglingSymlink
     ? "dangling_symlink_ancestor"
-    : !insideWorkDir
+    : rootsHoldingTarget.length === 0
       ? "path_escapes_work_dir"
       : walked.sawSymlink
         ? "symlink_target_forbidden"
@@ -291,6 +306,7 @@ const inspectWorkDirTarget = (
     protectedReason,
     readOnlyDenial,
     containmentDenial,
+    rootsHoldingTarget,
   };
 };
 
@@ -353,9 +369,13 @@ export const isProtectedStudioWritePath = (
   workDir: string,
   targetPath: string,
   protectedRoots?: ReadonlyArray<string> | null,
+  extraWritableRoots?: ReadonlyArray<string> | null,
+  readOnlyRoots?: ReadonlyArray<string> | null,
 ): boolean => {
   const inspected = inspectWorkDirTarget(workDir, targetPath, {
     protectedRoots: protectedRoots ?? null,
+    extraWritableRoots: extraWritableRoots ?? null,
+    readOnlyRoots: readOnlyRoots ?? null,
   });
   return !inspected.ok || inspected.protectedReason !== null;
 };
@@ -426,6 +446,15 @@ export const evaluateStudioFileWritePolicy = (
   if (inspected.containmentDenial !== null) {
     return { decision: "deny", reason: inspected.containmentDenial };
   }
+  // Git runs hooks and settings from its own folder by itself, so an edit there can run a
+  // command later.
+  if (inspected.rootsHoldingTarget.some((root) => isInGitFolder(inspected.canonicalTarget, root))) {
+    return {
+      decision: "prompt",
+      canonicalTarget: inspected.canonicalTarget,
+      reason: "git_folder_requires_approval",
+    };
+  }
   // `auto` edits like `allow_edits`; it only differs in how commands are approved.
   if (options.mode === "allow_edits" || options.mode === "auto") {
     return { decision: "allow", canonicalTarget: inspected.canonicalTarget };
@@ -471,6 +500,39 @@ export const isReadOnlyRootWritePath = (
 ): boolean => {
   const inspected = inspectWorkDirTarget(workDir, targetPath, roots);
   return !inspected.ok || inspected.readOnlyDenial !== null;
+};
+
+/**
+ * Whether `candidate` resolves inside a directory this run is always allowed to
+ * read without prompting: `workDir`, `inputsDir`, `readOnlyRoots`, or a verified
+ * `extraWritableRoot` (e.g. a worktree's `.git` common dir).
+ */
+export const isReadableStudioPath = (
+  input: {
+    readonly workDir: string;
+    readonly inputsDir: string | null;
+    readonly protectedRoots: ReadonlyArray<string>;
+    readonly readOnlyRoots?: ReadonlyArray<string>;
+    readonly extraWritableRoots?: ReadonlyArray<string>;
+  },
+  candidate: string,
+  baseCwd: string = input.workDir,
+): boolean => {
+  if (candidate.includes("\0")) {
+    return false;
+  }
+  const canonicalWorkDir = resolveExistingDirectory(input.workDir);
+  const verifiedExtra =
+    canonicalWorkDir === null
+      ? []
+      : filterVerifiedExtraWritableRoots(canonicalWorkDir, writeRootsOf(input));
+  const roots = [
+    input.workDir,
+    ...(input.inputsDir !== null ? [input.inputsDir] : []),
+    ...(input.readOnlyRoots ?? []),
+    ...verifiedExtra,
+  ];
+  return roots.some((root) => isPathWithinRoot(root, candidate, baseCwd));
 };
 
 /** A run's roots in the shape every write check takes, with missing lists as empty ones. */

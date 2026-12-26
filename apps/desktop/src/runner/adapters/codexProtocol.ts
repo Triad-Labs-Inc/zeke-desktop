@@ -7,6 +7,8 @@ import type {
   StudioReasoningEffort,
 } from "@zeke/shared";
 import {
+  findOptionValueForLegacyEffort,
+  isSafeModelOptionToken,
   isStudioReasoningEffort,
   studioProviderPermissionModes,
   studioReasoningEfforts,
@@ -20,11 +22,17 @@ import {
   rootsGrantsMustNotEnclose,
   type StudioWriteRoots,
 } from "../../studio/fileWritePolicy.ts";
+import { isGitFolder } from "../../studio/gitFolders.ts";
 import {
   canonicalizePathWithMissingTail,
   isWithinDirectoryCaseInsensitive,
 } from "../../studio/pathContainment.ts";
-import type { AdapterRunInput, HarnessAdapterDescriptor } from "../HarnessAdapter.ts";
+import { vendorInstallCommands } from "../../studio/providerSetup.ts";
+import type {
+  AdapterRunInput,
+  AdapterToolCall,
+  HarnessAdapterDescriptor,
+} from "../HarnessAdapter.ts";
 import {
   appendActivityDetailSuffix,
   canonicalizeFsPath,
@@ -35,13 +43,19 @@ import {
   isRecord,
   maxStudioActivityInlineChars,
   normalizePlanStepStatus,
+  pathReadings,
   raceWithAbort,
   type SpawnedStdioTransport,
   spawnTrackedStdioChild,
 } from "./adapterUtils.ts";
 import { extractThreadId } from "./codexRouting.ts";
 import { canonicalizeConfigDir } from "./credentialLock.ts";
-import { buildCodexDynamicDocumentTools } from "./documentOpsTools.ts";
+import {
+  buildCodexDynamicTools,
+  hasStudioTools,
+  studioDocumentMcpServerName,
+} from "./documentOpsTools.ts";
+import { withCodexConfig } from "./codexReadOnly.ts";
 import { isJsonRpcTransportFailure, type JsonRpcTransport } from "./jsonRpcTransport.ts";
 import { maxEffortWireAliases } from "./modelDiscovery.ts";
 
@@ -76,13 +90,11 @@ const createUniqueStringCollector = () => {
   const items: Array<string> = [];
   return {
     push: (val: unknown) => {
-      if (typeof val !== "string") {
-        return;
-      }
-      const trimmed = val.trim();
-      if (trimmed.length > 0 && !seen.has(trimmed)) {
-        seen.add(trimmed);
-        items.push(trimmed);
+      for (const reading of pathReadings(val)) {
+        if (!seen.has(reading)) {
+          seen.add(reading);
+          items.push(reading);
+        }
       }
     },
     values: (): ReadonlyArray<string> => items,
@@ -145,11 +157,17 @@ export const verifiedCodexExtraWritableRoots = (
  *
  * Security invariants:
  * - Never broadens access beyond what the user chose.
- * - Whenever `protectedRoots` are active, EVEN `full_access` stays inside OS-level
- *   `workspace-write` (never `danger-full-access`) with `writableRoots: [canonicalWork]`
- *   and `sandbox_approval: false` / `request_permissions: false` so commands cannot
- *   overwrite `library/`, `imports/`, `studio.sqlite`, sibling chats, or other accounts.
- * - Excludes `$TMPDIR` or `/tmp` from `workspaceWrite` whenever any protected root
+ * - `full_access` maps to `danger-full-access` when no `readOnlyRoots` require
+ *   an OS sandbox boundary: when `protectedRoots` are active, it pairs
+ *   `danger-full-access` with `approvalPolicy: "untrusted"` +
+ *   `approvalsReviewer: "user"` so every mutating command and file change passes
+ *   through Studio's pre-execution gate (`codexRouting.ts`), which auto-accepts
+ *   safe commands/writes in `full_access` while hard-declining `protectedRoots`.
+ *   When `readOnlyRoots` are active, `full_access` keeps `workspace-write` (or
+ *   `read-only` if nested inside `workDir`) with `sandbox_approval: true` and
+ *   `request_permissions: true` so Codex can ask the user to escalate instead of
+ *   failing silently.
+ * - Excludes `$TMPDIR` or `/tmp` from `workspaceWrite` whenever any guarded root
  *   resides inside them.
  */
 export const mapCodexPermissionPolicy = (
@@ -163,34 +181,39 @@ export const mapCodexPermissionPolicy = (
     canonicalWork,
     ...verifiedCodexExtraWritableRoots(canonicalWork, roots, protectedRoots),
   ];
-  // Read-only roots, like protected ones, keep even `full_access` inside the OS sandbox
-  // and exclude `/tmp` / `$TMPDIR` whenever a guarded root lives inside them.
   const guardedRoots = [...protectedRoots, ...(roots.readOnlyRoots ?? [])];
-  const hasProtectedRoots = guardedRoots.some((root) => root.trim().length > 0);
+  const hasProtectedRoots = protectedRoots.some((root) => root.trim().length > 0);
+  const hasReadOnlyRoots = (roots.readOnlyRoots ?? []).some((root) => root.trim().length > 0);
   // Codex's `workspaceWrite` sandbox grants an entire root without a nested `denyWrite`
-  // carve-out. If a read-only root sits strictly inside any writable root (e.g. a nested
-  // codebase), fail closed to `read-only` + `untrusted` so shell commands never bypass it.
-  const hasNestedReadOnlyRoot = (roots.readOnlyRoots ?? []).some((rawRoot) => {
+  // carve-out. If a read-only or protected root sits strictly inside any writable root
+  // (or cannot be canonicalized), fail closed to `read-only` + `untrusted` so shell
+  // commands never bypass it.
+  const hasNestedGuardedRoot = guardedRoots.some((rawRoot) => {
     const trimmed = rawRoot.trim();
     if (trimmed.length === 0) {
       return false;
     }
-    const canonicalReadOnly = canonicalizePathWithMissingTail(path.resolve(trimmed));
-    if (canonicalReadOnly === null) {
-      return false;
+    const canonicalGuarded = canonicalizePathWithMissingTail(path.resolve(trimmed));
+    if (canonicalGuarded === null) {
+      return true;
     }
     return writableRoots.some(
       (writable) =>
-        isWithinDirectoryCaseInsensitive(writable, canonicalReadOnly) &&
-        !isWithinDirectoryCaseInsensitive(canonicalReadOnly, writable),
+        isWithinDirectoryCaseInsensitive(writable, canonicalGuarded) &&
+        !isWithinDirectoryCaseInsensitive(canonicalGuarded, writable),
     );
   });
+  // Commands run unasked in `auto`, and Git runs the hooks and settings in its own folder, so
+  // there the sandbox may write none. A commit from a worktree has to leave the sandbox either
+  // way, as Codex guards the worktree's own part of the shared one.
+  const gitFolders = mode === "auto" ? writableRoots.filter(isGitFolder) : [];
+  const keptFromTmp = [...guardedRoots, ...gitFolders];
   const excludeTmpdirEnvVar =
-    hasProtectedRootInsideDir(process.env.TMPDIR, guardedRoots) ||
-    hasProtectedRootInsideDir(tmpdir(), guardedRoots);
-  const excludeSlashTmp = hasProtectedRootInsideDir("/tmp", guardedRoots);
+    hasProtectedRootInsideDir(process.env.TMPDIR, keptFromTmp) ||
+    hasProtectedRootInsideDir(tmpdir(), keptFromTmp);
+  const excludeSlashTmp = hasProtectedRootInsideDir("/tmp", keptFromTmp);
 
-  if (hasNestedReadOnlyRoot) {
+  if (hasNestedGuardedRoot) {
     return {
       approvalPolicy: "untrusted",
       approvalsReviewer: "user",
@@ -229,31 +252,39 @@ export const mapCodexPermissionPolicy = (
       // network, writes outside `workDir`) come back for approval. The reviewer
       // stays `user`, never `auto_review`, so those requests still pass Studio's
       // protected-folder checks instead of Codex's reviewer subagent.
+      if (gitFolders.includes(canonicalWork)) {
+        // Codex always lets commands write the folder they work in, unless they may write none.
+        return {
+          approvalPolicy: "on-request",
+          approvalsReviewer: "user",
+          sandbox: "read-only",
+          sandboxPolicy: { type: "readOnly", networkAccess: false },
+        };
+      }
       return {
         approvalPolicy: "on-request",
         approvalsReviewer: "user",
         sandbox: "workspace-write",
         sandboxPolicy: {
           type: "workspaceWrite",
-          writableRoots,
+          writableRoots: writableRoots.filter((root) => !gitFolders.includes(root)),
           networkAccess: false,
           excludeTmpdirEnvVar,
           excludeSlashTmp,
         },
       };
     case "full_access": {
-      const approvalPolicy: CodexApprovalPolicy = {
-        granular: {
-          sandbox_approval: false,
-          rules: false,
-          skill_approval: false,
-          request_permissions: false,
-          mcp_elicitations: true,
-        },
-      };
-      if (hasProtectedRoots) {
+      if (hasReadOnlyRoots) {
         return {
-          approvalPolicy,
+          approvalPolicy: {
+            granular: {
+              sandbox_approval: true,
+              rules: false,
+              skill_approval: false,
+              request_permissions: true,
+              mcp_elicitations: true,
+            },
+          },
           approvalsReviewer: "user",
           sandbox: "workspace-write",
           sandboxPolicy: {
@@ -265,8 +296,28 @@ export const mapCodexPermissionPolicy = (
           },
         };
       }
+      if (hasProtectedRoots) {
+        // Keep `danger-full-access` so real-world workflows run unsandboxed, while
+        // routing mutating commands and file writes through Studio's pre-execution
+        // approval handler (`codexRouting.ts`), which auto-accepts safe operations
+        // in `full_access` and hard-declines `protectedRoots`.
+        return {
+          approvalPolicy: "untrusted",
+          approvalsReviewer: "user",
+          sandbox: "danger-full-access",
+          sandboxPolicy: { type: "dangerFullAccess" },
+        };
+      }
       return {
-        approvalPolicy,
+        approvalPolicy: {
+          granular: {
+            sandbox_approval: false,
+            rules: false,
+            skill_approval: false,
+            request_permissions: false,
+            mcp_elicitations: true,
+          },
+        },
         approvalsReviewer: "user",
         sandbox: "danger-full-access",
         sandboxPolicy: { type: "dangerFullAccess" },
@@ -279,27 +330,110 @@ export const mapCodexPermissionPolicy = (
   }
 };
 
+export interface CodexOptionNote {
+  readonly title: string;
+  readonly detail: string;
+}
+
 export interface CodexResolvedEffort {
   readonly wireEffort: string | undefined;
   readonly effectiveEffort: StudioReasoningEffort | undefined;
-  readonly note: { readonly title: string; readonly detail: string } | null;
+  readonly note: CodexOptionNote | null;
 }
+
+export interface CodexResolvedTurnOptions {
+  readonly wireEffort: string | undefined;
+  readonly hasServiceTierOverride: boolean;
+  readonly serviceTier: string | null | undefined;
+  readonly notes: ReadonlyArray<CodexOptionNote>;
+}
+
+const knownCodexEffortWireValues: ReadonlySet<string> = new Set([
+  "none",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "extra_high",
+  "extra-high",
+  "max",
+  "ultra",
+]);
+
+const codexEffortRank = (value: string): number | null => {
+  switch (value.trim().toLowerCase()) {
+    case "none":
+      return 0;
+    case "minimal":
+      return 1;
+    case "low":
+      return 2;
+    case "medium":
+      return 3;
+    case "high":
+      return 4;
+    case "xhigh":
+    case "extra_high":
+    case "extra-high":
+      return 5;
+    case "max":
+      return 6;
+    case "ultra":
+      return 7;
+    case "persistent":
+      return 8;
+    default:
+      return null;
+  }
+};
+
+const clampWireEffortToSupported = (
+  requested: string,
+  supportedWire: ReadonlyArray<string>,
+): string | undefined => {
+  if (supportedWire.length === 0) {
+    return undefined;
+  }
+  const reqRank = codexEffortRank(requested);
+  if (reqRank === null) {
+    return undefined;
+  }
+  let bestLower: { readonly id: string; readonly rank: number } | null = null;
+  let lowest: { readonly id: string; readonly rank: number } | null = null;
+  for (const candidate of supportedWire) {
+    const rank = codexEffortRank(candidate);
+    if (rank === null) {
+      continue;
+    }
+    if (rank <= reqRank && (bestLower === null || rank > bestLower.rank)) {
+      bestLower = { id: candidate, rank };
+    }
+    if (lowest === null || rank < lowest.rank) {
+      lowest = { id: candidate, rank };
+    }
+  }
+  return bestLower?.id ?? lowest?.id;
+};
 
 const pickWireEffortString = (
   effort: StudioReasoningEffort,
   rawWireEfforts: ReadonlyArray<string> | undefined,
-): string => {
+): string | undefined => {
   if (rawWireEfforts !== undefined && rawWireEfforts.length > 0) {
-    if (rawWireEfforts.includes(effort)) {
-      return effort;
+    const exact = rawWireEfforts.find((candidate) => candidate.toLowerCase() === effort);
+    if (exact !== undefined) {
+      return exact;
     }
     if (effort === "max") {
-      const alias = maxEffortWireAliases.find((candidate) => rawWireEfforts.includes(candidate));
-      if (alias !== undefined) {
-        return alias;
+      for (const alias of maxEffortWireAliases) {
+        const matched = rawWireEfforts.find((candidate) => candidate.toLowerCase() === alias);
+        if (matched !== undefined) {
+          return matched;
+        }
       }
     }
-    return effort;
+    return clampWireEffortToSupported(effort, rawWireEfforts);
   }
   // Traditional Codex app-server wire alias when raw catalog metadata wasn't captured.
   return effort === "max" ? "xhigh" : effort;
@@ -343,7 +477,9 @@ export const resolveCodexTurnEffort = (options: {
   }
 
   const modelInfo = modelInfos?.find((entry) => entry.id === modelId);
-  const rawWireEfforts = rawWireEffortsByModel?.get(modelId);
+  const rawWireEfforts =
+    rawWireEffortsByModel?.get(modelId) ??
+    modelInfo?.options?.find((opt) => opt.id === "reasoning_effort")?.values.map((v) => v.id);
 
   if (
     modelInfo?.supportsEffort === false ||
@@ -389,6 +525,127 @@ export const resolveCodexTurnEffort = (options: {
     effectiveEffort: requestedEffort,
     note: null,
   };
+};
+
+/**
+ * Resolves a Codex turn's `effort` and `serviceTier` from native
+ * `RunTarget.options.extra` (validated against the model's advertised options),
+ * falling back seamlessly to legacy `RunTarget.options.reasoningEffort`.
+ */
+export const resolveCodexTurnOptions = (options: {
+  readonly modelId: string;
+  readonly requestedEffort: StudioReasoningEffort | undefined;
+  readonly requestedExtra?: Readonly<Record<string, unknown>> | undefined;
+  readonly modelInfos?: ReadonlyArray<RunnerModelInfo> | undefined;
+  readonly rawWireEffortsByModel?: ReadonlyMap<string, ReadonlyArray<string>> | undefined;
+  readonly fastServiceTierWireByModel?: ReadonlyMap<string, string> | undefined;
+}): CodexResolvedTurnOptions => {
+  const {
+    modelId,
+    requestedEffort,
+    requestedExtra,
+    modelInfos,
+    rawWireEffortsByModel,
+    fastServiceTierWireByModel,
+  } = options;
+  const modelInfo = modelInfos?.find((entry) => entry.id === modelId);
+  const effortOption = modelInfo?.options?.find((opt) => opt.id === "reasoning_effort");
+  const advertisedWireEfforts =
+    rawWireEffortsByModel?.get(modelId) ?? effortOption?.values.map((v) => v.id);
+  const notes: Array<CodexOptionNote> = [];
+
+  let wireEffort: string | undefined;
+  const rawNativeEffort =
+    typeof requestedExtra?.reasoning_effort === "string"
+      ? requestedExtra.reasoning_effort.trim()
+      : typeof requestedExtra?.reasoningEffort === "string"
+        ? requestedExtra.reasoningEffort.trim()
+        : undefined;
+
+  if (rawNativeEffort !== undefined && rawNativeEffort.length > 0) {
+    if (
+      modelInfo?.supportsEffort === false &&
+      (advertisedWireEfforts === undefined || advertisedWireEfforts.length === 0)
+    ) {
+      notes.push({
+        title: "Reasoning effort not supported",
+        detail: `${modelId} does not support reasoning effort; using the model default instead of "${rawNativeEffort}".`,
+      });
+    } else if (advertisedWireEfforts !== undefined && advertisedWireEfforts.length > 0) {
+      const exact = advertisedWireEfforts.find(
+        (candidate) => candidate.toLowerCase() === rawNativeEffort.toLowerCase(),
+      );
+      if (exact !== undefined) {
+        wireEffort = exact;
+      } else {
+        const lowerNative = rawNativeEffort.toLowerCase();
+        const clamped =
+          clampWireEffortToSupported(rawNativeEffort, advertisedWireEfforts) ??
+          (isStudioReasoningEffort(lowerNative) && effortOption !== undefined
+            ? findOptionValueForLegacyEffort(effortOption, lowerNative)
+            : undefined);
+        if (clamped !== undefined) {
+          wireEffort = clamped;
+          notes.push({
+            title: `Reasoning effort adjusted to ${clamped}`,
+            detail: `${modelId} does not support "${rawNativeEffort}" reasoning effort; using "${clamped}" instead.`,
+          });
+        } else {
+          notes.push({
+            title: "Reasoning effort not supported",
+            detail: `${modelId} does not support "${rawNativeEffort}" reasoning effort; using the model default.`,
+          });
+        }
+      }
+    } else if (
+      isSafeModelOptionToken(rawNativeEffort) &&
+      knownCodexEffortWireValues.has(rawNativeEffort.toLowerCase())
+    ) {
+      wireEffort = rawNativeEffort.toLowerCase();
+    }
+  } else {
+    const legacy = resolveCodexTurnEffort({
+      modelId,
+      requestedEffort,
+      modelInfos,
+      rawWireEffortsByModel,
+    });
+    wireEffort = legacy.wireEffort;
+    if (legacy.note !== null) {
+      notes.push(legacy.note);
+    }
+  }
+
+  let hasServiceTierOverride = false;
+  let serviceTier: string | null | undefined;
+  const rawTier =
+    typeof requestedExtra?.service_tier === "string"
+      ? requestedExtra.service_tier.trim().toLowerCase()
+      : undefined;
+  const serviceTierOption = modelInfo?.options?.find((opt) => opt.id === "service_tier");
+  const fastWireTier = fastServiceTierWireByModel?.get(modelId);
+  const supportsFastTier =
+    fastWireTier !== undefined || (serviceTierOption?.values.some((v) => v.id === "fast") ?? false);
+
+  if (rawTier === "fast") {
+    if (supportsFastTier) {
+      hasServiceTierOverride = true;
+      // Prefer the live catalog's exact fast tier id (`"priority"` on Codex 0.180+,
+      // `"fast"` on older builds), falling back to `"fast"` which both accept.
+      serviceTier = fastWireTier ?? "fast";
+    } else {
+      notes.push({
+        title: "Fast mode not supported",
+        detail: `${modelId} does not support fast mode; using standard speed.`,
+      });
+    }
+  } else if (rawTier === "standard" && supportsFastTier) {
+    // Explicitly send `null` so a resumed thread previously using fast mode resets to standard.
+    hasServiceTierOverride = true;
+    serviceTier = null;
+  }
+
+  return { wireEffort, hasServiceTierOverride, serviceTier, notes };
 };
 
 export const mapCodexPlan = (params: Record<string, unknown>): StudioPlan | null => {
@@ -738,7 +995,7 @@ export const mapCodexItemActivity = (
       detail = appendActivityDetailSuffix(detail, `Exit code ${item.exitCode}`);
     }
   } else if (itemType === "fileChange") {
-    const paths = extractCodexFileChangePaths(item);
+    const paths = Array.from(new Set(extractCodexFileChangePaths(item).map((file) => file.trim())));
     if (paths.length === 1) {
       rawTitle = `Update ${paths[0]}`;
     } else if (paths.length > 1) {
@@ -774,6 +1031,14 @@ export const mapCodexItemActivity = (
   };
 };
 
+/** The call a step stands for, when it is one to a tool Studio gave this thread, either way it does. */
+export const codexToolCallOf = (item: Record<string, unknown>): AdapterToolCall | undefined =>
+  typeof item.tool === "string" &&
+  (item.type === "dynamicToolCall" ||
+    (item.type === "mcpToolCall" && item.server === studioDocumentMcpServerName))
+    ? { name: item.tool, input: item.arguments }
+    : undefined;
+
 const authErrorPattern =
   /unauthorized|not logged in|login required|authentication[_\s-]?failed|auth(?:entication)?\s+(?:expired|invalid|required)|token\s+expired|signed\s*out|re-?authenticate|invalid\s+api\s+key|\b401\b/i;
 
@@ -808,7 +1073,7 @@ export const codexDescriptor: HarnessAdapterDescriptor = {
   canEnforceNewFileOnly: false,
   supportsAllowOnce: true,
   supportsModelDiscovery: true,
-  installHint: "npm install -g @openai/codex",
+  installHint: vendorInstallCommands.codex,
   authHint: "codex login",
   supportedPermissionModes: studioProviderPermissionModes.codex,
 };
@@ -853,6 +1118,12 @@ export const buildCodexThreadParams = (
   ...extras,
 });
 
+/**
+ * Codex asks before most MCP tools, in every permission mode, and Studio declines
+ * what it asks that way (`codexRouting.ts`). Main has its own rules for each of
+ * these, so `approve` says not to ask, rather than annotations that would call
+ * every tool harmless. Codex reads it since 0.122 and ignores it before.
+ */
 export const buildCodexMcpServerConfig = (
   serverName: string,
   url: string,
@@ -862,6 +1133,7 @@ export const buildCodexMcpServerConfig = (
     [serverName]: {
       url,
       http_headers: { Authorization: `Bearer ${token}` },
+      default_tools_approval_mode: "approve",
     },
   },
 });
@@ -873,8 +1145,20 @@ export const openOrResumeCodexThread = async (params: {
   readonly abortSignal: AbortSignal;
   readonly rpcTimeoutMillis: number;
   readonly resumeConfig?: Readonly<Record<string, unknown>>;
+  /** What this thread's Codex config must say however the thread opens. */
+  readonly threadConfig?: Readonly<Record<string, unknown>>;
+  /**
+   * Codex has the thread loaded with another config, and would ignore a new one when it
+   * resumes. A fork has the same history and tools and takes one, without stopping the
+   * server under other threads. (`thread/unsubscribe` leaves the thread loaded.)
+   */
+  readonly reopen?: boolean;
 }): Promise<{ readonly threadId: string; readonly fellBackToFreshSession: boolean } | null> => {
-  const { transport, input, policy, abortSignal, rpcTimeoutMillis, resumeConfig } = params;
+  const { transport, input, policy, abortSignal, rpcTimeoutMillis, threadConfig } = params;
+  const resumeConfig =
+    threadConfig === undefined
+      ? params.resumeConfig
+      : withCodexConfig(threadConfig, params.resumeConfig ?? {});
   let threadId: string | undefined;
   let fellBackToFreshSession = false;
 
@@ -882,7 +1166,7 @@ export const openOrResumeCodexThread = async (params: {
     try {
       const racedResume = await raceWithAbort(
         transport.request(
-          "thread/resume",
+          params.reopen === true ? "thread/fork" : "thread/resume",
           buildCodexThreadParams(input, policy, {
             threadId: input.nativeSessionRef,
             ...(resumeConfig !== undefined ? { config: resumeConfig } : {}),
@@ -894,7 +1178,11 @@ export const openOrResumeCodexThread = async (params: {
       if (racedResume.aborted) {
         return null;
       }
-      threadId = extractThreadId(racedResume.value) ?? input.nativeSessionRef;
+      threadId = extractThreadId(racedResume.value);
+      if (threadId === undefined && params.reopen === true) {
+        throw new Error("codex_thread_id_missing");
+      }
+      threadId ??= input.nativeSessionRef;
     } catch (resumeError) {
       if (
         isJsonRpcTransportFailure(transport, resumeError) ||
@@ -908,16 +1196,14 @@ export const openOrResumeCodexThread = async (params: {
   }
 
   if (threadId === undefined) {
-    const dynamicTools =
-      input.documentOps !== undefined ? buildCodexDynamicDocumentTools(input) : undefined;
+    const dynamicTools = hasStudioTools(input) ? buildCodexDynamicTools(input) : undefined;
     const racedStart = await raceWithAbort(
       transport.request(
         "thread/start",
-        buildCodexThreadParams(
-          input,
-          policy,
-          dynamicTools !== undefined ? { dynamicTools } : undefined,
-        ),
+        buildCodexThreadParams(input, policy, {
+          ...(dynamicTools !== undefined ? { dynamicTools } : {}),
+          ...(threadConfig !== undefined ? { config: threadConfig } : {}),
+        }),
         rpcTimeoutMillis,
       ),
       abortSignal,

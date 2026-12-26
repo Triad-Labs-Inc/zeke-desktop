@@ -21,6 +21,7 @@ export interface StudioScopeRoots {
   readonly chatsRootDir: string;
   readonly importsRootDir: string;
   readonly libraryRootDir: string;
+  readonly codebasesRootDir: string;
 }
 
 export interface StudioChatPaths {
@@ -93,6 +94,7 @@ export const buildScopeRoots = (buildRoot: string, scope: StudioScope): StudioSc
     chatsRootDir: path.join(scopeDir, "chats"),
     importsRootDir: path.join(scopeDir, "imports"),
     libraryRootDir: path.join(scopeDir, "library"),
+    codebasesRootDir: path.join(scopeDir, "codebases"),
   };
 };
 

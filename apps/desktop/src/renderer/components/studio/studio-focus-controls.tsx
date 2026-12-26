@@ -25,13 +25,13 @@ export function StudioExpandToggle({
     <Button
       type="button"
       variant="ghost"
-      size="md"
+      size="icon-sm"
       aria-label={label}
       aria-keyshortcuts={hint.ariaKeyshortcuts}
       aria-pressed={expanded}
       title={`${label} (${hint.text})`}
       onClick={onToggle}
-      className="size-7 shrink-0 p-0 text-muted-foreground [&_svg]:size-3.5"
+      className="shrink-0 text-muted-foreground [&_svg]:size-3.5"
     >
       {expanded ? <Minimize2Icon aria-hidden="true" /> : <Maximize2Icon aria-hidden="true" />}
     </Button>
@@ -81,7 +81,7 @@ export function StudioFocusBanner({
         onClick={onBack}
         aria-label={workingSince !== null ? `${backLabel}, Studio is working` : backLabel}
         aria-keyshortcuts={backHint.ariaKeyshortcuts}
-        className="inline-flex h-7 min-w-0 items-center gap-1.5 rounded-full border border-border bg-card px-3 text-[12.5px]/4 font-medium text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+        className="inline-flex h-7 min-w-0 items-center gap-1.5 rounded-full border border-input bg-quiet-button px-3 text-detail font-medium text-foreground hover:bg-quiet-button-hover focus-visible:outline-2 focus-visible:outline-ring"
       >
         <ArrowLeftIcon aria-hidden="true" className="size-3.5 shrink-0" />
         <span className="truncate">{backLabel}</span>
@@ -93,7 +93,7 @@ export function StudioFocusBanner({
           >
             <StudioClayScanner size="sm" />
             <span>Working ·</span>
-            <StudioElapsedTimer sinceMs={workingSince} className="text-[11.5px]" />
+            <StudioElapsedTimer sinceMs={workingSince} className="text-xs" />
           </span>
         ) : null}
       </button>
@@ -102,10 +102,10 @@ export function StudioFocusBanner({
           type="button"
           onClick={onAskStudio}
           aria-keyshortcuts={askHint.ariaKeyshortcuts}
-          className="inline-flex h-7 items-center gap-2 rounded-full border border-border bg-background px-3 text-[12.5px]/4 text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          className="inline-flex h-7 items-center gap-2 rounded-full border border-input bg-quiet-button px-3 text-detail text-muted-foreground hover:bg-quiet-button-hover hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
         >
           Ask Studio…
-          <kbd aria-hidden="true" className="font-sans text-[11px] text-muted-foreground">
+          <kbd aria-hidden="true" className="font-sans text-xs text-muted-foreground">
             {askHint.text}
           </kbd>
         </button>

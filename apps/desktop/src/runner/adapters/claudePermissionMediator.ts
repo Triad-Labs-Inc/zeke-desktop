@@ -5,7 +5,7 @@ import type {
   SpawnedProcess,
   SpawnOptions,
 } from "@anthropic-ai/claude-agent-sdk";
-import type { StudioApprovalKind } from "@zeke/shared";
+import { type StudioApprovalKind, type StudioPermissionMode, zekeAskUserTool } from "@zeke/shared";
 import {
   clampPermissionModeToSupported,
   studioProviderPermissionModes,
@@ -15,8 +15,11 @@ import { EventEmitter } from "node:events";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import {
+  doesDirectoryGrantEncloseProtectedRoot,
   evaluateStudioFileWritePolicy,
   filterVerifiedExtraWritableRoots,
+  isProtectedStudioWritePath,
+  isReadableStudioPath,
   type StudioWriteRoots,
   writeRootsOf,
 } from "../../studio/fileWritePolicy.ts";
@@ -26,16 +29,25 @@ import {
   isWithinDirectoryCaseInsensitive,
 } from "../../studio/pathContainment.ts";
 import type { AdapterRunInput } from "../HarnessAdapter.ts";
+import { gitFoldersOf } from "../../studio/gitFolders.ts";
 import { killProcessGroup } from "../ProcessHost.ts";
 import { buildSanitizedChildEnv } from "../pathResolver.ts";
 import { pickProviderEnv, resolveConfigDir } from "../providerEnv.ts";
-import { clampStudioTitle, requestMediatedApproval } from "./adapterUtils.ts";
-import { isStudioDocumentMcpToolName, studioDocumentMcpServerName } from "./documentOpsTools.ts";
+import { clampStudioTitle, gitFolderQuestion, requestMediatedApproval } from "./adapterUtils.ts";
+import {
+  isStudioMcpToolOf,
+  isStudioToolOf,
+  studioDocumentMcpServerName,
+} from "./documentOpsTools.ts";
 import {
   claudeFileCreateOrWriteTools,
   claudeFileEditTools,
   extractClaudePathFields,
 } from "./claudeStreamHelpers.ts";
+import {
+  evaluateShellCommandPolicy,
+  isTraversalOrAbsoluteGlobPattern,
+} from "./shellCommandPolicy.ts";
 
 /**
  * Permission mediation (`canUseTool`) and tracked OS process proxy
@@ -72,6 +84,7 @@ const readOnlyLocalToolNames: ReadonlySet<string> = new Set([
 ]);
 
 const pathCheckedReadTools: ReadonlySet<string> = new Set(["Read", "Glob", "Grep", "LS"]);
+const directorySearchReadTools: ReadonlySet<string> = new Set(["Glob", "Grep", "LS"]);
 
 const approvalKindForTool = (toolName: string): StudioApprovalKind => {
   if (toolName === "Bash" || toolName === "Shell") {
@@ -93,9 +106,26 @@ const summarizeToolRequest = (
   toolName: string,
   toolInput: Record<string, unknown>,
   targetPath: string | null,
+  runsUnsandboxed = false,
+  commandTextOverride?: string,
 ): { readonly title: string; readonly plainSummary: string } => {
   if (toolName === "Bash" || toolName === "Shell") {
-    const command = typeof toolInput.command === "string" ? toolInput.command.slice(0, 140) : "";
+    const rawCommand =
+      commandTextOverride !== undefined && commandTextOverride.length > 0
+        ? commandTextOverride
+        : typeof toolInput.command === "string"
+          ? toolInput.command
+          : "";
+    const command = rawCommand.slice(0, 140);
+    if (runsUnsandboxed) {
+      return {
+        title: "Run unsandboxed command",
+        plainSummary:
+          command.length > 0
+            ? `Claude wants to run this command outside the sandbox (with your user permissions): ${command}`
+            : "Claude wants to run a terminal command outside the sandbox (with your user permissions).",
+      };
+    }
     return {
       title: "Run terminal command",
       plainSummary:
@@ -176,112 +206,6 @@ const posixSignalMap: ReadonlyMap<string, NodeJS.Signals> = new Map(
 const toNodeSignal = (signal: string | null): NodeJS.Signals | null =>
   signal !== null ? (posixSignalMap.get(signal) ?? null) : null;
 
-const maxGlobBraceBranches = 64;
-const maxGlobBraceDepth = 6;
-
-const safeBracedGlobChars = /^[A-Za-z0-9._\-,/{}*?]+$/;
-
-const isUnsafeSingleGlobBranch = (branch: string): boolean => {
-  const unescaped = branch.replace(/\\([^\\/])/g, "$1");
-  for (const candidate of [branch, unescaped]) {
-    if (
-      candidate.includes("\0") ||
-      /[\u00A0\uFEFF]/.test(candidate) ||
-      path.isAbsolute(candidate) ||
-      /^(?:[\\/]|~|[A-Za-z]:|\[[^\]]*[\\/~])/.test(candidate) ||
-      /(?:^|[\\/])(?:\.|\[[^\]]*\.[^\]]*\]){2}(?:$|[\\/])/.test(candidate) ||
-      /[@?*+!]\(/.test(candidate)
-    ) {
-      return true;
-    }
-  }
-  return false;
-};
-
-/**
- * Boundedly expands `{a,b}` brace groups (including single-element `{.}` to
- * match Rust `globset` / ripgrep) and returns `null` (fail closed) on
- * unbalanced braces, non-allowlisted tokenizer chars, range syntax, or
- * depth/branch overflow.
- */
-const expandGlobBracesBounded = (pattern: string, depth = 0): ReadonlyArray<string> | null => {
-  const openIndex = pattern.indexOf("{");
-  const closeIndex = pattern.indexOf("}");
-  if (openIndex === -1 && closeIndex === -1) {
-    return [pattern];
-  }
-  // Fail closed when braces contain any character outside a minimal safe allowlist
-  // (eliminating parser differentials from quotes, escapes, brackets, parens, NBSP/BOM, etc.).
-  if (
-    openIndex === -1 ||
-    (closeIndex !== -1 && closeIndex < openIndex) ||
-    !safeBracedGlobChars.test(pattern)
-  ) {
-    return null;
-  }
-  if (depth >= maxGlobBraceDepth) {
-    return null;
-  }
-  let braceDepth = 0;
-  let matchClose = -1;
-  const parts: Array<string> = [];
-  let partStart = openIndex + 1;
-  for (let i = openIndex; i < pattern.length; i += 1) {
-    const ch = pattern[i];
-    if (ch === "{") {
-      braceDepth += 1;
-    } else if (ch === "}") {
-      braceDepth -= 1;
-      if (braceDepth === 0) {
-        parts.push(pattern.slice(partStart, i));
-        matchClose = i;
-        break;
-      }
-    } else if (ch === "," && braceDepth === 1) {
-      parts.push(pattern.slice(partStart, i));
-      partStart = i + 1;
-    }
-  }
-  if (matchClose === -1) {
-    return null;
-  }
-  // Fail closed on brace sequence/range syntax such as `{-..0}` or `{-..0..1}`.
-  if (parts.length === 1 && (parts[0]?.includes("..") ?? false)) {
-    return null;
-  }
-  const prefix = pattern.slice(0, openIndex);
-  const suffix = pattern.slice(matchClose + 1);
-  const results: Array<string> = [];
-  for (const part of parts) {
-    const expanded = expandGlobBracesBounded(`${prefix}${part}${suffix}`, depth + 1);
-    if (expanded === null) {
-      return null;
-    }
-    for (const item of expanded) {
-      results.push(item);
-      if (results.length > maxGlobBraceBranches) {
-        return null;
-      }
-    }
-  }
-  return results;
-};
-
-const isTraversalOrAbsoluteGlobPattern = (pattern: string): boolean => {
-  if (pattern.includes("\0")) {
-    return true;
-  }
-  const trimmed = pattern.trim();
-  if (trimmed.length === 0) {
-    return false;
-  }
-  const branches = expandGlobBracesBounded(trimmed);
-  if (branches === null) {
-    return true;
-  }
-  return branches.some(isUnsafeSingleGlobBranch);
-};
-
 const extractAllowedSdkExtraEnv = (
   configDir: string | null,
   sdkEnv?: Readonly<Record<string, string | undefined>>,
@@ -313,30 +237,39 @@ export const buildClaudeChildEnv = (
   buildSanitizedChildEnv({ extraEnv: extractAllowedSdkExtraEnv(configDir, sdkEnv) });
 
 /**
- * Builds OS-level sandbox settings for Claude Code command execution (`Bash` / `Shell`)
- * whenever Studio has protected roots configured.
+ * Builds OS-level sandbox settings for Claude Code command execution (`Bash` / `Shell`).
  *
  * Security invariants:
- * - `enabled: true` + `failIfUnavailable: true` enforces OS-level default-deny-write
- *   outside `cwd` (`workDir`), protecting sibling chats, other accounts, and SQLite
- *   stores even when `permissionMode === "full_access"`.
- * - `autoAllowBashIfSandboxed: false` preserves Studio's `canUseTool` approval gate in
- *   `supervised` and `allow_edits` modes.
- * - `allowUnsandboxedCommands: false` forbids `dangerouslyDisableSandbox` escapes.
+ * - In `full_access`, returns `undefined` so commands run unsandboxed with the user's
+ *   normal local permissions (protected & read-only roots remain enforced via
+ *   `evaluateShellCommandPolicy` and `evaluateStudioFileWritePolicy` in `canUseTool`).
+ * - In `supervised` and `allow_edits` (whenever protected or read-only roots are active),
+ *   `enabled: true` + `failIfUnavailable: true` enforces OS-level default-deny-write
+ *   outside `cwd` (`workDir`), `autoAllowBashIfSandboxed: false` keeps `canUseTool`
+ *   approval gates active, `network.allowLocalBinding: true` lets local dev servers bind
+ *   loopback ports, and `allowUnsandboxedCommands: true` allows Claude to request
+ *   user-approved one-shot `dangerouslyDisableSandbox: true` escalation when a command
+ *   needs unsandboxed execution (still hard-denying protected & read-only roots).
  * - `filesystem.denyWrite` explicitly locks non-ancestor protected roots (such as
  *   `library/`, `imports/`, and `storeDir`) using both raw and canonical paths;
  *   ancestors of `workDir` (such as `studioRoot`) are omitted because `denyWrite`
  *   overrides `allowWrite`, while default-deny-write keeps every sibling path locked.
  * - `filesystem.allowWrite` adds only a linked worktree's Git common dir (so `git
- *   commit` works) and never a protected root or a folder holding one. Read-only
- *   roots already sit outside `cwd` under default-deny-write; one nested inside
- *   `workDir` is added to `denyWrite`.
+ *   commit` works) and never a protected root or a folder holding one.
  */
 export const buildClaudeSandboxSettings = (
+  mode: StudioPermissionMode,
   workDir: string,
   protectedRoots: ReadonlyArray<string>,
   roots: Pick<StudioWriteRoots, "extraWritableRoots" | "readOnlyRoots"> = {},
 ): SandboxSettings | undefined => {
+  const effectiveMode = clampPermissionModeToSupported(
+    mode,
+    studioProviderPermissionModes["claude-code"],
+  );
+  if (effectiveMode === "full_access") {
+    return undefined;
+  }
   const hasProtected = protectedRoots.some((root) => root.trim().length > 0);
   const hasReadOnly = (roots.readOnlyRoots ?? []).some((root) => root.trim().length > 0);
   if (!hasProtected && !hasReadOnly) {
@@ -397,10 +330,53 @@ export const buildClaudeSandboxSettings = (
     enabled: true,
     failIfUnavailable: true,
     autoAllowBashIfSandboxed: false,
-    allowUnsandboxedCommands: false,
+    allowUnsandboxedCommands: true,
+    network: { allowLocalBinding: true },
     ...(Object.keys(filesystem).length > 0 ? { filesystem } : {}),
   };
 };
+
+/**
+ * What holds a run that may only read to it, on top of the runner denying every approval.
+ * Its tools read, but for Bash, where Claude Code runs commands it knows only read (such
+ * as `git diff`) without asking: the sandbox may write nowhere in the folder, and there
+ * is no leaving it. Of its own accord it lets a linked worktree write in the Git folder of
+ * the main checkout, so that is denied by name too. With no settings read from the folder or the person (`settingSources`,
+ * `strictMcpConfig`), no hook, rule or MCP server of theirs loads. Checked against Claude
+ * Code 2.1.358 (`readOnlyAgents.ts`).
+ */
+export const readOnlyClaudeOptions = (
+  input: Pick<AdapterRunInput, "workDir" | "protectedRoots" | "readOnlyRoots">,
+): { readonly tools: Array<string>; readonly sandbox: SandboxSettings } => {
+  const workDir = path.resolve(input.workDir);
+  const canonicalWorkDir = canonicalizePathWithMissingTail(workDir) ?? workDir;
+  const usual = buildClaudeSandboxSettings("supervised", input.workDir, input.protectedRoots, {
+    readOnlyRoots: input.readOnlyRoots ?? [],
+  });
+  return {
+    tools: ["Read", "Glob", "Grep", "Bash"],
+    sandbox: {
+      enabled: true,
+      failIfUnavailable: true,
+      autoAllowBashIfSandboxed: false,
+      allowUnsandboxedCommands: false,
+      filesystem: {
+        denyWrite: [
+          ...new Set([
+            workDir,
+            canonicalWorkDir,
+            ...gitFoldersOf(canonicalWorkDir),
+            ...(usual?.filesystem?.denyWrite ?? []),
+          ]),
+        ],
+      },
+    },
+  };
+};
+
+/** Whether SDK input holds more than its own set-up requests: the prompt is what it sends besides them. */
+const isBeyondSetup = (input: string): boolean =>
+  input.split("\n").some((line) => line.trim().length > 0 && !line.includes('"type":"control_re'));
 
 /**
  * Synchronous `SpawnedProcess` proxy bridging the SDK's `spawnClaudeCodeProcess`
@@ -571,6 +547,14 @@ export const createTrackedSdkProcessProxy = (
       if (child.stdin !== null) {
         child.stdin.on("error", () => undefined);
         if (!killed && !exited) {
+          // What the SDK wrote so far waited for the process, so this is when the prompt leaves.
+          const watchForPrompt = (chunk: Buffer | string) => {
+            if (isBeyondSetup(String(chunk))) {
+              stdinProxy.off("data", watchForPrompt);
+              input.emitter.emitPromptHandedOver();
+            }
+          };
+          stdinProxy.on("data", watchForPrompt);
           stdinProxy.pipe(child.stdin);
         }
       }
@@ -611,8 +595,13 @@ const requestInteractiveClaudeApproval = async (
   toolInput: Record<string, unknown>,
   targetPath: string | null,
   signal: AbortSignal,
+  runsUnsandboxed = false,
+  commandTextOverride?: string,
+  question?: { readonly title: string; readonly plainSummary: string },
 ): Promise<PermissionResult> => {
-  const summary = summarizeToolRequest(toolName, toolInput, targetPath);
+  const summary =
+    question ??
+    summarizeToolRequest(toolName, toolInput, targetPath, runsUnsandboxed, commandTextOverride);
   const mediated = await requestMediatedApproval({
     input,
     signal,
@@ -626,6 +615,7 @@ const requestInteractiveClaudeApproval = async (
     return { behavior: "deny", message: "Task was stopped.", interrupt: true };
   }
   if (mediated.outcome === "approved") {
+    // Allow strictly this single tool call (never widen thread permission mode).
     return { behavior: "allow", updatedInput: toolInput };
   }
   return {
@@ -648,19 +638,25 @@ export const evaluateClaudeToolPermission = async (
     return { behavior: "deny", message: "Task was stopped.", interrupt: true };
   }
 
-  // Studio's in-process MCP document tools (`strictMcpConfig: true`, `settingSources: []`)
-  // execute strictly in Main's scoped, versioned `studioDocumentOps` service.
+  // Studio's in-process MCP tools (`strictMcpConfig: true`, `settingSources: []`) execute
+  // strictly in Main: `studioDocumentOps` or the Zeke tool registry, each with its own rules.
   // Require affirmative SDK provenance (`mcpServer.source === "sdk"` and exact
   // server name); if an older CLI omits `mcpServer`, fail closed and route
   // through ordinary permission approval.
-  const isVerifiedStudioDocMcp =
-    input.documentOps !== undefined &&
-    isStudioDocumentMcpToolName(toolName) &&
+  const isVerifiedStudioMcp =
+    isStudioMcpToolOf(input, toolName) &&
     mcpServer !== undefined &&
     mcpServer.source === "sdk" &&
     mcpServer.name === studioDocumentMcpServerName;
-  if (isVerifiedStudioDocMcp) {
+  if (isVerifiedStudioMcp) {
     return { behavior: "allow", updatedInput: toolInput };
+  }
+  if (toolName === "AskUserQuestion" && isStudioToolOf(input, zekeAskUserTool.name)) {
+    // Studio can only allow or refuse this one, never give its answers.
+    return {
+      behavior: "deny",
+      message: `Nobody can answer this here. Ask with ${zekeAskUserTool.name} instead.`,
+    };
   }
 
   // Claude Code has no Studio-safe `auto`: anything it cannot enforce narrows
@@ -679,6 +675,7 @@ export const evaluateClaudeToolPermission = async (
     const evaluated: Array<{
       readonly key: string;
       readonly decision: "allow" | "prompt";
+      readonly isInGitFolder: boolean;
       readonly canonicalTarget: string;
     }> = [];
     for (const field of pathFields.all) {
@@ -700,6 +697,8 @@ export const evaluateClaudeToolPermission = async (
       evaluated.push({
         key: field.key,
         decision: policy.decision,
+        isInGitFolder:
+          policy.decision === "prompt" && policy.reason === "git_folder_requires_approval",
         canonicalTarget: policy.canonicalTarget,
       });
     }
@@ -736,6 +735,11 @@ export const evaluateClaudeToolPermission = async (
       canonicalInput,
       primaryEval.canonicalTarget,
       signal,
+      false,
+      undefined,
+      primaryEval.isInGitFolder
+        ? gitFolderQuestion("Claude", primaryEval.canonicalTarget)
+        : undefined,
     );
   }
 
@@ -745,40 +749,110 @@ export const evaluateClaudeToolPermission = async (
         toolName === "Glob" &&
         typeof toolInput.pattern === "string" &&
         isTraversalOrAbsoluteGlobPattern(toolInput.pattern);
-      const allPathsAllowed = pathFields.all.every((field) => {
-        const inWork = isPathWithinRoot(input.workDir, field.value, input.workDir);
-        const inInputs =
-          input.inputsDir !== null && isPathWithinRoot(input.inputsDir, field.value, input.workDir);
-        // A project's other codebases are readable, never writable.
-        const inReadOnlyRoot = (input.readOnlyRoots ?? []).some((root) =>
-          isPathWithinRoot(root, field.value, input.workDir),
-        );
-        const inGitDir = (input.extraWritableRoots ?? []).some((root) =>
-          isPathWithinRoot(root, field.value, input.workDir),
-        );
-        return inWork || inInputs || inReadOnlyRoot || inGitDir;
-      });
-      if (mode === "full_access" || (allPathsAllowed && !hasDisallowedGlobPattern)) {
+      const isDirectorySearch = directorySearchReadTools.has(toolName);
+      let enclosesProtectedRoot = false;
+      // Hard-deny reading protected Studio folders (`library/`, `imports/`, `studio.sqlite`,
+      // sibling chats) across ALL modes, including `full_access`.
+      for (const field of pathFields.all) {
+        if (!isReadableStudioPath(input, field.value)) {
+          if (
+            isProtectedStudioWritePath(
+              input.workDir,
+              field.value,
+              input.protectedRoots,
+              input.extraWritableRoots,
+              input.readOnlyRoots,
+            )
+          ) {
+            return {
+              behavior: "deny",
+              message: "Refused read inside protected Studio folder.",
+            };
+          }
+          if (
+            isDirectorySearch &&
+            doesDirectoryGrantEncloseProtectedRoot(field.value, input.workDir, input.protectedRoots)
+          ) {
+            enclosesProtectedRoot = true;
+          }
+        }
+      }
+      const allPathsAllowed = pathFields.all.every((field) =>
+        isReadableStudioPath(input, field.value),
+      );
+      if (
+        !hasDisallowedGlobPattern &&
+        !enclosesProtectedRoot &&
+        (mode === "full_access" || allPathsAllowed)
+      ) {
         return { behavior: "allow", updatedInput: toolInput };
       }
-      // Reads/globs outside this conversation's workspace prompt the user.
-    } else {
-      return { behavior: "allow", updatedInput: toolInput };
+      // Reads/globs outside this conversation's workspace, traversal globs, or recursive
+      // searches enclosing protected roots always prompt (never fall through to full_access allow).
+      return requestInteractiveClaudeApproval(input, toolName, toolInput, targetPath, signal);
     }
+    return { behavior: "allow", updatedInput: toolInput };
   }
 
-  const hasSandboxGuardRoots =
-    input.protectedRoots.some((root) => root.trim().length > 0) ||
-    (input.readOnlyRoots ?? []).some((root) => root.trim().length > 0);
-  if (
-    (toolName === "Bash" || toolName === "Shell") &&
-    hasSandboxGuardRoots &&
-    toolInput.dangerouslyDisableSandbox === true
-  ) {
-    return {
-      behavior: "deny",
-      message: "Refused unsandboxed command while protected folders are active.",
+  if (toolName === "Bash" || toolName === "Shell") {
+    // Exclude Claude's human-readable `description` string so prose mentioning `~` or `..`
+    // never false-positives as a shell path target, while preserving every executable field.
+    const { description: _description, ...execInput } = toolInput;
+    const commandToolCall: Record<string, unknown> = {
+      title: toolName,
+      rawInput: execInput,
     };
+    const wantsUnsandboxed = toolInput.dangerouslyDisableSandbox === true;
+    const sandboxEnforcesReadOnlyInputs =
+      mode !== "full_access" &&
+      !wantsUnsandboxed &&
+      buildClaudeSandboxSettings(mode, input.workDir, input.protectedRoots, {
+        extraWritableRoots: input.extraWritableRoots ?? [],
+        readOnlyRoots: input.readOnlyRoots ?? [],
+      }) !== undefined;
+    const shellPolicy = evaluateShellCommandPolicy({
+      toolCall: commandToolCall,
+      mode,
+      workDir: input.workDir,
+      inputsDir: input.inputsDir,
+      sandboxEnforcesReadOnlyInputs,
+      ...writeRootsOf(input),
+    });
+    if (shellPolicy.decision === "deny") {
+      return {
+        behavior: "deny",
+        message: "Refused command targeting a protected Studio folder.",
+      };
+    }
+    if (shellPolicy.decision === "allow") {
+      return { behavior: "allow", updatedInput: toolInput };
+    }
+
+    if (mode !== "full_access" && wantsUnsandboxed) {
+      if (
+        shellPolicy.reason === "read_only_root" ||
+        shellPolicy.reason === "uninspectable_command" ||
+        shellPolicy.reason === "may_reach_guarded_root"
+      ) {
+        return {
+          behavior: "deny",
+          message:
+            shellPolicy.reason === "read_only_root"
+              ? "Refused unsandboxed command targeting a read-only folder."
+              : "Refused unsandboxed command that could reach protected or read-only folders.",
+        };
+      }
+    }
+
+    return requestInteractiveClaudeApproval(
+      input,
+      toolName,
+      toolInput,
+      targetPath,
+      signal,
+      mode === "full_access" || wantsUnsandboxed,
+      shellPolicy.commandText,
+    );
   }
 
   if (mode === "full_access" && toolName !== "AskUserQuestion") {

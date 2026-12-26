@@ -22,7 +22,7 @@ function Checkbox({ className, ...props }: CheckboxProps) {
   return (
     <CheckboxPrimitive
       className={cn(
-        "flex size-4 shrink-0 items-center justify-center rounded-[4px] border border-input bg-background",
+        "flex size-4 shrink-0 items-center justify-center rounded-[4px] border border-control-border bg-background",
         "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
         "data-checked:border-primary data-checked:bg-primary data-checked:text-primary-foreground",
         "data-disabled:cursor-not-allowed data-disabled:opacity-50",

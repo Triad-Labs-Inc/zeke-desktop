@@ -1,9 +1,10 @@
 import type { StudioAttachmentRef, StudioRun } from "@zeke/shared";
-import { isTerminalRunStatus } from "@zeke/shared/studioState";
-import { ArrowUpIcon, PaperclipIcon, SquareIcon, XIcon } from "lucide-react";
+import { withPlainStudioMentions } from "@zeke/shared/studioMentions";
+import { ArrowUpIcon, LockIcon, PlusIcon, SquareIcon, XIcon } from "lucide-react";
 import {
   type DragEvent,
   type KeyboardEvent,
+  type MouseEvent,
   memo,
   useEffect,
   useMemo,
@@ -11,35 +12,57 @@ import {
   useState,
 } from "react";
 import { buildRunTarget, supportedPermissionModesFor } from "../../lib/studioModels.ts";
+import { isStudioTalkPaused } from "../../lib/studioSentMail.ts";
 import { draftKeyOf, useStudioStore } from "../../lib/studioStore.ts";
+import { studioRunsInTurn } from "../../lib/studioThreadStop.ts";
+import { useStudioMentions } from "../../lib/useStudioMentions.ts";
+import { cn } from "../../lib/utils.ts";
+import { chipTextAreaClass, ComposerChips } from "../composer-chips.tsx";
 import { Button } from "../ui/button.tsx";
-import { StudioCodebasePicker } from "./studio-codebase-picker.tsx";
+import { Textarea } from "../ui/textarea.tsx";
+import { TriggerMenu, TriggerMenuInput } from "../ui/trigger-menu.tsx";
+import { studioCardClass } from "./studio-card.tsx";
+import { studioColumnClass, studioGutterClass } from "./studio-chat-layout.ts";
+import { StudioThreadPlace } from "./studio-codebase-picker.tsx";
 import { StudioPendingAttachmentChips } from "./studio-file-chips.tsx";
+import { StudioPausedTalks } from "./studio-sent-mail.tsx";
+import { StudioHeldMailNotice } from "./studio-thread-mail.tsx";
+import {
+  StudioQuestionNote,
+  studioQuestionNoteId,
+  StudioQuestionsInsideNotice,
+} from "./studio-question-notices.tsx";
+import { StudioMentionList } from "./studio-mention-list.tsx";
 import { StudioModelPicker } from "./studio-model-picker.tsx";
 import { StudioPermissionControl } from "./studio-permission-control.tsx";
+import { StudioStoppedNotice, useStudioThreadStop } from "./studio-stop.tsx";
 
 const postStopGuardMillis = 500;
 const draftDebounceMillis = 400;
+/** Send, Stop and Queue: one round shape. Off, it stays a filled circle, in the muted colours. */
+const roundActionClass = cn(
+  "size-7.5 rounded-full px-0",
+  "data-disabled:bg-muted data-disabled:text-muted-foreground data-disabled:opacity-100",
+);
+/** The text's own type and room, which the chips drawn under it must share. */
+const draftTextClass = "px-1 py-0 text-reading";
+const noSlackPeople: ReadonlySet<string> = new Set();
 const emptyPendingAttachments: ReadonlyArray<StudioAttachmentRef> = [];
 
 /**
- * Calm private-chat Studio composer:
- * - Plain `<textarea>` (never `contenteditable`) with IME composition safety
- *   and keyboard shortcuts (Enter to send, Shift+Enter newline, Escape stops).
- * - Narrow Zustand selectors so streaming text deltas do NOT re-render the
- *   composer.
- * - Split model picker (harness rail, favorites, search, reasoning effort) and a
- *   separate four-tier permission pill whose choice sticks for new chats; zero
- *   billing or local-machine controls, and folder pills only in a project with
- *   folders attached (`studio-codebase-picker.tsx`).
- * - 500ms post-stop guard prevents accidental sends immediately after Stop.
- * - While a task runs the box stays open: sending queues the message (Main runs
- *   a thread's messages one at a time, in order), and a "Queued next" strip
- *   lists what waits, each with Cancel.
+ * Studio's message box.
+ * - A plain `<textarea>`, never `contenteditable`, so undo, IME composition and
+ *   the clipboard stay the system's own.
+ * - Narrow store selectors: streaming text must not re-render it.
+ * - Its own `@container`: in a narrow pane the words give way before a control
+ *   does, and the model's name last of all.
+ * - It stays open while a task runs, as Main runs a thread's messages one at a
+ *   time, in order.
  */
 export const StudioComposer = memo(function StudioComposer() {
   const selectedChatId = useStudioStore((s) => s.selectedChatId);
-  const draftKey = draftKeyOf(selectedChatId);
+  const newChatProjectId = useStudioStore((s) => s.newChatProjectId);
+  const draftKey = draftKeyOf(selectedChatId, newChatProjectId);
   const draft = useStudioStore((s) => s.draftsByChat[draftKey] ?? "");
   const pendingAttachments = useStudioStore(
     (s) => s.pendingAttachmentsByChat[draftKey] ?? emptyPendingAttachments,
@@ -47,6 +70,7 @@ export const StudioComposer = memo(function StudioComposer() {
   const selectedProvider = useStudioStore((s) => s.selectedProvider);
   const selectedModel = useStudioStore((s) => s.selectedModel);
   const selectedReasoningEffort = useStudioStore((s) => s.selectedReasoningEffort);
+  const selectedModelOptions = useStudioStore((s) => s.selectedModelOptions);
   const selectedPermissionMode = useStudioStore((s) => s.selectedPermissionMode);
   const fullAccessAcknowledged = useStudioStore((s) => s.fullAccessAcknowledged);
   const studioVisible = useStudioStore((s) => s.visible);
@@ -58,26 +82,49 @@ export const StudioComposer = memo(function StudioComposer() {
   const activeRuns = useStudioStore((s) => s.activeRuns);
   // Active (non-queued) runs always sort ahead of queued follow-ups, even on tied timestamps.
   const chatRuns = useMemo(
-    () =>
-      selectedChatId === null
-        ? []
-        : activeRuns
-            .filter((run) => run.chatId === selectedChatId && !isTerminalRunStatus(run.status))
-            .toSorted(
-              (a, b) =>
-                Number(a.status === "queued") - Number(b.status === "queued") ||
-                a.createdAt.localeCompare(b.createdAt) ||
-                a.runId.localeCompare(b.runId),
-            ),
+    () => (selectedChatId === null ? [] : studioRunsInTurn(activeRuns, selectedChatId)),
     [activeRuns, selectedChatId],
   );
   const activeRunId = chatRuns[0]?.runId ?? null;
   const queuedRuns = useMemo(() => chatRuns.slice(1), [chatRuns]);
+  const threadStop = useStudioThreadStop(selectedChatId, activeRunId);
+  const heldMailCount = useStudioStore((s) =>
+    selectedChatId === null ? 0 : (s.heldMailByChat[selectedChatId] ?? 0),
+  );
+  const openQuestionId = useStudioStore((s) =>
+    selectedChatId === null
+      ? undefined
+      : s.questionsForPerson.find(({ fromChatId }) => fromChatId === selectedChatId)?.id,
+  );
+  // That question lets these go on too, so one is enough.
+  const isTalkPaused = useStudioStore(
+    (s) => selectedChatId !== null && isStudioTalkPaused(s.pausedTalks, selectedChatId),
+  );
+  const stickyModelOptions = useStudioStore((s) => s.stickyModelOptions);
+  const stickyEfforts = useStudioStore((s) => s.stickyEfforts);
+  const lastModels = useStudioStore((s) => s.lastModels);
   const actions = useStudioStore((s) => s.actions);
 
   const [stopGuardActive, setStopGuardActive] = useState(false);
+  // The next task, or none, takes over just as a press meant for the last one lands. So for
+  // a moment Stop keeps its place, where the model picker would slide in, and does nothing.
+  const [lastTask, setLastTask] = useState({ chatId: selectedChatId, runId: activeRunId });
+  const [justEndedRunId, setJustEndedRunId] = useState<string | null>(null);
+  const taskJustEnded = justEndedRunId !== null;
+  if (lastTask.chatId !== selectedChatId || lastTask.runId !== activeRunId) {
+    setLastTask({ chatId: selectedChatId, runId: activeRunId });
+    setJustEndedRunId(lastTask.chatId === selectedChatId ? lastTask.runId : null);
+  }
+  useEffect(() => {
+    if (justEndedRunId === null) {
+      return undefined;
+    }
+    const timer = setTimeout(() => setJustEndedRunId(null), postStopGuardMillis);
+    return () => clearTimeout(timer);
+  }, [justEndedRunId]);
   const [dragActive, setDragActive] = useState(false);
   const composingRef = useRef(false);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stopGuardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevChatIdRef = useRef<string | null>(selectedChatId);
@@ -89,6 +136,7 @@ export const StudioComposer = memo(function StudioComposer() {
           provider: selectedProvider,
           model: selectedModel,
           reasoningEffort: selectedReasoningEffort,
+          extra: selectedModelOptions,
         },
         selectedPermissionMode,
         capabilities,
@@ -97,6 +145,7 @@ export const StudioComposer = memo(function StudioComposer() {
       selectedProvider,
       selectedModel,
       selectedReasoningEffort,
+      selectedModelOptions,
       selectedPermissionMode,
       capabilities,
     ],
@@ -152,8 +201,22 @@ export const StudioComposer = memo(function StudioComposer() {
     }, draftDebounceMillis);
   };
 
+  const [box, setBox] = useState<HTMLDivElement | null>(null);
+  const mentions = useStudioMentions({
+    textarea: textareaRef,
+    draftKey,
+    draft,
+    setDraft: (next) => {
+      actions.setDraft(selectedChatId, next);
+      scheduleDraftFlush(selectedChatId);
+    },
+    isComposing: () => composingRef.current,
+  });
+  const { chips, controls } = mentions;
+
+  const hasDraft = draft.trim().length > 0;
   const canSend =
-    draft.trim().length > 0 &&
+    hasDraft &&
     providerReady &&
     !sending &&
     !loadingHandoffPreview &&
@@ -168,25 +231,28 @@ export const StudioComposer = memo(function StudioComposer() {
       clearTimeout(draftTimerRef.current);
       draftTimerRef.current = null;
     }
+    threadStop.clearNotice();
     await actions.requestHandoffOrSend(draft);
   };
 
   const handleStop = async () => {
-    if (activeRunId === null) {
+    // A second press must not cancel the queued message that has just become the task.
+    if (threadStop.label === null || stopGuardActive || taskJustEnded) {
       return;
     }
     setStopGuardActive(true);
-    if (stopGuardTimerRef.current !== null) {
-      clearTimeout(stopGuardTimerRef.current);
-    }
     stopGuardTimerRef.current = setTimeout(() => {
       stopGuardTimerRef.current = null;
       setStopGuardActive(false);
     }, postStopGuardMillis);
-    await actions.cancelRun(activeRunId);
+    await threadStop.stop();
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    // The list has its keys first: Enter picks, and Escape closes it without stopping the task.
+    if (controls.onKeyDown(event) || mentions.menu.isOpen()) {
+      return;
+    }
     if (event.key === "Escape" && activeRunId !== null) {
       event.preventDefault();
       void handleStop();
@@ -200,12 +266,29 @@ export const StudioComposer = memo(function StudioComposer() {
       !event.nativeEvent.isComposing
     ) {
       event.preventDefault();
-      void submit();
+      // A held Enter may have been meant for a question answered just before.
+      if (!event.repeat) void submit();
     }
   };
 
   const attachmentsDisabled =
     activeRunId !== null || busyAction || sending || loadingHandoffPreview;
+
+  // The whole box looks like the field, so a press on its empty space is one on the text.
+  const focusTextFromEmptySpace = (event: MouseEvent<HTMLDivElement>) => {
+    const { target } = event;
+    if (
+      event.button !== 0 ||
+      !(target instanceof Element) ||
+      // A menu's presses arrive here too, through React, though it is drawn elsewhere.
+      !event.currentTarget.contains(target) ||
+      target.closest("button, textarea") !== null
+    ) {
+      return;
+    }
+    event.preventDefault();
+    textareaRef.current?.focus();
+  };
 
   const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
     if (attachmentsDisabled || !event.dataTransfer.types.includes("Files")) {
@@ -239,76 +322,126 @@ export const StudioComposer = memo(function StudioComposer() {
   };
 
   return (
-    <div className="shrink-0 border-t border-border bg-background px-4 py-3 sm:px-6">
-      {selectedChatId !== null && queuedRuns.length > 0 ? (
-        <StudioQueuedNextStrip
-          chatId={selectedChatId}
-          runs={queuedRuns}
-          onCancel={(runId) => {
-            void actions.cancelRun(runId);
-          }}
-        />
-      ) : null}
-      <div
-        onDragOver={handleDragOver}
-        onDragLeave={handleDragLeave}
-        onDrop={handleDrop}
-        className={`mx-auto flex w-full max-w-3xl flex-col gap-2 rounded-xl border bg-card p-3 transition-colors ${
-          dragActive ? "border-foreground/50" : "border-border"
-        }`}
-      >
-        <StudioPendingAttachmentChips
-          attachments={pendingAttachments}
-          disabled={attachmentsDisabled}
-          onRemove={(relativePath) => actions.removePendingAttachment(selectedChatId, relativePath)}
-        />
+    <div className="@container shrink-0 bg-background">
+      <div className={cn("overflow-hidden pb-4.5 short:pb-2", studioGutterClass)}>
+        <StudioStoppedNotice words={threadStop.notice} />
+        {selectedChatId !== null ? <StudioQuestionsInsideNotice chatId={selectedChatId} /> : null}
+        {selectedChatId !== null ? <StudioPausedTalks chatId={selectedChatId} /> : null}
+        {selectedChatId !== null && heldMailCount > 0 && !isTalkPaused ? (
+          <StudioHeldMailNotice
+            count={heldMailCount}
+            onContinue={() => {
+              void actions.continueWithMail(selectedChatId);
+            }}
+          />
+        ) : null}
+        {selectedChatId !== null && queuedRuns.length > 0 ? (
+          <StudioQueuedNextStrip
+            chatId={selectedChatId}
+            runs={queuedRuns}
+            onCancel={(runId) => {
+              void actions.cancelRun(runId);
+            }}
+          />
+        ) : null}
+        {openQuestionId !== undefined ? <StudioQuestionNote questionId={openQuestionId} /> : null}
+        <div
+          ref={setBox}
+          onMouseDown={focusTextFromEmptySpace}
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          onDrop={handleDrop}
+          className={cn(
+            studioColumnClass,
+            "flex cursor-text flex-col gap-3.5 rounded-2xl border bg-card px-4.5 py-3.5 shadow-xs transition-colors short:gap-2 short:py-2.5 @max-sm:px-3.5",
+            dragActive
+              ? "border-foreground/50"
+              : "border-pane-border focus-within:border-border-strong",
+          )}
+        >
+          <StudioPendingAttachmentChips
+            attachments={pendingAttachments}
+            disabled={attachmentsDisabled}
+            onRemove={(relativePath) =>
+              actions.removePendingAttachment(selectedChatId, relativePath)
+            }
+          />
 
-        <textarea
-          aria-label="Message Studio"
-          rows={2}
-          value={draft}
-          onChange={(event) => {
-            actions.setDraft(selectedChatId, event.target.value);
-            scheduleDraftFlush(selectedChatId);
-          }}
-          onCompositionStart={() => {
-            composingRef.current = true;
-          }}
-          onCompositionEnd={() => {
-            composingRef.current = false;
-          }}
-          onKeyDown={handleKeyDown}
-          placeholder="Ask Studio to research, draft, or build…"
-          className="max-h-60 min-h-[44px] w-full resize-none overflow-y-auto bg-transparent text-[14px]/5 text-foreground field-sizing-content placeholder:text-muted-foreground focus:outline-none"
-        />
+          <TriggerMenu
+            controller={mentions.menu}
+            triggers={mentions.triggers}
+            onSelect={mentions.onSelect}
+          >
+            <div className="relative -mx-1">
+              {chips.length === 0 ? null : (
+                <ComposerChips
+                  text={mentions.text}
+                  chips={chips}
+                  selected={controls.selectedChip}
+                  readerId=""
+                  slackPeople={noSlackPeople}
+                  look="thread"
+                  textClass={draftTextClass}
+                  textarea={textareaRef}
+                />
+              )}
+              <TriggerMenuInput
+                render={
+                  <Textarea
+                    ref={textareaRef}
+                    aria-label="Message Studio"
+                    aria-describedby={
+                      openQuestionId === undefined ? undefined : studioQuestionNoteId
+                    }
+                    data-chip-selected={controls.selectedChip === undefined ? undefined : ""}
+                    rows={1}
+                    value={mentions.text}
+                    // Not `onChange`: the hooks above draw between the event's listeners, and React would
+                    // put the old text back before it heard of the new one.
+                    onValueChange={mentions.changeText}
+                    onCompositionStart={() => {
+                      composingRef.current = true;
+                    }}
+                    onCompositionEnd={() => {
+                      composingRef.current = false;
+                    }}
+                    onFocus={mentions.readSettled}
+                    onKeyDown={handleKeyDown}
+                    onCopy={controls.onCopy}
+                    onCut={controls.onCut}
+                    onPaste={controls.onPaste}
+                    placeholder={
+                      selectedChatId === null
+                        ? "Ask Studio to research, draft, or build…"
+                        : "Message this thread…"
+                    }
+                    className={cn(
+                      "relative block max-h-60 min-h-6 short:max-h-18 overflow-y-auto rounded-none border-0 bg-transparent field-sizing-content focus-visible:ring-0 dark:bg-transparent",
+                      draftTextClass,
+                      chips.length > 0 && chipTextAreaClass,
+                    )}
+                  />
+                }
+              />
+            </div>
+            <StudioMentionList held={mentions.held} anchor={box} />
+          </TriggerMenu>
 
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <div className="flex items-center gap-1.5 @max-2xs:flex-wrap">
             <Button
               type="button"
               variant="ghost"
-              size="md"
+              size="icon-sm"
               aria-label="Attach files"
+              title="Attach files"
               disabled={attachmentsDisabled}
               onClick={() => {
                 void actions.pickAttachments();
               }}
-              className="h-7 gap-1 px-2 text-[12px]/4 text-muted-foreground hover:text-foreground"
+              className="-ml-1.5 text-muted-foreground"
             >
-              <PaperclipIcon aria-hidden="true" className="size-3.5" />
-              Attach
+              <PlusIcon aria-hidden="true" />
             </Button>
-            <StudioModelPicker
-              target={currentTarget}
-              capabilities={capabilities}
-              favorites={favorites}
-              disabled={activeRunId !== null}
-              shortcutEnabled={studioVisible}
-              onSelectModel={actions.setModelSelection}
-              onSelectEffort={actions.setReasoningEffort}
-              onToggleFavorite={actions.toggleFavorite}
-              onRefreshCapabilities={actions.refreshCapabilities}
-            />
             <StudioPermissionControl
               mode={selectedPermissionMode}
               provider={selectedProvider}
@@ -318,53 +451,64 @@ export const StudioComposer = memo(function StudioComposer() {
               onSelect={actions.setPermissionMode}
               onAcknowledgeFullAccess={actions.acknowledgeFullAccess}
             />
-            <StudioCodebasePicker disabled={activeRunId !== null || sending} />
-          </div>
-
-          {activeRunId !== null ? (
-            <div className="flex items-center gap-1.5">
+            <div className="ml-auto flex min-w-0 items-center gap-2 @max-2xs:flex-wrap @max-2xs:justify-end">
+              <StudioModelPicker
+                target={currentTarget}
+                capabilities={capabilities}
+                favorites={favorites}
+                stickyOptions={stickyModelOptions}
+                stickyEfforts={stickyEfforts}
+                lastModels={lastModels}
+                disabled={activeRunId !== null}
+                shortcutEnabled={studioVisible}
+                onSelectModel={actions.setModelSelection}
+                onSelectOption={actions.setModelOption}
+                onSelectEffort={actions.setReasoningEffort}
+                onToggleFavorite={actions.toggleFavorite}
+                onRefreshCapabilities={actions.refreshCapabilities}
+              />
+              {/* Beside Send, never in its place: a second press on Send or Queue must not stop the task. */}
+              {threadStop.label !== null || taskJustEnded ? (
+                <Button
+                  type="button"
+                  variant={hasDraft ? "outline" : "default"}
+                  aria-label={threadStop.label ?? "Stop task"}
+                  title={threadStop.label ?? "Stop task"}
+                  disabled={threadStop.label === null}
+                  onClick={() => {
+                    void handleStop();
+                  }}
+                  className={roundActionClass}
+                >
+                  <SquareIcon aria-hidden="true" className="size-3 fill-current" />
+                </Button>
+              ) : null}
               <Button
                 type="button"
-                variant="secondary"
-                size="md"
-                aria-label="Stop task"
-                onClick={() => {
-                  void handleStop();
-                }}
-                className="h-7 gap-1.5 px-2.5 text-[12px]/4"
-              >
-                <SquareIcon aria-hidden="true" className="size-3 fill-current" />
-                Stop
-              </Button>
-              <Button
-                type="button"
-                size="md"
-                aria-label="Queue message"
+                aria-label={activeRunId === null ? "Send message" : "Queue message"}
+                title={activeRunId === null ? "Send message" : "Queue message"}
                 disabled={!canSend}
                 onClick={() => {
                   void submit();
                 }}
-                className="h-7 gap-1 px-2.5 text-[12px]/4"
+                className={roundActionClass}
               >
-                Queue
-                <ArrowUpIcon aria-hidden="true" className="size-3.5" />
+                <ArrowUpIcon aria-hidden="true" strokeWidth={2.25} />
               </Button>
             </div>
-          ) : (
-            <Button
-              type="button"
-              size="md"
-              aria-label="Send message"
-              disabled={!canSend}
-              onClick={() => {
-                void submit();
-              }}
-              className="h-7 gap-1 px-2.5 text-[12px]/4"
-            >
-              <ArrowUpIcon aria-hidden="true" className="size-3.5" />
-              Send
-            </Button>
+          </div>
+        </div>
+        <div
+          className={cn(
+            studioColumnClass,
+            "mt-2 flex min-h-6 items-center justify-between gap-3 px-1.5 text-xs text-muted-foreground short:mt-1 @max-2xs:flex-wrap @max-2xs:gap-y-0",
           )}
+        >
+          <StudioThreadPlace disabled={activeRunId !== null || sending} />
+          <span className="ml-auto flex shrink-0 items-center gap-1.5 @max-[14rem]:ml-0 @max-[14rem]:shrink">
+            <LockIcon aria-hidden="true" className="size-3" />
+            Private to you
+          </span>
         </div>
       </div>
     </div>
@@ -388,8 +532,13 @@ function StudioQueuedNextStrip({
 }) {
   const messages = useStudioStore((s) => s.chatPages[chatId]?.messages);
   const textOf = (run: StudioRun): string => {
+    if (run.origin === "delegation") {
+      return "Messages from other threads";
+    }
     const content = messages?.find((message) => message.messageId === run.userMessageId)?.content;
-    const oneLine = (content ?? "").replace(/\s+/gu, " ").trim();
+    const oneLine = withPlainStudioMentions(content ?? "")
+      .replace(/\s+/gu, " ")
+      .trim();
     if (oneLine.length === 0) {
       return "Queued message";
     }
@@ -401,27 +550,29 @@ function StudioQueuedNextStrip({
   return (
     <section
       aria-label="Queued next"
-      className="mx-auto mb-2 flex w-full max-w-3xl flex-col gap-1 rounded-xl border border-border bg-muted/40 px-3 py-2"
+      className={cn(
+        studioCardClass,
+        studioColumnClass,
+        "mb-2 flex flex-col gap-1 py-2 pr-2.5 pl-4",
+      )}
     >
-      <h2 className="text-[11px]/4 font-medium tracking-wide text-muted-foreground uppercase">
-        Queued next
-      </h2>
+      <h2 className="text-xs font-medium text-muted-foreground">Queued next</h2>
       <ol className="flex flex-col gap-0.5">
         {runs.map((run) => {
           const text = textOf(run);
           return (
             <li key={run.runId} className="flex min-w-0 items-center gap-2">
-              <span className="min-w-0 flex-1 truncate text-[13px]/5 text-foreground">{text}</span>
+              <span className="min-w-0 flex-1 truncate text-detail text-foreground">{text}</span>
               <Button
                 type="button"
                 variant="ghost"
-                size="md"
+                size="sm"
                 aria-label={`Cancel queued message: ${text}`}
                 onClick={() => onCancel(run.runId)}
-                className="h-6 shrink-0 gap-1 px-1.5 text-[12px]/4 text-muted-foreground hover:text-foreground"
+                className="shrink-0 px-1.5 text-muted-foreground hover:text-foreground"
               >
                 <XIcon aria-hidden="true" className="size-3" />
-                Cancel
+                <span className="@max-[14rem]:hidden">Cancel</span>
               </Button>
             </li>
           );

@@ -1,5 +1,8 @@
+import type { BoardCardSource, BoardPlace } from "@zeke/board-editor/cardAnswers";
+import { docImageMaxBytes } from "@zeke/shared/docImageRules";
 import type { DocKind } from "@zeke/shared/docRules";
-import type { ApiClient, ApiFailure, ApiResult } from "../lib/apiClient.ts";
+import type { ApiClient, ApiFailure, ApiResult, WorkspaceSearchOptions } from "../lib/apiClient.ts";
+import type { BoardCardStateKind } from "../lib/boardCardWire.ts";
 import type { CacheDb } from "../lib/cacheDb.ts";
 import type { DocSocketFactory } from "../lib/docConnection.ts";
 import {
@@ -9,18 +12,20 @@ import {
   docVersionFailureSentence,
 } from "../lib/failureCopy.ts";
 import type { LiveNotice } from "../lib/liveNotices.ts";
-import type { AppActivity, SetTimer } from "../lib/liveRoom.ts";
-import type {
-  Doc,
-  DocComment,
-  DocCommentAnchor,
-  DocCommentList,
-  DocCommentReply,
-  DocDetails,
-  DocRole,
-  DocShareTarget,
-  DocVersionDetail,
-  DocVersionList,
+import type { AppActivity, LiveStatus, SetTimer } from "../lib/liveRoom.ts";
+import {
+  type BoardCommentAnchor,
+  type Doc,
+  type DocComment,
+  type DocCommentAnchor,
+  type DocCommentList,
+  type DocCommentReply,
+  type DocDetails,
+  docOfDetails,
+  type DocRole,
+  type DocShareTarget,
+  type DocVersionDetail,
+  type DocVersionList,
 } from "../lib/wire.ts";
 import {
   type DocSync,
@@ -73,6 +78,9 @@ export interface DocServicesOptions {
     | "listDocVersions"
     | "getDocVersion"
     | "copyDocVersion"
+    | "searchWorkspace"
+    | "whiteboardCards"
+    | "whiteboardCardState"
   > &
     DocMediaApi;
   /** The phone's files of doc images, for the large view and Share; none by default. */
@@ -109,6 +117,13 @@ interface Opening {
   dropped: boolean;
   forgotten: boolean;
 }
+
+/** What an open whiteboard hears: a channel's messages changed, channels did, or anything may have. */
+export type BoardNotice = { readonly channelId: string } | "channels" | "caught-up";
+
+/** `moved`: the person signed out, or changed account or workspace, meanwhile. */
+export type BoardCardResult<A> =
+  ApiResult<A> | { readonly ok: false; readonly error: { readonly kind: "moved" } };
 
 const samePlace = (left: WorkspaceBinding | null, right: WorkspaceBinding | null) =>
   left !== null &&
@@ -149,7 +164,7 @@ export type DocCommentResult<A> =
 export interface NewDocComment {
   readonly body: string;
   readonly quote: string;
-  readonly anchor: DocCommentAnchor | null;
+  readonly anchor: DocCommentAnchor | BoardCommentAnchor | null;
   readonly targetBlockId?: string | null;
   readonly mentionedUserIds: ReadonlyArray<string>;
 }
@@ -159,29 +174,6 @@ export interface NewDocCommentReply {
   readonly body: string;
   readonly mentionedUserIds: ReadonlyArray<string>;
 }
-
-/** The doc as a docs list has it, from its details: what the phone keeps of it. */
-const listedOf = (details: DocDetails): Doc => ({
-  _tag: "Doc",
-  id: details.id,
-  kind: details.kind,
-  spaceId: details.spaceId,
-  title: details.title,
-  ownerId: details.ownerId,
-  ownerName: details.ownerName,
-  isOwner: details.isOwner,
-  isShared: details.isShared,
-  hasPublicLink: details.hasPublicLink,
-  role: details.role,
-  folderId: details.folderId,
-  sharedChannelIds: details.sharedChannelIds,
-  sharedChannels: details.sharedChannels,
-  sharedPeople: details.sharedPeople,
-  formatVersion: details.formatVersion,
-  createdAt: details.createdAt,
-  updatedAt: details.updatedAt,
-  editedAt: details.editedAt,
-});
 
 export const createDocServices = (options: DocServicesOptions) => {
   let binding: WorkspaceBinding | null = null;
@@ -195,6 +187,9 @@ export const createDocServices = (options: DocServicesOptions) => {
   const docsChangedListeners = new Set<() => void>();
   /** Open doc screens' comments, told when a doc's comments changed. */
   const docCommentsChangedListeners = new Set<(docId: string) => void>();
+  /** Open whiteboards, whose cards may show something else after a notice. */
+  const boardNoticeListeners = new Set<(notice: BoardNotice) => void>();
+  let isLive = false;
   /** Share sheets, told when the account or workspace changed or the person signed out. */
   const placeChangedListeners = new Set<() => void>();
   /**
@@ -357,7 +352,7 @@ export const createDocServices = (options: DocServicesOptions) => {
         : { ok: false, problem };
     }
     // A successful write is a server write, so it beats any details read started before it finished.
-    await keepNewestDoc(bound, kind === "write" ? ++metaSeq : asked, listedOf(result.value));
+    await keepNewestDoc(bound, kind === "write" ? ++metaSeq : asked, docOfDetails(result.value));
     return { ok: true, value: result.value };
   };
 
@@ -393,7 +388,72 @@ export const createDocServices = (options: DocServicesOptions) => {
     return { ok: true, value: result.value };
   };
 
+  /**
+   * A whiteboard's cards asked for in `place`: an answer counts only while
+   * the person is there still. Nothing of one is kept here or on the phone.
+   */
+  const cardCall = async <A>(
+    place: BoardPlace,
+    call: (bound: WorkspaceBinding) => Promise<ApiResult<A>>,
+  ): Promise<BoardCardResult<A>> => {
+    const bound = bindingOf(place.accountId, place.workspaceId);
+    if (bound === null) return { ok: false, error: { kind: "moved" } };
+    const result = await call(bound).catch((): ApiResult<A> => ({
+      ok: false,
+      error: { kind: "offline", reason: "network" },
+    }));
+    if (bindingOf(place.accountId, place.workspaceId) === null) {
+      return { ok: false, error: { kind: "moved" } };
+    }
+    if (!result.ok && result.error.kind === "unauthorized") {
+      options.onSessionEnded(bound.accountId);
+    }
+    return result;
+  };
+
+  const tellBoards = (notice: BoardNotice) => {
+    for (const listener of boardNoticeListeners) listener(notice);
+  };
+
   return {
+    /** What an open whiteboard asks for its cards (`boardCardsLink.ts`). */
+    boardCards: {
+      place: (): BoardPlace | null =>
+        binding === null
+          ? null
+          : { accountId: binding.accountId, workspaceId: binding.workspaceId },
+      cards: (place: BoardPlace, sources: ReadonlyArray<BoardCardSource>, signal: AbortSignal) =>
+        cardCall(place, ({ token, workspaceId }) =>
+          options.api.whiteboardCards(token, workspaceId, sources, signal),
+        ),
+      state: (place: BoardPlace, kind: BoardCardStateKind, docId: string, signal: AbortSignal) =>
+        cardCall(place, ({ token, workspaceId }) =>
+          options.api.whiteboardCardState(token, workspaceId, kind, docId, signal),
+        ),
+      /** Past `docMedia.ts`, which would keep the picture after the person lost its deck. */
+      picture: (place: BoardPlace, docId: string, imageId: string, signal: AbortSignal) =>
+        cardCall(place, ({ token, workspaceId }) =>
+          options.api.readDocImage(token, workspaceId, docId, imageId, docImageMaxBytes, signal),
+        ),
+      search: (place: BoardPlace, search: WorkspaceSearchOptions, signal: AbortSignal) =>
+        cardCall(place, ({ token, workspaceId }) =>
+          options.api.searchWorkspace(token, workspaceId, search, { signal }),
+        ),
+      onNotice: (listener: (notice: BoardNotice) => void) => {
+        boardNoticeListeners.add(listener);
+        return () => {
+          boardNoticeListeners.delete(listener);
+        };
+      },
+    },
+
+    /** The bound workspace's live connection: back, it may have missed anything. */
+    liveStatus: (status: LiveStatus) => {
+      const wasLive = isLive;
+      isLive = status === "connected";
+      if (isLive && !wasLive && binding !== null) tellBoards("caught-up");
+    },
+
     /** The docs' images and link previews, read with the bound workspace's token. */
     media,
 
@@ -429,6 +489,10 @@ export const createDocServices = (options: DocServicesOptions) => {
     heard: (notice: LiveNotice) => {
       if (binding === null) {
         return;
+      }
+      if (notice["_tag"] === "ChannelsChanged") tellBoards("channels");
+      else if (notice["_tag"] === "MessagesChanged" && notice.reactionOnly !== true) {
+        tellBoards({ channelId: notice.channelId });
       }
       if (notice["_tag"] === "DocCommentsChanged") {
         // The room tells only people who may comment on the doc: never a viewer.
@@ -693,5 +757,7 @@ export const createDocServices = (options: DocServicesOptions) => {
     },
   };
 };
+
+export type BoardCardServices = DocServices["boardCards"];
 
 export type DocServices = ReturnType<typeof createDocServices>;

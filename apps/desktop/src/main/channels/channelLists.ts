@@ -1199,6 +1199,7 @@ export const channelsForView = (state: ChannelsState): WorkspaceChannelsView | n
               name: person.name,
               email: person.email,
               role: person.role,
+              ...(person.canShareWith === undefined ? {} : { canShareWith: person.canShareWith }),
             })),
           },
   };

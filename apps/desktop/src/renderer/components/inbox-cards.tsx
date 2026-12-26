@@ -108,7 +108,7 @@ function WriterLine({
   return (
     <span className="flex items-start gap-1.5">
       <span className="mt-px shrink-0">{avatar}</span>
-      <span className="line-clamp-2 min-w-0 text-[13px]/[18px] break-words">
+      <span className="line-clamp-2 min-w-0 text-detail break-words">
         <span className={unread ? "font-semibold" : "font-medium"}>{writer}</span>
         {sentence ? null : <span className="sr-only">:</span>}{" "}
         <span className={quiet ? "text-muted-foreground" : undefined}>{text}</span>
@@ -168,7 +168,7 @@ function MentionCard({
         unread={item.isUnread}
       />
       {item.parentMessageId === null ? null : (
-        <span className="text-[12px]/4 text-muted-foreground">In a thread</span>
+        <span className="text-xs text-muted-foreground">In a thread</span>
       )}
     </>
   );
@@ -189,7 +189,7 @@ function ThreadCard({
   return (
     <>
       <CardTop item={item} viewerId={viewerId} now={now} tag="Thread" />
-      <span className="line-clamp-1 text-[12px]/4 break-words text-muted-foreground">
+      <span className="line-clamp-1 text-xs break-words text-muted-foreground">
         <span className="sr-only">Replied in thread to </span>
         <span className="font-medium">{parent.writer}:</span> {parent.text}
       </span>
@@ -210,7 +210,7 @@ function ThreadCard({
             ))}
           </AvatarGroup>
         )}
-        <span className="text-[12px]/4 font-medium text-muted-foreground">
+        <span className="text-xs font-medium text-muted-foreground">
           <span className="sr-only">, </span>
           {repliesCount(item.replyCount)}
         </span>
@@ -246,7 +246,7 @@ function DocCommentCard({
       {item.quote === "" ? null : (
         <span className="flex gap-1.5" data-doc-comment-quote="">
           <span aria-hidden="true" className="w-0.5 shrink-0 rounded-full bg-border" />
-          <span className="line-clamp-1 min-w-0 text-[12px]/4 break-words text-muted-foreground">
+          <span className="line-clamp-1 min-w-0 text-xs break-words text-muted-foreground">
             <span className="sr-only">On: </span>
             {item.quote}
           </span>
@@ -260,7 +260,7 @@ function DocCommentCard({
         unread={item.isUnread}
       />
       {item.replyCount > 0 ? (
-        <span className="text-[12px]/4 font-medium text-muted-foreground">
+        <span className="text-xs font-medium text-muted-foreground">
           <span className="sr-only">, </span>
           {repliesCount(item.replyCount)}
         </span>
@@ -324,21 +324,21 @@ function ReactionCard({
           {item.emojis.map((each) => (
             <span
               key={each.emoji}
-              className="inline-flex h-5 items-center gap-1 rounded-full border border-border bg-muted px-1.5 text-[12px]/4"
+              className="inline-flex h-5 items-center gap-1 rounded-full border border-border bg-muted px-1.5 text-xs"
             >
               <ReactionFace emoji={each.emoji} />
               {each.count > 1 ? (
-                <span className="text-[11px] font-medium text-muted-foreground">{each.count}</span>
+                <span className="text-xs font-medium text-muted-foreground">{each.count}</span>
               ) : null}
             </span>
           ))}
         </span>
-        <span className={cn("text-[13px]/[18px]", item.isUnread ? "font-semibold" : "font-medium")}>
+        <span className={cn("text-detail", item.isUnread ? "font-semibold" : "font-medium")}>
           <span className="sr-only">, </span>
           {reactorsLine(item)}
         </span>
       </span>
-      <span className="line-clamp-2 text-[12px]/4 break-words text-muted-foreground">
+      <span className="line-clamp-2 text-xs break-words text-muted-foreground">
         To your message: {message.text}
       </span>
     </>

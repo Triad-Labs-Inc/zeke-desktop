@@ -236,7 +236,7 @@ function SelectionFormat({
   const title = titleOf(selected, tableCell);
   return (
     <div className="flex flex-col py-1.5">
-      <h3 className="px-4 pb-1.5 pt-2.5 text-[14px]/5 font-semibold text-foreground">{title}</h3>
+      <h3 className="px-4 pb-1.5 pt-2.5 text-sm font-semibold text-foreground">{title}</h3>
 
       <section
         aria-label="Position and size"
@@ -285,11 +285,11 @@ function SelectionFormat({
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="sm"
             aria-pressed={lockRatio}
             disabled={!canEdit}
             onClick={() => setLockRatio((on) => !on)}
-            className="h-7 flex-1 basis-0 px-1 text-[12px] font-normal text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground"
+            className="flex-1 basis-0 px-1 font-normal text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground"
           >
             Lock ratio
           </Button>
@@ -353,11 +353,11 @@ function SelectionFormat({
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="sm"
             aria-pressed={alignTarget(selected, alignToSlide) === "slide"}
             disabled={!canEdit || selected.length < 2}
             onClick={() => onAlignToSlideChange(!alignToSlide)}
-            className="h-auto px-1 py-0 text-[12px] font-normal text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground"
+            className="px-1 font-normal text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground"
           >
             to slide
           </Button>
@@ -368,12 +368,12 @@ function SelectionFormat({
               key={alignment}
               type="button"
               variant="ghost"
-              size="md"
+              size="sm"
               aria-label={label}
               title={label}
               disabled={!canEdit}
               onClick={() => apply([alignCommand(slide, selected, alignment, alignToSlide)])}
-              className="h-7 w-9 shrink-0 bg-muted p-0 text-muted-foreground [&_svg]:size-4"
+              className="w-9 shrink-0 bg-muted p-0 text-muted-foreground [&_svg]:size-4"
             >
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor">
                 {alignIcon[alignment].map((d, i) => (
@@ -467,7 +467,7 @@ function FormatPanelShell({
     <SidePanelFrame
       label={tab === "comments" ? "Comments" : "Format"}
       drawer={drawer}
-      className="overflow-y-auto text-[12px]/4"
+      className="overflow-y-auto text-xs"
     >
       <Tabs<SlidesPanelTab>
         value={tab}
@@ -476,16 +476,16 @@ function FormatPanelShell({
         }}
         className={tab === "comments" ? "min-h-0 flex-1 gap-0" : "gap-0"}
       >
-        <div className="flex h-11 shrink-0 items-center justify-between border-b border-border pr-2 pl-4">
+        <div className="flex h-11 shrink-0 items-center justify-between border-b border-pane-border pr-2 pl-4">
           <TabsList aria-label="Format panel" className="h-11 gap-4">
-            <TabsTrigger value="format" className="h-11 text-[13px]">
+            <TabsTrigger value="format" className="h-11 text-detail">
               Format
             </TabsTrigger>
-            <TabsTrigger value="slide" className="h-11 text-[13px]">
+            <TabsTrigger value="slide" className="h-11 text-detail">
               Slide
             </TabsTrigger>
             {commentsCount === null ? null : (
-              <TabsTrigger value="comments" className="h-11 text-[13px]">
+              <TabsTrigger value="comments" className="h-11 text-detail">
                 {commentsTabLabel(commentsCount)}
               </TabsTrigger>
             )}
@@ -535,7 +535,7 @@ function SidePanelFrame({
       aria-label={label}
       onKeyDown={onKeyDown}
       className={cn(
-        "flex shrink-0 flex-col border-l border-border bg-background",
+        "flex shrink-0 flex-col border-l border-pane-border bg-background",
         drawer !== null ? "w-[280px]" : "w-[296px]",
         className,
       )}
@@ -557,10 +557,10 @@ function DrawerCloseButton({
     <Button
       type="button"
       variant="ghost"
-      size="md"
+      size="icon-sm"
       aria-label={label}
       onClick={drawer.onClose}
-      className="size-7 p-0 text-muted-foreground [&_svg]:size-4"
+      className="text-muted-foreground"
     >
       <XIcon aria-hidden="true" />
     </Button>
@@ -588,8 +588,8 @@ export function SlidesCommentsPanel({
 }) {
   return (
     <SidePanelFrame label="Comments" drawer={drawer}>
-      <div className="flex h-11 shrink-0 items-center justify-between border-b border-border pr-2 pl-4">
-        <h2 className="flex h-11 items-center gap-1.5 border-b-2 border-foreground text-[13px] font-semibold text-foreground">
+      <div className="flex h-11 shrink-0 items-center justify-between border-b border-pane-border pr-2 pl-4">
+        <h2 className="flex h-11 items-center gap-1.5 border-b-2 border-foreground text-sm font-semibold text-foreground">
           {commentsTabLabel(openCount)}
         </h2>
         <DrawerCloseButton drawer={drawer} label="Close comments" />

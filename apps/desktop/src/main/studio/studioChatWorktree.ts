@@ -1,10 +1,13 @@
 import type { StudioChat, StudioProjectCodebase, StudioScope } from "@zeke/shared";
+import { isManagedStudioCodebaseOrigin } from "@zeke/shared/studioState";
 import { Effect } from "effect";
 import { lstatSync, readdirSync, realpathSync, rmdirSync } from "node:fs";
 import type { StudioAnswer, StudioChatWorktreeInfo } from "../../studioIpc.ts";
+import type { ChatPrivateFile } from "./store/studioCodebaseOps.ts";
 import type { StudioStoreService } from "./store/StudioStore.ts";
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
 import { canonicalizeCodebaseFolder, resolveGitBinary } from "./studioCodebases.ts";
+import { noPrivateCopies, type PrivateCopies } from "./studioPrivatePaths.ts";
 import {
   chatWorktreeContainerDir,
   chatWorktreeDir,
@@ -15,6 +18,7 @@ import {
   type StudioCheckoutLeases,
   verifyOwnedWorktree,
 } from "./studioWorktrees.ts";
+import { hasClonedRepositoryInWorkDir } from "./studioWorkScan.ts";
 
 /**
  * A thread's worktree as the delete dialog and the thread header see it:
@@ -32,12 +36,15 @@ const noWorktree: StudioChatWorktreeInfo = {
   worktreePath: null,
   modifiedCount: 0,
   unpushedCount: 0,
+  hasBranchlessCommits: false,
+  couldNotCheck: false,
+  hasClonedRepository: false,
 };
 
 const notFound = {
   ok: false as const,
   error: "not_found" as const,
-  message: "Studio conversation was not found.",
+  message: "This thread was not found.",
 };
 
 const isDirectory = (candidate: string): boolean => {
@@ -52,7 +59,10 @@ export interface ChatWorktreeContext {
   readonly scope: StudioScope;
   readonly chat: StudioChat;
   readonly codebase: StudioProjectCodebase | undefined;
-  readonly projectCodebases: ReadonlyArray<StudioProjectCodebase>;
+  /** Every codebase in the scope (including moved/archived ones) so existing worktrees stay discoverable. */
+  readonly scopeCodebases: ReadonlyArray<StudioProjectCodebase>;
+  /** Private files (`.env`) copied into the thread's worktrees (`studioPrivatePaths.ts`). */
+  readonly privateFiles: ReadonlyArray<ChatPrivateFile>;
 }
 
 /** A coding thread's verified Git checkout, for diff and PR reads. */
@@ -61,7 +71,14 @@ export interface ChatGitFolder {
   readonly folder: string;
   readonly codebase: StudioProjectCodebase;
   readonly mode: "worktree" | "main";
+  /** Private files Zeke copied in: never part of the thread's changes. */
+  readonly privateCopies: PrivateCopies;
 }
+
+const privateCopiesIn = (ctx: ChatWorktreeContext, codebaseId: string): PrivateCopies => {
+  const files = ctx.privateFiles.filter((file) => file.codebaseId === codebaseId);
+  return { files, startCommit: files[0]?.startCommit ?? null };
+};
 
 interface VerifiedChatWorktree {
   readonly git: string;
@@ -141,13 +158,15 @@ export const makeStudioChatWorktree = (deps: {
         return null;
       }
       const codebase = yield* readCodebase(scope, chat);
-      const projectCodebases =
-        chat.projectId === null
-          ? []
-          : yield* store
-              .listCodebases(scope, { projectId: chat.projectId })
-              .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<StudioProjectCodebase>));
-      return { scope, chat, codebase, projectCodebases };
+      const scopeCodebases = yield* store
+        .listCodebases(scope, { includeArchived: true })
+        .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<StudioProjectCodebase>));
+      // Without this list a copied `.env` would count as the thread's work, so failing to read
+      // it must not pass for "none".
+      const privateFiles = yield* store
+        .listChatPrivateFiles(scope, chatId)
+        .pipe(Effect.orElseSucceed(() => null));
+      return privateFiles === null ? null : { scope, chat, codebase, scopeCodebases, privateFiles };
     });
 
   /**
@@ -191,7 +210,7 @@ export const makeStudioChatWorktree = (deps: {
       if (ctx.codebase !== undefined) {
         codebasesById.set(ctx.codebase.codebaseId, ctx.codebase);
       }
-      for (const cb of ctx.projectCodebases) {
+      for (const cb of ctx.scopeCodebases) {
         codebasesById.set(cb.codebaseId, cb);
       }
       const results: Array<VerifiedChatWorktree> = [];
@@ -214,14 +233,19 @@ export const makeStudioChatWorktree = (deps: {
       if (ctx === null) {
         return notFound;
       }
+      const hasClonedRepository = yield* Effect.tryPromise(() =>
+        hasClonedRepositoryInWorkDir(directories.chatPaths(ctx.scope, ctx.chat.chatId).workDir),
+      ).pipe(Effect.orElseSucceed(() => false));
       const foundList = yield* allOwnedWorktreesOfContext(ctx);
       if (foundList.length === 0) {
-        return { ok: true as const, data: noWorktree };
+        return { ok: true as const, data: { ...noWorktree, hasClonedRepository } };
       }
       // Inspect every worktree that `removeForDeleteWithContext` would delete so
       // switching codebases never hides uncommitted or unpushed work in an older repo.
       let modifiedCount = 0;
       let unpushedCount = 0;
+      let hasBranchlessCommits = false;
+      let couldNotCheck = false;
       let primary = foundList[0]!;
       let primaryHasChanges = false;
       for (const found of foundList) {
@@ -229,9 +253,13 @@ export const makeStudioChatWorktree = (deps: {
           git: found.git,
           worktreePath: found.owned.path,
           defaultBranch: found.codebase.defaultBranch,
+          branch: found.owned.branch,
+          privateCopies: privateCopiesIn(ctx, found.codebase.codebaseId),
         });
         modifiedCount += changes.modifiedCount;
         unpushedCount += changes.unpushedCount;
+        hasBranchlessCommits ||= changes.hasBranchlessCommits;
+        couldNotCheck ||= changes.couldNotCheck;
         if (!primaryHasChanges && (changes.modifiedCount > 0 || changes.unpushedCount > 0)) {
           primary = found;
           primaryHasChanges = true;
@@ -259,6 +287,9 @@ export const makeStudioChatWorktree = (deps: {
           worktreePath: inspectPath,
           modifiedCount,
           unpushedCount,
+          hasBranchlessCommits,
+          couldNotCheck,
+          hasClonedRepository,
         },
       };
     });
@@ -330,8 +361,12 @@ export const makeStudioChatWorktree = (deps: {
         if (codebase === undefined) {
           return null;
         }
+        const canonicalizeOptions = isManagedStudioCodebaseOrigin(codebase.origin)
+          ? { allowManagedScope: ctx.scope }
+          : undefined;
         return yield* Effect.try(() =>
-          canonicalizeCodebaseFolder(codebase.rootPath, directories) === codebase.rootPath
+          canonicalizeCodebaseFolder(codebase.rootPath, directories, canonicalizeOptions) ===
+          codebase.rootPath
             ? codebase.rootPath
             : null,
         ).pipe(Effect.orElseSucceed(() => null));
@@ -354,7 +389,13 @@ export const makeStudioChatWorktree = (deps: {
         const found = yield* ownedWorktreeOfContext(ctx);
         return found === null
           ? null
-          : { git: found.git, folder: found.owned.path, codebase, mode: "worktree" as const };
+          : {
+              git: found.git,
+              folder: found.owned.path,
+              codebase,
+              mode: "worktree" as const,
+              privateCopies: privateCopiesIn(ctx, codebase.codebaseId),
+            };
       }
       if (chat.executionMode !== "main") {
         return null;
@@ -363,12 +404,18 @@ export const makeStudioChatWorktree = (deps: {
       if (git === null) {
         return null;
       }
+      const canonicalizeOptions = isManagedStudioCodebaseOrigin(codebase.origin)
+        ? { allowManagedScope: ctx.scope }
+        : undefined;
       const folder = yield* Effect.try(() =>
-        canonicalizeCodebaseFolder(codebase.rootPath, directories) === codebase.rootPath
+        canonicalizeCodebaseFolder(codebase.rootPath, directories, canonicalizeOptions) ===
+        codebase.rootPath
           ? codebase.rootPath
           : null,
       ).pipe(Effect.orElseSucceed(() => null));
-      return folder === null ? null : { git, folder, codebase, mode: "main" as const };
+      return folder === null
+        ? null
+        : { git, folder, codebase, mode: "main" as const, privateCopies: noPrivateCopies };
     });
 
   const noFolder = {
@@ -471,6 +518,7 @@ export const makeStudioChatWorktree = (deps: {
   return {
     readContext,
     gitFolderOfContext,
+    workingFolderOfContext,
     inspect,
     inspectWithContext,
     removeForDelete,

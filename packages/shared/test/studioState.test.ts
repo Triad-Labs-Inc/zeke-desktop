@@ -3,9 +3,15 @@ import {
   canonicalJsonStringify,
   capPermissionMode,
   clampPermissionModeToSupported,
+  classifyStudioModelOptions,
+  findOptionValueForLegacyEffort,
+  formatStudioModelOptionValueLabel,
+  isSafeModelOptionToken,
   isStudioPermissionMode,
   permissionModeRank,
+  sanitizeRunTargetExtraOptions,
   studioProviderPermissionModes,
+  studioReasoningEffortFromOptionValue,
   canonicalStudioActivityId,
   canTransitionApprovalStatus,
   canTransitionRunStatus,
@@ -22,9 +28,13 @@ import {
   RunnerToMainEnvelope,
   RunTarget,
   settleApprovalState,
+  shortenStudioThreadReport,
+  studioThreadMessageBodyMaxLength,
   StartRunCommand,
   StudioActivityItem,
   StudioApproval,
+  StudioChat,
+  studioChatRootId,
   StudioLibraryFile,
   StudioLibraryFileVersion,
   StudioLibrarySearchMatch,
@@ -34,6 +44,7 @@ import {
   studioRunnerProtocolVersion,
   studioTerminalApprovalStatuses,
   studioTerminalRunStatuses,
+  topLevelStudioChatPlace,
   transitionRunStatus,
   upsertStudioActivity,
 } from "@zeke/shared";
@@ -570,5 +581,200 @@ describe("Studio activity contentOffset", () => {
       contentOffset: 99,
     });
     expect(heartbeat[0]?.contentOffset).toBe(12);
+  });
+});
+
+describe("Studio model option classification, formatting, and extra sanitization", () => {
+  it("validates safe option tokens and bounds RunTarget.options.extra", () => {
+    expect(isSafeModelOptionToken("reasoning_effort")).toBe(true);
+    expect(isSafeModelOptionToken("xhigh")).toBe(true);
+    expect(isSafeModelOptionToken("tier-1.fast")).toBe(true);
+    expect(isSafeModelOptionToken("")).toBe(false);
+    expect(isSafeModelOptionToken("__proto__")).toBe(false);
+    expect(isSafeModelOptionToken("constructor")).toBe(false);
+    expect(isSafeModelOptionToken("prototype")).toBe(false);
+    expect(isSafeModelOptionToken("bad space")).toBe(false);
+    expect(isSafeModelOptionToken("line\nbreak")).toBe(false);
+    expect(isSafeModelOptionToken("a".repeat(65))).toBe(false);
+    expect(isSafeModelOptionToken(123)).toBe(false);
+
+    expect(sanitizeRunTargetExtraOptions(null)).toBeUndefined();
+    expect(sanitizeRunTargetExtraOptions([])).toBeUndefined();
+    expect(
+      sanitizeRunTargetExtraOptions({ "bad key": "low", effort: { nested: true } }),
+    ).toBeUndefined();
+
+    const oversized: Record<string, unknown> = {
+      constructor: "pollute",
+      prototype: "pollute",
+      nonString: 42,
+    };
+    for (let i = 0; i < 12; i += 1) {
+      oversized[`opt_${i}`] = `val_${i}`;
+    }
+    const sanitized = sanitizeRunTargetExtraOptions(oversized);
+    expect(Object.keys(sanitized ?? {})).toHaveLength(8);
+    expect(sanitized?.opt_0).toBe("val_0");
+    expect(sanitized?.opt_7).toBe("val_7");
+    expect(sanitized?.opt_8).toBeUndefined();
+  });
+
+  it("formats wire option values and classifies thinking, fast-mode, and secondary options", () => {
+    expect(formatStudioModelOptionValueLabel("off")).toBe("Off");
+    expect(formatStudioModelOptionValueLabel("minimal")).toBe("Minimal");
+    expect(formatStudioModelOptionValueLabel("low")).toBe("Low");
+    expect(formatStudioModelOptionValueLabel("medium")).toBe("Medium");
+    expect(formatStudioModelOptionValueLabel("high")).toBe("High");
+    expect(formatStudioModelOptionValueLabel("xhigh")).toBe("Extra High");
+    expect(formatStudioModelOptionValueLabel("extra")).toBe("Extra");
+    expect(formatStudioModelOptionValueLabel("max")).toBe("Max");
+    expect(formatStudioModelOptionValueLabel("ultra")).toBe("Ultra");
+    expect(formatStudioModelOptionValueLabel("ultrathink")).toBe("Ultrathink");
+    expect(formatStudioModelOptionValueLabel("persistent")).toBe("Persistent");
+    expect(formatStudioModelOptionValueLabel("standard")).toBe("Standard");
+    expect(formatStudioModelOptionValueLabel("fast")).toBe("Fast");
+    expect(formatStudioModelOptionValueLabel("custom_verbosity-mode")).toBe(
+      "Custom Verbosity Mode",
+    );
+
+    for (const thinkingId of [
+      "reasoning_effort",
+      "effort",
+      "thought_level",
+      "variant",
+      "thinking_level",
+      "reasoningEffort",
+    ]) {
+      const classified = classifyStudioModelOptions([
+        {
+          id: thinkingId,
+          label: "Reasoning",
+          values: [{ id: "high", label: "High" }],
+          default: "high",
+        },
+        {
+          id: thinkingId === "effort" ? "fast_mode" : "service_tier",
+          label: "Speed",
+          values: [
+            { id: "standard", label: "Standard" },
+            { id: "fast", label: "Fast" },
+          ],
+          default: "standard",
+        },
+        {
+          id: "verbosity",
+          label: "Verbosity",
+          values: [{ id: "concise", label: "Concise" }],
+          default: "concise",
+        },
+      ]);
+      expect(classified.thinking?.id).toBe(thinkingId);
+      expect(classified.fastMode?.id).toBe(thinkingId === "effort" ? "fast_mode" : "service_tier");
+      expect(classified.secondary.map((o) => o.id)).toEqual(["verbosity"]);
+    }
+
+    expect(classifyStudioModelOptions(undefined)).toEqual({
+      thinking: null,
+      fastMode: null,
+      secondary: [],
+    });
+  });
+
+  it("maps native thinking values to/from legacy 4-level reasoningEffort", () => {
+    expect(studioReasoningEffortFromOptionValue("low")).toBe("low");
+    expect(studioReasoningEffortFromOptionValue("medium")).toBe("medium");
+    expect(studioReasoningEffortFromOptionValue("high")).toBe("high");
+    expect(studioReasoningEffortFromOptionValue("xhigh")).toBe("max");
+    expect(studioReasoningEffortFromOptionValue("ultra")).toBe("max");
+    expect(studioReasoningEffortFromOptionValue("persistent")).toBe("max");
+    expect(studioReasoningEffortFromOptionValue("ultrathink")).toBe("max");
+    expect(studioReasoningEffortFromOptionValue("extra")).toBe("max");
+    expect(studioReasoningEffortFromOptionValue("off")).toBeUndefined();
+    expect(studioReasoningEffortFromOptionValue("minimal")).toBeUndefined();
+
+    const codexOpt = {
+      id: "reasoning_effort",
+      label: "Reasoning",
+      values: [
+        { id: "low", label: "Low" },
+        { id: "medium", label: "Medium" },
+        { id: "high", label: "High" },
+        { id: "xhigh", label: "Extra High" },
+        { id: "ultra", label: "Ultra" },
+      ],
+      default: "medium",
+    };
+    expect(findOptionValueForLegacyEffort(codexOpt, "high")).toBe("high");
+    expect(findOptionValueForLegacyEffort(codexOpt, "max")).toBe("xhigh");
+
+    const cappedOpt = {
+      id: "effort",
+      label: "Effort",
+      values: [
+        { id: "low", label: "Low" },
+        { id: "medium", label: "Medium" },
+        { id: "high", label: "High" },
+      ],
+      default: "medium",
+    };
+    expect(findOptionValueForLegacyEffort(cappedOpt, "max")).toBe("high");
+  });
+});
+
+describe("Studio threads inside threads", () => {
+  const saved = {
+    chatId: "c-1",
+    title: "T",
+    titleSource: "auto",
+    projectId: null,
+    codebaseId: null,
+    executionMode: "project_only",
+    worktreePath: null,
+    worktreeBranch: null,
+    status: "active",
+    workDir: null,
+    draftText: "",
+    lastTarget: null,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    deletedAt: null,
+  };
+  const decodeChat = Schema.decodeUnknownSync(StudioChat);
+
+  it("reads a chat saved before threads nested as a top-level one", () => {
+    const chat = decodeChat(saved);
+    expect(chat).toEqual({ ...saved, ...topLevelStudioChatPlace });
+    expect(studioChatRootId(chat)).toBe("c-1");
+  });
+
+  it("keeps a sub-thread's place, and refuses an unknown access", () => {
+    const place = {
+      parentChatId: "c-0",
+      rootChatId: "c-top",
+      createdBy: "agent",
+      spawnedByRunId: "r-1",
+      access: "read_only",
+      readsChatId: "c-2",
+    };
+    const chat = decodeChat({ ...saved, ...place });
+    expect(chat).toEqual({ ...saved, ...place });
+    expect(studioChatRootId(chat)).toBe("c-top");
+    expect(() => decodeChat({ ...saved, access: "admin" })).toThrow(/access/);
+  });
+
+  it("shortens only a report that is too long, and says by how much", () => {
+    const fits = "x".repeat(studioThreadMessageBodyMaxLength);
+    expect(shortenStudioThreadReport(fits)).toBe(fits);
+    // An emoji on the cut goes whole, wherever the cut falls.
+    for (const start of ["", "x"]) {
+      const body = `${start}${"😀".repeat(studioThreadMessageBodyMaxLength)}`;
+      const short = shortenStudioThreadReport(body);
+      expect(short.length).toBeLessThanOrEqual(studioThreadMessageBodyMaxLength);
+      expect(short.isWellFormed()).toBe(true);
+      const [kept = "", note = ""] = short.split("\n\n");
+      expect(note).toBe(
+        `[Shortened by Zeke: ${body.length - kept.length} more characters were left out.]`,
+      );
+    }
   });
 });

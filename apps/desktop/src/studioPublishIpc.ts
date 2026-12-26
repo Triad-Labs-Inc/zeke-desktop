@@ -50,18 +50,22 @@ export interface StudioPublishRequest {
   readonly spaceId: string;
   readonly title: string;
   readonly expectedScope?: StudioScope;
+  /** Of a Markdown file or a doc as the person was shown it: any other content is refused as `changed`. */
+  readonly contentSha256?: string;
 }
 
 /**
- * Why a publish did not finish. `not-publishable` and `studio-unavailable`
- * are found before anything is sent, and `too-large` either before or by
- * the server; the rest come from the server or the network. Only
- * `unreachable` and `failed` are worth trying again as they are; the
- * others need a change first (`canTryAgain` in `renderer/lib/studioPublish.ts`).
+ * Why a publish did not finish. `not-publishable`, `changed` and
+ * `studio-unavailable` are found before anything is sent, and `too-large`
+ * either before or by the server; the rest come from the server or the
+ * network. Only `unreachable` and `failed` are worth trying again as they
+ * are; the others need a change first (`canTryAgain` in
+ * `renderer/lib/studioPublish.ts`).
  */
 export type StudioPublishFailureReason =
   | "too-large"
   | "not-publishable"
+  | "changed"
   | "studio-unavailable"
   | "not-signed-in"
   | "space-gone"

@@ -1,4 +1,5 @@
-import type { DocsViewEncoded } from "@zeke/shared";
+import type { DocsViewEncoded, SpacesViewEncoded } from "@zeke/shared";
+import { type Ordered, type OrderedRef, placeAfter } from "@zeke/shared/docOrder";
 import * as Y from "yjs";
 import type {
   DocLocalPlace,
@@ -31,6 +32,7 @@ import type {
   DeckPicturesRequest,
   DeckZekeApi,
 } from "../src/deckIpc.ts";
+import type { DocDownloadAnswer, DocFileZekeApi } from "../src/docFileIpc.ts";
 
 /**
  * Docs' part of the fake `window.zeke` (`stubZeke`): a small in-memory
@@ -56,6 +58,9 @@ import type {
  * the picker answers `pickedImages`, saving and copying answer done, the
  * doc's previews are `linkPreviews` (`setLinkPreviews` changes them), and
  * resolving answers the page `resolvable` has for the link, or `null`.
+ * Arranging (`arrangeDoc`, `arrangeDocFolder`, `moveDoc`,
+ * `setDocSpaceFolder`) places items as the server does (`placeAfter`), once
+ * `arrangeWaitsFor` settles, or answers what `arrangeAnswer` returns then.
  * A Space workbook's calculation answers `calculateWorkbook`'s, or the
  * workbook as it is.
  */
@@ -66,19 +71,37 @@ export type DocsCall =
       "docs" | "onDocsChanged" | "onDocSessionEvent" | "onDocCommentsChanged"
     >
   | keyof WorkbookZekeApi
-  | keyof DeckZekeApi;
+  | keyof DeckZekeApi
+  | keyof DocFileZekeApi;
 
 export interface DocsCallRecord {
   readonly name: DocsCall;
   readonly args: ReadonlyArray<unknown>;
 }
 
+/** What main calls a new document until someone renames it (`newSpaceDocs.ts`). */
+const untitled = {
+  doc: "Untitled doc",
+  sheets: "Untitled sheet",
+  slides: "Untitled deck",
+  whiteboard: "Untitled whiteboard",
+} as const;
+
 export interface FakeDocsOptions {
   readonly docs?: DocsViewEncoded;
   /** What `moveDocToSpace` and `makeDocPrivate` answer instead of moving the doc. */
   readonly placeAnswer?: DocsAnswer<DocDetailsEncoded>;
+  /** What `createDoc` answers, at once or later, instead of making a document in Personal. */
+  readonly createDocAnswer?:
+    Awaited<ReturnType<DocsZekeApi["createDoc"]>> | ReturnType<DocsZekeApi["createDoc"]>;
   /** What `createSpaceDoc` answers instead of making a doc in the Space. */
   readonly createSpaceDocAnswer?: Awaited<ReturnType<DocsZekeApi["createSpaceDoc"]>>;
+  /** What an arranging call answers instead of arranging, asked at each call; `undefined` arranges. */
+  readonly arrangeAnswer?: () => { readonly status: "error"; readonly message: string } | undefined;
+  /** Every arranging call answers only once this settles (a slow server). */
+  readonly arrangeWaitsFor?: Promise<unknown>;
+  /** The Spaces the window starts with: their folders are among their docs. */
+  readonly spaces?: SpacesViewEncoded;
   /** The state a doc opens with; by default its listed role, live and synced. */
   readonly openState?: (base: DocSessionState) => DocSessionState;
   /** What `openDoc` answers instead of opening. */
@@ -96,6 +119,8 @@ export interface FakeDocsOptions {
   readonly exportWorkbookCopy?: (
     request: WorkbookExportRequest,
   ) => Promise<WorkbookExportAnswer> | WorkbookExportAnswer;
+  /** What `downloadDoc` answers; by default saved. */
+  readonly downloadDoc?: DocDownloadAnswer;
   /** What `exportDeckCopy` answers; by default saved in Downloads under the title. */
   readonly exportDeckCopy?: (
     request: DeckExportRequest,
@@ -206,10 +231,16 @@ export const fakeDoc = (
   ...extra,
 });
 
-export const fakeFolder = (id: string, name: string): DocFolderEncoded => ({
+/** A folder of the person's own; with a `position`, from a server that keeps the order. */
+export const fakeFolder = (
+  id: string,
+  name: string,
+  position?: string | null,
+): DocFolderEncoded => ({
   _tag: "DocFolder",
   id,
   name,
+  ...(position === undefined ? {} : { position }),
   createdAt: at,
   updatedAt: at,
 });
@@ -280,6 +311,18 @@ export const docsView = (
     unsentDocIds,
   },
 });
+
+/** The key and folder of a doc just put on top of a place; nothing for a list without the order. */
+const onTop = (doc: DocEncoded, folder: Partial<DocEncoded>) =>
+  doc.position === undefined ? {} : { position: null, ...folder };
+
+/** The place a doc is in, as one string. */
+const placeOf = (doc: Pick<DocEncoded, "spaceId" | "folderId" | "spaceFolderId"> | undefined) =>
+  JSON.stringify([doc?.spaceId ?? null, doc?.folderId ?? null, doc?.spaceFolderId ?? null]);
+
+const orderedOf =
+  (kind: "doc" | "folder") =>
+  ({ id, position, createdAt }: Ordered) => ({ kind, id, position, createdAt });
 
 export function fakeDocsApi(options: FakeDocsOptions = {}) {
   let view = options.docs ?? emptyDocs;
@@ -365,14 +408,60 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
     } as const;
   };
 
+  /** Puts a doc or an own folder after `after` in its place, as the server does; refused when it is not there. */
+  const arrangeItem = (
+    item: OrderedRef<"doc" | "folder">,
+    after: OrderedRef<"doc" | "folder"> | null,
+  ) => {
+    const workspace = view.workspace;
+    if (workspace === null) return false;
+    const moving = item.kind === "doc" ? findDoc(item.id) : undefined;
+    const isTop = (moving?.folderId ?? moving?.spaceFolderId ?? null) === null;
+    const spaceId = moving?.spaceId ?? null;
+    const folders =
+      spaceId === null
+        ? workspace.folders
+        : (options.spaces?.workspace?.spaces.find((space) => space.id === spaceId)?.folders ?? []);
+    const changes = placeAfter(
+      [
+        ...workspace.docs.filter((doc) => placeOf(doc) === placeOf(moving)).map(orderedOf("doc")),
+        ...(isTop ? folders.map(orderedOf("folder")) : []),
+      ],
+      item,
+      after,
+    );
+    if (changes === undefined) return false;
+    const keys = new Map(changes.map((each) => [each.id, each.position]));
+    const keyed = <Row extends { readonly id: string }>(row: Row): Row =>
+      keys.has(row.id) ? { ...row, position: keys.get(row.id) } : row;
+    change((docs, own) => ({ docs: docs.map(keyed), folders: own.map(keyed) }));
+    return true;
+  };
+  const placeChanged = { status: "error", message: "The list changed in the meantime." } as const;
+  /** One arranging call: its answer, or the refusal the test chose. */
+  const arranging = async <A>(run: () => DocsAnswer<A>): Promise<DocsAnswer<A>> => {
+    await options.arrangeWaitsFor;
+    return options.arrangeAnswer?.() ?? run();
+  };
+  const docAnswer = (docId: string): DocsAnswer<DocEncoded> => {
+    const doc = findDoc(docId);
+    return doc === undefined ? refused : { status: "done", value: doc };
+  };
+
   /** The doc moved into a Space or out of one: its access list and public link end. */
   const placed = (
     docId: string,
-    place: { readonly spaceId: string | null; readonly isShared: boolean },
+    place: {
+      readonly spaceId: string | null;
+      readonly isShared: boolean;
+      readonly spaceFolderId?: string | null;
+    },
   ): DocsAnswer<DocDetailsEncoded> => {
     const moved = (doc: DocEncoded): DocEncoded => ({
       ...doc,
-      ...place,
+      spaceId: place.spaceId,
+      isShared: place.isShared,
+      ...onTop(doc, { folderId: null, spaceFolderId: place.spaceFolderId ?? null }),
       hasPublicLink: false,
       sharedChannelIds: [],
       sharedChannels: [],
@@ -393,7 +482,13 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
       ? { status: "done", value: workspaceLinks }
       : { status: "error", message: publicLinksFailure };
 
-  const api: DocsZekeApi & WorkbookZekeApi & DeckZekeApi = {
+  const api: DocsZekeApi & WorkbookZekeApi & DeckZekeApi & DocFileZekeApi = {
+    downloadDoc: (...args) => {
+      record("downloadDoc", args);
+      return Promise.resolve(
+        options.downloadDoc ?? { status: "saved", fileName: `doc.${args[0].format}`, warnings: [] },
+      );
+    },
     docs: () => Promise.resolve(view),
     refreshDocs: (...args) => {
       record("refreshDocs", args);
@@ -401,9 +496,14 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
     },
     createDoc: (...args) => {
       record("createDoc", args);
+      if (options.createDocAnswer !== undefined) {
+        return Promise.resolve(options.createDocAnswer);
+      }
       created += 1;
-      const doc = fakeDoc(`d-new-${created}`, args[2].title ?? "", {
-        folderId: args[2].folderId ?? null,
+      const { title, folderId = null, kind = "doc" } = args[2];
+      const doc = fakeDoc(`d-new-${created}`, title ?? (kind === "doc" ? "" : untitled[kind]), {
+        folderId,
+        ...(kind === "doc" ? {} : { kind }),
       });
       change((docs) => ({ docs: [doc, ...docs] }));
       return Promise.resolve({ status: "done", value: doc });
@@ -415,11 +515,13 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
       }
       created += 1;
       const kind = args[3] ?? "doc";
-      const titles = { doc: "Untitled doc", sheets: "Untitled sheet", slides: "Untitled deck" };
-      const doc = fakeDoc(`d-new-${created}`, titles[kind], {
+      const doc = fakeDoc(`d-new-${created}`, untitled[kind], {
         spaceId: args[2],
         isShared: true,
         ...(kind === "doc" ? {} : { kind }),
+        ...(args[4] === undefined || args[4] === null
+          ? {}
+          : { spaceFolderId: args[4], position: null }),
       });
       change((docs) => ({ docs: [doc, ...docs] }));
       return Promise.resolve({ status: "done", value: doc });
@@ -434,11 +536,49 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
     moveDoc: (...args) => {
       record("moveDoc", args);
       const [, , docId, folderId] = args;
-      change((docs) => ({
-        docs: docs.map((doc) => (doc.id === docId ? { ...doc, folderId } : doc)),
-      }));
-      const doc = findDoc(docId);
-      return Promise.resolve(doc === undefined ? refused : { status: "done", value: doc });
+      return arranging(() => {
+        change((docs) => ({
+          docs: docs.map((doc) =>
+            doc.id === docId ? { ...doc, folderId, ...onTop(doc, {}) } : doc,
+          ),
+        }));
+        return docAnswer(docId);
+      });
+    },
+    setDocSpaceFolder: (...args) => {
+      record("setDocSpaceFolder", args);
+      const [, , docId, spaceFolderId, spaceId] = args;
+      return arranging(() => {
+        if (findDoc(docId)?.spaceId !== spaceId) return placeChanged;
+        change((docs) => ({
+          docs: docs.map((doc) =>
+            doc.id === docId ? { ...doc, spaceFolderId, position: null } : doc,
+          ),
+        }));
+        return docAnswer(docId);
+      });
+    },
+    arrangeDoc: (...args) => {
+      record("arrangeDoc", args);
+      const [, , docId, after, place] = args;
+      return arranging(() => {
+        const doc = findDoc(docId);
+        const isThere =
+          (doc?.spaceId ?? null) === place.spaceId &&
+          (doc?.folderId ?? doc?.spaceFolderId ?? null) === place.folderId;
+        return isThere && arrangeItem({ kind: "doc", id: docId }, after)
+          ? docAnswer(docId)
+          : placeChanged;
+      });
+    },
+    arrangeDocFolder: (...args) => {
+      record("arrangeDocFolder", args);
+      const [, , folderId, after] = args;
+      return arranging(() => {
+        if (!arrangeItem({ kind: "folder", id: folderId }, after)) return placeChanged;
+        const folder = view.workspace?.folders.find((each) => each.id === folderId);
+        return folder === undefined ? refused : { status: "done", value: folder };
+      });
     },
     deleteDoc: (...args) => {
       record("deleteDoc", args);
@@ -491,8 +631,8 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
     moveDocToSpace: (...args) => {
       record("moveDocToSpace", args);
       if (options.placeAnswer !== undefined) return Promise.resolve(options.placeAnswer);
-      const [, , docId, spaceId] = args;
-      return Promise.resolve(placed(docId, { spaceId, isShared: true }));
+      const [, , docId, spaceId, spaceFolderId = null] = args;
+      return Promise.resolve(placed(docId, { spaceId, isShared: true, spaceFolderId }));
     },
     setDocPublicLink: (...args) => {
       record("setDocPublicLink", args);
@@ -578,6 +718,7 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
           exportId: `export-${request.format}`,
           fileName: `${request.title}.${request.format}`,
           folderName: "Downloads",
+          warnings: [],
         },
       );
     },

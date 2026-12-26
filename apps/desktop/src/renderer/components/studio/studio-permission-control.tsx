@@ -1,5 +1,7 @@
 import type { StudioPermissionMode, StudioProvider } from "@zeke/shared";
 import {
+  CheckIcon,
+  ChevronDownIcon,
   LockIcon,
   type LucideIcon,
   PencilIcon,
@@ -24,7 +26,16 @@ import {
   AlertDialogTitle,
 } from "../ui/alert-dialog.tsx";
 import { Badge } from "../ui/badge.tsx";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuTrigger,
+} from "../ui/dropdown-menu.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip.tsx";
+import { studioQuietTriggerClass } from "./studio-chat-layout.ts";
 
 const permissionIcons: Readonly<Record<StudioPermissionMode, LucideIcon>> = {
   supervised: LockIcon,
@@ -33,12 +44,16 @@ const permissionIcons: Readonly<Record<StudioPermissionMode, LucideIcon>> = {
   full_access: ShieldOffIcon,
 };
 
+const fullAccessUnsandboxedNote = "Runs outside the sandbox with your user permissions";
+
 /**
- * The composer's four-tier permission pill (Supervised, Allow edits, Auto,
- * Full access). The choice sticks as the default for new chats. Tiers the
- * selected harness cannot enforce stay visible but disabled, with the reason in
- * their tooltip. The first switch to Full access in a scope asks once; after
- * that it switches straight away. Full access keeps a clay tint while active.
+ * The composer's labeled four-tier permissions dropdown (Supervised, Allow
+ * edits, Auto, Full access). Non-Full-access choices stick as the default for
+ * new threads; Full access applies to the current thread unless set as the
+ * default in Settings › Studio (`scope="default"`). Tiers the selected harness
+ * cannot enforce stay visible as disabled menu items explaining why. The first
+ * switch to Full access in a scope asks once; after that it switches straight
+ * away. Full access carries a calm amber cue while active.
  */
 export function StudioPermissionControl({
   mode,
@@ -46,6 +61,7 @@ export function StudioPermissionControl({
   supportedModes,
   fullAccessAcknowledged,
   disabled,
+  scope = "thread",
   onSelect,
   onAcknowledgeFullAccess,
 }: {
@@ -54,6 +70,7 @@ export function StudioPermissionControl({
   readonly supportedModes: ReadonlyArray<StudioPermissionMode>;
   readonly fullAccessAcknowledged: boolean;
   readonly disabled: boolean;
+  readonly scope?: "thread" | "default";
   readonly onSelect: (mode: StudioPermissionMode) => void;
   readonly onAcknowledgeFullAccess: () => void;
 }) {
@@ -61,6 +78,13 @@ export function StudioPermissionControl({
   const isFullAccess = mode === "full_access";
   const canConfirmFullAccess =
     !disabled && !fullAccessAcknowledged && supportedModes.includes("full_access");
+  const ActiveIcon = permissionIcons[mode];
+  const activeLabel = studioPermissionLabel(mode);
+  const triggerLabel = `Permissions: ${activeLabel}`;
+
+  if (!canConfirmFullAccess && confirmingFullAccess) {
+    setConfirmingFullAccess(false);
+  }
 
   const choose = (next: StudioPermissionMode) => {
     if (disabled || next === mode || !supportedModes.includes(next)) {
@@ -75,58 +99,109 @@ export function StudioPermissionControl({
 
   return (
     <>
-      <div
-        role="group"
-        aria-label="Permissions"
-        data-permission-mode={mode}
-        data-full-access={isFullAccess ? "true" : "false"}
-        className={cn(
-          "inline-flex h-7 shrink-0 items-center gap-0.5 rounded-md border p-0.5 transition-colors",
-          isFullAccess ? "border-clay/40 bg-clay/10" : "border-border bg-background",
-          disabled && "opacity-50",
-        )}
-      >
-        {studioPermissionChoices.map((choice) => {
-          const Icon = permissionIcons[choice.value];
-          const active = choice.value === mode;
-          const supported = supportedModes.includes(choice.value);
-          const tooltip = supported
-            ? `${choice.label}: ${choice.summary}`
-            : `${studioProviderLabels[provider]} does not support ${choice.label} mode`;
-          return (
-            <Tooltip key={choice.value}>
-              <TooltipTrigger
+      <DropdownMenu>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <DropdownMenuTrigger
+                // Off, it keeps the pointer and the focus, so its tooltip still says which.
+                disabled={disabled}
+                focusableWhenDisabled
                 render={
                   <button
                     type="button"
-                    aria-label={choice.label}
-                    aria-pressed={active}
-                    aria-disabled={!supported || undefined}
-                    aria-description={tooltip}
-                    disabled={disabled}
-                    data-permission-choice={choice.value}
-                    onClick={() => choose(choice.value)}
+                    aria-label={triggerLabel}
+                    data-permission-mode={mode}
+                    data-full-access={isFullAccess ? "true" : "false"}
                     className={cn(
-                      "inline-flex size-6 items-center justify-center rounded-[5px] transition-colors",
-                      "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
-                      "disabled:pointer-events-none",
-                      "aria-disabled:cursor-not-allowed aria-disabled:opacity-40",
-                      active
-                        ? choice.value === "full_access"
-                          ? "bg-clay/15 text-clay"
-                          : "bg-muted text-foreground"
-                        : "text-muted-foreground hover:bg-muted/60 hover:text-foreground aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted-foreground",
+                      studioQuietTriggerClass,
+                      "h-7 shrink-0 text-detail font-medium text-foreground",
+                      scope === "default" &&
+                        "border border-input bg-quiet-button px-2.5 hover:bg-quiet-button-hover",
+                      isFullAccess && "bg-away/10 hover:bg-away/15",
+                      isFullAccess && scope === "default" && "border-away/50",
+                      disabled && "opacity-50 hover:bg-transparent",
+                      disabled && isFullAccess && "hover:bg-away/10",
                     )}
                   />
                 }
-              >
-                <Icon aria-hidden="true" className="size-3.5" strokeWidth={1.75} />
-              </TooltipTrigger>
-              <TooltipContent side="top">{tooltip}</TooltipContent>
-            </Tooltip>
-          );
-        })}
-      </div>
+              />
+            }
+          >
+            <ActiveIcon
+              aria-hidden="true"
+              className={cn(
+                "size-3.5 shrink-0",
+                isFullAccess ? "text-away" : "text-muted-foreground",
+              )}
+              strokeWidth={1.75}
+            />
+            {/* A narrow message box keeps the icon alone; the button's name still says which. */}
+            <span className={cn("truncate", scope === "thread" && "@max-lg:hidden")}>
+              {activeLabel}
+            </span>
+            <ChevronDownIcon
+              aria-hidden="true"
+              className={cn(
+                "size-3.5 shrink-0",
+                isFullAccess ? "text-away" : "text-muted-foreground",
+                scope === "thread" && "@max-md:hidden",
+              )}
+            />
+          </TooltipTrigger>
+          <TooltipContent side="top">{triggerLabel}</TooltipContent>
+        </Tooltip>
+
+        <DropdownMenuContent
+          aria-label="Permissions"
+          side={scope === "default" ? "bottom" : "top"}
+          align={scope === "default" ? "end" : "start"}
+          className="w-72"
+        >
+          <DropdownMenuGroup>
+            <DropdownMenuLabel>Permissions</DropdownMenuLabel>
+            {studioPermissionChoices.map((choice) => {
+              const Icon = permissionIcons[choice.value];
+              const active = choice.value === mode;
+              const supported = supportedModes.includes(choice.value);
+              const description = supported
+                ? choice.value === "full_access"
+                  ? `${choice.summary} — ${fullAccessUnsandboxedNote}`
+                  : choice.summary
+                : `${studioProviderLabels[provider]} does not support ${choice.label} mode`;
+              return (
+                <DropdownMenuItem
+                  key={choice.value}
+                  label={choice.label}
+                  disabled={!supported}
+                  description={description}
+                  data-permission-choice={choice.value}
+                  data-selected={active ? "true" : undefined}
+                  onSelect={() => choose(choice.value)}
+                >
+                  <Icon
+                    aria-hidden="true"
+                    className={cn(
+                      "shrink-0",
+                      choice.value === "full_access" && supported
+                        ? "text-away"
+                        : "text-muted-foreground",
+                    )}
+                    strokeWidth={1.75}
+                  />
+                  <span className={cn("min-w-0 flex-1", active && "font-medium")}>
+                    {choice.label}
+                    {active ? <span className="sr-only"> (current)</span> : null}
+                  </span>
+                  {active ? (
+                    <CheckIcon aria-hidden="true" className="shrink-0 text-foreground" />
+                  ) : null}
+                </DropdownMenuItem>
+              );
+            })}
+          </DropdownMenuGroup>
+        </DropdownMenuContent>
+      </DropdownMenu>
 
       <AlertDialog
         open={confirmingFullAccess && canConfirmFullAccess}
@@ -143,16 +218,17 @@ export function StudioPermissionControl({
             </Badge>
             <AlertDialogTitle>Enable Full access?</AlertDialogTitle>
             <AlertDialogDescription>
-              In Full access, Studio agents can edit files and run commands without asking for
-              confirmation first.
+              In Full access, Studio agents can edit files and run commands outside the sandbox,
+              with your user permissions, without asking for confirmation first.
             </AlertDialogDescription>
           </AlertDialogHeader>
-          <p className="rounded-md border border-border bg-muted/50 px-3 py-2 text-[13px]/5 text-muted-foreground">
-            This preference stays active across new Studio threads until you switch tiers. You won’t
-            be asked again.
+          <p className="rounded-md border border-border bg-muted/50 px-3 py-2 text-detail text-muted-foreground">
+            {scope === "default"
+              ? "This sets Full access as the default for new Studio threads until you switch tiers. You won’t be asked again."
+              : "Full access applies to this thread only. New threads still start in your default tier, which you can change in Settings › Studio. You won’t be asked again."}
           </p>
           <AlertDialogFooter>
-            <AlertDialogCancel>Keep {studioPermissionLabel(mode)}</AlertDialogCancel>
+            <AlertDialogCancel>Keep {activeLabel}</AlertDialogCancel>
             <AlertDialogAction
               action={() => {
                 setConfirmingFullAccess(false);

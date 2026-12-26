@@ -1,6 +1,6 @@
-import { studioDisplayTitle } from "@zeke/shared/studioDisplayNames";
+import { nativeStudioDocumentKindOf, studioDisplayTitle } from "@zeke/shared/studioDisplayNames";
 import { studioFileKindForPath } from "@zeke/shared/studioFileUrls";
-import { memo, useCallback, useMemo } from "react";
+import { lazy, memo, Suspense, useCallback, useMemo } from "react";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import { FilePreviewShell } from "../file-preview/file-preview-shell.tsx";
 import type {
@@ -8,17 +8,29 @@ import type {
   FilePreviewLoadedState,
   FilePreviewSource,
 } from "../file-preview/file-preview-types.ts";
-import { studioNameWithoutExtension } from "../../../studioPublishKinds.ts";
+import {
+  isStudioMarkdownFile,
+  studioMarkdownNameOf,
+  studioNameWithoutExtension,
+} from "../../../studioPublishKinds.ts";
 import { StudioCopiedFromNote } from "./studio-copied-from-note.tsx";
 import { StudioDocEditor } from "./studio-doc-editor.tsx";
 import { StudioExpandToggle, StudioFocusBanner } from "./studio-focus-controls.tsx";
-import { StudioPublishBar } from "./studio-publish-bar.tsx";
+import { StudioMarkdownDoc } from "./studio-markdown-doc.tsx";
+import { StudioDocumentHeader } from "./studio-publish-bar.tsx";
 import { StudioSheetsViewer } from "./studio-sheets-viewer.tsx";
 import { StudioSlidesDocument } from "./studio-slides-document.tsx";
 import type { SlidesEditorMenuGroup, SlidesEditorMenuItem } from "./studio-slides-editor.tsx";
 
-/** Decks and sheets open wider beside a chat than docs and other files (board 08, spec 06). */
-const wideKinds: ReadonlySet<string> = new Set(["presentation", "spreadsheet", "csv"]);
+const StudioBoardEditor = lazy(() => import("./studio-board-editor.tsx"));
+
+/** Decks, sheets and whiteboards open wider beside a chat than docs and other files (board 08, spec 06). */
+const wideKinds: ReadonlySet<string> = new Set([
+  "presentation",
+  "spreadsheet",
+  "csv",
+  "whiteboard",
+]);
 const defaultRatioFor = (pathOrName: string): number =>
   wideKinds.has(studioFileKindForPath(pathOrName)) ? 0.6 : 0.5;
 
@@ -131,21 +143,40 @@ export const StudioPreviewPane = memo(function StudioPreviewPane({
     );
   }, [source]);
 
+  const zekeKind =
+    source === null ? null : nativeStudioDocumentKindOf(source.subtitlePath ?? source.displayName);
+  // An open sheet's toolbar downloads the sheet that is on screen.
+  const hasOwnDownload =
+    previewState.status === "ready" &&
+    previewState.payload.fileId === previewTarget?.fileId &&
+    previewState.payload.kind === "sheets";
   const previewActions = useMemo<FilePreviewActions | null>(() => {
     if (previewTarget === null) {
       return null;
     }
     const { fileId, versionNumber } = previewTarget;
     return {
-      onOpenExternal: async () => {
-        await actions.openLibraryFile(fileId, versionNumber ?? undefined);
-      },
-      onReveal: async () => {
-        await actions.revealLibraryFile(fileId, versionNumber ?? undefined);
-      },
-      onSaveCopy: async () => {
-        await actions.saveLibraryFileCopy(fileId, versionNumber ?? undefined);
-      },
+      ...(zekeKind === null
+        ? {
+            onOpenExternal: async () => {
+              await actions.openLibraryFile(fileId, versionNumber ?? undefined);
+            },
+            onReveal: async () => {
+              await actions.revealLibraryFile(fileId, versionNumber ?? undefined);
+            },
+            onSaveCopy: async () => {
+              await actions.saveLibraryFileCopy(fileId, versionNumber ?? undefined);
+            },
+          }
+        : hasOwnDownload
+          ? {}
+          : {
+              download: {
+                kind: zekeKind,
+                run: (format) =>
+                  void actions.saveDocumentExport(fileId, format, versionNumber ?? undefined),
+              },
+            }),
       ...(canImportAsSheet
         ? {
             onEditAsSheet: async () => {
@@ -161,7 +192,7 @@ export const StudioPreviewPane = memo(function StudioPreviewPane({
       },
       onClose: actions.closeFilePreview,
     };
-  }, [previewTarget, actions, canImportAsSheet]);
+  }, [previewTarget, actions, canImportAsSheet, zekeKind, hasOwnDownload]);
 
   const readyPayload =
     previewTarget !== null &&
@@ -185,7 +216,8 @@ export const StudioPreviewPane = memo(function StudioPreviewPane({
     return actions.refreshLivePreview(previewFileId);
   }, [actions, previewFileId]);
 
-  const slidesMenuGroups = useMemo<ReadonlyArray<SlidesEditorMenuGroup>>(() => {
+  const noun = readyPayload?.kind === "whiteboard" ? "whiteboard" : "deck";
+  const fileMenuItems = useMemo<ReadonlyArray<SlidesEditorMenuItem>>(() => {
     if (source === null || previewActions === null) {
       return [];
     }
@@ -195,20 +227,21 @@ export const StudioPreviewPane = memo(function StudioPreviewPane({
         fileItems.push({ label, disabled: busyAction, onSelect: () => void run() });
       }
     };
-    addItem("Open in app", previewActions.onOpenExternal);
-    addItem("Show in Finder", previewActions.onReveal);
-    addItem("Save a copy", previewActions.onSaveCopy);
-    addItem("New chat with this deck", previewActions.onStartNewChat);
+    addItem(`New thread with this ${noun}`, previewActions.onStartNewChat);
     const sourceChat = source.sourceChat;
     if (sourceChat?.status === "active" && previewActions.onOpenSourceChat !== undefined) {
       const openSourceChat = previewActions.onOpenSourceChat;
       fileItems.push({
-        label: "Open the chat that made it",
+        label: "Open the thread that made it",
         onSelect: () => openSourceChat(sourceChat.chatId),
       });
     }
-    return [{ items: fileItems }];
-  }, [busyAction, previewActions, source]);
+    return fileItems;
+  }, [busyAction, noun, previewActions, source]);
+  const slidesMenuGroups = useMemo<ReadonlyArray<SlidesEditorMenuGroup>>(
+    () => [{ items: fileMenuItems }],
+    [fileMenuItems],
+  );
 
   if (source === null || previewActions === null) {
     return null;
@@ -240,19 +273,18 @@ export const StudioPreviewPane = memo(function StudioPreviewPane({
       />
     ) : readyPayload?.kind === "sheets" ? (
       <div className="flex min-h-0 flex-1 flex-col">
+        <StudioDocumentHeader
+          fileId={readyPayload.fileId}
+          documentKind="sheets"
+          title={studioNameWithoutExtension(source.displayName)}
+          scope={scope}
+          canPublish={readyPayload.isLatest}
+        />
         <StudioCopiedFromNote fileId={readyPayload.fileId} scope={scope} />
-        {/* Publishing reads the latest saved version, so only it offers to. */}
-        {!readyPayload.isLatest ? null : (
-          <StudioPublishBar
-            fileId={readyPayload.fileId}
-            documentKind="sheets"
-            title={studioNameWithoutExtension(source.displayName)}
-            scope={scope}
-          />
-        )}
         <StudioSheetsViewer
           key={`${source.id}:${previewTarget?.versionNumber ?? "live"}`}
           fileId={readyPayload.fileId}
+          scope={scope}
           versionId={readyPayload.versionId}
           versionNumber={readyPayload.versionNumber}
           workbook={readyPayload.workbook}
@@ -281,7 +313,31 @@ export const StudioPreviewPane = memo(function StudioPreviewPane({
         onPatchDocument={actions.patchDocument}
         onImportImage={actions.importDocImage}
         onTakeTitleFocus={actions.takeTitleFocus}
-        onReloadLatest={handleReloadLatest}
+        onTakeTextFocus={actions.takeTextFocus}
+        onRefreshLatest={handleRefreshLatest}
+        onReportUnsaved={actions.reportUnsaved}
+      />
+    ) : readyPayload?.kind === "whiteboard" ? (
+      <Suspense fallback={null}>
+        <StudioBoardEditor
+          key={`${source.id}:${previewTarget?.versionNumber ?? "live"}`}
+          payload={readyPayload}
+          scope={scope}
+          actions={actions}
+          fileItems={fileMenuItems}
+          headerControls={expandToggle}
+          onClose={previewActions.onClose}
+        />
+      </Suspense>
+    ) : readyPayload !== null && isStudioMarkdownFile(readyPayload) ? (
+      <StudioMarkdownDoc
+        key={`${source.id}:${previewTarget?.versionNumber ?? "live"}`}
+        payload={readyPayload}
+        name={studioMarkdownNameOf(source.displayName)}
+        scope={scope}
+        busy={busyAction}
+        onEdit={actions.editMarkdownFile}
+        onRefresh={handleRefreshLatest}
       />
     ) : undefined;
 
@@ -307,7 +363,7 @@ export const StudioPreviewPane = memo(function StudioPreviewPane({
       actions={previewActions}
       busy={busyAction}
       customViewer={customViewer}
-      customViewerHasHeader={readyPayload?.kind === "slides"}
+      customViewerHasHeader={readyPayload?.kind === "slides" || readyPayload?.kind === "whiteboard"}
       notice={notice}
       disclosure={disclosure}
       defaultWidthRatio={defaultRatioFor(source.subtitlePath ?? source.displayName)}

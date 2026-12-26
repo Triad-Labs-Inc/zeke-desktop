@@ -112,15 +112,22 @@ export const askForText = (options: TextPromptOptions) => {
   activeHost?.showPrompt(options);
 };
 
-/** Asks before something that can't be undone; `onConfirm` runs only on `confirmLabel`. */
-export const confirmDestructive = (options: {
+interface Confirmation {
   readonly title: string;
   readonly message: string;
   readonly confirmLabel: string;
   readonly onConfirm: () => void;
-}) => {
+}
+
+const confirm = (options: Confirmation, style: "default" | "destructive") => {
   Alert.alert(options.title, options.message, [
     { text: "Cancel", style: "cancel" },
-    { text: options.confirmLabel, style: "destructive", onPress: options.onConfirm },
+    { text: options.confirmLabel, style, onPress: options.onConfirm },
   ]);
 };
+
+/** Asks before something that can't be undone; `onConfirm` runs only on `confirmLabel`. */
+export const confirmDestructive = (options: Confirmation) => confirm(options, "destructive");
+
+/** Asks before something that changes who can open what, but deletes nothing. */
+export const confirmAction = (options: Confirmation) => confirm(options, "default");

@@ -87,10 +87,8 @@ function PickForm({
   return (
     <DialogContent className="gap-0 p-0 sm:max-w-[480px]">
       <DialogHeader className="gap-1 px-6 pt-5 pb-3">
-        <DialogTitle className="font-display text-xl/7 font-bold tracking-[-0.01em]">
-          Move a document here
-        </DialogTitle>
-        <DialogDescription id={labelId} className="text-sm/5">
+        <DialogTitle>Move a document here</DialogTitle>
+        <DialogDescription id={labelId} className="text-sm">
           {candidates.length === 0
             ? "You have no documents of your own outside this Space."
             : `Choose one of your documents to move into ${spaceName}.`}
@@ -115,10 +113,10 @@ function PickForm({
               >
                 <RadioGroupItem value={doc.id} />
                 <KindTile kind={kind} />
-                <span className="min-w-0 flex-1 truncate text-sm/5 font-medium text-foreground">
+                <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
                   {docTitleOf(doc.title)}
                 </span>
-                <span className="text-[13px]/[18px] text-muted-foreground">{kindLabel(kind)}</span>
+                <span className="text-detail text-muted-foreground">{kindLabel(kind)}</span>
               </label>
             );
           })}

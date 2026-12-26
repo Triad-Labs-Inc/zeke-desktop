@@ -40,6 +40,11 @@ export interface StudioGitCommandOptions {
   /** Read-only commands skip optional index locks so they never block a run's own Git. */
   readonly readOnly?: boolean;
   /**
+   * The person didn't ask for this command, so it never opens a sign-in window
+   * either: it uses a sign-in that already works, or fails.
+   */
+  readonly unattended?: boolean;
+  /**
    * Extra environment (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`) for a
    * command aimed at Studio's own private object store rather than the
    * person's repository.
@@ -68,6 +73,7 @@ const withoutGitVariables = (source: NodeJS.ProcessEnv): NodeJS.ProcessEnv =>
 const commandEnv = (
   pathValue: string,
   readOnly: boolean,
+  unattended: boolean,
   extra?: Readonly<Record<string, string>>,
 ): NodeJS.ProcessEnv => {
   // The person's own environment, so `git` and `gh` find their own sign-in
@@ -89,7 +95,11 @@ const commandEnv = (
     LC_ALL: "C",
     // A changed file named `[id].tsx` or `:x` is that file, never a pattern.
     GIT_LITERAL_PATHSPECS: "1",
+    // History as it is and as a push sends it, not as `refs/replace` or a grafts file retells it.
+    GIT_NO_REPLACE_OBJECTS: "1",
+    GIT_GRAFT_FILE: "",
     ...(readOnly ? { GIT_OPTIONAL_LOCKS: "0" } : {}),
+    ...(unattended ? { GCM_INTERACTIVE: "never", SSH_ASKPASS_REQUIRE: "never" } : {}),
     ...extra,
   };
   delete env.ELECTRON_RUN_AS_NODE;
@@ -118,7 +128,12 @@ export const runStudioGitCommand = (
       const detached = process.platform !== "win32";
       const child = spawn(file, [...args], {
         cwd: options.cwd,
-        env: commandEnv(pathValue, options.readOnly === true, options.env),
+        env: commandEnv(
+          pathValue,
+          options.readOnly === true,
+          options.unattended === true,
+          options.env,
+        ),
         stdio: [options.input !== undefined ? "pipe" : "ignore", "pipe", "pipe"],
         detached,
         windowsHide: true,

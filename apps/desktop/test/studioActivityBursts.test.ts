@@ -26,15 +26,47 @@ const step = (
   ...extra,
 });
 
+const thread = (chatId: string) => ({ startedThread: { chatId, title: chatId } });
+
 /** Segments as `prose:<text>` / `burst:<ids>` for readable expectations. */
 const shape = (segments: ReadonlyArray<StudioTurnSegment>) =>
   segments.map((segment) =>
     segment.kind === "prose"
       ? `prose:${segment.text}`
-      : `burst:${segment.burst.items.map((item) => item.id).join(",")}`,
+      : segment.kind === "threads"
+        ? "threads"
+        : `burst:${segment.burst.items.map((item) => item.id).join(",")}`,
   );
 
 describe("splitStudioTurn", () => {
+  it("puts one card for all threads of a turn where the first was started", () => {
+    const content = "On it.\n\nBoth are at work.";
+    const after = "On it.".length;
+    expect(
+      shape(
+        splitStudioTurn(content, [
+          step("look", 0),
+          step("one", after, thread("a")),
+          step("check", after),
+          step("two", after, thread("b")),
+          step("three", content.length, thread("c")),
+          step("last", content.length),
+        ]),
+      ),
+    ).toEqual([
+      "burst:look",
+      "prose:On it.",
+      "threads",
+      "burst:check",
+      "prose:Both are at work.",
+      "burst:last",
+    ]);
+    // Beside other steps with no words between them, those keep their order around it.
+    expect(
+      shape(splitStudioTurn("", [step("x", 0), step("t", 0, thread("a")), step("y", 0)])),
+    ).toEqual(["burst:x", "threads", "burst:y"]);
+  });
+
   it("is just the prose when there are no steps, and nothing for blank prose", () => {
     expect(shape(splitStudioTurn("Hello.", []))).toEqual(["prose:Hello."]);
     expect(splitStudioTurn("", [])).toEqual([]);

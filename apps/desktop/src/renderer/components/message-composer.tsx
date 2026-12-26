@@ -83,9 +83,6 @@ import { useComposerTriggers } from "../lib/useComposerTriggers.ts";
 /** Shared empty set so non-Slack composers do not allocate a Set per mount. */
 const noSlackChipIds: ReadonlySet<string> = new Set();
 
-/** The edit box's Cancel and Save: 28 high, 13px medium, as the design has them. */
-const editButtonClass = "h-7 rounded-md px-2.5 py-0 text-[13px]/[18px]";
-
 /**
  * The box as an edit box, in place of a saved message's text (`edit` on
  * {@link MessageComposer}; the row that shows it is in `message-rows.tsx`).
@@ -787,7 +784,7 @@ function ComposerBox({
         <div
           ref={setBox}
           className={cn(
-            "group/box flex flex-col rounded-lg border bg-background",
+            "group/box flex flex-col rounded-lg border bg-card",
             // The edit box has the strong border throughout, and no ring:
             // the band of the row it sits on already marks it.
             // A 2-pixel ring of the link blue at 65% while its text has the focus.
@@ -919,11 +916,11 @@ function ComposerBox({
               </div>
             ) : (
               <div className="flex items-center gap-2">
-                <Button variant="outline" className={editButtonClass} onClick={cancelEdit}>
+                <Button variant="outline" size="sm" onClick={cancelEdit}>
                   Cancel
                 </Button>
                 <Button
-                  className={editButtonClass}
+                  size="sm"
                   disabled={!canSave}
                   aria-describedby={invalid ? problemId : undefined}
                   onClick={() => save()}
@@ -988,14 +985,14 @@ function ComposerBox({
           <QuietLine queueLine={queueLine} typing={typing} messages={messages} />
         </>
       ) : edit.notSaved ? (
-        <p className="text-xs/4 text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           <span role="alert" className="text-destructive">
             {editNotSavedLine}
           </span>{" "}
           {editHintOf(edit.savesEmpty)}
         </p>
       ) : (
-        <p className="text-xs/4 text-muted-foreground">{editHintOf(edit.savesEmpty)}</p>
+        <p className="text-xs text-muted-foreground">{editHintOf(edit.savesEmpty)}</p>
       )}
     </div>
   );

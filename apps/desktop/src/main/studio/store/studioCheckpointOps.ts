@@ -49,6 +49,12 @@ export interface RecordLibraryCheckpointInput {
   readonly summary: string | null;
   readonly sourceRunId: string | null;
   readonly createdAt?: string;
+  /**
+   * Takes the place of the newest point when the same run left that under the
+   * same summary, so a run that saves often never pushes out the person's
+   * points. Once anything else is saved after it, a run's point stays.
+   */
+  readonly onePerRun?: boolean;
 }
 
 export interface RecordLibraryCheckpointResult {
@@ -123,6 +129,9 @@ export const makeCheckpointOps = (deps: {
       checkpoint_id, file_id, seq, sha256, encoding, uncompressed_bytes, compressed_bytes,
       payload, summary, source_run_id, created_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  const deleteStmt = db.prepare(`
+    DELETE FROM library_file_checkpoints WHERE file_id = ? AND checkpoint_id = ?
   `);
   const listStmt = db.prepare(`
     SELECT ${metaColumns} FROM library_file_checkpoints
@@ -255,6 +264,14 @@ export const makeCheckpointOps = (deps: {
             sourceRunId: input.sourceRunId,
             createdAt: input.createdAt ?? nowIso(),
           };
+          if (
+            input.onePerRun === true &&
+            input.sourceRunId !== null &&
+            latest?.sourceRunId === input.sourceRunId &&
+            latest.summary === input.summary
+          ) {
+            deleteStmt.run(input.fileId, latest.checkpointId);
+          }
           insertStmt.run(
             checkpoint.checkpointId,
             checkpoint.fileId,
@@ -320,7 +337,7 @@ export const makeCheckpointOps = (deps: {
     /**
      * Keeps the newest `maxCount` checkpoints whose compressed sizes fit in
      * `maxCompressedBytes` (the newest `minKeep` always stay), and deletes
-     * every older one, so what is kept is always one unbroken recent run.
+     * every older one, so what is kept is always the most recent.
      */
     pruneLibraryCheckpoints: (fileId: string, options: PruneLibraryCheckpointsOptions): number =>
       runOp("prune_library_checkpoints", () => {

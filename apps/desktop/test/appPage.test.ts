@@ -49,6 +49,7 @@ describe("isAppSender", () => {
       "https://example.com/",
       "http://localhost:5174/",
       "http://localhost:5173/present.html",
+      "http://localhost:5173/board-preview.html",
       "not a url",
     ]) {
       assert.isFalse(isAppSender({ isAppWindowMainFrame: true, frameUrl }, packaged), frameUrl);

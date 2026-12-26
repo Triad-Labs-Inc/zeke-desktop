@@ -46,7 +46,7 @@ off, or turn public links off for the whole workspace.
   private channel gets its name only, never its people or their count; anyone else outside it, a
   workspace owner or admin included, gets no entry for that channel at all.
 - Only the owner changes the access list or the folder. Removing the last entry (or every entry at
-  once, "Move to Private") makes the doc Private again.
+  once, "Stop sharing") makes the doc Private again.
 - A new entry posts a doc card (`doc-shared` message) in the channel, or in the owner's one-to-one
   with the person. The card grants nothing: opening it still goes through `findDocAccess`. It
   rides on the wire as the optional `Message.docShared` key with a plain fallback `text`, never as
@@ -56,12 +56,12 @@ off, or turn public links off for the whole workspace.
 - Workspace owners and admins may delete a **Shared** doc they are not on, without being able to
   open it, so a workspace can remove a doc someone shared and left behind.
 - Doc folders are private to their owner, one level, and never visible to owners or admins. A
-  shared doc's `folder_id` stays on record, hidden from everyone but its owner, so the doc is back
-  in that folder once unshared.
+  shared doc stays in its owner's folder and place, which nobody else is told, and its owner moves
+  it between their folders without unsharing it.
 - A **public link** (`doc_public_links`) lets anyone with its address read the doc's latest text at
   `/p/<token>`, signed in or not. Owners and editors turn it on and off, and workspace owners and
   admins can turn it off from Settings without having the doc; each time it is turned on it gets a
-  new random token, so a link turned off never works again. "Move to Private" and deleting the doc
+  new random token, so a link turned off never works again. "Stop sharing" and deleting the doc
   remove it. Workspace owners and admins can turn public links off for the whole workspace: that
   deletes every link in the same write, so every address answers 404 at once, and none comes back
   when links are allowed again. The page is served before any session check, shows only the title, the text
@@ -78,7 +78,7 @@ off, or turn public links off for the whole workspace.
 
 ### Spaces
 
-A **Space** is a flat, shared collection of documents. Space operations take a **`SpaceAccess`**
+A **Space** is a shared collection of documents. Space operations take a **`SpaceAccess`**
 (`findSpaceAccess` in `packages/db/src/spaces.ts`), built from an active `WorkspaceMember` and the
 person's own `space_members` row; a Space id from a request body is resolved the same way, never
 trusted.
@@ -86,9 +86,9 @@ trusted.
 - Membership is the whole rule for a document in a Space: each member's one Space role (`view`,
   `comment`, `edit`) applies to every document in it, and nothing else grants it — not the owner,
   not an access list, not a workspace role (`roleFor` in `docReads.ts`). A Space document has no
-  access list, public link, or folder; moving a doc in removes them in the same write. Workspace
-  owners and admins who are not members get the same not-found answer as a Space that does not
-  exist.
+  access list, public link, or folder of its owner's; moving a doc in removes them in the same write.
+  Workspace owners and admins who are not members get the same not-found answer as a Space that does
+  not exist.
 - There is no owner role: anyone who can edit renames it and manages members, and a Space always
   keeps one editor (`SpaceLastEditor`, checked under the `spaces` row lock). Only its creator
   deletes it while still a member; after that, any editor may. Deleting it leaves each document
@@ -103,15 +103,52 @@ trusted.
   a guest whose access ended. It never deletes: an expired guest keeps their row and role so an admin
   can extend them.
 - Only a document's owner moves it into a Space, or between Spaces, and only into one where they
-  edit. "Make private" takes it out of its Space.
-- Decks and workbooks (`kind` `slides`, `sheets`) outside a Space are Private to their owner: a Space
-  is the only way to share them (`canHaveDocAccessList`).
-- A client names the kinds it can open (`?kinds=`, `parseDocKinds`; both desktop's
-  `apps/desktop/src/main/serverApi/docKindsRoutes.ts` and mobile's
-  `apps/mobile/src/lib/docKindsRoutes.ts` now request `doc`, `slides`, and `sheets`). Without it —
+  edit. "Move to Personal" takes it out of its Space.
+- **Folders in a Space** (`space_folders`) are the Space's, one level: anyone who can edit in it
+  makes, renames and deletes them and puts any of its documents in one, whoever owns it. A folder
+  grants nothing. The composite foreign key keeps a document in a folder of its own Space, and the
+  `docs_leave_place` trigger takes it out, and drops its old key, when a Worker from before Space
+  folders moves it.
+- Decks, workbooks and whiteboards outside a Space are Private to their owner: a Space is the only
+  way to share them (`canHaveDocAccessList`).
+- A whiteboard's card may point at anything, whatever the board's other readers may open. Its content
+  is read for the person looking (`readWhiteboardCards`), through the same checks as the doc or
+  channel itself, and every reason to show nothing is one identical locked answer: a reason would
+  tell a board's reader that a private doc or message exists. A deck's card is its title only: the
+  deck's searchable text includes its speaker notes, which a card must never show. A comment on a card
+  quotes nothing, even for someone who may open it: everyone who may comment on the board reads the
+  quote. What it is on is worded in each window: the card's kind only once that person's own card
+  shows, else "On a card". The docs list and the cards follow one rule (`roleFor`), so a doc that
+  leaves the list takes its card's content with it in the window and in main, before the server is
+  asked again. A doc that was never on the list (shared a moment ago) is asked for instead. A
+  notice that channels changed names none, and the channel list lacks public channels someone reads
+  without joining, so main then forgets every message card, and the window those off the screen.
+  On the phone the native side does what main and the window do, for one open board, and its page
+  holds only what is drawn of the cards near the screen: it can ask for none, and a card that must go
+  is taken out of it by the next message
+  ([boardCardsLink.ts](../../apps/mobile/src/state/boardCardsLink.ts)). A deck's pictures for a card
+  bypass the phone's memory of doc images, which would keep them after the person lost the deck.
+- A private copy of a whiteboard in Studio freezes what its cards show, so it outlives the original
+  and the person's access to it; the confirmation says so. Only that person's own answers at that
+  moment are kept: the window asks the server for every card again, the cards last, so access lost
+  while a deck was being read leaves nothing of it. A card they may not open freezes nothing and
+  stays the one locked card. One that could not be asked about is counted for them and says so on
+  the copy, never locked ([boardFreeze.ts](../../apps/desktop/src/renderer/lib/boardFreeze.ts)).
+- Nothing frozen may reach a Space, whose readers may not open what the copier could. Main takes it
+  out where a whiteboard's seed is built (`boardSourceOf` in
+  [studioPublishSeeds.ts](../../apps/desktop/src/main/studio/studioPublishSeeds.ts)), which every try
+  goes through, and leaves out what it cannot read. The server does not rely on that: a whiteboard
+  published into a Space is written afresh with only the fields a board has, and one with anything
+  that does not read is refused (`onlyKnown` in
+  [docKindFormats.ts](../../apps/server/src/docs/docKindFormats.ts)). A new field on a board's items
+  must be known to that reader, or publishing drops it.
+- A client names the kinds it can open (`?kinds=`, `parseDocKinds`): desktop
+  (`apps/desktop/src/desktopDocKinds.ts`) and mobile (`apps/mobile/src/lib/docKindsRoutes.ts`) both
+  every kind. A server that does not know a kind refuses the whole request, so the server must be
+  live before a desktop or mobile build that asks for a new one. Without it —
   older desktop and mobile builds — lists, search, open-by-id (every doc route), and the doc room's
   connect answer prose docs only, and any other kind is the same not-found as a doc they cannot see.
-  A prose doc in a Space lists as shared there, and its "Make private" works as before. The Inbox's
+  A prose doc in a Space lists as shared there, and its "Move to Personal" works as before. The Inbox's
   doc comments and doc pushes follow the same rule: the Inbox reads `?kinds=` per request, and a
   phone's kinds are stored when it registers (`push_devices.doc_kinds`), so an older mobile build
   is never pushed a deck or workbook event.
@@ -119,6 +156,26 @@ trusted.
   person's role, read again from Postgres (`tellSpaceChanged` in `tellDocRooms.ts`). That push is
   best-effort and bounded; the doc room's check deadline (`docCheckDeadlineSeconds`) is the
   guarantee that a lost role ends.
+
+### The order of docs, folders and Spaces
+
+- A **place** is a person's own docs outside Spaces, a Space's top, or one folder of either. The order
+  of a Space is one for everyone in it, and anyone who can edit in the Space changes it, for documents
+  of others too; only its owner arranges a person's own place, a doc shared from it included; the order
+  of the Spaces list is each member's own, whatever their role. A workspace role arranges nothing.
+- A client names the item to go after, never a key. The server looks it up in the same place under
+  that place's lock (`placeOrder.ts`) and answers the one `DocPlaceChanged` for any that is not there,
+  so an id tells nothing about a doc elsewhere. A move holds the locks of the place a doc leaves and
+  the one it enters: placing it may write keys to other docs there, and two opposite moves would
+  otherwise wait for each other.
+- A row with no key shows above those with one, newest first: a Worker or an app that knows nothing of
+  the order needs to write nothing. The wire leaves `position` out only on a server from before it, and
+  sends `null` to anyone who has a doc without seeing its place.
+- A client that arranges a doc names the place it has it in (`ArrangeRequest.place`, and `spaceId` when
+  taking one out of a Space's folder): `after: null` would otherwise put it on top of wherever someone
+  moved it to meanwhile, and answer that it worked.
+- Arranging is not an edit: it must leave `updated_at` and `edited_at` alone, which older apps sort by.
+  Drizzle's `$onUpdate` moves `updated_at` on any plain `update(docs)`.
 
 ### Scoped exceptions (background work and account-level state)
 

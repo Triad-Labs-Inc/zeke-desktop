@@ -5,6 +5,7 @@ import {
   type RunnerToMainMessage,
   studioMaxDocumentBytes,
   studioRunnerProtocolVersion,
+  zekeMaxToolArgumentsBytes,
 } from "@zeke/shared";
 
 /**
@@ -33,6 +34,19 @@ import {
 const minDefaultQueuedBytesPerRun = 4 * 1024 * 1024;
 const minDefaultQueuedBytesGlobal = 16 * 1024 * 1024;
 const maxDocumentOpControlFrameBytes = studioMaxDocumentBytes + 128 * 1024;
+const maxZekeToolControlFrameBytes = zekeMaxToolArgumentsBytes + 16 * 1024;
+
+/** The most bytes a tool call to Main may take, or `undefined` for any other frame. */
+const toolCallFrameLimit = (payload: RunnerToMainMessage): number | undefined => {
+  switch (payload["_tag"]) {
+    case "document_op_request":
+      return maxDocumentOpControlFrameBytes;
+    case "zeke_tool_request":
+      return maxZekeToolControlFrameBytes;
+    default:
+      return undefined;
+  }
+};
 
 export const isControlBypassPayload = (payload: RunnerToMainMessage): boolean => {
   switch (payload["_tag"]) {
@@ -43,9 +57,13 @@ export const isControlBypassPayload = (payload: RunnerToMainMessage): boolean =>
     case "LivenessReport":
     case "CapabilitiesReport":
     case "TitleGenerated":
+    case "ProviderSignInReady":
+    case "SignInCodeAnswered":
+    case "ProviderSetupFinished":
     case "ShutdownComplete":
     case "RunnerError":
     case "document_op_request":
+    case "zeke_tool_request":
       return true;
     case "RunStarted":
     case "TextDelta":
@@ -202,9 +220,9 @@ export const makeRunnerOutboundQueue = (
       seq: nextSeq,
       payload: frame.payload,
     };
-    // Document ops bypass streaming backpressure and are bounded independently so
+    // Tool calls bypass streaming backpressure and are bounded independently so
     // a large document payload never starves sibling runs' streaming headroom.
-    const accountedBytes = frame.payload["_tag"] === "document_op_request" ? 0 : frame.bytes;
+    const accountedBytes = toolCallFrameLimit(frame.payload) === undefined ? frame.bytes : 0;
     unackedFrames.set(nextSeq, {
       bytes: accountedBytes,
       runId: frame.runId,
@@ -338,7 +356,7 @@ export const makeRunnerOutboundQueue = (
       }
       const runId = runIdOfPayload(payload);
       const bytes = estimatePayloadBytes(payload);
-      if (payload["_tag"] === "document_op_request" && bytes > maxDocumentOpControlFrameBytes) {
+      if (bytes > (toolCallFrameLimit(payload) ?? Infinity)) {
         return false;
       }
       const frame: PendingOutbound = {

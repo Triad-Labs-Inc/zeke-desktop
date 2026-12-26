@@ -62,15 +62,16 @@ export function MessagePdf({
     <div
       data-pdf-tile=""
       style={{ width, height: pdfTileHeight }}
-      className="group/tile relative max-w-full overflow-hidden rounded-[10px] border border-border bg-card"
+      className="group/tile relative max-w-full overflow-hidden rounded-lg border border-border bg-card"
     >
       {/* A plain button: a channel of PDFs mounts one per tile. */}
       <PlainButton
         variant="ghost"
+        size="inline"
         aria-label={`Open ${file.name}`}
         aria-describedby={detailId}
         title={file.name}
-        className="group/open absolute inset-0 flex size-full flex-col items-stretch justify-start gap-0 rounded-[9px] p-0 text-left font-normal hover:bg-transparent focus-visible:-outline-offset-2"
+        className="group/open absolute inset-0 flex size-full flex-col items-stretch justify-start gap-0 rounded-[calc(var(--radius-lg)-1px)] text-left font-normal hover:bg-transparent focus-visible:-outline-offset-2"
         onClick={(event) =>
           actions.openPdf({
             place,
@@ -102,7 +103,7 @@ export function MessagePdf({
           )}
           <span
             data-pdf-badge=""
-            className="absolute top-2 left-2 rounded-[5px] border border-border bg-card px-1.5 py-px text-[10px]/4 font-semibold tracking-wide text-foreground"
+            className="absolute top-2 left-2 rounded-sm border border-border bg-card px-1.5 py-px text-xs font-semibold tracking-wide text-foreground"
           >
             PDF
           </span>
@@ -112,15 +113,15 @@ export function MessagePdf({
           className="flex w-full shrink-0 items-center gap-2 border-t border-border px-3"
         >
           <span className="flex min-w-0 flex-1 flex-col">
-            <span className="truncate text-[13px]/[18px] font-medium">{file.name}</span>
-            <span id={detailId} className="truncate text-xs/4 text-muted-foreground">
+            <span className="truncate text-detail font-medium">{file.name}</span>
+            <span id={detailId} className="truncate text-xs text-muted-foreground">
               {pdfDetail(file.media?.pages ?? null, file.size)}
             </span>
           </span>
           <span
             aria-hidden="true"
             data-pdf-open-cue=""
-            className="shrink-0 rounded-full border border-border px-2 py-0.5 text-[11px]/4 font-medium text-foreground group-hover/open:bg-secondary group-focus-visible/open:bg-secondary"
+            className="shrink-0 rounded-full border border-border px-2 py-0.5 text-xs font-medium text-foreground group-hover/open:bg-secondary group-focus-visible/open:bg-secondary"
           >
             Open reader
           </span>

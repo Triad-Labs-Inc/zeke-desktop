@@ -24,6 +24,26 @@
     "react/rules-of-hooks": "error",
     "react/exhaustive-deps": "error",
     "react/react-in-jsx-scope": "off",
+    "no-restricted-imports": [
+      "error",
+      {
+        "patterns": [
+          {
+            "group": ["@json-render/**", "zod", "zod/**"],
+            "message": "json-render and zod come in through lib/generatedUi/jsonRender.ts alone. Check a question with @zeke/shared/generatedUi, and use Effect Schema for any other data."
+          },
+          {
+            "group": [
+              "**/generatedUi/**",
+              "!**/generatedUi/generated-question.tsx",
+              "**/jsonRender*",
+              "**/zodWithoutEval*"
+            ],
+            "message": "That file belongs to lib/generatedUi. Draw a question with its generated-question.tsx, and check one with @zeke/shared/generatedUi."
+          }
+        ]
+      }
+    ],
     "import/no-unassigned-import": [
       "error",
       {
@@ -46,6 +66,19 @@
           "error",
           {
             "patterns": [
+              {
+                "group": ["@json-render/**", "zod", "zod/**"],
+                "message": "json-render and zod come in through lib/generatedUi/jsonRender.ts alone. Check a question with @zeke/shared/generatedUi, and use Effect Schema for any other data."
+              },
+              {
+                "group": [
+                  "**/generatedUi/**",
+                  "!**/generatedUi/generated-question.tsx",
+                  "**/jsonRender*",
+                  "**/zodWithoutEval*"
+                ],
+                "message": "That file belongs to lib/generatedUi. Draw a question with its generated-question.tsx, and check one with @zeke/shared/generatedUi."
+              },
               {
                 "group": ["@ui-sdk/**"],
                 "message": "Import our components from components/ui instead. Only apps/desktop/src/renderer/components/ui may import @ui-sdk."
@@ -73,6 +106,19 @@
           {
             "patterns": [
               {
+                "group": ["@json-render/**", "zod", "zod/**"],
+                "message": "json-render and zod come in through lib/generatedUi/jsonRender.ts alone. Check a question with @zeke/shared/generatedUi, and use Effect Schema for any other data."
+              },
+              {
+                "group": [
+                  "**/generatedUi/**",
+                  "!**/generatedUi/generated-question.tsx",
+                  "**/jsonRender*",
+                  "**/zodWithoutEval*"
+                ],
+                "message": "That file belongs to lib/generatedUi. Draw a question with its generated-question.tsx, and check one with @zeke/shared/generatedUi."
+              },
+              {
                 "group": ["pdfjs-dist", "pdfjs-dist/**"],
                 "message": "Use pdfWork in lib/pdf.ts. Only apps/desktop/src/renderer/lib/pdf.ts and its worker's entry, lib/pdfWorker.ts, may import pdfjs-dist."
               }
@@ -92,12 +138,140 @@
           {
             "patterns": [
               {
+                "group": ["@json-render/**", "zod", "zod/**"],
+                "message": "json-render and zod come in through lib/generatedUi/jsonRender.ts alone. Check a question with @zeke/shared/generatedUi, and use Effect Schema for any other data."
+              },
+              {
+                "group": [
+                  "**/generatedUi/**",
+                  "!**/generatedUi/generated-question.tsx",
+                  "**/jsonRender*",
+                  "**/zodWithoutEval*"
+                ],
+                "message": "That file belongs to lib/generatedUi. Draw a question with its generated-question.tsx, and check one with @zeke/shared/generatedUi."
+              },
+              {
                 "group": ["@ui-sdk/**"],
                 "message": "Import our components from components/ui instead. Only apps/desktop/src/renderer/components/ui may import @ui-sdk."
               },
               {
                 "group": ["frimousse", "frimousse/**"],
                 "message": "Use the emoji picker in components/ui/emoji-picker.tsx. Only apps/desktop/src/renderer/components/ui may import frimousse."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      // The two files of lib/generatedUi that use json-render, through its loader.
+      "files": [
+        "apps/desktop/src/renderer/lib/generatedUi/catalog.ts",
+        "apps/desktop/src/renderer/lib/generatedUi/question-form.tsx"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["@ui-sdk/**"],
+                "message": "Import our components from components/ui instead. Only apps/desktop/src/renderer/components/ui may import @ui-sdk."
+              },
+              {
+                "group": ["frimousse", "frimousse/**"],
+                "message": "Use the emoji picker in components/ui/emoji-picker.tsx. Only apps/desktop/src/renderer/components/ui may import frimousse."
+              },
+              {
+                "group": ["pdfjs-dist", "pdfjs-dist/**"],
+                "message": "Use pdfWork in lib/pdf.ts. Only apps/desktop/src/renderer/lib/pdf.ts and its worker's entry, lib/pdfWorker.ts, may import pdfjs-dist."
+              },
+              {
+                "group": ["@json-render/**", "zod", "zod/**"],
+                "message": "json-render and zod come in through lib/generatedUi/jsonRender.ts alone. Check a question with @zeke/shared/generatedUi, and use Effect Schema for any other data."
+              },
+              {
+                "group": ["**/zodWithoutEval*"],
+                "message": "zod must be told not to compile code before json-render loads, or the window's Content Security Policy reports it. Import both from ./jsonRender.ts."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      // The loader itself: zod from `zodWithoutEval.ts` first, then json-render.
+      "files": ["apps/desktop/src/renderer/lib/generatedUi/jsonRender.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["@ui-sdk/**"],
+                "message": "Import our components from components/ui instead. Only apps/desktop/src/renderer/components/ui may import @ui-sdk."
+              },
+              {
+                "group": ["frimousse", "frimousse/**"],
+                "message": "Use the emoji picker in components/ui/emoji-picker.tsx. Only apps/desktop/src/renderer/components/ui may import frimousse."
+              },
+              {
+                "group": ["pdfjs-dist", "pdfjs-dist/**"],
+                "message": "Use pdfWork in lib/pdf.ts. Only apps/desktop/src/renderer/lib/pdf.ts and its worker's entry, lib/pdfWorker.ts, may import pdfjs-dist."
+              },
+              {
+                "group": ["zod", "zod/**"],
+                "message": "zod must be told not to compile code before json-render loads, or the window's Content Security Policy reports it. Import it from ./zodWithoutEval.ts."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      // The one file that names zod.
+      "files": ["apps/desktop/src/renderer/lib/generatedUi/zodWithoutEval.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["@ui-sdk/**"],
+                "message": "Import our components from components/ui instead. Only apps/desktop/src/renderer/components/ui may import @ui-sdk."
+              },
+              {
+                "group": ["frimousse", "frimousse/**"],
+                "message": "Use the emoji picker in components/ui/emoji-picker.tsx. Only apps/desktop/src/renderer/components/ui may import frimousse."
+              },
+              {
+                "group": ["pdfjs-dist", "pdfjs-dist/**"],
+                "message": "Use pdfWork in lib/pdf.ts. Only apps/desktop/src/renderer/lib/pdf.ts and its worker's entry, lib/pdfWorker.ts, may import pdfjs-dist."
+              },
+              {
+                "group": ["@json-render/**", "**/jsonRender*"],
+                "message": "zod must be told not to compile code before json-render loads, or the window's Content Security Policy reports it. This file runs first and imports zod alone."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      // Their own tests may reach into the folder, but not past its loader.
+      "files": ["apps/desktop/test/generatedUi*"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["@json-render/**", "zod", "zod/**"],
+                "message": "json-render and zod come in through lib/generatedUi/jsonRender.ts alone. Check a question with @zeke/shared/generatedUi, and use Effect Schema for any other data."
+              },
+              {
+                "group": ["**/jsonRender*", "**/zodWithoutEval*"],
+                "message": "Test the folder through the files that use json-render."
               }
             ]
           }
@@ -118,6 +292,48 @@
               {
                 "name": "node:sqlite",
                 "message": "Only apps/desktop/src/main/cache (disposable server cache) and apps/desktop/src/main/studio/store (authoritative local Studio DB) may import node:sqlite. Use the Cache or StudioStore service."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["@json-render/**", "zod", "zod/**"],
+                "message": "json-render and zod come in through lib/generatedUi/jsonRender.ts alone. Check a question with @zeke/shared/generatedUi, and use Effect Schema for any other data."
+              },
+              {
+                "group": [
+                  "**/generatedUi/**",
+                  "!**/generatedUi/generated-question.tsx",
+                  "**/jsonRender*",
+                  "**/zodWithoutEval*"
+                ],
+                "message": "That file belongs to lib/generatedUi. Draw a question with its generated-question.tsx, and check one with @zeke/shared/generatedUi."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      // Reads one row of Antigravity's own session record, read-only: the only
+      // place that says a turn failed. It never opens a Studio database.
+      "files": ["apps/desktop/src/runner/adapters/antigravityTurnOutcome.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["@json-render/**", "zod", "zod/**"],
+                "message": "json-render and zod come in through lib/generatedUi/jsonRender.ts alone. Check a question with @zeke/shared/generatedUi, and use Effect Schema for any other data."
+              },
+              {
+                "group": [
+                  "**/generatedUi/**",
+                  "!**/generatedUi/generated-question.tsx",
+                  "**/jsonRender*",
+                  "**/zodWithoutEval*"
+                ],
+                "message": "That file belongs to lib/generatedUi. Draw a question with its generated-question.tsx, and check one with @zeke/shared/generatedUi."
               }
             ]
           }
@@ -152,6 +368,19 @@
             ],
             "patterns": [
               {
+                "group": ["@json-render/**", "zod", "zod/**"],
+                "message": "json-render and zod come in through lib/generatedUi/jsonRender.ts alone. Check a question with @zeke/shared/generatedUi, and use Effect Schema for any other data."
+              },
+              {
+                "group": [
+                  "**/generatedUi/**",
+                  "!**/generatedUi/generated-question.tsx",
+                  "**/jsonRender*",
+                  "**/zodWithoutEval*"
+                ],
+                "message": "That file belongs to lib/generatedUi. Draw a question with its generated-question.tsx, and check one with @zeke/shared/generatedUi."
+              },
+              {
                 "group": ["effect/*", "@effect/*"],
                 "message": "apps/desktop/src/studio stays plain Node without Effect."
               },
@@ -174,6 +403,19 @@
           {
             "patterns": [
               {
+                "group": ["@json-render/**", "zod", "zod/**"],
+                "message": "json-render and zod come in through lib/generatedUi/jsonRender.ts alone. Check a question with @zeke/shared/generatedUi, and use Effect Schema for any other data."
+              },
+              {
+                "group": [
+                  "**/generatedUi/**",
+                  "!**/generatedUi/generated-question.tsx",
+                  "**/jsonRender*",
+                  "**/zodWithoutEval*"
+                ],
+                "message": "That file belongs to lib/generatedUi. Draw a question with its generated-question.tsx, and check one with @zeke/shared/generatedUi."
+              },
+              {
                 "group": ["**/studio", "**/studio/**"],
                 "message": "Disposable server cache must stay completely separate from authoritative Studio storage."
               }
@@ -191,6 +433,19 @@
           "error",
           {
             "patterns": [
+              {
+                "group": ["@json-render/**", "zod", "zod/**"],
+                "message": "json-render and zod come in through lib/generatedUi/jsonRender.ts alone. Check a question with @zeke/shared/generatedUi, and use Effect Schema for any other data."
+              },
+              {
+                "group": [
+                  "**/generatedUi/**",
+                  "!**/generatedUi/generated-question.tsx",
+                  "**/jsonRender*",
+                  "**/zodWithoutEval*"
+                ],
+                "message": "That file belongs to lib/generatedUi. Draw a question with its generated-question.tsx, and check one with @zeke/shared/generatedUi."
+              },
               {
                 "group": ["**/cache", "**/cache/**"],
                 "message": "Authoritative Studio storage must stay completely separate from disposable server cache."
@@ -229,6 +484,19 @@
               }
             ],
             "patterns": [
+              {
+                "group": ["@json-render/**", "zod", "zod/**"],
+                "message": "json-render and zod come in through lib/generatedUi/jsonRender.ts alone. Check a question with @zeke/shared/generatedUi, and use Effect Schema for any other data."
+              },
+              {
+                "group": [
+                  "**/generatedUi/**",
+                  "!**/generatedUi/generated-question.tsx",
+                  "**/jsonRender*",
+                  "**/zodWithoutEval*"
+                ],
+                "message": "That file belongs to lib/generatedUi. Draw a question with its generated-question.tsx, and check one with @zeke/shared/generatedUi."
+              },
               {
                 "group": ["effect/*", "@effect/*"],
                 "message": "The mobile app's screens stay plain React Native, without Effect."
@@ -273,6 +541,19 @@
             ],
             "patterns": [
               {
+                "group": ["@json-render/**", "zod", "zod/**"],
+                "message": "json-render and zod come in through lib/generatedUi/jsonRender.ts alone. Check a question with @zeke/shared/generatedUi, and use Effect Schema for any other data."
+              },
+              {
+                "group": [
+                  "**/generatedUi/**",
+                  "!**/generatedUi/generated-question.tsx",
+                  "**/jsonRender*",
+                  "**/zodWithoutEval*"
+                ],
+                "message": "That file belongs to lib/generatedUi. Draw a question with its generated-question.tsx, and check one with @zeke/shared/generatedUi."
+              },
+              {
                 "group": ["effect/*", "@effect/*"],
                 "message": "@zeke/doc-format stays free of Effect so every app can bundle it."
               },
@@ -307,6 +588,19 @@
             ],
             "patterns": [
               {
+                "group": ["@json-render/**", "zod", "zod/**"],
+                "message": "json-render and zod come in through lib/generatedUi/jsonRender.ts alone. Check a question with @zeke/shared/generatedUi, and use Effect Schema for any other data."
+              },
+              {
+                "group": [
+                  "**/generatedUi/**",
+                  "!**/generatedUi/generated-question.tsx",
+                  "**/jsonRender*",
+                  "**/zodWithoutEval*"
+                ],
+                "message": "That file belongs to lib/generatedUi. Draw a question with its generated-question.tsx, and check one with @zeke/shared/generatedUi."
+              },
+              {
                 "group": ["effect/*", "@effect/*"],
                 "message": "@zeke/doc-sync stays free of Effect so the iPhone app can bundle it."
               },
@@ -340,6 +634,19 @@
             ],
             "patterns": [
               {
+                "group": ["@json-render/**", "zod", "zod/**"],
+                "message": "json-render and zod come in through lib/generatedUi/jsonRender.ts alone. Check a question with @zeke/shared/generatedUi, and use Effect Schema for any other data."
+              },
+              {
+                "group": [
+                  "**/generatedUi/**",
+                  "!**/generatedUi/generated-question.tsx",
+                  "**/jsonRender*",
+                  "**/zodWithoutEval*"
+                ],
+                "message": "That file belongs to lib/generatedUi. Draw a question with its generated-question.tsx, and check one with @zeke/shared/generatedUi."
+              },
+              {
                 "group": ["effect/*", "@effect/*"],
                 "message": "@zeke/doc-editor stays free of Effect so the iPhone WebView can bundle it."
               },
@@ -365,6 +672,68 @@
       }
     },
     {
+      // The whiteboard's canvas mounts in the desktop window and, later, on
+      // the phone: no Effect, no component library, and nothing of Electron
+      // or the server, which its host brings (`BoardEditorProps`).
+      "files": ["packages/board-editor/src/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "effect",
+                "message": "@zeke/board-editor stays free of Effect so every app can bundle it."
+              },
+              {
+                "name": "@zeke/shared",
+                "message": "@zeke/shared's entry brings Effect. Import the Effect-free module, such as @zeke/shared/whiteboard."
+              },
+              {
+                "name": "electron",
+                "message": "@zeke/board-editor knows nothing of Electron. Its host passes what it needs."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["@json-render/**", "zod", "zod/**"],
+                "message": "json-render and zod come in through lib/generatedUi/jsonRender.ts alone. Check a question with @zeke/shared/generatedUi, and use Effect Schema for any other data."
+              },
+              {
+                "group": [
+                  "**/generatedUi/**",
+                  "!**/generatedUi/generated-question.tsx",
+                  "**/jsonRender*",
+                  "**/zodWithoutEval*"
+                ],
+                "message": "That file belongs to lib/generatedUi. Draw a question with its generated-question.tsx, and check one with @zeke/shared/generatedUi."
+              },
+              {
+                "group": ["effect/*", "@effect/*"],
+                "message": "@zeke/board-editor stays free of Effect so every app can bundle it."
+              },
+              {
+                "regex": "^@zeke/shared/[A-Z]",
+                "message": "PascalCase @zeke/shared modules pull in Effect. Import only Effect-free lowercase modules."
+              },
+              {
+                "group": [
+                  "@ui-sdk/**",
+                  "@radix-ui/**",
+                  "@base-ui/**",
+                  "@base-ui-components/**",
+                  "react-aria",
+                  "react-aria/**",
+                  "react-aria-components"
+                ],
+                "message": "@zeke/board-editor draws its own tools with plain React. Add no component library."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "files": ["apps/server/src/**"],
       "rules": {
         "no-restricted-imports": [
@@ -374,6 +743,21 @@
               {
                 "name": "@zeke/db/testing",
                 "message": "@zeke/db/testing is for tests only. Shipped code uses the operations in @zeke/db."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["@json-render/**", "zod", "zod/**"],
+                "message": "json-render and zod come in through lib/generatedUi/jsonRender.ts alone. Check a question with @zeke/shared/generatedUi, and use Effect Schema for any other data."
+              },
+              {
+                "group": [
+                  "**/generatedUi/**",
+                  "!**/generatedUi/generated-question.tsx",
+                  "**/jsonRender*",
+                  "**/zodWithoutEval*"
+                ],
+                "message": "That file belongs to lib/generatedUi. Draw a question with its generated-question.tsx, and check one with @zeke/shared/generatedUi."
               }
             ]
           }

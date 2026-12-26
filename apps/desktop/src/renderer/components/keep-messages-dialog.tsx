@@ -147,15 +147,15 @@ export function KeepMessagesDialog({
             {body?.rest}
           </AlertDialogDescription>
           {shown?.note === null || shown === null ? null : (
-            <p className="text-[13px]/[18px] text-muted-foreground">{shown.note}</p>
+            <p className="text-detail text-muted-foreground">{shown.note}</p>
           )}
           {shown !== null && answer === undefined ? (
-            <p role="status" className="text-[13px]/[18px] text-muted-foreground">
+            <p role="status" className="text-detail text-muted-foreground">
               Counting…
             </p>
           ) : null}
           {failed === null ? null : (
-            <p role="alert" className="text-[13px]/[18px] text-destructive">
+            <p role="alert" className="text-detail text-destructive">
               {failed}
             </p>
           )}

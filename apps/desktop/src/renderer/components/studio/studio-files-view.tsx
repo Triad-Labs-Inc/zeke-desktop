@@ -1,12 +1,14 @@
 import type { StudioLibraryFile, StudioProject } from "@zeke/shared";
 import type { StudioDocumentKind } from "@zeke/shared/studioDocumentContracts";
 import {
+  CheckSquareIcon,
   ChevronDownIcon,
   FileIcon,
   FolderIcon,
   LoaderCircleIcon,
   PlusIcon,
   SearchIcon,
+  Trash2Icon,
   UploadIcon,
   XIcon,
 } from "lucide-react";
@@ -53,6 +55,7 @@ const filterChips: ReadonlyArray<{
   { value: "docs", label: "Docs" },
   { value: "slides", label: "Slides" },
   { value: "sheets", label: "Sheets" },
+  { value: "whiteboards", label: "Whiteboards" },
   { value: "images", label: "Images" },
   { value: "code", label: "Code" },
   { value: "pdf", label: "PDFs" },
@@ -81,6 +84,7 @@ const newFileKinds: ReadonlyArray<{ readonly kind: StudioDocumentKind; readonly 
   { kind: "doc", label: "New doc" },
   { kind: "slides", label: "New slides deck" },
   { kind: "sheets", label: "New sheet" },
+  { kind: "whiteboard", label: "New whiteboard" },
 ];
 
 /** The project filter's menu: All projects, No project, then each active project. */
@@ -110,9 +114,9 @@ function StudioProjectFilterMenu({
           <Button
             type="button"
             variant="outline"
-            size="md"
+            size="sm"
             aria-label={`Show files from: ${label}`}
-            className="h-7 max-w-48 gap-1.5 rounded-md px-2.5 text-[12px]/4 font-medium [&_svg]:size-3.5"
+            className="max-w-48"
           />
         }
       >
@@ -240,6 +244,12 @@ export function StudioFilesView({
     readonly title: string;
   } | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+  const [confirmBulkDeleteIds, setConfirmBulkDeleteIds] = useState<ReadonlyArray<string> | null>(
+    null,
+  );
   const fileVersionsById = useStudioStore((s) => s.fileVersionsById);
   const renameAmbiguitiesByFileId = useStudioStore((s) => s.renameAmbiguitiesByFileId);
   const previewFileId = useStudioStore((s) => s.previewTarget?.fileId ?? null);
@@ -342,6 +352,64 @@ export function StudioFilesView({
   const hasFiltersActive =
     trimmedQuery.length > 0 || fileSearchFilter !== "all" || projectFilter !== "all";
   const importInto = typeof projectFilter === "string" ? null : projectFilter.projectId;
+  const visibleSelectedIds = useMemo(() => {
+    if (!selectMode || selectedIds.size === 0) {
+      return [];
+    }
+    return rows.filter(({ file }) => selectedIds.has(file.fileId)).map(({ file }) => file.fileId);
+  }, [selectMode, selectedIds, rows]);
+  const allVisibleSelected = rows.length > 0 && visibleSelectedIds.length === rows.length;
+
+  const toggleSelectMode = () => {
+    setSelectMode((prev) => {
+      if (prev) {
+        setSelectedIds(new Set());
+      }
+      return !prev;
+    });
+  };
+
+  const toggleFileSelected = (fileId: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(fileId)) {
+        next.delete(fileId);
+      } else {
+        next.add(fileId);
+      }
+      return next;
+    });
+  };
+
+  const toggleSelectAll = () => {
+    if (allVisibleSelected) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(rows.map(({ file }) => file.fileId)));
+    }
+  };
+
+  const handleBulkMove = async (targetProjectId: string | null) => {
+    if (visibleSelectedIds.length === 0) {
+      return;
+    }
+    const movedIds = await actions.moveFilesToProject(visibleSelectedIds, targetProjectId);
+    if (movedIds.length > 0) {
+      const movedSet = new Set(movedIds);
+      setSelectedIds((prev) => new Set([...prev].filter((id) => !movedSet.has(id))));
+    }
+  };
+
+  const handleBulkDelete = async (targetIds: ReadonlyArray<string>) => {
+    if (targetIds.length === 0) {
+      return;
+    }
+    const deletedIds = await actions.deleteLibraryFiles(targetIds);
+    if (deletedIds.length > 0) {
+      const deletedSet = new Set(deletedIds);
+      setSelectedIds((prev) => new Set([...prev].filter((id) => !deletedSet.has(id))));
+    }
+  };
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
@@ -358,7 +426,7 @@ export function StudioFilesView({
               placeholder="Search files by name or content…"
               value={fileSearchQuery}
               onChange={(event) => actions.setFileSearchQuery(event.target.value)}
-              className="h-9 w-full rounded-lg border border-border bg-background pr-8 pl-9 text-[13px]/5 text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus-visible:outline-none"
+              className="h-8 w-full rounded-md border border-border bg-background pr-8 pl-9 text-detail text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus-visible:outline-none"
             />
             {fileSearchLoading ? (
               <LoaderCircleIcon
@@ -370,7 +438,7 @@ export function StudioFilesView({
                 type="button"
                 aria-label="Clear search"
                 onClick={() => actions.setFileSearchQuery("")}
-                className="absolute right-2 flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+                className="absolute right-1.5 flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
               >
                 <XIcon aria-hidden="true" className="size-3.5" />
               </button>
@@ -379,27 +447,25 @@ export function StudioFilesView({
           <Button
             type="button"
             variant="ghost"
-            size="md"
             disabled={busyAction}
             onClick={() => {
               void actions.importLibraryFiles(importInto);
             }}
-            className="h-9 shrink-0 gap-1.5 rounded-lg px-3 text-[13px]/5 font-medium [&_svg]:size-4"
+            className="shrink-0"
           >
             <UploadIcon aria-hidden="true" />
             Import
           </Button>
-          {/* A private doc, deck or sheet starts here, on this computer alone: no network. */}
+          {/* A private doc, deck, sheet or whiteboard starts here, on this computer alone: no network. */}
           <div className="flex shrink-0 items-center">
             <Button
               type="button"
               variant="outline"
-              size="md"
               disabled={busyAction}
               onClick={() => {
                 void actions.createPrivateDoc("doc");
               }}
-              className="h-9 gap-1.5 rounded-l-lg rounded-r-none border-r-0 px-3 text-[13px]/5 font-medium [&_svg]:size-4"
+              className="rounded-r-none border-r-0"
             >
               <PlusIcon aria-hidden="true" />
               New doc
@@ -410,10 +476,10 @@ export function StudioFilesView({
                   <Button
                     type="button"
                     variant="outline"
-                    size="md"
+                    size="icon"
                     disabled={busyAction}
                     aria-label="More new files"
-                    className="h-9 w-8 rounded-l-none rounded-r-lg p-0 [&_svg]:size-3.5"
+                    className="rounded-l-none [&_svg]:size-3.5"
                   />
                 }
               >
@@ -454,10 +520,10 @@ export function StudioFilesView({
                   onClick={() => actions.setFileSearchFilter(chip.value)}
                   onKeyDown={(event) => handleChipKeyDown(index, event)}
                   className={cn(
-                    "h-7 rounded-md border px-2.5 text-[12px]/4 font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
+                    "h-7 rounded-md border px-2.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
                     active
                       ? "border-foreground/20 bg-accent text-foreground"
-                      : "border-border bg-background text-muted-foreground hover:bg-muted/40 hover:text-foreground",
+                      : "border-input bg-quiet-button text-muted-foreground hover:bg-muted/40 dark:hover:bg-quiet-button-hover hover:text-foreground",
                   )}
                 >
                   {chip.label}
@@ -470,7 +536,96 @@ export function StudioFilesView({
             projects={projects}
             onChange={setProjectFilter}
           />
+          {rows.length > 0 || selectMode ? (
+            <Button
+              type="button"
+              variant={selectMode ? "secondary" : "outline"}
+              size="sm"
+              disabled={busyAction}
+              onClick={toggleSelectMode}
+              className="shrink-0"
+            >
+              <CheckSquareIcon aria-hidden="true" />
+              {selectMode ? "Done" : "Select"}
+            </Button>
+          ) : null}
         </div>
+
+        {selectMode ? (
+          <div
+            role="toolbar"
+            aria-label="Bulk file actions"
+            className="mx-auto flex w-full max-w-3xl flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-1.5"
+          >
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={busyAction || rows.length === 0}
+                onClick={toggleSelectAll}
+              >
+                {allVisibleSelected ? "Deselect all" : "Select all"}
+              </Button>
+              <span className="text-xs text-muted-foreground">
+                {visibleSelectedIds.length} selected
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={busyAction || visibleSelectedIds.length === 0}
+                    />
+                  }
+                >
+                  <span>Move to project</span>
+                  <ChevronDownIcon aria-hidden="true" className="text-muted-foreground" />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-56">
+                  {projects.map((project) => (
+                    <DropdownMenuItem
+                      key={project.projectId}
+                      label={project.name}
+                      onSelect={() => {
+                        void handleBulkMove(project.projectId);
+                      }}
+                    >
+                      <StudioProjectBadge name={project.name} tintIndex={project.tintIndex} />
+                      <span className="min-w-0 flex-1 truncate">{project.name}</span>
+                    </DropdownMenuItem>
+                  ))}
+                  {projects.length > 0 ? <DropdownMenuSeparator /> : null}
+                  <DropdownMenuItem
+                    label="No project"
+                    onSelect={() => {
+                      void handleBulkMove(null);
+                    }}
+                  >
+                    No project
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+              <Button
+                type="button"
+                variant="destructive"
+                size="sm"
+                disabled={busyAction || visibleSelectedIds.length === 0}
+                onClick={() => {
+                  setConfirmBulkDeleteIds(visibleSelectedIds);
+                  setBulkDeleteOpen(true);
+                }}
+              >
+                <Trash2Icon aria-hidden="true" />
+                Delete selected
+              </Button>
+            </div>
+          </div>
+        ) : null}
       </div>
 
       {fileSearchError !== null ? (
@@ -483,23 +638,23 @@ export function StudioFilesView({
         {rows.length === 0 ? (
           <div className="mx-auto flex max-w-sm flex-1 flex-col items-center justify-center gap-2 text-center">
             <FileIcon aria-hidden="true" className="size-6 text-muted-foreground" />
-            <p className="text-[14px]/5 font-medium text-foreground">
+            <p className="text-sm font-medium text-foreground">
               {fileSearchLoading
                 ? "Searching private files…"
                 : hasFiltersActive
                   ? "No matching files"
                   : "No private files yet"}
             </p>
-            <p className="text-[12.5px]/5 text-muted-foreground">
+            <p className="text-detail text-muted-foreground">
               {hasFiltersActive
                 ? "Try a different search term or clear your active filter."
-                : "Files you attach or create in Studio conversations stay private to this workspace."}
+                : "Files you attach or create in Studio threads stay private to this workspace."}
             </p>
             {hasFiltersActive ? (
               <Button
                 type="button"
                 variant="outline"
-                size="md"
+                size="sm"
                 onClick={() => {
                   actions.setFileSearchQuery("");
                   actions.setFileSearchFilter("all");
@@ -526,6 +681,9 @@ export function StudioFilesView({
                   copiedFrom={copiedFromByFile.get(file.fileId)}
                   projects={projects}
                   selected={previewFileId === file.fileId}
+                  selectable={selectMode}
+                  checked={selectedIds.has(file.fileId)}
+                  onToggleSelect={toggleFileSelected}
                   busy={busyAction}
                   onPreview={(fileId, versionNumber) => {
                     void actions.openFilePreview(fileId, versionNumber ?? null);
@@ -539,6 +697,7 @@ export function StudioFilesView({
                   onSaveCopy={(fileId, versionNumber) =>
                     actions.saveLibraryFileCopy(fileId, versionNumber)
                   }
+                  onDownload={(fileId, format) => actions.saveDocumentExport(fileId, format)}
                   onStartNewChatWithFile={(fileId) => actions.startNewChatWithFile(fileId)}
                   onOpenSourceChat={(chatId, fileId) => {
                     void actions.openSourceChat(chatId, { previewFileId: fileId });
@@ -567,7 +726,7 @@ export function StudioFilesView({
             <AlertDialogHeader>
               <AlertDialogTitle>Delete &ldquo;{confirmDelete.title}&rdquo;?</AlertDialogTitle>
               <AlertDialogDescription>
-                It leaves your private files and search. Chats that used it keep their messages.
+                It leaves your private files and search. Threads that used it keep their messages.
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
@@ -577,6 +736,46 @@ export function StudioFilesView({
                 action={() => actions.deleteLibraryFile(confirmDelete.fileId)}
               >
                 Delete
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        ) : null}
+      </AlertDialog>
+      <AlertDialog
+        open={bulkDeleteOpen && confirmBulkDeleteIds !== null}
+        onOpenChange={(open) => {
+          setBulkDeleteOpen(open);
+          if (!open) {
+            setConfirmBulkDeleteIds(null);
+          }
+        }}
+      >
+        {confirmBulkDeleteIds !== null ? (
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                Delete{" "}
+                {confirmBulkDeleteIds.length === 1
+                  ? "1 file"
+                  : `${confirmBulkDeleteIds.length} files`}
+                ?
+              </AlertDialogTitle>
+              <AlertDialogDescription>
+                {confirmBulkDeleteIds.length === 1
+                  ? "It leaves your private files and search. Threads that used it keep their messages."
+                  : "They leave your private files and search. Threads that used them keep their messages."}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <AlertDialogAction
+                variant="destructive"
+                action={() => handleBulkDelete(confirmBulkDeleteIds)}
+              >
+                Delete{" "}
+                {confirmBulkDeleteIds.length === 1
+                  ? "file"
+                  : `${confirmBulkDeleteIds.length} files`}
               </AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>

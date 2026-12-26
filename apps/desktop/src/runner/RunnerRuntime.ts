@@ -1,9 +1,15 @@
 import {
   ApprovalRequestedEvent,
   MainToRunnerEnvelope,
+  type RunnerToMainMessage,
   type StudioDocumentOpResponse,
+  type StudioProvider,
   studioDocumentToolSchemas,
   studioMaxDocumentBytes,
+  type ZekeToolResponse,
+  zekeMaxToolArgumentsBytes,
+  zekeToolDefinitions,
+  zekeToolTimeoutMillis,
 } from "@zeke/shared";
 import { sanitizeGeneratedTitle } from "@zeke/shared/studioTitles";
 import { Effect, Option, Schema } from "effect";
@@ -12,13 +18,17 @@ import {
   type AdapterApprovalOutcome,
   type AdapterDocumentOpsBridge,
   type AdapterRunEmitter,
+  type AdapterZekeToolsBridge,
   clampRunTargetToDescriptor,
   type HarnessAdapter,
   type HarnessRegistryService,
   type ProviderSessionsService,
+  type SignInBrowser,
 } from "./HarnessAdapter.ts";
 import { makeProcessHost, type ProcessHostService } from "./ProcessHost.ts";
+import { readOnlyDenial, readOnlyDocumentTools, readOnlyTarget } from "./readOnlyRun.ts";
 import { makeRunnerOutboundQueue, type RunnerOutboundQueue } from "./runnerQueue.ts";
+import { makeZekeToolActivities } from "./zekeToolActivity.ts";
 import { createTextCoalescer, type TextCoalescer } from "./textCoalescer.ts";
 
 /** A title turn the harness has not finished by now is abandoned; Main keeps Phase 1's title. */
@@ -52,6 +62,8 @@ export interface RunnerRuntimeOptions {
   readonly childAckTimeoutMillis?: number;
   readonly cancelTerminateGraceMillis?: number;
   readonly cancelSettleTimeoutMillis?: number;
+  /** How long a run waits for Main to answer a document operation or tool call. */
+  readonly mainCallTimeoutMillis?: number;
   readonly maxQueuedBytesPerRun?: number;
   readonly maxQueuedBytesGlobal?: number;
   readonly onPortClosed?: () => void;
@@ -90,6 +102,16 @@ const waitForPromiseOrTimeout = (promise: Promise<void>, timeoutMillis: number):
     void promise.then(done, done);
   });
 
+/** Calls to Main a run still waits on, by request ID. */
+type PendingMainCalls<Response> = Map<
+  string,
+  {
+    readonly resolve: (response: Response) => void;
+    readonly reject: (reason: Error) => void;
+    readonly timer: ReturnType<typeof setTimeout>;
+  }
+>;
+
 interface ActiveRunEntry {
   readonly runId: string;
   readonly abortController: AbortController;
@@ -100,38 +122,50 @@ interface ActiveRunEntry {
       readonly reject: (reason: Error) => void;
     }
   >;
-  readonly pendingDocumentOps: Map<
-    string,
-    {
-      readonly resolve: (response: StudioDocumentOpResponse) => void;
-      readonly reject: (reason: Error) => void;
-      readonly timer: ReturnType<typeof setTimeout>;
-    }
-  >;
+  readonly pendingDocumentOps: PendingMainCalls<StudioDocumentOpResponse>;
+  readonly pendingZekeTools: PendingMainCalls<ZekeToolResponse>;
   readonly emittedApprovalIds: Set<string>;
   readonly emitTerminalOnce: AdapterRunEmitter["emitTerminal"];
   readonly settledPromise: Promise<void>;
   boundSessionId: string | undefined;
   abortedByShutdown: boolean;
+  promptHandedOver: boolean;
   terminalReserved: boolean;
   terminalEmitted: boolean;
 }
 
-const rejectPendingApprovals = (entry: ActiveRunEntry, reason: string) => {
+const rejectPendingMainCalls = <Response>(pending: PendingMainCalls<Response>, reason: string) => {
+  for (const call of pending.values()) {
+    clearTimeout(call.timer);
+    call.reject(new Error(reason));
+  }
+  pending.clear();
+};
+
+const settlePendingMainCall = <Response>(
+  pending: PendingMainCalls<Response> | undefined,
+  requestId: string,
+  response: Response,
+) => {
+  const call = pending?.get(requestId);
+  if (call !== undefined) {
+    clearTimeout(call.timer);
+    pending?.delete(requestId);
+    call.resolve(response);
+  }
+};
+
+const rejectPendingWork = (entry: ActiveRunEntry, reason: string) => {
   for (const pending of entry.pendingApprovals.values()) {
     pending.reject(new Error(reason));
   }
   entry.pendingApprovals.clear();
-  for (const pending of entry.pendingDocumentOps.values()) {
-    clearTimeout(pending.timer);
-    pending.reject(new Error(reason));
-  }
-  entry.pendingDocumentOps.clear();
+  rejectPendingMainCalls(entry.pendingDocumentOps, reason);
+  rejectPendingMainCalls(entry.pendingZekeTools, reason);
 };
 
-const documentOpTimeoutMillis = 30_000;
-const studioMaxPendingDocumentOpsPerRun = 8;
-const studioMaxPendingDocumentOpsGlobal = 16;
+const maxPendingMainCallsPerRun = 8;
+const maxPendingMainCallsGlobal = 16;
 const studioMaxDocumentOpWireBytes = studioMaxDocumentBytes + 64 * 1024;
 
 const unexpectedDocOpResponse = (operation: string) => ({
@@ -149,6 +183,7 @@ const startAdapterRun = (args: {
   readonly sessions: ProviderSessionsService;
   readonly processHost: ProcessHostService;
   readonly cancelTerminateGraceMillis: number | undefined;
+  readonly mainCallTimeoutMillis: number;
   readonly isClosed: () => boolean;
 }) => {
   const {
@@ -160,6 +195,7 @@ const startAdapterRun = (args: {
     sessions,
     processHost,
     cancelTerminateGraceMillis,
+    mainCallTimeoutMillis,
     isClosed,
   } = args;
   const abortController = new AbortController();
@@ -167,6 +203,10 @@ const startAdapterRun = (args: {
   const settledPromise = new Promise<void>((resolve) => {
     resolveSettled = resolve;
   });
+
+  const zekeToolActivities = makeZekeToolActivities(command.chatId);
+  /** Of the text so far, as Main counts it (`contentOffset`). */
+  let textLength = 0;
 
   const emitTerminalInternal = (
     info: Parameters<AdapterRunEmitter["emitTerminal"]>[0],
@@ -178,7 +218,7 @@ const startAdapterRun = (args: {
     runEntry.terminalReserved = false;
     runEntry.terminalEmitted = true;
     coalescer.flush(command.runId);
-    rejectPendingApprovals(runEntry, `run_${info.status}`);
+    rejectPendingWork(runEntry, `run_${info.status}`);
     if (runEntry.boundSessionId !== undefined) {
       sessions.setState(runEntry.boundSessionId, "idle");
     }
@@ -191,6 +231,9 @@ const startAdapterRun = (args: {
     if (runEntry.abortedByShutdown && info.status !== "completed") {
       return;
     }
+    for (const item of zekeToolActivities.unreported()) {
+      queue.emit({ _tag: "ActivityEvent", runId: command.runId, item });
+    }
     queue.emit({
       _tag: "RunTerminal",
       runId: command.runId,
@@ -198,6 +241,10 @@ const startAdapterRun = (args: {
       errorCode: info.errorCode ?? null,
       errorMessage: info.errorMessage ?? null,
       finishedAt: nowIso(),
+      ...(runEntry.promptHandedOver || info.status === "completed"
+        ? {}
+        : { neverReachedAgent: true }),
+      ...(info.status === "failed" && info.limit ? { limit: info.limit } : {}),
     });
   };
 
@@ -210,88 +257,134 @@ const startAdapterRun = (args: {
     abortController,
     pendingApprovals: new Map(),
     pendingDocumentOps: new Map(),
+    pendingZekeTools: new Map(),
     emittedApprovalIds: new Set(),
     emitTerminalOnce,
     settledPromise,
     boundSessionId: command.providerSessionId ?? undefined,
     abortedByShutdown: false,
+    promptHandedOver: false,
     terminalReserved: false,
     terminalEmitted: false,
   };
   activeRuns.set(command.runId, runEntry);
 
-  const executeDocumentOp = (request: Record<string, unknown>): Promise<StudioDocumentOpResponse> =>
-    new Promise<StudioDocumentOpResponse>((resolve, reject) => {
+  /** Asks Main one thing for this run, within the limits, and waits for its answer. */
+  const callMain = <Response>(call: {
+    /** What this is, for the messages an agent reads. */
+    readonly noun: string;
+    readonly pendingOf: (entry: ActiveRunEntry) => PendingMainCalls<Response>;
+    readonly body: Record<string, unknown>;
+    readonly maxBytes: number;
+    readonly frame: (requestId: string, deadlineAt: number) => RunnerToMainMessage;
+    /** The answer when Main has not replied in time, and may still be at work. */
+    readonly timedOut: Response;
+    readonly refusal: (
+      error: "invalid_payload" | "limit_exceeded" | "storage_error",
+      message: string,
+    ) => Response;
+  }): Promise<Response> =>
+    new Promise<Response>((resolve, reject) => {
+      const { noun, pendingOf, refusal } = call;
+      const pending = pendingOf(runEntry);
+      const sentenceNoun = `${noun.charAt(0).toUpperCase()}${noun.slice(1)}`;
       if (runEntry.terminalEmitted || abortController.signal.aborted || isClosed()) {
         reject(new Error("run_already_ended"));
         return;
       }
       let totalPendingGlobal = 0;
       for (const entry of activeRuns.values()) {
-        totalPendingGlobal += entry.pendingDocumentOps.size;
+        totalPendingGlobal += pendingOf(entry).size;
       }
       if (
-        runEntry.pendingDocumentOps.size >= studioMaxPendingDocumentOpsPerRun ||
-        totalPendingGlobal >= studioMaxPendingDocumentOpsGlobal
+        pending.size >= maxPendingMainCallsPerRun ||
+        totalPendingGlobal >= maxPendingMainCallsGlobal
       ) {
-        resolve({
-          ok: false,
-          error: "limit_exceeded",
-          message: "Too many concurrent document operations are already in flight.",
-        });
+        resolve(refusal("limit_exceeded", `Too many concurrent ${noun}s are already in flight.`));
         return;
       }
       let serializedBytes: number;
       try {
-        serializedBytes = Buffer.byteLength(JSON.stringify(request), "utf8");
+        serializedBytes = Buffer.byteLength(JSON.stringify(call.body), "utf8");
       } catch {
-        resolve({
-          ok: false,
-          error: "invalid_payload",
-          message: "Document operation request could not be serialized as JSON.",
-        });
+        resolve(
+          refusal("invalid_payload", `${sentenceNoun} request could not be serialized as JSON.`),
+        );
         return;
       }
-      if (serializedBytes > studioMaxDocumentOpWireBytes) {
-        resolve({
-          ok: false,
-          error: "limit_exceeded",
-          message: "Document operation request exceeds maximum wire size.",
-        });
+      if (serializedBytes > call.maxBytes) {
+        resolve(refusal("limit_exceeded", `${sentenceNoun} request exceeds maximum wire size.`));
         return;
       }
+      runEntry.promptHandedOver = true;
       const requestId = randomUUID();
+      const deadlineAt = Date.now() + mainCallTimeoutMillis;
       const timer = setTimeout(() => {
-        runEntry.pendingDocumentOps.delete(requestId);
-        resolve({
-          ok: false,
-          error: "storage_error",
-          message: "Timed out waiting for Main document operation response.",
-        });
-      }, documentOpTimeoutMillis);
+        pending.delete(requestId);
+        resolve(call.timedOut);
+      }, mainCallTimeoutMillis);
       coalescer.flush(command.runId);
-      runEntry.pendingDocumentOps.set(requestId, { resolve, reject, timer });
+      pending.set(requestId, { resolve, reject, timer });
       let accepted = false;
       try {
-        accepted = queue.emit({
-          _tag: "document_op_request",
-          requestId,
-          runId: command.runId,
-          request,
-        });
+        accepted = queue.emit(call.frame(requestId, deadlineAt));
       } catch {
         accepted = false;
       }
       if (!accepted) {
         clearTimeout(timer);
-        runEntry.pendingDocumentOps.delete(requestId);
-        resolve({
-          ok: false,
-          error: "storage_error",
-          message: "Could not deliver document operation request to Main.",
-        });
+        pending.delete(requestId);
+        resolve(refusal("storage_error", `Could not deliver ${noun} request to Main.`));
       }
     });
+
+  const executeDocumentOp = (request: Record<string, unknown>) =>
+    callMain<StudioDocumentOpResponse>({
+      noun: "document operation",
+      pendingOf: (entry) => entry.pendingDocumentOps,
+      body: request,
+      maxBytes: studioMaxDocumentOpWireBytes,
+      frame: (requestId) => ({
+        _tag: "document_op_request",
+        requestId,
+        runId: command.runId,
+        request,
+      }),
+      timedOut: {
+        ok: false,
+        error: "storage_error",
+        message: "Timed out waiting for Main document operation response.",
+      },
+      refusal: (error, message) => ({ ok: false, error, message }),
+    });
+
+  const zekeTools: AdapterZekeToolsBridge = {
+    definitions: zekeToolDefinitions,
+    execute: (tool, toolArgs) =>
+      callMain<ZekeToolResponse>({
+        noun: "tool call",
+        pendingOf: (entry) => entry.pendingZekeTools,
+        body: toolArgs,
+        maxBytes: zekeMaxToolArgumentsBytes,
+        frame: (requestId, deadlineAt) => ({
+          _tag: "zeke_tool_request",
+          requestId,
+          runId: command.runId,
+          tool,
+          arguments: toolArgs,
+          deadlineAt,
+        }),
+        timedOut: {
+          ok: false,
+          error: "outcome_unknown",
+          message: `Zeke did not answer "${tool}" in time, and it may still have gone through. Check whether it did before you call it again.`,
+        },
+        refusal: (error, message) => ({ ok: false, error, message }),
+      }).then((response) => {
+        zekeToolActivities.answered(tool, toolArgs, response, textLength);
+        return response;
+      }),
+  };
 
   const documentOps: AdapterDocumentOpsBridge = {
     create: async (req) => {
@@ -339,7 +432,13 @@ const startAdapterRun = (args: {
     execute: executeDocumentOp,
   };
 
+  /** Also said by anything only a working agent does, should an adapter miss its moment. */
+  const markPromptHandedOver = () => {
+    runEntry.promptHandedOver = true;
+  };
+
   const emitter: AdapterRunEmitter = {
+    emitPromptHandedOver: markPromptHandedOver,
     emitStarted: () => {
       if (runEntry.terminalEmitted) {
         return;
@@ -354,24 +453,37 @@ const startAdapterRun = (args: {
       if (runEntry.terminalEmitted) {
         return;
       }
+      markPromptHandedOver();
+      textLength += delta.length;
       coalescer.push(command.runId, delta);
     },
-    emitActivity: (item) => {
+    emitActivity: (item, call) => {
       if (runEntry.terminalEmitted) {
         return;
       }
       coalescer.flush(command.runId);
-      queue.emit({ _tag: "ActivityEvent", runId: command.runId, item });
+      // Notes are the adapter's own, about options it changed before the prompt.
+      if (item.kind !== "note") markPromptHandedOver();
+      queue.emit({
+        _tag: "ActivityEvent",
+        runId: command.runId,
+        item: zekeToolActivities.describe(item, call),
+      });
     },
     emitPlan: (plan) => {
       if (runEntry.terminalEmitted) {
         return;
       }
+      markPromptHandedOver();
       coalescer.flush(command.runId);
       queue.emit({ _tag: "PlanUpdated", runId: command.runId, plan });
     },
-    requestApproval: (request) =>
-      new Promise<AdapterApprovalOutcome>((resolve, reject) => {
+    requestApproval: (request) => {
+      if (command.readOnly === true) {
+        markPromptHandedOver();
+        return Promise.resolve(readOnlyDenial);
+      }
+      return new Promise<AdapterApprovalOutcome>((resolve, reject) => {
         if (runEntry.terminalEmitted || abortController.signal.aborted) {
           reject(new Error("run_already_ended"));
           return;
@@ -380,6 +492,7 @@ const startAdapterRun = (args: {
           reject(new Error("duplicate_approval_id"));
           return;
         }
+        markPromptHandedOver();
         const failApprovalDelivery = (errorCode: string, errorMessage: string) => {
           // Reserve terminal ownership BEFORE invoking abort listeners or native interrupts
           // so synchronous callbacks cannot race ahead and emit `cancelled`.
@@ -433,9 +546,11 @@ const startAdapterRun = (args: {
             "Task output exceeded limits; approval request could not be delivered.",
           );
         }
-      }),
+      });
+    },
     emitApprovalSettled: (approvalId) => {
-      if (runEntry.terminalEmitted) {
+      // Main was never told of an approval that was denied here.
+      if (runEntry.terminalEmitted || command.readOnly === true) {
         return;
       }
       queue.emit({
@@ -477,8 +592,10 @@ const startAdapterRun = (args: {
   };
 
   void Promise.resolve()
-    .then(() =>
-      adapter.startRun({
+    .then(() => {
+      const isReadOnly = command.readOnly === true;
+      const target = isReadOnly ? readOnlyTarget(command.target) : command.target;
+      return adapter.startRun({
         runId: command.runId,
         chatId: command.chatId,
         prompt: command.prompt,
@@ -487,9 +604,11 @@ const startAdapterRun = (args: {
         protectedRoots: command.protectedRoots,
         extraWritableRoots: command.extraWritableRoots ?? [],
         readOnlyRoots: command.readOnlyRoots ?? [],
+        readOnly: isReadOnly,
+        withoutOwnSetup: command.withoutOwnSetup === true,
         inputsDir: command.inputsDir ?? null,
         attachments: command.attachments,
-        target: clampRunTargetToDescriptor(command.target, adapter.descriptor),
+        target: clampRunTargetToDescriptor(target, adapter.descriptor),
         providerSessionId: command.providerSessionId,
         nativeSessionRef: command.nativeSessionRef,
         sessionCredentialGeneration: command.sessionCredentialGeneration ?? null,
@@ -498,10 +617,13 @@ const startAdapterRun = (args: {
         processHost,
         emitter,
         documentOps,
-        documentToolSchemas: studioDocumentToolSchemas,
+        documentToolSchemas: isReadOnly
+          ? readOnlyDocumentTools(studioDocumentToolSchemas)
+          : studioDocumentToolSchemas,
+        zekeTools,
         abortSignal: abortController.signal,
-      }),
-    )
+      });
+    })
     .then((handle) => {
       if (abortController.signal.aborted) {
         void handle.cancel("cancelled").catch(() => undefined);
@@ -546,6 +668,10 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
   let closed = false;
 
   const activeRuns = new Map<string, ActiveRunEntry>();
+  const activeSetups = new Map<
+    StudioProvider,
+    { readonly abort: AbortController; submitCode?: (code: string) => Promise<string | null> }
+  >();
   const activeTitleGenerations = new Set<{
     readonly abort: AbortController;
     readonly timer: ReturnType<typeof setTimeout>;
@@ -640,7 +766,7 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
   const abortAllActiveRuns = (reason: string) => {
     for (const entry of activeRuns.values()) {
       entry.abortController.abort(reason);
-      rejectPendingApprovals(entry, reason);
+      rejectPendingWork(entry, reason);
     }
   };
 
@@ -653,6 +779,7 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
         errorCode: "runner_shutting_down",
         errorMessage: "Runner is shutting down.",
         finishedAt: nowIso(),
+        neverReachedAgent: true,
       });
       return;
     }
@@ -674,6 +801,7 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
         errorCode: "adapter_not_registered",
         errorMessage: "This AI tool is not available yet.",
         finishedAt: nowIso(),
+        neverReachedAgent: true,
       });
       return;
     }
@@ -686,6 +814,7 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
       sessions,
       processHost,
       cancelTerminateGraceMillis,
+      mainCallTimeoutMillis: options.mainCallTimeoutMillis ?? zekeToolTimeoutMillis,
       isClosed: () => closed,
     });
   };
@@ -695,7 +824,7 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
     const entry = activeRuns.get(runId);
     if (entry !== undefined) {
       entry.abortController.abort(reason);
-      rejectPendingApprovals(entry, "run_cancelled");
+      rejectPendingWork(entry, "run_cancelled");
     }
     await Effect.runPromise(processHost.terminateRun(runId, cancelTerminateGraceMillis, reason));
     if (entry !== undefined && !entry.terminalEmitted && !closed) {
@@ -726,6 +855,10 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
       }
     }
     abortAllActiveRuns(reason);
+    for (const setup of activeSetups.values()) {
+      setup.abort.abort("runner_teardown");
+    }
+    activeSetups.clear();
     for (const title of activeTitleGenerations) {
       clearTimeout(title.timer);
       title.abort.abort(reason);
@@ -822,16 +955,20 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
         }
         return;
       }
-      case "document_op_response": {
-        const entry = activeRuns.get(payload.runId);
-        const pending = entry?.pendingDocumentOps.get(payload.requestId);
-        if (pending !== undefined) {
-          clearTimeout(pending.timer);
-          entry?.pendingDocumentOps.delete(payload.requestId);
-          pending.resolve(payload.response);
-        }
+      case "document_op_response":
+        settlePendingMainCall(
+          activeRuns.get(payload.runId)?.pendingDocumentOps,
+          payload.requestId,
+          payload.response,
+        );
         return;
-      }
+      case "zeke_tool_response":
+        settlePendingMainCall(
+          activeRuns.get(payload.runId)?.pendingZekeTools,
+          payload.requestId,
+          payload.response,
+        );
+        return;
       case "ProbeLiveness": {
         const aliveRunIds: Array<string> = [];
         const deadRunIds: Array<string> = [];
@@ -903,6 +1040,64 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
           .finally(() => {
             clearTimeout(timer);
             activeTitleGenerations.delete(tracked);
+          });
+        return;
+      }
+      case "RunProviderSetup": {
+        const { probeId, provider, step, update } = payload;
+        const run = registry.get(provider)?.runSetupStep;
+        if (shuttingDown || run === undefined) {
+          queue.emit({
+            _tag: "ProviderSetupFinished",
+            probeId,
+            outcome: "failed",
+            message: "Studio can't set this up for you. Use its own app or Terminal.",
+          });
+          return;
+        }
+        // The newest click wins, so a step whose window went away cannot block a retry.
+        activeSetups.get(provider)?.abort.abort("superseded");
+        const abort = new AbortController();
+        const setup: NonNullable<ReturnType<typeof activeSetups.get>> = { abort };
+        activeSetups.set(provider, setup);
+        const browser: SignInBrowser = {
+          openPage: (page) => {
+            if (!abort.signal.aborted) {
+              queue.emit({ _tag: "ProviderSignInReady", probeId, ...page });
+            }
+          },
+          onCode: (handler) => {
+            setup.submitCode = handler;
+          },
+        };
+        void run(step, abort.signal, browser, update)
+          .catch(() => ({
+            outcome: "failed" as const,
+            message: "That setup step stopped unexpectedly. Try again.",
+          }))
+          .then((result) => {
+            if (activeSetups.get(provider) === setup) {
+              activeSetups.delete(provider);
+            }
+            queue.emit({
+              _tag: "ProviderSetupFinished",
+              probeId,
+              outcome: result.outcome,
+              message: result.message?.slice(0, 500) ?? null,
+            });
+          });
+        return;
+      }
+      case "CancelProviderSetup":
+        activeSetups.get(payload.provider)?.abort.abort("cancelled");
+        return;
+      case "SubmitSignInCode": {
+        const { probeId, provider, code } = payload;
+        const submitCode = activeSetups.get(provider)?.submitCode;
+        void (submitCode?.(code) ?? Promise.resolve("That sign-in has ended. Start it again."))
+          .catch(() => "That code could not be used. Try again.")
+          .then((refusal) => {
+            queue.emit({ _tag: "SignInCodeAnswered", probeId, refusal });
           });
         return;
       }

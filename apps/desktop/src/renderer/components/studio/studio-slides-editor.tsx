@@ -40,6 +40,7 @@ import {
   useRef,
   useState,
 } from "react";
+import type { CommentDraft } from "../../lib/commentDrafts.ts";
 import type { SlideCommentRequestAnchor, SlideCommentSelection } from "../../lib/deckComments.ts";
 import { type DeckCollaborator, deckPlaceOf, peopleBySlide } from "../../lib/deckPresence.ts";
 import type { SharePerson } from "../../lib/docShare.ts";
@@ -64,6 +65,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "../ui/alert-dialog.tsx";
+import { DownloadItems } from "../download-menu.tsx";
 import { Button } from "../ui/button.tsx";
 import {
   DropdownMenu,
@@ -82,7 +84,7 @@ import { StudioSlidesNotes } from "./studio-slides-notes.tsx";
 import { StudioSlidesPresentation } from "./studio-slides-present.tsx";
 import { presentKeyStart, SlidesPresentMenu } from "./studio-slides-present-menu.tsx";
 import { useSlidesPresenting } from "./studio-slides-presenting.ts";
-import { SlidesExportItems, SlidesExportToast, useSlidesExport } from "./studio-slides-export.tsx";
+import { SlidesExportToast, useSlidesExport } from "./studio-slides-export.tsx";
 import { StudioSlidesRail } from "./studio-slides-rail.tsx";
 import { StudioSlidesFilmstrip } from "./studio-slides-filmstrip.tsx";
 import { SlidesNarrowReadOnlyBar } from "./studio-slides-narrow-bar.tsx";
@@ -160,9 +162,9 @@ export interface StudioSlidesEditorProps {
   readonly resolvedAssets: Readonly<Record<string, StudioSlideResolvedAsset>>;
   /** Presenter view and export, which the host supplies like the session. */
   readonly output: SlidesOutput;
-  /** The host is busy with an action, such as an export: Export waits. */
+  /** The host is busy with an action, such as a download: Download waits. */
   readonly busy: boolean;
-  /** More of the host's own actions for the ⋯ menu, after Export. */
+  /** More of the host's own actions for the ⋯ menu, after Download. */
   readonly menuGroups?: ReadonlyArray<SlidesEditorMenuGroup>;
   /**
    * More of the host's own items at the ⋯ menu's end, such as a Space
@@ -259,6 +261,8 @@ export interface StudioSlidesComments {
   /** Who writes a new comment, and the people `@` can name in it. */
   readonly you: CommentAuthor;
   readonly people: ReadonlyArray<SharePerson>;
+  /** Where a new comment is written: kept until it is sent or cancelled. */
+  readonly newCommentDraft: CommentDraft;
   /**
    * The anchor a new comment on `target` asks for, read as its box opens,
    * so what others edit while it is written never moves it; `null` when
@@ -507,8 +511,8 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   // The text selected in the box being edited or read; read only while that box is open.
   const [textRange, setTextRange] = useState<SlideBoxTextRange | null>(null);
   // A new comment being written and its anchor as the box opened, and the
-  // last box's serial: never reset as a box closes, so each box starts
-  // empty and a send still waiting never closes a later one.
+  // last box's serial: never reset as a box closes, so a send still
+  // waiting never closes a later one.
   const [drafts, setDrafts] = useState<{
     readonly open: {
       readonly draft: SlideCommentDraft;
@@ -717,6 +721,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
               slideNumber={safeIndex + 1}
               you={comments.you}
               people={comments.people}
+              kept={comments.newCommentDraft}
               onSend={async (body, mentionedUserIds) => {
                 const { anchor } = draft;
                 const serial = drafts.serial;
@@ -947,12 +952,12 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
             <Button
               type="button"
               variant="ghost"
-              size="md"
+              size="icon-sm"
               aria-label="Undo"
               aria-keyshortcuts="Meta+Z"
               disabled={!canUndo}
               onClick={session.undo}
-              className="size-[30px] shrink-0 p-0 text-foreground/75 [&_svg]:size-4"
+              className="shrink-0 text-foreground/75"
             />
           }
         >
@@ -963,12 +968,12 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
             <Button
               type="button"
               variant="ghost"
-              size="md"
+              size="icon-sm"
               aria-label="Redo"
               aria-keyshortcuts="Shift+Meta+Z"
               disabled={!canRedo}
               onClick={session.redo}
-              className="size-[30px] shrink-0 p-0 text-foreground/75 [&_svg]:size-4"
+              className="shrink-0 text-foreground/75"
             />
           }
         >
@@ -1011,7 +1016,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       </Toolbar>
     );
     const status = (
-      <div className="flex shrink-0 items-center gap-2 text-[12px]/4 text-muted-foreground">
+      <div className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
         {!canEdit ? <span>Read-only</span> : null}
         {canEdit && currentSlide !== undefined && !windowCompact ? (
           // A narrow window has them in the Format drawer's Slide tab (F31a).
@@ -1027,13 +1032,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
           </div>
         ) : null}
         {problem?.kind === "conflict" && bannerProblem === null ? (
-          <Button
-            type="button"
-            variant="outline"
-            size="md"
-            onClick={() => setClosedProblem(null)}
-            className="h-6 px-2 text-[11px]"
-          >
+          <Button type="button" variant="outline" size="sm" onClick={() => setClosedProblem(null)}>
             Not saved
           </Button>
         ) : saving ? (
@@ -1047,7 +1046,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="sm"
             aria-pressed={formatShown}
             onClick={() => {
               // With nothing selected, the drawer opens on the slide's own tab.
@@ -1058,7 +1057,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
               if (!formatShown) comment.close();
               setFormatOpen(!formatShown);
             }}
-            className="h-[30px] gap-1.5 px-2 text-[13px] font-normal text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground [&_svg]:size-3.5"
+            className="font-normal text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground"
           >
             <PanelRightIcon aria-hidden="true" />
             Format
@@ -1096,21 +1095,21 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       role="region"
       // Takes focus from a press on anything in it that takes none, so its keys keep working.
       tabIndex={-1}
-      className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background text-[12px] outline-none"
+      className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background text-xs outline-none"
     >
       {hideHeader ? null : (
         <header
           {...outsideDeckKeys}
-          className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-border px-3.5"
+          className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-pane-border px-3.5"
         >
           {headerLead ?? (
             <div className="flex min-w-0 items-center gap-2.5">
-              <span className="flex size-7 shrink-0 items-center justify-center rounded-[7px] bg-clay/15 text-clay">
+              <span className="flex size-7 shrink-0 items-center justify-center rounded-sm bg-clay/15 text-clay">
                 <PresentationIcon aria-hidden="true" className="size-4" />
               </span>
               <div className="flex min-w-0 flex-col">
-                <h2 className="truncate text-[15px]/5 font-semibold text-foreground">{title}</h2>
-                <span className="flex items-center gap-[5px] truncate text-[12px]/4 text-muted-foreground">
+                <h2 className="truncate text-heading font-semibold text-foreground">{title}</h2>
+                <span className="flex items-center gap-[5px] truncate text-xs text-muted-foreground">
                   <LockIcon aria-hidden="true" className="size-[11px] shrink-0" />
                   {subtitle}
                 </span>
@@ -1136,18 +1135,19 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                     ref={moreAfterMenu.trigger}
                     type="button"
                     variant="ghost"
-                    size="md"
+                    size="icon-sm"
                     aria-label="More"
-                    className="size-7 p-0 text-muted-foreground [&_svg]:size-4"
+                    className="text-muted-foreground"
                   />
                 }
               >
                 <EllipsisIcon aria-hidden="true" />
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="min-w-52">
-                <SlidesExportItems
-                  busy={busy}
-                  onExport={(format) => void exports.exportDeck(format)}
+                <DownloadItems
+                  kind="slides"
+                  disabled={busy}
+                  onDownload={(format) => void exports.exportDeck(format)}
                 />
                 {compact ? (
                   // A narrow pane's toolbar has no room for zoom, as in the design.
@@ -1198,11 +1198,11 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
               <Button
                 type="button"
                 variant="ghost"
-                size="md"
+                size="icon-sm"
                 aria-label="Close"
                 aria-busy={leaving}
                 onClick={() => leave(onClose)}
-                className="size-7 p-0 text-muted-foreground [&_svg]:size-4"
+                className="text-muted-foreground"
               >
                 <XIcon aria-hidden="true" />
               </Button>
@@ -1248,13 +1248,13 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
             {notice !== null ? (
               <div
                 role="status"
-                className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-muted/60 px-3 py-1.5 text-[12px]/4 text-foreground"
+                className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-muted/60 px-3 py-1.5 text-xs text-foreground"
               >
                 <span>{notice}</span>
                 <Button
                   type="button"
                   variant="ghost"
-                  size="md"
+                  size="icon-sm"
                   aria-label="Dismiss"
                   onClick={() => {
                     // Close only the notice showing, so a session notice under the
@@ -1265,7 +1265,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                       setClosedNotice(sessionNotice);
                     }
                   }}
-                  className="size-6 p-0 [&_svg]:size-3.5"
+                  className="[&_svg]:size-3.5"
                 >
                   <XIcon aria-hidden="true" />
                 </Button>
@@ -1732,9 +1732,9 @@ function ObjectMenus({
     <Button
       type="button"
       variant="ghost"
-      size="md"
+      size="sm"
       disabled={nothing}
-      className="h-[30px] shrink-0 gap-1 px-2 text-[13px] font-normal text-muted-foreground [&_svg]:size-2.5"
+      className="shrink-0 gap-1 font-normal text-muted-foreground [&_svg]:size-2.5"
     />
   );
   const alignItems = (
@@ -1840,9 +1840,9 @@ function ZoomMenu({
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="sm"
             aria-label={`Zoom, ${zoomLabel(zoom)}`}
-            className="h-[30px] shrink-0 gap-1 px-2 text-[13px] font-normal text-muted-foreground [&_svg]:size-2.5"
+            className="shrink-0 gap-1 font-normal text-muted-foreground [&_svg]:size-2.5"
           />
         }
       >
@@ -1878,10 +1878,10 @@ function OverflowBadge({
           <Button
             type="button"
             variant="outline"
-            size="md"
+            size="sm"
             data-testid="slides-overflow-badge"
             aria-label={`Layout overflow warnings, ${words}`}
-            className="h-6 gap-1 border-amber-500/40 px-2 text-[11px] text-amber-700 dark:text-amber-300 [&_svg]:size-3"
+            className="gap-1 border-amber-500/40 text-amber-700 dark:text-amber-300"
           />
         }
       >

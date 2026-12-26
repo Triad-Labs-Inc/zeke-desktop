@@ -1,188 +1,31 @@
+import { notesAudience, othersCanOpen } from "@zeke/shared/docPlaces";
 import { canHaveDocAccessList, type DocKind } from "@zeke/shared/docRules";
-import { canDeleteOthersSharedDoc } from "@zeke/shared/workspacePermissions";
 import { conversationKind } from "./sidebarModel.ts";
-import type {
-  Channel,
-  Conversation,
-  Doc,
-  DocFolder,
-  DocRole,
-  DocSharedPerson,
-  SpaceSummary,
-  WorkspaceRole,
-} from "./wire.ts";
+import type { Channel, Conversation, Doc, DocRole } from "./wire.ts";
 
 /**
- * What the Docs tab and a conversation's Docs tab list, plain and pure, as
- * the desktop window has it (`docsSidebar.ts`, `conversationDocs.ts`), from
- * the workspace's docs as the server lists them (most recently changed
- * first):
- *
- * - Private: the person's own docs on nobody's access list. Those in one
- *   of their folders show under it; the rest (and any whose folder is
- *   gone) at the section's top, above the folders. That order is the
- *   desktop sidebar's and the spec's (a deleted folder's docs move to the
- *   top of Private), not board M1's. Folders are Private-only and one level, so
- *   sharing a doc moves it to Shared and making it private again puts it
- *   back in its folder (the server keeps `folderId`).
- * - Shared: every other doc outside a Space. Those on no channel the person sees sit right
- *   under the heading (shared with people); the others show under each
- *   such channel, so a doc shared with two channels shows twice. Channel
- *   groups come in the order of their newest doc.
- * - A doc in a Space (`spaceId`) is in neither: it shows under its Space,
- *   as the desktop sidebar has it (`docsSidebar.ts`).
+ * The words and lists of docs the phone's screens share: a conversation's
+ * Docs tab (as the desktop's `conversationDocs.ts`), the kinds and their
+ * pills, and Recent. What Personal, a Space and Shared with me list is in
+ * `spacesModel.ts`.
  */
-
-/** A channel a group can be named after: the person's channel list knows it. */
-export interface DocsChannel {
-  readonly id: string;
-  readonly name: string;
-  readonly visibility: "public" | "private";
-}
-
-export interface DocsFolderGroup {
-  readonly folder: DocFolder;
-  readonly docs: ReadonlyArray<Doc>;
-}
-
-export interface DocsChannelGroup {
-  readonly channel: DocsChannel;
-  readonly docs: ReadonlyArray<Doc>;
-}
-
-export interface DocsTree {
-  /** Private docs in no folder. */
-  readonly privateDocs: ReadonlyArray<Doc>;
-  /** The person's folders, by name, each with its docs. */
-  readonly folders: ReadonlyArray<DocsFolderGroup>;
-  /** Shared docs on no channel the person sees: shared with people only. */
-  readonly peopleDocs: ReadonlyArray<Doc>;
-  readonly channelGroups: ReadonlyArray<DocsChannelGroup>;
-}
 
 /** The doc screen of `docId`. */
 export const docPath = (docId: string) => `/doc/${encodeURIComponent(docId)}`;
 
-/** A doc only its owner has. Everything else in the list is Shared. */
-export const isPrivateDoc = (doc: Doc) => doc.isOwner && !doc.isShared;
-
 /** A doc's title as people read it: "Untitled" for an empty one. */
 export const docTitleOf = (title: string) => (title.trim() === "" ? "Untitled" : title);
 
-/** Folders by name, case and accents aside; the id breaks a tie so the order never jumps. */
-export const sortedFolders = (folders: ReadonlyArray<DocFolder>): ReadonlyArray<DocFolder> =>
-  [...folders].sort(
-    (a, b) =>
-      a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || a.id.localeCompare(b.id),
-  );
-
-/** The channels the Shared section groups by: the workspace's channels, never a conversation. */
-export const docsChannelsOf = (channels: ReadonlyArray<Channel>): ReadonlyArray<DocsChannel> =>
-  channels.map(({ id, name, visibility }) => ({ id, name, visibility }));
-
-export function docsTree(
-  docs: ReadonlyArray<Doc>,
-  folders: ReadonlyArray<DocFolder>,
-  channels: ReadonlyArray<DocsChannel>,
-): DocsTree {
-  const folderDocs = new Map<string, Array<Doc>>(folders.map((folder) => [folder.id, []]));
-  const channelById = new Map(channels.map((channel) => [channel.id, channel]));
-  const channelDocs = new Map<string, Array<Doc>>();
-  const privateDocs: Array<Doc> = [];
-  const peopleDocs: Array<Doc> = [];
-  for (const doc of docs) {
-    if (doc.spaceId !== null) {
-      continue;
-    }
-    if (isPrivateDoc(doc)) {
-      const inFolder = doc.folderId === null ? undefined : folderDocs.get(doc.folderId);
-      (inFolder ?? privateDocs).push(doc);
-      continue;
-    }
-    const seen = doc.sharedChannelIds.filter((id) => channelById.has(id));
-    if (seen.length === 0) {
-      peopleDocs.push(doc);
-    }
-    for (const channelId of new Set(seen)) {
-      const group = channelDocs.get(channelId);
-      if (group === undefined) {
-        channelDocs.set(channelId, [doc]);
-      } else {
-        group.push(doc);
-      }
-    }
-  }
-  return {
-    privateDocs,
-    folders: sortedFolders(folders).map((folder) => ({
-      folder,
-      docs: folderDocs.get(folder.id) ?? [],
-    })),
-    peopleDocs,
-    // A Map keeps insertion order: the channel of the newest doc first.
-    channelGroups: [...channelDocs].flatMap(([channelId, grouped]) => {
-      const channel = channelById.get(channelId);
-      return channel === undefined ? [] : [{ channel, docs: grouped }];
-    }),
-  };
-}
-
-/** Whether the list shows nothing in either section. */
-export const isEmptyTree = (tree: DocsTree) =>
-  tree.privateDocs.length === 0 &&
-  tree.folders.length === 0 &&
-  tree.peopleDocs.length === 0 &&
-  tree.channelGroups.length === 0;
-
 /**
- * What the person may do with a doc from its actions (the server decides):
- * rename it with `edit`; move a Private doc of theirs between their
- * folders; delete their own, or (an owner or admin) a Shared one of
- * someone else's.
+ * Whether a list can be taken at its word: the server answered it, and
+ * nothing has failed since. One from the phone's copy, or whose latest read
+ * failed, shows what it has, but never says that something is missing.
  */
-export function docActionsOf(doc: Doc, workspaceRole: WorkspaceRole | null) {
-  return {
-    canRename: doc.role === "edit",
-    canMove: isPrivateDoc(doc),
-    canDelete:
-      doc.isOwner ||
-      (doc.isShared && workspaceRole !== null && canDeleteOthersSharedDoc(workspaceRole)),
-  };
-}
-
-/** Whether a doc has any action its sheet would offer. */
-export const hasDocActions = (doc: Doc, workspaceRole: WorkspaceRole | null) => {
-  const { canRename, canMove, canDelete } = docActionsOf(doc, workspaceRole);
-  return canRename || canMove || canDelete;
-};
-
-/** One place Move to folder offers: out of every folder (`null`), or one folder. */
-export interface MoveTarget {
-  readonly folderId: string | null;
-  readonly name: string;
-  /** Where the doc is now: shown checked, and choosing it changes nothing. */
-  readonly current: boolean;
-}
-
-/**
- * Where Move to folder can put a Private doc (board M9): "Not in a
- * folder", then the person's folders by name. A folder since deleted
- * reads as not in one.
- */
-export function moveTargetsOf(
-  doc: Doc,
-  folders: ReadonlyArray<DocFolder>,
-): ReadonlyArray<MoveTarget> {
-  const inFolder = doc.folderId !== null && folders.some(({ id }) => id === doc.folderId);
-  return [
-    { folderId: null, name: "Not in a folder", current: !inFolder },
-    ...sortedFolders(folders).map((folder) => ({
-      folderId: folder.id,
-      name: folder.name,
-      current: folder.id === doc.folderId,
-    })),
-  ];
-}
+export const isListKnown = (list: {
+  readonly status: "idle" | "loading" | "ready";
+  readonly fromCache: boolean;
+  readonly problem: string | null;
+}): boolean => list.status === "ready" && !list.fromCache && list.problem === null;
 
 /** Delete's question and what it says will happen, as the desktop dialog words it. */
 export const deleteDocWords = (doc: Pick<Doc, "title" | "isShared">) => ({
@@ -191,22 +34,6 @@ export const deleteDocWords = (doc: Pick<Doc, "title" | "isShared">) => ({
     ? "It is deleted for everyone who has it. This can't be undone."
     : "It is deleted for good. This can't be undone.",
 });
-
-/** A folder goes; its docs stay, at the top of Private. */
-export const deleteFolderWords = (folder: Pick<DocFolder, "name">) => ({
-  title: `Delete the folder “${folder.name}”?`,
-  message: "Its docs move to the top of Private. No doc is deleted.",
-});
-
-/** The first letters of who a doc shared with people only has, for its row's faces. */
-export const sharedFacesOf = (doc: Doc, viewerId: string): ReadonlyArray<DocSharedPerson> => {
-  const others = doc.sharedPeople.filter(({ userId }) => userId !== viewerId);
-  const owner: ReadonlyArray<DocSharedPerson> =
-    doc.isOwner || others.some(({ userId }) => userId === doc.ownerId)
-      ? []
-      : [{ userId: doc.ownerId, name: doc.ownerName, role: "edit" }];
-  return [...owner, ...others].slice(0, 2);
-};
 
 /**
  * Docs with edits not synced that the list no longer has (access ended or
@@ -344,37 +171,15 @@ export function docsForDirectMessage(
 
 const lowerFirst = (words: string) => words.charAt(0).toLowerCase() + words.slice(1);
 
-/** A first name, as the notes' audience line writes people: "Priya" for "Priya Raman". */
-const firstName = (name: string) => name.trim().split(/\s+/)[0] ?? name;
-
-/**
- * Who the person's own doc is shared with, in a few plain words: "Jonah",
- * "Priya, #launch", "Priya, Jonah, #launch", "Priya, Jonah and 2 others".
- */
-export function notesAudience(doc: Doc): string {
-  const names = [
-    ...doc.sharedPeople.map((person) => firstName(person.name)),
-    ...doc.sharedChannels.map((channel) => `#${channel.name}`),
-  ];
-  if (names.length === 0) {
-    // Shared, but with nobody the list names (a channel since deleted).
-    return "Shared";
-  }
-  if (names.length <= 3) {
-    return names.join(", ");
-  }
-  return `${names.slice(0, 2).join(", ")} and ${names.length - 2} others`;
-}
-
 /** The person's own docs: Private ones ("Only you"), then Shared ones with who has each. */
 export function docsForNotesSpace(docs: ReadonlyArray<Doc>) {
   const own = byEdited(docs).filter((doc) => doc.isOwner);
   return {
     privateRows: own
-      .filter((doc) => !doc.isShared)
+      .filter((doc) => !othersCanOpen(doc))
       .map((doc): ConversationDocRow => ({ doc, audience: "Only you" })),
     sharedRows: own
-      .filter((doc) => doc.isShared)
+      .filter(othersCanOpen)
       .map((doc): ConversationDocRow => ({ doc, audience: notesAudience(doc) })),
   };
 }
@@ -495,10 +300,10 @@ export function docRowDetail(
 }
 
 /* ------------------------------------------------------------------ */
-/* Spaces, kinds and Recent (the Spaces hub and a Space's home).        */
+/* Spaces, kinds and Recent (the Spaces tab and a Space's home).        */
 /* ------------------------------------------------------------------ */
 
-/** What the hub's and a Space's pills keep: every kind, or one. */
+/** What the Spaces tab's pills keep: every kind, or one. */
 export type DocKindFilter = "all" | DocKind;
 
 export const docKindFilters: ReadonlyArray<{
@@ -509,73 +314,37 @@ export const docKindFilters: ReadonlyArray<{
   { filter: "doc", label: "Docs" },
   { filter: "slides", label: "Slides" },
   { filter: "sheets", label: "Sheets" },
+  { filter: "whiteboard", label: "Whiteboards" },
 ];
-
-const kindOrder: ReadonlyArray<DocKind> = ["doc", "slides", "sheets"];
-
-/** What a count of each kind is called, one and many: "doc", "decks". */
-const kindCountWords: Readonly<Record<DocKind, readonly [string, string]>> = {
-  doc: ["doc", "docs"],
-  slides: ["deck", "decks"],
-  sheets: ["sheet", "sheets"],
-};
 
 /** A kind as a row's spoken label and a New menu say it. */
 export const docKindLabels: Readonly<Record<DocKind, string>> = {
   doc: "Doc",
   slides: "Slides",
   sheets: "Sheet",
+  whiteboard: "Whiteboard",
 };
 
 const keptBy = (doc: Pick<Doc, "kind">, filter: DocKindFilter) =>
   filter === "all" || doc.kind === filter;
 
-/** How many of each kind `docs` holds. */
-export function kindCounts(docs: ReadonlyArray<Pick<Doc, "kind">>): Record<DocKind, number> {
-  const counts: Record<DocKind, number> = { doc: 0, slides: 0, sheets: 0 };
-  for (const doc of docs) {
-    counts[doc.kind] += 1;
-  }
-  return counts;
-}
-
 /** "6 members", "1 member". */
 export const memberCountLabel = (count: number) => `${count} ${count === 1 ? "member" : "members"}`;
 
-/**
- * What a Space holds, as its row in the hub says it: "3 docs · 2 decks ·
- * 1 sheet · 4 members", or "Empty · 4 members".
- */
-export function spaceSummaryLine(
-  docs: ReadonlyArray<Pick<Doc, "kind">>,
-  memberCount: number,
-): string {
-  const counts = kindCounts(docs);
-  const parts = kindOrder.flatMap((kind) => {
-    const count = counts[kind];
-    if (count === 0) {
-      return [];
-    }
-    const [one, many] = kindCountWords[kind];
-    return [`${count} ${count === 1 ? one : many}`];
-  });
-  return [...(parts.length === 0 ? ["Empty"] : parts), memberCountLabel(memberCount)].join(" · ");
-}
-
 /** When a doc last changed: its last edit, else its last update. */
-const changedAtOf = (doc: Pick<Doc, "editedAt" | "updatedAt">) => {
+export const changedAtOf = (doc: Pick<Doc, "editedAt" | "updatedAt">) => {
   const edited = Date.parse(doc.editedAt);
   return Number.isNaN(edited) ? timeOf(doc.updatedAt) : edited;
 };
 
 /** Newest change first; the list's own order breaks ties. */
-const byChanged = (docs: ReadonlyArray<Doc>) =>
+export const byChanged = (docs: ReadonlyArray<Doc>) =>
   docs
     .map((doc, index) => ({ doc, index }))
     .sort((a, b) => changedAtOf(b.doc) - changedAtOf(a.doc) || a.index - b.index)
     .map(({ doc }) => doc);
 
-/** The docs, decks and sheets the hub's Recent lists: of `filter`'s kind, newest change first. */
+/** The documents the Spaces tab's Recent lists: of `filter`'s kind, newest change first. */
 export function recentDocsOf(
   docs: ReadonlyArray<Doc>,
   filter: DocKindFilter,
@@ -584,56 +353,20 @@ export function recentDocsOf(
   return byChanged(docs.filter((doc) => keptBy(doc, filter))).slice(0, limit);
 }
 
-/** A Space's documents of `filter`'s kind, newest change first. */
-export function spaceDocsOf(
-  docs: ReadonlyArray<Doc>,
-  spaceId: string,
-  filter: DocKindFilter,
-): ReadonlyArray<Doc> {
-  return byChanged(docs.filter((doc) => doc.spaceId === spaceId && keptBy(doc, filter)));
-}
-
 /** Only the docs of `filter`'s kind, in their order. */
 export const docsOfKind = (docs: ReadonlyArray<Doc>, filter: DocKindFilter) =>
   filter === "all" ? docs : docs.filter((doc) => doc.kind === filter);
 
-/**
- * A Space's docs as the hub shows them: the docs list's, with those the
- * Space's own list answered (`listSpaceDocs`) laid over them, so a doc the
- * workspace list has not caught up with yet shows too. Newest change first.
- */
-export function mergedSpaceDocs(
-  listed: ReadonlyArray<Doc>,
-  fromSpace: ReadonlyArray<Doc> | undefined,
-  spaceId: string,
-): ReadonlyArray<Doc> {
-  const byId = new Map<string, Doc>();
-  for (const doc of listed) {
-    if (doc.spaceId === spaceId) byId.set(doc.id, doc);
-  }
-  for (const doc of fromSpace ?? []) {
-    if (doc.spaceId === spaceId) byId.set(doc.id, doc);
-  }
-  return byChanged([...byId.values()]);
-}
+/** A Space's documents, of the docs list (which has the newest answer on each, `newestDocs`). */
+export const spaceDocsOf = (docs: ReadonlyArray<Doc>, spaceId: string): ReadonlyArray<Doc> =>
+  docs.filter((doc) => doc.spaceId === spaceId);
 
-/** Where a doc lives, as a Recent row says it: its Space's name, else Private or Shared. */
-export function docPlaceLabel(
-  doc: Pick<Doc, "spaceId" | "isOwner" | "isShared">,
-  spaces: ReadonlyArray<Pick<SpaceSummary, "id" | "name">>,
-): string {
-  if (doc.spaceId !== null) {
-    return spaces.find((space) => space.id === doc.spaceId)?.name ?? "Space";
-  }
-  return doc.isOwner && !doc.isShared ? "Private" : "Shared";
-}
+const folderQuery = (folderId: string | null) =>
+  folderId === null ? "" : `?folder=${encodeURIComponent(folderId)}`;
 
-/** Spaces by name, case and accents aside; the id breaks a tie. */
-export const sortedSpaces = (spaces: ReadonlyArray<SpaceSummary>): ReadonlyArray<SpaceSummary> =>
-  [...spaces].sort(
-    (a, b) =>
-      a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || a.id.localeCompare(b.id),
-  );
+/** The Space screen of `spaceId`, or of one of its folders. */
+export const spacePath = (spaceId: string, folderId: string | null = null) =>
+  `/space/${encodeURIComponent(spaceId)}${folderQuery(folderId)}`;
 
-/** The Space screen of `spaceId`. */
-export const spacePath = (spaceId: string) => `/space/${encodeURIComponent(spaceId)}`;
+/** The Personal screen, or one of the person's folders in it. */
+export const personalPath = (folderId: string | null = null) => `/personal${folderQuery(folderId)}`;

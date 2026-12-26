@@ -2,12 +2,19 @@ import type { DocKind } from "@zeke/shared/docRules";
 import { StyleSheet, View } from "react-native";
 import { useTheme } from "../theme/ThemeProvider.tsx";
 import { iconStroke } from "../theme/tokens.ts";
-import { FileText, Presentation, Table2 } from "./icons.ts";
+import { FileText, type Icon, Presentation, StickyNote, Table2 } from "./icons.ts";
+
+const kindGlyphs: Readonly<Record<DocKind, Icon>> = {
+  doc: FileText,
+  slides: Presentation,
+  sheets: Table2,
+  whiteboard: StickyNote,
+};
 
 /**
  * A document's kind as a rounded tile, 36 points square: a doc in neutral
- * ink, a deck in clay, a sheet in sage, each on its own soft ground. The
- * row it sits in says the title, so the tile is hidden from VoiceOver.
+ * ink, a deck in clay, a sheet in sage, a whiteboard in ochre, each on its own
+ * soft ground. The row it sits in says the title, so the tile is hidden from VoiceOver.
  */
 export function KindTile({ kind, size = 36 }: { readonly kind: DocKind; readonly size?: number }) {
   const { colors } = useTheme();
@@ -17,8 +24,10 @@ export function KindTile({ kind, size = 36 }: { readonly kind: DocKind; readonly
       ? [colors.slides, colors.slidesSurface]
       : kind === "sheets"
         ? [colors.sheets, colors.sheetsSurface]
-        : [colors.secondary, colors.surfaceMuted];
-  const Glyph = kind === "slides" ? Presentation : kind === "sheets" ? Table2 : FileText;
+        : kind === "whiteboard"
+          ? [colors.whiteboard, colors.whiteboardSurface]
+          : [colors.secondary, colors.surfaceMuted];
+  const Glyph = kindGlyphs[kind];
   return (
     <View
       accessibilityElementsHidden

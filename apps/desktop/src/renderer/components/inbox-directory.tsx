@@ -93,12 +93,12 @@ export function InboxDirectory({
             render={
               <Button
                 variant="ghost"
-                size="icon"
+                size="icon-sm"
                 aria-label="Mark all read"
                 disabled={markAllOff}
                 focusableWhenDisabled
                 className={cn(
-                  "size-7 shrink-0 text-muted-foreground [&_svg]:size-4",
+                  "shrink-0 text-muted-foreground",
                   offTakesPointerClass,
                   "data-disabled:hover:text-muted-foreground",
                 )}
@@ -127,7 +127,7 @@ export function InboxDirectory({
               <SegmentedControlItem
                 key={value}
                 value={value}
-                className="min-w-0 flex-auto truncate px-1 text-[11.5px]"
+                className="min-w-0 flex-auto truncate px-1 text-xs"
               >
                 {inboxFilterLabels[value]}
               </SegmentedControlItem>
@@ -197,12 +197,13 @@ function PausedLine({
     <div
       role="status"
       data-paused-line=""
-      className="flex items-center gap-2 rounded-lg border border-border bg-muted/50 px-2.5 py-1.5 text-[12px]/4 text-muted-foreground"
+      className="flex items-center gap-2 rounded-lg border border-border bg-muted/50 px-2.5 py-1.5 text-xs text-muted-foreground"
     >
       <p className="min-w-0 flex-1">Notifications paused until {formatUntil(pausedUntil, now)}</p>
       <Button
         variant="link"
-        className="h-auto shrink-0 p-0 text-[12px]/4"
+        size="inline"
+        className="shrink-0 text-xs"
         disabled={settings.saving}
         pendingAnnouncement="Resuming notifications"
         onClick={resume}
@@ -225,10 +226,10 @@ function EmptyInbox({
 }) {
   return (
     <div role="status" className="flex flex-col items-start gap-1 px-2.5 py-3">
-      <p className="text-[13px]/4 font-medium text-sidebar-foreground">{words.title}</p>
-      <p className="text-[12.5px]/4 text-muted-foreground">{words.line}</p>
+      <p className="text-detail font-medium text-sidebar-foreground">{words.title}</p>
+      <p className="text-detail text-muted-foreground">{words.line}</p>
       {unreadsOnly ? (
-        <Button variant="link" className="mt-1 h-auto p-0" onClick={onShowRead}>
+        <Button variant="link" size="inline" className="mt-1" onClick={onShowRead}>
           Show read activity
         </Button>
       ) : null}

@@ -7,7 +7,6 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
   CircleDashedIcon,
-  Loader2Icon,
   XCircleIcon,
   XIcon,
 } from "lucide-react";
@@ -19,14 +18,22 @@ import {
   studioStepDurationMs,
   studioTimeMs,
 } from "../../lib/studioActivityBursts.ts";
+import { useStudioRunWaitWords } from "../../lib/studioRunWaits.ts";
 import { cn } from "../../lib/utils.ts";
-import { StudioClayScanner } from "./studio-clay-scanner.tsx";
+import {
+  studioCardClass,
+  studioCardTitleClass,
+  StudioWorkingMark,
+  studioWorkingTextClass,
+} from "./studio-card.tsx";
 import { StudioElapsedTimer } from "./studio-elapsed-timer.tsx";
+import { isStudioRunCutOff, StudioTryLimitNow } from "./studio-limit-wait.tsx";
 
 /**
  * A turn's steps, shown as bursts between its prose (`studioActivityBursts.ts`).
- * The burst still being worked on is a warm card with the scanner, what is
- * happening now, and a live timer; every other burst is a one-line receipt.
+ * Every burst is one quiet line: the one still being worked on says what is
+ * happening now beside a turning ring and a live timer, the others how long
+ * they took.
  * Either opens its steps in place on demand. The harness's own plan, when it
  * sends one, is a separate card: Studio never makes up plans or checklists.
  */
@@ -45,10 +52,17 @@ const compactLiveDetail = (detail: string | null | undefined): string | null => 
 
 const stepCountWords = (count: number) => `${count} ${count === 1 ? "step" : "steps"}`;
 
-/** What a running turn is doing now, in a few words. */
+/** The tools an agent works on a whiteboard with, by whatever name its harness gives them. */
+const isDocumentTool = (title: string) => /studio_document_/.test(title);
+
+/**
+ * What a running turn is doing now, in a few words. `boardPlan` is given
+ * for one that changed a whiteboard: the plan its harness reported, if any.
+ */
 export const studioLiveHeadline = (
   status: StudioRunStatus,
   items: ReadonlyArray<StudioActivityItem>,
+  boardPlan?: StudioPlan | null,
 ): string => {
   switch (status) {
     case "waiting_approval":
@@ -59,10 +73,34 @@ export const studioLiveHeadline = (
       return "Stopping…";
     default: {
       const running = items.findLast((item) => item.status === "running");
+      if (boardPlan !== undefined && (running === undefined || isDocumentTool(running.title))) {
+        const steps = boardPlan?.steps ?? [];
+        const done = steps.filter((step) => step.status === "completed").length;
+        return steps.length === 0
+          ? "Editing the board"
+          : `Editing the board · ${done} of ${steps.length} done`;
+      }
       return running === undefined ? "Thinking…" : studioHumanizeActivityTitle(running.title);
     }
   }
 };
+
+/** Held up by the person or by another task: nothing is being worked on, so nothing turns. */
+const isStudioRunWaiting = (status: StudioRunStatus): boolean =>
+  status === "waiting_approval" || status === "queued";
+
+/** The colour of `studioLiveHeadline`, beside `StudioLiveMark`. */
+export const studioLiveTextClass = (status: StudioRunStatus): string =>
+  isStudioRunWaiting(status) ? "text-foreground" : studioWorkingTextClass;
+
+/** The mark before `studioLiveHeadline`: the turning ring, or a still one while the run waits. */
+export function StudioLiveMark({ status }: { readonly status: StudioRunStatus }) {
+  return isStudioRunWaiting(status) ? (
+    <CircleDashedIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+  ) : (
+    <StudioWorkingMark />
+  );
+}
 
 /** Where a running turn's work started, for its live timer. */
 export const studioRunStartMs = (run: StudioRun): number =>
@@ -103,7 +141,7 @@ function StudioStepList({
     <ul
       id={id}
       data-studio-step-list=""
-      className="flex max-h-56 flex-col gap-1.5 overflow-y-auto py-1 text-[12px]/4"
+      className="flex max-h-56 flex-col gap-1.5 overflow-y-auto py-1 pl-5 text-xs"
     >
       {items.map((item) => {
         const state = stepStateOf(item, run);
@@ -116,10 +154,7 @@ function StudioStepList({
               {state === "completed" ? (
                 <CheckIcon aria-hidden="true" className="mt-0.5 size-3 shrink-0 text-online" />
               ) : state === "running" ? (
-                <span
-                  aria-hidden="true"
-                  className="mt-[5px] mx-[3px] size-1.5 shrink-0 rounded-full bg-clay"
-                />
+                <StudioWorkingMark className="mt-0.5 size-3" />
               ) : state === "failed" ? (
                 <XCircleIcon
                   aria-hidden="true"
@@ -138,11 +173,9 @@ function StudioStepList({
                 {studioHumanizeActivityTitle(item.title)}
               </span>
               {state === "running" ? (
-                <span className="shrink-0 rounded-xs border border-border px-1 font-mono text-[10px]/4 text-clay">
-                  live
-                </span>
+                <span className={cn("shrink-0", studioWorkingTextClass)}>live</span>
               ) : durationMs !== null ? (
-                <span className="shrink-0 font-mono text-[11px]/4 text-muted-foreground/80">
+                <span className="shrink-0 tabular-nums text-xs text-muted-foreground">
                   {formatStudioDuration(durationMs)}
                 </span>
               ) : null}
@@ -150,7 +183,7 @@ function StudioStepList({
             {detail !== null ? (
               <pre
                 data-studio-activity-detail="true"
-                className="max-h-24 overflow-y-auto pl-5 font-mono text-[11px]/4 wrap-anywhere whitespace-pre-wrap text-muted-foreground"
+                className="max-h-24 overflow-y-auto pl-5 font-mono text-xs wrap-anywhere whitespace-pre-wrap text-muted-foreground"
               >
                 {detail}
               </pre>
@@ -180,7 +213,7 @@ function StepsToggle({
       aria-expanded={open}
       aria-controls={open ? controls : undefined}
       onClick={onToggle}
-      className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-border bg-background px-2 py-0.5 text-[11.5px]/4 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+      className="inline-flex min-h-6 shrink-0 items-center gap-0.5 rounded-xs text-detail text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
     >
       {stepCountWords(count)}
       <Chevron aria-hidden="true" className="size-3" />
@@ -188,62 +221,62 @@ function StepsToggle({
   );
 }
 
-/** The burst being worked on now: scanner, headline, live timer, steps on demand. */
+/** The burst being worked on now: headline, live timer, steps on demand. */
 export function StudioActiveBurstCard({
   run,
   items,
   sinceMs,
+  isOnBoard = false,
 }: {
   readonly run: StudioRun;
   readonly items: ReadonlyArray<StudioActivityItem>;
   readonly sinceMs: number;
+  /** Whether the turn has changed a whiteboard. */
+  readonly isOnBoard?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const listId = useId();
-  const headline = studioLiveHeadline(run.status, items);
+  const waitWords = useStudioRunWaitWords(run);
+  const headline =
+    waitWords ?? studioLiveHeadline(run.status, items, isOnBoard ? run.plan : undefined);
   const running = items.findLast((item) => item.status === "running");
-  const liveDetail =
-    run.status === "waiting_approval" || run.status === "queued"
-      ? null
-      : compactLiveDetail(running?.detail);
+  const liveDetail = isStudioRunWaiting(run.status) ? null : compactLiveDetail(running?.detail);
   return (
-    <div
-      data-studio-active-burst=""
-      className="flex min-w-0 flex-col gap-1 rounded-xl border border-border bg-sidebar px-3 py-2"
-    >
-      <div className="flex min-w-0 items-center gap-2 text-[12.5px]/5">
-        <StudioClayScanner />
+    <div data-studio-active-burst="" className="-my-1 flex min-w-0 flex-col gap-0.5">
+      <div className="flex min-h-6 min-w-0 items-center gap-1.5 text-detail">
+        <StudioLiveMark status={run.status} />
         <span
           role="status"
           aria-live="polite"
-          className="min-w-0 truncate font-medium text-foreground/90"
+          className={cn("min-w-0 truncate", studioLiveTextClass(run.status))}
         >
           {headline}
         </span>
         <span aria-hidden="true" className="shrink-0 text-muted-foreground">
           ·
         </span>
-        <StudioElapsedTimer
-          sinceMs={sinceMs}
-          className="shrink-0 text-[11.5px] text-muted-foreground"
-        />
+        <StudioElapsedTimer sinceMs={sinceMs} className="shrink-0 text-muted-foreground" />
         {items.length > 0 ? (
-          <span className="ml-auto flex shrink-0 pl-2">
+          <>
+            <span aria-hidden="true" className="shrink-0 text-muted-foreground">
+              ·
+            </span>
             <StepsToggle
               count={items.length}
               open={open}
               controls={listId}
               onToggle={() => setOpen((value) => !value)}
             />
-          </span>
+          </>
         ) : null}
+        <StudioTryLimitNow run={run} />
       </div>
       {open ? (
         <StudioStepList id={listId} run={run} items={items} />
       ) : liveDetail !== null ? (
         <p
           data-studio-live-activity-detail="true"
-          className="line-clamp-1 truncate font-mono text-[11px]/4 text-muted-foreground"
+          className="truncate pl-5 font-mono text-xs text-muted-foreground"
         >
           {liveDetail}
         </p>
@@ -282,7 +315,9 @@ export function StudioBurstReceipt({
         : ending === "cancelled" || ending === "cancelling"
           ? "Stopped"
           : ending === "interrupted"
-            ? "Interrupted"
+            ? isStudioRunCutOff(run)
+              ? "Paused at the usage limit"
+              : "Interrupted"
             : durationMs !== null
               ? `Worked for ${formatStudioDuration(durationMs)}`
               : "Worked";
@@ -302,7 +337,7 @@ export function StudioBurstReceipt({
       className={cn(
         "size-3.5 shrink-0",
         ending === "failed" && "text-destructive",
-        ending === "running" && "text-clay",
+        ending === "running" && studioWorkingTextClass,
       )}
     />
   );
@@ -311,7 +346,7 @@ export function StudioBurstReceipt({
     return (
       <p
         data-studio-burst-receipt=""
-        className="flex min-w-0 items-center gap-1.5 text-[12px]/4 text-muted-foreground"
+        className="-my-1 flex min-h-6 min-w-0 items-center gap-1.5 text-detail text-muted-foreground"
       >
         {icon}
         <span className="min-w-0 truncate">{label}</span>
@@ -321,17 +356,18 @@ export function StudioBurstReceipt({
 
   const Chevron = open ? ChevronDownIcon : ChevronRightIcon;
   return (
-    <div data-studio-burst-receipt="" className="flex min-w-0 flex-col gap-1">
+    <div data-studio-burst-receipt="" className="-my-1 flex min-w-0 flex-col gap-0.5">
       <button
         type="button"
         aria-expanded={open}
         aria-controls={open ? listId : undefined}
         onClick={() => setOpen((value) => !value)}
-        className="inline-flex max-w-full min-w-0 items-center gap-1.5 self-start rounded-xs text-[12px]/4 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+        className="inline-flex min-h-6 max-w-full min-w-0 items-center gap-1.5 self-start rounded-xs text-detail text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
       >
-        {icon}
+        <Chevron aria-hidden="true" className="size-3.5 shrink-0" />
+        {/* An ordinary ending needs no mark of its own. */}
+        {ending === "completed" ? null : icon}
         <span className="min-w-0 truncate">{label}</span>
-        <Chevron aria-hidden="true" className="size-3 shrink-0" />
       </button>
       {open ? <StudioStepList id={listId} run={run} items={items} /> : null}
     </div>
@@ -372,9 +408,12 @@ export function StudioRunFailure({ run }: { readonly run: StudioRun }) {
   return (
     <div
       role="alert"
-      className="flex items-start gap-2 rounded-lg border border-border bg-card px-3.5 py-2.5 text-[13px]/5 text-foreground"
+      className={cn(
+        studioCardClass,
+        "flex items-start gap-3 px-4 py-3 text-detail text-foreground",
+      )}
     >
-      <XCircleIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-destructive" />
+      <XCircleIcon aria-hidden="true" className="mt-px size-4 shrink-0 text-destructive" />
       <p className="min-w-0 flex-1 wrap-anywhere">
         {run.errorMessage !== null && run.errorMessage.trim().length > 0
           ? run.errorMessage
@@ -393,13 +432,8 @@ export function StudioPlanCard({ run }: { readonly run: StudioRun }) {
   const isWorking = !isTerminalRunStatus(run.status);
   const isFailed = run.status === "failed";
   return (
-    <section
-      aria-label="Plan"
-      className="rounded-lg border border-border bg-card px-3.5 py-2.5 text-[13px]/5"
-    >
-      <h2 className="mb-1.5 text-[11px]/4 font-medium tracking-[0.04em] text-muted-foreground uppercase">
-        Plan
-      </h2>
+    <section aria-label="Plan" className={cn(studioCardClass, "px-4 py-3.5 text-detail")}>
+      <h2 className={cn("mb-2", studioCardTitleClass)}>Plan</h2>
       <ul className="flex flex-col gap-1.5">
         {plan.steps.map((step) => {
           const stepStatusLabel =
@@ -418,10 +452,7 @@ export function StudioPlanCard({ run }: { readonly run: StudioRun }) {
                   className="mt-0.5 size-3.5 shrink-0 text-online"
                 />
               ) : step.status === "in_progress" && isWorking ? (
-                <Loader2Icon
-                  aria-hidden="true"
-                  className="mt-0.5 size-3.5 shrink-0 animate-spin text-foreground"
-                />
+                <StudioWorkingMark className="mt-0.5" />
               ) : step.status === "failed" || (step.status === "in_progress" && isFailed) ? (
                 <XCircleIcon
                   aria-hidden="true"

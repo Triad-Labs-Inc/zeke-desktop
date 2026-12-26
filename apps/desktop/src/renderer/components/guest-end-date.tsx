@@ -21,7 +21,7 @@ export function GuestEndDateField({
   const endDayId = useId();
   return (
     <div className={compact ? "flex flex-col gap-1" : "flex flex-col gap-1.5"}>
-      <Label htmlFor={endDayId} className={compact ? "text-xs/4" : ""}>
+      <Label htmlFor={endDayId} className={compact ? "text-xs" : ""}>
         Last day of access (optional)
       </Label>
       <Input

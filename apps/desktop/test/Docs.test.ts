@@ -231,6 +231,45 @@ describe("Docs", () => {
     }),
   );
 
+  it.effect("tells what follows it the docs the server listed, never the cached ones", () =>
+    Effect.gen(function* () {
+      const cacheFolder = makeCacheFolder();
+      const setup = adaWorld(cacheFolder);
+      const heard: Array<number> = [];
+      const listen = Effect.flatMap(Docs, (docs) =>
+        docs.follow(({ accountId, workspaceId, docIds }) =>
+          Effect.sync(() => {
+            assert.deepStrictEqual([accountId, workspaceId], [ada.id, setup.engine]);
+            heard.push(docIds.size);
+          }),
+        ),
+      );
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          yield* listen;
+          assert.strictEqual(heard.at(-1), 1);
+          yield* (yield* Docs).deleteDoc(ada.id, setup.engine, setup.notes.id);
+          assert.strictEqual(heard.at(-1), 0);
+        }),
+      );
+      setup.routes.addDoc(setup.engine, ada, "Plan");
+      const held = holdRequests(setup.world, workspaceDocsPath(setup.engine));
+      heard.length = 0;
+      yield* run(
+        setup,
+        () =>
+          Effect.gen(function* () {
+            yield* listen;
+            assert.deepStrictEqual(heard, []);
+            held.release();
+            yield* waitForDocs((view) => view.workspace?.fromCache === false);
+            assert.include(heard, 1);
+          }),
+        (view) => view.workspace?.fromCache === true,
+      );
+    }),
+  );
+
   it.effect("comments, replies, resolves and lists, refusing a viewer and a bad comment", () =>
     Effect.gen(function* () {
       const setup = adaWorld();
@@ -591,6 +630,63 @@ describe("Docs", () => {
           assert.deepStrictEqual(commentChanges, [
             { accountId: ada.id, workspaceId: setup.engine, docId: setup.notes.id },
           ]);
+        }),
+      );
+    }),
+  );
+
+  it.effect("makes every kind in Personal, each ready to open, and says so when offline", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          const handlers = yield* makeDocsIpcHandlers;
+          const create = (request: { readonly kind?: string; readonly folderId?: string }) =>
+            handlers[IpcChannel.createDoc]({
+              accountId: ada.id,
+              workspaceId: setup.engine,
+              request,
+            });
+          const docs = yield* Docs;
+          const folder = yield* docs.createFolder(ada.id, setup.engine, "Drafts");
+          if (folder.status !== "done") throw new Error(folder.message);
+          const asked = setup.world.server.requests.length;
+          const made = [
+            yield* create({}),
+            yield* create({ kind: "slides", folderId: folder.value.id }),
+            yield* create({ kind: "sheets" }),
+            yield* create({ kind: "whiteboard" }),
+          ].map((answer) => {
+            if (answer.status !== "done") throw new Error(answer.message);
+            const { title, kind, spaceId, folderId } = answer.value;
+            return { title, kind, spaceId: spaceId ?? null, folderId };
+          });
+          assert.deepStrictEqual(made, [
+            { title: "", kind: "doc", spaceId: null, folderId: null },
+            { title: "Untitled deck", kind: "slides", spaceId: null, folderId: folder.value.id },
+            { title: "Untitled sheet", kind: "sheets", spaceId: null, folderId: null },
+            { title: "Untitled whiteboard", kind: "whiteboard", spaceId: null, folderId: null },
+          ]);
+          // Only a prose doc can start from nothing: the others' editors need their seed.
+          const seeded = setup.world.server.requests
+            .slice(asked)
+            .filter((request) => request.method === "POST")
+            .map((request) => (request.body ?? "").includes('"seed":{"snapshot":"'));
+          assert.deepStrictEqual(seeded, [false, true, true, true]);
+
+          const before = setup.world.server.requests.length;
+          assert.deepStrictEqual(yield* create({ kind: "video" }), {
+            status: "error",
+            message: notValidSentence,
+          });
+          assert.strictEqual(setup.world.server.requests.length, before);
+          setup.world.server.mode = "down";
+          for (const kind of ["doc", "slides", "sheets", "whiteboard"]) {
+            assert.deepStrictEqual(yield* create({ kind }), {
+              status: "error",
+              message: docNotices.unreachable,
+            });
+          }
         }),
       );
     }),
@@ -987,6 +1083,48 @@ describe("Docs IPC handlers", () => {
           });
           yield* takeDocUpdate(undefined);
           assert.strictEqual(setup.world.server.requests.length, requests);
+        }),
+      );
+    }),
+  );
+
+  it.effect("pass on the window's place on a board, and nothing that is not one", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      setup.notes.kind = "whiteboard";
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          const handlers = yield* makeDocsIpcHandlers;
+          const opened = yield* handlers[IpcChannel.openDoc]({
+            accountId: ada.id,
+            workspaceId: setup.engine,
+            docId: setup.notes.id,
+          });
+          if (opened.status !== "opened") throw new Error(opened.message);
+          const cursors = () =>
+            (setup.docRoom.openSockets(setup.notes.id)[0]?.received ?? []).flatMap((frame) =>
+              typeof frame !== "string" && frame.kind === "Cursor" ? [frame.board] : [],
+            );
+          yield* waitUntil(
+            "the room's hello",
+            () => (setup.docRoom.openSockets(setup.notes.id)[0]?.received.length ?? 0) > 0,
+          );
+          const board = {
+            pointer: { x: 1, y: 2 },
+            itemIds: ["a"],
+            drag: null,
+            stroke: { points: [0, 0, 4, 4], color: "ink", width: 5 },
+          };
+          const place = (value: unknown) =>
+            handlers[IpcChannel.sendDocCursor]({
+              sessionId: opened.sessionId,
+              place: { kind: "board", board: value },
+            });
+          yield* place({ ...board, pointer: { x: Number.POSITIVE_INFINITY, y: 0 } });
+          yield* place({ ...board, stroke: { ...board.stroke, points: [1] } });
+          yield* place(board);
+          yield* waitUntil("the place sent", () => cursors().length > 0);
+          assert.deepStrictEqual(cursors(), [board]);
         }),
       );
     }),

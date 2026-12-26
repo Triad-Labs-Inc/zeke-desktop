@@ -177,11 +177,11 @@ const whileConnecting = (
 const expectFramedTable = (table: HTMLElement, card: string) => {
   const frame = table.closest<HTMLElement>(card);
   expect(frame).not.toBeNull();
-  expect(frame!.className).toContain("rounded-[10px]");
+  expect(frame!.className).toContain("rounded-lg");
   expect(frame!.className).toContain("border");
   expect(frame!.className).toContain("overflow-hidden");
   expect(frame!.className).not.toMatch(/border-l-/);
-  expect(table.querySelector("thead")?.className).toContain("bg-sidebar/60");
+  expect(table.querySelector("thead")?.className).toContain("bg-card-fill/60");
 };
 
 describe("Settings › Slack", () => {
@@ -1089,9 +1089,8 @@ describe("Settings › Slack › Members' filter and invites, and the Apps tab",
         createdInvite: {
           id: "00000000-0000-4000-8000-0000000000f1",
           role: "member",
-          createdAt: "2026-12-02T12:00:00.000Z",
-          // Far ahead, so the link reads as not expired whatever day the tests run.
-          expiresAt: "2099-12-09T12:00:00.000Z",
+          createdAt: new Date().toISOString(),
+          expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
           guestAccessEndsAt: null,
           createdByName: "Ada",
           forSlackPerson: true,
@@ -1161,8 +1160,8 @@ describe("Settings › Slack › Members' filter and invites, and the Apps tab",
         createdInvite: {
           id: "00000000-0000-4000-8000-0000000000f2",
           role: "guest",
-          createdAt: "2026-12-02T11:00:00.000Z",
-          expiresAt: "2099-12-09T11:00:00.000Z",
+          createdAt: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+          expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
           guestAccessEndsAt: null,
           createdByName: "Ada",
           link: "http://localhost:1337/invite#older",

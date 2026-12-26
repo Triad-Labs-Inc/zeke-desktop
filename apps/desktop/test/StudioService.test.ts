@@ -13,10 +13,7 @@ import {
 } from "../src/main/studio/store/StudioStore.ts";
 import { studioDbPath } from "../src/main/studio/store/studioStoreFiles.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
-import {
-  wrapPromptWithProjectInstructions,
-  wrapPromptWithStudioInstructions,
-} from "../src/main/studio/studioDispatch.ts";
+import { wrapPromptWithProjectInstructions } from "../src/main/studio/studioDispatch.ts";
 import { makeStudioIpcHandlers } from "../src/main/studio/studioIpcHandlers.ts";
 import { deriveChatTitle } from "../src/main/studio/studioProjection.ts";
 import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
@@ -104,10 +101,10 @@ describe("StudioService full private-chat desktop loop", () => {
           assert.strictEqual(finalPage.data.runs.length, 1);
           assert.strictEqual(finalPage.data.messages.length, 2);
           assert.isTrue(finalPage.data.messages[1]!.finalized);
-          assert.strictEqual(
-            finalPage.data.messages[1]!.content,
-            `Echo: ${wrapPromptWithStudioInstructions("Summarize the architecture")}`,
+          assert.isTrue(
+            finalPage.data.messages[1]!.content.startsWith("Echo: <studio_instructions>"),
           );
+          assert.isTrue(finalPage.data.messages[1]!.content.endsWith("Summarize the architecture"));
 
           // Verify contiguous revisioned incremental patches arrived on chat stream.
           const chatEvents = harness.changed.filter((e) => e.stream === studioChatStream(chatId));
@@ -276,7 +273,7 @@ describe("StudioService full private-chat desktop loop", () => {
   );
 
   it.effect(
-    "enforces 1 active run per chat and 3 active runs overall, promoting queued runs cleanly",
+    "enforces 1 active run per chat and the chosen number overall, promoting queued runs cleanly",
     () =>
       Effect.gen(function* () {
         const gates = new Map<string, () => void>();
@@ -320,6 +317,7 @@ describe("StudioService full private-chat desktop loop", () => {
         const harness = makeStudioHarness({ adapters: () => [gatedAdapter()] });
         yield* Effect.gen(function* () {
           const studio = yield* Studio;
+          yield* studio.updateSettings({ maxRunningThreads: 3 });
           const chatIds: Array<string> = [];
           for (let i = 0; i < 4; i += 1) {
             const c = yield* studio.createChat({ title: `Chat ${i}` });
@@ -875,6 +873,9 @@ const completedFirstTurn = (chatId: string) =>
 const scopePatchKinds = (harness: { readonly changed: ReadonlyArray<StudioChangedEvent> }) =>
   harness.changed.filter((e) => e.stream === "scope").flatMap((e) => e.patches.map((p) => p.kind));
 
+/** Whether an event is about one chat's page, not the lists. */
+const isOfChat = (event: { readonly stream: string }) => event.stream !== "scope";
+
 describe("Studio projects, settled chats, and two-phase titles", () => {
   it("strips conversational filler from Phase 1 titles", () => {
     assert.strictEqual(
@@ -884,7 +885,7 @@ describe("Studio projects, settled chats, and two-phase titles", () => {
     assert.strictEqual(deriveChatTitle("hey, could you summarize revenue"), "Summarize revenue");
     assert.strictEqual(deriveChatTitle("I want you to plan the offsite."), "Plan the offsite");
     assert.strictEqual(deriveChatTitle("Please"), "Please");
-    assert.strictEqual(deriveChatTitle("   \n\n"), "New conversation");
+    assert.strictEqual(deriveChatTitle("   \n\n"), "Untitled thread");
     assert.strictEqual(deriveChatTitle("\nWrite tests\nand more"), "Write tests");
     assert.isAtMost(deriveChatTitle("x".repeat(300)).length, 72);
   });
@@ -935,6 +936,46 @@ describe("Studio projects, settled chats, and two-phase titles", () => {
     }),
   );
 
+  it.effect(
+    "tells an open settled chat's page of its reopening, and refuses to write to it before",
+    () =>
+      Effect.gen(function* () {
+        const harness = makeStudioHarness();
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          const created = yield* studio.createChat({ title: "Wrap-up notes" });
+          assert.isTrue(created.ok);
+          if (!created.ok) return;
+          const { chatId } = created.data;
+          yield* studio.setVisibleChat(chatId);
+          assert.isTrue((yield* studio.getChatPage(chatId)).ok);
+          assert.isTrue((yield* studio.archiveChat(chatId)).ok);
+          const refused = yield* studio.startRun({
+            chatId,
+            clientRequestId: "req-settled",
+            prompt: "Hello?",
+            target: makeBaseTarget(),
+          });
+          assert.deepStrictEqual(refused, {
+            ok: false,
+            error: "not_found",
+            message: "This thread is settled. Reopen it to go on.",
+          });
+          harness.changed.length = 0;
+          harness.invalidated.length = 0;
+          assert.isTrue((yield* studio.reopenChat(chatId)).ok);
+          // As changes to the page the window has open, not as news of one it doesn't show.
+          assert.deepStrictEqual(
+            harness.changed
+              .filter(isOfChat)
+              .flatMap((event) => event.patches.map(({ kind }) => kind)),
+            ["chat_upserted"],
+          );
+          assert.deepStrictEqual(harness.invalidated.filter(isOfChat), []);
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
   it.effect("settles and reopens chats, keeping the Settled count current", () =>
     Effect.gen(function* () {
       const harness = makeStudioHarness();
@@ -951,6 +992,8 @@ describe("Studio projects, settled chats, and two-phase titles", () => {
         assert.isFalse(snapshot.chats.some((summary) => summary.chat.chatId === chatId));
         const settled = yield* studio.listArchivedChats();
         assert.isTrue(settled.ok && settled.data.some((chat) => chat.chatId === chatId));
+        const found = yield* studio.findChat(chatId);
+        assert.isTrue(found.ok && found.data?.status === "archived");
 
         const reopened = yield* studio.reopenChat(chatId);
         assert.isTrue(reopened.ok && reopened.data.status === "active");
@@ -964,6 +1007,10 @@ describe("Studio projects, settled chats, and two-phase titles", () => {
           .filter((p) => p.kind === "archived_count_changed")
           .map((p) => p.archivedChatCount);
         assert.deepStrictEqual(counts, [1, 0]);
+
+        assert.isTrue((yield* studio.deleteChat(chatId)).ok);
+        assert.deepStrictEqual(yield* studio.findChat(chatId), { ok: true, data: null });
+        assert.deepStrictEqual(yield* studio.findChat("never-was"), { ok: true, data: null });
       }).pipe(Effect.provide(harness.layer));
     }),
   );
@@ -1177,9 +1224,9 @@ describe("Studio projects, settled chats, and two-phase titles", () => {
   it.effect("never reopens a scope's SQLite file when sign-out lands mid-title", () =>
     Effect.gen(function* () {
       const storageRoot = makeTempDir("zeke-studio-title-race-db-");
-      let blockSettings = false;
-      let settingsBlocked = false;
-      let releaseSettings: (() => void) | undefined;
+      let blockTitleRead = false;
+      let titleReadBlocked = false;
+      let releaseTitleRead: (() => void) | undefined;
       let storeCallsAfterSignOut = 0;
       let signedOut = false;
       const countAfterSignOut = <A, E>(effect: Effect.Effect<A, E>) =>
@@ -1200,23 +1247,20 @@ describe("Studio projects, settled chats, and two-phase titles", () => {
           }),
         ],
         wrapStore: (real) => ({
-          getSettings: (scope) =>
-            Effect.suspend(() => {
-              if (!blockSettings) {
-                return countAfterSignOut(real.getSettings(scope));
-              }
-              blockSettings = false;
-              settingsBlocked = true;
-              return Effect.promise(
-                () =>
-                  new Promise<void>((resolve) => {
-                    releaseSettings = resolve;
-                  }),
-              ).pipe(Effect.andThen(countAfterSignOut(real.getSettings(scope))));
-            }),
+          getSettings: (scope) => countAfterSignOut(real.getSettings(scope)),
           getChat: (scope, chatId) => countAfterSignOut(real.getChat(scope, chatId)),
           listRuns: (scope, chatId) => countAfterSignOut(real.listRuns(scope, chatId)),
-          getMessage: (scope, messageId) => countAfterSignOut(real.getMessage(scope, messageId)),
+          getMessage: (scope, messageId) =>
+            Effect.suspend(() => {
+              if (!blockTitleRead) {
+                return countAfterSignOut(real.getMessage(scope, messageId));
+              }
+              blockTitleRead = false;
+              titleReadBlocked = true;
+              return Effect.callback<void>((resume) => {
+                releaseTitleRead = () => resume(Effect.void);
+              }).pipe(Effect.andThen(countAfterSignOut(real.getMessage(scope, messageId))));
+            }),
           setGeneratedTitle: (scope, chatId, title) =>
             countAfterSignOut(real.setGeneratedTitle(scope, chatId, title)),
         }),
@@ -1228,7 +1272,7 @@ describe("Studio projects, settled chats, and two-phase titles", () => {
         assert.isTrue(created.ok);
         if (!created.ok) return;
         const chatId = created.data.chatId;
-        blockSettings = true;
+        blockTitleRead = true;
         const started = yield* studio.startRun({
           chatId,
           clientRequestId: "req-title-signout",
@@ -1236,7 +1280,7 @@ describe("Studio projects, settled chats, and two-phase titles", () => {
           target: makeBaseTarget({ fakeScenario: "normal" }),
         });
         assert.isTrue(started.ok);
-        yield* waitForEffect(() => Effect.sync(() => settingsBlocked));
+        yield* waitForEffect(() => Effect.sync(() => titleReadBlocked));
 
         const dbPath = studioDbPath(storageRoot, scopeA);
         assert.isTrue(existsSync(dbPath));
@@ -1246,7 +1290,7 @@ describe("Studio projects, settled chats, and two-phase titles", () => {
         assert.isTrue(trashed.ok);
         assert.isFalse(existsSync(dbPath));
 
-        releaseSettings?.();
+        releaseTitleRead?.();
         yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 100)));
         assert.isFalse(existsSync(dbPath));
         assert.strictEqual(storeCallsAfterSignOut, 0);

@@ -17,7 +17,13 @@ import {
   studioMaxFileBytes,
 } from "../../studio/fsHelpers.ts";
 import { assertContainedPath, StudioPathContainmentError } from "../../studio/pathContainment.ts";
-import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
+import type {
+  BoardRunRows,
+  BoardRunWrite,
+  DocRunWrite,
+  StudioStoreError,
+  StudioStoreService,
+} from "./store/StudioStore.ts";
 import { StudioNotFoundError } from "./store/studioStoreErrors.ts";
 import { sanitizeAttachmentName, type StudioDirectoriesService } from "./StudioDirectories.ts";
 import {
@@ -305,6 +311,8 @@ export interface PromoteFileVersionArgs {
   readonly mimeType: string;
   readonly sourceChatId: string | null;
   readonly sourceChatTitle?: string | null;
+  /** The project of a new file, in place of its thread's; a file that exists stays where it is. */
+  readonly projectId?: string | null;
   readonly originalPathOverride?: string | null;
   readonly writeLibraryOriginal?: boolean;
   readonly runId?: string | null;
@@ -334,6 +342,8 @@ export interface PromoteFileVersionArgs {
    * (`Edited in Slides`, `Before restore`); a plain default when left out.
    */
   readonly checkpointSummary?: string;
+  /** The checkpoint takes the place of the newest one, if this run left that under the same summary. */
+  readonly onePointPerRun?: boolean;
   /**
    * Optional optimistic live-file guard: when set, verifies live `current/`
    * still hashes to `expectedLiveSha256` before committing. If live `current/`
@@ -342,6 +352,12 @@ export interface PromoteFileVersionArgs {
    * instead of overwriting the external edit.
    */
   readonly expectedLiveSha256?: string;
+  /** Of a whiteboard: the agent runs' rows, saved in the version's own transaction. */
+  readonly boardRuns?: ReadonlyArray<BoardRunWrite>;
+  /** Of another app's save that takes the place of a version just committed: the rows that changed. */
+  readonly boardRunsBack?: BoardRunRows;
+  /** Of a private doc: what this version means for the runs that changed it (`studioDocRunOps.ts`). */
+  readonly docRun?: DocRunWrite;
   /** When true, refuse saving into a soft-deleted file so concurrent deletes stay deleted. */
   readonly rejectDeleted?: boolean;
   readonly fileLock?: StudioLibraryFileLock;
@@ -534,6 +550,7 @@ export const promoteFileVersionToLibrary = (
         readonly sizeBytes: number;
       },
       archiveOnly: boolean,
+      boardRunsBack?: BoardRunRows,
     ) =>
       promoteFileVersionToLibrary({
         store,
@@ -554,6 +571,7 @@ export const promoteFileVersionToLibrary = (
         skipIfLatestMatches: false,
         publishCurrent: false,
         checkpointSummary: "Edited in another app",
+        ...(boardRunsBack !== undefined ? { boardRunsBack } : {}),
         ...(archiveOnly ? { preserveExistingLatest: true } : {}),
       });
 
@@ -566,10 +584,11 @@ export const promoteFileVersionToLibrary = (
         readonly sizeBytes: number;
       } | null,
       contextLabel: string,
+      boardRunsBack: BoardRunRows | undefined,
     ) =>
       liveHash === null
         ? Effect.logWarning(`Studio promotion could not hash diverged live file (${contextLabel}).`)
-        : archiveDivergedLiveFile(sourceAbs, liveHash, false).pipe(
+        : archiveDivergedLiveFile(sourceAbs, liveHash, false, boardRunsBack).pipe(
             Effect.asVoid,
             Effect.catch((err) =>
               Effect.logWarning(
@@ -783,14 +802,14 @@ export const promoteFileVersionToLibrary = (
           ...(args.sourceChatTitle !== undefined && existingFile === undefined
             ? { sourceChatTitle: args.sourceChatTitle }
             : {}),
+          ...(args.projectId !== undefined && existingFile === undefined
+            ? { projectId: args.projectId }
+            : {}),
           origin: existingFile === undefined ? args.origin : existingFile.origin,
           relativePath: existingFile === undefined ? args.relativePath : existingFile.relativePath,
           storagePath: storageRelPath,
           originalPath: originalRelPath,
-          displayName:
-            existingFile === undefined
-              ? safeName
-              : (args.nextDisplayName ?? existingFile.displayName),
+          displayName: args.nextDisplayName ?? existingFile?.displayName ?? safeName,
           mimeType: existingFile === undefined ? args.mimeType : existingFile.mimeType,
           sizeBytes: staged.sizeBytes,
           ...(args.rejectDeleted === true ? { rejectDeleted: true } : {}),
@@ -804,6 +823,9 @@ export const promoteFileVersionToLibrary = (
           pinned: versionNumber === 1,
         },
         ...(preserveExistingLatest ? { preserveExistingLatest: true } : {}),
+        ...(args.boardRuns !== undefined ? { boardRuns: args.boardRuns } : {}),
+        ...(args.boardRunsBack !== undefined ? { boardRunsBack: args.boardRunsBack } : {}),
+        ...(args.docRun !== undefined ? { docRun: args.docRun } : {}),
       });
       committed = true;
       args.onCommitted?.();
@@ -893,7 +915,12 @@ export const promoteFileVersionToLibrary = (
               guarded.outcome === "published" &&
               (backupHash === null || backupHash.sha256 !== args.expectedLiveSha256)
             ) {
-              yield* archiveDivergedLiveOrWarn(backupAbs, backupHash, "publish_conflict");
+              yield* archiveDivergedLiveOrWarn(
+                backupAbs,
+                backupHash,
+                "publish_conflict",
+                dbCommitted.boardRunsBefore,
+              );
               yield* Effect.promise(() => guarded.restoreBackupToCurrent(backupAbs));
               return yield* Effect.fail(
                 new StudioPromotionError({
@@ -945,6 +972,7 @@ export const promoteFileVersionToLibrary = (
                 currentAbs,
                 concurrentLiveHash,
                 "concurrent_create_conflict",
+                dbCommitted.boardRunsBefore,
               );
               return yield* Effect.fail(
                 new StudioPromotionError({
@@ -988,6 +1016,7 @@ export const promoteFileVersionToLibrary = (
             runId: args.runId ?? null,
           }),
         runId: args.runId ?? null,
+        ...(args.onePointPerRun === true ? { onePerRun: true } : {}),
       });
 
       const indexSourceAbs = shouldPublishCurrent ? currentAbs : snapshotAbs;
@@ -1021,7 +1050,14 @@ export const promoteFileVersionToLibrary = (
         (existingVersions.length + 1 > args.pruneMaxVersions ||
           args.preserveReplacedCurrent !== undefined ||
           preservedConcurrentBackup)
-          ? yield* pruneExcessVersions(store, directories, scope, fileId, args.pruneMaxVersions)
+          ? // The file is saved: old copies left behind must not say that it was not.
+            yield* pruneExcessVersions(
+              store,
+              directories,
+              scope,
+              fileId,
+              args.pruneMaxVersions,
+            ).pipe(Effect.orElseSucceed(() => 0))
           : 0;
 
       return {

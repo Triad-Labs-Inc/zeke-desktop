@@ -356,7 +356,7 @@ export const makePictureMemory = (options: {
     /**
      * The picture `name` names in `place`'s workspace when memory holds it
      * now, else `undefined`: never asks the server (a rescue copy's
-     * pictures, `deckRescuePictures.ts`, must not read with an access the
+     * pictures, `rescuePictures.ts`, must not read with an access the
      * person lost).
      */
     const kept = (place: PicturePlace, name: string): Effect.Effect<ShownPicture | undefined> =>

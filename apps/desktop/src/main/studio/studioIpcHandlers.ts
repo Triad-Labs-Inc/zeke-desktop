@@ -1,5 +1,7 @@
 import {
   AccountId,
+  isSafeModelOptionToken,
+  runnerModelOptionLimits,
   type RunnerProviderCapability,
   RunTarget,
   type StudioApproval,
@@ -9,9 +11,10 @@ import {
   type StudioChat,
   StudioChatId,
   StudioClientRequestId,
-  StudioCodebaseDefaultMode,
   StudioCodebaseId,
   StudioCodebaseSetupCommand,
+  StudioCodebaseStorageSetting,
+  StudioMaxRunningThreads,
   StudioDocumentCreateRequestSchema,
   type StudioDocumentCreateResult,
   StudioDocumentExportRequestSchema,
@@ -28,6 +31,7 @@ import {
   type StudioLibraryFileVersion,
   type StudioLibrarySearchMatch,
   type StudioPickedCodebaseFolder,
+  StudioPrivateFilesChoice,
   type StudioProject,
   type StudioProjectCodebase,
   StudioProjectId,
@@ -37,6 +41,7 @@ import {
   StudioProvider,
   type StudioRun,
   StudioRunId,
+  StudioNonEmptyId,
   type StudioSettings,
   StudioTitleModelSetting,
 } from "@zeke/shared";
@@ -48,19 +53,40 @@ import {
   studioPrMergeMethods,
   studioPrTitleMaxLength,
 } from "@zeke/shared/studioPrLoop";
+import type { StudioPrivateFilesFound } from "@zeke/shared/studioPrivateFiles";
+import { generatedUiLimits } from "@zeke/shared/generatedUi";
+import { isNewStudioRepositoryName } from "@zeke/shared/studioState";
+import { studioBoardJobIds } from "@zeke/shared/studioBoardJobs";
+import { whiteboardMaxItems } from "@zeke/shared/whiteboard";
+import { downloadFormats } from "../../downloadFormats.ts";
 import { Effect, Option, Schema } from "effect";
 import {
   type StudioAnswer,
+  type StudioAnswerQuestionResult,
+  type StudioCreateRepositoryResult,
+  type StudioNewRepositoryOptions,
+  type StudioBoardRun,
+  type StudioDocRun,
+  type StudioDocUndone,
+  type StudioDecideTalkResult,
+  type StudioSettleBoardRunResult,
+  type StudioStopBoardRunsResult,
+  type StudioMoveThreadResult,
+  type StudioStopThreadResult,
   type StudioChannel,
   type StudioChatPage,
   type StudioChatWorktreeInfo,
+  type StudioCodebaseRemovalInfo,
+  type StudioCodebaseStorageUsage,
   type StudioCommitResult,
+  type StudioRemoveManagedCodebaseResult,
   type StudioTurnSnapshotSummary,
   type StudioUndoChatTurnResult,
   type StudioCreatePrResult,
   type StudioPushResult,
   type StudioDeleteChatResult,
   type StudioDocumentIpcAnswer,
+  type StudioEditMarkdownFileResult,
   type StudioImportSpreadsheetCopyResult,
   type StudioSlidesImageImport,
   type StudioDocImageImport,
@@ -77,6 +103,7 @@ import {
 } from "../../studioIpc.ts";
 import { Studio } from "./Studio.ts";
 import { ExpectedScope, SafeStudioFileId } from "./studioCallParts.ts";
+import { isFakeAdapterTestExtraKey } from "./studioCapabilitySanitize.ts";
 import { isSafeIdSegment } from "../../studio/fsHelpers.ts";
 
 /**
@@ -124,10 +151,32 @@ const SafeStudioCodebaseId = StudioCodebaseId.pipe(
   ),
 );
 
+const isSafeRunTargetExtra = (extra: Readonly<Record<string, unknown>>): boolean => {
+  const entries = Object.entries(extra);
+  if (entries.length > runnerModelOptionLimits.maxOptionsPerModel) {
+    return false;
+  }
+  return entries.every(
+    ([key, value]) =>
+      !isFakeAdapterTestExtraKey(key) &&
+      isSafeModelOptionToken(key) &&
+      isSafeModelOptionToken(value),
+  );
+};
+
+const SafeRunTarget = RunTarget.pipe(
+  Schema.check(
+    Schema.makeFilter(
+      (target) => target.options.extra === undefined || isSafeRunTargetExtra(target.options.extra),
+      { title: "SafeRunTarget" },
+    ),
+  ),
+);
+
 const decodeCreateChat = Schema.decodeUnknownOption(
   Schema.Struct({
     title: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
-    lastTarget: Schema.optionalKey(Schema.NullOr(RunTarget)),
+    lastTarget: Schema.optionalKey(Schema.NullOr(SafeRunTarget)),
     projectId: Schema.optionalKey(Schema.NullOr(SafeStudioProjectId)),
     codebaseId: Schema.optionalKey(Schema.NullOr(SafeStudioCodebaseId)),
     executionMode: Schema.optionalKey(StudioExecutionMode),
@@ -136,16 +185,31 @@ const decodeCreateChat = Schema.decodeUnknownOption(
 );
 
 const decodePickCodebaseFolder = Schema.decodeUnknownOption(
-  Schema.Struct({ expectedScope: Schema.optionalKey(ExpectedScope) }),
+  Schema.Struct({
+    linkedCodebaseId: Schema.optionalKey(SafeStudioCodebaseId),
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
+const decodeCreateRepository = Schema.decodeUnknownOption(
+  Schema.Struct({
+    projectId: Schema.NullOr(SafeStudioProjectId),
+    name: Schema.String.check(
+      Schema.makeFilter(isNewStudioRepositoryName, { title: "NewRepositoryName" }),
+    ),
+    parentPath: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4_096)),
+    publishTo: Schema.Literals(["github_private", "nowhere"]),
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
 );
 
 const decodeAttachProjectCodebase = Schema.decodeUnknownOption(
   Schema.Struct({
-    projectId: SafeStudioProjectId,
+    projectId: Schema.NullOr(SafeStudioProjectId),
     rootPath: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4_096)),
-    defaultMode: StudioCodebaseDefaultMode,
     setupCommand: Schema.optionalKey(Schema.NullOr(StudioCodebaseSetupCommand)),
     setupApproved: Schema.optionalKey(Schema.Boolean),
+    privateFiles: Schema.optionalKey(StudioPrivateFilesChoice),
     trustConfirmed: Schema.Literal(true),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
@@ -154,9 +218,30 @@ const decodeAttachProjectCodebase = Schema.decodeUnknownOption(
 const decodeUpdateProjectCodebase = Schema.decodeUnknownOption(
   Schema.Struct({
     codebaseId: SafeStudioCodebaseId,
-    defaultMode: Schema.optionalKey(StudioCodebaseDefaultMode),
     setupCommand: Schema.optionalKey(Schema.NullOr(StudioCodebaseSetupCommand)),
     setupApproved: Schema.optionalKey(Schema.Boolean),
+    privateFiles: Schema.optionalKey(StudioPrivateFilesChoice),
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
+const decodeFindPrivateFiles = Schema.decodeUnknownOption(
+  Schema.Union([
+    Schema.Struct({
+      codebaseId: SafeStudioCodebaseId,
+      expectedScope: Schema.optionalKey(ExpectedScope),
+    }),
+    Schema.Struct({
+      rootPath: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4_096)),
+      expectedScope: Schema.optionalKey(ExpectedScope),
+    }),
+  ]),
+);
+
+const decodeMoveCodebaseToProject = Schema.decodeUnknownOption(
+  Schema.Struct({
+    codebaseId: SafeStudioCodebaseId,
+    projectId: Schema.NullOr(SafeStudioProjectId),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
@@ -214,8 +299,69 @@ const decodeRenameChat = Schema.decodeUnknownOption(
   }),
 );
 
+// Whether the answers fit is for main to say, from the question it saved.
+const decodeAnswerQuestion = Schema.decodeUnknownOption(
+  Schema.Struct({
+    questionId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+    reply: Schema.Union([
+      Schema.Struct({
+        kind: Schema.Literal("answers"),
+        answers: Schema.Record(
+          Schema.String.check(Schema.isMaxLength(generatedUiLimits.idLength)),
+          Schema.NullOr(
+            Schema.Union([
+              Schema.String.check(Schema.isMaxLength(generatedUiLimits.answerLength)),
+              Schema.Finite,
+              Schema.Boolean,
+              Schema.Array(
+                Schema.String.check(Schema.isMaxLength(generatedUiLimits.answerLength)),
+              ).check(Schema.isMaxLength(100)),
+            ]),
+          ),
+        ),
+      }),
+      Schema.Struct({
+        kind: Schema.Literal("words"),
+        text: Schema.String.check(Schema.isMaxLength(generatedUiLimits.answerLength)),
+      }),
+      Schema.Struct({ kind: Schema.Literal("repository"), codebaseId: SafeStudioCodebaseId }),
+      Schema.Struct({ kind: Schema.Literal("skip") }),
+    ]),
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
+const decodeMoveThread = Schema.decodeUnknownOption(
+  Schema.Struct({
+    chatId: SafeStudioChatId,
+    parentChatId: Schema.NullOr(SafeStudioChatId),
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
+const decodeDecideTalk = Schema.decodeUnknownOption(
+  Schema.Struct({
+    kind: Schema.Literals(["pair", "tree", "group"]),
+    chatIds: Schema.Array(SafeStudioChatId).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(10_000),
+    ),
+    decision: Schema.Literals(["keep_going", "stop"]),
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
 const decodeScopeOnly = Schema.decodeUnknownOption(
   Schema.Struct({ expectedScope: Schema.optionalKey(ExpectedScope) }),
+);
+
+const decodeListSettledChats = Schema.decodeUnknownOption(
+  Schema.Struct({
+    projectId: Schema.optionalKey(Schema.NullOr(SafeStudioProjectId)),
+    text: Schema.optionalKey(Schema.String),
+    limit: Schema.optionalKey(Schema.Int),
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
 );
 
 const decodeMoveChatToProject = Schema.decodeUnknownOption(
@@ -244,6 +390,11 @@ const decodeDeleteLibraryFile = Schema.decodeUnknownOption(
 const decodeUpdateSettings = Schema.decodeUnknownOption(
   Schema.Struct({
     titleModel: Schema.optionalKey(StudioTitleModelSetting),
+    codebaseStorage: Schema.optionalKey(StudioCodebaseStorageSetting),
+    autoManageClonedRepos: Schema.optionalKey(Schema.Boolean),
+    autoManageCreatedProjects: Schema.optionalKey(Schema.Boolean),
+    copyPrivateFiles: Schema.optionalKey(Schema.Boolean),
+    maxRunningThreads: Schema.optionalKey(StudioMaxRunningThreads),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
@@ -252,7 +403,7 @@ const decodeUpdateDraft = Schema.decodeUnknownOption(
   Schema.Struct({
     chatId: SafeStudioChatId,
     draftText: Schema.String.check(Schema.isMaxLength(100_000)),
-    lastTarget: Schema.optionalKey(Schema.NullOr(RunTarget)),
+    lastTarget: Schema.optionalKey(Schema.NullOr(SafeRunTarget)),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
@@ -289,7 +440,7 @@ const SafeStudioAttachmentRef = StudioAttachmentRef.pipe(
 const decodePreviewHandoff = Schema.decodeUnknownOption(
   Schema.Struct({
     chatId: SafeStudioChatId,
-    target: RunTarget,
+    target: SafeRunTarget,
     prompt: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(100_000))),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
@@ -300,9 +451,16 @@ const decodeStartRun = Schema.decodeUnknownOption(
     chatId: SafeStudioChatId,
     clientRequestId: StudioClientRequestId,
     prompt: NonBlankPrompt,
-    target: RunTarget,
+    target: SafeRunTarget,
     attachments: Schema.optionalKey(
       Schema.Array(SafeStudioAttachmentRef).check(Schema.isMaxLength(32)),
+    ),
+    board: Schema.optionalKey(
+      Schema.Struct({
+        fileId: SafeStudioFileId,
+        itemIds: Schema.Array(StudioNonEmptyId).check(Schema.isMaxLength(whiteboardMaxItems)),
+        job: Schema.NullOr(Schema.Literals(studioBoardJobIds)),
+      }),
     ),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
@@ -311,6 +469,15 @@ const decodeStartRun = Schema.decodeUnknownOption(
 const decodeCancelRun = Schema.decodeUnknownOption(
   Schema.Struct({
     runId: StudioRunId,
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
+const decodeStopThread = Schema.decodeUnknownOption(
+  Schema.Struct({
+    chatId: SafeStudioChatId,
+    seen: Schema.optionalKey(Schema.Struct({ runId: StudioRunId, withInside: Schema.Boolean })),
+    isForAll: Schema.optionalKey(Schema.Boolean),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
@@ -343,7 +510,7 @@ const decodeProviderAction = Schema.decodeUnknownOption(
   Schema.Struct({
     provider: StudioProvider,
     action: Schema.Literals(studioProviderActionKinds),
-    authUrl: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(2048)))),
+    code: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4_096))),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
@@ -380,6 +547,13 @@ const decodeImportSlidesImage = Schema.decodeUnknownOption(
   }),
 );
 
+const decodeReadDocImage = Schema.decodeUnknownOption(
+  Schema.Struct({
+    libraryFileId: Schema.String.check(Schema.isMaxLength(128)),
+    expectedScope: ExpectedScope,
+  }),
+);
+
 const decodeListLibraryFiles = Schema.decodeUnknownOption(
   Schema.Struct({
     sourceChatId: Schema.optionalKey(Schema.NullOr(SafeStudioChatId)),
@@ -410,7 +584,7 @@ const decodeStartNewChatWithFile = Schema.decodeUnknownOption(
   Schema.Struct({
     fileId: SafeStudioFileId,
     title: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
-    lastTarget: Schema.optionalKey(Schema.NullOr(RunTarget)),
+    lastTarget: Schema.optionalKey(Schema.NullOr(SafeRunTarget)),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
@@ -434,6 +608,15 @@ const decodeLibraryFileOptionalVersion = Schema.decodeUnknownOption(
   Schema.Struct({
     fileId: SafeStudioFileId,
     versionNumber: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
+const decodeEditMarkdownFile = Schema.decodeUnknownOption(
+  Schema.Struct({
+    fileId: SafeStudioFileId,
+    contentSha256: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
+    chatId: Schema.optionalKey(SafeStudioChatId),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
@@ -463,10 +646,44 @@ const decodePatchDocumentIpc = Schema.decodeUnknownOption(
   }),
 );
 
+const decodeListBoardRuns = Schema.decodeUnknownOption(
+  Schema.Struct({
+    fileId: SafeStudioFileId,
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
+const decodeDocRun = Schema.decodeUnknownOption(
+  Schema.Struct({
+    fileId: SafeStudioFileId,
+    runId: StudioNonEmptyId,
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
+const decodeSettleBoardRun = Schema.decodeUnknownOption(
+  Schema.Struct({
+    fileId: SafeStudioFileId,
+    runId: StudioNonEmptyId,
+    action: Schema.Literals(["keep", "discard"]),
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
 const decodeExportDocumentIpc = Schema.decodeUnknownOption(
   Schema.Struct({
     ...StudioDocumentExportRequestSchema.fields,
     fileId: SafeStudioFileId,
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
+/** A person's download: never Zeke's own JSON, nor a chart's SVG, which only agents ask for. */
+const decodeDownloadIpc = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...StudioDocumentExportRequestSchema.fields,
+    fileId: SafeStudioFileId,
+    format: Schema.Literals(downloadFormats),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
@@ -622,12 +839,30 @@ export type StudioIpcHandlers = {
   readonly [StudioIpcChannel.startStudioRun]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<{ readonly run: StudioRun; readonly replayed: boolean }>>;
+  readonly [StudioIpcChannel.tryHeldStudioRunNow]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<{ readonly tried: boolean }>>;
   readonly [StudioIpcChannel.cancelStudioRun]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<{ readonly cancelled: boolean }>>;
+  readonly [StudioIpcChannel.stopStudioThread]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioStopThreadResult>>;
+  readonly [StudioIpcChannel.moveStudioThread]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioMoveThreadResult>>;
   readonly [StudioIpcChannel.decideStudioApproval]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioApproval>>;
+  readonly [StudioIpcChannel.answerStudioQuestion]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioAnswerQuestionResult>>;
+  readonly [StudioIpcChannel.decideStudioTalk]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioDecideTalkResult>>;
+  readonly [StudioIpcChannel.continueStudioChatWithMail]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<{ readonly continued: true }>>;
   readonly [StudioIpcChannel.recoverStudioRun]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<{ readonly run: StudioRun; readonly replayed: boolean }>>;
@@ -653,6 +888,9 @@ export type StudioIpcHandlers = {
   readonly [StudioIpcChannel.importStudioDocImage]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioDocImageImport>>;
+  readonly [StudioIpcChannel.readStudioDocImage]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<Uint8Array | null>>;
   readonly [StudioIpcChannel.listStudioLibraryFiles]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioLibraryFile>>>;
@@ -689,12 +927,33 @@ export type StudioIpcHandlers = {
   readonly [StudioIpcChannel.patchStudioDocument]: (
     input: unknown,
   ) => Effect.Effect<StudioDocumentIpcAnswer<StudioDocumentPatchResult>>;
+  readonly [StudioIpcChannel.listStudioBoardRuns]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioBoardRun>>>;
+  readonly [StudioIpcChannel.stopStudioBoardRuns]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioStopBoardRunsResult>>;
+  readonly [StudioIpcChannel.listStudioDocRuns]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioDocRun>>>;
+  readonly [StudioIpcChannel.undoStudioDocRun]: (
+    input: unknown,
+  ) => Effect.Effect<StudioDocumentIpcAnswer<StudioDocUndone>>;
+  readonly [StudioIpcChannel.closeStudioDocRun]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<null>>;
+  readonly [StudioIpcChannel.settleStudioBoardRun]: (
+    input: unknown,
+  ) => Effect.Effect<StudioDocumentIpcAnswer<StudioSettleBoardRunResult>>;
   readonly [StudioIpcChannel.exportStudioDocument]: (
     input: unknown,
   ) => Effect.Effect<StudioDocumentIpcAnswer<StudioDocumentExportResult>>;
   readonly [StudioIpcChannel.saveStudioDocumentExport]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioSaveLibraryFileCopyResult>>;
+  readonly [StudioIpcChannel.editStudioMarkdownFile]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioEditMarkdownFileResult>>;
   readonly [StudioIpcChannel.importStudioSpreadsheetCopy]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioImportSpreadsheetCopyResult>>;
@@ -707,6 +966,9 @@ export type StudioIpcHandlers = {
   readonly [StudioIpcChannel.archiveStudioProject]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioProject>>;
+  readonly [StudioIpcChannel.findStudioChat]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioChat | null>>;
   readonly [StudioIpcChannel.renameStudioChat]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioChat>>;
@@ -716,6 +978,9 @@ export type StudioIpcHandlers = {
   readonly [StudioIpcChannel.listArchivedStudioChats]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioChat>>>;
+  readonly [StudioIpcChannel.countArchivedStudioChats]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<number>>;
   readonly [StudioIpcChannel.moveStudioChatToProject]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioChat>>;
@@ -740,9 +1005,42 @@ export type StudioIpcHandlers = {
   readonly [StudioIpcChannel.updateStudioProjectCodebase]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioProjectCodebase>>;
+  readonly [StudioIpcChannel.moveStudioCodebaseToProject]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioProjectCodebase>>;
   readonly [StudioIpcChannel.detachStudioProjectCodebase]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<{ readonly detached: boolean }>>;
+  readonly [StudioIpcChannel.inspectStudioCodebaseRemoval]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioCodebaseRemovalInfo>>;
+  readonly [StudioIpcChannel.removeStudioManagedCodebase]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioRemoveManagedCodebaseResult>>;
+  readonly [StudioIpcChannel.revealStudioCodebaseFolder]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<{ readonly revealed: boolean }>>;
+  readonly [StudioIpcChannel.openStudioCodebaseInTerminal]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<{ readonly opened: boolean }>>;
+  readonly [StudioIpcChannel.pickStudioCodebaseStorageFolder]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<{ readonly rootPath: string } | null>>;
+  readonly [StudioIpcChannel.getStudioCodebaseStorageUsage]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioCodebaseStorageUsage>>;
+  readonly [StudioIpcChannel.getNewStudioRepositoryOptions]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioNewRepositoryOptions>>;
+  readonly [StudioIpcChannel.pickNewStudioRepositoryPlace]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<{ readonly parentPath: string } | null>>;
+  readonly [StudioIpcChannel.createStudioRepository]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioCreateRepositoryResult>>;
+  readonly [StudioIpcChannel.findStudioPrivateFiles]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioPrivateFilesFound>>;
   readonly [StudioIpcChannel.setStudioChatExecutionTarget]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioChat>>;
@@ -869,8 +1167,20 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
       studio.startRun(req),
     ),
 
+    [StudioIpcChannel.tryHeldStudioRunNow]: onValid(decodeCancelRun, "try now request", (req) =>
+      studio.tryHeldRunNow(req),
+    ),
+
     [StudioIpcChannel.cancelStudioRun]: onValid(decodeCancelRun, "cancel run request", (req) =>
       studio.cancelRun(req),
+    ),
+
+    [StudioIpcChannel.stopStudioThread]: onValid(decodeStopThread, "stop request", (req) =>
+      studio.stopThread(req),
+    ),
+
+    [StudioIpcChannel.moveStudioThread]: onValid(decodeMoveThread, "move request", (req) =>
+      studio.moveThread(req),
     ),
 
     [StudioIpcChannel.decideStudioApproval]: onValid(
@@ -881,6 +1191,24 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
 
     [StudioIpcChannel.recoverStudioRun]: onValid(decodeRecoverRun, "recover run request", (req) =>
       studio.recoverRun(req),
+    ),
+
+    [StudioIpcChannel.answerStudioQuestion]: onValid(
+      decodeAnswerQuestion,
+      "answer to a question",
+      (req) => studio.answerQuestion(req),
+    ),
+
+    [StudioIpcChannel.decideStudioTalk]: onValid(
+      decodeDecideTalk,
+      "decision about two threads",
+      (req) => studio.decideTalk(req),
+    ),
+
+    [StudioIpcChannel.continueStudioChatWithMail]: onValid(
+      decodeChatIdRequest,
+      "continue request",
+      (req) => studio.continueWithMail(req),
     ),
 
     [StudioIpcChannel.getStudioCapabilities]: (input) => {
@@ -929,6 +1257,12 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
       decodeImportSlidesImage,
       "import doc image request",
       (req) => studio.importDocImage(req),
+    ),
+
+    [StudioIpcChannel.readStudioDocImage]: onValid(
+      decodeReadDocImage,
+      "read doc image request",
+      (req) => studio.readLibraryDocImage(req),
     ),
 
     [StudioIpcChannel.listStudioLibraryFiles]: onValid(
@@ -1006,6 +1340,41 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
         : invalidRequest("patch document request");
     },
 
+    [StudioIpcChannel.listStudioBoardRuns]: (input) => {
+      const parsed = decodeListBoardRuns(input);
+      return Option.isSome(parsed)
+        ? studio.listBoardRuns(parsed.value)
+        : invalidRequest("whiteboard runs request");
+    },
+
+    [StudioIpcChannel.stopStudioBoardRuns]: onValid(
+      decodeListBoardRuns,
+      "whiteboard runs request",
+      (req) => studio.stopBoardRuns(req),
+    ),
+
+    [StudioIpcChannel.listStudioDocRuns]: onValid(decodeListBoardRuns, "doc runs request", (req) =>
+      studio.listDocRuns(req),
+    ),
+
+    [StudioIpcChannel.undoStudioDocRun]: (input) => {
+      const parsed = decodeDocRun(input);
+      return Option.isSome(parsed)
+        ? studio.undoDocRun(parsed.value)
+        : invalidRequest("doc run request");
+    },
+
+    [StudioIpcChannel.closeStudioDocRun]: onValid(decodeDocRun, "doc run request", (req) =>
+      studio.closeDocRun(req),
+    ),
+
+    [StudioIpcChannel.settleStudioBoardRun]: (input) => {
+      const parsed = decodeSettleBoardRun(input);
+      return Option.isSome(parsed)
+        ? studio.settleBoardRun(parsed.value)
+        : invalidRequest("whiteboard run request");
+    },
+
     [StudioIpcChannel.exportStudioDocument]: (input) => {
       const parsed = decodeExportDocumentIpc(input);
       return Option.isSome(parsed)
@@ -1014,9 +1383,15 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
     },
 
     [StudioIpcChannel.saveStudioDocumentExport]: onValid(
-      decodeExportDocumentIpc,
+      decodeDownloadIpc,
       "save document export request",
       (req) => studio.saveDocumentExport(req),
+    ),
+
+    [StudioIpcChannel.editStudioMarkdownFile]: onValid(
+      decodeEditMarkdownFile,
+      "edit file request",
+      (req) => studio.editMarkdownFile(req),
     ),
 
     [StudioIpcChannel.importStudioSpreadsheetCopy]: onValid(
@@ -1026,7 +1401,7 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
     ),
 
     [StudioIpcChannel.saveStudioDocumentExportToDownloads]: (input) => {
-      const parsed = decodeExportDocumentIpc(input);
+      const parsed = decodeDownloadIpc(input);
       return Option.isSome(parsed)
         ? studio.saveDocumentExportToDownloads(parsed.value)
         : invalidRequest("save document export request");
@@ -1056,6 +1431,10 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
       (req) => studio.archiveProject(req.projectId, req.expectedScope),
     ),
 
+    [StudioIpcChannel.findStudioChat]: onValid(decodeChatIdRequest, "find chat request", (req) =>
+      studio.findChat(req.chatId, req.expectedScope),
+    ),
+
     [StudioIpcChannel.renameStudioChat]: onValid(decodeRenameChat, "rename chat request", (req) =>
       studio.renameChat(req),
     ),
@@ -1067,9 +1446,15 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
     ),
 
     [StudioIpcChannel.listArchivedStudioChats]: onValid(
-      decodeScopeOnly,
+      decodeListSettledChats,
       "list settled chats request",
-      (req) => studio.listArchivedChats(req.expectedScope),
+      ({ expectedScope, ...view }) => studio.listArchivedChats(expectedScope, view),
+    ),
+
+    [StudioIpcChannel.countArchivedStudioChats]: onValid(
+      decodeProjectIdRequest,
+      "count settled chats request",
+      (req) => studio.countArchivedChats(req.projectId, req.expectedScope),
     ),
 
     [StudioIpcChannel.moveStudioChatToProject]: onValid(
@@ -1110,7 +1495,7 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
 
     [StudioIpcChannel.attachStudioProjectCodebase]: onValid(
       decodeAttachProjectCodebase,
-      "attach folder request",
+      "link folder request",
       (req) => studio.attachProjectCodebase(req),
     ),
 
@@ -1120,10 +1505,76 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
       (req) => studio.updateProjectCodebase(req),
     ),
 
+    [StudioIpcChannel.moveStudioCodebaseToProject]: onValid(
+      decodeMoveCodebaseToProject,
+      "move repo request",
+      (req) => studio.moveCodebaseToProject(req),
+    ),
+
     [StudioIpcChannel.detachStudioProjectCodebase]: onValid(
       decodeDetachProjectCodebase,
-      "detach folder request",
+      "unlink folder request",
       (req) => studio.detachProjectCodebase(req),
+    ),
+
+    [StudioIpcChannel.inspectStudioCodebaseRemoval]: onValid(
+      decodeDetachProjectCodebase,
+      "inspect repo removal request",
+      (req) => studio.inspectCodebaseRemoval(req),
+    ),
+
+    [StudioIpcChannel.removeStudioManagedCodebase]: onValid(
+      decodeDetachProjectCodebase,
+      "remove repo request",
+      (req) => studio.removeManagedCodebase(req),
+    ),
+
+    [StudioIpcChannel.revealStudioCodebaseFolder]: onValid(
+      decodeDetachProjectCodebase,
+      "reveal repo folder request",
+      (req) => studio.revealCodebaseFolder(req),
+    ),
+
+    [StudioIpcChannel.openStudioCodebaseInTerminal]: onValid(
+      decodeDetachProjectCodebase,
+      "open repo in terminal request",
+      (req) => studio.openCodebaseInTerminal(req),
+    ),
+
+    [StudioIpcChannel.pickStudioCodebaseStorageFolder]: onValid(
+      decodePickCodebaseFolder,
+      "pick storage folder request",
+      (req) => studio.pickCodebaseStorageFolder(req),
+    ),
+
+    [StudioIpcChannel.getStudioCodebaseStorageUsage]: onValid(
+      decodePickCodebaseFolder,
+      "storage usage request",
+      (req) => studio.getCodebaseStorageUsage(req),
+    ),
+
+    [StudioIpcChannel.getNewStudioRepositoryOptions]: onValid(
+      decodeScopeOnly,
+      "new repo options request",
+      (req) => studio.newRepositoryOptions(req),
+    ),
+
+    [StudioIpcChannel.pickNewStudioRepositoryPlace]: onValid(
+      decodeScopeOnly,
+      "new repo place request",
+      (req) => studio.pickNewRepositoryPlace(req),
+    ),
+
+    [StudioIpcChannel.createStudioRepository]: onValid(
+      decodeCreateRepository,
+      "create repo request",
+      (req) => studio.createRepository(req),
+    ),
+
+    [StudioIpcChannel.findStudioPrivateFiles]: onValid(
+      decodeFindPrivateFiles,
+      "private files request",
+      (req) => studio.findPrivateFiles(req),
     ),
 
     [StudioIpcChannel.setStudioChatExecutionTarget]: onValid(

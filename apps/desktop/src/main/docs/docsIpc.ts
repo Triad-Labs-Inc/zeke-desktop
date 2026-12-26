@@ -14,11 +14,13 @@ import {
   type DocsViewEncoded,
   DocVersionDetail,
   DocVersionList,
+  PlacedItem,
   WorkspaceId,
   WorkspacePublicDocLinks,
 } from "@zeke/shared";
 import { docCommentTargetProblem } from "@zeke/shared/docRules";
 import {
+  isDocBoardCursor,
   isDocCellsCursor,
   isDocCursorPosition,
   isDocSlidesCursor,
@@ -82,10 +84,32 @@ const decodeCreateSpaceDoc = Schema.decodeUnknownOption(
     ...Workspace,
     spaceId: Uuid,
     kind: Schema.optionalKey(Schema.Literals(creatableDocKinds)),
+    folderId: Schema.optionalKey(Schema.NullOr(Uuid)),
   }),
 );
 const decodeMoveToSpace = Schema.decodeUnknownOption(
-  Schema.Struct({ ...Workspace, docId: Uuid, spaceId: Uuid }),
+  Schema.Struct({
+    ...Workspace,
+    docId: Uuid,
+    spaceId: Uuid,
+    folderId: Schema.optionalKey(Schema.NullOr(Uuid)),
+  }),
+);
+/** What an item is put right after, or `null` for the top (`spaces/spacesIpc.ts` shares it). */
+export const After = Schema.NullOr(Schema.Struct({ kind: PlacedItem.fields.kind, id: Uuid }));
+const decodeArrangeDoc = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...Workspace,
+    docId: Uuid,
+    after: After,
+    place: Schema.Struct({ spaceId: Schema.NullOr(Uuid), folderId: Schema.NullOr(Uuid) }),
+  }),
+);
+const decodeSetSpaceFolder = Schema.decodeUnknownOption(
+  Schema.Struct({ ...Workspace, docId: Uuid, folderId: Schema.NullOr(Uuid), spaceId: Uuid }),
+);
+const decodeArrangeFolder = Schema.decodeUnknownOption(
+  Schema.Struct({ ...Workspace, folderId: Uuid, after: After }),
 );
 const decodeShareSlackSearch = Schema.decodeUnknownOption(
   Schema.Struct({ ...Workspace, query: Schema.String.check(Schema.isMaxLength(100)) }),
@@ -96,6 +120,7 @@ const decodeCreate = Schema.decodeUnknownOption(
     request: Schema.Struct({
       title: Schema.optionalKey(Schema.String),
       folderId: Schema.optionalKey(Schema.NullOr(Uuid)),
+      kind: Schema.optionalKey(Schema.Literals(creatableDocKinds)),
     }),
   }),
 );
@@ -174,7 +199,7 @@ const decodeDocUpdate = Schema.decodeUnknownOption(
 const CursorPosition = Schema.String.check(
   Schema.makeFilter((value: string) => isDocCursorPosition(value)),
 );
-/** The window's place in the doc (`DocLocalPlace`): a caret or selection, its cells or slide, or none. */
+/** The window's place in the doc (`DocLocalPlace`): a caret or selection, its cells, slide or place on a board, or none. */
 const LocalPlace = Schema.NullOr(
   Schema.Union([
     Schema.Struct({ kind: Schema.Literal("text"), anchor: CursorPosition, head: CursorPosition }),
@@ -185,6 +210,10 @@ const LocalPlace = Schema.NullOr(
     Schema.Struct({
       kind: Schema.Literal("slides"),
       slides: Schema.Unknown.pipe(Schema.refine(isDocSlidesCursor)),
+    }),
+    Schema.Struct({
+      kind: Schema.Literal("board"),
+      board: Schema.Unknown.pipe(Schema.refine(isDocBoardCursor)),
     }),
   ]),
 );
@@ -200,9 +229,12 @@ interface DocsIpcAnswers {
   readonly [IpcChannel.createSpaceDoc]: DocsAnswer<DocEncoded>;
   readonly [IpcChannel.renameDoc]: DocsAnswer<DocEncoded>;
   readonly [IpcChannel.moveDoc]: DocsAnswer<DocEncoded>;
+  readonly [IpcChannel.setDocSpaceFolder]: DocsAnswer<DocEncoded>;
+  readonly [IpcChannel.arrangeDoc]: DocsAnswer<DocEncoded>;
   readonly [IpcChannel.deleteDoc]: DocsAnswer<null>;
   readonly [IpcChannel.createDocFolder]: DocsAnswer<DocFolderEncoded>;
   readonly [IpcChannel.renameDocFolder]: DocsAnswer<DocFolderEncoded>;
+  readonly [IpcChannel.arrangeDocFolder]: DocsAnswer<DocFolderEncoded>;
   readonly [IpcChannel.deleteDocFolder]: DocsAnswer<null>;
   readonly [IpcChannel.getDocDetails]: DocsAnswer<DocDetailsEncoded>;
   readonly [IpcChannel.shareDoc]: DocsAnswer<DocDetailsEncoded>;
@@ -288,9 +320,9 @@ export const makeDocsIpcHandlers = Effect.gen(function* () {
       onValid(
         decodeCreateSpaceDoc(input),
         "a doc to create",
-        ({ accountId, workspaceId, spaceId, kind }) =>
+        ({ accountId, workspaceId, spaceId, kind, folderId }) =>
           docs
-            .createSpaceDoc(accountId, workspaceId, spaceId, kind ?? "doc")
+            .createSpaceDoc(accountId, workspaceId, spaceId, kind ?? "doc", folderId ?? null)
             .pipe(Effect.map(encoded(encodeDoc))),
       ),
     [IpcChannel.renameDoc]: (input) =>
@@ -300,6 +332,24 @@ export const makeDocsIpcHandlers = Effect.gen(function* () {
     [IpcChannel.moveDoc]: (input) =>
       onValid(decodeMove(input), "a doc to move", ({ accountId, workspaceId, docId, folderId }) =>
         docs.moveDoc(accountId, workspaceId, docId, folderId).pipe(Effect.map(encoded(encodeDoc))),
+      ),
+    [IpcChannel.setDocSpaceFolder]: (input) =>
+      onValid(
+        decodeSetSpaceFolder(input),
+        "a doc to move in its Space",
+        ({ accountId, workspaceId, docId, folderId, spaceId }) =>
+          docs
+            .setDocSpaceFolder(accountId, workspaceId, docId, folderId, spaceId)
+            .pipe(Effect.map(encoded(encodeDoc))),
+      ),
+    [IpcChannel.arrangeDoc]: (input) =>
+      onValid(
+        decodeArrangeDoc(input),
+        "a doc to arrange",
+        ({ accountId, workspaceId, docId, after, place }) =>
+          docs
+            .arrangeDoc(accountId, workspaceId, docId, after, place)
+            .pipe(Effect.map(encoded(encodeDoc))),
       ),
     [IpcChannel.deleteDoc]: (input) =>
       onValid(decodeDocCall(input), "a doc to delete", ({ accountId, workspaceId, docId }) =>
@@ -319,6 +369,15 @@ export const makeDocsIpcHandlers = Effect.gen(function* () {
         ({ accountId, workspaceId, folderId, name }) =>
           docs
             .renameFolder(accountId, workspaceId, folderId, name)
+            .pipe(Effect.map(encoded(encodeFolder))),
+      ),
+    [IpcChannel.arrangeDocFolder]: (input) =>
+      onValid(
+        decodeArrangeFolder(input),
+        "a doc folder to arrange",
+        ({ accountId, workspaceId, folderId, after }) =>
+          docs
+            .arrangeFolder(accountId, workspaceId, folderId, after)
             .pipe(Effect.map(encoded(encodeFolder))),
       ),
     [IpcChannel.deleteDocFolder]: (input) =>
@@ -370,9 +429,9 @@ export const makeDocsIpcHandlers = Effect.gen(function* () {
       onValid(
         decodeMoveToSpace(input),
         "a doc to move to a Space",
-        ({ accountId, workspaceId, docId, spaceId }) =>
+        ({ accountId, workspaceId, docId, spaceId, folderId }) =>
           docs
-            .moveDocToSpace(accountId, workspaceId, docId, spaceId)
+            .moveDocToSpace(accountId, workspaceId, docId, spaceId, folderId ?? null)
             .pipe(Effect.map(encoded(encodeDetails))),
       ),
     [IpcChannel.setDocPublicLink]: (input) =>

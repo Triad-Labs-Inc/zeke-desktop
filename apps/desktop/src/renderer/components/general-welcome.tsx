@@ -117,7 +117,7 @@ function SoloCard({
         <XIcon aria-hidden="true" />
       </Button>
       <div className="flex flex-col gap-1.5 pr-8">
-        <h2 id={titleId} className="font-display text-lg/6 font-bold">
+        <h2 id={titleId} className="text-lg font-semibold">
           You’re the first one here
         </h2>
         <p className="text-muted-foreground wrap-anywhere">
@@ -135,7 +135,7 @@ function SoloCard({
           <div aria-hidden="true" className="border-t border-onboarding-border" />
           <div className="flex flex-wrap items-center gap-3">
             <SlackMark data-slack-color-mark="" className="size-4 shrink-0" />
-            <p className="min-w-0 flex-1 text-[13px]/[18px] text-muted-foreground">
+            <p className="min-w-0 flex-1 text-detail text-muted-foreground">
               Already using Slack? Bridge channels whenever you’re ready.
             </p>
             <Button variant="outline" onClick={onConnectSlack}>
@@ -173,7 +173,7 @@ function GeneralIntro({
   const more = total - drawn.length;
   return (
     <div className="flex flex-col items-center gap-3">
-      <h2 className="font-display text-lg/6 font-bold">Welcome to #general</h2>
+      <h2 className="text-lg font-semibold">Welcome to #general</h2>
       {drawn.length === 0 ? null : (
         <div aria-hidden="true" data-general-avatars="" className="flex -space-x-2">
           {drawn.map((person) => (
@@ -182,7 +182,7 @@ function GeneralIntro({
             </span>
           ))}
           {more > 0 ? (
-            <span className="flex size-8 items-center justify-center rounded-full bg-muted text-[11px] font-medium text-muted-foreground tabular-nums ring-2 ring-background">
+            <span className="flex size-8 items-center justify-center rounded-full bg-muted text-xs font-medium text-muted-foreground tabular-nums ring-2 ring-background">
               +{more}
             </span>
           ) : null}
@@ -234,9 +234,9 @@ export function GeneralSlackStrip({
   const dialogReady = workspace?.emailEnabled === true;
   return (
     <div className="shrink-0 px-6 pt-3">
-      <div className="flex flex-wrap items-center gap-3 rounded-lg border border-onboarding-border bg-sidebar py-2 pr-2 pl-3.5">
+      <div className="flex flex-wrap items-center gap-3 rounded-lg border border-onboarding-border bg-card-fill py-2 pr-2 pl-3.5">
         <SlackMark className="size-4 shrink-0" />
-        <p className="min-w-0 flex-1 text-[13px]/[18px]">
+        <p className="min-w-0 flex-1 text-detail">
           {`${linkedCount} Slack ${linkedCount === 1 ? "channel" : "channels"} linked · Invite teammates from Slack so they can switch over.`}
         </p>
         <div className="flex shrink-0 items-center gap-1.5">

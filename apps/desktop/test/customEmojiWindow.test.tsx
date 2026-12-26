@@ -552,10 +552,10 @@ describe("Settings › Emoji", () => {
       `:party-time:AnimatedUploadedAda Lovelace${day}Remove`,
       `:stone:Also :pebble:Imported from Slack${day}`,
     ]);
-    // Framed in a hairline card, its header row on the sidebar tint.
-    expect(table.closest("[data-emoji-list]")?.className).toContain("rounded-[10px]");
+    // Framed in a hairline card, its header row on the tint of a strip on a card.
+    expect(table.closest("[data-emoji-list]")?.className).toContain("rounded-lg");
     expect(within(table).getAllByRole("columnheader")[0]?.closest("thead")?.className).toContain(
-      "bg-sidebar/60",
+      "bg-card-fill/60",
     );
     // Add emoji is the primary action, its plus for the eye only.
     const add = screen.getByRole("button", { name: "Add emoji" });
@@ -735,7 +735,7 @@ describe("Settings › Emoji", () => {
       ).toBeTruthy();
       expect(screen.getByRole("progressbar", { name: "Importing emoji from Slack" })).toBeTruthy();
       // Running: the sidebar tint, how many so far, and how far in per cent.
-      expect(card.className).toContain("bg-sidebar/60");
+      expect(card.className).toContain("bg-card-fill/60");
       expect(card.querySelector("[data-emoji-import-status]")?.textContent).toBe("100 imported");
       expect(within(card).getByText("56%")).toBeTruthy();
       act(() =>

@@ -142,12 +142,13 @@ describe("projecting a doc's readable copy", () => {
       atLocalDatabase(
         Effect.gen(function* () {
           const doc = yield* makeDoc("Fernhill");
-          const first = new Date("2030-01-01T00:00:00Z");
+          const base = Date.now() + 60_000;
+          const first = new Date(base);
           yield* doc.project([block("a", "One"), block("b", "Two"), block("c", "Three")], first);
           assert.deepStrictEqual(yield* editedAtOf(doc.docId), first);
 
           // Edit b, move c before a, remove nothing, add d.
-          const second = new Date("2030-01-02T00:00:00Z");
+          const second = new Date(base + 86_400_000);
           const result = yield* doc.project(
             [block("c", "Three"), block("a", "One"), block("b", "Two!"), block("d", "Four")],
             second,
@@ -161,7 +162,7 @@ describe("projecting a doc's readable copy", () => {
             editorChangedFor: [],
           });
           // Remove a.
-          const third = new Date("2030-01-03T00:00:00Z");
+          const third = new Date(base + 2 * 86_400_000);
           yield* doc.project([block("c", "Three"), block("b", "Two!"), block("d", "Four")], third);
           assert.deepStrictEqual(yield* editedAtOf(doc.docId), third);
 
@@ -225,9 +226,10 @@ describe("projecting a doc's readable copy", () => {
       atLocalDatabase(
         Effect.gen(function* () {
           const doc = yield* makeDoc("Fernhill");
-          const newer = new Date("2030-01-02T00:00:00Z");
+          const base = Date.now() + 60_000;
+          const newer = new Date(base + 86_400_000);
           assert.strictEqual((yield* doc.project([], newer)).kind, "unchanged");
-          assert.deepStrictEqual(yield* doc.project([], new Date("2030-01-01T00:00:00Z")), {
+          assert.deepStrictEqual(yield* doc.project([], new Date(base)), {
             kind: "stale",
           });
         }),
@@ -241,13 +243,11 @@ describe("projecting a doc's readable copy", () => {
       atLocalDatabase(
         Effect.gen(function* () {
           const doc = yield* makeDoc("Fernhill");
-          const newer = new Date("2030-01-02T00:00:00Z");
+          const base = Date.now() + 60_000;
+          const newer = new Date(base + 86_400_000);
           yield* doc.project([block("a", "Newer"), block("b", "Text")], newer);
 
-          const result = yield* doc.project(
-            [block("a", "Older")],
-            new Date("2030-01-01T00:00:00Z"),
-          );
+          const result = yield* doc.project([block("a", "Older")], new Date(base));
           assert.deepStrictEqual(result, { kind: "stale" });
           assert.deepStrictEqual(
             (yield* listDocBlocks(doc.access)).map((row) => [row.blockId, row.text]),
@@ -269,9 +269,10 @@ describe("projecting a doc's readable copy", () => {
       atLocalDatabase(
         Effect.gen(function* () {
           const doc = yield* makeDoc("Fernhill");
-          yield* doc.project([block("a", "One")], new Date("2030-01-01T00:00:00Z"));
+          const base = Date.now() + 60_000;
+          yield* doc.project([block("a", "One")], new Date(base));
 
-          const later = new Date("2030-01-05T00:00:00Z");
+          const later = new Date(base + 4 * 86_400_000);
           const result = yield* doc.project([block("a", "One")], later);
           assert.deepStrictEqual(result, { kind: "unchanged", editorChangedFor: [] });
           assert.deepStrictEqual(yield* editedAtOf(doc.docId), later);
@@ -355,13 +356,38 @@ describe("projecting a doc's readable copy", () => {
 
 describe("the shrink guard", () => {
   it("refuses a drop of more than 80% of a doc with ten blocks or more", () => {
-    assert.isTrue(isDocShrinkBlocked(15, 0));
-    assert.isTrue(isDocShrinkBlocked(15, 2));
-    assert.isFalse(isDocShrinkBlocked(15, 3));
-    assert.isFalse(isDocShrinkBlocked(9, 0));
-    assert.isTrue(isDocShrinkBlocked(10, 1));
-    assert.isFalse(isDocShrinkBlocked(10, 2));
+    assert.isTrue(isDocShrinkBlocked("doc", 15, 0));
+    assert.isTrue(isDocShrinkBlocked("doc", 15, 2));
+    assert.isFalse(isDocShrinkBlocked("doc", 15, 3));
+    assert.isFalse(isDocShrinkBlocked("doc", 9, 0));
+    assert.isTrue(isDocShrinkBlocked("doc", 10, 1));
+    assert.isFalse(isDocShrinkBlocked("doc", 10, 2));
+    assert.isTrue(isDocShrinkBlocked("sheets", 15, 0));
+    assert.isFalse(isDocShrinkBlocked("whiteboard", 15, 0));
   });
+
+  it.live(
+    "lets a whiteboard be cleared at once",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const { member, workspaceId } = yield* makeDoc("Fernhill");
+          const board = yield* createDoc(member, { title: "Ideas", kind: "whiteboard" });
+          const project = (blocks: ReadonlyArray<DocBlockInput>) =>
+            projectDocBlocks({
+              kind: "whiteboard",
+              workspaceId,
+              docId: board.id,
+              formatVersion: 1,
+              blocks,
+              editedAt: new Date(),
+            });
+          yield* project(numbered(15));
+          assert.strictEqual((yield* project([])).kind, "updated");
+        }),
+      ),
+    timeout,
+  );
 
   it.live(
     "keeps a 15-block copy that would shrink to 1 or 0, and records it once",
@@ -505,7 +531,8 @@ describe("a doc the projection cannot reach", () => {
 
           // A stale projection with a higher formatVersion must NOT mutate docs.format_version.
           const staleDoc = yield* makeDoc("StaleCheck");
-          const tNew = new Date("2030-02-02T00:00:00Z");
+          const staleBase = Date.now() + 60_000;
+          const tNew = new Date(staleBase + 86_400_000);
           yield* staleDoc.project([block("a", "Fresh")], tNew);
           const staleRes = yield* projectDocBlocks({
             kind: "doc",
@@ -513,7 +540,7 @@ describe("a doc the projection cannot reach", () => {
             docId: staleDoc.docId,
             formatVersion: docTableFormatVersion,
             blocks: [block("t", "Old", "table")],
-            editedAt: new Date("2030-02-01T00:00:00Z"),
+            editedAt: new Date(staleBase),
           });
           assert.deepStrictEqual(staleRes, { kind: "stale" });
           assert.strictEqual(

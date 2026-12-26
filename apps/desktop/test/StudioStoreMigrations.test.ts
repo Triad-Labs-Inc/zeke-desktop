@@ -1,4 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
+import { defaultStudioSettings } from "@zeke/shared/studioTitles";
 import { Effect } from "effect";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -313,7 +314,7 @@ describe("StudioStore schema v1, validation & non-destructive preflight", () => 
 const legacyAt = "2026-01-01T00:00:00.000Z";
 
 /** Writes a database exactly as an older Zeke left it: migrations up to `version` only. */
-const writeLegacyDatabase = (dbPath: string, version: 1 | 2 | 3): void => {
+const writeLegacyDatabase = (dbPath: string, version: 1 | 2 | 3 | 12): void => {
   mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
   const legacy = new DatabaseSync(dbPath);
   for (let index = 0; index < version; index += 1) {
@@ -370,14 +371,14 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
               assert.isNull(file?.projectId);
               assert.strictEqual(yield* studio.countArchivedChats(scope), 1);
               assert.deepStrictEqual(yield* studio.listProjects(scope), []);
-              assert.deepStrictEqual(yield* studio.getSettings(scope), { titleModel: "auto" });
+              assert.deepStrictEqual(yield* studio.getSettings(scope), defaultStudioSettings);
             }),
           );
 
           const inspect = new DatabaseSync(dbPath, { readOnly: true });
           try {
-            assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 6);
-            assert.strictEqual(studioSchemaVersion, 6);
+            assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 17);
+            assert.strictEqual(studioSchemaVersion, 17);
             // v5: a native session remembers the folder it was bound in.
             assert.include(
               inspect
@@ -396,6 +397,10 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
             // v6: silent checkpoints and coding turn snapshots.
             assert.include(indexes, "idx_library_file_checkpoints_file_seq");
             assert.include(indexes, "idx_coding_turn_snapshots_chat_created");
+            // v17: what each agent run changed in a private doc.
+            assert.include(indexes, "doc_run_changes_file_idx");
+            // v8: a file remembers the run that made it.
+            assert.include(indexes, "library_files_created_run_idx");
             assert.lengthOf(inspect.prepare("PRAGMA foreign_key_check").all(), 0);
           } finally {
             inspect.close();
@@ -558,6 +563,44 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
     }),
   );
 
+  it.effect("lists and counts one project's settled chats, however many others are newer", () =>
+    Effect.gen(function* () {
+      const root = makeTempRoot();
+      yield* withStudioStore(root, (studio) =>
+        Effect.gen(function* () {
+          const old = yield* studio.createProject(scopeA, { name: "Old" });
+          const settle = (title: string, projectId: string | null, updatedAt: string) =>
+            Effect.gen(function* () {
+              const chat = yield* studio.createChat(scopeA, { title, projectId });
+              yield* studio.updateChat(scopeA, {
+                chatId: chat.chatId,
+                status: "archived",
+                updatedAt,
+              });
+            });
+          yield* settle("Überblick", old.projectId, "2024-01-01T00:00:00.000Z");
+          yield* settle("Recap", old.projectId, "2024-01-02T00:00:00.000Z");
+          yield* settle("Newer", null, "2025-01-01T00:00:00.000Z");
+          yield* settle("Newest", null, "2025-01-02T00:00:00.000Z");
+
+          const titles = (view: {
+            readonly projectId?: string;
+            readonly text?: string;
+            readonly limit: number;
+          }) =>
+            studio
+              .listArchivedChats(scopeA, view)
+              .pipe(Effect.map((chats) => chats.map((chat) => chat.title)));
+          assert.deepStrictEqual(yield* titles({ limit: 2 }), ["Newest", "Newer"]);
+          assert.deepStrictEqual(yield* titles({ projectId: old.projectId, limit: 1 }), ["Recap"]);
+          assert.deepStrictEqual(yield* titles({ text: " überBLICK ", limit: 1 }), ["Überblick"]);
+          assert.strictEqual(yield* studio.countArchivedChats(scopeA, old.projectId), 2);
+          assert.strictEqual(yield* studio.countArchivedChats(scopeA), 4);
+        }),
+      );
+    }),
+  );
+
   it.effect("moves chats with their files, and files on their own, between projects", () =>
     Effect.gen(function* () {
       const root = makeTempRoot();
@@ -640,20 +683,29 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
         const root = makeTempRoot();
         yield* withStudioStore(root, (studio) =>
           Effect.gen(function* () {
-            assert.deepStrictEqual(yield* studio.getSettings(scopeA), { titleModel: "auto" });
+            assert.deepStrictEqual(yield* studio.getSettings(scopeA), defaultStudioSettings);
             const chosen = yield* studio.updateSettings(scopeA, {
               titleModel: { provider: "claude-code", model: "claude-haiku-4-5" },
+              codebaseStorage: { kind: "custom", rootPath: "/Users/ada/Code" },
+              autoManageClonedRepos: false,
+              autoManageCreatedProjects: false,
+              copyPrivateFiles: true,
+              maxRunningThreads: 9,
             });
-            assert.deepStrictEqual(chosen.titleModel, {
-              provider: "claude-code",
-              model: "claude-haiku-4-5",
+            assert.deepStrictEqual(chosen, {
+              titleModel: { provider: "claude-code", model: "claude-haiku-4-5" },
+              codebaseStorage: { kind: "custom", rootPath: "/Users/ada/Code" },
+              autoManageClonedRepos: false,
+              autoManageCreatedProjects: false,
+              copyPrivateFiles: true,
+              maxRunningThreads: 9,
             });
             assert.deepStrictEqual(
               (yield* studio.updateSettings(scopeA, { titleModel: "off" })).titleModel,
               "off",
             );
             // Another scope keeps its own settings.
-            assert.deepStrictEqual(yield* studio.getSettings(scopeB), { titleModel: "auto" });
+            assert.deepStrictEqual(yield* studio.getSettings(scopeB), defaultStudioSettings);
             // A value this version does not know (a newer Zeke's, say) reads as the default.
             const raw = new DatabaseSync(studioDbPath(root, scopeA));
             try {
@@ -662,12 +714,262 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
                   "UPDATE studio_settings SET value_json = ? WHERE setting_key = 'title_model'",
                 )
                 .run(JSON.stringify("cheapest"));
+              raw
+                .prepare(
+                  "UPDATE studio_settings SET value_json = ? WHERE setting_key = 'codebase_storage'",
+                )
+                .run(JSON.stringify({ kind: "cloud" }));
             } finally {
               raw.close();
             }
-            assert.deepStrictEqual(yield* studio.getSettings(scopeA), { titleModel: "auto" });
+            assert.deepStrictEqual(yield* studio.getSettings(scopeA), {
+              titleModel: "auto",
+              codebaseStorage: { kind: "studio" },
+              autoManageClonedRepos: false,
+              autoManageCreatedProjects: false,
+              copyPrivateFiles: true,
+              maxRunningThreads: 9,
+            });
           }),
         );
       }),
+  );
+
+  it.effect(
+    "v11 keeps every codebase, with no private files chosen yet, and reads a damaged choice as none",
+    () =>
+      Effect.gen(function* () {
+        const root = makeTempRoot();
+        const scope = { accountId: "acct-v10", workspaceId: "ws-v10" };
+        const dbPath = studioDbPath(root, scope);
+        writeLegacyDatabase(dbPath, 1);
+        const seed = new DatabaseSync(dbPath);
+        try {
+          for (let v = 1; v < 10; v += 1) {
+            studioMigrations[v]!(seed, dbPath);
+            seed.exec(`PRAGMA user_version = ${v + 1};`);
+          }
+          const ts = "2026-12-20T10:00:00.000Z";
+          seed
+            .prepare(
+              `INSERT INTO project_codebases (
+                 codebase_id, project_id, name, root_path, is_git_repo, default_branch,
+                 git_common_dir, setup_command, setup_approved_at, trusted_at, created_at, updated_at
+               ) VALUES ('cb-1', NULL, 'app', '/tmp/app', 1, 'main', '/tmp/app/.git', 'make', ?, ?, ?, ?)`,
+            )
+            .run(ts, ts, ts, ts);
+        } finally {
+          seed.close();
+        }
+        yield* withStudioStore(root, (studio) =>
+          Effect.gen(function* () {
+            yield* studio.openScope(scope);
+            const migrated = yield* studio.getCodebase(scope, "cb-1");
+            assert.strictEqual(migrated?.setupCommand, "make");
+            assert.isNull(migrated?.privateFiles);
+
+            const privateFiles = { files: [".env"], skipped: [".env.test"], addsNew: true };
+            const chosen = yield* studio.updateCodebase(scope, {
+              codebaseId: "cb-1",
+              privateFiles,
+            });
+            assert.deepStrictEqual(chosen.privateFiles, privateFiles);
+            assert.isNotNull(chosen.setupApprovedAt);
+            // Changing something else keeps the choice.
+            const kept = yield* studio.updateCodebase(scope, {
+              codebaseId: "cb-1",
+              setupCommand: null,
+            });
+            assert.deepStrictEqual(kept.privateFiles, privateFiles);
+            for (const file of ["/etc/passwd", "../.env", "apps/../../.env", ".git/config", ""]) {
+              const refused = yield* studio
+                .updateCodebase(scope, {
+                  codebaseId: "cb-1",
+                  privateFiles: { files: [file], skipped: [], addsNew: false },
+                })
+                .pipe(Effect.flip);
+              assert.instanceOf(refused, StudioInvalidInputError);
+            }
+
+            // A thread from before v11 has nothing noted; what is noted goes with the thread.
+            assert.deepStrictEqual(yield* studio.listChatPrivateFiles(scope, "legacy-chat"), []);
+            const [first, second, start] = ["a", "b", "c"].map((letter) => letter.repeat(40));
+            const note = (file: string, blobId: string, chatId = "legacy-chat", from = start!) =>
+              studio.recordChatPrivateFiles(scope, {
+                chatId,
+                codebaseId: "cb-1",
+                startCommit: from,
+                files: [{ path: file, variants: blobId === "" ? [] : [{ blobId, sizeBytes: 8 }] }],
+              });
+            yield* note(".env", first!);
+            yield* note(".env", first!);
+            // A later try adds what it found, and keeps the commit the worktree started from.
+            yield* note(".env", second!, "legacy-chat", second);
+            yield* note("web/.env", "");
+            const noted = { codebaseId: "cb-1", sizeBytes: 8, startCommit: start! };
+            assert.deepStrictEqual(yield* studio.listChatPrivateFiles(scope, "legacy-chat"), [
+              { ...noted, path: ".env", blobId: first! },
+              { ...noted, path: ".env", blobId: second! },
+              { ...noted, path: "web/.env", blobId: "", sizeBytes: 0 },
+            ]);
+            for (const [file, blobId] of [
+              ["../x", first!],
+              [".env", "not-an-id"],
+            ] as const) {
+              const refused = yield* note(file, blobId).pipe(Effect.flip);
+              assert.instanceOf(refused, StudioInvalidInputError);
+            }
+            assert.instanceOf(
+              yield* note(".env", first!, "no-such-chat").pipe(Effect.flip),
+              StudioNotFoundError,
+            );
+            yield* studio.deleteChat(scope, "legacy-chat");
+            assert.deepStrictEqual(yield* studio.listChatPrivateFiles(scope, "legacy-chat"), []);
+
+            const raw = new DatabaseSync(dbPath);
+            try {
+              raw.exec(`UPDATE project_codebases SET private_files_json = '{"files":["../x"]}'`);
+            } finally {
+              raw.close();
+            }
+            assert.deepStrictEqual((yield* studio.getCodebase(scope, "cb-1"))?.privateFiles, {
+              files: [],
+              skipped: [],
+              addsNew: false,
+            });
+          }),
+        );
+      }),
+  );
+
+  it.effect(
+    "v9 migration preserves existing project_codebases and chat foreign keys, and supports Personal + Managed codebases",
+    () =>
+      Effect.gen(function* () {
+        const root = makeTempRoot();
+        const scope = { accountId: "acct-v8", workspaceId: "ws-v8" };
+        const dbPath = studioDbPath(root, scope);
+        writeLegacyDatabase(dbPath, 1);
+
+        // Apply migrations 2..8 manually to simulate a real v8 database with a bound chat.
+        const seed = new DatabaseSync(dbPath);
+        try {
+          seed.exec("PRAGMA foreign_keys = ON;");
+          for (let v = 1; v < 8; v += 1) {
+            studioMigrations[v]!(seed, dbPath);
+            seed.exec(`PRAGMA user_version = ${v + 1};`);
+          }
+          const ts = "2026-12-20T10:00:00.000Z";
+          seed
+            .prepare(
+              `INSERT INTO projects (project_id, name, tint_index, instructions, created_at, updated_at)
+               VALUES ('proj-1', 'OpenDive', 0, '', ?, ?)`,
+            )
+            .run(ts, ts);
+          seed
+            .prepare(
+              `INSERT INTO project_codebases (
+                 codebase_id, project_id, name, root_path, is_git_repo, default_branch,
+                 git_common_dir, default_mode, setup_command, setup_approved_at,
+                 trusted_at, created_at, updated_at
+               ) VALUES ('cb-1', 'proj-1', 'app', '/tmp/app', 1, 'main', '/tmp/app/.git', 'worktree', NULL, NULL, ?, ?, ?)`,
+            )
+            .run(ts, ts, ts);
+          seed
+            .prepare(
+              `UPDATE chats SET project_id = 'proj-1', codebase_id = 'cb-1', execution_mode = 'worktree'
+               WHERE chat_id = 'legacy-chat'`,
+            )
+            .run();
+        } finally {
+          seed.close();
+        }
+
+        // Opening upgrades v8 -> v9 cleanly while keeping the chat bound to cb-1.
+        yield* withStudioStore(root, (studio) =>
+          Effect.gen(function* () {
+            yield* studio.openScope(scope);
+            const existing = yield* studio.getCodebase(scope, "cb-1");
+            assert.strictEqual(existing?.origin, "attached");
+            assert.strictEqual(existing?.hasRemote, false);
+            assert.strictEqual(existing?.projectId, "proj-1");
+
+            const boundChat = yield* studio.getChat(scope, "legacy-chat");
+            assert.strictEqual(boundChat?.codebaseId, "cb-1");
+            assert.strictEqual(boundChat?.executionMode, "worktree");
+
+            // Personal (projectId: null) managed codebase works and moves cleanly into a project.
+            const personal = yield* studio.attachCodebase(scope, {
+              projectId: null,
+              name: "freefall",
+              rootPath: "/tmp/freefall",
+              origin: "cloned",
+              isGitRepo: true,
+              hasRemote: true,
+              defaultBranch: "main",
+              gitCommonDir: "/tmp/freefall/.git",
+              sourceChatId: "legacy-chat",
+            });
+            assert.isNull(personal.projectId);
+            assert.strictEqual(personal.origin, "cloned");
+            assert.isTrue(personal.hasRemote);
+
+            const listed = yield* studio.listCodebases(scope);
+            assert.deepStrictEqual(
+              listed.map((c) => c.codebaseId),
+              [personal.codebaseId, "cb-1"],
+            );
+
+            const moved = yield* studio.moveCodebaseToProject(scope, {
+              codebaseId: personal.codebaseId,
+              projectId: "proj-1",
+            });
+            assert.strictEqual(moved.codebase.projectId, "proj-1");
+          }),
+        );
+      }),
+  );
+
+  it.effect("keeps every message between threads when their table is made anew", () =>
+    Effect.gen(function* () {
+      const root = makeTempRoot();
+      const scope = { accountId: "acct-mail", workspaceId: "ws-mail" };
+      const dbPath = studioDbPath(root, scope);
+      writeLegacyDatabase(dbPath, 12);
+      const legacy = new DatabaseSync(dbPath);
+      // Saved in one moment, so only their place in the table tells which came first.
+      legacy.exec(
+        `INSERT INTO thread_messages (id, from_chat_id, from_label, to_chat_id, kind, body, in_reply_to, state, created_at)
+         VALUES ('z-question', 'legacy-chat', 'Legacy chat', 'legacy-archived', 'question', 'Which?', NULL, 'delivered', '${legacyAt}'),
+                ('a-answer', 'legacy-archived', 'Old', 'legacy-chat', 'answer', 'That one', 'z-question', 'pending', '${legacyAt}'),
+                ('m-message', 'legacy-chat', 'Legacy chat', 'legacy-archived', 'message', 'Hello', NULL, 'pending', '${legacyAt}')`,
+      );
+      legacy.close();
+      yield* withStudioStore(root, (studio) =>
+        Effect.gen(function* () {
+          yield* studio.openScope(scope);
+          const kept = yield* studio.listThreadMessages(scope, "legacy-chat");
+          assert.deepStrictEqual(
+            kept.map(({ id, inReplyTo, state }) => [id, inReplyTo, state]),
+            [
+              ["z-question", null, "delivered"],
+              ["a-answer", "z-question", "pending"],
+              ["m-message", null, "pending"],
+            ],
+          );
+          // What changes in the new table is noted as before: the question has no answer again.
+          yield* studio.takeChangedQuestions(scope);
+          yield* studio.cancelPendingThreadMessages(scope, { ids: ["a-answer"] });
+          assert.deepStrictEqual(yield* studio.takeChangedQuestions(scope), [
+            { questionId: "z-question", askedBy: "legacy-chat" },
+          ]);
+          const { sentToIt } = yield* studio.deleteChat(scope, "legacy-archived");
+          assert.deepStrictEqual(
+            sentToIt.map(({ id, toChatId, stateReason }) => [id, toChatId, stateReason]),
+            [["m-message", null, "thread_deleted"]],
+          );
+        }),
+      );
+    }),
   );
 });

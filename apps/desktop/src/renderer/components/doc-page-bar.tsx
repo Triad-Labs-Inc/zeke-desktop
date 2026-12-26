@@ -1,5 +1,6 @@
 import {
   ChevronRightIcon,
+  CloudOffIcon,
   EyeIcon,
   LockIcon,
   MessageCircleIcon,
@@ -8,7 +9,8 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import type { DocEncoded, DocSessionState } from "../../docsIpc.ts";
-import { docTitleOf, isPrivateDoc, spaceIdOf } from "../lib/docsSidebar.ts";
+import type { DownloadFormatOf } from "../../downloadFormats.ts";
+import { docTitleOf, isPersonalDoc, spaceIdOf, unsentMissingDocIds } from "../lib/docsSidebar.ts";
 import { docKindOf } from "../lib/spaces.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import { docCapabilitiesOf } from "../lib/docCapabilities.ts";
@@ -17,6 +19,7 @@ import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { type DocDialogRequest, DocDialogs } from "./doc-dialogs.tsx";
 import { SpaceIcon } from "./doc-kind-mark.tsx";
+import { DownloadItems } from "./download-menu.tsx";
 import { DocPresence } from "./doc-presence.tsx";
 import { SyncWord } from "./doc-save-word.tsx";
 import { DocMenuItems, hasDocActions, RowMenu } from "./docs-sidebar-rows.tsx";
@@ -28,17 +31,19 @@ import { DropdownMenuItem, DropdownMenuSeparator } from "./ui/dropdown-menu.tsx"
 
 /**
  * The bar over an open doc, 44 high, from the board "A4 · Opened by
- * someone who can only view": where the doc is (Private or Shared, then
- * its title), and at the right who else is here (`DocPresence`, the one
+ * someone who can only view": where the doc is (its Space, Personal or
+ * Shared with me, or Not synced once the list lost it, then its title), and at the right who else is here (`DocPresence`, the one
  * part that truncates), a quiet sync word only while it matters,
  * "You can view" (or "You can comment") for who may not edit, for who
  * may edit who has it (its owner) or whether its public link is on
  * (another editor) and Share (`doc-share-menu.tsx`), and the doc's ⋯
- * (Rename, Move to folder, Move to a Space, Make private, Delete, as the
+ * (Rename, Move to folder, Move to a Space, Move to Personal, Delete, as the
  * person may, and Version history for who may edit it). A doc in a Space
  * names its Space, and its Share opens the Space's Members for everyone
  * in it (board A5): a Space gives one role for all of its documents. A
  * deck or a sheet outside a Space is its owner's alone, with no Share.
+ *
+ * Anyone who can open the doc can download it from the ⋯.
  *
  * Anyone who can open a Space's doc can take a private copy of it to
  * Studio (E30) from the ⋯; a viewer or commenter, who cannot share it,
@@ -55,6 +60,7 @@ export function DocPageBar({
   comments,
   readOnly,
   onPrivateCopy,
+  onDownload,
 }: {
   entry: AccountWorkspace;
   /** The doc as the list has it; `undefined` until the list does. */
@@ -77,13 +83,31 @@ export function DocPageBar({
   readOnly: boolean;
   /** Asks to take a private copy into Studio; `null` while one cannot be taken. */
   onPrivateCopy: (() => void) | null;
+  /** Downloads the doc, for everyone who can open it; `null` while it cannot be. */
+  onDownload: ((format: DownloadFormatOf<"doc">) => void) | null;
 }) {
   const [dialog, setDialog] = useState<DocDialogRequest | null>(null);
   const spaceId = doc === undefined ? null : spaceIdOf(doc);
   const space = docs.spaces.summaryOf(spaceId);
-  const isPrivate = doc === undefined || isPrivateDoc(doc);
-  const SectionIcon = space !== undefined ? SpaceIcon : isPrivate ? LockIcon : UsersIcon;
-  const sectionName = space?.name ?? (isPrivate ? "Private" : "Shared");
+  const inSpace = spaceId !== null;
+  // Lost by the list with edits kept here: the sidebar's "Not synced" has it.
+  const isLost =
+    docs.openDocId !== null &&
+    unsentMissingDocIds(docs.workspace?.docs ?? [], docs.workspace?.unsentDocIds ?? []).includes(
+      docs.openDocId,
+    );
+  // A doc just made is in Personal before the list has it.
+  const isPersonal = doc === undefined || isPersonalDoc(doc);
+  const sectionName =
+    space?.name ??
+    (inSpace ? "Space" : isLost ? "Not synced" : isPersonal ? "Personal" : "Shared with me");
+  const SectionIcon = inSpace
+    ? SpaceIcon
+    : isLost
+      ? CloudOffIcon
+      : isPersonal
+        ? LockIcon
+        : UsersIcon;
   const role = entry.workspace.role;
   const capabilitiesOf = (state: DocSessionState | null) => docCapabilitiesOf(state, doc?.role);
   const titleEditable = useDocSessionValue(
@@ -114,6 +138,8 @@ export function DocPageBar({
     : doc?.hasPublicLink === true
       ? "Public link"
       : null;
+  const hasOwnItems =
+    doc !== undefined && (hasDocActions(doc, role, docs, titleEditable) || onHistory !== null);
   return (
     <header className="flex h-11 shrink-0 items-center justify-between gap-4 px-4">
       <nav aria-label="Where this doc is" className="flex min-w-0 items-center gap-1.5">
@@ -123,15 +149,15 @@ export function DocPageBar({
           className="size-[15px] shrink-0 text-muted-foreground"
           strokeWidth={2}
         />
-        <span className="max-w-48 shrink-0 truncate text-sm/5 text-muted-foreground">
+        <span className="max-w-48 shrink-0 truncate text-sm text-muted-foreground">
           {sectionName}
         </span>
         <ChevronRightIcon
           aria-hidden="true"
           strokeWidth={2.4}
-          className="size-3 shrink-0 text-muted-foreground/50"
+          className="size-3 shrink-0 text-muted-foreground"
         />
-        <span aria-current="page" className="truncate text-sm/5 font-semibold text-foreground">
+        <span aria-current="page" className="truncate text-sm font-semibold text-foreground">
           {docTitleOf(doc?.title ?? "")}
         </span>
       </nav>
@@ -142,7 +168,7 @@ export function DocPageBar({
         {canShare && doc !== undefined ? (
           <>
             {audience === null ? null : (
-              <p className="min-w-0 truncate text-[13px]/5 text-muted-foreground">{audience}</p>
+              <p className="min-w-0 truncate text-detail text-muted-foreground">{audience}</p>
             )}
             <DocShareButton
               entry={entry}
@@ -158,7 +184,7 @@ export function DocPageBar({
         {spaceId !== null && readOnly ? (
           <Button
             variant="outline"
-            className="h-7 gap-1.5 rounded-[7px] px-3 text-sm/5 font-medium"
+            size="sm"
             aria-haspopup="dialog"
             disabled={onPrivateCopy === null}
             onClick={() => onPrivateCopy?.()}
@@ -166,22 +192,27 @@ export function DocPageBar({
             Take a private copy
           </Button>
         ) : spaceId !== null ? (
-          <Button
-            className="h-7 rounded-[7px] px-3 text-sm/5 font-semibold"
-            aria-haspopup="dialog"
-            onClick={() => docs.showSpaceMembers(spaceId)}
-          >
+          <Button size="sm" aria-haspopup="dialog" onClick={() => docs.showSpaceMembers(spaceId)}>
             Share
           </Button>
         ) : null}
         {comments === null || !canComment ? null : <CommentsButton {...comments} />}
-        {doc !== undefined &&
-        (hasDocActions(doc, role, docs, titleEditable) ||
-          onHistory !== null ||
-          spaceId !== null) ? (
-          <RowMenu label="Doc options" className="size-7 text-muted-foreground [&_svg]:size-4">
+        {doc !== undefined ? (
+          <RowMenu
+            label="Doc options"
+            contentClassName="w-60"
+            className="size-7 text-muted-foreground [&_svg]:size-4"
+          >
             {(then) => (
               <>
+                <DownloadItems
+                  kind="doc"
+                  disabled={onDownload === null}
+                  onDownload={(format) => {
+                    if (onDownload !== null) then(() => onDownload(format));
+                  }}
+                />
+                {spaceId !== null || hasOwnItems ? <DropdownMenuSeparator /> : null}
                 {spaceId === null ? null : (
                   <>
                     <DropdownMenuItem
@@ -192,14 +223,11 @@ export function DocPageBar({
                     >
                       Take a private copy to Studio
                     </DropdownMenuItem>
-                    {hasDocActions(doc, role, docs, titleEditable) || onHistory !== null ? (
-                      <DropdownMenuSeparator />
-                    ) : null}
+                    {hasOwnItems ? <DropdownMenuSeparator /> : null}
                   </>
                 )}
                 <DocMenuItems
                   doc={doc}
-                  folders={docs.workspace?.folders ?? []}
                   workspaceRole={role}
                   docs={docs}
                   then={then}
@@ -234,7 +262,7 @@ function CommentsButton({
       aria-pressed={open}
       onClick={onToggle}
       className={cn(
-        "flex h-7 shrink-0 items-center gap-1.5 rounded-[7px] px-2 text-[13px]/5 font-medium text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring",
+        "flex h-7 shrink-0 items-center gap-1.5 rounded-sm px-2 text-detail font-medium text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring",
         open && "bg-muted text-foreground",
       )}
     >
@@ -245,15 +273,21 @@ function CommentsButton({
 }
 
 /** "You can view" or "You can comment", for who may not edit. */
-function RoleChip({ chip }: { chip: "view" | "comment" | null }) {
+export function RoleChip({
+  chip,
+  commentWords = "You can comment",
+}: {
+  chip: "view" | "comment" | null;
+  commentWords?: string;
+}) {
   if (chip === null) {
     return null;
   }
   const Icon = chip === "view" ? EyeIcon : MessageSquareIcon;
   return (
-    <p className="flex h-7 shrink-0 items-center gap-1.5 rounded-[7px] bg-muted px-2.5 text-[13px]/5 font-medium whitespace-nowrap text-foreground">
+    <p className="flex h-7 shrink-0 items-center gap-1.5 rounded-sm bg-muted px-2.5 text-detail font-medium whitespace-nowrap text-foreground">
       <Icon aria-hidden="true" className="size-[15px] shrink-0 text-muted-foreground" />
-      {chip === "view" ? "You can view" : "You can comment"}
+      {chip === "view" ? "You can view" : commentWords}
     </p>
   );
 }

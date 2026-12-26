@@ -26,7 +26,7 @@ export function SlideThemeMenu({
   return (
     <DropdownMenu>
       <SlidePickerTrigger>Theme</SlidePickerTrigger>
-      <DropdownMenuContent align="end" className="w-[300px] rounded-[10px] p-3">
+      <DropdownMenuContent align="end" className="w-[300px] rounded-lg p-3">
         <DropdownMenuGroup>
           <SlidePickerHeading>Theme · applies to every slide</SlidePickerHeading>
           <div className="flex flex-wrap gap-2.5">
@@ -43,7 +43,7 @@ export function SlideThemeMenu({
                   style={{ backgroundColor: t.background }}
                 >
                   <span
-                    className="text-[12px]/4 font-bold"
+                    className="text-xs font-bold"
                     style={{ color: t.foreground, fontFamily: t.sansFont }}
                   >
                     Aa

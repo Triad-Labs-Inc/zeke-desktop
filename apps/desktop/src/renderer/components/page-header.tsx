@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { cn } from "../lib/utils.ts";
 
 /** The header across the top of a page of the main column. */
 export function PageHeader({
@@ -6,6 +7,7 @@ export function PageHeader({
   heading,
   meta,
   action,
+  roomy = false,
 }: {
   title: string;
   /** Drawn in place of the plain title, such as Studio's editable breadcrumb; holds the `h1`. */
@@ -14,16 +16,33 @@ export function PageHeader({
   meta?: string | undefined;
   /** A button at the header's end. */
   action?: ReactNode;
+  /** Studio's taller bar, a container its actions fold to the width of (`@…/page-header:`). */
+  roomy?: boolean;
 }) {
   return (
-    <header className="flex h-12 shrink-0 items-center gap-3 border-b px-6">
+    <header
+      className={cn(
+        "flex shrink-0 items-center gap-3 border-b border-pane-border px-6",
+        roomy ? "@container/page-header h-14 short:h-11 short:px-3" : "h-12",
+      )}
+    >
       {heading ?? (
-        <h1 title={title} className="truncate font-display text-base/5 font-bold">
+        <h1 title={title} className="truncate text-base font-semibold">
           {title}
         </h1>
       )}
       {meta === undefined ? null : (
-        <p className="min-w-0 truncate font-mono text-[11px]/4 text-muted-foreground">{meta}</p>
+        <p
+          className={cn(
+            "truncate tabular-nums text-xs text-muted-foreground",
+            // The title needs a narrow bar's room more: the conversation says the same.
+            roomy
+              ? "hidden shrink-0 @[480px]/page-header:block short:@max-lg/page-header:hidden"
+              : "min-w-0",
+          )}
+        >
+          {meta}
+        </p>
       )}
       {action}
     </header>

@@ -13,7 +13,9 @@ import type {
   StudioZekeApi,
 } from "../../studioIpc.ts";
 import { clampPermissionModeForProvider, writeDefaultPermissionMode } from "./studioModels.ts";
+import { withoutVanishedDrafts } from "./studioNewThreadDrafts.ts";
 import { upsertStudioProject } from "./studioPatches.ts";
+import { studioSettledPage, withSettledRead } from "./studioSettled.ts";
 import {
   newChatPermissionMode,
   type StudioStoreActions,
@@ -32,6 +34,8 @@ type OrganizeActionKeys =
   | "openProjectHome"
   | "setSidebarPane"
   | "openSettled"
+  | "refreshSettled"
+  | "countSettled"
   | "closeSettled"
   | "createProject"
   | "updateProject"
@@ -41,6 +45,7 @@ type OrganizeActionKeys =
   | "deleteSettledChat"
   | "moveChatToProject"
   | "moveFileToProject"
+  | "moveFilesToProject"
   | "updateStudioSettings"
   | "setDefaultPermissionMode";
 
@@ -103,31 +108,46 @@ export const createStudioOrganizeActions = (
   deps: StudioOrganizeDeps,
 ): Pick<StudioStoreActions, OrganizeActionKeys> => {
   const { getApi, get, set, runScopedAction, syncMainVisibility } = deps;
-  let settledRequestSeq = 0;
 
-  const loadSettled = async (): Promise<void> => {
+  /** A failure is told only in the drawer, where the person asked for the list. */
+  const settledError = (message: string): Partial<StudioStoreSlice> =>
+    get().sidebarMode === "settled" ? { actionError: message } : {};
+
+  // Main answers in the order it is asked, so each answer is newer than what the window knows.
+  const loadSettled: StudioStoreActions["refreshSettled"] = async (view = {}) => {
     const api = getApi();
     const state = get();
     if (api === undefined || state.scope === null) {
-      return;
+      return null;
     }
     const gen = state.scopeGeneration;
-    const seq = ++settledRequestSeq;
+    const limit = view.limit ?? studioSettledPage;
     set({ settledLoading: true });
     try {
-      const answer = await api.listArchivedStudioChats(state.scope);
-      if (get().scopeGeneration !== gen || seq !== settledRequestSeq) {
-        return;
+      const answer = await api.listArchivedStudioChats(state.scope, { ...view, limit: limit + 1 });
+      if (get().scopeGeneration !== gen) {
+        return null;
       }
-      set(
-        answer.ok
-          ? { settledChats: answer.data, settledLoading: false }
-          : { settledLoading: false, actionError: answer.message },
-      );
+      if (!answer.ok) {
+        set({ settledLoading: false, ...settledError(answer.message) });
+        return null;
+      }
+      const hasMore = answer.data.length > limit;
+      set((prev) => ({
+        settledChats: withSettledRead(
+          prev.settledChats ?? [],
+          answer.data.slice(0, limit),
+          view,
+          hasMore,
+        ),
+        settledLoading: false,
+      }));
+      return { hasMore };
     } catch {
-      if (get().scopeGeneration === gen && seq === settledRequestSeq) {
-        set({ settledLoading: false, actionError: "Could not load settled threads." });
+      if (get().scopeGeneration === gen) {
+        set({ settledLoading: false, ...settledError("Could not load settled threads.") });
       }
+      return null;
     }
   };
 
@@ -142,6 +162,7 @@ export const createStudioOrganizeActions = (
       newChatExecutionMode: "project_only",
       // Project Home starts a new thread, so a chat's own mode must not carry over.
       selectedPermissionMode: newChatPermissionMode(prev),
+      selectionFromChatTarget: false,
       sidebarMode: "active",
       pendingHandoff: null,
       loadingHandoffPreview: false,
@@ -162,6 +183,7 @@ export const createStudioOrganizeActions = (
                 newChatProjectId: null,
                 newChatCodebaseId: null,
                 newChatExecutionMode: "project_only" as const,
+                selectedPermissionMode: newChatPermissionMode(prev),
               }
             : {}),
           ...(prev.activeView === "project" ? { activeView: "chats" as const } : {}),
@@ -187,9 +209,21 @@ export const createStudioOrganizeActions = (
       }
     },
 
-    openSettled: async () => {
+    openSettled: () => {
       set({ sidebarMode: "settled" });
-      await loadSettled();
+    },
+
+    refreshSettled: loadSettled,
+
+    countSettled: async (projectId) => {
+      const { scope, scopeGeneration } = get();
+      if (scope === null) {
+        return null;
+      }
+      const answer = await getApi()
+        ?.countArchivedStudioChats(projectId, scope)
+        .catch(() => undefined);
+      return answer?.ok === true && get().scopeGeneration === scopeGeneration ? answer.data : null;
     },
 
     closeSettled: () => {
@@ -235,6 +269,7 @@ export const createStudioOrganizeActions = (
         onSuccess: (project) => {
           set((prev) => ({
             projects: upsertStudioProject(prev.projects, project),
+            ...withoutVanishedDrafts(prev, upsertStudioProject(prev.projects, project)),
             codebases: prev.codebases.filter((codebase) => codebase.projectId !== projectId),
             ...(prev.selectedProjectId === projectId
               ? {
@@ -328,6 +363,64 @@ export const createStudioOrganizeActions = (
           set((prev) => ({ libraryFiles: withFileChanged(prev.libraryFiles, file) }));
         },
       });
+    },
+
+    moveFilesToProject: async (fileIds, projectId) => {
+      const uniqueIds = Array.from(new Set(fileIds));
+      const api = getApi();
+      const state = get();
+      if (api === undefined || state.scope === null || uniqueIds.length === 0) {
+        return [];
+      }
+      const gen = state.scopeGeneration;
+      const scope = state.scope;
+      set({ busyAction: true, actionError: null });
+      const movedIds: Array<string> = [];
+      let firstError: string | null = null;
+      try {
+        for (const fileId of uniqueIds) {
+          if (get().scopeGeneration !== gen) {
+            return movedIds;
+          }
+          try {
+            const answer = await api.moveStudioFileToProject({
+              fileId,
+              projectId,
+              expectedScope: scope,
+            });
+            if (get().scopeGeneration !== gen) {
+              return movedIds;
+            }
+            if (answer.ok) {
+              movedIds.push(fileId);
+              // Update only if still live in the store so a concurrent deletion is never resurrected.
+              set((prev) =>
+                prev.libraryFiles.some((entry) => entry.fileId === answer.data.fileId)
+                  ? { libraryFiles: withFileChanged(prev.libraryFiles, answer.data) }
+                  : prev,
+              );
+            } else if (firstError === null) {
+              firstError = answer.message;
+            }
+          } catch {
+            if (firstError === null) {
+              firstError = "Some files could not be moved. Try again.";
+            }
+          }
+        }
+        if (get().scopeGeneration === gen) {
+          set({
+            busyAction: false,
+            ...(firstError !== null ? { actionError: firstError } : {}),
+          });
+        }
+        return movedIds;
+      } catch {
+        if (get().scopeGeneration === gen) {
+          set({ busyAction: false, actionError: "Could not move these files. Try again." });
+        }
+        return movedIds;
+      }
     },
 
     updateStudioSettings: async (patch) => {

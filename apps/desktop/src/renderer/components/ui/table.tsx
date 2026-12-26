@@ -50,7 +50,7 @@ function TableHead({ className, ...props }: ComponentProps<"th">) {
     <th
       data-slot="table-head"
       className={cn(
-        "h-8 pr-4 text-left align-middle text-[11px]/[14px] font-medium tracking-[0.06em] text-muted-foreground uppercase last:pr-0",
+        "h-8 pr-4 text-left align-middle text-xs font-medium text-muted-foreground last:pr-0",
         className,
       )}
       {...props}

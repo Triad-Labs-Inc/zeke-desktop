@@ -58,10 +58,10 @@ export function StorageSettings({
     <SettingsGroup label="Files">
       <SettingsCard>
         <div className="flex items-baseline gap-4">
-          <p id={titleId} className="min-w-0 flex-1 truncate text-sm/5 font-semibold">
+          <p id={titleId} className="min-w-0 flex-1 truncate text-sm font-semibold">
             Workspace file storage
           </p>
-          <p className="shrink-0 text-[13px]/[18px] text-muted-foreground">
+          <p className="shrink-0 text-detail text-muted-foreground">
             {amounts === null ? (
               ours?.status === "unreachable" ? (
                 "Not available right now"
@@ -86,7 +86,7 @@ export function StorageSettings({
               aria-describedby={lineId}
               getValueLabel={() => `${amounts.used} of ${amounts.limit}`}
             />
-            <div className="flex items-baseline gap-4 text-[13px]/[18px] text-muted-foreground">
+            <div className="flex items-baseline gap-4 text-detail text-muted-foreground">
               <p id={lineId} className="min-w-0 flex-1">
                 {storageLineOf(storage)}
               </p>

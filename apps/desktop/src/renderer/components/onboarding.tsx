@@ -268,15 +268,15 @@ function ChooseWhereToStart({
                   src={workspaceIconSrc(accounts.view, entry.accountId, entry.workspace)}
                 />
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[14px]/5 font-semibold">
+                  <span className="block truncate text-sm font-semibold">
                     {entry.workspace.name}
                   </span>
-                  <span className="block truncate text-xs/4 text-muted-foreground">
+                  <span className="block truncate text-xs text-muted-foreground">
                     {roleName[entry.workspace.role]}
                   </span>
                 </span>
                 {unreadHere ? (
-                  <span className="shrink-0 rounded-full bg-clay px-2 py-0.5 text-[11px]/4 font-medium text-clay-foreground">
+                  <span className="shrink-0 rounded-full bg-clay px-2 py-0.5 text-xs font-medium text-clay-foreground">
                     Unread
                   </span>
                 ) : null}
@@ -324,13 +324,14 @@ function AccountPill({
 
   return (
     <div className="flex items-center gap-2 rounded-full border border-onboarding-border py-1 pr-1 pl-3">
-      <span className="min-w-0 flex-1 truncate text-[13px]/5 text-muted-foreground">
+      <span className="min-w-0 flex-1 truncate text-detail text-muted-foreground">
         {active?.email}
       </span>
       {others.length === 0 ? (
         <Button
           variant="ghost"
-          className="h-7 rounded-full"
+          size="sm"
+          className="rounded-full"
           disabled={!canSignIn}
           onClick={signInAnother}
         >
@@ -338,7 +339,9 @@ function AccountPill({
         </Button>
       ) : (
         <DropdownMenu>
-          <DropdownMenuTrigger render={<Button variant="ghost" className="h-7 rounded-full" />}>
+          <DropdownMenuTrigger
+            render={<Button variant="ghost" size="sm" className="rounded-full" />}
+          >
             Switch account
             <ChevronDownIcon aria-hidden="true" />
           </DropdownMenuTrigger>

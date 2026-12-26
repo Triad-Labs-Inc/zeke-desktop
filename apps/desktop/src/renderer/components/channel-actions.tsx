@@ -164,9 +164,9 @@ export function FavoriteButton({
         render={
           <Button
             variant="ghost"
-            size="icon"
+            size="icon-sm"
             aria-label={label}
-            className="size-7 shrink-0 text-muted-foreground [&_svg]:size-4"
+            className="shrink-0 text-muted-foreground"
             onClick={() =>
               channels.act(() =>
                 window.zeke.setChannelFavorite(

@@ -11,13 +11,17 @@ import type {
   DocsView,
   DocVersionDetail,
   DocVersionList,
+  ExpectedDocPlace,
+  PlacedItem,
   WorkspacePublicDocLinks,
 } from "@zeke/shared";
 import {
   DocFolderNotFound,
   DocNotFound,
+  DocPlaceChanged,
   PublicDocLinkNotFound,
   PublicDocLinksDisabled,
+  SpaceFolderNotFound,
   SpaceNotFound,
 } from "@zeke/shared";
 import {
@@ -35,10 +39,17 @@ import type {
   DocShareSlackPerson,
   SavedDocCopy,
 } from "../../docsIpc.ts";
+import type { AddedFilePlace } from "../../addedFilesIpc.ts";
+import { boardNotDuplicated } from "../../whiteboardIpc.ts";
 import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
 import { describeFailure, findSession } from "../accounts/accountSessions.ts";
 import { Cache } from "../cache/Cache.ts";
-import { type DocsCallFailure, ServerApi, type SpacesCallFailure } from "../ServerApi.ts";
+import {
+  type DocsCallFailure,
+  ServerApi,
+  ServerUnreachable,
+  type SpacesCallFailure,
+} from "../ServerApi.ts";
 import { makeSelectedWorkspaceCore } from "../workspaceLists/selectedWorkspaceList.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
 import { docNotices, docsNoticeOf } from "./docNotices.ts";
@@ -51,6 +62,7 @@ import {
   docsFor,
   docsViewOf,
   isDocsOf,
+  isOvertaken,
   isStaleLoad,
   noticeChangesDocs,
   withCached,
@@ -80,7 +92,7 @@ import {
  *   a connection opened (a notice may have been lost): coalesced and a
  *   moment later, so a burst reads it once, never emptying what is shown
  *   meanwhile.
- * - An action (create, rename, move, delete, folders, sharing) asks the
+ * - An action (create, rename, move, arrange, delete, folders, sharing) asks the
  *   server and applies its answer to the list and the cache, and a load
  *   that started before it is not applied (`docsLists.ts`); it answers a
  *   calm sentence when it fails, never a thrown error. An action may name
@@ -123,6 +135,13 @@ export class DocsListener extends Context.Service<
   }
 >()("@zeke/desktop/DocsListener") {}
 
+/** The docs of one workspace as the server listed them, for the services that follow them. */
+export interface ListedDocs {
+  readonly accountId: string;
+  readonly workspaceId: string;
+  readonly docIds: ReadonlySet<string>;
+}
+
 /** A new comment as the window sends it. */
 export type NewDocComment = typeof CreateDocCommentRequest.Type;
 
@@ -164,7 +183,7 @@ const mentionsOf = (ids: ReadonlyArray<string> | undefined) =>
   [...new Set(ids ?? [])].slice(0, docCommentMaxMentions);
 
 /** Runs `then` with the folder name as it is stored, or refuses one that cannot be. */
-const withFolderName = <A>(
+export const withFolderName = <A>(
   name: string,
   then: (normalized: string) => Effect.Effect<DocsAnswer<A>>,
 ) => {
@@ -181,12 +200,22 @@ const makeDocs = Effect.gen(function* () {
   const workspaces = yield* Workspaces;
   const scope = yield* Effect.scope;
   let lastLoad = 0;
+  const followers: Array<(listed: ListedDocs) => Effect.Effect<void>> = [];
+
+  /** The followers hear a list before the window does. */
+  const tellFollowers = (latest: DocsState | undefined) => {
+    if (latest === undefined || latest.status !== "loaded" || latest.fromCache) return Effect.void;
+    const { accountId, workspaceId } = latest;
+    const listed = { accountId, workspaceId, docIds: new Set(latest.docs.map(({ id }) => id)) };
+    return Effect.forEach(followers, (follower) => follower(listed), { discard: true });
+  };
 
   const list = yield* makeSelectedWorkspaceCore<DocsState>({
     name: "the docs",
     listFor: docsFor,
     reloadDelay: docsReloadDelay,
-    publish: (latest) => listener.changed(docsViewOf(latest)),
+    publish: (latest) =>
+      tellFollowers(latest).pipe(Effect.andThen(listener.changed(docsViewOf(latest)))),
     load: (held, session) => load(held, session),
     prepare: (accountId, workspaceId) =>
       Effect.gen(function* () {
@@ -297,10 +326,12 @@ const makeDocs = Effect.gen(function* () {
           answer.failure instanceof DocNotFound ||
           answer.failure instanceof DocFolderNotFound ||
           answer.failure instanceof SpaceNotFound ||
+          answer.failure instanceof SpaceFolderNotFound ||
+          answer.failure instanceof DocPlaceChanged ||
           answer.failure instanceof PublicDocLinkNotFound
         ) {
           // The list holds something gone (a doc, a folder, a public-link
-          // mark): read it again.
+          // mark) or no longer in its place: read it again.
           yield* list.reloadSoon(accountId, workspaceId);
         }
         if (answer.failure instanceof PublicDocLinksDisabled) {
@@ -314,7 +345,10 @@ const makeDocs = Effect.gen(function* () {
 
   /**
    * {@link ask}, then on success applies `apply` to the workspace's list
-   * (and the cache).
+   * (and the cache). An answer overtaken while it was out (`isOvertaken`)
+   * goes by `overtaken`: the list is read again instead, waited for, so the
+   * window never sees the change go back and come again; a read of details
+   * is not applied; a new doc, which opens at once, and a deleted one always are.
    */
   const act = <A>(
     accountId: string,
@@ -322,16 +356,42 @@ const makeDocs = Effect.gen(function* () {
     what: string,
     call: (token: string) => Effect.Effect<A, DocsCallFailure | SpacesCallFailure>,
     apply: (latest: DocsState, answer: A) => DocsState,
+    overtaken: "read-again" | "skip" | "apply" = "read-again",
   ): Effect.Effect<DocsAnswer<A>> =>
     Effect.gen(function* () {
+      lastLoad += 1;
+      const started = lastLoad;
       const answer = yield* ask(accountId, workspaceId, what, call);
-      if (answer.status === "done") {
-        yield* updateFor(accountId, workspaceId, (latest) =>
-          withActionApplied(apply(latest, answer.value)),
-        );
+      if (answer.status === "error") {
+        return answer;
+      }
+      lastLoad += 1;
+      const answered = lastLoad;
+      let late = false;
+      yield* updateFor(accountId, workspaceId, (latest) => {
+        late = overtaken !== "apply" && isOvertaken(latest, started);
+        if (late) return latest;
+        const next = apply(latest, answer.value);
+        // Reading changes nothing: an action out meanwhile is not overtaken by it.
+        return overtaken === "skip" ? withActionApplied(next) : withActionApplied(next, answered);
+      });
+      if (late && overtaken === "read-again") {
+        yield* list.refresh(accountId, workspaceId);
       }
       return answer;
     });
+
+  /** A copy just saved joins the list. */
+  const listCopy = (
+    accountId: string,
+    workspaceId: string,
+    answer: DocsAnswer<SavedDocCopy<Doc>>,
+  ) =>
+    answer.status === "error"
+      ? Effect.void
+      : updateFor(accountId, workspaceId, (latest) =>
+          withActionApplied(withDoc(latest, answer.value.doc)),
+        ).pipe(Effect.andThen(list.reloadSoon(accountId, workspaceId)));
 
   /**
    * {@link ask} for a change of the workspace's public links; on success
@@ -379,29 +439,94 @@ const makeDocs = Effect.gen(function* () {
 
   return Docs.of({
     view: Effect.map(current, docsViewOf),
+    follow: (follower) =>
+      Effect.suspend(() => {
+        followers.push(follower);
+        return Effect.flatMap(current, tellFollowers);
+      }),
     refresh: list.refresh,
-    createDoc: (accountId, workspaceId, request) =>
-      withTitle(request.title ?? "", (title) =>
+    createDoc: (accountId, workspaceId, { title: asked = "", folderId, kind = "doc" }) =>
+      withTitle(asked, (title) =>
         act(
           accountId,
           workspaceId,
           "Creating a doc",
           (token) =>
             server.createDoc(token, workspaceId, {
-              title,
-              ...(request.folderId === undefined ? {} : { folderId: request.folderId }),
+              // A prose doc of the person's own starts untitled; the other kinds as in a Space.
+              ...(kind === "doc" ? { title } : newSpaceDocRequest(kind)),
+              ...(title === "" ? {} : { title }),
+              ...(folderId === undefined ? {} : { folderId }),
             }),
           withDoc,
+          "apply",
         ),
       ),
-    createSpaceDoc: (accountId, workspaceId, spaceId, kind = "doc") =>
+    createSpaceDoc: (accountId, workspaceId, spaceId, kind = "doc", folderId = null) =>
       act(
         accountId,
         workspaceId,
         "Creating a doc in a Space",
-        (token) => server.createSpaceDoc(token, workspaceId, spaceId, newSpaceDocRequest(kind)),
+        (token) =>
+          server.createSpaceDoc(token, workspaceId, spaceId, {
+            ...newSpaceDocRequest(kind),
+            ...(folderId === null ? {} : { folderId }),
+          }),
         withDoc,
+        "apply",
       ),
+    readDocs: (accountId, workspaceId) =>
+      Effect.gen(function* () {
+        const answer = yield* ask(accountId, workspaceId, "Reading the docs for a file", (token) =>
+          server.listDocs(token, workspaceId),
+        );
+        if (answer.status === "error") return answer;
+        // It may hold a doc the list does not have yet.
+        yield* list.reloadSoon(accountId, workspaceId);
+        return { status: "done", value: answer.value.docs } as const;
+      }),
+    createDocFromState: (accountId, workspaceId, place, { title: asked, kind, update, after }) =>
+      Effect.suspend(() => {
+        let isLost = false;
+        return withTitle(asked, (title) =>
+          act(
+            accountId,
+            workspaceId,
+            "Creating a doc from a file",
+            (token) =>
+              Effect.gen(function* () {
+                const request = {
+                  title,
+                  kind,
+                  seed: { snapshot: Buffer.from(update).toString("base64") },
+                  ...(place.folderId === null ? {} : { folderId: place.folderId }),
+                };
+                const create: Effect.Effect<Doc, DocsCallFailure | SpacesCallFailure> =
+                  place.kind === "personal"
+                    ? server.createDoc(token, workspaceId, request)
+                    : server.createSpaceDoc(token, workspaceId, place.spaceId, request);
+                const doc = yield* create.pipe(
+                  Effect.tapError((failure) =>
+                    Effect.sync(() => {
+                      isLost =
+                        failure instanceof ServerUnreachable && failure.reason !== "no-server";
+                    }),
+                  ),
+                );
+                // It is on top already, and a server from before the order keeps none.
+                if (after === null || doc.position === undefined) return doc;
+                return yield* server
+                  .arrangeDoc(token, workspaceId, doc.id, after, {
+                    spaceId: place.kind === "space" ? place.spaceId : null,
+                    folderId: place.folderId,
+                  })
+                  .pipe(Effect.orElseSucceed(() => doc));
+              }),
+            withDoc,
+            "apply",
+          ),
+        ).pipe(Effect.map((answer) => (isLost ? ({ status: "lost" } as const) : answer)));
+      }),
     renameDoc: (accountId, workspaceId, docId, title) =>
       withTitle(title, (normalized) =>
         act(
@@ -420,6 +545,22 @@ const makeDocs = Effect.gen(function* () {
         (token) => server.moveDoc(token, workspaceId, docId, folderId),
         withDoc,
       ),
+    setDocSpaceFolder: (accountId, workspaceId, docId, folderId, spaceId) =>
+      act(
+        accountId,
+        workspaceId,
+        "Moving a doc in its Space",
+        (token) => server.setDocSpaceFolder(token, workspaceId, docId, folderId, spaceId),
+        withDoc,
+      ),
+    arrangeDoc: (accountId, workspaceId, docId, after, place) =>
+      act(
+        accountId,
+        workspaceId,
+        "Arranging a doc",
+        (token) => server.arrangeDoc(token, workspaceId, docId, after, place),
+        withDoc,
+      ),
     deleteDoc: (accountId, workspaceId, docId) =>
       Effect.gen(function* () {
         const answer = yield* act(
@@ -428,6 +569,7 @@ const makeDocs = Effect.gen(function* () {
           "Deleting a doc",
           (token) => server.deleteDoc(token, workspaceId, docId),
           (latest) => withoutDoc(latest, docId),
+          "apply",
         );
         if (answer.status === "error") {
           return answer;
@@ -455,6 +597,14 @@ const makeDocs = Effect.gen(function* () {
           withFolder,
         ),
       ),
+    arrangeFolder: (accountId, workspaceId, folderId, after) =>
+      act(
+        accountId,
+        workspaceId,
+        "Arranging a doc folder",
+        (token) => server.arrangeDocFolder(token, workspaceId, folderId, after),
+        withFolder,
+      ),
     deleteFolder: (accountId, workspaceId, folderId) =>
       Effect.map(
         act(
@@ -474,6 +624,7 @@ const makeDocs = Effect.gen(function* () {
         "Reading a doc's details",
         (token) => server.getDoc(token, workspaceId, docId, options),
         withDetails,
+        "skip",
       ),
     shareDoc: (accountId, workspaceId, docId, target, role) =>
       act(
@@ -499,12 +650,12 @@ const makeDocs = Effect.gen(function* () {
         (token) => server.makeDocPrivate(token, workspaceId, docId),
         withDetails,
       ),
-    moveDocToSpace: (accountId, workspaceId, docId, spaceId) =>
+    moveDocToSpace: (accountId, workspaceId, docId, spaceId, folderId = null) =>
       act(
         accountId,
         workspaceId,
         "Moving a doc to a Space",
-        (token) => server.moveDocToSpace(token, workspaceId, docId, spaceId),
+        (token) => server.moveDocToSpace(token, workspaceId, docId, spaceId, folderId),
         withDetails,
       ),
     setDocPublicLink: (accountId, workspaceId, docId, enabled) =>
@@ -539,16 +690,18 @@ const makeDocs = Effect.gen(function* () {
         );
       }),
     saveUnsentDocCopy: (accountId, workspaceId, docId, title) =>
-      Effect.gen(function* () {
-        const answer = yield* docSync.saveUnsentDocCopy(accountId, workspaceId, docId, title);
-        if (answer.status === "done") {
-          yield* updateFor(accountId, workspaceId, (latest) =>
-            withActionApplied(withDoc(latest, answer.value.doc)),
-          );
-          yield* list.reloadSoon(accountId, workspaceId);
-        }
-        return answer;
-      }),
+      docSync
+        .saveUnsentDocCopy(accountId, workspaceId, docId, title)
+        .pipe(Effect.tap((answer) => listCopy(accountId, workspaceId, answer))),
+    duplicateWhiteboard: ({ accountId, workspaceId, docId, title, update }) =>
+      docSync.duplicateWhiteboard(accountId, workspaceId, docId, title, update).pipe(
+        Effect.tap((answer) => listCopy(accountId, workspaceId, answer)),
+        Effect.map((answer) =>
+          answer.status === "error" && answer.message === docNotices.copyFailed
+            ? refused(boardNotDuplicated)
+            : answer,
+        ),
+      ),
     discardUnsentDocUpdates: (accountId, workspaceId, docId) =>
       docSync
         .discardUnsentDocUpdates(accountId, workspaceId, docId)
@@ -613,6 +766,7 @@ const makeDocs = Effect.gen(function* () {
           "Opening a doc version as a new doc",
           (token) => server.copyDocVersion(token, workspaceId, docId, versionId),
           withDoc,
+          "apply",
         );
         return withFallback(answer, docNotices.versionCopyFailed);
       }),
@@ -649,6 +803,12 @@ export class Docs extends Context.Service<
   {
     /** The selected workspace's docs, as the window gets them. */
     readonly view: Effect.Effect<DocsView>;
+    /**
+     * Runs `follower` with the docs of the workspace on screen, now and after
+     * every change, once the server has listed them: never with a cached
+     * list. It runs inside the change, so it must not wait for the server.
+     */
+    follow(follower: (listed: ListedDocs) => Effect.Effect<void>): Effect.Effect<void>;
     /** Reads the docs of the workspace on screen again, now (Try again). */
     refresh(accountId: string, workspaceId: string): Effect.Effect<void>;
     createDoc(
@@ -657,6 +817,7 @@ export class Docs extends Context.Service<
       request: {
         readonly title?: string | undefined;
         readonly folderId?: string | null | undefined;
+        readonly kind?: CreatableDocKind | undefined;
       },
     ): Effect.Effect<DocsAnswer<Doc>>;
     /**
@@ -670,7 +831,28 @@ export class Docs extends Context.Service<
       workspaceId: string,
       spaceId: string,
       kind?: CreatableDocKind,
+      /** The Space's folder it is made in; its top without one. */
+      folderId?: string | null,
     ): Effect.Effect<DocsAnswer<Doc>>;
+    /** The workspace's docs as the server has them now, whatever is on screen. */
+    readDocs(accountId: string, workspaceId: string): Effect.Effect<DocsAnswer<ReadonlyArray<Doc>>>;
+    /**
+     * A new document holding `update`, its whole Yjs state (a file of the
+     * person's computer: `addedFiles/`), in Personal or in a Space they may
+     * edit, right after `after` there, or on top when that is gone. `lost`:
+     * no answer came, and the server may have made it all the same.
+     */
+    createDocFromState(
+      accountId: string,
+      workspaceId: string,
+      place: AddedFilePlace,
+      doc: {
+        readonly title: string;
+        readonly kind: "doc" | "sheets";
+        readonly update: Uint8Array;
+        readonly after: PlacedItem | null;
+      },
+    ): Effect.Effect<DocsAnswer<Doc> | { readonly status: "lost" }>;
     renameDoc(
       accountId: string,
       workspaceId: string,
@@ -682,6 +864,25 @@ export class Docs extends Context.Service<
       workspaceId: string,
       docId: string,
       folderId: string | null,
+    ): Effect.Effect<DocsAnswer<Doc>>;
+    /**
+     * Puts a document of the Space `spaceId` in one of its folders, or out of
+     * any (its editors); refused once the doc is in another Space.
+     */
+    setDocSpaceFolder(
+      accountId: string,
+      workspaceId: string,
+      docId: string,
+      folderId: string | null,
+      spaceId: string,
+    ): Effect.Effect<DocsAnswer<Doc>>;
+    /** Puts the doc right after another item of `place`, where the window has it, or on top. */
+    arrangeDoc(
+      accountId: string,
+      workspaceId: string,
+      docId: string,
+      after: PlacedItem | null,
+      place: ExpectedDocPlace,
     ): Effect.Effect<DocsAnswer<Doc>>;
     deleteDoc(
       accountId: string,
@@ -698,6 +899,13 @@ export class Docs extends Context.Service<
       workspaceId: string,
       folderId: string,
       name: string,
+    ): Effect.Effect<DocsAnswer<DocFolder>>;
+    /** Puts the folder right after another of the person's own docs and folders, or on top. */
+    arrangeFolder(
+      accountId: string,
+      workspaceId: string,
+      folderId: string,
+      after: PlacedItem | null,
     ): Effect.Effect<DocsAnswer<DocFolder>>;
     deleteFolder(
       accountId: string,
@@ -735,6 +943,8 @@ export class Docs extends Context.Service<
       workspaceId: string,
       docId: string,
       spaceId: string,
+      /** The Space's folder it goes in; its top without one. */
+      folderId?: string | null,
     ): Effect.Effect<DocsAnswer<DocDetails>>;
     /** Turns the doc's public link on (a new address each time) or off; its owner and editors only. */
     setDocPublicLink(
@@ -760,6 +970,14 @@ export class Docs extends Context.Service<
       docId: string,
       title: string,
     ): Effect.Effect<DocsAnswer<SavedDocCopy<Doc>>>;
+    /** See `DocSync.duplicateWhiteboard`; the new board joins the list. */
+    duplicateWhiteboard(board: {
+      readonly accountId: string;
+      readonly workspaceId: string;
+      readonly docId: string;
+      readonly title: string;
+      readonly update: Uint8Array;
+    }): Effect.Effect<DocsAnswer<SavedDocCopy<Doc>>>;
     discardUnsentDocUpdates(
       accountId: string,
       workspaceId: string,

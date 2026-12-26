@@ -66,7 +66,7 @@ export function ShowMore({
         Show more
       </Button>
       {loadingMore ? (
-        <p role="status" className="text-[13px]/[18px] text-muted-foreground">
+        <p role="status" className="text-detail text-muted-foreground">
           {loadingWords}
         </p>
       ) : null}

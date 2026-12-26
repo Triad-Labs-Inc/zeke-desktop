@@ -66,7 +66,7 @@ export function ThreadsPane({ parts, pane }: { parts: PickedPaneParts; pane: Thr
       {thread === null ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-4 px-6 py-6">
           {notices}
-          <p className="max-w-sm text-center text-sm/5 text-muted-foreground">
+          <p className="max-w-sm text-center text-sm text-muted-foreground">
             Select a thread to read replies
           </p>
         </div>

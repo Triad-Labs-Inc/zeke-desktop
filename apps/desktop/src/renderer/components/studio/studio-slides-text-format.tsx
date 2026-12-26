@@ -73,10 +73,10 @@ export function StudioSlidesTextFormat({
               <Button
                 type="button"
                 variant="outline"
-                size="md"
+                size="sm"
                 aria-label={`Font, ${slideFontName(family, theme)}`}
                 disabled={disabled}
-                className="h-7 min-w-0 flex-[2] basis-0 justify-between gap-1 px-2 text-[13px]/[18px] font-normal [&_svg]:size-2.5 [&_svg]:text-muted-foreground"
+                className="min-w-0 flex-[2] basis-0 justify-between gap-1 font-normal [&_svg]:size-2.5 [&_svg]:text-muted-foreground"
               />
             }
           >
@@ -123,10 +123,10 @@ export function StudioSlidesTextFormat({
               <Button
                 type="button"
                 variant="ghost"
-                size="md"
+                size="sm"
                 aria-label={`Line spacing, ${lineHeight}`}
                 disabled={disabled}
-                className="h-7 gap-1 px-2 text-[13px]/[18px] font-normal text-foreground [&_svg]:size-2.5 [&_svg]:text-muted-foreground"
+                className="gap-1 font-normal text-foreground [&_svg]:size-2.5 [&_svg]:text-muted-foreground"
               />
             }
           >

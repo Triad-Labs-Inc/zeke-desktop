@@ -2,19 +2,20 @@ import { type DocKind, docKindsQueryName, withDocKinds } from "@zeke/shared/docR
 import { docLiveSocketUrl } from "@zeke/shared/docUrls";
 
 /**
- * The document kinds this app opens and makes: prose docs, decks and
- * workbooks. Every route that lists, searches or opens docs asks for them
- * (`withDocKindsOnDocRoutes`), as the desktop app's main process does
- * (`docKindsRoutes.ts` there), so the server shows the phone decks and
- * workbooks; an older build, which names no kinds, never sees one.
+ * The document kinds this app opens and makes: prose docs, decks,
+ * workbooks and whiteboards. Every route that lists, searches or opens docs
+ * asks for them (`withDocKindsOnDocRoutes`), as the desktop app's main
+ * process does (`docKindsRoutes.ts` there); a build that does not name a
+ * kind never sees one.
  */
-export const mobileDocKinds: ReadonlyArray<DocKind> = ["doc", "slides", "sheets"];
+export const mobileDocKinds: ReadonlyArray<DocKind> = ["doc", "slides", "sheets", "whiteboard"];
 
 /**
  * The server's routes that read the doc kinds a client opens: a
  * workspace's docs and every route of one doc (its live connection, check
- * and images included), a Space's docs, search, and the Inbox. Other
- * routes are left alone: some refuse a query name they do not know
+ * and images included), a Space's docs, search, the Inbox, and the phone's
+ * push registration, which keeps them for its doc pushes. Other routes are
+ * left alone: some refuse a query name they do not know
  * (`onlyKnownNamesOnce`).
  */
 const docKindsRoutes: ReadonlyArray<RegExp> = [
@@ -22,11 +23,12 @@ const docKindsRoutes: ReadonlyArray<RegExp> = [
   /^\/api\/workspaces\/[^/]+\/spaces\/[^/]+\/docs$/,
   /^\/api\/workspaces\/[^/]+\/search$/,
   /^\/api\/workspaces\/[^/]+\/inbox(\/mark-all-read)?$/,
+  /^\/api\/push\/devices$/,
 ];
 
 /**
  * `path` (a route, or a socket's whole address) asking for
- * {@link mobileDocKinds} when it is a doc route and does not name kinds
+ * {@link mobileDocKinds} when it is one of those and does not name kinds
  * already; else as it is. Every request of `apiClient.ts` goes through it.
  */
 export const withDocKindsOnDocRoutes = (path: string): string => {

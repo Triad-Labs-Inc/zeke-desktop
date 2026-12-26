@@ -46,7 +46,7 @@ const typed = (ydoc: Y.Doc, text: string) => {
 };
 
 /** A session of a doc of `kind`, listed at `formatVersion`. */
-const ofKind = (kind: "slides" | "sheets", formatVersion: number) =>
+const ofKind = (kind: "slides" | "sheets" | "whiteboard", formatVersion: number) =>
   makeDocSession({
     sessionId: "s",
     accountId: "a",
@@ -568,6 +568,25 @@ describe("presence in an open doc", () => {
     assert.deepStrictEqual(doc.cursor({ kind: "slides", slides: typing }).frames, []);
   });
 
+  it("sends a whiteboard window's place, and its drag and stroke only while it may edit", () => {
+    const doc = ofKind("whiteboard", 1);
+    const board = {
+      pointer: { x: 4, y: 8 },
+      itemIds: ["a1"],
+      drag: { dx: 2, dy: 0 },
+      stroke: { points: [0, 0, 1, 1], color: "ink", width: 5 },
+    };
+    assert.deepStrictEqual(doc.cursor({ kind: "board", board }).frames, []);
+    assert.deepStrictEqual(decoded(doc.receive(hello("edit")).frames), [
+      { kind: "Cursor", anchor: null, head: null, board },
+    ]);
+    assert.deepStrictEqual(decoded(doc.receive(hello("comment")).frames), [
+      { kind: "Cursor", anchor: null, head: null, board: { ...board, drag: null, stroke: null } },
+    ]);
+    assert.deepStrictEqual(doc.receive(hello("view")).frames, []);
+    assert.deepStrictEqual(doc.cursor({ kind: "board", board }).frames, []);
+  });
+
   it("keeps a deck viewer's latest place, and sends it once when a role allows it", () => {
     const doc = ofKind("slides", 1);
     doc.receive(hello("view"));
@@ -580,10 +599,11 @@ describe("presence in an open doc", () => {
     ]);
   });
 
-  it("drops a workbook's or a deck's refused edits once, and keeps a prose doc's for a rescue", () => {
+  it("drops a workbook's, a deck's or a whiteboard's refused edits once, and keeps a prose doc's for a rescue", () => {
     for (const [doc, drops] of [
       [workbook(1), true],
       [ofKind("slides", 1), true],
+      [ofKind("whiteboard", 1), true],
       [session(), false],
     ] as const) {
       doc.receive(hello("edit"));

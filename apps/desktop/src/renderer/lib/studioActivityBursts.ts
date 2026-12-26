@@ -6,6 +6,9 @@ import type { StudioActivityItem } from "@zeke/shared";
  * assistant text when it first appeared (`contentOffset`), so a step sits after
  * the prose written before it. Steps saved before offsets existed have none;
  * a turn made only of those keeps every step in one burst above the prose.
+ *
+ * A step that started another thread is not shown as a step: a single
+ * `threads` segment stands where the first one was, for the card of them all.
  */
 
 export interface StudioActivityBurst {
@@ -16,7 +19,8 @@ export interface StudioActivityBurst {
 
 export type StudioTurnSegment =
   | { readonly kind: "prose"; readonly key: string; readonly text: string }
-  | { readonly kind: "burst"; readonly key: string; readonly burst: StudioActivityBurst };
+  | { readonly kind: "burst"; readonly key: string; readonly burst: StudioActivityBurst }
+  | { readonly kind: "threads"; readonly key: "threads" };
 
 const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff;
 const isLowSurrogate = (code: number) => code >= 0xdc00 && code <= 0xdfff;
@@ -43,22 +47,50 @@ const hasWords = (text: string) => text.trim().length > 0;
 const trimBeforeBurst = (text: string) => text.replace(/(?:\r?\n[ \t]*)+$/, "");
 const trimAfterBurst = (text: string) => text.replace(/^(?:[ \t]*\r?\n)+/, "");
 
+/** The steps in the order of their places: what was done with other threads can be told late. */
+const inOrder = (
+  activities: ReadonlyArray<StudioActivityItem>,
+): ReadonlyArray<StudioActivityItem> => {
+  const ordered: Array<StudioActivityItem> = [];
+  for (const item of activities) {
+    const { contentOffset, otherThreads } = item;
+    const next =
+      contentOffset === undefined || otherThreads === undefined
+        ? -1
+        : ordered.findIndex((other) => (other.contentOffset ?? 0) > contentOffset);
+    ordered.splice(next === -1 ? ordered.length : next, 0, item);
+  }
+  return ordered;
+};
+
 export const splitStudioTurn = (
   content: string,
-  activities: ReadonlyArray<StudioActivityItem>,
+  told: ReadonlyArray<StudioActivityItem>,
 ): ReadonlyArray<StudioTurnSegment> => {
+  const activities = inOrder(told);
   if (activities.length === 0) {
     return hasWords(content) ? [{ kind: "prose", key: "prose-0", text: content }] : [];
   }
 
   // Offsets never go backwards: a step without one (or with a smaller one)
   // stays with the steps before it.
-  const groups: Array<{ offset: number; items: Array<StudioActivityItem> }> = [];
+  const groups: Array<{ offset: number; items: Array<StudioActivityItem> | "threads" }> = [];
   let cursor = 0;
   for (const item of activities) {
     const offset = Math.max(cursor, clampContentOffset(content, item.contentOffset ?? cursor));
     const last = groups.at(-1);
-    if (last !== undefined && !hasWords(content.slice(last.offset, offset))) {
+    if (item.startedThread !== undefined) {
+      if (groups.every(({ items }) => items !== "threads")) {
+        groups.push({ offset, items: "threads" });
+        cursor = offset;
+      }
+      continue;
+    }
+    if (
+      last !== undefined &&
+      last.items !== "threads" &&
+      !hasWords(content.slice(last.offset, offset))
+    ) {
       last.items.push(item);
     } else {
       groups.push({ offset, items: [item] });
@@ -74,8 +106,12 @@ export const splitStudioTurn = (
     if (hasWords(before)) {
       segments.push({ kind: "prose", key: `prose-${proseStart}`, text: before });
     }
-    const key = `burst-${group.items[0]?.id ?? group.offset}`;
-    segments.push({ kind: "burst", key, burst: { key, items: group.items } });
+    if (group.items === "threads") {
+      segments.push({ kind: "threads", key: "threads" });
+    } else {
+      const key = `burst-${group.items[0]?.id ?? group.offset}`;
+      segments.push({ kind: "burst", key, burst: { key, items: group.items } });
+    }
     proseStart = group.offset;
   }
   const rest = trimAfterBurst(content.slice(proseStart));
@@ -115,6 +151,15 @@ export const formatStudioDuration = (ms: number): string => {
     return minutes % 60 > 0 ? `${hours}h ${minutes % 60}m` : `${hours}h`;
   }
   return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`;
+};
+
+/** "under a minute", "14 min", "1 h 5 min": a length of time told without its seconds. */
+export const studioMinuteWords = (ms: number): string => {
+  const minutes = Math.floor(Math.max(0, ms) / 60_000);
+  if (minutes < 1) return "under a minute";
+  if (minutes < 60) return `${minutes} min`;
+  const rest = minutes % 60;
+  return `${Math.floor(minutes / 60)} h${rest === 0 ? "" : ` ${rest} min`}`;
 };
 
 const parseMs = (iso: string | null | undefined): number | null => {

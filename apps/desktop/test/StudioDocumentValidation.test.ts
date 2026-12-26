@@ -518,7 +518,7 @@ describe("Studio Document Validation, Asset Authorization & Claude SDK MCP (#385
         return { ok: false, error: "invalid_payload", message: "validated" };
       },
     };
-    const mcpServer = makeStudioDocumentSdkMcpServer(bridge, studioDocumentToolSchemas);
+    const mcpServer = makeStudioDocumentSdkMcpServer({ documentOps: bridge });
     assert.strictEqual(mcpServer.name, studioDocumentMcpServerName);
     const handlerMap: unknown = Reflect.get(mcpServer.instance.server, "_requestHandlers");
     assert.instanceOf(handlerMap, Map);
@@ -558,6 +558,7 @@ describe("Studio Document Validation, Asset Authorization & Claude SDK MCP (#385
 
     const noopEmitter: AdapterRunEmitter = {
       emitStarted: () => {},
+      emitPromptHandedOver: () => {},
       emitTextDelta: () => {},
       emitActivity: () => {},
       emitPlan: () => {},

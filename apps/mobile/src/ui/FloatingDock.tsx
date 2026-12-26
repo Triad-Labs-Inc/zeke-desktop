@@ -286,7 +286,7 @@ export function FloatingDock({
           <MoreRow
             Glyph={Layers}
             label="Spaces"
-            hint="Your spaces, docs, decks and sheets"
+            hint="Your Spaces, docs, decks, sheets and whiteboards"
             onPress={() => goTo("docs")}
           />
           <MoreRow

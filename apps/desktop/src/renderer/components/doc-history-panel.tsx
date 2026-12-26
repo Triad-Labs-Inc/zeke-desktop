@@ -53,33 +53,34 @@ export function DocHistoryPanel({
   return (
     <aside
       aria-label="History"
-      className="flex w-[332px] shrink-0 flex-col border-l border-border bg-background"
+      className="flex w-[332px] shrink-0 flex-col border-l border-pane-border bg-background"
     >
-      <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-3">
-        <h2 className="px-1 text-[13.5px]/[18px] font-semibold text-foreground">History</h2>
-        <button
-          type="button"
+      <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-pane-border px-3">
+        <h2 className="px-1 text-sm font-semibold text-foreground">History</h2>
+        <Button
+          variant="ghost"
+          size="icon-sm"
           aria-label="Close history"
           onClick={onClose}
-          className="flex size-[26px] shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+          className="text-muted-foreground"
         >
-          <XIcon aria-hidden="true" className="size-[15px]" strokeWidth={2.2} />
-        </button>
+          <XIcon aria-hidden="true" />
+        </Button>
       </header>
       <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-2 py-3">
         {versions.loading ? (
-          <p role="status" className="px-2 text-[13px]/[18px] text-muted-foreground">
+          <p role="status" className="px-2 text-detail text-muted-foreground">
             Loading history…
           </p>
         ) : versions.error !== null ? (
-          <div className="flex flex-col items-start gap-2 px-2 text-[13px]/[18px]">
+          <div className="flex flex-col items-start gap-2 px-2 text-detail">
             <Notice text={versions.error} />
-            <Button variant="outline" size="md" onClick={versions.reload}>
+            <Button variant="outline" size="sm" onClick={versions.reload}>
               Try again
             </Button>
           </div>
         ) : versions.versions.length === 0 ? (
-          <p className="px-2 text-[13px]/[18px] text-muted-foreground">No older versions yet.</p>
+          <p className="px-2 text-detail text-muted-foreground">No older versions yet.</p>
         ) : (
           <ul aria-label="Versions" className="flex flex-col gap-0.5">
             {versions.versions.map((version) => {
@@ -97,18 +98,18 @@ export function DocHistoryPanel({
                       selected && "bg-accent",
                     )}
                   >
-                    <span className="text-[13px]/[18px] font-medium text-foreground">
+                    <span className="text-detail font-medium text-foreground">
                       {Number.isNaN(then) ? "Saved" : relativeTime(then, now)}
                       <span className="font-normal text-muted-foreground">
                         {" · "}
                         {versionTimeOf(version.createdAt)}
                       </span>
                     </span>
-                    <span className="text-xs/4 text-muted-foreground">
+                    <span className="text-xs text-muted-foreground">
                       Version {version.versionNumber}
                     </span>
                     {titled ? (
-                      <span className="w-full truncate text-xs/4 text-muted-foreground">
+                      <span className="w-full truncate text-xs text-muted-foreground">
                         {docTitleOf(version.title)}
                       </span>
                     ) : null}
@@ -120,7 +121,7 @@ export function DocHistoryPanel({
         )}
       </div>
       {footnote === undefined ? null : (
-        <p className="shrink-0 border-t border-border px-4 py-3 text-xs/4 text-muted-foreground">
+        <p className="shrink-0 border-t border-border px-4 py-3 text-xs text-muted-foreground">
           {footnote}
         </p>
       )}
@@ -174,31 +175,31 @@ export function VersionPreviewFrame({
         aria-label="Older version"
         className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-y border-border bg-muted px-6 py-2"
       >
-        <p className="min-w-0 text-[13px]/5 text-foreground">
+        <p className="min-w-0 text-detail text-foreground">
           {ready === null
             ? "Viewing an older version"
             : `Viewing version from ${versionTimeOf(ready.version.createdAt)}`}
         </p>
         <div className="flex shrink-0 items-center gap-2">
-          <Button variant="outline" size="md" onClick={onBack}>
+          <Button variant="outline" size="sm" onClick={onBack}>
             Back to current
           </Button>
-          <Button size="md" disabled={ready === null || copying} onClick={openAsNew}>
+          <Button size="sm" disabled={ready === null || copying} onClick={openAsNew}>
             {copying ? "Opening…" : `Open as a new ${docKindNounOf(kind)}`}
           </Button>
         </div>
       </div>
       {shownError === null ? null : (
-        <div className="px-6 pt-3 text-[13px]/5">
+        <div className="px-6 pt-3 text-detail">
           <Notice text={shownError} />
         </div>
       )}
       {preview.status === "loading" ? (
-        <p role="status" className="px-6 pt-7 text-[13px]/5 text-muted-foreground">
+        <p role="status" className="px-6 pt-7 text-detail text-muted-foreground">
           Opening this version…
         </p>
       ) : preview.status === "error" ? (
-        <div className="px-6 pt-7 text-[13px]/5">
+        <div className="px-6 pt-7 text-detail">
           <Notice text={preview.message} />
         </div>
       ) : (
@@ -238,7 +239,7 @@ export function DocVersionPreviewView({
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
           <div className="px-6 pt-7 pb-24">
             <article className="mx-auto flex w-full max-w-[680px] flex-col gap-4">
-              <h1 className="w-full font-display text-[34px]/[42px] font-bold tracking-[-0.01em] text-foreground wrap-anywhere">
+              <h1 className="w-full font-display text-display font-bold tracking-[-0.01em] text-foreground wrap-anywhere">
                 {docTitleOf(ready.version.title)}
               </h1>
               <DocEditor

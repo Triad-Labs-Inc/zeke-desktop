@@ -46,6 +46,7 @@ import { routeWorkspaceSaved } from "./savedItemRoutes.ts";
 import { routeWorkspaceSearch } from "./searchRoutes.ts";
 import { routeSpaces } from "./spaceRoutes.ts";
 import { routeWorkspaceThreads } from "./threadRoutes.ts";
+import { routeWhiteboardCards } from "./whiteboardCardRoutes.ts";
 import { routeWorkspaceIcon } from "./workspaceIconRoutes.ts";
 import { Workspaces } from "./Workspaces.ts";
 
@@ -104,6 +105,9 @@ import { Workspaces } from "./Workspaces.ts";
  *   `<id>/emoji`, the import from Slack included.
  * - The doc routes (`docRoutes.ts`): everything under `<id>/docs` and
  *   `<id>/doc-folders`.
+ * - The whiteboard card routes (`whiteboardCardRoutes.ts`): `POST
+ *   <id>/whiteboard-cards` and `GET
+ *   <id>/whiteboard-cards/<slides|sheets>/<docId>`.
  * - The public doc links in Settings (`publicDocLinkSettingsRoutes.ts`):
  *   `GET` and `PATCH <id>/public-doc-links`, `DELETE
  *   <id>/public-doc-links/<docId>`.
@@ -268,6 +272,9 @@ const routeUnderWorkspace = (method: string, segments: ReadonlyArray<string>) =>
   }
   if (collection === "saved") {
     return routeWorkspaceSaved(method, workspaceId, underWorkspace.slice(1));
+  }
+  if (collection === "whiteboard-cards") {
+    return routeWhiteboardCards(method, workspaceId, underWorkspace.slice(1));
   }
   if (collection === "public-doc-links") {
     return routePublicDocLinkSettings(method, workspaceId, underWorkspace.slice(1));

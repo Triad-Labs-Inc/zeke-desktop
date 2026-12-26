@@ -43,7 +43,27 @@ export const messageLinkOf = (origin: string, target: MessageLinkTarget): string
     : undefined;
 
 /** The longest link read; a real one is well under it. */
-const messageLinkMaxLength = 512;
+const linkMaxLength = 512;
+
+/**
+ * The path of `link` when it is a plain address on the server at `origin`,
+ * exactly: that origin, no user name or password, no query or fragment.
+ * As written: `URL` would resolve `..` and percent-escapes away.
+ */
+export const plainPathOn = (link: string, origin: string): string | undefined => {
+  if (link.length > linkMaxLength || !URL.canParse(link) || !URL.canParse(origin)) {
+    return undefined;
+  }
+  const url = new URL(link);
+  // `URL` drops an empty `?` or `#`; the text itself must have neither.
+  const isPlain =
+    url.origin === new URL(origin).origin &&
+    url.username === "" &&
+    url.password === "" &&
+    !link.includes("?") &&
+    !link.includes("#");
+  return isPlain ? link.slice(url.origin.length) : undefined;
+};
 
 /** `uuidPattern` without its anchors, to place inside {@link pathPattern}. */
 const uuid = uuidPattern.source.slice(1, -1);
@@ -61,22 +81,10 @@ const pathPattern = new RegExp(
  * back lowercased.
  */
 export const readMessageLink = (link: string, origin: string): MessageLinkTarget | undefined => {
-  if (link.length > messageLinkMaxLength || !URL.canParse(link) || !URL.canParse(origin)) {
+  const written = plainPathOn(link, origin);
+  if (written === undefined) {
     return undefined;
   }
-  const url = new URL(link);
-  // `URL` drops an empty `?` or `#`; the text itself must have neither.
-  if (
-    url.origin !== new URL(origin).origin ||
-    url.username !== "" ||
-    url.password !== "" ||
-    link.includes("?") ||
-    link.includes("#")
-  ) {
-    return undefined;
-  }
-  // The path as written: `URL` would resolve `..` and percent-escapes away.
-  const written = link.slice(url.origin.length);
   const match = pathPattern.exec(written);
   if (match === null) {
     return undefined;

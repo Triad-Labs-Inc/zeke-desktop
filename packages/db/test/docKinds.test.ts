@@ -1,25 +1,35 @@
 import { assert, describe, it } from "@effect/vitest";
 import { mobileBundleId } from "@zeke/shared/desktopSignIn";
-import type { DocKind } from "@zeke/shared/docRules";
+import { type DocKind, docKinds as allDocKinds } from "@zeke/shared/docRules";
+import { sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { Database, drizzleOf } from "../src/Database.ts";
 import {
   countInboxUnread,
+  createDoc,
   createDocComment,
   createDocInSpace,
   createSpace,
   listDocBlocks,
   listDocChanges,
+  listDocs,
   listDocVersions,
   listPushRecipientsForDocComment,
+  listSpaceDocs,
   listWorkspaceInbox,
   projectDocBlocks,
   registerPushDevice,
+  searchWorkspace,
   setSpaceMember,
 } from "../src/index.ts";
 import { sessions } from "../src/schema.ts";
 import { makeSpaceTeam } from "./spaceFixtures.ts";
-import { atLocalDatabase, timeout } from "./testDatabase.ts";
+import {
+  atDisposablePlanDatabase,
+  atLocalDatabase,
+  planTestTimeout,
+  timeout,
+} from "./testDatabase.ts";
 
 /**
  * Decks and workbooks (`docs.kind` `slides`, `sheets`) against the real
@@ -260,5 +270,82 @@ describe("projecting a kind with no reader yet", () => {
         }),
       ),
     timeout,
+  );
+});
+
+describe("a doc of a kind only a newer server knows", () => {
+  it.live(
+    "is in no list, search or Inbox, even for a client that opens every kind this one knows",
+    () =>
+      // Disposable clone: this test drops `docs_kind_check`, so it must not reuse the worker DB.
+      atDisposablePlanDatabase(
+        Effect.gen(function* () {
+          const { team, edda, cora, prose, book } = yield* spaceWithBoth;
+          const own = yield* createDoc(yield* team.memberOf(edda), { title: "Budget draft" });
+          yield* createDocComment(yield* team.docOf(cora, book.id), {
+            body: "On the budget",
+            quote: "Budget",
+          });
+          yield* createDocComment(yield* team.docOf(cora, prose.id), {
+            body: "On the notes",
+            quote: "Notes",
+          });
+          const member = yield* team.memberOf(edda);
+          const space = yield* team.spaceOf(edda, book.spaceId ?? "");
+          const seen = Effect.gen(function* () {
+            const listed = yield* listDocs(member, { kinds: allDocKinds });
+            const inSpace = yield* listSpaceDocs(space, { kinds: allDocKinds });
+            const found = yield* searchWorkspace(member, {
+              tab: "docs",
+              text: "budget",
+              hasFile: false,
+              hasLink: false,
+              fileType: "all",
+              sort: "newest",
+              limit: 10,
+              docKinds: allDocKinds,
+            });
+            const inbox = yield* listWorkspaceInbox(member, {
+              filter: "all",
+              unreadsOnly: false,
+              includeDocs: true,
+              includePublicDocLinks: true,
+              limit: 10,
+              docKinds: allDocKinds,
+            });
+            return {
+              listed: listed.docs.map((doc) => doc.id).toSorted(),
+              inSpace: inSpace.map((doc) => doc.id).toSorted(),
+              found: found.hits
+                .flatMap((hit) => (hit.kind === "doc" ? [hit.docId] : []))
+                .toSorted(),
+              inbox: inbox.items.flatMap((item) =>
+                item.kind === "doc_comment" ? [item.docId] : [],
+              ),
+              unread: inbox.unreadCount,
+            };
+          });
+          assert.deepStrictEqual(yield* seen, {
+            listed: [own.id, prose.id, book.id].toSorted(),
+            inSpace: [prose.id, book.id].toSorted(),
+            found: [own.id, book.id].toSorted(),
+            inbox: [prose.id, book.id],
+            unread: 2,
+          });
+          const drizzle = drizzleOf(yield* Database);
+          yield* drizzle.execute(sql`alter table docs drop constraint docs_kind_check`);
+          yield* drizzle.execute(
+            sql`update docs set kind = 'hologram' where id in (${own.id}, ${book.id})`,
+          );
+          assert.deepStrictEqual(yield* seen, {
+            listed: [prose.id],
+            inSpace: [prose.id],
+            found: [],
+            inbox: [prose.id],
+            unread: 1,
+          });
+        }),
+      ),
+    planTestTimeout,
   );
 });

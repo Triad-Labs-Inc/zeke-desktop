@@ -80,7 +80,7 @@ export function SlackCardHeader({
  * Classes for a `Table` framed edge to edge inside
  * `<SlackCard as="div" className="gap-0 overflow-hidden p-0">`: the first
  * and last columns keep the card's 16-pixel inset, and the header row
- * (give it `bg-sidebar/60`) is a little taller.
+ * (give it `bg-card-fill/60 dark:bg-card-fill`) is a little taller.
  */
 export const slackCardTableClass =
   "[&_td:first-child]:pl-4 [&_td:last-child]:pr-4 [&_th:first-child]:pl-4 [&_th:last-child]:pr-4 [&_th]:h-9";
@@ -125,10 +125,8 @@ export function SlackRecoveryCard({
       role="group"
       aria-labelledby={titleId}
       data-recovery={tone}
-      // Muted text reads at AA on the light thread tint (styles.css).
-      {...(tone === "warning" ? { "data-on-tint": "" } : {})}
       className={cn(
-        "flex flex-col gap-3 rounded-[10px] border p-4",
+        "flex flex-col gap-3 rounded-lg border p-4",
         recoveryToneClass[tone],
         className,
       )}
@@ -140,7 +138,7 @@ export function SlackRecoveryCard({
           ref={headingRef}
           tabIndex={headingRef === undefined ? undefined : -1}
           className={cn(
-            "flex items-center gap-[7px] text-[13px]/[18px] font-medium outline-none",
+            "flex items-center gap-[7px] text-detail font-medium outline-none",
             tone === "error" ? "text-pill-danger-foreground" : "text-foreground",
           )}
         >
@@ -149,7 +147,7 @@ export function SlackRecoveryCard({
         </h3>
         <div
           className={cn(
-            "text-[13px]/[18px]",
+            "text-detail",
             tone === "error" ? "text-foreground" : "text-muted-foreground",
           )}
         >

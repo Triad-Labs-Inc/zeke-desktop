@@ -68,7 +68,7 @@ const notAllowed = () => json(403, { _tag: "WorkspaceActionNotAllowed", message:
 const badRequest = () => json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
 
 const createdAt = "2026-11-27T12:00:00.000Z";
-const expiresAt = "2099-12-04T12:00:00.000Z";
+const expiresAt = () => new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
 
 const decodeBody = <A>(schema: Schema.Decoder<A>, body: string | undefined) =>
   Schema.decodeUnknownOption(Schema.fromJsonString(schema))(body ?? "");
@@ -162,7 +162,7 @@ export const installMemberRoutes = (server: FakeServer) => {
     role: invite.role,
     ...(invite.email !== null ? { email: invite.email } : {}),
     createdAt,
-    expiresAt,
+    expiresAt: expiresAt(),
     guestAccessEndsAt: invite.guestAccessEndsAt,
     createdByName: invite.createdBy.name,
   });

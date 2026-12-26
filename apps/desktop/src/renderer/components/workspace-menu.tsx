@@ -118,7 +118,7 @@ export function WorkspaceMenu({
                   ref={afterMenu.trigger}
                   type="button"
                   aria-label="Workspace menu"
-                  className="relative size-9 shrink-0 rounded-[9px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                  className="relative size-9 shrink-0 rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                 />
               }
             />
@@ -127,12 +127,12 @@ export function WorkspaceMenu({
           <WorkspaceAvatar
             name={selected.workspace.name}
             src={iconOf(selected)}
-            className="size-9 rounded-[9px] bg-sidebar-primary text-sidebar-primary-foreground shadow-[inset_0_0_0_1px_rgb(0_0_0/0.08)]"
+            className="size-9 rounded-md bg-sidebar-primary text-sidebar-primary-foreground shadow-[inset_0_0_0_1px_rgb(0_0_0/0.08)]"
           />
           {unreadElsewhere ? (
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute -top-[3px] -right-[3px] size-[9px] rounded-full border-2 border-sidebar bg-clay"
+              className="pointer-events-none absolute -top-[3px] -right-[3px] size-[9px] rounded-full border-2 border-rail bg-clay"
             />
           ) : null}
           <span
@@ -160,12 +160,12 @@ export function WorkspaceMenu({
           <WorkspaceAvatar
             name={selected.workspace.name}
             src={iconOf(selected)}
-            className="size-8 rounded-lg font-display text-sm/5 font-bold"
+            className="size-8 rounded-lg text-sm font-semibold"
           />
           <div className="min-w-0 flex-1">
-            <p className="truncate text-sm/5 font-semibold">{selected.workspace.name}</p>
+            <p className="truncate text-sm font-semibold">{selected.workspace.name}</p>
             {email === undefined ? null : (
-              <p className="truncate text-xs/4 text-muted-foreground">{email}</p>
+              <p className="truncate text-xs text-muted-foreground">{email}</p>
             )}
           </div>
         </div>
@@ -192,7 +192,7 @@ export function WorkspaceMenu({
           </DropdownMenuSubTrigger>
           <DropdownMenuSubContent aria-label="Workspaces" className="w-68 p-1.5">
             <DropdownMenuGroup>
-              <DropdownMenuLabel className="truncate font-mono text-[10px]/4">
+              <DropdownMenuLabel className="truncate">
                 {email === undefined ? "Workspaces" : `Workspaces · ${email}`}
               </DropdownMenuLabel>
               {entries.map((entry) => {
@@ -212,13 +212,13 @@ export function WorkspaceMenu({
                     <WorkspaceAvatar
                       name={entry.workspace.name}
                       src={iconOf(entry)}
-                      className="size-6 rounded-md text-xs/4 font-bold"
+                      className="size-6 rounded-md text-xs font-bold"
                     />
                     <span className="min-w-0 flex-1 truncate font-medium">
                       {entry.workspace.name}
                     </span>
                     {entry.workspace.role === "guest" ? (
-                      <span className="rounded-sm border border-border px-1.5 text-[11px]/4 text-muted-foreground">
+                      <span className="rounded-sm border border-border px-1.5 text-xs text-muted-foreground">
                         Guest
                       </span>
                     ) : null}
@@ -309,7 +309,7 @@ export function QuickCreateMenu({
                   variant="outline"
                   size="icon"
                   aria-label="Create or join"
-                  className="size-[30px] shrink-0 rounded-full bg-background text-muted-foreground"
+                  className="shrink-0 rounded-full text-muted-foreground"
                 />
               }
             />

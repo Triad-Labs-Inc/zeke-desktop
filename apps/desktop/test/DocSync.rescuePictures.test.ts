@@ -33,7 +33,7 @@ import { fakeDoc } from "./fakeDocs.ts";
 
 /**
  * A deck's unsent edits saved as a new private deck after access was
- * removed (`DocSync.saveUnsentDocCopy`, `deckRescuePictures.ts`): the
+ * removed (`DocSync.saveUnsentDocCopy`, `rescuePictures.ts`): the
  * pictures whose bytes this computer holds go to the copy as its own
  * images, and the copy names them; any other keeps its old id, so its
  * frame stays and shows as unavailable, and the answer says so. The old

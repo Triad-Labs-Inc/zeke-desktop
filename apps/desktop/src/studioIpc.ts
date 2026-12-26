@@ -1,4 +1,5 @@
 import type {
+  ProviderSetupResult,
   RunnerProviderCapability,
   RunTarget,
   StudioActivityItem,
@@ -7,7 +8,8 @@ import type {
   StudioAttachmentRef,
   StudioChartSpec,
   StudioChat,
-  StudioCodebaseDefaultMode,
+  StudioCodebaseOrigin,
+  StudioCodebaseStorageSetting,
   StudioDocumentAssetRef,
   StudioDocumentCreateRequest,
   StudioDocumentCreateResult,
@@ -30,9 +32,12 @@ import type {
   StudioMessage,
   StudioPickedCodebaseFolder,
   StudioProject,
+  StudioPrivateFilesChoice,
   StudioProjectCodebase,
   StudioProvider,
   StudioRun,
+  StudioThreadMessage,
+  StudioRunStatus,
   StudioScope,
   StudioSettings,
   StudioSheetsWorkbook,
@@ -40,7 +45,19 @@ import type {
 } from "@zeke/shared";
 import type { StudioChatDiffSummary, StudioChatFileDiff } from "@zeke/shared/studioDiff";
 import type { StudioChatPrStatus, StudioPrMergeMethod } from "@zeke/shared/studioPrLoop";
+import type { StudioBoardJobId } from "@zeke/shared/studioBoardJobs";
+import type { StudioBoardRunSummary } from "@zeke/shared/studioBoardRuns";
+import type {
+  StudioDocRunLimit,
+  StudioDocRunSummary,
+  StudioDocUndoSummary,
+} from "@zeke/shared/studioDocRuns";
+import type { StudioBoardBody } from "@zeke/shared/studioBoards";
 import type { StudioDocBody } from "@zeke/shared/studioDocs";
+import type { StudioPrivateFilesFound } from "@zeke/shared/studioPrivateFiles";
+import type { GeneratedUiAnswers } from "@zeke/shared/generatedUi";
+import type { StudioThreadQuestion } from "@zeke/shared/studioQuestions";
+import type { StudioPausedTalk, StudioTalkDecision } from "@zeke/shared/studioThreadTalks";
 import type { RunnerSupervisorPhase } from "@zeke/shared/studioState";
 
 export type { RunnerSupervisorPhase, StudioDocumentPatchResult };
@@ -62,8 +79,14 @@ export const StudioIpcChannel = {
   previewStudioHandoff: "studio:preview-handoff",
   startStudioRun: "studio:start-run",
   cancelStudioRun: "studio:cancel-run",
+  stopStudioThread: "studio:stop-thread",
+  moveStudioThread: "studio:move-thread",
+  tryHeldStudioRunNow: "studio:try-held-run-now",
   decideStudioApproval: "studio:decide-approval",
   recoverStudioRun: "studio:recover-run",
+  continueStudioChatWithMail: "studio:continue-with-mail",
+  answerStudioQuestion: "studio:answer-question",
+  decideStudioTalk: "studio:decide-talk",
   getStudioCapabilities: "studio:get-capabilities",
   triggerStudioProviderAction: "studio:trigger-provider-action",
   hasStudioAccountData: "studio:has-account-data",
@@ -82,26 +105,47 @@ export const StudioIpcChannel = {
   createStudioDocument: "studio:create-document",
   readStudioDocument: "studio:read-document",
   patchStudioDocument: "studio:patch-document",
+  listStudioBoardRuns: "studio:list-board-runs",
+  settleStudioBoardRun: "studio:settle-board-run",
+  stopStudioBoardRuns: "studio:stop-board-runs",
+  listStudioDocRuns: "studio:list-doc-runs",
+  undoStudioDocRun: "studio:undo-doc-run",
+  closeStudioDocRun: "studio:close-doc-run",
   exportStudioDocument: "studio:export-document",
   saveStudioDocumentExport: "studio:save-document-export",
   importStudioSpreadsheetCopy: "studio:import-spreadsheet-copy",
+  editStudioMarkdownFile: "studio:edit-markdown-file",
   importStudioSlidesImage: "studio:import-slides-image",
   importStudioDocImage: "studio:import-doc-image",
+  readStudioDocImage: "studio:read-doc-image",
   saveStudioDocumentExportToDownloads: "studio:save-document-export-to-downloads",
   showStudioDocumentExport: "studio:show-document-export",
   createStudioProject: "studio:create-project",
   updateStudioProject: "studio:update-project",
   archiveStudioProject: "studio:archive-project",
+  findStudioChat: "studio:find-chat",
   renameStudioChat: "studio:rename-chat",
   reopenStudioChat: "studio:reopen-chat",
   listArchivedStudioChats: "studio:list-archived-chats",
+  countArchivedStudioChats: "studio:count-archived-chats",
   moveStudioChatToProject: "studio:move-chat-to-project",
   moveStudioFileToProject: "studio:move-file-to-project",
   deleteStudioLibraryFile: "studio:delete-library-file",
   pickStudioCodebaseFolder: "studio:pick-codebase-folder",
   attachStudioProjectCodebase: "studio:attach-project-codebase",
   updateStudioProjectCodebase: "studio:update-project-codebase",
+  moveStudioCodebaseToProject: "studio:move-codebase-to-project",
   detachStudioProjectCodebase: "studio:detach-project-codebase",
+  inspectStudioCodebaseRemoval: "studio:inspect-codebase-removal",
+  removeStudioManagedCodebase: "studio:remove-managed-codebase",
+  revealStudioCodebaseFolder: "studio:reveal-codebase-folder",
+  openStudioCodebaseInTerminal: "studio:open-codebase-in-terminal",
+  pickStudioCodebaseStorageFolder: "studio:pick-codebase-storage-folder",
+  getStudioCodebaseStorageUsage: "studio:get-codebase-storage-usage",
+  getNewStudioRepositoryOptions: "studio:new-repository-options",
+  pickNewStudioRepositoryPlace: "studio:pick-new-repository-place",
+  createStudioRepository: "studio:create-repository",
+  findStudioPrivateFiles: "studio:find-private-files",
   setStudioChatExecutionTarget: "studio:set-chat-execution-target",
   inspectStudioChatWorktree: "studio:inspect-chat-worktree",
   openStudioChatInTerminal: "studio:open-chat-in-terminal",
@@ -135,8 +179,14 @@ export const studioChannels = [
   StudioIpcChannel.previewStudioHandoff,
   StudioIpcChannel.startStudioRun,
   StudioIpcChannel.cancelStudioRun,
+  StudioIpcChannel.stopStudioThread,
+  StudioIpcChannel.moveStudioThread,
+  StudioIpcChannel.tryHeldStudioRunNow,
   StudioIpcChannel.decideStudioApproval,
   StudioIpcChannel.recoverStudioRun,
+  StudioIpcChannel.continueStudioChatWithMail,
+  StudioIpcChannel.answerStudioQuestion,
+  StudioIpcChannel.decideStudioTalk,
   StudioIpcChannel.getStudioCapabilities,
   StudioIpcChannel.triggerStudioProviderAction,
   StudioIpcChannel.hasStudioAccountData,
@@ -155,26 +205,47 @@ export const studioChannels = [
   StudioIpcChannel.createStudioDocument,
   StudioIpcChannel.readStudioDocument,
   StudioIpcChannel.patchStudioDocument,
+  StudioIpcChannel.listStudioBoardRuns,
+  StudioIpcChannel.settleStudioBoardRun,
+  StudioIpcChannel.stopStudioBoardRuns,
+  StudioIpcChannel.listStudioDocRuns,
+  StudioIpcChannel.undoStudioDocRun,
+  StudioIpcChannel.closeStudioDocRun,
   StudioIpcChannel.exportStudioDocument,
   StudioIpcChannel.saveStudioDocumentExport,
   StudioIpcChannel.importStudioSpreadsheetCopy,
+  StudioIpcChannel.editStudioMarkdownFile,
   StudioIpcChannel.importStudioSlidesImage,
   StudioIpcChannel.importStudioDocImage,
+  StudioIpcChannel.readStudioDocImage,
   StudioIpcChannel.saveStudioDocumentExportToDownloads,
   StudioIpcChannel.showStudioDocumentExport,
   StudioIpcChannel.createStudioProject,
   StudioIpcChannel.updateStudioProject,
   StudioIpcChannel.archiveStudioProject,
+  StudioIpcChannel.findStudioChat,
   StudioIpcChannel.renameStudioChat,
   StudioIpcChannel.reopenStudioChat,
   StudioIpcChannel.listArchivedStudioChats,
+  StudioIpcChannel.countArchivedStudioChats,
   StudioIpcChannel.moveStudioChatToProject,
   StudioIpcChannel.moveStudioFileToProject,
   StudioIpcChannel.deleteStudioLibraryFile,
   StudioIpcChannel.pickStudioCodebaseFolder,
   StudioIpcChannel.attachStudioProjectCodebase,
   StudioIpcChannel.updateStudioProjectCodebase,
+  StudioIpcChannel.moveStudioCodebaseToProject,
   StudioIpcChannel.detachStudioProjectCodebase,
+  StudioIpcChannel.inspectStudioCodebaseRemoval,
+  StudioIpcChannel.removeStudioManagedCodebase,
+  StudioIpcChannel.revealStudioCodebaseFolder,
+  StudioIpcChannel.openStudioCodebaseInTerminal,
+  StudioIpcChannel.pickStudioCodebaseStorageFolder,
+  StudioIpcChannel.getStudioCodebaseStorageUsage,
+  StudioIpcChannel.getNewStudioRepositoryOptions,
+  StudioIpcChannel.pickNewStudioRepositoryPlace,
+  StudioIpcChannel.createStudioRepository,
+  StudioIpcChannel.findStudioPrivateFiles,
   StudioIpcChannel.setStudioChatExecutionTarget,
   StudioIpcChannel.inspectStudioChatWorktree,
   StudioIpcChannel.openStudioChatInTerminal,
@@ -211,13 +282,22 @@ export type StudioRecoverMode = "retry" | "continue";
 
 export const studioProviderActionKinds = [
   "open_install_url",
-  "open_auth_url",
   "copy_install",
   "copy_login",
   "copy_logout",
   "connect",
   "disconnect",
   "recheck",
+  "install",
+  "check_update",
+  "update",
+  "copy_update",
+  "sign_in",
+  "sign_out",
+  "open_sign_in",
+  "open_sign_in_code",
+  "submit_sign_in_code",
+  "cancel_setup",
 ] as const;
 
 export type StudioProviderActionKind = (typeof studioProviderActionKinds)[number];
@@ -253,11 +333,87 @@ export type StudioDocumentIpcAnswer<T> =
       readonly latestVersion?: StudioDocumentVersionMeta;
     };
 
+/** What a thread's mailbox says about it. Counts only: the messages stay in Main. */
+export interface StudioThreadMail {
+  /** Questions it asked the person that still wait for an answer. */
+  readonly questionsForPerson: number;
+  /** A message is saved for it that no run has taken yet. */
+  readonly hasPending: boolean;
+  /** It asked another thread something and has no answer yet. */
+  readonly awaitsThread: boolean;
+  /** A message it sent waits for the person to say whether to keep going. */
+  readonly hasPausedMessage: boolean;
+  /** What is saved for it waits for the person, who stopped it. Missing otherwise. */
+  readonly isHeldByStop?: boolean;
+}
+
 export interface StudioChatSummary {
   readonly chat: StudioChat;
   readonly activeRunStatus: StudioRun["status"] | null;
   readonly pendingApprovalCount: number;
   readonly hasInterruptedRun: boolean;
+  /** Its last run's status; missing or `null` before its first. */
+  readonly lastRunStatus?: StudioRun["status"] | null;
+  /** How long its ended runs worked, together, in milliseconds; missing while none did. */
+  readonly workedMs?: number;
+  /** Missing when nothing in its mailbox waits. */
+  readonly mail?: StudioThreadMail;
+  /**
+   * The nearest thread above it that is listed, when its own parent is settled and so
+   * is not: it still counts there. Missing otherwise.
+   */
+  readonly insideChatId?: string;
+  /** For a main thread an agent started: the thread it was started from, while that is there. */
+  readonly startedInChatId?: string;
+}
+
+/** What the person did with a question. */
+export type StudioQuestionReply =
+  | { readonly kind: "answers"; readonly answers: GeneratedUiAnswers }
+  /** Typed under a question that could only be shown as plain words. */
+  | { readonly kind: "words"; readonly text: string }
+  /** A repository linked to the thread's project, for the question Zeke asks about one. */
+  | { readonly kind: "repository"; readonly codebaseId: string }
+  | { readonly kind: "skip" };
+
+export interface StudioAnswerQuestionRequest {
+  readonly questionId: string;
+  readonly reply: StudioQuestionReply;
+  readonly expectedScope?: StudioScope;
+}
+
+export interface StudioAnswerQuestionResult {
+  readonly question: StudioThreadQuestion;
+}
+
+/**
+ * Why a thread's next run has not begun: every slot is taken, another thread
+ * works in the same shared folder, or its AI account is out of usage, `until`
+ * a time when the provider gave one.
+ */
+export type StudioRunWait =
+  | "slot"
+  | "folder"
+  | {
+      readonly kind: "limit";
+      readonly provider: StudioProvider;
+      readonly until: string | null;
+    };
+
+/** The runs that wait, by run ID. A queued run that is not here is already getting ready. */
+export type StudioRunWaits = Readonly<Record<string, StudioRunWait>>;
+
+export interface StudioDecideTalkRequest {
+  readonly kind: StudioPausedTalk["kind"];
+  /** Every thread the card named, so that the word is on no other (`StudioPausedTalk.threads`). */
+  readonly chatIds: ReadonlyArray<string>;
+  readonly decision: StudioTalkDecision;
+  readonly expectedScope?: StudioScope;
+}
+
+export interface StudioDecideTalkResult {
+  /** `false` when the card was not so any more: nothing changed, and the window is told what is. */
+  readonly decided: boolean;
 }
 
 export interface StudioSnapshot {
@@ -278,6 +434,16 @@ export interface StudioSnapshot {
   /** How many chats are settled (archived), for the sidebar's Settled row. */
   readonly archivedChatCount: number;
   readonly settings: StudioSettings;
+  /** How many messages wait in a thread until the person is there, by thread. */
+  readonly heldMailByChat?: Readonly<Record<string, number>>;
+  /**
+   * What threads that are not settled asked the person and still wait to hear,
+   * oldest first. `fromChatId` is the thread that needs the answer.
+   */
+  readonly questionsForPerson?: ReadonlyArray<StudioThreadMessage>;
+  readonly runWaits?: StudioRunWaits;
+  /** Threads that went on for long, and wait for the person to say whether to keep going. */
+  readonly pausedTalks?: ReadonlyArray<StudioPausedTalk>;
 }
 
 export interface StudioChatPage {
@@ -293,6 +459,18 @@ export interface StudioChatPage {
   readonly libraryFiles?: ReadonlyArray<StudioLibraryFile>;
   /** The live files each run of this chat made or changed, newest first, by run. */
   readonly filesByRun?: Readonly<Record<string, ReadonlyArray<StudioLibraryFile>>>;
+  /** What each run took from other threads, oldest first, by run. */
+  readonly threadMessagesByRun?: Readonly<Record<string, ReadonlyArray<StudioThreadMessage>>>;
+  /** How many messages went undelivered with each run the person stopped. */
+  readonly stoppedMessagesByRun?: Readonly<Record<string, number>>;
+  /** What the thread above asked this one to do, from the moment it was started. */
+  readonly brief?: StudioThreadMessage;
+  /** Everything this thread asked, open or not, oldest first; `question.fromRunId` is the run that did. */
+  readonly questions?: ReadonlyArray<StudioThreadQuestion>;
+  /** What its agent sent to other threads, oldest first; `fromRunId` is the run that did. */
+  readonly sentThreadMessages?: ReadonlyArray<StudioThreadMessage>;
+  /** The settled threads each run started, oldest first: the list of threads has none of them. */
+  readonly settledThreadsByRun?: Readonly<Record<string, ReadonlyArray<string>>>;
 }
 
 export type StudioPatch =
@@ -333,6 +511,59 @@ export type StudioPatch =
       readonly item: StudioActivityItem;
     }
   | {
+      /** Messages went undelivered because the person stopped this run. */
+      readonly kind: "thread_messages_stopped";
+      readonly chatId: string;
+      readonly runId: string;
+      readonly count: number;
+    }
+  | {
+      /** Questions that are now the person's to answer; one already known is the same one. */
+      readonly kind: "questions_for_person";
+      readonly questions: ReadonlyArray<StudioThreadMessage>;
+    }
+  | {
+      /** The person has these no more: answered, skipped, or closed, or their thread was settled. */
+      readonly kind: "questions_closed";
+      readonly questionIds: ReadonlyArray<string>;
+    }
+  | {
+      /** What a thread asked was asked, passed on, answered or closed. */
+      readonly kind: "thread_question_changed";
+      readonly chatId: string;
+      readonly question: StudioThreadQuestion;
+    }
+  | {
+      /** A question went with the thread that was asked, which was deleted. */
+      readonly kind: "thread_question_removed";
+      readonly chatId: string;
+      readonly questionId: string;
+    }
+  | {
+      /** What a thread's agent sent to another one was sent, read, held or refused. */
+      readonly kind: "thread_message_sent";
+      readonly chatId: string;
+      readonly message: StudioThreadMessage;
+    }
+  | {
+      /** All the threads that wait for the person's word now; it replaces what was known. */
+      readonly kind: "paused_talks_changed";
+      readonly talks: ReadonlyArray<StudioPausedTalk>;
+    }
+  | {
+      /** How many messages wait in a thread until the person is there; `0` for none. */
+      readonly kind: "thread_mail_held";
+      readonly chatId: string;
+      readonly count: number;
+    }
+  | {
+      /** What a run holds from other threads: all of it, and none once it was put back. */
+      readonly kind: "thread_messages_taken";
+      readonly chatId: string;
+      readonly runId: string;
+      readonly messages: ReadonlyArray<StudioThreadMessage>;
+    }
+  | {
       readonly kind: "handoff_receipt_recorded";
       readonly chatId: string;
       readonly receipt: StudioHandoffReceipt;
@@ -369,10 +600,10 @@ export type StudioPatch =
       readonly codebase: StudioProjectCodebase;
     }
   | {
-      /** The codebase left its project; its threads now work in the project only. */
+      /** The codebase left its project (or Personal codebases); its threads now work in the project only. */
       readonly kind: "project_codebase_deleted";
       readonly codebaseId: string;
-      readonly projectId: string;
+      readonly projectId: string | null;
     }
   | {
       readonly kind: "archived_count_changed";
@@ -385,6 +616,11 @@ export type StudioPatch =
   | {
       readonly kind: "settings_changed";
       readonly settings: StudioSettings;
+    }
+  | {
+      /** Every run that waits now; it replaces what was known. */
+      readonly kind: "run_waits_changed";
+      readonly runWaits: StudioRunWaits;
     }
   | {
       readonly kind: "library_file_rename_ambiguous";
@@ -437,33 +673,102 @@ export interface StudioCreateChatRequest extends StudioExpectedScopeGuard {
   readonly projectId?: string | null;
   /** One of that project's codebases to work in; missing or `null` for the project only. */
   readonly codebaseId?: string | null;
-  /** Missing uses the codebase's default mode, or `project_only` without one. */
+  /** Missing uses the codebase's default mode, or `project_only` without one. `main` is refused. */
   readonly executionMode?: StudioExecutionMode;
 }
 
-export type StudioPickCodebaseFolderRequest = StudioExpectedScopeGuard;
+export interface StudioPickCodebaseFolderRequest extends StudioExpectedScopeGuard {
+  /** Takes the folder of a repo linked to another project, instead of asking for one. */
+  readonly linkedCodebaseId?: string;
+}
+
+export interface StudioNewRepositoryOptions {
+  /** Whether a private repository can be made on GitHub, or what is missing. */
+  readonly github: "ready" | "no_gh" | "not_authenticated";
+}
+
+export interface StudioCreateRepositoryRequest extends StudioExpectedScopeGuard {
+  /** `null` links it outside any project. */
+  readonly projectId: string | null;
+  /** Of its folder, and on GitHub. */
+  readonly name: string;
+  /** The folder it goes in, as `pickNewStudioRepositoryPlace` returned it. */
+  readonly parentPath: string;
+  /** Private on GitHub too, or on this computer only. The person chose it and pressed the button that says so. */
+  readonly publishTo: "github_private" | "nowhere";
+}
+
+export interface StudioCreateRepositoryResult {
+  readonly codebase: StudioProjectCodebase;
+  /** What went wrong on the way to GitHub, when that was asked for; the repo itself is here and linked. */
+  readonly publishProblem: StudioPublishProblem | null;
+}
+
+export interface StudioPublishProblem {
+  /** It isn't on GitHub, it is there without the files, or Zeke can't tell. */
+  readonly kind: "not_there" | "not_sent" | "unknown";
+  /** What GitHub or Git said, if anything. */
+  readonly detail: string | null;
+}
 
 export interface StudioAttachProjectCodebaseRequest extends StudioExpectedScopeGuard {
-  readonly projectId: string;
+  /** `null` attaches as a Personal (unscoped) codebase outside any project. */
+  readonly projectId: string | null;
   /** The folder as the picker returned it; Main checks it again before saving. */
   readonly rootPath: string;
-  readonly defaultMode: StudioCodebaseDefaultMode;
   readonly setupCommand?: string | null;
   /** The person approved `setupCommand` to run in new worktrees. */
   readonly setupApproved?: boolean;
-  /** The person read the trust note and chose Trust & attach. */
+  /** The private files the person ticked, or saw listed, for new worktrees. */
+  readonly privateFiles?: StudioPrivateFilesChoice;
+  /** The person read the trust note and chose Trust and link. */
   readonly trustConfirmed: true;
 }
 
 export interface StudioUpdateProjectCodebaseRequest extends StudioExpectedScopeGuard {
   readonly codebaseId: string;
-  readonly defaultMode?: StudioCodebaseDefaultMode;
   readonly setupCommand?: string | null;
   readonly setupApproved?: boolean;
+  readonly privateFiles?: StudioPrivateFilesChoice;
+}
+
+/** A folder just picked (not attached yet), or an attached codebase. */
+export type StudioFindPrivateFilesRequest = StudioExpectedScopeGuard &
+  ({ readonly rootPath: string } | { readonly codebaseId: string });
+
+export interface StudioMoveCodebaseToProjectRequest extends StudioExpectedScopeGuard {
+  readonly codebaseId: string;
+  /** `null` moves the codebase into Personal (No project). */
+  readonly projectId: string | null;
 }
 
 export interface StudioDetachProjectCodebaseRequest extends StudioExpectedScopeGuard {
   readonly codebaseId: string;
+}
+
+export interface StudioCodebaseRemovalInfo {
+  readonly codebaseId: string;
+  readonly name: string;
+  readonly rootPath: string;
+  readonly origin: StudioCodebaseOrigin;
+  readonly isGitRepo: boolean;
+  readonly folderExists: boolean;
+  readonly modifiedCount: number;
+  readonly unpushedCount: number;
+  readonly activeRunCount: number;
+  readonly linkedWorktreeCount: number;
+}
+
+export interface StudioRemoveManagedCodebaseResult {
+  readonly removed: boolean;
+  readonly trashedFolder: boolean;
+}
+
+export interface StudioCodebaseStorageUsage {
+  readonly defaultPath: string;
+  readonly managedCount: number;
+  readonly totalBytes: number;
+  readonly byCodebaseId: Readonly<Record<string, number>>;
 }
 
 export interface StudioDeleteChatOptions {
@@ -489,6 +794,12 @@ export interface StudioChatWorktreeInfo {
   readonly worktreePath: string | null;
   readonly modifiedCount: number;
   readonly unpushedCount: number;
+  /** Some commits are on no branch, so removing the folder loses them. */
+  readonly hasBranchlessCommits: boolean;
+  /** Git couldn't say, so the counts may be too low. */
+  readonly couldNotCheck: boolean;
+  /** The thread's own working folder holds a cloned repository, which has no library copy. */
+  readonly hasClonedRepository: boolean;
 }
 
 export interface StudioChatFolderRequest extends StudioExpectedScopeGuard {
@@ -511,6 +822,10 @@ export interface StudioCommitChatChangesRequest extends StudioExpectedScopeGuard
 export interface StudioCommitResult {
   readonly sha: string;
   readonly branch: string | null;
+  /** Private files (`.env`) Zeke had copied into the worktree, and left out of the commit. */
+  readonly leftOut: ReadonlyArray<string>;
+  /** Ones the commit holds all the same, because a Git hook added them; `null` when Zeke couldn't check. */
+  readonly addedByHook: ReadonlyArray<string> | null;
 }
 
 export interface StudioPushResult {
@@ -568,6 +883,7 @@ export interface StudioSetChatExecutionTargetRequest extends StudioExpectedScope
   readonly chatId: string;
   /** `null` with `project_only` works in the project only. */
   readonly codebaseId: string | null;
+  /** `main` is refused, unless the thread already works there. */
   readonly executionMode: StudioExecutionMode;
 }
 
@@ -589,6 +905,19 @@ export interface StudioRenameChatRequest extends StudioExpectedScopeGuard {
   readonly title: string;
 }
 
+/** Which settled threads to list; what is left out narrows nothing. */
+export interface StudioSettledChatsView {
+  /** `null` for every project's. */
+  readonly projectId?: string | null;
+  /** Only those with this in their title. */
+  readonly text?: string;
+  /** At most this many, the newest first. */
+  readonly limit?: number;
+}
+
+/** The most settled threads one list may hold. */
+export const studioSettledLimitMax = 100_000;
+
 export interface StudioMoveChatToProjectRequest extends StudioExpectedScopeGuard {
   readonly chatId: string;
   /** `null` takes the chat out of any project. */
@@ -607,7 +936,12 @@ export interface StudioDeleteLibraryFileRequest extends StudioExpectedScopeGuard
 }
 
 export interface StudioUpdateSettingsRequest extends StudioExpectedScopeGuard {
-  readonly titleModel?: StudioSettings["titleModel"];
+  readonly titleModel?: StudioSettings["titleModel"] | undefined;
+  readonly codebaseStorage?: StudioCodebaseStorageSetting | undefined;
+  readonly autoManageClonedRepos?: boolean | undefined;
+  readonly autoManageCreatedProjects?: boolean | undefined;
+  readonly copyPrivateFiles?: boolean | undefined;
+  readonly maxRunningThreads?: number | undefined;
 }
 
 export interface StudioUpdateDraftRequest extends StudioExpectedScopeGuard {
@@ -628,10 +962,54 @@ export interface StudioStartRunRequest extends StudioExpectedScopeGuard {
   readonly prompt: string;
   readonly target: RunTarget;
   readonly attachments?: ReadonlyArray<StudioAttachmentRef>;
+  /** Asks about a private whiteboard; the chat's draft then stays as it is. */
+  readonly board?: StudioBoardAskRequest;
+}
+
+export interface StudioBoardAskRequest {
+  readonly fileId: string;
+  /** What is selected; none for the whole board. */
+  readonly itemIds: ReadonlyArray<string>;
+  readonly job: StudioBoardJobId | null;
 }
 
 export interface StudioCancelRunRequest extends StudioExpectedScopeGuard {
   readonly runId: string;
+}
+
+export interface StudioStopThreadRequest extends StudioExpectedScopeGuard {
+  readonly chatId: string;
+  /**
+   * The task the window showed as the person pressed Stop. Once the thread is past it, what came
+   * after is left alone. Missing for a Stop that is not aimed at a task: of the threads inside
+   * alone, or of all there is.
+   */
+  readonly seen?: {
+    readonly runId: string;
+    /** The button said that threads inside stop as well, so they do either way. */
+    readonly withInside: boolean;
+  };
+  /** Stop all: also what the person has queued in the thread itself, which goes next otherwise. */
+  readonly isForAll?: boolean;
+}
+
+/** What Stop stopped, so the window can say it. */
+export interface StudioStopThreadResult {
+  /** Whether the thread itself was at work, or waiting to be. */
+  readonly stopped: boolean;
+  /** How many threads inside it were, at any depth. */
+  readonly stoppedInside: number;
+}
+
+export interface StudioMoveThreadRequest extends StudioExpectedScopeGuard {
+  readonly chatId: string;
+  /** The thread it goes under, with everything inside it; `null` makes it a main thread. */
+  readonly parentChatId: string | null;
+}
+
+export interface StudioMoveThreadResult {
+  /** `false` when it was there already. */
+  readonly moved: boolean;
 }
 
 export interface StudioDecideApprovalRequest extends StudioExpectedScopeGuard {
@@ -651,13 +1029,29 @@ export interface StudioRecoverRunRequest extends StudioExpectedScopeGuard {
 export interface StudioProviderActionRequest extends StudioExpectedScopeGuard {
   readonly provider: StudioProvider;
   readonly action: StudioProviderActionKind;
-  readonly authUrl?: string | null;
+  /** The one-time code a person pasted, with `submit_sign_in_code` only. */
+  readonly code?: string;
+}
+
+/** What a check for a newer version of one CLI found. */
+export interface StudioCliUpdate {
+  /** The version it was checked for; the answer says nothing about any other. */
+  readonly checkedVersion: string | null;
+  /** The newest version for this install, or `null` when it could not be found out. */
+  readonly latestVersion: string | null;
+  /** How to get it, when it is newer: Studio can `update`, or the person `copy`s a command. */
+  readonly action: "update" | "copy" | null;
 }
 
 export interface StudioProviderActionResult {
   readonly copiedText?: string;
   readonly openedUrl?: string;
   readonly capabilities?: ReadonlyArray<RunnerProviderCapability>;
+  readonly update?: StudioCliUpdate;
+  /** How an `install`, `update`, `sign_in` or `sign_out` step ended. */
+  readonly setup?: ProviderSetupResult;
+  /** Why a pasted code can't be used, or `null` once the CLI has it. */
+  readonly codeRefusal?: string | null;
 }
 
 export interface StudioPickAttachmentsRequest extends StudioExpectedScopeGuard {
@@ -682,6 +1076,12 @@ export interface StudioDocImageImport {
   readonly mimeType: string;
   readonly width: number;
   readonly height: number;
+}
+
+/** One of a private whiteboard's pictures, read when it shows. */
+export interface StudioReadDocImageRequest {
+  readonly expectedScope: StudioScope;
+  readonly libraryFileId: string;
 }
 
 /** A picture copied into the library, with its pixel size when its bytes tell it. */
@@ -780,6 +1180,8 @@ export interface StudioLibraryFileBinaryPreviewPayload {
   readonly mimeType: string;
   readonly sizeBytes: number;
   readonly bytes: Uint8Array;
+  /** Of `bytes`, for a Markdown file: publishing sends only what the person was shown. */
+  readonly contentSha256?: string;
   readonly companionPdfBytes?: Uint8Array;
   readonly notice?: string;
 }
@@ -853,11 +1255,34 @@ export interface StudioLibraryFileDocPreviewPayload {
   readonly notice?: string;
 }
 
+/** A private whiteboard (`.board.json`), its pictures read as they show (`readStudioDocImage`). */
+export interface StudioLibraryFileBoardPreviewPayload {
+  readonly kind: "whiteboard";
+  readonly fileId: string;
+  readonly versionId: string | null;
+  readonly versionNumber: number | null;
+  readonly isLatest: boolean;
+  readonly displayName: string;
+  readonly relativePath: string;
+  readonly mimeType: string;
+  readonly sizeBytes: number;
+  readonly bytes: Uint8Array;
+  readonly file: StudioLibraryFile;
+  readonly version: StudioLibraryFileVersion | null;
+  readonly title: string;
+  readonly body: StudioBoardBody;
+  /** Every picture the board declares; a picture item's `assetId` is one's. */
+  readonly assets: ReadonlyArray<StudioDocumentAssetRef>;
+  readonly companionPdfBytes?: Uint8Array;
+  readonly notice?: string;
+}
+
 export type StudioLibraryFilePreviewPayload =
   | StudioLibraryFileBinaryPreviewPayload
   | StudioLibraryFileSlidesPreviewPayload
   | StudioLibraryFileSheetsPreviewPayload
-  | StudioLibraryFileDocPreviewPayload;
+  | StudioLibraryFileDocPreviewPayload
+  | StudioLibraryFileBoardPreviewPayload;
 
 export interface StudioRevealLibraryFileRequest extends StudioExpectedScopeGuard {
   readonly fileId: string;
@@ -890,6 +1315,26 @@ export interface StudioImportSpreadsheetCopyResult {
   readonly warnings: ReadonlyArray<string>;
 }
 
+/** Edit on a Markdown file: the Zeke doc with the same words, which the person then types in. */
+export interface StudioEditMarkdownFileRequest extends StudioExpectedScopeGuard {
+  readonly fileId: string;
+  /** The SHA-256 of the content the person was shown: what the agent wrote since is refused. */
+  readonly contentSha256: string;
+  /** The thread the file is open beside, whose agent works on the doc from then on. */
+  readonly chatId?: string;
+}
+
+export interface StudioEditMarkdownFileResult {
+  readonly file: StudioLibraryFile;
+  /**
+   * `made` a doc, `opened` the one already made from this very content, or
+   * `made-again`: the file changed since the doc that was made of it, which stays.
+   */
+  readonly outcome: "made" | "opened" | "made-again";
+  /** What of the file is not in the doc, a sentence each. */
+  readonly notes: ReadonlyArray<string>;
+}
+
 export interface StudioCreateDocumentIpcRequest
   extends StudioExpectedScopeGuard, StudioDocumentCreateRequest {}
 
@@ -898,6 +1343,100 @@ export interface StudioReadDocumentIpcRequest
 
 export interface StudioPatchDocumentIpcRequest
   extends StudioExpectedScopeGuard, StudioDocumentPatchRequest {}
+
+/** An agent run asked about a private whiteboard, or that changed it, until the person settles it. */
+export interface StudioBoardRun {
+  readonly runId: string;
+  readonly chatId: string;
+  readonly provider: StudioProvider;
+  readonly status: StudioRunStatus;
+  /** What was asked on the board itself; `null` for a run of an ordinary message. */
+  readonly asked: { readonly words: string; readonly job: StudioBoardJobId | null } | null;
+  /** Why it failed, in the words the chat shows. */
+  readonly problem: string | null;
+  /** Whether the person refused it something it asked permission for. */
+  readonly wasRefused: boolean;
+  /** The files it made beside the board. */
+  readonly made: ReadonlyArray<{ readonly fileId: string; readonly name: string }>;
+  /** Whether it still works; what it changed is kept or taken back only after it ends. */
+  readonly isActive: boolean;
+  readonly summary: StudioBoardRunSummary;
+  /** The items its latest edit was about. */
+  readonly shownIds: ReadonlyArray<string>;
+}
+
+export interface StudioListBoardRunsRequest extends StudioExpectedScopeGuard {
+  readonly fileId: string;
+}
+
+export interface StudioSettleBoardRunRequest extends StudioExpectedScopeGuard {
+  readonly fileId: string;
+  readonly runId: string;
+  readonly action: "keep" | "discard";
+}
+
+export interface StudioSettleBoardRunResult {
+  /** How many of its changes stayed because the item changed again since. */
+  readonly kept: number;
+}
+
+export interface StudioStopBoardRunsResult {
+  /** How many could not be stopped. */
+  readonly left: number;
+}
+
+/** One block of a private doc that an agent's run changed. */
+export interface StudioDocMark {
+  /** The same as long as the run is listed. */
+  readonly key: string;
+  readonly kind: "added" | "changed" | "moved" | "removed";
+  /** The block's id in the doc (`docElementIds.ts`); `null` for one that is gone. */
+  readonly blockId: string | null;
+  /** The block before the run, as ProseMirror JSON; `null` for one the run added. */
+  readonly before: unknown;
+  /**
+   * Where a block that is gone was: the ids that stood above it, nearest first,
+   * and below it. Empty above means the start of the doc.
+   */
+  readonly above: ReadonlyArray<string>;
+  readonly below: ReadonlyArray<string>;
+}
+
+/** What Undo did with a run's changes of a doc. */
+export interface StudioDocUndone extends StudioDocUndoSummary {
+  /** The blocks that stay, with their wording before the run. */
+  readonly marks: ReadonlyArray<StudioDocMark>;
+}
+
+/** An agent run that changed a private doc, or that made it and still works. */
+export interface StudioDocRun {
+  readonly runId: string;
+  readonly chatId: string;
+  readonly provider: StudioProvider;
+  /** Whether it still works; what it changed can be taken back only after it ends. */
+  readonly isActive: boolean;
+  /** Whether it has stopped for the person to allow something. */
+  readonly isWaiting: boolean;
+  /** Whether it made this doc, all of which is new then: it has no line and no marks. */
+  readonly isMaker: boolean;
+  readonly summary: StudioDocRunSummary;
+  /** Why its changes cannot be taken back, when they cannot. */
+  readonly limit: StudioDocRunLimit | null;
+  readonly undone: StudioDocUndone | null;
+  /** The person closed its line over the doc, or wrote in its thread since. */
+  readonly isClosed: boolean;
+  /** Empty once its line is closed or its changes were taken back. */
+  readonly marks: ReadonlyArray<StudioDocMark>;
+}
+
+export interface StudioListDocRunsRequest extends StudioExpectedScopeGuard {
+  readonly fileId: string;
+}
+
+export interface StudioDocRunRequest extends StudioExpectedScopeGuard {
+  readonly fileId: string;
+  readonly runId: string;
+}
 
 export interface StudioExportDocumentIpcRequest
   extends StudioExpectedScopeGuard, StudioDocumentExportRequest {}
@@ -953,12 +1492,31 @@ export interface StudioZekeApi {
   readonly startStudioRun: (
     request: StudioStartRunRequest,
   ) => Promise<StudioAnswer<{ readonly run: StudioRun; readonly replayed: boolean }>>;
+  readonly tryHeldStudioRunNow: (
+    request: StudioCancelRunRequest,
+  ) => Promise<StudioAnswer<{ readonly tried: boolean }>>;
   readonly cancelStudioRun: (
     request: StudioCancelRunRequest,
   ) => Promise<StudioAnswer<{ readonly cancelled: boolean }>>;
+  /** Stops a thread with every thread inside it. */
+  readonly stopStudioThread: (
+    request: StudioStopThreadRequest,
+  ) => Promise<StudioAnswer<StudioStopThreadResult>>;
+  readonly moveStudioThread: (
+    request: StudioMoveThreadRequest,
+  ) => Promise<StudioAnswer<StudioMoveThreadResult>>;
   readonly decideStudioApproval: (
     request: StudioDecideApprovalRequest,
   ) => Promise<StudioAnswer<StudioApproval>>;
+  readonly answerStudioQuestion: (
+    request: StudioAnswerQuestionRequest,
+  ) => Promise<StudioAnswer<StudioAnswerQuestionResult>>;
+  readonly decideStudioTalk: (
+    request: StudioDecideTalkRequest,
+  ) => Promise<StudioAnswer<StudioDecideTalkResult>>;
+  readonly continueStudioChatWithMail: (
+    request: StudioChatFolderRequest,
+  ) => Promise<StudioAnswer<{ readonly continued: true }>>;
   readonly recoverStudioRun: (
     request: StudioRecoverRunRequest,
   ) => Promise<StudioAnswer<{ readonly run: StudioRun; readonly replayed: boolean }>>;
@@ -984,6 +1542,10 @@ export interface StudioZekeApi {
   readonly importStudioDocImage: (
     request: StudioImportDocImageRequest,
   ) => Promise<StudioAnswer<StudioDocImageImport>>;
+  /** `null` for a file that is gone or not an image a doc takes. */
+  readonly readStudioDocImage: (
+    request: StudioReadDocImageRequest,
+  ) => Promise<StudioAnswer<Uint8Array | null>>;
   readonly listStudioLibraryFiles: (
     request?: StudioListLibraryFilesRequest,
   ) => Promise<StudioAnswer<ReadonlyArray<StudioLibraryFile>>>;
@@ -1020,6 +1582,27 @@ export interface StudioZekeApi {
   readonly patchStudioDocument: (
     request: StudioPatchDocumentIpcRequest,
   ) => Promise<StudioDocumentIpcAnswer<StudioDocumentPatchResult>>;
+  /** The runs whose changes on this whiteboard nobody kept or took back yet, newest first. */
+  readonly listStudioBoardRuns: (
+    request: StudioListBoardRunsRequest,
+  ) => Promise<StudioAnswer<ReadonlyArray<StudioBoardRun>>>;
+  readonly settleStudioBoardRun: (
+    request: StudioSettleBoardRunRequest,
+  ) => Promise<StudioDocumentIpcAnswer<StudioSettleBoardRunResult>>;
+  /** Stops every run at work on this whiteboard, or waiting to start there, and no other. */
+  readonly stopStudioBoardRuns: (
+    request: StudioListBoardRunsRequest,
+  ) => Promise<StudioAnswer<StudioStopBoardRunsResult>>;
+  /** The agent runs that changed this private doc, the newest change first. */
+  readonly listStudioDocRuns: (
+    request: StudioListDocRunsRequest,
+  ) => Promise<StudioAnswer<ReadonlyArray<StudioDocRun>>>;
+  /** Takes back what an ended run changed on a private doc, but for what changed again since. */
+  readonly undoStudioDocRun: (
+    request: StudioDocRunRequest,
+  ) => Promise<StudioDocumentIpcAnswer<StudioDocUndone>>;
+  /** Closes a run's line over the doc; its reply in the thread still offers Undo. */
+  readonly closeStudioDocRun: (request: StudioDocRunRequest) => Promise<StudioAnswer<null>>;
   readonly exportStudioDocument: (
     request: StudioExportDocumentIpcRequest,
   ) => Promise<StudioDocumentIpcAnswer<StudioDocumentExportResult>>;
@@ -1029,6 +1612,9 @@ export interface StudioZekeApi {
   readonly importStudioSpreadsheetCopy: (
     request: StudioImportSpreadsheetCopyRequest,
   ) => Promise<StudioAnswer<StudioImportSpreadsheetCopyResult>>;
+  readonly editStudioMarkdownFile: (
+    request: StudioEditMarkdownFileRequest,
+  ) => Promise<StudioAnswer<StudioEditMarkdownFileResult>>;
   readonly saveStudioDocumentExportToDownloads: (
     request: StudioSaveDocumentExportIpcRequest,
   ) => Promise<StudioDocumentIpcAnswer<StudioSavedExport>>;
@@ -1045,6 +1631,11 @@ export interface StudioZekeApi {
     projectId: string,
     expectedScope?: StudioScope,
   ) => Promise<StudioAnswer<StudioProject>>;
+  /** One thread by its ID, settled or not, however many the window lists; `null` once it is deleted. */
+  readonly findStudioChat: (
+    chatId: string,
+    expectedScope?: StudioScope,
+  ) => Promise<StudioAnswer<StudioChat | null>>;
   readonly renameStudioChat: (
     request: StudioRenameChatRequest,
   ) => Promise<StudioAnswer<StudioChat>>;
@@ -1052,9 +1643,16 @@ export interface StudioZekeApi {
     chatId: string,
     expectedScope?: StudioScope,
   ) => Promise<StudioAnswer<StudioChat>>;
+  /** The newest settled threads, of every project unless `view` says which. */
   readonly listArchivedStudioChats: (
     expectedScope?: StudioScope,
+    view?: StudioSettledChatsView,
   ) => Promise<StudioAnswer<ReadonlyArray<StudioChat>>>;
+  /** How many settled threads one project has, however many a list would show. */
+  readonly countArchivedStudioChats: (
+    projectId: string,
+    expectedScope?: StudioScope,
+  ) => Promise<StudioAnswer<number>>;
   readonly moveStudioChatToProject: (
     request: StudioMoveChatToProjectRequest,
   ) => Promise<StudioAnswer<StudioChat>>;
@@ -1068,15 +1666,50 @@ export interface StudioZekeApi {
   readonly pickStudioCodebaseFolder: (
     request?: StudioPickCodebaseFolderRequest,
   ) => Promise<StudioAnswer<StudioPickedCodebaseFolder | null>>;
+  readonly getNewStudioRepositoryOptions: (
+    request?: StudioExpectedScopeGuard,
+  ) => Promise<StudioAnswer<StudioNewRepositoryOptions>>;
+  /** Asks the person where a new repository goes; `null` when they cancel. */
+  readonly pickNewStudioRepositoryPlace: (
+    request?: StudioExpectedScopeGuard,
+  ) => Promise<StudioAnswer<{ readonly parentPath: string } | null>>;
+  readonly createStudioRepository: (
+    request: StudioCreateRepositoryRequest,
+  ) => Promise<StudioAnswer<StudioCreateRepositoryResult>>;
   readonly attachStudioProjectCodebase: (
     request: StudioAttachProjectCodebaseRequest,
   ) => Promise<StudioAnswer<StudioProjectCodebase>>;
   readonly updateStudioProjectCodebase: (
     request: StudioUpdateProjectCodebaseRequest,
   ) => Promise<StudioAnswer<StudioProjectCodebase>>;
+  readonly moveStudioCodebaseToProject: (
+    request: StudioMoveCodebaseToProjectRequest,
+  ) => Promise<StudioAnswer<StudioProjectCodebase>>;
   readonly detachStudioProjectCodebase: (
     request: StudioDetachProjectCodebaseRequest,
   ) => Promise<StudioAnswer<{ readonly detached: boolean }>>;
+  readonly inspectStudioCodebaseRemoval: (
+    request: StudioDetachProjectCodebaseRequest,
+  ) => Promise<StudioAnswer<StudioCodebaseRemovalInfo>>;
+  readonly removeStudioManagedCodebase: (
+    request: StudioDetachProjectCodebaseRequest,
+  ) => Promise<StudioAnswer<StudioRemoveManagedCodebaseResult>>;
+  readonly revealStudioCodebaseFolder: (
+    request: StudioDetachProjectCodebaseRequest,
+  ) => Promise<StudioAnswer<{ readonly revealed: boolean }>>;
+  readonly openStudioCodebaseInTerminal: (
+    request: StudioDetachProjectCodebaseRequest,
+  ) => Promise<StudioAnswer<{ readonly opened: boolean }>>;
+  readonly pickStudioCodebaseStorageFolder: (
+    request?: StudioPickCodebaseFolderRequest,
+  ) => Promise<StudioAnswer<{ readonly rootPath: string } | null>>;
+  readonly getStudioCodebaseStorageUsage: (
+    request?: StudioPickCodebaseFolderRequest,
+  ) => Promise<StudioAnswer<StudioCodebaseStorageUsage>>;
+  /** The files Git ignores that new worktrees could get, by name only. */
+  readonly findStudioPrivateFiles: (
+    request: StudioFindPrivateFilesRequest,
+  ) => Promise<StudioAnswer<StudioPrivateFilesFound>>;
   readonly setStudioChatExecutionTarget: (
     request: StudioSetChatExecutionTargetRequest,
   ) => Promise<StudioAnswer<StudioChat>>;

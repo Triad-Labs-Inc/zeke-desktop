@@ -174,7 +174,7 @@ const fakeServer = () => {
         workspacesOf.set(user.id, remaining);
         return json(200, { _tag: "WorkspaceList", workspaces: remaining });
       }
-      case `GET /api/workspaces/${acmeWorkspace.id}/docs?kinds=doc,slides,sheets`:
+      case `GET /api/workspaces/${acmeWorkspace.id}/docs?kinds=doc,slides,sheets,whiteboard`:
         return user === undefined
           ? json(401, {})
           : json(200, { _tag: "DocList", docs: acmeDocs, folders: [] });
@@ -194,9 +194,9 @@ const fakeServer = () => {
         analyticsChoices.set(user.id, enabled);
         return json(200, { _tag: "AnalyticsPreference", enabled });
       }
-      case "POST /api/push/devices":
+      case "POST /api/push/devices?kinds=doc,slides,sheets,whiteboard":
         return user === undefined ? json(401, {}) : json(200, { _tag: "PushDeviceRegistered" });
-      case "DELETE /api/push/devices":
+      case "DELETE /api/push/devices?kinds=doc,slides,sheets,whiteboard":
         return user === undefined ? json(401, {}) : json(200, { _tag: "PushDeviceUnregistered" });
       case "POST /api/auth/sign-out":
         tokens.delete(request.headers["authorization"]?.replace("Bearer ", "") ?? "");
@@ -986,10 +986,12 @@ describe("session controller", () => {
     // it opens, beside the workspace list, and the next account's app badge.
     const beyondLists = run.requests.filter(
       ({ url }) =>
-        !url.endsWith("/inbox?includeDocs=1&includePublicDocLinks=1&kinds=doc,slides,sheets") &&
+        !url.endsWith(
+          "/inbox?includeDocs=1&includePublicDocLinks=1&kinds=doc,slides,sheets,whiteboard",
+        ) &&
         !url.endsWith("/threads") &&
         !url.endsWith("/saved/due-count") &&
-        !url.endsWith("/docs?kinds=doc,slides,sheets") &&
+        !url.endsWith("/docs?kinds=doc,slides,sheets,whiteboard") &&
         !url.endsWith("/spaces") &&
         !url.endsWith("/api/push/badge"),
     );
@@ -1412,7 +1414,7 @@ describe("session controller", () => {
 /** The push device calls and the sign-out, in the order sent. */
 const pushRequests = (requests: ReadonlyArray<RecordedRequest>) =>
   requests
-    .filter(({ url }) => url.endsWith("/api/push/devices") || url.endsWith("/api/auth/sign-out"))
+    .filter(({ url }) => url.includes("/api/push/devices?") || url.endsWith("/api/auth/sign-out"))
     .map(({ method, url, headers, body }) => ({
       call: `${method} ${url.slice(serverOrigin.length)}`,
       auth: headers["authorization"],
@@ -1435,7 +1437,7 @@ describe("session controller and pushes", () => {
     await run.controller.signOut();
     expect(pushRequests(run.requests)).toEqual([
       {
-        call: "POST /api/push/devices",
+        call: "POST /api/push/devices?kinds=doc,slides,sheets,whiteboard",
         auth: "Bearer session-1",
         body: {
           platform: "ios",
@@ -1445,7 +1447,7 @@ describe("session controller and pushes", () => {
         },
       },
       {
-        call: "DELETE /api/push/devices",
+        call: "DELETE /api/push/devices?kinds=doc,slides,sheets,whiteboard",
         auth: "Bearer session-1",
         body: { platform: "ios", token: testDeviceToken, environment: "production" },
       },

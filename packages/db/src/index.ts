@@ -33,7 +33,8 @@
 // The Space check is `findSpaceAccess` in `spaces.ts`, built on a
 // `WorkspaceMember`, and it is the only way to get a `SpaceAccess`, whose
 // class is not exported either. Every Space operation takes a `SpaceAccess`,
-// never a bare space id.
+// never a bare space id. Arranging a doc (`arranging.ts`) takes its
+// `DocAccess`, and in a Space checks the Space again under its lock.
 //
 // A doc's readable copy (`docProjection.ts`) is read with a `DocAccess`.
 // `projectDocBlocks` writes it for nobody: the doc projection queue's
@@ -164,6 +165,25 @@ export {
   renameDocFolder,
 } from "./docFolders.ts";
 export {
+  arrangeDoc,
+  arrangeDocFolder,
+  arrangeSpace,
+  arrangeSpaceFolder,
+  type DocArranged,
+  moveDocToSpaceFolder,
+} from "./arranging.ts";
+export { DocPlaceChanged, type PlacedRef } from "./placeOrder.ts";
+export type { SpaceFolder } from "./spaceFolderRows.ts";
+export {
+  type ArrangedFor,
+  createSpaceFolder,
+  type DeletedSpaceFolder,
+  deleteSpaceFolder,
+  renameSpaceFolder,
+  type SpaceFolderChanged,
+  SpaceFolderNotFound,
+} from "./spaceFolders.ts";
+export {
   createDoc,
   type DeletedDoc,
   type DocAccess,
@@ -174,6 +194,7 @@ export {
   DocTitleNotValid,
   deleteDoc,
   findDocAccess,
+  findDocAccesses,
   findDocAccessForUser,
   getDoc,
   moveDocToFolder,
@@ -370,6 +391,7 @@ export {
   type ChannelOfMember,
   createChannel,
   findChannelAccess,
+  findChannelAccesses,
   findChannelAccessForUser,
   joinChannel,
   leaveChannel,
@@ -1164,3 +1186,10 @@ export {
   listChannelSlackPeople,
 } from "./slack/slackChannelPeople.ts";
 export type { SlackSharedInviteDetails } from "./slack/slackSharedInviteRows.ts";
+export {
+  readWhiteboardCards,
+  type WhiteboardCardDetails,
+  type WhiteboardCardQuery,
+  type WhiteboardDocCardDetails,
+  type WhiteboardMessageCardDetails,
+} from "./whiteboardCards.ts";

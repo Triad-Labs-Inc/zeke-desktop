@@ -53,7 +53,7 @@ export function SlackApps({
 
   if (apps === null || (apps.status === "loading" && apps.people.length === 0)) {
     return (
-      <p role="status" className="text-[13px]/[18px] text-muted-foreground">
+      <p role="status" className="text-detail text-muted-foreground">
         Loading apps…
       </p>
     );
@@ -69,7 +69,7 @@ export function SlackApps({
   }
   if (apps.people.length === 0) {
     return (
-      <p className="text-[13px]/[18px] text-muted-foreground">
+      <p className="text-detail text-muted-foreground">
         {query.trim() === "" ? "No Slack apps in this workspace." : "No Slack app matches that."}
       </p>
     );
@@ -89,7 +89,7 @@ export function SlackApps({
       ) : null}
       <SlackCard as="div" data-slack-apps-list="" className="gap-0 overflow-hidden p-0">
         <Table ref={tableRef} className={slackCardTableClass}>
-          <TableHeader className="bg-sidebar/60">
+          <TableHeader className="bg-card-fill/60 dark:bg-card-fill">
             <TableRow>
               <TableHead scope="col">App in Slack</TableHead>
             </TableRow>
@@ -100,7 +100,7 @@ export function SlackApps({
                 <TableCell>
                   <div className="flex min-w-0 items-center gap-2.5">
                     <InitialAvatar userId={null} name={app.name} size="row" shape="square" />
-                    <span className="min-w-0 truncate text-sm/5 font-medium" title={app.name}>
+                    <span className="min-w-0 truncate text-sm font-medium" title={app.name}>
                       {app.name}
                     </span>
                     <Badge variant="tag">Slack app</Badge>

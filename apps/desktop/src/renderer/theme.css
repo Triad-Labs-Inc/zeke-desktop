@@ -23,8 +23,8 @@
   --secondary: #f1f1ef;
   --secondary-foreground: #37352f;
   --muted: #f1f1ef;
-  --muted-foreground: #72716e;
-  --accent: #f1f0ed;
+  --muted-foreground: #62615e; /* 6.2:1 on the page, 4.8:1 on a selected row */
+  --accent: #eceae5; /* a hover that shows on the page, the sidebar and --muted alike */
   --accent-foreground: #37352f;
   --destructive: #b4412f;
   --destructive-foreground: #ffffff; /* derived */
@@ -59,9 +59,9 @@
 .dark {
   --background: #191816;
   --foreground: #f2f1ef;
-  --card: #191816;
+  --card: #22211f; /* raised: cards and the message box stand off the page */
   --card-foreground: #f2f1ef;
-  --popover: #191816;
+  --popover: #282725; /* a step above --card, so menus and dialogs lift off cards too */
   --popover-foreground: #f2f1ef;
   --primary: #f2f1ef;
   --primary-foreground: #191816;
@@ -69,12 +69,12 @@
   --secondary-foreground: #f2f1ef;
   --muted: #2a2927;
   --muted-foreground: #a39f9a;
-  --accent: #2a2927;
+  --accent: #302e2b; /* derived: a step above --muted, so a muted control still answers the pointer */
   --accent-foreground: #f2f1ef;
   --destructive: #f0705c;
   --destructive-foreground: #191816; /* derived */
-  --border: #2e2c2a;
-  --input: #34312f;
+  --border: #373532;
+  --input: #484642; /* the edge of a button or a field, stronger than a card's */
   --ring: #a39f9a; /* derived */
   --chart-1: #7c8db0; /* derived */
   --chart-2: #8fae8a; /* derived */
@@ -85,9 +85,9 @@
   --sidebar-foreground: #f2f1ef;
   --sidebar-primary: #f2f1ef;
   --sidebar-primary-foreground: #191816;
-  --sidebar-accent: #393430;
+  --sidebar-accent: #34312f;
   --sidebar-accent-foreground: #f2f1ef;
-  --sidebar-border: #2e2c2a;
+  --sidebar-border: #403e3b;
   --sidebar-ring: #a39f9a; /* derived */
   --font-sans: "Geist Variable", "Geist", system-ui, sans-serif;
   --font-serif: ui-serif, Georgia, serif; /* derived */

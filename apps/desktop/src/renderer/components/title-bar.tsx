@@ -19,6 +19,7 @@ import {
   type WorkspaceChannels,
 } from "../lib/useChannels.ts";
 import { badgeCountOf } from "../lib/sidebarSections.ts";
+import { useStudioTrail } from "../lib/studioThreadTrail.ts";
 import { rowUnreadsIn } from "../lib/useUnread.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
@@ -206,8 +207,13 @@ function WorkspaceTitleBar({
   // The Docs sidebar's Search docs.
   useQuickSwitcherRequests(openSearch);
   useShortcut(searchOtherKeys, openSearch, { when: searchByOtherKeys });
-  useShortcut(backKeys, pages.goBack, { when: noModalDialog });
-  useShortcut(forwardKeys, pages.goForward, { when: noModalDialog });
+  // A doc opened from a whiteboard's card is no stop of the history: Back is the board.
+  const backToBoard = pages.page === "docs" ? docs.backToBoard : null;
+  // Studio is one stop too, and its threads are walked first.
+  const inStudio = useStudioTrail();
+  const backHere = backToBoard ?? inStudio.back;
+  useShortcut(backKeys, backHere ?? pages.goBack, { when: noModalDialog });
+  useShortcut(forwardKeys, inStudio.forward ?? pages.goForward, { when: noModalDialog });
 
   const recents = pages.recents.flatMap((location) => {
     const name = recentName(location, shown, selected.accountId);
@@ -217,7 +223,7 @@ function WorkspaceTitleBar({
   return (
     <>
       <div className="flex items-center gap-1">
-        <HistoryButtons pages={pages} />
+        <HistoryButtons pages={pages} backHere={backHere} forwardHere={inStudio.forward} />
         <DropdownMenu>
           <Tooltip>
             <TooltipTrigger
@@ -226,9 +232,9 @@ function WorkspaceTitleBar({
                   render={
                     <Button
                       variant="ghost"
-                      size="icon"
+                      size="icon-xs"
                       aria-label="Recents"
-                      className="size-6 rounded-[5px] text-muted-foreground [&_svg]:size-3.5"
+                      className="text-muted-foreground"
                     />
                   }
                 />
@@ -264,13 +270,13 @@ function WorkspaceTitleBar({
         type="button"
         aria-keyshortcuts={searchHint.ariaKeyshortcuts}
         onClick={openSearch}
-        className="flex h-[26px] min-w-0 items-center justify-between gap-2 rounded-md border border-border bg-muted px-2.5 text-xs/4 text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+        className="flex h-7 min-w-0 items-center justify-between gap-2 rounded-md border border-border bg-muted px-2.5 text-detail text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
       >
         <span className="flex min-w-0 items-center gap-2">
-          <SearchIcon aria-hidden="true" className="size-[13px] shrink-0" />
+          <SearchIcon aria-hidden="true" className="size-3.5 shrink-0" />
           <span className="truncate">Search {selected.workspace.name}</span>
         </span>
-        <span aria-hidden="true" className="shrink-0 font-mono text-[11px]/[14px] font-medium">
+        <span aria-hidden="true" className="shrink-0 text-xs font-medium">
           {searchHint.text}
         </span>
       </button>
@@ -323,7 +329,20 @@ function WorkspaceTitleBar({
 }
 
 /** Back and Forward, with their keys in their tooltips; off at either end. */
-function HistoryButtons({ pages }: { pages: WorkspacePageController }) {
+function HistoryButtons({
+  pages,
+  backHere = null,
+  forwardHere = null,
+}: {
+  pages: WorkspacePageController;
+  /**
+   * Goes back inside the page on screen, before the history's own stops: to the
+   * whiteboard the open doc was opened from, or to Studio's thread before.
+   */
+  backHere?: (() => void) | null;
+  /** The same way forward again. */
+  forwardHere?: (() => void) | null;
+}) {
   const backHint = useShortcutHint(backKeys);
   const forwardHint = useShortcutHint(forwardKeys);
   return (
@@ -332,8 +351,8 @@ function HistoryButtons({ pages }: { pages: WorkspacePageController }) {
         label="Go back"
         hint={`Back ${backHint.text}`}
         keys={backHint.ariaKeyshortcuts}
-        disabled={!pages.canGoBack}
-        onClick={pages.goBack}
+        disabled={backHere === null && !pages.canGoBack}
+        onClick={backHere ?? pages.goBack}
       >
         <ChevronLeftIcon aria-hidden="true" />
       </HistoryButton>
@@ -341,8 +360,8 @@ function HistoryButtons({ pages }: { pages: WorkspacePageController }) {
         label="Go forward"
         hint={`Forward ${forwardHint.text}`}
         keys={forwardHint.ariaKeyshortcuts}
-        disabled={!pages.canGoForward}
-        onClick={pages.goForward}
+        disabled={forwardHere === null && !pages.canGoForward}
+        onClick={forwardHere ?? pages.goForward}
       >
         <ChevronRightIcon aria-hidden="true" />
       </HistoryButton>
@@ -371,7 +390,7 @@ function HistoryButton({
         render={
           <Button
             variant="ghost"
-            size="icon"
+            size="icon-xs"
             aria-label={label}
             aria-keyshortcuts={keys}
             // Not `disabled`: the focus and the tooltip stay, and a press does nothing.
@@ -379,7 +398,7 @@ function HistoryButton({
             onClick={() => {
               if (!disabled) onClick();
             }}
-            className="size-6 rounded-[5px] aria-disabled:opacity-40 [&_svg]:size-3.5"
+            className="aria-disabled:opacity-40"
           />
         }
       >

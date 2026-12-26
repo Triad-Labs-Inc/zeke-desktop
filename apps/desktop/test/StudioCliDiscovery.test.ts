@@ -1035,6 +1035,7 @@ describe("Studio session continuity, credential mismatch retirement, and interru
       }),
       emitter: {
         emitStarted: () => {},
+        emitPromptHandedOver: () => {},
         emitTextDelta: () => {},
         emitActivity: () => {},
         emitPlan: () => {},

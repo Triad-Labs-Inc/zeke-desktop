@@ -1,43 +1,52 @@
 import type {
   RunnerModelInfo,
+  RunnerModelOptionDescriptor,
   StudioActivityItem,
   StudioApprovalKind,
   StudioReasoningEffort,
 } from "@zeke/shared";
 import {
   clampPermissionModeToSupported,
+  isSafeModelOptionToken,
+  studioMaxEffortWireAliases,
   studioProviderPermissionModes,
   studioReasoningEfforts,
 } from "@zeke/shared/studioState";
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import path from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
+import { fileURLToPath } from "node:url";
 import {
   doesDirectoryGrantEncloseProtectedRoot,
   evaluateStudioFileWritePolicy,
   isProtectedStudioWritePath,
+  isReadableStudioPath,
   rootsGrantsMustNotEnclose,
   writeRootsOf,
 } from "../../studio/fileWritePolicy.ts";
-import { isPathWithinRoot } from "../../studio/pathContainment.ts";
 import type { AdapterRunInput } from "../HarnessAdapter.ts";
 import {
   clampActivityDetail,
   clampStudioId,
   clampStudioTitle,
   firstSingleLine,
+  gitFolderQuestion,
   isRecord,
   requestMediatedApproval,
 } from "./adapterUtils.ts";
 import {
-  doesExecuteCommandTouchProtectedRoot,
-  extractAcpExecuteCommandText,
-} from "./antigravityPermissions.ts";
-import {
+  buildModelOptionDescriptor,
   createProbeTracker,
   finalizeModels,
   type ProbeTracker,
   sanitizeModelText,
 } from "./modelDiscovery.ts";
+import {
+  evaluateShellCommandPolicy,
+  isTraversalOrAbsoluteGlobPattern,
+} from "./shellCommandPolicy.ts";
 
 /**
  * Pure Pi RPC (`pi --mode rpc`) JSONL transport, live model/thinking discovery,
@@ -48,9 +57,10 @@ import {
  *   and enforces a strict per-line byte ceiling (`maxPiRecordBytes`) to prevent OOM.
  * - Enforces `protectedRoots` and `readOnlyRoots` across ALL permission modes
  *   (including `full_access`) for file edits, reads, and shell commands.
- * - Because Pi runs without an OS-level filesystem sandbox, shell commands always
- *   route through mediated one-shot approval when protected or read-only roots are
- *   active (even in `full_access`), matching `antigravityPermissions.ts`.
+ * - Delegates shell-command inspection to the shared `evaluateShellCommandPolicy`
+ *   (hard-denying `protectedRoots` in all modes, auto-approving normal inspectable
+ *   commands in `full_access`, and prompting on `readOnlyRoots`, uninspectable
+ *   commands, or wildcard/shell evasions).
  * - Verifies per-run `gateNonce` on `ZEKE_TOOL_GATE:<nonce>` extension requests so
  *   third-party Pi extensions cannot spoof Zeke's permission gate.
  */
@@ -313,6 +323,50 @@ const parsePiModelRecord = (raw: unknown): PiModelRecord | null => {
   };
 };
 
+const piBaseThinkingLevels: ReadonlyArray<string> = ["off", "minimal", "low", "medium", "high"];
+const knownPiThinkingLevels: ReadonlySet<string> = new Set([
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+]);
+
+/** Returns the exact ordered Pi wire thinking levels supported by `model`. */
+export const thinkingLevelsForPiModel = (
+  model: Pick<PiModelRecord, "reasoning" | "thinkingLevelMap">,
+): ReadonlyArray<string> => {
+  if (!model.reasoning) {
+    return [];
+  }
+  const map = model.thinkingLevelMap;
+  const levels: Array<string> = [];
+  const seen = new Set<string>();
+  for (const base of piBaseThinkingLevels) {
+    if (map !== null && map[base] === null) {
+      continue;
+    }
+    seen.add(base);
+    levels.push(base);
+  }
+  if (map !== null) {
+    for (const [key, val] of Object.entries(map)) {
+      if (val === null || val === undefined) {
+        continue;
+      }
+      const trimmed = key.trim();
+      const lower = trimmed.toLowerCase();
+      if (isSafeModelOptionToken(trimmed) && !seen.has(lower)) {
+        seen.add(lower);
+        levels.push(trimmed);
+      }
+    }
+  }
+  return levels;
+};
+
 /** Maps a Pi model's `reasoning` + `thinkingLevelMap` onto Studio's 4 reasoning effort levels. */
 export const supportedStudioEffortsForPiModel = (
   model: Pick<PiModelRecord, "reasoning" | "thinkingLevelMap">,
@@ -354,8 +408,12 @@ export const resolvePiThinkingLevel = (
     if (map !== null && map.max !== undefined && map.max !== null) {
       return "max";
     }
-    if (map !== null && map.xhigh !== undefined && map.xhigh !== null) {
-      return "xhigh";
+    if (map !== null) {
+      for (const alias of studioMaxEffortWireAliases) {
+        if (map[alias] !== undefined && map[alias] !== null) {
+          return alias;
+        }
+      }
     }
     return "high";
   }
@@ -363,6 +421,33 @@ export const resolvePiThinkingLevel = (
     return null;
   }
   return effort;
+};
+
+/**
+ * Resolves a Pi turn's thinking level from native `extra.thinking_level`
+ * (validated against `model`) with seamless fallback to legacy `reasoningEffort`.
+ */
+export const resolvePiTurnThinkingLevel = (options: {
+  readonly requestedExtra?: Readonly<Record<string, unknown>> | undefined;
+  readonly requestedEffort: StudioReasoningEffort | undefined;
+  readonly model: Pick<PiModelRecord, "reasoning" | "thinkingLevelMap"> | null;
+}): string | null => {
+  const { requestedExtra, requestedEffort, model } = options;
+  if (model !== null && !model.reasoning) {
+    return null;
+  }
+  const rawNative = requestedExtra?.thinking_level;
+  if (typeof rawNative === "string" && rawNative.trim().length > 0) {
+    const trimmed = rawNative.trim();
+    const lower = trimmed.toLowerCase();
+    if (model !== null) {
+      const supported = thinkingLevelsForPiModel(model);
+      const matched = supported.find((level) => level.toLowerCase() === lower);
+      return matched ?? null;
+    }
+    return knownPiThinkingLevels.has(lower) ? lower : null;
+  }
+  return requestedEffort !== undefined ? resolvePiThinkingLevel(requestedEffort, model) : null;
 };
 
 /**
@@ -418,6 +503,10 @@ export const parsePiDiscoveredInventory = (
   const activeModel =
     isRecord(stateData) && isRecord(stateData.model) ? parsePiModelRecord(stateData.model) : null;
   const activeModelSlug = activeModel !== null ? `${activeModel.provider}/${activeModel.id}` : null;
+  const activeThinkingLevel =
+    isRecord(stateData) && typeof stateData.thinkingLevel === "string"
+      ? stateData.thinkingLevel.trim()
+      : null;
 
   const rawModels: Array<PiModelRecord> = [];
   const parsed: Array<RunnerModelInfo> = [];
@@ -432,14 +521,34 @@ export const parsePiDiscoveredInventory = (
       continue;
     }
     const efforts = supportedStudioEffortsForPiModel(model);
+    const thinkingLevels = thinkingLevelsForPiModel(model);
     const supportsEffort = efforts.length > 0;
+    const defaultThinkingLevel =
+      activeModelSlug !== null &&
+      id === activeModelSlug &&
+      activeThinkingLevel !== null &&
+      thinkingLevels.some((l) => l.toLowerCase() === activeThinkingLevel.toLowerCase())
+        ? activeThinkingLevel
+        : thinkingLevels.includes("medium")
+          ? "medium"
+          : (thinkingLevels[0] ?? null);
+    const thinkingOption: RunnerModelOptionDescriptor | null =
+      thinkingLevels.length > 0
+        ? buildModelOptionDescriptor({
+            id: "thinking_level",
+            label: "Thinking Level",
+            values: thinkingLevels.map((level) => ({ id: level })),
+            defaultValue: defaultThinkingLevel,
+          })
+        : null;
     parsed.push({
       id,
       label: model.name ?? id.slice(0, 200),
       description: model.provider,
       ...(activeModelSlug !== null && id === activeModelSlug ? { isDefault: true } : {}),
       supportsEffort,
-      ...(supportsEffort ? { supportedEfforts: efforts } : {}),
+      ...(efforts.length > 0 ? { supportedEfforts: efforts } : {}),
+      ...(thinkingOption !== null ? { options: [thinkingOption] } : {}),
     });
   }
 
@@ -721,15 +830,18 @@ export const handlePiRpcStreamEvent = (
         ? "failed"
         : "completed";
     state.trackedTools.set(id, { kind, title, detail, startedAt });
-    emitter.emitActivity({
-      id,
-      kind,
-      title,
-      detail,
-      status,
-      startedAt,
-      finishedAt: isEnd ? new Date().toISOString() : null,
-    });
+    emitter.emitActivity(
+      {
+        id,
+        kind,
+        title,
+        detail,
+        status,
+        startedAt,
+        finishedAt: isEnd ? new Date().toISOString() : null,
+      },
+      { name: toolName, input: event.args },
+    );
     return { turnEnded: false };
   }
 
@@ -761,6 +873,42 @@ const piPathFieldKeys = new Set([
   "dir",
 ]);
 
+const withPlainSpaces = (text: string): string =>
+  text.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ");
+
+/** The names Pi looks for when it finds no file called `text`: spellings macOS gives a name. */
+const otherSpellings = (text: string): ReadonlyArray<string> =>
+  [text, text.normalize("NFD")].flatMap((each) => [
+    each,
+    each.replace(/ (AM|PM)\./gi, "\u202F$1."),
+    each.replace(/'/g, "\u2019"),
+  ]);
+
+/**
+ * Every file `raw` may name to Pi, the likeliest first. Pi's versions (0.50 to 1.12) differ in
+ * what they do with odd spaces, one leading `@`, `file:` addresses, and the `..` of an absolute
+ * path, which on disk leads elsewhere behind a link. All must pass, whichever version runs.
+ * Throws for a `file:` address that names no path.
+ */
+const piPathReadings = (raw: string, cwd: string): ReadonlyArray<string> => {
+  const placed = (text: string): ReadonlyArray<string> => {
+    const file = text === "~" || text.startsWith("~/") ? `${homedir()}${text.slice(1)}` : text;
+    return path.isAbsolute(file) ? [path.resolve(file), file] : [path.resolve(cwd, file)];
+  };
+  const bare = raw.replace(/^@/, "");
+  const texts = [withPlainSpaces(bare), bare, raw]
+    .flatMap((text) => [text.startsWith("file://") ? fileURLToPath(text) : text, text])
+    .flatMap((text) => [text, withPlainSpaces(text)]);
+  const spellings = new Set(texts.flatMap(otherSpellings));
+  return [
+    ...texts.flatMap(placed),
+    ...Array.from(spellings)
+      .filter((text) => !texts.includes(text))
+      .flatMap(placed)
+      .filter((file) => existsSync(file)),
+  ];
+};
+
 const extractPiToolTargetPaths = (rawInput: unknown): ReadonlyArray<string> => {
   if (!isRecord(rawInput)) {
     return [];
@@ -769,25 +917,10 @@ const extractPiToolTargetPaths = (rawInput: unknown): ReadonlyArray<string> => {
   for (const [key, val] of Object.entries(rawInput)) {
     const norm = key.toLowerCase();
     if (piPathFieldKeys.has(norm) && typeof val === "string" && val.trim().length > 0) {
-      paths.push(val.trim().replace(/^@/, ""));
+      paths.push(val);
     }
   }
   return Array.from(new Set(paths));
-};
-
-const isPiReadablePath = (
-  input: Pick<AdapterRunInput, "workDir" | "inputsDir" | "readOnlyRoots">,
-  candidate: string,
-): boolean => {
-  if (candidate.includes("\0")) {
-    return false;
-  }
-  const roots = [
-    input.workDir,
-    ...(input.inputsDir !== null ? [input.inputsDir] : []),
-    ...(input.readOnlyRoots ?? []),
-  ];
-  return roots.some((root) => isPathWithinRoot(root, candidate, input.workDir));
 };
 
 const mapPiApprovalKind = (toolName: string): StudioApprovalKind => {
@@ -857,94 +990,170 @@ export const evaluatePiToolGate = async (options: {
   const isReadOnly = piReadOnlyToolNames.has(lowerTool);
   const isFileChange = piFileChangeToolNames.has(lowerTool);
   const isCommand = piCommandToolNames.has(lowerTool);
-  const targetPaths = extractPiToolTargetPaths(gate.input);
+  const rawTargetPaths = extractPiToolTargetPaths(gate.input);
+  const baseCwd = gate.cwd ?? input.workDir;
+  let targetPaths: ReadonlyArray<string>;
+  try {
+    targetPaths = Array.from(
+      new Set(rawTargetPaths.flatMap((raw) => piPathReadings(raw, baseCwd))),
+    );
+  } catch {
+    return false;
+  }
   const primaryPath = targetPaths[0] ?? null;
 
   // Read-only tools (`read`, `grep`, `find`, `ls`):
   // Hard-deny protected roots; auto-allow reads inside workDir, inputsDir, or readOnlyRoots.
   if (isReadOnly) {
-    if (
-      gate.cwd !== null &&
-      isProtectedStudioWritePath(input.workDir, gate.cwd, input.protectedRoots)
-    ) {
-      return false;
+    const isDirectorySearch = lowerTool === "grep" || lowerTool === "find" || lowerTool === "ls";
+    const hasTraversalPattern =
+      (lowerTool === "find" || lowerTool === "grep") &&
+      isRecord(gate.input) &&
+      [gate.input.pattern, gate.input.glob].some(
+        (candidate) => typeof candidate === "string" && isTraversalOrAbsoluteGlobPattern(candidate),
+      );
+    let enclosesProtectedRoot = false;
+    if (gate.cwd !== null && !isReadableStudioPath(input, gate.cwd)) {
+      if (
+        isProtectedStudioWritePath(
+          input.workDir,
+          gate.cwd,
+          input.protectedRoots,
+          input.extraWritableRoots,
+          input.readOnlyRoots,
+        )
+      ) {
+        return false;
+      }
+      if (
+        isDirectorySearch &&
+        doesDirectoryGrantEncloseProtectedRoot(gate.cwd, input.workDir, input.protectedRoots)
+      ) {
+        enclosesProtectedRoot = true;
+      }
     }
     for (const candidate of targetPaths) {
-      if (isProtectedStudioWritePath(input.workDir, candidate, input.protectedRoots)) {
-        return false;
+      if (!isReadableStudioPath(input, candidate, baseCwd)) {
+        if (
+          isProtectedStudioWritePath(
+            input.workDir,
+            candidate,
+            input.protectedRoots,
+            input.extraWritableRoots,
+            input.readOnlyRoots,
+          )
+        ) {
+          return false;
+        }
+        if (
+          isDirectorySearch &&
+          doesDirectoryGrantEncloseProtectedRoot(candidate, input.workDir, input.protectedRoots)
+        ) {
+          enclosesProtectedRoot = true;
+        }
       }
     }
     if (
-      (targetPaths.length === 0 && (gate.cwd === null || isPiReadablePath(input, gate.cwd))) ||
-      (targetPaths.length > 0 &&
-        targetPaths.every((candidate) => isPiReadablePath(input, candidate)))
+      !hasTraversalPattern &&
+      !enclosesProtectedRoot &&
+      ((targetPaths.length === 0 && (gate.cwd === null || isReadableStudioPath(input, gate.cwd))) ||
+        (targetPaths.length > 0 &&
+          targetPaths.every((candidate) => isReadableStudioPath(input, candidate, baseCwd))))
     ) {
       return true;
     }
-    if (mode === "full_access") {
+    if (mode === "full_access" && !hasTraversalPattern && !enclosesProtectedRoot) {
       return true;
     }
   }
 
-  // File-change tools (`edit`, `write`) and any non-read-only path-bearing tools:
+  // File-change tools (`edit`, `write`) and any non-read-only, non-command path-bearing tools:
   // Always enforce `evaluateStudioFileWritePolicy` and directory-grant enclosure.
-  if (!isReadOnly && targetPaths.length > 0) {
-    let allAllowed = true;
-    for (const candidate of targetPaths) {
-      const policy = evaluateStudioFileWritePolicy({
+  let gitPath: string | null = null;
+  if (!isReadOnly && !isCommand) {
+    if (gate.cwd !== null && targetPaths.length === 0) {
+      const cwdPolicy = evaluateStudioFileWritePolicy({
         workDir: input.workDir,
-        targetPath: candidate,
+        targetPath: gate.cwd,
         mode,
         ...writeRootsOf(input),
         allowCreateInSupervised: false,
         canEnforceNewFileOnly: false,
       });
       if (
-        policy.decision === "deny" ||
+        cwdPolicy.decision === "deny" ||
         doesDirectoryGrantEncloseProtectedRoot(
-          candidate,
+          gate.cwd,
           input.workDir,
           rootsGrantsMustNotEnclose(input),
         )
       ) {
         return false;
       }
-      if (policy.decision !== "allow") {
-        allAllowed = false;
-      }
     }
-    if (isFileChange && allAllowed) {
-      return true;
+    if (targetPaths.length > 0) {
+      let allAllowed = true;
+      for (const candidate of targetPaths) {
+        const policy = evaluateStudioFileWritePolicy({
+          workDir: input.workDir,
+          targetPath: candidate,
+          mode,
+          ...writeRootsOf(input),
+          allowCreateInSupervised: false,
+          canEnforceNewFileOnly: false,
+        });
+        if (
+          policy.decision === "deny" ||
+          doesDirectoryGrantEncloseProtectedRoot(
+            candidate,
+            input.workDir,
+            rootsGrantsMustNotEnclose(input),
+          )
+        ) {
+          return false;
+        }
+        if (policy.decision !== "allow") {
+          allAllowed = false;
+          if (isFileChange && policy.reason === "git_folder_requires_approval") {
+            gitPath ??= policy.canonicalTarget;
+          }
+        }
+      }
+      if (isFileChange && allAllowed) {
+        return true;
+      }
     }
   }
 
   // Shell commands (`bash`, `powershell`):
-  // Hard-deny any command referencing or enclosing protected OR read-only roots in ALL modes.
   if (isCommand) {
+    const rawInput = isRecord(gate.input)
+      ? (() => {
+          const { description: _description, ...rest } = gate.input;
+          return {
+            ...(gate.cwd !== null && rest.cwd === undefined ? { cwd: gate.cwd } : {}),
+            ...rest,
+          };
+        })()
+      : gate.input;
     const commandToolCall: Record<string, unknown> = {
       title: gate.toolName,
-      rawInput: isRecord(gate.input)
-        ? {
-            ...(gate.cwd !== null && gate.input.cwd === undefined ? { cwd: gate.cwd } : {}),
-            ...gate.input,
-          }
-        : gate.input,
+      rawInput,
     };
-    const combinedProtected = rootsGrantsMustNotEnclose(input);
-    if (
-      doesExecuteCommandTouchProtectedRoot(commandToolCall, {
-        workDir: input.workDir,
-        protectedRoots: combinedProtected,
-      })
-    ) {
+    const shellPolicy = evaluateShellCommandPolicy({
+      toolCall: commandToolCall,
+      mode,
+      workDir: input.workDir,
+      inputsDir: input.inputsDir,
+      ...writeRootsOf(input),
+    });
+    if (shellPolicy.decision === "deny") {
       return false;
     }
-    const hasGuardedRoots = combinedProtected.some((root) => root.trim().length > 0);
-    const commandText = extractAcpExecuteCommandText(commandToolCall);
-    // Unsandboxed shell commands auto-approve in `full_access` only when no guarded roots are active.
-    if (mode === "full_access" && !hasGuardedRoots && commandText.length > 0) {
+    if (shellPolicy.decision === "allow") {
       return true;
     }
+    const commandText = shellPolicy.commandText;
     const title = formatPiToolTitle(gate.toolName, gate.input);
     const plainSummary =
       commandText.length > 0
@@ -977,6 +1186,7 @@ export const evaluatePiToolGate = async (options: {
     plainSummary,
     technicalDetails: isRecord(gate.input) ? gate.input : { input: gate.input },
     targetPath: primaryPath,
+    ...(gitPath !== null ? gitFolderQuestion("Pi", gitPath) : {}),
   });
   return mediated.outcome === "approved";
 };

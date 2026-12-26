@@ -1,5 +1,5 @@
 import { DocRole } from "@zeke/shared";
-import { docImageFormatVersionOf } from "@zeke/shared/docRules";
+import { docImageFormatVersionOf, type DocKind, isDocKind } from "@zeke/shared/docRules";
 import {
   decodeDocSyncFrame,
   type DocSyncFrame,
@@ -51,7 +51,10 @@ export interface FakeDoc {
   /** The Space it was moved into (`spacesFakes.ts`); none by default. */
   spaceId?: string | null;
   /** Its kind; a prose doc when left out. */
-  kind?: "doc" | "slides" | "sheets";
+  kind?: DocKind;
+  /** Its folder in its Space, and its order key; sent only while the routes are `ordered`. */
+  spaceFolderId?: string | null;
+  position?: string | null;
 }
 
 export interface FakeFolder {
@@ -59,6 +62,7 @@ export interface FakeFolder {
   readonly workspaceId: string;
   readonly ownerId: string;
   name: string;
+  position?: string | null;
 }
 
 const at = "2026-12-01T12:00:00.000Z";
@@ -76,6 +80,17 @@ const RouteBody = Schema.fromJsonString(
     role: Schema.optionalKey(DocRole),
     enabled: Schema.optionalKey(Schema.Boolean),
     kind: Schema.optionalKey(Schema.String),
+    seed: Schema.optionalKey(Schema.Struct({ snapshot: Schema.String })),
+    after: Schema.optionalKey(
+      Schema.NullOr(Schema.Struct({ kind: Schema.String, id: Schema.String })),
+    ),
+    spaceId: Schema.optionalKey(Schema.String),
+    place: Schema.optionalKey(
+      Schema.Struct({
+        spaceId: Schema.NullOr(Schema.String),
+        folderId: Schema.NullOr(Schema.String),
+      }),
+    ),
   }),
 );
 
@@ -112,6 +127,9 @@ export interface FakePicture {
   readonly bytes: Uint8Array;
   readonly type: string;
 }
+
+const placeChanged = () =>
+  json(409, { _tag: "DocPlaceChanged", message: "This changed in the meantime. Try again." });
 
 const pictureResponse = (picture: FakePicture) =>
   new Response(picture.bytes.slice(), {
@@ -162,6 +180,18 @@ export const installDocRoutes = (server: FakeServer) => {
   const routes = {
     docs: [] as Array<FakeDoc>,
     folders: [] as Array<FakeFolder>,
+    /** Whether the server keeps the order (`position`), as one from before it does not. */
+    ordered: false,
+    /** A Space folder that is not there any more. */
+    goneFolderId: null as string | null,
+    /** The key after the item an arranging call names; `undefined` when it is not there. */
+    positionAfter(after: { readonly id: string } | null): string | undefined {
+      if (after === null) return "Zz";
+      const item =
+        routes.docs.find((doc) => doc.id === after.id && !doc.deleted) ??
+        routes.folders.find((folder) => folder.id === after.id);
+      return item === undefined ? undefined : `${item.position ?? "a0"}V`;
+    },
     comments: [] as Array<FakeComment>,
     /** The anchor each comment was made with, as the room would get it. */
     commentAnchors: new Map<string, unknown>(),
@@ -171,6 +201,8 @@ export const installDocRoutes = (server: FakeServer) => {
     copiedFrom: new Map<string, string>(),
     /** Each doc's images, by image id. */
     images: new Map<string, { readonly docId: string } & FakePicture>(),
+    /** What each doc made from a seed started with, by its id. */
+    seeds: new Map<string, Uint8Array>(),
     /** The bytes of every image uploaded, in order. */
     uploads: [] as Array<Uint8Array>,
     /** Whether the workspace's storage is full: uploads answer `StoragePoolFull`. */
@@ -232,6 +264,9 @@ export const installDocRoutes = (server: FakeServer) => {
     hasPublicLink: doc.publicLinkUrl !== null,
     role: routes.roleOf(doc, userId),
     folderId: doc.ownerId === userId ? doc.folderId : null,
+    ...(routes.ordered
+      ? { spaceFolderId: doc.spaceFolderId ?? null, position: doc.position ?? null }
+      : {}),
     sharedChannelIds: [],
     sharedChannels: [],
     sharedPeople: [],
@@ -267,6 +302,7 @@ export const installDocRoutes = (server: FakeServer) => {
     _tag: "DocFolder",
     id: folder.id,
     name: folder.name,
+    ...(routes.ordered ? { position: folder.position ?? null } : {}),
     createdAt: at,
     updatedAt: at,
   });
@@ -381,6 +417,14 @@ export const installDocRoutes = (server: FakeServer) => {
       (): typeof RouteBody.Type => ({}),
     );
 
+    if (collection === "doc-folders" && action === "position" && method === "PUT") {
+      const folder = routes.folders.find((each) => each.id === item && each.ownerId === user.id);
+      if (folder === undefined) return notFound("DocFolderNotFound");
+      const position = routes.positionAfter(parsed.after ?? null);
+      if (position === undefined) return placeChanged();
+      folder.position = position;
+      return json(200, folderOf(folder));
+    }
     if (collection === "doc-folders") {
       if (item === undefined && method === "POST") {
         routes.next += 1;
@@ -429,7 +473,10 @@ export const installDocRoutes = (server: FakeServer) => {
       if (method === "POST") {
         const doc = routes.addDoc(workspace.id, user, parsed.title ?? "");
         if (typeof parsed.folderId === "string") doc.folderId = parsed.folderId;
-        if (parsed.kind === "slides" || parsed.kind === "sheets") doc.kind = parsed.kind;
+        if (parsed.kind !== undefined && isDocKind(parsed.kind)) doc.kind = parsed.kind;
+        if (parsed.seed !== undefined) {
+          routes.seeds.set(doc.id, Buffer.from(parsed.seed.snapshot, "base64"));
+        }
         return json(200, docOf(doc, user.id));
       }
       return new Response("Not found", { status: 404 });
@@ -623,6 +670,29 @@ export const installDocRoutes = (server: FakeServer) => {
       doc.folderId = parsed.folderId ?? null;
       return json(200, docOf(doc, user.id));
     }
+    if (action === "space-folder" && method === "PUT") {
+      if (doc.spaceId === undefined || doc.spaceId === null || role !== "edit") {
+        return json(403, { _tag: "SpaceActionNotAllowed", message: "No." });
+      }
+      if (parsed.spaceId !== undefined && parsed.spaceId !== doc.spaceId) return placeChanged();
+      if (parsed.folderId != null && parsed.folderId === routes.goneFolderId)
+        return notFound("SpaceFolderNotFound");
+      doc.spaceFolderId = parsed.folderId ?? null;
+      doc.position = null;
+      return json(200, docOf(doc, user.id));
+    }
+    if (action === "position" && method === "PUT") {
+      const spaceId = doc.spaceId ?? null;
+      const folderId = spaceId === null ? doc.folderId : (doc.spaceFolderId ?? null);
+      const { place } = parsed;
+      if (place !== undefined && (place.spaceId !== spaceId || place.folderId !== folderId)) {
+        return placeChanged();
+      }
+      const position = routes.positionAfter(parsed.after ?? null);
+      if (position === undefined) return placeChanged();
+      doc.position = position;
+      return json(200, docOf(doc, user.id));
+    }
     if (action === "public-link" && method === "POST") {
       if (role !== "edit") return json(403, { _tag: "DocActionNotAllowed", message: "No." });
       if (parsed.enabled === true && workspace.publicDocLinksEnabled === false) {
@@ -695,6 +765,8 @@ export const makeFakeDocRoom = (server: FakeServer, routes: DocRoutes) => {
     sockets: [] as Array<FakeDocSocket>,
     silent: false,
     hang: false,
+    /** Closes every new socket at once, as an unreachable room does. */
+    refuses: false,
     /** Refuses every update with `invalid_frame` while set. */
     unreadable: false,
     /** Stores updates without acknowledging them while set. */
@@ -707,6 +779,8 @@ export const makeFakeDocRoom = (server: FakeServer, routes: DocRoutes) => {
     const known = ydocs.get(docId);
     if (known !== undefined) return known;
     const created = new Y.Doc();
+    const seed = routes.seeds.get(docId);
+    if (seed !== undefined) Y.applyUpdate(created, seed);
     ydocs.set(docId, created);
     return created;
   };
@@ -774,6 +848,7 @@ export const makeFakeDocRoom = (server: FakeServer, routes: DocRoutes) => {
     const doc = routes.docs.find((candidate) => candidate.id === docId);
     const accepted =
       !room.hang &&
+      !room.refuses &&
       server.mode === "up" &&
       user !== undefined &&
       workspace !== undefined &&

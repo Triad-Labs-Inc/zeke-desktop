@@ -10,6 +10,8 @@ import {
 } from "@zeke/shared";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import type { BoardRunRows, BoardRunWrite } from "./studioBoardRunOps.ts";
+import type { DocRunWrite } from "./studioDocRunOps.ts";
 import {
   clampSqlLimit,
   decodeLibraryFileRow,
@@ -21,7 +23,9 @@ import {
   requireRow,
   stripSearchSentinels,
 } from "./studioRows.ts";
+import { quoteFtsQuery } from "./studioFtsQuery.ts";
 import { StudioNotFoundError } from "./studioStoreErrors.ts";
+import { keepsPicturesSql } from "./studioThreadMessageOps.ts";
 import {
   assertBoundedString,
   assertGuard,
@@ -79,6 +83,8 @@ export interface ListLibraryFilesOptions {
   readonly projectId?: string | null;
   readonly origin?: StudioLibraryFileOrigin;
   readonly filter?: StudioLibraryFileFilter;
+  /** Only files of this name, or at this path, however its accents are put together. */
+  readonly named?: string;
   readonly includeDeleted?: boolean;
   readonly limit?: number;
   readonly after?: { readonly updatedAt: string; readonly fileId: string };
@@ -117,9 +123,17 @@ export interface CommitLibraryFileWithVersionInput {
   };
   /** See `RecordLibraryFileVersionInput.preserveExistingLatest`. */
   readonly preserveExistingLatest?: boolean;
+  /** Of a whiteboard: what the agent runs' rows say once this version is there. */
+  readonly boardRuns?: ReadonlyArray<BoardRunWrite>;
+  /** Of a version that takes the place of one just committed: the rows that one changed. */
+  readonly boardRunsBack?: BoardRunRows;
+  /** Of a private doc: what the version means for the runs that changed it. Left out, none of that holds. */
+  readonly docRun?: DocRunWrite;
 }
 
 export interface CommitLibraryFileWithVersionResult {
+  /** The rows `boardRuns` changed, as they were. */
+  readonly boardRunsBefore?: BoardRunRows;
   readonly file: StudioLibraryFile;
   readonly version: StudioLibraryFileVersion;
 }
@@ -152,8 +166,6 @@ export interface SearchLibraryFilesOptions {
   readonly projectId?: string | null;
 }
 
-const maxFtsQueryTokens = 16;
-
 const validateUpsertFileInput = (input: UpsertLibraryFileInput): void => {
   assertOptionalId("library_file", "fileId", input.fileId);
   assertNullableId("library_file", "sourceChatId", input.sourceChatId);
@@ -174,22 +186,6 @@ const validateUpsertFileInput = (input: UpsertLibraryFileInput): void => {
   assertOptionalIsoTimestamp("library_file", "at", input.at);
 };
 
-/**
- * Turns arbitrary user search text into safe quoted FTS5 literal phrase tokens
- * so punctuation (`.`, `-`, `/`, `"`, `:`, `(`, `*`), NUL bytes, or bare
- * boolean operators can never trigger FTS5 syntax errors or column injection.
- */
-const sanitizeFtsQuery = (raw: string): string | undefined => {
-  const tokens = raw
-    .replaceAll("\0", " ")
-    .trim()
-    .split(/\s+/)
-    .filter((token) => /[\p{L}\p{N}]/u.test(token))
-    .slice(0, maxFtsQueryTokens)
-    .map((token) => `"${token.replaceAll('"', '""')}"*`);
-  return tokens.length === 0 ? undefined : tokens.join(" ");
-};
-
 const sqlExtMatch = (alias: string, exts: ReadonlyArray<string>): string =>
   `(${exts
     .map(
@@ -204,6 +200,7 @@ const filterExtensionsByCategory: Readonly<
   pdf: ["pdf"],
   spreadsheet: ["xlsx", "xls", "csv", "tsv", "sheets.json"],
   presentation: ["pptx", "ppt", "slides.json"],
+  whiteboard: ["board.json"],
   markdown: ["md", "markdown", "txt", "docx", "doc", "rtf", "doc.json"],
   image: ["png", "jpg", "jpeg", "gif", "webp", "svg"],
   code: [
@@ -242,8 +239,13 @@ const filterExtensionsByCategory: Readonly<
 
 const knownNonOtherExts: ReadonlyArray<string> = Object.values(filterExtensionsByCategory).flat();
 
-/** Studio's own documents end in `.json` too, but are slides, sheets and docs, never code. */
-const nativeDocumentExts: ReadonlyArray<string> = ["slides.json", "sheets.json", "doc.json"];
+/** Studio's own documents end in `.json` too, but are never code. */
+const nativeDocumentExts: ReadonlyArray<string> = [
+  "slides.json",
+  "sheets.json",
+  "doc.json",
+  "board.json",
+];
 
 const sqlFilterClause = (filter: StudioLibraryFileFilter, alias = "f"): string => {
   assertGuard(
@@ -272,8 +274,14 @@ export const makeLibraryOps = (args: {
   readonly runSummaryOf: (
     runId: string,
   ) => { readonly chatId: string; readonly status: StudioRunStatus } | undefined;
+  readonly writeBoardRunsInTx: (
+    fileId: string,
+    writes: ReadonlyArray<BoardRunWrite>,
+  ) => BoardRunRows;
+  readonly putBoardRunsBackInTx: (rows: BoardRunRows) => void;
+  readonly writeDocRunInTx: (fileId: string, write: DocRunWrite | undefined) => void;
 }) => {
-  const { db, dbPath, runOp, runSummaryOf } = args;
+  const { db, dbPath, runOp, runSummaryOf, writeBoardRunsInTx, putBoardRunsBackInTx } = args;
 
   const selectChatTitleStmt = db.prepare("SELECT title, project_id FROM chats WHERE chat_id = ?");
   const selectActiveProjectStmt = db.prepare(
@@ -375,6 +383,21 @@ export const makeLibraryOps = (args: {
       WHERE file_id = ? AND version_id = ?
       RETURNING *`,
   );
+  // A picture of a question is one version of a file, whatever became of the file since.
+  // `CROSS JOIN` keeps this order: the few questions first, never every version of the library.
+  const keptForQuestionsSql = `
+       FROM thread_messages q
+      CROSS JOIN json_tree(q.payload_json, '$.ui.spec.elements') preview
+      CROSS JOIN library_file_versions v
+      WHERE ${keepsPicturesSql("q")}
+        AND preview.key = 'fileId' AND preview.value = v.file_id
+        AND json_extract(q.payload_json, preview.path || '.versionNumber') = v.version_number`;
+  const isKeptForQuestionStmt = db.prepare(
+    `SELECT 1 ${keptForQuestionsSql} AND v.file_id = ? AND v.version_id = ? LIMIT 1`,
+  );
+  const listKeptForQuestionsStmt = db.prepare(
+    `SELECT DISTINCT v.version_id, v.file_id ${keptForQuestionsSql}`,
+  );
   const softDeleteFileStmt = db.prepare(
     `UPDATE library_files
         SET deleted_at = ?, updated_at = ?
@@ -389,6 +412,9 @@ export const makeLibraryOps = (args: {
         AND (? IS NULL OR latest_version_id = ?)`,
   );
   const deleteFtsStmt = db.prepare("DELETE FROM library_file_search_fts WHERE file_id = ?");
+  const setCreatedRunStmt = db.prepare(
+    "UPDATE library_files SET created_run_id = ? WHERE file_id = ?",
+  );
   const purgeVersionsStmt = db.prepare("DELETE FROM library_file_versions WHERE file_id = ?");
   const purgeFileStmt = db.prepare("DELETE FROM library_files WHERE file_id = ? RETURNING file_id");
   const insertFtsStmt = db.prepare(
@@ -580,6 +606,10 @@ export const makeLibraryOps = (args: {
       createdAt,
     );
 
+    if (input.versionNumber === 1 && input.runId != null) {
+      setCreatedRunStmt.run(input.runId, input.fileId);
+    }
+
     const existingLatestRow =
       input.preserveExistingLatest === true
         ? selectFileLatestVersionStmt.get(input.fileId)
@@ -652,9 +682,15 @@ export const makeLibraryOps = (args: {
               : {}),
             ...(keepExistingHead ? { preserveExistingLatest: true } : {}),
           });
+          if (input.boardRunsBack !== undefined) putBoardRunsBackInTx(input.boardRunsBack);
+          const boardRunsBefore =
+            input.boardRuns === undefined
+              ? undefined
+              : writeBoardRunsInTx(upserted.fileId, input.boardRuns);
+          if (!keepExistingHead) args.writeDocRunInTx(upserted.fileId, input.docRun);
           const latestRow = selectFileByIdStmt.get(upserted.fileId);
           const file = latestRow !== undefined ? decodeLibraryFileRow(dbPath, latestRow) : upserted;
-          return { file, version };
+          return { file, version, ...(boardRunsBefore === undefined ? {} : { boardRunsBefore }) };
         });
       }),
 
@@ -738,12 +774,18 @@ export const makeLibraryOps = (args: {
         }
         const placeholders = uniqueRunIds.map(() => "?").join(", ");
         const stmt = db.prepare(
-          `SELECT DISTINCT v.run_id AS touched_run_id, f.*
-             FROM library_file_versions AS v
-             INNER JOIN library_files AS f ON f.file_id = v.file_id
-            WHERE v.run_id IN (${placeholders})
+          // A doc's older versions go as the person types on; what each run changed there stays.
+          `SELECT t.run_id AS touched_run_id, f.*
+             FROM (
+               SELECT run_id, file_id, created_at AS touched_at FROM library_file_versions
+               UNION ALL
+               SELECT run_id, file_id, changed_at FROM doc_run_changes
+             ) AS t
+             INNER JOIN library_files AS f ON f.file_id = t.file_id
+            WHERE t.run_id IN (${placeholders})
               AND f.deleted_at IS NULL
-            ORDER BY v.created_at DESC, f.file_id ASC
+            GROUP BY t.run_id, t.file_id
+            ORDER BY max(t.touched_at) DESC, f.file_id ASC
             LIMIT ?`,
         );
         const rows = stmt.all(...uniqueRunIds, safeLimit);
@@ -784,6 +826,13 @@ export const makeLibraryOps = (args: {
         const filter = options?.filter ?? "all";
         if (filter !== "all") {
           conditions.push(sqlFilterClause(filter));
+        }
+        if (options?.named !== undefined) {
+          const { named } = options;
+          const forms = JSON.stringify([named, named.normalize("NFC"), named.normalize("NFD")]);
+          const isNamed = "IN (SELECT value FROM json_each(?))";
+          conditions.push(`(f.display_name ${isNamed} OR f.relative_path ${isNamed})`);
+          params.push(forms, forms);
         }
         if (options?.after !== undefined) {
           conditions.push("(f.updated_at < ? OR (f.updated_at = ? AND f.file_id > ?))");
@@ -847,6 +896,22 @@ export const makeLibraryOps = (args: {
         listVersionsStmt.all(fileId).map((row) => decodeLibraryFileVersionRow(dbPath, row)),
       ),
 
+    /** The file of each version that is kept for a question, by the version's ID. */
+    listVersionsKeptForQuestions: (): ReadonlyMap<string, string> =>
+      runOp(
+        "list_versions_kept_for_questions",
+        () =>
+          new Map(
+            listKeptForQuestionsStmt
+              .all()
+              .map((row) => [
+                readTextColumn(dbPath, row.version_id, "corrupt_version_id"),
+                readTextColumn(dbPath, row.file_id, "corrupt_version_file_id"),
+              ]),
+          ),
+      ),
+
+    /** Deletes versions, but never the latest, nor one kept for a question. Answers those deleted. */
     deleteLibraryFileVersions: (
       fileId: string,
       versionIds: ReadonlyArray<string>,
@@ -867,7 +932,10 @@ export const makeLibraryOps = (args: {
               : null;
           const deleted: Array<StudioLibraryFileVersion> = [];
           for (const versionId of versionIds) {
-            if (versionId === latestVersionId) {
+            if (
+              versionId === latestVersionId ||
+              isKeptForQuestionStmt.get(fileId, versionId) !== undefined
+            ) {
               continue;
             }
             const row = deleteVersionStmt.get(fileId, versionId);
@@ -892,6 +960,7 @@ export const makeLibraryOps = (args: {
             throw new StudioNotFoundError({ entity: "library_file", id: fileId });
           }
           deleteFtsStmt.run(fileId);
+          args.writeDocRunInTx(fileId, undefined);
           const row = softDeleteFileStmt.get(deletedAt, deletedAt, fileId);
           return decodeLibraryFileRow(
             dbPath,
@@ -988,7 +1057,7 @@ export const makeLibraryOps = (args: {
       options?: SearchLibraryFilesOptions,
     ): ReadonlyArray<StudioLibrarySearchMatch> =>
       runOp("search_library_files", () => {
-        const sanitized = sanitizeFtsQuery(query);
+        const sanitized = quoteFtsQuery(query);
         const safeLimit = clampSqlLimit(options?.limit ?? 50, 50, 500);
         if (sanitized === undefined || safeLimit === 0) {
           return [];

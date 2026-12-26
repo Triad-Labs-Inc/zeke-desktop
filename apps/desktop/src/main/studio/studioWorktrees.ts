@@ -1,13 +1,25 @@
 import type { StudioProjectCodebase } from "@zeke/shared";
+import { isUntitledStudioChat } from "@zeke/shared/studioTitles";
 import { Data, Effect, Semaphore } from "effect";
 import { spawn } from "node:child_process";
 import { lstatSync, mkdirSync, realpathSync, rmSync } from "node:fs";
+import { devNull } from "node:os";
 import path from "node:path";
 import { buildSanitizedChildEnv, resolveFinderSafePathAsync } from "../../runner/pathResolver.ts";
 import { escalateKillProcessGroup, isSafeTargetPgid } from "../../runner/ProcessHost.ts";
 import { isSafeIdSegment } from "../../studio/fsHelpers.ts";
 import { isWithinDirectory } from "../../studio/pathContainment.ts";
-import { runFileDetailed } from "./studioCodebases.ts";
+import { type ListedWorktree, parseWorktreeList, runFileDetailed } from "./studioCodebases.ts";
+import { runStudioGitCommand } from "./studioGitCommand.ts";
+import {
+  countCommitsNotOn,
+  countUnpushedCommits,
+  parsePorcelainStatusZ,
+  withoutPrivateCopies,
+} from "./studioGitDiff.ts";
+import { noPrivateCopies, type PrivateCopies } from "./studioPrivatePaths.ts";
+
+export { parseWorktreeList };
 
 /**
  * A thread's own Git worktree (`Effect 4`).
@@ -63,7 +75,7 @@ export const worktreeBranchSlug = (title: string): string => {
     .replace(/^-+|-+$/gu, "")
     .slice(0, maxSlugLength)
     .replace(/-+$/gu, "");
-  return slug.length === 0 || slug === "new-conversation" ? "thread" : slug;
+  return isUntitledStudioChat(title) || slug.length === 0 ? "thread" : slug;
 };
 
 const realpathOrNull = (candidate: string): string | null => {
@@ -91,37 +103,6 @@ const lstatOrNull = (candidate: string) => {
 };
 
 const firstLine = (text: string): string => text.split("\n")[0]?.trim() ?? "";
-
-interface ListedWorktree {
-  readonly path: string;
-  readonly branch: string | null;
-  readonly isMain: boolean;
-}
-
-/** Parses `git worktree list --porcelain`; the first entry is the main checkout. */
-export const parseWorktreeList = (porcelain: string): ReadonlyArray<ListedWorktree> => {
-  const entries: Array<ListedWorktree> = [];
-  let current: { path: string; branch: string | null } | null = null;
-  const flush = () => {
-    if (current !== null) {
-      entries.push({ ...current, isMain: entries.length === 0 });
-      current = null;
-    }
-  };
-  for (const line of porcelain.split("\n")) {
-    if (line.startsWith("worktree ")) {
-      flush();
-      current = { path: line.slice("worktree ".length), branch: null };
-    } else if (line.startsWith("branch ") && current !== null) {
-      const ref = line.slice("branch ".length);
-      current.branch = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref;
-    } else if (line.length === 0) {
-      flush();
-    }
-  }
-  flush();
-  return entries;
-};
 
 const listWorktrees = (
   git: string,
@@ -164,7 +145,7 @@ export const verifyOwnedWorktree = (args: {
   Effect.gen(function* () {
     const missing = new StudioWorktreeError({
       code: "missing",
-      message: `This thread's worktree folder is missing or moved. Switch it to Main folder or Project only, or start a new thread in ${args.codebase.name}.`,
+      message: `This thread's own copy is missing or moved. Put it back, or start a new thread in ${args.codebase.name}.`,
     });
     const notOwned = new StudioWorktreeError({
       code: "not_owned",
@@ -251,26 +232,6 @@ export const pickWorktreeBranch = (args: {
     });
   });
 
-const resolveBaseRef = (
-  git: string,
-  repoRoot: string,
-  defaultBranch: string | null,
-): Effect.Effect<string> =>
-  Effect.gen(function* () {
-    if (defaultBranch !== null && defaultBranch.length > 0 && !defaultBranch.startsWith("-")) {
-      const verified = yield* runFileDetailed(
-        git,
-        ["rev-parse", "--verify", "--quiet", `${defaultBranch}^{commit}`],
-        repoRoot,
-        gitQueryTimeoutMillis,
-      );
-      if (verified.ok) {
-        return defaultBranch;
-      }
-    }
-    return "HEAD";
-  });
-
 const appendBounded = (current: string, chunk: Buffer | string): string =>
   (current + chunk.toString()).slice(-setupOutputTailBytes);
 
@@ -299,6 +260,8 @@ const runGitWorktreeAddProcess = (
         ...process.env,
         GIT_TERMINAL_PROMPT: "0",
         GIT_OPTIONAL_LOCKS: "0",
+        // The commit asked for, never what an agent's `refs/replace` puts in its place.
+        GIT_NO_REPLACE_OBJECTS: "1",
         LC_ALL: "C",
       },
       detached: process.platform !== "win32",
@@ -368,12 +331,11 @@ const runGitWorktreeAddProcess = (
 export interface ProvisionedWorktree extends OwnedWorktree {
   /** `true` when this call made the worktree; `false` when it adopted an earlier one. */
   readonly created: boolean;
-  readonly baseRef: string | null;
 }
 
 /**
  * Makes (or adopts) this thread's worktree at `<scopeDir>/worktrees/<chatId>`
- * on a new `feat/<slug>` branch from the codebase's default branch, or `HEAD`.
+ * on a new `feat/<slug>` branch from `baseRef`.
  * A folder already there is adopted only when Git lists it as this
  * repository's worktree; anything else is refused and left alone.
  */
@@ -383,6 +345,9 @@ export const provisionChatWorktree = (args: {
   readonly scopeDir: string;
   readonly chatId: string;
   readonly title: string;
+  readonly baseRef: string;
+  /** `git worktree add` runs hooks, which with a `core.hooksPath` such as `.husky` come with the commit. */
+  readonly withoutHooks?: boolean;
 }): Effect.Effect<ProvisionedWorktree, StudioWorktreeError> =>
   Effect.gen(function* () {
     if (!isSafeIdSegment(args.chatId) || !isSafeIdSegment(args.codebase.codebaseId)) {
@@ -422,7 +387,7 @@ export const provisionChatWorktree = (args: {
             }),
         ),
       );
-      return { ...adopted, created: false, baseRef: null };
+      return { ...adopted, created: false };
     }
     const branch = yield* pickWorktreeBranch({
       git: args.git,
@@ -430,11 +395,6 @@ export const provisionChatWorktree = (args: {
       title: args.title,
       chatId: args.chatId,
     });
-    const baseRef = yield* resolveBaseRef(
-      args.git,
-      args.codebase.rootPath,
-      args.codebase.defaultBranch,
-    );
     const cleanupPartialWorktree = Effect.gen(function* () {
       // Clean up any partial directory left behind by a failed/timed-out/interrupted
       // `git worktree add` (we verified `lstatOrNull(target) === null` beforehand under
@@ -464,7 +424,19 @@ export const provisionChatWorktree = (args: {
     });
     const added = yield* runGitWorktreeAddProcess(
       args.git,
-      ["worktree", "add", "-b", branch, "--", target, baseRef],
+      // Without `--no-track` the branch would follow the default branch it starts
+      // from, and count and push its commits against that instead of its own.
+      [
+        ...(args.withoutHooks === true ? ["-c", `core.hooksPath=${devNull}`] : []),
+        "worktree",
+        "add",
+        "--no-track",
+        "-b",
+        branch,
+        "--",
+        target,
+        args.baseRef,
+      ],
       args.codebase.rootPath,
       worktreeAddTimeoutMillis,
     ).pipe(Effect.onInterrupt(() => cleanupPartialWorktree));
@@ -479,7 +451,7 @@ export const provisionChatWorktree = (args: {
       });
     }
     const owned = yield* verifyOwnedWorktree({ ...args, worktreePath: target });
-    return { ...owned, created: true, baseRef };
+    return { ...owned, created: true };
   });
 
 /**
@@ -514,51 +486,56 @@ export const removeOwnedWorktree = (args: {
 export interface WorktreeChanges {
   readonly modifiedCount: number;
   readonly unpushedCount: number;
+  /** Some commits are on no branch, so they go with the folder. */
+  readonly hasBranchlessCommits: boolean;
+  /** Git couldn't say, so the counts may be too low. */
+  readonly couldNotCheck: boolean;
 }
 
-const countLines = (text: string): number =>
-  text.split("\n").filter((line) => line.trim().length > 0).length;
-
 /**
- * Uncommitted files, and commits not yet on the branch's upstream (or, with
- * none, not on the codebase's default branch). Unreadable counts are `0`.
+ * What a worktree holds that no remote has: uncommitted files, and commits.
  */
 export const inspectWorktreeChanges = (args: {
   readonly git: string;
   readonly worktreePath: string;
   readonly defaultBranch: string | null;
+  /** The branch checked out there, or `null` on a detached HEAD. */
+  readonly branch: string | null;
+  /** Private files copied in, which are not the thread's work. */
+  readonly privateCopies?: PrivateCopies;
 }): Effect.Effect<WorktreeChanges> =>
   Effect.gen(function* () {
-    const status = yield* runFileDetailed(
-      args.git,
-      ["status", "--porcelain", "--untracked-files=normal"],
-      args.worktreePath,
-      gitQueryTimeoutMillis,
+    const { git, worktreePath, defaultBranch } = args;
+    const privateCopies = args.privateCopies ?? noPrivateCopies;
+    const status = yield* runStudioGitCommand(
+      git,
+      // Git names a new folder rather than the private file in it unless asked for all.
+      [
+        "status",
+        "--porcelain=v1",
+        "-z",
+        `--untracked-files=${privateCopies.files.length > 0 ? "all" : "normal"}`,
+      ],
+      { cwd: worktreePath, timeoutMillis: gitQueryTimeoutMillis, readOnly: true },
     );
-    const modifiedCount = status.ok ? countLines(status.stdout) : 0;
-    const upstream = yield* runFileDetailed(
-      args.git,
-      ["rev-list", "--count", "@{upstream}..HEAD"],
-      args.worktreePath,
-      gitQueryTimeoutMillis,
-    );
-    let unpushedCount = upstream.ok ? Number.parseInt(upstream.stdout, 10) : Number.NaN;
-    if (
-      Number.isNaN(unpushedCount) &&
-      args.defaultBranch !== null &&
-      !args.defaultBranch.startsWith("-")
-    ) {
-      const local = yield* runFileDetailed(
-        args.git,
-        ["rev-list", "--count", `${args.defaultBranch}..HEAD`],
-        args.worktreePath,
-        gitQueryTimeoutMillis,
-      );
-      unpushedCount = local.ok ? Number.parseInt(local.stdout, 10) : 0;
-    }
+    const modifiedCount = status.ok
+      ? (yield* withoutPrivateCopies(
+          git,
+          worktreePath,
+          privateCopies,
+          parsePorcelainStatusZ(status.stdout),
+        )).length
+      : 0;
+    const unpushedCount = yield* countUnpushedCommits(git, worktreePath, defaultBranch);
+    const branchlessCount =
+      args.branch === null
+        ? yield* countCommitsNotOn(git, worktreePath, ["--branches", "--remotes"])
+        : 0;
     return {
       modifiedCount,
-      unpushedCount: Number.isFinite(unpushedCount) ? Math.max(0, unpushedCount) : 0,
+      unpushedCount: unpushedCount ?? 0,
+      hasBranchlessCommits: (branchlessCount ?? 0) > 0,
+      couldNotCheck: !status.ok || unpushedCount === null || branchlessCount === null,
     };
   });
 

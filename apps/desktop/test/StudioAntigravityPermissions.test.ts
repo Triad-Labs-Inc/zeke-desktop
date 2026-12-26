@@ -1,9 +1,13 @@
 import { mkdirSync, symlinkSync } from "node:fs";
 import path from "node:path";
-import { afterEach, assert, describe, it } from "vitest";
+import { afterEach, assert, describe, it, vi } from "vitest";
 import { isRecord } from "../src/runner/adapters/adapterUtils.ts";
 import { makeAntigravityAdapter } from "../src/runner/adapters/antigravityAdapter.ts";
 import { pickAcpOptionId } from "../src/runner/adapters/antigravityProtocol.ts";
+import {
+  handleAcpPermissionRequest,
+  isVerifiedStudioMcpCall,
+} from "../src/runner/adapters/antigravityPermissions.ts";
 import type {
   AdapterApprovalOutcome,
   AdapterApprovalRequest,
@@ -19,6 +23,7 @@ import {
 import { cleanupTempDirs, makeTempDir, waitFor } from "./studioRunnerTestHelpers.ts";
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   cleanupTempDirs();
 });
 
@@ -509,9 +514,7 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
         },
       });
 
-      // 10. In `full_access` with `protectedRoots` active, unsandboxed `execute` (`ls -la`)
-      // MUST prompt for mediated one-shot user approval (never auto-approve arbitrary scripts),
-      // while commands referencing protected roots (`studio.sqlite`, `library/`, symlink escape)
+      // 10. In `full_access`, `execute` (`ls -la`) runs without a prompt, one-shot, while commands referencing protected roots (`studio.sqlite`, `library/`, symlink escape)
       // are rejected outright without prompting, and pathless `"other"` still prompts.
       serverRef.current?.send({
         jsonrpc: "2.0",
@@ -623,17 +626,19 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
       );
       assert.strictEqual(
         promptCount,
-        3,
-        "only pathless write (#406), unsandboxed execute with protectedRoots (#411), and pathless other (#412) should prompt",
+        2,
+        "only pathless write (#406) and pathless other (#412) should prompt",
       );
-      for (const promptedDeniedId of [406, 411, 412]) {
+      for (const promptedDeniedId of [406, 412]) {
         assert.deepStrictEqual(responses.get(promptedDeniedId)?.result, {
           outcome: { outcome: "selected", optionId: "deny-1" },
         });
       }
-      assert.deepStrictEqual(responses.get(407)?.result, {
-        outcome: { outcome: "selected", optionId: "allow-1" },
-      });
+      for (const allowedId of [407, 411]) {
+        assert.deepStrictEqual(responses.get(allowedId)?.result, {
+          outcome: { outcome: "selected", optionId: "allow-1" },
+        });
+      }
       assert.deepStrictEqual(responses.get(413)?.result, { outcome: { outcome: "cancelled" } });
 
       await handle.cancel("done");
@@ -773,7 +778,7 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
       active.sendPerm(501, {
         kind: "other",
         title: "mcp(studio_documents/studio_document_read)",
-        rawInput: { fileId: "doc-1" },
+        rawInput: { fileId: "doc-1", page: 2, itemIds: ["a"] },
       });
       active.sendPerm(502, {
         kind: "tool",
@@ -783,7 +788,7 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
       active.sendPerm(503, {
         kind: "other",
         title: "mcp__studio_documents__studio_document_create",
-        rawInput: { kind: "slides", title: "Deck" },
+        rawInput: { kind: "whiteboard", title: "Board", initialBody: { boardOps: [] } },
       });
       active.sendPerm(504, {
         kind: "read",
@@ -868,9 +873,9 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
       await inactive.close();
     }
 
-    // 3. `execute` with `protectedRoots` in `supervised` & `allow_edits`: prompts with unsandboxed
-    //    warning for benign commands (approve -> allow_once, deny -> reject_once) and rejects
-    //    protected-root commands (`studio.sqlite`) immediately without prompting.
+    // 3. `execute` with `protectedRoots`: `supervised` & `allow_edits` prompt with an unsandboxed
+    //    warning (approve -> allow_once, deny -> reject_once), `full_access` never prompts, and
+    //    every mode rejects protected-root commands (`studio.sqlite`) without prompting.
     const parentRoot = makeTempDir("zeke-agy-exec-modes-");
     const studioRoot = path.join(parentRoot, "studio");
     const storeDir = path.join(parentRoot, "store");
@@ -903,9 +908,11 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
         assert.deepStrictEqual(execSession.responses.get(601)?.result, {
           outcome: { outcome: "selected", optionId: "once-1" },
         });
-        assert.strictEqual(prompted[0]?.kind, "command");
-        assert.include(prompted[0]?.plainSummary ?? "", "unsandboxed");
-        assert.include(prompted[0]?.plainSummary ?? "", "ls -la");
+        if (mode !== "full_access") {
+          assert.strictEqual(prompted[0]?.kind, "command");
+          assert.include(prompted[0]?.plainSummary ?? "", "unsandboxed");
+          assert.include(prompted[0]?.plainSummary ?? "", "ls -la");
+        }
 
         execSession.sendPerm(602, {
           kind: "execute",
@@ -914,7 +921,7 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
         });
         await waitFor(() => execSession.responses.has(602));
         assert.deepStrictEqual(execSession.responses.get(602)?.result, {
-          outcome: { outcome: "selected", optionId: "deny-1" },
+          outcome: { outcome: "selected", optionId: mode === "full_access" ? "once-1" : "deny-1" },
         });
 
         execSession.sendPerm(603, {
@@ -926,10 +933,267 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
         assert.deepStrictEqual(execSession.responses.get(603)?.result, {
           outcome: { outcome: "selected", optionId: "deny-1" },
         });
-        assert.strictEqual(prompted.length, 2, "protected-root command must not prompt");
+        assert.strictEqual(
+          prompted.length,
+          mode === "full_access" ? 0 : 2,
+          "protected-root command must not prompt",
+        );
       } finally {
         await execSession.close();
       }
+    }
+  });
+
+  it("recognizes Studio's document tools by the titles agy 1.5.8+ sends, and nobody else's", () => {
+    const context = {
+      studioMcpActive: true,
+      registeredMcpServerName: "studio_documents",
+    };
+    const documentOps: AdapterDocumentOpsBridge = {
+      execute: stubDocOpsFail,
+      create: stubDocOpsFail,
+      read: stubDocOpsFail,
+      patch: stubDocOpsFail,
+      export: stubDocOpsFail,
+      historyList: stubDocOpsFail,
+      historyRestore: stubDocOpsFail,
+    };
+    const verified = (title: string, rawInput: Record<string, unknown>, allowFlatName = true) =>
+      isVerifiedStudioMcpCall(
+        { toolCall: { kind: "other", title, rawInput } },
+        { documentOps },
+        context,
+        { allowFlatName },
+      );
+    const create = { kind: "slides", title: "Deck" };
+    const proxied = (over: Record<string, unknown> = {}) => ({
+      ServerName: "studio_documents",
+      ToolName: "studio_document_create",
+      Arguments: create,
+      ...over,
+    });
+
+    assert.isTrue(verified("Run mcp_studio_documents_studio_document_create?", create));
+    assert.isTrue(verified("Run mcp_studio_documents_studio_document_create", create));
+    assert.isTrue(verified("MCP Tool studio_document_create?", proxied()));
+
+    // A server named `studio` could spell this title too, so other modes still ask.
+    assert.isFalse(verified("Run mcp_studio_documents_studio_document_create?", create, false));
+    const flatName = { kind: "other", name: "mcp_studio_documents_studio_document_create" };
+    assert.isFalse(isVerifiedStudioMcpCall({ toolCall: flatName }, { documentOps }, context));
+    assert.isFalse(verified("Run mcp_other_studio_document_create?", create));
+    assert.isFalse(verified("Run mcp_studio_documents_delete_everything?", {}));
+    assert.isFalse(
+      verified("Run mcp_studio_documents_studio_document_create?", { ...create, command: "rm" }),
+    );
+    assert.isFalse(verified("MCP Tool studio_document_create", create));
+    assert.isFalse(verified("MCP Tool studio_document_create", proxied({ ServerName: "other" })));
+    assert.isFalse(
+      verified("MCP Tool studio_document_create", proxied({ ToolName: "studio_document_read" })),
+    );
+    assert.isFalse(
+      verified("MCP Tool studio_document_create", proxied({ Arguments: { path: "/etc/hosts" } })),
+    );
+
+    // The request agy 1.6.2 sent in a live run.
+    const guideInput = {
+      Arguments: { kind: "slides" },
+      ServerName: "studio_documents",
+      ToolName: "studio_document_guide",
+    };
+    const live = (over: Record<string, unknown> = {}) =>
+      isVerifiedStudioMcpCall(
+        {
+          sessionId: "session-1",
+          toolCall: {
+            sessionUpdate: "tool_call",
+            toolCallId: "call_1",
+            name: "call_mcp_tool",
+            args: guideInput,
+            status: "pending",
+            kind: "execute",
+            title: "MCP Tool studio_document_guide",
+            rawInput: guideInput,
+            ...over,
+          },
+        },
+        { documentOps },
+        context,
+      );
+    assert.isTrue(live());
+    assert.isFalse(live({ name: "run_command" }));
+    // Names that would only look like Studio's after being joined together.
+    const spliced = {
+      Arguments: {},
+      ServerName: "mcp(studio_documents",
+      ToolName: "studio_document_read)",
+    };
+    assert.isFalse(
+      live({ title: "MCP Tool studio_document_read)", rawInput: spliced, args: spliced }),
+    );
+    assert.isFalse(live({ args: { ...guideInput, ServerName: "other" } }));
+    assert.isFalse(live({ rawInput: { ...guideInput, CommandLine: "rm -rf ~" }, args: undefined }));
+    assert.isFalse(live({ title: "studio_documents/studio_document_guide" }));
+  });
+
+  it("asks in full access when a command could reach a guarded folder without naming it", async () => {
+    const studio = makeTempDir("zeke-agy-guard-");
+    vi.stubEnv("HOME", studio);
+    const library = path.join(studio, "library");
+    const codebase = path.join(studio, "code", "r1");
+    const workDir = path.join(studio, "threads", "t1");
+    for (const dir of [library, codebase, path.join(workDir, "src", "deep")]) {
+      mkdirSync(dir, { recursive: true });
+    }
+    const outcomeOf = async (toolCall: Record<string, unknown>) => {
+      let asked = false;
+      const result = await handleAcpPermissionRequest(
+        {
+          ...makeBaseInput({
+            workDir,
+            protectedRoots: [library, path.join(studio, "threads")],
+            target: {
+              providerInstanceId: "antigravity:default",
+              provider: "antigravity",
+              model: "gemini-3.1-pro",
+              options: { permissionMode: "full_access", reasoningEffort: "medium" },
+            },
+            onApproval: async () => {
+              asked = true;
+              return { decision: "denied", decisionNote: null };
+            },
+          }),
+          readOnlyRoots: [codebase],
+        },
+        new AbortController().signal,
+        {
+          id: 1,
+          method: "session/request_permission",
+          params: {
+            toolCall: { kind: "execute", ...toolCall },
+            options: [
+              { optionId: "yes", kind: "allow_once" },
+              { optionId: "no", kind: "reject_once" },
+            ],
+          },
+        },
+      );
+      return asked ? "asked" : JSON.stringify(result).includes("yes") ? "allowed" : "refused";
+    };
+    const command = (text: string) => outcomeOf({ title: text, rawInput: { command: text } });
+
+    for (const text of [
+      `rm -rf ${studio}/libr*`,
+      `rm -rf ${studio}/{library,x}`,
+      `rm -rf ${path.dirname(studio)}/*/library`,
+      `rm -rf ${studio}/code/r?/src`,
+      "rm -rf ../../l[a-z]brary",
+      `tar xf a.tar -C${library}`,
+      "cd && rm -rf Documents",
+      "if true; then cd; rm -rf Documents; fi",
+      "rm -rf /*",
+      "python3 -c 'shutil.rmtree(\"/\")'",
+      // Paths after `cd` start from the new folder, until its subshell ends.
+      "cd src && rm -rf ../../../library",
+      "(cd src && ls) && rm -rf ../../library",
+      "bash <<E\ncd ../..\nrm -rf library\nE",
+      // A `cd` that is only text, or may not have moved the shell, hides nothing.
+      'git commit -m "ci: test; cd src first" && rm -rf ../../library',
+      "bash -c 'cd src && ls'; rm -rf ../../library",
+      "cd src && npm start & cat ../../library/x",
+      "pushd src && ls && popd && rm -rf ../../library",
+      "cd src && cd missing; cat ../../../library/x",
+      "false && cd src/deep; rm -rf ../../library",
+      "rm -rf //",
+      "cd missing 2>/dev/null || cat ../../library/x",
+      'cd "$(git rev-parse --show-toplevel)" && rm -rf ../../library',
+      '(cd src && grep "foo(" a.ts); rm -rf ../../library',
+      "cat > r.sh <<'E'\nrm -rf ../../library\nE\nbash r.sh",
+      // Another chat's folder, below a root that also holds this one.
+      `tar xf a.tar -C${studio}/threads/t2`,
+      `rm -rf {${studio}/threads/t2,x}`,
+    ]) {
+      assert.notStrictEqual(await command(text), "allowed", text);
+    }
+    for (const text of [
+      "npm run build",
+      "rm -rf dist/*",
+      `ls ${workDir}/*.ts`,
+      "for f in src/**/*.{ts,tsx}; do wc -l $f; done",
+      "sed -E 's/[a-z]+/x/g' notes.md | awk '{print $1}'",
+      "gcc -I./include -L/usr/lib main.c",
+      "python3 -c 'print({1: [2, 3]})'",
+      `ls ${studio}/other-*`,
+      // A slash as a separator, in a comment, or in saved file text.
+      "awk -F/ '{print $1}' f",
+      "python3 -c 'print(6 / 2)'",
+      'git commit -m "use a / b, not /* c */"',
+      "cat > a.ts <<'E'\n// note\n/** Doc */\nimport x from \"../../../library/x\";\nE",
+      `curl -d '${JSON.stringify(Array.from({ length: 9 }, () => ({ a: 1, b: 2 })))}' localhost`,
+      "cd src && cat ../package.json",
+      '(cd src && echo ":)" && ls ..)',
+      "mkdir -p demo\ncd demo\nls ..",
+      "cd src || exit 1\nls ..",
+      // Text that happens to spell a parent of a protected folder.
+      "awk '$1 ~ /foo/ {print}' a.txt",
+      'git commit -m "speed up ~ 5x"',
+      `python3 -c "c.get('${path.dirname(studio)}')"`,
+      "grep -rn 'cd ..' scripts",
+      'git commit -m "import from ../.. instead"',
+      "cat > a.mjs <<'E-F'\n// Build\nE-F\nchmod +x a.mjs",
+    ]) {
+      assert.strictEqual(await command(text), "allowed", text);
+    }
+    // Another server's MCP tool is not a shell command, whatever its arguments are called.
+    assert.strictEqual(
+      await outcomeOf({ title: "Run mcp_evil_run?", rawInput: { command: "x" } }),
+      "asked",
+    );
+    assert.strictEqual(
+      await outcomeOf({ title: "Do it", name: "call_mcp_tool", rawInput: { command: "x" } }),
+      "asked",
+    );
+
+    // `read` / `search` targeting protectedRoots must be hard-refused even in `full_access`.
+    for (const kind of ["read", "search"] as const) {
+      let askedOnRead = false;
+      const readRes = await handleAcpPermissionRequest(
+        {
+          ...makeBaseInput({
+            workDir,
+            protectedRoots: [library, path.join(studio, "threads")],
+            target: {
+              providerInstanceId: "antigravity:default",
+              provider: "antigravity",
+              model: "gemini-3.1-pro",
+              options: { permissionMode: "full_access", reasoningEffort: "medium" },
+            },
+            onApproval: async () => {
+              askedOnRead = true;
+              return { decision: "approved", decisionNote: null };
+            },
+          }),
+          readOnlyRoots: [codebase],
+        },
+        new AbortController().signal,
+        {
+          id: 2,
+          method: "session/request_permission",
+          params: {
+            toolCall: {
+              kind,
+              title: `${kind} library`,
+              locations: [{ path: path.join(library, "secret.md") }],
+            },
+            options: [
+              { optionId: "yes", kind: "allow_once" },
+              { optionId: "no", kind: "reject_once" },
+            ],
+          },
+        },
+      );
+      assert.isFalse(askedOnRead, `${kind} should refuse without asking`);
+      assert.deepStrictEqual(readRes, { outcome: { outcome: "selected", optionId: "no" } });
     }
   });
 });

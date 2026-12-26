@@ -69,7 +69,7 @@ export function DeckHeaderActions({
   return (
     <>
       {isPrivate ? (
-        <p className="hidden min-w-0 truncate text-xs/4 text-muted-foreground xl:block">
+        <p className="hidden min-w-0 truncate text-xs text-muted-foreground xl:block">
           Decks and sheets are shared by putting them in a Space.
         </p>
       ) : null}
@@ -79,7 +79,7 @@ export function DeckHeaderActions({
           aria-pressed={historyOpen}
           onClick={onHistory}
           className={cn(
-            "flex h-7 shrink-0 items-center gap-1.5 rounded-[7px] px-2 text-[13px]/5 font-medium text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring",
+            "flex h-7 shrink-0 items-center gap-1.5 rounded-sm px-2 text-detail font-medium text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring",
             historyOpen && "bg-muted text-foreground",
           )}
         >
@@ -91,7 +91,8 @@ export function DeckHeaderActions({
       {spaceId !== null && readOnly ? (
         <Button
           variant="outline"
-          className="h-7 shrink-0 gap-1.5 rounded-[7px] px-3 text-sm/5 font-medium"
+          size="sm"
+          className="shrink-0"
           aria-haspopup="dialog"
           disabled={onPrivateCopy === null}
           onClick={() => onPrivateCopy?.()}
@@ -101,7 +102,8 @@ export function DeckHeaderActions({
         </Button>
       ) : spaceId !== null ? (
         <Button
-          className="h-7 shrink-0 rounded-[7px] px-3 text-sm/5 font-semibold"
+          size="sm"
+          className="shrink-0"
           aria-haspopup="dialog"
           onClick={() => docs.showSpaceMembers(spaceId)}
         >
@@ -110,7 +112,8 @@ export function DeckHeaderActions({
       ) : canMoveToSpace && doc !== undefined ? (
         <Button
           variant="outline"
-          className="h-7 shrink-0 rounded-[7px] px-3 text-sm/5 font-semibold"
+          size="sm"
+          className="shrink-0"
           aria-haspopup="dialog"
           onClick={() => ask({ kind: "move-to-space", docId: doc.id })}
         >
@@ -145,10 +148,10 @@ export function DeckHeaderActions({
 export type DeckCommentsButtonState = CommentsButtonState;
 
 /**
- * The deck's own ⋯ items, after Export (the editor's): Take a private
+ * The deck's own ⋯ items, after Download (the editor's): Take a private
  * copy to Studio, once it is open and readable (`onPrivateCopy`); then,
  * as the person may (`docMenuOf`, the doc menus' rules), Move to another
- * Space (or to a Space), Make private, and Delete (its owner, or its
+ * Space (or to a Space), Move to Personal, and Delete (its owner, or its
  * Space's creator).
  */
 export function DeckMenuItems({

@@ -6,7 +6,7 @@ import { cn } from "../../lib/utils.ts";
 // span in shadcn's shape (its name, `data-slot`, `cva` variants).
 
 /** The pill every variant but `count` shares. */
-const pill = "rounded-full px-2 py-0.5 text-xs/4 font-medium";
+const pill = "rounded-full px-2 py-0.5 text-xs font-medium";
 
 const badgeVariants = cva("inline-flex shrink-0 items-center whitespace-nowrap", {
   variants: {
@@ -21,20 +21,21 @@ const badgeVariants = cva("inline-flex shrink-0 items-center whitespace-nowrap",
       // that works ("Connected"), and something that needs the person.
       connected: `${pill} gap-1.5 bg-pill-connected text-pill-connected-foreground`,
       danger: `${pill} gap-1.5 bg-pill-danger text-pill-danger-foreground`,
-      // "EXT" beside a Slack channel shared with another company: the
-      // tag's size in amber. Say "Shared with another company" in words
-      // to screen readers inside it; the three letters are for the eye.
+      // "EXT" beside a Slack channel shared with another company: a compact
+      // 16px neutral chip with calm blue ink. Say "Shared with another
+      // company" in words to screen readers; the three letters are for the eye.
       external:
-        "h-5 rounded-full bg-pill-external px-[7px] text-[11px]/[14px] font-semibold tracking-[0.04em] text-pill-external-foreground",
+        "h-4 rounded-[4px] bg-pill-external px-[5px] text-2xs leading-none font-semibold tracking-[0.04em] text-pill-external-foreground",
       // A small tag beside a name, such as "Slack app" in Settings › Slack
-      // › People: a round pill 20 pixels high, 11/14 text.
-      tag: "h-5 rounded-full bg-muted px-[7px] text-[11px]/[14px] font-medium text-muted-foreground",
+      // › People: a round pill 20 pixels high.
+      tag: "h-5 rounded-full bg-muted px-[7px] text-xs font-medium text-muted-foreground",
       // The clay pill of unread messages beside a direct message in the
-      // sidebar, 18 pixels high and at least as wide, white Geist 11/14
-      // semibold. Its number is decoration: say the count in words to
-      // screen readers next to it (`unreadCountLabel` writes "99+" past 99).
+      // sidebar, 18 pixels high and at least as wide, 11/14 semibold: a
+      // count may be under 12px (`--text-2xs`). Its number is decoration:
+      // say the count in words to screen readers next to it
+      // (`unreadCountLabel` writes "99+" past 99).
       count:
-        "h-[18px] min-w-[18px] justify-center rounded-full bg-clay px-[5px] font-sans text-[11px]/[14px] font-semibold text-clay-foreground",
+        "h-[18px] min-w-[18px] justify-center rounded-full bg-clay px-[5px] font-sans text-2xs font-semibold tabular-nums text-clay-foreground",
     },
   },
   defaultVariants: {

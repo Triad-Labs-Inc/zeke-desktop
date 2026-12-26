@@ -97,7 +97,7 @@ export function WorkspaceAvatar({
       aria-hidden="true"
       data-slot="workspace-avatar"
       className={cn(
-        "relative flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-md bg-sidebar-accent font-display text-base/5 font-bold text-sidebar-accent-foreground",
+        "relative flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-md bg-sidebar-accent text-base font-semibold text-sidebar-accent-foreground",
         className,
       )}
     >

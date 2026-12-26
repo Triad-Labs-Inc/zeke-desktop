@@ -2,6 +2,8 @@ import type { CSSProperties } from "react";
 import { useReducedMotion } from "../../lib/useReducedMotion.ts";
 import { cn } from "../../lib/utils.ts";
 
+const bars = 7;
+
 /**
  * Studio's "working" mark: a row of thin bars a clay light sweeps across and
  * back (the keyframes live in styles.css under `[data-clay-scanner]`). With
@@ -10,11 +12,9 @@ import { cn } from "../../lib/utils.ts";
  */
 export function StudioClayScanner({
   size = "md",
-  bars = 7,
   className,
 }: {
   readonly size?: "md" | "sm";
-  readonly bars?: 5 | 7;
   readonly className?: string;
 }) {
   const reducedMotion = useReducedMotion();

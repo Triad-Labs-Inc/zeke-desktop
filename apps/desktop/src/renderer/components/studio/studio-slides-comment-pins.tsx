@@ -127,7 +127,7 @@ export function SlideCommentPinsLayer({
               marks.onSelect(pin.commentId);
             }}
             className={cn(
-              "pointer-events-auto absolute flex items-center justify-center rounded-full rounded-bl-[2px] text-[11px]/[14px] font-bold shadow-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+              "pointer-events-auto absolute flex items-center justify-center rounded-full rounded-bl-[2px] text-xs font-bold shadow-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
               // Over the deck's own colours: in dark, your selection's ink and a light ring,
               // so a pin reads on light and dark slides alike.
               "dark:ring-1 dark:ring-(--slide-selection-ring)",

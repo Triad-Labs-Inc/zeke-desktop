@@ -16,7 +16,7 @@ export function StudioElapsedTimer({
 }) {
   const now = useNow(1000);
   return (
-    <span data-studio-elapsed="" className={cn("font-mono tabular-nums", className)}>
+    <span data-studio-elapsed="" className={cn("tabular-nums", className)}>
       {formatStudioElapsed(now - sinceMs)}
     </span>
   );

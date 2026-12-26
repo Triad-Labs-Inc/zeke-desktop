@@ -75,9 +75,7 @@ function ReadOnlyGrid({
   );
   if (shown.sheets.length === 0) {
     return (
-      <p className="px-6 pt-7 text-[13px]/5 text-muted-foreground">
-        This version has nothing in it.
-      </p>
+      <p className="px-6 pt-7 text-detail text-muted-foreground">This version has nothing in it.</p>
     );
   }
   return (

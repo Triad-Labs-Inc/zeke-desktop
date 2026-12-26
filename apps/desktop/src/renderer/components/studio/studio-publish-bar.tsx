@@ -1,22 +1,26 @@
 import type { SpacesViewEncoded, StudioScope } from "@zeke/shared";
-import { LockIcon } from "lucide-react";
 import { memo, type ReactNode, use, useCallback, useEffect, useMemo, useState } from "react";
 import type { StudioPublishedCopy, StudioPublishZekeApi } from "../../../studioPublishIpc.ts";
 import { type StudioPublishKind, studioPublishKindOf } from "../../../studioPublishKinds.ts";
-import { publishedDay, publishSpacesFor } from "../../lib/studioPublish.ts";
+import {
+  publishedDay,
+  publishSpacesFor,
+  type StudioShownContent,
+} from "../../lib/studioPublish.ts";
 import { useMainProcessView } from "../../lib/useMainProcessView.ts";
 import { OpenDocContext } from "../doc-message-card.tsx";
+import { FilePreviewHeader } from "../file-preview/file-preview-header.tsx";
 import { Button } from "../ui/button.tsx";
+import { DropdownMenuItem } from "../ui/dropdown-menu.tsx";
 import { StudioPublishedNote } from "./studio-document-banners.tsx";
 import { StudioPublishDialog } from "./studio-publish-dialog.tsx";
 
 /**
- * The strip above a Studio document that can be published to a Space
- * (boards E27 and E29): "Studio · Only you" with a lock, where and when it
- * was last published, from this computer's record ("Published to Q1
- * planning on 17 Dec"), and "Publish to a Space" where Share sits in a
- * Space. It shows nothing for a kind that cannot be published. A deck
- * shows the same parts in its editor's header instead (E27–E28):
+ * Publishing a Studio document to a Space, from its header (boards E27 and
+ * E29): where and when it was last published, from this computer's record
+ * ("Published to Q1 planning on 17 Dec"), and "Publish to a Space" where
+ * Share sits in a Space. A deck and a whiteboard show the same parts in
+ * their editor's own header (E27–E28):
  * {@link useStudioPublish}, {@link StudioPublishedLine} and
  * {@link StudioPublishButton}.
  */
@@ -40,6 +44,7 @@ export interface StudioPublishState {
   /** The newest copy this computer published, if any. */
   readonly latest: StudioPublishedCopy | undefined;
   readonly onPublished: (copy: StudioPublishedCopy) => void;
+  readonly content?: StudioShownContent | undefined;
 }
 
 /**
@@ -140,11 +145,13 @@ export const StudioPublishButton = memo(function StudioPublishButton({
   publish,
   title,
   onBeforePublish,
+  size = "sm",
   compact = false,
 }: {
   readonly publish: StudioPublishState;
   /** The name the copy starts with. */
   readonly title: string;
+  readonly size?: "sm" | "default";
   /** Shows "Publish" alone, keeping its full name, as in a narrow window's deck header. */
   readonly compact?: boolean;
   /**
@@ -160,7 +167,7 @@ export const StudioPublishButton = memo(function StudioPublishButton({
       <Button
         type="button"
         variant="outline"
-        size="md"
+        size={size}
         onClick={() => {
           if (onBeforePublish === undefined) {
             setOpen(true);
@@ -170,10 +177,16 @@ export const StudioPublishButton = memo(function StudioPublishButton({
             if (saved) setOpen(true);
           });
         }}
-        className="h-auto shrink-0 rounded-lg px-3 py-[5px] text-sm/5 font-medium"
-        aria-label={compact ? "Publish to a Space" : undefined}
+        className="shrink-0"
+        aria-label="Publish to a Space"
       >
-        {compact ? "Publish" : "Publish to a Space"}
+        {compact ? (
+          "Publish"
+        ) : (
+          <span>
+            Publish<span className="@max-[34rem]/file-header:hidden"> to a Space</span>
+          </span>
+        )}
       </Button>
       <StudioPublishDialog
         open={open}
@@ -184,6 +197,7 @@ export const StudioPublishButton = memo(function StudioPublishButton({
         scope={publish.scope}
         spaces={publish.spaces}
         api={publish.api}
+        content={publish.content}
         onPublished={publish.onPublished}
         onOpenDoc={openDoc ?? undefined}
       />
@@ -191,55 +205,89 @@ export const StudioPublishButton = memo(function StudioPublishButton({
   );
 });
 
-export const StudioPublishBar = memo(function StudioPublishBar({
+/**
+ * The header of a Studio document that can be published: what it is called,
+ * how its saving goes, where it was last published, and Publish to a Space.
+ * Where it cannot be published it is the file's plain header.
+ */
+export const StudioDocumentHeader = memo(function StudioDocumentHeader({
   fileId,
   documentKind,
   title,
   scope,
-  status = null,
+  canPublish,
+  saving = null,
+  buttons,
   onBeforePublish,
+  notes,
+  content,
   api = window.zeke,
 }: {
   readonly fileId: string;
-  /** The Studio document's kind (`slides`, `sheets`, `doc`). */
+  /** The Studio document's kind (`slides`, `sheets`, `doc`), or `markdown`. */
   readonly documentKind: string;
   readonly title: string;
   readonly scope: StudioScope | null;
-  /** The editor's word about saving, after "Studio · Only you" (E28b). */
-  readonly status?: ReactNode;
+  /** Publishing reads the latest saved version, so only it offers to. */
+  readonly canPublish: boolean;
+  /** The editor's word about saving (E28b). */
+  readonly saving?: ReactNode;
+  /** Buttons before Publish, such as Edit. */
+  readonly buttons?: ReactNode;
   /**
    * Saves the editor's last edits first, since publishing reads the latest
    * saved version; the dialog opens only once they are saved.
    */
   readonly onBeforePublish?: () => Promise<boolean>;
+  /** What to know before publishing this very file, a sentence each. */
+  readonly notes?: ReadonlyArray<string>;
+  readonly content?: StudioShownContent | undefined;
   readonly api?: StudioPublishBarApi;
 }) {
-  const publish = useStudioPublish({ fileId, documentKind, scope, api });
-  if (publish === null) {
-    return null;
-  }
+  const state = useStudioPublish({ fileId, documentKind, scope, api });
+  const publish = useMemo(
+    () =>
+      state === null || !canPublish
+        ? null
+        : {
+            ...state,
+            content,
+            kind: notes === undefined ? state.kind : { ...state.kind, notes },
+          },
+    [state, canPublish, notes, content],
+  );
+  const openDoc = use(OpenDocContext);
+  const latest = publish?.latest;
   return (
-    <div
-      data-testid="studio-publish-bar"
-      className="flex shrink-0 items-center gap-2 border-b border-border px-3.5 py-2"
-    >
-      <p className="flex min-w-0 flex-1 items-center gap-1.5 text-xs/4 text-muted-foreground">
-        <LockIcon aria-hidden="true" className="size-[11px] shrink-0" />
-        <span className="shrink-0">Studio · Only you</span>
-        {status === null ? null : (
-          <>
-            <span aria-hidden="true">·</span>
-            {status}
-          </>
-        )}
-        {publish.latest === undefined ? null : (
-          <>
-            <span aria-hidden="true">·</span>
-            <StudioPublishedLine publish={publish} />
-          </>
-        )}
-      </p>
-      <StudioPublishButton publish={publish} title={title} onBeforePublish={onBeforePublish} />
-    </div>
+    <FilePreviewHeader
+      title={title}
+      menuItems={
+        // Also here, for a narrow pane has no room for the line that says and opens it.
+        latest === undefined || openDoc === null ? null : (
+          <DropdownMenuItem onSelect={() => openDoc(latest.docId)}>
+            {latest.spaceName === ""
+              ? "Open the published copy"
+              : `Open the copy in ${latest.spaceName}`}
+          </DropdownMenuItem>
+        )
+      }
+      saving={saving}
+      published={
+        publish === null || latest === undefined ? null : <StudioPublishedLine publish={publish} />
+      }
+      buttons={
+        <>
+          {buttons}
+          {publish === null ? null : (
+            <StudioPublishButton
+              publish={publish}
+              title={title}
+              size="default"
+              onBeforePublish={onBeforePublish}
+            />
+          )}
+        </>
+      }
+    />
   );
 });

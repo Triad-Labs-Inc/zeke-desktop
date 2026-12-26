@@ -110,7 +110,7 @@ export function SlackHistoryPill({ history }: { history: SlackHistory | null | u
     <span
       data-slack-history-pill=""
       title={waiting === undefined ? undefined : waitingHistoryLine(waiting)}
-      className="flex h-6 shrink-0 items-center gap-1.5 rounded-full border border-onboarding-border bg-sidebar px-2.5 text-xs/4 whitespace-nowrap text-muted-foreground tabular-nums"
+      className="flex h-6 shrink-0 items-center gap-1.5 rounded-full border border-onboarding-border bg-card-fill px-2.5 text-xs whitespace-nowrap text-muted-foreground tabular-nums"
     >
       {waiting === undefined ? <WorkingSpinner /> : null}
       {waiting === undefined
@@ -133,8 +133,8 @@ export function SlackHistoryLine({ sentAt }: { sentAt: string }) {
           render={
             <Button
               variant="outline"
-              // Uppercase in CSS only: the words, and the button's name, stay as written.
-              className="h-[26px] gap-[7px] rounded-full border-onboarding-border bg-sidebar px-[11px] font-mono text-[11px]/4 font-medium tracking-[0.06em] text-muted-foreground uppercase"
+              size="sm"
+              className="rounded-full border-onboarding-border bg-card-fill text-xs text-muted-foreground"
             />
           }
         >
@@ -144,34 +144,32 @@ export function SlackHistoryLine({ sentAt }: { sentAt: string }) {
         <PopoverContent
           aria-label="History from Slack"
           side="bottom"
-          className="flex w-[340px] flex-col gap-2.5 rounded-[10px] px-4 py-3.5"
+          className="flex w-[340px] flex-col gap-2.5 rounded-lg px-4 py-3.5"
         >
           {linked === null ? (
             // The channel is no longer linked: what was copied stays.
-            <p className="text-[13px]/[18px] font-semibold">Copied from Slack</p>
+            <p className="text-detail font-semibold">Copied from Slack</p>
           ) : (
             <div className="flex flex-col gap-0.5">
-              <p className="text-[13px]/[18px] font-semibold">
-                Synced with Slack # {linked.channelName}
-              </p>
-              <p className="text-[13px]/[18px] text-muted-foreground">
+              <p className="text-detail font-semibold">Synced with Slack # {linked.channelName}</p>
+              <p className="text-detail text-muted-foreground">
                 New messages arrive live. Older history is copied in the background.
               </p>
             </div>
           )}
           {/* Nothing about the copy once no link remains: what was copied stays. */}
           {linked === null || history === null ? null : history.state === "done" ? (
-            <p className="text-xs/4 text-muted-foreground">History copied</p>
+            <p className="text-xs text-muted-foreground">History copied</p>
           ) : history.state === "failed" ? (
-            <p className="text-xs/4 text-muted-foreground">{stoppedHistoryLine(history.failure)}</p>
+            <p className="text-xs text-muted-foreground">{stoppedHistoryLine(history.failure)}</p>
           ) : (
             <div className="flex flex-col gap-1.5">
               <Progress tone="clay" value={history.percent} aria-label="History copied so far" />
-              <p className="text-xs/4 text-muted-foreground">
+              <p className="text-xs text-muted-foreground">
                 {copyingHistoryLabel(history.percent)}
               </p>
               {history.waiting === undefined ? null : (
-                <p className="text-xs/4 text-muted-foreground">
+                <p className="text-xs text-muted-foreground">
                   {waitingHistoryLine(history.waiting)}
                 </p>
               )}

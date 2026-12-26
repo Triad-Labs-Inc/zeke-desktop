@@ -177,7 +177,7 @@ function LinkForm({
           onValueChange={(value) => setChoice(value ?? newChannel)}
           className="gap-3"
         >
-          <label className="flex items-center gap-2.5 text-sm/5">
+          <label className="flex items-center gap-2.5 text-sm">
             <RadioGroupItem value={newChannel} />
             <span>
               A new channel, {spacedChannelName(channelNameFromSlack(row.name))}
@@ -189,8 +189,8 @@ function LinkForm({
               <label
                 className={
                   existingOff
-                    ? "flex shrink-0 items-center gap-2.5 text-sm/5 text-muted-foreground"
-                    : "flex shrink-0 items-center gap-2.5 text-sm/5"
+                    ? "flex shrink-0 items-center gap-2.5 text-sm text-muted-foreground"
+                    : "flex shrink-0 items-center gap-2.5 text-sm"
                 }
               >
                 <RadioGroupItem
@@ -222,7 +222,7 @@ function LinkForm({
               </Select>
             </div>
             {noCandidates ? (
-              <p id={noneReasonId} className="pl-[26px] text-xs/4 text-muted-foreground">
+              <p id={noneReasonId} className="pl-[26px] text-xs text-muted-foreground">
                 {row.isPrivate
                   ? "You are in no private channel that is not linked already."
                   : "You are in no channel that is not linked already."}
@@ -239,7 +239,7 @@ function LinkForm({
               ) : (
                 <p
                   role={announceFailure ? "alert" : undefined}
-                  className="pl-[26px] text-[13px]/[18px] text-destructive"
+                  className="pl-[26px] text-detail text-destructive"
                 >
                   {choices.notice}
                 </p>
@@ -248,18 +248,18 @@ function LinkForm({
           </div>
         </RadioGroup>
         {row.isPrivate ? (
-          <p className="text-[13px]/[19px] text-muted-foreground">
+          <p className="text-detail text-muted-foreground">
             A private Slack channel can only be linked to a private channel.
           </p>
         ) : null}
         {choice === "existing" && existing !== undefined ? (
-          <p role="status" className="text-[13px]/[19px]">
+          <p role="status" className="text-detail">
             {existing.visibility === "public"
               ? `Everyone in the workspace can read ${spacedChannelName(existing.name)}, and so what is copied.`
               : `Everyone in ${spacedChannelName(existing.name)} can read what is copied: ${peopleCount(existing.memberCount)}.`}
           </p>
         ) : null}
-        <p className="border-t pt-3.5 text-[13px]/[19px] text-muted-foreground">
+        <p className="border-t pt-3.5 text-detail text-muted-foreground">
           New messages go both ways straight away. The last 180 days are copied in the background.
         </p>
         {slackBotReady(view) ? (
@@ -268,7 +268,7 @@ function LinkForm({
           // linker whose own account may invite it (`invitesBot`; the tab
           // lists an unlinked private channel only to someone in it). Said
           // as a try: Slack can still refuse it, and the row says after.
-          <p className="text-[13px]/[19px] text-muted-foreground">
+          <p className="text-detail text-muted-foreground">
             {!row.isPrivate || view.connection?.account?.invitesBot === true
               ? `Zeke will try to add Zeke Sync to #${row.name} in Slack.`
               : slackBotStateLine("add-by-hand", row.name)}

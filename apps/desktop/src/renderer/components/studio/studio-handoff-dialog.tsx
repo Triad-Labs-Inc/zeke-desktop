@@ -24,6 +24,7 @@ import {
   AlertDialogTitle,
 } from "../ui/alert-dialog.tsx";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible.tsx";
+import { studioCardClass } from "./studio-card.tsx";
 
 const permissionLabelFor = (mode: StudioPermissionMode): string =>
   studioPermissionChoices.find((choice) => choice.value === mode)?.label ?? mode;
@@ -71,32 +72,30 @@ function HandoffDialogBody({
         <AlertDialogTitle>Switch to {toProviderLabel}?</AlertDialogTitle>
         <AlertDialogDescription>
           Switching from {fromLabel} to {toLabel} starts a separate provider session and sends
-          bounded context from this conversation.
+          bounded context from this thread.
         </AlertDialogDescription>
       </AlertDialogHeader>
 
-      <div className="flex min-w-0 flex-col gap-3 text-[13px]/5">
+      <div className="flex min-w-0 flex-col gap-3 text-detail">
         <section
           aria-label="What transfers"
           className="flex min-w-0 flex-col gap-1.5 rounded-lg border border-border bg-muted/30 p-3"
         >
-          <h3 className="text-[11px]/4 font-medium tracking-[0.04em] text-muted-foreground uppercase">
-            What transfers
-          </h3>
+          <h3 className="text-xs font-medium text-muted-foreground">What transfers</h3>
           <p className="min-w-0 wrap-anywhere text-foreground">
             {preview.includedMessageCount} of {preview.totalMessageCount}{" "}
             {preview.totalMessageCount === 1 ? "message" : "messages"} (~
             {formatCharCount(preview.includedCharCount)})
           </p>
           {preview.includedActivityRunCount > 0 ? (
-            <p className="min-w-0 text-[12px]/4 wrap-anywhere text-muted-foreground">
+            <p className="min-w-0 text-xs wrap-anywhere text-muted-foreground">
               Includes compact tool and plan summaries from {preview.includedActivityRunCount} prior{" "}
               {preview.includedActivityRunCount === 1 ? "turn" : "turns"}.
             </p>
           ) : null}
           {preview.summaryExcerpt.length > 0 ? (
             <Collapsible open={excerptOpen} onOpenChange={setExcerptOpen}>
-              <CollapsibleTrigger className="mt-1 inline-flex items-center gap-1 rounded-xs text-[12px]/4 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
+              <CollapsibleTrigger className="mt-1 inline-flex items-center gap-1 rounded-xs text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
                 <ChevronRightIcon
                   aria-hidden="true"
                   className={cn("size-3 transition-transform", excerptOpen && "rotate-90")}
@@ -104,7 +103,7 @@ function HandoffDialogBody({
                 Preview transferred excerpt
               </CollapsibleTrigger>
               <CollapsiblePanel>
-                <pre className="mt-1.5 max-h-36 overflow-y-auto rounded-md border border-border bg-background p-2.5 font-mono text-[11px]/4 wrap-anywhere whitespace-pre-wrap text-muted-foreground">
+                <pre className="mt-1.5 max-h-36 overflow-y-auto rounded-md border border-border bg-background p-2.5 font-mono text-xs wrap-anywhere whitespace-pre-wrap text-muted-foreground">
                   {preview.summaryExcerpt}
                 </pre>
               </CollapsiblePanel>
@@ -117,10 +116,8 @@ function HandoffDialogBody({
             aria-label="What is omitted"
             className="flex min-w-0 flex-col gap-1.5 rounded-lg border border-border bg-card p-3"
           >
-            <h3 className="text-[11px]/4 font-medium tracking-[0.04em] text-muted-foreground uppercase">
-              What is omitted
-            </h3>
-            <ul className="flex list-disc flex-col gap-1 pl-4 text-[12px]/4 text-muted-foreground">
+            <h3 className="text-xs font-medium text-muted-foreground">What is omitted</h3>
+            <ul className="flex list-disc flex-col gap-1 pl-4 text-xs text-muted-foreground">
               {preview.omittedDetails.map((detail) => (
                 <li key={detail} className="wrap-anywhere">
                   {detail}
@@ -130,7 +127,7 @@ function HandoffDialogBody({
           </section>
         ) : null}
 
-        <div className="flex min-w-0 items-start gap-2 rounded-lg border border-border bg-card px-3 py-2 text-[12px]/4 text-foreground">
+        <div className="flex min-w-0 items-start gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs text-foreground">
           <ShieldCheckIcon
             aria-hidden="true"
             className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
@@ -250,16 +247,16 @@ export function StudioHandoffReceiptCard({
   return (
     <div
       data-studio-handoff-receipt={receipt.kind}
-      className="flex min-w-0 flex-col rounded-lg border border-border bg-muted/25 px-3 py-1.5 text-[12px]/4 text-muted-foreground"
+      className={cn(studioCardClass, "flex flex-col px-4 py-2 text-detail text-muted-foreground")}
     >
       <Collapsible open={open} onOpenChange={setOpen}>
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-          <ArrowRightLeftIcon aria-hidden="true" className="size-3 shrink-0" />
-          <span className="min-w-0 font-medium text-foreground/85">{titlePrefix}</span>
+          <ArrowRightLeftIcon aria-hidden="true" className="size-3.5 shrink-0" />
+          <span className="min-w-0 font-medium text-foreground">{titlePrefix}</span>
           <span className="min-w-0 truncate">
             {countLabel} · Access: {effectiveLabel}
           </span>
-          <CollapsibleTrigger className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-xs px-1.5 py-0.5 text-[11px]/4 text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
+          <CollapsibleTrigger className="ml-auto inline-flex min-h-6 shrink-0 items-center gap-1 rounded-xs px-1.5 text-detail text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
             <ChevronRightIcon
               aria-hidden="true"
               className={cn("size-3 transition-transform", open && "rotate-90")}
@@ -269,7 +266,7 @@ export function StudioHandoffReceiptCard({
         </div>
 
         <CollapsiblePanel>
-          <div className="mt-2 flex min-w-0 flex-col gap-1.5 border-t border-border/70 pt-2 text-[11px]/4">
+          <div className="mt-2 flex min-w-0 flex-col gap-1.5 border-t border-border/70 pt-2 text-xs">
             {fromLabel !== null ? (
               <p className="min-w-0 wrap-anywhere text-foreground/85">
                 {fromLabel} → {toLabel}

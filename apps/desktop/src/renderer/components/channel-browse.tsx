@@ -124,22 +124,22 @@ export function ChannelBrowsePage({
 
   return (
     <main aria-labelledby={headingId} className="flex min-w-0 flex-1 flex-col bg-background">
-      <header className="flex h-12 shrink-0 items-center gap-3 border-b px-6">
+      <header className="flex h-12 shrink-0 items-center gap-3 border-b border-pane-border px-6">
         <h1
           ref={heading}
           id={headingId}
           tabIndex={-1}
-          className="truncate font-display text-base/5 font-bold focus:outline-none"
+          className="truncate text-base font-semibold focus:outline-none"
         >
           Browse channels
         </h1>
-        <p className="min-w-0 truncate font-mono text-[11px]/4 text-muted-foreground">
+        <p className="min-w-0 truncate tabular-nums text-xs text-muted-foreground">
           {loading ? null : channelCount(counts.all)}
         </p>
         {openCreateChannel === null ? null : (
           <Button
             variant="outline"
-            size="md"
+            size="sm"
             className="ml-auto"
             onClick={(event) => openCreateChannel(event.currentTarget)}
           >
@@ -173,7 +173,7 @@ export function ChannelBrowsePage({
                     <>
                       <span
                         aria-hidden="true"
-                        className="text-[13px]/[18px] font-normal text-muted-foreground tabular-nums"
+                        className="text-detail font-normal text-muted-foreground tabular-nums"
                       >
                         {counts[value]}
                       </span>
@@ -186,14 +186,14 @@ export function ChannelBrowsePage({
           </Tabs>
           <Notice text={channels.notice} />
           {loading ? (
-            <p role="status" className="py-6 text-center text-sm/5 text-muted-foreground">
+            <p role="status" className="py-6 text-center text-sm text-muted-foreground">
               Loading the channels…
             </p>
           ) : (
             <>
               {browse.status === "unreachable" ? (
                 <div className="flex flex-wrap items-center gap-3">
-                  <p role="alert" className="text-sm/5">
+                  <p role="alert" className="text-sm">
                     Zeke could not load the channels.
                   </p>
                   <Button variant="outline" pendingAnnouncement="Loading" onClick={reload}>
@@ -202,13 +202,13 @@ export function ChannelBrowsePage({
                 </div>
               ) : null}
               {rows.length === 0 ? (
-                <p role="status" className="py-6 text-center text-sm/5 text-muted-foreground">
+                <p role="status" className="py-6 text-center text-sm text-muted-foreground">
                   {needle === "" ? emptyTabLines[tab] : `No channels match “${query.trim()}”.`}
                 </p>
               ) : (
                 <ul
                   aria-label={`${directoryTabTitles[tab]} channels`}
-                  className="flex flex-col rounded-md border border-border"
+                  className="flex flex-col rounded-md border border-border bg-card"
                 >
                   {rows.map((channel) => (
                     <ChannelBrowseRow

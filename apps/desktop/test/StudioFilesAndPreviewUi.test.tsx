@@ -11,7 +11,11 @@ import type {
   StudioRun,
   StudioScope,
 } from "@zeke/shared";
-import { studioSnippetCloseSentinel, studioSnippetOpenSentinel } from "@zeke/shared/studioState";
+import {
+  studioSnippetCloseSentinel,
+  studioSnippetOpenSentinel,
+  topLevelStudioChatPlace,
+} from "@zeke/shared/studioState";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -64,6 +68,7 @@ const makeChat = (chatId: string, title: string): StudioChat => ({
   chatId,
   title,
   titleSource: "auto",
+  ...topLevelStudioChatPlace,
   projectId: null,
   codebaseId: null,
   executionMode: "project_only" as const,
@@ -356,8 +361,8 @@ describe("Studio M1 PR 12 · File cards, split preview, private search & preserv
       expect(screen.getByLabelText("File: summary.md")).toBeTruthy();
     });
 
-    // Deleted source chat renders calm "Source conversation deleted" while remaining previewable.
-    expect(screen.getByText("Source conversation deleted")).toBeTruthy();
+    // Deleted source chat renders calm "Its thread was deleted" while remaining previewable.
+    expect(screen.getByText("Its thread was deleted")).toBeTruthy();
     const detachedCard = screen.getByLabelText("File: budget.csv");
     const detachedButton = detachedCard.querySelector("button[type='button']");
     expect(detachedButton).not.toBeNull();
@@ -718,17 +723,17 @@ describe("Studio M1 PR 12 · File cards, split preview, private search & preserv
     });
     expect(screen.getByText("brief.pdf")).toBeTruthy();
 
-    // Switch to Files, open preview, then click "Open source chat" -> lands in chat-source.
+    // Switch to Files, open preview, then click "Open its thread" -> lands in chat-source.
     await user.click(screen.getByRole("button", { name: /^All files/i }));
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Open source chat" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Open its thread" })).toBeTruthy();
     });
-    await user.click(screen.getByRole("button", { name: "Open source chat" }));
+    await user.click(screen.getByRole("button", { name: "Open its thread" }));
 
     await waitFor(() => {
       expect(studioStore.getState().selectedChatId).toBe("chat-source");
       expect(studioStore.getState().activeView).toBe("chats");
-      expect(screen.getByText("Keep My Draft")).toBeTruthy();
+      expect(screen.getByRole("heading", { level: 1, name: "Keep My Draft" })).toBeTruthy();
     });
 
     // Return to chat-draft -> BOTH draft text AND pending attachment survived intact!
@@ -1167,13 +1172,83 @@ describe("Studio PR 4 · native names, All files rows, inline artifacts and focu
     expect(deckRow.querySelector("[data-studio-file-project]")?.textContent).toContain(
       "Q3 Board Prep",
     );
-    expect(within(deckRow).getByRole("button", { name: "Open source chat" })).toBeTruthy();
+    expect(within(deckRow).getByRole("button", { name: "Open its thread" })).toBeTruthy();
     expect(
-      within(deckRow).getByRole("button", { name: "New chat with Q3 Board Deck" }),
+      within(deckRow).getByRole("button", { name: "New thread with Q3 Board Deck" }),
     ).toBeTruthy();
   });
 
-  it("offers open, show, save, move and delete in a row's ··· menu, and no version history", async () => {
+  it.each([
+    ["q3.slides.json", ["PowerPoint.pptx", "PDF.pdf"]],
+    ["q3.sheets.json", ["Excel.xlsx", "CSV.csvOne sheet, values only"]],
+    ["q3.doc.json", ["Word.docx", "PDF.pdf", "Markdown.mdPictures become their descriptions"]],
+    ["q3.board.json", ["Picture.png", "PDF.pdf"]],
+  ])(
+    "offers %s in its own formats only, in its row and where it cannot be shown",
+    async (name, formats) => {
+      const { zeke, user } = await mountStudio(snapshotWithFiles([nativeFile("file-own", name)]), {
+        readStudioLibraryFilePreview: async () => ({
+          ok: false,
+          error: "invalid_state",
+          message: "This file could not be read.",
+        }),
+        saveStudioDocumentExport: async () => ({
+          ok: true,
+          data: { saved: true, fileName: "Q3.pdf", warnings: ["1 picture is missing."] },
+        }),
+      });
+      await user.click(screen.getByRole("button", { name: /^All files/i }));
+      await user.click(await screen.findByRole("button", { name: "Actions for Q3" }));
+      expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent)).toEqual([
+        ...formats,
+        "Move to project",
+        "Delete",
+      ]);
+      await user.click(
+        screen.getByRole("menuitem", { name: new RegExp(`^${formats[0]!.split(".")[0]}`) }),
+      );
+      await waitFor(() =>
+        expect(
+          zeke.studioCalls.find((call) => call.name === "saveStudioDocumentExport")?.args[0],
+        ).toEqual({
+          fileId: "file-own",
+          format: formats[0]!.split(".")[1],
+          expectedScope: scopeA,
+        }),
+      );
+      expect(await screen.findByText(/1 picture is missing\./)).toBeTruthy();
+
+      await user.click(screen.getByRole("button", { name: "Q3" }));
+      const preview = await screen.findByRole("complementary", { name: "Preview of Q3" });
+      await within(preview).findByText("This file could not be read.");
+      expect(
+        within(preview).queryByRole("button", { name: /Open in app|Show in Finder|Save/ }),
+      ).toBeNull();
+      for (const button of within(preview).getAllByRole("button", { name: "Download" })) {
+        await user.click(button);
+        expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent)).toEqual(
+          formats,
+        );
+        await user.keyboard("{Escape}");
+      }
+      expectNoNativeSuffix(document.body.textContent);
+    },
+  );
+
+  it("offers open, show and save for a file that is not Zeke's own", async () => {
+    const { user } = await mountStudio(snapshotWithFiles([reportPdf]));
+    await user.click(screen.getByRole("button", { name: /^All files/i }));
+    await user.click(await screen.findByRole("button", { name: "Actions for q3-report.pdf" }));
+    expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent)).toEqual([
+      "Open in app",
+      "Show in Finder",
+      "Save a copy",
+      "Move to project",
+      "Delete",
+    ]);
+  });
+
+  it("offers download, move and delete in a row's ··· menu, and no version history", async () => {
     const { zeke, user } = await mountStudio(snapshotWithFiles([deckFile, modelFile]), {
       listStudioLibraryFileVersions: async (req) => ({
         ok: true,
@@ -1208,7 +1283,7 @@ describe("Studio PR 4 · native names, All files rows, inline artifacts and focu
     await user.click(
       await screen.findByRole("button", { name: "Actions for Enterprise Variance Model" }),
     );
-    for (const name of ["Open in app", "Show in Finder", "Save a copy", "Delete"]) {
+    for (const name of [/^Excel/, /^CSV/, "Delete"]) {
       expect(await screen.findByRole("menuitem", { name })).toBeTruthy();
     }
     // No version history: earlier states are silent checkpoints an agent brings back.
@@ -1310,7 +1385,7 @@ describe("Studio PR 4 · native names, All files rows, inline artifacts and focu
 
     const turn = await screen.findByRole("article", { name: "Studio response" });
     const cards = await within(turn).findByRole("list", { name: "Files from this turn" });
-    const deckCard = within(cards).getByRole("button", { name: "Open Q3 Board Deck" });
+    const deckCard = within(cards).getByRole("button", { name: "Open slides, Q3 Board Deck" });
     expect(deckCard.textContent).toContain("Slides");
     // A Studio document reads as its kind and when it was updated: no size, no revision.
     expect(deckCard.textContent).toContain("Updated");
@@ -1332,7 +1407,7 @@ describe("Studio PR 4 · native names, All files rows, inline artifacts and focu
       });
     });
     expect(
-      await within(turn).findByRole("button", { name: "Open Enterprise Variance Model" }),
+      await within(turn).findByRole("button", { name: "Open sheet, Enterprise Variance Model" }),
     ).toBeTruthy();
 
     await user.click(deckCard);
@@ -1375,7 +1450,7 @@ describe("Studio PR 4 · native names, All files rows, inline artifacts and focu
     expect(mainColumn?.getAttribute("data-studio-main-column")).toBe("folded");
     expect(mainColumn?.hasAttribute("inert")).toBe(true);
     expect(screen.getByLabelText("Message Studio")).toBeTruthy();
-    const back = screen.getByRole("button", { name: "Back to chat, Studio is working" });
+    const back = screen.getByRole("button", { name: "Back to thread, Studio is working" });
     expect(back.querySelector("[data-clay-scanner]")).not.toBeNull();
     expect(back.textContent).toContain("Working");
 
@@ -1565,6 +1640,7 @@ describe("FilePreviewShell · kind-aware widths, expand and hidden columns", () 
       worktreePath: null,
       worktreeBranch: null,
       titleSource: "user",
+      ...topLevelStudioChatPlace,
       createdAt: "2026-04-02T09:00:00.000Z",
       updatedAt: "2026-04-02T09:00:00.000Z",
       deletedAt: null,

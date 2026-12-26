@@ -1,0 +1,88 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "d9fd5749-4b74-44e8-a3cb-5a753d6d4cd1",
+  "prevIds": [
+    "6a664826-9cf7-4efe-8bf9-fbc5da88b5d6"
+  ],
+  "footprints": [
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "docs"
+      ],
+      "writes": [
+        "s|ck|public.docs.docs_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.docs",
+        "n|sch|public",
+        "n|col|public.docs.kind",
+        "e|col|public.docs.kind"
+      ],
+      "sqlHash": "7f1fd21e9269d78f"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "push_devices"
+      ],
+      "writes": [
+        "s|ck|public.push_devices.push_devices_doc_kinds_check"
+      ],
+      "reads": [
+        "n|tbl|public.push_devices",
+        "n|sch|public",
+        "n|col|public.push_devices.doc_kinds",
+        "e|col|public.push_devices.doc_kinds"
+      ],
+      "sqlHash": "fb58834c16bd8fc3"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "space_publishes"
+      ],
+      "writes": [
+        "s|ck|public.space_publishes.space_publishes_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.space_publishes",
+        "n|sch|public",
+        "n|col|public.space_publishes.kind",
+        "e|col|public.space_publishes.kind"
+      ],
+      "sqlHash": "5edd5d290d9f25e0"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"docs\",\"docs_kind_check\"]",
+      "set": {
+        "value": "\"kind\" in ('doc', 'slides', 'sheets', 'whiteboard')"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"push_devices\",\"push_devices_doc_kinds_check\"]",
+      "set": {
+        "value": "\"doc_kinds\" <@ array['doc', 'slides', 'sheets', 'whiteboard']::text[]"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"space_publishes\",\"space_publishes_kind_check\"]",
+      "set": {
+        "value": "\"kind\" in ('doc', 'slides', 'sheets', 'whiteboard')"
+      }
+    }
+  ]
+}

@@ -16,8 +16,17 @@ import {
   type StudioLibrarySearchMatch,
   type StudioScope,
 } from "@zeke/shared";
+import { isNativeStudioDocumentPath } from "@zeke/shared/studioDisplayNames";
 import { Effect, type Scope } from "effect";
 import type {
+  StudioBoardRun,
+  StudioDocRun,
+  StudioDocRunRequest,
+  StudioDocUndone,
+  StudioListDocRunsRequest,
+  StudioListBoardRunsRequest,
+  StudioSettleBoardRunRequest,
+  StudioSettleBoardRunResult,
   StudioAnswer,
   StudioCreateDocumentIpcRequest,
   StudioDocumentIpcAnswer,
@@ -27,6 +36,8 @@ import type {
   StudioSlidesImageImport,
   StudioImportDocImageRequest,
   StudioDocImageImport,
+  StudioEditMarkdownFileRequest,
+  StudioEditMarkdownFileResult,
   StudioImportSpreadsheetCopyRequest,
   StudioImportSpreadsheetCopyResult,
   StudioLibraryFilePreviewPayload,
@@ -53,9 +64,14 @@ import type {
 } from "../../studioIpc.ts";
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
+import { docMakerOf, docRunOf } from "./studioDocRuns.ts";
 import { makeStudioDocumentOps, type StudioDocumentHandlerRegistry } from "./studioDocumentOps.ts";
 import { writeExportedBytesToPath } from "./studioContainedFile.ts";
+import { makeEditMarkdownFile } from "./studioEditMarkdown.ts";
 import { makeStudioExportDownloads } from "./studioExportDownloads.ts";
+import { makeStudioBoardAsks } from "./studioBoardAsks.ts";
+import { makeStudioBoardHandler } from "./studioBoardHandler.ts";
+import type { StudioBoardPreviewRenderer } from "./studioBoardPreview.ts";
 import { makeStudioSlidesHandler } from "./studioSlidesHandler.ts";
 import type { StudioSlidesPdfPrinter } from "./studioSlidesPdfExport.ts";
 import type { StudioSlidesPreviewRenderer } from "./studioSlidesPreview.ts";
@@ -119,8 +135,8 @@ export interface StudioFileOperationsService {
   ) => Effect.Effect<StudioAnswer<StudioDocImageImport>>;
   /**
    * The checked bytes of a library image (`studioDocImages.ts`), or `null`
-   * for one gone or not an image a doc takes: a publish's images. Main
-   * process only.
+   * for one gone or not an image a doc takes: a publish's images, and a
+   * private whiteboard's as they show.
    */
   readonly readLibraryDocImage: (request: {
     readonly expectedScope: StudioScope;
@@ -188,12 +204,28 @@ export interface StudioFileOperationsService {
   readonly patchDocument: (
     request: StudioPatchDocumentIpcRequest,
   ) => Effect.Effect<StudioDocumentIpcAnswer<StudioDocumentPatchResult>>;
+  readonly listBoardRuns: (
+    request: StudioListBoardRunsRequest,
+  ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioBoardRun>>>;
+  readonly listDocRuns: (
+    request: StudioListDocRunsRequest,
+  ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioDocRun>>>;
+  readonly undoDocRun: (
+    request: StudioDocRunRequest,
+  ) => Effect.Effect<StudioDocumentIpcAnswer<StudioDocUndone>>;
+  readonly closeDocRun: (request: StudioDocRunRequest) => Effect.Effect<StudioAnswer<null>>;
+  readonly settleBoardRun: (
+    request: StudioSettleBoardRunRequest,
+  ) => Effect.Effect<StudioDocumentIpcAnswer<StudioSettleBoardRunResult>>;
   readonly exportDocument: (
     request: StudioExportDocumentIpcRequest,
   ) => Effect.Effect<StudioDocumentIpcAnswer<StudioDocumentExportResult>>;
   readonly saveDocumentExport: (
     request: StudioSaveDocumentExportIpcRequest,
   ) => Effect.Effect<StudioAnswer<StudioSaveLibraryFileCopyResult>>;
+  readonly editMarkdownFile: (
+    request: StudioEditMarkdownFileRequest,
+  ) => Effect.Effect<StudioAnswer<StudioEditMarkdownFileResult>>;
   readonly importSpreadsheetCopy: (
     request: StudioImportSpreadsheetCopyRequest,
   ) => Effect.Effect<StudioAnswer<StudioImportSpreadsheetCopyResult>>;
@@ -220,6 +252,7 @@ export interface StudioFileOperationsDeps {
   readonly sheetsWorkerFactory?: SheetsWorkerFactory;
   readonly slidesPdfPrinter?: StudioSlidesPdfPrinter;
   readonly slidesPreviewRenderer?: StudioSlidesPreviewRenderer;
+  readonly boardPreviewRenderer?: StudioBoardPreviewRenderer;
   readonly isScopeOpen: (scopeKey: string) => boolean;
   readonly runPromise: <A>(effect: Effect.Effect<A>) => Promise<A>;
   readonly runFork: (effect: Effect.Effect<void>) => void;
@@ -326,6 +359,36 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
     }),
   );
   docOps.registry.register(makeStudioSheetsHandler({ engine: sheetsEngine }));
+  docOps.registry.register(
+    makeStudioBoardHandler(
+      deps.boardPreviewRenderer !== undefined ? { previewRenderer: deps.boardPreviewRenderer } : {},
+    ),
+  );
+
+  /**
+   * Runs `act` on a file people brought or an agent made. Zeke's own documents
+   * are JSON on disk, which is never opened, shown or handed over: they are
+   * downloaded in a format of their kind (`downloadFormats.ts`).
+   */
+  const unlessZekesOwn = <A>(
+    request: { readonly fileId: string; readonly expectedScope?: StudioScope },
+    act: Effect.Effect<StudioAnswer<A>>,
+  ): Effect.Effect<StudioAnswer<A>> =>
+    withActiveScope(request.expectedScope, (scope) =>
+      runStoreAnswer(store.getLibraryFile(scope, request.fileId), (err) =>
+        recordScopeError(scope, err),
+      ),
+    ).pipe(
+      Effect.flatMap((found) =>
+        found.ok && found.data !== undefined && isNativeStudioDocumentPath(found.data.relativePath)
+          ? Effect.succeed({
+              ok: false as const,
+              error: "invalid_request" as const,
+              message: "Download this file to use it outside Zeke.",
+            })
+          : act,
+      ),
+    );
 
   const runScopedDocumentOp = <T>(
     expectedScope: StudioScope | undefined,
@@ -598,41 +661,77 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
     openLibraryFile: (
       request: StudioOpenLibraryFileRequest,
     ): Effect.Effect<StudioAnswer<StudioOpenLibraryFileResult>> =>
-      withActiveScope(request.expectedScope, (scope) =>
-        Effect.gen(function* () {
-          if (request.versionNumber !== undefined) {
-            const resolved = yield* resolveContainedLibraryFile({
-              store,
-              directories,
-              scope,
-              fileId: request.fileId,
-              versionNumber: request.versionNumber,
-              onStoreError: (err) => recordScopeError(scope, err),
-            });
-            if (!resolved.ok) {
-              return resolved;
-            }
-            if (!resolved.data.isLatest) {
-              const staged = yield* stageReadOnlyHistoricalPreviewCopy({
+      unlessZekesOwn(
+        request,
+        withActiveScope(request.expectedScope, (scope) =>
+          Effect.gen(function* () {
+            if (request.versionNumber !== undefined) {
+              const resolved = yield* resolveContainedLibraryFile({
+                store,
                 directories,
                 scope,
-                snapshotPath: resolved.data.absolutePath,
-                displayName: resolved.data.file.displayName,
+                fileId: request.fileId,
                 versionNumber: request.versionNumber,
+                onStoreError: (err) => recordScopeError(scope, err),
               });
-              if (!staged.ok) {
-                return staged;
+              if (!resolved.ok) {
+                return resolved;
               }
-              const openedHistorical = yield* directories.openExternalPath(staged.data).pipe(
-                Effect.map((openErr) =>
-                  openErr.length === 0
-                    ? ({ ok: true as const } as const)
-                    : ({
-                        ok: false as const,
-                        error: "storage_error" as const,
-                        message: "Could not open this file in its external app.",
-                      } as const),
-                ),
+              if (!resolved.data.isLatest) {
+                const staged = yield* stageReadOnlyHistoricalPreviewCopy({
+                  directories,
+                  scope,
+                  snapshotPath: resolved.data.absolutePath,
+                  displayName: resolved.data.file.displayName,
+                  versionNumber: request.versionNumber,
+                });
+                if (!staged.ok) {
+                  return staged;
+                }
+                const openedHistorical = yield* directories.openExternalPath(staged.data).pipe(
+                  Effect.map((openErr) =>
+                    openErr.length === 0
+                      ? ({ ok: true as const } as const)
+                      : ({
+                          ok: false as const,
+                          error: "storage_error" as const,
+                          message: "Could not open this file in its external app.",
+                        } as const),
+                  ),
+                  Effect.catch((error) =>
+                    Effect.succeed({
+                      ok: false as const,
+                      error: "storage_error" as const,
+                      message: error.message,
+                    }),
+                  ),
+                );
+                if (!openedHistorical.ok) {
+                  return openedHistorical;
+                }
+                return { ok: true as const, data: { watched: false } };
+              }
+            }
+
+            const fileResult = yield* runStoreAnswer(
+              store.getLibraryFile(scope, request.fileId),
+              (err) => recordScopeError(scope, err),
+            );
+            if (!fileResult.ok) {
+              return fileResult;
+            }
+            const file = fileResult.data;
+            if (file === undefined || file.deletedAt !== null) {
+              return {
+                ok: false as const,
+                error: "not_found" as const,
+                message: "That library file was not found.",
+              };
+            }
+            const opened = yield* directories
+              .openLibraryCurrentFile(scope, request.fileId, file.storagePath)
+              .pipe(
+                Effect.as({ ok: true as const }),
                 Effect.catch((error) =>
                   Effect.succeed({
                     ok: false as const,
@@ -641,46 +740,13 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
                   }),
                 ),
               );
-              if (!openedHistorical.ok) {
-                return openedHistorical;
-              }
-              return { ok: true as const, data: { watched: false } };
+            if (!opened.ok) {
+              return opened;
             }
-          }
-
-          const fileResult = yield* runStoreAnswer(
-            store.getLibraryFile(scope, request.fileId),
-            (err) => recordScopeError(scope, err),
-          );
-          if (!fileResult.ok) {
-            return fileResult;
-          }
-          const file = fileResult.data;
-          if (file === undefined || file.deletedAt !== null) {
-            return {
-              ok: false as const,
-              error: "not_found" as const,
-              message: "That library file was not found.",
-            };
-          }
-          const opened = yield* directories
-            .openLibraryCurrentFile(scope, request.fileId, file.storagePath)
-            .pipe(
-              Effect.as({ ok: true as const }),
-              Effect.catch((error) =>
-                Effect.succeed({
-                  ok: false as const,
-                  error: "storage_error" as const,
-                  message: error.message,
-                }),
-              ),
-            );
-          if (!opened.ok) {
-            return opened;
-          }
-          const watched = externalWatcher.watchLibraryFile(scope, request.fileId);
-          return { ok: true as const, data: { watched } };
-        }),
+            const watched = externalWatcher.watchLibraryFile(scope, request.fileId);
+            return { ok: true as const, data: { watched } };
+          }),
+        ),
       ),
 
     readLibraryFilePreview: (
@@ -765,107 +831,9 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
     revealLibraryFile: (
       request: StudioRevealLibraryFileRequest,
     ): Effect.Effect<StudioAnswer<StudioRevealLibraryFileResult>> =>
-      withActiveScope(request.expectedScope, (scope) =>
-        Effect.gen(function* () {
-          const resolved = yield* resolveContainedLibraryFile({
-            store,
-            directories,
-            scope,
-            fileId: request.fileId,
-            ...(request.versionNumber !== undefined
-              ? { versionNumber: request.versionNumber }
-              : {}),
-            onStoreError: (err) => recordScopeError(scope, err),
-          });
-          if (!resolved.ok) {
-            return resolved;
-          }
-          let pathToReveal = resolved.data.absolutePath;
-          if (request.versionNumber !== undefined && !resolved.data.isLatest) {
-            const staged = yield* stageReadOnlyHistoricalPreviewCopy({
-              directories,
-              scope,
-              snapshotPath: resolved.data.absolutePath,
-              displayName: resolved.data.file.displayName,
-              versionNumber: request.versionNumber,
-            });
-            if (!staged.ok) {
-              return staged;
-            }
-            pathToReveal = staged.data;
-          }
-          yield* directories.revealPath(pathToReveal);
-          return { ok: true as const, data: { revealed: true } };
-        }),
-      ),
-
-    saveLibraryFileCopy: (
-      request: StudioSaveLibraryFileCopyRequest,
-    ): Effect.Effect<StudioAnswer<StudioSaveLibraryFileCopyResult>> =>
-      Effect.gen(function* () {
-        if (!enabled) {
-          return studioDisabledAnswer();
-        }
-        const preScope = yield* resolveActiveScope;
-        if (preScope === null) {
-          return {
-            ok: false as const,
-            error: "not_signed_in" as const,
-            message: "Sign in and select a workspace to use Studio.",
-          };
-        }
-        if (
-          request.expectedScope !== undefined &&
-          !sameStudioScope(preScope, request.expectedScope)
-        ) {
-          return {
-            ok: false as const,
-            error: "scope_mismatch" as const,
-            message: "Active workspace changed. Please try again.",
-          };
-        }
-
-        const preCheck = yield* withActiveScope(request.expectedScope ?? preScope, (scope) =>
-          resolveContainedLibraryFile({
-            store,
-            directories,
-            scope,
-            fileId: request.fileId,
-            ...(request.versionNumber !== undefined
-              ? { versionNumber: request.versionNumber }
-              : {}),
-            onStoreError: (err) => recordScopeError(scope, err),
-          }),
-        );
-        if (!preCheck.ok) {
-          return preCheck;
-        }
-
-        // Open native OS save dialog OUTSIDE `scopeSyncMutex`.
-        const defaultName = defaultSaveFileNameFor(
-          preCheck.data.file.displayName,
-          request.versionNumber,
-        );
-        const picked = yield* directories.pickSavePath(defaultName).pipe(
-          Effect.map((dest) => ({ ok: true as const, dest })),
-          Effect.catch((error) =>
-            Effect.succeed({
-              ok: false as const,
-              error: "storage_error" as const,
-              message: error.message,
-            }),
-          ),
-        );
-        if (!picked.ok) {
-          return picked;
-        }
-        if (picked.dest === null) {
-          return { ok: true as const, data: { saved: false, fileName: null } };
-        }
-        const destinationPath = picked.dest;
-
-        // Re-verify active scope & file containment after save dialog closes.
-        return yield* withActiveScope(request.expectedScope ?? preScope, (scope) =>
+      unlessZekesOwn(
+        request,
+        withActiveScope(request.expectedScope, (scope) =>
           Effect.gen(function* () {
             const resolved = yield* resolveContainedLibraryFile({
               store,
@@ -880,14 +848,118 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
             if (!resolved.ok) {
               return resolved;
             }
-            return yield* exportContainedLibraryFileToPath({
-              directories,
-              sourcePath: resolved.data.absolutePath,
-              destinationPath,
-            });
+            let pathToReveal = resolved.data.absolutePath;
+            if (request.versionNumber !== undefined && !resolved.data.isLatest) {
+              const staged = yield* stageReadOnlyHistoricalPreviewCopy({
+                directories,
+                scope,
+                snapshotPath: resolved.data.absolutePath,
+                displayName: resolved.data.file.displayName,
+                versionNumber: request.versionNumber,
+              });
+              if (!staged.ok) {
+                return staged;
+              }
+              pathToReveal = staged.data;
+            }
+            yield* directories.revealPath(pathToReveal);
+            return { ok: true as const, data: { revealed: true } };
           }),
-        );
-      }),
+        ),
+      ),
+
+    saveLibraryFileCopy: (
+      request: StudioSaveLibraryFileCopyRequest,
+    ): Effect.Effect<StudioAnswer<StudioSaveLibraryFileCopyResult>> =>
+      unlessZekesOwn(
+        request,
+        Effect.gen(function* () {
+          if (!enabled) {
+            return studioDisabledAnswer();
+          }
+          const preScope = yield* resolveActiveScope;
+          if (preScope === null) {
+            return {
+              ok: false as const,
+              error: "not_signed_in" as const,
+              message: "Sign in and select a workspace to use Studio.",
+            };
+          }
+          if (
+            request.expectedScope !== undefined &&
+            !sameStudioScope(preScope, request.expectedScope)
+          ) {
+            return {
+              ok: false as const,
+              error: "scope_mismatch" as const,
+              message: "Active workspace changed. Please try again.",
+            };
+          }
+
+          const preCheck = yield* withActiveScope(request.expectedScope ?? preScope, (scope) =>
+            resolveContainedLibraryFile({
+              store,
+              directories,
+              scope,
+              fileId: request.fileId,
+              ...(request.versionNumber !== undefined
+                ? { versionNumber: request.versionNumber }
+                : {}),
+              onStoreError: (err) => recordScopeError(scope, err),
+            }),
+          );
+          if (!preCheck.ok) {
+            return preCheck;
+          }
+
+          // Open native OS save dialog OUTSIDE `scopeSyncMutex`.
+          const defaultName = defaultSaveFileNameFor(
+            preCheck.data.file.displayName,
+            request.versionNumber,
+          );
+          const picked = yield* directories.pickSavePath(defaultName).pipe(
+            Effect.map((dest) => ({ ok: true as const, dest })),
+            Effect.catch((error) =>
+              Effect.succeed({
+                ok: false as const,
+                error: "storage_error" as const,
+                message: error.message,
+              }),
+            ),
+          );
+          if (!picked.ok) {
+            return picked;
+          }
+          if (picked.dest === null) {
+            return { ok: true as const, data: { saved: false, fileName: null } };
+          }
+          const destinationPath = picked.dest;
+
+          // Re-verify active scope & file containment after save dialog closes.
+          return yield* withActiveScope(request.expectedScope ?? preScope, (scope) =>
+            Effect.gen(function* () {
+              const resolved = yield* resolveContainedLibraryFile({
+                store,
+                directories,
+                scope,
+                fileId: request.fileId,
+                ...(request.versionNumber !== undefined
+                  ? { versionNumber: request.versionNumber }
+                  : {}),
+                onStoreError: (err) => recordScopeError(scope, err),
+              });
+              if (!resolved.ok) {
+                return resolved;
+              }
+              return yield* exportContainedLibraryFileToPath({
+                directories,
+                sourcePath: resolved.data.absolutePath,
+                destinationPath,
+              });
+            }),
+          );
+        }),
+      ),
 
     createDocument: (request: StudioCreateDocumentIpcRequest) =>
       runScopedDocumentOp(request.expectedScope, (scope) =>
@@ -902,6 +974,62 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
     patchDocument: (request: StudioPatchDocumentIpcRequest) =>
       runScopedDocumentOp(request.expectedScope, (scope) =>
         docOps.patchDocument({ scope }, request),
+      ),
+
+    listBoardRuns: (request: StudioListBoardRunsRequest) =>
+      withActiveScope(request.expectedScope, (scope) =>
+        store.listBoardRuns(scope, request.fileId).pipe(
+          Effect.map((runs) => ({ ok: true as const, data: runs })),
+          Effect.catch((error) => {
+            recordScopeError(scope, error);
+            return Effect.succeed({
+              ok: false as const,
+              error: "storage_error" as const,
+              message: "Could not read what changed on this whiteboard.",
+            });
+          }),
+        ),
+      ),
+
+    listDocRuns: (request: StudioListDocRunsRequest) =>
+      withActiveScope(request.expectedScope, (scope) =>
+        store.listDocRuns(scope, request.fileId).pipe(
+          Effect.map(({ records, maker }) => ({
+            ok: true as const,
+            data: [...(maker === null ? [] : [docMakerOf(maker)]), ...records.map(docRunOf)],
+          })),
+          Effect.catch((error) => {
+            recordScopeError(scope, error);
+            return Effect.succeed({
+              ok: false as const,
+              error: "storage_error" as const,
+              message: "Could not read what changed in this doc.",
+            });
+          }),
+        ),
+      ),
+
+    undoDocRun: (request: StudioDocRunRequest) =>
+      runScopedDocumentOp(request.expectedScope, (scope) => docOps.undoDocRun({ scope }, request)),
+
+    closeDocRun: ({ fileId, runId, expectedScope }: StudioDocRunRequest) =>
+      withActiveScope(expectedScope, (scope) =>
+        store.closeDocRun(scope, runId, fileId).pipe(
+          Effect.as({ ok: true as const, data: null }),
+          Effect.catch((error) => {
+            recordScopeError(scope, error);
+            return Effect.succeed({
+              ok: false as const,
+              error: "storage_error" as const,
+              message: "Could not close this.",
+            });
+          }),
+        ),
+      ),
+
+    settleBoardRun: (request: StudioSettleBoardRunRequest) =>
+      runScopedDocumentOp(request.expectedScope, (scope) =>
+        docOps.settleBoardRun({ scope }, request),
       ),
 
     exportDocument: (request: StudioExportDocumentIpcRequest) =>
@@ -1042,6 +1170,14 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
         );
       }),
 
+    editMarkdownFile: makeEditMarkdownFile({
+      store,
+      docOps,
+      readLibraryFilePreview: (request) => publicApi.readLibraryFilePreview(request),
+      withActiveScope,
+      recordScopeError,
+    }),
+
     importSpreadsheetCopy: (
       request: StudioImportSpreadsheetCopyRequest,
     ): Effect.Effect<StudioAnswer<StudioImportSpreadsheetCopyResult>> =>
@@ -1106,14 +1242,25 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
     ...publicApi,
     publicApi,
     docOps,
+    boardAsks: makeStudioBoardAsks(docOps),
     executeDocumentOpForRun: (args: {
       readonly scope: StudioScope;
       readonly chatId: string;
       readonly runId: string;
       readonly request: unknown;
       readonly isActive?: () => boolean;
-    }): Effect.Effect<StudioDocumentOpResponse> =>
-      Effect.suspend((): Effect.Effect<StudioDocumentOpResponse> => {
+    }): Effect.Effect<StudioDocumentOpResponse> => {
+      const call = docOps.execute(
+        {
+          scope: args.scope,
+          chatId: args.chatId,
+          runId: args.runId,
+          caller: "agent",
+          ...(args.isActive !== undefined ? { isActive: args.isActive } : {}),
+        },
+        args.request,
+      );
+      return Effect.suspend((): Effect.Effect<StudioDocumentOpResponse> => {
         if (!enabled || !isScopeOpen(scopeKeyOf(args.scope))) {
           return Effect.succeed({
             ok: false as const,
@@ -1121,17 +1268,9 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
             message: "Studio workspace scope is not currently open.",
           });
         }
-        return docOps.execute(
-          {
-            scope: args.scope,
-            chatId: args.chatId,
-            runId: args.runId,
-            caller: "agent",
-            ...(args.isActive !== undefined ? { isActive: args.isActive } : {}),
-          },
-          args.request,
-        );
-      }),
+        return call;
+      });
+    },
     externalWatcher,
     indexer,
     enqueueIndex: (

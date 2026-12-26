@@ -61,7 +61,7 @@ export const StudioSheetsRoleBar = memo(function StudioSheetsRoleBar({
       className="flex h-11 shrink-0 items-center gap-2.5 border-b border-border bg-background px-4"
     >
       <div role="status" className="flex min-w-0 flex-1 items-center gap-2.5">
-        <span className="flex shrink-0 items-center gap-1.5 rounded-full bg-muted px-2.5 py-[3px] text-xs/4 font-semibold text-muted-foreground">
+        <span className="flex shrink-0 items-center gap-1.5 rounded-full bg-muted px-2.5 py-[3px] text-xs font-semibold text-muted-foreground">
           {commenter ? (
             <CommentBubbleIcon className="size-3" />
           ) : (
@@ -69,23 +69,22 @@ export const StudioSheetsRoleBar = memo(function StudioSheetsRoleBar({
           )}
           {line.chip}
         </span>
-        <p className="min-w-0 flex-1 truncate text-[13px]/[18px] text-muted-foreground">
-          {line.text}
-        </p>
+        <p className="min-w-0 flex-1 truncate text-detail text-muted-foreground">{line.text}</p>
       </div>
       {commenter && comment !== null ? (
         <Button
           type="button"
           variant="outline"
+          size="sm"
           aria-label="Comment"
           aria-keyshortcuts={commentKey.ariaKeyshortcuts}
           disabled={!comment.enabled}
           onClick={comment.start}
-          className="h-auto shrink-0 gap-1.5 rounded-lg px-2.5 py-1 text-[13px] font-medium"
+          className="shrink-0"
         >
           <CommentBubbleIcon className="size-3.5" />
           Comment
-          <span aria-hidden="true" className="text-[13px] font-medium text-muted-foreground/80">
+          <span aria-hidden="true" className="text-detail font-medium text-muted-foreground">
             {commentKey.text}
           </span>
         </Button>
@@ -93,11 +92,11 @@ export const StudioSheetsRoleBar = memo(function StudioSheetsRoleBar({
       <Button
         type="button"
         variant={filterOpen || filterActive ? "secondary" : "ghost"}
-        size="md"
+        size="sm"
         aria-label="Filter column"
         aria-pressed={filterOpen || filterActive}
         onClick={onToggleFilter}
-        className="h-6 shrink-0 gap-1 px-2 text-[11px] [&_svg]:size-3"
+        className="shrink-0 gap-1"
       >
         <FilterIcon aria-hidden="true" />
         <span>{filterActive ? "Filtered" : "Filter"}</span>

@@ -1,8 +1,10 @@
 import type { RunnerProviderCapability } from "@zeke/shared";
+import { canonicalJsonStringify } from "@zeke/shared/studioState";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import type { AdapterRunHandle, AdapterRunInput, HarnessAdapter } from "../HarnessAdapter.ts";
 import { resolveConfigDir } from "../providerEnv.ts";
+import { refuseUnheldRun, unheldCodeOf } from "../readOnlyRun.ts";
 import {
   clampStudioId,
   clampStudioTitle,
@@ -19,6 +21,7 @@ import {
   type ProviderAuthProber,
   type ProviderCliAuthStatus,
 } from "./cliDiscovery.ts";
+import { sharedAgentServerId } from "../../studio/sharedAgentServers.ts";
 import {
   codexAccountProbeTimeoutMillis,
   codexDidNotAnswer,
@@ -33,10 +36,12 @@ import {
   isCodexAuthError,
   mapCodexPermissionPolicy,
   openOrResumeCodexThread,
-  resolveCodexTurnEffort,
+  resolveCodexTurnOptions,
 } from "./codexProtocol.ts";
+import { signInToCodex, signOutOfCodex } from "./codexSignIn.ts";
 import {
   type ActiveTurnController,
+  codexToolCallRefusal,
   type CodexTurnRouter,
   createCodexTurnRouter,
   extractTurnId,
@@ -48,9 +53,11 @@ import {
   makeAccountSessionTracker,
   makeCredentialLock,
 } from "./credentialLock.ts";
-import { getStudioDocumentToolSchemas, studioDocumentMcpServerName } from "./documentOpsTools.ts";
+import { codexConfigWithoutOwnSetup, readOnlyCodexPolicy } from "./codexReadOnly.ts";
+import { hasStudioTools, studioDocumentMcpServerName } from "./documentOpsTools.ts";
 import {
   startStudioDocumentMcpHttpServer,
+  type StudioCallRefusal,
   type StudioDocumentMcpHttpServerHandle,
 } from "./studioDocumentMcpHttp.ts";
 import {
@@ -60,6 +67,7 @@ import {
 } from "./jsonRpcTransport.ts";
 import { type CodexModelCatalog, createProbeTracker } from "./modelDiscovery.ts";
 import { withParagraphBreaks } from "./paragraphBreaks.ts";
+import { installVendorCli, updateVendorCli } from "./vendorCliInstall.ts";
 
 /**
  * Codex harness adapter backed by user-installed `codex app-server --stdio`.
@@ -77,10 +85,10 @@ import { withParagraphBreaks } from "./paragraphBreaks.ts";
  *   only a fresh process can tell. Turns therefore reuse a `"ready"` answer for its
  *   short cache TTL and then ask a throwaway process. Inside the TTL a turn still
  *   runs as the account that owns its thread, never as another one.
- * - Maps Zeke's 3 permission tiers fail-closed onto Codex v2 `approvalPolicy`
- *   and `sandboxPolicy`; keeps OS-level `workspace-write` (never
- *   `danger-full-access`) whenever `protectedRoots` are active, even in
- *   `full_access` mode.
+ * - Maps Zeke's 4 permission tiers fail-closed onto Codex v2 `approvalPolicy`
+ *   and `sandboxPolicy`: `full_access` runs in `danger-full-access` unless
+ *   `readOnlyRoots` require `workspace-write` (with escalation approvals kept
+ *   enabled via `approvalsReviewer: "user"`).
  * - Holds `CredentialLock` read lock during setup and re-checks generation
  *   before emitting `ProviderSessionBound`.
  */
@@ -134,7 +142,23 @@ interface PooledCodexServer {
   account: ProviderCliAuthStatus;
   poolEntry: PoolEntry | undefined;
   retirePromise: Promise<void> | undefined;
+  /**
+   * The tools' server for each thread this daemon resumed. Codex reads a thread's
+   * MCP config only as it loads the thread, and keeps it loaded between turns, so
+   * the address must outlive the turn. Unloading it with `thread/unsubscribe`
+   * instead would stop what the thread left running, and older versions refuse to
+   * resume it until that is done, or have no such method. The thread's sub-agents get
+   * the address too, so each call is checked to be from the turn at work
+   * (`codexToolCallRefusal`), and between runs the server answers nobody. An idle
+   * thread's server stays open, for Codex will only ever call this same address.
+   */
+  readonly toolServers: Map<string, StudioDocumentMcpHttpServerHandle>;
+  /** The config each thread this daemon loaded was opened with (`threadConfigKeyOf`). */
+  readonly threadConfigs: Map<string, string>;
 }
+
+const threadConfigKeyOf = (config: Readonly<Record<string, unknown>> | undefined): string =>
+  canonicalJsonStringify(config ?? null);
 
 interface PoolEntry {
   readonly canonicalCodexHome: string;
@@ -154,6 +178,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
   const spawnServer = options.spawnServer ?? defaultSpawnCodexServer;
   const probeTracker = createProbeTracker();
   const rawWireEffortsByModel = new Map<string, ReadonlyArray<string>>();
+  const fastServiceTierWireByModel = new Map<string, string>();
   const accountTracker = makeAccountSessionTracker();
   const pool = new Map<string, PoolEntry>();
   const liveServers = new Set<PooledCodexServer>();
@@ -172,6 +197,10 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
       rawWireEffortsByModel.clear();
       for (const [modelId, efforts] of catalog.rawWireEffortsByModel) {
         rawWireEffortsByModel.set(modelId, efforts);
+      }
+      fastServiceTierWireByModel.clear();
+      for (const [modelId, tier] of catalog.fastServiceTierWireByModel) {
+        fastServiceTierWireByModel.set(modelId, tier);
       }
     };
   };
@@ -212,8 +241,34 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
       await server.terminate(graceMillis).catch(() => undefined);
       server.router.failAllTurns(reason);
     } finally {
+      for (const toolServer of server.toolServers.values()) {
+        void toolServer.close().catch(() => undefined);
+      }
+      server.toolServers.clear();
       resolveRetire();
     }
+  };
+
+  /** The tools' server for a thread `server` is about to resume, answering for this run. */
+  const serveThreadTools = async (
+    server: PooledCodexServer,
+    threadId: string,
+    input: AdapterRunInput,
+    signal: AbortSignal,
+    refusalFor: StudioCallRefusal,
+  ): Promise<StudioDocumentMcpHttpServerHandle> => {
+    const existing = server.toolServers.get(threadId);
+    if (existing !== undefined) {
+      existing.serveRun(input, signal, refusalFor);
+      return existing;
+    }
+    const started = await startStudioDocumentMcpHttpServer(input, signal, refusalFor);
+    if (server.retirePromise === undefined) {
+      server.toolServers.set(threadId, started);
+    } else {
+      await started.close().catch(() => undefined);
+    }
+    return started;
   };
 
   const getOrCreateServer = (
@@ -238,7 +293,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
       // Always spawn the shared daemon in `tmpdir()` — never Chat 1's `workDir` —
       // so no chat's workspace leaks across sibling chats/accounts or blocks deletion.
       const proc = await spawnServer({
-        runId: `codex-server-${randomUUID()}`,
+        runId: sharedAgentServerId("codex", randomUUID()),
         binaryPath,
         cwd: tmpdir(),
         codexHome,
@@ -272,6 +327,8 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
         account: knownAccount ?? codexDidNotAnswer,
         poolEntry: entryRef,
         retirePromise: undefined,
+        toolServers: new Map(),
+        threadConfigs: new Map(),
       };
       serverInstance = server;
       liveServers.add(server);
@@ -565,6 +622,44 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
 
     probeCapability: (): Promise<RunnerProviderCapability> => prober.probeFresh(),
 
+    runSetupStep: (step, abortSignal, browser, update) => {
+      const deps = {
+        configDir: options.configDir ?? null,
+        probe: (signal: AbortSignal) => prober.probeForRun({ bypassCache: true, signal }),
+        tracker: probeTracker,
+        ...(options.discoveryDeps !== undefined ? { discoveryDeps: options.discoveryDeps } : {}),
+      };
+      const cli = {
+        ...deps,
+        provider: "codex" as const,
+        cliLabel: "Codex CLI",
+        installerLabel: "OpenAI's installer",
+        configDirEnvKey: "CODEX_HOME",
+      };
+      switch (step) {
+        case "install":
+          return installVendorCli(cli, abortSignal);
+        case "update":
+          return updateVendorCli(
+            {
+              ...cli,
+              // Codex looks for the install to update under CODEX_HOME, which may be another's.
+              envFor: (realBinaryPath) => {
+                const home = /^(.+)\/packages\/standalone\//.exec(realBinaryPath)?.[1];
+                return home !== undefined ? { CODEX_HOME: home } : {};
+              },
+            },
+            update,
+            abortSignal,
+          );
+        case "sign_in":
+          return signInToCodex(deps, abortSignal, browser);
+        case "sign_out":
+          return signOutOfCodex(deps, abortSignal);
+      }
+      return step satisfies never;
+    },
+
     retireSessions: async ({ configDir, credentialGeneration }) => {
       await credentialLock.withWriteLock(
         { provider: "codex", configDir },
@@ -572,6 +667,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
           catalogEpoch += 1;
           prober.invalidate();
           rawWireEffortsByModel.clear();
+          fastServiceTierWireByModel.clear();
           const targetCanonical = canonicalizeConfigDir(configDir);
           accountTracker.markRetired(targetCanonical, nextGeneration);
           await retireMatchingServers(targetCanonical, nextGeneration, "sessions_retired");
@@ -586,6 +682,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
       probeTracker.terminateAll();
       prober.invalidate();
       rawWireEffortsByModel.clear();
+      fastServiceTierWireByModel.clear();
       const serversToRetire = Array.from(liveServers);
       pool.clear();
       for (const server of serversToRetire) {
@@ -608,7 +705,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
       });
       const startDisposeEpoch = disposeEpoch;
 
-      const capability = await prober.probeForRun({
+      let capability = await prober.probeForRun({
         signal: input.abortSignal,
         ...(injectedProbeAuth === undefined
           ? {
@@ -624,6 +721,34 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
       if (input.abortSignal.aborted) {
         input.emitter.emitTerminal({ status: "cancelled" });
         return { cancel: async () => {}, done: Promise.resolve() };
+      }
+
+      // If a cold runner has not discovered models yet and this turn carries native
+      // option overrides (`reasoning_effort`, `service_tier`), refresh models once so
+      // effort clamping/support and fast-mode eligibility resolve against the live catalog.
+      const extra = input.target.options.extra;
+      const rawServiceTier =
+        typeof extra?.service_tier === "string"
+          ? extra.service_tier.trim().toLowerCase()
+          : undefined;
+      const hasNativeEffort =
+        (typeof extra?.reasoning_effort === "string" && extra.reasoning_effort.trim().length > 0) ||
+        (typeof extra?.reasoningEffort === "string" && extra.reasoningEffort.trim().length > 0);
+      if (
+        capability.status === "ready" &&
+        capability.modelInfos === undefined &&
+        (hasNativeEffort ||
+          rawServiceTier === "fast" ||
+          (rawServiceTier === "standard" && input.nativeSessionRef !== null))
+      ) {
+        const fresh = await prober.probeFresh(input.abortSignal);
+        if (input.abortSignal.aborted) {
+          input.emitter.emitTerminal({ status: "cancelled" });
+          return { cancel: async () => {}, done: Promise.resolve() };
+        }
+        if (fresh.status === "ready") {
+          capability = fresh;
+        }
       }
 
       if (startDisposeEpoch !== disposeEpoch) {
@@ -649,6 +774,9 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
             capability.detail ??
             "Codex CLI is not ready. Check that it is installed and signed in.",
         });
+        return { cancel: async () => {}, done: Promise.resolve() };
+      }
+      if (refuseUnheldRun(input, capability)) {
         return { cancel: async () => {}, done: Promise.resolve() };
       }
 
@@ -684,6 +812,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
         onAccountSwitch: async (nextGeneration) => {
           catalogEpoch += 1;
           rawWireEffortsByModel.clear();
+          fastServiceTierWireByModel.clear();
           await retireMatchingServers(
             canonicalCodexHome,
             nextGeneration,
@@ -708,6 +837,11 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
       let activeController: ActiveTurnController | undefined;
       let activeTurnFinished: Promise<TurnTerminalResult> | undefined;
       let turnStartGatePromise: Promise<void> | undefined;
+      /** Resolves once this run's turn ID is known, or never will be. */
+      let resolveTurnStartSettled!: () => void;
+      const turnStartSettled = new Promise<void>((resolve) => {
+        resolveTurnStartSettled = resolve;
+      });
       let docMcpServer: StudioDocumentMcpHttpServerHandle | undefined;
       let cancelPromise: Promise<void> | undefined;
       let terminalEmitted = false;
@@ -731,7 +865,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
         if (!cancelController.signal.aborted) {
           cancelController.abort("cancelled");
         }
-        void docMcpServer?.close().catch(() => undefined);
+        docMcpServer?.endRun(input);
         cancelPromise = (async () => {
           // Await any in-flight `turn/start` gate first so either `done` completes the
           // pre-ack interrupt/retire path OR `confirmTurnId` populates `activeController.turnId`
@@ -773,15 +907,18 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
 
       const done = (async () => {
         try {
-          const policy = mapCodexPermissionPolicy(
-            input.target.options.permissionMode,
-            input.workDir,
-            input.protectedRoots,
-            {
-              extraWritableRoots: input.extraWritableRoots ?? [],
-              readOnlyRoots: input.readOnlyRoots ?? [],
-            },
-          );
+          const policy =
+            input.readOnly === true
+              ? readOnlyCodexPolicy
+              : mapCodexPermissionPolicy(
+                  input.target.options.permissionMode,
+                  input.workDir,
+                  input.protectedRoots,
+                  {
+                    extraWritableRoots: input.extraWritableRoots ?? [],
+                    readOnlyRoots: input.readOnlyRoots ?? [],
+                  },
+                );
 
           const setup = await credentialLock.withReadLock(
             { provider: "codex", configDir: codexHome },
@@ -843,12 +980,54 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
           const server = racedServer.value;
           activeServer = server;
 
-          if (input.documentOps !== undefined && input.nativeSessionRef !== null) {
-            docMcpServer = await startStudioDocumentMcpHttpServer(
-              input.documentOps,
-              getStudioDocumentToolSchemas(input),
+          let threadConfig: Readonly<Record<string, unknown>> | undefined;
+          if (input.readOnly === true || input.withoutOwnSetup === true) {
+            const held = await raceWithAbort(
+              codexConfigWithoutOwnSetup(server.transport, input, rpcTimeoutMillis),
               cancelController.signal,
             );
+            if (held.aborted || isCancelled()) {
+              emitTerminalOnce({ status: "cancelled" });
+              return;
+            }
+            if (!held.value.ok) {
+              emitTerminalOnce({
+                status: "failed",
+                errorCode: unheldCodeOf(input),
+                errorMessage: held.value.message,
+              });
+              return;
+            }
+            threadConfig = held.value.config;
+          }
+
+          const loadedConfig =
+            input.nativeSessionRef === null
+              ? undefined
+              : server.threadConfigs.get(input.nativeSessionRef);
+          const threadConfigKey = threadConfigKeyOf(threadConfig);
+          const reopen = loadedConfig !== undefined && loadedConfig !== threadConfigKey;
+
+          if (hasStudioTools(input) && input.nativeSessionRef !== null) {
+            const resumedId = input.nativeSessionRef;
+            const refusalFor: StudioCallRefusal = async (meta) => {
+              // Codex can call before its answer to `turn/start` has been read here.
+              await turnStartSettled;
+              return codexToolCallRefusal(
+                meta,
+                (reopen ? activeController?.threadId : undefined) ?? resumedId,
+                activeController?.turnId,
+              );
+            };
+            docMcpServer = reopen
+              ? await startStudioDocumentMcpHttpServer(input, cancelController.signal, refusalFor)
+              : await serveThreadTools(
+                  server,
+                  resumedId,
+                  input,
+                  cancelController.signal,
+                  refusalFor,
+                );
           }
           const resumeConfig =
             docMcpServer !== undefined
@@ -865,15 +1044,27 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
             abortSignal: cancelController.signal,
             rpcTimeoutMillis,
             ...(resumeConfig !== undefined ? { resumeConfig } : {}),
+            ...(threadConfig !== undefined ? { threadConfig } : {}),
+            reopen,
           });
+          if (opened !== null) {
+            server.threadConfigs.set(opened.threadId, threadConfigKey);
+          }
           if (opened === null || isCancelled()) {
             if (server.retirePromise !== undefined) await server.retirePromise;
             emitTerminalOnce({ status: "cancelled" });
             return;
           }
-          if (opened.fellBackToFreshSession && docMcpServer !== undefined) {
+          if (
+            opened.fellBackToFreshSession &&
+            docMcpServer !== undefined &&
+            input.nativeSessionRef !== null
+          ) {
+            if (!reopen) server.toolServers.delete(input.nativeSessionRef);
             await docMcpServer.close().catch(() => undefined);
             docMcpServer = undefined;
+          } else if (reopen && docMcpServer !== undefined && server.retirePromise === undefined) {
+            server.toolServers.set(opened.threadId, docMcpServer);
           }
 
           const sessionStillValid = await bindCodexSessionIfValid({
@@ -903,19 +1094,29 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
           }
 
           const effectivePrompt = resolveEffectivePrompt(input, opened.fellBackToFreshSession);
-          const resolvedEffort = resolveCodexTurnEffort({
+          const resolvedOptions = resolveCodexTurnOptions({
             modelId: input.target.model,
             requestedEffort: input.target.options.reasoningEffort,
+            requestedExtra: input.target.options.extra,
             modelInfos: capability.modelInfos,
             rawWireEffortsByModel,
+            fastServiceTierWireByModel,
           });
-          if (resolvedEffort.note !== null) {
+          for (let noteIndex = 0; noteIndex < resolvedOptions.notes.length; noteIndex += 1) {
+            const note = resolvedOptions.notes[noteIndex];
+            if (note === undefined) {
+              continue;
+            }
             const now = new Date().toISOString();
             input.emitter.emitActivity({
-              id: clampStudioId(`codex-effort-${input.runId}`),
+              id: clampStudioId(
+                noteIndex === 0
+                  ? `codex-effort-${input.runId}`
+                  : `codex-option-${input.runId}-${noteIndex}`,
+              ),
               kind: "note",
-              title: clampStudioTitle(resolvedEffort.note.title, "Reasoning effort adjusted"),
-              detail: resolvedEffort.note.detail,
+              title: clampStudioTitle(note.title, "Option adjusted"),
+              detail: note.detail,
               status: "completed",
               startedAt: now,
               finishedAt: now,
@@ -968,6 +1169,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
             resolveTurnStartGate = resolve;
           });
 
+          input.emitter.emitPromptHandedOver();
           const startRpcPromise = server.transport.request(
             "turn/start",
             {
@@ -978,8 +1180,11 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
               approvalPolicy: policy.approvalPolicy,
               approvalsReviewer: policy.approvalsReviewer,
               sandboxPolicy: policy.sandboxPolicy,
-              ...(resolvedEffort.wireEffort !== undefined
-                ? { effort: resolvedEffort.wireEffort }
+              ...(resolvedOptions.wireEffort !== undefined
+                ? { effort: resolvedOptions.wireEffort }
+                : {}),
+              ...(resolvedOptions.hasServiceTierOverride
+                ? { serviceTier: resolvedOptions.serviceTier }
                 : {}),
             },
             rpcTimeoutMillis,
@@ -1108,6 +1313,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
           } finally {
             turnStartGatePromise = undefined;
             resolveTurnStartGate();
+            resolveTurnStartSettled();
           }
 
           const finalResult = await turnFinished;
@@ -1150,7 +1356,15 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
           }
         } finally {
           input.abortSignal.removeEventListener("abort", onOuterAbort);
-          await docMcpServer?.close().catch(() => undefined);
+          docMcpServer?.endRun(input);
+          if (
+            docMcpServer !== undefined &&
+            ![...(activeServer?.toolServers.values() ?? [])].includes(docMcpServer)
+          ) {
+            // Made for a thread that never opened, so nobody has its address.
+            await docMcpServer.close().catch(() => undefined);
+          }
+          resolveTurnStartSettled();
         }
       })();
 

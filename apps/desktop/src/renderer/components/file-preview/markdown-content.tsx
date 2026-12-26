@@ -1,8 +1,11 @@
 import { safeLinkUrl } from "@zeke/shared/messageLinks";
 import { isWordCharacter } from "@zeke/shared/messageMarkdown";
+import { readStudioLink } from "@zeke/shared/studioLinks";
+import { withoutCutOffStudioLink } from "@zeke/shared/studioMentions";
 import { Fragment, memo, type ReactNode, useMemo } from "react";
 import { useCopyFeedback } from "../../lib/useCopyFeedback.ts";
 import { cn } from "../../lib/utils.ts";
+import { StudioReferenceLink } from "../studio/studio-reference.tsx";
 
 /**
  * Safe, plain-React Markdown renderer shared by Studio chat messages
@@ -99,12 +102,16 @@ const trimBareUrlCandidate = (raw: string): string => {
   return raw.slice(0, end);
 };
 
-export type MarkdownSurface = "default" | "muted";
+/**
+ * What the text sits on: `default` is a file's own page, `chat` is Studio's
+ * answer on the bare page, and `muted` is a message's filled bubble.
+ */
+export type MarkdownSurface = "default" | "chat" | "muted";
 
 const inlineCodeClassFor = (surface: MarkdownSurface): string =>
-  surface === "muted"
-    ? "rounded border border-border/70 bg-background/75 px-1.5 py-0.5 font-mono text-[12.5px]/5 text-foreground"
-    : "rounded border border-border/60 bg-muted/60 px-1.5 py-0.5 font-mono text-[12.5px]/5 text-foreground";
+  surface === "default"
+    ? "rounded border border-border/60 bg-muted/60 px-1.5 py-0.5 font-mono text-detail text-foreground"
+    : "font-mono text-detail text-foreground";
 
 export interface MarkdownLocalLinkResolution {
   readonly label?: string;
@@ -261,6 +268,47 @@ const renderWebLink = (
       {children}
     </span>
   );
+
+/**
+ * A link to a Studio thread or project, in a conversation. It shows today's title,
+ * not the text's own words, and only opens what the window lists; anywhere else,
+ * and for one that is gone, those words stay plain (`studio-reference.tsx`).
+ */
+const renderStudioLink = (
+  key: number,
+  link: string,
+  look: "state" | "mention",
+  words: ReactNode,
+  options: InlineMarkdownOptions | undefined,
+): ReactNode => {
+  const target = options?.onOpenLink === undefined ? undefined : readStudioLink(link);
+  return target === undefined ? undefined : (
+    <StudioReferenceLink key={key} target={target} look={look}>
+      {words}
+    </StudioReferenceLink>
+  );
+};
+
+/** Starts a bare Studio link; `readStudioLink` says whether it is one. */
+const bareStudioLink =
+  /zeke-desktop(?:-dev)?:\/\/studio\/(?:threads|projects)\/[0-9a-f-]{36}(?![0-9a-z/?#-])/iy;
+
+/** How far back a link's label is looked for, so that no text takes long. */
+const maxLabelLength = 400;
+
+/**
+ * Where the label starts that ends at `end`, just before the `](`, when it has
+ * brackets of its own, as a title can; -1 when there is none after `from`.
+ */
+const labelStart = (text: string, from: number, end: number): number => {
+  let depth = 1;
+  for (let at = end - 1; at >= Math.max(from, end - maxLabelLength); at -= 1) {
+    if (text[at] === "]") depth += 1;
+    else if (text[at] === "[") depth -= 1;
+    if (depth === 0) return at;
+  }
+  return -1;
+};
 
 const isWordCharAt = (text: string, index: number): boolean => {
   if (index < 0 || index >= text.length) {
@@ -600,6 +648,22 @@ const renderInlineTokens = (
                 continue;
               }
 
+              const studioLink = renderStudioLink(
+                key + 1,
+                rawTarget,
+                label.startsWith("@") ? "mention" : "state",
+                renderInlineTokens(label, options, depth + 1, false),
+                options,
+              );
+              if (studioLink !== undefined) {
+                flushPlain(i);
+                key += 1;
+                nodes.push(studioLink);
+                i = nextCloseParen + 1;
+                plainStart = i;
+                continue;
+              }
+
               // Refused or unknown URI schemes (e.g. javascript:, data:) stay selectable plain text.
             }
           }
@@ -632,6 +696,33 @@ const renderInlineTokens = (
       }
       i = end;
       continue;
+    }
+
+    // Bare links to a Studio thread or project.
+    if (allowLinks && (ch === "z" || ch === "Z") && !isWordCharAt(text, i - 1)) {
+      bareStudioLink.lastIndex = i;
+      const link = bareStudioLink.exec(text)?.[0];
+      const isLabelled =
+        link !== undefined && text.startsWith("](", i - 2) && text[i + link.length] === ")";
+      const start = isLabelled ? labelStart(text, plainStart, i - 2) : -1;
+      const studioLink =
+        link === undefined
+          ? undefined
+          : renderStudioLink(
+              key + 1,
+              link,
+              "state",
+              start === -1 ? link : text.slice(start + 1, i - 2),
+              options,
+            );
+      if (link !== undefined && studioLink !== undefined) {
+        flushPlain(start === -1 ? i : start);
+        key += 1;
+        nodes.push(studioLink);
+        i += link.length + (start === -1 ? 0 : 1);
+        plainStart = i;
+        continue;
+      }
     }
 
     i += 1;
@@ -1001,6 +1092,14 @@ export const parseMarkdownBlocks = (text: string): ReadonlyArray<MarkdownBlock> 
   return blocks;
 };
 
+/** The same for what an agent says, which may break off inside a Studio link: that shows by its words. */
+const parseConversationBlocks = (text: string): ReadonlyArray<MarkdownBlock> => {
+  const blocks = parseMarkdownBlocks(text);
+  const whole = withoutCutOffStudioLink(text);
+  // In a code block it is code, as a whole link is.
+  return whole === text || blocks.at(-1)?.kind === "code" ? blocks : parseMarkdownBlocks(whole);
+};
+
 const renderParagraphLines = (
   lines: ReadonlyArray<string>,
   inlineOptions?: InlineMarkdownOptions,
@@ -1012,13 +1111,21 @@ const renderParagraphLines = (
     </Fragment>
   ));
 
+/** The box of a code block or a table. */
+const blockBoxClass: Readonly<Record<MarkdownSurface, string>> = {
+  default: "rounded-lg border border-border bg-muted/40",
+  chat: "rounded-xl border border-border bg-card",
+  muted: "rounded-lg border border-border bg-background/80",
+};
+
 const codeBlockClassFor = (surface: MarkdownSurface): string =>
-  surface === "muted"
-    ? "overflow-x-auto rounded-lg border border-border bg-background/80 p-3 font-mono text-[12px]/5 whitespace-pre text-foreground"
-    : "overflow-x-auto rounded-lg border border-border bg-muted/40 p-3 font-mono text-[12px]/5 whitespace-pre text-foreground";
+  cn(
+    blockBoxClass[surface],
+    "overflow-x-auto p-3 font-mono text-xs/5 whitespace-pre text-foreground",
+  );
 
 const codeCopyButtonClass =
-  "h-[22px] rounded-[5px] border border-border bg-background px-2 font-sans text-[11px]/[14px] font-medium text-muted-foreground select-none hover:border-border-strong hover:text-foreground focus-visible:border-ring focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none";
+  "h-6 rounded-sm border border-input bg-quiet-button px-2 font-sans text-xs font-medium text-muted-foreground select-none hover:bg-quiet-button-hover hover:text-foreground focus-visible:border-ring focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none";
 
 function CopyableMarkdownCodeBlock({
   code,
@@ -1033,14 +1140,14 @@ function CopyableMarkdownCodeBlock({
   const copied = result === "copied";
   if (language !== null) {
     return (
-      <div
-        className={cn(
-          "min-w-0 overflow-hidden rounded-lg border border-border",
-          surface === "muted" ? "bg-background/80" : "bg-muted/40",
-        )}
-      >
-        <div className="flex items-center justify-between gap-2 border-b border-border/70 bg-muted/40 px-3 py-1.5">
-          <span className="truncate font-mono text-[11px]/4 text-muted-foreground select-none">
+      <div className={cn("min-w-0 overflow-hidden", blockBoxClass[surface])}>
+        <div
+          className={cn(
+            "flex items-center justify-between gap-2 border-b border-border/70 px-3 py-1.5",
+            surface === "chat" ? "bg-card-fill" : "bg-muted/40",
+          )}
+        >
+          <span className="truncate font-mono text-xs text-muted-foreground select-none">
             {language}
           </span>
           <button
@@ -1053,7 +1160,7 @@ function CopyableMarkdownCodeBlock({
             {copied ? "Copied" : "Copy"}
           </button>
         </div>
-        <pre className="overflow-x-auto p-3 font-mono text-[12px]/5 whitespace-pre text-foreground">
+        <pre className="overflow-x-auto p-3 font-mono text-xs/5 whitespace-pre text-foreground">
           <code>{code}</code>
         </pre>
       </div>
@@ -1088,35 +1195,45 @@ const renderMarkdownHeading = (
   switch (level) {
     case 1:
       return (
-        <h2 key={key} className="mt-2 text-[19px]/7 font-semibold">
+        <h2
+          key={key}
+          className="mt-2 text-xl font-semibold tracking-tight text-foreground first:mt-0"
+        >
           {content}
           {trailing}
         </h2>
       );
     case 2:
       return (
-        <h3 key={key} className="mt-2 text-[16px]/6 font-semibold">
+        <h3
+          key={key}
+          className={cn(
+            "mt-2 font-semibold tracking-tight text-foreground first:mt-0",
+            // An agent opens a section with `##` far more often than `#`.
+            inlineOptions?.surface === "chat" ? "text-xl" : "text-lg",
+          )}
+        >
           {content}
           {trailing}
         </h3>
       );
     case 3:
       return (
-        <h4 key={key} className="mt-1 text-[14.5px]/5 font-semibold">
+        <h4 key={key} className="mt-1 text-base font-semibold text-foreground first:mt-0">
           {content}
           {trailing}
         </h4>
       );
     case 4:
       return (
-        <h5 key={key} className="mt-1 text-[13.5px]/5 font-semibold">
+        <h5 key={key} className="mt-1 text-reading font-semibold text-foreground first:mt-0">
           {content}
           {trailing}
         </h5>
       );
     default:
       return (
-        <h6 key={key} className="mt-1 text-[13px]/5 font-semibold text-muted-foreground">
+        <h6 key={key} className="mt-1 text-reading font-semibold text-muted-foreground first:mt-0">
           {content}
           {trailing}
         </h6>
@@ -1167,7 +1284,11 @@ export const MarkdownContent = memo(function MarkdownContent({
     | ((filePath: string, label: string, rawTarget: string) => MarkdownLocalLinkResolution | null)
     | undefined;
 }) {
-  const blocks = useMemo(() => parseMarkdownBlocks(text), [text]);
+  const drawsStudioLinks = onOpenLink !== undefined;
+  const blocks = useMemo(
+    () => (drawsStudioLinks ? parseConversationBlocks(text) : parseMarkdownBlocks(text)),
+    [text, drawsStudioLinks],
+  );
   const inlineOptions = useMemo<InlineMarkdownOptions | undefined>(
     () =>
       onOpenLink !== undefined || resolveLocalLink !== undefined || surface !== "default"
@@ -1213,7 +1334,10 @@ export const MarkdownContent = memo(function MarkdownContent({
           return (
             <blockquote
               key={idx}
-              className="rounded-md border border-border bg-muted/30 px-3.5 py-2 whitespace-pre-wrap text-muted-foreground italic"
+              className={cn(
+                blockBoxClass[surface],
+                "px-3.5 py-2 whitespace-pre-wrap text-muted-foreground italic",
+              )}
             >
               {renderParagraphLines(block.lines, inlineOptions)}
               {trailing}
@@ -1225,13 +1349,19 @@ export const MarkdownContent = memo(function MarkdownContent({
             <div
               key={idx}
               className={cn(
-                "min-w-0 overflow-x-auto rounded-lg border border-border",
-                surface === "muted" ? "bg-background/70" : "bg-background",
+                blockBoxClass[surface],
+                "min-w-0 overflow-x-auto",
+                surface === "default" && "bg-background",
               )}
             >
-              <table className="w-full border-collapse text-[13px]/5">
+              <table className="w-full border-collapse text-detail">
                 <thead>
-                  <tr className="border-b border-border bg-muted/40">
+                  <tr
+                    className={cn(
+                      "border-b border-border",
+                      surface === "chat" ? "bg-card-fill" : "bg-muted/40",
+                    )}
+                  >
                     {block.headers.map((header, colIdx) => (
                       <th
                         key={colIdx}
@@ -1298,7 +1428,7 @@ export const MarkdownContent = memo(function MarkdownContent({
                       <span
                         aria-hidden="true"
                         className={cn(
-                          "inline-flex size-3.5 shrink-0 translate-y-[2px] items-center justify-center rounded-[3px] border text-[10px]/none",
+                          "inline-flex size-3.5 shrink-0 translate-y-[2px] items-center justify-center rounded-[3px] border text-xs/none",
                           item.checked
                             ? "border-foreground/70 bg-foreground text-background"
                             : "border-border-strong bg-background text-transparent",

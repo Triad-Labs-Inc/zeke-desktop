@@ -15,6 +15,7 @@
  * - `app.asar` holds the main process, the runner, the preload and the
  *   window's page; nothing but `out/` and `package.json`; and no source
  *   map, TypeScript or `.env` file in `out/`.
+ * - Resources holds the third-party notices, with json-render's licence in them.
  * - The main process holds the production server's address.
  * - Every Electron fuse `electron-builder.ts` sets is set so in the binary.
  * - Only a release build carries an update address: without `--signed`
@@ -53,6 +54,7 @@ import { packagerConfigFor } from "../electron-builder.ts";
 import packageJson from "../package.json" with { type: "json" };
 import { installedServerAddress } from "../src/main/accounts/serverAddress.ts";
 import { installedAppName } from "../src/main/appIdentity.ts";
+import { thirdPartyNoticesFile } from "../src/thirdPartyNotices.ts";
 import {
   forbiddenArchiveFileReason,
   forbiddenResourceFileReason,
@@ -272,6 +274,12 @@ const checkApp = async (appPath: string, signed: boolean): Promise<boolean> => {
   check(
     forbiddenResources.length === 0,
     `Contents/Resources omits duplicate CLI binaries${forbiddenResources.length === 0 ? "" : `: ${forbiddenResources.join(", ")}`}`,
+  );
+  const noticesFile = path.join(resourcesDir, thirdPartyNoticesFile);
+  const notices = existsSync(noticesFile) ? readFileSync(noticesFile, "utf8") : "";
+  check(
+    notices.includes("@json-render/core ") && notices.includes("Apache License"),
+    `Resources/${thirdPartyNoticesFile} holds the bundled packages' licences (${notices.length} characters)`,
   );
   const text = (file: string) => extractFile(asarPath, file).toString("utf8");
   const manifest = Schema.decodeSync(Schema.fromJsonString(ArchiveManifest))(text("package.json"));

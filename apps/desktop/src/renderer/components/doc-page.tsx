@@ -6,9 +6,9 @@ import {
   type DocImageAdapter,
   type DocLinkPreviewAdapter,
 } from "@zeke/doc-editor";
+import { docYjsFragmentName } from "@zeke/doc-format";
 import { docImageUrl } from "@zeke/shared/docImageRules";
 import { docTitleMaxLength } from "@zeke/shared/docRules";
-import { PlusIcon } from "lucide-react";
 import {
   type KeyboardEvent,
   memo,
@@ -19,10 +19,13 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import * as Y from "yjs";
+import { docNotDownloaded } from "../../docFileIpc.ts";
 import type { DocEncoded } from "../../docsIpc.ts";
-import { docCapabilitiesOf, isEnded, rescueWhyOf } from "../lib/docCapabilities.ts";
+import type { DownloadFormatOf } from "../../downloadFormats.ts";
+import { canDownloadDoc, docCapabilitiesOf, isEnded, rescueWhyOf } from "../lib/docCapabilities.ts";
 import { type CommentFilter, openBlockCommentsOf, openCommentIdsOf } from "../lib/docComments.ts";
 import { docTitleOf } from "../lib/docsSidebar.ts";
 import { relativeTime } from "../lib/relativeTime.ts";
@@ -39,7 +42,6 @@ import { useDocumentAttempt, useDocumentFrame } from "./document-frame.tsx";
 import { type CommentDraft, DocCommentsPanel } from "./doc-comments-panel.tsx";
 import { DocHistoryPanel, DocVersionPreviewView } from "./doc-history-panel.tsx";
 import { DocPageBar } from "./doc-page-bar.tsx";
-import { DocsSidebarToggleBar } from "./docs-sidebar-toggle.tsx";
 import type { DocShareSources } from "../lib/docShare.ts";
 import { DocImageViewer } from "./doc-image-viewer.tsx";
 import { acceptOutsideFileDragOver, FileDropFrame, takeOutsideDroppedFiles } from "./file-drop.tsx";
@@ -229,6 +231,8 @@ function OpenDocPage({
 
   const privateCopy = useDocPrivateCopy(entry, store, docId, doc, title, space?.name ?? null);
 
+  const download = useDocDownload(entry, store, docId, () => titleRef.current?.value ?? title);
+
   const canDropImages = canEditBody && preview === null;
   return (
     <main
@@ -259,6 +263,7 @@ function OpenDocPage({
           }
           readOnly={readOnly}
           onPrivateCopy={privateCopy.ask}
+          onDownload={gone === null && preview === null ? download.run : null}
         />
         {preview === null ? null : (
           <DocVersionPreviewView
@@ -288,10 +293,26 @@ function OpenDocPage({
           {canDropImages ? <FileDropFrame /> : null}
           <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
             {notices === null ? null : <div className="px-6 pt-2">{notices}</div>}
+            {download.said === null ? null : (
+              <div className="flex items-center gap-3 px-6 pt-2 text-detail">
+                {download.said.kind === "problem" ? (
+                  <Notice text={download.said.text} />
+                ) : (
+                  <p role="status" className="text-muted-foreground">
+                    {download.said.text}
+                  </p>
+                )}
+                {download.said.kind === "working" ? null : (
+                  <Button variant="ghost" size="sm" onClick={download.dismiss}>
+                    Dismiss
+                  </Button>
+                )}
+              </div>
+            )}
             {media.notice === null ? null : (
-              <div className="flex items-center gap-3 px-6 pt-2 text-[13px]/5">
+              <div className="flex items-center gap-3 px-6 pt-2 text-detail">
                 <Notice text={media.notice} />
-                <Button variant="ghost" size="md" onClick={media.clearNotice}>
+                <Button variant="ghost" size="sm" onClick={media.clearNotice}>
                   Dismiss
                 </Button>
               </div>
@@ -411,6 +432,76 @@ function useDocPrivateCopy(
   );
   const can = canTakePrivateCopyOf("doc", state, ydoc !== null);
   return { copy, ask: can && copy.status.step !== "saving" ? copy.ask : null };
+}
+
+/**
+ * Whether the doc can be downloaded now (`canDownloadDoc`). Renders only when
+ * that changes, never for what is typed.
+ */
+function useCanDownload(store: DocSessionStore, ydoc: Y.Doc | null) {
+  const subscribe = useCallback(
+    (onChange: () => void) => {
+      const stop = store.subscribe(onChange);
+      ydoc?.on("update", onChange);
+      return () => {
+        stop();
+        ydoc?.off("update", onChange);
+      };
+    },
+    [store, ydoc],
+  );
+  return useSyncExternalStore(subscribe, () => {
+    const { state, error } = store.get();
+    const hasContent = ydoc !== null && ydoc.getXmlFragment(docYjsFragmentName).length > 0;
+    return canDownloadDoc({ state, error, hasContent });
+  });
+}
+
+/**
+ * Download of this doc: the window's Yjs copy as it is then, edits not yet
+ * sent among them, goes to main, which writes the file and asks where to
+ * save it. `run` is `null` until the doc is here (`canDownloadDoc`) and while one is under way.
+ */
+function useDocDownload(
+  entry: AccountWorkspace,
+  store: DocSessionStore,
+  docId: string,
+  /** The title as the page shows it, one just typed among them. */
+  readTitle: () => string,
+) {
+  const ydoc = useDocSessionValue(store, (snapshot) => snapshot.ydoc);
+  const isReady = useCanDownload(store, ydoc);
+  const [said, setSaid] = useState<{
+    readonly kind: "working" | "left-out" | "problem";
+    readonly text: string;
+  } | null>(null);
+  const run =
+    ydoc === null || !isReady || said?.kind === "working"
+      ? null
+      : (format: DownloadFormatOf<"doc">) => {
+          setSaid({ kind: "working", text: "Preparing the download…" });
+          window.zeke
+            .downloadDoc({
+              accountId: entry.accountId,
+              workspaceId: entry.workspace.id,
+              docId,
+              title: readTitle(),
+              format,
+              update: Y.encodeStateAsUpdate(ydoc),
+            })
+            .then(
+              (answer) =>
+                setSaid(
+                  answer.status === "error"
+                    ? { kind: "problem", text: answer.message }
+                    : answer.status === "saved" && answer.warnings.length > 0
+                      ? { kind: "left-out", text: answer.warnings.join(" ") }
+                      : null,
+                ),
+              () => setSaid({ kind: "problem", text: docNotDownloaded }),
+            );
+        };
+  return { run, said, dismiss: () => setSaid(null) };
 }
 
 const noCommentIds: ReadonlySet<string> = new Set();
@@ -606,7 +697,7 @@ function useCommentsSide(
 }
 
 const titleClass =
-  "w-full font-display text-[34px]/[42px] font-bold tracking-[-0.01em] text-foreground wrap-anywhere";
+  "w-full font-display text-display font-bold tracking-[-0.01em] text-foreground wrap-anywhere";
 
 /** A title as it is saved: one line, single spaces, trimmed. */
 const normalTitle = (title: string) => title.replace(/\s+/g, " ").trim();
@@ -708,7 +799,7 @@ function DocTitle({
           }
         }}
         onKeyDown={onKeyDown}
-        className={`${titleClass} resize-none overflow-hidden bg-transparent outline-none field-sizing-content placeholder:text-muted-foreground/50`}
+        className={`${titleClass} resize-none overflow-hidden bg-transparent outline-none field-sizing-content placeholder:text-muted-foreground`}
       />
     </h1>
   );
@@ -719,7 +810,7 @@ function EditedLine({ editedAt }: { editedAt: string }) {
   const now = useNow(60_000);
   const then = Date.parse(editedAt);
   return (
-    <p className="pt-2.5 pb-[26px] text-[13px]/5 text-muted-foreground">
+    <p className="pt-2.5 pb-[26px] text-detail text-muted-foreground">
       {Number.isNaN(then) ? "Edited" : `Edited ${relativeTime(then, now)}`}
     </p>
   );
@@ -801,31 +892,3 @@ const DocBody = memo(function DocBody({
     />
   );
 });
-
-/**
- * Docs with no doc open: a calm line, and New doc. With no docs at all,
- * the line says so.
- */
-export function DocsHome({ docs, notices }: { docs: DocsController; notices: ReactNode }) {
-  const empty = docs.workspace !== undefined && docs.workspace.docs.length === 0;
-  return (
-    <main aria-label="Docs" className="flex min-w-0 flex-1 flex-col bg-background">
-      <DocsSidebarToggleBar />
-      <div className="flex flex-1 flex-col items-center justify-center gap-4 px-6 py-6 text-center">
-        {notices}
-        <h1 className="font-display text-lg/6 font-bold text-foreground">
-          {empty ? "No docs yet" : "Docs"}
-        </h1>
-        <p className="max-w-sm text-sm/5 text-muted-foreground">
-          {empty
-            ? "Write something down. A new doc is private until you share it."
-            : "Pick a doc in the sidebar, or start a new one."}
-        </p>
-        <Button disabled={docs.creating} onClick={() => void docs.createDoc(null)}>
-          <PlusIcon aria-hidden="true" />
-          New doc
-        </Button>
-      </div>
-    </main>
-  );
-}

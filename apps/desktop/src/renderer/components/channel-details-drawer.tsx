@@ -124,18 +124,18 @@ export function ChannelDetailsDrawer({
       // The thread panel's width and edge (`thread-panel.tsx`): 400 pixels,
       // shrinking only when the window is narrower than its minimum; the
       // main list keeps its own minimum of 360 (`channel-page.tsx`).
-      className="flex w-[400px] min-w-0 shrink flex-col border-l border-border bg-background outline-none"
+      className="flex w-[400px] min-w-0 shrink flex-col border-l border-pane-border bg-background outline-none"
     >
-      <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border pr-2 pl-4">
+      <header className="flex h-12 shrink-0 items-center gap-2 border-b border-pane-border pr-2 pl-4">
         <h2
           id={titleId}
           ref={heading}
           tabIndex={-1}
-          className="font-display text-base/5 font-bold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          className="text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
         >
           Channel details
         </h2>
-        <span className="min-w-0 flex-1 truncate text-[13px]/5 text-muted-foreground">
+        <span className="min-w-0 flex-1 truncate text-detail text-muted-foreground">
           #{channel.name}
         </span>
         <Tooltip>
@@ -143,7 +143,7 @@ export function ChannelDetailsDrawer({
             render={
               <Button
                 variant="ghost"
-                size="icon"
+                size="icon-sm"
                 aria-label="Close channel details"
                 onClick={close}
               />
@@ -172,7 +172,7 @@ export function ChannelDetailsDrawer({
                 <>
                   <span
                     aria-hidden="true"
-                    className="text-[13px]/[18px] font-normal text-muted-foreground tabular-nums"
+                    className="text-detail font-normal text-muted-foreground tabular-nums"
                   >
                     {peopleCount}
                   </span>

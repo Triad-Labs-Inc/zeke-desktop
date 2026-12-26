@@ -18,6 +18,7 @@ import {
   type StudioDocumentValidationIssue,
   type StudioLibraryFile,
   type StudioLibraryFileVersion,
+  studioDocumentKinds,
   studioMaxDocumentAssets,
   studioMaxDocumentBytes,
   studioMaxDocumentCharts,
@@ -35,6 +36,7 @@ import { lstatIfExists, readContainedBytesAsync } from "../../studio/fsHelpers.t
 import { assertContainedPath } from "../../studio/pathContainment.ts";
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
+import { makeStudioBoardHandler } from "./studioBoardHandler.ts";
 import { makeStudioDocHandler } from "./studioDocHandler.ts";
 import { resolveContainedLibraryFile } from "./studioPreviewReader.ts";
 
@@ -54,6 +56,8 @@ export interface StudioDocumentKindHandler {
   readonly validateEnvelope?: (
     document: StudioDocumentEnvelope,
   ) => { readonly ok: true } | StudioDocumentOpFailureWire;
+  /** The file's text; canonical JSON on one line without it. */
+  readonly serialize?: (document: StudioDocumentEnvelope) => string;
   readonly computeDiagnostics?: (
     document: StudioDocumentEnvelope,
   ) => StudioDocumentDiagnostics | undefined;
@@ -124,6 +128,7 @@ export const makeStudioDocumentHandlerRegistry = (
     ["slides", { kind: "slides" }],
     ["sheets", { kind: "sheets" }],
     ["doc", makeStudioDocHandler()],
+    ["whiteboard", makeStudioBoardHandler()],
   ]);
   for (const handler of initial) {
     handlers.set(handler.kind, handler);
@@ -302,6 +307,7 @@ const strictlyValidatedBodyKeys: Readonly<Record<StudioDocumentKind, string>> = 
   sheets: "workbook",
   slides: "deck",
   doc: "snapshot",
+  whiteboard: "items",
 };
 const forbiddenUriSchemeRegex = /^\s*(?:file|https?|data|javascript|vbscript|blob|ftp):/i;
 const forbiddenHostOrTraversalPathRegex =
@@ -579,7 +585,7 @@ export const validateDocumentStructureAndSerialize = (
 
   let canonicalJson: string;
   try {
-    canonicalJson = canonicalJsonStringify(doc);
+    canonicalJson = handler?.serialize?.(doc) ?? canonicalJsonStringify(doc);
   } catch {
     return failDocOp("invalid_payload", "Document payload cannot be serialized as JSON.");
   }
@@ -744,6 +750,10 @@ export const applyDocumentPatchOps = (
         body = op.body;
         break;
       }
+      case "merge_body": {
+        // A doc's go through `changeDoc` (`studioDocumentOps.ts`).
+        return failDocOp("invalid_payload", "Only a Zeke doc's edits can be merged in.");
+      }
       default: {
         const exhaustive: never = op;
         void exhaustive;
@@ -795,6 +805,9 @@ export const findChartInDocument = (
   return undefined;
 };
 
+/** What an agent's patch of a doc is made of, for `applyStudioDocOps` alone to read. */
+const docOpNames = ["replace_blocks", "insert_blocks", "delete_blocks"] as const;
+
 export const classifyRawDocumentValidationFailure = (raw: unknown): StudioDocumentOpFailureWire => {
   if (isPlainRecord(raw)) {
     if (Array.isArray(raw.ops) && raw.ops.length > studioMaxDocumentPatchOps) {
@@ -826,8 +839,17 @@ export const classifyRawDocumentValidationFailure = (raw: unknown): StudioDocume
     }
   }
   if (isPlainRecord(raw)) {
-    const kind = raw.kind;
-    if (kind === "slides" || kind === "sheets") {
+    if (
+      Array.isArray(raw.ops) &&
+      raw.ops.some((op) => isPlainRecord(op) && docOpNames.some((name) => name === op.op))
+    ) {
+      return failDocOp(
+        "invalid_payload",
+        `${docOpNames.join(", ")} change a doc only, and this file is not one.`,
+      );
+    }
+    const kind = studioDocumentKinds.find((each) => each === raw.kind);
+    if (kind !== undefined) {
       return failDocOp(
         "invalid_payload",
         `Invalid ${kind} document request payload. Call studio_document_guide({ kind: "${kind}" }) for the exact schema and examples.`,

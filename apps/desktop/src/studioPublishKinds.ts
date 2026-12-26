@@ -5,6 +5,7 @@ import {
   studioDocumentKinds,
 } from "@zeke/shared/studioDocumentContracts";
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
+import { studioFileKindForPath } from "@zeke/shared/studioFileUrls";
 
 /**
  * What each Studio kind that can be published into a Space says and
@@ -21,11 +22,13 @@ export interface StudioPublishKind {
   readonly included: ReadonlyArray<string>;
   /** What never leaves this computer, as a list. */
   readonly neverIncluded: ReadonlyArray<string>;
+  /** What else to know before publishing this one, a sentence each. */
+  readonly notes?: ReadonlyArray<string>;
 }
 
 /** What never leaves this computer, in the publish dialog's words (board E29). */
 const neverIncludedFor = (noun: string) => [
-  "This chat and your prompts",
+  "This thread and your prompts",
   "Other files in your library",
   `The ${noun}'s version history`,
 ];
@@ -53,11 +56,61 @@ export const studioPublishKinds: Partial<Record<StudioDocumentKind, StudioPublis
     included: ["Document text and formatting", "Images"],
     neverIncluded: neverIncludedFor("doc"),
   },
+  whiteboard: {
+    docKind: "whiteboard",
+    noun: "whiteboard",
+    included: ["Everything on the board", "The pictures it shows"],
+    neverIncluded: neverIncludedFor("whiteboard"),
+  },
 };
 
-/** The publish kind of a Studio document kind, or `undefined` for one that cannot be published. */
+/** The kind name of a Markdown file here. It is no Studio document: publishing makes a doc of it. */
+export const studioMarkdownKind = "markdown";
+
+/** Whether Studio shows and publishes this library file as the doc its Markdown makes. */
+export const isStudioMarkdownFile = (file: {
+  readonly relativePath: string;
+  readonly displayName: string;
+}): boolean =>
+  studioFileKindForPath(file.relativePath) === "markdown" ||
+  studioFileKindForPath(file.displayName) === "markdown";
+
+const markdownPublishKind: StudioPublishKind = {
+  docKind: "doc",
+  noun: "doc",
+  included: ["Text and formatting", "Tables", "Links to web pages"],
+  neverIncluded: neverIncludedFor("doc"),
+};
+
+/** A Markdown file's name without its extension: the title of one that opens with none. */
+export const studioMarkdownNameOf = (displayName: string): string =>
+  displayName.replace(/\.(?:md|markdown)$/i, "");
+
+/** What a Markdown file holds that its copy in a Space, or the doc Edit makes, will not: a sentence each. */
+export const studioMarkdownNotes = (
+  leftOut: {
+    readonly pictures: number;
+    readonly links: boolean;
+    readonly tables: boolean;
+  },
+  made: "copy" | "doc",
+): ReadonlyArray<string> => [
+  ...(leftOut.pictures > 0
+    ? [
+        `Pictures aren't copied. The ${made} shows each one's description, linked when it's on the web.`,
+      ]
+    : []),
+  ...(leftOut.links
+    ? ["Links to anything but a web page or an email address become plain text."]
+    : []),
+  ...(leftOut.tables ? ["A table too large for a doc is shown as plain text."] : []),
+];
+
+/** The publish kind of a Studio document or Markdown file, or `undefined` for what cannot be published. */
 export const studioPublishKindOf = (kind: string | undefined): StudioPublishKind | undefined =>
-  Object.entries(studioPublishKinds).find(([candidate]) => candidate === kind)?.[1];
+  kind === studioMarkdownKind
+    ? markdownPublishKind
+    : Object.entries(studioPublishKinds).find(([candidate]) => candidate === kind)?.[1];
 
 /** The size limit, in the words the server uses. */
 export const studioPublishMaxMegabytes = docMaxEncodedBytes / 1_000_000;
@@ -90,6 +143,12 @@ export const studioNameWithoutExtension = (displayName: string): string => {
  */
 export const studioPublishNotices = {
   notPublishable: "This file can't be published to a Space.",
+  markdownTooLong:
+    "This file is too long or too complex to publish as a doc. Split it into smaller files and try again.",
+  changed:
+    "This file changed after you opened this window, so the new version wasn't sent. Go back, check it and publish again.",
+  docChanged:
+    "This doc changed after you opened this window, so nothing was sent. Go back, check it and publish again.",
   studioUnavailable: "Studio isn't open for this workspace, so nothing was published.",
   spaceGone: "This Space is not available any more. Nothing was published.",
   copyDeleted: "The earlier copy was deleted from the Space. Publish again to create a new one.",

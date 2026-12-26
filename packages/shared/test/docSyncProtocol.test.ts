@@ -1,6 +1,11 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
+  boardCursorWithoutEdits,
+  type DocBoardCursor,
+  docMaxCursorBoardItems,
+  docMaxCursorStrokePoints,
+  isDocBoardCursor,
   decodeDocSyncFrame,
   docCursorHasPlace,
   docMaxCursorCellIndex,
@@ -20,6 +25,12 @@ const json = (kind: number, value: unknown) =>
   new Uint8Array([kind, ...new TextEncoder().encode(JSON.stringify(value))]);
 
 const roundTrip = (frame: DocSyncFrame) => decodeDocSyncFrame(encodeDocSyncFrame(frame));
+
+/** The modules `name` in `src` imports. */
+const importsOf = (name: string) => {
+  const source = readFileSync(new URL(`../src/${name}`, import.meta.url), "utf8");
+  return [...source.matchAll(/from "([^"]+)"/g)].map((match) => match[1]);
+};
 
 describe("doc sync frames", () => {
   it("round-trip every kind", () => {
@@ -227,9 +238,9 @@ describe("doc sync frames", () => {
   });
 
   it("are readable without Effect", () => {
-    const source = readFileSync(new URL("../src/docSyncProtocol.ts", import.meta.url), "utf8");
-    const imports = [...source.matchAll(/from "([^"]+)"/g)].map((match) => match[1]);
-    expect(imports).toEqual(["./docRules.ts"]);
+    expect(importsOf("docSyncProtocol.ts")).toEqual(["./docRules.ts", "./whiteboard.ts"]);
+    expect(importsOf("whiteboard.ts")).toEqual(["./uuids.ts"]);
+    expect(importsOf("uuids.ts")).toEqual([]);
   });
 });
 
@@ -391,7 +402,7 @@ describe("a deck's slide in a cursor", () => {
         name: "Jonah",
         anchor: null,
         head: null,
-        board: { frameId: "f-1" },
+        canvas: { frameId: "f-1" },
       }),
     );
     expect(later).toEqual({
@@ -407,5 +418,93 @@ describe("a deck's slide in a cursor", () => {
 
   it("say a slide is a place a cursor shows", () => {
     expect(docCursorHasPlace({ anchor: null, head: null, slides: onSlide })).toBe(true);
+  });
+});
+
+describe("places on a whiteboard", () => {
+  const idle: DocBoardCursor = { pointer: null, itemIds: [], drag: null, stroke: null };
+  const dragging: DocBoardCursor = {
+    pointer: { x: 12.25, y: -40 },
+    itemIds: ["a1", "b2"],
+    drag: { dx: -3.5, dy: 0 },
+    stroke: null,
+  };
+  const drawing: DocBoardCursor = {
+    ...idle,
+    stroke: { points: [0, 0, 10.5, 4], color: "ink", width: 5 },
+  };
+  const whole = { anchor: null, head: null } as const;
+  const from = { connectionId: "c1", userId: "u1", name: "Jonah" } as const;
+
+  it("round-trip a pointer, a drag and a stroke, both ways", () => {
+    for (const board of [idle, dragging, drawing]) {
+      for (const each of [
+        { kind: "Cursor", ...whole, board },
+        { kind: "RemoteCursor", ...from, ...whole, board },
+      ] satisfies ReadonlyArray<DocSyncFrame>) {
+        expect(roundTrip(each)).toEqual(each);
+      }
+      expect(docCursorHasPlace({ ...whole, board })).toBe(true);
+    }
+    expect(roundTrip({ kind: "Cursor", anchor: "AQID", head: "AQID" })).not.toHaveProperty("board");
+  });
+
+  it("refuse one that is not exactly one, or past its bounds", () => {
+    const ids = Array.from({ length: docMaxCursorBoardItems + 1 }, (_, index) => `i${index}`);
+    const stroke = { points: [0, 0], color: "ink", width: 5 };
+    const points = Array.from({ length: docMaxCursorStrokePoints * 2 + 2 }, () => 0);
+    const bad: ReadonlyArray<unknown> = [
+      null,
+      "board",
+      {},
+      { ...idle, pointer: undefined },
+      { ...idle, pointer: { x: 1 } },
+      { ...idle, pointer: { x: "1", y: 2 } },
+      { ...idle, pointer: { x: 1e7, y: 0 } },
+      { ...idle, itemIds: ids },
+      { ...idle, itemIds: ["a/b"] },
+      { ...idle, itemIds: ["__proto__"] },
+      { ...idle, itemIds: "a1" },
+      { ...idle, drag: { dx: 1 } },
+      { ...idle, drag: { dx: 1e9, dy: 0 } },
+      { ...idle, stroke: { ...stroke, points: [] } },
+      { ...idle, stroke: { ...stroke, points: [0] } },
+      { ...idle, stroke: { ...stroke, points } },
+      { ...idle, stroke: { ...stroke, points: [0, null] } },
+      { ...idle, stroke: { ...stroke, color: "url(https://a.example)" } },
+      { ...idle, stroke: { ...stroke, width: 0 } },
+      { ...idle, stroke: { ...stroke, width: 1e4 } },
+    ];
+    for (const board of bad) {
+      expect(isDocBoardCursor(board)).toBe(false);
+      expect(decodeDocSyncFrame(json(0x08, { ...whole, board }))).toBeNull();
+      expect(decodeDocSyncFrame(json(0x09, { ...from, ...whole, board }))).toBeNull();
+    }
+    for (const value of [Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(isDocBoardCursor({ ...idle, pointer: { x: value, y: 0 } })).toBe(false);
+      expect(isDocBoardCursor({ ...idle, drag: { dx: value, dy: 0 } })).toBe(false);
+      expect(isDocBoardCursor({ ...idle, stroke: { ...stroke, points: [value, 0] } })).toBe(false);
+    }
+    expect(isDocBoardCursor({ ...idle, itemIds: ids.slice(1) })).toBe(true);
+    expect(isDocBoardCursor({ ...idle, stroke: { ...stroke, points: points.slice(2) } })).toBe(
+      true,
+    );
+  });
+
+  it("carry quarter units, and only the known fields", () => {
+    const extra = { ...drawing, note: "secret" };
+    const encoded = encodeDocSyncFrame({
+      kind: "Cursor",
+      ...whole,
+      board: { ...extra, pointer: { x: 1 / 3, y: 2.9 } },
+    });
+    expect(new TextDecoder().decode(encoded)).not.toContain("secret");
+    expect(decodeDocSyncFrame(encoded)).toMatchObject({ board: { pointer: { x: 0.25, y: 3 } } });
+  });
+
+  it("lose the drag and the stroke for someone who may not edit", () => {
+    expect(boardCursorWithoutEdits(dragging)).toEqual({ ...dragging, drag: null });
+    expect(boardCursorWithoutEdits(drawing)).toEqual(idle);
+    expect(boardCursorWithoutEdits(idle)).toBe(idle);
   });
 });

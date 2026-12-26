@@ -11,6 +11,11 @@ import {
   type SheetsWorkerFactory,
   type StudioSheetsEngineError,
 } from "../studio/studioSheetsEngine.ts";
+import {
+  convertSpreadsheetToWorkbook,
+  type CsvReading,
+  type SpreadsheetSourceFormat,
+} from "../studio/studioSheetsImport.ts";
 
 /**
  * A Space workbook's calculation: the window sends the inputs its copy of
@@ -52,6 +57,13 @@ export class WorkbookCalc extends Context.Service<
       { readonly bytes: Uint8Array; readonly warnings: ReadonlyArray<string> },
       StudioSheetsEngineError
     >;
+    /** An `.xlsx` or `.csv` file as a workbook, checked and calculated as Studio's own import. */
+    importSpreadsheet(file: {
+      readonly name: string;
+      readonly format: SpreadsheetSourceFormat;
+      readonly bytes: Uint8Array;
+      readonly csv?: CsvReading;
+    }): ReturnType<typeof convertSpreadsheetToWorkbook>;
   }
 >()("@zeke/desktop/WorkbookCalc") {
   /**
@@ -82,6 +94,11 @@ export class WorkbookCalc extends Context.Service<
                 warnings: exported.warnings,
               })),
             ),
+          importSpreadsheet: ({ name, ...file }) =>
+            convertSpreadsheetToWorkbook({
+              prepared: { sourceFile: { displayName: name, relativePath: name }, ...file },
+              sheetsEngine: engine,
+            }),
           calculate: (input) => {
             const valid = validateWorkbookCalcInput(input);
             if (!valid.ok) {

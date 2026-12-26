@@ -92,11 +92,11 @@ describe("Exporting a copy of a Space workbook", () => {
       });
       assert.deepStrictEqual(answer, {
         status: "saved",
-        fileName: "FY27-budget.xlsx",
+        fileName: "FY27 budget.xlsx",
         warnings: [],
       });
       const [file] = saved;
-      assert.strictEqual(file?.fileName, "FY27-budget.xlsx");
+      assert.strictEqual(file?.fileName, "FY27 budget.xlsx");
       const parsed = yield* Effect.promise(() =>
         parseXlsxWorkbook(file?.bytes ?? new Uint8Array()),
       );
@@ -121,7 +121,7 @@ describe("Exporting a copy of a Space workbook", () => {
       });
       assert.deepStrictEqual(answer, {
         status: "saved",
-        fileName: "FY27-budget-Budget.csv",
+        fileName: "FY27 budget - Budget.csv",
         warnings: [],
       });
       assert.strictEqual(new TextDecoder().decode(saved[0]?.bytes), "Revenue,40,42");

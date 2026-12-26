@@ -221,9 +221,9 @@ describe("buildStudioAddressFeedbackPrompt", () => {
       }),
     );
     expect(prompt).toContain("PR #7");
-    expect(prompt).toContain("- typecheck");
-    expect(prompt).not.toContain("- check\n");
-    expect(prompt).toContain("- greptile-apps[bot] on src/scroll.ts:12:");
+    expect(prompt).toContain("  > typecheck");
+    expect(prompt).not.toContain("> check\n");
+    expect(prompt).toContain("  > greptile-apps[bot] on src/scroll.ts:12:");
     expect(prompt).toContain("  > This can be undefined.\n  > Guard it.");
   });
 

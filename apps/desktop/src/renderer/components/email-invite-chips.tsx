@@ -53,7 +53,7 @@ export function EmailInviteChips({
               key={chip.value}
               data-invalid={chip.valid ? undefined : ""}
               className={cn(
-                "inline-flex h-6 max-w-full items-center gap-1 rounded-full border pr-0.5 pl-2.5 text-xs/4",
+                "inline-flex h-7 max-w-full items-center gap-1 rounded-full border pr-px pl-2.5 text-xs",
                 chip.valid
                   ? "border-border bg-sidebar text-foreground"
                   : "border-destructive/50 bg-destructive/10 text-destructive",
@@ -69,7 +69,7 @@ export function EmailInviteChips({
                   onChipsChange(chips.filter((other) => other.value !== chip.value));
                   field.current?.focus();
                 }}
-                className="flex size-5 shrink-0 items-center justify-center rounded-full hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+                className="flex size-6 shrink-0 items-center justify-center rounded-full hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
               >
                 <XIcon aria-hidden="true" className="size-3" />
               </button>

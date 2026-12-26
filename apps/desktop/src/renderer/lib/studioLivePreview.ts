@@ -1,3 +1,4 @@
+import { extractStudioBoardBodyFromEnvelope } from "@zeke/shared/studioBoards";
 import { extractStudioDocBodyFromEnvelope } from "@zeke/shared/studioDocs";
 import { extractSheetsWorkbookFromEnvelope } from "@zeke/shared/studioSheets";
 import {
@@ -8,6 +9,7 @@ import type {
   StudioDocumentPatchResult,
   StudioLibraryFilePreviewPayload,
 } from "../../studioIpc.ts";
+import { isStudioMarkdownFile } from "../../studioPublishKinds.ts";
 
 /**
  * The open live preview of an editable Studio document stays in place when the
@@ -15,9 +17,16 @@ import type {
  * the preview from the saved document, so an editor showing it never reloads.
  */
 
-/** Editable documents whose live preview updates in place. */
+/**
+ * Editable documents, and Markdown files, whose live preview updates in place:
+ * an agent saving the file must not close a publish dialog open over it.
+ */
 export const refreshesLivePreviewInPlace = (payload: StudioLibraryFilePreviewPayload): boolean =>
-  payload.kind === "sheets" || payload.kind === "slides" || payload.kind === "doc";
+  payload.kind === "sheets" ||
+  payload.kind === "slides" ||
+  payload.kind === "doc" ||
+  payload.kind === "whiteboard" ||
+  isStudioMarkdownFile(payload);
 
 /** The live preview after our own save, or `null` when the saved document cannot show in it. */
 export const livePreviewPayloadAfterPatch = (
@@ -74,6 +83,12 @@ export const livePreviewPayloadAfterPatch = (
           assets: document.assets,
           resolvedAssets: current.resolvedAssets,
         };
+  }
+  if (current.kind === "whiteboard") {
+    const body = extractStudioBoardBodyFromEnvelope(document);
+    return body === null
+      ? null
+      : { kind: "whiteboard", ...shared, title: document.title, body, assets: document.assets };
   }
   return null;
 };

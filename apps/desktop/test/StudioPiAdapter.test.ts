@@ -78,6 +78,7 @@ const makeStubEmitter = (
 ): {
   readonly emitter: AdapterRunEmitter;
   readonly texts: Array<string>;
+  readonly handOvers: Array<number>;
   readonly activities: Array<StudioActivityItem>;
   readonly approvals: Array<AdapterApprovalRequest>;
   readonly boundSessions: Array<{
@@ -91,6 +92,8 @@ const makeStubEmitter = (
   }>;
 } => {
   const texts: Array<string> = [];
+  /** How much the agent had said each time its prompt was handed over. */
+  const handOvers: Array<number> = [];
   const activities: Array<StudioActivityItem> = [];
   const approvals: Array<AdapterApprovalRequest> = [];
   const boundSessions: Array<{
@@ -105,6 +108,9 @@ const makeStubEmitter = (
 
   const emitter: AdapterRunEmitter = {
     emitStarted: () => undefined,
+    emitPromptHandedOver: () => {
+      handOvers.push(texts.length);
+    },
     emitTextDelta: (delta) => {
       texts.push(delta);
     },
@@ -128,7 +134,7 @@ const makeStubEmitter = (
     },
   };
 
-  return { emitter, texts, activities, approvals, boundSessions, terminals };
+  return { emitter, texts, handOvers, activities, approvals, boundSessions, terminals };
 };
 
 const makeRunInput = (
@@ -358,7 +364,7 @@ describe("Pi RPC protocol & model helpers", () => {
       ...makeStubDocumentOps(),
       execute: executeSpy,
     };
-    const mcpServer = await startStudioDocumentMcpHttpServer(docOps);
+    const mcpServer = await startStudioDocumentMcpHttpServer({ documentOps: docOps });
     const ext = await materializeZekePiExtension();
     try {
       process.env[zekePiGateNonceEnv] = ext.gateNonce;
@@ -497,7 +503,7 @@ describe("Pi permission gate & root containment", () => {
       }),
     ).toBe(true);
 
-    // Shell command referencing protected or read-only root is hard-denied.
+    // Shell command referencing protected root is hard-denied with zero prompts.
     expect(
       await evaluatePiToolGate({
         input,
@@ -509,10 +515,31 @@ describe("Pi permission gate & root containment", () => {
         },
       }),
     ).toBe(false);
+    expect(stub.approvals).toHaveLength(0);
 
+    // Normal inspectable shell commands auto-approve in full_access even when guarded roots exist.
+    for (const command of ["pnpm test", "git clone https://github.com/org/repo.git"]) {
+      expect(
+        await evaluatePiToolGate({
+          input,
+          signal,
+          gate: { toolName: "bash", input: { command }, cwd: workDir },
+        }),
+      ).toBe(true);
+    }
+    expect(stub.approvals).toHaveLength(0);
+
+    // Shell commands touching readOnlyRoots or wildcard evasions prompt the user in full_access.
+    const deniedPrompt = makeRunInput({
+      workDir,
+      protectedRoots: [protectedDir],
+      readOnlyRoots: [readOnlyDir],
+      target: makeRunTarget({ permissionMode: "full_access" }),
+      approvalDecision: "denied",
+    });
     expect(
       await evaluatePiToolGate({
-        input,
+        input: deniedPrompt.input,
         signal,
         gate: {
           toolName: "bash",
@@ -521,19 +548,69 @@ describe("Pi permission gate & root containment", () => {
         },
       }),
     ).toBe(false);
-
-    expect(stub.approvals).toHaveLength(0);
-
-    // Non-protected bash command still prompts in full_access when guarded roots are active.
     expect(
       await evaluatePiToolGate({
-        input,
+        input: deniedPrompt.input,
         signal,
-        gate: { toolName: "bash", input: { command: "pnpm test" }, cwd: workDir },
+        gate: {
+          toolName: "bash",
+          input: { command: `rm -rf "${rootDir}/libr*"` },
+          cwd: workDir,
+        },
       }),
-    ).toBe(true);
-    expect(stub.approvals).toHaveLength(1);
-    expect(stub.approvals[0]?.plainSummary).toContain("unsandboxed");
+    ).toBe(false);
+    expect(deniedPrompt.stub.approvals).toHaveLength(2);
+    expect(deniedPrompt.stub.approvals[0]?.plainSummary).toContain("unsandboxed");
+
+    // Relative file paths resolve against `gate.cwd` (cannot escape into protected/read-only cwd),
+    // and `find` with traversal patterns prompts instead of auto-allowing in full_access.
+    expect(
+      await evaluatePiToolGate({
+        input: deniedPrompt.input,
+        signal,
+        gate: {
+          toolName: "write",
+          input: { path: "pwn.md" },
+          cwd: protectedDir,
+        },
+      }),
+    ).toBe(false);
+    expect(
+      await evaluatePiToolGate({
+        input: deniedPrompt.input,
+        signal,
+        gate: {
+          toolName: "edit",
+          input: { path: "index.ts" },
+          cwd: readOnlyDir,
+        },
+      }),
+    ).toBe(false);
+    expect(
+      await evaluatePiToolGate({
+        input: deniedPrompt.input,
+        signal,
+        gate: {
+          toolName: "read",
+          input: { path: "secret.md" },
+          cwd: protectedDir,
+        },
+      }),
+    ).toBe(false);
+    expect(deniedPrompt.stub.approvals).toHaveLength(2);
+
+    expect(
+      await evaluatePiToolGate({
+        input: deniedPrompt.input,
+        signal,
+        gate: {
+          toolName: "find",
+          input: { pattern: "../../library/*" },
+          cwd: workDir,
+        },
+      }),
+    ).toBe(false);
+    expect(deniedPrompt.stub.approvals).toHaveLength(3);
   });
 
   it("auto-allows edits in workDir for allow_edits and prompts in supervised", async () => {
@@ -818,6 +895,7 @@ describe("makePiAdapter end-to-end lifecycle", () => {
     expect(stub.terminals).toEqual([{ status: "completed" }]);
     expect(observedGateConfirmed).toBe(true);
     expect(stub.texts.join("")).toBe("All set.");
+    expect(stub.handOvers).toEqual([0]);
     expect(stub.activities).toHaveLength(2);
     expect(stub.activities[0]).toMatchObject({ kind: "file", status: "running" });
     expect(stub.activities[1]).toMatchObject({ kind: "file", status: "completed" });

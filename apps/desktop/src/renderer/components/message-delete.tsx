@@ -433,14 +433,14 @@ export function DeleteMessageDialog({
           <AlertDialogDescription>{words?.description}</AlertDialogDescription>
         </AlertDialogHeader>
         {shown === null ? null : (
-          <div className="flex max-h-40 min-w-0 gap-2.5 overflow-y-auto rounded-lg bg-sidebar px-3 py-2.5">
+          <div className="flex max-h-40 min-w-0 gap-2.5 overflow-y-auto rounded-lg bg-card-fill px-3 py-2.5">
             <InitialAvatar userId={shown.authorId} name={shown.authorName} size="quote" />
-            <div className="flex min-w-0 flex-1 flex-col text-[13px]/5">
+            <div className="flex min-w-0 flex-1 flex-col text-detail">
               <p className="flex min-w-0 items-baseline gap-2">
                 <span className="truncate font-semibold">
                   {shown.authorName ?? deletedAccountName}
                 </span>
-                <time dateTime={shown.sentAt} className="shrink-0 text-xs/5 text-muted-foreground">
+                <time dateTime={shown.sentAt} className="shrink-0 text-xs text-muted-foreground">
                   {formatTime(shown.sentAt)}
                 </time>
               </p>
@@ -450,7 +450,7 @@ export function DeleteMessageDialog({
           </div>
         )}
         {notTaken ? (
-          <p role="alert" className="text-[13px]/5 text-destructive">
+          <p role="alert" className="text-detail text-destructive">
             {deleteNotTakenLine}
           </p>
         ) : null}

@@ -31,6 +31,8 @@ import {
  */
 
 export interface ParseCsvOptions {
+  /** What stands between two fields; a comma by default. */
+  readonly delimiter?: "," | ";" | "\t" | "|";
   readonly maxRows?: number;
   readonly maxCols?: number;
   readonly maxCells?: number;
@@ -50,6 +52,9 @@ export type ParsedCsvResult =
       readonly code: "invalid_payload" | "limit_exceeded";
       readonly message: string;
     };
+
+/** What a CSV cell becomes: its input, and how that is shown when the input does not say. */
+export type CsvCellInput = string | Pick<StudioSheetCell, "input" | "numberFormat">;
 
 export type CsvImportResult =
   | {
@@ -196,6 +201,7 @@ export const parseCsvText = (text: string, options?: ParseCsvOptions): ParsedCsv
     Math.min(studioMaxSheetFormulaLength, options?.maxCellLength ?? studioMaxSheetFormulaLength),
   );
 
+  const delimiter = options?.delimiter ?? ",";
   const source = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
   if (source.length === 0) {
     return { ok: true, rows: [], rowCount: 0, colCount: 0, cellCount: 0 };
@@ -290,7 +296,7 @@ export const parseCsvText = (text: string, options?: ParseCsvOptions): ParsedCsv
     if (ch === '"' && !fieldStarted) {
       inQuotes = true;
       fieldStarted = true;
-    } else if (ch === ",") {
+    } else if (ch === delimiter) {
       const res = pushField();
       if (!res.ok) {
         return { ok: false, code: "limit_exceeded", message: res.message };
@@ -353,7 +359,12 @@ export const parseCsvText = (text: string, options?: ParseCsvOptions): ParsedCsv
  */
 export const csvToStudioSheetsWorkbook = (
   csvText: string,
-  options?: { readonly sheetName?: string; readonly parseOptions?: ParseCsvOptions },
+  options?: {
+    readonly sheetName?: string;
+    readonly parseOptions?: ParseCsvOptions;
+    /** A cell's input for its text and column (from 0), by a caller who knows more of the file; `null` for the usual one. */
+    readonly inputOf?: (text: string, column: number) => CsvCellInput | null;
+  },
 ): CsvImportResult => {
   const parsed = parseCsvText(csvText, options?.parseOptions);
   if (!parsed.ok) {
@@ -384,7 +395,11 @@ export const csvToStudioSheetsWorkbook = (
       const ref = formatA1Ref(r + 1, c + 1);
       let input = valueText;
       const trimmed = valueText.trim();
-      if (isFormulaLikeCsvText(valueText)) {
+      const known = options?.inputOf?.(valueText, c) ?? null;
+      const numberFormat = typeof known === "string" ? undefined : known?.numberFormat;
+      if (known !== null) {
+        input = typeof known === "string" ? known : known.input;
+      } else if (isFormulaLikeCsvText(valueText)) {
         // Prefix with a leading apostrophe so IronCalc stores and renders the
         // exact literal text without executing untrusted CSV formula expressions
         // (including `=`, `+`, `-`, and `@` formula prefixes).
@@ -408,7 +423,7 @@ export const csvToStudioSheetsWorkbook = (
         };
       }
 
-      cells[ref] = { input };
+      cells[ref] = { input, ...(numberFormat === undefined ? {} : { numberFormat }) };
     }
   }
 

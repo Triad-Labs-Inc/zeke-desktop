@@ -28,6 +28,8 @@ export interface ShutdownCoordinatorOptions {
   readonly confirmActiveRuns: (count: number, intent: ShutdownIntent) => Promise<boolean>;
   /** Flushes `DocSync` edits. */
   readonly saveDocSync: () => Promise<void>;
+  /** Has the windows save their open Studio editors, within its own short bound. */
+  readonly saveStudioEditors?: () => Promise<void>;
   /** Gracefully stops `RunnerSupervisor` and kills tracked child PGIDs. */
   readonly shutdownRunner: () => Promise<void>;
   /** Sends the diagnostics still in flight, within their own short bound (`Telemetry.flush`). */
@@ -80,17 +82,23 @@ export const makeShutdownCoordinator = (
             .catch(() => undefined),
         );
       }
-      let needsSave = false;
-      try {
-        needsSave = options.needsDocSave();
-      } catch {
-        needsSave = false;
-      }
-      if (needsSave) {
+      const saveDocs = async () => {
+        try {
+          if (options.needsDocSave()) await options.saveDocSync();
+        } catch {
+          // A doc that cannot be saved never holds the quit.
+        }
+      };
+      // At once, so a page that hangs never costs the edits main already has.
+      steps.push(saveDocs());
+      const { saveStudioEditors } = options;
+      if (saveStudioEditors !== undefined) {
         steps.push(
           Promise.resolve()
-            .then(options.saveDocSync)
-            .catch(() => undefined),
+            .then(saveStudioEditors)
+            .catch(() => undefined)
+            // Again: a Space sheet's cell still being typed in reaches main only now.
+            .then(saveDocs),
         );
       }
       await Promise.all(steps);

@@ -5,35 +5,51 @@ import {
   type Query,
 } from "@anthropic-ai/claude-agent-sdk";
 import type {
+  RunnerModelInfo,
   RunnerProviderCapability,
-  StudioDocumentToolSchema,
+  RunProviderLimit,
   StudioPlanStep,
+  StudioReasoningEffort,
 } from "@zeke/shared";
-import { isStudioReasoningEffort, studioProviderPermissionModes } from "@zeke/shared/studioState";
+import {
+  findOptionValueForLegacyEffort,
+  isSafeModelOptionToken,
+  isStudioReasoningEffort,
+  studioProviderPermissionModes,
+} from "@zeke/shared/studioState";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import semver from "semver";
 import type {
-  AdapterDocumentOpsBridge,
   AdapterRunHandle,
   AdapterRunInput,
   AdapterTitleInput,
   HarnessAdapter,
   HarnessAdapterDescriptor,
 } from "../HarnessAdapter.ts";
+import { vendorInstallCommands } from "../../studio/providerSetup.ts";
 import { resolveConfigDir } from "../providerEnv.ts";
-import { isRecord, resolveEffectivePrompt } from "./adapterUtils.ts";
+import { refuseUnheldRun } from "../readOnlyRun.ts";
 import {
-  getStudioDocumentToolSchemas,
+  clampStudioId,
+  clampStudioTitle,
+  isRecord,
+  resolveEffectivePrompt,
+} from "./adapterUtils.ts";
+import { signInToClaude, signOutOfClaude } from "./claudeSignIn.ts";
+import {
+  hasStudioTools,
   makeStudioDocumentSdkMcpServer,
   studioDocumentMcpServerName,
 } from "./documentOpsTools.ts";
 import {
   buildClaudeChildEnv,
   buildClaudeSandboxSettings,
+  readOnlyClaudeOptions,
   createTrackedSdkProcessProxy,
   evaluateClaudeToolPermission,
 } from "./claudePermissionMediator.ts";
+import { makeClaudeLimitReader } from "./agentLimits.ts";
 import { createClaudeAttemptStreamTracker, routeClaudeSdkMessage } from "./claudeStreamHelpers.ts";
 import {
   type CliDiscoveryDeps,
@@ -47,6 +63,7 @@ import {
   makeCredentialLock,
 } from "./credentialLock.ts";
 import { type ActiveProbeHandle, createProbeTracker } from "./modelDiscovery.ts";
+import { installVendorCli, updateVendorCli } from "./vendorCliInstall.ts";
 
 /**
  * Claude Code adapter backed by `@anthropic-ai/claude-agent-sdk`.
@@ -78,7 +95,7 @@ export const claudeCodeDescriptor: HarnessAdapterDescriptor = {
   canEnforceNewFileOnly: false,
   supportsAllowOnce: true,
   supportsModelDiscovery: true,
-  installHint: "curl -fsSL https://claude.ai/install.sh | bash",
+  installHint: vendorInstallCommands["claude-code"],
   authHint: "claude auth login",
   supportedPermissionModes: studioProviderPermissionModes["claude-code"],
 };
@@ -86,8 +103,6 @@ export const claudeCodeDescriptor: HarnessAdapterDescriptor = {
 export type ClaudeQueryRunner = (params: {
   readonly prompt: string;
   readonly options: ClaudeSdkOptions;
-  readonly documentOps?: AdapterDocumentOpsBridge;
-  readonly documentToolSchemas?: ReadonlyArray<StudioDocumentToolSchema>;
 }) => AsyncIterable<unknown> & {
   readonly interrupt?: () => Promise<unknown>;
   readonly close?: () => void;
@@ -103,10 +118,217 @@ export interface ClaudeCodeAdapterOptions {
   readonly configDir?: string | null;
 }
 
-const mapReasoningEffort = (
-  effort: AdapterRunInput["target"]["options"]["reasoningEffort"],
-): "low" | "medium" | "high" | "max" | undefined =>
-  isStudioReasoningEffort(effort) ? effort : undefined;
+const isClaudeSdkEffortLevel = (value: string): value is NonNullable<ClaudeSdkOptions["effort"]> =>
+  value === "low" || value === "medium" || value === "high" || value === "xhigh" || value === "max";
+
+const claudeEffortRank = (value: string): number | null => {
+  switch (value.trim().toLowerCase()) {
+    case "low":
+      return 1;
+    case "medium":
+      return 2;
+    case "high":
+      return 3;
+    case "xhigh":
+    case "extra_high":
+    case "extra-high":
+      return 4;
+    case "max":
+      return 5;
+    case "ultrathink":
+      return 6;
+    default:
+      return null;
+  }
+};
+
+const clampClaudeEffortToSupported = (
+  requested: string,
+  supported: ReadonlyArray<string>,
+): string | undefined => {
+  const reqRank = claudeEffortRank(requested);
+  if (reqRank === null) {
+    return undefined;
+  }
+  let bestLower: { readonly id: string; readonly rank: number } | null = null;
+  let lowest: { readonly id: string; readonly rank: number } | null = null;
+  for (const candidate of supported) {
+    const rank = claudeEffortRank(candidate);
+    if (rank === null) {
+      continue;
+    }
+    if (rank <= reqRank && (bestLower === null || rank > bestLower.rank)) {
+      bestLower = { id: candidate, rank };
+    }
+    if (lowest === null || rank < lowest.rank) {
+      lowest = { id: candidate, rank };
+    }
+  }
+  return bestLower?.id ?? lowest?.id;
+};
+
+export interface ClaudeResolvedTurnOptions {
+  readonly effort: ClaudeSdkOptions["effort"] | undefined;
+  readonly fastMode: boolean;
+  readonly notes: ReadonlyArray<{ readonly title: string; readonly detail: string }>;
+}
+
+/**
+ * Resolves a Claude Code turn's `effort` and `fastMode` overlay from native
+ * `RunTarget.options.extra`, falling back seamlessly to legacy `reasoningEffort`
+ * while guarding ineligible fast mode and unsupported effort values.
+ */
+export const resolveClaudeTurnOptions = (options: {
+  readonly modelId: string;
+  readonly requestedEffort: StudioReasoningEffort | undefined;
+  readonly requestedExtra?: Readonly<Record<string, unknown>> | undefined;
+  readonly modelInfos?: ReadonlyArray<RunnerModelInfo> | undefined;
+}): ClaudeResolvedTurnOptions => {
+  const { modelId, requestedEffort, requestedExtra, modelInfos } = options;
+  const modelInfo = modelInfos?.find((entry) => entry.id === modelId);
+  const effortOption = modelInfo?.options?.find((opt) => opt.id === "effort");
+  const advertisedEfforts =
+    effortOption?.values.map((v) => v.id) ??
+    (modelInfo?.supportedEfforts !== undefined ? [...modelInfo.supportedEfforts] : undefined);
+  const notes: Array<{ readonly title: string; readonly detail: string }> = [];
+
+  let resolvedEffort: string | undefined;
+  const rawNativeEffort =
+    typeof requestedExtra?.effort === "string"
+      ? requestedExtra.effort.trim()
+      : typeof requestedExtra?.reasoningEffort === "string"
+        ? requestedExtra.reasoningEffort.trim()
+        : undefined;
+
+  if (rawNativeEffort !== undefined && rawNativeEffort.length > 0) {
+    if (
+      modelInfo?.supportsEffort === false &&
+      (advertisedEfforts === undefined || advertisedEfforts.length === 0)
+    ) {
+      notes.push({
+        title: "Effort not supported",
+        detail: `${modelId} does not support effort levels; using the model default instead of "${rawNativeEffort}".`,
+      });
+    } else if (advertisedEfforts !== undefined && advertisedEfforts.length > 0) {
+      const exact = advertisedEfforts.find(
+        (candidate) => candidate.toLowerCase() === rawNativeEffort.toLowerCase(),
+      );
+      if (exact !== undefined) {
+        resolvedEffort = exact;
+      } else {
+        const lowerNative = rawNativeEffort.toLowerCase();
+        const clamped =
+          clampClaudeEffortToSupported(rawNativeEffort, advertisedEfforts) ??
+          (isStudioReasoningEffort(lowerNative) && effortOption !== undefined
+            ? findOptionValueForLegacyEffort(effortOption, lowerNative)
+            : undefined);
+        if (clamped !== undefined) {
+          resolvedEffort = clamped;
+          notes.push({
+            title: `Effort adjusted to ${clamped}`,
+            detail: `${modelId} does not support "${rawNativeEffort}" effort; using "${clamped}" instead.`,
+          });
+        } else {
+          notes.push({
+            title: "Effort not supported",
+            detail: `${modelId} does not support "${rawNativeEffort}" effort; using the model default.`,
+          });
+        }
+      }
+    } else if (
+      isSafeModelOptionToken(rawNativeEffort) &&
+      isClaudeSdkEffortLevel(rawNativeEffort.toLowerCase())
+    ) {
+      resolvedEffort = rawNativeEffort.toLowerCase();
+    }
+  } else if (requestedEffort !== undefined && isStudioReasoningEffort(requestedEffort)) {
+    if (
+      modelInfo?.supportsEffort === false &&
+      (advertisedEfforts === undefined || advertisedEfforts.length === 0)
+    ) {
+      notes.push({
+        title: "Effort not supported",
+        detail: `${modelId} does not support effort levels; using the model default instead of "${requestedEffort}".`,
+      });
+    } else if (advertisedEfforts !== undefined && advertisedEfforts.length > 0) {
+      const exact = advertisedEfforts.find(
+        (candidate) => candidate.toLowerCase() === requestedEffort,
+      );
+      if (exact !== undefined) {
+        resolvedEffort = exact;
+      } else if (effortOption !== undefined) {
+        const mapped = findOptionValueForLegacyEffort(effortOption, requestedEffort);
+        if (mapped !== undefined) {
+          resolvedEffort = mapped;
+          if (requestedEffort !== "max" || (mapped !== "xhigh" && mapped !== "max")) {
+            notes.push({
+              title: `Effort adjusted to ${mapped}`,
+              detail: `${modelId} does not support "${requestedEffort}" effort; using "${mapped}" instead.`,
+            });
+          }
+        }
+      } else {
+        const clamped = clampClaudeEffortToSupported(requestedEffort, advertisedEfforts);
+        if (clamped !== undefined) {
+          resolvedEffort = clamped;
+          notes.push({
+            title: `Effort adjusted to ${clamped}`,
+            detail: `${modelId} does not support "${requestedEffort}" effort; using "${clamped}" instead.`,
+          });
+        }
+      }
+    } else {
+      resolvedEffort = requestedEffort;
+    }
+  }
+
+  let fastMode = false;
+  const rawFastMode =
+    typeof requestedExtra?.fast_mode === "string"
+      ? requestedExtra.fast_mode.trim().toLowerCase()
+      : undefined;
+  const supportsFastMode =
+    modelInfo?.options?.some(
+      (opt) => opt.id === "fast_mode" && opt.values.some((v) => v.id === "fast"),
+    ) ?? false;
+  if (rawFastMode === "fast") {
+    if (supportsFastMode) {
+      fastMode = true;
+    } else {
+      notes.push({
+        title: "Fast mode not supported",
+        detail: `${modelId} does not support fast mode; using standard speed.`,
+      });
+    }
+  }
+
+  let sdkEffort: ClaudeSdkOptions["effort"] | undefined;
+  if (resolvedEffort !== undefined) {
+    const lowerResolved = resolvedEffort.toLowerCase();
+    if (isClaudeSdkEffortLevel(lowerResolved)) {
+      sdkEffort = lowerResolved;
+    } else if (advertisedEfforts !== undefined) {
+      const sdkSupported = advertisedEfforts.filter((level) =>
+        isClaudeSdkEffortLevel(level.toLowerCase()),
+      );
+      const clamped = clampClaudeEffortToSupported(resolvedEffort, sdkSupported);
+      const clampedLower = clamped?.toLowerCase();
+      if (clampedLower !== undefined && isClaudeSdkEffortLevel(clampedLower)) {
+        sdkEffort = clampedLower;
+        notes.push({
+          title: `Effort adjusted to ${clampedLower}`,
+          detail: `${modelId} effort "${resolvedEffort}" is not supported by this SDK version; using "${clampedLower}" instead.`,
+        });
+      }
+    }
+  }
+
+  return {
+    effort: sdkEffort,
+    fastMode,
+    notes,
+  };
+};
 
 const isClaudeResumeSessionMissingError = (message: string): boolean => {
   if (
@@ -141,6 +363,33 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
     descriptor: claudeCodeDescriptor,
 
     probeCapability: (): Promise<RunnerProviderCapability> => prober.probeFresh(),
+
+    runSetupStep: (step, abortSignal, browser, update) => {
+      const deps = {
+        configDir: configuredDir,
+        probe: (signal: AbortSignal) => prober.probeForRun({ bypassCache: true, signal }),
+        tracker: probeTracker,
+        ...(options.discoveryDeps !== undefined ? { discoveryDeps: options.discoveryDeps } : {}),
+      };
+      const cli = {
+        ...deps,
+        provider: "claude-code" as const,
+        cliLabel: "Claude Code",
+        installerLabel: "Anthropic's installer",
+        configDirEnvKey: "CLAUDE_CONFIG_DIR",
+      };
+      switch (step) {
+        case "install":
+          return installVendorCli(cli, abortSignal);
+        case "update":
+          return updateVendorCli(cli, update, abortSignal);
+        case "sign_in":
+          return signInToClaude(deps, abortSignal, browser);
+        case "sign_out":
+          return signOutOfClaude(deps, abortSignal);
+      }
+      return step satisfies never;
+    },
 
     retireSessions: async ({ configDir, credentialGeneration }) => {
       await credentialLock.withWriteLock(
@@ -297,13 +546,37 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
         configDir: initialConfigDir,
       });
 
-      const capability = await prober.probeForRun({
+      let capability = await prober.probeForRun({
         bypassCache: true,
         signal: input.abortSignal,
       });
       if (input.abortSignal.aborted) {
         input.emitter.emitTerminal({ status: "cancelled" });
         return { cancel: async () => {}, done: Promise.resolve() };
+      }
+
+      // If a cold runner has not discovered models yet and this turn carries native
+      // option overrides (`effort`, `fast_mode`), refresh models once so effort support
+      // and fast-mode eligibility resolve against the live catalog.
+      const extra = input.target.options.extra;
+      const rawFastMode =
+        typeof extra?.fast_mode === "string" ? extra.fast_mode.trim().toLowerCase() : undefined;
+      const hasNativeEffort =
+        (typeof extra?.effort === "string" && extra.effort.trim().length > 0) ||
+        (typeof extra?.reasoningEffort === "string" && extra.reasoningEffort.trim().length > 0);
+      if (
+        capability.status === "ready" &&
+        capability.modelInfos === undefined &&
+        (hasNativeEffort || rawFastMode === "fast")
+      ) {
+        const fresh = await prober.probeFresh(input.abortSignal);
+        if (input.abortSignal.aborted) {
+          input.emitter.emitTerminal({ status: "cancelled" });
+          return { cancel: async () => {}, done: Promise.resolve() };
+        }
+        if (fresh.status === "ready") {
+          capability = fresh;
+        }
       }
 
       if (capability.status !== "ready" || capability.binaryPath === null) {
@@ -314,6 +587,9 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
             capability.detail ??
             "Claude Code is not ready. Check that it is installed and signed in.",
         });
+        return { cancel: async () => {}, done: Promise.resolve() };
+      }
+      if (refuseUnheldRun(input, capability)) {
         return { cancel: async () => {}, done: Promise.resolve() };
       }
 
@@ -399,6 +675,7 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
           readonly status: "completed" | "cancelled" | "failed";
           readonly errorCode?: string | null;
           readonly errorMessage?: string | null;
+          readonly limit?: RunProviderLimit | null;
         }) => {
           if (terminalEmitted) {
             return;
@@ -427,11 +704,12 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
           let emittedDeltaThisTurn = false;
           let emittedSessionRef: string | null = null;
           let sessionBindingSuppressed = false;
+          const limits = makeClaudeLimitReader();
           const streamTracker = createClaudeAttemptStreamTracker({
             emitTextDelta: (delta) => input.emitter.emitTextDelta(delta),
-            emitActivity: (item) => {
+            emitActivity: (item, call) => {
               hadToolOrApprovalInteraction = true;
-              input.emitter.emitActivity(item);
+              input.emitter.emitActivity(item, call);
             },
           });
 
@@ -463,27 +741,51 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                   );
                 };
 
-                const effort = mapReasoningEffort(input.target.options.reasoningEffort);
-                const sandbox = buildClaudeSandboxSettings(input.workDir, input.protectedRoots, {
-                  extraWritableRoots: input.extraWritableRoots ?? [],
-                  readOnlyRoots: input.readOnlyRoots ?? [],
+                const resolvedOptions = resolveClaudeTurnOptions({
+                  modelId: input.target.model,
+                  requestedEffort: input.target.options.reasoningEffort,
+                  requestedExtra: input.target.options.extra,
+                  modelInfos: capability.modelInfos,
                 });
+                for (let noteIndex = 0; noteIndex < resolvedOptions.notes.length; noteIndex += 1) {
+                  const note = resolvedOptions.notes[noteIndex];
+                  if (note === undefined) {
+                    continue;
+                  }
+                  const now = new Date().toISOString();
+                  input.emitter.emitActivity({
+                    id: clampStudioId(`claude-option-${input.runId}-${noteIndex}`),
+                    kind: "note",
+                    title: clampStudioTitle(note.title, "Option adjusted"),
+                    detail: note.detail,
+                    status: "completed",
+                    startedAt: now,
+                    finishedAt: now,
+                  });
+                }
+                const readOnly = input.readOnly === true ? readOnlyClaudeOptions(input) : undefined;
+                const usualSandbox = buildClaudeSandboxSettings(
+                  input.target.options.permissionMode,
+                  input.workDir,
+                  input.protectedRoots,
+                  {
+                    extraWritableRoots: input.extraWritableRoots ?? [],
+                    readOnlyRoots: input.readOnlyRoots ?? [],
+                  },
+                );
+                const sandbox = readOnly?.sandbox ?? usualSandbox;
+                const settings = resolvedOptions.fastMode ? { fastMode: true } : undefined;
                 const settingsDelivery: "initialize" | "argv" | undefined =
-                  sandbox !== undefined
+                  sandbox !== undefined || settings !== undefined
                     ? capability.version !== null && semver.gte(capability.version, "2.1.327")
                       ? "initialize"
                       : "argv"
                     : undefined;
-                const documentToolSchemas = getStudioDocumentToolSchemas(input);
-                const mcpServers =
-                  input.documentOps !== undefined
-                    ? {
-                        [studioDocumentMcpServerName]: makeStudioDocumentSdkMcpServer(
-                          input.documentOps,
-                          documentToolSchemas,
-                        ),
-                      }
-                    : undefined;
+                const mcpServers = hasStudioTools(input)
+                  ? {
+                      [studioDocumentMcpServerName]: makeStudioDocumentSdkMcpServer(input),
+                    }
+                  : undefined;
                 const sdkOptions: ClaudeSdkOptions = {
                   abortController: sdkAbort,
                   cwd: input.workDir,
@@ -499,17 +801,19 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                   spawnClaudeCodeProcess: (spawnOpts) =>
                     createTrackedSdkProcessProxy(input, spawnOpts, configDir),
                   ...(mcpServers !== undefined ? { mcpServers } : {}),
+                  ...(readOnly !== undefined ? { tools: readOnly.tools } : {}),
                   ...(sandbox !== undefined ? { sandbox } : {}),
+                  ...(settings !== undefined ? { settings } : {}),
                   ...(settingsDelivery !== undefined ? { settingsDelivery } : {}),
-                  ...(effort !== undefined ? { effort } : {}),
+                  ...(resolvedOptions.effort !== undefined
+                    ? { effort: resolvedOptions.effort }
+                    : {}),
                   ...(resumeSessionRef !== null ? { resume: resumeSessionRef } : {}),
                 };
 
                 const stream = queryRunner({
                   prompt: promptText,
                   options: sdkOptions,
-                  ...(input.documentOps !== undefined ? { documentOps: input.documentOps } : {}),
-                  documentToolSchemas,
                 });
                 activeQuery = stream;
                 return { kind: "ready" as const, stream, gen };
@@ -593,6 +897,11 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
               if (!isRecord(rawMessage)) {
                 continue;
               }
+              // The process says when it was given the prompt (`createTrackedSdkProcessProxy`);
+              // any message but its own set-up is an answer to it.
+              if (rawMessage.type !== "system") {
+                input.emitter.emitPromptHandedOver();
+              }
 
               const isErrorResultMessage =
                 rawMessage.type === "result" &&
@@ -628,6 +937,9 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                 }
               }
 
+              if (limits.sees(rawMessage)) {
+                continue;
+              }
               const routed = routeClaudeSdkMessage(rawMessage, routeContext);
               if (routed.kind === "result_error") {
                 if (canRetryFresh(resumeSessionRef, routed.errorMessage)) {
@@ -642,6 +954,7 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                   status: cancelled ? "cancelled" : "failed",
                   errorCode: routed.errorCode,
                   errorMessage: routed.errorMessage,
+                  limit: limits.limitOf(routed.errorMessage),
                 });
                 return "done";
               }
@@ -667,6 +980,15 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
 
             if (isCancelled()) {
               emitTerminalOnce({ status: "cancelled" });
+            } else if (limits.isStopped()) {
+              const errorMessage = limits.noticeText();
+              streamTracker.finalizeRunningActivities("failed");
+              emitTerminalOnce({
+                status: "failed",
+                errorCode: "claude_result_error",
+                errorMessage,
+                limit: limits.limitOf(errorMessage),
+              });
             } else {
               streamTracker.finalizeRunningActivities("completed");
               emitTerminalOnce({ status: "completed" });
@@ -686,6 +1008,7 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                 status: "failed",
                 errorCode: "claude_sdk_error",
                 errorMessage: errMessage,
+                limit: limits.limitOf(errMessage),
               });
             }
             return "done";

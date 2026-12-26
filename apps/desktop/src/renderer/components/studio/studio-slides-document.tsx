@@ -1,19 +1,18 @@
 import type { StudioScope } from "@zeke/shared";
-import type { StudioDocumentPatchRequest } from "@zeke/shared/studioDocumentContracts";
 import { memo, type ReactNode, useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import type {
-  StudioDocumentIpcAnswer,
-  StudioDocumentPatchResult,
-  StudioLibraryFileSlidesPreviewPayload,
-} from "../../../studioIpc.ts";
+import type { StudioLibraryFileSlidesPreviewPayload } from "../../../studioIpc.ts";
 import {
   chartsOutsideDeck,
   createStudioSlidesSession,
   makeStudioSlidesSave,
-  type StudioSlidesImportImage,
 } from "../../lib/studioSlidesSession.ts";
 import type { SlidesPresenterZekeApi } from "../../../slidesPresenterIpc.ts";
 import type { StudioStoreActions } from "../../lib/studioStoreTypes.ts";
+import {
+  patchInOpeningScope,
+  saveBeforeWorkspaceSwitch,
+  waitForClosingSave,
+} from "../../lib/studioWorkspaceSwitch.ts";
 import { useNarrowEditor } from "../../lib/useNarrowWindow.ts";
 import { useReloadForMissingPreviews } from "../../lib/useReloadForMissingPreviews.ts";
 import { createWindowSlidesOutput } from "../../lib/windowSlidesOutput.ts";
@@ -32,11 +31,9 @@ export interface StudioSlidesDocumentProps {
   readonly payload: StudioLibraryFileSlidesPreviewPayload;
   readonly title: string;
   readonly menuGroups: ReadonlyArray<SlidesEditorMenuGroup>;
-  readonly onPatchDocument: (
-    request: StudioDocumentPatchRequest,
-  ) => Promise<StudioDocumentIpcAnswer<StudioDocumentPatchResult>>;
+  readonly onPatchDocument: StudioStoreActions["patchDocument"];
   readonly onRefreshLatest: () => Promise<void>;
-  readonly onImportImage: StudioSlidesImportImage;
+  readonly onImportImage: StudioStoreActions["importSlidesImage"];
   /** The window's presenter view calls, if it has them. */
   readonly presenter: SlidesPresenterZekeApi | undefined;
   /** Studio is busy with an action, such as an export. */
@@ -78,6 +75,8 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
   headerControls,
 }: StudioSlidesDocumentProps) {
   const [showPdf, setShowPdf] = useState(false);
+  // The workspace the deck was opened in: its saves and pictures go there or nowhere.
+  const [deckScope] = useState(() => scope ?? undefined);
   const [session] = useState(() =>
     createStudioSlidesSession({
       deck: payload.deck,
@@ -89,11 +88,13 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
       versionId: payload.versionId,
       versionNumber: payload.versionNumber,
       canEdit: payload.isLatest,
-      save: makeStudioSlidesSave(payload.fileId, onPatchDocument),
+      save: makeStudioSlidesSave(payload.fileId, (request) =>
+        patchInOpeningScope(request, deckScope, onPatchDocument),
+      ),
       requestLatest: () => {
         void onRefreshLatest();
       },
-      importImage: onImportImage,
+      importImage: (request) => onImportImage(request, deckScope),
     }),
   );
 
@@ -104,7 +105,7 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
       exportDeck: async (format) => {
         const versionNumber = await session.whenSavedVersion();
         if (versionNumber === null) {
-          return { ok: false, message: "Save your changes before exporting." };
+          return { ok: false, message: "Save your changes before downloading." };
         }
         const answer = await exportToDownloads(payload.fileId, format, versionNumber);
         if (!answer.ok) {
@@ -117,12 +118,13 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
   );
 
   // Closing the editor saves what is still waiting instead of dropping it.
-  useEffect(
-    () => () => {
-      void session.whenSaved();
-    },
-    [session],
-  );
+  useEffect(() => {
+    const stop = saveBeforeWorkspaceSwitch(payload.fileId, session.whenSaved);
+    return () => {
+      stop();
+      waitForClosingSave(payload.fileId, session.whenSaved());
+    };
+  }, [payload.fileId, session]);
 
   useEffect(() => {
     if (payload.versionId !== null && payload.versionNumber !== null) {

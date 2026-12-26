@@ -25,8 +25,10 @@ import type {
   WorkspacesViewEncoded,
   WorkspaceStorageViewEncoded,
 } from "@zeke/shared";
+import { addedFilesHandedOver, type AddedFilesView } from "../addedFilesIpc.ts";
 import { contextBridge, type IpcRendererEvent, ipcRenderer, webUtils } from "electron";
 import type { DocCommentsChangedEvent, DocSessionEvent } from "../docsIpc.ts";
+import type { EditCommand } from "../editMenuIpc.ts";
 import { handedFilesMaxCount, IpcChannel, type ZekeApi } from "../ipc.ts";
 import type { PinsChange } from "../pinsIpc.ts";
 import { sidebarWidthFromArguments } from "../sidebarWidth.ts";
@@ -35,9 +37,12 @@ import { handedFilesOf } from "./handedFiles.ts";
 import { createSlidesPresenterPreloadApi } from "./slidesPresenterBridge.ts";
 import {
   createStudioPreloadApi,
+  createStudioMachineLoadPreloadApi,
   createStudioPrivateCopyPreloadApi,
   createStudioPublishPreloadApi,
 } from "./studioBridge.ts";
+import { createStudioSavesPreloadApi } from "./studioSavesBridge.ts";
+import type { BoardCardsChangedEvent } from "../whiteboardIpc.ts";
 import { customEmojiMaxBytes } from "@zeke/shared/customEmojiNames";
 import { workspaceIconMaxBytes } from "@zeke/shared/workspaceIcons";
 
@@ -660,19 +665,32 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.renameDoc, { accountId, workspaceId, docId, title }),
   moveDoc: (accountId, workspaceId, docId, folderId) =>
     ipcRenderer.invoke(IpcChannel.moveDoc, { accountId, workspaceId, docId, folderId }),
+  setDocSpaceFolder: (accountId, workspaceId, docId, folderId, spaceId) =>
+    ipcRenderer.invoke(IpcChannel.setDocSpaceFolder, {
+      accountId,
+      workspaceId,
+      docId,
+      folderId,
+      spaceId,
+    }),
+  arrangeDoc: (accountId, workspaceId, docId, after, place) =>
+    ipcRenderer.invoke(IpcChannel.arrangeDoc, { accountId, workspaceId, docId, after, place }),
   deleteDoc: (accountId, workspaceId, docId) =>
     ipcRenderer.invoke(IpcChannel.deleteDoc, { accountId, workspaceId, docId }),
-  createSpaceDoc: (accountId, workspaceId, spaceId, kind) =>
+  createSpaceDoc: (accountId, workspaceId, spaceId, kind, folderId = null) =>
     ipcRenderer.invoke(IpcChannel.createSpaceDoc, {
       accountId,
       workspaceId,
       spaceId,
+      folderId,
       ...(kind === undefined ? {} : { kind }),
     }),
   createDocFolder: (accountId, workspaceId, name) =>
     ipcRenderer.invoke(IpcChannel.createDocFolder, { accountId, workspaceId, name }),
   renameDocFolder: (accountId, workspaceId, folderId, name) =>
     ipcRenderer.invoke(IpcChannel.renameDocFolder, { accountId, workspaceId, folderId, name }),
+  arrangeDocFolder: (accountId, workspaceId, folderId, after) =>
+    ipcRenderer.invoke(IpcChannel.arrangeDocFolder, { accountId, workspaceId, folderId, after }),
   deleteDocFolder: (accountId, workspaceId, folderId) =>
     ipcRenderer.invoke(IpcChannel.deleteDocFolder, { accountId, workspaceId, folderId }),
   getDocDetails: (accountId, workspaceId, docId, options) =>
@@ -688,8 +706,14 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.unshareDoc, { accountId, workspaceId, docId, target }),
   makeDocPrivate: (accountId, workspaceId, docId) =>
     ipcRenderer.invoke(IpcChannel.makeDocPrivate, { accountId, workspaceId, docId }),
-  moveDocToSpace: (accountId, workspaceId, docId, spaceId) =>
-    ipcRenderer.invoke(IpcChannel.moveDocToSpace, { accountId, workspaceId, docId, spaceId }),
+  moveDocToSpace: (accountId, workspaceId, docId, spaceId, folderId = null) =>
+    ipcRenderer.invoke(IpcChannel.moveDocToSpace, {
+      accountId,
+      workspaceId,
+      docId,
+      spaceId,
+      folderId,
+    }),
   setDocPublicLink: (accountId, workspaceId, docId, enabled) =>
     ipcRenderer.invoke(IpcChannel.setDocPublicLink, { accountId, workspaceId, docId, enabled }),
   searchDocShareSlackPeople: (accountId, workspaceId, query) =>
@@ -697,8 +721,16 @@ const api: ZekeApi = {
   calculateWorkbook: (workbook) => ipcRenderer.invoke(IpcChannel.calculateWorkbook, workbook),
   exportWorkbookCopy: (request) => ipcRenderer.invoke(IpcChannel.exportWorkbookCopy, request),
   exportDeckCopy: (request) => ipcRenderer.invoke(IpcChannel.exportDeckCopy, request),
+  downloadDoc: (request) => ipcRenderer.invoke(IpcChannel.downloadDoc, request),
   showDeckExport: (exportId) => ipcRenderer.invoke(IpcChannel.showDeckExport, exportId),
   readDeckPictures: (request) => ipcRenderer.invoke(IpcChannel.readDeckPictures, request),
+  loadBoardCards: (request) => ipcRenderer.invoke(IpcChannel.loadBoardCards, request),
+  loadBoardCardParts: (request) => ipcRenderer.invoke(IpcChannel.loadBoardCardParts, request),
+  leaveBoardCards: (viewId) => ipcRenderer.invoke(IpcChannel.leaveBoardCards, { viewId }),
+  readBoardLink: (workspaceId, link) =>
+    ipcRenderer.invoke(IpcChannel.readBoardLink, { workspaceId, link }),
+  duplicateWhiteboard: (request) => ipcRenderer.invoke(IpcChannel.duplicateWhiteboard, request),
+  saveBoardPicture: (request) => ipcRenderer.invoke(IpcChannel.saveBoardPicture, request),
   openDoc: (accountId, workspaceId, docId) =>
     ipcRenderer.invoke(IpcChannel.openDoc, { accountId, workspaceId, docId }),
   closeDoc: (sessionId) => ipcRenderer.invoke(IpcChannel.closeDoc, { sessionId }),
@@ -749,6 +781,13 @@ const api: ZekeApi = {
   saveDocImage: (request) => ipcRenderer.invoke(IpcChannel.saveDocImage, request),
   listDocLinkPreviews: (request) => ipcRenderer.invoke(IpcChannel.listDocLinkPreviews, request),
   resolveDocLinkPreview: (request) => ipcRenderer.invoke(IpcChannel.resolveDocLinkPreview, request),
+  onBoardCardsChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, event: BoardCardsChangedEvent) => listener(event);
+    ipcRenderer.on(IpcChannel.boardCardsChanged, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.boardCardsChanged, handler);
+    };
+  },
   onDocCommentsChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, event: DocCommentsChangedEvent) => listener(event);
     ipcRenderer.on(IpcChannel.docCommentsChanged, handler);
@@ -786,11 +825,51 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.removeSpaceMember, { accountId, workspaceId, spaceId, userId }),
   leaveSpace: (accountId, workspaceId, spaceId) =>
     ipcRenderer.invoke(IpcChannel.leaveSpace, { accountId, workspaceId, spaceId }),
+  arrangeSpace: (accountId, workspaceId, spaceId, after) =>
+    ipcRenderer.invoke(IpcChannel.arrangeSpace, { accountId, workspaceId, spaceId, after }),
+  createSpaceFolder: (accountId, workspaceId, spaceId, name) =>
+    ipcRenderer.invoke(IpcChannel.createSpaceFolder, { accountId, workspaceId, spaceId, name }),
+  renameSpaceFolder: (accountId, workspaceId, spaceId, folderId, name) =>
+    ipcRenderer.invoke(IpcChannel.renameSpaceFolder, {
+      accountId,
+      workspaceId,
+      spaceId,
+      folderId,
+      name,
+    }),
+  deleteSpaceFolder: (accountId, workspaceId, spaceId, folderId) =>
+    ipcRenderer.invoke(IpcChannel.deleteSpaceFolder, { accountId, workspaceId, spaceId, folderId }),
+  arrangeSpaceFolder: (accountId, workspaceId, spaceId, folderId, after) =>
+    ipcRenderer.invoke(IpcChannel.arrangeSpaceFolder, {
+      accountId,
+      workspaceId,
+      spaceId,
+      folderId,
+      after,
+    }),
   onSpacesChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, view: SpacesViewEncoded) => listener(view);
     ipcRenderer.on(IpcChannel.spacesChanged, handler);
     return () => {
       ipcRenderer.off(IpcChannel.spacesChanged, handler);
+    };
+  },
+  addedFiles: () => ipcRenderer.invoke(IpcChannel.getAddedFiles),
+  addSpaceFiles: (to, files) =>
+    ipcRenderer.invoke(IpcChannel.addSpaceFiles, {
+      to,
+      files: files
+        .slice(0, addedFilesHandedOver)
+        .map((file) => ({ path: webUtils.getPathForFile(file), name: file.name })),
+    }),
+  chooseSpaceFiles: (to) => ipcRenderer.invoke(IpcChannel.chooseSpaceFiles, { to }),
+  tryAddedFilesAgain: (ids) => ipcRenderer.invoke(IpcChannel.tryAddedFilesAgain, { ids }),
+  dismissAddedFiles: (ids) => ipcRenderer.invoke(IpcChannel.dismissAddedFiles, { ids }),
+  onAddedFilesChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, view: AddedFilesView) => listener(view);
+    ipcRenderer.on(IpcChannel.addedFilesChanged, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.addedFilesChanged, handler);
     };
   },
   onDocSessionEvent: (listener) => {
@@ -1027,9 +1106,19 @@ const api: ZekeApi = {
       ipcRenderer.off(IpcChannel.openSettings, handler);
     };
   },
+  takeEditCommands: (commands) => ipcRenderer.send(IpcChannel.takeEditCommands, commands),
+  onEditCommand: (listener) => {
+    const handler = (_event: IpcRendererEvent, command: EditCommand) => listener(command);
+    ipcRenderer.on(IpcChannel.editCommand, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.editCommand, handler);
+    };
+  },
   ...createStudioPreloadApi(ipcRenderer, (file) => webUtils.getPathForFile(file)),
+  ...createStudioSavesPreloadApi(ipcRenderer),
   ...createStudioPublishPreloadApi(ipcRenderer),
   ...createStudioPrivateCopyPreloadApi(ipcRenderer),
+  ...createStudioMachineLoadPreloadApi(ipcRenderer),
   ...createSlidesPresenterPreloadApi(ipcRenderer),
 };
 

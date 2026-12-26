@@ -208,6 +208,8 @@ describe("pictures in a saved message", () => {
     // its width, so a narrower column scales it down whole.
     expect(open.style.width).toBe("360px");
     expect(open.style.aspectRatio).toBe("360 / 240");
+    // A height of the button's own would win over the ratio and crop the picture to it.
+    expect(open.className).not.toMatch(/(?:^|\s)(?:h|size)-/);
     expect(open.className).toContain("max-w-full");
     const image = within(open).getByRole<HTMLImageElement>("img", { name: "sign.jpg" });
     expect(image.getAttribute("src")).toBe(messageFileUrl(placeOf("m-1", "f-1"), "preview"));

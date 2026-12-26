@@ -127,7 +127,7 @@ const launch = (
 
 const spacesList = () => within(docsNav()).getByRole("list", { name: "Spaces" });
 const openSpace = async (user: ReturnType<typeof userEvent.setup>, name: string) => {
-  await user.click(within(spacesList()).getByRole("button", { name }));
+  await user.click(within(spacesList()).getByRole("button", { name: new RegExp(`^${name}`) }));
   return screen.findByRole("main", { name });
 };
 const cell = (ref: string) => {
@@ -150,6 +150,7 @@ describe("Opening a document by its kind", () => {
     // Gone from the server's list: the prose page says so and offers any rescue.
     expect(docEditorOf(undefined, "current")).toBe("doc");
     expect(docEditorOf("slides", "current")).toBe("slides");
+    expect(docEditorOf("whiteboard", "current")).toBe("whiteboard");
   });
 
   it("waits while only this computer's list is shown: a new workbook may be missing from it", () => {
@@ -183,7 +184,7 @@ describe("Opening a document by its kind", () => {
     const user = userEvent.setup();
     await openDocsPlace(user);
     const home = await openSpace(user, "Q1 planning");
-    await user.click(within(home).getByRole("button", { name: /FY27 revenue model/ }));
+    await user.click(within(home).getByRole("button", { name: /^FY27 revenue model/ }));
     const main = await sheetOpen("FY27 revenue model");
     expect(within(main).queryByRole("textbox", { name: "Title" })).toBeNull();
     // The header (D23): the kind tile, the name, the Space.
@@ -210,7 +211,7 @@ describe("Opening a document by its kind", () => {
     const user = userEvent.setup();
     const nav = await openDocsPlace(user);
     // The sidebar (A1): its Space's row.
-    await user.click(within(spacesList()).getByRole("button", { name: "Q1 planning" }));
+    await user.click(within(spacesList()).getByRole("button", { name: /^Q1 planning/ }));
     await user.click(within(nav).getByRole("button", { name: "FY27 revenue model" }));
     await sheetOpen("FY27 revenue model");
 
@@ -231,7 +232,7 @@ describe("Opening a document by its kind", () => {
     const dialog = await screen.findByRole("dialog", { name: "Search Analytical Engine" });
     await user.keyboard("FY27");
     const match = within(within(dialog).getByRole("group", { name: "Docs" })).getByRole("option", {
-      name: /FY27 revenue model/,
+      name: /^FY27 revenue model/,
     });
     expect(match.textContent).toContain("Sheet · Q1 planning");
     await user.keyboard("{Enter}");
@@ -260,6 +261,8 @@ describe("A Space's New and its empty state (A2, A3)", () => {
       "DocWriting, notes, plans",
       "SlidesA deck to present",
       "SheetNumbers, tables, charts",
+      "WhiteboardLoose ideas, sketches",
+      "Choose files…",
       "Move a document here…",
     ]);
     await user.click(screen.getByRole("menuitem", { name: /^Sheet/ }));
@@ -311,7 +314,7 @@ describe("The Docs sidebar's top rows (A1 to A3)", () => {
     const buttons = within(nav)
       .getAllByRole("button")
       .map((button) => button.textContent);
-    expect(buttons.slice(0, 2)).toEqual(["Search docs", "Recents"]);
+    expect(buttons.slice(0, 3)).toEqual(["Search docs", "Recents", "Shared with me"]);
     await user.click(within(nav).getByRole("button", { name: "Recents" }));
     const recents = await screen.findByRole("menu", { name: "Recents" });
     expect(within(recents).getByRole("menuitem").textContent).toBe("Documents you open show here.");
@@ -321,13 +324,45 @@ describe("The Docs sidebar's top rows (A1 to A3)", () => {
 /** The grid's pause before it calculates passes, with fake timers. */
 const pausePasses = () => act(() => vi.advanceTimersByTimeAsync(calcPauseMs));
 
+/** The workbook open, with 800 being typed over B1's 741. */
+const typeInB1 = async ({ strict = false } = {}) => {
+  const zeke = launch({}, { strict });
+  const user = userEvent.setup();
+  await openDocsPlace(user);
+  const home = await openSpace(user, "Q1 planning");
+  await user.click(within(home).getByRole("button", { name: /^FY27 revenue model/ }));
+  const main = await sheetOpen("FY27 revenue model");
+  fireEvent.pointerDown(cell("B1"), { button: 0 });
+  fireEvent.keyDown(within(main).getByRole("grid", { name: "Spreadsheet Model" }), {
+    key: "8",
+  });
+  const editor = screen.getByTestId("sheet-cell-editor");
+  fireEvent.change(editor, { target: { value: "800" } });
+  expect(zeke.docUpdates).toHaveLength(0);
+  /** B1 as main has it, from the updates the window sent. */
+  const inMain = () => {
+    const sent = new Y.Doc();
+    Y.applyUpdate(sent, fy27Snapshot);
+    for (const { update } of zeke.docUpdates) Y.applyUpdate(sent, update);
+    return sent.getMap("cells:s-model").get("B1.input");
+  };
+  return { zeke, editor, inMain };
+};
+
+// Not `user.click`: it takes the focus from the cell first, which saves it anyway.
+const openAnotherDoc = async () => {
+  fireEvent.click(within(docsNav()).getByRole("button", { name: "Planning offsite notes" }));
+  await screen.findByRole("textbox", { name: "Title" });
+  expect(screen.queryByRole("grid")).toBeNull();
+};
+
 describe("A Space workbook's grid", () => {
   it("writes each edit into the doc as Yjs and shows the calculated values; no row or column inserts", async () => {
     const zeke = launch();
     const user = userEvent.setup();
     await openDocsPlace(user);
     const home = await openSpace(user, "Q1 planning");
-    await user.click(within(home).getByRole("button", { name: /FY27 revenue model/ }));
+    await user.click(within(home).getByRole("button", { name: /^FY27 revenue model/ }));
     const main = await sheetOpen("FY27 revenue model");
     await waitFor(() => expect(cell("B2").textContent).toBe("1482"));
 
@@ -361,7 +396,7 @@ describe("A Space workbook's grid", () => {
     const user = userEvent.setup();
     await openDocsPlace(user);
     const home = await openSpace(user, "Q1 planning");
-    await user.click(within(home).getByRole("button", { name: /FY27 revenue model/ }));
+    await user.click(within(home).getByRole("button", { name: /^FY27 revenue model/ }));
     const main = await sheetOpen("FY27 revenue model");
     await waitFor(() => expect(cell("B2").textContent).toBe("1482"));
 
@@ -380,6 +415,39 @@ describe("A Space workbook's grid", () => {
     await waitFor(() => expect(cell("B2").textContent).toBe("1482"));
   }, 20_000);
 
+  describe("a cell still being typed in", () => {
+    it("is sent once before the window closes or the app quits", async () => {
+      const { zeke, inMain } = await typeInB1();
+      await act(async () => {
+        await zeke.askToSaveStudioEdits();
+      });
+      expect(inMain()).toBe("800");
+      await openAnotherDoc();
+      expect(zeke.docUpdates).toHaveLength(1);
+    }, 20_000);
+
+    it.each([false, true])(
+      "is sent before the sheet closes (StrictMode: %s)",
+      async (strict) => {
+        const { zeke, inMain } = await typeInB1({ strict });
+        await openAnotherDoc();
+        expect(inMain()).toBe("800");
+        expect(zeke.docUpdates).toHaveLength(1);
+      },
+      20_000,
+    );
+
+    it("is not sent once Escape gave it up", async () => {
+      const { zeke, editor } = await typeInB1();
+      fireEvent.keyDown(editor, { key: "Escape" });
+      await act(async () => {
+        await zeke.askToSaveStudioEdits();
+      });
+      await openAnotherDoc();
+      expect(zeke.docUpdates).toHaveLength(0);
+    }, 20_000);
+  });
+
   it("calculates one at a time, and after a slow one only the newest edit", async () => {
     const asked: Array<{
       readonly workbook: StudioSheetsWorkbook;
@@ -394,7 +462,7 @@ describe("A Space workbook's grid", () => {
     const user = userEvent.setup();
     await openDocsPlace(user);
     const home = await openSpace(user, "Q1 planning");
-    await user.click(within(home).getByRole("button", { name: /FY27 revenue model/ }));
+    await user.click(within(home).getByRole("button", { name: /^FY27 revenue model/ }));
     const main = await sheetOpen("FY27 revenue model");
     await waitFor(() => expect(asked).toHaveLength(1));
 
@@ -431,7 +499,7 @@ describe("A Space workbook's grid", () => {
     const user = userEvent.setup();
     await openDocsPlace(user);
     const home = await openSpace(user, "Q1 planning");
-    await user.click(within(home).getByRole("button", { name: /FY27 revenue model/ }));
+    await user.click(within(home).getByRole("button", { name: /^FY27 revenue model/ }));
     const main = await screen.findByRole("main", { name: "FY27 revenue model" });
     expect(await within(main).findByText("This sheet has nothing in it.")).toBeTruthy();
 
@@ -454,7 +522,7 @@ describe("A Space workbook loading (C22, in sheet words)", () => {
     const user = userEvent.setup();
     await openDocsPlace(user);
     const home = await openSpace(user, "Q1 planning");
-    await user.click(within(home).getByRole("button", { name: /FY27 revenue model/ }));
+    await user.click(within(home).getByRole("button", { name: /^FY27 revenue model/ }));
     const main = await screen.findByRole("main", { name: "FY27 revenue model" });
     expect(within(main).getByRole("heading", { name: "FY27 revenue model" })).toBeTruthy();
     expect(within(main).getByRole("status", { name: "Opening FY27 revenue model…" })).toBeTruthy();
@@ -468,7 +536,7 @@ describe("A Space workbook loading (C22, in sheet words)", () => {
     const user = userEvent.setup();
     await openDocsPlace(user);
     const home = await openSpace(user, "Q1 planning");
-    await user.click(within(home).getByRole("button", { name: /FY27 revenue model/ }));
+    await user.click(within(home).getByRole("button", { name: /^FY27 revenue model/ }));
     await sheetOpen("FY27 revenue model");
     expect(cell("B1").textContent).toBe("741");
     expect(screen.queryByText("This sheet couldn't be opened")).toBeNull();
@@ -482,7 +550,7 @@ describe("A Space workbook loading (C22, in sheet words)", () => {
     const user = userEvent.setup();
     await openDocsPlace(user);
     let home = await openSpace(user, "Q1 planning");
-    await user.click(within(home).getByRole("button", { name: /FY27 revenue model/ }));
+    await user.click(within(home).getByRole("button", { name: /^FY27 revenue model/ }));
     const failed = await screen.findByRole("alert");
     expect(within(failed).getByRole("heading").textContent).toBe("This sheet couldn't be opened");
     expect(failed.textContent).toContain(

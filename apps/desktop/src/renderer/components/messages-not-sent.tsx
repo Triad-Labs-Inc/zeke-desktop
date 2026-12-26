@@ -145,9 +145,7 @@ export function MessagesNotSentButton({
        * a button about to leave the page.
        */}
       {empty ? null : (
-        <DialogTrigger render={<Button variant="link" className="h-auto px-0 py-0" />}>
-          {label}
-        </DialogTrigger>
+        <DialogTrigger render={<Button variant="link" size="inline" />}>{label}</DialogTrigger>
       )}
       <DialogContent className="max-h-[80vh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
@@ -242,7 +240,7 @@ function NotSentRow({
     <li className="flex items-start gap-3 py-2">
       <div className="min-w-0 flex-1">
         {row.reply === null ? null : (
-          <p className="text-xs/[18px] text-muted-foreground wrap-anywhere">
+          <p className="text-xs text-muted-foreground wrap-anywhere">
             {withExcerpt("A reply in a thread", threadExcerpt(row.reply))}
           </p>
         )}
@@ -251,13 +249,13 @@ function NotSentRow({
           <FileTileList files={row.files ?? []} />
         </div>
         {row.problem === null ? null : (
-          <p className="text-xs/[18px] text-muted-foreground">{row.problem}</p>
+          <p className="text-xs text-muted-foreground">{row.problem}</p>
         )}
       </div>
       {row.canTryAgain ? (
         <Button
           variant="outline"
-          className="px-2 py-0.5"
+          size="sm"
           aria-describedby={textId}
           pendingAnnouncement="Sending"
           onClick={() => onTryAgain(row)}
@@ -267,7 +265,7 @@ function NotSentRow({
       ) : null}
       <Button
         variant="ghost"
-        className="px-2 py-0.5"
+        size="sm"
         aria-describedby={textId}
         pendingAnnouncement="Deleting"
         onClick={() => onDelete(row)}

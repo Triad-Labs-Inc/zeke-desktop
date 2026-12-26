@@ -71,6 +71,14 @@ export interface DocSummary {
   readonly role: DocAccessRole;
   /** The owner's own folder, for the owner only outside a Space; `null` otherwise. */
   readonly folderId: string | null;
+  /** Its folder in its Space; `null` at the Space's top and outside a Space. */
+  readonly spaceFolderId: string | null;
+  /**
+   * Its key in the order of its place (`placeOrder.ts`), for those who see
+   * the place: everyone in its Space, or its owner alone outside one.
+   * `null` for everyone else, and while nobody placed it.
+   */
+  readonly position: string | null;
   /**
    * The channels on its access list that the person may know of: every one
    * for its owner, else only those they are in.
@@ -378,10 +386,15 @@ export const readAtMicrosNow = sql<string>`(extract(epoch from statement_timesta
 
 /**
  * The doc check's one query: `userId`'s active member row in `workspaceId`,
- * with the doc `docId` names there (all nulls for none) and the rank their
- * entries give them. Exported for its plan test only.
+ * with each doc `docIds` names there (one row with all nulls for none) and
+ * the rank their entries give them. Exported for its plan tests only.
  */
-export const docAccessQuery = (db: Db, workspaceId: string, userId: string, docId: string) =>
+export const docAccessQuery = (
+  db: Db,
+  workspaceId: string,
+  userId: string,
+  docIds: string | ReadonlyArray<string>,
+) =>
   db
     .select({
       workspaceId: workspaceMembers.workspaceId,
@@ -395,7 +408,15 @@ export const docAccessQuery = (db: Db, workspaceId: string, userId: string, docI
       readAtMicros: readAtMicrosNow,
     })
     .from(workspaceMembers)
-    .leftJoin(docs, and(eq(docs.workspaceId, workspaceMembers.workspaceId), eq(docs.id, docId)))
+    .leftJoin(
+      docs,
+      and(
+        eq(docs.workspaceId, workspaceMembers.workspaceId),
+        typeof docIds === "string"
+          ? eq(docs.id, docIds)
+          : sql`${docs.id} = any(${uuidArray(docIds)})`,
+      ),
+    )
     .where(
       and(
         eq(workspaceMembers.workspaceId, workspaceId),
@@ -404,63 +425,82 @@ export const docAccessQuery = (db: Db, workspaceId: string, userId: string, docI
       ),
     );
 
-/** What {@link docAccessQuery} reads, decided. */
+type DocAccessQueryRow = Effect.Success<ReturnType<typeof docAccessQuery>>[number];
+
+/** What one row of {@link docAccessQuery} says: the one decision for one doc and for many. */
+const docAccessReadOf = (row: DocAccessQueryRow | undefined): DocAccessRead => {
+  if (row === undefined) {
+    return { kind: "not-member" };
+  }
+  if (
+    row.docId === null ||
+    row.docKind === null ||
+    row.ownerId === null ||
+    row.formatVersion === null
+  ) {
+    return { kind: "not-found" };
+  }
+  const doc: DocRow = {
+    id: row.docId,
+    ownerId: row.ownerId,
+    kind: row.docKind,
+    spaceId: row.spaceId,
+  };
+  const docRole = roleFor({
+    userId: row.userId,
+    ownerId: row.ownerId,
+    spaceId: row.spaceId,
+    spaceMemberRole: row.spaceMemberRole,
+    grantedRank: row.grantedRank,
+  });
+  if (docRole === null) {
+    return { kind: "no-access", doc, isShared: row.isShared };
+  }
+  return {
+    kind: "access",
+    doc,
+    isShared: row.isShared,
+    access: {
+      workspaceId: row.workspaceId,
+      docId: row.docId,
+      docKind: row.docKind,
+      spaceId: row.spaceId,
+      userId: row.userId,
+      workspaceRole: row.workspaceRole,
+      docRole,
+      isOwner: row.ownerId === row.userId,
+      isShared: row.isShared,
+      formatVersion: row.formatVersion,
+      readAtMicros: Number(row.readAtMicros),
+    },
+  };
+};
+
+/** What {@link docAccessQuery} reads for one doc, decided. */
 export const readDocAccess = (
   db: Db,
   workspaceId: string,
   userId: string,
   docId: string,
 ): Effect.Effect<DocAccessRead, DatabaseError> =>
-  Effect.gen(function* () {
-    const [row] = yield* docAccessQuery(db, workspaceId, userId, docId).pipe(
-      Effect.mapError(toDatabaseError),
-    );
-    if (row === undefined) {
-      return { kind: "not-member" };
-    }
-    if (
-      row.docId === null ||
-      row.docKind === null ||
-      row.ownerId === null ||
-      row.formatVersion === null
-    ) {
-      return { kind: "not-found" };
-    }
-    const doc: DocRow = {
-      id: row.docId,
-      ownerId: row.ownerId,
-      kind: row.docKind,
-      spaceId: row.spaceId,
-    };
-    const docRole = roleFor({
-      userId: row.userId,
-      ownerId: row.ownerId,
-      spaceId: row.spaceId,
-      spaceMemberRole: row.spaceMemberRole,
-      grantedRank: row.grantedRank,
-    });
-    if (docRole === null) {
-      return { kind: "no-access", doc, isShared: row.isShared };
-    }
-    return {
-      kind: "access",
-      doc,
-      isShared: row.isShared,
-      access: {
-        workspaceId: row.workspaceId,
-        docId: row.docId,
-        docKind: row.docKind,
-        spaceId: row.spaceId,
-        userId: row.userId,
-        workspaceRole: row.workspaceRole,
-        docRole,
-        isOwner: row.ownerId === row.userId,
-        isShared: row.isShared,
-        formatVersion: row.formatVersion,
-        readAtMicros: Number(row.readAtMicros),
-      },
-    };
-  });
+  docAccessQuery(db, workspaceId, userId, docId).pipe(
+    Effect.mapError(toDatabaseError),
+    Effect.map(([row]) => docAccessReadOf(row)),
+  );
+
+/** {@link readDocAccess} for many docs: one decision per doc found; `not-member` alone for no member. */
+export const readDocAccesses = (
+  db: Db,
+  workspaceId: string,
+  userId: string,
+  docIds: ReadonlyArray<string>,
+): Effect.Effect<ReadonlyArray<DocAccessRead>, DatabaseError> =>
+  docAccessQuery(db, workspaceId, userId, docIds).pipe(
+    Effect.mapError(toDatabaseError),
+    Effect.map((rows) =>
+      rows.length === 0 ? [docAccessReadOf(undefined)] : rows.map(docAccessReadOf),
+    ),
+  );
 
 /**
  * The docs of `workspaceId` in the Spaces `userId` belongs to (with one of
@@ -518,6 +558,8 @@ const docColumns = (workspaceId: string, userId: string) => ({
   // `docs.owner_id` references `users.id`, so there is always a name.
   ownerName: sql<string>`(select ${users.name} from ${users} where ${users.id} = ${docs.ownerId})`,
   folderId: docs.folderId,
+  spaceFolderId: docs.spaceFolderId,
+  position: docs.position,
   formatVersion: docs.formatVersion,
   createdAt: docs.createdAt,
   updatedAt: docs.updatedAt,
@@ -551,6 +593,8 @@ type DocColumnsRow = {
   readonly ownerId: string;
   readonly ownerName: string;
   readonly folderId: string | null;
+  readonly spaceFolderId: string | null;
+  readonly position: string | null;
   readonly formatVersion: number;
   readonly createdAt: Date;
   readonly updatedAt: Date;
@@ -596,6 +640,8 @@ const summaryOf = (
     hasPublicLink: row.hasPublicLink,
     role,
     folderId: isOwner ? row.folderId : null,
+    spaceFolderId: row.spaceFolderId,
+    position: row.spaceId !== null || isOwner ? row.position : null,
     sharedChannelIds: shares.sharedChannels.map((channel) => channel.channelId).toSorted(),
     ...shares,
     formatVersion: row.formatVersion,
@@ -643,17 +689,14 @@ export const docsInSpace =
 /**
  * The condition on a `docs` row's kind `column` (the outer row's by
  * default) that keeps `kinds` (the kinds a client can open,
- * `parseDocKinds`), or `undefined` when it keeps every kind and needs none.
+ * `parseDocKinds`). Never left out when `kinds` is every kind this code
+ * knows: the table may hold a kind a newer Worker wrote, which this one
+ * cannot encode.
  */
 export const docKindCondition = (
   kinds: ReadonlyArray<DocKind>,
   column: SQLWrapper = docs.kind,
-): SQL | undefined => {
-  if (docKinds.every((kind) => kinds.includes(kind))) {
-    return undefined;
-  }
-  return kinds.length === 0 ? sql`false` : inArray(column, [...kinds]);
-};
+): SQL => (kinds.length === 0 ? sql`false` : inArray(column, [...kinds]));
 
 /**
  * The docs `filter` covers, of `kinds`, most recently changed first, as
@@ -671,7 +714,7 @@ export const readSummaries = (
       db,
       workspaceId,
       userId,
-      and(filter(docs.id), docKindCondition(kinds)) ?? filter(docs.id),
+      sql`${filter(docs.id)} and ${docKindCondition(kinds)}`,
     );
     if (rows.length === 0) {
       return [];
@@ -699,7 +742,7 @@ export const readSummaries = (
 /** One doc as `userId` sees it in their list; `undefined` when they have no role on it. */
 export const readSummary = (db: Db, workspaceId: string, userId: string, docId: string) =>
   Effect.map(
-    // Opening one doc by id reads it whatever its kind; routes check the kind.
+    // Opening one doc by id reads it whichever known kind it is; routes check the kind.
     readSummaries(db, workspaceId, userId, oneDoc(docId), docKinds),
     (summaries): DocSummary | undefined => summaries[0],
   );

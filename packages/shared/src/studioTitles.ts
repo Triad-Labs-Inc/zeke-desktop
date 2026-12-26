@@ -12,13 +12,61 @@ import type { StudioProvider } from "./studioState.ts";
 export type StudioTitleModelSetting =
   "auto" | "off" | { readonly provider: StudioProvider; readonly model: string };
 
+/** Where Studio places newly cloned repositories and agent-scaffolded projects. */
+export type StudioCodebaseStorageSetting =
+  { readonly kind: "studio" } | { readonly kind: "custom"; readonly rootPath: string };
+
 export interface StudioSettingsValue {
   readonly titleModel: StudioTitleModelSetting;
+  readonly codebaseStorage?: StudioCodebaseStorageSetting | undefined;
+  readonly autoManageClonedRepos?: boolean | undefined;
+  readonly autoManageCreatedProjects?: boolean | undefined;
+  /** Copies a repo's env files into new worktrees unless the person chose otherwise for it. */
+  readonly copyPrivateFiles?: boolean | undefined;
+  /** How many threads work at the same time; the others wait for a free slot. */
+  readonly maxRunningThreads?: number | undefined;
 }
 
-export const defaultStudioSettings: StudioSettingsValue = { titleModel: "auto" };
+export interface ResolvedStudioSettingsValue {
+  readonly titleModel: StudioTitleModelSetting;
+  readonly codebaseStorage: StudioCodebaseStorageSetting;
+  readonly autoManageClonedRepos: boolean;
+  readonly autoManageCreatedProjects: boolean;
+  readonly copyPrivateFiles: boolean;
+  readonly maxRunningThreads: number;
+}
 
-export const studioUntitledChatTitle = "New conversation";
+/** The fewest and the most `maxRunningThreads` can be. */
+export const studioMaxRunningThreadsRange = { minimum: 1, maximum: 12 } as const;
+
+export const defaultStudioSettings: ResolvedStudioSettingsValue = {
+  titleModel: "auto",
+  codebaseStorage: { kind: "studio" },
+  autoManageClonedRepos: true,
+  autoManageCreatedProjects: true,
+  copyPrivateFiles: false,
+  maxRunningThreads: 6,
+};
+
+/** Fills in defaults for any optional Studio setting field. */
+export const resolveStudioSettings = (
+  settings: StudioSettingsValue | undefined,
+): ResolvedStudioSettingsValue => ({
+  titleModel: settings?.titleModel ?? defaultStudioSettings.titleModel,
+  codebaseStorage: settings?.codebaseStorage ?? defaultStudioSettings.codebaseStorage,
+  autoManageClonedRepos:
+    settings?.autoManageClonedRepos ?? defaultStudioSettings.autoManageClonedRepos,
+  autoManageCreatedProjects:
+    settings?.autoManageCreatedProjects ?? defaultStudioSettings.autoManageCreatedProjects,
+  copyPrivateFiles: settings?.copyPrivateFiles ?? defaultStudioSettings.copyPrivateFiles,
+  maxRunningThreads: settings?.maxRunningThreads ?? defaultStudioSettings.maxRunningThreads,
+});
+
+export const studioUntitledChatTitle = "Untitled thread";
+
+/** Whether nobody has titled a thread yet. Older threads were saved as "New conversation". */
+export const isUntitledStudioChat = (title: string): boolean =>
+  ["", studioUntitledChatTitle, "New conversation"].includes(title.trim());
 
 /**
  * Harnesses that can title a chat in one tool-free turn that keeps no
@@ -275,9 +323,8 @@ export const resolveStudioTitleModel = (
 };
 
 /**
- * The model that titles one chat, only ever from the provider that ran it:
- * a chat's words never go to a provider its owner did not pick for it. `null`
- * keeps the title the first message made.
+ * The model that titles one chat, only ever from the provider that ran it, so
+ * Zeke itself never sends a chat's words to another. `null` keeps the title the first message made.
  */
 export const resolveStudioChatTitleModel = (
   setting: StudioTitleModelSetting,

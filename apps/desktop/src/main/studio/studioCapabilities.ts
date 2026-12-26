@@ -15,9 +15,11 @@ import {
 import { scopeKeyOf, type StudioProjection } from "./studioProjection.ts";
 import {
   applyDisconnectedOverlay,
+  hasLiveModels as capabilityHasLiveModels,
   isMissingLiveModels,
   makeDisconnectedCapability,
   mergeProviderCapabilities,
+  sameReadyCliIdentity,
 } from "./studioProviderActions.ts";
 import type { ProviderSessionPolicy } from "./studioSessionHandoff.ts";
 
@@ -69,6 +71,11 @@ export interface StudioCapabilitiesDeps {
 
 export interface StudioCapabilitiesController {
   readonly cached: (scope?: StudioScope | null) => ReadonlyArray<RunnerProviderCapability>;
+  /**
+   * True only when `provider`'s current `modelInfos` were discovered by a live
+   * probe in this process for the active CLI/account identity (never disk-seeded).
+   */
+  readonly hasLiveModels: (provider: StudioProvider) => boolean;
   readonly isDisconnected: (provider: StudioProvider, scope?: StudioScope | null) => boolean;
   readonly getCapabilities: (
     refresh?: boolean,
@@ -91,6 +98,8 @@ export interface StudioCapabilitiesController {
     provider: StudioProvider,
     scope?: StudioScope | null,
   ) => Effect.Effect<ReadonlyArray<RunnerProviderCapability>>;
+  /** Who is signed in to a provider's tool now, hashed; `null` when it does not say. */
+  readonly accountOf: (provider: StudioProvider) => string | null;
   readonly clearAccountState: (accountId: string) => Effect.Effect<void>;
   readonly getPolicy: (provider: StudioProvider) => ProviderSessionPolicy;
   readonly ensureRunnerSynced: (provider: StudioProvider) => Effect.Effect<void>;
@@ -120,6 +129,9 @@ export const makeStudioCapabilities = (
 
   const providerCredentials = new Map<StudioProvider, TrackedProviderCredential>();
   const syncedRunnerEpochs = new Map<StudioProvider, number>();
+  // Tracks providers whose current `modelInfos` came from a live probe in this process
+  // for the current CLI/account identity (never from disk cache).
+  const liveModelProviders = new Set<StudioProvider>();
 
   const seeded =
     deps.enabled && deps.modelCache !== undefined
@@ -292,6 +304,7 @@ export const makeStudioCapabilities = (
 
   const retireProviderUnconditionally = (provider: StudioProvider): Effect.Effect<void> =>
     Effect.gen(function* () {
+      liveModelProviders.delete(provider);
       const openScopes = Array.from(deps.knownOpenScopes.values());
       const prev = providerCredentials.get(provider);
       const currentCap = rawCapabilities.find((cap) => cap.provider === provider);
@@ -477,11 +490,32 @@ export const makeStudioCapabilities = (
               return projectedCapabilities(scope);
             }
             if (probed.length > 0) {
+              const previousByProvider = new Map(
+                rawCapabilities.map((cap) => [cap.provider, cap] as const),
+              );
               rawCapabilities = mergeProviderCapabilities(rawCapabilities, probed, {
                 partial: isTargetedMissingRetry,
               });
               if (!isTargetedMissingRetry) {
                 probedOnce = true;
+                const probedSet = new Set(probed.map((cap) => cap.provider));
+                for (const provider of Array.from(liveModelProviders)) {
+                  if (!probedSet.has(provider)) {
+                    liveModelProviders.delete(provider);
+                  }
+                }
+              }
+              for (const next of probed) {
+                if (capabilityHasLiveModels(next)) {
+                  liveModelProviders.add(next.provider);
+                } else if (next.status !== "ready") {
+                  liveModelProviders.delete(next.provider);
+                } else {
+                  const prev = previousByProvider.get(next.provider);
+                  if (prev === undefined || !sameReadyCliIdentity(prev, next)) {
+                    liveModelProviders.delete(next.provider);
+                  }
+                }
               }
               if (missingLiveModelProviders(scope).length === 0) {
                 lastMissingRetryAt = null;
@@ -514,6 +548,9 @@ export const makeStudioCapabilities = (
 
   return {
     cached: projectedCapabilities,
+    accountOf: (provider) => providerCredentials.get(provider)?.accountFingerprint ?? null,
+
+    hasLiveModels: (provider) => liveModelProviders.has(provider),
 
     isDisconnected: (provider, scope) => disconnectedSetFor(scope).has(provider),
 
@@ -557,6 +594,7 @@ export const makeStudioCapabilities = (
         const resolvedScope = resolveScope(scope);
         // Advance probe sequence so any older in-flight probe cannot overwrite disconnect.
         capabilityProbeSeq += 1;
+        liveModelProviders.delete(provider);
         if (resolvedScope !== null) {
           const sKey = disconnectedScopeKeyOf(resolvedScope);
           let set = disconnectedByScope.get(sKey);

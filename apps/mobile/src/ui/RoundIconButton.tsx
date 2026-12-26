@@ -4,12 +4,14 @@ import { useTheme } from "../theme/ThemeProvider.tsx";
 
 /**
  * A header's circular action in the calm shell: 38 points on the card
- * surface with a hairline, filled in the muted tone while it is on.
+ * surface with a hairline, filled in the muted tone while it is on, or in
+ * ink for a screen's main action (`filled`; its icon in `primaryForeground`).
  */
 export function RoundIconButton({
   accessibilityLabel,
   accessibilityHint,
   selected,
+  filled = false,
   disabled = false,
   onPress,
   children,
@@ -18,6 +20,7 @@ export function RoundIconButton({
   readonly accessibilityHint?: string;
   /** For a toggle, such as Unread only. */
   readonly selected?: boolean;
+  readonly filled?: boolean;
   readonly disabled?: boolean;
   readonly onPress: () => void;
   /** The icon. */
@@ -36,13 +39,15 @@ export function RoundIconButton({
       style={({ pressed }) => [
         styles.box,
         {
-          borderColor: colors.border,
-          backgroundColor: pressed
-            ? colors.hover
-            : selected === true
-              ? colors.surfaceMuted
-              : colors.surface,
-          opacity: disabled ? 0.45 : 1,
+          borderColor: filled ? colors.primary : colors.border,
+          backgroundColor: filled
+            ? colors.primary
+            : pressed
+              ? colors.hover
+              : selected === true
+                ? colors.surfaceMuted
+                : colors.surface,
+          opacity: disabled ? 0.45 : filled && pressed ? 0.85 : 1,
         },
       ]}
     >

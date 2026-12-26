@@ -268,7 +268,7 @@ export function SlackMembers({
         <Notice text={members.notice} />
       ) : null}
       {resentPersonName !== null ? (
-        <p role="status" className="text-xs/[18px] text-muted-foreground">
+        <p role="status" className="text-xs text-muted-foreground">
           Sent a fresh invite to {resentPersonName}. The previous link no longer works.
         </p>
       ) : null}
@@ -365,7 +365,7 @@ function InviteDialog({
               </DialogDescription>
             </DialogHeader>
             {inviting.state === "making" ? (
-              <p role="status" className="text-[13px]/[18px] text-muted-foreground">
+              <p role="status" className="text-detail text-muted-foreground">
                 Making an invite link…
               </p>
             ) : ours !== undefined && made !== null ? (
@@ -378,7 +378,7 @@ function InviteDialog({
               />
             ) : (
               <>
-                <p role="alert" className="text-[13px]/[18px]">
+                <p role="alert" className="text-detail">
                   {/* Why, when the main process said: such as the person gone from the roster. */}
                   {members.view?.notice ?? "Zeke could not make an invite link."}
                 </p>
@@ -466,7 +466,7 @@ function MembersBody({
       <SlackPeopleUnreachableBanner people={people} onTryAgain={onTryAgain} />
       <SlackCard as="div" data-slack-members-list="" className="gap-0 overflow-hidden p-0">
         <Table ref={tableRef} className={slackCardTableClass}>
-          <TableHeader className="bg-sidebar/60">
+          <TableHeader className="bg-card-fill/60 dark:bg-card-fill">
             <TableRow>
               {showSelectColumn ? (
                 <TableHead scope="col" className="w-9">

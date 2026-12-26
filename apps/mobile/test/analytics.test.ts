@@ -174,6 +174,8 @@ describe("screen names", () => {
     );
     expect(analyticsScreenOf(["doc", "[docId]"])).toBe("/doc");
     expect(analyticsScreenOf(["space", "[spaceId]"])).toBe("/space");
+    expect(analyticsScreenOf(["personal"])).toBe("/personal");
+    expect(analyticsScreenOf(["shared-with-me"])).toBe("/shared-with-me");
     expect(analyticsScreenOf(["you"])).toBe("/you");
     // A raw id or an unknown route never leaves as it is.
     expect(analyticsScreenOf([acmeId])).toBe("/other");

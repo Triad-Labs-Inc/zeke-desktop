@@ -12,8 +12,7 @@ import { cn } from "../../lib/utils.ts";
  * - `video`, on a video's dark bar in both themes: a 4-pixel track (white
  *   at 28%), the part played filled white, a 12-pixel white thumb at the
  *   play head.
- * - `card`, in a sound's row on a card: a 4-pixel track in `--input` (the
- *   design's "selected" grey, #E9E9E7 and #34312F in dark), the part
+ * - `card`, in a sound's row on a card: a 4-pixel track in `--input`, the part
  *   played in `--media-played`, and a 10-pixel thumb of that colour, shown
  *   only while it plays (`playing`), is pointed at or has the focus.
  *
@@ -108,7 +107,7 @@ export function SeekBar({
       onKeyDown={onKeyDown}
       className={cn(
         // A taller box than the track, so the bar is easy to hit.
-        "group/seek flex h-3 min-w-0 flex-1 cursor-pointer touch-none items-center rounded-full outline-none",
+        "group/seek flex h-3 min-w-0 flex-1 cursor-pointer touch-none items-center rounded-full",
         "focus-visible:outline-2 focus-visible:outline-offset-2",
         card ? "focus-visible:outline-ring" : "focus-visible:outline-white",
         !known && "cursor-default",

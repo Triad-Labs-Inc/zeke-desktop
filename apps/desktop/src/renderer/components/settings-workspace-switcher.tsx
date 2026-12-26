@@ -24,7 +24,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.tsx";
 import { WorkspaceAvatar, workspaceIconSrc } from "./workspace-avatar.tsx";
 
 const cardClass =
-  "flex w-full min-w-0 items-center gap-2 rounded-[9px] border border-sidebar-border bg-background px-2.5 py-2 text-left";
+  "flex w-full min-w-0 items-center gap-2 rounded-md border border-input bg-quiet-button px-2.5 py-2 text-left";
 
 /**
  * The selected workspace at the top of Settings' "Workspace settings":
@@ -59,15 +59,15 @@ export function SettingsWorkspaceSwitcher({
     <WorkspaceAvatar
       name={entry.workspace.name}
       src={workspaceIconSrc(accounts.view, entry.accountId, entry.workspace)}
-      className="size-[22px] shrink-0 rounded-sm bg-sidebar-primary text-[10px]/3 font-bold text-sidebar-primary-foreground"
+      className="size-[22px] shrink-0 rounded-sm bg-sidebar-primary text-xs font-bold text-sidebar-primary-foreground"
     />
   );
   const summary = (line: string) => (
     <span className="flex min-w-0 flex-1 flex-col">
-      <span className="truncate text-xs/4 font-semibold text-sidebar-foreground">
+      <span className="truncate text-xs font-semibold text-sidebar-foreground">
         {selected.workspace.name}
       </span>
-      <span className="truncate text-[11px]/[14px] text-muted-foreground">{line}</span>
+      <span className="truncate text-xs text-muted-foreground">{line}</span>
     </span>
   );
 
@@ -98,7 +98,7 @@ export function SettingsWorkspaceSwitcher({
             aria-label={`Switch workspace: ${selected.workspace.name}, ${role}, ${position} of ${entries.length}`}
             className={cn(
               cardClass,
-              "hover:border-border-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+              "hover:border-foreground/30 dark:hover:bg-quiet-button-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
             )}
           />
         }
@@ -143,10 +143,10 @@ export function SettingsWorkspaceSwitcher({
                   >
                     {avatar(entry)}
                     <span className="flex min-w-0 flex-1 flex-col">
-                      <span className="truncate text-[13px]/4 font-medium">
+                      <span className="truncate text-detail font-medium">
                         {entry.workspace.name}
                       </span>
-                      <span className="truncate text-[11px]/[14px] text-muted-foreground">
+                      <span className="truncate text-xs text-muted-foreground">
                         {roleName[entry.workspace.role]}
                       </span>
                     </span>

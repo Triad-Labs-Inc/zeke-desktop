@@ -2,6 +2,7 @@ import type { DocsView, SpacesView } from "@zeke/shared";
 import { Effect, Layer, Random } from "effect";
 import { Cache } from "../src/main/cache/Cache.ts";
 import { Docs, DocsListener } from "../src/main/docs/Docs.ts";
+import type { Accounts } from "../src/main/accounts/Accounts.ts";
 import { DocMediaPictures } from "../src/main/docMediaPictures/DocMediaPictures.ts";
 import { DocSync, DocSyncListener } from "../src/main/docs/DocSync.ts";
 import { ServerApi } from "../src/main/ServerApi.ts";
@@ -72,7 +73,7 @@ export const run = <A, E>(
   setup: Setup,
   use: (
     views: Array<SpacesView>,
-  ) => Effect.Effect<A, E, Spaces | Docs | DocSync | Cache | Workspaces>,
+  ) => Effect.Effect<A, E, Spaces | Docs | DocSync | Cache | Workspaces | Accounts>,
   done: (view: SpacesView) => boolean = (view) =>
     view.workspace?.status === "loaded" && !view.workspace.fromCache,
 ) => {
@@ -165,7 +166,7 @@ export const homeOf = (view: SpacesView, spaceId: string) =>
  * The next `GET path` answers what the server had when it came, but only
  * once `release` is called; later requests answer at once.
  */
-export const answerLate = (setup: Setup, path: string) => {
+export const answerLate = (setup: Setup, path: string, method = "GET") => {
   const late = Promise.withResolvers<void>();
   const answering = setup.world.server.answer;
   let holding = true;
@@ -173,7 +174,7 @@ export const answerLate = (setup: Setup, path: string) => {
   setup.world.server.answer = async (input, init) => {
     const reading =
       holding &&
-      (init?.method ?? "GET") === "GET" &&
+      (init?.method ?? "GET") === method &&
       new URL(String(input instanceof Request ? input.url : input)).pathname === path;
     if (reading) {
       holding = false;

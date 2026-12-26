@@ -11,7 +11,7 @@ function Label({ className, ...props }: LabelProps) {
   return (
     <LabelPrimitive
       className={cn(
-        "flex items-center gap-2 text-[13px]/4 font-medium select-none peer-disabled:cursor-not-allowed peer-disabled:opacity-50",
+        "flex items-center gap-2 text-detail font-medium select-none peer-disabled:cursor-not-allowed peer-disabled:opacity-50",
         className,
       )}
       {...props}

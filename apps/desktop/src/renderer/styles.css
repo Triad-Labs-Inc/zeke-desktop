@@ -27,6 +27,12 @@
 @custom-variant inset-title-bar (&:is([data-title-bar="inset"]:not([data-full-screen]) *));
 
 /*
+ * A low window, such as the smallest one at 200% zoom: a column whose fixed
+ * controls would leave its list no room scrolls as one instead.
+ */
+@custom-variant short (@media (height < 460px));
+
+/*
  * Drag regions, only with an inset title bar: on a native frame nothing on
  * the page moves the window. `window-drag` makes an element move the window
  * (and zoom it on a double click, which Electron does by itself).
@@ -88,11 +94,46 @@
   /* The band behind the message whose thread is open (message-rows.tsx). */
   --thread-tint: #fbf4e2;
   /*
-   * A step darker than --border: the message box's border while its text
+   * A step stronger than --border: the message box's border while its text
    * has the focus, and Send's icon while there is nothing to send
-   * (message-composer.tsx).
+   * (message-composer.tsx). In dark it is level with --input, so it says
+   * nothing as the hover of a button or a field, whose edge is --input.
    */
   --border-strong: #c4c3bf;
+  /*
+   * The line between panes and under a pane's header (page-header.tsx,
+   * side-drawer.tsx): in dark a step stronger than --border, which edges
+   * the cards inside a pane, and the same as --sidebar-border beside it.
+   */
+  --pane-border: #e9e9e7;
+  /* The rail at the window's left (rail.tsx): in dark, darker than the sidebar beside it. */
+  --rail: #f7f6f3;
+  /*
+   * A button that is not the main action (`outline` in components/ui/button.tsx):
+   * in dark it is lighter than the card it sits on.
+   */
+  --quiet-button: #ffffff;
+  --quiet-button-hover: #eceae5;
+  /*
+   * A strip or a box that sits on a card: a table's header row, a note, the
+   * message box's formatting row. Not --sidebar, which in dark is the
+   * card's own colour.
+   */
+  --card-fill: #f7f6f3;
+  /*
+   * What is cut into a surface: a segmented control's track, with its chosen
+   * part (components/ui/segmented-control.tsx), and in dark a field's fill
+   * (components/ui/input.tsx).
+   */
+  --inset: #f1f1ef;
+  --inset-chosen: #ffffff;
+  /*
+   * The edge of a checkbox or a radio, and the track of a switch, while it
+   * is off (components/ui): 3:1 or more on the page, the sidebar and a
+   * hovered or selected row, where --input is a hairline too faint to find
+   * a control by.
+   */
+  --control-border: #82807b;
   /*
    * The logo's clay (zeke-mark.tsx): the dot that says an update is ready
    * or available, and the ready card's icon (update-dot.tsx,
@@ -130,14 +171,17 @@
    */
   --comment-draft: #e5b94b;
   /*
-   * The shadow of the small menu of the bar over a message (the More menu,
-   * `size="sm"` in components/ui/dropdown-menu.tsx): the foreground at
-   * 10%. Every other menu keeps --shadow-md.
+   * Dragging in Spaces (arranging.tsx, boards 6 and 7): the line where a
+   * drop lands and the edge of a row that takes it, that row's fill, and
+   * the shadow of the label by the pointer.
    */
-  --shadow-menu-sm: 0px 4px 16px #37352f1a;
+  --drop: #5b6b8c;
+  --drop-fill: #e3eaf4;
+  /* A row just made from a file, and the page files are dragged over. */
+  --drop-tint: #f4f6fa;
+  --shadow-drag: 0 6px 18px #37352f33;
   /*
-   * A dialog's soft shadow (the Studio publish and private copy dialogs,
-   * board E29), and the dark toast at a page's corner (a private copy
+   * A centred dialog's soft shadow (board E29), and the dark toast at a page's corner (a private copy
    * saved, a deck exported) with its text, quieter detail and button edge.
    */
   --shadow-dialog: 0 16px 48px #19181629;
@@ -152,18 +196,31 @@
    */
   --connected: #2f7d4f;
   /*
-   * Status pills (components/ui/badge.tsx): a tint of the status's hue
-   * with deeper ink of the same hue, so the words read at 5.5:1 or more on
-   * the card and the sidebar. `connected` is a link that works, such as
-   * Slack's "Connected"; `external` a Slack channel shared with another
-   * company ("EXT"); `danger` something that needs the person.
+   * Status pills (components/ui/badge.tsx): `connected` (a link that works,
+   * such as Slack's "Connected") and `danger` (something that needs the
+   * person) pair a tint of the status's hue with deeper ink (5.5:1+ on the
+   * card and sidebar). `external` ("EXT" on a Slack Connect shared channel)
+   * uses a subtle neutral chip surface with calm blue ink (~--link, tuned
+   * slightly deeper so it holds 4.5:1+ even over selected sidebar rows).
    */
   --pill-connected: #2f7d4f1f;
   --pill-connected-foreground: #1f6a3f;
-  --pill-external: #c98a1b24;
-  --pill-external-foreground: #7a4e06;
+  --pill-external: #37352f13;
+  --pill-external-foreground: #1c5ab5;
   --pill-danger: #b4412f1a;
   --pill-danger-foreground: #9a3424;
+  /*
+   * An agent at work, in words and in its turning ring
+   * (studio-thread-row.tsx): a green quieter than --connected, 4.5:1 or
+   * more on the sidebar and on a selected row.
+   */
+  --working: #1f6a3f;
+  /*
+   * A thread that asked the person something, in words and as a dot
+   * (studio-sidebar-parts.tsx): amber, so it is told from clay's "Needs
+   * approval" and from --working. 4.5:1 or more on a selected row.
+   */
+  --needs-answer: #8a5a00;
   /*
    * Links in a message's text (message-text.tsx), and the message box's
    * focus ring at 65% (message-composer.tsx). #1d5fbf on white is about
@@ -172,12 +229,11 @@
   --link: #1d5fbf;
   /*
    * The grey of a message's details: its times, "(edited)" and the
-   * thread line's last reply (message-rows.tsx). 5.4:1 on white, 4.8:1 on
-   * the hover tint (--message-hover), where a grouped message's time
-   * shows, and 4.9:1 on the band (--thread-tint). The box's placeholder
-   * and every other muted text keep --muted-foreground.
+   * thread line's last reply (message-rows.tsx). In light the same as
+   * --muted-foreground, 5.5:1 or more on the hover tint (--message-hover)
+   * and the band (--thread-tint); dark has a quieter one.
    */
-  --message-meta: #6b6a67;
+  --message-meta: #62615e;
   /*
    * The background behind the message under the pointer or the keyboard
    * (message-rows.tsx): warm, and a step stronger than --sidebar.
@@ -215,9 +271,10 @@
    */
   --media-played: var(--clay);
   /*
-   * Both clays are the design's own values. White 11px text on them is
-   * below WCAG AA (about 4.2:1 here, 3.1:1 in dark): a known choice, and
-   * every mark also says itself in words to screen readers.
+   * White on the light theme's clay is the design's own choice, about
+   * 4.2:1, just under AA for small text; every count badge also says
+   * itself in words to screen readers. Words in clay on the page use
+   * --mention, which reads at 6:1.
    */
   /*
    * The title bar across the window's top (title-bar.tsx), which holds
@@ -236,12 +293,16 @@
   /*
    * Onboarding (onboarding-layout.tsx): the warm paper canvas the
    * sign-in, launcher and invite cards sit on, the crisp card itself and
-   * its hairline. Apart from --background and --card, which the dark
-   * theme gives one colour, so the card stands off the canvas in both.
+   * its hairline. Apart from --background and --card, which are one colour
+   * in light, so the card stands off the canvas in both.
    */
   --onboarding-canvas: #f7f6f3;
   --onboarding-surface: #ffffff;
   --onboarding-border: #e9e9e7;
+  /* A doc's tile on Studio's cards (studio-file-kind.tsx): its fill, edge and icon. */
+  --doc-tile: #e6edf8;
+  --doc-tile-edge: #c9d6ea;
+  --doc-tile-icon: #42618f;
   /*
    * A document's kind tile (doc-kind-mark.tsx), as Studio's file tiles:
    * a Doc grey, Slides clay, a Sheet green, each on its own tint. Dark
@@ -253,6 +314,8 @@
   --kind-slides-tile: #f6e6df;
   --kind-sheets: #2f7d4f;
   --kind-sheets-tile: #e9f4ec;
+  --kind-whiteboard: #8a6a1f;
+  --kind-whiteboard-tile: #fbedc8;
   /*
    * The Slides editor (board F32b): the desk round the slide, a step darker
    * than the page so the slide reads as paper on it; the slide's own
@@ -280,12 +343,17 @@
 }
 
 .dark {
+  --doc-tile: #2a3342;
+  --doc-tile-edge: #3a465a;
+  --doc-tile-icon: #9db8e0;
   --kind-doc: #a39f9a;
   --kind-doc-tile: #2a2927;
   --kind-slides: #d9795a;
   --kind-slides-tile: #d9795a2e;
   --kind-sheets: #8fae8a;
   --kind-sheets-tile: #8fae8a2e;
+  --kind-whiteboard: #d9b45a;
+  --kind-whiteboard-tile: #d9b45a2e;
   --slide-stage: #121110;
   --slide-shadow: 0 2px 8px #00000073;
   --slide-selection-ring: #f2f1ef;
@@ -301,9 +369,18 @@
   --avatar-6: #3f625f;
   --thread-tint: #3a3524;
   --border-strong: #4a4744;
+  --pane-border: #403e3b;
+  --rail: #1e1d1b;
+  --quiet-button: #2b2a28;
+  --quiet-button-hover: #383532;
+  --card-fill: #2a2927;
+  --inset: #1a1917;
+  --inset-chosen: #34312f;
+  --control-border: #827e78;
   /* The same hue, lighter, so it stands out on the dark rail and page. */
   --clay: #d9785a;
-  --clay-foreground: #ffffff;
+  /* 5.7:1, where white is 3.1:1: the count badges are small text. */
+  --clay-foreground: #191816;
   --scanner-track: #363330;
   /* The lighter clay of dark: #e08b6b on its 16% tint over #191816 is about 5.3:1. */
   --mention: #e08b6b;
@@ -315,21 +392,30 @@
   --mention-solid-foreground: #191816;
   --mention-band: #e08b6b12;
   --comment-draft: #c9a043; /* derived */
+  --drop: #7c8db0; /* derived */
+  --drop-fill: #2b313d; /* derived */
+  --drop-tint: #1f2228; /* derived */
+  --shadow-drag: 0 6px 18px #00000066; /* derived */
   /* Black, as --shadow-md is in dark: a light shadow does not read there. */
-  --shadow-menu-sm: 0px 4px 16px #00000066;
   --shadow-dialog: 0 16px 48px #00000066;
   /* A step above the dark page (#191816), so the toast still stands out. */
   --toast: #3d3b37;
   --toast-border: #5f5c57;
   /* Lighter, so it stands out on the dark page. */
   --connected: #4cc47e;
-  /* The same hues on #191816: each pill's words read at 7:1 or more. */
+  /*
+   * Status pills on #191816: connected and danger read at 7:1+; external uses
+   * a subtle neutral chip with calm blue ink (4.5:1+ across page, sidebar,
+   * hover, and selected rows).
+   */
   --pill-connected: #4cc47e29;
   --pill-connected-foreground: #86e0aa;
-  --pill-external: #e3a83a29;
-  --pill-external-foreground: #f2c879;
+  --pill-external: #ffffff13;
+  --pill-external-foreground: #7cb4f5;
   --pill-danger: #f0705c29;
   --pill-danger-foreground: #f6a598;
+  --working: #88c39c;
+  --needs-answer: #e5b567;
   /* #83b5f0 on #191816 is about 8.3:1. */
   --link: #83b5f0;
   /*
@@ -344,7 +430,7 @@
   --pdf-stage: #191816;
   --onboarding-canvas: #191816;
   --onboarding-surface: #22211f;
-  --onboarding-border: #2e2c2a;
+  --onboarding-border: #373532;
   --diff-add: #4cc47e17;
   --diff-add-strong: #4cc47e2e;
   --diff-add-foreground: #6fd197;
@@ -352,6 +438,30 @@
   --diff-del-strong: #e08b6b2e;
   --diff-del-foreground: #f0a184;
   color-scheme: dark;
+}
+
+/*
+ * In dark a menu or a dialog (--popover) is lighter than a card, so what sits
+ * on it steps up with it: its edge and lines, its muted fills, its hover and
+ * what is chosen. The doc editor's menus and the whiteboard's tools are drawn
+ * by their own packages, without the `bg-popover` class.
+ */
+.dark
+  :is(
+    .bg-popover,
+    .zeke-doc-toolbar,
+    .zeke-doc-menu,
+    .zeke-doc-comment-button,
+    .zeke-doc-image__replacing,
+    .zeke-board
+  ) {
+  --border: #484642;
+  --secondary: #302e2b;
+  --muted: #302e2b;
+  --card-fill: #302e2b;
+  --kind-doc-tile: #302e2b;
+  --accent: #363330;
+  --pressed: #393633;
 }
 
 /*
@@ -365,33 +475,28 @@
   --message-meta: var(--muted-foreground);
 }
 
-/*
- * Muted text on the --thread-tint band outside the message list, such as
- * Settings › Slack's held channels (`data-on-tint`, slack-auto-sync.tsx):
- * in light --muted-foreground is just under 4.5:1 there, so it takes
- * --message-meta (4.9:1). Dark's --muted-foreground already reads there
- * (4.6:1). `@theme inline` writes the variable into each utility, so
- * this local value reaches `text-muted-foreground`.
- */
-:root:not(.dark) [data-on-tint] {
-  --muted-foreground: var(--message-meta);
-}
-
 @theme inline {
   --font-display: var(--font-display);
   --color-online: var(--online);
+  --color-doc-tile: var(--doc-tile);
+  --color-doc-tile-edge: var(--doc-tile-edge);
+  --color-doc-tile-icon: var(--doc-tile-icon);
   --color-kind-doc: var(--kind-doc);
   --color-kind-doc-tile: var(--kind-doc-tile);
   --color-kind-slides: var(--kind-slides);
   --color-kind-slides-tile: var(--kind-slides-tile);
   --color-kind-sheets: var(--kind-sheets);
   --color-kind-sheets-tile: var(--kind-sheets-tile);
+  --color-kind-whiteboard: var(--kind-whiteboard);
+  --color-kind-whiteboard-tile: var(--kind-whiteboard-tile);
   --color-slide-stage: var(--slide-stage);
   --color-slide-selection: var(--slide-selection);
   --color-slide-handle: var(--slide-handle);
   --shadow-slide: var(--slide-shadow);
   --shadow-slide-selection: 0 0 0 1px var(--slide-selection-ring);
   --color-connected: var(--connected);
+  --color-working: var(--working);
+  --color-needs-answer: var(--needs-answer);
   --color-pill-connected: var(--pill-connected);
   --color-pill-connected-foreground: var(--pill-connected-foreground);
   --color-pill-external: var(--pill-external);
@@ -412,12 +517,30 @@
   --color-onboarding-surface: var(--onboarding-surface);
   --color-onboarding-border: var(--onboarding-border);
   /*
-   * The size of a message's text, in the message list, the thread panel
-   * and the message box: 15 on 22. The rest of the window keeps the
-   * body's 14 on 22.
+   * The window's type scale is Tailwind's `text-xs` (12/16) and `text-sm`
+   * (14/20), its `text-base` and up for headings, and the sizes below,
+   * which it lacks. Each of these must also be named in lib/utils.ts, or
+   * `cn` takes it for a colour. No other size goes in a class
+   * (test/typeScale.test.ts).
    */
+  /* A count in a badge or a pin, and a place's name in the rail. Nothing else is under 12. */
+  --text-2xs: 11px;
+  --text-2xs--line-height: 14px;
+  /* Secondary text: previews, descriptions, compact buttons and fields. */
+  --text-detail: 13px;
+  --text-detail--line-height: 18px;
+  /* A sidebar's title, and an emoji or a letter drawn as an icon. */
+  --text-heading: 15px;
+  --text-heading--line-height: 20px;
+  /* A message's text, wherever one shows, and a page's line of description. */
   --text-message: 15px;
   --text-message--line-height: 22px;
+  /* Longer reading: Studio's conversation and its message box. */
+  --text-reading: 15px;
+  --text-reading--line-height: 23px;
+  /* A doc's title, and a Space's or the Docs home's name. */
+  --text-display: 34px;
+  --text-display--line-height: 42px;
   --color-away: var(--away);
   --color-avatar-1: var(--avatar-1);
   --color-avatar-2: var(--avatar-2);
@@ -427,6 +550,14 @@
   --color-avatar-6: var(--avatar-6);
   --color-thread-tint: var(--thread-tint);
   --color-border-strong: var(--border-strong);
+  --color-pane-border: var(--pane-border);
+  --color-rail: var(--rail);
+  --color-quiet-button: var(--quiet-button);
+  --color-quiet-button-hover: var(--quiet-button-hover);
+  --color-card-fill: var(--card-fill);
+  --color-inset: var(--inset);
+  --color-inset-chosen: var(--inset-chosen);
+  --color-control-border: var(--control-border);
   --color-clay: var(--clay);
   --color-clay-foreground: var(--clay-foreground);
   --color-diff-add: var(--diff-add);
@@ -444,7 +575,10 @@
   --color-mention-solid-foreground: var(--mention-solid-foreground);
   --color-mention-band: var(--mention-band);
   --color-comment-draft: var(--comment-draft);
-  --shadow-menu-sm: var(--shadow-menu-sm);
+  --color-drop: var(--drop);
+  --color-drop-fill: var(--drop-fill);
+  --color-drop-tint: var(--drop-tint);
+  --shadow-drag: var(--shadow-drag);
   --shadow-dialog: var(--shadow-dialog);
   --color-toast: var(--toast);
   --color-toast-foreground: var(--toast-foreground);
@@ -563,9 +697,18 @@
   }
 
   body {
-    @apply bg-background font-sans text-foreground antialiased;
+    @apply bg-background font-sans text-foreground;
     font-size: 14px;
     line-height: 22px;
+  }
+
+  /*
+   * macOS draws light text on dark heavier than it is, which grayscale
+   * smoothing corrects; on a light page it would only thin the letters.
+   */
+  .dark body {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 }
 

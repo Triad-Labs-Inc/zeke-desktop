@@ -1,4 +1,4 @@
-import { ClockIcon, SearchIcon } from "lucide-react";
+import { ClockIcon, SearchIcon, UsersIcon } from "lucide-react";
 import { useState } from "react";
 import type { DocEncoded } from "../../docsIpc.ts";
 import { docTitleOf } from "../lib/docsSidebar.ts";
@@ -17,16 +17,17 @@ import {
 } from "./ui/dropdown-menu.tsx";
 
 /**
- * The two rows at the top of the Docs sidebar (boards A1 to A3): "Search
+ * The rows at the top of the Spaces sidebar (boards A1 to A3, 14): "Search
  * docs" opens ⌘T, which finds docs, decks and sheets by name with their
  * kind tiles; "Recents" lists the documents opened lately on this computer
- * (`quickSwitcherRecents.ts`), each with its kind's icon, and opens one.
+ * (`quickSwitcherRecents.ts`), each with its kind's icon, and opens one;
+ * "Shared with me" opens its page (`shared-with-me.tsx`).
  */
 
 const topRowClass = cn(
-  "flex h-[30px] w-full min-w-0 items-center gap-2 rounded-sm px-2.5 text-left text-sm/5 font-medium text-sidebar-foreground",
+  "flex h-[30px] w-full min-w-0 items-center gap-2 rounded-sm px-2.5 text-left text-sm font-normal text-sidebar-foreground",
   "hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
-  "aria-expanded:bg-accent",
+  "aria-expanded:bg-accent aria-[current=page]:bg-sidebar-accent aria-[current=page]:font-medium",
 );
 
 /** The documents in `recentIds` the list still holds, newest first. */
@@ -46,11 +47,16 @@ export function DocsSidebarTopRows({
   workspaceId,
   docs,
   onOpenDoc,
+  sharedWithMeShown,
+  onOpenSharedWithMe,
 }: {
   accountId: string;
   workspaceId: string;
   docs: ReadonlyArray<DocEncoded>;
   onOpenDoc: (docId: string) => void;
+  /** Whether Shared with me is the page on screen. */
+  sharedWithMeShown: boolean;
+  onOpenSharedWithMe: () => void;
 }) {
   // Read each time the menu opens: opening a doc elsewhere changes them.
   const [recentIds, setRecentIds] = useState<ReadonlyArray<string>>([]);
@@ -106,6 +112,19 @@ export function DocsSidebarTopRows({
           </DropdownMenuGroup>
         </DropdownMenuContent>
       </DropdownMenu>
+      <button
+        type="button"
+        aria-current={sharedWithMeShown ? "page" : undefined}
+        className={topRowClass}
+        onClick={onOpenSharedWithMe}
+      >
+        <UsersIcon
+          aria-hidden="true"
+          strokeWidth={2}
+          className="size-[15px] shrink-0 text-muted-foreground"
+        />
+        <span className="min-w-0 flex-1 truncate">Shared with me</span>
+      </button>
     </div>
   );
 }

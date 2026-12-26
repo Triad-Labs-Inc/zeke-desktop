@@ -1,6 +1,9 @@
 import {
+  type CliUpdateOffer,
   defaultRunnerLimits,
   type MainToRunnerMessage,
+  type ProviderSetupResult,
+  type ProviderSetupStep,
   type RunnerLimits,
   type RunnerProviderCapability,
   type RunnerSupervisorPhase,
@@ -9,10 +12,13 @@ import {
   type StudioDocumentOpResponse,
   type StudioProvider,
   type StudioScope,
+  type ZekeToolResponse,
 } from "@zeke/shared";
 import type { Effect } from "effect";
 import type {
   CommittedRunEventDetail,
+  IsPausedByLimit,
+  LimitToSave,
   ProviderSessionBindingPolicy,
 } from "./runnerEventCommitter.ts";
 import type { StudioStoreError } from "./store/StudioStore.ts";
@@ -30,6 +36,26 @@ export interface ActiveRunTrack {
   readonly chatId: string;
   readonly epoch: number;
 }
+
+/** The run a call came from, as Main's own active-run record has it. */
+export interface VerifiedRunCaller {
+  readonly scope: StudioScope;
+  readonly chatId: string;
+  readonly runId: string;
+  /** Whether the run is still at work; ask again right before changing anything. */
+  readonly isActive: () => boolean;
+}
+
+export interface ZekeToolCaller extends VerifiedRunCaller {
+  /** When the agent stops waiting and is told the outcome is unknown, in epoch milliseconds. */
+  readonly deadlineAt: number;
+}
+
+export type ZekeToolCallHandler = (
+  caller: ZekeToolCaller,
+  tool: string,
+  args: Readonly<Record<string, unknown>>,
+) => Effect.Effect<ZekeToolResponse>;
 
 export interface RunnerProcessHandle {
   readonly send: (message: unknown) => void;
@@ -96,11 +122,19 @@ export interface RunnerSupervisorOptions {
   readonly ackRetryMaxMillis?: number;
 }
 
+/** A vendor's sign-in page, and one that ends in a code to paste if there is one. */
+export interface SignInPage {
+  readonly url: string;
+  readonly codeUrl: string | null;
+}
+
 export interface RunnerSupervisorService {
   readonly start: Effect.Effect<void>;
   readonly waitUntilReady: (timeoutMillis?: number) => Effect.Effect<boolean>;
   readonly state: () => RunnerSupervisorState;
   readonly activeRunCount: () => number;
+  /** Process groups by the run, or the shared agent program (`sharedAgentServers.ts`), they serve. */
+  readonly processGroups: () => ReadonlyMap<string, ReadonlyArray<number>>;
   readonly dispatchRun: (scope: StudioScope, payload: StartRunPayload) => Effect.Effect<boolean>;
   readonly cancelRun: (runId: string, reason: string) => Effect.Effect<void>;
   /**
@@ -135,11 +169,27 @@ export interface RunnerSupervisorService {
     },
     timeoutMillis?: number,
   ) => Effect.Effect<string | null>;
+  /** Runs one setup step the person clicked. Never fails: a stopped runner answers `failed`. */
+  readonly runProviderSetup: (
+    provider: StudioProvider,
+    step: ProviderSetupStep,
+    options?: {
+      readonly onSignInPage?: (page: SignInPage) => void;
+      readonly update?: CliUpdateOffer;
+    },
+  ) => Effect.Effect<ProviderSetupResult>;
+  /** Passes a pasted code to the provider's running sign-in: why it can't be used, or `null`. */
+  readonly submitSignInCode: (
+    provider: StudioProvider,
+    code: string,
+  ) => Effect.Effect<string | null>;
+  readonly cancelProviderSetup: (provider: StudioProvider) => Effect.Effect<void>;
   readonly retireSessions: (input: {
     readonly provider: StudioProvider;
     readonly configDir: string | null;
     readonly credentialGeneration: number;
   }) => Effect.Effect<void>;
+  readonly setIsPausedByLimit?: (isPaused: IsPausedByLimit, limitToSave: LimitToSave) => void;
   readonly setSessionPolicyProvider?: (
     provider: ((provider: StudioProvider) => ProviderSessionBindingPolicy) | undefined,
   ) => void;
@@ -154,6 +204,8 @@ export interface RunnerSupervisorService {
         }) => Effect.Effect<StudioDocumentOpResponse>)
       | undefined,
   ) => void;
+  /** Answers the Zeke tools a run calls; without it every call is refused. */
+  readonly setZekeToolHandler?: (handler: ZekeToolCallHandler | undefined) => void;
   readonly onSuspend: Effect.Effect<void>;
   readonly onResume: Effect.Effect<void>;
   readonly resetCircuitBreaker: Effect.Effect<void>;
@@ -161,13 +213,17 @@ export interface RunnerSupervisorService {
   readonly subscribe: (listener: (event: SupervisedStudioEvent) => void) => () => void;
 }
 
-export interface InFlightDocOpTracker {
+/** Calls from runs that Main is still answering, bounded per run and in all. */
+export interface InFlightRunCallTracker {
   readonly tryTrack: (runId: string, work: () => Promise<void>) => boolean;
   readonly drainRun: (runId: string) => Promise<void>;
   readonly drainAll: () => Promise<void>;
 }
 
-export const makeInFlightDocOpTracker = (maxPerRun = 8, maxGlobal = 16): InFlightDocOpTracker => {
+export const makeInFlightRunCallTracker = (
+  maxPerRun = 8,
+  maxGlobal = 16,
+): InFlightRunCallTracker => {
   const byRun = new Map<string, Set<Promise<void>>>();
   let total = 0;
   return {

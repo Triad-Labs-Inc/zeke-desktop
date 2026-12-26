@@ -1,8 +1,12 @@
 import {
+  DocPlaceChanged,
   type DocRole,
   InvalidWorkspaceRequest,
+  type PlacedItem,
   SpaceActionNotAllowed,
   type SpaceDetails,
+  type SpaceFolder,
+  SpaceFolderNotFound,
   SpaceNotFound,
   type SpacesView,
 } from "@zeke/shared";
@@ -19,6 +23,7 @@ import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
 import { describeFailure, findSession } from "../accounts/accountSessions.ts";
 import { Cache } from "../cache/Cache.ts";
 import { callFailureSentence, callNotices } from "../docs/docNotices.ts";
+import { withFolderName } from "../docs/Docs.ts";
 import { ServerApi, type SpacesCallFailure } from "../ServerApi.ts";
 import { Live } from "../live/Live.ts";
 import { makeSelectedWorkspaceCore } from "../workspaceLists/selectedWorkspaceList.ts";
@@ -31,6 +36,7 @@ import {
   hereNowWithoutSpace,
   homeOf,
   noneHereNow,
+  isOvertaken,
   isSpacesOf,
   isStaleLoad,
   noticeChangesSpaces,
@@ -49,6 +55,9 @@ import {
   withoutSpace,
   withSpace,
   withSpaceChanged,
+  withSpaceFolder,
+  withSpaceFolders,
+  withSpacesArranged,
   withSpacesLoaded,
   withSpacesLoadFailed,
   withSpacesLoadStarted,
@@ -470,7 +479,9 @@ const makeSpaces = Effect.gen(function* () {
    * numbers: `started`, taken before the call was sent, and `answered`,
    * taken once it answered. An `update` that answers `undefined` dropped
    * the answer as older than a read since: nothing is kept, and the
-   * Spaces are read again.
+   * Spaces are read again. With `ifLatest`, so does one overtaken while it
+   * was out (`isOvertaken`), and the read is waited for, so the window
+   * never sees the change go back and come again.
    */
   const change = <A, B>(
     accountId: string,
@@ -485,6 +496,7 @@ const makeSpaces = Effect.gen(function* () {
       readonly update: (latest: SpacesState) => SpacesState | undefined;
       readonly keep: Effect.Effect<void>;
       readonly value: B;
+      readonly ifLatest?: boolean;
     },
   ): Effect.Effect<DocsAnswer<B>> =>
     Effect.gen(function* () {
@@ -501,21 +513,36 @@ const makeSpaces = Effect.gen(function* () {
           yield* forget(accountId, workspaceId, spaceId);
           yield* list.reloadSoon(accountId, workspaceId);
         }
-        if (answer.failure instanceof SpaceActionNotAllowed) {
-          // The person's role changed since the window last read it.
+        if (
+          answer.failure instanceof SpaceActionNotAllowed ||
+          answer.failure instanceof SpaceFolderNotFound ||
+          answer.failure instanceof DocPlaceChanged
+        ) {
+          // The person's role, a folder or the order changed since the window last read them.
           yield* list.reloadSoon(accountId, workspaceId);
         }
         return refused(spacesNoticeOf(answer.failure));
       }
-      const applied = apply(answer.success, { started, answered: yield* nextLoad });
-      // The state the answer left, "dropped", or `undefined` once another workspace is held.
-      const kept = yield* list.modify<SpacesState | "dropped" | undefined>((latest) => {
-        if (!isSpacesOf(latest, accountId, workspaceId)) {
-          return [undefined, latest];
-        }
-        const next = applied.update(latest);
-        return next === undefined ? ["dropped", latest] : [next, next];
-      });
+      const answered = yield* nextLoad;
+      const applied = apply(answer.success, { started, answered });
+      // The state the answer left, why it was dropped, or `undefined` once another workspace is held.
+      const kept = yield* list.modify<SpacesState | "dropped" | "overtaken" | undefined>(
+        (latest) => {
+          if (!isSpacesOf(latest, accountId, workspaceId)) {
+            return [undefined, latest];
+          }
+          if (applied.ifLatest === true && isOvertaken(latest, started)) {
+            return ["overtaken", latest];
+          }
+          const changed = applied.update(latest);
+          const next = changed === undefined ? undefined : { ...changed, actedAt: answered };
+          return next === undefined ? ["dropped", latest] : [next, next];
+        },
+      );
+      if (kept === "overtaken") {
+        yield* list.refresh(accountId, workspaceId);
+        return { status: "done", value: applied.value } as const;
+      }
       if (kept === "dropped") {
         yield* list.reloadSoon(accountId, workspaceId);
         return { status: "done", value: applied.value } as const;
@@ -586,6 +613,21 @@ const makeSpaces = Effect.gen(function* () {
       value: null,
     }));
 
+  /** {@link change} for a call that answers one of the Space's folders. */
+  const changeFolder = (
+    accountId: string,
+    workspaceId: string,
+    spaceId: string,
+    what: string,
+    call: (token: string) => Effect.Effect<SpaceFolder, SpacesCallFailure>,
+  ): Effect.Effect<DocsAnswer<SpaceFolder>> =>
+    change(accountId, workspaceId, spaceId, what, call, (folder) => ({
+      update: (latest) => withSpaceFolder(latest, spaceId, folder),
+      keep: Effect.void,
+      value: folder,
+      ifLatest: true,
+    }));
+
   const updateSpace = (
     accountId: string,
     workspaceId: string,
@@ -630,6 +672,52 @@ const makeSpaces = Effect.gen(function* () {
     leaveSpace: (accountId, workspaceId, spaceId) =>
       changeAway(accountId, workspaceId, spaceId, "Leaving a Space", (token) =>
         server.leaveSpace(token, workspaceId, spaceId),
+      ),
+    arrangeSpace: (accountId, workspaceId, spaceId, after) =>
+      change(
+        accountId,
+        workspaceId,
+        spaceId,
+        "Arranging the Spaces",
+        (token) => server.arrangeSpace(token, workspaceId, spaceId, after),
+        ({ spaces: listed }) => ({
+          update: (latest) => withSpacesArranged(latest, listed),
+          keep: Effect.void,
+          value: null,
+          ifLatest: true,
+        }),
+      ),
+    createSpaceFolder: (accountId, workspaceId, spaceId, name) =>
+      withFolderName(name, (normalized) =>
+        changeFolder(accountId, workspaceId, spaceId, "Creating a Space folder", (token) =>
+          server.createSpaceFolder(token, workspaceId, spaceId, normalized),
+        ),
+      ),
+    renameSpaceFolder: (accountId, workspaceId, spaceId, folderId, name) =>
+      withFolderName(name, (normalized) =>
+        changeFolder(accountId, workspaceId, spaceId, "Renaming a Space folder", (token) =>
+          server.renameSpaceFolder(token, workspaceId, spaceId, folderId, normalized),
+        ),
+      ),
+    deleteSpaceFolder: (accountId, workspaceId, spaceId, folderId) =>
+      change(
+        accountId,
+        workspaceId,
+        spaceId,
+        "Deleting a Space folder",
+        (token) => server.deleteSpaceFolder(token, workspaceId, spaceId, folderId),
+        () => ({
+          update: (latest) =>
+            withSpaceFolders(latest, spaceId, (folders) =>
+              folders.filter((folder) => folder.id !== folderId),
+            ),
+          keep: Effect.void,
+          value: null,
+        }),
+      ),
+    arrangeSpaceFolder: (accountId, workspaceId, spaceId, folderId, after) =>
+      changeFolder(accountId, workspaceId, spaceId, "Arranging a Space folder", (token) =>
+        server.arrangeSpaceFolder(token, workspaceId, spaceId, folderId, after),
       ),
   });
 });
@@ -683,6 +771,42 @@ export class Spaces extends Context.Service<
       workspaceId: string,
       spaceId: string,
     ): Effect.Effect<DocsAnswer<null>>;
+    /** Puts the Space right after another in the person's own list, or on top with `null`. */
+    arrangeSpace(
+      accountId: string,
+      workspaceId: string,
+      spaceId: string,
+      after: string | null,
+    ): Effect.Effect<DocsAnswer<null>>;
+    /** A new folder in the Space, for everyone in it (its editors, as each call below). */
+    createSpaceFolder(
+      accountId: string,
+      workspaceId: string,
+      spaceId: string,
+      name: string,
+    ): Effect.Effect<DocsAnswer<SpaceFolder>>;
+    renameSpaceFolder(
+      accountId: string,
+      workspaceId: string,
+      spaceId: string,
+      folderId: string,
+      name: string,
+    ): Effect.Effect<DocsAnswer<SpaceFolder>>;
+    /** Deletes the folder; the docs list hears of its documents from the server. */
+    deleteSpaceFolder(
+      accountId: string,
+      workspaceId: string,
+      spaceId: string,
+      folderId: string,
+    ): Effect.Effect<DocsAnswer<null>>;
+    /** Puts the folder right after another item at the Space's top, or on top with `null`. */
+    arrangeSpaceFolder(
+      accountId: string,
+      workspaceId: string,
+      spaceId: string,
+      folderId: string,
+      after: PlacedItem | null,
+    ): Effect.Effect<DocsAnswer<SpaceFolder>>;
   }
 >()("@zeke/desktop/Spaces") {
   static readonly layer = Layer.effect(Spaces, makeSpaces);

@@ -6,7 +6,7 @@ import { offTakesPointerClass } from "./off-control.ts";
 
 const buttonVariants = cva(
   [
-    "inline-flex shrink-0 items-center justify-center gap-1.5 rounded-sm text-[13px]/4 font-medium whitespace-nowrap",
+    "inline-flex shrink-0 items-center justify-center gap-1.5 rounded-sm text-detail font-medium whitespace-nowrap",
     "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
     "data-disabled:pointer-events-none data-disabled:opacity-50 data-pending:cursor-progress data-pending:opacity-60",
     "[&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0",
@@ -17,7 +17,8 @@ const buttonVariants = cva(
         default: "bg-primary text-primary-foreground hover:bg-primary/90",
         // An action that deletes, such as a confirmation's Delete.
         destructive: "bg-destructive text-destructive-foreground hover:bg-destructive/90",
-        outline: "border border-input bg-background hover:bg-accent hover:text-accent-foreground",
+        outline:
+          "border border-input bg-quiet-button hover:bg-quiet-button-hover hover:text-accent-foreground",
         // A filled button that is not the main action, such as those of a
         // picture opened large, on its dark surface.
         secondary: "bg-secondary text-secondary-foreground hover:bg-sidebar-accent",
@@ -43,8 +44,7 @@ const buttonVariants = cva(
         // A table row's action in words, such as the Members tab's Match:
         // the text colour, underlined on hover, no box of its own. Use it
         // with the `inline` size.
-        "row-action":
-          "rounded-xs text-[13px]/[18px] text-foreground underline-offset-4 hover:underline",
+        "row-action": "rounded-xs text-foreground underline-offset-4 hover:underline",
         // Add reaction beside reactions' pills (with the `pill` size): an
         // outline on no background, its icon in the secondary colour, the
         // focus outline inside its border as a pill's. Off, it still takes
@@ -63,7 +63,7 @@ const buttonVariants = cva(
         // that takes a file out of the message box's tray: dark, with a
         // ring of the surface colour around it. Use it with the `badge` size.
         badge: [
-          "rounded-full border-2 border-background bg-foreground text-background hover:bg-foreground/85",
+          "rounded-full border-2 border-card bg-foreground text-background hover:bg-foreground/85",
           "focus-visible:outline-offset-1",
         ],
         // The message box's Send: `default` while it can send; while it
@@ -76,27 +76,31 @@ const buttonVariants = cva(
         ],
       },
       size: {
-        default: "px-3 py-1.5",
+        // The two heights of a button with words in the app: 32 pixels with 14px text,
+        // and 28 pixels with 13px text where room is short (a header, a
+        // toolbar, a row). A call site adds neither a height nor a text size.
+        default: "h-8 px-3 text-sm",
+        sm: "h-7 px-2.5 [&_svg]:size-3.5",
+        // The one action of an onboarding card, across its width.
+        onboarding: "h-10 w-full px-3 text-sm",
+        // The same two heights, square, for an icon alone.
         icon: "size-8",
         // An icon button in a 28-pixel row, such as the message box's.
         "icon-row": "h-7 w-8",
-        // A 28-pixel square icon button, such as those of the bar over a message.
         "icon-sm": "size-7",
+        // A 24-pixel square, the least a pointer can be asked to hit: a
+        // sidebar row's own menu, or a cross inside a field.
+        "icon-xs": "size-6 [&_svg]:size-3.5",
         // A round 34-by-26 icon button beside reactions' pills (Add reaction).
         pill: "h-6.5 w-8.5 rounded-full [&_svg]:size-[15px]",
-        // A 30-pixel square icon button, such as a picture's large view's close.
-        "icon-md": "size-[30px]",
         // A 36-pixel round icon button, such as the arrows of a picture's large view.
         "icon-round": "size-9 rounded-full",
-        // A 30-pixel high button with an icon and words, such as the large view's Download.
-        md: "h-[30px] px-2.5 [&_svg]:size-[15px]",
-        // A 32-pixel high button with words, the main action of a card, such
-        // as Settings › Slack's Connect Slack.
-        lg: "h-8 px-3.5",
         // A `row` with 4 pixels inside its border.
         row: "rounded-md p-1",
-        // An 18-pixel circle with an 8-pixel icon, for `badge`.
-        badge: "size-[18px] [&_svg]:size-2",
+        // An 18-pixel circle with an 8-pixel icon, for `badge`; it answers
+        // the pointer 5 pixels past its edge, a 28-pixel target.
+        badge:
+          "size-[18px] after:absolute after:-inset-[7px] after:rounded-full after:content-[''] [&_svg]:size-2",
         // No padding: `inline` takes the room of its text only.
         inline: "",
       },

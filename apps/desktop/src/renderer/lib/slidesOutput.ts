@@ -20,6 +20,8 @@ export type SlidesExportAnswer =
       readonly fileName: string;
       /** Where it was saved, such as "Downloads". */
       readonly folderName: string;
+      /** What the file leaves out, for the editor to say; a host that says it itself gives none. */
+      readonly leftOut?: string;
       /** Shows the saved file in Finder. */
       readonly show: () => void;
     }

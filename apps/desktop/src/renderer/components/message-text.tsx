@@ -74,7 +74,8 @@ export const MessageText = memo(function MessageText({
   const last = blocks.length - 1;
   const lastIsCode = blocks[last]?.kind === "code-block";
   return (
-    <div className="flex min-w-0 flex-col gap-2 wrap-anywhere">
+    // Capped, so a line of 15 px text stays easy to read in a wide window.
+    <div className="flex max-w-[760px] min-w-0 flex-col gap-2 wrap-anywhere">
       {blocks.map((block, index) =>
         renderBlock(block, index, onOpenLink, mentions, index === last ? after : null),
       )}
@@ -185,7 +186,7 @@ function CodeBlock({ code }: { code: string }) {
         type="button"
         data-code-copy=""
         aria-label={copied ? "Copied" : "Copy code"}
-        className="absolute top-[7px] right-[7px] h-[22px] rounded-[5px] border bg-background px-2 font-sans text-[11px]/[14px] font-medium text-muted-foreground select-none hover:border-border-strong hover:text-foreground focus-visible:border-ring focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
+        className="absolute top-[7px] right-[7px] h-[22px] rounded-sm border bg-background px-2 font-sans text-xs font-medium text-muted-foreground select-none hover:border-border-strong hover:text-foreground focus-visible:border-ring focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
         onClick={() => void copy(code)}
       >
         {copied ? "Copied" : "Copy"}

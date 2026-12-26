@@ -61,7 +61,7 @@ function ReconnectingLine() {
   return (
     <p
       role="status"
-      className="flex items-center gap-2 px-2 text-[13px]/4 font-medium text-sidebar-foreground"
+      className="flex items-center gap-2 px-2 text-detail font-medium text-sidebar-foreground"
     >
       <span aria-hidden="true" className="size-[7px] shrink-0 rounded-full bg-clay" />
       Reconnecting…

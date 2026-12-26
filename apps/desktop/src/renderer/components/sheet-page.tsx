@@ -13,6 +13,7 @@ import type { DocEncoded } from "../../docsIpc.ts";
 import { workbookNotExported } from "../../workbookIpc.ts";
 import { docCapabilitiesOf, isEnded } from "../lib/docCapabilities.ts";
 import { docTitleOf, spaceIdOf } from "../lib/docsSidebar.ts";
+import { takeSheetPlace } from "../lib/documentPlace.ts";
 import { relativeTime } from "../lib/relativeTime.ts";
 import { canTakePrivateCopyOf, usePrivateCopy } from "../lib/studioPrivateCopy.ts";
 import type { SpaceWorkbook } from "../lib/spaceWorkbook.ts";
@@ -195,7 +196,7 @@ function OpenSheetPage({
           <>
             {notices}
             {exporting.said === null ? null : (
-              <div className="flex items-center gap-3 text-[13px]/5">
+              <div className="flex items-center gap-3 text-detail">
                 {exporting.said.kind === "problem" ? (
                   <Notice text={exporting.said.text} />
                 ) : (
@@ -203,7 +204,7 @@ function OpenSheetPage({
                     {exporting.said.text}
                   </p>
                 )}
-                <Button variant="ghost" size="md" onClick={exporting.dismiss}>
+                <Button variant="ghost" size="sm" onClick={exporting.dismiss}>
                   Dismiss
                 </Button>
               </div>
@@ -342,7 +343,7 @@ function useSheetHistory({
 }
 
 /**
- * "Export a copy to XLSX / CSV" from the ⋯ (AC7), for everyone who can
+ * Download from the ⋯ (AC7), for everyone who can
  * open the sheet: the inputs the grid shows now (CSV: its open sheet,
  * `activeSheetId`) go to main, which calculates them, writes the file and
  * asks where to save it (`exportWorkbookCopy`). It says something only when
@@ -361,7 +362,7 @@ function useSheetExport(
   const run = (format: "xlsx" | "csv") => {
     const inputs = workbook?.inputs();
     if (inputs === undefined || inputs.sheets.length === 0) {
-      setSaid({ kind: "problem", text: "There is nothing to export yet." });
+      setSaid({ kind: "problem", text: "There is nothing to download yet." });
       return;
     }
     setSaid(null);
@@ -490,21 +491,21 @@ function SheetHeader({
   const then = doc === undefined ? Number.NaN : Date.parse(doc.editedAt);
   const edited = Number.isNaN(then) ? null : `Edited ${relativeTime(then, now)}`;
   const isPrivate = doc !== undefined && spaceIdOf(doc) === null;
-  const where = isPrivate ? "Private to you" : spaceName;
+  const where = isPrivate ? "Personal" : spaceName;
   const waiting = connection === null ? null : sheetConnectionWords(connection);
   const line = [where, waiting === null ? edited : null]
     .filter((part) => part !== null)
     .join(" · ");
   return (
-    <header className="flex h-[52px] shrink-0 items-center gap-2.5 border-b border-border px-4">
+    <header className="flex h-[52px] shrink-0 items-center gap-2.5 border-b border-pane-border px-4">
       <DocsSidebarToggle />
       <KindTile kind="sheets" size="header" />
       <div className="flex min-w-0 flex-1 flex-col">
-        <h1 className="truncate text-[15px]/5 font-semibold text-foreground">
+        <h1 className="truncate text-heading font-semibold text-foreground">
           {docTitleOf(doc?.title ?? "")}
         </h1>
         {line === "" && waiting === null ? null : (
-          <p className="flex min-w-0 items-center gap-1 text-xs/4 text-muted-foreground">
+          <p className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
             {isPrivate ? <LockIcon aria-hidden="true" className="size-[11px] shrink-0" /> : null}
             <span className="truncate">
               {line}
@@ -541,7 +542,7 @@ function SheetLoading({ title }: { title: string }) {
           <span className="h-2.5 w-[90px] rounded-[3px] bg-muted" />
           <span className="h-7 w-[420px] max-w-full rounded-[4px] bg-muted" />
         </div>
-        <p className="text-[13px]/[18px] text-muted-foreground">Opening {title}…</p>
+        <p className="text-detail text-muted-foreground">Opening {title}…</p>
       </div>
     </div>
   );
@@ -562,10 +563,8 @@ function SheetFailed({
       role="alert"
       className="flex flex-1 flex-col items-center justify-center gap-2 px-6 py-16 text-center"
     >
-      <h2 className="font-display text-lg/6 font-bold text-foreground">
-        This sheet couldn't be opened
-      </h2>
-      <p className="max-w-md text-sm/5 text-muted-foreground">
+      <h2 className="text-lg font-semibold text-foreground">This sheet couldn't be opened</h2>
+      <p className="max-w-md text-sm text-muted-foreground">
         Zeke couldn't reach the server and there is no copy on this computer yet.
       </p>
       <div className="flex gap-2 pt-2">
@@ -614,6 +613,8 @@ function SheetWorkbook({
     people,
     userId,
   });
+  // The cells of the whiteboard's card that opened it, taken once.
+  const [cardCells] = useState(() => takeSheetPlace(docId));
   const store = frame.store;
   const useSheetsSession = useMemo(
     () => makeUseSpaceSheetsSession(workbook, () => store.get().state?.canEdit === true),
@@ -681,7 +682,7 @@ function SheetWorkbook({
     <SheetCommentsBeside panel={gridComments.panel}>
       <div className="flex shrink-0 flex-col empty:hidden">{frame.banners}</div>
       {calcProblem === null ? null : (
-        <p role="status" className="px-4 pt-2 text-[13px]/5 text-muted-foreground">
+        <p role="status" className="px-4 pt-2 text-detail text-muted-foreground">
           {calcProblem}
         </p>
       )}
@@ -697,7 +698,7 @@ function SheetWorkbook({
         onActiveSheetChange={onActiveSheetChange}
         renderToolbar={renderToolbar}
         comments={gridComments.grid}
-        revealTarget={gridComments.revealTarget}
+        revealTarget={gridComments.revealTarget ?? cardCells}
       />
     </SheetCommentsBeside>
   );
@@ -737,10 +738,10 @@ function NoSheets({
   return (
     <div className="flex flex-1 flex-col items-start gap-3 px-6 pt-6">
       {banners}
-      <p className="text-sm/5 text-muted-foreground">This sheet has nothing in it.</p>
+      <p className="text-sm text-muted-foreground">This sheet has nothing in it.</p>
       {canEdit ? <Button onClick={addSheet}>Add sheet</Button> : null}
       {refused ? (
-        <p className="text-[13px]/5 text-muted-foreground">{spaceSheetEditRefused}</p>
+        <p className="text-detail text-muted-foreground">{spaceSheetEditRefused}</p>
       ) : null}
     </div>
   );

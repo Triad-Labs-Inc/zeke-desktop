@@ -29,6 +29,7 @@ import {
   type StudioSheetsWorkbook,
   validateStudioSheetsWorkbook,
 } from "@zeke/shared";
+import { downloadNameOf } from "../docFiles/downloadName.ts";
 import { isFormulaInput } from "@zeke/shared/studioSheetsPatch";
 import { Effect } from "effect";
 import {
@@ -786,7 +787,7 @@ export const makeStudioSheetsHandler = (
           ),
         );
       }
-      const stem = sanitizeDocumentFileStem(document.title);
+      const { title } = document;
       const totalChartCount = Math.max(workbook.charts.length, document.charts.length);
 
       if (format === "csv") {
@@ -818,9 +819,10 @@ export const makeStudioSheetsHandler = (
             if (!serialized.ok) {
               return failDocOp(serialized.code, serialized.message);
             }
-            const sheetStem = sanitizeDocumentFileStem(serialized.sheet.name);
-            const fileName =
-              exportWorkbook.sheets.length > 1 ? `${stem}-${sheetStem}.csv` : `${stem}.csv`;
+            const fileName = downloadNameOf(
+              exportWorkbook.sheets.length > 1 ? `${title} - ${serialized.sheet.name}` : title,
+              "csv",
+            );
             return {
               ok: true as const,
               data: {
@@ -860,7 +862,7 @@ export const makeStudioSheetsHandler = (
                 versionNumber: version.versionNumber,
                 format: "xlsx" as const,
                 mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                fileName: `${stem}.xlsx`,
+                fileName: downloadNameOf(title, "xlsx"),
                 encoding: "base64" as const,
                 contentBase64,
                 byteLength: exported.xlsxBytes.byteLength,

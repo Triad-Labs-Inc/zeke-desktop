@@ -167,24 +167,24 @@ function RescueCard({
       className="flex flex-col gap-2 rounded-lg border border-border px-3 py-2.5"
     >
       <div className="flex flex-col gap-0.5">
-        <h3 id={headingId} className="text-xs/[18px] font-medium text-muted-foreground">
+        <h3 id={headingId} className="text-xs font-medium text-muted-foreground">
           {heading}
         </h3>
         {problem !== null && problem !== heading ? (
-          <p className="text-xs/[18px] text-muted-foreground">{problem}</p>
+          <p className="text-xs text-muted-foreground">{problem}</p>
         ) : null}
       </div>
       {hasContent ? (
         <div id={contentId} className="flex flex-col gap-1.5">
           {hasText ? (
-            <p className="text-[13px]/5 whitespace-pre-wrap wrap-anywhere select-text">{text}</p>
+            <p className="text-detail whitespace-pre-wrap wrap-anywhere select-text">{text}</p>
           ) : null}
           {fileNames.length === 0 ? null : (
             <ul aria-label="Attached files" className="flex flex-wrap gap-1.5">
               {fileNames.map((name, index) => (
                 <li
                   key={`${index}:${name}`}
-                  className="inline-flex max-w-full items-center gap-1 rounded border border-border bg-muted/40 px-2 py-0.5 text-xs/[18px] text-foreground"
+                  className="inline-flex max-w-full items-center gap-1 rounded border border-border bg-muted/40 px-2 py-0.5 text-xs text-foreground"
                 >
                   <PaperclipIcon
                     aria-hidden="true"
@@ -209,7 +209,7 @@ function RescueCard({
           {onDiscard === null ? null : (
             <Button
               variant="ghost"
-              size="md"
+              size="sm"
               aria-describedby={hasContent ? contentId : headingId}
               onClick={onDiscard}
             >
@@ -243,7 +243,7 @@ function CopyButton({
     <>
       <Button
         variant="outline"
-        size="md"
+        size="sm"
         aria-describedby={describedBy}
         onClick={() => void copy(text)}
       >
@@ -256,7 +256,7 @@ function CopyButton({
           label
         )}
       </Button>
-      <span aria-live="polite" className="text-xs/[18px] text-muted-foreground">
+      <span aria-live="polite" className="text-xs text-muted-foreground">
         {result === "failed" ? "Zeke could not copy it." : null}
         {result === "copied" ? <span className="sr-only">Copied</span> : null}
       </span>

@@ -7,16 +7,18 @@ import {
 } from "@zeke/doc-sync";
 import type { Doc } from "@zeke/shared";
 import { stripDeckCommentAnchorsFromYjsUpdate } from "@zeke/doc-format/deckEditing";
+import { stripWhiteboardCommentAnchorsFromYjsUpdate } from "@zeke/doc-format/whiteboardEditing";
 import { stripWorkbookCommentAnchorsFromYjsUpdate } from "@zeke/doc-format/workbookEditing";
 import type { DocKind } from "@zeke/shared/docRules";
+import { decodeDocSyncFrame } from "@zeke/shared/docSyncProtocol";
 import { desktopDocLiveSocketUrl } from "../serverApi/docKindsRoutes.ts";
 import { Effect, Exit, Queue, Result } from "effect";
 import type { DocsAnswer, SavedDocCopy } from "../../docsIpc.ts";
 import { describeFailure } from "../accounts/accountSessions.ts";
 import type { ServerApi } from "../ServerApi.ts";
-import { keepDeckRescuePictures, picturesNotKeptNotice } from "./deckRescuePictures.ts";
 import { docNotices } from "./docNotices.ts";
 import type { DocSocket } from "./DocSocket.ts";
+import { keepRescuePictures, picturesNotKeptNotice } from "./rescuePictures.ts";
 
 /**
  * "Save as a new private doc" (`DocSync.saveUnsentDocCopy`), over this
@@ -28,18 +30,17 @@ import type { DocSocket } from "./DocSocket.ts";
  */
 
 /**
- * A deck's or a workbook's whole state without its comment anchors, or
- * `undefined` when it cannot be stripped. A prose doc's edits hold no
+ * A deck's, workbook's or whiteboard's whole state without its comment
+ * anchors, or `undefined` when it cannot be stripped. A prose doc's edits hold no
  * anchors of their own (its comment marks go with the text they mark).
  */
 const withoutCommentAnchors = (kind: DocKind, bytes: Uint8Array): Uint8Array | undefined => {
-  const strip =
-    kind === "slides"
-      ? stripDeckCommentAnchorsFromYjsUpdate
-      : kind === "sheets"
-        ? stripWorkbookCommentAnchorsFromYjsUpdate
-        : null;
-  if (strip === null) return bytes;
+  if (kind === "doc") return bytes;
+  const strip = {
+    slides: stripDeckCommentAnchorsFromYjsUpdate,
+    sheets: stripWorkbookCommentAnchorsFromYjsUpdate,
+    whiteboard: stripWhiteboardCommentAnchorsFromYjsUpdate,
+  }[kind];
   try {
     return strip(bytes);
   } catch {
@@ -47,51 +48,88 @@ const withoutCommentAnchors = (kind: DocKind, bytes: Uint8Array): Uint8Array | u
   }
 };
 
+interface DocRoomTarget {
+  readonly token: string;
+  readonly workspaceId: string;
+  readonly docId: string;
+}
+type RoomStep<Answer> =
+  | { readonly kind: "wait" }
+  | { readonly kind: "send"; readonly frame: Uint8Array }
+  | { readonly kind: "answer"; readonly answer: Answer };
+
 /**
- * Whether the room stored `update` as the doc's content. `saveRescueCopy`
- * checked `isRescueCopyTooLarge` first.
+ * A short talk with a doc's room over a connection of its own: `receive`
+ * says what to do after each frame. `undefined` when the room was not
+ * reached, closed, or took too long.
  */
-const uploadDocState = (
+const talkToRoom = <Answer>(
   docSocket: DocSocket["Service"],
   address: string,
-  target: { readonly token: string; readonly workspaceId: string; readonly docId: string },
-  update: Uint8Array,
-): Effect.Effect<boolean> =>
+  target: DocRoomTarget,
+  receive: (bytes: Uint8Array) => RoomStep<Answer>,
+): Effect.Effect<Answer | undefined> =>
   Effect.scoped(
     Effect.gen(function* () {
       const socket = yield* docSocket.open(
         desktopDocLiveSocketUrl(address, target.workspaceId, target.docId),
         target.token,
       );
-      const upload = makeDocRescueUpload(update);
       for (;;) {
         const event = yield* Queue.take(socket.events);
         if (event.kind === "closed") {
-          return false;
+          return undefined;
         }
         if (event.kind !== "binary") {
           continue;
         }
-        const step = upload.receive(event.bytes);
+        const step = receive(event.bytes);
+        if (step.kind === "answer") {
+          return step.answer;
+        }
         if (step.kind === "send") {
           yield* socket.sendBinary(step.frame);
-        } else if (step.kind !== "wait") {
-          return step.kind === "done";
         }
       }
     }),
-  ).pipe(
-    Effect.timeoutOrElse({
-      duration: docUploadWithinMillis,
-      orElse: () => Effect.succeed(false),
-    }),
-  );
+  ).pipe(Effect.timeoutOrElse({ duration: docUploadWithinMillis, orElse: () => Effect.undefined }));
+
+/**
+ * Whether the room stored `update` with what the doc holds already. The caller checks `isRescueCopyTooLarge` first.
+ */
+export const uploadDocState = (
+  docSocket: DocSocket["Service"],
+  address: string,
+  target: DocRoomTarget,
+  update: Uint8Array,
+): Effect.Effect<boolean> => {
+  const upload = makeDocRescueUpload(update);
+  return talkToRoom(docSocket, address, target, (bytes): RoomStep<boolean> => {
+    const step = upload.receive(bytes);
+    return step.kind === "done" || step.kind === "failed"
+      ? { kind: "answer", answer: step.kind === "done" }
+      : step;
+  }).pipe(Effect.map((isStored) => isStored === true));
+};
+
+/** The state vector the doc's room says on every connect; `undefined` when it was not reached. */
+export const readRoomStateVector = (
+  docSocket: DocSocket["Service"],
+  address: string,
+  target: DocRoomTarget,
+): Effect.Effect<Uint8Array | undefined> =>
+  talkToRoom(docSocket, address, target, (bytes): RoomStep<Uint8Array> => {
+    const frame = decodeDocSyncFrame(bytes);
+    return frame?.kind === "SyncStep1"
+      ? { kind: "answer", answer: frame.stateVector }
+      : { kind: "wait" };
+  });
 
 /**
  * Creates a new private doc titled "`title` (copy)" in the workspace and
- * uploads `bytes` (one Yjs update) as its content. A deck's pictures held
- * on this computer go with it as the copy's own images
- * (`deckRescuePictures.ts`). Answers the new doc, with a sentence when
+ * uploads `bytes` (one Yjs update) as its content. A deck's or
+ * whiteboard's pictures held on this computer go with it as the copy's own
+ * images (`rescuePictures.ts`). Answers the new doc, with a sentence when
  * some pictures could not be kept, or a calm sentence; a doc that could
  * not be filled is deleted again, its images with it.
  */
@@ -141,23 +179,20 @@ export const saveRescueCopy = (options: {
     // An empty copy helps nobody; the edits stay here for another try.
     const deleteCopy = server.deleteDoc(token, workspaceId, copy.id).pipe(Effect.ignore);
     return yield* Effect.gen(function* () {
-      // Only a deck's pictures for now: a prose doc's copy names the old doc's images.
-      const pictures =
-        options.kind === "slides"
-          ? yield* keepDeckRescuePictures({
-              bytes,
-              keptImage: options.keptImage,
-              upload: (image) =>
-                server.uploadDocImage(token, workspaceId, copy.id, image).pipe(
-                  Effect.map((uploaded) => uploaded.image.id),
-                  Effect.catch((failure) =>
-                    Effect.logWarning(
-                      `Keeping a picture in a deck's copy failed: ${describeFailure(failure)}`,
-                    ).pipe(Effect.as(undefined)),
-                  ),
-                ),
-            })
-          : { bytes, notKept: 0 };
+      const pictures = yield* keepRescuePictures({
+        kind: options.kind,
+        bytes,
+        keptImage: options.keptImage,
+        upload: (image) =>
+          server.uploadDocImage(token, workspaceId, copy.id, image).pipe(
+            Effect.map((uploaded) => uploaded.image.id),
+            Effect.catch((failure) =>
+              Effect.logWarning(
+                `Keeping a picture in a doc's copy failed: ${describeFailure(failure)}`,
+              ).pipe(Effect.as(undefined)),
+            ),
+          ),
+      });
       if (isRescueCopyTooLarge(pictures.bytes)) {
         yield* deleteCopy;
         return { status: "error", message: docSyncNoticesOf(options.kind).copyTooLarge } as const;

@@ -8,16 +8,20 @@ import { electronClipboard } from "../members/electronServices.ts";
 import {
   confirmActiveStudioRuns,
   electronStudioListener,
+  electronStudioMachineLoadListener,
   makeElectronIndexWorkerFactory,
   makeElectronRunnerFactory,
   makeElectronSheetsWorkerFactory,
 } from "./electronRunner.ts";
 import { electronStudioFileShell } from "./electronStudioFileShell.ts";
+import { MachineReadings } from "./MachineReadings.ts";
 import { RunnerSupervisor, type RunnerSupervisorService } from "./RunnerSupervisor.ts";
 import { makeShutdownCoordinator } from "./ShutdownCoordinator.ts";
 import { studioFolderName, StudioStore, type StudioStoreService } from "./store/StudioStore.ts";
 import { isStudioEnabled, Studio, StudioConfig } from "./Studio.ts";
+import { createElectronBoardPreviewRenderer } from "./studioBoardPreview.ts";
 import { makeFileStudioModelCache } from "./studioCapabilityCache.ts";
+import { StudioMachineLoad } from "./StudioMachineLoad.ts";
 import {
   StudioDirectories,
   StudioDirectoriesConfig,
@@ -56,6 +60,8 @@ export const startStudioBootstrap = (options: {
   readonly runnerScriptPath: string;
   readonly onQuittingChanged: (quitting: boolean) => void;
   readonly onResetInstallingUpdate: () => void;
+  /** Has the windows save their open Studio editors; see `ShutdownCoordinator`. */
+  readonly saveStudioEditors?: () => Promise<void>;
   /** Sends the diagnostics still in flight before the app exits; see `ShutdownCoordinator`. */
   readonly flushTelemetry?: () => Promise<void>;
   readonly env?: NodeJS.ProcessEnv;
@@ -104,6 +110,9 @@ export const startStudioBootstrap = (options: {
       shutdownRunner: () => runPromise(supervisor.shutdown(2_000)),
       checkpointStudio: () => runPromise(store.checkpointAll),
       ...(options.flushTelemetry === undefined ? {} : { flushTelemetry: options.flushTelemetry }),
+      ...(options.saveStudioEditors === undefined
+        ? {}
+        : { saveStudioEditors: options.saveStudioEditors }),
       quit: () => app.quit(),
       onQuittingChanged: options.onQuittingChanged,
       withinMillis: 4_000,
@@ -146,6 +155,8 @@ export const studioServiceLayer = (options: {
   readonly storageFolder: string;
   readonly storageRoot: string;
   readonly appPageUrl: string;
+  /** `board-preview.html` beside the app's page. */
+  readonly boardPreviewPageUrl: string;
   readonly bootstrap: Pick<StudioBootstrap, "store" | "supervisor" | "enabled">;
 }) => {
   const studioDirectories = StudioDirectories.layer.pipe(
@@ -167,10 +178,12 @@ export const studioServiceLayer = (options: {
   );
   const indexWorkerPath = path.join(import.meta.dirname, "studioIndexWorker.js");
   const sheetsWorkerPath = path.join(import.meta.dirname, "studioSheetsWorker.js");
-  return Studio.layer.pipe(
+  const store = Layer.succeed(StudioStore, options.bootstrap.store);
+  const supervisor = Layer.succeed(RunnerSupervisor, options.bootstrap.supervisor);
+  const studio = Studio.layer.pipe(
     Layer.provide([
-      Layer.succeed(StudioStore, options.bootstrap.store),
-      Layer.succeed(RunnerSupervisor, options.bootstrap.supervisor),
+      store,
+      supervisor,
       Layer.succeed(
         StudioConfig,
         StudioConfig.of({
@@ -178,6 +191,7 @@ export const studioServiceLayer = (options: {
           modelCache,
           indexWorkerFactory: makeElectronIndexWorkerFactory(indexWorkerPath),
           sheetsWorkerFactory: makeElectronSheetsWorkerFactory(sheetsWorkerPath),
+          boardPreviewRenderer: createElectronBoardPreviewRenderer(options.boardPreviewPageUrl),
         }),
       ),
       electronStudioListener(options.appPageUrl),
@@ -185,5 +199,15 @@ export const studioServiceLayer = (options: {
       electronClipboard,
       studioDirectories,
     ]),
+  );
+  return StudioMachineLoad.layer.pipe(
+    Layer.provide([
+      store,
+      supervisor,
+      studioDirectories,
+      MachineReadings.layer,
+      electronStudioMachineLoadListener(options.appPageUrl),
+    ]),
+    Layer.provideMerge(studio),
   );
 };

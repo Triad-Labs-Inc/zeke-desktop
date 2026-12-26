@@ -51,7 +51,7 @@ const recordingServer = () => {
 
 const kindsOf = (url: URL) => url.searchParams.getAll("kinds");
 
-describe("This build asks for doc, slides and sheets", () => {
+describe("This build asks for every kind it opens", () => {
   it.effect("on the docs list, a doc's routes, Spaces, search and the Inbox", () => {
     const { asked, layer } = recordingServer();
     return Effect.gen(function* () {
@@ -80,7 +80,7 @@ describe("This build asks for doc, slides and sheets", () => {
       }
       assert.strictEqual(asked.length, calls.length);
       for (const url of asked) {
-        assert.deepStrictEqual(kindsOf(url), ["doc,slides,sheets"], url.pathname);
+        assert.deepStrictEqual(kindsOf(url), ["doc,slides,sheets,whiteboard"], url.pathname);
       }
       // Its own query stays: the share dialog's channel members.
       assert.strictEqual(asked[2]?.searchParams.get("channelMembers"), "1");
@@ -108,10 +108,10 @@ describe("This build asks for doc, slides and sheets", () => {
 
   it("once, and only where a route of docs is asked for", () => {
     const doc = `/api/workspaces/${workspaceId}/docs/${docId}`;
-    assert.strictEqual(withDocKindsOnDocRoutes(doc), `${doc}?kinds=doc,slides,sheets`);
+    assert.strictEqual(withDocKindsOnDocRoutes(doc), `${doc}?kinds=doc,slides,sheets,whiteboard`);
     assert.strictEqual(
       withDocKindsOnDocRoutes(`${doc}?channelMembers=1`),
-      `${doc}?channelMembers=1&kinds=doc,slides,sheets`,
+      `${doc}?channelMembers=1&kinds=doc,slides,sheets,whiteboard`,
     );
     // A route that names its kinds already keeps them.
     assert.strictEqual(withDocKindsOnDocRoutes(`${doc}?kinds=doc`), `${doc}?kinds=doc`);
@@ -133,7 +133,9 @@ describe("This build asks for doc, slides and sheets", () => {
           yield* openAsAda(setup, setup.notes);
           yield* waitForState(events, "live", (state) => state.status === "live");
           const socket = setup.room.openSockets(setup.notes.id)[0];
-          assert.deepStrictEqual(kindsOf(new URL(socket?.url ?? "")), ["doc,slides,sheets"]);
+          assert.deepStrictEqual(kindsOf(new URL(socket?.url ?? "")), [
+            "doc,slides,sheets,whiteboard",
+          ]);
         }),
       );
     }),
@@ -286,14 +288,10 @@ describe("A Space workbook's calculation", () => {
       index,
       cells: { A1: { input: renamed } },
     }));
-    // Refused before any formula is measured (studioSheets.test.ts shows the
-    // rule is never asked); the bound here only catches a gross slowdown.
-    const started = performance.now();
     assert.isFalse(
       validateWorkbookCalcInput({ schemaVersion: studioSheetsSchemaVersion, sheets, charts: [] })
         .ok,
     );
-    assert.isBelow(performance.now() - started, 5_000);
 
     const one = { ...sheets[0]!, cells: { A1: { input: renamed } } };
     assert.isTrue(

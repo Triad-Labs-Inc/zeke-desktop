@@ -242,20 +242,18 @@ function SheetCommentPreviewCard({
       role="tooltip"
       data-testid="sheet-comment-preview"
       // `ph-no-capture`: a portal outside Studio's page, so it says so itself (`lib/analytics.ts`).
-      className="ph-no-capture pointer-events-none fixed z-50 flex flex-col gap-1 rounded-[10px] border border-border bg-background p-3 text-foreground shadow-md"
+      className="ph-no-capture pointer-events-none fixed z-50 flex flex-col gap-1 rounded-lg border border-border bg-popover p-3 text-foreground shadow-md"
       style={{ left, top, width: previewWidthPx }}
     >
       <p className="flex min-w-0 items-center gap-1.5">
-        <span className="truncate text-[13px]/[18px] font-semibold">{preview.authorName}</span>
-        <span className="shrink-0 text-xs/[18px] text-muted-foreground">
+        <span className="truncate text-detail font-semibold">{preview.authorName}</span>
+        <span className="shrink-0 text-xs text-muted-foreground">
           {Number.isNaN(at) ? null : relativeTime(at, now)}
         </span>
       </p>
-      <p className="line-clamp-3 text-[13px]/[19px] whitespace-pre-wrap wrap-anywhere">
-        {preview.body}
-      </p>
+      <p className="line-clamp-3 text-detail whitespace-pre-wrap wrap-anywhere">{preview.body}</p>
       {preview.replyCount > 0 || count > 1 ? (
-        <p className="text-xs/4 text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           {[
             preview.replyCount > 0 ? repliesWord(preview.replyCount) : "",
             count > 1 ? `${count} threads here` : "",

@@ -18,8 +18,8 @@ export function SlidePickerTrigger({ children }: { readonly children: ReactNode 
         <Button
           type="button"
           variant="ghost"
-          size="md"
-          className="h-[30px] gap-1 px-2 text-[13px] font-normal text-foreground/75 [&_svg]:size-2.5"
+          size="sm"
+          className="gap-1 font-normal text-foreground/75 [&_svg]:size-2.5"
         />
       }
     >
@@ -29,13 +29,9 @@ export function SlidePickerTrigger({ children }: { readonly children: ReactNode 
   );
 }
 
-/** A picker's heading, in sentence case where the menu's labels are capitals. */
+/** A picker's heading, lined up with its tiles. */
 export function SlidePickerHeading({ children }: { readonly children: ReactNode }) {
-  return (
-    <DropdownMenuLabel className="px-0 pt-0 pb-2.5 text-[12px]/4 font-semibold tracking-normal normal-case text-muted-foreground">
-      {children}
-    </DropdownMenuLabel>
-  );
+  return <DropdownMenuLabel className="px-0 pt-0 pb-2.5">{children}</DropdownMenuLabel>;
 }
 
 /** One choice: its preview, hidden from screen readers, over its name. */
@@ -61,7 +57,7 @@ export function SlidePickerTile({
       aria-current={current ? "true" : undefined}
       onClick={onChoose}
       className={cn(
-        "flex-col items-stretch gap-1 p-0 text-[12px]/4 text-foreground data-highlighted:bg-transparent",
+        "flex-col items-stretch gap-1 p-0 text-xs text-foreground data-highlighted:bg-transparent",
         "data-highlighted:[&>span:first-child]:outline-2 data-highlighted:[&>span:first-child]:outline-ring",
         current
           ? "font-semibold [&>span:first-child]:outline-2 [&>span:first-child]:outline-offset-1 [&>span:first-child]:outline-foreground"

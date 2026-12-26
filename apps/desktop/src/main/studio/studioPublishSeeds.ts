@@ -4,7 +4,18 @@ import {
   rewriteDocImageIdsInYjsUpdate,
 } from "@zeke/doc-format";
 import { deckFromYjsUpdate, deckToYjsUpdate } from "@zeke/doc-format/deckEditing";
+import {
+  type Whiteboard,
+  whiteboardFromYjsUpdate,
+  whiteboardToYjsUpdate,
+} from "@zeke/doc-format/whiteboardEditing";
+import { whiteboardFromStudioBoard } from "@zeke/doc-format/whiteboardFile";
 import { workbookFromYjsUpdate, workbookToYjsUpdate } from "@zeke/doc-format/workbookEditing";
+import {
+  extractStudioBoardBodyFromEnvelope,
+  studioBoardVersion,
+  withoutFrozenCards,
+} from "@zeke/shared/studioBoards";
 import type { StudioChartSpec } from "@zeke/shared/studioCharts";
 import { extractStudioDocBodyFromEnvelope } from "@zeke/shared/studioDocs";
 import type { StudioDocumentEnvelope } from "@zeke/shared/studioDocumentContracts";
@@ -44,6 +55,9 @@ import {
  * deck layout (`deckToYjsUpdate`), with the data of each chart its slides
  * show from outside the deck written into the slides; never the charts
  * no slide shows, and no comment anchors (a Studio deck holds none).
+ * A whiteboard sends its look and the items this app can read, written
+ * afresh; never what a private copy's cards froze (`boardSourceOf`), which
+ * is one person's to see, nor the pictures of those.
  * Its size is checked here, before anything is sent.
  *
  * A kind whose documents hold images reports the images its seed names
@@ -246,6 +260,66 @@ const deckContentOf = (update: Uint8Array): string => {
   return JSON.stringify(mapSlidePictureIds(deck, (id) => ranks.get(id) ?? "#"));
 };
 
+const withPictureIds = (
+  { look, items }: Whiteboard,
+  idOf: (id: string) => string,
+): Pick<Whiteboard, "look" | "items"> => ({
+  look,
+  items: items.map((item) =>
+    item.type === "picture" ? { ...item, assetId: idOf(item.assetId) } : item,
+  ),
+});
+
+/**
+ * A Studio whiteboard as a Space takes it, and the pictures on it; `null`
+ * when it is of a newer format or shows a picture it does not declare. The
+ * one place frozen cards are taken out: every seed, a retry's too, is built
+ * from what this answers. An item this app cannot read is left out, since
+ * nothing can say what it holds; the dialog says so (`boardPublishKind`).
+ */
+const boardSourceOf = (envelope: StudioDocumentEnvelope) => {
+  const body = extractStudioBoardBodyFromEnvelope(envelope);
+  if (body === null || body.version > studioBoardVersion) {
+    return null;
+  }
+  const board = whiteboardFromStudioBoard(withoutFrozenCards(body));
+  const declared = new Map(envelope.assets.map((asset) => [asset.assetId, asset]));
+  const images: Array<StudioPublishImageRef> = [];
+  for (const item of board.items) {
+    if (item.type !== "picture") continue;
+    const asset = declared.get(item.assetId);
+    if (asset === undefined) {
+      return null;
+    }
+    images.push({ localId: item.assetId, libraryFileId: asset.libraryFileId });
+  }
+  return { board, images };
+};
+
+const buildBoardSeed = (
+  envelope: StudioDocumentEnvelope,
+  imageIdOf: (localId: string) => string = (id) => id,
+): Uint8Array | null => {
+  try {
+    const source = boardSourceOf(envelope);
+    return source === null ? null : whiteboardToYjsUpdate(withPictureIds(source.board, imageIdOf));
+  } catch {
+    return null;
+  }
+};
+
+/** What a whiteboard's seed holds, its pictures' ids by rank as a deck's are ({@link deckContentOf}). */
+const boardContentOf = (update: Uint8Array): string => {
+  const board = whiteboardFromYjsUpdate(update);
+  const ids = new Set(board.items.flatMap((item) => (item.type === "picture" ? item.assetId : [])));
+  const ranks = new Map([...ids].toSorted().map((id, rank) => [id, `#${rank}`]));
+  return JSON.stringify(
+    withPictureIds(board, (id) => ranks.get(id) ?? "#"),
+    (_key, value: unknown) =>
+      value instanceof Uint8Array ? Buffer.from(value).toString("base64") : value,
+  );
+};
+
 const seedBuilders: Partial<Record<StudioPublishKind["docKind"], StudioPublishSeedBuilder>> = {
   sheets: {
     build: (envelope) => {
@@ -266,6 +340,11 @@ const seedBuilders: Partial<Record<StudioPublishKind["docKind"], StudioPublishSe
     // Picture ids are left out, as a prose doc's image ids are.
     contentOf: deckContentOf,
     imagesOf: (envelope) => deckSourceOf(envelope)?.images ?? [],
+  },
+  whiteboard: {
+    build: buildBoardSeed,
+    contentOf: boardContentOf,
+    imagesOf: (envelope) => boardSourceOf(envelope)?.images ?? [],
   },
 };
 

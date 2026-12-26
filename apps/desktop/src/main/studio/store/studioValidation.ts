@@ -1,9 +1,15 @@
 import {
+  isSafeModelOptionToken,
+  runnerModelOptionLimits,
   RunTarget,
   StudioApprovalDecision,
   StudioApprovalKind,
   StudioAttachmentRef,
+  StudioChatAccess,
   StudioChatStatus,
+  StudioCodebaseOrigin,
+  StudioCodebaseStorageSetting,
+  StudioMaxRunningThreads,
   StudioLibraryFileFilter,
   StudioLibraryFileOrigin,
   StudioPlan,
@@ -15,6 +21,7 @@ import {
   StudioProjectTintIndex,
   StudioRunStatus,
   type StudioScope,
+  StudioThreadMessageKind,
   StudioTitleModelSetting,
   StudioTerminalRunStatus,
 } from "@zeke/shared";
@@ -32,10 +39,55 @@ const invalid = (entity: StudioInvalidInputEntity, field: string, reason: string
   throw new StudioInvalidInputError({ entity, field, reason });
 };
 
-export const isRunTarget = Schema.is(RunTarget);
+const decodeIsRunTarget = Schema.is(RunTarget);
+const fakeAdapterStoreExtraKeys: ReadonlySet<string> = new Set([
+  "fakeScenario",
+  "fakeApprovalId",
+  "documentOpsSteps",
+]);
+const forbiddenExtraKeys: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
+const maxRunTargetExtraJsonBytes = 64 * 1024;
+
+export const isRunTarget = (value: unknown): value is RunTarget => {
+  if (!decodeIsRunTarget(value)) {
+    return false;
+  }
+  const extra = value.options.extra;
+  if (extra === undefined) {
+    return true;
+  }
+  let optionCount = 0;
+  for (const [key, entryValue] of Object.entries(extra)) {
+    if (forbiddenExtraKeys.has(key)) {
+      return false;
+    }
+    if (
+      fakeAdapterStoreExtraKeys.has(key) &&
+      process.env.NODE_ENV === "test" &&
+      process.env.ZEKE_APP_IS_PACKAGED !== "1"
+    ) {
+      continue;
+    }
+    if (
+      !isSafeModelOptionToken(key) ||
+      !isSafeModelOptionToken(entryValue) ||
+      optionCount >= runnerModelOptionLimits.maxOptionsPerModel
+    ) {
+      return false;
+    }
+    optionCount += 1;
+  }
+  try {
+    return Buffer.byteLength(JSON.stringify(extra), "utf8") <= maxRunTargetExtraJsonBytes;
+  } catch {
+    return false;
+  }
+};
 export const isStudioPlan = Schema.is(StudioPlan);
 export const isStudioAttachmentRef = Schema.is(StudioAttachmentRef);
 export const isStudioChatStatus = Schema.is(StudioChatStatus);
+export const isStudioChatAccess = Schema.is(StudioChatAccess);
+export const isStudioThreadMessageKind = Schema.is(StudioThreadMessageKind);
 export const isStudioRunOrigin = Schema.is(StudioRunOrigin);
 export const isStudioRunStatus = Schema.is(StudioRunStatus);
 export const isStudioTerminalRunStatus = Schema.is(StudioTerminalRunStatus);
@@ -49,6 +101,9 @@ export const isStudioProjectName = Schema.is(StudioProjectName);
 export const isStudioProjectInstructions = Schema.is(StudioProjectInstructions);
 export const isStudioProjectTintIndex = Schema.is(StudioProjectTintIndex);
 export const isStudioTitleModelSetting = Schema.is(StudioTitleModelSetting);
+export const isStudioCodebaseOrigin = Schema.is(StudioCodebaseOrigin);
+export const isStudioMaxRunningThreads = Schema.is(StudioMaxRunningThreads);
+export const isStudioCodebaseStorageSetting = Schema.is(StudioCodebaseStorageSetting);
 
 export const assertNonEmptyId = (
   entity: StudioInvalidInputEntity,

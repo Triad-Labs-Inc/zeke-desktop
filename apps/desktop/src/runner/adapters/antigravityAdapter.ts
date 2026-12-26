@@ -1,4 +1,4 @@
-import type { RunnerProviderCapability } from "@zeke/shared";
+import type { RunnerProviderCapability, RunProviderLimit } from "@zeke/shared";
 import { studioProviderPermissionModes } from "@zeke/shared/studioState";
 import { randomUUID } from "node:crypto";
 import type {
@@ -7,7 +7,9 @@ import type {
   HarnessAdapter,
   HarnessAdapterDescriptor,
 } from "../HarnessAdapter.ts";
+import { antigravityInstallCommand } from "../../studio/providerSetup.ts";
 import { resolveConfigDir } from "../providerEnv.ts";
+import { refuseUnheldRun } from "../readOnlyRun.ts";
 import {
   isRecord,
   raceWithAbort,
@@ -26,11 +28,22 @@ import {
   isAntigravityAuthError,
   isAntigravityNonRetryableResumeError,
   parseAcpModelDiscovery,
-  resolveAcpEffortValue,
+  resolveAcpThoughtLevelValue,
   resolveLoadedAcpSessionId,
   type TrackedAcpToolCall,
   validateGoogleAuthUrl,
 } from "./antigravityProtocol.ts";
+import {
+  installAntigravityCli,
+  signInToAntigravity,
+  updateAntigravityCli,
+} from "./antigravitySetup.ts";
+import {
+  findAntigravityTurnFailure,
+  isAntigravityWork,
+  readAntigravityNotice,
+  readLastAntigravityStep,
+} from "./antigravityTurnOutcome.ts";
 import {
   type CliDiscoveryDeps,
   createCapabilityProber,
@@ -48,16 +61,14 @@ import {
   type JsonRpcTransport,
 } from "./jsonRpcTransport.ts";
 import { createProbeTracker } from "./modelDiscovery.ts";
-import {
-  getStudioDocumentToolSchemas,
-  tryHandleStudioDocumentRpcRequest,
-} from "./documentOpsTools.ts";
+import { hasStudioTools, tryHandleStudioToolRpcRequest } from "./documentOpsTools.ts";
 import {
   type AcpHttpMcpServerConfig,
   startStudioDocumentMcpHttpServer,
   type StudioDocumentMcpHttpServerHandle,
 } from "./studioDocumentMcpHttp.ts";
 import { withParagraphBreaks } from "./paragraphBreaks.ts";
+import { unsupportedSetupStep } from "./vendorCliInstall.ts";
 
 /**
  * Antigravity harness adapter speaking standard ACP over stdio to the user's
@@ -87,7 +98,7 @@ export const antigravityDescriptor: HarnessAdapterDescriptor = {
   canEnforceNewFileOnly: false,
   supportsAllowOnce: true,
   supportsModelDiscovery: true,
-  installHint: "Download Antigravity (>= 1.5.1) from https://antigravity.google/download",
+  installHint: antigravityInstallCommand,
   authHint: "agy login",
   supportedPermissionModes: studioProviderPermissionModes.antigravity,
 };
@@ -99,6 +110,8 @@ export interface AntigravityAdapterOptions {
   readonly initTimeoutMillis?: number;
   readonly rpcTimeoutMillis?: number;
   readonly promptTimeoutMillis?: number;
+  /** Where `agy` keeps its session records. */
+  readonly sessionRecordsDir?: string;
   readonly spawnAcp?: (options: {
     readonly runId: string;
     readonly binaryPath: string;
@@ -258,7 +271,7 @@ const configureAcpSession = async (params: {
   }
 
   // Best-effort ACP config option selection when advertised by `session/new` or `session/load`.
-  let { modelConfigId, thoughtLevelConfigId, thoughtLevelValues } =
+  let { modelConfigId, thoughtLevelConfigId, thoughtLevelValues, otherConfigOptions } =
     extractAcpConfigInfo(sessionMeta);
   if (modelConfigId !== null && input.target.model.length > 0 && !signal.aborted) {
     try {
@@ -277,6 +290,7 @@ const configureAcpSession = async (params: {
         const refreshed = extractAcpConfigInfo(racedModel.value);
         thoughtLevelConfigId = refreshed.thoughtLevelConfigId;
         thoughtLevelValues = refreshed.thoughtLevelValues;
+        otherConfigOptions = refreshed.otherConfigOptions;
       }
     } catch (modelError) {
       if (signal.aborted || isJsonRpcTransportFailure(rpc, modelError)) {
@@ -286,8 +300,19 @@ const configureAcpSession = async (params: {
     }
   }
 
-  const effort = input.target.options.reasoningEffort;
-  if (thoughtLevelConfigId !== null && effort !== undefined && !signal.aborted) {
+  const extra = input.target.options.extra;
+  const rawThoughtLevel =
+    typeof extra?.thought_level === "string"
+      ? extra.thought_level
+      : typeof extra?.reasoningEffort === "string"
+        ? extra.reasoningEffort
+        : undefined;
+  const resolvedThoughtLevel = resolveAcpThoughtLevelValue(
+    rawThoughtLevel,
+    input.target.options.reasoningEffort,
+    thoughtLevelValues,
+  );
+  if (thoughtLevelConfigId !== null && resolvedThoughtLevel !== null && !signal.aborted) {
     try {
       const racedEffort = await raceWithAbort(
         rpc.request(
@@ -295,7 +320,7 @@ const configureAcpSession = async (params: {
           {
             sessionId,
             configId: thoughtLevelConfigId,
-            value: resolveAcpEffortValue(effort, thoughtLevelValues),
+            value: resolvedThoughtLevel,
           },
           rpcTimeoutMillis,
         ),
@@ -309,6 +334,42 @@ const configureAcpSession = async (params: {
         throw effortError;
       }
       // Orchestrator models or older ACP builds ignore thought_level.
+    }
+  }
+
+  // Apply any other advertised ACP select config options explicitly selected in `extra`.
+  if (extra !== undefined && otherConfigOptions.length > 0 && !signal.aborted) {
+    for (const opt of otherConfigOptions) {
+      if (signal.aborted) {
+        break;
+      }
+      const requested = extra[opt.id];
+      if (typeof requested !== "string" || requested.trim().length === 0) {
+        continue;
+      }
+      const matchedValue = opt.values.find(
+        (candidate) => candidate.toLowerCase() === requested.trim().toLowerCase(),
+      );
+      if (matchedValue === undefined) {
+        continue;
+      }
+      try {
+        const racedOpt = await raceWithAbort(
+          rpc.request(
+            "session/set_config_option",
+            { sessionId, configId: opt.id, value: matchedValue },
+            rpcTimeoutMillis,
+          ),
+          signal,
+        );
+        if (racedOpt.aborted) {
+          throw new Error("run_aborted");
+        }
+      } catch (optError) {
+        if (signal.aborted || isJsonRpcTransportFailure(rpc, optError)) {
+          throw optError;
+        }
+      }
     }
   }
 };
@@ -336,6 +397,26 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
     descriptor: antigravityDescriptor,
 
     probeCapability: (): Promise<RunnerProviderCapability> => prober.probeFresh(),
+
+    runSetupStep: (step, abortSignal, _browser, update) => {
+      const deps = {
+        probe: (signal: AbortSignal) => prober.probeForRun({ bypassCache: true, signal }),
+        tracker: probeTracker,
+        configDir: options.configDir ?? null,
+        ...(options.discoveryDeps !== undefined ? { discoveryDeps: options.discoveryDeps } : {}),
+      };
+      switch (step) {
+        case "install":
+          return installAntigravityCli(deps, abortSignal);
+        case "update":
+          return updateAntigravityCli(deps, update, abortSignal);
+        case "sign_in":
+          return signInToAntigravity(deps, abortSignal);
+        case "sign_out":
+          return Promise.resolve(unsupportedSetupStep("agy logout"));
+      }
+      return step satisfies never;
+    },
 
     retireSessions: async ({ configDir, credentialGeneration }) => {
       await credentialLock.withWriteLock(
@@ -371,10 +452,18 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
         input.emitter.emitTerminal({ status: "cancelled" });
         return { cancel: async () => {}, done: Promise.resolve() };
       }
-
       const startDisposeEpoch = disposeEpoch;
       const baseEnv = options.discoveryDeps?.baseEnv ?? process.env;
       const initialConfigDir = resolveConfigDir(options.configDir, baseEnv.ANTIGRAVITY_HOME);
+      if (
+        refuseUnheldRun(input, {
+          provider: "antigravity",
+          version: null,
+          configDir: initialConfigDir,
+        })
+      ) {
+        return { cancel: async () => {}, done: Promise.resolve() };
+      }
       const initialCanonicalConfigDir = canonicalizeConfigDir(initialConfigDir);
       const startGeneration = credentialLock.generationOf({
         provider: "antigravity",
@@ -475,6 +564,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
         readonly status: "completed" | "cancelled" | "failed";
         readonly errorCode?: string;
         readonly errorMessage?: string;
+        readonly limit?: RunProviderLimit;
       }) => {
         if (terminalEmitted) {
           return;
@@ -546,6 +636,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
 
       const done = (async () => {
         let acceptingTurnUpdates = false;
+        let lastNotice: string | null = null;
         let activeRunEntry: ActiveAcpRun | undefined;
         try {
           const setup = await credentialLock.withReadLock(
@@ -615,6 +706,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
           }
 
           const trackedTools = new Map<string, TrackedAcpToolCall>();
+          let unansweredRequests = 0;
           const proseInput = { emitter: withParagraphBreaks(input.emitter) };
           const isTurnActiveForParams = (params: unknown): boolean =>
             acceptingTurnUpdates &&
@@ -631,6 +723,16 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
             stdout: proc.stdout,
             onNotification: (notification) => {
               if (!isTurnActiveForParams(notification.params)) return;
+              const notice = readAntigravityNotice(
+                notification,
+                acpSessionId ?? "",
+                options.sessionRecordsDir,
+              );
+              if (notice !== null) {
+                lastNotice = notice;
+                return;
+              }
+              if (isAntigravityWork(notification)) lastNotice = null;
               handleAcpNotification(proseInput, notification, trackedTools);
             },
             onServerRequest: (request) => {
@@ -638,15 +740,17 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
                 if (!isTurnActiveForParams(request.params)) {
                   return { outcome: { outcome: "cancelled" } };
                 }
+                unansweredRequests += 1;
                 return handleAcpPermissionRequest(input, cancelController.signal, request, {
-                  studioDocumentMcpActive:
-                    docMcpServer !== undefined && input.documentOps !== undefined,
+                  studioMcpActive: docMcpServer !== undefined,
                   registeredMcpServerName: docMcpServer?.mcpServerConfig.name ?? null,
+                }).finally(() => {
+                  unansweredRequests -= 1;
                 });
               }
               if (isTurnActiveForParams(request.params)) {
-                const docOp = tryHandleStudioDocumentRpcRequest(input, request);
-                if (docOp !== undefined) return docOp;
+                const toolCall = tryHandleStudioToolRpcRequest(input, request);
+                if (toolCall !== undefined) return toolCall;
               }
               // Fail closed with a JSON-RPC error on unadvertised client methods (`fs/*`, `terminal/*`).
               throw new Error(`Unsupported ACP client method: ${request.method}`);
@@ -687,12 +791,8 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
             return;
           }
 
-          if (input.documentOps !== undefined && !agentDisallowsHttpMcp(initResp)) {
-            docMcpServer = await startStudioDocumentMcpHttpServer(
-              input.documentOps,
-              getStudioDocumentToolSchemas(input),
-              cancelController.signal,
-            );
+          if (hasStudioTools(input) && !agentDisallowsHttpMcp(initResp)) {
+            docMcpServer = await startStudioDocumentMcpHttpServer(input, cancelController.signal);
           }
           const opened = await openOrResumeAcpSession({
             rpc,
@@ -783,10 +883,12 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
           const effectivePrompt = resolveEffectivePrompt(input, fellBackToFreshSession);
           // ACP replays prior conversation chunks/tools during `session/load`; only forward
           // `session/update` notifications while `session/prompt` is active for this turn.
+          const lastStepBefore = readLastAntigravityStep(boundSessionId, options.sessionRecordsDir);
           acceptingTurnUpdates = true;
           let racedPrompt:
             { readonly aborted: true } | { readonly aborted: false; readonly value: unknown };
           try {
+            input.emitter.emitPromptHandedOver();
             racedPrompt = await raceWithAbort(
               rpc.request(
                 "session/prompt",
@@ -815,7 +917,19 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
           if (stopReason === "cancelled" || isUserCancelled()) {
             emitTerminalOnce({ status: "cancelled" });
           } else {
-            emitTerminalOnce({ status: "completed" });
+            const failure = findAntigravityTurnFailure({
+              stopReason,
+              hasUnansweredRequest: unansweredRequests > 0,
+              sessionId: boundSessionId,
+              lastStepBefore,
+              notice: lastNotice,
+              ...(options.sessionRecordsDir !== undefined
+                ? { recordsDir: options.sessionRecordsDir }
+                : {}),
+            });
+            emitTerminalOnce(
+              failure === null ? { status: "completed" } : { status: "failed", ...failure },
+            );
           }
         } catch (error) {
           if (isUserCancelled()) {

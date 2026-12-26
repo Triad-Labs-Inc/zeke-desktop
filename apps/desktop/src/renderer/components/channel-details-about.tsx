@@ -52,7 +52,7 @@ export function ChannelDetailsAbout({
     <div className="flex flex-col divide-y divide-border">
       <DescriptionSection entry={entry} channel={channel} channels={channels} canEdit={canEdit} />
       <AboutSection title="Visibility">
-        <p className="flex items-center gap-1.5 text-[13px]/5 font-medium">
+        <p className="flex items-center gap-1.5 text-detail font-medium">
           {channel.visibility === "private" ? (
             <LockIcon aria-hidden="true" className="size-3.5" />
           ) : (
@@ -60,13 +60,13 @@ export function ChannelDetailsAbout({
           )}
           {channel.visibility === "private" ? "Private" : "Public"}
         </p>
-        <p className="text-[13px]/5 text-muted-foreground">
+        <p className="text-detail text-muted-foreground">
           {channel.visibility === "private"
             ? "Only the people in this channel can see it or find it."
             : "Anyone in the workspace but a guest can find and join it."}
         </p>
         {channel.slack === undefined || channel.slack === null ? null : (
-          <p className="text-[13px]/5 text-muted-foreground">
+          <p className="text-detail text-muted-foreground">
             {channel.slack.synced === false
               ? `Linked to #${channel.slack.channelName} in Slack, but not syncing right now.`
               : `Synced with #${channel.slack.channelName} in Slack.`}
@@ -76,13 +76,13 @@ export function ChannelDetailsAbout({
       {channel.createdAt === undefined && !isArchived ? null : (
         <AboutSection title="History">
           {channel.createdAt === undefined ? null : (
-            <p className="text-[13px]/5" data-created="">
+            <p className="text-detail" data-created="">
               Created by {channel.createdByName ?? "someone no longer in this workspace"}
               {created === null ? "" : ` on ${created}`}.
             </p>
           )}
           {isArchived ? (
-            <p className="text-[13px]/5 text-muted-foreground">
+            <p className="text-detail text-muted-foreground">
               Archived{archived === null ? "" : ` on ${archived}`}. It is read-only.
             </p>
           ) : null}
@@ -96,7 +96,7 @@ function AboutSection({ title, children }: { title: string; children: ReactNode 
   const titleId = useId();
   return (
     <section aria-labelledby={titleId} className="flex flex-col gap-1 py-4 first:pt-0">
-      <h3 id={titleId} className="text-xs/4 font-medium text-muted-foreground">
+      <h3 id={titleId} className="text-xs font-medium text-muted-foreground">
         {title}
       </h3>
       {children}
@@ -209,7 +209,7 @@ function DescriptionSection({
             rows={3}
             autoResize
             autoFocus
-            className="max-h-40 min-h-[76px] text-[13px]/5"
+            className="max-h-40 min-h-[76px] text-detail"
             aria-invalid={tooLong ? true : undefined}
             aria-describedby={countId}
           />
@@ -218,8 +218,8 @@ function DescriptionSection({
               id={countId}
               className={
                 tooLong
-                  ? "font-mono text-[11px]/4 text-destructive"
-                  : "font-mono text-[11px]/4 text-muted-foreground"
+                  ? "tabular-nums text-xs text-destructive"
+                  : "tabular-nums text-xs text-muted-foreground"
               }
             >
               {length}/{channelDescriptionMaxLength}
@@ -239,7 +239,7 @@ function DescriptionSection({
             </Button>
           </div>
           {tooLong ? (
-            <p role="alert" className="text-xs/[18px] text-destructive">
+            <p role="alert" className="text-xs text-destructive">
               A description can be up to {channelDescriptionMaxLength} characters.
             </p>
           ) : null}
@@ -250,8 +250,8 @@ function DescriptionSection({
           <p
             className={
               description === null
-                ? "min-w-0 flex-1 text-[13px]/5 text-muted-foreground"
-                : "min-w-0 flex-1 text-[13px]/5 whitespace-pre-wrap wrap-anywhere"
+                ? "min-w-0 flex-1 text-detail text-muted-foreground"
+                : "min-w-0 flex-1 text-detail whitespace-pre-wrap wrap-anywhere"
             }
           >
             {description ?? "No description yet."}

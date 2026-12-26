@@ -21,10 +21,12 @@ import {
   readAudience,
   readDetails,
   readDocAccess,
+  readDocAccesses,
   readSummary,
 } from "./docReads.ts";
+import { placeOnTop } from "./placeOrder.ts";
 import { docImages, docs } from "./schema.ts";
-import { mayDeleteInSpace, readSpaceDeleteContext } from "./spaces.ts";
+import { lockSpaceRows, mayDeleteInSpace, readSpaceDeleteContext } from "./spaces.ts";
 import {
   findWorkspaceMember,
   lockActor,
@@ -271,6 +273,34 @@ export const findDocAccess = (
     return access;
   }).pipe(Effect.withSpan("findDocAccess"));
 
+/**
+ * {@link findDocAccess} for many docs in one query, by the same rules: the
+ * docs of `docIds` the person may open, by id in lower case. One that does
+ * not exist, that they may not see, of another workspace, or whose id is
+ * not a uuid is not in the answer, and nothing tells those apart.
+ */
+export const findDocAccesses = (
+  member: WorkspaceMember,
+  docIds: ReadonlyArray<string>,
+): Effect.Effect<ReadonlyMap<string, DocAccess>, NotAWorkspaceMember | DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const ids = [...new Set(docIds.filter((id) => uuidShape.test(id)))];
+    const accesses = new Map<string, DocAccess>();
+    if (ids.length === 0) {
+      return accesses;
+    }
+    const drizzle = drizzleOf(yield* Database);
+    for (const read of yield* readDocAccesses(drizzle, member.workspaceId, member.userId, ids)) {
+      if (read.kind === "not-member") {
+        return yield* new NotAWorkspaceMember();
+      }
+      if (read.kind === "access") {
+        accesses.set(read.doc.id, new DocAccess(read.access));
+      }
+    }
+    return accesses;
+  }).pipe(Effect.withSpan("findDocAccesses"));
+
 /** The doc a write locked, and what the actor may do with it under those locks. */
 type LockedDoc =
   | { readonly kind: "not-found" }
@@ -315,7 +345,8 @@ export const lockDocRow = (
  * The checks every write to one doc starts with, inside its transaction,
  * in the lock order at the top of this file: locks the member rows of the
  * actor and of `otherUserIds`, refuses an actor who is no longer active,
- * locks the doc row, and reads the actor's access again under those locks.
+ * locks the `spaces` rows of `spaceIds` (for a write that also writes other
+ * docs), locks the doc row, and reads the actor's access again under those locks.
  * It is up to the caller which error a `not-found` or `no-access` is.
  */
 export const lockDoc = (
@@ -324,9 +355,11 @@ export const lockDoc = (
   userId: string,
   docId: string,
   otherUserIds: ReadonlyArray<string> = [],
+  spaceIds: ReadonlyArray<string> = [],
 ) =>
   Effect.gen(function* () {
     const { actor, memberRows } = yield* lockActorAmong(tx, workspaceId, userId, otherUserIds);
+    yield* lockSpaceRows(tx, workspaceId, spaceIds, "update");
     const doc = yield* lockDocRow(tx, workspaceId, userId, docId);
     return { actor, memberRows, doc };
   });
@@ -336,6 +369,7 @@ export const lockOwnDoc = (
   tx: Transaction,
   access: DocAccess,
   otherUserIds: ReadonlyArray<string> = [],
+  spaceIds: ReadonlyArray<string> = [],
 ) =>
   Effect.gen(function* () {
     const locked = yield* lockDoc(
@@ -344,6 +378,7 @@ export const lockOwnDoc = (
       access.userId,
       access.docId,
       otherUserIds,
+      spaceIds,
     );
     if (locked.doc.kind !== "access") {
       return yield* new NoDocAccess();
@@ -464,6 +499,8 @@ export const insertDoc = (
     readonly ownerId: string;
     readonly folderId: string | null;
     readonly spaceId: string | null;
+    /** A folder of `spaceId`; none when left out. */
+    readonly spaceFolderId?: string | null;
     readonly kind: DocKind | undefined;
     /** The stored format; the first when `undefined`. */
     readonly formatVersion: number | undefined;
@@ -582,8 +619,9 @@ export const renameDoc = (
 
 /**
  * Moves the doc into one of its owner's folders, or out of any with
- * `null`. Its owner only. A shared doc keeps its folder, which only its
- * owner sees.
+ * `null`, on top of what is there. Its owner only. A shared doc keeps its
+ * folder, which only its owner sees, and moves between them without
+ * changing who has it. Arranging is not an edit: `updated_at` stays.
  */
 export const moveDocToFolder = (
   access: DocAccess,
@@ -607,11 +645,31 @@ export const moveDocToFolder = (
           input.folderId === null
             ? null
             : yield* lockOwnFolder(tx, access.workspaceId, access.userId, input.folderId);
-        yield* tx
+        const moved = yield* tx
           .update(docs)
-          .set({ folderId })
-          .where(and(eq(docs.workspaceId, access.workspaceId), eq(docs.id, access.docId)))
+          .set({ folderId, position: null, updatedAt: sql`${docs.updatedAt}` })
+          .where(
+            and(
+              eq(docs.workspaceId, access.workspaceId),
+              eq(docs.id, access.docId),
+              // Already there: it keeps its place.
+              sql`${docs.folderId} is distinct from ${folderId}::uuid`,
+            ),
+          )
+          .returning({ id: docs.id })
           .pipe(Effect.mapError(toDatabaseError));
+        if (moved.length > 0) {
+          yield* placeOnTop(
+            tx,
+            {
+              kind: "own",
+              workspaceId: access.workspaceId,
+              ownerId: access.userId,
+              folderId,
+            },
+            access.docId,
+          );
+        }
         const doc = yield* readSummary(tx, access.workspaceId, access.userId, access.docId);
         return doc ?? (yield* docVanished);
       }),

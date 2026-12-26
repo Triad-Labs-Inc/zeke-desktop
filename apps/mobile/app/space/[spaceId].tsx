@@ -1,41 +1,51 @@
-import type { DocKind } from "@zeke/shared/docRules";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Pressable, RefreshControl, ScrollView, StyleSheet, View } from "react-native";
-import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
-import { sharePeopleOf } from "../../src/lib/docShareModel.ts";
+import { Pressable, StyleSheet, View } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
 import {
-  changedAgo,
-  type DocKindFilter,
-  docKindFilters,
-  docsOfKind,
-  docTitleOf,
-  hasDocActions,
+  isListKnown,
   memberCountLabel,
-  mergedSpaceDocs,
   roleWords,
+  spaceDocsOf,
+  spacePath,
 } from "../../src/lib/docsListModel.ts";
-import type { DocRole, SpaceMember } from "../../src/lib/wire.ts";
-import { useDocActions } from "../../src/screens/useDocActions.ts";
+import { shareRoles } from "../../src/lib/docShareModel.ts";
 import {
-  useDocsList,
-  useSpaces,
-  useWorkspace,
-  useWorkspaceRole,
-} from "../../src/state/AppSessionProvider.tsx";
+  firstPersonQuestion,
+  hereNowOfOthers,
+  itemsKept,
+  leaveSpaceWords,
+  peopleAddable,
+  type PlaceFilter,
+  placeItems,
+  placePills,
+  spaceAccessLine,
+} from "../../src/lib/spacesModel.ts";
+import type { Doc, DocRole, SpaceMember } from "../../src/lib/wire.ts";
+import { MoveToFolderSheet } from "../../src/screens/MoveToFolderSheet.tsx";
+import { NewSheet } from "../../src/screens/NewSheet.tsx";
+import { PeopleNotLoaded } from "../../src/screens/NewSpaceSheet.tsx";
+import { DocRow, PlaceHome, PlaceRows, PlaceTopBar } from "../../src/screens/PlaceHome.tsx";
+import { useAddablePeople } from "../../src/screens/useAddablePeople.ts";
+import { type DocPlace, useDocActions } from "../../src/screens/useDocActions.ts";
+import { useLeave } from "../../src/screens/useLeave.ts";
+import { useDocsList, useSpaces, useWorkspace } from "../../src/state/AppSessionProvider.tsx";
 import type { ActionResult } from "../../src/state/workspaceController.ts";
 import { useTheme } from "../../src/theme/ThemeProvider.tsx";
 import { iconStroke } from "../../src/theme/tokens.ts";
-import { askForText, confirmDestructive, showActionMenu } from "../../src/ui/actionMenu.ts";
+import {
+  askForText,
+  confirmAction,
+  confirmDestructive,
+  showActionMenu,
+} from "../../src/ui/actionMenu.ts";
 import { AppText } from "../../src/ui/AppText.tsx";
 import { Avatar } from "../../src/ui/Avatar.tsx";
-import { Banner } from "../../src/ui/Banner.tsx";
 import { CompactSheet } from "../../src/ui/CompactSheet.tsx";
-import { DocKindRow, DocsQuietLine } from "../../src/ui/DocListRows.tsx";
-import { FilterPills } from "../../src/ui/FilterPills.tsx";
+import { DocsQuietLine } from "../../src/ui/DocListRows.tsx";
 import {
-  ChevronLeft,
   Ellipsis,
+  FolderPlus,
   Info,
   LogOut,
   Pencil,
@@ -43,7 +53,6 @@ import {
   Trash2,
   Users,
 } from "../../src/ui/icons.ts";
-import { KindTile } from "../../src/ui/KindTile.tsx";
 import { RoundIconButton } from "../../src/ui/RoundIconButton.tsx";
 import { type SheetAction, SheetActions } from "../../src/ui/SheetActions.tsx";
 import { SmallButton } from "../../src/ui/SmallButton.tsx";
@@ -52,32 +61,32 @@ import { useMinuteClock } from "../../src/ui/useMinuteClock.ts";
 /** The sheet open over a Space's home, if any. */
 type SpaceSheet = "options" | "members" | "new" | null;
 
-const roleChoices: ReadonlyArray<DocRole> = ["edit", "comment", "view"];
-
 /**
- * One Space's home: its name and who is in it, its description, the
- * kind pills, and its docs, decks and sheets, newest change first. An
- * editor makes a new one here (`+ New`); `···` shows the Space's details
- * and members, and renames, leaves or deletes it for who may. The root
- * layout's guard keeps this route to a signed-in person in a workspace.
+ * One Space's home, or one of its folders (`?folder=`): its name, what it
+ * is and who is in it, the kind pills, and its folders and documents in
+ * the order its editors arranged. An editor makes documents and folders
+ * here (+); the people button shows its members, and `···` renames, leaves
+ * or deletes the Space for who may. The root layout's guard keeps this
+ * route to a signed-in person in a workspace.
  */
 export default function SpaceScreen() {
-  const { spaceId } = useLocalSearchParams<{ spaceId: string }>();
+  const { spaceId, folder: folderId } = useLocalSearchParams<{
+    spaceId: string;
+    folder?: string;
+  }>();
   const { colors, spacing } = useTheme();
-  const insets = useSafeAreaInsets();
   const router = useRouter();
+  const leave = useLeave();
   const { docsList, actions: docsActions } = useDocsList();
   const { spaces, actions } = useSpaces();
   const { workspace } = useWorkspace();
-  const role = useWorkspaceRole();
   const docActions = useDocActions();
   const now = useMinuteClock();
-  const [filter, setFilter] = useState<DocKindFilter>("all");
+  const [chosen, setChosen] = useState<PlaceFilter>("all");
   const [sheet, setSheet] = useState<SpaceSheet>(null);
   /** What runs once the open sheet has closed: a prompt or another sheet opens then. */
   const afterSheet = useRef<(() => void) | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const [refreshing, setRefreshing] = useState(false);
 
   useEffect(() => {
     void actions.openHome(spaceId);
@@ -91,25 +100,19 @@ export default function SpaceScreen() {
   );
 
   const home = spaces.homes[spaceId];
-  const listed = spaces.spaces.find(({ id }) => id === spaceId);
   const details = home?.details ?? null;
-  const space = details ?? listed ?? null;
-  const missing = home?.missing === true && listed === undefined;
+  const space = spaces.spaces.find(({ id }) => id === spaceId) ?? null;
+  const missing = home?.missing === true;
   const canEdit = space?.role === "edit";
   const viewerId = workspace.accountId ?? "";
-  const docs = useMemo(
-    () => docsOfKind(mergedSpaceDocs(docsList.docs, home?.docs ?? undefined, spaceId), filter),
-    [docsList.docs, home?.docs, spaceId, filter],
-  );
-  const unsent = new Set(docsList.unsentDocIds);
-
-  const leave = () => {
-    if (router.canGoBack()) {
-      router.back();
-    } else {
-      router.replace("/docs");
-    }
-  };
+  const docs = useMemo(() => spaceDocsOf(docsList.docs, spaceId), [docsList.docs, spaceId]);
+  /** Whether those are surely all of its documents. */
+  const docsKnown = home?.read === true || isListKnown(docsList);
+  /** Whether the Space itself (who is in it, its folders) is as the server says, by its home or the list. */
+  const spaceKnown = home?.read === true || isListKnown(spaces);
+  const folders = space?.folders;
+  const items = useMemo(() => placeItems(docs, space?.folders ?? []), [docs, space]);
+  const unsent = useMemo(() => new Set(docsList.unsentDocIds), [docsList.unsentDocIds]);
 
   const report = async (result: Promise<ActionResult<unknown>>) => {
     const done = await result;
@@ -123,43 +126,27 @@ export default function SpaceScreen() {
     setSheet(null);
   };
 
-  const pullToRefresh = () => {
-    setRefreshing(true);
-    void Promise.all([actions.openHome(spaceId), docsActions.refresh()]).finally(() =>
-      setRefreshing(false),
-    );
-  };
-
-  const addableMembers = useMemo(() => {
-    if (!canEdit || details === null) return [];
-    const inSpace = new Set(details.members.map(({ userId }) => userId));
-    // Matches `DocShareSheet` and desktop `SpaceMembersDialog`: workspace members
-    // already reflect the server's guest visibility rule; exclude only expired guests.
-    return sharePeopleOf(workspace.members, viewerId, now)
-      .filter((person) => !person.accessEnded && !inSpace.has(person.userId))
-      .sort(
-        (a, b) =>
-          a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) ||
-          a.userId.localeCompare(b.userId),
-      );
-  }, [canEdit, details, workspace.members, viewerId, now]);
+  const addable = useAddablePeople(sheet === "members" && canEdit, now);
+  const addableMembers =
+    !canEdit || details === null
+      ? []
+      : peopleAddable(
+          addable.people,
+          details.members.map(({ userId }) => userId),
+        );
 
   if (missing || space === null) {
     const loadProblem = home?.problem ?? null;
     return (
       <SafeAreaView edges={["top"]} style={[styles.fill, { backgroundColor: colors.surfacePaper }]}>
-        <View style={[styles.header, { paddingHorizontal: spacing.gutter }]}>
-          <RoundIconButton accessibilityLabel="Back" onPress={leave}>
-            <ChevronLeft size={20} color={colors.onSurface} strokeWidth={iconStroke.strong} />
-          </RoundIconButton>
-        </View>
+        <PlaceTopBar onBack={leave} />
         <View style={[styles.center, { padding: spacing.xl, gap: spacing.md }]}>
           <AppText variant="headline" align="center">
             {missing
-              ? "This space isn't available"
+              ? "This Space isn't available"
               : loadProblem !== null
-                ? "Couldn't open space"
-                : "Opening space…"}
+                ? "Couldn't open this Space"
+                : "Opening Space…"}
           </AppText>
           {missing ? (
             <AppText color="secondary" align="center">
@@ -173,7 +160,7 @@ export default function SpaceScreen() {
               <SmallButton
                 label="Try again"
                 onPress={() => {
-                  void actions.openHome(spaceId);
+                  void actions.refreshHome(spaceId);
                 }}
               />
             </>
@@ -185,7 +172,7 @@ export default function SpaceScreen() {
 
   const rename = () =>
     askForText({
-      title: "Rename space",
+      title: "Rename Space",
       value: space.name,
       submitLabel: "Rename",
       onSubmit: (name) => {
@@ -196,7 +183,7 @@ export default function SpaceScreen() {
   const describe = () =>
     askForText({
       title: "Description",
-      message: "What this space is for. Leave it empty for none.",
+      message: "What this Space is for. Leave it empty for none.",
       value: space.description ?? "",
       submitLabel: "Save",
       onSubmit: (description) => {
@@ -206,9 +193,8 @@ export default function SpaceScreen() {
 
   const leaveSpace = () =>
     confirmDestructive({
-      title: `Leave “${space.name}”?`,
-      message: "Its docs, decks and sheets are no longer yours to open, unless you made them.",
-      confirmLabel: "Leave space",
+      ...leaveSpaceWords(space),
+      confirmLabel: "Leave Space",
       onConfirm: () => {
         void report(actions.leaveSpace(spaceId)).then((left) => {
           if (left) leave();
@@ -220,8 +206,8 @@ export default function SpaceScreen() {
     confirmDestructive({
       title: `Delete “${space.name}”?`,
       message:
-        "The space goes for everyone in it. Its docs, decks and sheets become Private to whoever made each.",
-      confirmLabel: "Delete space",
+        "Its documents are not deleted: each goes back to its owner's Personal, and everyone else loses access.",
+      confirmLabel: "Delete Space",
       onConfirm: () => {
         void report(actions.deleteSpace(spaceId)).then((deleted) => {
           if (deleted) leave();
@@ -232,7 +218,7 @@ export default function SpaceScreen() {
   const memberActions = (member: SpaceMember) => {
     if (!canEdit || member.userId === viewerId) return;
     showActionMenu(member.name, [
-      ...roleChoices
+      ...shareRoles
         .filter((choice) => choice !== member.role)
         .map((choice) => ({
           label: roleWords[choice],
@@ -241,7 +227,7 @@ export default function SpaceScreen() {
           },
         })),
       {
-        label: "Remove from space",
+        label: "Remove from Space",
         destructive: true,
         onPress: () => {
           void report(actions.removeMember(spaceId, member.userId));
@@ -250,13 +236,18 @@ export default function SpaceScreen() {
     ]);
   };
 
+  /** Adds someone with `role`; the first other person in a Space that holds documents is asked about once. */
+  const addMember = (person: { readonly userId: string; readonly name: string }, role: DocRole) => {
+    const add = () => void report(actions.setMemberRole(spaceId, person.userId, role));
+    const question = firstPersonQuestion(person.name, space, docsKnown ? docs.length : null);
+    if (question === null) {
+      add();
+    } else {
+      confirmAction({ ...question, confirmLabel: "Add", onConfirm: add });
+    }
+  };
+
   const optionActions: ReadonlyArray<SheetAction> = [
-    {
-      key: "members",
-      label: "Members",
-      Glyph: Users,
-      onPress: () => fromSheet(() => setSheet("members")),
-    },
     ...(canEdit
       ? [
           { key: "rename", label: "Rename", Glyph: Pencil, onPress: () => fromSheet(rename) },
@@ -270,7 +261,7 @@ export default function SpaceScreen() {
       : []),
     {
       key: "leave",
-      label: "Leave space",
+      label: "Leave Space",
       Glyph: LogOut,
       destructive: true,
       onPress: () => fromSheet(leaveSpace),
@@ -279,7 +270,7 @@ export default function SpaceScreen() {
       ? [
           {
             key: "delete",
-            label: "Delete space",
+            label: "Delete Space",
             Glyph: Trash2,
             destructive: true,
             onPress: () => fromSheet(deleteSpace),
@@ -288,130 +279,127 @@ export default function SpaceScreen() {
       : []),
   ];
 
-  const newKind = (kind: DocKind) => () =>
-    fromSheet(() => void docActions.newSpaceDoc(spaceId, kind));
+  const place: DocPlace = { kind: "space", id: spaceId };
+  const opened = items.find((item) => item.kind === "folder" && item.folder.id === folderId);
+  const folder = opened?.kind === "folder" ? opened : null;
+  const inFolder = folderId !== undefined;
+  // An older server has no folders in Spaces.
+  const canChangeFolders = canEdit && folders !== undefined;
+  const pills = inFolder ? [] : placePills(docs, "space", docsKnown);
+  // A pill that went with its last doc keeps nothing hidden.
+  const filter = pills.some((pill) => pill.filter === chosen) ? chosen : "all";
+  const rows = inFolder
+    ? (folder?.docs ?? []).map((doc) => ({ kind: "doc" as const, doc }))
+    : itemsKept(items, filter);
+  // The docs list's problem too: it says what changed in the documents since.
+  const listProblem = home?.problem ?? docsList.problem;
+  const refresh = () => Promise.all([actions.refreshHome(spaceId), docsActions.refresh()]);
 
-  const shownProblem = problem ?? docActions.problem ?? home?.problem ?? null;
+  const hereNow = hereNowOfOthers(spaces.hereNow, [space]);
+
+  const renderDoc = (doc: Doc) => (
+    <DocRow
+      key={doc.id}
+      doc={doc}
+      note={doc.isOwner ? "You" : doc.ownerName}
+      now={now}
+      unsent={unsent}
+      hereNow={hereNow}
+      actions={docActions}
+    />
+  );
 
   return (
-    <SafeAreaView edges={["top"]} style={[styles.fill, { backgroundColor: colors.surfacePaper }]}>
-      <View style={[styles.header, { paddingHorizontal: spacing.gutter, gap: spacing.sm }]}>
-        <RoundIconButton accessibilityLabel="Back" onPress={leave}>
-          <ChevronLeft size={20} color={colors.onSurface} strokeWidth={iconStroke.strong} />
-        </RoundIconButton>
-        <View style={styles.headerTitle} accessible accessibilityRole="header">
-          <AppText variant="headline" align="center" numberOfLines={1}>
-            {space.name}
-          </AppText>
-          <AppText variant="footnote" color="secondary" align="center" numberOfLines={1}>
-            {memberCountLabel(space.memberCount)}
-          </AppText>
-        </View>
-        <RoundIconButton
-          accessibilityLabel="Space options"
-          accessibilityHint="Details, members, and leaving or deleting the space"
-          onPress={() => setSheet("options")}
-        >
-          <Ellipsis size={18} color={colors.onSurface} strokeWidth={iconStroke.strong} />
-        </RoundIconButton>
-      </View>
-
-      {shownProblem === null ? null : (
-        <View style={{ paddingHorizontal: spacing.gutter, paddingBottom: spacing.sm }}>
-          <Banner
-            tone="problem"
-            message={shownProblem}
-            actionLabel="Dismiss"
-            onAction={() => {
-              setProblem(null);
-              docActions.dismissProblem();
-            }}
-          />
-        </View>
-      )}
-
-      <ScrollView
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={pullToRefresh} />}
-        contentContainerStyle={{ paddingBottom: insets.bottom + spacing.xl }}
+    <>
+      <PlaceHome
+        title={inFolder ? (folder?.folder.name ?? "Folder") : space.name}
+        description={inFolder ? null : space.description}
+        access={inFolder ? `Folder in ${space.name}` : spaceAccessLine(space, spaceKnown)}
+        buttons={
+          <>
+            {inFolder ? (
+              folder === null || !canChangeFolders ? null : (
+                <RoundIconButton
+                  accessibilityLabel="Folder options"
+                  onPress={() => docActions.showFolderMenu(place, folder.folder, leave)}
+                >
+                  <Ellipsis size={18} color={colors.onSurface} strokeWidth={iconStroke.strong} />
+                </RoundIconButton>
+              )
+            ) : (
+              <>
+                <RoundIconButton
+                  accessibilityLabel={`Members, ${memberCountLabel(space.memberCount)}`}
+                  onPress={() => setSheet("members")}
+                >
+                  <Users size={18} color={colors.onSurface} strokeWidth={iconStroke.regular} />
+                </RoundIconButton>
+                <RoundIconButton
+                  accessibilityLabel="Space options"
+                  accessibilityHint="Renaming, leaving or deleting the Space"
+                  onPress={() => setSheet("options")}
+                >
+                  <Ellipsis size={18} color={colors.onSurface} strokeWidth={iconStroke.strong} />
+                </RoundIconButton>
+              </>
+            )}
+            {canEdit && !(inFolder && folder === null) ? (
+              <RoundIconButton
+                filled
+                accessibilityLabel="New"
+                accessibilityHint="Makes something in this Space"
+                onPress={() => setSheet("new")}
+              >
+                <Plus size={18} color={colors.primaryForeground} strokeWidth={iconStroke.chevron} />
+              </RoundIconButton>
+            ) : null}
+          </>
+        }
+        pills={pills.map((pill) => ({
+          key: pill.filter,
+          label: pill.label,
+          selected: filter === pill.filter,
+          onPress: () => setChosen(pill.filter),
+        }))}
+        problem={problem ?? docActions.problem}
+        onDismissProblem={() => {
+          setProblem(null);
+          docActions.dismissProblem();
+        }}
+        listProblem={
+          listProblem === null ? null : { message: listProblem, onTryAgain: () => void refresh() }
+        }
+        known={inFolder && folder === null ? spaceKnown : docsKnown}
+        empty={
+          rows.length > 0
+            ? null
+            : inFolder && folder === null
+              ? { words: "This folder isn't there any more." }
+              : {
+                  words: inFolder
+                    ? "No docs in this folder yet."
+                    : filter === "all"
+                      ? "Nothing here yet."
+                      : "Nothing of this kind here yet.",
+                  action: canEdit ? (
+                    <SmallButton label="New" onPress={() => setSheet("new")} />
+                  ) : null,
+                }
+        }
+        onRefresh={refresh}
+        onBack={leave}
       >
-        {space.description === null ? null : (
-          <AppText
-            color="secondary"
-            style={{ paddingHorizontal: spacing.gutter, paddingBottom: spacing.md }}
-          >
-            {space.description}
-          </AppText>
-        )}
-        <FilterPills
-          accessibilityLabel="Kinds"
-          pills={docKindFilters.map((pill) => ({
-            key: pill.filter,
-            label: pill.label,
-            selected: filter === pill.filter,
-            onPress: () => setFilter(pill.filter),
-            ...(pill.filter === "slides"
-              ? { dotColor: colors.slides }
-              : pill.filter === "sheets"
-                ? { dotColor: colors.sheets }
-                : {}),
-          }))}
+        <PlaceRows
+          items={rows}
+          known={docsKnown}
+          now={now}
+          renderDoc={renderDoc}
+          onOpenFolder={({ id }) => router.push(spacePath(spaceId, id))}
+          onFolderMenu={
+            canChangeFolders ? (each) => docActions.showFolderMenu(place, each) : undefined
+          }
         />
-        {canEdit ? (
-          <View style={{ paddingHorizontal: spacing.gutter, paddingTop: spacing.sm }}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="New"
-              accessibilityHint="Makes a doc, slides or a sheet in this space"
-              onPress={() => setSheet("new")}
-              style={({ pressed }) => [
-                styles.newBar,
-                {
-                  borderColor: colors.border,
-                  backgroundColor: pressed ? colors.hover : colors.surface,
-                  gap: spacing.sm,
-                },
-              ]}
-            >
-              <Plus size={18} color={colors.onSurface} strokeWidth={iconStroke.regular} />
-              <AppText style={styles.strong}>New</AppText>
-            </Pressable>
-          </View>
-        ) : null}
-        <View style={{ paddingTop: spacing.sm }}>
-          {docs.length === 0 ? (
-            <View style={[styles.center, { padding: spacing.xl, gap: spacing.md }]}>
-              <AppText color="secondary" align="center">
-                {filter === "all"
-                  ? "Nothing in this space yet."
-                  : "Nothing of this kind in this space yet."}
-              </AppText>
-              {canEdit ? <SmallButton label="New" onPress={() => setSheet("new")} /> : null}
-            </View>
-          ) : (
-            docs.map((doc) => {
-              const edited = Date.parse(doc.editedAt);
-              return (
-                <DocKindRow
-                  key={doc.id}
-                  title={docTitleOf(doc.title)}
-                  kind={doc.kind}
-                  detail={[
-                    doc.isOwner ? "You" : doc.ownerName,
-                    Number.isNaN(edited) ? null : `Changed ${changedAgo(edited, now)}`,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-                  unsent={unsent.has(doc.id)}
-                  onPress={() => docActions.openDoc(doc.id)}
-                  {...(hasDocActions(doc, role)
-                    ? { onLongPress: () => docActions.showDocMenu(doc) }
-                    : {})}
-                />
-              );
-            })
-          )}
-        </View>
-      </ScrollView>
+      </PlaceHome>
 
       <CompactSheet
         visible={sheet === "options"}
@@ -444,7 +432,7 @@ export default function SpaceScreen() {
         onClose={() => setSheet(null)}
       >
         {details === null ? (
-          <DocsQuietLine>Members show once the space loads.</DocsQuietLine>
+          <DocsQuietLine>Members show once the Space loads.</DocsQuietLine>
         ) : (
           <>
             <View style={[styles.members, { borderColor: colors.border }]}>
@@ -477,8 +465,12 @@ export default function SpaceScreen() {
               ))}
             </View>
             {canEdit ? (
-              addableMembers.length === 0 ? (
-                <DocsQuietLine>Everyone in this workspace is already in this space.</DocsQuietLine>
+              addable.status === "failed" ? (
+                <PeopleNotLoaded onTryAgain={addable.retry} />
+              ) : addable.status === "loading" ? (
+                <DocsQuietLine>Loading the people you can add…</DocsQuietLine>
+              ) : addableMembers.length === 0 ? (
+                <DocsQuietLine>Everyone you can add is already in this Space.</DocsQuietLine>
               ) : (
                 <View style={{ gap: spacing.xs }}>
                   <AppText variant="label" color="secondary" style={styles.sectionLabel}>
@@ -493,11 +485,9 @@ export default function SpaceScreen() {
                         onPress={() =>
                           showActionMenu(
                             `Add ${person.name}`,
-                            roleChoices.map((choice) => ({
+                            shareRoles.map((choice) => ({
                               label: roleWords[choice],
-                              onPress: () => {
-                                void report(actions.setMemberRole(spaceId, person.userId, choice));
-                              },
+                              onPress: () => addMember(person, choice),
                             })),
                           )
                         }
@@ -532,60 +522,32 @@ export default function SpaceScreen() {
         )}
       </CompactSheet>
 
-      <CompactSheet
+      <NewSheet
         visible={sheet === "new"}
-        title="New in this space"
-        onClose={() => {
-          afterSheet.current = null;
-          setSheet(null);
-        }}
-        onDismiss={() => {
-          const next = afterSheet.current;
-          afterSheet.current = null;
-          next?.();
-        }}
-      >
-        <SheetActions
-          actions={[
-            {
-              key: "doc",
-              label: "New doc",
-              leading: <KindTile kind="doc" size={28} />,
-              onPress: newKind("doc"),
-            },
-            {
-              key: "slides",
-              label: "New slides",
-              leading: <KindTile kind="slides" size={28} />,
-              onPress: newKind("slides"),
-            },
-            {
-              key: "sheets",
-              label: "New sheet",
-              leading: <KindTile kind="sheets" size={28} />,
-              onPress: newKind("sheets"),
-            },
-          ]}
-        />
-      </CompactSheet>
-    </SafeAreaView>
+        title={`New in ${folder?.folder.name ?? space.name}`}
+        onNew={(kind) => void docActions.newDoc(folder?.folder.id ?? null, kind, place)}
+        actions={
+          inFolder || !canChangeFolders
+            ? []
+            : [
+                {
+                  key: "folder",
+                  label: "New folder",
+                  Glyph: FolderPlus,
+                  onPress: () => docActions.newFolder(place),
+                },
+              ]
+        }
+        onClose={() => setSheet(null)}
+      />
+      <MoveToFolderSheet {...docActions.moveSheet} />
+    </>
   );
 }
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
-  header: { flexDirection: "row", alignItems: "center", minHeight: 60 },
-  headerTitle: { flex: 1, minWidth: 0, alignItems: "center" },
   center: { alignItems: "center", justifyContent: "center" },
-  strong: { fontWeight: "600" },
-  newBar: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    minHeight: 44,
-    borderRadius: 12,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
   members: { borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
   member: { flexDirection: "row", alignItems: "center", minHeight: 52 },
   sectionLabel: { paddingHorizontal: 4, textTransform: "uppercase" },

@@ -1,16 +1,31 @@
 import type {
   RunTarget,
   StudioAttachmentRef,
+  StudioBoardAsk,
   StudioPermissionMode,
   StudioProvider,
+  StudioRunOrigin,
   StudioScope,
 } from "@zeke/shared";
+import { defaultStudioSettings } from "@zeke/shared/studioTitles";
 import { Deferred, Effect } from "effect";
+import type { StudioRunWait, StudioRunWaits } from "../../studioIpc.ts";
+import type { StudioProviderLimits } from "./studioProviderLimits.ts";
+import { chatKeyOf, chooseNextRun, firstOfEachChat, type QueuedRun } from "./studioRunOrder.ts";
 
 /**
  * Pure in-memory concurrency scheduler for Agentic Studio runs:
  * - At most 1 active run per `(scope, chatId)` (strict FIFO queue per chat).
- * - At most `maxGlobalConcurrentRuns` (3 in M1) active runs across all chats.
+ * - A run starts only while fewer than `maxRunning` are working. There is one
+ *   limit and one count for all open workspaces, because they share this
+ *   computer: measuring each run against its own workspace's number would let
+ *   the workspace with the highest one keep the others out for good.
+ * - A run waiting for the person's approval is not counted: it keeps its chat
+ *   and its checkout, and goes on when answered even if that takes the count
+ *   over the limit for a while.
+ * - A run an agent started waits while its AI account is out of usage
+ *   (`studioProviderLimits.ts`), and takes no slot meanwhile.
+ * - Who goes first among those that can start: `studioRunOrder.ts`.
  * - At most 1 active run per shared checkout (`checkoutKey`): another thread's
  *   run in the same attached folder waits its turn instead of racing edits.
  * - Startup state (`starting?: { cancelReason; gate }`) lives directly on the
@@ -18,17 +33,23 @@ import { Deferred, Effect } from "effect";
  *   between startup cancellation, `forgetRun`, and active-slot release.
  */
 
-export const studioMaxGlobalConcurrentRuns = 3;
-
 export interface QueuedRunEntry {
   readonly scope: StudioScope;
   readonly scopeKey: string;
   readonly chatId: string;
   readonly runId: string;
   readonly prompt: string;
+  /** `delegation` for a run an agent or another thread's message started, not the person. */
+  readonly origin: StudioRunOrigin;
+  /** The person sent it or asked for it again, even when `origin` is `delegation`. */
+  readonly isFromPerson: boolean;
+  /** The private whiteboard the message asks about: its text joins the prompt when the run begins. */
+  readonly board?: StudioBoardAsk;
   readonly target: RunTarget;
   readonly requestedPermissionMode?: StudioPermissionMode;
   readonly attachments: ReadonlyArray<StudioAttachmentRef>;
+  /** Exact relative filenames staged in the managed chat folder for this run's attachments. */
+  readonly stagedAttachmentPaths?: ReadonlyArray<string>;
   /** Where the agent works: the managed chat folder, or an attached codebase. */
   readonly workDir: string;
   /**
@@ -41,6 +62,8 @@ export interface QueuedRunEntry {
    * dispatch; `workDir` is then only the managed chat folder until then.
    */
   readonly worktreeCodebaseId?: string;
+  /** The run reads another thread's folder; `workDir` is only the managed chat folder until then. */
+  readonly isReview?: boolean;
   /**
    * A shared checkout (an attached folder or a Git main folder) the run works
    * in. Two runs never work in the same shared checkout at once.
@@ -65,83 +88,137 @@ interface ActiveSlot extends ActiveRunEntry {
     cancelReason: StartupCancelReason | null;
     readonly gate: Deferred.Deferred<void>;
   };
+  /** {@link QueuedRunEntry.isFromPerson} */
+  readonly isFromPerson: boolean;
+  /** Approvals the person has not answered. An agent can ask for several at once. */
+  readonly openApprovalIds: Set<string>;
 }
-
-const chatKeyOf = (scopeKey: string, chatId: string): string => `${scopeKey}:${chatId}`;
 
 export class StudioRunScheduler {
   private readonly activeRunsById = new Map<string, ActiveSlot>();
   private readonly activeRunByChat = new Map<string, string>();
-  private readonly queuedOrder: Array<QueuedRunEntry> = [];
-  private readonly maxGlobal: number;
+  private readonly queuedOrder: Array<QueuedRun> = [];
+  private maxRunning = defaultStudioSettings.maxRunningThreads;
+  private readonly limits: StudioProviderLimits | undefined;
 
-  constructor(maxGlobal: number = studioMaxGlobalConcurrentRuns) {
-    this.maxGlobal = maxGlobal;
+  constructor(limits?: StudioProviderLimits) {
+    this.limits = limits;
+  }
+
+  /** Applies to the next runs to start: a lower limit never stops one at work. */
+  setMaxRunning(maxRunning: number): void {
+    this.maxRunning = maxRunning;
+  }
+
+  /** The same, but only if it is lower than the limit now. */
+  lowerMaxRunning(maxRunning: number): void {
+    this.maxRunning = Math.min(this.maxRunning, maxRunning);
   }
 
   enqueue(entry: QueuedRunEntry): void {
-    this.queuedOrder.push(entry);
+    this.queuedOrder.push({ entry, timesPassed: 0 });
+  }
+
+  /** For work taken up again, which had its turn before the others came. */
+  enqueueFirst(entry: QueuedRunEntry): void {
+    this.queuedOrder.unshift({ entry, timesPassed: 0 });
   }
 
   requeueAt(entry: QueuedRunEntry, index: number): void {
-    if (this.queuedOrder.some((item) => item.runId === entry.runId)) {
+    if (this.queuedOrder.some((item) => item.entry.runId === entry.runId)) {
       return;
     }
-    this.queuedOrder.splice(Math.max(0, Math.min(index, this.queuedOrder.length)), 0, entry);
+    this.queuedOrder.splice(Math.max(0, Math.min(index, this.queuedOrder.length)), 0, {
+      entry,
+      timesPassed: 0,
+    });
   }
 
   removeQueued(runId: string): QueuedRunEntry | undefined {
-    const idx = this.queuedOrder.findIndex((item) => item.runId === runId);
-    if (idx === -1) {
-      return undefined;
-    }
-    const [removed] = this.queuedOrder.splice(idx, 1);
-    return removed;
+    return this.removeQueuedMatching(runId, () => true)?.entry;
   }
 
   removeQueuedMatching(
     runId: string,
     predicate: (entry: QueuedRunEntry) => boolean,
   ): { readonly entry: QueuedRunEntry; readonly index: number } | undefined {
-    const index = this.queuedOrder.findIndex((item) => item.runId === runId && predicate(item));
+    const index = this.queuedOrder.findIndex(
+      ({ entry }) => entry.runId === runId && predicate(entry),
+    );
     if (index === -1) {
       return undefined;
     }
-    const [entry] = this.queuedOrder.splice(index, 1);
-    return entry !== undefined ? { entry, index } : undefined;
+    const [removed] = this.queuedOrder.splice(index, 1);
+    return removed !== undefined ? { entry: removed.entry, index } : undefined;
   }
 
-  /** Pops the earliest FIFO queued run whose chat has no active run, if a global slot is open. */
-  popNextDispatchable(): QueuedRunEntry | undefined {
-    if (this.activeRunsById.size >= this.maxGlobal || this.queuedOrder.length === 0) {
-      return undefined;
-    }
+  /** What keeps a queued run from starting, or `null` when it can start now. */
+  private waitReasonOf(): (entry: QueuedRunEntry) => StudioRunWait | null {
     const busyCheckouts = new Set<string>();
+    let working = 0;
     for (const slot of this.activeRunsById.values()) {
       if (slot.checkoutKey !== undefined) {
         busyCheckouts.add(slot.checkoutKey);
       }
+      if (slot.openApprovalIds.size === 0) {
+        working += 1;
+      }
     }
-    const nextIndex = this.queuedOrder.findIndex(
-      (candidate) =>
-        !this.activeRunByChat.has(chatKeyOf(candidate.scopeKey, candidate.chatId)) &&
-        (candidate.checkoutKey === undefined || !busyCheckouts.has(candidate.checkoutKey)),
+    const isFull = working >= this.maxRunning;
+    return (entry) => {
+      const limit = this.limits?.heldBy(entry) ?? null;
+      if (limit !== null) {
+        return { kind: "limit", ...limit };
+      }
+      return entry.checkoutKey !== undefined && busyCheckouts.has(entry.checkoutKey)
+        ? "folder"
+        : isFull
+          ? "slot"
+          : null;
+    };
+  }
+
+  /** The next run of every chat with none at work, in the order they were queued. */
+  private nextOfIdleChats(): ReadonlyArray<QueuedRun> {
+    return firstOfEachChat(this.queuedOrder).filter(
+      ({ entry }) => !this.activeRunByChat.has(chatKeyOf(entry)),
     );
-    if (nextIndex === -1) {
-      return undefined;
+  }
+
+  /** Takes the run that starts next out of the queue, if any can start now. */
+  popNextDispatchable(): QueuedRunEntry | undefined {
+    const waitReason = this.waitReasonOf();
+    const next = chooseNextRun(
+      this.nextOfIdleChats().filter(({ entry }) => waitReason(entry) === null),
+      this.queuedOrder,
+    );
+    return next === undefined ? undefined : this.removeQueued(next.entry.runId);
+  }
+
+  /** Why each idle chat's next run in this workspace has not started, by run. */
+  runWaits(scopeKey: string): StudioRunWaits {
+    const waitReason = this.waitReasonOf();
+    const waits: Record<string, StudioRunWait> = {};
+    for (const { entry } of this.nextOfIdleChats()) {
+      const reason = entry.scopeKey === scopeKey ? waitReason(entry) : null;
+      if (reason !== null) {
+        waits[entry.runId] = reason;
+      }
     }
-    const [next] = this.queuedOrder.splice(nextIndex, 1);
-    return next;
+    return waits;
   }
 
   markStarting(entry: QueuedRunEntry): void {
-    const cKey = chatKeyOf(entry.scopeKey, entry.chatId);
+    const cKey = chatKeyOf(entry);
+    this.limits?.began(entry);
     const slot: ActiveSlot = {
       scope: entry.scope,
       scopeKey: entry.scopeKey,
       chatId: entry.chatId,
       runId: entry.runId,
       provider: entry.target.provider,
+      isFromPerson: entry.isFromPerson,
+      openApprovalIds: new Set(),
       ...(entry.checkoutKey !== undefined ? { checkoutKey: entry.checkoutKey } : {}),
       starting: {
         cancelReason: null,
@@ -150,6 +227,16 @@ export class StudioRunScheduler {
     };
     this.activeRunsById.set(entry.runId, slot);
     this.activeRunByChat.set(cKey, entry.runId);
+  }
+
+  /** The run waits for the person now, so another one may work meanwhile. */
+  approvalAsked(runId: string, approvalId: string): void {
+    this.activeRunsById.get(runId)?.openApprovalIds.add(approvalId);
+  }
+
+  /** The approval was answered or withdrawn; with none left open the run counts as working again. */
+  approvalClosed(runId: string, approvalId: string): void {
+    this.activeRunsById.get(runId)?.openApprovalIds.delete(approvalId);
   }
 
   isStarting(runId: string): boolean {
@@ -204,7 +291,8 @@ export class StudioRunScheduler {
       return undefined;
     }
     this.activeRunsById.delete(runId);
-    const cKey = chatKeyOf(slot.scopeKey, slot.chatId);
+    this.limits?.released(runId);
+    const cKey = chatKeyOf(slot);
     if (this.activeRunByChat.get(cKey) === runId) {
       this.activeRunByChat.delete(cKey);
     }
@@ -228,24 +316,40 @@ export class StudioRunScheduler {
     return released;
   }
 
-  /** Drains and returns all queued entries (used when the runner shuts down). */
-  releaseAllQueued(): ReadonlyArray<QueuedRunEntry> {
-    if (this.queuedOrder.length === 0) {
-      return [];
-    }
-    return this.queuedOrder.splice(0, this.queuedOrder.length);
+  /**
+   * Drains and returns the queued entries when the runner shuts down, but for
+   * those `stays` keeps: they wait here if the app goes on after all.
+   */
+  releaseQueued(stays: (entry: QueuedRunEntry) => boolean): ReadonlyArray<QueuedRunEntry> {
+    const all = this.queuedOrder.splice(0, this.queuedOrder.length);
+    this.queuedOrder.push(...all.filter(({ entry }) => stays(entry)));
+    return all.map(({ entry }) => entry).filter((entry) => !stays(entry));
+  }
+
+  /** Whether the chat has a run at work or waiting for its turn. */
+  isChatBusy(scopeKey: string, chatId: string): boolean {
+    return (
+      this.activeRunByChat.has(chatKeyOf({ scopeKey, chatId })) ||
+      this.queuedOrder.some(({ entry }) => entry.scopeKey === scopeKey && entry.chatId === chatId)
+    );
+  }
+
+  /** Who asked for a run at work; `undefined` when it is not at work here. */
+  isFromPerson(runId: string): boolean | undefined {
+    return this.activeRunsById.get(runId)?.isFromPerson;
   }
 
   getActive(runId: string): ActiveRunEntry | undefined {
     return this.activeRunsById.get(runId);
   }
 
-  activeAndQueuedCount(): number {
-    return this.activeRunsById.size + this.queuedOrder.length;
+  /** How many runs end if the app closes now; those `stays` keeps wait on. */
+  countEndedByQuit(stays: (entry: QueuedRunEntry) => boolean): number {
+    return this.activeRunsById.size + this.queuedMatching((entry) => !stays(entry)).length;
   }
 
   queuedMatching(predicate: (entry: QueuedRunEntry) => boolean): ReadonlyArray<QueuedRunEntry> {
-    return this.queuedOrder.filter(predicate);
+    return this.queuedOrder.map(({ entry }) => entry).filter(predicate);
   }
 
   activeMatching(predicate: (entry: ActiveRunEntry) => boolean): ReadonlyArray<ActiveRunEntry> {

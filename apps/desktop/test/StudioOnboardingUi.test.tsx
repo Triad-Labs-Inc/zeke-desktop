@@ -7,6 +7,7 @@ import type {
   StudioProvider,
   StudioScope,
 } from "@zeke/shared";
+import { topLevelStudioChatPlace } from "@zeke/shared/studioState";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { StudioSettings } from "../src/renderer/components/studio-settings.tsx";
 import { StudioModelPicker } from "../src/renderer/components/studio/studio-model-picker.tsx";
@@ -18,8 +19,12 @@ import {
 import { OpenSettingsContext } from "../src/renderer/lib/openSettings.ts";
 import type { SettingsSection } from "../src/renderer/lib/settingsSections.ts";
 import { buildRunTarget, readOnboardingCompleted } from "../src/renderer/lib/studioModels.ts";
-import { studioStore } from "../src/renderer/lib/studioStore.ts";
-import type { StudioProviderActionRequest, StudioSnapshot } from "../src/studioIpc.ts";
+import { studioStore, useStudioStore } from "../src/renderer/lib/studioStore.ts";
+import type {
+  StudioCliUpdate,
+  StudioProviderActionRequest,
+  StudioSnapshot,
+} from "../src/studioIpc.ts";
 import { emptyStudioSnapshot, type FakeStudioOptions } from "./fakeStudio.ts";
 import { adaAccount, installDialogShims, stubZeke } from "./fakeZeke.tsx";
 
@@ -75,6 +80,7 @@ const makeChat = (chatId: string): StudioChat => ({
   chatId,
   title: "Earlier thread",
   titleSource: "auto",
+  ...topLevelStudioChatPlace,
   projectId: null,
   codebaseId: null,
   executionMode: "project_only" as const,
@@ -215,9 +221,11 @@ describe("Studio first-run setup", () => {
     expect(within(setup).getByRole("heading", { name: "Before we start" })).toBeTruthy();
     expect(setup.textContent).toContain("Everything happens on this Mac");
     expect(setup.textContent).toContain("never stores your passwords or tokens");
-    expect(setup.textContent).toContain("Nothing installs or signs in by itself");
+    expect(setup.textContent).toContain("Nothing installs or signs in until you click");
     const needs = within(setup).getByRole("list", { name: "What each AI needs" });
-    expect(needs.textContent).toContain("Claude — Install its app, then sign in");
+    expect(needs.textContent).toContain(
+      "Claude — Studio installs its command-line tool, then opens sign-in in your browser",
+    );
     expect(needs.textContent).toContain("ChatGPT — Sign in, in your browser");
     await user.click(within(setup).getByRole("button", { name: "Continue" }));
 
@@ -375,15 +383,28 @@ describe("Studio recovery cards", () => {
   it("covers all six non-ready states in plain English with only safe, explicit actions", async () => {
     const user = userEvent.setup();
 
-    // 1. Not installed: download page and a Terminal command, never an automatic install.
+    // 1a. Not installed (non-curl provider Pi): download page and a Terminal command, never an automatic install.
     let onAction = renderCard(
+      "pi",
+      capWith("pi", { status: "not_installed", binaryPath: null, version: null }),
+    );
+    let card = screen.getByRole("region", { name: "Pi setup" });
+    expect(card.textContent).toContain("will not install it automatically");
+    await user.click(within(card).getByRole("button", { name: "Open download page" }));
+    expect(onAction).toHaveBeenLastCalledWith("pi", "open_install_url");
+    cleanup();
+
+    // 1b. Not installed (curl-installable provider Claude): one-click Install button + Prefer Terminal? disclosure.
+    onAction = renderCard(
       "claude-code",
       capWith("claude-code", { status: "not_installed", binaryPath: null, version: null }),
     );
-    let card = screen.getByRole("region", { name: "Claude setup" });
-    expect(card.textContent).toContain("will not install it automatically");
-    await user.click(within(card).getByRole("button", { name: "Open download page" }));
-    expect(onAction).toHaveBeenLastCalledWith("claude-code", "open_install_url", undefined);
+    card = screen.getByRole("region", { name: "Claude setup" });
+    expect(card.textContent).toContain("Set up Claude");
+    expect(within(card).getByRole("button", { name: "Set up Claude" })).toBeTruthy();
+    await user.click(within(card).getByRole("button", { name: "Use Terminal instead" }));
+    await user.click(within(card).getByRole("button", { name: "Copy install command" }));
+    expect(onAction).toHaveBeenLastCalledWith("claude-code", "copy_install");
     cleanup();
 
     // 2. Update required: found vs required version.
@@ -400,40 +421,16 @@ describe("Studio recovery cards", () => {
     expect(card.textContent).toContain("Found version 0.5.0");
     cleanup();
 
-    // 3. Signed out: verified Google sign-in, plus a copyable sign-in command.
-    onAction = renderCard(
-      "antigravity",
-      capWith("antigravity", {
-        status: "signed_out",
-        detail: "Open https://accounts.google.com/o/oauth2/v2/auth?client_id=agy to continue",
-      }),
-    );
-    card = screen.getByRole("region", { name: "Antigravity setup" });
-    expect(card.textContent).toContain("never stores your password or tokens");
-    await user.click(within(card).getByRole("button", { name: "Open Google sign-in" }));
-    expect(onAction).toHaveBeenLastCalledWith(
-      "antigravity",
-      "open_auth_url",
-      "https://accounts.google.com/o/oauth2/v2/auth?client_id=agy",
-    );
+    // 3. Signed out: one button, with the command a click away.
+    onAction = renderCard("codex", capWith("codex", { status: "signed_out" }));
+    card = screen.getByRole("region", { name: "ChatGPT setup" });
+    expect(card.textContent).toContain("Zeke never sees your password or tokens");
+    expect(within(card).getByRole("button", { name: "Sign in to ChatGPT" })).toBeTruthy();
+    expect(within(card).queryByRole("button", { name: "Copy sign-in command" })).toBeNull();
+    await user.click(within(card).getByRole("button", { name: "Use Terminal instead" }));
     await user.click(within(card).getByRole("button", { name: "Copy sign-in command" }));
-    expect(onAction).toHaveBeenLastCalledWith("antigravity", "copy_login", undefined);
+    expect(onAction).toHaveBeenLastCalledWith("codex", "copy_login");
     cleanup();
-
-    // A spoofed host never gets a sign-in button.
-    for (const detail of [
-      "Sign in at https://accounts.google.com.evil.example/o/oauth2/v2/auth",
-      "Sign in at http://accounts.google.com/o/oauth2/v2/auth",
-      "Sign in at https://evil.example/?next=https://accounts.google.com/o/oauth2/v2/auth",
-    ]) {
-      renderCard("antigravity", capWith("antigravity", { status: "signed_out", detail }));
-      expect(
-        within(screen.getByRole("region", { name: "Antigravity setup" })).queryByRole("button", {
-          name: "Open Google sign-in",
-        }),
-      ).toBeNull();
-      cleanup();
-    }
 
     // OpenCode and Pi have no account to sign in to: they ask for a key or a local model.
     for (const provider of ["opencode", "pi"] as const) {
@@ -449,7 +446,7 @@ describe("Studio recovery cards", () => {
     card = screen.getByRole("region", { name: "ChatGPT setup" });
     expect(card.textContent).toContain("ChatGPT is disconnected from Studio");
     await user.click(within(card).getByRole("button", { name: "Connect ChatGPT" }));
-    expect(onAction).toHaveBeenLastCalledWith("codex", "connect", undefined);
+    expect(onAction).toHaveBeenLastCalledWith("codex", "connect");
     cleanup();
 
     // 5. Unavailable: plain troubleshooting and Check again.
@@ -458,7 +455,7 @@ describe("Studio recovery cards", () => {
     expect(card.getAttribute("data-recovery-kind")).toBe("unavailable");
     expect(card.textContent).toContain("Studio can't reach Claude right now");
     await user.click(within(card).getByRole("button", { name: "Check again" }));
-    expect(onAction).toHaveBeenLastCalledWith("claude-code", "recheck", undefined);
+    expect(onAction).toHaveBeenLastCalledWith("claude-code", "recheck");
     cleanup();
 
     // 6. Probing: calm loading, no buttons.
@@ -505,15 +502,35 @@ const mountSettings = async (caps: ReadonlyArray<RunnerProviderCapability>) => {
   return { zeke, user, accounts };
 };
 
+const setupAnswer = (
+  outcome: "done" | "failed",
+  message: string | null,
+  capabilities: ReadonlyArray<RunnerProviderCapability>,
+) => ({ ok: true as const, data: { setup: { outcome, message }, capabilities } });
+
+const foundUpdate = (
+  checkedVersion: string | null,
+  latestVersion: string | null,
+  action: StudioCliUpdate["action"],
+): StudioCliUpdate => ({ checkedVersion, latestVersion, action });
+
+function LiveCodexCard() {
+  const capability = useStudioStore((s) => s.capabilities[0]);
+  return (
+    <StudioProviderSetupCard provider="codex" capability={capability} onAction={async () => null} />
+  );
+}
+
 describe("Settings › Studio › AI Accounts", () => {
-  it("lists each AI with plain status and runs Disconnect, Sign out CLI, Connect, and Refresh", async () => {
+  it("lists each AI with plain status and runs Disconnect, a copied command, Connect, and Refresh", async () => {
     const { zeke, user, accounts } = await mountSettings([
       readyCap("claude-code"),
       readyCap("codex"),
       capWith("antigravity", {
         status: "signed_out",
-        detail: "https://accounts.google.com.evil.example/o/oauth2/v2/auth",
+        detail: null,
       }),
+      readyCap("opencode"),
     ]);
 
     const rows = within(accounts).getAllByRole("listitem");
@@ -525,18 +542,16 @@ describe("Settings › Studio › AI Accounts", () => {
       expect.stringMatching(/Pi/),
     ]);
     expect(rows[0]?.textContent).toContain("claude-code:default");
-    // The spoofed sign-in link is never offered.
-    expect(within(accounts).queryByRole("button", { name: /Open Google sign-in/ })).toBeNull();
-    expect(
-      within(accounts).getByRole("button", { name: "Copy sign-in command for Antigravity" }),
-    ).toBeTruthy();
+    expect(within(accounts).getByRole("button", { name: "Sign in with Google" })).toBeTruthy();
 
-    await user.click(within(accounts).getByRole("button", { name: "Sign out CLI for ChatGPT" }));
+    await user.click(
+      within(accounts).getByRole("button", { name: "Copy remove-key command for OpenCode" }),
+    );
     expect(providerActions(zeke).at(-1)).toMatchObject({
-      provider: "codex",
+      provider: "opencode",
       action: "copy_logout",
     });
-    expect(await within(accounts).findByText("Sign-out command copied")).toBeTruthy();
+    expect(await within(accounts).findByText("Copied")).toBeTruthy();
 
     await user.click(within(accounts).getByRole("button", { name: "Disconnect ChatGPT" }));
     expect(providerActions(zeke).at(-1)).toMatchObject({ provider: "codex", action: "disconnect" });
@@ -562,6 +577,426 @@ describe("Settings › Studio › AI Accounts", () => {
     });
     await waitFor(() => expect(capabilityProbes(zeke).length).toBe(beforeFocus + 1));
     expect(providerActions(zeke).some((a) => a.action === "recheck")).toBe(false);
+  });
+
+  it("signs in to ChatGPT, opens its page again, and signs out only after asking", async () => {
+    let caps = [capWith("codex", { status: "signed_out" })];
+    let finishSignIn: (() => void) | undefined;
+    let signOutFails = true;
+    const zeke = stubZeke({
+      studioSnapshot: snapshotWith({ capabilities: caps }),
+      studioHandlers: {
+        triggerStudioProviderAction: (request) => {
+          if (request.action === "sign_in") {
+            return new Promise((resolve) => {
+              finishSignIn = () => {
+                caps = [readyCap("codex")];
+                resolve(setupAnswer("done", null, caps));
+              };
+            });
+          }
+          if (request.action === "sign_out") {
+            if (signOutFails) {
+              signOutFails = false;
+              return Promise.resolve(setupAnswer("failed", "Could not delete the login.", caps));
+            }
+            caps = [capWith("codex", { status: "signed_out" })];
+            return Promise.resolve(setupAnswer("done", null, caps));
+          }
+          return Promise.resolve({ ok: true, data: {} });
+        },
+      },
+    });
+    const user = userEvent.setup();
+    act(() => {
+      studioStore.getState().actions.setScope(scopeA);
+    });
+    await waitFor(() => expect(studioStore.getState().snapshotLoaded).toBe(true));
+    render(<StudioSettings />);
+    const accounts = await screen.findByRole("list", { name: "AI Accounts" });
+    const actionsSent = () => providerActions(zeke).map((a) => a.action);
+
+    await user.click(within(accounts).getByRole("button", { name: "Sign in to ChatGPT" }));
+    expect(accounts.textContent).toContain("Signing in…");
+    await user.click(
+      within(accounts).getByRole("button", { name: "Open the ChatGPT sign-in page again" }),
+    );
+    expect(actionsSent()).toEqual(["sign_in", "open_sign_in"]);
+    await act(async () => finishSignIn?.());
+
+    const signOut = await within(accounts).findByRole("button", { name: "Sign out of ChatGPT" });
+    await user.click(signOut);
+    let dialog = await screen.findByRole("alertdialog");
+    expect(dialog.textContent).toContain("including Terminal");
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(actionsSent()).toHaveLength(2);
+
+    // A refusal stays in the dialog with its reason; the next try closes it.
+    await user.click(signOut);
+    dialog = await screen.findByRole("alertdialog");
+    await user.click(within(dialog).getByRole("button", { name: "Sign out" }));
+    expect(await within(dialog).findByText("Could not delete the login.")).toBeTruthy();
+    await user.click(within(dialog).getByRole("button", { name: "Sign out" }));
+    await within(accounts).findByRole("button", { name: "Sign in to ChatGPT" });
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  });
+
+  it("takes a pasted code for Claude, keeps a refused one to fix, and offers none for ChatGPT", async () => {
+    const caps = [
+      capWith("claude-code", { status: "signed_out" }),
+      capWith("codex", { status: "signed_out" }),
+    ];
+    let pageMissing = true;
+    const zeke = stubZeke({
+      studioSnapshot: snapshotWith({ capabilities: caps }),
+      studioHandlers: {
+        triggerStudioProviderAction: (request) =>
+          request.action === "sign_in"
+            ? new Promise(() => {})
+            : request.action === "open_sign_in_code" && pageMissing
+              ? Promise.resolve({ ok: false, error: "invalid_state", message: "No page." })
+              : Promise.resolve({
+                  ok: true,
+                  data:
+                    request.action === "submit_sign_in_code"
+                      ? { codeRefusal: request.code === "half" ? "Copy all of it." : null }
+                      : {},
+                }),
+      },
+    });
+    const user = userEvent.setup();
+    act(() => {
+      studioStore.getState().actions.setScope(scopeA);
+    });
+    await waitFor(() => expect(studioStore.getState().snapshotLoaded).toBe(true));
+    render(
+      <StudioProviderSetupCard
+        provider="claude-code"
+        capability={caps[0]}
+        onAction={async () => null}
+      />,
+    );
+    const card = screen.getByRole("region", { name: "Claude setup" });
+    await user.click(within(card).getByRole("button", { name: "Sign in to Claude" }));
+    // No field to paste into until the page that shows the code has opened.
+    await user.click(within(card).getByRole("button", { name: "Use a code instead" }));
+    expect((await within(card).findByRole("alert")).textContent).toContain("didn't open");
+    expect(within(card).queryByRole("textbox")).toBeNull();
+    pageMissing = false;
+    await user.click(within(card).getByRole("button", { name: "Use a code instead" }));
+    const field = await within(card).findByRole("textbox", { name: "Code from Claude" });
+    await user.type(field, "half{Enter}");
+    expect((await within(card).findByRole("alert")).textContent).toBe("Copy all of it.");
+    expect(field).toHaveProperty("value", "half");
+    await user.type(field, "#rest{Enter}");
+    await waitFor(() => expect(field).toHaveProperty("value", ""));
+    expect(within(card).queryByRole("alert")).toBeNull();
+    expect(providerActions(zeke).map((a) => [a.action, a.code])).toEqual([
+      ["sign_in", undefined],
+      ["open_sign_in_code", undefined],
+      ["open_sign_in_code", undefined],
+      ["submit_sign_in_code", "half"],
+      ["submit_sign_in_code", "half#rest"],
+    ]);
+    cleanup();
+
+    render(
+      <StudioProviderSetupCard provider="codex" capability={caps[1]} onAction={async () => null} />,
+    );
+    await user.click(screen.getByRole("button", { name: "Sign in to ChatGPT" }));
+    expect(screen.getByRole("button", { name: "Open again" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Use a code instead" })).toBeNull();
+  });
+
+  it("checks for updates when asked, updates one CLI, and copies the command for another", async () => {
+    let codexVersion = "0.180.0";
+    const caps = () => [
+      readyCap("claude-code"),
+      capWith("codex", { status: "ready", version: codexVersion }),
+      capWith("opencode", { status: "ready", version: "2.0.18" }),
+      capWith("pi", { status: "not_installed", binaryPath: null, version: null }),
+    ];
+    let finishUpdate: ((ok: boolean) => void) | undefined;
+    const zeke = stubZeke({
+      studioSnapshot: snapshotWith({ capabilities: caps() }),
+      studioHandlers: {
+        getStudioCapabilities: async () => caps(),
+        triggerStudioProviderAction: (request) => {
+          if (request.action === "check_update") {
+            const update =
+              request.provider === "codex"
+                ? foundUpdate("0.180.0", "0.181.0", "update")
+                : request.provider === "opencode"
+                  ? foundUpdate("2.0.18", "2.6.7", "copy")
+                  : foundUpdate(caps()[0]?.version ?? null, null, null);
+            return Promise.resolve({ ok: true, data: { update } });
+          }
+          if (request.action === "update") {
+            return new Promise((resolve) => {
+              finishUpdate = (ok) => {
+                if (ok) codexVersion = "0.181.0";
+                resolve({
+                  ok: true,
+                  data: {
+                    setup: ok
+                      ? { outcome: "done", message: null }
+                      : { outcome: "failed", message: "The update did not finish: offline" },
+                    ...(ok ? { capabilities: caps() } : {}),
+                  },
+                });
+              };
+            });
+          }
+          return Promise.resolve({ ok: true, data: { copiedText: "x" } });
+        },
+      },
+    });
+    const user = userEvent.setup();
+    act(() => {
+      studioStore.getState().actions.setScope(scopeA);
+    });
+    await waitFor(() => expect(studioStore.getState().snapshotLoaded).toBe(true));
+    render(<StudioSettings />);
+    const accounts = await screen.findByRole("list", { name: "AI Accounts" });
+    // Nothing is looked up until the person asks.
+    expect(providerActions(zeke)).toEqual([]);
+
+    await user.click(screen.getByRole("button", { name: "Check for updates" }));
+    expect(await screen.findByText("2 updates available")).toBeTruthy();
+    expect(providerActions(zeke).map((a) => `${a.action}:${a.provider}`)).toEqual([
+      "check_update:claude-code",
+      "check_update:codex",
+      "check_update:opencode",
+    ]);
+    expect(accounts.textContent).toContain("Couldn't check for updates");
+    expect(accounts.textContent).toContain("v0.181.0 available");
+    await user.click(
+      within(accounts).getByRole("button", { name: "Copy update command for OpenCode" }),
+    );
+    expect(providerActions(zeke).at(-1)).toMatchObject({
+      provider: "opencode",
+      action: "copy_update",
+    });
+
+    // A failed update says why and can be tried again.
+    await user.click(within(accounts).getByRole("button", { name: "Update ChatGPT" }));
+    expect(accounts.textContent).toContain("Updating…");
+    await act(async () => finishUpdate?.(false));
+    expect((await within(accounts).findByRole("alert")).textContent).toContain("offline");
+    await user.click(within(accounts).getByRole("button", { name: "Update ChatGPT" }));
+    // The update is this Mac's: another workspace shows it, can cancel it, and hears its end.
+    act(() => {
+      studioStore.getState().actions.setScope({ ...scopeA, workspaceId: "ws-other" });
+    });
+    expect(within(accounts).getByRole("button", { name: "Cancel ChatGPT update" })).toBeTruthy();
+    await act(async () => finishUpdate?.(true));
+    await waitFor(() => expect(accounts.textContent).toContain("Up to date"));
+    expect(within(accounts).queryByRole("button", { name: "Update ChatGPT" })).toBeNull();
+    expect(screen.getByText("1 update available")).toBeTruthy();
+  });
+
+  it("shows each setup step on the card, keeps the finished install, and retries only the sign-in", async () => {
+    let status: "not_installed" | "signed_out" = "not_installed";
+    const caps = () => [capWith("codex", { status })];
+    const zeke = stubZeke({
+      studioSnapshot: snapshotWith({ capabilities: caps() }),
+      studioHandlers: {
+        triggerStudioProviderAction: async (request) => {
+          if (request.action === "install") {
+            status = "signed_out";
+            return {
+              ok: true,
+              data: { setup: { outcome: "done", message: null }, capabilities: caps() },
+            };
+          }
+          return {
+            ok: true,
+            data:
+              request.action === "sign_in"
+                ? { setup: { outcome: "failed", message: "ChatGPT sign-in timed out. Try again." } }
+                : {},
+          };
+        },
+      },
+    });
+    const user = userEvent.setup();
+    act(() => {
+      studioStore.getState().actions.setScope(scopeA);
+    });
+    await waitFor(() => expect(studioStore.getState().snapshotLoaded).toBe(true));
+    render(<LiveCodexCard />);
+    const card = screen.getByRole("region", { name: "ChatGPT setup" });
+    await user.click(within(card).getByRole("button", { name: "Set up ChatGPT" }));
+    expect((await within(card).findByRole("alert")).textContent).toContain("timed out");
+    const steps = () =>
+      within(within(card).getByRole("list", { name: "Setup steps" }))
+        .getAllByRole("listitem")
+        .map((step) => step.textContent);
+    expect(card.textContent).toContain("Step 2 of 2");
+    expect(steps()).toEqual([
+      expect.stringContaining("Codex is installed"),
+      expect.stringContaining("Sign-in didn't finish"),
+    ]);
+
+    await user.click(within(card).getByRole("button", { name: "Try again" }));
+    await within(card).findByRole("alert");
+    expect(steps()[0]).toContain("Codex is installed");
+    expect(providerActions(zeke).map((a) => a.action)).toEqual(["install", "sign_in", "sign_in"]);
+
+    // Closing a failure only clears it: nothing runs, so nothing is cancelled.
+    await user.click(within(card).getByRole("button", { name: "Close" }));
+    expect(within(card).getByRole("button", { name: "Sign in to ChatGPT" })).toBeTruthy();
+    expect(providerActions(zeke)).toHaveLength(3);
+  });
+
+  it("installs and signs in to Antigravity from one button, and can fail, retry, and cancel", async () => {
+    let status: "not_installed" | "signed_out" | "ready" = "not_installed";
+    const caps = () => [
+      status === "ready" ? readyCap("antigravity") : capWith("antigravity", { status }),
+    ];
+    let settleStep:
+      ((outcome: "done" | "cancelled" | "failed", message?: string) => void) | undefined;
+    const zeke = stubZeke({
+      studioSnapshot: { ...emptyStudioSnapshot(scopeA), scopeRevision: 1, capabilities: caps() },
+      studioHandlers: {
+        triggerStudioProviderAction: (request) =>
+          request.action === "install" || request.action === "sign_in"
+            ? new Promise((resolve) => {
+                settleStep = (outcome, message) => {
+                  if (outcome === "done") {
+                    status = request.action === "install" ? "signed_out" : "ready";
+                  }
+                  resolve({
+                    ok: true,
+                    data: {
+                      setup: { outcome, message: message ?? null },
+                      ...(outcome === "done" ? { capabilities: caps() } : {}),
+                    },
+                  });
+                };
+              })
+            : Promise.resolve({ ok: true, data: {} }),
+      },
+    });
+    const user = userEvent.setup();
+    act(() => {
+      studioStore.getState().actions.setScope(scopeA);
+    });
+    await waitFor(() => expect(studioStore.getState().snapshotLoaded).toBe(true));
+    render(<StudioSettings />);
+    const accounts = await screen.findByRole("list", { name: "AI Accounts" });
+    const settle = async (...args: Parameters<NonNullable<typeof settleStep>>) => {
+      await act(async () => settleStep?.(...args));
+    };
+    const actionsSent = () => providerActions(zeke).map((a) => a.action);
+
+    // A failed install says why and offers the same button again.
+    await user.click(within(accounts).getByRole("button", { name: "Set up Antigravity" }));
+    expect(within(accounts).getByRole("status").textContent).toContain("Installing");
+    await settle("failed", "Google's installer did not finish: no connection");
+    expect((await within(accounts).findByRole("alert")).textContent).toContain("no connection");
+
+    // The retry goes straight on to Google sign-in, which can be cancelled.
+    await user.click(within(accounts).getByRole("button", { name: "Set up Antigravity" }));
+    await settle("done");
+    expect((await within(accounts).findByRole("status")).textContent).toContain("in your browser");
+    await user.click(within(accounts).getByRole("button", { name: "Cancel Antigravity setup" }));
+    expect(actionsSent()).toEqual(["install", "install", "sign_in", "cancel_setup"]);
+    await settle("cancelled");
+    expect(within(accounts).queryByRole("alert")).toBeNull();
+
+    // Already installed now, so only the sign-in is left.
+    await user.click(within(accounts).getByRole("button", { name: "Sign in with Google" }));
+    await settle("done");
+    await within(accounts).findByRole("button", { name: "Disconnect Antigravity" });
+    expect(actionsSent().slice(4)).toEqual(["sign_in"]);
+  });
+
+  it("stops a setup step when the person switches workspace, with no error in the new one", async () => {
+    let finish: (() => void) | undefined;
+    const zeke = stubZeke({
+      studioSnapshot: {
+        ...emptyStudioSnapshot(scopeA),
+        scopeRevision: 1,
+        capabilities: [capWith("antigravity", { status: "not_installed" })],
+      },
+      studioHandlers: {
+        triggerStudioProviderAction: (request) =>
+          request.action === "install"
+            ? new Promise((resolve) => {
+                finish = () =>
+                  resolve({ ok: true, data: { setup: { outcome: "done", message: null } } });
+              })
+            : Promise.resolve({ ok: true, data: {} }),
+      },
+    });
+    const { actions } = studioStore.getState();
+    act(() => actions.setScope(scopeA));
+    await waitFor(() => expect(studioStore.getState().snapshotLoaded).toBe(true));
+    act(() => void actions.setUpProvider("antigravity"));
+    await waitFor(() => expect(finish).toBeDefined());
+    act(() => actions.setScope({ ...scopeA, workspaceId: "ws-other" }));
+    await act(async () => finish?.());
+    expect(providerActions(zeke).map((a) => a.action)).toEqual(["install", "cancel_setup"]);
+    expect(studioStore.getState().providerSetup).toEqual({});
+  });
+
+  it("installs curl-installable CLIs in AI Accounts without calling sign_in", async () => {
+    let caps = [
+      capWith("claude-code", { status: "not_installed", binaryPath: null, version: null }),
+      capWith("codex", { status: "not_installed", binaryPath: null, version: null }),
+      capWith("opencode", { status: "not_installed", binaryPath: null, version: null }),
+      capWith("pi", { status: "not_installed", binaryPath: null, version: null }),
+    ];
+    const zeke = stubZeke({
+      studioSnapshot: {
+        ...emptyStudioSnapshot(scopeA),
+        scopeRevision: 1,
+        capabilities: caps,
+      },
+      studioHandlers: {
+        triggerStudioProviderAction: async (request) => {
+          if (request.action === "install") {
+            caps = caps.map((c) =>
+              c.provider === request.provider ? capWith(c.provider, { status: "signed_out" }) : c,
+            );
+            return {
+              ok: true,
+              data: {
+                setup: { outcome: "done", message: null },
+                capabilities: caps,
+              },
+            };
+          }
+          return { ok: true, data: { capabilities: caps } };
+        },
+      },
+    });
+
+    const user = userEvent.setup();
+    act(() => {
+      studioStore.getState().actions.setScope(scopeA);
+    });
+    await waitFor(() => expect(studioStore.getState().snapshotLoaded).toBe(true));
+    render(<StudioSettings />);
+    const accounts = await screen.findByRole("list", { name: "AI Accounts" });
+    expect(within(accounts).getByRole("button", { name: "Set up Claude" })).toBeTruthy();
+
+    // Codex signs in after its install; OpenCode only installs; Pi has a command to copy.
+    expect(within(accounts).getByRole("button", { name: "Set up ChatGPT" })).toBeTruthy();
+    expect(within(accounts).getByRole("button", { name: "Install OpenCode" })).toBeTruthy();
+    expect(
+      within(accounts).getByRole("button", { name: "Copy install command for Pi" }),
+    ).toBeTruthy();
+
+    await user.click(within(accounts).getByRole("button", { name: "Install OpenCode" }));
+    await within(accounts).findByRole("button", { name: "Copy setup command for OpenCode" });
+
+    // Only `install` ran — never `sign_in`.
+    expect(providerActions(zeke).map((a) => `${a.provider}:${a.action}`)).toEqual([
+      "opencode:install",
+    ]);
   });
 
   it("words OpenCode and Pi around keys and setup, never a sign-in", async () => {

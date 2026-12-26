@@ -5,6 +5,7 @@ import type {
   WorkspaceMember,
 } from "@zeke/db";
 import {
+  ArrangeRequest,
   CreateDocFolderRequest,
   CreateDocRequest,
   Doc,
@@ -53,10 +54,15 @@ import {
   signedInMember,
   signedInMemberAndDoc,
 } from "./signedInRequests.ts";
-import { moveDocToSpace } from "./spaceRoutes.ts";
+import {
+  arrangeDoc,
+  invalidArrangeRequest,
+  moveDocToSpace,
+  setDocSpaceFolder,
+} from "./spaceRoutes.ts";
 import { tellDocAccessChanged, tellDocsDeleted } from "./tellDocRooms.ts";
 import { tellInboxChanged } from "./tellOwnRooms.ts";
-import { tellDocCardPosted, tellDocsChanged } from "./tellRooms.ts";
+import { tellArranged, tellDocCardPosted, tellDocsChanged } from "./tellRooms.ts";
 
 /**
  * The routes of a workspace's docs and of a person's doc folders, under
@@ -68,6 +74,9 @@ import { tellDocCardPosted, tellDocsChanged } from "./tellRooms.ts";
  * - `PUT docs/<docId>/folder`: moving it into or out of a folder.
  * - `PUT docs/<docId>/space`: moving it into a Space, or between Spaces
  *   (`spaceRoutes.ts`).
+ * - `PUT docs/<docId>/space-folder`: moving a Space's document into or out
+ *   of the Space's folders, and `PUT docs/<docId>/position`: putting a doc
+ *   after another item of the place it is in (`spaceRoutes.ts`).
  * - `POST docs/<docId>/share` and `…/unshare`: its access list. A new
  *   entry also posts a doc card in the channel, or in the one-to-one with
  *   the person ({@link postCardFor}).
@@ -82,7 +91,8 @@ import { tellDocCardPosted, tellDocsChanged } from "./tellRooms.ts";
  * - `docs/<docId>/versions…`: the doc's kept versions (`docVersionRoutes.ts`).
  * - `docs/<docId>/images…`: the doc's images (`docImageRoutes.ts`).
  * - `docs/<docId>/link-previews…`: the doc's link previews (`docLinkPreviewRoutes.ts`).
- * - `POST doc-folders`, `PATCH` and `DELETE doc-folders/<folderId>`.
+ * - `POST doc-folders`, `PATCH` and `DELETE doc-folders/<folderId>`, and
+ *   `PUT doc-folders/<folderId>/position`.
  * - `GET docs/<docId>/live` with `Upgrade: websocket`: the doc's live
  *   connection; the answer is its room's 101. `POST docs/<docId>/live/check`
  *   hands the room the person's role read again, and answers it. Both take
@@ -148,6 +158,7 @@ const toDocFolder = (folder: DocFolderRow): DocFolder => ({
   _tag: "DocFolder",
   id: folder.id,
   name: folder.name,
+  position: folder.position,
   createdAt: DateTime.fromDateUnsafe(folder.createdAt),
   updatedAt: DateTime.fromDateUnsafe(folder.updatedAt),
 });
@@ -410,6 +421,16 @@ const renameFolder = (rawWorkspaceId: string, rawFolderId: string) =>
     return yield* encodeDocFolder(toDocFolder(folder), privateResponse);
   });
 
+/** `PUT /api/workspaces/<id>/doc-folders/<folderId>/position`. */
+const arrangeFolder = (rawWorkspaceId: string, rawFolderId: string) =>
+  Effect.gen(function* () {
+    const member = yield* signedInMember(rawWorkspaceId);
+    const body = yield* decodeJsonBody(ArrangeRequest, invalidArrangeRequest);
+    const arranged = yield* (yield* Docs).arrangeFolder(member, rawFolderId, body.after);
+    yield* tellArranged(member.workspaceId, arranged);
+    return yield* encodeDocFolder(toDocFolder(arranged.folder), privateResponse);
+  });
+
 /** `DELETE /api/workspaces/<id>/doc-folders/<folderId>`. */
 const deleteFolder = (rawWorkspaceId: string, rawFolderId: string) =>
   Effect.gen(function* () {
@@ -473,6 +494,12 @@ export const routeDocs = (method: string, workspaceId: string, segments: Readonl
     if (action === "space") {
       return method === "PUT" ? answerFailures(moveDocToSpace(workspaceId, item)) : undefined;
     }
+    if (action === "space-folder") {
+      return method === "PUT" ? answerFailures(setDocSpaceFolder(workspaceId, item)) : undefined;
+    }
+    if (action === "position") {
+      return method === "PUT" ? answerFailures(arrangeDoc(workspaceId, item)) : undefined;
+    }
     if (action === "share") {
       return method === "POST" ? answerFailures(shareDoc(workspaceId, item)) : undefined;
     }
@@ -486,6 +513,9 @@ export const routeDocs = (method: string, workspaceId: string, segments: Readonl
       return method === "POST" ? answerFailures(setPublicLink(workspaceId, item)) : undefined;
     }
     return undefined;
+  }
+  if (collection === "doc-folders" && item !== undefined && action === "position") {
+    return method === "PUT" ? answerFailures(arrangeFolder(workspaceId, item)) : undefined;
   }
   if (collection === "doc-folders" && action === undefined) {
     if (item === undefined) {

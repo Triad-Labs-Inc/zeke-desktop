@@ -27,6 +27,7 @@ import {
   waitForEffect,
 } from "./studioRunnerTestHelpers.ts";
 import { makeStudioHarness, scopeA } from "./studioServiceTestHelpers.ts";
+import { moveToMainFolderForTests } from "./studioStoreTestHelpers.ts";
 
 afterEach(cleanupTempDirs);
 
@@ -162,7 +163,6 @@ describe.skipIf(gitBinary === null)("Undo turn: private shadow Git snapshots", (
           const attached = yield* studio.attachProjectCodebase({
             projectId: project.data.projectId,
             rootPath: picked.data.rootPath,
-            defaultMode: "main",
             trustConfirmed: true,
           });
           assert.isTrue(attached.ok, attached.ok ? "" : attached.message);
@@ -173,8 +173,8 @@ describe.skipIf(gitBinary === null)("Undo turn: private shadow Git snapshots", (
           });
           assert.isTrue(chat.ok);
           if (!chat.ok) return;
-          assert.strictEqual(chat.data.executionMode, "main");
           const chatId = chat.data.chatId;
+          moveToMainFolderForTests(harness.storageRoot, scopeA, chatId);
 
           const before = userGitState(repo);
           const runId = yield* runTurn(chatId, "turn-1");
@@ -286,7 +286,6 @@ describe.skipIf(gitBinary === null)("Undo turn: private shadow Git snapshots", (
           const attached = yield* studio.attachProjectCodebase({
             projectId: project.data.projectId,
             rootPath: picked.data.rootPath,
-            defaultMode: "worktree",
             trustConfirmed: true,
           });
           assert.isTrue(attached.ok, attached.ok ? "" : attached.message);
@@ -357,7 +356,6 @@ describe.skipIf(gitBinary === null)("Undo turn: private shadow Git snapshots", (
           const attached = yield* studio.attachProjectCodebase({
             projectId: project.data.projectId,
             rootPath: repo,
-            defaultMode: "main",
             trustConfirmed: true,
           });
           assert.isTrue(attached.ok);
@@ -369,6 +367,7 @@ describe.skipIf(gitBinary === null)("Undo turn: private shadow Git snapshots", (
           assert.isTrue(chat.ok);
           if (!chat.ok) return;
           const chatId = chat.data.chatId;
+          moveToMainFolderForTests(harness.storageRoot, scopeA, chatId);
 
           const runId = yield* runTurn(chatId, "ignore-turn-1");
           // Wait for the closing snapshot to settle before editing the ignored file.
@@ -429,7 +428,6 @@ describe.skipIf(gitBinary === null)("Undo turn: private shadow Git snapshots", (
           const attached = yield* studio.attachProjectCodebase({
             projectId: project.data.projectId,
             rootPath: repo,
-            defaultMode: "main",
             trustConfirmed: true,
           });
           assert.isTrue(attached.ok);
@@ -441,6 +439,7 @@ describe.skipIf(gitBinary === null)("Undo turn: private shadow Git snapshots", (
           assert.isTrue(chat.ok);
           if (!chat.ok) return;
           const chatId = chat.data.chatId;
+          moveToMainFolderForTests(harness.storageRoot, scopeA, chatId);
 
           const runId = yield* runTurn(chatId, "fail-closed-turn-1");
           const listed = yield* studio.listChatTurnSnapshots({ chatId, expectedScope: scopeA });

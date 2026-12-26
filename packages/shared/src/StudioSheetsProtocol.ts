@@ -146,6 +146,8 @@ export const SheetsWorkerImportXlsxSuccessSchema = Schema.Struct({
   op: Schema.Literal("import_xlsx"),
   workbook: StudioSheetsWorkbookWireSchema,
   warnings: Schema.Array(Schema.String),
+  /** The sheets the file hides, by their `sheetId` in `workbook`, which has them all. */
+  hiddenSheetIds: Schema.Array(Schema.String),
 });
 export type SheetsWorkerImportXlsxSuccess = typeof SheetsWorkerImportXlsxSuccessSchema.Type;
 

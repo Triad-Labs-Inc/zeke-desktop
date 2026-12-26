@@ -4,12 +4,13 @@ import { type SpacePickPerson, spaceMemberCandidates } from "../lib/spaces.ts";
 import { useComboboxActive } from "../lib/useComboboxActive.ts";
 import { cn } from "../lib/utils.ts";
 import { InitialAvatar } from "./person-avatar.tsx";
+import { Button } from "./ui/button.tsx";
 
 const personKey = (person: SpacePickPerson) => person.userId;
 
 /**
  * The chips of the people picked, then the field that finds more; its list
- * opens under it. Create a Space and a Space's Members (A5) share it.
+ * opens under it. New Space and a Space's Members (A5) share it.
  */
 export function MemberPicker({
   inputId,
@@ -57,7 +58,7 @@ export function MemberPicker({
         {picked.map((person) => (
           <span
             key={person.userId}
-            className="flex items-center gap-1.5 rounded-full bg-muted py-0.5 pr-1 pl-0.5 text-[13px]/[18px] text-foreground"
+            className="flex items-center gap-1.5 rounded-full bg-muted py-0.5 pr-0.5 pl-0.5 text-detail text-foreground"
           >
             <InitialAvatar userId={person.userId} name={person.name} size="xs" />
             {person.name}
@@ -65,7 +66,7 @@ export function MemberPicker({
               type="button"
               aria-label={`Remove ${person.name}`}
               onClick={() => onUnpick(person.userId)}
-              className="flex size-4 items-center justify-center rounded-full text-muted-foreground hover:bg-background hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              className="-my-0.5 flex size-6 items-center justify-center rounded-full text-muted-foreground hover:bg-background hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
             >
               <XIcon aria-hidden="true" className="size-3" />
             </button>
@@ -83,7 +84,7 @@ export function MemberPicker({
           value={query}
           onChange={(event) => onQuery(event.target.value)}
           onKeyDown={onKeyDown}
-          className="min-w-24 flex-1 bg-transparent text-sm/5 outline-hidden placeholder:text-muted-foreground"
+          className="min-w-24 flex-1 bg-transparent text-sm outline-hidden placeholder:text-muted-foreground"
         />
       </div>
       {open ? (
@@ -91,7 +92,7 @@ export function MemberPicker({
           id={listId}
           role="listbox"
           aria-label="People"
-          className="absolute top-full left-0 z-10 mt-1 flex w-full flex-col rounded-[10px] border border-border bg-popover p-1.5 shadow-lg"
+          className="absolute top-full left-0 z-10 mt-1 flex w-full flex-col rounded-lg border border-border bg-popover p-1.5 shadow-lg"
         >
           {candidates.map((person) => (
             <li
@@ -103,16 +104,28 @@ export function MemberPicker({
               onMouseEnter={() => setActiveKey(person.userId)}
               onClick={() => onPick(person)}
               className={cn(
-                "flex cursor-pointer items-center gap-2.5 rounded-[7px] px-2 py-[7px]",
+                "flex cursor-pointer items-center gap-2.5 rounded-sm px-2 py-[7px]",
                 active?.userId === person.userId && "bg-muted",
               )}
             >
               <InitialAvatar userId={person.userId} name={person.name} size="quote" />
-              <span className="min-w-0 truncate text-sm/5 font-medium">{person.name}</span>
+              <span className="min-w-0 truncate text-sm font-medium">{person.name}</span>
             </li>
           ))}
         </ul>
       ) : null}
+    </div>
+  );
+}
+
+/** Why the picker finds nobody: the people who can be added could not be read. */
+export function PeopleNotLoaded({ onTryAgain }: { onTryAgain: () => void }) {
+  return (
+    <div role="alert" className="flex flex-wrap items-center gap-x-2 text-detail">
+      <p className="text-muted-foreground">Zeke could not load the people you can add.</p>
+      <Button type="button" variant="link" size="inline" onClick={onTryAgain}>
+        Try again
+      </Button>
     </div>
   );
 }

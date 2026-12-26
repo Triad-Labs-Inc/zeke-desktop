@@ -105,7 +105,7 @@ export const StudioSlidesRail = memo(function StudioSlidesRail({
                 <span
                   aria-hidden="true"
                   className={cn(
-                    "w-4 shrink-0 text-right text-[11px]/[14px]",
+                    "w-4 shrink-0 text-right text-xs",
                     active ? "font-semibold text-foreground" : "text-muted-foreground",
                   )}
                 >
@@ -173,9 +173,9 @@ export const StudioSlidesRail = memo(function StudioSlidesRail({
               <Button
                 type="button"
                 variant="ghost"
-                size="md"
+                size="sm"
                 className={cn(
-                  "mt-3 h-[30px] shrink-0 justify-start gap-1.5 text-[13px] font-medium text-foreground/80 [&_svg]:size-3.5 [&_svg]:text-muted-foreground",
+                  "mt-3 shrink-0 justify-start text-foreground/80 [&_svg]:text-muted-foreground",
                   compact ? "px-1" : "pl-[22px]",
                 )}
               />

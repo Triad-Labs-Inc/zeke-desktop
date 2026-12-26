@@ -21,6 +21,8 @@ export interface StudioPrivateCopyKind {
   readonly copiedCount?: (count: number) => string;
   /** Whether Studio's agents can edit it there, which the confirmation then says. */
   readonly agentsCanEdit: boolean;
+  /** One more sentence on what that means, for a kind whose copy keeps content of other documents. */
+  readonly agentsNote?: string;
 }
 
 export const studioPrivateCopyKinds: Partial<Record<DocKind, StudioPrivateCopyKind>> = {
@@ -30,12 +32,11 @@ export const studioPrivateCopyKinds: Partial<Record<DocKind, StudioPrivateCopyKi
     copied: "All sheets, formulas, formatting and charts",
     agentsCanEdit: true,
   },
-  // Agents cannot edit a prose doc in Studio yet, so its confirmation never says they can.
   doc: {
     studioKind: "doc",
     noun: "doc",
     copied: "Document text, formatting and images",
-    agentsCanEdit: false,
+    agentsCanEdit: true,
   },
   slides: {
     studioKind: "slides",
@@ -46,6 +47,14 @@ export const studioPrivateCopyKinds: Partial<Record<DocKind, StudioPrivateCopyKi
         ? "The slide, its speaker notes and pictures"
         : `All ${count} slides, speaker notes and pictures`,
     agentsCanEdit: true,
+  },
+  whiteboard: {
+    studioKind: "whiteboard",
+    noun: "whiteboard",
+    copied: "Everything on the board, pictures too",
+    agentsCanEdit: true,
+    agentsNote:
+      "An agent you ask reads what the copy keeps, its cards too, and that goes to the agent's provider.",
   },
 };
 

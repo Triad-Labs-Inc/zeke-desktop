@@ -1,5 +1,6 @@
 import { PanelLeftIcon } from "lucide-react";
 import { createContext, type RefObject, use, useEffect, useMemo, useRef, useState } from "react";
+import { Notice } from "./notice.tsx";
 
 /**
  * The Docs sidebar folded away in a narrow window (#455, board F31b):
@@ -97,13 +98,26 @@ export function DocsSidebarToggle() {
     <button
       ref={overlay.toggleRef}
       type="button"
-      aria-label={overlay.open ? "Hide Docs sidebar" : "Show Docs sidebar"}
+      aria-label={overlay.open ? "Hide Spaces sidebar" : "Show Spaces sidebar"}
       aria-expanded={overlay.open}
       onClick={overlay.toggle}
-      className="flex size-7 shrink-0 items-center justify-center rounded-[6px] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+      className="flex size-7 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
     >
       <PanelLeftIcon aria-hidden="true" className="size-4" strokeWidth={2} />
     </button>
+  );
+}
+
+/**
+ * Why the last docs action failed (`DocsController.notice`), on a page whose
+ * sidebar, which says it, is folded away. It outlives the page the action began on.
+ */
+export function DocsNoticeWhileFolded({ notice }: { notice: string | null }) {
+  const overlay = use(DocsSidebarOverlayContext);
+  return overlay === null || notice === null ? null : (
+    <div className="pb-3 text-detail">
+      <Notice text={notice} />
+    </div>
   );
 }
 

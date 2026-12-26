@@ -32,7 +32,7 @@ const darkTokens = `color-scheme: dark;
     --page: #191816;
     --foreground: #f2f1ef;
     --muted-foreground: #a39f9a;
-    --border: #2e2c2a;
+    --border: #373532;
     --primary: #f2f1ef;
     --primary-foreground: #191816;
     --field: #22211f;

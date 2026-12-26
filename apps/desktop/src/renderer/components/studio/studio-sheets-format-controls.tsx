@@ -55,7 +55,7 @@ export const sheetFillSwatches: ReadonlyArray<SheetSwatch> = [
   { name: "Grey", hex: "#F1F1EF" },
 ];
 
-const quickButton = "h-6 min-w-6 px-1 text-[12px]";
+const quickButton = "min-w-7 px-1";
 
 export interface StudioSheetsQuickFormatsProps {
   readonly activeCell: StudioSheetCell | undefined;
@@ -73,7 +73,7 @@ export const StudioSheetsQuickFormats = memo(function StudioSheetsQuickFormats({
       <Button
         type="button"
         variant={format === quickCurrencyFormat ? "secondary" : "ghost"}
-        size="md"
+        size="sm"
         aria-label="Format as currency"
         aria-pressed={format === quickCurrencyFormat}
         title="Format as currency"
@@ -85,7 +85,7 @@ export const StudioSheetsQuickFormats = memo(function StudioSheetsQuickFormats({
       <Button
         type="button"
         variant={format === quickPercentFormat ? "secondary" : "ghost"}
-        size="md"
+        size="sm"
         aria-label="Format as percent"
         aria-pressed={format === quickPercentFormat}
         title="Format as percent"
@@ -97,22 +97,22 @@ export const StudioSheetsQuickFormats = memo(function StudioSheetsQuickFormats({
       <Button
         type="button"
         variant="ghost"
-        size="md"
+        size="sm"
         aria-label="Fewer decimal places"
         title="Fewer decimal places"
         onClick={() => onApplyNumberFormat(shiftDecimalPlaces(format, -1))}
-        className={`${quickButton} font-mono`}
+        className={`${quickButton} tabular-nums`}
       >
         .0
       </Button>
       <Button
         type="button"
         variant="ghost"
-        size="md"
+        size="sm"
         aria-label="More decimal places"
         title="More decimal places"
         onClick={() => onApplyNumberFormat(shiftDecimalPlaces(format, 1))}
-        className={`${quickButton} font-mono`}
+        className={`${quickButton} tabular-nums`}
       >
         .00
       </Button>
@@ -141,7 +141,7 @@ export const StudioSheetsColorControls = memo(function StudioSheetsColorControls
         swatches={sheetTextSwatches}
         current={textColor}
         onPick={onSetTextColor}
-        icon={<span className="text-[13px]/[13px] font-semibold">A</span>}
+        icon={<span className="text-detail font-semibold">A</span>}
         bar={textColor ?? "var(--foreground)"}
       />
       <SwatchMenu
@@ -178,10 +178,10 @@ function SwatchMenu({
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="icon-sm"
             aria-label={label}
             title={label}
-            className="size-6 flex-col gap-px p-0 [&_svg]:size-3"
+            className="flex-col gap-px [&_svg]:size-3"
           />
         }
       >
@@ -205,7 +205,7 @@ function SwatchMenu({
               />
               {swatch.name}
               {current?.toUpperCase() === swatch.hex ? (
-                <span className="ml-auto pl-3 text-[11px] text-muted-foreground">Current</span>
+                <span className="ml-auto pl-3 text-xs text-muted-foreground">Current</span>
               ) : null}
             </DropdownMenuItem>
           ))}

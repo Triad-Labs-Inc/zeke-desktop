@@ -31,7 +31,7 @@ function RadioGroupItem({ className, ...props }: RadioGroupItemProps) {
   return (
     <RadioPrimitive
       className={cn(
-        "flex size-4 shrink-0 items-center justify-center rounded-full border border-input bg-background",
+        "flex size-4 shrink-0 items-center justify-center rounded-full border border-control-border bg-background",
         "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
         "data-checked:border-primary data-disabled:cursor-not-allowed data-disabled:opacity-50",
         className,
@@ -43,4 +43,27 @@ function RadioGroupItem({ className, ...props }: RadioGroupItemProps) {
   );
 }
 
-export { RadioGroup, RadioGroupItem };
+type RadioGroupTileProps = Omit<ComponentProps<typeof RadioPrimitive>, "className"> & {
+  className?: string;
+};
+
+/**
+ * One choice drawn as a tile, for choosing between things to look at. The
+ * whole tile is the radio and its edge shows the choice, so it has no dot;
+ * name it with `aria-labelledby`, or everything in it becomes its name.
+ */
+function RadioGroupTile({ className, ...props }: RadioGroupTileProps) {
+  return (
+    <RadioPrimitive
+      className={cn(
+        "min-w-0 rounded-lg border-2 border-border-strong bg-background text-start",
+        "hover:border-control-border focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+        "data-checked:border-link data-disabled:cursor-not-allowed data-disabled:opacity-50",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+export { RadioGroup, RadioGroupItem, RadioGroupTile };

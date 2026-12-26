@@ -33,6 +33,7 @@ import {
   settle,
   type TestWorld,
   waitForView,
+  watchPauses,
 } from "./accountsFakes.ts";
 import {
   cachedMessages,
@@ -282,6 +283,7 @@ describe("Opening from the cache", () => {
     Effect.gen(function* () {
       const { world, engine, general, messageRoutes } = cachedWorld();
       const liveWorld = makeLiveWorld(world);
+      const pauses = watchPauses();
       yield* start(world, loadedFromServer);
       world.server.mode = "down";
       const [messagesView, workspacesView] = yield* Effect.gen(function* () {
@@ -290,6 +292,7 @@ describe("Opening from the cache", () => {
         assert.lengthOf(liveWorld.room.sockets, 0);
         messageRoutes.post(general, grace, "While offline");
         world.server.mode = "up";
+        yield* pauses.began(firstRecheckPause);
         yield* TestClock.adjust(firstRecheckPause);
         // As after Try again: the lists load, the live connections open,
         // and the channel on screen catches up.
@@ -319,6 +322,7 @@ describe("Opening from the cache", () => {
           nextDoubleUnsafe: () => 0.5,
           nextIntUnsafe: () => 0,
         }),
+        pauses.watch,
       );
       assert.strictEqual(messagesView.channel?.status, "loaded");
       assert.deepStrictEqual(workspaceNamesOf(workspacesView), ["Analytical Engine", "Compilers"]);
@@ -1168,7 +1172,7 @@ const sentIds = (world: TestWorld, requestPath: string) =>
 describe("Offline sending with the cache", () => {
   it.effect("keeps what was written offline across a restart, and sends it in orderOf", () =>
     Effect.gen(function* () {
-      const { folder, world, general, messageRoutes } = cachedWorld();
+      const { folder, world, engine, general, messageRoutes } = cachedWorld();
       yield* start(
         world,
         Effect.gen(function* () {
@@ -1182,12 +1186,15 @@ describe("Offline sending with the cache", () => {
         }),
       );
       assert.isTrue(existsSync(cacheFileOf(folder)));
-      // The app quit; the server is back when it starts again.
+      // The app quit; the server is back when it starts again. It answers
+      // once the queue was seen, which is gone as soon as it does.
       world.server.mode = "up";
+      const held = holdRequests(world, messagesPath(engine, general.id));
       const [first, after] = yield* start(
         world,
         Effect.gen(function* () {
           const shown = yield* waitForMessages((view) => view.unsentCounts.length > 0);
+          held.release();
           return [shown, yield* waitForMessages((view) => view.unsentCounts.length === 0)] as const;
         }),
       );
@@ -1218,6 +1225,7 @@ describe("Offline sending with the cache", () => {
           }),
         );
         // Zeke starts again with no connection; the window does nothing.
+        const pauses = watchPauses();
         const view = yield* start(
           world,
           Effect.gen(function* () {
@@ -1225,6 +1233,7 @@ describe("Offline sending with the cache", () => {
             yield* waitForMessages((current) => current.unsentCounts[0]?.waiting === 1);
             world.server.mode = "up";
             // `Accounts` checks an unreachable account again by itself.
+            yield* pauses.began(firstRecheckPause);
             yield* TestClock.adjust(firstRecheckPause);
             yield* waitForView((current) => current.accounts[0]?.status === "signed-in");
             return yield* waitForMessages((current) => current.unsentCounts.length === 0);
@@ -1235,6 +1244,7 @@ describe("Offline sending with the cache", () => {
             nextDoubleUnsafe: () => 0.5,
             nextIntUnsafe: () => 0,
           }),
+          pauses.watch,
         );
         assert.deepStrictEqual(view.unsentCounts, []);
         assert.deepStrictEqual(

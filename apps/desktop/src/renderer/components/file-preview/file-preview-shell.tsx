@@ -1,18 +1,14 @@
-import {
-  DownloadIcon,
-  ExternalLinkIcon,
-  FolderOpenIcon,
-  LoaderCircleIcon,
-  XIcon,
-} from "lucide-react";
+import { DownloadIcon, ExternalLinkIcon, FolderOpenIcon, LoaderCircleIcon } from "lucide-react";
 import {
   type KeyboardEvent,
   type PointerEvent,
   type ReactNode,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
+import { DownloadButton } from "../download-menu.tsx";
 import { Button } from "../ui/button.tsx";
 import { isEditableTarget } from "../../lib/editableTarget.ts";
 import { escapeClosesPreview } from "../../lib/previewEscape.ts";
@@ -22,7 +18,12 @@ import {
   resolveRegisteredViewer,
   viewerSupportsZoom,
 } from "./file-preview-types.ts";
-import { FilePreviewHeader } from "./file-preview-header.tsx";
+import {
+  type FilePreviewDisclosure,
+  FilePreviewHeader,
+  FilePreviewHeaderContext,
+  FilePreviewNotes,
+} from "./file-preview-header.tsx";
 import { PdfPreview } from "./pdf-preview.tsx";
 import { PptxViewer } from "./pptx-viewer.tsx";
 import { TextPreview } from "./text-preview.tsx";
@@ -96,7 +97,7 @@ function ByteBackedImage({
 
   if (url === null) {
     return (
-      <div className="flex flex-1 items-center justify-center p-8 text-[13px]/5 text-muted-foreground">
+      <div className="flex flex-1 items-center justify-center p-8 text-detail text-muted-foreground">
         <LoaderCircleIcon aria-hidden="true" className="mr-2 size-4 animate-spin" />
         Loading image…
       </div>
@@ -119,19 +120,18 @@ function PreviewFallbackCard({
 }) {
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-      <p className="text-[13.5px]/5 font-medium text-foreground">{title}</p>
-      <p className="max-w-sm text-[12.5px]/5 text-muted-foreground">{description}</p>
+      <p className="text-sm font-medium text-foreground">{title}</p>
+      <p className="max-w-sm text-detail text-muted-foreground">{description}</p>
       <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
         {actions.onOpenExternal !== undefined ? (
           <Button
             type="button"
             variant="outline"
-            size="md"
+            size="sm"
             disabled={busy}
             onClick={() => {
               void actions.onOpenExternal?.();
             }}
-            className="gap-1.5"
           >
             <ExternalLinkIcon aria-hidden="true" className="size-3.5" />
             Open in app
@@ -141,12 +141,11 @@ function PreviewFallbackCard({
           <Button
             type="button"
             variant="outline"
-            size="md"
+            size="sm"
             disabled={busy}
             onClick={() => {
               void actions.onReveal?.();
             }}
-            className="gap-1.5"
           >
             <FolderOpenIcon aria-hidden="true" className="size-3.5" />
             Show in Finder
@@ -156,16 +155,23 @@ function PreviewFallbackCard({
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="sm"
             disabled={busy}
             onClick={() => {
               void actions.onSaveCopy?.();
             }}
-            className="gap-1.5"
           >
             <DownloadIcon aria-hidden="true" className="size-3.5" />
-            Save copy
+            Save a copy
           </Button>
+        ) : null}
+        {actions.download !== undefined ? (
+          <DownloadButton
+            kind={actions.download.kind}
+            variant="outline"
+            disabled={busy}
+            onDownload={actions.download.run}
+          />
         ) : null}
       </div>
     </div>
@@ -179,12 +185,6 @@ function PreviewFallbackCard({
  *   switch to a full-pane compact overlay so adjacent views are never crushed.
  * - Tolerates `0px` parent measurements (e.g., hidden columns under Settings).
  */
-export interface FilePreviewDisclosure {
-  readonly title: string;
-  readonly warnings: ReadonlyArray<string>;
-  readonly onDismiss?: () => void;
-}
-
 export function FilePreviewShell({
   source,
   actions,
@@ -204,8 +204,9 @@ export function FilePreviewShell({
   readonly busy?: boolean;
   readonly customViewer?: ReactNode | undefined;
   /**
-   * The custom viewer draws its own header, file actions and close, such as
-   * the Slides editor, and handles Escape itself.
+   * The custom viewer has a header, file actions and close of its own, such
+   * as the Slides editor, and handles Escape itself. Any other custom viewer
+   * draws `FilePreviewHeader` at its top.
    */
   readonly customViewerHasHeader?: boolean;
   readonly notice?: string | undefined;
@@ -335,170 +336,131 @@ export function FilePreviewShell({
     source.mimeType,
     source.subtitlePath ?? source.displayName,
   );
-  const supportsZoom = customViewer === undefined && viewerSupportsZoom(viewer);
   const activeVersionNumber = source.activeVersionNumber ?? null;
-  const displaySizeBytes =
-    source.loaded.status === "ready" ? source.loaded.sizeBytes : source.sizeBytes;
+  const header = useMemo(
+    () => ({ source, actions, busy, trail: headerTrail, notice, disclosure }),
+    [source, actions, busy, headerTrail, notice, disclosure],
+  );
 
   return (
-    <aside
-      ref={asideRef}
-      aria-label={`Preview of ${source.displayName}`}
-      data-preview-layout={isCompactLayout ? "compact" : "split"}
-      data-preview-expanded={isExpanded ? "true" : undefined}
-      data-preview-motion={dragging ? "still" : "ease"}
-      style={
-        isCompactLayout
-          ? undefined
-          : isExpanded
-            ? hasMeasurement
-              ? { width: `${containerWidth}px` }
-              : undefined
-            : { width: `${effectiveWidth}px` }
-      }
-      className={
-        isCompactLayout
-          ? "absolute inset-0 z-20 flex min-h-0 min-w-0 flex-col border-l border-border bg-background"
-          : isExpanded
-            ? // Not measured (a hidden column): fill the row, with no width to ease from.
-              `relative flex min-h-0 min-w-0 flex-col bg-background ${hasMeasurement ? "shrink-0" : "flex-1"}`
-            : "relative flex min-h-0 shrink-0 flex-col border-l border-border bg-background"
-      }
-    >
-      {isExpanded && focusBanner !== undefined ? focusBanner : null}
-      {!isCompactLayout && !isExpanded ? (
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="Resize file preview"
-          aria-valuemin={minPaneWidthPx}
-          aria-valuemax={maxSplitWidth}
-          aria-valuenow={effectiveWidth}
-          tabIndex={0}
-          onPointerDown={handleResizePointerDown}
-          onPointerMove={handleResizePointerMove}
-          onPointerUp={handleResizePointerUp}
-          onPointerCancel={handleResizePointerUp}
-          onKeyDown={handleResizeKeyDown}
-          className="absolute top-0 bottom-0 -left-1 z-10 w-2 cursor-col-resize hover:bg-ring/30 focus-visible:bg-ring/50 focus-visible:outline-none"
-        />
-      ) : null}
+    <FilePreviewHeaderContext value={header}>
+      <aside
+        ref={asideRef}
+        aria-label={`Preview of ${source.displayName}`}
+        data-preview-layout={isCompactLayout ? "compact" : "split"}
+        data-preview-expanded={isExpanded ? "true" : undefined}
+        data-preview-motion={dragging ? "still" : "ease"}
+        style={
+          isCompactLayout
+            ? undefined
+            : isExpanded
+              ? hasMeasurement
+                ? { width: `${containerWidth}px` }
+                : undefined
+              : { width: `${effectiveWidth}px` }
+        }
+        className={
+          isCompactLayout
+            ? "absolute inset-0 z-20 flex min-h-0 min-w-0 flex-col border-l border-pane-border bg-background"
+            : isExpanded
+              ? // Not measured (a hidden column): fill the row, with no width to ease from.
+                `relative flex min-h-0 min-w-0 flex-col bg-background ${hasMeasurement ? "shrink-0" : "flex-1"}`
+              : "relative flex min-h-0 shrink-0 flex-col border-l border-pane-border bg-background"
+        }
+      >
+        {isExpanded && focusBanner !== undefined ? focusBanner : null}
+        {!isCompactLayout && !isExpanded ? (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize file preview"
+            aria-valuemin={minPaneWidthPx}
+            aria-valuemax={maxSplitWidth}
+            aria-valuenow={effectiveWidth}
+            tabIndex={0}
+            onPointerDown={handleResizePointerDown}
+            onPointerMove={handleResizePointerMove}
+            onPointerUp={handleResizePointerUp}
+            onPointerCancel={handleResizePointerUp}
+            onKeyDown={handleResizeKeyDown}
+            className="absolute top-0 bottom-0 -left-1 z-10 w-2 cursor-col-resize hover:bg-ring/30 focus-visible:bg-ring/50 focus-visible:outline-none"
+          />
+        ) : null}
 
-      {customViewer !== undefined && customViewerHasHeader ? null : (
-        <FilePreviewHeader
-          source={source}
-          actions={actions}
-          busy={busy}
-          displaySizeBytes={displaySizeBytes}
-          supportsZoom={supportsZoom}
-          zoom={zoom}
-          onZoomChange={setZoom}
-          headerTrail={headerTrail}
-        />
-      )}
-
-      {notice !== undefined ? (
-        <div
-          role="status"
-          className="shrink-0 border-b border-border bg-muted/40 px-3.5 py-2 text-[12px]/4 text-muted-foreground"
-        >
-          {notice}
-        </div>
-      ) : null}
-
-      {disclosure !== undefined && disclosure.warnings.length > 0 ? (
-        <div
-          role="status"
-          data-testid="file-preview-disclosure"
-          className="flex shrink-0 items-start justify-between gap-2 border-b border-border bg-amber-500/10 px-3.5 py-2 text-[12px]/4 text-foreground"
-        >
-          <div className="min-w-0 space-y-0.5">
-            <p className="font-medium text-foreground">{disclosure.title}</p>
-            <ul className="space-y-0.5 text-[11.5px]/4 text-muted-foreground">
-              {disclosure.warnings.map((warning) => (
-                <li key={warning}>{warning}</li>
-              ))}
-            </ul>
-          </div>
-          {disclosure.onDismiss !== undefined ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="md"
-              aria-label="Dismiss compatibility notes"
-              onClick={disclosure.onDismiss}
-              className="size-6 shrink-0 p-0 [&_svg]:size-3.5"
-            >
-              <XIcon aria-hidden="true" />
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
-
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        {source.loaded.status === "loading" || source.loaded.status === "idle" ? (
-          <div className="flex flex-1 items-center justify-center p-8 text-[13px]/5 text-muted-foreground">
-            <LoaderCircleIcon aria-hidden="true" className="mr-2 size-4 animate-spin" />
-            Loading preview…
-          </div>
-        ) : source.loaded.status === "error" ? (
-          <PreviewFallbackCard
-            title="Preview not available"
-            description={source.loaded.message}
-            actions={actions}
-            busy={busy}
-          />
-        ) : customViewer !== undefined ? (
-          customViewer
-        ) : viewer === "unsupported" ? (
-          <PreviewFallbackCard
-            title="Preview not available"
-            description={`Inline preview is not available for ${source.displayName}. Open it in another app, show it in Finder, or save a copy.`}
-            actions={actions}
-            busy={busy}
-          />
-        ) : viewer === "image" ? (
-          <ByteBackedImage
-            key={`${source.id}:${activeVersionNumber ?? "latest"}:${source.loaded.versionId ?? "live"}`}
-            bytes={source.loaded.bytes}
-            mimeType={source.loaded.mimeType}
-            alt={source.displayName}
+        {customViewer !== undefined && customViewerHasHeader ? (
+          <FilePreviewNotes notice={notice} disclosure={disclosure} />
+        ) : customViewer !== undefined && source.loaded.status === "ready" ? null : (
+          <FilePreviewHeader
             zoom={zoom}
-          />
-        ) : viewer === "pdf" ? (
-          <PdfPreview
-            key={`${source.id}:${activeVersionNumber ?? "latest"}:${source.loaded.versionId ?? "live"}`}
-            bytes={source.loaded.bytes}
-            zoom={zoom}
-            onOpenExternal={actions.onOpenExternal}
-          />
-        ) : viewer === "pptx" ? (
-          <PptxViewer
-            key={`${source.id}:${activeVersionNumber ?? "latest"}:${source.loaded.versionId ?? "live"}`}
-            bytes={source.loaded.bytes}
-            {...(source.loaded.companionPdfBytes !== undefined
-              ? { companionPdfBytes: source.loaded.companionPdfBytes }
-              : {})}
-            zoom={zoom}
-            onOpenExternal={actions.onOpenExternal}
-          />
-        ) : viewer === "xlsx" ? (
-          <XlsxViewer
-            key={`${source.id}:${activeVersionNumber ?? "latest"}:${source.loaded.versionId ?? "live"}`}
-            bytes={source.loaded.bytes}
-            zoom={zoom}
-            busy={busy}
-            onOpenExternal={actions.onOpenExternal}
-            onEditAsSheet={actions.onEditAsSheet}
-          />
-        ) : (
-          <TextPreview
-            bytes={source.loaded.bytes}
-            mode={viewer}
-            relativePath={source.subtitlePath ?? source.displayName}
+            onZoomChange={viewerSupportsZoom(viewer) ? setZoom : undefined}
           />
         )}
-      </div>
-    </aside>
+
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          {source.loaded.status === "loading" || source.loaded.status === "idle" ? (
+            <div className="flex flex-1 items-center justify-center p-8 text-detail text-muted-foreground">
+              <LoaderCircleIcon aria-hidden="true" className="mr-2 size-4 animate-spin" />
+              Loading preview…
+            </div>
+          ) : source.loaded.status === "error" ? (
+            <PreviewFallbackCard
+              title="Preview not available"
+              description={source.loaded.message}
+              actions={actions}
+              busy={busy}
+            />
+          ) : customViewer !== undefined ? (
+            customViewer
+          ) : viewer === "unsupported" ? (
+            <PreviewFallbackCard
+              title="Preview not available"
+              description={`Inline preview is not available for ${source.displayName}. Open it in another app, show it in Finder, or save a copy.`}
+              actions={actions}
+              busy={busy}
+            />
+          ) : viewer === "image" ? (
+            <ByteBackedImage
+              key={`${source.id}:${activeVersionNumber ?? "latest"}:${source.loaded.versionId ?? "live"}`}
+              bytes={source.loaded.bytes}
+              mimeType={source.loaded.mimeType}
+              alt={source.displayName}
+              zoom={zoom}
+            />
+          ) : viewer === "pdf" ? (
+            <PdfPreview
+              key={`${source.id}:${activeVersionNumber ?? "latest"}:${source.loaded.versionId ?? "live"}`}
+              bytes={source.loaded.bytes}
+              zoom={zoom}
+              onOpenExternal={actions.onOpenExternal}
+            />
+          ) : viewer === "pptx" ? (
+            <PptxViewer
+              key={`${source.id}:${activeVersionNumber ?? "latest"}:${source.loaded.versionId ?? "live"}`}
+              bytes={source.loaded.bytes}
+              {...(source.loaded.companionPdfBytes !== undefined
+                ? { companionPdfBytes: source.loaded.companionPdfBytes }
+                : {})}
+              zoom={zoom}
+              onOpenExternal={actions.onOpenExternal}
+            />
+          ) : viewer === "xlsx" ? (
+            <XlsxViewer
+              key={`${source.id}:${activeVersionNumber ?? "latest"}:${source.loaded.versionId ?? "live"}`}
+              bytes={source.loaded.bytes}
+              zoom={zoom}
+              busy={busy}
+              onOpenExternal={actions.onOpenExternal}
+              onEditAsSheet={actions.onEditAsSheet}
+            />
+          ) : (
+            <TextPreview
+              bytes={source.loaded.bytes}
+              mode={viewer}
+              relativePath={source.subtitlePath ?? source.displayName}
+            />
+          )}
+        </div>
+      </aside>
+    </FilePreviewHeaderContext>
   );
 }

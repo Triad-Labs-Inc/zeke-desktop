@@ -6,8 +6,17 @@ import {
   HashIcon,
   LockIcon,
   SearchIcon,
+  UsersIcon,
 } from "lucide-react";
-import { type KeyboardEvent, useCallback, useEffect, useId, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import type {
   DocDetailsEncoded,
   DocEncoded,
@@ -25,7 +34,7 @@ import {
   shareCandidates,
   shareRoles,
 } from "../lib/docShare.ts";
-import { docTitleOf } from "../lib/docsSidebar.ts";
+import { docTitleOf, sharedWithWords } from "../lib/docsSidebar.ts";
 import { useComboboxActive } from "../lib/useComboboxActive.ts";
 import { useCopyFeedback } from "../lib/useCopyFeedback.ts";
 import { cn } from "../lib/utils.ts";
@@ -45,8 +54,8 @@ import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.tsx";
  * The Share button and its menu for whoever may edit the doc, from the
  * boards "A1 · Share", "A2 · Roles", "A3 · Public link" and "A10 ·
  * Picking who". Its owner adds a person or a channel with a role, changes
- * or removes each entry's role, and moves the doc back to Private (which
- * also turns its public link off). Every editor turns the public link on
+ * or removes each entry's role, and stops sharing it at once (which also
+ * turns its public link off). Every editor turns the public link on
  * or off and copies it; an editor who is not the owner sees one line
  * saying turning it on notifies the owner. While the workspace has public
  * links turned off (Settings › Docs), there is no Turn on, only one line
@@ -149,21 +158,12 @@ export function DocShareButton({
         }
       }}
     >
-      <PopoverTrigger
-        render={
-          <Button
-            className="h-7 rounded-[7px] px-3 text-sm/5 font-semibold"
-            aria-haspopup="dialog"
-          />
-        }
-      >
-        Share
-      </PopoverTrigger>
+      <PopoverTrigger render={<Button size="sm" aria-haspopup="dialog" />}>Share</PopoverTrigger>
       <PopoverContent
         aria-labelledby={headingId}
         side="bottom"
         align="end"
-        className="flex w-[400px] flex-col rounded-xl p-2 shadow-lg"
+        className={sharePopoverClass}
       >
         <ShareMenu
           headingId={headingId}
@@ -178,6 +178,102 @@ export function DocShareButton({
     </Popover>
   );
 }
+
+/**
+ * The "Shared with" cell of a doc in Personal (board 18): the same Share
+ * menu, from the list. The doc's details are read only while it is open.
+ * In a narrow row, where the words are in the second line, it is an icon.
+ */
+export function SharedWithButton({
+  entry,
+  doc,
+  sources,
+  onOpenChange,
+  focusAfter,
+  children,
+}: {
+  entry: AccountWorkspace;
+  /** A prose doc of the person's own, outside any Space. */
+  doc: DocEncoded;
+  sources: DocShareSources;
+  /** The menu opened, or finished closing. */
+  onOpenChange: (open: boolean) => void;
+  /** Where the focus goes as it closes; `null` for this button. */
+  focusAfter: () => HTMLElement | null;
+  /** Whom it is shared with. */
+  children: ReactNode;
+}) {
+  const headingId = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const [details, setDetails, , failure] = useDocDetails(
+    entry.accountId,
+    entry.workspace.id,
+    doc.id,
+    open ? docDetailsVersion(doc) : null,
+  );
+  const { names, more } = sharedWithWords(doc);
+  return (
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (next) onOpenChange(true);
+      }}
+      onOpenChangeComplete={(next) => {
+        if (!next) onOpenChange(false);
+      }}
+    >
+      <PopoverTrigger
+        render={
+          <button
+            ref={trigger}
+            type="button"
+            aria-haspopup="dialog"
+            aria-label={`Sharing of ${docTitleOf(doc.title)}: ${names}${more === 0 ? "" : ` and ${more} more`}`}
+            className={cn(
+              "-ml-1.5 flex h-8 max-w-full min-w-0 items-center gap-2 rounded-sm px-1.5 text-left",
+              "@max-[760px]:ml-0 @max-[760px]:px-2 group-data-[narrow]/space:ml-0 group-data-[narrow]/space:px-2",
+              "hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-expanded:bg-accent",
+            )}
+          />
+        }
+      >
+        <span className="flex min-w-0 items-center gap-2 @max-[760px]:hidden group-data-[narrow]/space:hidden">
+          {children}
+        </span>
+        <UsersIcon
+          aria-hidden="true"
+          className="hidden size-4 shrink-0 text-muted-foreground @max-[760px]:block group-data-[narrow]/space:block"
+        />
+      </PopoverTrigger>
+      <PopoverContent
+        aria-labelledby={headingId}
+        side="bottom"
+        align="start"
+        finalFocus={() => focusAfter() ?? trigger.current}
+        className={sharePopoverClass}
+      >
+        <ShareMenu
+          headingId={headingId}
+          entry={entry}
+          title={doc.title}
+          isOwner
+          details={details}
+          onDetails={setDetails}
+          sources={sources}
+        />
+        {details === null && failure !== null ? (
+          <p role="alert" className="px-2 pb-1.5 text-detail text-destructive">
+            {failure}
+          </p>
+        ) : null}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+const sharePopoverClass = "flex w-[400px] flex-col rounded-xl p-2 shadow-lg";
 
 export function ShareMenu({
   headingId,
@@ -248,7 +344,7 @@ export function ShareMenu({
     <>
       <p
         id={headingId}
-        className="flex h-[30px] items-center px-2 text-sm/5 font-semibold text-foreground"
+        className="flex h-[30px] items-center px-2 text-sm font-semibold text-foreground"
       >
         <span className="truncate">Share “{docTitleOf(title)}”</span>
       </p>
@@ -264,9 +360,7 @@ export function ShareMenu({
             <RoleSelect role={role} onRole={setRole} />
           </div>
           <div className="flex flex-col pt-2.5 pb-1.5">
-            <p className="px-2 pb-1 text-xs/4 font-medium text-muted-foreground">
-              Who can open this
-            </p>
+            <p className="px-2 pb-1 text-xs font-medium text-muted-foreground">Who can open this</p>
             <ul className="flex max-h-64 flex-col overflow-y-auto">
               <li className="flex h-10 items-center gap-2.5 px-2">
                 <InitialAvatar
@@ -274,8 +368,8 @@ export function ShareMenu({
                   name={details?.ownerName ?? "You"}
                   size="quote"
                 />
-                <span className="min-w-0 flex-1 truncate text-sm/5 font-medium">You</span>
-                <span className="text-[13px]/5 text-muted-foreground">Owner</span>
+                <span className="min-w-0 flex-1 truncate text-sm font-medium">You</span>
+                <span className="text-detail text-muted-foreground">Owner</span>
               </li>
               {entries.map((each) => (
                 <li key={entryKey(each)} className="flex h-10 items-center gap-2.5 px-2">
@@ -284,7 +378,7 @@ export function ShareMenu({
                   ) : (
                     <ChannelTile />
                   )}
-                  <span className="min-w-0 flex-1 truncate text-sm/5 font-medium">{each.name}</span>
+                  <span className="min-w-0 flex-1 truncate text-sm font-medium">{each.name}</span>
                   <EntryRoleMenu
                     name={entryName(each)}
                     role={each.role}
@@ -298,21 +392,22 @@ export function ShareMenu({
                 </li>
               ))}
             </ul>
-            {entries.length > 0 ? (
+            {entries.length > 0 || details?.hasPublicLink === true ? (
               <Button
                 variant="ghost"
-                className="mx-1 mt-1 h-8 justify-start px-2 text-[13px]/5 font-medium"
+                disabled={busy}
+                className="mx-1 mt-1 justify-start text-destructive hover:text-destructive"
                 onClick={() => void run((id) => window.zeke.makeDocPrivate(account, workspace, id))}
               >
-                <LockIcon aria-hidden="true" className="text-muted-foreground" />
-                Move to Private
+                <LockIcon aria-hidden="true" />
+                Stop sharing
               </Button>
             ) : null}
           </div>
         </>
       ) : null}
       {problem === null ? null : (
-        <p role="alert" className="px-2 pb-1.5 text-[13px]/5 text-destructive">
+        <p role="alert" className="px-2 pb-1.5 text-detail text-destructive">
           {problem}
         </p>
       )}
@@ -369,24 +464,19 @@ function PublicLinkSection({
       >
         {globe}
         <span className="flex min-w-0 flex-1 flex-col">
-          <span className="text-sm/5 font-medium">Public link</span>
+          <span className="text-sm font-medium">Public link</span>
           {!allowed ? (
-            <span className="text-[13px]/[18px] text-muted-foreground">
+            <span className="text-detail text-muted-foreground">
               Public links are turned off for this workspace.
             </span>
           ) : isOwner ? null : (
-            <span className="text-[13px]/[18px] text-muted-foreground">
+            <span className="text-detail text-muted-foreground">
               Turning this on notifies the doc owner.
             </span>
           )}
         </span>
         {allowed ? (
-          <Button
-            variant="outline"
-            disabled={!ready}
-            onClick={() => onTurn(true)}
-            className="h-[30px] rounded-lg px-3 font-semibold"
-          >
+          <Button variant="outline" disabled={!ready} onClick={() => onTurn(true)}>
             Turn on
           </Button>
         ) : null}
@@ -400,8 +490,8 @@ function PublicLinkSection({
       <div className="flex items-start gap-2.5">
         {globe}
         <span className="flex min-w-0 flex-col">
-          <span className="text-sm/5 font-medium">Public link is on</span>
-          <span className="text-[13px]/[18px] text-muted-foreground">
+          <span className="text-sm font-medium">Public link is on</span>
+          <span className="text-detail text-muted-foreground">
             Anyone with the link can read the latest version.
           </span>
         </span>
@@ -409,14 +499,12 @@ function PublicLinkSection({
       {/* A new address starts a new "Copied". */}
       <PublicLinkAddress key={link.url} url={link.url} />
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[13px]/[19px] text-muted-foreground">
-          Read only. No sign-in needed.
-        </span>
+        <span className="text-detail text-muted-foreground">Read only. No sign-in needed.</span>
         <button
           type="button"
           disabled={!ready}
           onClick={() => onTurn(false)}
-          className="shrink-0 text-[13px]/5 font-semibold text-destructive hover:underline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 disabled:hover:no-underline"
+          className="shrink-0 text-detail font-semibold text-destructive hover:underline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 disabled:hover:no-underline"
         >
           Turn off link
         </button>
@@ -436,12 +524,9 @@ function PublicLinkAddress({ url }: { url: string }) {
         title={url}
         className="flex h-[34px] min-w-0 flex-1 items-center rounded-lg border border-border bg-muted/40 px-2.5"
       >
-        <span className="truncate font-mono text-[13px]/5">{url.replace(/^https?:\/\//, "")}</span>
+        <span className="truncate font-mono text-detail">{url.replace(/^https?:\/\//, "")}</span>
       </span>
-      <Button
-        onClick={() => void copy(url)}
-        className="h-[34px] shrink-0 rounded-lg px-3 text-[13px]/5 font-semibold"
-      >
+      <Button onClick={() => void copy(url)} className="shrink-0">
         {result === "copied" ? "Copied" : result === "failed" ? "Could not copy" : "Copy link"}
       </Button>
     </div>
@@ -511,7 +596,7 @@ function SharePicker({
           value={query}
           onChange={(event) => onQuery(event.target.value)}
           onKeyDown={onKeyDown}
-          className="min-w-0 flex-1 bg-transparent text-sm/5 outline-hidden placeholder:text-muted-foreground"
+          className="min-w-0 flex-1 bg-transparent text-sm outline-hidden placeholder:text-muted-foreground"
         />
       </label>
       {open ? (
@@ -519,7 +604,7 @@ function SharePicker({
           id={listId}
           role="listbox"
           aria-label="People and channels"
-          className="absolute top-full left-0 z-10 mt-1 flex w-[284px] flex-col rounded-[10px] border border-border bg-popover p-1.5 shadow-lg"
+          className="absolute top-full left-0 z-10 mt-1 flex w-[284px] flex-col rounded-lg border border-border bg-popover p-1.5 shadow-lg"
         >
           {candidates.map((candidate) => {
             const key = candidateKey(candidate);
@@ -535,7 +620,7 @@ function SharePicker({
                 onMouseEnter={() => candidate.kind !== "slack" && setActiveKey(key)}
                 onClick={() => onPick(candidate)}
                 className={cn(
-                  "flex items-center gap-2.5 rounded-[7px] px-2 py-[7px]",
+                  "flex items-center gap-2.5 rounded-sm px-2 py-[7px]",
                   candidate.kind === "slack" ? "cursor-default" : "cursor-pointer",
                   isActive && "bg-muted",
                 )}
@@ -555,7 +640,7 @@ function CandidateRow({ candidate }: { candidate: ShareCandidate }) {
     return (
       <>
         <InitialAvatar userId={candidate.userId} name={candidate.name} size="quote" />
-        <span className="min-w-0 truncate text-sm/5 font-medium">{candidate.name}</span>
+        <span className="min-w-0 truncate text-sm font-medium">{candidate.name}</span>
       </>
     );
   }
@@ -564,8 +649,8 @@ function CandidateRow({ candidate }: { candidate: ShareCandidate }) {
       <>
         <ChannelTile isPrivate={candidate.visibility === "private"} />
         <span className="flex min-w-0 items-baseline gap-2">
-          <span className="truncate text-sm/5 font-medium">{candidate.name}</span>
-          <span className="shrink-0 text-xs/4 text-muted-foreground">
+          <span className="truncate text-sm font-medium">{candidate.name}</span>
+          <span className="shrink-0 text-xs text-muted-foreground">
             {candidate.memberCount === 1 ? "1 person" : `${candidate.memberCount} people`}
           </span>
         </span>
@@ -577,15 +662,13 @@ function CandidateRow({ candidate }: { candidate: ShareCandidate }) {
     <>
       <span
         aria-hidden="true"
-        className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-[11px]/[14px] font-semibold text-muted-foreground"
+        className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-semibold text-muted-foreground"
       >
         {candidate.name.trim().charAt(0).toUpperCase()}
       </span>
       <span className="flex min-w-0 flex-col">
-        <span className="truncate text-sm/5 font-medium text-muted-foreground">
-          {candidate.name}
-        </span>
-        <span className="text-xs/4 text-muted-foreground">Only on Slack. Use the public link.</span>
+        <span className="truncate text-sm font-medium text-muted-foreground">{candidate.name}</span>
+        <span className="text-xs text-muted-foreground">Only on Slack. Use the public link.</span>
       </span>
     </>
   );
@@ -616,14 +699,7 @@ export function RoleSelect({
 }) {
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger
-        render={
-          <Button
-            variant="outline"
-            className="h-[34px] gap-1 rounded-lg border-border px-2.5 text-[13px]/5 font-medium"
-          />
-        }
-      >
+      <DropdownMenuTrigger render={<Button variant="outline" className="gap-1" />}>
         {roleWords[role]}
         <ChevronDownIcon
           aria-hidden="true"
@@ -631,7 +707,7 @@ export function RoleSelect({
           className="size-3! text-muted-foreground"
         />
       </DropdownMenuTrigger>
-      <DropdownMenuContent size="sm" className={lines === undefined ? "w-44" : "w-[296px] p-1.5"}>
+      <DropdownMenuContent className={lines === undefined ? "w-44" : "w-[296px] p-1.5"}>
         {shareRoles.map((each) => (
           <RoleItem
             key={each}
@@ -664,8 +740,9 @@ function EntryRoleMenu({
         render={
           <Button
             variant="ghost"
+            size="sm"
             aria-label={`${roleWords[role]}, ${name}`}
-            className="h-7 gap-1 px-1.5 text-[13px]/5 font-medium"
+            className="gap-1 px-1.5"
           />
         }
       >
@@ -676,7 +753,7 @@ function EntryRoleMenu({
           className="size-3! text-muted-foreground"
         />
       </DropdownMenuTrigger>
-      <DropdownMenuContent size="sm" className="w-56">
+      <DropdownMenuContent className="w-56">
         {shareRoles.map((each) => (
           <RoleItem
             key={each}

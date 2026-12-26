@@ -8,6 +8,7 @@ import { docImageMaxBytes, docMaxImagesPerPublish } from "@zeke/shared/docImageR
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
 import { Context, Effect, Layer } from "effect";
 import {
+  type PrivateCopyPicture,
   type StudioCopiedFrom,
   type StudioCopiedFromEntry,
   studioCopiedFromListLimit,
@@ -25,12 +26,16 @@ import type { StudioStoreService } from "./store/StudioStore.ts";
 import { StudioStore } from "./store/StudioStore.ts";
 import { Studio, type StudioService } from "./Studio.ts";
 import { studioStoreFailed } from "./studioCallParts.ts";
+import { pickFreeRelativePath } from "./studioFreePath.ts";
 import { checkDocImage, type CheckedDocImage, type ImportedDocImages } from "./studioDocImages.ts";
 import {
+  cardPictureKey,
   convertForPrivateCopy,
+  type FrozenCards,
   type ImportedPrivateCopyImage,
   privateCopyImageIds,
   type StudioPrivateCopyBody,
+  type StudioPrivateCopyCardsInput,
   type StudioPrivateCopyConverters,
 } from "./studioPrivateCopyConverters.ts";
 
@@ -58,8 +63,12 @@ import {
  * failure after that, the document's save included, removes every image
  * this copy added: nothing is left behind in Studio.
  *
- * Reading the images is the only call to the server, an ordinary read by
- * a member: the Space never learns a copy was taken.
+ * A whiteboard's cards bring what they showed the person with them
+ * (`request.cards`), read by the window as a member just before; a slide's
+ * picture is added to the library with the document's own.
+ *
+ * Reading the images is the only call to the server from here, an ordinary
+ * read by a member: the Space never learns a copy was taken.
  * Nothing here logs a title, a name or an id.
  */
 
@@ -104,8 +113,16 @@ export interface StudioPrivateCopierDeps {
   readonly converters?: StudioPrivateCopyConverters;
 }
 
+/** A request as it reaches main: what its cards hold is read when the copy is made. */
+export type CheckedPrivateCopyRequest = Omit<StudioPrivateCopyRequest, "cards"> & {
+  readonly cards?: {
+    readonly cards: StudioPrivateCopyCardsInput;
+    readonly pictures: ReadonlyArray<PrivateCopyPicture>;
+  };
+};
+
 export interface StudioPrivateCopier {
-  readonly take: (request: StudioPrivateCopyRequest) => Effect.Effect<StudioPrivateCopyAnswer>;
+  readonly take: (request: CheckedPrivateCopyRequest) => Effect.Effect<StudioPrivateCopyAnswer>;
   readonly copiedFrom: (
     fileId: string,
     expectedScope: StudioScope | undefined,
@@ -125,31 +142,6 @@ const copyTitleOf = (title: string) => {
   const trimmed = title.trim().slice(0, studioMaxDocumentTitleLength).trim();
   return trimmed === "" ? "Untitled" : trimmed;
 };
-
-/** `<stem><extension>`, or `<stem>-copy-<n><extension>` when a live file in the library has it. */
-const pickFreeRelativePath = (
-  store: StudioPrivateCopierDeps["store"],
-  scope: StudioScope,
-  stem: string,
-  extension: string,
-) =>
-  Effect.gen(function* () {
-    // Every candidate ends with the (ASCII) extension, so this reads every
-    // live file it could collide with, however large the library.
-    const paths = yield* store.listActiveRelativePathsEndingWith(scope, extension);
-    const taken = new Set(paths.map((path) => path.toLowerCase()));
-    const first = `${stem}${extension}`;
-    if (!taken.has(first.toLowerCase())) {
-      return first;
-    }
-    for (let n = 2; n <= 1_000; n += 1) {
-      const candidate = `${stem}-copy-${n}${extension}`;
-      if (!taken.has(candidate.toLowerCase())) {
-        return candidate;
-      }
-    }
-    return `${stem}-${Date.now()}${extension}`;
-  });
 
 /** One image of the Space document, downloaded and checked. */
 interface DownloadedImage {
@@ -178,7 +170,7 @@ export const makeStudioPrivateCopier = (deps: StudioPrivateCopierDeps): StudioPr
 
   /** Every image the document names, downloaded and checked before Studio is touched. */
   const downloadCopyImages = (
-    request: StudioPrivateCopyRequest,
+    request: CheckedPrivateCopyRequest,
     imageIds: ReadonlyArray<string>,
     noun: string,
   ): Effect.Effect<Step<ReadonlyArray<DownloadedImage>>> =>
@@ -224,9 +216,10 @@ export const makeStudioPrivateCopier = (deps: StudioPrivateCopierDeps): StudioPr
    * library, so a copy stopped from outside removes them too.
    */
   const importAndConvert = (
-    request: StudioPrivateCopyRequest,
+    request: CheckedPrivateCopyRequest,
     downloaded: ReadonlyArray<DownloadedImage>,
     noun: string,
+    frozen: FrozenCards | null,
     added: { images: ImportedDocImages | null },
   ): Effect.Effect<Step<ImportedCopy>> =>
     Effect.gen(function* () {
@@ -267,6 +260,7 @@ export const makeStudioPrivateCopier = (deps: StudioPrivateCopierDeps): StudioPr
         request.state,
         importedImages,
         deps.converters,
+        frozen,
       );
       if (!body.ok) {
         yield* purgeImages(images);
@@ -284,7 +278,7 @@ export const makeStudioPrivateCopier = (deps: StudioPrivateCopierDeps): StudioPr
           fileIds: images.images.map((image) => image.libraryFileId),
         });
 
-  const take = (request: StudioPrivateCopyRequest): Effect.Effect<StudioPrivateCopyAnswer> =>
+  const take = (request: CheckedPrivateCopyRequest): Effect.Effect<StudioPrivateCopyAnswer> =>
     Effect.gen(function* () {
       const noun = studioPrivateCopyKindOf(request.docKind)?.noun ?? "document";
       const notCopyable = failed("not-copyable", studioPrivateCopyNotices.notCopyable(noun));
@@ -292,7 +286,10 @@ export const makeStudioPrivateCopier = (deps: StudioPrivateCopierDeps): StudioPr
         return notCopyable;
       }
       const imageIds = privateCopyImageIds(request.docKind, request.state, deps.converters);
-      if (imageIds === null || imageIds.length > docMaxImagesPerPublish) {
+      const frozen =
+        request.cards === undefined ? null : { cards: request.cards.cards, copiedAt: deps.now() };
+      const pictures = request.cards?.pictures ?? [];
+      if (imageIds === null || imageIds.length + pictures.length > docMaxImagesPerPublish) {
         yield* Effect.logWarning("A Space document could not be read for a private copy.");
         return notCopyable;
       }
@@ -302,14 +299,27 @@ export const makeStudioPrivateCopier = (deps: StudioPrivateCopierDeps): StudioPr
       }
       // With no image, the body is read once, before Studio is touched.
       const bodyWithoutImages =
-        imageIds.length === 0
-          ? convertForPrivateCopy(request.docKind, request.state, new Map(), deps.converters)
+        imageIds.length + pictures.length === 0
+          ? convertForPrivateCopy(
+              request.docKind,
+              request.state,
+              new Map(),
+              deps.converters,
+              frozen,
+            )
           : null;
       if (bodyWithoutImages !== null && !bodyWithoutImages.ok) {
         yield* Effect.logWarning("A Space document could not be read for a private copy.");
         return notCopyable;
       }
 
+      const drawn = pictures.flatMap(({ id, bytes }) => {
+        const checked = checkDocImage(bytes);
+        return checked === null ? [] : [{ imageId: cardPictureKey(id), bytes, checked }];
+      });
+      if (drawn.length !== pictures.length) {
+        return notCopyable;
+      }
       const downloaded = yield* downloadCopyImages(request, imageIds, noun);
       if (!downloaded.done) {
         return downloaded.answer;
@@ -341,7 +351,13 @@ export const makeStudioPrivateCopier = (deps: StudioPrivateCopierDeps): StudioPr
         const prepared: Step<ImportedCopy> =
           bodyWithoutImages !== null && bodyWithoutImages.ok
             ? done({ body: bodyWithoutImages, images: null })
-            : yield* importAndConvert(request, downloaded.value, noun, added);
+            : yield* importAndConvert(
+                request,
+                [...downloaded.value, ...drawn],
+                noun,
+                frozen,
+                added,
+              );
         if (!prepared.done) {
           return prepared;
         }

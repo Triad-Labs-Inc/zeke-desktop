@@ -2,7 +2,11 @@ import type { DocKind, DocsViewEncoded } from "@zeke/shared";
 import { useState } from "react";
 import type { CreatableDocKind } from "../../desktopDocKinds.ts";
 import type { DocEncoded, DocsAnswer } from "../../docsIpc.ts";
+import type { DocPlace, PlacedRef, PlaceLists } from "./arrangedPlaces.ts";
+import type { Dragged, DropSpot } from "./dropRules.ts";
 import { savedCopyNotices } from "./savedCopyNotices.ts";
+import { type AddedFilesController, useAddedFiles } from "./useAddedFiles.ts";
+import { useArranging } from "./useArranging.ts";
 import { useMainProcessView } from "./useMainProcessView.ts";
 import { type SpacesController, type SpacesPage, useSpaces } from "./useSpaces.ts";
 import { type AccountWorkspace, entryKey } from "./workspaces.ts";
@@ -50,23 +54,27 @@ export interface DocsController {
   readonly openRequest: number;
   /** Opens a doc in Docs (closing the one open), or none. */
   readonly open: (docId: string | null) => void;
+  /** Opens a doc from a card on the whiteboard open now, which Back then returns to. */
+  readonly openFromBoard: (docId: string) => void;
+  /** Goes back to the whiteboard the open doc was opened from; `null` when it was not. */
+  readonly backToBoard: (() => void) | null;
   /** The workspace's Spaces and the homes opened (`useSpaces`). */
   readonly spaces: SpacesController;
   /**
    * What the main column shows with no doc open: the Spaces overview, a
-   * Space's home, or `null` for the plain Docs page.
+   * home, Shared with me, or `null` for the start page.
    */
   readonly spacesPage: SpacesPage | null;
   /**
-   * Shows the Spaces overview or a Space's home, or with `null` the plain
-   * Docs page, closing the doc open.
+   * Shows one of the Spaces pages, or with `null` the start page,
+   * closing the doc open.
    */
   readonly showSpaces: (page: SpacesPage | null) => void;
   /** The Space whose Members dialog (board A5) is open, or `null`. */
   readonly spaceMembersOf: string | null;
   /** Opens a Space's Members dialog, or with `null` closes it. */
   readonly showSpaceMembers: (spaceId: string | null) => void;
-  /** Whether Create a Space (board A4) is open. */
+  /** Whether New Space (board 15) is open. */
   readonly createSpaceOpen: boolean;
   readonly setCreateSpaceOpen: (open: boolean) => void;
   /** Opens a doc in Docs with comment `commentId` selected (an Inbox doc comment). */
@@ -76,34 +84,58 @@ export interface DocsController {
    * opening the doc again later never shows that comment again.
    */
   readonly clearCommentFocus: (request: number) => void;
-  /** A new Private doc, optionally in a folder, opened with its title focused. */
+  /** A new document of `kind` in Personal, optionally in a folder, opened with its title focused. */
   readonly createDoc: (
     folderId?: string | null,
+    kind?: CreatableDocKind,
     options?: DocsActionOptions,
   ) => Promise<ActionError>;
   /**
    * A new document in a Space, opened at once: "Untitled doc" with its
-   * title selected, or with `kind: "sheets"` "Untitled sheet". Its sentence
-   * when it fails is the caller's to show.
+   * title selected, or with `kind: "sheets"` "Untitled sheet"; in the
+   * Space's folder `folderId` when given. Its sentence when it fails is the
+   * caller's to show.
    */
-  readonly createSpaceDoc: (spaceId: string, kind?: CreatableDocKind) => Promise<ActionError>;
+  readonly createSpaceDoc: (
+    spaceId: string,
+    kind?: CreatableDocKind,
+    folderId?: string | null,
+  ) => Promise<ActionError>;
   /**
    * The kind of a doc: as the list says, or as its create answered while
    * the list does not hold it yet; `undefined` when neither knows it.
    */
   readonly kindOf: (docId: string) => DocKind | undefined;
-  /** Whether a `createDoc` or `createSpaceDoc` is on its way: New doc waits for it. */
+  /** Whether a `createDoc` or `createSpaceDoc` is on its way: New waits for it. */
   readonly creating: boolean;
   readonly renameDoc: (
     docId: string,
     title: string,
     options?: DocsActionOptions,
   ) => Promise<ActionError>;
-  readonly moveDoc: (docId: string, folderId: string | null) => Promise<boolean>;
-  /** Moves a doc of the person's own into a Space, or between Spaces (board A6a). */
-  readonly moveDocToSpace: (docId: string, spaceId: string) => Promise<ActionError>;
-  /** Takes a doc of the person's own out of its Space, into their Private docs (A6b). */
-  readonly makeDocPrivate: (docId: string) => Promise<ActionError>;
+  /** The docs, folders and Spaces on screen, with every move not answered yet in its place. */
+  readonly lists: PlaceLists;
+  /**
+   * Puts a doc or a folder in a spot of its own home, or a Space in the
+   * list, at once (`useArranging`); why not is also the sidebar's `notice`.
+   */
+  readonly arrange: (dragged: Dragged, spot: DropSpot) => Promise<ActionError>;
+  /**
+   * Moves a doc of the person's own into another home (boards A6a, A6b), a
+   * Space where they can edit or Personal, right after `after` there. Its
+   * sentence is the caller's to show, who has asked first if it must;
+   * `atOnce` shows it there before the server answers.
+   */
+  readonly moveDocHome: (
+    docId: string,
+    to: DocPlace,
+    after?: PlacedRef | null,
+    options?: { readonly atOnce?: boolean },
+  ) => Promise<ActionError>;
+  /** Files of the computer on their way in, and those not added (`useAddedFiles`). */
+  readonly added: AddedFilesController;
+  /** Shows `sentence` as the sidebar's `notice` until the next action, or clears it. */
+  readonly showNotice: (sentence: string | null) => void;
   readonly deleteDoc: (docId: string, options?: DocsActionOptions) => Promise<ActionError>;
   readonly createFolder: (name: string, options?: DocsActionOptions) => Promise<ActionError>;
   readonly renameFolder: (
@@ -111,11 +143,22 @@ export interface DocsController {
     name: string,
     options?: DocsActionOptions,
   ) => Promise<ActionError>;
-  /** Deletes a folder; its docs move to the top of Private. */
+  /** Deletes a folder; its docs move to the top of Personal. */
   readonly deleteFolder: (folderId: string, options?: DocsActionOptions) => Promise<ActionError>;
-  /** Saves the edits the doc's room never stored as a new Private doc, and opens it. */
+  /** Saves the edits the doc's room never stored as a new doc in Personal, and opens it. */
   readonly saveUnsentCopy: (docId: string, title: string) => Promise<boolean>;
   readonly discardUnsent: (docId: string) => Promise<boolean>;
+  /**
+   * A new private whiteboard holding `update`, the whole of board `docId`:
+   * its id, or why not, which the caller shows.
+   */
+  readonly duplicateWhiteboard: (board: {
+    readonly docId: string;
+    readonly title: string;
+    readonly update: Uint8Array;
+  }) => Promise<
+    { readonly ok: true; readonly docId: string } | { readonly ok: false; readonly error: string }
+  >;
   /** Reads the workspace's docs again (Try again). */
   readonly reload: () => void;
 }
@@ -166,6 +209,17 @@ const withOpen = (
   return rest;
 };
 
+/** `spaces` with `shown` in place of the Spaces main holds. */
+const withSpacesShown = (
+  spaces: SpacesController,
+  held: NonNullable<SpacesController["workspace"]>,
+  shown: PlaceLists["spaces"],
+): SpacesController => ({
+  ...spaces,
+  workspace: { ...held, spaces: shown },
+  summaryOf: (spaceId) => shown.find((space) => space.id === spaceId),
+});
+
 interface DocsState {
   /** The workspace `notice` is about; another workspace starts without one. */
   readonly key: string | null;
@@ -186,6 +240,8 @@ interface DocsState {
   readonly createdKinds: Readonly<Record<string, DocKind>>;
   readonly createSpaceOpen: boolean;
   readonly spaceMembersOf: string | null;
+  /** The doc last opened from a whiteboard's card, and that board. */
+  readonly fromBoard: { readonly docId: string; readonly boardId: string } | null;
 }
 
 /**
@@ -197,7 +253,7 @@ interface DocsState {
  */
 export function useDocs(entry: AccountWorkspace | undefined): DocsController {
   const { view } = useMainProcessView("docs", getDocs, onDocsChanged);
-  const spaces = useSpaces(entry);
+  const heldSpaces = useSpaces(entry);
   const key = entry === undefined ? null : entryKey(entry);
   const [state, setState] = useState<DocsState>({
     key,
@@ -211,6 +267,7 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
     createdKinds: {},
     createSpaceOpen: false,
     spaceMembersOf: null,
+    fromBoard: null,
   });
   // Another workspace: its own notice, React's way to follow a value without an effect.
   if (state.key !== key) {
@@ -222,6 +279,7 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
       commentFocus: null,
       createSpaceOpen: false,
       spaceMembersOf: null,
+      fromBoard: null,
     }));
   }
   /** The notice of workspace `about`: dropped once another workspace is on screen. */
@@ -295,21 +353,54 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
     return created.ok ? null : created.error;
   };
   const openDocId = key === null ? null : (state.open[key] ?? null);
+  const added = useAddedFiles(entry, openDocId);
+  const { fromBoard } = state;
+  const cameFrom =
+    state.key === key && fromBoard !== null && fromBoard.docId === openDocId
+      ? fromBoard.boardId
+      : null;
+  const openDoc = (docId: string | null, boardId: string | null) => {
+    if (key === null) {
+      return;
+    }
+    openIn(key, docId);
+    setState((previous) => ({
+      ...previous,
+      openRequest: previous.openRequest + 1,
+      fromBoard: docId === null || boardId === null ? null : { docId, boardId },
+    }));
+  };
   const spacesPage = key === null ? null : (state.spacesPages[key] ?? null);
+  const held = docsOf(view, entry);
+  const heldLists: PlaceLists = {
+    docs: held?.docs ?? [],
+    folders: held?.folders ?? [],
+    spaces: heldSpaces.workspace?.spaces ?? [],
+  };
+  const { lists, arrange, moveHome } = useArranging({
+    entry,
+    lists: heldLists,
+    report: setNotice,
+  });
+  const workspace =
+    held === undefined || lists === heldLists
+      ? held
+      : { ...held, docs: lists.docs, folders: lists.folders };
+  const spaces =
+    heldSpaces.workspace === undefined || lists === heldLists
+      ? heldSpaces
+      : withSpacesShown(heldSpaces, heldSpaces.workspace, lists.spaces);
 
   return {
-    workspace: docsOf(view, entry),
+    workspace,
     notice: state.key === key ? state.notice : null,
     openDocId,
     titleFocus: state.key === key ? state.titleFocus : null,
     commentFocus: state.key === key ? state.commentFocus : null,
     openRequest: state.openRequest,
-    open: (docId) => {
-      if (key !== null) {
-        openIn(key, docId);
-        setState((previous) => ({ ...previous, openRequest: previous.openRequest + 1 }));
-      }
-    },
+    open: (docId) => openDoc(docId, null),
+    openFromBoard: (docId) => openDoc(docId, openDocId),
+    backToBoard: cameFrom === null ? null : () => openDoc(cameFrom, null),
     spaces,
     spacesPage,
     spaceMembersOf: state.key === key ? state.spaceMembersOf : null,
@@ -353,40 +444,39 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
       setState((previous) =>
         previous.commentFocus?.request === request ? { ...previous, commentFocus: null } : previous,
       ),
-    createDoc: (folderId = null, options) =>
+    createDoc: (folderId = null, kind = "doc", options) =>
       createAndOpen(
         (accountId, workspaceId) =>
-          window.zeke.createDoc(accountId, workspaceId, folderId === null ? {} : { folderId }),
+          window.zeke.createDoc(accountId, workspaceId, {
+            ...(folderId === null ? {} : { folderId }),
+            ...(kind === "doc" ? {} : { kind }),
+          }),
         options,
       ),
-    createSpaceDoc: (spaceId, kind) =>
+    createSpaceDoc: (spaceId, kind, folderId = null) =>
       createAndOpen(
         (accountId, workspaceId) =>
-          window.zeke.createSpaceDoc(accountId, workspaceId, spaceId, kind),
+          folderId === null
+            ? window.zeke.createSpaceDoc(accountId, workspaceId, spaceId, kind)
+            : window.zeke.createSpaceDoc(accountId, workspaceId, spaceId, kind, folderId),
         { showsOwnError: true },
       ),
     kindOf: (docId) =>
-      docsOf(view, entry)?.docs.find((doc) => doc.id === docId)?.kind ?? state.createdKinds[docId],
+      held?.docs.find((doc) => doc.id === docId)?.kind ?? state.createdKinds[docId],
     creating: state.creating > 0,
     renameDoc: (docId, title, options) =>
       act(
         (accountId, workspaceId) => window.zeke.renameDoc(accountId, workspaceId, docId, title),
         options,
       ),
-    moveDoc: async (docId, folderId) =>
-      (await act((accountId, workspaceId) =>
-        window.zeke.moveDoc(accountId, workspaceId, docId, folderId),
-      )) === null,
-    moveDocToSpace: (docId, spaceId) =>
-      act(
-        (accountId, workspaceId) =>
-          window.zeke.moveDocToSpace(accountId, workspaceId, docId, spaceId),
-        { showsOwnError: true },
-      ),
-    makeDocPrivate: (docId) =>
-      act((accountId, workspaceId) => window.zeke.makeDocPrivate(accountId, workspaceId, docId), {
-        showsOwnError: true,
-      }),
+    lists,
+    added,
+    arrange,
+    moveDocHome: (docId, to, after = null, { atOnce = false } = {}) =>
+      moveHome(docId, to, after, { atOnce }),
+    showNotice: (sentence) => {
+      if (key !== null) setNotice(key, sentence);
+    },
     deleteDoc: async (docId, options) => {
       const deleted = await run(
         (accountId, workspaceId) => window.zeke.deleteDoc(accountId, workspaceId, docId),
@@ -430,6 +520,25 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
         openIn(saved.key, saved.value.doc.id);
       }
       return saved.ok;
+    },
+    duplicateWhiteboard: async (board) => {
+      const copied = await run(
+        (accountId, workspaceId) =>
+          window.zeke.duplicateWhiteboard({ accountId, workspaceId, ...board }),
+        { showsOwnError: true },
+      );
+      if (!copied.ok) {
+        return copied;
+      }
+      const { doc, notice } = copied.value;
+      if (notice !== null) {
+        savedCopyNotices.show(doc.id, notice);
+      }
+      setState((previous) => ({
+        ...previous,
+        createdKinds: { ...previous.createdKinds, [doc.id]: "whiteboard" },
+      }));
+      return { ok: true, docId: doc.id };
     },
     discardUnsent: async (docId) =>
       (await act((accountId, workspaceId) =>

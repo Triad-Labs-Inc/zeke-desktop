@@ -44,7 +44,7 @@ function LaterActions({ item, pane }: { item: SavedItemEntry; pane: LaterViewPan
       {item.status === "in_progress" ? (
         <Button
           variant="outline"
-          size="md"
+          size="sm"
           className="shrink-0"
           pendingAnnouncement="Completing"
           onClick={() => update({ status: "completed" })}
@@ -55,7 +55,7 @@ function LaterActions({ item, pane }: { item: SavedItemEntry; pane: LaterViewPan
       ) : (
         <Button
           variant="outline"
-          size="md"
+          size="sm"
           className="shrink-0"
           pendingAnnouncement="Reopening"
           onClick={() => update({ status: "in_progress" })}
@@ -72,7 +72,7 @@ function LaterActions({ item, pane }: { item: SavedItemEntry; pane: LaterViewPan
       {item.status === "archived" ? null : (
         <Button
           variant="ghost"
-          size="md"
+          size="sm"
           className="shrink-0"
           pendingAnnouncement="Archiving"
           onClick={() => update({ status: "archived" })}
@@ -99,7 +99,7 @@ function ReminderStrip({ item, pane }: { item: SavedItemEntry; pane: LaterViewPa
     <div
       role="status"
       data-reminder-strip={item.isDue ? "due" : "upcoming"}
-      className="flex shrink-0 items-center gap-2 border-b border-border bg-thread-tint px-6 py-2 text-[13px]/5"
+      className="flex shrink-0 items-center gap-2 border-b border-border bg-thread-tint px-6 py-2 text-detail"
     >
       <AlarmClockIcon
         aria-hidden="true"
@@ -112,8 +112,7 @@ function ReminderStrip({ item, pane }: { item: SavedItemEntry; pane: LaterViewPa
       </p>
       <Button
         variant="ghost"
-        size="md"
-        className="h-7 px-2 text-xs/4"
+        size="sm"
         pendingAnnouncement="Snoozing"
         onClick={() =>
           pane.onUpdate(item.id, { remindAt: reminderInstant(new Date(Date.now() + snoozeMillis)) })
@@ -123,8 +122,7 @@ function ReminderStrip({ item, pane }: { item: SavedItemEntry; pane: LaterViewPa
       </Button>
       <Button
         variant="ghost"
-        size="md"
-        className="h-7 px-2 text-xs/4"
+        size="sm"
         pendingAnnouncement="Clearing the reminder"
         onClick={() => pane.onUpdate(item.id, { remindAt: null })}
       >
@@ -224,7 +222,7 @@ export function LaterPane({
           <div className="flex flex-col gap-2 px-6 pt-3 empty:hidden">
             {notices}
             {pane.actionError !== null && pane.actionError !== undefined ? (
-              <p role="alert" className="text-[13px]/4 text-muted-foreground">
+              <p role="alert" className="text-detail text-muted-foreground">
                 {pane.actionError}
               </p>
             ) : null}
@@ -232,12 +230,12 @@ export function LaterPane({
           {item !== undefined ? (
             <>
               <ReminderStrip item={item} pane={pane} />
-              <p className="shrink-0 px-6 pt-2 text-xs/4 text-muted-foreground">
+              <p className="shrink-0 px-6 pt-2 text-xs text-muted-foreground">
                 Saved {formatDay(item.savedAt)}
               </p>
             </>
           ) : removed ? (
-            <p className="shrink-0 px-6 pt-2 text-xs/4 text-muted-foreground">Removed from Later</p>
+            <p className="shrink-0 px-6 pt-2 text-xs text-muted-foreground">Removed from Later</p>
           ) : null}
           <div className="flex min-h-0 flex-1">{thread}</div>
         </>
@@ -245,7 +243,7 @@ export function LaterPane({
         <div className="flex flex-1 flex-col items-center justify-center gap-4 px-6 py-6">
           {notices}
           <InboxIcon aria-hidden="true" className="size-6 text-muted-foreground" />
-          <p className="max-w-sm text-center text-sm/5 text-muted-foreground">
+          <p className="max-w-sm text-center text-sm text-muted-foreground">
             {pick === null ? "Select a saved message to see it here" : "Opening the saved message…"}
           </p>
         </div>

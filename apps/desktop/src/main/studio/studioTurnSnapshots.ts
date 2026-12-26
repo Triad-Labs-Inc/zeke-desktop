@@ -1,7 +1,7 @@
 import type { StudioScope } from "@zeke/shared";
 import { Deferred, Effect } from "effect";
 import { copyFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { devNull } from "node:os";
+import { devNull, homedir } from "node:os";
 import path from "node:path";
 import { isSafeIdSegment } from "../../studio/fsHelpers.ts";
 import type {
@@ -15,6 +15,14 @@ import type { StudioCodingTurnSnapshot, StudioStoreService } from "./store/Studi
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
 import type { ChatGitFolder, ChatWorktreeContext } from "./studioChatWorktree.ts";
 import { runStudioGitCommand } from "./studioGitCommand.ts";
+import {
+  forgetIndexPaths,
+  listIndexEntries,
+  pickLikelyCopies,
+  pickPrivateCopies,
+  makeSameFileTest,
+  privateCopiesAmongFiles,
+} from "./studioPrivatePaths.ts";
 import { scopeKeyOf } from "./studioProjection.ts";
 import { checkoutLeaseKey, type StudioCheckoutLeases } from "./studioWorktrees.ts";
 
@@ -31,7 +39,8 @@ import { checkoutLeaseKey, type StudioCheckoutLeases } from "./studioWorktrees.t
  * of what is there now, so files the turn added go, files it changed or
  * removed come back, and ignored files (`node_modules/`) and `.git` are never
  * touched. The person's global and system Git config is not read, so their
- * filters, hooks, and line-ending settings never touch Studio's copy.
+ * filters, hooks, and line-ending settings never touch Studio's copy; only
+ * the ignore list it names is, or a file ignored by that alone would get in.
  *
  * Every step is best effort for the turn itself: a snapshot that cannot be
  * taken (no Git, a timeout) never fails or delays a run beyond its timeout.
@@ -103,6 +112,31 @@ const keepIndex = (paths: ShadowPaths, indexFile: string): Effect.Effect<void> =
     Effect.catch(() => removeQuietly(indexFile)),
   );
 
+/** The person's own ignore list (`core.excludesFile`), wherever Git reads it for `folder`. */
+const readPersonalExcludes = (git: string, folder: string): Effect.Effect<string> =>
+  Effect.gen(function* () {
+    const configured = yield* runStudioGitCommand(
+      git,
+      ["config", "--type=path", "--get", "core.excludesFile"],
+      { cwd: folder, maxStdoutBytes: 8 * 1024, readOnly: true, env: {} },
+    );
+    const configHome = process.env.XDG_CONFIG_HOME;
+    const excludesFile = configured.ok
+      ? configured.stdout.replace(/\n$/u, "")
+      : path.join(
+          configHome !== undefined && configHome !== ""
+            ? configHome
+            : path.join(homedir(), ".config"),
+          "git",
+          "ignore",
+        );
+    return excludesFile === ""
+      ? ""
+      : yield* Effect.tryPromise(() => readFile(path.resolve(folder, excludesFile), "utf8")).pipe(
+          Effect.orElseSucceed(() => ""),
+        );
+  });
+
 /** Makes the chat's private bare store once; later calls only refresh its excludes. */
 const ensureShadow = (
   git: string,
@@ -138,7 +172,10 @@ const ensureShadow = (
         });
       }
     }
-    // The repository's own excludes still apply, and `.git` never enters a snapshot.
+    // What the person's Git ignores still applies, from the repository's own excludes and
+    // from their personal list, since a private file (`.env`) may be ignored by that alone.
+    // `.git` never enters a snapshot.
+    const personalExcludes = yield* readPersonalExcludes(git, folder.folder);
     const repoExcludes =
       folder.codebase.gitCommonDir === null
         ? ""
@@ -149,7 +186,7 @@ const ensureShadow = (
       await mkdir(path.join(paths.gitDir, "info"), { recursive: true, mode: 0o700 });
       await writeFile(
         path.join(paths.gitDir, "info", "exclude"),
-        `.git\n${repoExcludes.slice(0, 64 * 1024)}`,
+        `.git\n${personalExcludes.slice(0, 64 * 1024)}\n${repoExcludes.slice(0, 64 * 1024)}`,
         { mode: 0o600 },
       );
     }).pipe(Effect.ignore);
@@ -167,18 +204,38 @@ const waitForCancel = (isCancelled: () => boolean): Effect.Effect<"cancelled"> =
 const removeIndexFiles = (indexFile: string): Effect.Effect<void> =>
   removeQuietly(indexFile).pipe(Effect.andThen(removeQuietly(`${indexFile}.lock`)));
 
+/** Files the store's index doesn't have yet and Git doesn't ignore; `null` when Git can't say. */
+const listNewFiles = (
+  git: string,
+  workDir: string,
+  env: Readonly<Record<string, string>>,
+): Effect.Effect<ReadonlyArray<string> | null> =>
+  runStudioGitCommand(git, ["ls-files", "--others", "--exclude-standard", "-z"], {
+    cwd: workDir,
+    timeoutMillis: captureTimeoutMillis,
+    maxStdoutBytes: 128 * 1024 * 1024,
+    readOnly: true,
+    env,
+  }).pipe(
+    Effect.map((result) =>
+      result.ok && !result.truncated
+        ? result.stdout.split("\0").filter((name) => name !== "" && !name.endsWith("/"))
+        : null,
+    ),
+  );
+
 /**
- * Writes what `workDir` holds now as a tree in the private store, using a
+ * Writes what the folder holds now as a tree in the private store, using a
  * copy of the store's own index (kept for speed: unchanged files are not
  * hashed again) that only replaces it once the tree is written.
  */
 const captureTree = (
-  git: string,
+  folder: Pick<ChatGitFolder, "git" | "folder" | "privateCopies">,
   paths: ShadowPaths,
-  workDir: string,
   tag: string,
 ): Effect.Effect<CaptureResult> =>
   Effect.gen(function* () {
+    const { git, folder: workDir } = folder;
     const indexFile = path.join(paths.gitDir, `index-${tag}`);
     let handedOff = false;
     return yield* Effect.gen(function* () {
@@ -226,15 +283,51 @@ const captureTree = (
           };
         }
       }
-      const add = yield* runStudioGitCommand(git, ["add", "--all", "--", "."], {
-        cwd: workDir,
-        timeoutMillis: captureTimeoutMillis,
-        maxStdoutBytes: 64 * 1024,
-        env,
-      });
+      // Found before `git add`, which writes the content of all it adds into the store, for good.
+      // `.gitignore` may have stopped covering a copied `.env` during the turn, or it was moved.
+      const copies = folder.privateCopies;
+      const hidden =
+        copies.files.length === 0
+          ? new Set<string>()
+          : yield* listNewFiles(git, workDir, env).pipe(
+              Effect.flatMap((names) =>
+                names === null
+                  ? Effect.succeed(null)
+                  : privateCopiesAmongFiles(git, workDir, copies, names),
+              ),
+            );
+      if (hidden === null) {
+        yield* removeIndexFiles(indexFile);
+        return { ok: false as const, message: "Could not look for private files." };
+      }
+      const add = yield* runStudioGitCommand(
+        git,
+        ["add", "--all", "--pathspec-from-file=-", "--pathspec-file-nul"],
+        {
+          cwd: workDir,
+          timeoutMillis: captureTimeoutMillis,
+          maxStdoutBytes: 64 * 1024,
+          input: [".", ...Array.from(hidden, (name) => `:(top,exclude,literal)${name}`)]
+            .map((spec) => `${spec}\0`)
+            .join(""),
+          env: { ...env, GIT_LITERAL_PATHSPECS: "0" },
+        },
+      );
       if (!add.ok) {
         yield* removeIndexFiles(indexFile);
         return { ok: false as const, message: add.stderr || "Could not read the folder." };
+      }
+      // Once more by what was added: a file may have been moved or rewritten in the meantime.
+      if (copies.files.length > 0) {
+        const entries = yield* listIndexEntries(git, workDir, env);
+        const names =
+          entries === null
+            ? null
+            : yield* pickPrivateCopies({ git, folder: workDir, copies, entries });
+        if (names === null || !(yield* forgetIndexPaths({ git, folder: workDir, names, env }))) {
+          yield* removeIndexFiles(indexFile);
+          return { ok: false as const, message: "Could not leave out private files." };
+        }
       }
       const tree = yield* runStudioGitCommand(git, ["write-tree"], {
         cwd: workDir,
@@ -253,20 +346,23 @@ const captureTree = (
   });
 
 /**
- * Excludes paths that are *currently* ignored in `workDir` from `preTreeOid`
+ * Excludes paths that are *currently* ignored in the folder from `preTreeOid`
  * before `read-tree --reset -u`, so a file that existed before the turn and
  * was later added to `.gitignore` and edited is never silently overwritten.
+ * Copied private files the branch doesn't track go too, and any other one the
+ * tree lacks leaves `currentIndex`, so undo never writes or deletes a copy.
  * Fails closed (`{ ok: false }`) if inspection or filtering fails or truncates,
  * so undo stops safely instead of falling back to an unfiltered tree.
  */
-const excludeCurrentlyIgnoredFromTree = (
-  git: string,
+const prepareRestoreTree = (
+  folder: Pick<ChatGitFolder, "git" | "folder" | "privateCopies">,
   paths: ShadowPaths,
-  workDir: string,
   preTreeOid: string,
+  currentIndex: string,
   tag: string,
 ): Effect.Effect<{ readonly ok: true; readonly treeOid: string } | { readonly ok: false }> =>
   Effect.gen(function* () {
+    const { git, folder: workDir } = folder;
     const tempIndex = path.join(paths.gitDir, `index-${tag}-target`);
     const env = isolatedEnv(paths, workDir, tempIndex);
     return yield* Effect.gen(function* () {
@@ -293,21 +389,33 @@ const excludeCurrentlyIgnoredFromTree = (
       if (!ignored.ok || ignored.truncated) {
         return { ok: false as const };
       }
-      if (ignored.stdout.length === 0) {
+      const droppedNames = ignored.stdout.split("\0").filter((name) => name !== "");
+      const copies = folder.privateCopies;
+      if (copies.files.length > 0) {
+        const currentEnv = isolatedEnv(paths, workDir, currentIndex);
+        const target = yield* listIndexEntries(git, workDir, env);
+        const current = yield* listIndexEntries(git, workDir, currentEnv);
+        if (target === null || current === null) {
+          return { ok: false as const };
+        }
+        const isInTarget = makeSameFileTest(
+          workDir,
+          target.map((entry) => entry.name),
+        );
+        const names = pickLikelyCopies(workDir, copies, current)
+          .map((entry) => entry.name)
+          .filter((name) => !isInTarget(name));
+        if (!(yield* forgetIndexPaths({ git, folder: workDir, names, env: currentEnv }))) {
+          return { ok: false as const };
+        }
+        droppedNames.push(
+          ...(yield* pickPrivateCopies({ git, folder: workDir, copies, entries: target })),
+        );
+      }
+      if (droppedNames.length === 0) {
         return { ok: true as const, treeOid: preTreeOid };
       }
-      const dropped = yield* runStudioGitCommand(
-        git,
-        ["update-index", "--force-remove", "-z", "--stdin"],
-        {
-          cwd: workDir,
-          timeoutMillis: captureTimeoutMillis,
-          maxStdoutBytes: 64 * 1024,
-          input: ignored.stdout,
-          env,
-        },
-      );
-      if (!dropped.ok) {
+      if (!(yield* forgetIndexPaths({ git, folder: workDir, names: droppedNames, env }))) {
         return { ok: false as const };
       }
       const written = yield* runStudioGitCommand(git, ["write-tree"], {
@@ -406,7 +514,7 @@ export const makeStudioTurnSnapshots = (deps: StudioTurnSnapshotsDeps) => {
           if (!(yield* ensureShadow(folder.git, paths, folder))) {
             return;
           }
-          const captured = yield* captureTree(folder.git, paths, workDir, runId);
+          const captured = yield* captureTree(folder, paths, runId);
           if (!captured.ok) {
             yield* Effect.logWarning(
               `Studio could not take a turn's starting snapshot: ${captured.message}`,
@@ -478,7 +586,7 @@ export const makeStudioTurnSnapshots = (deps: StudioTurnSnapshotsDeps) => {
         yield* leases.withCheckoutLease(
           checkoutLeaseKey(folder.codebase),
           Effect.gen(function* () {
-            const captured = yield* captureTree(folder.git, paths, row.workDir, `${runId}-end`);
+            const captured = yield* captureTree(folder, paths, `${runId}-end`);
             if (!captured.ok) {
               return;
             }
@@ -617,7 +725,7 @@ export const makeStudioTurnSnapshots = (deps: StudioTurnSnapshotsDeps) => {
           if (folder === null || folder.folder !== row.workDir) {
             return invalid("This thread's folder changed since that turn, so it can't be undone.");
           }
-          const current = yield* captureTree(folder.git, paths, row.workDir, `${runId}-undo`);
+          const current = yield* captureTree(folder, paths, `${runId}-undo`);
           if (!current.ok) {
             return {
               ok: false as const,
@@ -654,11 +762,11 @@ export const makeStudioTurnSnapshots = (deps: StudioTurnSnapshotsDeps) => {
             }
             // Exclude currently ignored paths from the target tree so edits to files
             // added to `.gitignore` during or after the turn are never silently overwritten.
-            const restoreTarget = yield* excludeCurrentlyIgnoredFromTree(
-              folder.git,
+            const restoreTarget = yield* prepareRestoreTree(
+              folder,
               paths,
-              row.workDir,
               row.preTreeOid,
+              current.indexFile,
               runId,
             );
             if (!restoreTarget.ok) {

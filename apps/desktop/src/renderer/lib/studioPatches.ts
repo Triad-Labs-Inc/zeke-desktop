@@ -11,7 +11,10 @@ import type {
   StudioProjectCodebase,
   StudioRun,
   StudioSettings,
+  StudioThreadMessage,
 } from "@zeke/shared";
+import type { StudioThreadQuestion } from "@zeke/shared/studioQuestions";
+import type { StudioPausedTalk } from "@zeke/shared/studioThreadTalks";
 import type { StudioChatDiffSummary } from "@zeke/shared/studioDiff";
 import type { StudioChatPrStatus } from "@zeke/shared/studioPrLoop";
 import type { StudioPendingHandoff, StudioRenameAmbiguityNotice } from "./studioStoreTypes.ts";
@@ -21,6 +24,7 @@ import type {
   StudioChatPage,
   StudioChatSummary,
   StudioPatch,
+  StudioRunWaits,
   StudioTurnSnapshotSummary,
 } from "../../studioIpc.ts";
 
@@ -43,7 +47,11 @@ export interface ScopePatchTarget {
   readonly projects?: ReadonlyArray<StudioProject>;
   readonly codebases?: ReadonlyArray<StudioProjectCodebase>;
   readonly archivedChatCount?: number;
+  readonly heldMailByChat?: Readonly<Record<string, number>>;
+  readonly questionsForPerson?: ReadonlyArray<StudioThreadMessage>;
+  readonly pausedTalks?: ReadonlyArray<StudioPausedTalk>;
   readonly studioSettings?: StudioSettings;
+  readonly runWaits?: StudioRunWaits;
 }
 
 /** Active projects in the order the sidebar lists them: by name, then age. */
@@ -177,18 +185,19 @@ export const upsertRunFile = (
   return next ?? filesByRun;
 };
 
-const upsertChatSummary = (
+/** Chats in the order the store lists them: the one that changed last first. */
+const sortChatSummaries = (
   chats: ReadonlyArray<StudioChatSummary>,
-  summary: StudioChatSummary,
-): ReadonlyArray<StudioChatSummary> => {
-  const without = chats.filter((entry) => entry.chat.chatId !== summary.chat.chatId);
-  const next = [summary, ...without];
-  next.sort((a, b) => {
-    const cmp = b.chat.updatedAt.localeCompare(a.chat.updatedAt);
-    return cmp !== 0 ? cmp : a.chat.chatId.localeCompare(b.chat.chatId);
-  });
-  return next;
-};
+): ReadonlyArray<StudioChatSummary> =>
+  chats.toSorted(({ chat: a }, { chat: b }) =>
+    a.updatedAt === b.updatedAt
+      ? a.chatId < b.chatId
+        ? -1
+        : 1
+      : a.updatedAt > b.updatedAt
+        ? -1
+        : 1,
+  );
 
 const upsertActiveRun = (
   activeRuns: ReadonlyArray<StudioRun>,
@@ -235,9 +244,9 @@ export const applyScopePatches = (
 ): {
   readonly next: ScopePatchTarget;
   readonly deletedChatIds: ReadonlyArray<string>;
+  readonly settledChatIds: ReadonlyArray<string>;
   readonly capabilitiesChanged: boolean;
 } => {
-  let chats = current.chats;
   let activeRuns = current.activeRuns;
   let pendingApprovals = current.pendingApprovals;
   let capabilities = current.capabilities;
@@ -249,17 +258,26 @@ export const applyScopePatches = (
   let projects = current.projects;
   let codebases = current.codebases;
   let archivedChatCount = current.archivedChatCount;
+  let heldMailByChat = current.heldMailByChat;
+  let questionsForPerson = current.questionsForPerson;
+  let pausedTalks = current.pausedTalks;
   let studioSettings = current.studioSettings;
+  let runWaits = current.runWaits;
   let capabilitiesChanged = false;
   const deletedChatIds: Array<string> = [];
+  const settledChatIds: Array<string> = [];
+  // One event may change thousands of chats, so they are looked up by ID and sorted once.
+  let chatsById: Map<string, StudioChatSummary> | null = null;
+  const editedChats = (): Map<string, StudioChatSummary> =>
+    (chatsById ??= new Map(current.chats.map((summary) => [summary.chat.chatId, summary])));
 
   for (const patch of patches) {
     switch (patch.kind) {
       case "chat_upserted":
-        chats = upsertChatSummary(chats, patch.summary);
+        editedChats().set(patch.summary.chat.chatId, patch.summary);
         break;
       case "chat_deleted":
-        chats = chats.filter((entry) => entry.chat.chatId !== patch.chatId);
+        editedChats().delete(patch.chatId);
         activeRuns = activeRuns.filter((run) => run.chatId !== patch.chatId);
         pendingApprovals = pendingApprovals.filter((a) => a.chatId !== patch.chatId);
         if (
@@ -271,7 +289,8 @@ export const applyScopePatches = (
             file.sourceChatId === patch.chatId ? { ...file, sourceChatId: null } : file,
           );
         }
-        deletedChatIds.push(patch.chatId);
+        questionsForPerson = questionsForPerson?.filter((q) => q.fromChatId !== patch.chatId);
+        (patch.detachLibraryFiles === false ? settledChatIds : deletedChatIds).push(patch.chatId);
         break;
       case "run_upserted":
         activeRuns = upsertActiveRun(activeRuns, patch.run);
@@ -345,22 +364,42 @@ export const applyScopePatches = (
       case "archived_count_changed":
         archivedChatCount = patch.archivedChatCount;
         break;
+      case "thread_mail_held":
+        heldMailByChat = { ...heldMailByChat, [patch.chatId]: patch.count };
+        break;
+      case "questions_for_person":
+        questionsForPerson = addQuestions(questionsForPerson ?? [], patch.questions);
+        break;
+      case "questions_closed":
+        questionsForPerson = questionsForPerson?.filter((q) => !patch.questionIds.includes(q.id));
+        break;
+      case "paused_talks_changed":
+        pausedTalks = patch.talks;
+        break;
       case "turn_snapshot_updated":
         break;
       case "settings_changed":
         studioSettings = patch.settings;
         break;
+      case "run_waits_changed":
+        runWaits = patch.runWaits;
+        break;
       case "text_delta":
       case "message_upserted":
       case "activity_appended":
       case "handoff_receipt_recorded":
+      case "thread_messages_taken":
+      case "thread_messages_stopped":
+      case "thread_question_changed":
+      case "thread_question_removed":
+      case "thread_message_sent":
         break;
     }
   }
 
   return {
     next: {
-      chats,
+      chats: chatsById === null ? current.chats : sortChatSummaries([...editedChats().values()]),
       activeRuns,
       pendingApprovals,
       capabilities,
@@ -372,12 +411,74 @@ export const applyScopePatches = (
       ...(projects !== undefined ? { projects } : {}),
       ...(codebases !== undefined ? { codebases } : {}),
       ...(archivedChatCount !== undefined ? { archivedChatCount } : {}),
+      ...(heldMailByChat !== undefined ? { heldMailByChat } : {}),
+      ...(questionsForPerson !== undefined ? { questionsForPerson } : {}),
+      ...(pausedTalks !== undefined ? { pausedTalks } : {}),
       ...(studioSettings !== undefined ? { studioSettings } : {}),
+      ...(runWaits !== undefined ? { runWaits } : {}),
     },
     deletedChatIds,
+    settledChatIds,
     capabilitiesChanged,
   };
 };
+
+/** The open questions with `added`, the oldest first, as a snapshot lists them. */
+const addQuestions = (
+  questions: ReadonlyArray<StudioThreadMessage>,
+  added: ReadonlyArray<StudioThreadMessage>,
+): ReadonlyArray<StudioThreadMessage> => {
+  const ids = new Set(added.map(({ id }) => id));
+  return [...questions.filter(({ id }) => !ids.has(id)), ...added].toSorted((a, b) =>
+    a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0,
+  );
+};
+
+const upsertThreadQuestion = (
+  questions: ReadonlyArray<StudioThreadQuestion>,
+  changed: StudioThreadQuestion,
+): ReadonlyArray<StudioThreadQuestion> => {
+  const { id } = changed.question;
+  return questions.some(({ question }) => question.id === id)
+    ? questions.map((each) => (each.question.id === id ? changed : each))
+    : [...questions, changed];
+};
+
+/**
+ * The open pages with these chats put in, such as a thread that became
+ * top-level when the one above it was deleted; `pages` when it has none of them.
+ */
+export const withPageChats = (
+  pages: Readonly<Record<string, StudioChatPage>>,
+  summaries: ReadonlyArray<StudioChatSummary>,
+): Readonly<Record<string, StudioChatPage>> => {
+  let next: Record<string, StudioChatPage> | null = null;
+  for (const { chat } of summaries) {
+    const page = (next ?? pages)[chat.chatId];
+    if (page === undefined) continue;
+    next ??= { ...pages };
+    next[chat.chatId] = { ...page, chat };
+  }
+  return next ?? pages;
+};
+
+/** The same with the chats that `patches` change. */
+export const withPatchedPageChats = (
+  pages: Readonly<Record<string, StudioChatPage>>,
+  patches: ReadonlyArray<StudioPatch>,
+): Readonly<Record<string, StudioChatPage>> =>
+  withPageChats(
+    pages,
+    patches.flatMap((patch) => (patch.kind === "chat_upserted" ? [patch.summary] : [])),
+  );
+
+const upsertSentMessage = (
+  messages: ReadonlyArray<StudioThreadMessage>,
+  message: StudioThreadMessage,
+): ReadonlyArray<StudioThreadMessage> =>
+  messages.some(({ id }) => id === message.id)
+    ? messages.map((each) => (each.id === message.id ? message : each))
+    : [...messages, message];
 
 const upsertMessage = (
   messages: ReadonlyArray<StudioMessage>,
@@ -453,6 +554,8 @@ export interface RemovableChatSlice {
   readonly pendingApprovals: ReadonlyArray<StudioApproval>;
   readonly selectedChatId: string | null;
   readonly selectedPermissionMode: StudioPermissionMode;
+  readonly selectionFromChatTarget?: boolean;
+  readonly selectionEpoch?: number;
   readonly chatPages: Readonly<Record<string, StudioChatPage>>;
   readonly chatRevisions: Readonly<Record<string, number>>;
   readonly chatLoading: Readonly<Record<string, boolean>>;
@@ -468,13 +571,14 @@ export interface RemovableChatSlice {
   >;
   readonly diffPane?: { readonly chatId: string; readonly filePath: string | null } | null;
   readonly prPanelChatId?: string | null;
+  readonly filesDrawerChatId?: string | null;
   readonly pendingHandoff: StudioPendingHandoff | null;
   readonly loadingHandoffPreview: boolean;
 }
 
 /**
- * Pure helper shared by `deleteChat`, `archiveChat`, `applyChangedEvent("chat_deleted")`,
- * and `loadSnapshot` whenever chats disappear. Resets `selectedPermissionMode` to
+ * Pure helper shared by `deleteChat`, `applyChangedEvent("chat_deleted")`,
+ * and `loadSnapshot` whenever chats are deleted. Resets `selectedPermissionMode` to
  * `newChatMode` (the sticky default; `"supervised"` when omitted) if `selectedChatId`
  * transitions from non-null to `null`, so the next new chat never inherits the
  * removed chat's mode.
@@ -536,6 +640,7 @@ export const removeChatsFromState = (
     selectionCleared || (prev.pendingHandoff != null && idSet.has(prev.pendingHandoff.chatId));
   const diffPaneCleared = prev.diffPane != null && idSet.has(prev.diffPane.chatId);
   const prPanelCleared = prev.prPanelChatId != null && idSet.has(prev.prPanelChatId);
+  const filesDrawerCleared = prev.filesDrawerChatId != null && idSet.has(prev.filesDrawerChatId);
   return {
     selectionCleared,
     patch: {
@@ -557,8 +662,11 @@ export const removeChatsFromState = (
       ...(nextTurnSnapshots !== undefined ? { turnSnapshots: nextTurnSnapshots } : {}),
       ...(diffPaneCleared ? { diffPane: null } : {}),
       ...(prPanelCleared ? { prPanelChatId: null } : {}),
+      ...(filesDrawerCleared ? { filesDrawerChatId: null } : {}),
       selectedChatId: selectionCleared ? null : prev.selectedChatId,
-      ...(selectionCleared ? { selectedPermissionMode: newChatMode } : {}),
+      ...(selectionCleared
+        ? { selectedPermissionMode: newChatMode, selectionFromChatTarget: false }
+        : {}),
       ...(handoffCleared ? { pendingHandoff: null, loadingHandoffPreview: false } : {}),
     },
   };
@@ -595,6 +703,10 @@ export const applyChatPatches = (
   let handoffReceipts = page.handoffReceipts;
   let libraryFiles = page.libraryFiles;
   let filesByRun = page.filesByRun;
+  let threadMessagesByRun = page.threadMessagesByRun;
+  let stoppedMessagesByRun = page.stoppedMessagesByRun;
+  let questions = page.questions;
+  let sentThreadMessages = page.sentThreadMessages;
 
   for (const patch of patches) {
     switch (patch.kind) {
@@ -625,6 +737,21 @@ export const applyChatPatches = (
       case "handoff_receipt_recorded":
         handoffReceipts = { ...handoffReceipts, [patch.receipt.runId]: patch.receipt };
         break;
+      case "thread_messages_taken":
+        threadMessagesByRun = { ...threadMessagesByRun, [patch.runId]: patch.messages };
+        break;
+      case "thread_messages_stopped":
+        stoppedMessagesByRun = { ...stoppedMessagesByRun, [patch.runId]: patch.count };
+        break;
+      case "thread_question_changed":
+        questions = upsertThreadQuestion(questions ?? [], patch.question);
+        break;
+      case "thread_question_removed":
+        questions = questions?.filter(({ question }) => question.id !== patch.questionId);
+        break;
+      case "thread_message_sent":
+        sentThreadMessages = upsertSentMessage(sentThreadMessages ?? [], patch.message);
+        break;
       case "library_file_upserted":
         if (patch.file.sourceChatId === page.chatId) {
           libraryFiles = upsertLibraryFile(libraryFiles ?? [], patch.file);
@@ -645,8 +772,13 @@ export const applyChatPatches = (
       case "project_codebase_upserted":
       case "project_codebase_deleted":
       case "archived_count_changed":
+      case "thread_mail_held":
+      case "questions_for_person":
+      case "questions_closed":
+      case "paused_talks_changed":
       case "turn_snapshot_updated":
       case "settings_changed":
+      case "run_waits_changed":
         break;
     }
   }
@@ -662,5 +794,47 @@ export const applyChatPatches = (
     handoffReceipts,
     ...(libraryFiles !== undefined ? { libraryFiles } : {}),
     ...(filesByRun !== undefined ? { filesByRun } : {}),
+    ...(threadMessagesByRun !== undefined ? { threadMessagesByRun } : {}),
+    ...(stoppedMessagesByRun !== undefined ? { stoppedMessagesByRun } : {}),
+    ...(questions !== undefined ? { questions } : {}),
+    ...(sentThreadMessages !== undefined ? { sentThreadMessages } : {}),
+  };
+};
+
+/**
+ * Settled chats leave the lists of what is active. A page of one stays, as settled, for
+ * whoever has it open, and so does what was typed and attached there for when it is reopened.
+ */
+export const settleChatsInState = (
+  prev: RemovableChatSlice,
+  chatIds: ReadonlyArray<string>,
+): Partial<RemovableChatSlice> => {
+  if (chatIds.length === 0) {
+    return {};
+  }
+  const ids = new Set(chatIds);
+  const chatPages = { ...prev.chatPages };
+  for (const id of ids) {
+    const page = chatPages[id];
+    if (page !== undefined) {
+      chatPages[id] = { ...page, chat: { ...page.chat, status: "archived" } };
+    }
+  }
+  const { selectedChatId } = prev;
+  const isOpenPage =
+    selectedChatId !== null && ids.has(selectedChatId) && chatPages[selectedChatId] !== undefined;
+  return {
+    chats: prev.chats.filter(({ chat }) => !ids.has(chat.chatId)),
+    activeRuns: prev.activeRuns.filter((run) => !ids.has(run.chatId)),
+    pendingApprovals: prev.pendingApprovals.filter((approval) => !ids.has(approval.chatId)),
+    chatPages,
+    ...(prev.prPanelChatId != null && ids.has(prev.prPanelChatId) ? { prPanelChatId: null } : {}),
+    ...(prev.pendingHandoff !== null && ids.has(prev.pendingHandoff.chatId)
+      ? { pendingHandoff: null }
+      : {}),
+    // A switch of agents that is still being looked at must not ask about it any more.
+    ...(isOpenPage
+      ? { loadingHandoffPreview: false, selectionEpoch: (prev.selectionEpoch ?? 0) + 1 }
+      : {}),
   };
 };

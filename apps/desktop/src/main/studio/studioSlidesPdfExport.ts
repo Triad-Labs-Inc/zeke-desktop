@@ -2,7 +2,6 @@ import {
   checkStudioSlidesExportBudget,
   isSafeStudioRasterDataUrl,
   renderStudioSlidesPrintHtml,
-  sanitizeDocumentFileStem,
   type StudioChartSpec,
   type StudioCompanionPdfProvenance,
   studioCompanionPdfProvenanceVersion,
@@ -18,6 +17,7 @@ import { Data, Effect } from "effect";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { open, rename, rm } from "node:fs/promises";
+import { downloadNameOf } from "../docFiles/downloadName.ts";
 import { isSafeIdSegment, lstatIfExists, studioMaxFileBytes } from "../../studio/fsHelpers.ts";
 import { assertContainedPath } from "../../studio/pathContainment.ts";
 import { readFileBytesNoFollowAsync } from "./studioContainedFile.ts";
@@ -66,6 +66,11 @@ export interface StudioSlidesPdfPrintRequest {
 }
 
 export type StudioSlidesPdfPrinter = (request: StudioSlidesPdfPrintRequest) => Promise<Uint8Array>;
+
+/** Prints one page of HTML whose pictures are `assetsByUrl`'s; the page's own CSS sizes it. */
+export type HtmlPdfPrinter = (
+  request: Pick<StudioSlidesPdfPrintRequest, "html" | "renderToken" | "assetsByUrl">,
+) => Promise<Uint8Array>;
 
 export interface StudioSlidesPdfExportOutput {
   readonly bytes: Uint8Array;
@@ -183,10 +188,9 @@ const withHardTimeout = async <T>(
  */
 export const createElectronSlidesPdfPrinter = (options?: {
   readonly timeoutMs?: number;
-}): StudioSlidesPdfPrinter => {
+}): HtmlPdfPrinter => {
   const timeoutMs = options?.timeoutMs ?? studioSlidesPdfPrintTimeoutMs;
-
-  return async (request: StudioSlidesPdfPrintRequest): Promise<Uint8Array> => {
+  return async (request) => {
     const htmlBytes = Buffer.byteLength(request.html, "utf8");
     if (htmlBytes > studioMaxSlidesPrintHtmlBytes) {
       throw new StudioSlidesPdfExportError({
@@ -466,12 +470,11 @@ export const exportSlidesToPdfEffect = (args: {
     }
 
     const pdfSha256 = sha256HexBytes(rawBytes);
-    const stem = sanitizeDocumentFileStem(args.title);
     return {
       bytes: rawBytes,
       pdfSha256,
       provenance: { ...provenanceBase, pdfSha256 },
-      fileName: `${stem}.pdf`,
+      fileName: downloadNameOf(args.title, "pdf"),
     };
   });
 

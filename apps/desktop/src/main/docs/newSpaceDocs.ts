@@ -1,4 +1,5 @@
 import { deckToYjsUpdate, newSpaceSlideId } from "@zeke/doc-format/deckEditing";
+import { whiteboardToYjsUpdate } from "@zeke/doc-format/whiteboardEditing";
 import { workbookToYjsUpdate } from "@zeke/doc-format/workbookEditing";
 import type { CreateSpaceDocRequest } from "@zeke/shared";
 import {
@@ -21,16 +22,22 @@ export const newDeckTitle = "Untitled deck";
 /** What a new workbook in a Space is called until someone renames it (board A2). */
 export const newSheetTitle = "Untitled sheet";
 
+/** What a new whiteboard in a Space is called until someone renames it. */
+export const newWhiteboardTitle = "Untitled whiteboard";
+
 const seedOf = (update: Uint8Array) => ({ snapshot: Buffer.from(update).toString("base64") });
 
 /**
- * The create request of a new document of `kind` in a Space. A prose doc
- * starts empty, as "Untitled doc". A deck and a workbook start with one
+ * The create request of a new document of `kind` in a Space, and of every
+ * kind but a prose doc in Personal (`Docs.createDoc`). A prose doc starts
+ * empty, as "Untitled doc". A deck and a workbook start with one
  * slide or one empty sheet, sent as their seed: an empty Yjs state reads
  * as a deck with no slides or a workbook with no sheets, which their
  * editors cannot show. A deck's first slide is Studio's Title layout (an
  * empty title and subtitle) in the default theme, as a new slide is.
- * Its ids are random, as every Space slide's and sheet's are.
+ * Its ids are random, as every Space slide's and sheet's are. A whiteboard
+ * starts with its look alone: a copy holding nothing reads as one still on
+ * its way, so the seed is what lets an untouched board open offline.
  */
 export const newSpaceDocRequest = (
   kind: CreatableDocKind,
@@ -58,6 +65,13 @@ export const newSpaceDocRequest = (
           ],
         }),
       ),
+    };
+  }
+  if (kind === "whiteboard") {
+    return {
+      title: newWhiteboardTitle,
+      kind: "whiteboard",
+      seed: seedOf(whiteboardToYjsUpdate({ look: "clean", items: [] })),
     };
   }
   return {

@@ -1,6 +1,8 @@
 import {
   type CommentFilter,
+  type CommentText,
   commentCounts,
+  emptyCommentText,
   isOpenComment,
   openBlockCommentsOf,
   openCommentIdsOf,
@@ -142,6 +144,9 @@ export const createDocCommentsController = (options: DocCommentsOptions) => {
   let started = false;
   let stopped = false;
   let stopListening: () => void = nothing;
+
+  /** Replies written and not sent, by comment: they outlive the sheet, which unmounts as it closes. */
+  const unsentReplies = new Map<string, CommentText>();
 
   /** Bumped whenever what was asked no longer counts: access ended, or the screen left. */
   let generation = 0;
@@ -296,6 +301,14 @@ export const createDocCommentsController = (options: DocCommentsOptions) => {
       return () => {
         listeners.delete(listener);
       };
+    },
+
+    unsentReply: (commentId: string): CommentText =>
+      unsentReplies.get(commentId) ?? emptyCommentText,
+
+    keepReply: (commentId: string, reply: CommentText) => {
+      if (reply.text === "") unsentReplies.delete(commentId);
+      else unsentReplies.set(commentId, reply);
     },
 
     /** Hears the room's word that this doc's comments changed; the answer stops it all. */

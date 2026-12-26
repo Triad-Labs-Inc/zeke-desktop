@@ -16,6 +16,8 @@ import {
   RefreshCwIcon,
   XIcon,
 } from "lucide-react";
+import type { StudioCommitResult } from "../../../studioIpc.ts";
+import { listStudioPrivateFileNames } from "@zeke/shared/studioPrivateFiles";
 import { isTerminalRunStatus } from "@zeke/shared/studioState";
 import { memo, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -23,6 +25,7 @@ import {
   changedSummaryOf,
   selectGitBackedChatId,
 } from "../../lib/studioGitReview.ts";
+import { isStudioThreadSettled } from "../../lib/studioSettled.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
@@ -49,7 +52,7 @@ const openLink = (url: string | null) => {
 function Section({ title, children }: { readonly title: string; readonly children: ReactNode }) {
   return (
     <section className="space-y-2 border-b border-border px-4 py-3.5">
-      <h3 className="text-[12px]/4 font-medium text-muted-foreground">{title}</h3>
+      <h3 className="text-xs font-medium text-muted-foreground">{title}</h3>
       {children}
     </section>
   );
@@ -72,6 +75,23 @@ const checkWords: Readonly<Record<StudioPrCheck["status"], string>> = {
   failed: "failed",
   pending: "running",
   skipped: "skipped",
+};
+
+/** What a commit did with the private files Zeke had copied into the worktree. */
+const privateFilesNotice = ({
+  leftOut,
+  addedByHook,
+}: Pick<StudioCommitResult, "leftOut" | "addedByHook">): string | null => {
+  if (addedByHook === null) {
+    return "Committed, but Zeke couldn't check whether one of the repo's Git hooks added a private file. Look at the commit yourself. Zeke checks it again before it pushes.";
+  }
+  if (addedByHook.length > 0) {
+    const it = addedByHook.length === 1 ? "it" : "them";
+    return `This commit holds ${listStudioPrivateFileNames(addedByHook, 5)}, private and copied here by Zeke, because one of the repo's Git hooks added ${it}. Zeke won't push the commit until you take ${it} out.`;
+  }
+  return leftOut.length > 0
+    ? `Committed without ${listStudioPrivateFileNames(leftOut, 5)}. Private files Zeke copied into this worktree stay out of commits.`
+    : null;
 };
 
 const prStateLabel = (pr: StudioChatPullRequest): string =>
@@ -104,11 +124,12 @@ function MergeConfirmBar({
       aria-label="Confirm merge"
       className="space-y-2.5 rounded-md border border-border bg-muted/40 p-3"
     >
-      <p className="text-[13px]/5 font-medium text-foreground">
+      <p className="text-detail font-medium text-foreground">
         Merge PR #{pr.number} into {baseBranch}?
       </p>
       <SegmentedControl<StudioPrMergeMethod>
         aria-label="Merge method"
+        on="page"
         value={method}
         onValueChange={(next) => {
           if (next === "squash" || next === "merge" || next === "rebase") {
@@ -117,16 +138,16 @@ function MergeConfirmBar({
         }}
       >
         {(["squash", "merge", "rebase"] as const).map((value) => (
-          <SegmentedControlItem key={value} value={value} className="text-[12px]">
+          <SegmentedControlItem key={value} value={value} className="text-xs">
             {mergeMethodLabels[value]}
           </SegmentedControlItem>
         ))}
       </SegmentedControl>
       <div className="flex items-center gap-2">
-        <Button type="button" size="md" disabled={busy} onClick={() => onConfirm(method)}>
+        <Button type="button" size="sm" disabled={busy} onClick={() => onConfirm(method)}>
           Confirm merge
         </Button>
-        <Button type="button" variant="ghost" size="md" disabled={busy} onClick={onCancel}>
+        <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={onCancel}>
           Cancel
         </Button>
       </div>
@@ -147,6 +168,7 @@ function PullRequestStatus({
   readonly busy: boolean;
   readonly onRun: (work: () => Promise<string | null>) => void;
 }) {
+  const isSettled = useStudioStore((s) => isStudioThreadSettled(s, chatId));
   const actions = useStudioStore((s) => s.actions);
   const [confirmTarget, setConfirmTarget] = useState<{
     readonly prNumber: number;
@@ -166,24 +188,24 @@ function PullRequestStatus({
           <button
             type="button"
             onClick={() => openLink(pr.url)}
-            className="inline-flex items-center gap-1 rounded-sm text-[13px]/5 font-medium text-link hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+            className="inline-flex items-center gap-1 rounded-sm text-detail font-medium text-link hover:underline focus-visible:outline-2 focus-visible:outline-ring"
           >
             PR #{pr.number}
             <ExternalLinkIcon aria-hidden="true" className="size-3" />
           </button>
           <span
             data-pr-state={pr.state}
-            className="rounded-full border border-border px-2 text-[11px]/5 text-muted-foreground"
+            className="rounded-full border border-border px-2 text-xs text-muted-foreground"
           >
             {prStateLabel(pr)}
           </span>
         </div>
-        <p className="text-[13px]/5 text-foreground">{pr.title}</p>
-        {pr.state === "open" && status.aheadCount > 0 ? (
+        <p className="text-detail text-foreground">{pr.title}</p>
+        {pr.state === "open" && status.aheadCount > 0 && !isSettled ? (
           <Button
             type="button"
             variant="outline"
-            size="md"
+            size="sm"
             disabled={busy}
             onClick={() =>
               onRun(async () => {
@@ -204,7 +226,7 @@ function PullRequestStatus({
               <li
                 key={`${check.name}-${index}`}
                 data-check-status={check.status}
-                className="flex items-center gap-2 text-[12.5px]/5"
+                className="flex items-center gap-2 text-detail"
               >
                 <CheckIconFor check={check} />
                 <span className="min-w-0 flex-1 truncate text-foreground">{check.name}</span>
@@ -230,10 +252,10 @@ function PullRequestStatus({
           <ul className="space-y-3">
             {pr.comments.map((comment) => (
               <li key={comment.id} className="space-y-1">
-                <p className="flex items-center gap-1.5 text-[12px]/4 text-muted-foreground">
+                <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
                   <span className="font-medium text-foreground">{comment.author}</span>
                   {comment.path !== null ? (
-                    <span className="truncate font-mono text-[11px]">
+                    <span className="truncate font-mono text-xs">
                       {comment.path}
                       {comment.line !== null ? `:${comment.line}` : ""}
                     </span>
@@ -249,7 +271,7 @@ function PullRequestStatus({
                     </button>
                   ) : null}
                 </p>
-                <p className="line-clamp-4 text-[12.5px]/5 whitespace-pre-wrap text-foreground">
+                <p className="line-clamp-4 text-detail whitespace-pre-wrap text-foreground">
                   {comment.body}
                 </p>
               </li>
@@ -258,14 +280,14 @@ function PullRequestStatus({
         </Section>
       ) : null}
 
-      {pr.state === "open" ? (
+      {pr.state === "open" && !isSettled ? (
         <div className="space-y-2.5 px-4 py-3.5">
           <div className="flex flex-wrap items-center gap-2">
             {feedback !== null ? (
               <Button
                 type="button"
                 variant="outline"
-                size="md"
+                size="sm"
                 onClick={() => {
                   actions.setDraft(chatId, feedback);
                   actions.closePrPanel();
@@ -283,7 +305,7 @@ function PullRequestStatus({
               <Button
                 type="button"
                 variant="outline"
-                size="md"
+                size="sm"
                 disabled={busy || pr.headSha === null}
                 onClick={() => {
                   if (pr.headSha !== null) {
@@ -369,9 +391,9 @@ function OpenPrForm({
           value={body}
           onValueChange={setBody}
           placeholder="What changed, and why (optional)"
-          className="min-h-20 text-[13px]/5"
+          className="min-h-20 text-detail"
         />
-        <div className="flex items-center gap-3 text-[12px]/4 text-muted-foreground">
+        <div className="flex items-center gap-3 text-xs text-muted-foreground">
           <span>
             Into <span className="font-mono text-foreground">{baseBranch}</span>
           </span>
@@ -381,11 +403,11 @@ function OpenPrForm({
           </label>
         </div>
         <div className="flex items-center gap-2">
-          <Button type="submit" size="md" disabled={busy || title.trim().length === 0}>
+          <Button type="submit" size="sm" disabled={busy || title.trim().length === 0}>
             Open PR
           </Button>
           {status.aheadCount > 0 || !status.hasUpstream ? (
-            <span className="text-[12px]/4 text-muted-foreground">Pushes the branch first.</span>
+            <span className="text-xs text-muted-foreground">Pushes the branch first.</span>
           ) : null}
         </div>
       </form>
@@ -397,7 +419,8 @@ function OpenPrForm({
  * The minimum GitHub loop for a coding thread (board 04): commit what changed,
  * push the branch, open a PR, follow its checks and review comments, and
  * merge it after an explicit confirmation. Without GitHub CLI, commit and
- * push still work and a calm note says what PRs need.
+ * push still work and a calm note says what PRs need. A settled thread only
+ * shows how its PR is doing.
  */
 export const StudioPrPanel = memo(function StudioPrPanel() {
   const chatId = useStudioStore((s) => {
@@ -416,10 +439,14 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
       s.chatPages[chatId]?.chat ?? s.chats.find((entry) => entry.chat.chatId === chatId)?.chat;
     return chat?.title ?? "";
   });
+  const isSettled = useStudioStore((s) => isStudioThreadSettled(s, chatId));
   const actions = useStudioStore((s) => s.actions);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ readonly chatId: string; readonly text: string } | null>(
+    null,
+  );
   const [message, setMessage] = useState("");
   const readSeqRef = useRef(0);
 
@@ -509,6 +536,7 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
     (work: () => Promise<string | null>) => {
       setBusy(true);
       setError(null);
+      setNotice(null);
       void work()
         .then((failure) => {
           setError(failure);
@@ -523,6 +551,7 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
     status !== undefined ? studioPrUnavailableText(status.unavailableReason) : null;
   const canPush =
     status !== undefined &&
+    !isSettled &&
     status.unavailableReason !== "on_default_branch" &&
     status.unavailableReason !== "no_remote" &&
     status.unavailableReason !== "no_git" &&
@@ -531,23 +560,27 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
   const pr = status?.pr ?? null;
 
   return (
-    <StudioSidePane label="Commit and PR" defaultWidthPx={400} onClose={actions.closePrPanel}>
+    <StudioSidePane
+      label={isSettled ? "Pull request" : "Commit and PR"}
+      defaultWidthPx={400}
+      onClose={actions.closePrPanel}
+    >
       <div className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-2">
-        <h2 className="text-[13px]/5 font-medium text-foreground">Commit & PR</h2>
+        <h2 className="text-sm font-semibold text-foreground">
+          {isSettled ? "Pull request" : "Commit & PR"}
+        </h2>
         {status?.branch !== null && status?.branch !== undefined ? (
-          <span className="truncate font-mono text-[11.5px]/4 text-muted-foreground">
-            {status.branch}
-          </span>
+          <span className="truncate font-mono text-xs text-muted-foreground">{status.branch}</span>
         ) : null}
         <div className="ml-auto flex items-center gap-1">
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="icon-sm"
             aria-label="Refresh"
             disabled={loading}
             onClick={() => refresh()}
-            className="size-7 p-0 text-muted-foreground [&_svg]:size-3.5"
+            className="text-muted-foreground"
           >
             <RefreshCwIcon
               aria-hidden="true"
@@ -557,10 +590,10 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
           <Button
             type="button"
             variant="ghost"
-            size="md"
-            aria-label="Close Commit & PR"
+            size="icon-sm"
+            aria-label={isSettled ? "Close pull request" : "Close Commit & PR"}
             onClick={actions.closePrPanel}
-            className="size-7 p-0 text-muted-foreground [&_svg]:size-3.5"
+            className="text-muted-foreground"
           >
             <XIcon aria-hidden="true" />
           </Button>
@@ -571,28 +604,36 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
         {error !== null ? (
           <p
             role="alert"
-            className="border-b border-border bg-muted/40 px-4 py-2 text-[12.5px]/5 text-foreground"
+            className="border-b border-border bg-muted/40 px-4 py-2 text-detail text-foreground"
           >
             {error}
           </p>
         ) : null}
+        {notice?.chatId === chatId ? (
+          <p
+            role="status"
+            className="border-b border-border bg-muted/40 px-4 py-2 text-detail wrap-anywhere text-foreground"
+          >
+            {notice.text}
+          </p>
+        ) : null}
 
         {status === undefined ? (
-          <div className="flex items-center justify-center p-8 text-[13px]/5 text-muted-foreground">
+          <div className="flex items-center justify-center p-8 text-detail text-muted-foreground">
             <LoaderCircleIcon aria-hidden="true" className="mr-2 size-4 animate-spin" />
             Reading this branch…
           </div>
         ) : (
           <>
-            {status.hasUncommittedChanges ? (
+            {status.hasUncommittedChanges && !isSettled ? (
               <Section title="Commit changes">
                 {changes !== null ? (
-                  <p className="flex items-center gap-2 text-[12.5px]/5 text-foreground">
+                  <p className="flex items-center gap-2 text-detail text-foreground">
                     {changedFilesLabel(changes)}
                     <StudioDiffCounts
                       additions={changes.totalAdditions}
                       deletions={changes.totalDeletions}
-                      className="text-[12px]"
+                      className="text-xs"
                     />
                   </p>
                 ) : null}
@@ -608,6 +649,10 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
                       const committed = await actions.commitChatChanges(chatId, text);
                       if (committed.ok) {
                         setMessage("");
+                        const told = privateFilesNotice(committed.data);
+                        if (told !== null) {
+                          setNotice({ chatId, text: told });
+                        }
                         return null;
                       }
                       return committed.message;
@@ -620,7 +665,7 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
                     onValueChange={setMessage}
                     placeholder="What this change does"
                   />
-                  <Button type="submit" size="md" disabled={busy || message.trim().length === 0}>
+                  <Button type="submit" size="sm" disabled={busy || message.trim().length === 0}>
                     Commit
                   </Button>
                 </form>
@@ -634,7 +679,7 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
                     <Button
                       type="button"
                       variant="outline"
-                      size="md"
+                      size="sm"
                       disabled={busy}
                       onClick={() =>
                         run(async () => {
@@ -647,7 +692,7 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
                     </Button>
                   </Section>
                 ) : null}
-                {status.available && (pr === null || pr.state === "closed") ? (
+                {status.available && !isSettled && (pr === null || pr.state === "closed") ? (
                   <OpenPrForm
                     key={chatId}
                     chatId={chatId}
@@ -667,7 +712,7 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
             {unavailable !== null ? (
               <p
                 data-pr-unavailable={status.unavailableReason ?? undefined}
-                className="px-4 py-3.5 text-[12.5px]/5 text-muted-foreground"
+                className="px-4 py-3.5 text-detail text-muted-foreground"
               >
                 {unavailable}
               </p>

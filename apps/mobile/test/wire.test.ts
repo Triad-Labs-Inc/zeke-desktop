@@ -702,6 +702,16 @@ describe("workspace shell wire contracts", () => {
     };
     expect(sharedDecodes(SharedConversationCandidateList, candidates)).toBe(true);
     expect(readConversationCandidateList(candidates)).toEqual(candidates);
+    // Whether they can be added to a Space, which an older server leaves out.
+    for (const [canShareWith, accepted] of [
+      [true, true],
+      [false, true],
+      ["no", false],
+    ] as const) {
+      const said = { ...candidates, people: [{ ...candidates.people[0], canShareWith }] };
+      expect(sharedDecodes(SharedConversationCandidateList, said)).toBe(accepted);
+      expect(readConversationCandidateList(said)).toEqual(accepted ? said : undefined);
+    }
     const opened = { _tag: "OpenedConversation", conversation: groupConversation, created: true };
     expect(sharedDecodes(SharedOpenedConversation, opened)).toBe(true);
     expect(readOpenedConversation(opened)).toEqual(opened);
@@ -890,25 +900,25 @@ describe("workspace shell wire contracts", () => {
     }
   });
 
-  it("ignores a Space doc's head count, which the phone does not show", () => {
-    const text = writeLiveNotice({
+  it("reads how many people have a Space's documents open", () => {
+    const count = { spaceId: acmeWorkspace.id, docId: generalChannel.id, count: 2 };
+    expect(readLiveNotice(writeLiveNotice({ _tag: "SpaceDocHereNow", ...count }))).toEqual({
       _tag: "SpaceDocHereNow",
-      spaceId: acmeWorkspace.id,
-      docId: generalChannel.id,
-      count: 2,
+      ...count,
     });
-    expect(sharedReadLiveNotice(text)?.["_tag"]).toBe("SpaceDocHereNow");
-    expect(readLiveNotice(text)).toBeUndefined();
-    // A Hello with counts reads as before: the people, nothing more.
-    const hello = readLiveNotice(
-      JSON.stringify({
-        _tag: "Hello",
-        protocolVersion: 1,
-        people: [],
-        hereNow: [{ spaceId: acmeWorkspace.id, docId: generalChannel.id, count: 2 }],
-      }),
-    );
-    expect(hello).toEqual({ _tag: "Hello", protocolVersion: 1, people: [] });
+    const hello = { _tag: "Hello", protocolVersion: 1, people: [] } as const;
+    expect(readLiveNotice(writeLiveNotice({ ...hello, hereNow: [count] }))).toEqual({
+      ...hello,
+      hereNow: [count],
+    });
+    // An older server says no counts.
+    expect(readLiveNotice(writeLiveNotice(hello))).toEqual(hello);
+    for (const text of [
+      JSON.stringify({ _tag: "SpaceDocHereNow", ...count, count: 1.5 }),
+      JSON.stringify({ ...hello, hereNow: [{ ...count, docId: 3 }] }),
+    ]) {
+      expect([sharedReadLiveNotice(text), readLiveNotice(text)]).toEqual([undefined, undefined]);
+    }
   });
 
   it("ignores what the shared reader ignores", () => {
@@ -4060,6 +4070,12 @@ describe("doc wire contracts", () => {
         readDocDetails,
       ],
       [SharedDocFolder, folder, readDocFolder],
+      // With the order and a Space's folder, which an older server leaves out.
+      [SharedDoc, { ...doc, position: "a0", spaceFolderId: null }, readDoc],
+      [SharedDoc, { ...sharedDoc, position: null, spaceFolderId: folderId }, readDoc],
+      [SharedDocDetails, { ...details, position: null, spaceFolderId: null }, readDocDetails],
+      [SharedDocFolder, { ...folder, position: "a1" }, readDocFolder],
+      [SharedDocFolder, { ...folder, position: null }, readDocFolder],
       [SharedDocList, { _tag: "DocList", docs: [doc, sharedDoc], folders: [folder] }, readDocList],
       [SharedDocList, { _tag: "DocList", docs: [], folders: [] }, readDocList],
       [
@@ -4155,6 +4171,9 @@ describe("doc wire contracts", () => {
       ],
       [SharedDocDetails, { ...details, ownerImage: undefined }, readDocDetails],
       [SharedDocFolder, { ...folder, name: null }, readDocFolder],
+      [SharedDocFolder, { ...folder, position: 3 }, readDocFolder],
+      [SharedDoc, { ...doc, position: 3 }, readDoc],
+      [SharedDoc, { ...doc, spaceFolderId: 3 }, readDoc],
       [SharedDocList, { _tag: "DocList", docs: [{ ...doc, title: 7 }], folders: [] }, readDocList],
       [
         SharedDocLiveChecked,

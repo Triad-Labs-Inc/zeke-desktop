@@ -1,5 +1,7 @@
 import type {
+  RunProviderLimit,
   RunnerModelInfo,
+  RunnerModelOptionDescriptor,
   StudioActivityItem,
   StudioApprovalKind,
   StudioPlan,
@@ -8,6 +10,7 @@ import type {
 } from "@zeke/shared";
 import {
   clampPermissionModeToSupported,
+  studioMaxEffortWireAliases,
   studioProviderPermissionModes,
   studioReasoningEfforts,
 } from "@zeke/shared/studioState";
@@ -16,27 +19,35 @@ import {
   doesDirectoryGrantEncloseProtectedRoot,
   evaluateStudioFileWritePolicy,
   isProtectedStudioWritePath,
+  isReadableStudioPath,
   rootsGrantsMustNotEnclose,
   writeRootsOf,
 } from "../../studio/fileWritePolicy.ts";
-import { isPathWithinRoot } from "../../studio/pathContainment.ts";
 import type { AdapterRunInput } from "../HarnessAdapter.ts";
 import {
   clampActivityDetail,
   clampStudioId,
   clampStudioTitle,
   firstSingleLine,
+  gitFolderQuestion,
   isRecord,
   normalizePlanStepStatus,
+  pathReadings,
   requestMediatedApproval,
 } from "./adapterUtils.ts";
-import {
-  doesExecuteCommandTouchProtectedRoot,
-  extractAcpExecuteCommandText,
-} from "./antigravityPermissions.ts";
+import { openCodeLimitOf, openCodeRetryLimitOf } from "./agentLimits.ts";
 import { parseCliVersion } from "./cliDiscovery.ts";
-import { isStudioDocumentToolName, studioDocumentMcpServerName } from "./documentOpsTools.ts";
-import { finalizeModels, normalizeDiscoveredEffort, sanitizeModelText } from "./modelDiscovery.ts";
+import { isStudioToolOf, studioDocumentMcpServerName } from "./documentOpsTools.ts";
+import {
+  buildModelOptionDescriptor,
+  finalizeModels,
+  normalizeDiscoveredEffort,
+  sanitizeModelText,
+} from "./modelDiscovery.ts";
+import {
+  evaluateShellCommandPolicy,
+  isTraversalOrAbsoluteGlobPattern,
+} from "./shellCommandPolicy.ts";
 import type { StudioDocumentMcpHttpServerHandle } from "./studioDocumentMcpHttp.ts";
 
 /**
@@ -121,6 +132,36 @@ export interface OpenCodePermissionRule {
 }
 
 /**
+ * What keeps an OpenCode run that may only read to it. Checked against OpenCode
+ * 1.16.2 and 1.17.0 (`readOnlyAgents.ts`). `*` is denied first, which takes every
+ * other tool from the model: its own, a plugin's, an MCP server's. A denied tool can
+ * still run code as it loads, so nothing of the reviewed folder's or the person's is
+ * loaded (`opencodeOwnSetup.ts`), and no language server or formatter is started.
+ */
+const openCodeConfigWithoutOwnSetup = { lsp: false, formatter: false };
+const readOnlyOpenCodeConfig = {
+  ...openCodeConfigWithoutOwnSetup,
+  snapshot: false,
+  share: "disabled",
+};
+
+const readOnlyOpenCodeRules = (
+  studioToolNames: ReadonlyArray<string>,
+): ReadonlyArray<OpenCodePermissionRule> => [
+  { permission: "*", pattern: "*", action: "deny" },
+  ...["read", "glob", "grep", "list", ...studioToolNames].map((permission) => ({
+    permission,
+    pattern: "*",
+    action: "allow" as const,
+  })),
+  { permission: "read", pattern: "*.env", action: "deny" },
+  { permission: "read", pattern: "*.env.*", action: "deny" },
+  { permission: "read", pattern: "*.env.example", action: "allow" },
+  // Its attachments are outside the folder; anything else out there is denied when asked about.
+  { permission: "external_directory", pattern: "*", action: "ask" },
+];
+
+/**
  * Builds OpenCode's session permission ruleset.
  *
  * OpenCode has no OS-level filesystem sandbox, so mutating tools (`edit`,
@@ -129,9 +170,14 @@ export interface OpenCodePermissionRule {
  * `readOnlyRoots` consistently across every permission tier (auto-allowing
  * safe workspace edits in `allow_edits`/`full_access` in < 1ms via `"once"`).
  */
-export const buildOpenCodePermissionRuleset = (options: {
-  readonly studioDocumentMcpActive: boolean;
-}): ReadonlyArray<OpenCodePermissionRule> => {
+export const buildOpenCodePermissionRuleset = (
+  /** This run's own tools (`openCodeStudioToolNames`), by exact name, never a prefix. */
+  studioToolNames: ReadonlyArray<string>,
+  readOnly = false,
+): ReadonlyArray<OpenCodePermissionRule> => {
+  if (readOnly) {
+    return readOnlyOpenCodeRules(studioToolNames);
+  }
   const rules: Array<OpenCodePermissionRule> = [
     { permission: "*", pattern: "*", action: "ask" },
     { permission: "read", pattern: "*", action: "allow" },
@@ -148,12 +194,8 @@ export const buildOpenCodePermissionRuleset = (options: {
     { permission: "bash", pattern: "*", action: "ask" },
     { permission: "external_directory", pattern: "*", action: "ask" },
   ];
-  if (options.studioDocumentMcpActive) {
-    rules.push({
-      permission: `${studioDocumentMcpServerName}_*`,
-      pattern: "*",
-      action: "allow",
-    });
+  for (const permission of studioToolNames) {
+    rules.push({ permission, pattern: "*", action: "allow" });
   }
   return rules;
 };
@@ -161,23 +203,37 @@ export const buildOpenCodePermissionRuleset = (options: {
 /** Builds the `OPENCODE_CONFIG_CONTENT` JSON string for a run (wiring loopback Studio MCP & permission defaults). */
 export const buildOpenCodeConfigContent = (options: {
   readonly docMcpServer?: StudioDocumentMcpHttpServerHandle;
+  readonly studioToolNames?: ReadonlyArray<string>;
+  readonly readOnly?: boolean;
+  readonly withoutOwnSetup?: boolean;
 }): string => {
-  const studioDocActive = options.docMcpServer !== undefined;
   const config: Record<string, unknown> = {
-    permission: {
-      "*": "ask",
-      read: "allow",
-      glob: "allow",
-      grep: "allow",
-      list: "allow",
-      todowrite: "allow",
-      todoread: "allow",
-      edit: "ask",
-      write: "ask",
-      bash: "ask",
-      external_directory: "ask",
-      ...(studioDocActive ? { [`${studioDocumentMcpServerName}_*`]: "allow" } : {}),
-    },
+    ...(options.readOnly === true
+      ? readOnlyOpenCodeConfig
+      : options.withoutOwnSetup === true
+        ? openCodeConfigWithoutOwnSetup
+        : {}),
+    permission:
+      options.readOnly === true
+        ? Object.fromEntries(
+            ["*", "read", "glob", "grep", "list", ...(options.studioToolNames ?? [])].map(
+              (name) => [name, name === "*" ? "deny" : "allow"],
+            ),
+          )
+        : {
+            "*": "ask",
+            read: "allow",
+            glob: "allow",
+            grep: "allow",
+            list: "allow",
+            todowrite: "allow",
+            todoread: "allow",
+            edit: "ask",
+            write: "ask",
+            bash: "ask",
+            external_directory: "ask",
+            ...Object.fromEntries((options.studioToolNames ?? []).map((name) => [name, "allow"])),
+          },
   };
   if (options.docMcpServer !== undefined) {
     config.mcp = {
@@ -234,6 +290,37 @@ const mapVariantsToStudioEfforts = (
   return studioReasoningEfforts.filter((effort) => found.has(effort));
 };
 
+/** Builds `RunnerModelInfo.options` for an OpenCode model (`variant` from raw catalog variants). */
+export const buildOpenCodeModelOptions = (
+  rawVariants: ReadonlyArray<string>,
+  entry: Record<string, unknown>,
+): ReadonlyArray<RunnerModelOptionDescriptor> | undefined => {
+  const options: Array<RunnerModelOptionDescriptor> = [];
+  if (rawVariants.length > 0) {
+    const values = rawVariants.map((variant) => ({ id: variant }));
+    const experimentalDefault =
+      isRecord(entry.experimental) && typeof entry.experimental.defaultVariant === "string"
+        ? entry.experimental.defaultVariant.trim()
+        : null;
+    const rawDefault =
+      typeof entry.defaultVariant === "string" ? entry.defaultVariant.trim() : experimentalDefault;
+    const defaultValue =
+      rawDefault !== null && rawVariants.some((v) => v.toLowerCase() === rawDefault.toLowerCase())
+        ? rawDefault
+        : (rawVariants.find((v) => v.toLowerCase() === "medium") ?? rawVariants[0] ?? null);
+    const variantOpt = buildModelOptionDescriptor({
+      id: "variant",
+      label: "Reasoning",
+      values,
+      defaultValue,
+    });
+    if (variantOpt !== null) {
+      options.push(variantOpt);
+    }
+  }
+  return options.length > 0 ? options : undefined;
+};
+
 /** Maps Studio's `reasoningEffort` to the wire variant name advertised by an OpenCode model. */
 export const resolveOpenCodeVariant = (
   effort: StudioReasoningEffort,
@@ -248,7 +335,7 @@ export const resolveOpenCodeVariant = (
     return exact;
   }
   if (effort === "max") {
-    for (const alias of ["xhigh", "extra_high", "extra-high", "high"]) {
+    for (const alias of [...studioMaxEffortWireAliases, "high"]) {
       const matched = byLower.get(alias);
       if (matched !== undefined) {
         return matched;
@@ -256,6 +343,35 @@ export const resolveOpenCodeVariant = (
     }
   }
   return undefined;
+};
+
+/**
+ * Resolves a turn's OpenCode `variant` from native `extra.variant` (validated
+ * against the model's advertised variants) with fallback to legacy `reasoningEffort`.
+ */
+export const resolveOpenCodeTurnVariant = (options: {
+  readonly requestedExtra?: Readonly<Record<string, unknown>> | undefined;
+  readonly requestedEffort: StudioReasoningEffort | undefined;
+  readonly advertisedVariants: ReadonlyArray<string> | undefined;
+}): string | undefined => {
+  const { requestedExtra, requestedEffort, advertisedVariants } = options;
+  const rawNative = requestedExtra?.variant;
+  if (typeof rawNative === "string" && rawNative.trim().length > 0) {
+    if (advertisedVariants === undefined || advertisedVariants.length === 0) {
+      return undefined;
+    }
+    const trimmed = rawNative.trim();
+    const byLower = new Map(advertisedVariants.map((v) => [v.toLowerCase(), v] as const));
+    const exact = byLower.get(trimmed.toLowerCase());
+    if (exact !== undefined) {
+      return exact;
+    }
+    const normalized = normalizeDiscoveredEffort(trimmed);
+    return normalized !== null ? resolveOpenCodeVariant(normalized, advertisedVariants) : undefined;
+  }
+  return requestedEffort !== undefined
+    ? resolveOpenCodeVariant(requestedEffort, advertisedVariants)
+    : undefined;
 };
 
 const readExactModelToken = (raw: unknown): string | null => {
@@ -332,6 +448,7 @@ export const parseOpenCodeProvidersResponse = (payload: unknown): OpenCodeDiscov
         variantsByModel.set(slug, rawVariants);
       }
       const efforts = mapVariantsToStudioEfforts(rawVariants);
+      const modelOptions = buildOpenCodeModelOptions(rawVariants, rawModel);
       const isProviderDefault = providerDefaultModel !== null && modelId === providerDefaultModel;
       if (isProviderDefault && primaryDefaultId === null) {
         primaryDefaultId = slug;
@@ -343,6 +460,7 @@ export const parseOpenCodeProvidersResponse = (payload: unknown): OpenCodeDiscov
         ...(isProviderDefault && slug === primaryDefaultId ? { isDefault: true } : {}),
         supportsEffort: efforts.length > 0,
         ...(efforts.length > 0 ? { supportedEfforts: efforts } : {}),
+        ...(modelOptions !== undefined ? { options: modelOptions } : {}),
       });
     }
   }
@@ -508,6 +626,7 @@ export interface OpenCodeStreamState {
   readonly textLengthsByPartId: Map<string, number>;
   readonly trackedTools: Map<string, TrackedOpenCodeTool>;
   turnErrorMessage: string | null;
+  turnLimit: RunProviderLimit | null;
 }
 
 export const createOpenCodeStreamState = (sessionId: string): OpenCodeStreamState => ({
@@ -516,6 +635,7 @@ export const createOpenCodeStreamState = (sessionId: string): OpenCodeStreamStat
   textLengthsByPartId: new Map(),
   trackedTools: new Map(),
   turnErrorMessage: null,
+  turnLimit: null,
 });
 
 const openCodeToolKind = (toolName: string): StudioActivityItem["kind"] => {
@@ -591,17 +711,25 @@ const formatOpenCodeToolTitle = (toolName: string, stateTitle: unknown, input: u
   return clampStudioTitle(toolName, "Tool call");
 };
 
+/** An error's own words: OpenCode sends some with their stack trace, and one as a bare class name. */
+const withoutStackTrace = (message: string): string => {
+  const words = message.split(/\n\s+at /)[0]?.trim() ?? "";
+  return words.startsWith("ProviderModelNotFoundError")
+    ? "OpenCode doesn't have this model. Pick another one."
+    : words;
+};
+
 const extractOpenCodeSessionErrorMessage = (error: unknown): string => {
   if (typeof error === "string" && error.trim().length > 0) {
-    return error.trim();
+    return withoutStackTrace(error);
   }
   if (isRecord(error)) {
     const data = isRecord(error.data) ? error.data : null;
     if (data !== null && typeof data.message === "string" && data.message.trim().length > 0) {
-      return data.message.trim();
+      return withoutStackTrace(data.message);
     }
     if (typeof error.message === "string" && error.message.trim().length > 0) {
-      return error.message.trim();
+      return withoutStackTrace(error.message);
     }
     if (typeof error.name === "string" && error.name.trim().length > 0) {
       return error.name.trim();
@@ -633,6 +761,7 @@ export const handleOpenCodeSseEvent = (
         state.turnErrorMessage === null
       ) {
         state.turnErrorMessage = extractOpenCodeSessionErrorMessage(info.error);
+        state.turnLimit = openCodeLimitOf(info.error);
       }
     }
     return { turnEnded: false };
@@ -706,15 +835,18 @@ export const handleOpenCodeSseEvent = (
       const status: StudioActivityItem["status"] =
         rawStatus === "completed" ? "completed" : rawStatus === "error" ? "failed" : "running";
       state.trackedTools.set(id, { kind, title, detail, startedAt });
-      emitter.emitActivity({
-        id,
-        kind,
-        title,
-        detail,
-        status,
-        startedAt,
-        finishedAt: isDone ? new Date().toISOString() : null,
-      });
+      emitter.emitActivity(
+        {
+          id,
+          kind,
+          title,
+          detail,
+          status,
+          startedAt,
+          finishedAt: isDone ? new Date().toISOString() : null,
+        },
+        { name: toolName, input: toolState.input },
+      );
     }
     return { turnEnded: false };
   }
@@ -743,6 +875,7 @@ export const handleOpenCodeSseEvent = (
 
   if (event.type === "session.error" && props.sessionID === state.sessionId) {
     state.turnErrorMessage = extractOpenCodeSessionErrorMessage(props.error);
+    state.turnLimit = openCodeLimitOf(props.error);
     return { turnEnded: true };
   }
 
@@ -753,6 +886,13 @@ export const handleOpenCodeSseEvent = (
   if (event.type === "session.status" && props.sessionID === state.sessionId) {
     const statusObj = isRecord(props.status) ? props.status : null;
     if (statusObj?.type === "idle") {
+      return { turnEnded: true };
+    }
+    // It would retry for as long as the limit lasts. Ending the turn stops its server too.
+    const waitedFor = statusObj?.type === "retry" ? openCodeRetryLimitOf(statusObj) : null;
+    if (waitedFor !== null) {
+      state.turnErrorMessage = waitedFor.message || "The model's usage limit was reached.";
+      state.turnLimit = waitedFor.limit;
       return { turnEnded: true };
     }
   }
@@ -787,61 +927,64 @@ export const parseOpenCodePermissionRequest = (
 const extractPermissionPaths = (req: OpenCodePermissionRequestPayload): ReadonlyArray<string> => {
   const paths: Array<string> = [];
   for (const key of ["filepath", "filePath", "file_path", "path", "dir", "directory", "cwd"]) {
-    const val = req.metadata[key];
-    if (typeof val === "string" && val.trim().length > 0) {
-      paths.push(val.trim());
+    paths.push(...pathReadings(req.metadata[key]));
+  }
+  // A patch names where it moves a file only here, not in its patterns.
+  const files = Array.isArray(req.metadata.files) ? req.metadata.files : [];
+  for (const file of files) {
+    if (isRecord(file)) {
+      paths.push(...pathReadings(file.filePath), ...pathReadings(file.movePath));
     }
   }
   const lowerPerm = req.permission.toLowerCase();
   if (
     lowerPerm === "edit" ||
     lowerPerm === "write" ||
+    lowerPerm === "multiedit" ||
+    lowerPerm === "apply_patch" ||
     lowerPerm === "read" ||
+    lowerPerm === "glob" ||
+    lowerPerm === "grep" ||
+    lowerPerm === "list" ||
     lowerPerm === "external_directory" ||
     lowerPerm === "patch"
   ) {
     for (const pattern of req.patterns) {
-      const cleaned = pattern.replace(/\/\*+$/, "").trim();
-      if (cleaned.length > 0 && cleaned !== "*") {
-        paths.push(cleaned);
+      for (const reading of pathReadings(pattern)) {
+        const folder = reading.replace(/\/\*+$/, "");
+        if (folder.trim() !== "*") {
+          paths.push(...pathReadings(folder));
+        }
       }
     }
   }
   return Array.from(new Set(paths));
 };
 
-const isOpenCodeReadablePath = (
-  input: Pick<AdapterRunInput, "workDir" | "inputsDir" | "readOnlyRoots">,
-  candidate: string,
-): boolean => {
-  if (candidate.includes("\0")) {
-    return false;
-  }
-  const roots = [
-    input.workDir,
-    ...(input.inputsDir !== null ? [input.inputsDir] : []),
-    ...(input.readOnlyRoots ?? []),
-  ];
-  return roots.some((root) => isPathWithinRoot(root, candidate, input.workDir));
-};
-
-const isVerifiedStudioDocPermission = (
+const isStudioToolPermission = (
+  input: AdapterRunInput,
   permission: string,
-  studioDocumentMcpActive: boolean,
+  studioMcpActive: boolean,
 ): boolean => {
-  if (!studioDocumentMcpActive) {
+  if (!studioMcpActive) {
     return false;
   }
   const prefix = `${studioDocumentMcpServerName}_`;
-  return permission.startsWith(prefix) && isStudioDocumentToolName(permission.slice(prefix.length));
+  return permission.startsWith(prefix) && isStudioToolOf(input, permission.slice(prefix.length));
 };
 
 const mapOpenCodeApprovalKind = (permission: string): StudioApprovalKind => {
   const lower = permission.toLowerCase();
-  if (lower === "bash" || lower === "shell") {
+  if (lower === "bash" || lower === "shell" || lower === "powershell") {
     return "command";
   }
-  if (lower === "edit" || lower === "write" || lower === "patch") {
+  if (
+    lower === "edit" ||
+    lower === "write" ||
+    lower === "patch" ||
+    lower === "multiedit" ||
+    lower === "apply_patch"
+  ) {
     return "file_write";
   }
   if (lower === "webfetch" || lower === "websearch") {
@@ -859,14 +1002,14 @@ export const evaluateOpenCodePermissionRequest = async (options: {
   readonly input: AdapterRunInput;
   readonly signal: AbortSignal;
   readonly request: OpenCodePermissionRequestPayload;
-  readonly studioDocumentMcpActive: boolean;
+  readonly studioMcpActive: boolean;
 }): Promise<"once" | "reject"> => {
-  const { input, signal, request, studioDocumentMcpActive } = options;
+  const { input, signal, request, studioMcpActive } = options;
   if (signal.aborted || input.abortSignal.aborted) {
     return "reject";
   }
 
-  if (isVerifiedStudioDocPermission(request.permission, studioDocumentMcpActive)) {
+  if (isStudioToolPermission(input, request.permission, studioMcpActive)) {
     return "once";
   }
 
@@ -885,27 +1028,62 @@ export const evaluateOpenCodePermissionRequest = async (options: {
     lowerPerm === "grep" ||
     lowerPerm === "list"
   ) {
+    const isDirectorySearch = lowerPerm === "glob" || lowerPerm === "grep" || lowerPerm === "list";
+    const hasTraversalPattern =
+      (lowerPerm === "glob" || lowerPerm === "grep") &&
+      request.patterns.some((pattern) => isTraversalOrAbsoluteGlobPattern(pattern));
+    let enclosesProtectedRoot = false;
     for (const candidate of targetPaths) {
-      if (isProtectedStudioWritePath(input.workDir, candidate, input.protectedRoots)) {
-        return "reject";
+      if (!isReadableStudioPath(input, candidate)) {
+        if (
+          isProtectedStudioWritePath(
+            input.workDir,
+            candidate,
+            input.protectedRoots,
+            input.extraWritableRoots,
+            input.readOnlyRoots,
+          )
+        ) {
+          return "reject";
+        }
+        if (
+          isDirectorySearch &&
+          doesDirectoryGrantEncloseProtectedRoot(candidate, input.workDir, input.protectedRoots)
+        ) {
+          enclosesProtectedRoot = true;
+        }
       }
     }
     if (
+      !hasTraversalPattern &&
+      !enclosesProtectedRoot &&
       targetPaths.length > 0 &&
-      targetPaths.every((candidate) => isOpenCodeReadablePath(input, candidate))
+      targetPaths.every((candidate) => isReadableStudioPath(input, candidate))
     ) {
       return "once";
     }
-    if (mode === "full_access") {
+    if (
+      mode === "full_access" &&
+      !hasTraversalPattern &&
+      !enclosesProtectedRoot &&
+      (targetPaths.length > 0 || request.patterns.length === 0)
+    ) {
       return "once";
     }
   }
 
-  // External directory grants: hard-deny enclosing protected/read-only roots unless read-only root itself.
+  // External directory grants: hard-deny protected/enclosing roots while allowing readable roots (e.g. `inputsDir`).
   if (lowerPerm === "external_directory") {
     for (const candidate of targetPaths) {
       if (
-        isProtectedStudioWritePath(input.workDir, candidate, input.protectedRoots) ||
+        (!isReadableStudioPath(input, candidate) &&
+          isProtectedStudioWritePath(
+            input.workDir,
+            candidate,
+            input.protectedRoots,
+            input.extraWritableRoots,
+            input.readOnlyRoots,
+          )) ||
         doesDirectoryGrantEncloseProtectedRoot(candidate, input.workDir, input.protectedRoots)
       ) {
         return "reject";
@@ -913,14 +1091,20 @@ export const evaluateOpenCodePermissionRequest = async (options: {
     }
     if (
       targetPaths.length > 0 &&
-      targetPaths.every((candidate) => isOpenCodeReadablePath(input, candidate))
+      targetPaths.every((candidate) => isReadableStudioPath(input, candidate))
     ) {
       return "once";
     }
   }
 
-  // File-write permissions (`edit`, `write`, `patch`):
-  const isFileWrite = lowerPerm === "edit" || lowerPerm === "write" || lowerPerm === "patch";
+  // File-write permissions (`edit`, `write`, `patch`, `multiedit`, `apply_patch`):
+  const isFileWrite =
+    lowerPerm === "edit" ||
+    lowerPerm === "write" ||
+    lowerPerm === "patch" ||
+    lowerPerm === "multiedit" ||
+    lowerPerm === "apply_patch";
+  let gitPath: string | null = null;
   if (isFileWrite && targetPaths.length > 0) {
     let allAllowed = true;
     for (const candidate of targetPaths) {
@@ -944,6 +1128,10 @@ export const evaluateOpenCodePermissionRequest = async (options: {
       }
       if (policy.decision !== "allow") {
         allAllowed = false;
+        if (policy.reason === "git_folder_requires_approval") {
+          // The last one: the first path of a patch is all of its paths in one string.
+          gitPath = policy.canonicalTarget;
+        }
       }
     }
     if (allAllowed) {
@@ -951,33 +1139,43 @@ export const evaluateOpenCodePermissionRequest = async (options: {
     }
   }
 
-  // Shell commands (`bash`, `shell`):
-  if (lowerPerm === "bash" || lowerPerm === "shell") {
+  // Shell commands (`bash`, `shell`, `powershell`):
+  if (lowerPerm === "bash" || lowerPerm === "shell" || lowerPerm === "powershell") {
+    const { description: _description, ...execMetadata } = request.metadata;
+    const nonWildcardPatterns = request.patterns.filter(
+      (pattern) => pattern.trim() !== "*" && pattern.trim() !== "**",
+    );
+    const patternsCommand = nonWildcardPatterns.join(" ").trim();
     const commandStr =
       typeof request.metadata.command === "string" && request.metadata.command.trim().length > 0
         ? request.metadata.command.trim()
-        : request.patterns.join(" ");
+        : patternsCommand;
     const commandToolCall: Record<string, unknown> = {
       title: request.permission,
       rawInput: {
-        ...request.metadata,
+        ...execMetadata,
         ...(commandStr.length > 0 ? { command: commandStr } : {}),
+        // Preserve any extra non-wildcard `patterns` alongside `metadata.command` so differing
+        // pattern targets cannot bypass shell-command inspection.
+        ...(nonWildcardPatterns.length > 0 && patternsCommand !== commandStr
+          ? { patterns: nonWildcardPatterns }
+          : {}),
       },
     };
-    const combinedProtected = rootsGrantsMustNotEnclose(input);
-    if (
-      doesExecuteCommandTouchProtectedRoot(commandToolCall, {
-        workDir: input.workDir,
-        protectedRoots: combinedProtected,
-      })
-    ) {
+    const shellPolicy = evaluateShellCommandPolicy({
+      toolCall: commandToolCall,
+      mode,
+      workDir: input.workDir,
+      inputsDir: input.inputsDir,
+      ...writeRootsOf(input),
+    });
+    if (shellPolicy.decision === "deny") {
       return "reject";
     }
-    const hasGuardedRoots = combinedProtected.some((root) => root.trim().length > 0);
-    const extractedCommand = extractAcpExecuteCommandText(commandToolCall);
-    if (mode === "full_access" && !hasGuardedRoots && extractedCommand.length > 0) {
+    if (shellPolicy.decision === "allow") {
       return "once";
     }
+    const extractedCommand = shellPolicy.commandText;
     const title = clampStudioTitle(
       extractedCommand.length > 0
         ? `Run ${firstSingleLine(extractedCommand, 100)}`
@@ -1033,6 +1231,7 @@ export const evaluateOpenCodePermissionRequest = async (options: {
       metadata: request.metadata,
     },
     targetPath: primaryPath,
+    ...(gitPath !== null ? gitFolderQuestion("OpenCode", gitPath) : {}),
   });
   return mediated.outcome === "approved" ? "once" : "reject";
 };

@@ -96,13 +96,13 @@ export const withParagraphBreaks = (emitter: AdapterRunEmitter): AdapterRunEmitt
     emitTextDelta: (delta) => {
       tracker.emitText(delta);
     },
-    emitActivity: (item) => {
+    emitActivity: (item, call) => {
       const id = canonicalStudioActivityId(item.id);
       if (!seenActivityIds.has(id)) {
         seenActivityIds.add(id);
         tracker.markBoundary();
       }
-      emitter.emitActivity(item);
+      emitter.emitActivity(item, call);
     },
   };
 };

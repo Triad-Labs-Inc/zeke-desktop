@@ -50,7 +50,7 @@ function MarkReadButton({ pane }: { pane: InboxViewPane }) {
         ref={readLine}
         tabIndex={-1}
         data-marked-read=""
-        className="flex shrink-0 items-center gap-1 px-2 text-[13px]/4 text-muted-foreground outline-none"
+        className="flex shrink-0 items-center gap-1 px-2 text-detail text-muted-foreground outline-none"
       >
         <CheckIcon aria-hidden="true" className="size-4" />
         Read
@@ -63,7 +63,7 @@ function MarkReadButton({ pane }: { pane: InboxViewPane }) {
   return (
     <Button
       variant="outline"
-      size="md"
+      size="sm"
       className="shrink-0"
       pendingAnnouncement="Marking read"
       onClick={() => {
@@ -122,17 +122,15 @@ function InboxContextBar({
 }) {
   const conversation = isConversation(channel);
   return (
-    <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border pr-2 pl-6">
-      <h2
-        title={placeName(channel, viewerId)}
-        className="min-w-0 truncate font-display text-base/5 font-bold"
-      >
+    <header className="flex h-12 shrink-0 items-center gap-2 border-b border-pane-border pr-2 pl-6">
+      <h2 title={placeName(channel, viewerId)} className="min-w-0 truncate text-base font-semibold">
         {placeName(channel, viewerId)}
       </h2>
       <span className="min-w-0 flex-1">
         <Button
           variant="link"
-          className="h-auto p-0 text-[13px]/5 text-muted-foreground"
+          size="inline"
+          className="text-muted-foreground"
           onClick={() =>
             pane.onOpenIn({ channelId: channel.id, messageId, isConversation: conversation })
           }
@@ -202,7 +200,7 @@ export function InboxPane({
       ) : (
         <div className="flex flex-1 flex-col items-center justify-center gap-4 px-6 py-6">
           {notices}
-          <p className="max-w-sm text-center text-sm/5 text-muted-foreground">
+          <p className="max-w-sm text-center text-sm text-muted-foreground">
             Select an item from Inbox to view context
           </p>
         </div>

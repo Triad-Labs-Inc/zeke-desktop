@@ -13,6 +13,11 @@ import { lstat, open, realpath } from "node:fs/promises";
 import path from "node:path";
 import { isWithinDirectory } from "../../studio/pathContainment.ts";
 import { firstOutputLine, runStudioGitCommand } from "./studioGitCommand.ts";
+import {
+  noPrivateCopies,
+  type PrivateCopies,
+  privateCopiesAmongFiles,
+} from "./studioPrivatePaths.ts";
 
 /**
  * What a coding thread changed in its Git checkout (`Effect 4`): staged,
@@ -100,6 +105,40 @@ export const parsePorcelainStatusZ = (output: string): ReadonlyArray<StudioStatu
   return entries;
 };
 
+/**
+ * `entries` without the private files Zeke copied in. Git may pair a new one
+ * with a file the thread deleted and call it a rename: that delete stays.
+ */
+export const withoutPrivateCopies = (
+  git: string,
+  folder: string,
+  copies: PrivateCopies,
+  entries: ReadonlyArray<StudioStatusEntry>,
+): Effect.Effect<ReadonlyArray<StudioStatusEntry>> =>
+  privateCopiesAmongFiles(
+    git,
+    folder,
+    copies,
+    entries.map((entry) => entry.path),
+  ).pipe(
+    Effect.map((hidden) =>
+      entries.flatMap((entry) =>
+        !hidden.has(entry.path)
+          ? [entry]
+          : entry.origPath !== null && (entry.x === "R" || entry.y === "R")
+            ? [
+                {
+                  x: entry.x === "R" ? "D" : " ",
+                  y: entry.y === "R" ? "D" : " ",
+                  path: entry.origPath,
+                  origPath: null,
+                },
+              ]
+            : [],
+      ),
+    ),
+  );
+
 export interface StudioNumstatEntry {
   readonly path: string;
   readonly oldPath: string | null;
@@ -155,6 +194,7 @@ const gitFailed = (message: string) => new StudioGitError({ code: "git_failed", 
 const readStatus = (
   git: string,
   folder: string,
+  copies: PrivateCopies = noPrivateCopies,
 ): Effect.Effect<
   { readonly entries: ReadonlyArray<StudioStatusEntry>; readonly cut: boolean },
   StudioGitError
@@ -180,7 +220,9 @@ const readStatus = (
         // Drop the entry the cap cut in half.
         output = output.slice(0, output.lastIndexOf("\0") + 1);
       }
-      return Effect.succeed({ entries: parsePorcelainStatusZ(output), cut: result.truncated });
+      return withoutPrivateCopies(git, folder, copies, parsePorcelainStatusZ(output)).pipe(
+        Effect.map((entries) => ({ entries, cut: result.truncated })),
+      );
     }),
   );
 
@@ -215,6 +257,63 @@ export const readCurrentBranch = (git: string, folder: string): Effect.Effect<st
       return result.ok && branch.length > 0 ? branch : null;
     }),
   );
+
+/** Commits on HEAD and on none of `refs` (such as `--remotes`), or `null` when Git can't say. */
+export const countCommitsNotOn = (
+  git: string,
+  folder: string,
+  refs: ReadonlyArray<string>,
+): Effect.Effect<number | null> =>
+  runStudioGitCommand(git, ["rev-list", "--count", "HEAD", "--not", ...refs, "--"], {
+    cwd: folder,
+    timeoutMillis: gitReadTimeoutMillis,
+    readOnly: true,
+  }).pipe(
+    Effect.map((result) => {
+      const count = firstOutputLine(result);
+      return result.ok && /^\d+$/u.test(count) ? Number(count) : null;
+    }),
+  );
+
+/**
+ * Commits on HEAD that no remote has, whichever remote or branch it started
+ * from. With no remote branch known here, those the local default branch
+ * lacks. `null` when Git can't say.
+ */
+export const countUnpushedCommits = (
+  git: string,
+  folder: string,
+  defaultBranch: string | null,
+): Effect.Effect<number | null> =>
+  Effect.gen(function* () {
+    const known = yield* runStudioGitCommand(
+      git,
+      ["for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes"],
+      { cwd: folder, timeoutMillis: gitReadTimeoutMillis, readOnly: true },
+    );
+    if (!known.ok) {
+      return null;
+    }
+    if (firstOutputLine(known).length > 0 || defaultBranch === null) {
+      return yield* countCommitsNotOn(git, folder, ["--remotes"]);
+    }
+    const localDefault = `refs/heads/${defaultBranch}`;
+    const found = yield* runStudioGitCommand(
+      git,
+      ["rev-parse", "--verify", "--quiet", `${localDefault}^{commit}`],
+      { cwd: folder, timeoutMillis: gitReadTimeoutMillis, readOnly: true },
+    );
+    // Renamed or deleted since the repository was attached: then every commit is unpushed.
+    return yield* countCommitsNotOn(git, folder, found.ok ? [localDefault] : ["--remotes"]);
+  });
+
+/** Whether this Git checkout currently has at least one configured remote (`git remote`). */
+const readHasRemote = (git: string, folder: string): Effect.Effect<boolean | undefined> =>
+  runStudioGitCommand(git, ["remote"], {
+    cwd: folder,
+    timeoutMillis: gitReadTimeoutMillis,
+    readOnly: true,
+  }).pipe(Effect.map((result) => (result.ok ? result.stdout.trim().length > 0 : undefined)));
 
 const readNumstat = (
   git: string,
@@ -406,6 +505,8 @@ export interface InspectDiffSummaryArgs {
   readonly git: string;
   readonly folder: string;
   readonly baseBranch: string | null;
+  /** Private files Zeke copied into the worktree, left out unless the branch tracks them. */
+  readonly privateCopies?: PrivateCopies;
   readonly limits?: Partial<StudioDiffLimits>;
   readonly now?: () => Date;
 }
@@ -415,9 +516,10 @@ export const inspectStudioDiffSummary = (
 ): Effect.Effect<StudioChatDiffSummary, StudioGitError> =>
   Effect.gen(function* () {
     const limits = { ...defaultStudioDiffLimits, ...args.limits };
-    const status = yield* readStatus(args.git, args.folder);
+    const status = yield* readStatus(args.git, args.folder, args.privateCopies);
     const { entries, skippedUnsafe } = changedEntries(status.entries);
     const branch = yield* readCurrentBranch(args.git, args.folder);
+    const hasRemote = yield* readHasRemote(args.git, args.folder);
     const hasTracked = entries.some((entry) => entry.x !== "?");
     const base = hasTracked ? yield* diffBase(args.git, args.folder) : "HEAD";
     const numstat = hasTracked ? yield* readNumstat(args.git, args.folder, base) : [];
@@ -493,6 +595,7 @@ export const inspectStudioDiffSummary = (
 
     return {
       hasGitRepo: true,
+      ...(hasRemote !== undefined ? { hasRemote } : {}),
       workingFolder: args.folder,
       branch,
       baseBranch: args.baseBranch,
@@ -510,6 +613,7 @@ export interface ReadFileDiffArgs {
   readonly git: string;
   readonly folder: string;
   readonly filePath: string;
+  readonly privateCopies?: PrivateCopies;
   readonly limits?: Partial<StudioDiffLimits>;
 }
 
@@ -534,7 +638,7 @@ export const readStudioFileDiff = (
       });
     }
     const limits = { ...defaultStudioDiffLimits, ...args.limits };
-    const status = yield* readStatus(args.git, args.folder);
+    const status = yield* readStatus(args.git, args.folder, args.privateCopies);
     const entry = changedEntries(status.entries).entries.find(
       (item) => item.path === args.filePath,
     );

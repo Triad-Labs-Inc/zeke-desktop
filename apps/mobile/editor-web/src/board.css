@@ -1,0 +1,27 @@
+/*
+ * The whiteboard's page fills its WebView and never scrolls, bounces or
+ * zooms by itself: the board does all of it. The canvas has its own colours
+ * (`boardTheme.ts`), which are the app's.
+ */
+
+/* The fonts of the desktop's boards: stored sizes and line breaks were measured in them. */
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/manrope";
+
+:root {
+  --font-sans: "Geist Variable", system-ui, sans-serif;
+  -webkit-text-size-adjust: 100%;
+}
+
+html,
+body,
+#root {
+  position: fixed;
+  inset: 0;
+  margin: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+}

@@ -1,6 +1,8 @@
 import { Pressable, StyleSheet, View } from "react-native";
 import { useTheme } from "../theme/ThemeProvider.tsx";
+import { iconStroke } from "../theme/tokens.ts";
 import { AppText } from "./AppText.tsx";
+import { X } from "./icons.ts";
 
 export type BannerTone = "problem" | "offline" | "info" | "success";
 
@@ -10,11 +12,14 @@ export function Banner({
   message,
   actionLabel,
   onAction,
+  onDismiss,
 }: {
   readonly tone: BannerTone;
   readonly message: string;
   readonly actionLabel?: string;
   readonly onAction?: () => void;
+  /** Shows a cross after the action, for a notice whose action is not to close it. */
+  readonly onDismiss?: () => void;
 }) {
   const { colors, radii, spacing } = useTheme();
   const palette = {
@@ -44,6 +49,16 @@ export function Banner({
           <AppText variant="footnote" style={[styles.action, { color: palette.ink }]}>
             {actionLabel}
           </AppText>
+        </Pressable>
+      )}
+      {onDismiss === undefined ? null : (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Dismiss"
+          onPress={onDismiss}
+          hitSlop={14}
+        >
+          <X size={16} color={palette.ink} strokeWidth={iconStroke.strong} />
         </Pressable>
       )}
     </View>

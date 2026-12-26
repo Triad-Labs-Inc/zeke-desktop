@@ -4,8 +4,9 @@
 
 - Standard tests run against `zeke_desktop_test` on the local Postgres 18 container
   (`127.0.0.1:54320`), created and migrated automatically by
-  `packages/db/src/prepareTestDatabase.ts` (query-plan `EXPLAIN` tests use their own dedicated
-  migrated database via `atPlanDatabase`).
+  `packages/db/src/prepareTestDatabase.ts` with `synchronous_commit = off` (query-plan `EXPLAIN`
+  tests reuse one migrated per-worker database via `atPlanDatabase`, truncated between tests; tests
+  that mutate schema/constraints use `atDisposablePlanDatabase`).
 - Tests **never** touch the development database `zeke_desktop` (`refuseDevelopmentDatabase` in
   `@zeke/db/testing` enforces this).
 - Every git worktree on a machine shares `zeke_desktop_test`. If two worktrees run `pnpm check`
@@ -21,9 +22,10 @@ global timeouts.
    `packages/doc-sync`, `apps/mobile`, and `apps/desktop`'s `node` project run Vitest with
    `isolate: false` for speed. **Never** mock modules, stub globals, or mutate `process.env` in
    those suites, and always restore every spy after its test. (`apps/desktop`'s `isolated` project
-   isolates `.test.tsx` renderer files and the explicit `isolatedNodeTests` list in
-   `apps/desktop/vitest.config.ts`; `packages/doc-format` keeps isolation so its jsdom file does
-   not leak DOM globals into Node tests; `packages/doc-editor` runs in jsdom.)
+   isolates renderer `.test.tsx` files and the explicit `isolatedNodeTests` list, as does
+   `apps/mobile`'s for the board page's tests; `packages/doc-format` keeps isolation so its jsdom
+   file does not leak DOM globals into Node tests; `packages/doc-editor` and `packages/board-editor`
+   run in jsdom.)
 2. **One Postgres pool per route test:** Route tests use `makeSignInServer` with
    `makeScopedDatabaseForTests` / `makeScopedAuthDatabaseForTests` so one pool serves the test file
    instead of opening thousands of per-request Postgres connections.
@@ -39,6 +41,12 @@ global timeouts.
 6. **Parallel contention timeouts:** Under `pnpm check`, Turborepo runs all packages' tests in
    parallel (jsdom workers beside Postgres tests). Give genuinely heavy multi-round race tests
    explicit room (`timeout * 3`) instead of flaky 10s defaults.
+7. **No wall-clock expiration dates:** Never hardcode a calendar date (such as `"2026-12-31"`,
+   `"2030-01-01"`, or `"2099-01-01"`) for a test value compared against the live clock (`Date.now()`,
+   `new Date()`, `todayInputValue()`, or Postgres `now()`). Compute relative dates from `now`, or
+   freeze `Date` in an isolated suite (`vi.useFakeTimers({ toFake: ["Date"] })`). CI's
+   `test-future-clock` job runs non-DB tests with `scripts/test-future-clock.mjs` (+100 years) to
+   catch regressions on the PR.
 
 ## Specialized checks
 

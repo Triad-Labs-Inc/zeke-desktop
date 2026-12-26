@@ -22,7 +22,11 @@ import {
   sortStudioProjects,
   pruneFileCachesForLibraryFiles,
   removeChatsFromState,
+  settleChatsInState,
+  withPageChats,
+  withPatchedPageChats,
 } from "./studioPatches.ts";
+import { withoutVanishedDrafts } from "./studioNewThreadDrafts.ts";
 import {
   newChatPermissionMode,
   sameStudioScope,
@@ -52,8 +56,9 @@ interface ResyncStreamOptions {
 }
 
 /**
- * Drops the selected project and the new-thread draft's project when either
- * is no longer active (archived or deleted), so nothing points at it.
+ * Drops the selected project and the new thread's project when either is no
+ * longer active (archived or deleted), so nothing points at it, and keeps
+ * what was written for a new thread there.
  */
 const withoutVanishedProjects = (
   prev: StudioStoreSlice,
@@ -64,6 +69,7 @@ const withoutVanishedProjects = (
   const selectedGone = prev.selectedProjectId !== null && !isActive(prev.selectedProjectId);
   const draftGone = prev.newChatProjectId !== null && !isActive(prev.newChatProjectId);
   return {
+    ...withoutVanishedDrafts(prev, projects),
     ...(selectedGone
       ? {
           selectedProjectId: null,
@@ -81,13 +87,17 @@ const withoutVanishedProjects = (
   };
 };
 
-/** Points the new-thread draft at the project only when its codebase was detached. */
+/** Points the new-thread draft at the project only when its codebase vanished or moved elsewhere. */
 const withoutVanishedCodebase = (
   prev: StudioStoreSlice,
   codebases: ReadonlyArray<StudioProjectCodebase>,
 ): Partial<StudioStoreSlice> =>
   prev.newChatCodebaseId !== null &&
-  !codebases.some((codebase) => codebase.codebaseId === prev.newChatCodebaseId)
+  !codebases.some(
+    (codebase) =>
+      codebase.codebaseId === prev.newChatCodebaseId &&
+      codebase.projectId === prev.newChatProjectId,
+  )
     ? { newChatCodebaseId: null, newChatExecutionMode: "project_only" }
     : {};
 
@@ -102,6 +112,7 @@ export interface StudioStoreSyncDeps {
     readonly selectedProvider: StudioProvider;
     readonly selectedModel: string;
     readonly selectedReasoningEffort: StudioReasoningEffort | undefined;
+    readonly selectedModelOptions: Readonly<Record<string, string>>;
   };
   readonly applyTargetFromChat: (target: RunTarget | null) => Partial<StudioStoreState>;
   readonly getCapabilitiesVersion: () => number;
@@ -177,6 +188,36 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
     capabilitiesRequestedForScope = false;
   };
 
+  /** The open chat is not among the active ones: it was settled, and stays open, or deleted. */
+  const followUnlistedChat = async (chatId: string, gen: number): Promise<void> => {
+    const { scope } = get();
+    const api = getApi();
+    if (api === undefined || scope === null) {
+      return;
+    }
+    const answer = await api.findStudioChat(chatId, scope).catch(() => undefined);
+    const now = get();
+    if (
+      answer?.ok !== true ||
+      now.scopeGeneration !== gen ||
+      now.chats.some(({ chat }) => chat.chatId === chatId)
+    ) {
+      return;
+    }
+    if (answer.data === null) {
+      set((prev) =>
+        withSupportedPermissionMode(
+          prev,
+          removeChatsFromState(prev, [chatId], newChatPermissionMode(prev)).patch,
+        ),
+      );
+      clearChatCaches([chatId]);
+      syncMainVisibility();
+    } else if (answer.data.status === "archived") {
+      set((prev) => settleChatsInState(prev, [chatId]));
+    }
+  };
+
   const fetchSnapshot = async (forceReset = false): Promise<boolean> => {
     const api = getApi();
     const state = get();
@@ -185,7 +226,6 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
     }
     clearInitialSnapshotRetry();
     const gen = state.scopeGeneration;
-    const selectionEpochAtStart = state.selectionEpoch;
     const startCapVersion = getCapabilitiesVersion();
     const expectedScope = state.scope;
     const reqSeq = ++snapshotFetchSeq;
@@ -214,21 +254,14 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
       }
 
       const shouldApplyCapabilities = getCapabilitiesVersion() === startCapVersion;
-      const modelUpdate =
-        shouldApplyCapabilities && latest.selectionEpoch === selectionEpochAtStart
-          ? reconcileCapabilitiesIntoState(snapshot.capabilities)
-          : {};
+      const modelUpdate = shouldApplyCapabilities
+        ? reconcileCapabilitiesIntoState(snapshot.capabilities)
+        : {};
       if (shouldApplyCapabilities && snapshot.capabilities.length > 0) {
         onCapabilitiesPublished();
       }
       const snapshotChatIds = new Set(snapshot.chats.map((entry) => entry.chat.chatId));
-      const disappearedIds: Array<string> = [];
-      if (latest.selectedChatId !== null && !snapshotChatIds.has(latest.selectedChatId)) {
-        disappearedIds.push(latest.selectedChatId);
-      }
-
       set((prev) => {
-        const removed = removeChatsFromState(prev, disappearedIds, newChatPermissionMode(prev));
         const prunedFileCaches =
           snapshot.libraryFiles !== undefined
             ? pruneFileCachesForLibraryFiles(
@@ -238,13 +271,14 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
               )
             : null;
         return withSupportedPermissionMode(prev, {
-          ...removed.patch,
           enabled: snapshot.enabled,
           loadingSnapshot: false,
           snapshotLoaded: true,
           snapshotError: null,
           scopeRevision: snapshot.scopeRevision,
           chats: snapshot.chats,
+          // Main says what changed about a chat only here when the event that did was missed.
+          chatPages: withPageChats(prev.chatPages, snapshot.chats),
           activeRuns: snapshot.activeRuns,
           pendingApprovals: snapshot.pendingApprovals,
           ...(shouldApplyCapabilities ? { capabilities: snapshot.capabilities } : {}),
@@ -253,7 +287,12 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
           projects: sortStudioProjects(snapshot.projects),
           codebases: sortStudioCodebases(snapshot.codebases),
           archivedChatCount: snapshot.archivedChatCount,
+          // Missing when main could not read them, which is not the same as none.
+          heldMailByChat: snapshot.heldMailByChat ?? prev.heldMailByChat,
+          questionsForPerson: snapshot.questionsForPerson ?? prev.questionsForPerson,
+          pausedTalks: snapshot.pausedTalks ?? prev.pausedTalks,
           studioSettings: snapshot.settings,
+          runWaits: snapshot.runWaits ?? prev.runWaits,
           ...withoutVanishedProjects(prev, snapshot.projects),
           ...withoutVanishedCodebase(prev, snapshot.codebases),
           ...(snapshot.libraryFiles !== undefined && prunedFileCaches !== null
@@ -266,9 +305,6 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
           ...modelUpdate,
         });
       });
-      if (disappearedIds.length > 0) {
-        clearChatCaches(disappearedIds);
-      }
       if (snapshot.libraryFiles !== undefined) {
         onLibraryFilesReconciled?.(snapshot.libraryFiles);
       }
@@ -285,6 +321,13 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
         }
       }
       initialSnapshotRetryCount = 0;
+      const openChatId = get().selectedChatId;
+      if (openChatId !== null && !snapshotChatIds.has(openChatId)) {
+        await followUnlistedChat(openChatId, gen);
+        if (get().scopeGeneration !== gen) {
+          return false;
+        }
+      }
       const pendingScopeRev = pendingScopeHighestRev;
       pendingScopeHighestRev = 0;
       if (pendingScopeRev > snapshot.scopeRevision) {
@@ -446,7 +489,7 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
           chatLoading: { ...prev.chatLoading, [chatId]: false },
           chatErrors: {
             ...prev.chatErrors,
-            [chatId]: "Could not load this conversation. Try again.",
+            [chatId]: "Could not load this thread. Try again.",
           },
         }));
       }
@@ -578,7 +621,11 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
           projects: state.projects,
           codebases: state.codebases,
           archivedChatCount: state.archivedChatCount,
+          heldMailByChat: state.heldMailByChat,
+          questionsForPerson: state.questionsForPerson,
+          pausedTalks: state.pausedTalks,
           studioSettings: state.studioSettings,
+          runWaits: state.runWaits,
         },
         event.patches,
       );
@@ -596,13 +643,17 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
           newChatPermissionMode(prev),
         );
         selectionCleared = removed.selectionCleared;
+        const kept = { ...prev, ...removed.patch };
+        const settled = settleChatsInState(kept, applied.settledChatIds);
         return withSupportedPermissionMode(prev, {
           scopeRevision: event.nextRevision,
           ...removed.patch,
+          ...settled,
           ...applied.next,
+          chatPages: withPatchedPageChats(settled.chatPages ?? kept.chatPages, event.patches),
           ...modelUpdate,
           ...(applied.next.projects !== undefined
-            ? withoutVanishedProjects(prev, applied.next.projects)
+            ? withoutVanishedProjects({ ...prev, ...removed.patch }, applied.next.projects)
             : {}),
           ...(applied.next.codebases !== undefined
             ? withoutVanishedCodebase(prev, applied.next.codebases)
