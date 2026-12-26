@@ -2395,7 +2395,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         }
         const listed = yield* Effect.all({
           runs: store.listDocRuns(scope, fileId),
-          calls: store.readDocRunCalls(scope, runId, fileId),
+          callsOf: store.listDocRunCalls(scope, fileId),
           traces: store.listDocTraces(scope, fileId),
         }).pipe(
           Effect.catch((error) => {
@@ -2406,7 +2406,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         if (listed === null) {
           return failedToRead;
         }
-        const { runs, calls, traces } = listed;
+        const { runs, callsOf, traces } = listed;
         const record = runs.records.find(({ run }) => run.runId === runId);
         if (record === undefined || record.limit !== null) {
           return failDocOp("not_found", "These changes can’t be undone any more.");
@@ -2421,9 +2421,11 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
           // A second click, or another window that has not heard of the first.
           return { ok: true as const, data: record.undone };
         }
-        if (calls === null) {
+        const calls = callsOf.get(runId);
+        if (calls === undefined) {
           return failedToRead;
         }
+        const others = [...callsOf].flatMap(([id, theirs]) => (id === runId ? [] : [theirs]));
         const answers: Array<DocRunUndone> = [];
         // Only once, on the doc the calls belong to: on another they would undo what is not there.
         const saved = yield* changeReadDoc(ctx, loaded.data, {
@@ -2432,7 +2434,8 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
           change: ({ document, update }) => {
             try {
               const doc = { title: document.title, update };
-              const { change, title, ...what } = takeBackDocRun(doc, { runId, calls }, traces);
+              const run = { runId, calls };
+              const { change, title, ...what } = takeBackDocRun(doc, run, traces, others);
               answers.push(what);
               return { ok: true, update: change, title, undone: { runId, ...what } };
             } catch {

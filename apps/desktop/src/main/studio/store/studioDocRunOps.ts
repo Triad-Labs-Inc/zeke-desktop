@@ -1,4 +1,8 @@
-import { renameStudioDocChanges, type StudioDocChanges } from "@zeke/doc-format/studioDocAgents";
+import {
+  renameStudioDocChanges,
+  type StudioDocChanges,
+  type StudioDocPlace,
+} from "@zeke/doc-format/studioDocAgents";
 import { isTerminalRunStatus, type StudioRun, studioTerminalRunStatuses } from "@zeke/shared";
 import type { StudioDocRunLimit, StudioDocRunSummary } from "@zeke/shared/studioDocRuns";
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
@@ -51,6 +55,8 @@ export interface DocRunUndone {
   readonly standing: ReadonlyArray<DocBlockTrace>;
   /** The ids of blocks that are back as new ones, each with the one it has now. */
   readonly renamed: ReadonlyMap<string, string>;
+  /** Where blocks that other runs removed were, by their ids, with this one's changes gone. */
+  readonly places: ReadonlyMap<string, StudioDocPlace>;
 }
 
 /** That a call changed a block, told by hashes of it (`docBlockMark`). */
@@ -159,8 +165,8 @@ export const makeDocRunOps = (deps: {
     UPDATE doc_run_changes SET undone_json = ?, undone_at = ?, closed_at = NULL
      WHERE run_id = ? AND file_id = ?
   `);
-  const othersStmt = db.prepare(
-    "SELECT run_id, calls_json, undone_json FROM doc_run_changes WHERE file_id = ? AND run_id <> ?",
+  const callsStmt = db.prepare(
+    "SELECT run_id, calls_json, undone_json FROM doc_run_changes WHERE file_id = ?",
   );
   const setRowStmt = db.prepare(`
     UPDATE doc_run_changes
@@ -271,9 +277,17 @@ export const makeDocRunOps = (deps: {
       };
     });
 
-  /** Has what is on record of the other runs name the blocks that an Undo made anew by their new ids. */
-  const renameInOthers = (fileId: string, runId: string, renamed: ReadonlyMap<string, string>) => {
-    if (renamed.size === 0) return;
+  /**
+   * Has what is on record of the other runs follow an Undo: they name the
+   * blocks it made anew by their new ids, and what they removed was beside
+   * those that are back.
+   */
+  const followInOthers = (
+    fileId: string,
+    runId: string,
+    { renamed, places }: Pick<DocRunUndone, "renamed" | "places">,
+  ) => {
+    if (renamed.size === 0 && places.size === 0) return;
     const idNow = (id: string) => renamed.get(id) ?? id;
     const markNow = (mark: StudioDocMark): StudioDocMark => ({
       ...mark,
@@ -281,11 +295,11 @@ export const makeDocRunOps = (deps: {
       above: mark.above.map(idNow),
       below: mark.below.map(idNow),
     });
-    for (const row of othersStmt.all(fileId, runId)) {
-      const before = callsIn(row.calls_json);
+    for (const row of callsStmt.all(fileId)) {
+      const before = row.run_id === runId ? null : callsIn(row.calls_json);
       if (before === null) continue;
       const undone = undoneIn(row.undone_json);
-      const calls = renameStudioDocChanges(before, renamed);
+      const calls = renameStudioDocChanges(before, renamed, places);
       const isSame = calls.every((call, at) => call === before[at]);
       if (isSame && undone === null) continue;
       const json = JSON.stringify(calls);
@@ -299,10 +313,10 @@ export const makeDocRunOps = (deps: {
   const undo = (
     fileId: string,
     runId: string,
-    { undone, standing, renamed }: DocRunUndone,
+    { undone, standing, renamed, places }: DocRunUndone,
   ): void => {
     undoneStmt.run(JSON.stringify(undone), nowIso(), runId, fileId);
-    renameInOthers(fileId, runId, renamed);
+    followInOthers(fileId, runId, { renamed, places });
     const stands = new Set(standing.map(pairOf));
     const idNow = (id: string | null) => (id === null ? null : (renamed.get(id) ?? id));
     for (const { seq, runId: by, steps } of tracesOf(fileId)) {
@@ -400,13 +414,16 @@ export const makeDocRunOps = (deps: {
             maker: maker === undefined ? null : decodeRunRow(dbPath, maker),
           };
         }),
-      /** One run's calls, oldest first, to take them back; `null` when they do not read. */
-      readDocRunCalls: (runId: string, fileId: string): ReadonlyArray<StudioDocChanges> | null =>
-        runOp("read_doc_run_calls", () => {
-          assertNonEmptyId("run", "runId", runId);
+      /** Each run's calls on this doc, oldest first, to take one back; without those that do not read. */
+      listDocRunCalls: (fileId: string): ReadonlyMap<string, ReadonlyArray<StudioDocChanges>> =>
+        runOp("list_doc_run_calls", () => {
           assertNonEmptyId("library_file", "fileId", fileId);
-          const row = rowStmt.get(runId, fileId);
-          return row === undefined ? null : callsIn(row.calls_json);
+          return new Map(
+            callsStmt.all(fileId).flatMap((row) => {
+              const calls = callsIn(row.calls_json);
+              return calls === null ? [] : [[text(row.run_id), calls] as const];
+            }),
+          );
         }),
       /** What every agent's call changed in this doc, oldest first, as far back as is remembered. */
       listDocTraces: (fileId: string): ReadonlyArray<DocCallTrace> =>

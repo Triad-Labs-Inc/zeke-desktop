@@ -165,10 +165,16 @@ export const fakeAgentDoc = (markdown: string, title = "Plan") => {
         title: nextTitle,
         undone,
         renamed,
-      } = takeBackDocRun(doc, { runId, calls: held.calls }, traces);
+        places,
+      } = takeBackDocRun(
+        doc,
+        { runId, calls: held.calls },
+        traces,
+        [...runs.values()].flatMap((other) => (other === held ? [] : [other.calls])),
+      );
       save(change, nextTitle);
       for (const other of runs.values()) {
-        other.calls.splice(0, Infinity, ...renameStudioDocChanges(other.calls, renamed));
+        other.calls.splice(0, Infinity, ...renameStudioDocChanges(other.calls, renamed, places));
       }
       Object.assign(held, { undone, isClosed: false });
       return { ok: true, data: undone };

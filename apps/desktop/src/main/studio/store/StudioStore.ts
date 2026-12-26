@@ -379,7 +379,7 @@ const makeStudioStore = (options: { readonly storageRoot: string }) =>
       listBoardRuns: lift((db) => db.listBoardRuns),
       forgetBoardRun: lift((db) => db.forgetBoardRun),
       listDocRuns: lift((db) => db.listDocRuns),
-      readDocRunCalls: lift((db) => db.readDocRunCalls),
+      listDocRunCalls: lift((db) => db.listDocRunCalls),
       listDocTraces: lift((db) => db.listDocTraces),
       closeDocRun: lift((db) => db.closeDocRun),
       noteDocRunUndone: lift((db) => db.noteDocRunUndone),

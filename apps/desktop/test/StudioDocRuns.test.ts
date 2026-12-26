@@ -81,7 +81,7 @@ describe("what is kept of a run's changes", () => {
         };
         assert.isTrue((yield* agent.ask(call)).ok);
         assert.isTrue((yield* agent.ask(call)).ok);
-        const calls = yield* desk.store.readDocRunCalls(scopeA, agent.runId, desk.at.fileId);
+        const calls = (yield* desk.store.listDocRunCalls(scopeA, desk.at.fileId)).get(agent.runId);
         assert.strictEqual(calls?.length, 1);
         assert.strictEqual(yield* desk.wordsOf(agent.runId), "added 1 paragraph");
       }),
@@ -281,7 +281,7 @@ describe("what is kept of a run's changes", () => {
         );
         yield* agent.rewrite("Two", "Second");
         yield* agent.rewrite("Three", "Third");
-        const calls = yield* desk.store.readDocRunCalls(scopeA, agent.runId, desk.at.fileId);
+        const calls = (yield* desk.store.listDocRunCalls(scopeA, desk.at.fileId)).get(agent.runId);
         assert.deepStrictEqual(calls, []);
         assert.deepStrictEqual((yield* desk.runs)[0]?.marks, []);
         assert.strictEqual(yield* desk.wordsOf(agent.runId), "changed much of this doc");
@@ -559,6 +559,35 @@ describe("taking back what a run changed", () => {
       ),
     );
   }
+
+  it.effect("puts blocks back in their order whichever of two runs is undone first", () =>
+    atDesk(
+      (desk) =>
+        Effect.gen(function* () {
+          const [older, newer] = [yield* desk.startRun(), yield* desk.startRun()];
+          yield* older.remove("P6");
+          const [p5, p7] = [yield* desk.idOf("P5"), yield* desk.idOf("P7")];
+          yield* newer.patch({ op: "delete_blocks", blocks: [p5, p7] });
+          yield* older.finish;
+          yield* newer.finish;
+          yield* desk.undo(older.runId);
+          assert.deepStrictEqual(yield* desk.markdown, ["P4", "P6", "P8"]);
+          // The notes of what is still gone are on either side of what is back.
+          const p6 = yield* desk.idOf("P6");
+          const marks = (yield* desk.runs).find(({ runId }) => runId === newer.runId)?.marks;
+          assert.deepStrictEqual(
+            marks?.map(({ above, below }) => [above[0], below[0]]),
+            [
+              [yield* desk.idOf("P4"), p6],
+              [p6, yield* desk.idOf("P8")],
+            ],
+          );
+          yield* desk.undo(newer.runId);
+          assert.deepStrictEqual(yield* desk.markdown, ["P4", "P5", "P6", "P7", "P8"]);
+        }),
+      "P4\n\nP5\n\nP6\n\nP7\n\nP8",
+    ),
+  );
 
   it.effect("tells where a block was that the person deleted since", () =>
     atDesk((desk) =>

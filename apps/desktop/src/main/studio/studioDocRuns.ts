@@ -256,16 +256,18 @@ type KeptFor = StudioDocKeptReason | "byOthers" | "unknown";
 /**
  * `doc` with what `calls` of the run `runId` changed taken back as far as
  * nobody changed it since, and what to say of it. `traces` are all calls on
- * the doc. Throws on a doc the schema cannot read.
+ * the doc, and `others` what is kept of every other run's. Throws on a doc the
+ * schema cannot read.
  */
 export const takeBackDocRun = (
   doc: StudioDocState,
   { runId, calls }: { readonly runId: string; readonly calls: ReadonlyArray<StudioDocChanges> },
   traces: ReadonlyArray<DocCallTrace>,
+  others: ReadonlyArray<ReadonlyArray<StudioDocChanges>>,
 ): { readonly change: Uint8Array; readonly title: string } & DocRunUndone => {
   const net = netChangesOf(calls);
-  const back = takeBackStudioDocChanges(doc, calls);
-  const { keptReasons, renamed } = back;
+  const back = takeBackStudioDocChanges(doc, calls, others);
+  const { keptReasons, renamed, places } = back;
   const lastKept = ({ steps }: NetChange) => steps.findLast((step) => keptReasons.has(step));
 
   const followed = new Map(
@@ -303,6 +305,7 @@ export const takeBackDocRun = (
     title: back.doc.title,
     standing: back.kept.map(traceOf),
     renamed,
+    places,
     undone: {
       restored: restored.length,
       removed: removed.length,

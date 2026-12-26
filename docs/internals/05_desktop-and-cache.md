@@ -171,8 +171,9 @@
   `changeDoc`. A run's changes to a doc it made itself are not kept, as all of that is new. Undo
   waits for the run to end, and takes back only its own changes, block by block, where nobody
   changed them since; the person's next message closes the line over the doc but not Undo, which
-  its reply still offers. An Undo makes some blocks anew, so it also writes their new ids into what
-  is kept of the other runs, or those could no longer be undone. Who changed a block since is told
+  its reply still offers. Runs can be undone in any order: an Undo makes some
+  blocks anew, so it writes their new ids into what is kept of the other runs, and beside what is
+  back where the blocks those removed were. Who changed a block since is told
   by `doc_call_traces`, which holds ids and hashes of every agent's call and no words, so it may
   outlive a deleted thread. The marks and the earlier wording are ProseMirror decorations
   ([changeMarks.ts](../../packages/doc-editor/src/changeMarks.ts)), so copying, publishing and
