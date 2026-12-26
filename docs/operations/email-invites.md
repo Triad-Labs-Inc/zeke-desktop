@@ -51,8 +51,10 @@ production, `dev` if you want real sending locally):
   email body/subject and never rewrites one-time invite URLs through
   click-tracking redirects.
 - **One picture, the same for everyone:** the logo is a PNG our own Worker
-  serves (`emailLogo.ts`), because Gmail drops inline ones. Its address never
-  differs between emails, so it cannot say who opened one. Keep it that way.
+  serves (`emailLogo.ts`), because Gmail drops inline ones. Its address is the
+  same in every email and holds no recipient and no invite code: keep it that
+  way. A mail app that fetches it directly, rather than through a proxy, still
+  shows the Worker its IP address and the time, as any picture does.
 - **Deterministic idempotency:** Each send passes
   `Idempotency-Key: workspace-invite-<invite.id>`, derived from the invite's
   Postgres row ID. A manual **Resend** creates a new invite row ID (and revokes

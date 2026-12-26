@@ -10,8 +10,8 @@ import { emailLogoPath } from "./emailLogo.ts";
  * fonts and no tracking pixels. With pictures blocked, its graphite square
  * and the name still say who writes.
  *
- * Email apps ignore much of CSS: styles are inline, the row of mark and name
- * is a table for Outlook, and only the narrower card on phones is a rule.
+ * Email apps ignore much of CSS: styles are inline, tables place what needs
+ * room around it, and only the narrower card on phones is a rule.
  */
 
 export const workspaceInviteTemplateKey = "workspace-invite";
@@ -31,6 +31,8 @@ const ignoreLine = "If you weren't expecting this invitation, you can ignore thi
 
 const ink = "#1f2024";
 const quietInk = "#57534e";
+/** A table that only places things: Outlook on Windows pads nothing but a table's cells. */
+const layout = 'role="presentation" cellpadding="0" cellspacing="0" border="0"';
 const quiet = `color:${quietInk};font-size:13px;line-height:20px;`;
 
 /** Strips CR/LF and control characters for email header safety. */
@@ -109,20 +111,21 @@ export const renderInviteEmail = (input: InviteEmailInput): RenderedInviteEmail 
     "</head>",
     `<body style="margin:0;padding:40px 16px;background-color:#faf9f7;color:${ink};font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:16px;line-height:25px;">`,
     '<div style="max-width:520px;margin:0 auto;">',
-    '<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 20px;"><tr>',
+    `<table ${layout} style="margin:0 0 20px;"><tr>`,
     `<td width="40" height="40" bgcolor="${ink}" style="width:40px;height:40px;border-radius:9px;background-color:${ink};line-height:0;"><img src="${escapeHtml(logo)}" width="40" height="40" alt="" style="display:block;border:0;border-radius:9px;"></td>`,
     `<td style="padding-left:12px;font-size:22px;line-height:28px;font-weight:600;letter-spacing:-0.03em;color:${ink};">Zeke</td>`,
     "</tr></table>",
-    '<div class="card" style="background-color:#ffffff;border:1px solid #e7e5e4;border-radius:12px;padding:36px;">',
+    `<table ${layout} width="100%" style="border-collapse:separate;"><tr>`,
+    '<td class="card" bgcolor="#ffffff" style="background-color:#ffffff;border:1px solid #e7e5e4;border-radius:12px;padding:36px;">',
     `<h1 style="margin:0 0 12px;font-size:24px;line-height:30px;font-weight:600;letter-spacing:-0.02em;color:${ink};">Join ${escapeHtml(workspace)} on Zeke</h1>`,
     `<p style="margin:0;color:${ink};">${escapeHtml(introLine)}</p>`,
     ...(guestEndLine === null
       ? []
       : [`<p style="margin:0;color:${quietInk};">${escapeHtml(guestEndLine)}</p>`]),
-    `<p style="margin:28px 0;"><a href="${escapeHtml(input.link)}" style="display:inline-block;padding:12px 24px;background-color:${ink};color:#ffffff;text-decoration:none;border-radius:8px;font-size:15px;line-height:22px;font-weight:600;">Join workspace</a></p>`,
+    `<table ${layout} style="margin:28px 0;border-collapse:separate;"><tr><td bgcolor="${ink}" style="background-color:${ink};border-radius:8px;mso-padding-alt:12px 24px;"><a href="${escapeHtml(input.link)}" style="display:inline-block;padding:12px 24px;color:#ffffff;text-decoration:none;border-radius:8px;font-size:15px;line-height:22px;font-weight:600;">Join workspace</a></td></tr></table>`,
     `<p style="margin:0 0 4px;${quiet}">${escapeHtml(expiryLine)}</p>`,
     `<p style="margin:0;${quiet}word-break:break-word;">Or open this link: ${escapeHtml(input.link)}</p>`,
-    "</div>",
+    "</td></tr></table>",
     `<p style="margin:20px 0 4px;${quiet}">${escapeHtml(aboutZeke)}</p>`,
     `<p style="margin:0;${quiet}">${escapeHtml(ignoreLine)}</p>`,
     "</div>",
