@@ -4,12 +4,11 @@ import { Pressable, StyleSheet, View } from "react-native";
 import ReanimatedSwipeable, {
   type SwipeableMethods,
 } from "react-native-gesture-handler/ReanimatedSwipeable";
-import { rowAccessibilityLabel, type SidebarRow } from "../lib/sidebarModel.ts";
+import { rowAccessibilityLabel, rowNameOf, type SidebarRow } from "../lib/sidebarModel.ts";
 import { useTheme } from "../theme/ThemeProvider.tsx";
 import { showActionMenu } from "./actionMenu.ts";
 import { AppText } from "./AppText.tsx";
-import { PresenceDot, QuietLabel, UnreadMarks } from "./Marks.tsx";
-import { SlackMark } from "./SlackMark.tsx";
+import { OnlineDot, QuietLabel, UnreadMarks } from "./Marks.tsx";
 import { RowAvatar } from "./RowAvatar.tsx";
 
 /**
@@ -37,7 +36,8 @@ const paddingVertical: Readonly<Record<SidebarRowVariant, number>> = {
 /**
  * One channel or conversation in Home or the DMs tab. A conversation
  * swipes left to Hide; a long press offers the same, and the star, for
- * anyone who does not swipe.
+ * anyone who does not swipe. That a row syncs with Slack, or that someone is
+ * away or offline, is only spoken: the chat's header shows Slack.
  */
 export function SidebarRowView({
   row,
@@ -60,6 +60,7 @@ export function SidebarRowView({
   const swipeable = useRef<SwipeableMethods>(null);
   const emphasized = row.unread || row.mentionCount > 0;
   const size = avatarSizes[variant];
+  const { name, isYou } = rowNameOf(row);
 
   const showActions = () => {
     showActionMenu(row.title, [
@@ -101,7 +102,6 @@ export function SidebarRowView({
           Muted
         </AppText>
       ) : null}
-      {row.slack ? <SlackMark size={13} /> : null}
       {row.external ? (
         <QuietLabel label="EXT" accessibilityLabel="Shared with another company" tone="external" />
       ) : null}
@@ -146,11 +146,11 @@ export function SidebarRowView({
           tile={variant === "unread"}
           emphasized={emphasized && !row.muted}
         />
-        {row.presence === null ? null : (
+        {row.presence === "online" ? (
           <View style={styles.presence}>
-            <PresenceDot presence={row.presence} />
+            <OnlineDot />
           </View>
-        )}
+        ) : null}
       </View>
       <View style={[styles.text, variant === "compact" ? null : styles.textGap]}>
         <View style={[styles.titleLine, { gap: spacing.xs }]}>
@@ -159,8 +159,13 @@ export function SidebarRowView({
             numberOfLines={1}
             style={[styles.title, { color: titleColor }, titleWeight]}
           >
-            {row.title}
+            {name}
           </AppText>
+          {isYou ? (
+            <AppText variant="footnote" color="secondary" numberOfLines={1} style={styles.you}>
+              You
+            </AppText>
+          ) : null}
           {badges}
           {time === null ? null : <View style={styles.push}>{time}</View>}
         </View>
@@ -244,6 +249,7 @@ const styles = StyleSheet.create({
   title: { flexShrink: 1 },
   bold: { fontWeight: "600" },
   medium: { fontWeight: "500" },
+  you: { marginLeft: 3 },
   push: { marginLeft: "auto", paddingLeft: 8 },
   detailLine: { flexDirection: "row", alignItems: "flex-start" },
   detail: { flex: 1 },
