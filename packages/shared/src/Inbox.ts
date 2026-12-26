@@ -18,7 +18,7 @@ import {
   ShownEmoji,
   SlackAuthor,
 } from "./Messages.ts";
-import { SavedItemId } from "./SavedItems.ts";
+import { SavedItemId, SavedReminderAt } from "./SavedItems.ts";
 import { placeFields, threadPreviewFields } from "./Threads.ts";
 import { workspacePath } from "./Workspaces.ts";
 
@@ -376,7 +376,9 @@ export type InboxPage = typeof InboxPage.Type;
  * kind, channel, and message (a thread's parent). For a thread,
  * `lastReplySequence` is the last reply the person saw (the item's), so a
  * reply that came since stays new; left out, the thread's last reply.
- * Only a client that shows saved reminders marks one, so the unread count
+ * For a saved reminder, `remindedAt` is when the one the person saw fired
+ * (the item's `activityAt`), so one that fired since stays unread; left
+ * out, the last. Only a client that shows saved reminders marks one, so the unread count
  * answered to that always counts them.
  */
 export const MarkInboxMessageItemReadRequest = Schema.Struct({
@@ -384,6 +386,7 @@ export const MarkInboxMessageItemReadRequest = Schema.Struct({
   channelId: ChannelId,
   messageId: MessageId,
   lastReplySequence: Schema.optionalKey(SeenSequence),
+  remindedAt: Schema.optionalKey(SavedReminderAt),
   /** Whether the unread count answered counts doc comments (`workspaceInboxPath`). */
   includeDocs: Schema.optionalKey(Schema.Boolean),
   /** Whether the unread count answered counts doc public links (`workspaceInboxPath`). */

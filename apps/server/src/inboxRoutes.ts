@@ -329,7 +329,14 @@ const markItemRead = (rawWorkspaceId: string) =>
       access,
       body.kind === "thread"
         ? { kind: "thread", messageId: body.messageId, lastReplySequence: body.lastReplySequence }
-        : { kind: body.kind, messageId: body.messageId },
+        : body.kind === "saved_reminder"
+          ? {
+              kind: "saved_reminder",
+              messageId: body.messageId,
+              remindedAt:
+                body.remindedAt === undefined ? undefined : DateTime.toDateUtc(body.remindedAt),
+            }
+          : { kind: body.kind, messageId: body.messageId },
     );
     if (marked.thread?.following === true) {
       yield* tellThreadRead(access, marked.thread);

@@ -14,7 +14,7 @@ import {
   workspaceInboxReadPath,
 } from "@zeke/shared";
 import { personToken } from "@zeke/shared/mentionTokens";
-import { Effect } from "effect";
+import { DateTime, Effect } from "effect";
 import type { RoomCommand } from "../src/live/roomProtocol.ts";
 import { Push } from "../src/Push.ts";
 import { Rooms } from "../src/Rooms.ts";
@@ -221,12 +221,29 @@ describe("saved reminders over the Inbox routes", () => {
           assert.deepStrictEqual(takeTold(team), [
             { kind: "InboxChanged", userId: team.ada.user.id },
           ]);
-          assert.isFalse((yield* inbox(team, team.ada)).items[0]?.isUnread);
+          const [first] = (yield* inbox(team, team.ada)).items;
+          assert.isFalse(first?.isUnread);
 
           yield* patch(team, team.ada, item.id, { remindAt: inAnHour() });
           assert.deepStrictEqual((yield* inbox(team, team.ada)).items, []);
+          yield* Effect.sleep("5 millis");
           yield* fire(team, item.id);
           assert.strictEqual((yield* inbox(team, team.ada)).unreadCount, 1);
+          // A screen that still shows the first one marks that one alone.
+          const late = yield* expectJson(
+            yield* markRead(team, team.ada, {
+              ...body,
+              remindedAt: DateTime.formatIso(first?.activityAt ?? DateTime.makeUnsafe(0)),
+            }),
+            200,
+            InboxItemRead,
+          );
+          assert.strictEqual(late.unreadCount, 1);
+          yield* expectJson(
+            yield* markRead(team, team.ada, { ...body, remindedAt: "soon" }),
+            400,
+            InvalidWorkspaceRequest,
+          );
           assert.strictEqual((yield* markAllRead(team, team.ada, withReminders)).unreadCount, 0);
           assert.isFalse((yield* inbox(team, team.ada)).items[0]?.isUnread);
 

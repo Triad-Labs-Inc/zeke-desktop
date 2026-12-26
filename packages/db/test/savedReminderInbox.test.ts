@@ -142,9 +142,9 @@ const makeTeam = Effect.gen(function* () {
         unread: counted,
       };
     });
-  const markRead = (userId: string, channelId: string, messageId: string) =>
+  const markRead = (userId: string, channelId: string, messageId: string, remindedAt?: Date) =>
     Effect.flatMap(accessOf(userId, channelId), (access) =>
-      markInboxItemRead(access, { kind: "saved_reminder", messageId }),
+      markInboxItemRead(access, { kind: "saved_reminder", messageId, remindedAt }),
     );
   const generalId = (yield* listChannelsOf(yield* memberOf(owner)))[0]?.id ?? "";
   return {
@@ -398,6 +398,32 @@ describe("saved reminders in the Inbox", () => {
           // "Mark all as read" is the person's own too.
           yield* markAllInboxRead(yield* team.memberOf(team.ada));
           assert.strictEqual((yield* team.shown(team.linus)).unread, 1);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "keeps a newer firing unread when an older one, seen on another screen, is marked read",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const message = yield* team.send(team.linus, team.generalId, "again");
+          const id = yield* team.saveAndFire(team.ada, team.generalId, message);
+          const seen = (yield* team.inbox(team.ada)).items[0]?.activityAt;
+          // Snoozed on another screen, and fired again.
+          yield* team.update(team.ada, id, { remindAt: inAnHour() });
+          yield* Effect.sleep("5 millis");
+          yield* team.fire(id);
+          yield* team.markRead(team.ada, team.generalId, message, seen);
+          assert.strictEqual((yield* team.shown(team.ada)).unread, 1);
+          const now = (yield* team.inbox(team.ada)).items[0]?.activityAt;
+          yield* team.markRead(team.ada, team.generalId, message, now);
+          assert.strictEqual((yield* team.shown(team.ada)).unread, 0);
+          // The stale screen's mark, late, changes nothing.
+          yield* team.markRead(team.ada, team.generalId, message, seen);
+          assert.strictEqual((yield* team.shown(team.ada)).unread, 0);
         }),
       ),
     timeout,

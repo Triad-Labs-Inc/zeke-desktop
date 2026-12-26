@@ -58,7 +58,13 @@ export class InboxMemberGone extends Schema.TaggedError<
 
 /** What {@link markInboxItemRead} marks. */
 export type InboxItemToRead =
-  | { readonly kind: "mention" | "reaction" | "saved_reminder"; readonly messageId: string }
+  | { readonly kind: "mention" | "reaction"; readonly messageId: string }
+  | {
+      readonly kind: "saved_reminder";
+      readonly messageId: string;
+      /** When the reminder the person saw fired, to the millisecond; the last one when left out. */
+      readonly remindedAt?: Date | undefined;
+    }
   | {
       readonly kind: "thread";
       readonly messageId: string;
@@ -82,11 +88,20 @@ const stillMember = (workspaceId: string, userId: string) => sql`exists (
 )`;
 
 /**
- * Marks the person's saved reminder of `messageId` read, as it fired last:
- * answers its message's id, or no row when it is no item of theirs there.
+ * Marks the person's saved reminder of `messageId` read, if it still is the
+ * one they saw (`remindedAt`): one that fired since stays unread. Answers
+ * its message's id, or no row when it is no item of theirs there.
  */
-const markReminderRead = (access: ChannelAccess, messageId: string) => sql`
-  update ${savedItems} as marked set reminder_read_at = marked.reminded_at
+const markReminderRead = (
+  access: ChannelAccess,
+  messageId: string,
+  remindedAt: Date | undefined,
+) => sql`
+  update ${savedItems} as marked set reminder_read_at = case
+      when ${remindedAt === undefined}::boolean
+        or date_trunc('milliseconds', marked.reminded_at) = ${remindedAt?.toISOString() ?? null}::timestamptz
+      then marked.reminded_at
+      else marked.reminder_read_at end
   where marked.workspace_id = ${access.workspaceId}::uuid
     and marked.user_id = ${access.userId}
     and marked.channel_id = ${access.channelId}::uuid
@@ -135,7 +150,7 @@ export const markInboxItemRead = (
     const [row] = yield* drizzle
       .execute<{ readonly message_id: string }>(
         item.kind === "saved_reminder"
-          ? markReminderRead(access, item.messageId)
+          ? markReminderRead(access, item.messageId, item.remindedAt)
           : sql`insert into ${inboxItemReads}
             (workspace_id, channel_id, message_id, user_id, kind, read_at)
           select ${messages.workspaceId}, ${messages.channelId}, ${messages.id},
@@ -168,8 +183,11 @@ export const markInboxItemRead = (
  * writes nothing and fails with {@link InboxMemberGone}.
  *
  * The saved reminders this statement sees unread are marked one by one: one
- * that fires beside it stays unread. A row locked meanwhile is skipped, not
- * waited for: it is being read, changed or deleted.
+ * that fires beside it stays unread. A row locked meanwhile is skipped:
+ * whoever holds it is taking the reminder out of the Inbox (or reading it
+ * too), so nothing is left unread by it. Waiting would deadlock with the
+ * deletes that cascade here, which lock the person's `workspace_members`,
+ * `inbox_reads` and `saved_items` rows in an order of their own.
  */
 export const markAllInboxRead = (
   member: WorkspaceMember,
