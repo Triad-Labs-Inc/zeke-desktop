@@ -6,6 +6,7 @@ import {
   docSendDelayMillis,
   docSnapshotDelayMillis,
   docSyncNoticesOf,
+  isRescueCopyTooLarge,
   type LocalOutcome,
   makeDocSession,
   mergedDocState,
@@ -27,7 +28,7 @@ import { ServerApi } from "../ServerApi.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
 import { makeDocConnectionRunner } from "./docConnection.ts";
 import { docNotices } from "./docNotices.ts";
-import { saveRescueCopy } from "./docRescue.ts";
+import { saveRescueCopy, uploadDocState } from "./docRescue.ts";
 import { DocSocket, type DocSocketConnection } from "./DocSocket.ts";
 
 /**
@@ -833,6 +834,26 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
         });
       });
 
+    const sendState = (
+      accountId: string,
+      workspaceId: string,
+      docId: string,
+      update: Uint8Array,
+    ): Effect.Effect<boolean> =>
+      Effect.gen(function* () {
+        const lookup = yield* findSession(accounts, accountId);
+        if (serverAddress === undefined || !lookup.found || isRescueCopyTooLarge(update)) {
+          return false;
+        }
+        const { token } = lookup.session;
+        return yield* uploadDocState(
+          docSocket,
+          serverAddress,
+          { token, workspaceId, docId },
+          update,
+        );
+      });
+
     const discardUnsentDocUpdates = (accountId: string, workspaceId: string, docId: string) =>
       oneAtATime(
         Effect.gen(function* () {
@@ -948,6 +969,7 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
         }),
       saveUnsentDocCopy,
       duplicateWhiteboard,
+      sendState,
       discardUnsentDocUpdates,
       docsListed,
       followUnsent: (follower) =>
@@ -1008,6 +1030,16 @@ export class DocSync extends Context.Service<
       title: string,
       bytes: Uint8Array,
     ): Effect.Effect<DocsAnswer<SavedDocCopy<Doc>>>;
+    /**
+     * Merges `update` into a doc the person may edit, open here or not, over
+     * a connection of its own; whether its room stored it.
+     */
+    sendState(
+      accountId: string,
+      workspaceId: string,
+      docId: string,
+      update: Uint8Array,
+    ): Effect.Effect<boolean>;
     /** Forgets the doc's unsent edits and copy; an open doc starts again from the room's. */
     discardUnsentDocUpdates(
       accountId: string,

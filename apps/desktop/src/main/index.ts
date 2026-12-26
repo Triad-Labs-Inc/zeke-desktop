@@ -44,6 +44,7 @@ import {
   docMediaChannels,
   docsChannels,
   spacesChannels,
+  addedFilesChannels,
   workbookChannels,
   deckChannels,
   docFileChannels,
@@ -158,6 +159,15 @@ import {
 import { openNetWebSocket } from "./docs/netWebSocket.ts";
 import { Spaces } from "./spaces/Spaces.ts";
 import { makeSpacesIpcHandlers, type SpacesIpcHandlers } from "./spaces/spacesIpc.ts";
+import { AddedFiles } from "./addedFiles/AddedFiles.ts";
+import {
+  type AddedFilesIpcHandlers,
+  makeAddedFilesIpcHandlers,
+} from "./addedFiles/addedFilesIpcHandlers.ts";
+import {
+  electronAddedFilesListener,
+  electronAddedFilesShell,
+} from "./addedFiles/electronServices.ts";
 import { electronInboxListener } from "./inbox/electronServices.ts";
 import { Inbox } from "./inbox/Inbox.ts";
 import { type InboxIpcHandlers, makeInboxIpcHandlers } from "./inbox/inboxIpc.ts";
@@ -552,6 +562,17 @@ const servicesLayer = (
       ),
     ),
   );
+  // Files of the person's computer made into documents of a Space.
+  const addedFiles = AddedFiles.layer.pipe(
+    Layer.provide([
+      server,
+      docs,
+      docMedia,
+      workbookLayers,
+      electronAddedFilesListener(appPageUrl()),
+      electronAddedFilesShell,
+    ]),
+  );
   // On top of `Live`, whose notices say when a card's message changed.
   const boardCards = BoardCards.layer({ serverAddress }).pipe(
     Layer.provide([server, electronBoardCardsListener(appPageUrl()), docs]),
@@ -589,6 +610,7 @@ const servicesLayer = (
     docs,
     spaces,
     docMedia,
+    addedFiles,
     boardCards,
     boardExport,
     deckExport,
@@ -713,6 +735,7 @@ const runApp = (
     const savedItemsHandlers = Promise.withResolvers<SavedItemsIpcHandlers>();
     const docsHandlers = Promise.withResolvers<DocsIpcHandlers>();
     const spacesHandlers = Promise.withResolvers<SpacesIpcHandlers>();
+    const addedFilesHandlers = Promise.withResolvers<AddedFilesIpcHandlers>();
     const docMediaHandlers = Promise.withResolvers<DocMediaIpcHandlers>();
     const workbookHandlers = Promise.withResolvers<WorkbookIpcHandlers>();
     const deckHandlers = Promise.withResolvers<DeckIpcHandlers>();
@@ -773,6 +796,7 @@ const runApp = (
     answerWindowCalls(savedItemsChannels, savedItemsHandlers.promise);
     answerWindowCalls(docsChannels, docsHandlers.promise);
     answerWindowCalls(spacesChannels, spacesHandlers.promise);
+    answerWindowCalls(addedFilesChannels, addedFilesHandlers.promise);
     answerWindowCalls(docMediaChannels, docMediaHandlers.promise);
     answerWindowCalls(workbookChannels, workbookHandlers.promise);
     answerWindowCalls(deckChannels, deckHandlers.promise);
@@ -977,6 +1001,7 @@ const runApp = (
       savedItemsHandlers.resolve(yield* makeSavedItemsIpcHandlers);
       docsHandlers.resolve(yield* makeDocsIpcHandlers);
       spacesHandlers.resolve(yield* makeSpacesIpcHandlers);
+      addedFilesHandlers.resolve(yield* makeAddedFilesIpcHandlers);
       docMediaHandlers.resolve(yield* makeDocMediaIpcHandlers);
       workbookHandlers.resolve(yield* makeWorkbookIpcHandlers);
       deckHandlers.resolve(yield* makeDeckIpcHandlers);

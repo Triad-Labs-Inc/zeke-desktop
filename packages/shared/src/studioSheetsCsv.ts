@@ -31,6 +31,8 @@ import {
  */
 
 export interface ParseCsvOptions {
+  /** What stands between two fields; a comma by default. */
+  readonly delimiter?: "," | ";" | "\t";
   readonly maxRows?: number;
   readonly maxCols?: number;
   readonly maxCells?: number;
@@ -196,6 +198,7 @@ export const parseCsvText = (text: string, options?: ParseCsvOptions): ParsedCsv
     Math.min(studioMaxSheetFormulaLength, options?.maxCellLength ?? studioMaxSheetFormulaLength),
   );
 
+  const delimiter = options?.delimiter ?? ",";
   const source = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
   if (source.length === 0) {
     return { ok: true, rows: [], rowCount: 0, colCount: 0, cellCount: 0 };
@@ -290,7 +293,7 @@ export const parseCsvText = (text: string, options?: ParseCsvOptions): ParsedCsv
     if (ch === '"' && !fieldStarted) {
       inQuotes = true;
       fieldStarted = true;
-    } else if (ch === ",") {
+    } else if (ch === delimiter) {
       const res = pushField();
       if (!res.ok) {
         return { ok: false, code: "limit_exceeded", message: res.message };

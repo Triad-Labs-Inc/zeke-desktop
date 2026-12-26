@@ -39,6 +39,7 @@ import type {
   DocShareSlackPerson,
   SavedDocCopy,
 } from "../../docsIpc.ts";
+import type { AddedFilePlace } from "../../addedFilesIpc.ts";
 import { boardNotDuplicated } from "../../whiteboardIpc.ts";
 import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
 import { describeFailure, findSession } from "../accounts/accountSessions.ts";
@@ -469,6 +470,37 @@ const makeDocs = Effect.gen(function* () {
         withDoc,
         "apply",
       ),
+    createDocFromState: (accountId, workspaceId, place, { title: asked, kind, update, after }) =>
+      withTitle(asked, (title) =>
+        act(
+          accountId,
+          workspaceId,
+          "Creating a doc from a file",
+          (token) =>
+            Effect.gen(function* () {
+              const request = {
+                title,
+                kind,
+                seed: { snapshot: Buffer.from(update).toString("base64") },
+                ...(place.folderId === null ? {} : { folderId: place.folderId }),
+              };
+              const doc =
+                place.kind === "personal"
+                  ? yield* server.createDoc(token, workspaceId, request)
+                  : yield* server.createSpaceDoc(token, workspaceId, place.spaceId, request);
+              // It is on top already, and a server from before the order keeps none.
+              if (after === null || doc.position === undefined) return doc;
+              return yield* server
+                .arrangeDoc(token, workspaceId, doc.id, after, {
+                  spaceId: place.kind === "space" ? place.spaceId : null,
+                  folderId: place.folderId,
+                })
+                .pipe(Effect.orElseSucceed(() => doc));
+            }),
+          withDoc,
+          "apply",
+        ),
+      ),
     renameDoc: (accountId, workspaceId, docId, title) =>
       withTitle(title, (normalized) =>
         act(
@@ -775,6 +807,22 @@ export class Docs extends Context.Service<
       kind?: CreatableDocKind,
       /** The Space's folder it is made in; its top without one. */
       folderId?: string | null,
+    ): Effect.Effect<DocsAnswer<Doc>>;
+    /**
+     * A new document holding `update`, its whole Yjs state (a file of the
+     * person's computer: `addedFiles/`), in Personal or in a Space they may
+     * edit, right after `after` there, or on top when that is gone.
+     */
+    createDocFromState(
+      accountId: string,
+      workspaceId: string,
+      place: AddedFilePlace,
+      doc: {
+        readonly title: string;
+        readonly kind: "doc" | "sheets";
+        readonly update: Uint8Array;
+        readonly after: PlacedItem | null;
+      },
     ): Effect.Effect<DocsAnswer<Doc>>;
     renameDoc(
       accountId: string,

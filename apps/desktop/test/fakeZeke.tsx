@@ -47,6 +47,7 @@ import { studioStore } from "../src/renderer/lib/studioStore.ts";
 import { type FakeBoardCardsOptions, fakeBoardCardsApi } from "./fakeBoardCards.ts";
 import { type FakeDocsOptions, fakeDocsApi } from "./fakeDocs.ts";
 import { type FakeSpacesOptions, fakeSpacesApi } from "./fakeSpaces.ts";
+import { type FakeAddedFilesOptions, fakeAddedFilesApi } from "./fakeAddedFiles.ts";
 import { type FakeInboxOptions, fakeInboxApi } from "./fakeInbox.ts";
 import { type FakeSearchOptions, fakeSearchApi } from "./fakeSearch.ts";
 import { type FakePinsAndSavedOptions, fakePinsAndSavedApi } from "./fakePinsAndSaved.ts";
@@ -549,6 +550,7 @@ export function stubZeke(
     FakeDocsOptions &
     FakeBoardCardsOptions &
     FakeSpacesOptions &
+    FakeAddedFilesOptions &
     FakeStudioOptions & {
       /** Whether a second display is there for presenter view; none by default. */
       presenterViewOffered?: boolean;
@@ -801,6 +803,7 @@ export function stubZeke(
   const docs = fakeDocsApi(options);
   const boardCards = fakeBoardCardsApi(options);
   const spaces = fakeSpacesApi(options);
+  const addedFiles = fakeAddedFilesApi(options);
   const studio = fakeStudioApi(options);
   const presenter = fakePresenterApi({ offered: options.presenterViewOffered ?? false });
   studioStore.getState().actions.resetForTests();
@@ -925,6 +928,7 @@ export function stubZeke(
     ...docs.api,
     ...boardCards.api,
     ...spaces.api,
+    ...addedFiles.api,
     ...studio.api,
     ...presenter.api,
     getAccounts: options.getAccounts ?? (() => Promise.resolve(current)),
@@ -1732,6 +1736,9 @@ export function stubZeke(
     heldDocVersionReads: docs.heldVersionReads,
     pushDocCommentsChanged: docs.pushDocCommentsChanged,
     spaceCalls: spaces.spaceCalls,
+    /** Every call about files added to Spaces, in order. */
+    addedFilesCalls: addedFiles.addedFilesCalls,
+    pushAddedFiles: addedFiles.pushAddedFiles,
     pushSpaces: spaces.pushSpaces,
     searchCalls: search.searchCalls,
     openSearchResultCalls: search.openSearchResultCalls,

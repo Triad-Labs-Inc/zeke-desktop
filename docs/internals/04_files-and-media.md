@@ -51,6 +51,10 @@ Worker so channel access checks and limits cannot be bypassed:
 - Media blocks are never parsed from HTML (`parseHTML` returns no rules): a paste could otherwise
   add another doc's image, or an unresolved preview, to a doc still at format 1. Pasted image files
   and links go through the upload and resolve routes instead.
+- A create refuses a seed that names images, as they are rows of a doc not there yet. A doc made from
+  a Word file therefore starts as its text, and gets its images afterwards, uploaded as its own and
+  only ever inserted ([docSeed.ts](../../packages/doc-format/src/docSeed.ts)), so one that fails costs
+  a picture and nothing someone wrote meanwhile.
 - "Open as a new doc" copies the version's images (rows and bytes) under new ids and rewrites them
   in the copied text; when that fails the new doc is deleted rather than left half made. The copy
   keeps the version's format, so its room never holds text newer than Postgres says.
