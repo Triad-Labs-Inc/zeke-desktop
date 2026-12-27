@@ -5,7 +5,6 @@ import {
   ArrowLeftIcon,
   ChevronRightIcon,
   FileIcon,
-  MessagesSquareIcon,
   PlusIcon,
   SquarePenIcon,
 } from "lucide-react";
@@ -359,18 +358,20 @@ export function StudioSidebar({
             key={project.projectId}
             name={project.name}
             threadsName={`${project.name} threads`}
-            newThreadName={`New thread in ${project.name}`}
             icon={<StudioProjectBadge name={project.name} tintIndex={project.tintIndex} />}
             note={repos === undefined ? String(rows.length) : studioRepoCountLabel(repos.length)}
             needs={studioNeedsIn(rows)}
             open={!collapsed.has(project.projectId)}
-            busy={busyAction}
             onToggle={() => toggleGroup(project.projectId)}
             onOpen={() => {
               pages?.closeSearch();
               actions.selectProject(project.projectId);
             }}
-            onNewThread={() => newThread(project.projectId)}
+            newThread={{
+              name: `New thread in ${project.name}`,
+              busy: busyAction,
+              onStart: () => newThread(project.projectId),
+            }}
           >
             {rows.length > 0 ? (
               threadList(project.projectId, rows, `${project.name} threads`, groupThreadLimit)
@@ -391,19 +392,10 @@ export function StudioSidebar({
         <StudioThreadGroup
           name="No project"
           threadsName="threads in no project"
-          newThreadName="New thread in no project"
-          icon={
-            <MessagesSquareIcon
-              aria-hidden="true"
-              className="mx-px size-4 shrink-0 text-muted-foreground"
-            />
-          }
           note={String(looseThreads.length)}
           needs={studioNeedsIn(looseThreads)}
           open={!collapsed.has(noProjectKey)}
-          busy={busyAction}
           onToggle={() => toggleGroup(noProjectKey)}
-          onNewThread={() => newThread(null)}
         >
           {threadList(noProjectKey, looseThreads, looseThreadsLabel, groupThreadLimit)}
         </StudioThreadGroup>

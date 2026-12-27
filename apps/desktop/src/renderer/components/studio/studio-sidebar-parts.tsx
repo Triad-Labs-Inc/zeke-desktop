@@ -193,38 +193,39 @@ export function StudioThreadList({
 /**
  * A project, or the threads in none, as a fold of its threads in All
  * projects. Folded, its heading says what the threads inside need from the
- * person.
+ * person. The threads in none get a quieter heading: no icon, home or +.
  */
 export function StudioThreadGroup({
   name,
   threadsName,
-  newThreadName,
   icon,
   note,
   needs: needsInside,
   open,
-  busy,
   onToggle,
   onOpen,
-  onNewThread,
+  newThread,
   children,
 }: {
   readonly name: string;
   /** What its fold button says it hides or shows: "Spring launch threads". */
   readonly threadsName: string;
-  /** What its + is called: "New thread in Spring launch". */
-  readonly newThreadName: string;
-  readonly icon: ReactNode;
+  readonly icon?: ReactNode;
   readonly note: string;
   /** What its threads need from the person, at every depth. */
   readonly needs: StudioNeedsYou;
   readonly open: boolean;
-  /** Studio is in the middle of an action: no new thread now. */
-  readonly busy: boolean;
   readonly onToggle: () => void;
   /** Goes to the project's home; a group without one is only a heading. */
   readonly onOpen?: () => void;
-  readonly onNewThread: () => void;
+  /** Its +; a group without one starts no threads. */
+  readonly newThread?: {
+    /** What the + is called: "New thread in Spring launch". */
+    readonly name: string;
+    /** Studio is in the middle of an action: no new thread now. */
+    readonly busy: boolean;
+    readonly onStart: () => void;
+  };
   readonly children: ReactNode;
 }) {
   const needs = open ? noStudioNeeds : needsInside;
@@ -256,7 +257,11 @@ export function StudioThreadGroup({
           />
         </button>
         {onOpen === undefined ? (
-          <h3 className={cn("flex min-w-0 items-center text-sm", headingClass)}>{heading}</h3>
+          <h3
+            className={cn("flex min-w-0 items-center text-sm text-muted-foreground", headingClass)}
+          >
+            {heading}
+          </h3>
         ) : (
           <button type="button" onClick={onOpen} className={cn(studioRowClass, headingClass)}>
             {heading}
@@ -269,16 +274,21 @@ export function StudioThreadGroup({
         <span className="shrink-0 px-1.5 text-xs text-muted-foreground tabular-nums @max-[230px]:hidden">
           {note}
         </span>
-        <button
-          type="button"
-          aria-label={newThreadName}
-          title={newThreadName}
-          disabled={busy}
-          onClick={onNewThread}
-          className={cn(iconButtonClass, "disabled:pointer-events-none disabled:opacity-50")}
-        >
-          <PlusIcon aria-hidden="true" className="size-4" />
-        </button>
+        {newThread === undefined ? (
+          // Keeps its count in line with the groups that have a +.
+          <span aria-hidden="true" className="size-6 shrink-0" />
+        ) : (
+          <button
+            type="button"
+            aria-label={newThread.name}
+            title={newThread.name}
+            disabled={newThread.busy}
+            onClick={newThread.onStart}
+            className={cn(iconButtonClass, "disabled:pointer-events-none disabled:opacity-50")}
+          >
+            <PlusIcon aria-hidden="true" className="size-4" />
+          </button>
+        )}
       </div>
       {open ? children : null}
     </div>
