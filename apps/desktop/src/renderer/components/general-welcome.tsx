@@ -47,8 +47,8 @@ export function GeneralWelcome({
   canPost: boolean;
   /**
    * Goes to Studio; `null` where Studio is off, and the card only invites.
-   * `undefined` until that is known: the card waits, so its first button never
-   * changes under the pointer.
+   * `undefined` until that is known, which may take a retry: the welcome shows
+   * meanwhile, so the card's first button never changes under the pointer.
    */
   onTryStudio: (() => void) | null | undefined;
   onInviteTeammates: () => void;
@@ -59,12 +59,13 @@ export function GeneralWelcome({
   // The channel's own count is there as soon as the channel is, so an
   // unloaded members list never reads as "alone".
   if (
+    onTryStudio !== undefined &&
     channel.memberCount === 1 &&
     canInvitePeople(entry.workspace.role) &&
     !dismissed &&
     !isSyncedWithSlack(channel)
   ) {
-    return onTryStudio === undefined ? null : (
+    return (
       <SoloCard
         onDismiss={dismiss}
         onTryStudio={onTryStudio}

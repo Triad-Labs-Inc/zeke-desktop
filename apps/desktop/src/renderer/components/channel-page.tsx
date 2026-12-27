@@ -232,9 +232,7 @@ export function ChannelPage({
   const focusHeading = () => heading.current;
   const unarchive = useRef<ArchiveChannelOpener>(null);
   const unarchiveOpener = useRef<HTMLElement | null>(null);
-  const studioEnabled = useStudioStore((s) =>
-    s.snapshotLoaded || s.snapshotError !== null ? s.enabled : undefined,
-  );
+  const studioEnabled = useStudioStore((s) => (s.snapshotLoaded ? s.enabled : undefined));
   const shown = channelsOf(channels, entry);
   const channel = selectedChannelOf(shown);
   const conversation = channel !== undefined && isConversation(channel) ? channel : undefined;

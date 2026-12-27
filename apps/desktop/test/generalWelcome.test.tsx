@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import type { MessagesViewEncoded, WorkspaceRole } from "@zeke/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -13,7 +13,7 @@ import {
   slackView,
   workspacesAs,
 } from "./channelFixtures.tsx";
-import { emptyStudioSnapshot } from "./fakeStudio.ts";
+import { emptyStudioSnapshot, type FakeStudioOptions } from "./fakeStudio.ts";
 import { adaAccount, emptyMessages, installDialogShims, stubZeke } from "./fakeZeke.tsx";
 
 installDialogShims();
@@ -56,7 +56,13 @@ const launch = ({
   enabled = true,
   role = "owner",
   memberCount = 1,
-}: { enabled?: boolean; role?: WorkspaceRole; memberCount?: number } = {}) => {
+  studioHandlers = {},
+}: {
+  enabled?: boolean;
+  role?: WorkspaceRole;
+  memberCount?: number;
+  studioHandlers?: FakeStudioOptions["studioHandlers"];
+} = {}) => {
   const shown = { ...alone, memberCount };
   stubZeke({
     view: oneAccount,
@@ -68,6 +74,7 @@ const launch = ({
       ...emptyStudioSnapshot({ accountId: adaAccount.id, workspaceId: engineId }),
       enabled,
     },
+    studioHandlers,
   });
   return { ...render(<App />), user: userEvent.setup() };
 };
@@ -103,6 +110,14 @@ describe("an empty #general with nobody else in it", () => {
     const card = await soloCard();
     expect(buttonsOf(card)).toEqual(["Dismiss", "Invite teammates", "Connect Slack"]);
     expect(card.textContent).not.toContain("Studio");
+  });
+
+  it("shows the welcome, with no button to press, while Studio cannot say whether it is on", async () => {
+    launch({ studioHandlers: { getStudioSnapshot: () => Promise.reject(new Error("Not yet")) } });
+    expect(await welcome()).toBeTruthy();
+    await waitFor(() => expect(studioStore.getState().snapshotError).not.toBeNull());
+    expect(screen.getByRole("heading", { name: "Welcome to #general" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "You’re the first one here" })).toBeNull();
   });
 
   it("stays away once dismissed, the next time too", async () => {
