@@ -20,6 +20,7 @@ import {
   buildProviderChildEnv,
   isRecord,
   raceWithAbort,
+  refusedByZekeNote,
   resolveEffectivePrompt,
 } from "./adapterUtils.ts";
 import { type CliDiscoveryDeps, defaultExecProbe, findCliBinaries } from "./cliDiscovery.ts";
@@ -1392,7 +1393,12 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
                             requestID: parsedPermId.value,
                             decision,
                             ...(decision === "reject"
-                              ? { message: "Denied by Zeke Studio policy or user." }
+                              ? {
+                                  message:
+                                    input.target.options.permissionMode === "full_access"
+                                      ? refusedByZekeNote
+                                      : "Denied by Zeke Studio policy or user.",
+                                }
                               : {}),
                           }),
                           {
@@ -1781,7 +1787,13 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
                           method: "POST",
                           password: srv.password,
                           directory: input.workDir,
-                          body: { reply },
+                          // Without a message, OpenCode ends the whole turn on a refusal. Only
+                          // Full access refuses for Zeke alone, with nobody there to go on.
+                          body:
+                            reply === "reject" &&
+                            input.target.options.permissionMode === "full_access"
+                              ? { reply, message: refusedByZekeNote }
+                              : { reply },
                           signal: cancelController.signal,
                           timeoutMillis: requestTimeoutMillis,
                         });

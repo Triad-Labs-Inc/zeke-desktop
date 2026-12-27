@@ -194,7 +194,8 @@ const programWords = (words: ReadonlyArray<ShellWord>): ReadonlyArray<ShellWord>
   return start === -1 ? [] : words.slice(start);
 };
 
-const programName = (words: ReadonlyArray<ShellWord>): string =>
+/** The program a simple command runs, without its folder; "" for none. */
+export const programName = (words: ReadonlyArray<ShellWord>): string =>
   path.basename(programWords(words)[0]?.value ?? "");
 
 const isShell = (name: string): boolean => /^(?:ba|z|da)?sh$/.test(name);

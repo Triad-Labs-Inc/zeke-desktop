@@ -22,6 +22,7 @@ import { isRecord } from "./adapterUtils.ts";
 import {
   expandShellBraces,
   expandShellPathVars,
+  programName,
   shellPatternMatches,
   splitShellCommand,
   type ShellCommandPart,
@@ -35,10 +36,11 @@ import {
  * - Hard-denies any command explicitly referencing or enclosing `protectedRoots`
  *   (`library/`, `imports/`, SQLite store dir, sibling chats, other scopes) in
  *   ALL permission modes, including `full_access`.
- * - In `full_access`, auto-allows normal inspectable commands while routing
- *   commands that touch `readOnlyRoots`, cannot be inspected safely, or could
- *   reach guarded roots via wildcards/braces/shell evasions to interactive
- *   user approval.
+ * - Lets a plain `ls` name what is in a folder that holds one (`ls ~`), never what is in
+ *   the protected root itself.
+ * - In `full_access`, never asks: refuses a command that could reach a protected root
+ *   without naming it (wildcards, braces, `cd`), and allows every other one,
+ *   `readOnlyRoots` included.
  * - Fails closed on NUL bytes, truncated inputs, unreadable `workDir`, or
  *   dangling symlinks escaping `workDir`.
  */
@@ -508,22 +510,90 @@ const looksLikePathCandidate = (
 /** Only slashes and stars: a separator or code comment as often as the whole disk. */
 const isSlashesOnly = (token: string): boolean => /^\/[/*]*$/.test(token);
 
+const fileChangers = "rm|rmdir|unlink|mv|chmod|chown|chgrp";
+const fileChangingCalls = "\\b(?:rmtree|rmSync|rmdirSync|unlinkSync)\\b";
+const fileChangerWord = new RegExp(`^(?:\\S*/)?(?:${fileChangers}|-delete)$`);
+const fileChangingCode = new RegExp(`${fileChangingCalls}|\\brm\\s+-`);
+
 /**
  * Whether a part removes, moves, or re-permissions files. For code and other
  * quoted text this only looks for telling words, so a message can match too.
  */
 const changesFiles = (part: ShellCommandPart): boolean =>
   part.kind !== "file" &&
-  (part.words.some(
-    ({ value, quoted }) =>
-      !quoted && /^(?:\S*\/)?(?:rm|rmdir|unlink|mv|chmod|chown|-delete)$/.test(value),
-  ) ||
-    /\b(?:rmtree|rmSync|rmdirSync|unlinkSync)\b|\brm\s+-/.test(part.text));
+  // The program counts even in quotes, and `{rm,-rf,folder}` runs `rm`.
+  (fileChangerWord.test(programName(part.words)) ||
+    part.words.some(
+      ({ value, quoted }) =>
+        !quoted && value.split(/[{},]/).some((word) => fileChangerWord.test(word)),
+    ) ||
+    fileChangingCode.test(part.text));
+
+const deepReaders = /^(?:[efz]?grep|rg|ag|ack|find|fd|tree|du|tar|zip|rsync|cp|ditto)$/;
+
+/** Whether a part goes through every folder below the one it is given or run in. */
+const readsDeeply = (part: ShellCommandPart): boolean => {
+  const program = programName(part.words);
+  return (
+    deepReaders.test(program) ||
+    (program === "ls" && part.words.some(({ value }) => /^(?:-\w*R|--recursive$)/.test(value)))
+  );
+};
 
 /** The whole disk as an argument of its own. `//` counts only where a comment can't be meant. */
 const diskRootWords = (part: ShellCommandPart): ReadonlyArray<string> => {
-  const pattern = changesFiles(part) ? /^\/+\*?$/ : /^\/\*?$/;
+  const pattern = changesFiles(part) || readsDeeply(part) ? /^\/+\*?$/ : /^\/\*?$/;
   return part.words.flatMap(({ value, quoted }) => (!quoted && pattern.test(value) ? [value] : []));
+};
+
+const isListingStep = (step: string, isPiped: boolean): boolean => {
+  const [name, ...args] = step.replace(/["']/g, "").trim().split(/\s+/);
+  switch (name) {
+    // After a last `;` or on an empty line.
+    case "":
+      return !isPiped;
+    case "ls":
+      return args.every(
+        (arg) => !arg.startsWith("-") || /^(?:-[A-QS-Za-z0-9@]+|--color\S*|--)$/.test(arg),
+      );
+    case "cd":
+      return args.length <= 1 && !args.some((arg) => /[*?[]/.test(arg));
+    case "pwd":
+    case "echo":
+      return true;
+    case "head":
+    case "tail":
+    case "wc":
+    case "sort":
+      return isPiped && args.every((arg) => /^(?:-[nclwrhu]?\d*|\d+)$/.test(arg));
+    case "grep":
+      return (
+        isPiped &&
+        // One pattern, and no other flag: `-re<pattern>` searches the folder instead.
+        args.filter((arg) => !arg.startsWith("-")).length === 1 &&
+        args.every((arg) => !arg.startsWith("-") || /^-[ivEFwnc]+$/.test(arg))
+      );
+    default:
+      return false;
+  }
+};
+
+/**
+ * Whether a command only names what is in folders, without going into the ones below them.
+ * Anything this doesn't know, such as `-R` or another program, makes it `false`, and so does a
+ * wildcard unless `allowWildcards`.
+ */
+const isPlainListing = (command: string, allowWildcards = false): boolean => {
+  const text = command
+    .replace(/\s2>\s?(?:\/dev\/null|&1)(?=$|[\s;|&])/g, " ")
+    .replace(/\$(?:HOME|\{HOME\})(?=$|[\s/"])/g, "~");
+  if (/[`$(){}<>\\#!]/.test(text) || (!allowWildcards && /[*?[\]]/.test(text))) {
+    return false;
+  }
+  const pieces = text.split(/(&&|\|\||[;|&\n])/);
+  return pieces.every((piece, index) =>
+    index % 2 === 1 ? piece !== "&" : isListingStep(piece, pieces[index - 1] === "|"),
+  );
 };
 
 /** The request's texts, with a command and its separate arguments also read as one. */
@@ -674,6 +744,7 @@ const doesExecuteCommandTouchRoots = (
     targetCandidate: string,
     ignoreParents = false,
     mayChangeFiles = true,
+    isListing = false,
   ): boolean => {
     const walked = walkPathResolvingSymlinks(walkBaseDir, targetCandidate, allowedAncestors);
     if (!walked.ok) {
@@ -732,13 +803,16 @@ const doesExecuteCommandTouchRoots = (
     ) {
       return true;
     }
-    for (const canonicalRoot of canonicalTargetRoots) {
-      if (isWithinDirectoryCaseInsensitive(walked.resolvedPath, canonicalRoot)) {
-        return true;
-      }
-    }
-    return false;
+    return (
+      !isListing &&
+      canonicalTargetRoots.some((root) =>
+        isWithinDirectoryCaseInsensitive(walked.resolvedPath, root),
+      )
+    );
   };
+
+  const commandText = extractShellCommandText(toolCall);
+  const listsOnly = checkKind === "protected" && isPlainListing(commandText);
 
   const rawCwd = extractExecuteCwd(toolCall);
   let effectiveBaseDir = canonicalWorkDir;
@@ -752,8 +826,9 @@ const doesExecuteCommandTouchRoots = (
       ? expandedCwd
       : path.resolve(canonicalWorkDir, expandedCwd);
     if (
-      checkResolvedPath(canonicalWorkDir, expandedCwd) ||
-      doesDirectoryGrantEncloseProtectedRoot(resolvedCwd, input.workDir, nonEmptyRoots)
+      checkResolvedPath(canonicalWorkDir, expandedCwd, false, true, listsOnly) ||
+      (!listsOnly &&
+        doesDirectoryGrantEncloseProtectedRoot(resolvedCwd, input.workDir, nonEmptyRoots))
     ) {
       return true;
     }
@@ -774,6 +849,10 @@ const doesExecuteCommandTouchRoots = (
     if (cmdText.includes("\0")) {
       return true;
     }
+    // Text that says something else than the command itself is still judged on its own.
+    const isListing =
+      listsOnly &&
+      (commandText.includes(cmdText) || cmdText === rawCwd || cmdText === toolCall.title);
     // 1. Direct reference check against every non-ancestor target root (e.g. library/, imports/, studio.sqlite).
     for (const rootRef of nonAncestorRoots) {
       if (containsProtectedRootReference(cmdText, rootRef)) {
@@ -802,7 +881,8 @@ const doesExecuteCommandTouchRoots = (
           if (
             isSlashesOnly(rawToken) ||
             (part.kind === "file" && isRelative) ||
-            (!looksLikePathCandidate(expanded, targetBasenames) &&
+            (!isListing &&
+              !looksLikePathCandidate(expanded, targetBasenames) &&
               !isBareSymlinkInDir(partBase, rawToken))
           ) {
             continue;
@@ -815,7 +895,9 @@ const doesExecuteCommandTouchRoots = (
           // that folder. Only the exact folders inside it are refused there.
           const mutatesToken = writesToToken(part, rawToken);
           const ignoreParents = !removesFiles && (isFragment || part.kind !== "command");
-          if (checkResolvedPath(partBase, candidateTarget, ignoreParents, mutatesToken)) {
+          if (
+            checkResolvedPath(partBase, candidateTarget, ignoreParents, mutatesToken, isListing)
+          ) {
             return true;
           }
         }
@@ -839,16 +921,27 @@ export const doesExecuteCommandTouchProtectedRoot = (
     },
 ): boolean => doesExecuteCommandTouchRoots(toolCall, input, input.protectedRoots, "protected");
 
+/** Blanks the wildcards a shell leaves alone, which are mostly search patterns. */
+const withoutQuotedWildcards = (text: string): string =>
+  text.replace(/'[^']*'|"(?:\\.|[^"\\])*"|\\./gs, (quoted) => quoted.replace(/[*?[{]/g, "_"));
+
 /**
  * Whether a shell command could reach one of `roots` through text the exact
  * checks above cannot resolve: a wildcard, a brace list, a path joined to a
  * short flag (`-C/folder`), the whole disk, or a `cd` to a folder that holds a
- * root. These only ask, because such text is often a harmless pattern.
+ * root. Below Full access these only ask, because such text is often a harmless pattern.
+ *
+ * `inFullAccess`, where nobody is asked, leaves out such harmless patterns: a command that
+ * removes, moves, or re-permissions nothing counts only for wildcards the shell itself fills
+ * in, or a search through the whole disk. A plain listing counts only where a wildcard can
+ * match a root itself, not a folder that holds one. It looks at the whole command, since
+ * `ls ~/x* | xargs rm` names the files in another part.
  */
 export const couldExecuteCommandReachRoot = (
   toolCall: Record<string, unknown>,
   workDir: string,
   roots: ReadonlyArray<string>,
+  inFullAccess = false,
 ): boolean => {
   const cwd = extractExecuteCwd(toolCall);
   const canonicalWorkDir = resolveExistingDirectory(workDir) ?? workDir;
@@ -900,22 +993,40 @@ export const couldExecuteCommandReachRoot = (
     });
   };
 
-  const { strings } = collectInspectableExecuteStrings(toolCall);
+  const commandText = extractShellCommandText(toolCall);
+  const commandLists = inFullAccess && isPlainListing(commandText, true);
+  // Beside a command, a title only shows it, and can cut it short in the middle of a quote.
+  const { strings } = collectInspectableExecuteStrings(
+    inFullAccess && commandText.length > 0 ? { rawInput: toolCall.rawInput } : toolCall,
+  );
   return executeTexts(toolCall, strings).some((text) => {
     const parts = splitShellCommand(text, baseDir);
     if (parts === null) {
       return true;
     }
+    const onlyReads = inFullAccess && !parts.some(changesFiles);
+    // Separate arguments are judged as the command they belong to.
+    const onlyLists =
+      onlyReads && (isPlainListing(text, true) || (commandLists && commandText.includes(text)));
     return parts.some((part) => {
+      if (onlyReads && part.kind !== "command") {
+        return false;
+      }
       const movedDirs = part.baseDirs.filter((dir) => dir !== baseDir);
       if (
-        diskRootWords(part).length > 0 ||
-        movedDirs.some((moved) => guarded.some(({ dir }) => isWithinDirectory(moved, dir)))
+        (!onlyReads || (!onlyLists && readsDeeply(part))) &&
+        (diskRootWords(part).length > 0 ||
+          movedDirs.some((moved) => guarded.some(({ dir }) => isWithinDirectory(moved, dir))))
       ) {
         return true;
       }
       const removesFiles = changesFiles(part);
-      return Array.from(extractCandidatePathTokens(part.text)).some(([token, isFragment]) => {
+      // `eval` hands its quoted text to the shell, wildcards and all.
+      const partText =
+        onlyReads && programName(part.words) !== "eval"
+          ? withoutQuotedWildcards(part.text)
+          : part.text;
+      return Array.from(extractCandidatePathTokens(partText)).some(([token, isFragment]) => {
         if (isSlashesOnly(token)) {
           return removesFiles && /^\/\*?$/.test(token);
         }
@@ -927,7 +1038,9 @@ export const couldExecuteCommandReachRoot = (
         if (flagPath === "/" || (flagPath === undefined && !/[*?[{]/.test(token))) {
           return false;
         }
-        const ignoreParents = !removesFiles && (isFragment || part.kind !== "command");
+        // Naming what is in a folder that holds a root is fine, but not in the root itself.
+        const ignoreParents =
+          onlyLists || (!removesFiles && (isFragment || part.kind !== "command"));
         const patterns = expandShellBraces(flagPath ?? token);
         return (
           patterns === null ||
@@ -973,7 +1086,7 @@ export interface EvaluateShellCommandPolicyOptions {
 export type ShellCommandPolicyResult =
   | {
       readonly decision: "deny";
-      readonly reason: "protected_root";
+      readonly reason: "protected_root" | "may_reach_protected_root";
       readonly commandText: string;
     }
   | {
@@ -991,13 +1104,14 @@ export type ShellCommandPolicyResult =
     };
 
 /**
- * Unified shell-command permission evaluator shared by Claude Code, Antigravity,
+ * Unified shell-command permission evaluator shared by Claude Code, Codex, Antigravity,
  * OpenCode, and Pi:
  * - Hard-denies commands explicitly referencing or enclosing `protectedRoots` in ALL modes.
  * - Flags empty/unparseable commands (`uninspectable_command`), commands referencing
  *   `readOnlyRoots` (`read_only_root`), and wildcard/brace/`cd` evasions
- *   (`may_reach_guarded_root`) as requiring approval even in `full_access`.
- * - Auto-allows normal inspectable commands in `full_access`; prompts in narrower modes.
+ *   (`may_reach_guarded_root`) as requiring approval.
+ * - Never prompts in `full_access`: denies what could reach `protectedRoots` without
+ *   naming them (`may_reach_protected_root`) and allows the rest.
  */
 export const evaluateShellCommandPolicy = (
   options: EvaluateShellCommandPolicyOptions,
@@ -1019,6 +1133,17 @@ export const evaluateShellCommandPolicy = (
     })
   ) {
     return { decision: "deny", reason: "protected_root", commandText };
+  }
+
+  if (options.mode === "full_access") {
+    return couldExecuteCommandReachRoot(
+      options.toolCall,
+      options.workDir,
+      options.protectedRoots,
+      true,
+    )
+      ? { decision: "deny", reason: "may_reach_protected_root", commandText }
+      : { decision: "allow", commandText };
   }
 
   if (commandText.length === 0 || !isShellCommandParseable(options.toolCall, options.workDir)) {
@@ -1060,10 +1185,6 @@ export const evaluateShellCommandPolicy = (
     ])
   ) {
     return { decision: "prompt", reason: "may_reach_guarded_root", commandText };
-  }
-
-  if (options.mode === "full_access") {
-    return { decision: "allow", commandText };
   }
 
   return { decision: "prompt", reason: "mode_requires_approval", commandText };

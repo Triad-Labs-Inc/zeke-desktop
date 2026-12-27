@@ -78,13 +78,28 @@ export const raceWithTimeout = <T>(
     );
   });
 
+/**
+ * What to do in Full access with a request that would otherwise ask the person, who chose it
+ * to come back to finished work:
+ * - `allow`: do it.
+ * - `refuse`: Zeke can't rule out that it reaches Zeke's own folders, so the agent carries on
+ *   without it.
+ * - `ask`: a question only the person can answer, not a permission.
+ */
+export type InFullAccess = "allow" | "refuse" | "ask";
+
+/** For the agent, which must not wait for an answer or take this for the person's own "no". */
+export const refusedByZekeNote =
+  "Zeke refused this without asking anyone: it uses, or could change, a folder this thread may not touch, such as one Zeke keeps for itself. Carry on without it, or name exact files elsewhere.";
+
 export type MediatedApprovalOutcome =
   | { readonly outcome: "approved"; readonly decisionNote: string | null }
   | { readonly outcome: "denied"; readonly decisionNote: string | null }
   | { readonly outcome: "cancelled" };
 
 /**
- * Mediates an interactive approval request through `input.emitter.requestApproval`,
+ * Mediates an interactive approval request through `input.emitter.requestApproval`, or
+ * answers it at once in Full access as `inFullAccess` says,
  * emitting `ApprovalSettled` ONLY after receiving a non-aborted decision from Main
  * (never on cancel, abort, or delivery error).
  */
@@ -96,10 +111,16 @@ export const requestMediatedApproval = async (options: {
   readonly plainSummary: string;
   readonly technicalDetails: Readonly<Record<string, unknown>>;
   readonly targetPath: string | null;
+  readonly inFullAccess: InFullAccess;
 }): Promise<MediatedApprovalOutcome> => {
   const { input, signal } = options;
   if (signal.aborted || input.abortSignal.aborted) {
     return { outcome: "cancelled" };
+  }
+  if (input.target.options.permissionMode === "full_access" && options.inFullAccess !== "ask") {
+    return options.inFullAccess === "allow"
+      ? { outcome: "approved", decisionNote: null }
+      : { outcome: "denied", decisionNote: refusedByZekeNote };
   }
   const approvalId = randomUUID();
   try {

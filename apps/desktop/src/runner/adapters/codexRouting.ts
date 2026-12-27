@@ -7,6 +7,8 @@ import {
 } from "../../studio/fileWritePolicy.ts";
 import type { AdapterRunInput } from "../HarnessAdapter.ts";
 import {
+  clampActivityDetail,
+  clampStudioId,
   clampStudioTitle,
   gitFolderQuestion,
   isRecord,
@@ -14,6 +16,7 @@ import {
   requestMediatedApproval,
 } from "./adapterUtils.ts";
 import { codexLimitOf, makeCodexRateLimits } from "./agentLimits.ts";
+import { acceptMcpRequest } from "./codexMcpRequests.ts";
 import { tryHandleStudioToolRpcRequest } from "./documentOpsTools.ts";
 import {
   extractCodexFileChangePaths,
@@ -168,13 +171,17 @@ const isTurnActive = (turn: ActiveTurnController | undefined): turn is ActiveTur
   !turn.cancelController.signal.aborted &&
   !turn.input.abortSignal.aborted;
 
-const hasDeniedWritePath = (turn: ActiveTurnController, paths: ReadonlyArray<string>): boolean => {
+const hasDeniedWritePath = (
+  turn: ActiveTurnController,
+  paths: ReadonlyArray<string>,
+  roots = writeRootsOf(turn.input),
+): boolean => {
   for (const candidate of paths) {
     const policy = evaluateStudioFileWritePolicy({
       workDir: turn.input.workDir,
       targetPath: candidate,
       mode: turn.input.target.options.permissionMode,
-      ...writeRootsOf(turn.input),
+      ...roots,
       allowCreateInSupervised: false,
       canEnforceNewFileOnly: false,
     });
@@ -200,10 +207,14 @@ const handleCommandApproval = async (
   if (!additionalCheck.ok) {
     return { decision: "decline" };
   }
+  const mode = turn.input.target.options.permissionMode;
+  const roots = writeRootsOf(turn.input);
+  // Full access may run commands in the project's other codebases.
+  const cwdRoots = mode === "full_access" ? { ...roots, readOnlyRoots: [] } : roots;
   if (
     typeof params.cwd === "string" &&
     params.cwd.trim().length > 0 &&
-    (hasDeniedWritePath(turn, [params.cwd]) ||
+    (hasDeniedWritePath(turn, [params.cwd], cwdRoots) ||
       doesDirectoryGrantEncloseProtectedRoot(
         params.cwd,
         turn.input.workDir,
@@ -213,7 +224,6 @@ const handleCommandApproval = async (
     return { decision: "decline" };
   }
 
-  const hasReadOnlyRoots = (turn.input.readOnlyRoots ?? []).some((root) => root.trim().length > 0);
   const command = readCodexCommandText(params.command);
   const shellPolicy = evaluateShellCommandPolicy({
     toolCall: {
@@ -225,18 +235,13 @@ const handleCommandApproval = async (
           : {}),
       },
     },
-    mode: turn.input.target.options.permissionMode,
+    mode,
     workDir: turn.input.workDir,
     inputsDir: turn.input.inputsDir,
-    ...writeRootsOf(turn.input),
+    ...roots,
   });
   if (shellPolicy.decision === "deny") {
     return { decision: "decline" };
-  }
-  const hasAdditionalPermissions =
-    params.additionalPermissions !== undefined && params.additionalPermissions !== null;
-  if (shellPolicy.decision === "allow" && !hasReadOnlyRoots && !hasAdditionalPermissions) {
-    return { decision: "accept" };
   }
   const reason =
     typeof params.reason === "string" && params.reason.trim().length > 0
@@ -255,12 +260,49 @@ const handleCommandApproval = async (
         : "Codex wants to run a terminal command."),
     technicalDetails: params,
     targetPath: typeof params.cwd === "string" ? params.cwd : null,
+    // A managed network rule can come from the person's organization, so it isn't Zeke's to answer.
+    inFullAccess: isNetwork ? "ask" : "allow",
   });
   if (mediated.outcome === "approved") {
     // Always respond with single-use `accept` (never `acceptForSession`).
     return { decision: "accept" };
   }
   return { decision: mediated.outcome === "cancelled" ? "cancel" : "decline" };
+};
+
+/** An MCP server's question, or Codex asking whether one of its tools may run. */
+const handleMcpRequest = (
+  turn: ActiveTurnController | undefined,
+  params: Record<string, unknown>,
+  requestId: JsonRpcServerRequest["id"],
+): unknown => {
+  if (!isTurnActive(turn)) {
+    return { action: "decline", content: null };
+  }
+  const isFullAccess = turn.input.target.options.permissionMode === "full_access";
+  const acceptance = isFullAccess ? acceptMcpRequest(params) : null;
+  if (acceptance !== null) {
+    return acceptance;
+  }
+  const server =
+    typeof params.serverName === "string" && params.serverName.trim().length > 0
+      ? params.serverName.trim()
+      : "an MCP server";
+  const message = typeof params.message === "string" ? params.message : "";
+  const now = new Date().toISOString();
+  turn.input.emitter.emitActivity({
+    id: clampStudioId(`codex-mcp-${requestId}-${turn.input.runId}`),
+    kind: "note",
+    title: clampStudioTitle(`Said no to a request from ${server}`, "Said no to a request"),
+    detail: clampActivityDetail(
+      `${isFullAccess ? "Only you could answer it, and Zeke can't show it here yet." : "Zeke only answers these in Full access."} ${message}`,
+    ),
+    status: "completed",
+    startedAt: now,
+    finishedAt: now,
+  });
+  // A server may keep a `decline` as the person's lasting no, and nobody saw this one.
+  return { action: isFullAccess ? "cancel" : "decline", content: null };
 };
 
 const handleFileChangeApproval = async (
@@ -288,32 +330,16 @@ const handleFileChangeApproval = async (
     return { decision: "decline" };
   }
 
-  const hasReadOnlyRoots = (turn.input.readOnlyRoots ?? []).some((root) => root.trim().length > 0);
   const mode = turn.input.target.options.permissionMode;
-  // In `full_access` without `readOnlyRoots`, Codex sends file-change approvals so
-  // Studio can enforce `protectedRoots` pre-execution; auto-accept verified writes
-  // once `grantRoot` and every target path passed the protected/read-only checks above.
-  if (mode === "full_access" && !hasReadOnlyRoots && candidatePaths.length > 0) {
-    const grantRootAllowed =
-      typeof params.grantRoot !== "string" ||
-      params.grantRoot.trim().length === 0 ||
-      evaluateStudioFileWritePolicy({
-        workDir: turn.input.workDir,
-        targetPath: params.grantRoot.trim(),
-        mode: "full_access",
-        ...writeRootsOf(turn.input),
-        allowCreateInSupervised: false,
-        canEnforceNewFileOnly: false,
-      }).decision === "allow";
-    if (grantRootAllowed) {
-      return { decision: "accept" };
-    }
+  // In `full_access`, Codex sends file-change approvals so Studio can enforce the guarded
+  // folders pre-execution; auto-accept once every path, `grantRoot` included, passed the protected/read-only checks above.
+  if (mode === "full_access" && candidatePaths.length > 0) {
+    return { decision: "accept" };
   }
 
-  // In `allow_edits`, `auto`, and `full_access` (when `readOnlyRoots` keep `workspace-write`),
-  // auto-approve file changes strictly verified inside `workDir` (or the worktree's Git dir)
-  // and outside protected and read-only roots; anything else asks the user. `candidatePaths`
-  // holds `grantRoot` too.
+  // In `allow_edits` and `auto`, auto-approve file changes strictly verified inside `workDir`
+  // (or the worktree's Git dir) and outside protected and read-only roots; anything else asks
+  // the user. `candidatePaths` holds `grantRoot` too.
   const policies = candidatePaths.map((targetPath) =>
     evaluateStudioFileWritePolicy({
       workDir: turn.input.workDir,
@@ -324,11 +350,8 @@ const handleFileChangeApproval = async (
       canEnforceNewFileOnly: false,
     }),
   );
-  // `allow_edits` asks only about Git's folder, which Full access never does.
-  const gitPath =
-    mode === "full_access"
-      ? null
-      : (policies.find((policy) => policy.decision === "prompt")?.canonicalTarget ?? null);
+  // `allow_edits` asks only about Git's folder.
+  const gitPath = policies.find((policy) => policy.decision === "prompt")?.canonicalTarget ?? null;
   if (
     mode !== "supervised" &&
     gitPath === null &&
@@ -356,6 +379,8 @@ const handleFileChangeApproval = async (
     technicalDetails: candidatePaths.length > 0 ? { ...params, candidatePaths } : params,
     targetPath: primaryPath,
     ...(gitPath !== null ? gitFolderQuestion("Codex", gitPath) : {}),
+    // Full access gets here only when the change doesn't say which files.
+    inFullAccess: "refuse",
   });
   if (mediated.outcome === "approved") {
     return { decision: "accept" };
@@ -408,6 +433,7 @@ const handlePermissionsApproval = async (
         : "Codex wants additional permissions for this turn.",
     technicalDetails: params,
     targetPath: primaryWrite,
+    inFullAccess: "allow",
   });
   if (mediated.outcome !== "approved") {
     return { permissions: {}, scope: "turn" };
@@ -596,7 +622,7 @@ export const createCodexTurnRouter = (): CodexTurnRouter => {
         case "item/permissions/requestApproval":
           return handlePermissionsApproval(turn, params);
         case "mcpServer/elicitation/request":
-          return { action: "decline", content: null };
+          return handleMcpRequest(turn, params, request.id);
         case "item/tool/requestUserInput":
           return { answers: {} };
         case "item/tool/call":

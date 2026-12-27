@@ -20,6 +20,7 @@ import type { AdapterRunInput } from "../HarnessAdapter.ts";
 import {
   clampStudioTitle,
   gitFolderQuestion,
+  type InFullAccess,
   isRecord,
   requestMediatedApproval,
 } from "./adapterUtils.ts";
@@ -42,12 +43,10 @@ import { evaluateShellCommandPolicy, hasExecuteCommandInput } from "./shellComma
  * - Rejects `execute` commands referencing or enclosing any protected root
  *   (`library/`, `imports/`, SQLite store dir, other account scopes) across ALL
  *   permission modes (including `full_access`).
- * - `full_access` approves every other readable `execute` command without asking.
- *   `agy acp` has no OS-level sandbox, so a script (e.g. `node build.js`) could still
- *   change a protected folder it never names. We accept that: Full access means no
- *   prompts, and the permission control says Antigravity runs unsandboxed. Commands
- *   that name a read-only codebase, could reach a protected folder through a
- *   wildcard, or are really another MCP server's tool still ask.
+ * - `full_access` never asks for permission; only `agy`'s own questions still reach the
+ *   person. `agy acp` has no OS-level sandbox, so a script (e.g. `node build.js`) could
+ *   still change a protected folder it never names. We accept that, and the permission
+ *   control says Antigravity runs unsandboxed.
  */
 
 export interface AcpPermissionContext {
@@ -185,24 +184,6 @@ const extractStructuredMcpMetadata = (
   readMeta(params["_meta"]);
 
   return { serverNames, explicitNames };
-};
-
-/** Whether a request sent as a shell command is really a call to an MCP server's tool. */
-const describesMcpCall = (
-  params: Record<string, unknown>,
-  toolCall: Record<string, unknown>,
-  commandText: string,
-): boolean => {
-  const title = readNonEmptyString(toolCall.title) ?? "";
-  const { serverNames, explicitNames } = extractStructuredMcpMetadata(params, toolCall);
-  return (
-    serverNames.length > 0 ||
-    isMcpCallTitle(title) ||
-    explicitNames.some((name) => /^(?:call_mcp_tool$|mcp_|mcp\()/i.test(name)) ||
-    (isRecord(toolCall.rawInput) && toolCall.rawInput.ServerName !== undefined) ||
-    // `server/tool`, unless that is simply the command, as in `bin/build`.
-    (/^[\w.-]+[/:.][\w-]+$/.test(title) && !commandText.includes(title))
-  );
 };
 
 const hasAllowedStudioToolRawInput = (toolName: string, rawInput: unknown): boolean => {
@@ -538,46 +519,32 @@ export const handleAcpPermissionRequest = async (
   }
 
   const sanitizedExecuteToolCall: Record<string, unknown> =
-    toolKind === "execute" && isRecord(toolCall.rawInput) && "description" in toolCall.rawInput
+    isRecord(toolCall.rawInput) && "description" in toolCall.rawInput
       ? (() => {
           const { description: _description, ...execInput } = toolCall.rawInput;
           return { ...toolCall, rawInput: execInput };
         })()
       : toolCall;
-  const shellPolicy =
-    toolKind === "execute"
-      ? evaluateShellCommandPolicy({
-          toolCall: sanitizedExecuteToolCall,
-          mode,
-          workDir: input.workDir,
-          inputsDir: input.inputsDir,
-          ...writeRootsOf(input),
-        })
-      : null;
+  // In Full access nobody sees a command sent under another kind, so the policy must.
+  const isCommand =
+    toolKind === "execute" || (mode === "full_access" && hasExecuteCommandInput(toolCall.rawInput));
+  const shellPolicy = isCommand
+    ? evaluateShellCommandPolicy({
+        toolCall: sanitizedExecuteToolCall,
+        mode,
+        workDir: input.workDir,
+        inputsDir: input.inputsDir,
+        ...writeRootsOf(input),
+      })
+    : null;
 
-  // Reject any `execute` command explicitly referencing or enclosing a protected root
-  // across ALL permission modes (including `full_access`).
+  // Reject any command explicitly referencing or enclosing a protected root across ALL
+  // permission modes, and in `full_access` one that could change it.
   if (shellPolicy?.decision === "deny") {
     return rejectResult();
   }
 
   const commandText = shellPolicy?.commandText ?? "";
-  const namesMcpCall = describesMcpCall(params, toolCall, commandText);
-
-  // In `full_access`:
-  // - Auto-approve read-only / network tools (`read`, `search`, `think`, `fetch`)
-  //   unless a target encloses a protected root.
-  // - Auto-approve `execute` commands allowed by the shared shell command policy,
-  //   unless they are actually another server's MCP tool.
-  // - Never auto-approve pathless writes or unclassified `"other"`/unknown tools.
-  // Still cancels if only `allow_always` exists.
-  if (
-    (mode === "full_access" && isReadOnlyOrNetwork && !readEnclosesProtectedRoot) ||
-    (shellPolicy?.decision === "allow" && !namesMcpCall)
-  ) {
-    return allowResult();
-  }
-
   // Reject persistent-only permission requests before prompting so a one-shot
   // "Allow once" button can never fail closed silently or mint an `allow_always` grant.
   if (pickAcpOptionId(acpOptions, "approved") === null) {
@@ -593,6 +560,13 @@ export const handleAcpPermissionRequest = async (
         ? `Antigravity wants permission to ${title.toLowerCase()} (${primaryPath}).`
         : `Antigravity wants permission: ${title}.`;
 
+  // `agy` asks its own questions as permission requests, so allowing one would answer it.
+  const isQuestion =
+    typeof toolCall.toolCallId === "string" && toolCall.toolCallId.startsWith("interaction_");
+  // A search from a folder that holds a protected one, or a write that doesn't say where.
+  const mayReachProtected = readEnclosesProtectedRoot || (isFileWrite && targetPaths.length === 0);
+  const inFullAccess: InFullAccess = isQuestion ? "ask" : mayReachProtected ? "refuse" : "allow";
+
   const mediated = await requestMediatedApproval({
     input,
     signal,
@@ -601,6 +575,7 @@ export const handleAcpPermissionRequest = async (
     plainSummary,
     technicalDetails: params,
     targetPath: primaryPath,
+    inFullAccess,
     ...(gitPath !== null ? gitFolderQuestion("Antigravity", gitPath) : {}),
   });
 

@@ -392,7 +392,7 @@ describe("Codex Adapter Contract, Discovery & Effort Mapping", () => {
 });
 
 describe("Codex Sandbox, Protected Roots & Approval Mediation", () => {
-  it("maps full_access to danger-full-access with standard protectedRoots and keeps escalation enabled when readOnlyRoots require workspace-write", () => {
+  it("maps full_access to danger-full-access whatever folders are guarded", () => {
     const scopeDir = makeTempDir("zeke-codex-sandbox-");
     const workDir = path.join(scopeDir, "chats", "chat-1", "work");
     const libraryDir = path.join(scopeDir, "library");
@@ -432,38 +432,22 @@ describe("Codex Sandbox, Protected Roots & Approval Mediation", () => {
     assert.strictEqual(fullWithProtectedRoots.approvalPolicy, "untrusted");
     assert.strictEqual(fullWithProtectedRoots.approvalsReviewer, "user");
 
-    // When `readOnlyRoots` are active, `full_access` keeps `workspace-write` AND enables escalation approvals
-    // so Codex can ask the user instead of failing silently.
-    const fullWithReadOnly = mapCodexPermissionPolicy(
-      "full_access",
-      workDir,
-      [scopeDir, libraryDir],
-      { readOnlyRoots: [readOnlyDir] },
-    );
-    assert.strictEqual(fullWithReadOnly.sandbox, "workspace-write");
-    assert.strictEqual(fullWithReadOnly.sandboxPolicy.type, "workspaceWrite");
-    assert.deepStrictEqual(fullWithReadOnly.sandboxPolicy.writableRoots, [canonicalWork]);
-    assert.strictEqual(fullWithReadOnly.sandboxPolicy.networkAccess, true);
-    assert.strictEqual(fullWithReadOnly.sandboxPolicy.excludeTmpdirEnvVar, true);
-    assert.deepStrictEqual(fullWithReadOnly.approvalPolicy, {
-      granular: {
-        sandbox_approval: true,
-        rules: false,
-        skill_approval: false,
-        request_permissions: true,
-        mcp_elicitations: true,
-      },
+    // A sandbox would have to ask before each command it stops, so none is used even with
+    // read-only folders beside `workDir` or inside it. Studio's handler still sees every command.
+    for (const readOnlyRoot of [readOnlyDir, nestedReadOnlyDir]) {
+      for (const protectedRoots of [[scopeDir, libraryDir], []]) {
+        assert.deepStrictEqual(
+          mapCodexPermissionPolicy("full_access", workDir, protectedRoots, {
+            readOnlyRoots: [readOnlyRoot],
+          }),
+          fullWithProtectedRoots,
+        );
+      }
+    }
+    const nestedInAllowEdits = mapCodexPermissionPolicy("allow_edits", workDir, [], {
+      readOnlyRoots: [nestedReadOnlyDir],
     });
-
-    // A read-only root nested strictly inside `workDir` still fails closed to `read-only` + `untrusted`.
-    const fullWithNestedReadOnly = mapCodexPermissionPolicy(
-      "full_access",
-      workDir,
-      [scopeDir, libraryDir],
-      { readOnlyRoots: [nestedReadOnlyDir] },
-    );
-    assert.strictEqual(fullWithNestedReadOnly.sandbox, "read-only");
-    assert.strictEqual(fullWithNestedReadOnly.approvalPolicy, "untrusted");
+    assert.strictEqual(nestedInAllowEdits.sandbox, "read-only");
 
     const fullUnprotected = mapCodexPermissionPolicy("full_access", workDir, []);
     assert.strictEqual(fullUnprotected.sandbox, "danger-full-access");
@@ -866,7 +850,7 @@ describe("Codex Sandbox, Protected Roots & Approval Mediation", () => {
         },
         scope: "turn",
       });
-      assert.strictEqual(promptCount, 1);
+      assert.strictEqual(promptCount, 0);
 
       serverRef.current?.send({
         jsonrpc: "2.0",

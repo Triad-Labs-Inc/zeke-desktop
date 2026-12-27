@@ -434,9 +434,11 @@
 
 ### What a run may write
 
-- **Read-only roots beat Full access:** a run may write its working folder and, for a worktree,
-  the repository's Git common dir (so commits work), but never the project's other linked folders or
-  a worktree thread's main checkout, in any permission mode
+- **Agents' file edits never reach read-only roots:** a run may write its working folder and, for a
+  worktree, the repository's Git common dir (so commits work), but its edits never touch a worktree
+  thread's main checkout, in any permission mode, nor the project's other linked folders below Full
+  access. In Full access those are the person's own copies, with no worktree of their own, and shell
+  commands may reach the main checkout too
   ([fileWritePolicy.ts](../../apps/desktop/src/studio/fileWritePolicy.ts),
   [shellCommandPolicy.ts](../../apps/desktop/src/runner/adapters/shellCommandPolicy.ts),
   [codexProtocol.ts](../../apps/desktop/src/runner/adapters/codexProtocol.ts)). Where a harness
@@ -503,6 +505,11 @@
   ([claudePermissionMediator.ts](../../apps/desktop/src/runner/adapters/claudePermissionMediator.ts),
   [codexProtocol.ts](../../apps/desktop/src/runner/adapters/codexProtocol.ts),
   [shellCommandPolicy.ts](../../apps/desktop/src/runner/adapters/shellCommandPolicy.ts)).
+- **Full access never asks for a permission:** people come back to it expecting finished work. Every
+  permission that would ask must say what happens there instead (`inFullAccess` in
+  [adapterUtils.ts](../../apps/desktop/src/runner/adapters/adapterUtils.ts)): it goes ahead, or is
+  refused where Zeke can't rule out that it reaches Zeke's own folders. Only an agent's own questions and
+  Codex's managed network rules, which an organization may set, still reach the person.
 - **Signing in from Studio (`providerSetupStep.ts`, `codexSignIn.ts`, `claudeSignIn.ts`):** the unmodified CLI runs its
   own sign-in and Studio believes only a fresh check of it. When the CLI leaves opening its page to
   Studio, main opens it and only if `validateSignInUrl` knows the host. That address holds the

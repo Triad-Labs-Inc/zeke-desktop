@@ -418,7 +418,7 @@ describe("Main-side clamping and the capability cache", () => {
     expect(prompted.length).toBeGreaterThanOrEqual(1);
     router.unregisterTurn(controller);
 
-    // 6. Nested readOnlyRoot inside workDir: `handleCommandApproval` still mediates benign `ls` in workDir
+    // 6. Nested readOnlyRoot inside workDir: `handleCommandApproval` still accepts benign `ls` in workDir
     //    instead of silently declining every command because `workDir` encloses the nested readOnlyRoot.
     const nestedReadOnly = path.join(workDir, "vendor-ro");
     mkdirSync(nestedReadOnly, { recursive: true });
@@ -464,11 +464,11 @@ describe("Main-side clamping and the capability cache", () => {
       },
     });
     expect(nestedLs).toEqual({ decision: "accept" });
-    expect(nestedPrompted).toHaveLength(1);
+    expect(nestedPrompted).toHaveLength(0);
     router.unregisterTurn(nestedController);
 
     // 7. Codex `full_access` with `protectedRoots` (no `readOnlyRoots`): pre-execution gate auto-accepts
-    //    safe inspectable commands and non-protected writes, hard-declines protectedRoots, and prompts on evasions.
+    //    safe inspectable commands and non-protected writes, hard-declines protectedRoots, and never asks.
     const fullPrompted: Array<AdapterApprovalRequest> = [];
     const fullController: ActiveTurnController = {
       input: makeAntigravityRunInput({
@@ -556,7 +556,7 @@ describe("Main-side clamping and the capability cache", () => {
       },
     });
     expect(evasionCmd).toEqual({ decision: "decline" });
-    expect(fullPrompted).toHaveLength(1);
+    expect(fullPrompted).toHaveLength(0);
     router.unregisterTurn(fullController);
   });
 

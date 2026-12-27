@@ -281,6 +281,8 @@ const handleExtensionUiRequest = async (options: {
       plainSummary: `Pi extension asks: ${message}`,
       technicalDetails: event,
       targetPath: null,
+      // The extension's own question, not one of Zeke's permissions.
+      inFullAccess: "ask",
     });
     if (mediated.outcome === "cancelled") {
       transport.send({ type: "extension_ui_response", id, cancelled: true });

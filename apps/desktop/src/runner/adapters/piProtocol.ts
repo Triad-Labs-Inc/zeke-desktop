@@ -55,12 +55,9 @@ import {
  * Security invariants:
  * - Uses LF-only framing (stripping trailing CR) so U+2028/U+2029 never split frames,
  *   and enforces a strict per-line byte ceiling (`maxPiRecordBytes`) to prevent OOM.
- * - Enforces `protectedRoots` and `readOnlyRoots` across ALL permission modes
- *   (including `full_access`) for file edits, reads, and shell commands.
- * - Delegates shell-command inspection to the shared `evaluateShellCommandPolicy`
- *   (hard-denying `protectedRoots` in all modes, auto-approving normal inspectable
- *   commands in `full_access`, and prompting on `readOnlyRoots`, uninspectable
- *   commands, or wildcard/shell evasions).
+ * - Enforces `protectedRoots` for file edits, reads, and shell commands, and
+ *   `readOnlyRoots` for file edits, across ALL permission modes (including `full_access`).
+ * - Delegates shell-command inspection to the shared `evaluateShellCommandPolicy`.
  * - Verifies per-run `gateNonce` on `ZEKE_TOOL_GATE:<nonce>` extension requests so
  *   third-party Pi extensions cannot spoof Zeke's permission gate.
  */
@@ -1001,6 +998,8 @@ export const evaluatePiToolGate = async (options: {
     return false;
   }
   const primaryPath = targetPaths[0] ?? null;
+  // Where Zeke can't tell that a path stays out of its protected folders.
+  let mayReachProtected = isFileChange && targetPaths.length === 0;
 
   // Read-only tools (`read`, `grep`, `find`, `ls`):
   // Hard-deny protected roots; auto-allow reads inside workDir, inputsDir, or readOnlyRoots.
@@ -1012,6 +1011,8 @@ export const evaluatePiToolGate = async (options: {
       [gate.input.pattern, gate.input.glob].some(
         (candidate) => typeof candidate === "string" && isTraversalOrAbsoluteGlobPattern(candidate),
       );
+    // Pi's `ls` names what is in one folder and goes no deeper.
+    const listsOneFolder = lowerTool === "ls";
     let enclosesProtectedRoot = false;
     if (gate.cwd !== null && !isReadableStudioPath(input, gate.cwd)) {
       if (
@@ -1027,6 +1028,7 @@ export const evaluatePiToolGate = async (options: {
       }
       if (
         isDirectorySearch &&
+        !listsOneFolder &&
         doesDirectoryGrantEncloseProtectedRoot(gate.cwd, input.workDir, input.protectedRoots)
       ) {
         enclosesProtectedRoot = true;
@@ -1047,6 +1049,7 @@ export const evaluatePiToolGate = async (options: {
         }
         if (
           isDirectorySearch &&
+          !listsOneFolder &&
           doesDirectoryGrantEncloseProtectedRoot(candidate, input.workDir, input.protectedRoots)
         ) {
           enclosesProtectedRoot = true;
@@ -1062,9 +1065,7 @@ export const evaluatePiToolGate = async (options: {
     ) {
       return true;
     }
-    if (mode === "full_access" && !hasTraversalPattern && !enclosesProtectedRoot) {
-      return true;
-    }
+    mayReachProtected = hasTraversalPattern || enclosesProtectedRoot;
   }
 
   // File-change tools (`edit`, `write`) and any non-read-only, non-command path-bearing tools:
@@ -1167,6 +1168,8 @@ export const evaluatePiToolGate = async (options: {
       plainSummary,
       technicalDetails: isRecord(gate.input) ? gate.input : { input: gate.input },
       targetPath: primaryPath,
+      // The shell policy already answered in Full access.
+      inFullAccess: "refuse",
     });
     return mediated.outcome === "approved";
   }
@@ -1187,6 +1190,7 @@ export const evaluatePiToolGate = async (options: {
     technicalDetails: isRecord(gate.input) ? gate.input : { input: gate.input },
     targetPath: primaryPath,
     ...(gitPath !== null ? gitFolderQuestion("Pi", gitPath) : {}),
+    inFullAccess: mayReachProtected ? "refuse" : "allow",
   });
   return mediated.outcome === "approved";
 };

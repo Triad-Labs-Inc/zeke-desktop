@@ -738,6 +738,7 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                     toolInput,
                     toolOptions.signal,
                     toolOptions.mcpServer,
+                    toolOptions.decisionReason,
                   );
                 };
 
