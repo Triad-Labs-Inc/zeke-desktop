@@ -86,9 +86,8 @@ import { installVendorCli, updateVendorCli } from "./vendorCliInstall.ts";
  *   short cache TTL and then ask a throwaway process. Inside the TTL a turn still
  *   runs as the account that owns its thread, never as another one.
  * - Maps Zeke's 4 permission tiers fail-closed onto Codex v2 `approvalPolicy`
- *   and `sandboxPolicy`: `full_access` runs in `danger-full-access` unless
- *   `readOnlyRoots` require `workspace-write` (with escalation approvals kept
- *   enabled via `approvalsReviewer: "user"`).
+ *   and `sandboxPolicy`: `full_access` always runs in
+ *   `danger-full-access` (see `mapCodexPermissionPolicy`).
  * - Holds `CredentialLock` read lock during setup and re-checks generation
  *   before emitting `ProviderSessionBound`.
  */

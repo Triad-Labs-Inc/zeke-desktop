@@ -55,12 +55,9 @@ import {
  * Security invariants:
  * - Uses LF-only framing (stripping trailing CR) so U+2028/U+2029 never split frames,
  *   and enforces a strict per-line byte ceiling (`maxPiRecordBytes`) to prevent OOM.
- * - Enforces `protectedRoots` and `readOnlyRoots` across ALL permission modes
- *   (including `full_access`) for file edits, reads, and shell commands.
- * - Delegates shell-command inspection to the shared `evaluateShellCommandPolicy`
- *   (hard-denying `protectedRoots` in all modes, auto-approving normal inspectable
- *   commands in `full_access`, and prompting on `readOnlyRoots`, uninspectable
- *   commands, or wildcard/shell evasions).
+ * - Enforces `protectedRoots` for file edits, reads, and shell commands, and
+ *   `readOnlyRoots` for file edits, across ALL permission modes (including `full_access`).
+ * - Delegates shell-command inspection to the shared `evaluateShellCommandPolicy`.
  * - Verifies per-run `gateNonce` on `ZEKE_TOOL_GATE:<nonce>` extension requests so
  *   third-party Pi extensions cannot spoof Zeke's permission gate.
  */
@@ -1069,9 +1066,6 @@ export const evaluatePiToolGate = async (options: {
       return true;
     }
     mayReachProtected = hasTraversalPattern || enclosesProtectedRoot;
-    if (mode === "full_access" && !mayReachProtected) {
-      return true;
-    }
   }
 
   // File-change tools (`edit`, `write`) and any non-read-only, non-command path-bearing tools:

@@ -1064,14 +1064,6 @@ export const evaluateOpenCodePermissionRequest = async (options: {
     ) {
       return "once";
     }
-    if (
-      mode === "full_access" &&
-      !hasTraversalPattern &&
-      !enclosesProtectedRoot &&
-      (targetPaths.length > 0 || request.patterns.length === 0)
-    ) {
-      return "once";
-    }
     mayReachProtected = hasTraversalPattern || enclosesProtectedRoot;
   }
 
@@ -1206,11 +1198,6 @@ export const evaluateOpenCodePermissionRequest = async (options: {
       inFullAccess: "refuse",
     });
     return mediated.outcome === "approved" ? "once" : "reject";
-  }
-
-  // Network fetch/search auto-allow in `full_access`.
-  if (mode === "full_access" && (lowerPerm === "webfetch" || lowerPerm === "websearch")) {
-    return "once";
   }
 
   // Everything else routes through mediated one-shot user approval.

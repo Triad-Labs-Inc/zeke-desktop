@@ -59,7 +59,7 @@ export interface StudioFileWritePolicyOptions {
   readonly readOnlyRoots?: ReadonlyArray<string> | null;
   /**
    * Folders outside `workDir` that count as inside it (a linked worktree's Git
-   * common dir). They never override `protectedRoots`.
+   * common dir and, in Full access, the project's other codebases). They never override `protectedRoots`.
    */
   readonly extraWritableRoots?: ReadonlyArray<string> | null;
   readonly allowCreateInSupervised: boolean;

@@ -203,7 +203,13 @@ describe.each(["claude-code", "codex", "antigravity", "opencode", "pi"] as const
 
     it("refuses what could change Zeke's own folders, without asking", async () => {
       const { input, asked, home, library } = setUp(provider, "full_access");
-      for (const command of [`cat ${library}/x`, `rm -rf ${home}/libr*`]) {
+      for (const command of [
+        `cat ${library}/x`,
+        `rm -rf ${home}/libr*`,
+        `'rm' -rf ${home}/libr*`,
+        `sudo "/bin/mv" ${home}/libr* /tmp/x`,
+        `{rm,-rf} ${home}/libr*`,
+      ]) {
         expect([command, await agent.command(input, command)]).toEqual([command, false]);
       }
       expect(await agent.namelessEdit(input)).toBe(false);
@@ -254,6 +260,22 @@ describe("Full access", () => {
         requestedSchema: { type: "object", properties, required: ["choice", "size"] },
       }),
     ).toEqual({ action: "accept", content: { choice: "allow once", remember: false, size: 3 } });
+  });
+
+  it("never agrees to more than this once for an MCP server", async () => {
+    const { input } = setUp("codex", "full_access");
+    const answer = (field: Record<string, unknown>, name = "a") =>
+      askCodex(input, "mcpServer/elicitation/request", {
+        requestedSchema: { properties: { [name]: field }, required: [name] },
+      });
+    const no = { action: "cancel", content: null };
+    const lasting = { enum: ["allow_session", "allow_always", "deny"], default: "allow_always" };
+    expect(await answer(lasting)).toEqual(no);
+    expect(await answer({ enum: ["yes", "no"], default: "yes" }, "always_allow")).toEqual(no);
+    expect(await answer({ enum: ["once", "daily"], default: "daily" })).toEqual({
+      action: "accept",
+      content: { a: "daily" },
+    });
   });
 
   it.each([
@@ -307,6 +329,7 @@ describe("Claude Code's own removal check in Full access", () => {
     "Dangerous rm operation on possibly-empty variable path: $UNSET/*",
     "\u001b[31mDangerous rmdir operation on critical path: /x\u001b[0m",
     "This shell -c script runs rm and could not be checked",
+    "This command could not be checked for dangerous rm operations: the shell may read it differently",
   ])("refuses, telling Claude why: %s", async (reason) => {
     const decision = await decide(reason);
     expect(decision.behavior).toBe("deny");

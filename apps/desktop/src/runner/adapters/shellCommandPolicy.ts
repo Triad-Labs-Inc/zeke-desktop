@@ -22,6 +22,7 @@ import { isRecord } from "./adapterUtils.ts";
 import {
   expandShellBraces,
   expandShellPathVars,
+  programName,
   shellPatternMatches,
   splitShellCommand,
   type ShellCommandPart,
@@ -509,23 +510,30 @@ const looksLikePathCandidate = (
 /** Only slashes and stars: a separator or code comment as often as the whole disk. */
 const isSlashesOnly = (token: string): boolean => /^\/[/*]*$/.test(token);
 
+const fileChangers = "rm|rmdir|unlink|mv|chmod|chown|chgrp";
+const fileChangingCalls = "\\b(?:rmtree|rmSync|rmdirSync|unlinkSync)\\b";
+const fileChangerWord = new RegExp(`^(?:\\S*/)?(?:${fileChangers}|-delete)$`);
+const fileChangingCode = new RegExp(`${fileChangingCalls}|\\brm\\s+-`);
+const fileChangerMention = new RegExp(
+  `(?:^|[\\s;&|(\`"'/])(?:${fileChangers})["']?\\s|-delete\\b|${fileChangingCalls}`,
+);
+
 /**
  * Whether a part removes, moves, or re-permissions files. For code and other
  * quoted text this only looks for telling words, so a message can match too.
  */
 const changesFiles = (part: ShellCommandPart): boolean =>
   part.kind !== "file" &&
-  (part.words.some(
-    ({ value, quoted }) =>
-      !quoted && /^(?:\S*\/)?(?:rm|rmdir|unlink|mv|chmod|chown|-delete)$/.test(value),
-  ) ||
-    /\b(?:rmtree|rmSync|rmdirSync|unlinkSync)\b|\brm\s+-/.test(part.text));
+  // The program counts even in quotes, and `{rm,-rf,folder}` runs `rm`.
+  (fileChangerWord.test(programName(part.words)) ||
+    part.words.some(
+      ({ value, quoted }) =>
+        !quoted && value.split(/[{},]/).some((word) => fileChangerWord.test(word)),
+    ) ||
+    fileChangingCode.test(part.text));
 
 /** As `changesFiles`, for a command too tangled to split into words. */
-const mentionsChangingFiles = (text: string): boolean =>
-  /(?:^|[\s;&|(`"'/])(?:rm|rmdir|unlink|mv|chmod|chown)\s|-delete\b|\b(?:rmtree|rmSync|rmdirSync|unlinkSync)\b/.test(
-    text,
-  );
+const mentionsChangingFiles = (text: string): boolean => fileChangerMention.test(text);
 
 /** The whole disk as an argument of its own. `//` counts only where a comment can't be meant. */
 const diskRootWords = (part: ShellCommandPart): ReadonlyArray<string> => {
@@ -556,8 +564,9 @@ const isListingStep = (step: string, isPiped: boolean): boolean => {
     case "grep":
       return (
         isPiped &&
-        args.filter((arg) => !/^-[ivEFwnc]+$/.test(arg)).length === 1 &&
-        !args.some((arg) => arg.startsWith("--"))
+        // One pattern, and no other flag: `-re<pattern>` searches the folder instead.
+        args.filter((arg) => !arg.startsWith("-")).length === 1 &&
+        args.every((arg) => !arg.startsWith("-") || /^-[ivEFwnc]+$/.test(arg))
       );
     default:
       return false;

@@ -91,8 +91,7 @@ describe("studioWorktrees: names and parsing", () => {
     const [main, api, studioRoot] = ["app", "api", "studio"].map((name) => path.join(home, name));
     const workDir = path.join(studioRoot!, "worktrees", "chat-1");
     const managed = path.join(studioRoot!, "codebases", "web");
-    const inMain = path.join(main!, "docs");
-    for (const dir of [api!, workDir, managed, inMain]) {
+    for (const dir of [main!, api!, workDir, managed]) {
       mkdirSync(dir, { recursive: true });
     }
     const linked = (...roots: ReadonlyArray<string>) => ({

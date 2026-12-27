@@ -332,28 +332,14 @@ const handleFileChangeApproval = async (
 
   const mode = turn.input.target.options.permissionMode;
   // In `full_access`, Codex sends file-change approvals so Studio can enforce the guarded
-  // folders pre-execution; auto-accept verified writes once `grantRoot` and every target
-  // path passed the protected/read-only checks above.
+  // folders pre-execution; auto-accept once every path, `grantRoot` included, passed the protected/read-only checks above.
   if (mode === "full_access" && candidatePaths.length > 0) {
-    const grantRootAllowed =
-      typeof params.grantRoot !== "string" ||
-      params.grantRoot.trim().length === 0 ||
-      evaluateStudioFileWritePolicy({
-        workDir: turn.input.workDir,
-        targetPath: params.grantRoot.trim(),
-        mode: "full_access",
-        ...writeRootsOf(turn.input),
-        allowCreateInSupervised: false,
-        canEnforceNewFileOnly: false,
-      }).decision === "allow";
-    if (grantRootAllowed) {
-      return { decision: "accept" };
-    }
+    return { decision: "accept" };
   }
 
-  // In `allow_edits` and `auto`, auto-approve file changes strictly verified inside `workDir` (or the worktree's Git dir)
-  // and outside protected and read-only roots; anything else asks the user. `candidatePaths`
-  // holds `grantRoot` too.
+  // In `allow_edits` and `auto`, auto-approve file changes strictly verified inside `workDir`
+  // (or the worktree's Git dir) and outside protected and read-only roots; anything else asks
+  // the user. `candidatePaths` holds `grantRoot` too.
   const policies = candidatePaths.map((targetPath) =>
     evaluateStudioFileWritePolicy({
       workDir: turn.input.workDir,
@@ -364,11 +350,8 @@ const handleFileChangeApproval = async (
       canEnforceNewFileOnly: false,
     }),
   );
-  // `allow_edits` asks only about Git's folder, which Full access never does.
-  const gitPath =
-    mode === "full_access"
-      ? null
-      : (policies.find((policy) => policy.decision === "prompt")?.canonicalTarget ?? null);
+  // `allow_edits` asks only about Git's folder.
+  const gitPath = policies.find((policy) => policy.decision === "prompt")?.canonicalTarget ?? null;
   if (
     mode !== "supervised" &&
     gitPath === null &&
@@ -396,7 +379,7 @@ const handleFileChangeApproval = async (
     technicalDetails: candidatePaths.length > 0 ? { ...params, candidatePaths } : params,
     targetPath: primaryPath,
     ...(gitPath !== null ? gitFolderQuestion("Codex", gitPath) : {}),
-    // Reached there only when the change doesn't say which files.
+    // Full access gets here only when the change doesn't say which files.
     inFullAccess: "refuse",
   });
   if (mediated.outcome === "approved") {

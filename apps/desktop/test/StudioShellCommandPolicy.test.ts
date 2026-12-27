@@ -429,6 +429,8 @@ describe("plain listings of a folder that holds a protected one", () => {
       `ls ${home} & cat x`,
       `ls ${home}; du -sh ${home}`,
       `ls ${home} | grep -r token`,
+      `cd ${home} && ls | grep -retoken`,
+      `cd ${home} && ls | grep "-Rtoken"`,
       `ls ${home} $(rm -rf x)`,
       `ls ${home} > ${home}/names.txt`,
     ]) {

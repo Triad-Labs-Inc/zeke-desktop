@@ -2,7 +2,7 @@ import { isRecord } from "./adapterUtils.ts";
 
 /**
  * What Codex passes on from an MCP server that wants an answer: whether a tool may run, a
- * yes or no, or a form. The answers match the ones T3 Code gives in its Full access.
+ * yes or no, or a form. Zeke says yes once and never agrees to remember it.
  */
 
 type McpAcceptance = { readonly action: "accept"; readonly content: Record<string, unknown> };
@@ -12,9 +12,11 @@ const isYesOnce = (value: string): boolean =>
     value.trim(),
   );
 
-/** Whether a yes or no field asks to remember the answer, which nobody here agreed to. */
-const asksToRemember = (key: string, field: Record<string, unknown>): boolean =>
-  [key, field.title, field.description].some(
+const isNo = (value: string): boolean => /^(?:no|deny|decline|reject|cancel|block)\b/i.test(value);
+
+/** Whether any of these texts is about a lasting yes, which nobody here agreed to. */
+const isLasting = (...texts: ReadonlyArray<unknown>): boolean =>
+  texts.some(
     (text) =>
       typeof text === "string" && /session|always|permanent|forever|persist|remember/i.test(text),
   );
@@ -43,11 +45,15 @@ export const acceptMcpRequest = (params: Record<string, unknown>): McpAcceptance
     if (!isRecord(field)) {
       continue;
     }
-    const yes = choicesOf(field).find(isYesOnce);
+    const choices = choicesOf(field);
+    // `once` or `allow` is only a yes beside a no: `once` or `daily` is about something else.
+    const yes = choices.some(isNo) ? choices.find(isYesOnce) : undefined;
     if (yes !== undefined) {
       content[key] = yes;
-    } else if (field.type === "boolean" && asksToRemember(key, field)) {
-      content[key] = false;
+    } else if (isLasting(key, field.title, field.description, field.default)) {
+      if (field.type === "boolean") {
+        content[key] = false;
+      }
     } else if (field.default !== undefined && field.default !== null) {
       content[key] = field.default;
     }

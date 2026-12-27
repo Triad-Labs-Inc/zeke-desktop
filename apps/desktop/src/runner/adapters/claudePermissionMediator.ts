@@ -248,8 +248,8 @@ export const buildClaudeChildEnv = (
  *
  * Security invariants:
  * - In `full_access`, returns `undefined` so commands run unsandboxed with the user's
- *   normal local permissions (protected & read-only roots remain enforced via
- *   `evaluateShellCommandPolicy` and `evaluateStudioFileWritePolicy` in `canUseTool`).
+ *   normal local permissions (`canUseTool` still enforces protected roots
+ *   for commands and edits, and read-only roots for edits).
  * - In `supervised` and `allow_edits` (whenever protected or read-only roots are active),
  *   `enabled: true` + `failIfUnavailable: true` enforces OS-level default-deny-write
  *   outside `cwd` (`workDir`), `autoAllowBashIfSandboxed: false` keeps `canUseTool`
@@ -602,14 +602,20 @@ const requestInteractiveClaudeApproval = async (
   toolInput: Record<string, unknown>,
   targetPath: string | null,
   signal: AbortSignal,
-  runsUnsandboxed = false,
-  commandTextOverride?: string,
-  question?: { readonly title: string; readonly plainSummary: string },
-  inFullAccess: InFullAccess = "allow",
+  {
+    inFullAccess,
+    runsUnsandboxed = false,
+    commandText,
+    question,
+  }: {
+    readonly inFullAccess: InFullAccess;
+    readonly runsUnsandboxed?: boolean;
+    readonly commandText?: string;
+    readonly question?: { readonly title: string; readonly plainSummary: string } | undefined;
+  },
 ): Promise<PermissionResult> => {
   const summary =
-    question ??
-    summarizeToolRequest(toolName, toolInput, targetPath, runsUnsandboxed, commandTextOverride);
+    question ?? summarizeToolRequest(toolName, toolInput, targetPath, runsUnsandboxed, commandText);
   const mediated = await requestMediatedApproval({
     input,
     signal,
@@ -638,7 +644,7 @@ const requestInteractiveClaudeApproval = async (
 
 /** Claude gives this check no code of its own, only these words. */
 const isClaudeRemovalWarning = (reason: string): boolean =>
-  /^Dangerous rm(?:dir)?\b|\bdangerous removal\b/i.test(reason) ||
+  /^Dangerous rm(?:dir)?\b|\bdangerous (?:rm operation|removal)s?\b/i.test(reason) ||
   reason === "This shell -c script runs rm and could not be checked";
 
 export const evaluateClaudeToolPermission = async (
@@ -685,17 +691,9 @@ export const evaluateClaudeToolPermission = async (
   const targetPath = pathFields.primary?.value ?? null;
   // Where Zeke can't tell that a path stays out of its protected folders.
   const askAboutUncheckedPath = (shownPath: string | null) =>
-    requestInteractiveClaudeApproval(
-      input,
-      toolName,
-      toolInput,
-      shownPath,
-      signal,
-      false,
-      undefined,
-      undefined,
-      "refuse",
-    );
+    requestInteractiveClaudeApproval(input, toolName, toolInput, shownPath, signal, {
+      inFullAccess: "refuse",
+    });
   const isWriteTool =
     claudeFileCreateOrWriteTools.has(toolName) || claudeFileEditTools.has(toolName);
 
@@ -764,11 +762,12 @@ export const evaluateClaudeToolPermission = async (
       canonicalInput,
       primaryEval.canonicalTarget,
       signal,
-      false,
-      undefined,
-      primaryEval.isInGitFolder
-        ? gitFolderQuestion("Claude", primaryEval.canonicalTarget)
-        : undefined,
+      {
+        inFullAccess: "allow",
+        question: primaryEval.isInGitFolder
+          ? gitFolderQuestion("Claude", primaryEval.canonicalTarget)
+          : undefined,
+      },
     );
   }
 
@@ -881,26 +880,15 @@ export const evaluateClaudeToolPermission = async (
       }
     }
 
-    return requestInteractiveClaudeApproval(
-      input,
-      toolName,
-      toolInput,
-      targetPath,
-      signal,
-      wantsUnsandboxed,
-      shellPolicy.commandText,
-    );
+    return requestInteractiveClaudeApproval(input, toolName, toolInput, targetPath, signal, {
+      // The shell policy already answered in Full access.
+      inFullAccess: "refuse",
+      runsUnsandboxed: wantsUnsandboxed,
+      commandText: shellPolicy.commandText,
+    });
   }
 
-  return requestInteractiveClaudeApproval(
-    input,
-    toolName,
-    toolInput,
-    targetPath,
-    signal,
-    false,
-    undefined,
-    undefined,
-    toolName === "AskUserQuestion" ? "ask" : "allow",
-  );
+  return requestInteractiveClaudeApproval(input, toolName, toolInput, targetPath, signal, {
+    inFullAccess: toolName === "AskUserQuestion" ? "ask" : "allow",
+  });
 };
