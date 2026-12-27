@@ -16,6 +16,8 @@ export const MacOptionsView = Schema.TaggedStruct("MacOptionsView", {
   canChangeOpenAtLogin: Schema.Boolean,
   /** Whether closing the window hides it and keeps Zeke running. */
   keepRunning: Schema.Boolean,
+  /** Whether a scene covers the window while Mission Control is open. */
+  missionControlScene: Schema.Boolean,
   /** The last problem the person should hear about, as a plain sentence, or `null`. */
   notice: Schema.NullOr(Schema.String),
 });

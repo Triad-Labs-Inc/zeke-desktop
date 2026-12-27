@@ -14,7 +14,7 @@ import { MacOptions } from "./MacOptions.ts";
 export const encodeMacOptionsView = Schema.encodeSync(MacOptionsView);
 
 const decodeSetOpenAtLogin = Schema.decodeUnknownOption(Schema.Struct({ open: Schema.Boolean }));
-const decodeSetKeepRunning = Schema.decodeUnknownOption(Schema.Struct({ on: Schema.Boolean }));
+const decodeSwitch = Schema.decodeUnknownOption(Schema.Struct({ on: Schema.Boolean }));
 
 export type MacOptionsIpcHandlers = Record<
   MacOptionsChannel,
@@ -37,7 +37,7 @@ export const makeMacOptionsIpcHandlers = Effect.gen(function* () {
   };
 
   const setKeepRunning = (input: unknown) => {
-    const request = decodeSetKeepRunning(input);
+    const request = decodeSwitch(input);
     return Option.isSome(request)
       ? macOptions.setKeepRunning(request.value.on)
       : Effect.logWarning(
@@ -45,10 +45,20 @@ export const makeMacOptionsIpcHandlers = Effect.gen(function* () {
         );
   };
 
+  const setMissionControlScene = (input: unknown) => {
+    const request = decodeSwitch(input);
+    return Option.isSome(request)
+      ? macOptions.setMissionControlScene(request.value.on)
+      : Effect.logWarning(
+          "The window sent a Mission Control setting that is not valid; nothing was done.",
+        );
+  };
+
   const handlers: MacOptionsIpcHandlers = {
     [IpcChannel.getMacOptions]: () => answer(Effect.void),
     [IpcChannel.setOpenAtLogin]: (input) => answer(setOpenAtLogin(input)),
     [IpcChannel.setKeepRunning]: (input) => answer(setKeepRunning(input)),
+    [IpcChannel.setMissionControlScene]: (input) => answer(setMissionControlScene(input)),
   };
   return handlers;
 });

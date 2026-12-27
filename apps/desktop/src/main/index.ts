@@ -104,6 +104,10 @@ import {
 } from "./appWindows.ts";
 import { imageCopyPoint } from "./imageCopy.ts";
 import { startMacOptions } from "./macOptions/electronServices.ts";
+import {
+  followMissionControl,
+  type MissionControlSetting,
+} from "./macOptions/missionControlSensors.ts";
 import { builtTelemetrySettings, telemetryIngestUrlFor } from "../telemetryBuild.ts";
 import { thirdPartyNoticesFile } from "../thirdPartyNotices.ts";
 import {
@@ -332,12 +336,15 @@ const saveStudioEditorsIn = makeStudioEditorSaves(ipcMain, (url) => isAppPage(ur
  * Builds the app's window. `isKeepRunningOn` is "Keep Zeke running when the
  * window is closed", asked at each close, so the switch applies at once.
  * It opens where it was last, or filling the screen the first time
- * (`windowLayout/windowBounds.ts`), and remembers where it goes.
+ * (`windowLayout/windowBounds.ts`), and remembers where it goes. On macOS
+ * its page hears when Mission Control opens over it, while
+ * `missionControlScene` is on.
  */
 const createWindow = (
   isKeepRunningOn: () => boolean,
   hasActiveStudioRuns: () => boolean,
   windowLayout: Pick<WindowLayoutStarted, "windowOptions" | "follow">,
+  missionControlScene: MissionControlSetting,
 ) =>
   Effect.sync(() => {
     // macOS hides its title bar and tells the page; elsewhere this adds nothing.
@@ -363,6 +370,13 @@ const createWindow = (
       },
     });
     windowLayout.follow(mainWindow);
+    if (onMac) {
+      followMissionControl(mainWindow, missionControlScene, (open) => {
+        if (!mainWindow.isDestroyed()) {
+          sendToAppWindow(mainWindow, appPageUrl(), IpcChannel.missionControlChanged, open);
+        }
+      });
+    }
 
     mainWindow.once("ready-to-show", () => mainWindow.show());
 
@@ -948,7 +962,12 @@ const runApp = (
       );
     }
 
-    yield* createWindow(macOptions.isKeepRunningOn, hasActiveStudioRuns, windowLayout);
+    yield* createWindow(
+      macOptions.isKeepRunningOn,
+      hasActiveStudioRuns,
+      windowLayout,
+      macOptions.missionControlScene,
+    );
 
     // The Dock icon clicked, or the app opened again: the window hidden by
     // a close shows again as it was. A new one is built only when there is
@@ -956,7 +975,14 @@ const runApp = (
     app.on("activate", () => {
       if (BrowserWindow.getAllWindows().length === 0) {
         installingUpdate = false;
-        Effect.runSync(createWindow(macOptions.isKeepRunningOn, hasActiveStudioRuns, windowLayout));
+        Effect.runSync(
+          createWindow(
+            macOptions.isKeepRunningOn,
+            hasActiveStudioRuns,
+            windowLayout,
+            macOptions.missionControlScene,
+          ),
+        );
       } else {
         Effect.runSync(showAppWindows(appPageUrl()));
       }

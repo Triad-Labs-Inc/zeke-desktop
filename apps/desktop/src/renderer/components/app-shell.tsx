@@ -46,6 +46,7 @@ import { AttachmentsProvider } from "./attachments-provider.tsx";
 import { CreateChannelProvider } from "./create-channel-provider.tsx";
 import { MessageFilesProvider } from "./message-files-provider.tsx";
 import { MainArea } from "./main-area.tsx";
+import { MissionControlScene } from "./mission-control-scene.tsx";
 import { MessagesNotSentButton } from "./messages-not-sent.tsx";
 import { Notice } from "./notice.tsx";
 import { Onboarding } from "./onboarding.tsx";
@@ -462,6 +463,12 @@ export function AppShell() {
                 onPastingChange={setPastingInvite}
               />
             )}
+            <MissionControlScene
+              entry={selectedEntry}
+              unread={unread}
+              threads={threads.view}
+              inbox={inbox.view}
+            />
           </div>
         </CreateChannelProvider>
       </SidebarHiddenContext>

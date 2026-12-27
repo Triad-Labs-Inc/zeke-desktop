@@ -958,6 +958,7 @@ const api: ZekeApi = {
   getMacOptions: () => ipcRenderer.invoke(IpcChannel.getMacOptions),
   setOpenAtLogin: (open) => ipcRenderer.invoke(IpcChannel.setOpenAtLogin, { open }),
   setKeepRunning: (on) => ipcRenderer.invoke(IpcChannel.setKeepRunning, { on }),
+  setMissionControlScene: (on) => ipcRenderer.invoke(IpcChannel.setMissionControlScene, { on }),
   onMacOptionsChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, view: MacOptionsViewEncoded) => listener(view);
     ipcRenderer.on(IpcChannel.macOptionsChanged, handler);
@@ -1112,6 +1113,13 @@ const api: ZekeApi = {
     ipcRenderer.on(IpcChannel.fullScreenChanged, handler);
     return () => {
       ipcRenderer.off(IpcChannel.fullScreenChanged, handler);
+    };
+  },
+  onMissionControlChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, open: boolean) => listener(open);
+    ipcRenderer.on(IpcChannel.missionControlChanged, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.missionControlChanged, handler);
     };
   },
   onOpenSettings: (listener) => {

@@ -90,7 +90,8 @@ import { type FakeThreadsOptions, fakeThreadsApi } from "./fakeThreads.ts";
  * `attachments`, `answerAttachments`, `attachmentsSend`, `attachmentImage`
  * and `pushAttachments`, recorded in `attachmentCalls`; the
  * window's frame with `titleBar` (native by default), `isFullScreen` (not
- * full screen by default) and `pushFullScreen`; the sidebar's width with
+ * full screen by default) and `pushFullScreen`; Mission Control with
+ * `pushMissionControl`; the sidebar's width with
  * `sidebarWidth` (300 by default), its changes recorded in
  * `sidebarWidthCalls`; the menu's Settings… with
  * `pushOpenSettings`. Each
@@ -141,6 +142,7 @@ export const notOnMac: MacOptionsViewEncoded = {
   openAtLogin: false,
   canChangeOpenAtLogin: false,
   keepRunning: true,
+  missionControlScene: true,
   notice: null,
 };
 
@@ -151,7 +153,7 @@ export const installedOnMac: MacOptionsViewEncoded = {
   canChangeOpenAtLogin: true,
 };
 
-type MacOptionsCall = "setOpenAtLogin" | "setKeepRunning";
+type MacOptionsCall = "setOpenAtLogin" | "setKeepRunning" | "setMissionControlScene";
 
 /** A build without telemetry: no switch, nothing sent. */
 export const noTelemetry: TelemetryViewEncoded = {
@@ -885,7 +887,9 @@ export function stubZeke(
     const asked =
       name === "setOpenAtLogin"
         ? { ...currentMacOptions, openAtLogin: on }
-        : { ...currentMacOptions, keepRunning: on };
+        : name === "setKeepRunning"
+          ? { ...currentMacOptions, keepRunning: on }
+          : { ...currentMacOptions, missionControlScene: on };
     currentMacOptions = options.answerMacOptions?.[name] ?? asked;
     return Promise.resolve(currentMacOptions);
   };
@@ -914,6 +918,7 @@ export function stubZeke(
   };
 
   const fullScreenListeners = new Set<(fullScreen: boolean) => void>();
+  const missionControlListeners = new Set<(open: boolean) => void>();
   const openSettingsListeners = new Set<(section: unknown) => void>();
   const studioSaves = new Set<() => Promise<unknown>>();
   const editCommandListeners = new Set<(command: EditCommand) => void>();
@@ -1472,6 +1477,7 @@ export function stubZeke(
     },
     setOpenAtLogin: (open) => respondMacOptions("setOpenAtLogin", open),
     setKeepRunning: (on) => respondMacOptions("setKeepRunning", on),
+    setMissionControlScene: (on) => respondMacOptions("setMissionControlScene", on),
     onMacOptionsChanged: (listener) => {
       macOptionListeners.add(listener);
       return () => macOptionListeners.delete(listener);
@@ -1652,6 +1658,10 @@ export function stubZeke(
       fullScreenListeners.add(listener);
       return () => fullScreenListeners.delete(listener);
     },
+    onMissionControlChanged: (listener) => {
+      missionControlListeners.add(listener);
+      return () => missionControlListeners.delete(listener);
+    },
     onOpenSettings: (listener) => {
       openSettingsListeners.add(listener);
       return () => openSettingsListeners.delete(listener);
@@ -1821,6 +1831,9 @@ export function stubZeke(
     },
     pushFullScreen(fullScreen: boolean) {
       for (const listener of fullScreenListeners) listener(fullScreen);
+    },
+    pushMissionControl(open: boolean) {
+      for (const listener of missionControlListeners) listener(open);
     },
     /** As the main process does for the menu's Settings…; any value, as IPC could carry. */
     pushOpenSettings(section: unknown) {
