@@ -288,6 +288,7 @@ export const IpcChannel = {
   getMacOptions: "mac-options:get",
   setOpenAtLogin: "mac-options:set-open-at-login",
   setKeepRunning: "mac-options:set-keep-running",
+  setMissionControlScene: "mac-options:set-mission-control-scene",
   /** Main to window: an option on this Mac changed. */
   macOptionsChanged: "mac-options:changed",
   getTelemetry: "telemetry:get",
@@ -330,6 +331,8 @@ export const IpcChannel = {
   copyImageAt: "window:copy-image-at",
   /** Main to window: the window entered or left full screen. */
   fullScreenChanged: "window:full-screen-changed",
+  /** Main to window: macOS's Mission Control opened or closed over the window. */
+  missionControlChanged: "window:mission-control-changed",
   /** The sidebar's new width, dragged by the person; remembered on this computer. */
   setSidebarWidth: "window:set-sidebar-width",
   /** Main to window: open Settings at the section named, from the menu's Settings…. */
@@ -586,6 +589,7 @@ export const macOptionsChannels = [
   IpcChannel.getMacOptions,
   IpcChannel.setOpenAtLogin,
   IpcChannel.setKeepRunning,
+  IpcChannel.setMissionControlScene,
 ] as const;
 
 export type MacOptionsChannel = (typeof macOptionsChannels)[number];
@@ -1754,6 +1758,8 @@ export interface ZekeApi
   setOpenAtLogin(open: boolean): Promise<MacOptionsViewEncoded>;
   /** Whether closing the window hides it and keeps Zeke running, on macOS. */
   setKeepRunning(on: boolean): Promise<MacOptionsViewEncoded>;
+  /** Whether a scene covers the window in Mission Control, on macOS. */
+  setMissionControlScene(on: boolean): Promise<MacOptionsViewEncoded>;
   /** Calls `listener` with every new view; returns a function that stops it. */
   onMacOptionsChanged(listener: (view: MacOptionsViewEncoded) => void): () => void;
 
@@ -2047,6 +2053,11 @@ export interface ZekeApi
   copyImageAt(x: number, y: number): Promise<boolean>;
   /** Calls `listener` whenever the window enters or leaves full screen; returns a function that stops it. */
   onFullScreenChanged(listener: (fullScreen: boolean) => void): () => void;
+  /**
+   * Calls `listener` whenever Mission Control opens or closes over the
+   * window, on macOS with its setting on; returns a function that stops it.
+   */
+  onMissionControlChanged(listener: (open: boolean) => void): () => void;
   /**
    * Calls `listener` with the section name each time the menu's Settings…
    * asks the window to open Settings; returns a function that stops it.

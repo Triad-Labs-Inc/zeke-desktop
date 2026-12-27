@@ -84,6 +84,7 @@ describe("MacOptions", () => {
         openAtLogin: false,
         canChangeOpenAtLogin: true,
         keepRunning: true,
+        missionControlScene: true,
         notice: null,
       });
       assert.strictEqual(world.file.writes, 0);
@@ -134,13 +135,45 @@ describe("MacOptions", () => {
         return yield* macOptions.keepRunning;
       }).pipe(Effect.provide(world.layer));
       assert.isFalse(keepRunning);
-      assert.strictEqual(world.file.contents, JSON.stringify({ version: 1, keepRunning: false }));
+      assert.strictEqual(
+        world.file.contents,
+        JSON.stringify({ version: 1, keepRunning: false, missionControlScene: true }),
+      );
       assert.strictEqual(world.file.writes, 1);
       assert.deepStrictEqual(
         world.views.map((view) => view.keepRunning),
         [false],
       );
     }),
+  );
+
+  it.effect(
+    "remembers the Mission Control scene beside keep running, neither undoing the other",
+    () =>
+      Effect.gen(function* () {
+        // As an app from before the scene wrote it.
+        const world = makeMacOptionsWorld(
+          installedOnMac,
+          JSON.stringify({ version: 1, keepRunning: false }),
+        );
+        const [before, after] = yield* Effect.gen(function* () {
+          const macOptions = yield* MacOptions;
+          const first = yield* macOptions.missionControlScene;
+          yield* macOptions.setMissionControlScene(false);
+          return [first, yield* macOptions.missionControlScene] as const;
+        }).pipe(Effect.provide(world.layer));
+        assert.isTrue(before);
+        assert.isFalse(after);
+        const written = world.file.contents;
+        assert.strictEqual(
+          written,
+          JSON.stringify({ version: 1, keepRunning: false, missionControlScene: false }),
+        );
+        const again = makeMacOptionsWorld(installedOnMac, written);
+        const view = yield* viewOf.pipe(Effect.provide(again.layer));
+        assert.isFalse(view.keepRunning);
+        assert.isFalse(view.missionControlScene);
+      }),
   );
 
   it.effect("keeps a change for the run when it cannot be remembered", () =>

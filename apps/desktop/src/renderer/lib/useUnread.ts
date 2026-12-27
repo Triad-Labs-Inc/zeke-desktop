@@ -31,7 +31,8 @@ interface WorkspaceOf {
   readonly workspaceId: string;
 }
 
-const workspaceIn = (
+/** The workspace's part of the view; `undefined` while its read state is not known. */
+export const unreadWorkspaceIn = (
   view: UnreadViewEncoded | undefined,
   { accountId, workspaceId }: WorkspaceOf,
 ) =>
@@ -46,7 +47,7 @@ export function unreadCountIn(
   channelId: string,
 ): number {
   return (
-    workspaceIn(view, workspace)?.channels.find((channel) => channel.channelId === channelId)
+    unreadWorkspaceIn(view, workspace)?.channels.find((channel) => channel.channelId === channelId)
       ?.unreadCount ?? 0
   );
 }
@@ -58,7 +59,7 @@ export function mentionCountIn(
   channelId: string,
 ): number {
   return (
-    workspaceIn(view, workspace)?.channels.find((channel) => channel.channelId === channelId)
+    unreadWorkspaceIn(view, workspace)?.channels.find((channel) => channel.channelId === channelId)
       ?.mentionCount ?? 0
   );
 }
@@ -73,8 +74,9 @@ export function notifySettingIn(
   channelId: string,
 ): ChannelNotify {
   return (
-    workspaceIn(view, workspace)?.notifySettings.find((entry) => entry.channelId === channelId)
-      ?.setting ?? defaultChannelNotify
+    unreadWorkspaceIn(view, workspace)?.notifySettings.find(
+      (entry) => entry.channelId === channelId,
+    )?.setting ?? defaultChannelNotify
   );
 }
 
@@ -97,7 +99,7 @@ export function rowUnreadsIn(
   view: UnreadViewEncoded | undefined,
   workspace: WorkspaceOf,
 ): (channelId: string) => RowUnread {
-  const shown = workspaceIn(view, workspace);
+  const shown = unreadWorkspaceIn(view, workspace);
   const counts = new Map(shown?.channels.map((channel) => [channel.channelId, channel]));
   const muted = new Set(
     shown?.notifySettings
@@ -121,7 +123,7 @@ export function rowUnreadsIn(
  * a dot; its plain unread messages show nowhere.
  */
 export function hasUnreadIn(view: UnreadViewEncoded | undefined, workspace: WorkspaceOf): boolean {
-  const shown = workspaceIn(view, workspace);
+  const shown = unreadWorkspaceIn(view, workspace);
   return (
     shown?.channels.some(
       (channel) => channel.mentionCount > 0 || !isMutedIn(view, workspace, channel.channelId),

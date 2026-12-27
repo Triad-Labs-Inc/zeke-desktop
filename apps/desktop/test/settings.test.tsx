@@ -563,6 +563,12 @@ describe("Settings' Desktop group", () => {
     expect(
       document.getElementById(keepRunning.getAttribute("aria-describedby") ?? "")?.textContent,
     ).toBe("Notifications keep arriving. Quit from the Dock or with ⌘Q.");
+
+    const scene = within(group).getByRole("switch", { name: "Hide messages in Mission Control" });
+    expect(scene.getAttribute("aria-checked")).toBe("true");
+    expect(document.getElementById(scene.getAttribute("aria-describedby") ?? "")?.textContent).toBe(
+      "Swipe up and Zeke shows whether anything needs you instead.",
+    );
   });
 
   it("turns each option on and off with its switch", async () => {
@@ -579,9 +585,13 @@ describe("Settings' Desktop group", () => {
     });
     await user.click(keepRunning);
     await waitFor(() => expect(keepRunning.getAttribute("aria-checked")).toBe("false"));
+    const scene = within(group).getByRole("switch", { name: "Hide messages in Mission Control" });
+    await user.click(scene);
+    await waitFor(() => expect(scene.getAttribute("aria-checked")).toBe("false"));
     expect(zeke.macOptionCalls.filter((call) => call.name !== "getMacOptions")).toEqual([
       { name: "setOpenAtLogin", on: true },
       { name: "setKeepRunning", on: false },
+      { name: "setMissionControlScene", on: false },
     ]);
   });
 

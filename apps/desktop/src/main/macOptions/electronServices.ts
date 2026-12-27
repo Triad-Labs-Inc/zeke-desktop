@@ -43,13 +43,19 @@ const electronLoginItem = Layer.succeed(
   }),
 );
 
-/** Sends every new view to the app's windows. */
-const electronMacOptionsListener = (appPageUrl: string) =>
+/** Sends every new view to the app's windows, and says so to `followers`. */
+const electronMacOptionsListener = (appPageUrl: string, followers: ReadonlySet<() => void>) =>
   Layer.succeed(
     MacOptionsListener,
     MacOptionsListener.of({
       changed: (view) =>
-        sendToAppWindows(appPageUrl, IpcChannel.macOptionsChanged, encodeMacOptionsView(view)),
+        Effect.sync(() => {
+          for (const follower of followers) follower();
+        }).pipe(
+          Effect.andThen(
+            sendToAppWindows(appPageUrl, IpcChannel.macOptionsChanged, encodeMacOptionsView(view)),
+          ),
+        ),
     }),
   );
 
@@ -61,18 +67,20 @@ const nodeMacOptionsFile = (filePath: string) =>
  * Reads the remembered options, apart from the other services, so the
  * window's close knows them from its first close and never waits for a
  * Keychain prompt. It lives as long as the scope it is started in.
- * Returns the window's handlers and `isKeepRunningOn`, which the window's
- * `close` event asks synchronously.
+ * Returns the window's handlers, `isKeepRunningOn`, which the window's
+ * `close` event asks synchronously, and the Mission Control setting, for
+ * `followMissionControl`.
  */
 export const startMacOptions = (appPageUrl: string, filePath: string, setup: MacOptionsSetup) =>
   Effect.gen(function* () {
+    const followers = new Set<() => void>();
     const macOptions = Context.get(
       yield* Layer.build(
         MacOptions.layer(setup).pipe(
           Layer.provide([
             electronLoginItem,
             nodeMacOptionsFile(filePath),
-            electronMacOptionsListener(appPageUrl),
+            electronMacOptionsListener(appPageUrl, followers),
           ]),
         ),
       ),
@@ -83,5 +91,14 @@ export const startMacOptions = (appPageUrl: string, filePath: string, setup: Mac
         Effect.provideService(MacOptions, macOptions),
       ),
       isKeepRunningOn: () => Effect.runSync(macOptions.keepRunning),
+      missionControlScene: {
+        isOn: () => Effect.runSync(macOptions.missionControlScene),
+        follow: (listener: () => void) => {
+          followers.add(listener);
+          return () => {
+            followers.delete(listener);
+          };
+        },
+      },
     };
   });

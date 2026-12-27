@@ -24,6 +24,13 @@
   answers while it has the focus ([editMenuIpc.ts](../../apps/desktop/src/editMenuIpc.ts)), and the
   menu is built again with only those sent to the window. Never replace the native items for good:
   text fields and the system's own panels would lose them.
+- **Mission Control:** macOS tells apps nothing about it, so two invisible page-less windows do, one
+  that it hides and one that it leaves alone
+  ([missionControlSensors.ts](../../apps/desktop/src/main/macOptions/missionControlSensors.ts)). Do
+  not look for the Dock's window in the system's window list instead: macOS 27 draws Mission Control
+  in another process. They are `BaseWindow`s, so `BrowserWindow.getAllWindows()` leaves them out, but
+  `BaseWindow.getAllWindows()` and `window-all-closed` count them: they must go with the app's window.
+  App Exposé on Zeke's own windows looks the same to them, and shows the scene too.
 - **Preload (`apps/desktop/src/preload`):** Thin typed bridge exposing `window.zeke` (`src/ipc.ts`).
   Every IPC handler checks `appPage.ts` so only the app's own page and frame can call main.
 - **Renderer (`apps/desktop/src/renderer`):** Plain React with zero credentials, zero Node APIs,

@@ -11,6 +11,7 @@ const isolatedNodeTests = [
   "test/formattingWork.test.ts",
   "test/messageFileLists.test.ts",
   "test/messageGroups.test.ts",
+  "test/missionControlSensors.test.ts",
   "test/privateFile.test.ts",
   "test/quarantine.test.ts",
   "test/queueFiles.test.ts",

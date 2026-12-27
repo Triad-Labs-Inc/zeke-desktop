@@ -168,9 +168,9 @@ function SystemHalf({
 
 /**
  * The Desktop group: on macOS, opening Zeke at login (which only the
- * installed app can change) and keeping it running with its window
- * closed, once the main process answers; everywhere, spellcheck in the
- * message box.
+ * installed app can change), keeping it running with its window closed
+ * and what it shows in Mission Control, once the main process answers;
+ * everywhere, spellcheck in the message box.
  */
 function DesktopSettings() {
   const macOptions = useMacOptions();
@@ -178,6 +178,8 @@ function DesktopSettings() {
   const openAtLoginDescriptionId = useId();
   const keepRunningTitleId = useId();
   const keepRunningDescriptionId = useId();
+  const missionControlTitleId = useId();
+  const missionControlDescriptionId = useId();
   const spellcheckTitleId = useId();
   const spellcheckDescriptionId = useId();
   const spellcheck = useComposerSpellcheck();
@@ -224,6 +226,21 @@ function DesktopSettings() {
                   checked={view.keepRunning}
                   onCheckedChange={(on) => {
                     void macOptions.act(() => window.zeke.setKeepRunning(on));
+                  }}
+                />
+              </SettingsRow>
+              <SettingsRow
+                titleId={missionControlTitleId}
+                descriptionId={missionControlDescriptionId}
+                title="Hide messages in Mission Control"
+                description="Swipe up and Zeke shows whether anything needs you instead."
+              >
+                <Switch
+                  aria-labelledby={missionControlTitleId}
+                  aria-describedby={missionControlDescriptionId}
+                  checked={view.missionControlScene}
+                  onCheckedChange={(on) => {
+                    void macOptions.act(() => window.zeke.setMissionControlScene(on));
                   }}
                 />
               </SettingsRow>

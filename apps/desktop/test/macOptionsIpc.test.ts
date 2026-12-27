@@ -6,7 +6,7 @@ import { makeMacOptionsIpcHandlers } from "../src/main/macOptions/macOptionsIpc.
 
 /** Mac options that record each change, starting at the defaults. */
 const makeFakeMacOptions = () => {
-  const state = { openAtLogin: false, keepRunning: true };
+  const state = { openAtLogin: false, keepRunning: true, missionControlScene: true };
   const changes: Array<string> = [];
   const layer = Layer.succeed(
     MacOptions,
@@ -17,9 +17,11 @@ const makeFakeMacOptions = () => {
         openAtLogin: state.openAtLogin,
         canChangeOpenAtLogin: true,
         keepRunning: state.keepRunning,
+        missionControlScene: state.missionControlScene,
         notice: null,
       })),
       keepRunning: Effect.sync(() => state.keepRunning),
+      missionControlScene: Effect.sync(() => state.missionControlScene),
       setOpenAtLogin: (open) =>
         Effect.sync(() => {
           state.openAtLogin = open;
@@ -29,6 +31,11 @@ const makeFakeMacOptions = () => {
         Effect.sync(() => {
           state.keepRunning = on;
           changes.push(`keepRunning ${on}`);
+        }),
+      setMissionControlScene: (on) =>
+        Effect.sync(() => {
+          state.missionControlScene = on;
+          changes.push(`missionControlScene ${on}`);
         }),
     }),
   );
@@ -47,14 +54,21 @@ describe("Mac options IPC handlers", () => {
           openAtLogin: false,
           canChangeOpenAtLogin: true,
           keepRunning: true,
+          missionControlScene: true,
           notice: null,
         });
         const atLogin = yield* handlers[IpcChannel.setOpenAtLogin]({ open: true });
         assert.isTrue(atLogin.openAtLogin);
         const keepRunning = yield* handlers[IpcChannel.setKeepRunning]({ on: false });
         assert.isFalse(keepRunning.keepRunning);
+        const scene = yield* handlers[IpcChannel.setMissionControlScene]({ on: false });
+        assert.isFalse(scene.missionControlScene);
       }).pipe(Effect.provide(fake.layer));
-      assert.deepStrictEqual(fake.changes, ["openAtLogin true", "keepRunning false"]);
+      assert.deepStrictEqual(fake.changes, [
+        "openAtLogin true",
+        "keepRunning false",
+        "missionControlScene false",
+      ]);
     }),
   );
 
@@ -71,13 +85,14 @@ describe("Mac options IPC handlers", () => {
         for (const input of inputs) {
           yield* handlers[IpcChannel.setOpenAtLogin](input);
           yield* handlers[IpcChannel.setKeepRunning](input);
+          yield* handlers[IpcChannel.setMissionControlScene](input);
         }
         // Each channel reads its own field only.
         yield* handlers[IpcChannel.setOpenAtLogin]({ on: true });
         yield* handlers[IpcChannel.setKeepRunning]({ open: false });
       }).pipe(Effect.provide([fake.layer, Logger.layer([collectLogs])]));
       assert.deepStrictEqual(fake.changes, []);
-      assert.strictEqual(logs.length, inputs.length * 2 + 2);
+      assert.strictEqual(logs.length, inputs.length * 3 + 2);
       assert.isFalse(logs.some((line) => line.includes("secret-yes")));
     }),
   );

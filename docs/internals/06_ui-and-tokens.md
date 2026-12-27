@@ -5,8 +5,10 @@
 Zeke Desktop aims for a calm, plain-language interface:
 
 - **Quiet copy:** Plain words, no internal jargon (say Task/Working/Summary, not run/harness; show
-  status only when unusual). The one place for jokes, by the owner's choice, is the live line under a
-  reply that is being written (`studioLiveLine.ts`): steps, approvals, questions and errors stay plain.
+  status only when unusual). The two places for jokes, by the owner's choice, are the live line under a
+  reply that is being written (`studioLiveLine.ts`) and the scene over the window in Mission Control
+  (`missionScene.ts`), whose words must still be true. In the window itself steps, approvals, questions
+  and errors stay plain.
 - **No colored left-border accent stripes** on cards or callouts — use 1px borders, spacing, and
   typography only.
 - **No bundled Effect in the renderer:** Import pure helpers only from Effect-free lowercase modules
@@ -34,7 +36,8 @@ Zeke Desktop aims for a calm, plain-language interface:
   `bg-notice`, carried by its icon and words. Clay is `--waiting`: a small dot, always beside
   words, for someone who waits for the person, and `--unread`'s ink where no words fit. Never words, an
   edge, a tint, or work under way, which is grey (`--working`). `test/contrast.test.ts` names the files that may draw it. The logo keeps its
-  own graphite, white and clay as literals, so a theme never recolours it.
+  own graphite, white and clay as literals, so a theme never recolours it, and so do the characters in
+  Mission Control (`mission-scene-art.tsx`), whose clay ring is the logo's.
 - **Contrast is tested, not judged by eye:** `test/contrast.test.ts` reads the stylesheets and holds
   text to 4.5:1 and the edge of an off control to 3:1, tinted rows included, in both themes. Never
   fade muted text with an opacity (`text-muted-foreground/60`). `--accent` (a hover) and `--muted` are

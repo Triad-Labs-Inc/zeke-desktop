@@ -3,7 +3,7 @@ import { Context, Effect, Layer, Option, Ref, Schema, Semaphore } from "effect";
 import type { SelectionFile } from "../workspaces/SelectionFile.ts";
 
 /**
- * Settings › General's macOS rows: two options that belong to the computer, not
+ * Settings › General's macOS rows: three options that belong to the computer, not
  * to an account, and apply only on macOS.
  *
  * - "Launch Zeke when you log in": macOS's own login item. macOS remembers
@@ -16,6 +16,8 @@ import type { SelectionFile } from "../workspaces/SelectionFile.ts";
  *   `mac-options.json` at the root of the user-data folder, beside
  *   `appearance.json`. On by default. `index.ts` asks it at each close
  *   of the window (`windowClosing.ts` holds the rules).
+ * - "Hide messages in Mission Control": remembered in the same file, and on
+ *   by default (`missionControl.ts` holds the rules).
  *
  * A file that is there but cannot be read or decoded (a disk error, no
  * permission, a newer app's layout) means the default for the run and is
@@ -40,7 +42,7 @@ export class LoginItem extends Context.Service<
   }
 >()("@zeke/desktop/LoginItem") {}
 
-/** The file that remembers "keep running"; tests use an in-memory one. */
+/** The file that remembers the options that are ours; tests use an in-memory one. */
 export class MacOptionsFile extends Context.Service<MacOptionsFile, SelectionFile["Service"]>()(
   "@zeke/desktop/MacOptionsFile",
 ) {}
@@ -59,25 +61,38 @@ export interface MacOptionsSetup {
   readonly installed: boolean;
 }
 
-/** The file as written: version 1. */
+/** The options the file remembers. */
+interface Remembered {
+  readonly keepRunning: boolean;
+  readonly missionControlScene: boolean;
+}
+
+/**
+ * The file as written: version 1. `missionControlScene` came later, so a
+ * file may lack it, and an older app, which ignores it, still reads the rest.
+ */
 const MacOptionsFileContents = Schema.fromJsonString(
-  Schema.Struct({ version: Schema.Literal(1), keepRunning: Schema.Boolean }),
+  Schema.Struct({
+    version: Schema.Literal(1),
+    keepRunning: Schema.Boolean,
+    missionControlScene: Schema.optionalKey(Schema.Boolean),
+  }),
 );
 
 const decodeContents = Schema.decodeUnknownOption(MacOptionsFileContents);
 
-/** "Keep running" is on until the person turns it off. */
-const keepRunningByDefault = true;
+/** Each is on until the person turns it off. */
+const defaults: Remembered = { keepRunning: true, missionControlScene: true };
 
 /** The notice when macOS answers with another value than the one asked for. */
 export const loginItemRefusedNotice =
   "macOS did not change this. Check Login Items in System Settings › General.";
 
 /**
- * The remembered "keep running". A missing, unreadable or unknown file
- * means the default; it never fails the app.
+ * The remembered options. A missing, unreadable or unknown file means the
+ * defaults; it never fails the app.
  */
-const readKeepRunning = (file: MacOptionsFile["Service"]) =>
+const readRemembered = (file: MacOptionsFile["Service"]): Effect.Effect<Remembered> =>
   Effect.gen(function* () {
     const text = yield* file.read.pipe(
       Effect.catch(() =>
@@ -85,14 +100,15 @@ const readKeepRunning = (file: MacOptionsFile["Service"]) =>
       ),
     );
     if (text === undefined) {
-      return keepRunningByDefault;
+      return defaults;
     }
     const contents = decodeContents(text);
     if (Option.isNone(contents)) {
       yield* Effect.logWarning("The remembered Mac options file was unreadable; it is ignored.");
-      return keepRunningByDefault;
+      return defaults;
     }
-    return contents.value.keepRunning;
+    const { keepRunning, missionControlScene = defaults.missionControlScene } = contents.value;
+    return { keepRunning, missionControlScene };
   });
 
 const makeMacOptions = ({ onMac, installed }: MacOptionsSetup) =>
@@ -102,9 +118,7 @@ const makeMacOptions = ({ onMac, installed }: MacOptionsSetup) =>
     const listener = yield* MacOptionsListener;
 
     const canChangeOpenAtLogin = onMac && installed;
-    const keepRunning = yield* Ref.make(
-      onMac ? yield* readKeepRunning(file) : keepRunningByDefault,
-    );
+    const remembered = yield* Ref.make(onMac ? yield* readRemembered(file) : defaults);
     // What the person last asked macOS for, while macOS has not agreed:
     // the notice shows only while the system's value differs from it, and
     // goes once they agree (say, after the person turned it on in System
@@ -125,7 +139,7 @@ const makeMacOptions = ({ onMac, installed }: MacOptionsSetup) =>
         applies: onMac,
         openAtLogin,
         canChangeOpenAtLogin,
-        keepRunning: yield* Ref.get(keepRunning),
+        ...(yield* Ref.get(remembered)),
         notice: stillRefused ? loginItemRefusedNotice : null,
       };
     });
@@ -152,24 +166,26 @@ const makeMacOptions = ({ onMac, installed }: MacOptionsSetup) =>
       }).pipe(Semaphore.withPermit(changeLock));
 
     /** A failed write is logged: the choice still holds for this run. */
-    const setKeepRunning = (on: boolean) =>
+    const remember = (change: Partial<Remembered>) =>
       Effect.gen(function* () {
         if (!onMac) {
-          yield* Effect.logWarning("Keeping Zeke running applies only on macOS.");
+          yield* Effect.logWarning("The Mac options apply only on macOS.");
           return;
         }
-        yield* Ref.set(keepRunning, on);
+        const next = yield* Ref.updateAndGet(remembered, (now) => ({ ...now, ...change }));
         yield* file
-          .write(JSON.stringify({ version: 1, keepRunning: on }))
+          .write(JSON.stringify({ version: 1, ...next }))
           .pipe(Effect.catch(() => Effect.logWarning("Remembering the Mac options failed.")));
         yield* tellWindow;
       }).pipe(Semaphore.withPermit(changeLock));
 
     return MacOptions.of({
       view,
-      keepRunning: Ref.get(keepRunning),
+      keepRunning: Ref.get(remembered).pipe(Effect.map((now) => now.keepRunning)),
+      missionControlScene: Ref.get(remembered).pipe(Effect.map((now) => now.missionControlScene)),
       setOpenAtLogin,
-      setKeepRunning,
+      setKeepRunning: (on) => remember({ keepRunning: on }),
+      setMissionControlScene: (on) => remember({ missionControlScene: on }),
     });
   });
 
@@ -180,10 +196,14 @@ export class MacOptions extends Context.Service<
     readonly view: Effect.Effect<MacOptionsView>;
     /** Whether "keep running" is on, so a close hides the window; `index.ts` asks at each close. */
     readonly keepRunning: Effect.Effect<boolean>;
+    /** Whether a scene covers the window in Mission Control. */
+    readonly missionControlScene: Effect.Effect<boolean>;
     /** Asks macOS to open Zeke at login, or not, then tells the window what macOS did. */
     setOpenAtLogin(open: boolean): Effect.Effect<void>;
     /** Turns "keep running" on or off, remembers it, and tells the window. */
     setKeepRunning(on: boolean): Effect.Effect<void>;
+    /** Turns the Mission Control scene on or off, remembers it, and tells the window. */
+    setMissionControlScene(on: boolean): Effect.Effect<void>;
   }
 >()("@zeke/desktop/MacOptions") {
   static readonly layer = (setup: MacOptionsSetup) =>
