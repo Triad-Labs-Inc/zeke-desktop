@@ -229,7 +229,7 @@ export const studioPermissionChoices: ReadonlyArray<{
   {
     value: "allow_edits",
     label: "Allow edits",
-    summary: "Edit freely, ask on commands",
+    summary: "Edit freely, ask before riskier commands",
   },
   {
     value: "auto",

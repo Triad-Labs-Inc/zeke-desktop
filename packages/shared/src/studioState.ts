@@ -320,7 +320,7 @@ export const studioProviderPermissionModes: Readonly<
 > = {
   "claude-code": ["supervised", "allow_edits", "auto", "full_access"],
   codex: ["supervised", "allow_edits", "auto", "full_access"],
-  antigravity: ["supervised", "allow_edits", "full_access"],
+  antigravity: ["supervised", "allow_edits", "auto", "full_access"],
   opencode: ["supervised", "allow_edits", "full_access"],
   pi: ["supervised", "allow_edits", "full_access"],
 };

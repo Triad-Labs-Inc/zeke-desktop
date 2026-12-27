@@ -52,7 +52,6 @@ describe("studioRunInputs", () => {
       stageDisposableRunInputs({
         managedWorkDir,
         studioRoot,
-        protectedRoots: [studioRoot],
         workDir,
         requiredRelPaths: ["brief.pdf"],
         onClaim: (dir) => {
@@ -102,7 +101,6 @@ describe("studioRunInputs", () => {
       stageDisposableRunInputs({
         managedWorkDir,
         studioRoot,
-        protectedRoots: [studioRoot],
         workDir,
       }),
     );
@@ -132,7 +130,6 @@ describe("studioRunInputs", () => {
       stageDisposableRunInputs({
         managedWorkDir,
         studioRoot,
-        protectedRoots: [studioRoot],
         workDir,
         requiredRelPaths: [],
         maxTotalBytes: 450,
@@ -155,7 +152,6 @@ describe("studioRunInputs", () => {
       stageDisposableRunInputs({
         managedWorkDir,
         studioRoot,
-        protectedRoots: [studioRoot],
         workDir,
         requiredRelPaths: ["fresh.txt"],
         maxTotalBytes: 350,
@@ -175,7 +171,6 @@ describe("studioRunInputs", () => {
       stageDisposableRunInputs({
         managedWorkDir,
         studioRoot,
-        protectedRoots: [studioRoot],
         workDir,
         requiredRelPaths: ["old-a.bin", "old-b.bin", "old-c.bin"],
         maxTotalBytes: 450,
@@ -206,7 +201,6 @@ describe("studioRunInputs", () => {
       stageDisposableRunInputs({
         managedWorkDir,
         studioRoot,
-        protectedRoots: [studioRoot],
         workDir,
         requiredRelPaths: ["first.txt", "second.txt"],
         onClaim: () => {

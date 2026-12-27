@@ -61,7 +61,6 @@ const targetIn = (permissionMode: StudioPermissionMode): RunTarget => ({
 
 const makeBaseInput = (overrides: {
   readonly workDir: string;
-  readonly protectedRoots?: ReadonlyArray<string>;
   readonly readOnlyRoots?: ReadonlyArray<string>;
   readonly inputsDir?: string | null;
   readonly prompt?: string;
@@ -93,7 +92,6 @@ const makeBaseInput = (overrides: {
   prompt: overrides.prompt ?? "Hello Claude",
   fallbackPrompt: overrides.fallbackPrompt ?? null,
   workDir: overrides.workDir,
-  protectedRoots: overrides.protectedRoots ?? [],
   readOnlyRoots: overrides.readOnlyRoots ?? [],
   inputsDir: overrides.inputsDir ?? null,
   attachments: [],
@@ -942,7 +940,6 @@ describe("Claude Code SDK Adapter", () => {
         prompt: "Read a.txt",
         fallbackPrompt: null,
         workDir,
-        protectedRoots: [],
         inputsDir: null,
         attachments: [],
         target: {

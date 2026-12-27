@@ -4,7 +4,6 @@ import { isInGitFolder } from "./gitFolders.ts";
 import {
   canonicalizePathWithMissingTail,
   collectAllowedAncestorSymlinks,
-  foldPathSegment,
   isPathWithinRoot,
   isWithinDirectory,
   isWithinDirectoryCaseInsensitive,
@@ -13,45 +12,29 @@ import {
 } from "./pathContainment.ts";
 
 /**
- * Shared Studio file-write policy evaluator and protected-root guards for
- * Electron main and all runner adapters (`claude-code`, `codex`, `antigravity`,
- * `opencode`, `pi`).
+ * What a run's file edits may touch, for Electron main and the runner adapters.
  *
  * Plain Node/TypeScript with zero Electron, Effect, or `node:sqlite` imports.
  */
 
-export type PathContainmentDenialReason =
+export type StudioFileWriteDenialReason =
   | "invalid_target_path"
   | "work_dir_unavailable"
-  | "path_escapes_work_dir"
-  | "protected_studio_root"
-  | "protected_versions_dir"
-  | "protected_inputs_dir"
   | "read_only_root"
-  | "symlink_target_forbidden"
-  | "dangling_symlink_ancestor"
   | "symlink_loop_or_unreadable"
-  | "existing_file_requires_approval"
   | "stat_failed";
 
 export type StudioFileWritePromptReason =
+  | "outside_work_dir"
   | "git_folder_requires_approval"
   | "existing_file_requires_approval"
   | "new_file_enforcement_unavailable"
   | "supervised_requires_approval";
 
-export interface PathContainmentCheck {
-  readonly allowed: boolean;
-  readonly canonicalWorkDir: string | null;
-  readonly canonicalTarget: string | null;
-  readonly reason: PathContainmentDenialReason | null;
-}
-
 export interface StudioFileWritePolicyOptions {
   readonly workDir: string;
   readonly targetPath: string;
   readonly mode: StudioPermissionMode;
-  readonly protectedRoots?: ReadonlyArray<string> | null;
   /**
    * Folders the run may read but never write, denied before `full_access`
    * allows anything. A root that holds `workDir` still lets `workDir` itself be written.
@@ -59,7 +42,7 @@ export interface StudioFileWritePolicyOptions {
   readonly readOnlyRoots?: ReadonlyArray<string> | null;
   /**
    * Folders outside `workDir` that count as inside it (a linked worktree's Git
-   * common dir and, in Full access, the project's other codebases). They never override `protectedRoots`.
+   * common dir and, in Full access, the project's other codebases).
    */
   readonly extraWritableRoots?: ReadonlyArray<string> | null;
   readonly allowCreateInSupervised: boolean;
@@ -78,44 +61,33 @@ export type StudioFileWritePolicyDecision =
       readonly canonicalTarget: string;
       readonly reason: StudioFileWritePromptReason;
     }
-  | { readonly decision: "deny"; readonly reason: PathContainmentDenialReason };
-
-type ProtectedFolderReason =
-  "protected_studio_root" | "protected_versions_dir" | "protected_inputs_dir";
+  | { readonly decision: "deny"; readonly reason: StudioFileWriteDenialReason };
 
 type InspectedWorkDirTarget =
-  | {
-      readonly ok: false;
-      readonly canonicalWorkDir: string | null;
-      readonly reason: PathContainmentDenialReason;
-    }
+  | { readonly ok: false; readonly reason: StudioFileWriteDenialReason }
   | {
       readonly ok: true;
-      readonly canonicalWorkDir: string;
       readonly canonicalTarget: string;
       readonly exists: boolean;
-      readonly protectedReason: ProtectedFolderReason | null;
-      readonly readOnlyDenial: "read_only_root" | null;
-      readonly containmentDenial: PathContainmentDenialReason | null;
+      readonly isReadOnly: boolean;
+      /** The target is outside every writable root, or behind a link in one. */
+      readonly isOutside: boolean;
       /** `workDir` and the extra writable roots that hold the target. */
       readonly rootsHoldingTarget: ReadonlyArray<string>;
     };
 
 /** The extra roots a write may be checked against beside `workDir`. */
 export interface StudioWriteRoots {
-  readonly protectedRoots?: ReadonlyArray<string> | null;
   readonly readOnlyRoots?: ReadonlyArray<string> | null;
   readonly extraWritableRoots?: ReadonlyArray<string> | null;
 }
 
-const canonicalizeProtectedRoots = (
-  protectedRoots?: ReadonlyArray<string> | null,
-): ReadonlyArray<string> | null => {
-  if (protectedRoots === null || protectedRoots === undefined || protectedRoots.length === 0) {
+const canonicalizeRoots = (roots?: ReadonlyArray<string> | null): ReadonlyArray<string> | null => {
+  if (roots === null || roots === undefined || roots.length === 0) {
     return [];
   }
   const result: Array<string> = [];
-  for (const entry of protectedRoots) {
+  for (const entry of roots) {
     if (entry.includes("\0")) {
       return null;
     }
@@ -131,86 +103,19 @@ const canonicalizeProtectedRoots = (
   return result;
 };
 
-/** Returns the case-folded first path segment of `resolvedPath` inside `baseDir`, or `null` if outside. */
-export const firstRelativeSegment = (baseDir: string, resolvedPath: string): string | null => {
-  if (!isWithinDirectoryCaseInsensitive(baseDir, resolvedPath)) {
-    return null;
-  }
-  const rel = path.relative(foldPathSegment(baseDir), foldPathSegment(resolvedPath));
-  return rel.split(path.sep)[0] ?? "";
-};
-
-export const checkProtectedStudioFolder = (
-  resolvedPath: string,
-  canonicalWorkDir: string,
-  canonicalProtectedRoots: ReadonlyArray<string>,
-  canonicalExtraRoots: ReadonlyArray<string> = [],
-): ProtectedFolderReason | null => {
-  const insideExtraRoot = canonicalExtraRoots.some((extra) =>
-    isWithinDirectory(extra, resolvedPath),
-  );
-  for (const root of canonicalProtectedRoots) {
-    if (!isWithinDirectoryCaseInsensitive(root, resolvedPath)) {
-      continue;
-    }
-    // When a protected root encloses `workDir` (e.g. `~/.zeke/studio`), allow
-    // writes strictly inside the active `workDir` (or a verified sibling extra
-    // writable root such as a managed repo's `.git` common dir) while protecting
-    // every other account, workspace, chat, `imports/`, and `library/` under that root.
-    if (
-      isWithinDirectory(root, canonicalWorkDir) &&
-      root !== canonicalWorkDir &&
-      (isWithinDirectory(canonicalWorkDir, resolvedPath) || insideExtraRoot)
-    ) {
-      continue;
-    }
-    return "protected_studio_root";
-  }
-
-  const chatRoot = path.dirname(canonicalWorkDir);
-  const firstChatSegment = firstRelativeSegment(chatRoot, resolvedPath);
-  if (firstChatSegment === ".zeke-versions") {
-    return "protected_versions_dir";
-  }
-  if (firstChatSegment === "inputs") {
-    return "protected_inputs_dir";
-  }
-
-  if (firstRelativeSegment(canonicalWorkDir, resolvedPath) === ".zeke-versions") {
-    return "protected_versions_dir";
-  }
-
-  // Defense-in-depth for managed `<scopeDir>/chats/<chatId>/work` layout:
-  // protect sibling `<scopeDir>/imports` and `<scopeDir>/library` even when
-  // `protectedRoots` was omitted by a caller.
-  if (foldPathSegment(path.basename(canonicalWorkDir)) === "work") {
-    const chatsDir = path.dirname(chatRoot);
-    if (foldPathSegment(path.basename(chatsDir)) === "chats") {
-      const scopeDir = path.dirname(chatsDir);
-      const firstScopeSegment = firstRelativeSegment(scopeDir, resolvedPath);
-      if (firstScopeSegment === "imports" || firstScopeSegment === "library") {
-        return "protected_studio_root";
-      }
-    }
-  }
-
-  return null;
-};
-
 /**
  * Filters `extraWritableRoots` to canonical directories safe to grant beside
  * `workDir` (e.g. a linked worktree's `.git` common dir). Fails closed (`[]`)
- * if any non-empty protected or read-only root cannot be canonicalized, and
- * rejects disk roots, `workDir` itself/ancestors, anything inside or enclosing
- * a protected root, and anything equal to or enclosing a read-only root.
+ * if any non-empty read-only root cannot be canonicalized, and rejects disk
+ * roots, `workDir` itself/ancestors, and anything equal to or enclosing a
+ * read-only root.
  */
 export const filterVerifiedExtraWritableRoots = (
   canonicalWorkDir: string,
   roots: StudioWriteRoots,
 ): ReadonlyArray<string> => {
-  const canonicalProtected = canonicalizeProtectedRoots(roots.protectedRoots);
-  const canonicalReadOnly = canonicalizeProtectedRoots(roots.readOnlyRoots);
-  if (canonicalProtected === null || canonicalReadOnly === null) {
+  const canonicalReadOnly = canonicalizeRoots(roots.readOnlyRoots);
+  if (canonicalReadOnly === null) {
     return [];
   }
   const verified: Array<string> = [];
@@ -225,12 +130,6 @@ export const filterVerifiedExtraWritableRoots = (
       canonical === canonicalWorkDir ||
       path.dirname(canonical) === canonical ||
       isWithinDirectory(canonical, canonicalWorkDir) ||
-      canonicalProtected.some(
-        (root) =>
-          isWithinDirectoryCaseInsensitive(canonical, root) ||
-          (isWithinDirectoryCaseInsensitive(root, canonical) &&
-            !(isWithinDirectory(root, canonicalWorkDir) && root !== canonicalWorkDir)),
-      ) ||
       canonicalReadOnly.some((root) => isWithinDirectoryCaseInsensitive(canonical, root))
     ) {
       continue;
@@ -249,36 +148,25 @@ const inspectWorkDirTarget = (
 ): InspectedWorkDirTarget => {
   const canonicalWorkDir = resolveExistingDirectory(workDir);
   if (canonicalWorkDir === null) {
-    return { ok: false, canonicalWorkDir: null, reason: "work_dir_unavailable" };
+    return { ok: false, reason: "work_dir_unavailable" };
   }
-
-  const canonicalProtectedRoots = canonicalizeProtectedRoots(roots.protectedRoots);
-  const canonicalReadOnlyRoots = canonicalizeProtectedRoots(roots.readOnlyRoots);
-  const canonicalExtraRoots = filterVerifiedExtraWritableRoots(canonicalWorkDir, roots);
-  if (canonicalProtectedRoots === null || canonicalReadOnlyRoots === null) {
-    return { ok: false, canonicalWorkDir, reason: "invalid_target_path" };
+  const canonicalReadOnlyRoots = canonicalizeRoots(roots.readOnlyRoots);
+  if (canonicalReadOnlyRoots === null) {
+    return { ok: false, reason: "invalid_target_path" };
   }
-
   const allowedAncestors = collectAllowedAncestorSymlinks(workDir, canonicalWorkDir);
   const walked = walkPathResolvingSymlinks(canonicalWorkDir, targetPath, allowedAncestors);
   if (!walked.ok) {
-    return { ok: false, canonicalWorkDir, reason: walked.reason };
+    return { ok: false, reason: walked.reason };
   }
 
-  const protectedReason = checkProtectedStudioFolder(
-    walked.resolvedPath,
-    canonicalWorkDir,
-    canonicalProtectedRoots,
-    canonicalExtraRoots,
-  );
-  const insideExtraRoot = canonicalExtraRoots.some((root) =>
-    isWithinDirectory(root, walked.resolvedPath),
-  );
+  const canonicalExtraRoots = filterVerifiedExtraWritableRoots(canonicalWorkDir, roots);
   const rootsHoldingTarget = [canonicalWorkDir, ...canonicalExtraRoots].filter((root) =>
     isWithinDirectory(root, walked.resolvedPath),
   );
-  const readOnlyDenial =
-    !insideExtraRoot &&
+  const isInExtraRoot = rootsHoldingTarget.some((root) => root !== canonicalWorkDir);
+  const isReadOnly =
+    !isInExtraRoot &&
     canonicalReadOnlyRoots.some(
       (root) =>
         isWithinDirectoryCaseInsensitive(root, walked.resolvedPath) &&
@@ -287,110 +175,28 @@ const inspectWorkDirTarget = (
           isWithinDirectory(root, canonicalWorkDir) &&
           isWithinDirectory(canonicalWorkDir, walked.resolvedPath)
         ),
-    )
-      ? ("read_only_root" as const)
-      : null;
-  const containmentDenial: PathContainmentDenialReason | null = walked.danglingSymlink
-    ? "dangling_symlink_ancestor"
-    : rootsHoldingTarget.length === 0
-      ? "path_escapes_work_dir"
-      : walked.sawSymlink
-        ? "symlink_target_forbidden"
-        : null;
-
+    );
   return {
     ok: true,
-    canonicalWorkDir,
     canonicalTarget: walked.resolvedPath,
     exists: walked.exists,
-    protectedReason,
-    readOnlyDenial,
-    containmentDenial,
+    isReadOnly,
+    isOutside: rootsHoldingTarget.length === 0 || walked.sawSymlink || walked.danglingSymlink,
     rootsHoldingTarget,
   };
 };
 
 /**
- * Verifies that `targetPath` is strictly contained within `workDir` for writes,
- * defeating symlinks, dangling symlinks, `symlink/../escape` VFS traversal, and
- * protected Studio roots (`imports/`, `library/`, SQLite store dir, legacy
- * `.zeke-versions/` and `inputs/`).
- */
-export const verifyPathContainedInWorkDir = (
-  workDir: string,
-  targetPath: string,
-  options?: StudioWriteRoots & {
-    readonly createOnly?: boolean;
-  },
-): PathContainmentCheck => {
-  const inspected = inspectWorkDirTarget(workDir, targetPath, options);
-  if (!inspected.ok) {
-    return {
-      allowed: false,
-      canonicalWorkDir: inspected.canonicalWorkDir,
-      canonicalTarget: null,
-      reason: inspected.reason,
-    };
-  }
-  const denial =
-    inspected.protectedReason ?? inspected.readOnlyDenial ?? inspected.containmentDenial;
-  if (denial !== null) {
-    return {
-      allowed: false,
-      canonicalWorkDir: inspected.canonicalWorkDir,
-      canonicalTarget: inspected.canonicalTarget,
-      reason: denial,
-    };
-  }
-  if (options?.createOnly === true && inspected.exists) {
-    return {
-      allowed: false,
-      canonicalWorkDir: inspected.canonicalWorkDir,
-      canonicalTarget: inspected.canonicalTarget,
-      reason: "existing_file_requires_approval",
-    };
-  }
-  return {
-    allowed: true,
-    canonicalWorkDir: inspected.canonicalWorkDir,
-    canonicalTarget: inspected.canonicalTarget,
-    reason: null,
-  };
-};
-
-/**
- * Hard invariant across ALL permission modes (including `full_access`):
- * returns `true` if `targetPath` resolves (including via dangling symlinks or
- * `symlink/../` traversal) into any protected root (`imports/`, `library/`,
- * SQLite store dir, legacy `.zeke-versions/` or `inputs/`), or fails closed
- * (`true`) on NUL bytes, symlink loops, missing `workDir`, or stat errors.
- */
-export const isProtectedStudioWritePath = (
-  workDir: string,
-  targetPath: string,
-  protectedRoots?: ReadonlyArray<string> | null,
-  extraWritableRoots?: ReadonlyArray<string> | null,
-  readOnlyRoots?: ReadonlyArray<string> | null,
-): boolean => {
-  const inspected = inspectWorkDirTarget(workDir, targetPath, {
-    protectedRoots: protectedRoots ?? null,
-    extraWritableRoots: extraWritableRoots ?? null,
-    readOnlyRoots: readOnlyRoots ?? null,
-  });
-  return !inspected.ok || inspected.protectedReason !== null;
-};
-
-/**
  * Returns `true` (fail closed) when a candidate write/delete/directory-grant path
- * cannot be canonicalized, traverses a dangling symlink, or encloses any
- * protected Studio root (including via `symlink/..` POSIX VFS traversal).
+ * cannot be canonicalized, traverses a dangling symlink, or encloses a read-only
+ * root (including via `symlink/..` POSIX VFS traversal).
  */
-export const doesDirectoryGrantEncloseProtectedRoot = (
+export const doesGrantEncloseReadOnlyRoot = (
   candidatePath: string,
   workDir: string,
-  protectedRoots: ReadonlyArray<string>,
+  readOnlyRoots: ReadonlyArray<string>,
 ): boolean => {
-  if (protectedRoots.length === 0) {
+  if (readOnlyRoots.length === 0) {
     return false;
   }
   const trimmedCandidate = candidatePath.trim();
@@ -406,7 +212,7 @@ export const doesDirectoryGrantEncloseProtectedRoot = (
   if (!walked.ok || walked.danglingSymlink) {
     return true;
   }
-  for (const rawRoot of protectedRoots) {
+  for (const rawRoot of readOnlyRoots) {
     const trimmedRoot = rawRoot.trim();
     if (trimmedRoot.length === 0) {
       continue;
@@ -423,8 +229,8 @@ export const doesDirectoryGrantEncloseProtectedRoot = (
 };
 
 /**
- * Single centralized fail-closed file-write policy evaluator shared by Main
- * and all runner adapters (`claude-code`, `codex`, `antigravity`).
+ * Whether an edit goes ahead, needs the person, or is refused. Only a read-only root is
+ * refused, in every mode; Claude Code and Codex decide most of the rest themselves.
  */
 export const evaluateStudioFileWritePolicy = (
   options: StudioFileWritePolicyOptions,
@@ -433,18 +239,11 @@ export const evaluateStudioFileWritePolicy = (
   if (!inspected.ok) {
     return { decision: "deny", reason: inspected.reason };
   }
-  if (inspected.protectedReason !== null) {
-    return { decision: "deny", reason: inspected.protectedReason };
-  }
-  // Read-only roots stay unwritable even in `full_access`.
-  if (inspected.readOnlyDenial !== null) {
-    return { decision: "deny", reason: inspected.readOnlyDenial };
+  if (inspected.isReadOnly) {
+    return { decision: "deny", reason: "read_only_root" };
   }
   if (options.mode === "full_access") {
     return { decision: "allow", canonicalTarget: inspected.canonicalTarget };
-  }
-  if (inspected.containmentDenial !== null) {
-    return { decision: "deny", reason: inspected.containmentDenial };
   }
   // Git runs hooks and settings from its own folder by itself, so an edit there can run a
   // command later.
@@ -453,6 +252,13 @@ export const evaluateStudioFileWritePolicy = (
       decision: "prompt",
       canonicalTarget: inspected.canonicalTarget,
       reason: "git_folder_requires_approval",
+    };
+  }
+  if (inspected.isOutside) {
+    return {
+      decision: "prompt",
+      canonicalTarget: inspected.canonicalTarget,
+      reason: "outside_work_dir",
     };
   }
   // `auto` edits like `allow_edits`; it only differs in how commands are approved.
@@ -483,15 +289,6 @@ export const evaluateStudioFileWritePolicy = (
   };
 };
 
-/**
- * The roots a directory grant (a command's working folder, a Codex `grantRoot`)
- * must never enclose: protected roots and read-only roots alike.
- */
-export const rootsGrantsMustNotEnclose = (roots: StudioWriteRoots): ReadonlyArray<string> => [
-  ...(roots.protectedRoots ?? []),
-  ...(roots.readOnlyRoots ?? []),
-];
-
 /** `true` when `candidatePath` resolves inside a read-only root (and outside any extra writable root). */
 export const isReadOnlyRootWritePath = (
   workDir: string,
@@ -499,7 +296,7 @@ export const isReadOnlyRootWritePath = (
   roots: StudioWriteRoots,
 ): boolean => {
   const inspected = inspectWorkDirTarget(workDir, targetPath, roots);
-  return !inspected.ok || inspected.readOnlyDenial !== null;
+  return !inspected.ok || inspected.isReadOnly;
 };
 
 /**
@@ -511,7 +308,6 @@ export const isReadableStudioPath = (
   input: {
     readonly workDir: string;
     readonly inputsDir: string | null;
-    readonly protectedRoots: ReadonlyArray<string>;
     readonly readOnlyRoots?: ReadonlyArray<string>;
     readonly extraWritableRoots?: ReadonlyArray<string>;
   },
@@ -537,15 +333,12 @@ export const isReadableStudioPath = (
 
 /** A run's roots in the shape every write check takes, with missing lists as empty ones. */
 export const writeRootsOf = (input: {
-  readonly protectedRoots: ReadonlyArray<string>;
   readonly readOnlyRoots?: ReadonlyArray<string>;
   readonly extraWritableRoots?: ReadonlyArray<string>;
 }): {
-  readonly protectedRoots: ReadonlyArray<string>;
   readonly readOnlyRoots: ReadonlyArray<string>;
   readonly extraWritableRoots: ReadonlyArray<string>;
 } => ({
-  protectedRoots: input.protectedRoots,
   readOnlyRoots: input.readOnlyRoots ?? [],
   extraWritableRoots: input.extraWritableRoots ?? [],
 });

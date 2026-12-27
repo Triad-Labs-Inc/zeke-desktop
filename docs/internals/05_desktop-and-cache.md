@@ -434,21 +434,26 @@
 
 ### What a run may write
 
+- **Zeke's own folders are not kept from agents.** An agent runs only on the asker's own computer and
+  subscription, so what it reads there is already theirs, and Full access is a choice to let it change
+  things. Refusing commands by their text cost more work than it saved and stopped no script. A damaged
+  database is answered by [backups](../operations/studio-backups.md) instead.
 - **Agents' file edits never reach read-only roots:** a run may write its working folder and, for a
   worktree, the repository's Git common dir (so commits work), but its edits never touch a worktree
   thread's main checkout, in any permission mode, nor the project's other linked folders below Full
   access. In Full access those are the person's own copies, with no worktree of their own, and shell
   commands may reach the main checkout too
   ([fileWritePolicy.ts](../../apps/desktop/src/studio/fileWritePolicy.ts),
-  [shellCommandPolicy.ts](../../apps/desktop/src/runner/adapters/shellCommandPolicy.ts),
-  [codexProtocol.ts](../../apps/desktop/src/runner/adapters/codexProtocol.ts)). Where a harness
-  runs without an OS filesystem sandbox, only file operations and commands that name such a folder
-  are caught (best effort; scripts remain opaque). A native session is resumed only in the folder
-  it was bound in (`provider_sessions.work_dir`).
+  [codexProtocol.ts](../../apps/desktop/src/runner/adapters/codexProtocol.ts)). This catches a slip, not
+  intent: Zeke can refuse only what an agent asks about. Any shell command, an agent's own Auto, and
+  `agy`'s file tool in every mode (seen with 1.6.4) can still change them; Claude Code's edits can't,
+  as they pass a hook. That is why Codex still asks before each change in a worktree thread's Full
+  access, and Zeke answers at once. A native session is resumed only in the folder it was bound in
+  (`provider_sessions.work_dir`).
 - **Git's own folder asks below Full access:** Git runs hooks and settings from it by itself, so the
   shared write policy never lets an edit there through unasked, whatever the folder is called
-  ([gitFolders.ts](../../apps/desktop/src/studio/gitFolders.ts)). In Auto, Codex
-  asks Zeke only about what its sandbox blocks, so a worktree's shared Git folder is not writable
+  ([gitFolders.ts](../../apps/desktop/src/studio/gitFolders.ts)). In Allow edits and Auto, Codex
+  asks only about what its sandbox blocks, so a worktree's shared Git folder is not writable
   there; a nested repository's `.git` still is. Hooks kept in ordinary files (`core.hooksPath`) count
   as ordinary files everywhere.
 
@@ -504,16 +509,15 @@
   per-harness sandbox and escape rules live in the adapters
   ([claudePermissionMediator.ts](../../apps/desktop/src/runner/adapters/claudePermissionMediator.ts),
   [codexProtocol.ts](../../apps/desktop/src/runner/adapters/codexProtocol.ts),
-  [shellCommandPolicy.ts](../../apps/desktop/src/runner/adapters/shellCommandPolicy.ts)).
+  [antigravityPermissions.ts](../../apps/desktop/src/runner/adapters/antigravityPermissions.ts)).
 - **Claude Code runs in its own modes, with the person's own settings, rules, hooks and MCP servers**
   ([claudePermissionMediator.ts](../../apps/desktop/src/runner/adapters/claudePermissionMediator.ts)),
   as it does in a terminal, so most calls never reach `canUseTool`: what must hold in every mode has to
   be a hook. Settings can turn a mode off. Claude Code then runs in a narrower one and only its first
   message says so, so Zeke goes by that message, not by the mode it asked for.
-- **Zeke asks for no permission of its own in Full access:** people come back to it expecting finished work. Every
-  permission that would ask must say what happens there instead (`inFullAccess` in
-  [adapterUtils.ts](../../apps/desktop/src/runner/adapters/adapterUtils.ts)): it goes ahead, or is
-  refused where Zeke can't rule out that it reaches Zeke's own folders. Only an agent's own
+- **Zeke asks for no permission of its own in Full access:** people come back to it expecting finished work, so a
+  permission goes ahead unasked (`inFullAccess` in
+  [adapterUtils.ts](../../apps/desktop/src/runner/adapters/adapterUtils.ts)). Only an agent's own
   questions, Codex's managed network rules, which an organization may set, and what the person's own
   Claude Code settings ask about still reach the person.
 - **Signing in from Studio (`providerSetupStep.ts`, `codexSignIn.ts`, `claudeSignIn.ts`):** the unmodified CLI runs its
@@ -534,10 +538,9 @@
   itself, only after a click: Google's own installer, then ACP `authenticate`, so `agy` keeps the
   login. [Google's terms](https://antigravity.google/terms) allow the unmodified program through
   interfaces such as ACP, and forbid using its tokens elsewhere, so never read them, and do not add
-  unattended or scheduled runs on a personal Google login. Command-text matching in
-  `shellCommandPolicy.ts` / `shellCommandText.ts` is best effort (it cannot see what a script
-  does), and a needless prompt or refusal stalls a run, so check ordinary commands as well as
-  evasions.
+  unattended or scheduled runs on a personal Google login.
+- **Antigravity's Auto is offered per account,** so Zeke uses it only when the session lists it. `agy`
+  then decides by itself, so whatever it still asks goes to the person, ordinary edits included.
 - **Tools main answers:** an agent's document tools and Zeke tools
   ([StudioZekeTools.ts](../../packages/shared/src/StudioZekeTools.ts)) cross from the runner to main,
   which takes the caller from its own record of the run, never from the arguments. They pass in every
@@ -551,7 +554,7 @@
   it only when it loads the thread. Its sub-agents get that address too and can outlive the run that
   started them, so a call counts only when it names the turn at work
   ([codexRouting.ts](../../apps/desktop/src/runner/adapters/codexRouting.ts)).
-- **Antigravity still asks about these tools outside Full access** when `agy` names one only as
+- **Antigravity still asks about these tools in Supervised and Allow edits** when `agy` names one only as
   `mcp_studio_documents_<tool>`: a server the person added could spell the same.
 - **Ephemeral loopback MCP bridge (`studioDocumentMcpHttp.ts`):** Harnesses that take these tools
   over MCP connect to a Streamable HTTP server bound strictly to `127.0.0.1:0` with a fresh 256-bit

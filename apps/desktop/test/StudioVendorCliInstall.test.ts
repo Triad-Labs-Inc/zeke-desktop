@@ -342,7 +342,7 @@ describe("installVendorCli across Claude Code, Codex, and OpenCode", () => {
                 return execOk("codex-cli 0.99.0\n");
               }
               if (binary === newCodex) {
-                return execOk("codex-cli 0.120.0\n");
+                return execOk("codex-cli 0.124.0\n");
               }
               return { exitCode: 1, stdout: "", stderr: "", timedOut: false };
             }
@@ -369,7 +369,7 @@ describe("installVendorCli across Claude Code, Codex, and OpenCode", () => {
         const after = await adapter.probeCapability();
         assert.strictEqual(after.status, "signed_out");
         assert.strictEqual(after.binaryPath, newCodex);
-        assert.strictEqual(after.version, "0.120.0");
+        assert.strictEqual(after.version, "0.124.0");
 
         // `findCliBinaries` returns both distinct copies in priority order (deduping the symlink).
         assert.deepStrictEqual(

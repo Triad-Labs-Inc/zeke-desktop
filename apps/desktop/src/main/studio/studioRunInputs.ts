@@ -18,7 +18,7 @@ import {
 /**
  * Stages a disposable, per-run byte copy of a codebase/worktree thread's
  * attached files in an owner-only temporary directory outside both
- * `protectedRoots` (`studioRoot`) and the user's Git checkout (`workDir`).
+ * `studioRoot` and the user's Git checkout (`workDir`).
  *
  * This lets every harness — including unsandboxed `full_access` runs — inspect
  * or process staged attachments via shell tools without ever carving out a
@@ -185,7 +185,6 @@ export type StageDisposableRunInputsResult =
 export interface StageDisposableRunInputsArgs {
   readonly managedWorkDir: string;
   readonly studioRoot: string;
-  readonly protectedRoots: ReadonlyArray<string>;
   readonly workDir: string;
   /** Exact relative paths staged in `managedWorkDir` for this run's attachments. */
   readonly requiredRelPaths?: ReadonlyArray<string>;
@@ -293,7 +292,7 @@ const runStageDisposableRunInputs = async (
       return { ok: true, dir: null };
     }
     chmodDirNoFollow(tempDir, 0o700);
-    const disallowedRoots = [args.studioRoot, ...args.protectedRoots, args.workDir];
+    const disallowedRoots = [args.studioRoot, args.workDir];
     for (const root of disallowedRoots) {
       if (root.trim().length > 0 && pathsOverlapCaseInsensitive(tempDir, root)) {
         cleanupDisposableRunInputs(tempDir);
@@ -405,7 +404,7 @@ const runStageDisposableRunInputs = async (
 
 /**
  * Copies attached files from `managedWorkDir` (`chats/<chatId>/work`) into a
- * fresh `0700` temp folder outside `protectedRoots` and `workDir`.
+ * fresh `0700` temp folder outside `studioRoot` and `workDir`.
  *
  * Interruption-safe: aborting the fiber aborts any in-flight file copy, awaits
  * handle closure, and deletes the temporary directory before interruption settles;

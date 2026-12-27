@@ -1014,7 +1014,6 @@ describe("Studio session continuity, credential mismatch retirement, and interru
       prompt: "hi",
       fallbackPrompt: null,
       workDir,
-      protectedRoots: [],
       inputsDir: null,
       attachments: [],
       target: {

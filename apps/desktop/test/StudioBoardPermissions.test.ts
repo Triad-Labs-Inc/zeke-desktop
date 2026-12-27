@@ -8,7 +8,6 @@ import {
 } from "@zeke/shared";
 import { studioDocumentToolNames } from "@zeke/shared/studioDocumentContracts";
 import { studioProviderPermissionModes } from "@zeke/shared/studioState";
-import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { handleAcpPermissionRequest } from "../src/runner/adapters/antigravityPermissions.ts";
@@ -208,7 +207,6 @@ const inputFor = (provider: StudioProvider, permissionMode: StudioPermissionMode
   const executed: Array<Readonly<Record<string, unknown>>> = [];
   const input = makeAntigravityRunInput({
     workDir: makeTempDir("zeke-board-permissions-"),
-    protectedRoots: [path.join(makeTempDir("zeke-board-library-"), "library")],
     target: {
       providerInstanceId: `${provider}:default`,
       provider,
@@ -317,7 +315,7 @@ describe("the titles Antigravity gives a call to Zeke's own tool", () => {
   const { name } = zekeCurrentThreadTool;
   const flat = `mcp_studio_documents_${name}`;
   const proxied = { ServerName: "studio_documents", ToolName: name, Arguments: {} };
-  type Asking = "never asks" | "asks outside Full access";
+  type Asking = "never asks" | "asks outside Full access" | "asks outside Auto and Full access";
 
   it.each<readonly [string, Readonly<Record<string, unknown>>, Asking]>([
     ["mcp(server/tool)", { title: `mcp(studio_documents/${name})` }, "never asks"],
@@ -335,16 +333,17 @@ describe("the titles Antigravity gives a call to Zeke's own tool", () => {
       { title: `Run ${flat}?`, _meta: { mcpServer: "studio_documents" } },
       "never asks",
     ],
-    // `studio` with a tool `documents_zeke_current_thread` would be titled the same.
-    ["the flat name alone", { title: `Run ${flat}?` }, "asks outside Full access"],
-    ["the flat name, unasked", { title: `Run ${flat}` }, "asks outside Full access"],
+    // `studio` with a tool `documents_zeke_current_thread` would be titled the same. Auto takes
+    // it at its word, as everything else agy asks about in Auto reaches the person.
+    ["the flat name alone", { title: `Run ${flat}?` }, "asks outside Auto and Full access"],
+    ["the flat name, unasked", { title: `Run ${flat}` }, "asks outside Auto and Full access"],
     [
       "the flat name, with another server named beside it",
       { title: `Run ${flat}?`, _meta: { mcpServer: "studio" } },
       "asks outside Full access",
     ],
     ["another server's tool", { title: `mcp(other/${name})` }, "asks outside Full access"],
-  ])("%s", async (_form, toolCall, asking) => {
+  ] as const)("%s", async (_form, toolCall, asking) => {
     for (const permissionMode of studioProviderPermissionModes.antigravity) {
       const { input, asked } = inputFor("antigravity", permissionMode);
       const answer = await handleAcpPermissionRequest(
@@ -363,7 +362,10 @@ describe("the titles Antigravity gives a call to Zeke's own tool", () => {
         },
         { studioMcpActive: true, registeredMcpServerName: studioDocumentMcpServerName },
       );
-      const asks = asking === "asks outside Full access" && permissionMode !== "full_access";
+      const asks =
+        asking !== "never asks" &&
+        permissionMode !== "full_access" &&
+        !(asking === "asks outside Auto and Full access" && permissionMode === "auto");
       expect({ permissionMode, asked: asked.length > 0 }).toEqual({ permissionMode, asked: asks });
       expect(JSON.stringify(answer).includes('"yes"')).toBe(!asks);
     }

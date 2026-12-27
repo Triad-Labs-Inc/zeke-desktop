@@ -601,7 +601,6 @@ const startAdapterRun = (args: {
         prompt: command.prompt,
         fallbackPrompt: command.fallbackPrompt ?? null,
         workDir: command.workDir,
-        protectedRoots: command.protectedRoots,
         extraWritableRoots: command.extraWritableRoots ?? [],
         readOnlyRoots: command.readOnlyRoots ?? [],
         readOnly: isReadOnly,

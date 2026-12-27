@@ -21,7 +21,12 @@ import { gitFoldersOf, isGitFolder } from "../../studio/gitFolders.ts";
 import { killProcessGroup } from "../ProcessHost.ts";
 import { buildSanitizedChildEnv } from "../pathResolver.ts";
 import { pickProviderEnv, resolveConfigDir } from "../providerEnv.ts";
-import { clampStudioTitle, isRecord, requestMediatedApproval } from "./adapterUtils.ts";
+import {
+  clampStudioTitle,
+  isRecord,
+  readOnlyFolderNote,
+  requestMediatedApproval,
+} from "./adapterUtils.ts";
 import {
   isStudioMcpToolOf,
   isStudioToolOf,
@@ -32,7 +37,7 @@ import {
   claudeFileEditTools,
   extractClaudePathFields,
 } from "./claudeStreamHelpers.ts";
-import { isTraversalOrAbsoluteGlobPattern } from "./shellCommandPolicy.ts";
+import { isTraversalOrAbsoluteGlobPattern } from "./toolCallText.ts";
 
 /**
  * Claude Code's permission modes and the answers to what it asks (`canUseTool`), and the
@@ -91,8 +96,7 @@ export const readOnlyFolderHooks = (
               hookSpecificOutput: {
                 hookEventName: "PreToolUse",
                 permissionDecision: "deny",
-                permissionDecisionReason:
-                  "This thread may read that folder but not edit it. Work in this thread's own folder instead.",
+                permissionDecisionReason: readOnlyFolderNote,
               },
             }
           : {};

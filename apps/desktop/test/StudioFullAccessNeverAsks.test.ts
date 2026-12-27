@@ -143,16 +143,14 @@ const setUp = (provider: StudioProvider, permissionMode: StudioPermissionMode) =
   const asked: Array<string> = [];
   const notes: Array<string> = [];
   const home = makeTempDir("zeke-full-access-");
-  const library = path.join(home, "library");
   const workDir = path.join(home, "worktree");
   const mainCheckout = path.join(home, "code", "repo");
-  for (const dir of [library, workDir, mainCheckout]) {
+  for (const dir of [workDir, mainCheckout]) {
     mkdirSync(dir, { recursive: true });
   }
   const input: AdapterRunInput = {
     ...makeAntigravityRunInput({
       workDir,
-      protectedRoots: [library],
       target: {
         providerInstanceId: `${provider}:default`,
         provider,
@@ -167,7 +165,7 @@ const setUp = (provider: StudioProvider, permissionMode: StudioPermissionMode) =
     }),
     readOnlyRoots: [mainCheckout],
   };
-  return { input, asked, notes, home, library, mainCheckout };
+  return { input, asked, notes, home, mainCheckout };
 };
 
 describe.each(["codex", "antigravity", "opencode", "pi"] as const)(
@@ -177,31 +175,15 @@ describe.each(["codex", "antigravity", "opencode", "pi"] as const)(
 
     it("does what only needed a permission, without asking", async () => {
       const { input, asked, home, mainCheckout } = setUp(provider, "full_access");
-      for (const command of [
-        `ls -la ${mainCheckout} && ls -la ${path.dirname(mainCheckout)} | head -n 50`,
-        `cd ${mainCheckout} && git log`,
-        `ls ${home}/w*`,
-        `ls ${home}`,
-        "rm -rf dist/*",
-      ]) {
+      for (const command of [`cd ${mainCheckout} && git log`, `rm -rf ${home}/w*`]) {
         expect([command, await agent.command(input, command)]).toEqual([command, true]);
       }
       expect(await agent.unknownTool(input)).toBe(true);
       expect(asked).toEqual([]);
     });
 
-    it("refuses what could change Zeke's own folders, without asking", async () => {
-      const { input, asked, home, library } = setUp(provider, "full_access");
-      for (const command of [
-        `cat ${library}/x`,
-        `ls ${home}/libr*`,
-        `rm -rf ${home}/libr*`,
-        `'rm' -rf ${home}/libr*`,
-        `sudo "/bin/mv" ${home}/libr* /tmp/x`,
-        `{rm,-rf} ${home}/libr*`,
-      ]) {
-        expect([command, await agent.command(input, command)]).toEqual([command, false]);
-      }
+    it("refuses an edit that doesn't say which file, while a folder may only be read", async () => {
+      const { input, asked } = setUp(provider, "full_access");
       expect(await agent.namelessEdit(input)).toBe(false);
       expect(asked).toEqual([]);
     });
@@ -228,19 +210,6 @@ describe("Full access", () => {
       decision: "accept",
     });
     expect(asked).toEqual([]);
-  });
-
-  it("lets Pi's own ls name what is in a folder that holds Zeke's, but not search it", async () => {
-    const { input, home, library } = setUp("pi", "full_access");
-    const use = (toolName: string, target: string) =>
-      evaluatePiToolGate({
-        input,
-        signal,
-        gate: { toolName, input: { path: target, pattern: "x" }, cwd: input.workDir },
-      });
-    expect(await use("ls", home)).toBe(true);
-    expect(await use("ls", library)).toBe(false);
-    expect(await use("grep", home)).toBe(false);
   });
 
   it("answers an MCP server through Codex where a plain yes will do", async () => {

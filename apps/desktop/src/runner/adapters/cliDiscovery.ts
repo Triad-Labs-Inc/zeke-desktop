@@ -467,7 +467,8 @@ export const makeCodexCliSpec = (
 ): ProviderCliSpec => ({
   provider: "codex",
   binaryName: "codex",
-  minimumVersion: "0.100.0",
+  // The first one to know the `auto_review` reviewer.
+  minimumVersion: "0.124.0",
   installCommand: vendorInstallCommands.codex,
   authCommand: "codex login",
   configDirEnvKey: "CODEX_HOME",

@@ -19,11 +19,9 @@ import type { Readable, Writable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 import {
-  doesDirectoryGrantEncloseProtectedRoot,
+  doesGrantEncloseReadOnlyRoot,
   evaluateStudioFileWritePolicy,
-  isProtectedStudioWritePath,
   isReadableStudioPath,
-  rootsGrantsMustNotEnclose,
   writeRootsOf,
 } from "../../studio/fileWritePolicy.ts";
 import type { AdapterRunInput } from "../HarnessAdapter.ts";
@@ -34,6 +32,7 @@ import {
   firstSingleLine,
   gitFolderQuestion,
   isRecord,
+  mayEditReadOnlyFolder,
   requestMediatedApproval,
 } from "./adapterUtils.ts";
 import {
@@ -43,10 +42,7 @@ import {
   type ProbeTracker,
   sanitizeModelText,
 } from "./modelDiscovery.ts";
-import {
-  evaluateShellCommandPolicy,
-  isTraversalOrAbsoluteGlobPattern,
-} from "./shellCommandPolicy.ts";
+import { extractShellCommandText, isTraversalOrAbsoluteGlobPattern } from "./toolCallText.ts";
 
 /**
  * Pure Pi RPC (`pi --mode rpc`) JSONL transport, live model/thinking discovery,
@@ -55,9 +51,7 @@ import {
  * Security invariants:
  * - Uses LF-only framing (stripping trailing CR) so U+2028/U+2029 never split frames,
  *   and enforces a strict per-line byte ceiling (`maxPiRecordBytes`) to prevent OOM.
- * - Enforces `protectedRoots` for file edits, reads, and shell commands, and
- *   `readOnlyRoots` for file edits, across ALL permission modes (including `full_access`).
- * - Delegates shell-command inspection to the shared `evaluateShellCommandPolicy`.
+ * - Refuses file edits in `readOnlyRoots` in every permission mode.
  * - Verifies per-run `gateNonce` on `ZEKE_TOOL_GATE:<nonce>` extension requests so
  *   third-party Pi extensions cannot spoof Zeke's permission gate.
  */
@@ -965,9 +959,8 @@ export const parsePiToolGateRequest = (
 };
 
 /**
- * Evaluates a verified Zeke tool gate request from the Pi extension using Zeke's
- * authoritative file-write policy, protected/read-only root guards, and mediated
- * one-shot approval flow. Returns `true` to allow or `false` to block.
+ * Answers a verified Zeke tool gate request from the Pi extension by the permission
+ * mode. Returns `true` to allow or `false` to block.
  */
 export const evaluatePiToolGate = async (options: {
   readonly input: AdapterRunInput;
@@ -998,163 +991,61 @@ export const evaluatePiToolGate = async (options: {
     return false;
   }
   const primaryPath = targetPaths[0] ?? null;
-  // Where Zeke can't tell that a path stays out of its protected folders.
-  let mayReachProtected = isFileChange && targetPaths.length === 0;
 
-  // Read-only tools (`read`, `grep`, `find`, `ls`):
-  // Hard-deny protected roots; auto-allow reads inside workDir, inputsDir, or readOnlyRoots.
+  // Reads inside workDir, inputsDir, or readOnlyRoots need nobody.
   if (isReadOnly) {
-    const isDirectorySearch = lowerTool === "grep" || lowerTool === "find" || lowerTool === "ls";
     const hasTraversalPattern =
       (lowerTool === "find" || lowerTool === "grep") &&
       isRecord(gate.input) &&
       [gate.input.pattern, gate.input.glob].some(
         (candidate) => typeof candidate === "string" && isTraversalOrAbsoluteGlobPattern(candidate),
       );
-    // Pi's `ls` names what is in one folder and goes no deeper.
-    const listsOneFolder = lowerTool === "ls";
-    let enclosesProtectedRoot = false;
-    if (gate.cwd !== null && !isReadableStudioPath(input, gate.cwd)) {
-      if (
-        isProtectedStudioWritePath(
-          input.workDir,
-          gate.cwd,
-          input.protectedRoots,
-          input.extraWritableRoots,
-          input.readOnlyRoots,
-        )
-      ) {
-        return false;
-      }
-      if (
-        isDirectorySearch &&
-        !listsOneFolder &&
-        doesDirectoryGrantEncloseProtectedRoot(gate.cwd, input.workDir, input.protectedRoots)
-      ) {
-        enclosesProtectedRoot = true;
-      }
-    }
-    for (const candidate of targetPaths) {
-      if (!isReadableStudioPath(input, candidate, baseCwd)) {
-        if (
-          isProtectedStudioWritePath(
-            input.workDir,
-            candidate,
-            input.protectedRoots,
-            input.extraWritableRoots,
-            input.readOnlyRoots,
-          )
-        ) {
-          return false;
-        }
-        if (
-          isDirectorySearch &&
-          !listsOneFolder &&
-          doesDirectoryGrantEncloseProtectedRoot(candidate, input.workDir, input.protectedRoots)
-        ) {
-          enclosesProtectedRoot = true;
-        }
-      }
-    }
+    const readPaths = targetPaths.length > 0 ? targetPaths : [baseCwd];
     if (
       !hasTraversalPattern &&
-      !enclosesProtectedRoot &&
-      ((targetPaths.length === 0 && (gate.cwd === null || isReadableStudioPath(input, gate.cwd))) ||
-        (targetPaths.length > 0 &&
-          targetPaths.every((candidate) => isReadableStudioPath(input, candidate, baseCwd))))
+      readPaths.every((candidate) => isReadableStudioPath(input, candidate, baseCwd))
     ) {
       return true;
     }
-    mayReachProtected = hasTraversalPattern || enclosesProtectedRoot;
   }
 
-  // File-change tools (`edit`, `write`) and any non-read-only, non-command path-bearing tools:
-  // Always enforce `evaluateStudioFileWritePolicy` and directory-grant enclosure.
+  if (isFileChange && mayEditReadOnlyFolder(input, targetPaths)) {
+    return false;
+  }
+
   let gitPath: string | null = null;
-  if (!isReadOnly && !isCommand) {
-    if (gate.cwd !== null && targetPaths.length === 0) {
-      const cwdPolicy = evaluateStudioFileWritePolicy({
+  if (!isReadOnly && !isCommand && targetPaths.length > 0) {
+    let allAllowed = true;
+    for (const candidate of targetPaths) {
+      const policy = evaluateStudioFileWritePolicy({
         workDir: input.workDir,
-        targetPath: gate.cwd,
+        targetPath: candidate,
         mode,
         ...writeRootsOf(input),
         allowCreateInSupervised: false,
         canEnforceNewFileOnly: false,
       });
       if (
-        cwdPolicy.decision === "deny" ||
-        doesDirectoryGrantEncloseProtectedRoot(
-          gate.cwd,
-          input.workDir,
-          rootsGrantsMustNotEnclose(input),
-        )
+        policy.decision === "deny" ||
+        doesGrantEncloseReadOnlyRoot(candidate, input.workDir, input.readOnlyRoots ?? [])
       ) {
         return false;
       }
+      if (policy.decision !== "allow") {
+        allAllowed = false;
+        if (isFileChange && policy.reason === "git_folder_requires_approval") {
+          gitPath ??= policy.canonicalTarget;
+        }
+      }
     }
-    if (targetPaths.length > 0) {
-      let allAllowed = true;
-      for (const candidate of targetPaths) {
-        const policy = evaluateStudioFileWritePolicy({
-          workDir: input.workDir,
-          targetPath: candidate,
-          mode,
-          ...writeRootsOf(input),
-          allowCreateInSupervised: false,
-          canEnforceNewFileOnly: false,
-        });
-        if (
-          policy.decision === "deny" ||
-          doesDirectoryGrantEncloseProtectedRoot(
-            candidate,
-            input.workDir,
-            rootsGrantsMustNotEnclose(input),
-          )
-        ) {
-          return false;
-        }
-        if (policy.decision !== "allow") {
-          allAllowed = false;
-          if (isFileChange && policy.reason === "git_folder_requires_approval") {
-            gitPath ??= policy.canonicalTarget;
-          }
-        }
-      }
-      if (isFileChange && allAllowed) {
-        return true;
-      }
+    if (isFileChange && allAllowed) {
+      return true;
     }
   }
 
   // Shell commands (`bash`, `powershell`):
   if (isCommand) {
-    const rawInput = isRecord(gate.input)
-      ? (() => {
-          const { description: _description, ...rest } = gate.input;
-          return {
-            ...(gate.cwd !== null && rest.cwd === undefined ? { cwd: gate.cwd } : {}),
-            ...rest,
-          };
-        })()
-      : gate.input;
-    const commandToolCall: Record<string, unknown> = {
-      title: gate.toolName,
-      rawInput,
-    };
-    const shellPolicy = evaluateShellCommandPolicy({
-      toolCall: commandToolCall,
-      mode,
-      workDir: input.workDir,
-      inputsDir: input.inputsDir,
-      ...writeRootsOf(input),
-    });
-    if (shellPolicy.decision === "deny") {
-      return false;
-    }
-    if (shellPolicy.decision === "allow") {
-      return true;
-    }
-    const commandText = shellPolicy.commandText;
+    const commandText = extractShellCommandText({ rawInput: gate.input });
     const title = formatPiToolTitle(gate.toolName, gate.input);
     const plainSummary =
       commandText.length > 0
@@ -1168,8 +1059,7 @@ export const evaluatePiToolGate = async (options: {
       plainSummary,
       technicalDetails: isRecord(gate.input) ? gate.input : { input: gate.input },
       targetPath: primaryPath,
-      // The shell policy already answered in Full access.
-      inFullAccess: "refuse",
+      inFullAccess: "allow",
     });
     return mediated.outcome === "approved";
   }
@@ -1190,7 +1080,7 @@ export const evaluatePiToolGate = async (options: {
     technicalDetails: isRecord(gate.input) ? gate.input : { input: gate.input },
     targetPath: primaryPath,
     ...(gitPath !== null ? gitFolderQuestion("Pi", gitPath) : {}),
-    inFullAccess: mayReachProtected ? "refuse" : "allow",
+    inFullAccess: "allow",
   });
   return mediated.outcome === "approved";
 };

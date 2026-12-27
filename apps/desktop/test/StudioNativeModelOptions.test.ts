@@ -177,7 +177,6 @@ const makeBaseAdapterInput = (
   prompt: "Hello",
   fallbackPrompt: null,
   workDir,
-  protectedRoots: [],
   readOnlyRoots: [],
   inputsDir: null,
   attachments: [],

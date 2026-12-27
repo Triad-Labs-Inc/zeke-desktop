@@ -15,8 +15,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   evaluateStudioFileWritePolicy,
-  isProtectedStudioWritePath,
-  verifyPathContainedInWorkDir,
+  isReadOnlyRootWritePath,
 } from "../src/studio/fileWritePolicy.ts";
 import {
   copyFileSafeAsync,
@@ -81,33 +80,34 @@ const createManagedScopeLayout = () => {
     libraryDir,
     storeDir,
     outsideDir,
-    protectedRoots: [importsDir, libraryDir, storeDir] as const,
+    readOnlyRoots: [importsDir, libraryDir, storeDir] as const,
   };
 };
 
 describe("Shared Studio path containment & write policy", () => {
   it("defeats ../ traversal, symlink/../ VFS escape, internal symlinks, external aliases, and symlink loops", () => {
-    const { workDir, outsideDir, protectedRoots } = createManagedScopeLayout();
+    const { workDir, outsideDir, readOnlyRoots } = createManagedScopeLayout();
+
+    const decide = (targetPath: string, from = workDir) =>
+      evaluateStudioFileWritePolicy({
+        workDir: from,
+        targetPath,
+        mode: "allow_edits",
+        readOnlyRoots,
+        allowCreateInSupervised: true,
+      });
+    const asks = { decision: "prompt", reason: "outside_work_dir" };
 
     // Valid relative & absolute targets inside workDir (including `..`-prefixed filenames).
-    expect(verifyPathContainedInWorkDir(workDir, "draft.md", { createOnly: true }).allowed).toBe(
-      true,
-    );
-    expect(
-      verifyPathContainedInWorkDir(workDir, path.join(workDir, "draft.md"), { createOnly: true })
-        .allowed,
-    ).toBe(true);
-    expect(verifyPathContainedInWorkDir(workDir, "..notes.md", { createOnly: true }).allowed).toBe(
-      true,
-    );
-
+    for (const inside of ["draft.md", path.join(workDir, "draft.md"), "..notes.md"]) {
+      expect(decide(inside).decision).toBe("allow");
+    }
     // Canonicalized workDir still tolerates macOS /var -> /private/var OS ancestor alias.
-    const canonicalWorkDir = realpathSync.native(workDir);
-    expect(
-      verifyPathContainedInWorkDir(canonicalWorkDir, path.join(workDir, "draft.md")).allowed,
-    ).toBe(true);
+    expect(decide(path.join(workDir, "draft.md"), realpathSync.native(workDir)).decision).toBe(
+      "allow",
+    );
 
-    // Explicit symlinked parent ancestor of workDir is allowed, while an external alias symlink is denied.
+    // Explicit symlinked parent ancestor of workDir is allowed, while one that is aliased from elsewhere asks.
     const parentAlias = path.join(makeTempDir(), "parent-alias");
     symlinkSync(path.dirname(workDir), parentAlias);
     const workViaParentAlias = path.join(parentAlias, "work");
@@ -115,51 +115,37 @@ describe("Shared Studio path containment & write policy", () => {
       workDir: workViaParentAlias,
       targetPath: path.join(workViaParentAlias, "draft.md"),
       mode: "allow_edits",
-      protectedRoots,
+      readOnlyRoots,
       allowCreateInSupervised: true,
     });
     expect(allowParentAlias.decision).toBe("allow");
 
     const externalAlias = path.join(makeTempDir(), "external-alias");
     symlinkSync(workDir, externalAlias);
-    const denyExternalAlias = evaluateStudioFileWritePolicy({
+    const asksExternalAlias = evaluateStudioFileWritePolicy({
       workDir,
       targetPath: path.join(externalAlias, "draft.md"),
       mode: "allow_edits",
-      protectedRoots,
+      readOnlyRoots,
       allowCreateInSupervised: true,
     });
-    expect(denyExternalAlias).toEqual({ decision: "deny", reason: "symlink_target_forbidden" });
+    expect(asksExternalAlias).toMatchObject({ decision: "prompt", reason: "outside_work_dir" });
 
-    // Direct `../` escape denied.
-    const escapeUp = verifyPathContainedInWorkDir(workDir, "../escape.txt", { protectedRoots });
-    expect(escapeUp.allowed).toBe(false);
-    expect(escapeUp.reason).toBe("path_escapes_work_dir");
+    expect(decide("../escape.txt")).toMatchObject(asks);
 
     // POSIX VFS `symlink-dir/../escape` traversal: `link-out -> outside/deep`, then `link-out/../secret.txt`
     // resolves to `outside/secret.txt`, NOT `workDir/secret.txt`!
     symlinkSync(path.join(outsideDir, "deep"), path.join(workDir, "link-out"));
-    const vfsEscape = verifyPathContainedInWorkDir(workDir, "link-out/../secret.txt", {
-      protectedRoots,
+    expect(decide("link-out/../secret.txt")).toMatchObject({
+      ...asks,
+      canonicalTarget: path.join(realpathSync.native(outsideDir), "secret.txt"),
     });
-    expect(vfsEscape.allowed).toBe(false);
-    expect(vfsEscape.reason).toBe("path_escapes_work_dir");
 
-    // Internal symlink inside workDir denied even when target is inside workDir.
+    // A link inside workDir asks wherever it points, a dangling one included.
     symlinkSync(path.join(workDir, "existing.md"), path.join(workDir, "internal-link.md"));
-    const internalSym = verifyPathContainedInWorkDir(workDir, "internal-link.md", {
-      protectedRoots,
-    });
-    expect(internalSym.allowed).toBe(false);
-    expect(internalSym.reason).toBe("symlink_target_forbidden");
-
-    // Dangling symlink pointing outside workDir denied.
+    expect(decide("internal-link.md")).toMatchObject(asks);
     symlinkSync(path.join(outsideDir, "future.txt"), path.join(workDir, "dangling-out.txt"));
-    const danglingOut = verifyPathContainedInWorkDir(workDir, "dangling-out.txt", {
-      protectedRoots,
-    });
-    expect(danglingOut.allowed).toBe(false);
-    expect(danglingOut.reason).toBe("dangling_symlink_ancestor");
+    expect(decide("dangling-out.txt")).toMatchObject(asks);
 
     // Symlink loop fails closed with symlink_loop_or_unreadable.
     symlinkSync(path.join(workDir, "loop-b"), path.join(workDir, "loop-a"));
@@ -168,7 +154,7 @@ describe("Shared Studio path containment & write policy", () => {
       workDir,
       targetPath: "loop-a",
       mode: "full_access",
-      protectedRoots,
+      readOnlyRoots,
       allowCreateInSupervised: true,
     });
     expect(loopCheck).toEqual({ decision: "deny", reason: "symlink_loop_or_unreadable" });
@@ -179,7 +165,7 @@ describe("Shared Studio path containment & write policy", () => {
         workDir,
         targetPath: "bad\0name.txt",
         mode: "full_access",
-        protectedRoots,
+        readOnlyRoots,
         allowCreateInSupervised: true,
       }),
     ).toEqual({ decision: "deny", reason: "invalid_target_path" });
@@ -188,14 +174,14 @@ describe("Shared Studio path containment & write policy", () => {
         workDir: path.join(workDir, "nonexistent-root"),
         targetPath: "file.txt",
         mode: "full_access",
-        protectedRoots,
+        readOnlyRoots,
         allowCreateInSupervised: true,
       }),
     ).toEqual({ decision: "deny", reason: "work_dir_unavailable" });
   });
 
-  it("denies protected roots (imports, library, store, legacy .zeke-versions/inputs, dangling symlinks, APFS case variants) even in full_access", () => {
-    const { scopeDir, workDir, importsDir, libraryDir, storeDir, outsideDir, protectedRoots } =
+  it("denies read-only roots (through dangling symlinks and APFS case variants too) even in full_access", () => {
+    const { scopeDir, workDir, importsDir, libraryDir, storeDir, outsideDir, readOnlyRoots } =
       createManagedScopeLayout();
 
     // Dangling symlinks pointing into imports/, library/, and storeDir.
@@ -209,32 +195,31 @@ describe("Shared Studio path containment & write policy", () => {
     );
     symlinkSync(path.join(storeDir, "evil.sqlite"), path.join(workDir, "dangling-store"));
 
-    // Lazy (not-yet-created) protected root under the same tmpdir/macOS /var ancestor.
-    const lazyProtected = path.join(scopeDir, "lazy-protected-root");
-    const extendedProtected = [...protectedRoots, lazyProtected];
+    // Lazy (not-yet-created) read-only root under the same tmpdir/macOS /var ancestor.
+    const lazyReadOnly = path.join(scopeDir, "lazy-read-only-root");
+    const extendedRoots = [...readOnlyRoots, lazyReadOnly];
 
-    const protectedTargets = [
+    const readOnlyTargets = [
       path.join(importsDir, "imp-1", "data.csv"),
       path.join(libraryDir, "file-1", "current", "doc.md"),
       path.join(storeDir, "scope.sqlite"),
-      path.join(lazyProtected, "nested", "file.txt"),
+      path.join(lazyReadOnly, "nested", "file.txt"),
       "../../../imports/imp-1/new.csv",
       "../../../library/file-1/versions/v2.md",
       "dangling-imports",
       "dangling-library",
       "dangling-store",
-      "../.zeke-versions/v1.md",
-      "../inputs/data.csv",
-      ".zeke-versions/snap.md",
     ];
 
-    for (const targetPath of protectedTargets) {
-      expect(isProtectedStudioWritePath(workDir, targetPath, extendedProtected)).toBe(true);
+    for (const targetPath of readOnlyTargets) {
+      expect(isReadOnlyRootWritePath(workDir, targetPath, { readOnlyRoots: extendedRoots })).toBe(
+        true,
+      );
       const decision = evaluateStudioFileWritePolicy({
         workDir,
         targetPath,
         mode: "full_access",
-        protectedRoots: extendedProtected,
+        readOnlyRoots: extendedRoots,
         allowCreateInSupervised: true,
       });
       expect(decision.decision).toBe("deny");
@@ -243,34 +228,29 @@ describe("Shared Studio path containment & write policy", () => {
     // On case-insensitive platforms (macOS APFS / Windows NTFS), uppercase case variants are also denied.
     const caseVariants =
       process.platform === "darwin" || process.platform === "win32"
-        ? [
-            "../../../IMPORTS/imp-1/data.csv",
-            "../../../LIBRARY/file-1/current/doc.md",
-            "../.ZEKE-VERSIONS/snap.md",
-            "../INPUTS/data.csv",
-          ]
+        ? ["../../../IMPORTS/imp-1/data.csv", "../../../LIBRARY/file-1/current/doc.md"]
         : [];
     for (const variant of caseVariants) {
-      expect(isProtectedStudioWritePath(workDir, variant, protectedRoots)).toBe(true);
+      expect(isReadOnlyRootWritePath(workDir, variant, { readOnlyRoots })).toBe(true);
       const decision = evaluateStudioFileWritePolicy({
         workDir,
         targetPath: variant,
         mode: "full_access",
-        protectedRoots,
+        readOnlyRoots,
         allowCreateInSupervised: true,
       });
       expect(decision.decision).toBe("deny");
     }
 
-    // Non-protected valid path outside workDir IS allowed in full_access, denied in allow_edits/supervised.
+    // Any other path outside workDir is allowed in full_access and asked about below it.
     const outsideTarget = path.join(outsideDir, "allowed-in-full-access.txt");
-    expect(isProtectedStudioWritePath(workDir, outsideTarget, protectedRoots)).toBe(false);
+    expect(isReadOnlyRootWritePath(workDir, outsideTarget, { readOnlyRoots })).toBe(false);
     expect(
       evaluateStudioFileWritePolicy({
         workDir,
         targetPath: outsideTarget,
         mode: "full_access",
-        protectedRoots,
+        readOnlyRoots,
         allowCreateInSupervised: true,
       }).decision,
     ).toBe("allow");
@@ -279,21 +259,21 @@ describe("Shared Studio path containment & write policy", () => {
         workDir,
         targetPath: outsideTarget,
         mode: "allow_edits",
-        protectedRoots,
+        readOnlyRoots,
         allowCreateInSupervised: true,
       }),
-    ).toEqual({ decision: "deny", reason: "path_escapes_work_dir" });
+    ).toMatchObject({ decision: "prompt", reason: "outside_work_dir" });
   });
 
   it("enforces supervised overwrite prompts, new-file-only grants, and fallback to approval when enforcement is unavailable", () => {
-    const { workDir, protectedRoots } = createManagedScopeLayout();
+    const { workDir, readOnlyRoots } = createManagedScopeLayout();
 
     // Existing file in supervised mode -> prompt with existing_file_requires_approval.
     const overwriteAttempt = evaluateStudioFileWritePolicy({
       workDir,
       targetPath: "existing.md",
       mode: "supervised",
-      protectedRoots,
+      readOnlyRoots,
       allowCreateInSupervised: true,
       canEnforceNewFileOnly: true,
     });
@@ -309,7 +289,7 @@ describe("Shared Studio path containment & write policy", () => {
         workDir,
         targetPath: "existing.md",
         mode: "allow_edits",
-        protectedRoots,
+        readOnlyRoots,
         allowCreateInSupervised: true,
       }).decision,
     ).toBe("allow");
@@ -319,7 +299,7 @@ describe("Shared Studio path containment & write policy", () => {
       workDir,
       targetPath: "brand-new.md",
       mode: "supervised",
-      protectedRoots,
+      readOnlyRoots,
       allowCreateInSupervised: true,
       canEnforceNewFileOnly: true,
     });
@@ -331,7 +311,7 @@ describe("Shared Studio path containment & write policy", () => {
         workDir,
         targetPath: "brand-new-2.md",
         mode: "supervised",
-        protectedRoots,
+        readOnlyRoots,
         allowCreateInSupervised: true,
       }),
     ).toEqual({
@@ -345,7 +325,7 @@ describe("Shared Studio path containment & write policy", () => {
       workDir,
       targetPath: "brand-new.md",
       mode: "supervised",
-      protectedRoots,
+      readOnlyRoots,
       allowCreateInSupervised: true,
       canEnforceNewFileOnly: false,
     });
@@ -360,7 +340,7 @@ describe("Shared Studio path containment & write policy", () => {
       workDir,
       targetPath: "brand-new.md",
       mode: "supervised",
-      protectedRoots,
+      readOnlyRoots,
       allowCreateInSupervised: false,
     });
     expect(noCreatePrompt).toEqual({
@@ -468,13 +448,13 @@ describe("Shared Studio path containment & write policy", () => {
     expect(canonicalizePathWithMissingTail(loopA)).toBeNull();
     expect(canonicalizePathWithMissingTail(path.join(loopA, "child"))).toBeNull();
 
-    // Policy fails closed (`deny`) even in `full_access` when any protected root is a dangling symlink.
+    // Policy fails closed (`deny`) even in `full_access` when any read-only root is a dangling symlink.
     const { workDir, outsideDir } = createManagedScopeLayout();
     const decision = evaluateStudioFileWritePolicy({
       workDir,
       targetPath: path.join(outsideDir, "anything.txt"),
       mode: "full_access",
-      protectedRoots: [danglingLink],
+      readOnlyRoots: [danglingLink],
       allowCreateInSupervised: true,
     });
     expect(decision.decision).toBe("deny");

@@ -562,7 +562,7 @@ describe("Studio auto-managed codebases end to end", () => {
           assert.isTrue(chat.ok);
           if (!chat.ok) return;
 
-          // Turn 1 in full_access with default storage: must still guide ./<name>/ (never direct writes into protected studioRoot).
+          // Turn 1 in full_access with default storage: must still guide ./<name>/.
           const run1 = yield* studio.startRun({
             chatId: chat.data.chatId,
             clientRequestId: "req-queue-1",
@@ -619,15 +619,14 @@ describe("Studio auto-managed codebases end to end", () => {
       }),
   );
 
-  it("allows OpenCode, Pi, and Antigravity to read a Turn-2 managed codebase inside studioRoot while still blocking library/imports", async () => {
+  it("allows OpenCode, Pi, and Antigravity to read a Turn-2 managed codebase inside studioRoot while asking about the rest", async () => {
     const outer = realpathSync.native(makeTempDir("zeke-harness-extra-"));
     const studioRoot = path.join(outer, "studio");
     const scopeDir = path.join(studioRoot, "acct", "ws");
     const workDir = path.join(scopeDir, "chats", "chat-1", "work");
     const libraryDir = path.join(scopeDir, "library");
-    const importsDir = path.join(scopeDir, "imports");
     const managedRepo = path.join(scopeDir, "codebases", "freefall");
-    for (const dir of [workDir, libraryDir, importsDir, managedRepo]) {
+    for (const dir of [workDir, libraryDir, managedRepo]) {
       mkdirSync(dir, { recursive: true });
     }
     const repoReadme = path.join(managedRepo, "README.md");
@@ -638,7 +637,6 @@ describe("Studio auto-managed codebases end to end", () => {
     const baseInput = (provider: StudioProvider): AdapterRunInput => ({
       ...makeAntigravityRunInput({
         workDir,
-        protectedRoots: [studioRoot, libraryDir, importsDir],
         target: makeTarget(provider, "allow_edits"),
         onApproval: async () => ({ decision: "denied", decisionNote: null }),
       }),
@@ -699,70 +697,6 @@ describe("Studio auto-managed codebases end to end", () => {
     assert.deepStrictEqual(
       await handleAcpPermissionRequest(baseInput("antigravity"), signal, acpRead(secretLibrary)),
       { outcome: { outcome: "selected", optionId: "reject-once" } },
-    );
-
-    // Follow-up shell commands inside `<scopeDir>/codebases/freefall` must NOT be hard-rejected
-    // on OpenCode or Pi (approval callback runs instead), while commands touching `library/` stay hard-rejected.
-    const approvedInput = (provider: StudioProvider): AdapterRunInput => ({
-      ...makeAntigravityRunInput({
-        workDir,
-        protectedRoots: [studioRoot, libraryDir, importsDir],
-        target: makeTarget(provider, "allow_edits"),
-        onApproval: async () => ({ decision: "approved", decisionNote: null }),
-      }),
-      extraWritableRoots: [managedRepo],
-    });
-    assert.strictEqual(
-      await evaluateOpenCodePermissionRequest({
-        input: approvedInput("opencode"),
-        signal,
-        studioMcpActive: false,
-        request: {
-          id: "3",
-          sessionID: "sess-1",
-          permission: "bash",
-          patterns: [`cd "${managedRepo}" && npm test`],
-          metadata: { command: `cd "${managedRepo}" && npm test` },
-        },
-      }),
-      "once",
-    );
-    assert.strictEqual(
-      await evaluateOpenCodePermissionRequest({
-        input: approvedInput("opencode"),
-        signal,
-        studioMcpActive: false,
-        request: {
-          id: "4",
-          sessionID: "sess-1",
-          permission: "bash",
-          patterns: [`cat "${secretLibrary}"`],
-          metadata: { command: `cat "${secretLibrary}"` },
-        },
-      }),
-      "reject",
-    );
-    assert.isTrue(
-      await evaluatePiToolGate({
-        input: approvedInput("pi"),
-        signal,
-        gate: {
-          toolName: "bash",
-          input: { command: `cd "${managedRepo}" && npm test` },
-          cwd: workDir,
-        },
-      }),
-    );
-    assert.isFalse(
-      await evaluatePiToolGate({
-        input: approvedInput("pi"),
-        signal,
-        gate: {
-          toolName: "bash",
-          input: { command: `cat "${secretLibrary}"` },
-          cwd: workDir,
-        },
-      }),
     );
   });
 

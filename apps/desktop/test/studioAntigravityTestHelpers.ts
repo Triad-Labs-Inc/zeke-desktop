@@ -193,7 +193,7 @@ export const makeAntigravityRunInput = (overrides: {
   readonly prompt?: string;
   readonly fallbackPrompt?: string | null;
   readonly workDir: string;
-  readonly protectedRoots?: ReadonlyArray<string>;
+  readonly readOnlyRoots?: ReadonlyArray<string>;
   readonly target?: RunTarget;
   readonly providerSessionId?: string | null;
   readonly nativeSessionRef?: string | null;
@@ -228,7 +228,7 @@ export const makeAntigravityRunInput = (overrides: {
     prompt: overrides.prompt ?? "Say hello",
     fallbackPrompt: overrides.fallbackPrompt ?? null,
     workDir: overrides.workDir,
-    protectedRoots: overrides.protectedRoots ?? [],
+    readOnlyRoots: overrides.readOnlyRoots ?? [],
     inputsDir: null,
     attachments: [],
     target: overrides.target ?? {

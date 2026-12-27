@@ -112,7 +112,7 @@ export interface StudioDirectoriesConfigValue {
   readonly studioRoot: string;
   /** Stable per-build + server-folder identifier hashed into `<buildServerHash>`. */
   readonly buildServerKey: string;
-  /** Optional authoritative SQLite store directory to include in `protectedRootsForScope`. */
+  /** The authoritative SQLite store directory, which holds nothing to import. */
   readonly storeDir?: string;
   /** Additional managed/app-data roots (e.g. Electron `storageRoot` / `userData`) denied as attachment sources. */
   readonly deniedSourceRoots?: ReadonlyArray<string>;
@@ -136,10 +136,6 @@ export interface StudioDirectoriesService {
   readonly chatPaths: (scope: StudioScope, chatId: string) => StudioChatPaths;
   readonly importPaths: (scope: StudioScope, importId: string) => StudioImportPaths;
   readonly libraryFilePaths: (scope: StudioScope, fileId: string) => StudioLibraryFilePaths;
-  readonly protectedRootsForScope: (
-    scope: StudioScope,
-    extraProtectedRoots?: ReadonlyArray<string>,
-  ) => ReadonlyArray<string>;
   readonly isInsideManagedOrDeniedRoot: (candidatePath: string) => boolean;
   /** Whether `candidatePath` is strictly inside this scope's `codebases/` directory (and never a denied root). */
   readonly isInsideScopeCodebasesDir: (scope: StudioScope, candidatePath: string) => boolean;
@@ -326,28 +322,6 @@ const makeStudioDirectories = Effect.gen(function* () {
     ...(configuredStoreDir !== undefined ? [configuredStoreDir] : []),
     ...(config.deniedSourceRoots ?? []).filter((root) => root.trim().length > 0),
   ];
-
-  const protectedRootsForScope = (
-    scope: StudioScope,
-    extraProtectedRoots?: ReadonlyArray<string>,
-  ): ReadonlyArray<string> => {
-    const { importsRootDir, libraryRootDir } = buildScopeRoots(buildRoot, scope);
-    // Include `config.studioRoot` so every other account's, workspace's, and
-    // chat's managed directories stay protected even in `full_access` mode
-    // while `fileWritePolicy` keeps only the active chat's `workDir` writable.
-    const roots = [config.studioRoot, importsRootDir, libraryRootDir];
-    if (configuredStoreDir !== undefined) {
-      roots.push(configuredStoreDir);
-    }
-    if (extraProtectedRoots !== undefined) {
-      for (const extra of extraProtectedRoots) {
-        if (extra.trim().length > 0) {
-          roots.push(extra);
-        }
-      }
-    }
-    return roots;
-  };
 
   const ensureScopeBaseChain = (scope: StudioScope): { readonly scopeDir: string } => {
     const { accountDir, scopeDir } = buildScopeBase(buildRoot, scope);
@@ -914,7 +888,6 @@ const makeStudioDirectories = Effect.gen(function* () {
     chatPaths: (scope, chatId) => buildChatPaths(buildRoot, scope, chatId),
     importPaths: (scope, importId) => buildImportPaths(buildRoot, scope, importId),
     libraryFilePaths: (scope, fileId) => buildLibraryFilePaths(buildRoot, scope, fileId),
-    protectedRootsForScope,
     isInsideManagedOrDeniedRoot,
     isInsideScopeCodebasesDir,
     enclosesManagedOrDeniedRoot,

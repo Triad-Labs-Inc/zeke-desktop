@@ -82,7 +82,6 @@ const trace = async (provider: StudioProvider, harness: Harness): Promise<Trace>
     target: { ...target, options: { ...target.options, permissionMode: "supervised" } },
     workDir: makeTempDir(),
     inputsDir: null,
-    protectedRoots: [],
     extraWritableRoots: [],
     readOnlyRoots: [],
     providerSessionId: null,

@@ -1,8 +1,7 @@
 import type { RunProviderLimit } from "@zeke/shared";
 import {
-  doesDirectoryGrantEncloseProtectedRoot,
+  doesGrantEncloseReadOnlyRoot,
   evaluateStudioFileWritePolicy,
-  rootsGrantsMustNotEnclose,
   writeRootsOf,
 } from "../../studio/fileWritePolicy.ts";
 import type { AdapterRunInput } from "../HarnessAdapter.ts";
@@ -13,6 +12,7 @@ import {
   gitFolderQuestion,
   isRecord,
   raceWithAbort,
+  mayEditReadOnlyFolder,
   requestMediatedApproval,
 } from "./adapterUtils.ts";
 import { codexLimitOf, makeCodexRateLimits } from "./agentLimits.ts";
@@ -30,7 +30,6 @@ import {
   validateCodexNetworkPermissions,
 } from "./codexProtocol.ts";
 import type { JsonRpcNotification, JsonRpcServerRequest } from "./jsonRpcTransport.ts";
-import { evaluateShellCommandPolicy } from "./shellCommandPolicy.ts";
 
 /**
  * Cohesive per-server Codex turn router and approval mediator.
@@ -171,17 +170,13 @@ const isTurnActive = (turn: ActiveTurnController | undefined): turn is ActiveTur
   !turn.cancelController.signal.aborted &&
   !turn.input.abortSignal.aborted;
 
-const hasDeniedWritePath = (
-  turn: ActiveTurnController,
-  paths: ReadonlyArray<string>,
-  roots = writeRootsOf(turn.input),
-): boolean => {
+const hasDeniedWritePath = (turn: ActiveTurnController, paths: ReadonlyArray<string>): boolean => {
   for (const candidate of paths) {
     const policy = evaluateStudioFileWritePolicy({
       workDir: turn.input.workDir,
       targetPath: candidate,
       mode: turn.input.target.options.permissionMode,
-      ...roots,
+      ...writeRootsOf(turn.input),
       allowCreateInSupervised: false,
       canEnforceNewFileOnly: false,
     });
@@ -207,42 +202,7 @@ const handleCommandApproval = async (
   if (!additionalCheck.ok) {
     return { decision: "decline" };
   }
-  const mode = turn.input.target.options.permissionMode;
-  const roots = writeRootsOf(turn.input);
-  // Full access may run commands in the project's other codebases.
-  const cwdRoots = mode === "full_access" ? { ...roots, readOnlyRoots: [] } : roots;
-  if (
-    typeof params.cwd === "string" &&
-    params.cwd.trim().length > 0 &&
-    (hasDeniedWritePath(turn, [params.cwd], cwdRoots) ||
-      doesDirectoryGrantEncloseProtectedRoot(
-        params.cwd,
-        turn.input.workDir,
-        turn.input.protectedRoots,
-      ))
-  ) {
-    return { decision: "decline" };
-  }
-
   const command = readCodexCommandText(params.command);
-  const shellPolicy = evaluateShellCommandPolicy({
-    toolCall: {
-      title: "codex-command",
-      rawInput: {
-        ...(command.length > 0 ? { command } : {}),
-        ...(typeof params.cwd === "string" && params.cwd.trim().length > 0
-          ? { cwd: params.cwd.trim() }
-          : {}),
-      },
-    },
-    mode,
-    workDir: turn.input.workDir,
-    inputsDir: turn.input.inputsDir,
-    ...roots,
-  });
-  if (shellPolicy.decision === "deny") {
-    return { decision: "decline" };
-  }
   const reason =
     typeof params.reason === "string" && params.reason.trim().length > 0
       ? params.reason.trim()
@@ -315,10 +275,10 @@ const handleFileChangeApproval = async (
   if (
     typeof params.grantRoot === "string" &&
     params.grantRoot.trim().length > 0 &&
-    doesDirectoryGrantEncloseProtectedRoot(
+    doesGrantEncloseReadOnlyRoot(
       params.grantRoot,
       turn.input.workDir,
-      rootsGrantsMustNotEnclose(turn.input),
+      turn.input.readOnlyRoots ?? [],
     )
   ) {
     return { decision: "decline" };
@@ -326,38 +286,36 @@ const handleFileChangeApproval = async (
   const itemId = typeof params.itemId === "string" ? params.itemId : undefined;
   const cachedPaths = itemId !== undefined ? (turn.fileChangePathsByItemId.get(itemId) ?? []) : [];
   const candidatePaths = mergeUniquePaths(extractCodexFileChangePaths(params), cachedPaths);
-  if (hasDeniedWritePath(turn, candidatePaths)) {
+  if (
+    hasDeniedWritePath(turn, candidatePaths) ||
+    mayEditReadOnlyFolder(turn.input, candidatePaths)
+  ) {
     return { decision: "decline" };
   }
 
   const mode = turn.input.target.options.permissionMode;
-  // In `full_access`, Codex sends file-change approvals so Studio can enforce the guarded
-  // folders pre-execution; auto-accept once every path, `grantRoot` included, passed the protected/read-only checks above.
-  if (mode === "full_access" && candidatePaths.length > 0) {
+  // Codex asks before each change in Full access only so that the check above can refuse one.
+  if (mode === "full_access") {
     return { decision: "accept" };
   }
 
-  // In `allow_edits` and `auto`, auto-approve file changes strictly verified inside `workDir`
-  // (or the worktree's Git dir) and outside protected and read-only roots; anything else asks
-  // the user. `candidatePaths` holds `grantRoot` too.
+  // Beyond `supervised`, edits in the thread's own folder need nobody; anything else asks.
+  // `candidatePaths` holds `grantRoot` too.
   const policies = candidatePaths.map((targetPath) =>
     evaluateStudioFileWritePolicy({
       workDir: turn.input.workDir,
       targetPath,
-      mode: "allow_edits",
+      mode,
       ...writeRootsOf(turn.input),
       allowCreateInSupervised: false,
       canEnforceNewFileOnly: false,
     }),
   );
-  // `allow_edits` asks only about Git's folder.
-  const gitPath = policies.find((policy) => policy.decision === "prompt")?.canonicalTarget ?? null;
-  if (
-    mode !== "supervised" &&
-    gitPath === null &&
-    policies.length > 0 &&
-    policies.every((policy) => policy.decision !== "deny")
-  ) {
+  const gitPolicy = policies.find(
+    (policy) => policy.decision === "prompt" && policy.reason === "git_folder_requires_approval",
+  );
+  const gitPath = gitPolicy?.decision === "prompt" ? gitPolicy.canonicalTarget : null;
+  if (policies.length > 0 && policies.every((policy) => policy.decision === "allow")) {
     return { decision: "accept" };
   }
 
@@ -379,8 +337,7 @@ const handleFileChangeApproval = async (
     technicalDetails: candidatePaths.length > 0 ? { ...params, candidatePaths } : params,
     targetPath: primaryPath,
     ...(gitPath !== null ? gitFolderQuestion("Codex", gitPath) : {}),
-    // Full access gets here only when the change doesn't say which files.
-    inFullAccess: "refuse",
+    inFullAccess: "allow",
   });
   if (mediated.outcome === "approved") {
     return { decision: "accept" };

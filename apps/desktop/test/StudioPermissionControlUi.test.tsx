@@ -138,7 +138,7 @@ describe("StudioPermissionControl UI", () => {
     const menu = await screen.findByRole("menu");
     expect(menu.querySelectorAll("[data-permission-choice]")).toHaveLength(4);
     expect(menu.textContent).toContain("Ask before edits & commands");
-    expect(menu.textContent).toContain("Edit freely, ask on commands");
+    expect(menu.textContent).toContain("Edit freely, ask before riskier commands");
 
     // Auto is unsupported on OpenCode: stays disabled with clear explanation.
     const autoItem = within(menu).getByRole("menuitem", { name: /Auto/i });

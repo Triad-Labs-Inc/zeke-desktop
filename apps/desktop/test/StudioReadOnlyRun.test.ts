@@ -68,7 +68,6 @@ const fullAccess = (provider: StudioProvider) => {
 const reviewInput = (provider: StudioProvider, workDir: string): AdapterRunInput => ({
   ...makeCodexRunInput({
     workDir,
-    protectedRoots: [makeTempDir()],
     target: readOnlyTarget(fullAccess(provider)),
     onApproval: async () => readOnlyDenial,
   }),

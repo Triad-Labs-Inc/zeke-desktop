@@ -91,11 +91,9 @@ describe("Studio permission modes", () => {
   it("declares Auto only for agents that have one", () => {
     expect(studioProviderPermissionModes.codex).toContain("auto");
     expect(studioProviderPermissionModes["claude-code"]).toContain("auto");
-    expect(studioProviderPermissionModes.antigravity).toEqual([
-      "supervised",
-      "allow_edits",
-      "full_access",
-    ]);
+    expect(studioProviderPermissionModes.antigravity).toContain("auto");
+    expect(studioProviderPermissionModes.opencode).not.toContain("auto");
+    expect(studioProviderPermissionModes.pi).not.toContain("auto");
   });
 
   it("decodes auto in RunTarget and optional supportedPermissionModes on capabilities", () => {
@@ -476,7 +474,6 @@ describe("Studio wire, library & protocol schemas", () => {
       prompt: "Summarize",
       fallbackPrompt: null,
       workDir: "/tmp/work",
-      protectedRoots: ["/tmp/studio"],
       inputsDir: null,
       attachments: [],
       target,

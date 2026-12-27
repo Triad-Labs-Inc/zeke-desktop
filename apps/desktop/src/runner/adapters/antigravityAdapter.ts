@@ -1,5 +1,5 @@
 import type { RunnerProviderCapability, RunProviderLimit } from "@zeke/shared";
-import { studioProviderPermissionModes } from "@zeke/shared/studioState";
+import { type StudioPermissionMode, studioProviderPermissionModes } from "@zeke/shared/studioState";
 import { randomUUID } from "node:crypto";
 import type {
   AdapterRunHandle,
@@ -11,6 +11,7 @@ import { antigravityInstallCommand } from "../../studio/providerSetup.ts";
 import { resolveConfigDir } from "../providerEnv.ts";
 import { refuseUnheldRun } from "../readOnlyRun.ts";
 import {
+  clampStudioId,
   isRecord,
   raceWithAbort,
   resolveEffectivePrompt,
@@ -20,6 +21,7 @@ import {
 } from "./adapterUtils.ts";
 import { handleAcpPermissionRequest } from "./antigravityPermissions.ts";
 import {
+  antigravityAutoModeId,
   agentDisallowsHttpMcp,
   antigravityColdStartGraceMillis,
   extractAcpConfigInfo,
@@ -80,8 +82,7 @@ import { unsupportedSetupStep } from "./vendorCliInstall.ts";
  *   grace timeout on `initialize`, without blocking `CredentialLock` writers.
  * - Strictly validates any surfaced Google login URL to `https://accounts.google.com`.
  * - Inspects ALL paths in ACP `session/request_permission` (`toolCall.locations`
- *   and `toolCall.rawInput`) with fail-closed `evaluateStudioFileWritePolicy` and
- *   `doesDirectoryGrantEncloseProtectedRoot` across all permission tiers.
+ *   and `toolCall.rawInput`), so none can hide an edit in a read-only folder.
  * - Rejects persistent-only (`allow_always` / `reject_always`) permission choices
  *   for one-shot approvals so commands, fetches, and edits never mint persistent grants.
  * - Suppresses historical ACP `session/update` replays during `session/load` until
@@ -231,6 +232,14 @@ const openOrResumeAcpSession = async (params: {
   return { sessionId: acpSessionId, sessionMeta, fellBackToFreshSession };
 };
 
+const withPermissionMode = (
+  input: AdapterRunInput,
+  permissionMode: StudioPermissionMode,
+): AdapterRunInput => ({
+  ...input,
+  target: { ...input.target, options: { ...input.target.options, permissionMode } },
+});
+
 const configureAcpSession = async (params: {
   readonly rpc: JsonRpcTransport;
   readonly sessionId: string;
@@ -238,35 +247,64 @@ const configureAcpSession = async (params: {
   readonly input: AdapterRunInput;
   readonly signal: AbortSignal;
   readonly rpcTimeoutMillis: number;
-}): Promise<void> => {
+}): Promise<{ readonly isInAuto: boolean }> => {
   const { rpc, sessionId, sessionMeta, input, signal, rpcTimeoutMillis } = params;
   const modeInfo = extractAcpModeInfo(sessionMeta);
-  if (modeInfo.advertisesModes && modeInfo.matchedSupervisedModeId === null) {
-    // Server advertised modes (e.g. `yolo`/`auto`) without any supervised/ask mode.
-    throw new Error("antigravity_supervised_mode_unavailable");
-  }
-  const targetModeId = modeInfo.matchedSupervisedModeId ?? "default";
-  try {
-    const racedMode = await raceWithAbort(
-      rpc.request("session/set_mode", { sessionId, modeId: targetModeId }, rpcTimeoutMillis),
+  const supervisedModeId = modeInfo.matchedSupervisedModeId ?? "default";
+  const setMode = async (modeId: string): Promise<void> => {
+    const raced = await raceWithAbort(
+      rpc.request("session/set_mode", { sessionId, modeId }, rpcTimeoutMillis),
       signal,
     );
-    if (racedMode.aborted) {
+    if (raced.aborted) {
       throw new Error("run_aborted");
     }
-  } catch (modeError) {
-    if (signal.aborted || isJsonRpcTransportFailure(rpc, modeError)) {
-      throw modeError;
+  };
+  const wantsAuto = input.target.options.permissionMode === "auto";
+  let isInAuto = false;
+  if (wantsAuto && modeInfo.offersAuto) {
+    try {
+      await setMode(antigravityAutoModeId);
+      isInAuto = true;
+    } catch (modeError) {
+      if (signal.aborted || isJsonRpcTransportFailure(rpc, modeError)) {
+        throw modeError;
+      }
     }
-    // Fail closed whenever supervision cannot be verified — including when ACP omits
-    // `modes` metadata and rejects `session/set_mode` — unless the server explicitly
-    // advertised modes and is already in the verified supervised mode.
-    const alreadySupervised =
-      modeInfo.advertisesModes &&
-      modeInfo.currentModeId !== null &&
-      modeInfo.currentModeId.toLowerCase() === targetModeId.toLowerCase();
-    if (!alreadySupervised) {
-      throw new Error("antigravity_supervised_mode_unavailable", { cause: modeError });
+  }
+  if (wantsAuto && !isInAuto) {
+    const now = new Date().toISOString();
+    input.emitter.emitActivity({
+      id: clampStudioId(`antigravity-mode-${input.runId}`),
+      kind: "note",
+      title: "Antigravity asks more than this mode does",
+      detail: "Antigravity doesn't offer Auto to this account, so it asks as in Supervised.",
+      status: "completed",
+      startedAt: now,
+      finishedAt: now,
+    });
+  }
+  if (!isInAuto) {
+    if (modeInfo.advertisesModes && modeInfo.matchedSupervisedModeId === null) {
+      // Server advertised modes (e.g. `yolo`) without any supervised/ask mode.
+      throw new Error("antigravity_supervised_mode_unavailable");
+    }
+    try {
+      await setMode(supervisedModeId);
+    } catch (modeError) {
+      if (signal.aborted || isJsonRpcTransportFailure(rpc, modeError)) {
+        throw modeError;
+      }
+      // Fail closed whenever supervision cannot be verified — including when ACP omits
+      // `modes` metadata and rejects `session/set_mode` — unless the server explicitly
+      // advertised modes and is already in the verified supervised mode.
+      const alreadySupervised =
+        modeInfo.advertisesModes &&
+        modeInfo.currentModeId !== null &&
+        modeInfo.currentModeId.toLowerCase() === supervisedModeId.toLowerCase();
+      if (!alreadySupervised) {
+        throw new Error("antigravity_supervised_mode_unavailable", { cause: modeError });
+      }
     }
   }
 
@@ -372,6 +410,7 @@ const configureAcpSession = async (params: {
       }
     }
   }
+  return { isInAuto };
 };
 
 export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}): HarnessAdapter => {
@@ -707,6 +746,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
 
           const trackedTools = new Map<string, TrackedAcpToolCall>();
           let unansweredRequests = 0;
+          let permissionInput = input;
           const proseInput = { emitter: withParagraphBreaks(input.emitter) };
           const isTurnActiveForParams = (params: unknown): boolean =>
             acceptingTurnUpdates &&
@@ -741,10 +781,15 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
                   return { outcome: { outcome: "cancelled" } };
                 }
                 unansweredRequests += 1;
-                return handleAcpPermissionRequest(input, cancelController.signal, request, {
-                  studioMcpActive: docMcpServer !== undefined,
-                  registeredMcpServerName: docMcpServer?.mcpServerConfig.name ?? null,
-                }).finally(() => {
+                return handleAcpPermissionRequest(
+                  permissionInput,
+                  cancelController.signal,
+                  request,
+                  {
+                    studioMcpActive: docMcpServer !== undefined,
+                    registeredMcpServerName: docMcpServer?.mcpServerConfig.name ?? null,
+                  },
+                ).finally(() => {
                   unansweredRequests -= 1;
                 });
               }
@@ -866,7 +911,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
             return;
           }
 
-          await configureAcpSession({
+          const { isInAuto } = await configureAcpSession({
             rpc,
             sessionId: boundSessionId,
             sessionMeta,
@@ -874,6 +919,9 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
             signal: cancelController.signal,
             rpcTimeoutMillis,
           });
+          if (input.target.options.permissionMode === "auto" && !isInAuto) {
+            permissionInput = withPermissionMode(input, "supervised");
+          }
 
           if (cancelController.signal.aborted) {
             emitAbortedTerminal("Antigravity credentials changed before the turn could start.");

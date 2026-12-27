@@ -151,7 +151,6 @@ const makeRunInput = (
     prompt: overrides?.prompt ?? "Run checks",
     fallbackPrompt: overrides?.fallbackPrompt ?? "Fallback: Run checks",
     workDir,
-    protectedRoots: overrides?.protectedRoots ?? [],
     extraWritableRoots: overrides?.extraWritableRoots ?? [],
     readOnlyRoots: overrides?.readOnlyRoots ?? [],
     inputsDir: overrides?.inputsDir ?? null,
@@ -411,9 +410,9 @@ describe("makeOpenCodeAdapter OpenCode 2.x SDK & shared server lifecycle", () =>
   it("speaks real OpenCode 2.x routes/schemas, mediates permission.asked, cancels forms, and wires MCP", async () => {
     const rootDir = makeTempDir("zeke-oc2-e2e-");
     const workDir = path.join(rootDir, "work");
-    const protectedDir = path.join(rootDir, "library");
+    const readOnlyDir = path.join(rootDir, "library");
     mkdirSync(workDir, { recursive: true });
-    mkdirSync(protectedDir, { recursive: true });
+    mkdirSync(readOnlyDir, { recursive: true });
     writeFileSync(path.join(workDir, "app.ts"), "export const v = 2;\n");
 
     let expectedAuth = "";
@@ -481,7 +480,7 @@ describe("makeOpenCodeAdapter OpenCode 2.x SDK & shared server lifecycle", () =>
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ data: makeV2InboxUser("ses_v2_99", "Run checks") }));
 
-          // 1. Permission targeting protected root -> hard-rejected WITH message.
+          // 1. Permission targeting a read-only folder -> hard-rejected WITH message.
           sseRes?.write(
             `data: ${JSON.stringify({
               type: "permission.asked",
@@ -489,7 +488,7 @@ describe("makeOpenCodeAdapter OpenCode 2.x SDK & shared server lifecycle", () =>
                 id: "per_bad",
                 sessionID: "ses_v2_99",
                 action: "edit",
-                resources: [path.join(protectedDir, "deck.json")],
+                resources: [path.join(readOnlyDir, "deck.json")],
               },
             })}\n\n`,
           );
@@ -651,7 +650,7 @@ describe("makeOpenCodeAdapter OpenCode 2.x SDK & shared server lifecycle", () =>
     try {
       const { input, stub } = makeRunInput({
         workDir,
-        protectedRoots: [protectedDir],
+        readOnlyRoots: [readOnlyDir],
         documentOps: makeStubDocumentOps(),
         target: makeRunTarget({ permissionMode: "allow_edits", reasoningEffort: "high" }),
       });
@@ -1371,213 +1370,41 @@ describe("makeOpenCodeAdapter OpenCode 2.x SDK & shared server lifecycle", () =>
     }
   });
 
-  it("auto-approves normal shell commands in full_access with active protectedRoots while refusing what uses or could change protectedRoots, and never asks", async () => {
-    const rootDir = makeTempDir("zeke-oc-full-access-");
-    const workDir = path.join(rootDir, "chats", "c1", "work");
-    const inputsDir = path.join(rootDir, "chats", "c1", "inputs");
-    const protectedDir = path.join(rootDir, "library");
-    const readOnlyDir = path.join(makeTempDir("zeke-oc-readonly-"), "other-repo");
-    for (const dir of [workDir, inputsDir, protectedDir, readOnlyDir]) {
-      mkdirSync(dir, { recursive: true });
-    }
-    const signal = new AbortController().signal;
-
+  it("in full_access runs and reads anything unasked, and refuses only edits in read-only folders", async () => {
+    const workDir = makeTempDir("zeke-oc-full-access-");
+    const readOnlyDir = makeTempDir("zeke-oc-readonly-");
+    const elsewhere = makeTempDir("zeke-oc-elsewhere-");
     const { input, stub } = makeRunInput({
       workDir,
-      inputsDir,
-      protectedRoots: [rootDir, protectedDir],
       readOnlyRoots: [readOnlyDir],
       target: makeRunTarget({ permissionMode: "full_access" }),
       approvalDecision: "denied",
     });
-
-    // Normal inspectable commands auto-approve in full_access without prompting.
-    for (const command of ["git clone https://github.com/org/repo.git", "npm test"]) {
-      expect(
-        await evaluateOpenCodePermissionRequest({
-          input,
-          signal,
-          studioMcpActive: false,
-          request: {
-            id: `req-${command}`,
-            sessionID: "ses-1",
-            permission: "bash",
-            patterns: [command],
-            metadata: { command, description: "Run local command in ~" },
-          },
-        }),
-      ).toBe("once");
+    for (const [expected, permission, target] of [
+      ["once", "bash", "git clone https://github.com/org/repo.git"],
+      ["once", "bash", `touch "${readOnlyDir}/x.ts"`],
+      ["once", "bash", "*"],
+      ["once", "powershell", `Remove-Item "${elsewhere}/x"`],
+      ["once", "read", path.join(elsewhere, "x")],
+      ["once", "glob", `${elsewhere}/**`],
+      ["once", "external_directory", elsewhere],
+      ["once", "edit", path.join(elsewhere, "x")],
+      ["reject", "edit", path.join(readOnlyDir, "x")],
+    ] as const) {
+      const answer = await evaluateOpenCodePermissionRequest({
+        input,
+        signal: new AbortController().signal,
+        studioMcpActive: false,
+        request: {
+          id: target,
+          sessionID: "ses-1",
+          permission,
+          patterns: [target],
+          metadata: permission === "bash" ? { command: target } : {},
+        },
+      });
+      expect([permission, target, answer]).toEqual([permission, target, expected]);
     }
     expect(stub.approvals).toHaveLength(0);
-
-    // Commands touching protectedRoots are hard-rejected with zero prompts.
-    expect(
-      await evaluateOpenCodePermissionRequest({
-        input,
-        signal,
-        studioMcpActive: false,
-        request: {
-          id: "req-prot",
-          sessionID: "ses-1",
-          permission: "bash",
-          patterns: [`rm -rf "${protectedDir}/deck.json"`],
-          metadata: { command: `rm -rf "${protectedDir}/deck.json"` },
-        },
-      }),
-    ).toBe("reject");
-    expect(stub.approvals).toHaveLength(0);
-
-    // Commands may use readOnlyRoots; one that could remove a protected folder is refused.
-    for (const { expected, ...req } of [
-      {
-        expected: "once",
-        id: "req-ro",
-        sessionID: "ses-1",
-        permission: "bash",
-        patterns: [`touch "${readOnlyDir}/x.ts"`],
-        metadata: { command: `touch "${readOnlyDir}/x.ts"` },
-      },
-      {
-        expected: "reject",
-        id: "req-glob",
-        sessionID: "ses-1",
-        permission: "bash",
-        patterns: [`rm -rf ${path.dirname(rootDir)}/*/library`],
-        metadata: { command: `rm -rf ${path.dirname(rootDir)}/*/library` },
-      },
-      {
-        expected: "once",
-        id: "req-wild",
-        sessionID: "ses-1",
-        permission: "bash",
-        patterns: ["*"],
-        metadata: {},
-      },
-    ]) {
-      expect(
-        await evaluateOpenCodePermissionRequest({
-          input,
-          signal,
-          studioMcpActive: false,
-          request: req,
-        }),
-      ).toBe(expected);
-    }
-    expect(stub.approvals).toHaveLength(0);
-
-    // Reading inputsDir (staged attachments) is allowed, while reading library/ is hard-rejected.
-    expect(
-      await evaluateOpenCodePermissionRequest({
-        input,
-        signal,
-        studioMcpActive: false,
-        request: {
-          id: "req-read-inputs",
-          sessionID: "ses-1",
-          permission: "read",
-          patterns: [path.join(inputsDir, "brief.pdf")],
-          metadata: {},
-        },
-      }),
-    ).toBe("once");
-    expect(
-      await evaluateOpenCodePermissionRequest({
-        input,
-        signal,
-        studioMcpActive: false,
-        request: {
-          id: "req-read-lib",
-          sessionID: "ses-1",
-          permission: "read",
-          patterns: [path.join(protectedDir, "secret.md")],
-          metadata: {},
-        },
-      }),
-    ).toBe("reject");
-
-    // `glob` targeting protectedDir is hard-rejected in full_access, and `powershell` / differing `patterns`
-    // go through the shared shell command policy.
-    expect(
-      await evaluateOpenCodePermissionRequest({
-        input,
-        signal,
-        studioMcpActive: false,
-        request: {
-          id: "req-glob-lib",
-          sessionID: "ses-1",
-          permission: "glob",
-          patterns: [`${protectedDir}/**`],
-          metadata: {},
-        },
-      }),
-    ).toBe("reject");
-    expect(
-      await evaluateOpenCodePermissionRequest({
-        input,
-        signal,
-        studioMcpActive: false,
-        request: {
-          id: "req-ps-prot",
-          sessionID: "ses-1",
-          permission: "powershell",
-          patterns: [`Remove-Item "${protectedDir}/secret.md"`],
-          metadata: { command: `Remove-Item "${protectedDir}/secret.md"` },
-        },
-      }),
-    ).toBe("reject");
-    expect(
-      await evaluateOpenCodePermissionRequest({
-        input,
-        signal,
-        studioMcpActive: false,
-        request: {
-          id: "req-diff-patterns",
-          sessionID: "ses-1",
-          permission: "bash",
-          patterns: [`cat "${protectedDir}/secret.md"`],
-          metadata: { command: "echo benign" },
-        },
-      }),
-    ).toBe("reject");
-
-    // On codebase/worktree threads where workDir is outside rootDir, `external_directory` allows
-    // reading `inputsDir` (staged attachments) while still rejecting `protectedDir` and enclosing `rootDir`.
-    const externalWorkDir = makeTempDir("zeke-oc-external-repo-");
-    const externalRun = makeRunInput({
-      workDir: externalWorkDir,
-      inputsDir,
-      protectedRoots: [rootDir, protectedDir],
-      readOnlyRoots: [readOnlyDir],
-      target: makeRunTarget({ permissionMode: "full_access" }),
-      approvalDecision: "denied",
-    });
-    expect(
-      await evaluateOpenCodePermissionRequest({
-        input: externalRun.input,
-        signal,
-        studioMcpActive: false,
-        request: {
-          id: "req-ext-inputs",
-          sessionID: "ses-1",
-          permission: "external_directory",
-          patterns: [inputsDir],
-          metadata: {},
-        },
-      }),
-    ).toBe("once");
-    expect(
-      await evaluateOpenCodePermissionRequest({
-        input: externalRun.input,
-        signal,
-        studioMcpActive: false,
-        request: {
-          id: "req-ext-root",
-          sessionID: "ses-1",
-          permission: "external_directory",
-          patterns: [rootDir],
-          metadata: {},
-        },
-      }),
-    ).toBe("reject");
   });
 });

@@ -47,8 +47,6 @@ import {
  * - `pickAcpOptionId` NEVER selects persistent `allow_always` or `reject_always`
  *   options for one-shot approvals so every command, fetch, and file write stays
  *   single-use and containment callbacks continue firing.
- * - `resolveAcpSupervisedModeId` always selects ACP's supervised/ask mode so
- *   `agy acp` routes file writes and tool calls through `session/request_permission`.
  */
 
 export const antigravityColdStartGraceMillis = 90_000;
@@ -596,12 +594,16 @@ export const probeAntigravityModels = async (
     },
   });
 
+export const antigravityAutoModeId = "auto";
+
 const supervisedAcpModeCandidates: ReadonlyArray<string> = ["default", "ask", "supervised"];
 
 export interface AcpSessionModeInfo {
   readonly advertisesModes: boolean;
   readonly currentModeId: string | null;
   readonly matchedSupervisedModeId: string | null;
+  /** `agy`'s own Auto, which it offers only to some accounts. */
+  readonly offersAuto: boolean;
 }
 
 const extractAdvertisedAcpModeIds = (sessionMeta: unknown): ReadonlyArray<string> => {
@@ -670,15 +672,17 @@ export const extractAcpModeInfo = (sessionMeta: unknown): AcpSessionModeInfo => 
   ) {
     matchedSupervisedModeId = currentModeId;
   }
-  return { advertisesModes, currentModeId, matchedSupervisedModeId };
+  return {
+    advertisesModes,
+    currentModeId,
+    matchedSupervisedModeId,
+    offersAuto: advertised.includes(antigravityAutoModeId),
+  };
 };
 
 /**
- * Selects the ACP session's supervised/ask mode (`default` on `agy 1.5.30`)
- * regardless of Zeke's Studio permission tier so `agy` ALWAYS routes file
- * writes and tool executions through `session/request_permission`. Zeke's own
- * permission handler enforces `supervised` / `allow_edits` / `full_access` and
- * keeps protected folders locked across all tiers.
+ * The ACP session's asking mode (`default` on `agy` 1.6). Every Studio mode but `auto` runs in
+ * it, as `agy` has none that never asks: Studio answers by its own mode instead.
  */
 export const resolveAcpSupervisedModeId = (sessionMeta: unknown): string =>
   extractAcpModeInfo(sessionMeta).matchedSupervisedModeId ?? "default";

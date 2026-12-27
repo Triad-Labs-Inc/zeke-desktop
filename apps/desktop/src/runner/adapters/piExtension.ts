@@ -16,9 +16,8 @@ import { piGateTitlePrefix } from "./piProtocol.ts";
  *   once on load and immediately deletes them from `process.env` so child `bash`
  *   commands spawned by Pi cannot inspect the loopback MCP token or gate nonce.
  * - Routes every non-Studio-document `tool_call` through `ctx.ui.confirm` tagged
- *   with the per-run `ZEKE_TOOL_GATE:<nonce>` title so Zeke's runner enforces
- *   authoritative `fileWritePolicy`, `protectedRoots`, `readOnlyRoots`, and
- *   mediated approvals across all permission modes (including `full_access`).
+ *   with the per-run `ZEKE_TOOL_GATE:<nonce>` title so Zeke's runner answers
+ *   by the permission mode.
  */
 
 export const zekePiGateNonceEnv = "ZEKE_PI_GATE_NONCE";

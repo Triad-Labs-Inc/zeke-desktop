@@ -23,7 +23,6 @@ import {
   StudioFileShell,
   studioRootForBuild,
 } from "../src/main/studio/StudioDirectories.ts";
-import { evaluateStudioFileWritePolicy } from "../src/studio/fileWritePolicy.ts";
 import {
   areRunAttachmentsContainedInImports,
   resolveContainedImportFile,
@@ -147,38 +146,6 @@ describe("StudioDirectories scope-partitioned layout & lifecycle", () => {
 
         const dbFile = studioDbPath(userDataRoot, scopeA1);
         expect(isWithinDirectory(chatPaths.workDir, dbFile)).toBe(false);
-
-        // Protected roots deny writes to own imports/library, SQLite store, AND other accounts'/workspaces'/chats' managed dirs even in full_access.
-        const otherChatPaths = yield* dirs.ensureChatWorkDir(scopeA1, "chat-2");
-        const otherAccountLib = yield* dirs.ensureLibraryFileDirectories(scopeB1, "secret-file");
-        const otherAccountRoots = yield* dirs.ensureScopeRoots(scopeB1);
-        const protectedRoots = dirs.protectedRootsForScope(scopeA1);
-        for (const target of [
-          path.join(scopeRoots.importsRootDir, "imp-1", "a.txt"),
-          path.join(libPaths.currentDir, "report.md"),
-          path.join(otherChatPaths.workDir, "other-chat.txt"),
-          path.join(otherAccountLib.currentDir, "private.md"),
-          path.join(otherAccountRoots.importsRootDir, "imp-b", "secret.pdf"),
-          dbFile,
-        ]) {
-          const decision = evaluateStudioFileWritePolicy({
-            workDir: chatPaths.workDir,
-            targetPath: target,
-            mode: "full_access",
-            protectedRoots,
-            allowCreateInSupervised: true,
-          });
-          expect(decision.decision).toBe("deny");
-        }
-        // The active chat's own workDir remains writable in full_access and allow_edits.
-        const ownWrite = evaluateStudioFileWritePolicy({
-          workDir: chatPaths.workDir,
-          targetPath: path.join(chatPaths.workDir, "notes.md"),
-          mode: "full_access",
-          protectedRoots,
-          allowCreateInSupervised: true,
-        });
-        expect(ownWrite.decision).toBe("allow");
       }).pipe(Effect.provide(makeDirsLayer(studioRoot, { storeDir }))),
     );
   });
@@ -316,13 +283,6 @@ describe("StudioDirectories scope-partitioned layout & lifecycle", () => {
     await Effect.runPromise(
       Effect.gen(function* () {
         const dirs = yield* StudioDirectories;
-
-        // Blank/whitespace storeDir must normalize away instead of failing closed.
-        expect(dirs.protectedRootsForScope(scopeA1)).toEqual([
-          studioRoot,
-          dirs.importsRootDir(scopeA1),
-          dirs.libraryRootDir(scopeA1),
-        ]);
 
         const [refA, refB] = yield* Effect.all(
           [
