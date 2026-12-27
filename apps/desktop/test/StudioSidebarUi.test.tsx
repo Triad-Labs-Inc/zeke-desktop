@@ -359,7 +359,9 @@ describe("All projects", () => {
     });
     await user.click(screen.getByRole("button", { name: "New thread in Spring launch" }));
     expect(studioStore.getState().newChatProjectId).toBe(launch.projectId);
-    await user.click(screen.getByRole("button", { name: "New thread in no project" }));
+    // Threads in no project start from New thread, not from a + of their own.
+    expect(screen.queryByRole("button", { name: "New thread in no project" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "New thread" }));
     expect(studioStore.getState().newChatProjectId).toBeNull();
     await user.click(screen.getByRole("button", { name: "Hide threads in no project" }));
     expect(screen.queryByRole("button", { name: "Design crit" })).toBeNull();
@@ -395,7 +397,7 @@ describe("All projects", () => {
       chats: [summaryOf(makeChat("c-quick", "Design crit", { projectId: null }))],
     });
     act(() => studioStore.setState({ busyAction: true }));
-    for (const name of ["New thread", "New thread in Spring launch", "New thread in no project"]) {
+    for (const name of ["New thread", "New thread in Spring launch"]) {
       expect(screen.getByRole("button", { name })).toHaveProperty("disabled", true);
     }
   });
@@ -606,7 +608,7 @@ describe("An unsent new thread", () => {
     expect(box().value).toBe("");
     expect(screen.queryByText("plan.pdf")).toBeNull();
     await user.type(box(), "Interview plan");
-    await user.click(screen.getByRole("button", { name: "New thread in no project" }));
+    await user.click(screen.getByRole("button", { name: "New thread" }));
     expect(box().value).toBe("");
 
     // A project's home has the same box as its new thread.
@@ -627,7 +629,7 @@ describe("An unsent new thread", () => {
 
   it("moves to no project, still unsent, when its project goes away", async () => {
     const { user } = await mount(twoProjects);
-    await user.click(screen.getByRole("button", { name: "New thread in no project" }));
+    await user.click(screen.getByRole("button", { name: "New thread" }));
     await user.type(box(), "Lunch");
     await user.click(screen.getByRole("button", { name: "New thread in Hiring" }));
     await user.type(box(), "Interview plan");
