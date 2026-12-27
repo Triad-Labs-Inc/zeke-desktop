@@ -993,14 +993,21 @@ export const couldExecuteCommandReachRoot = (
     });
   };
 
-  const { strings } = collectInspectableExecuteStrings(toolCall);
+  const commandText = extractShellCommandText(toolCall);
+  const commandLists = inFullAccess && isPlainListing(commandText, true);
+  // Beside a command, a title only shows it, and can cut it short in the middle of a quote.
+  const { strings } = collectInspectableExecuteStrings(
+    inFullAccess && commandText.length > 0 ? { rawInput: toolCall.rawInput } : toolCall,
+  );
   return executeTexts(toolCall, strings).some((text) => {
     const parts = splitShellCommand(text, baseDir);
     if (parts === null) {
       return true;
     }
     const onlyReads = inFullAccess && !parts.some(changesFiles);
-    const onlyLists = onlyReads && isPlainListing(text, true);
+    // Separate arguments are judged as the command they belong to.
+    const onlyLists =
+      onlyReads && (isPlainListing(text, true) || (commandLists && commandText.includes(text)));
     return parts.some((part) => {
       if (onlyReads && part.kind !== "command") {
         return false;

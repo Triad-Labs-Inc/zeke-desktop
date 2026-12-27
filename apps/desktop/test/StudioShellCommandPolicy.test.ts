@@ -486,6 +486,22 @@ describe("plain listings of a folder that holds a protected one", () => {
     }
   });
 
+  it("judges a title and separate arguments as the command they belong to", () => {
+    const { home, decide } = makeHome();
+    const listing = `ls -la ${home}/.z*`;
+    expect(decide({ command: listing }, `Run ${listing}`)).toBe("allow");
+    expect(decide({ command: "ls", args: ["-la", `${home}/.z*`] })).toBe("allow");
+    expect(decide({ command: "rg '^/.*/x' src" }, "Run rg '^/.*/")).toBe("allow");
+    // Anything else that could run is still judged on its own.
+    expect(decide({ command: "cat", args: [`${home}/.z*/studio/x`] })).toBe("deny");
+    expect(decide({ command: listing, script: `cat ${home}/.z*/studio/x` })).toBe("deny");
+    const hidden = `cat ${home}/.z*/studio/x`;
+    expect(decide({ command: "ls", script: hidden }, hidden)).toBe("deny");
+    expect(decide({}, `cat ${home}/.z*/studio/x`)).toBe("deny");
+    // A title that is the only place the command shows.
+    expect(decide({}, `rm -rf ${home}/.z*`)).toBe("deny");
+  });
+
   it("only asks about them below Full access", () => {
     const { home, studioRoot, workDir } = makeHome();
     const { decision } = evaluateShellCommandPolicy({
