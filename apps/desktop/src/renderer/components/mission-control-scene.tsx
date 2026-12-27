@@ -10,7 +10,7 @@ import { followedThreadsOf } from "../lib/useFollowedThreads.ts";
 import { inboxOf } from "../lib/useInbox.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { cn } from "../lib/utils.ts";
-import { MissionSceneArt } from "./mission-scene-art.tsx";
+import { MissionSceneArt, MissionSignature } from "./mission-scene-art.tsx";
 
 interface MissionControlSceneProps {
   readonly entry: AccountWorkspace | undefined;
@@ -21,9 +21,10 @@ interface MissionControlSceneProps {
 
 /**
  * Covers the window while macOS's Mission Control is open: the app
- * blurred past reading, a headline and a character. A picture over the
- * app and nothing more: the app stays mounted beneath, keeps the focus
- * and all it holds, and screen readers never meet the cover.
+ * blurred past reading, Zeke's name, a headline and a character. A
+ * picture over the app and nothing more: the app stays mounted beneath,
+ * keeps the focus and all it holds, and screen readers never meet the
+ * cover.
  */
 export function MissionControlScene({
   open,
@@ -31,6 +32,8 @@ export function MissionControlScene({
 }: MissionControlSceneProps & { readonly open: boolean }) {
   return open ? createPortal(<Cover {...facts} />, document.body) : null;
 }
+
+const fadeIn = "transition-opacity duration-150 motion-reduce:transition-none starting:opacity-0";
 
 function Cover({ entry, unread, threads, inbox }: MissionControlSceneProps) {
   const cover = useRef<HTMLDivElement>(null);
@@ -73,8 +76,11 @@ function Cover({ entry, unread, threads, inbox }: MissionControlSceneProps) {
         "bg-background/70 backdrop-blur-xl",
       )}
     >
+      <div className={fadeIn}>
+        <MissionSignature />
+      </div>
       {scene === null ? null : (
-        <div className="transition-opacity duration-150 motion-reduce:transition-none starting:opacity-0">
+        <div className={fadeIn}>
           <MissionSceneArt scene={scene} />
         </div>
       )}

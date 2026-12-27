@@ -97,7 +97,7 @@ describe("The window in Mission Control", () => {
     expect(cover()).toBeNull();
 
     act(() => zeke.pushMissionControl(true));
-    expect(cover()?.textContent).toBe("@#Zeke heardyour name.3 mentions");
+    expect(cover()?.textContent).toBe("Zeke@#Zeke heardyour name.3 mentions");
     expect(cover()?.getAttribute("aria-hidden")).toBe("true");
     expect(cover()?.querySelector("a, button, input, [tabindex]")).toBeNull();
     // Never in a session replay.
@@ -151,12 +151,12 @@ describe("The window in Mission Control", () => {
     await waitFor(() => expect(cover()?.textContent).toContain("4 mentions"));
   });
 
-  it("covers the app without a word while too little is known", async () => {
+  it("covers the app with only its name while too little is known", async () => {
     const { zeke } = await openApp();
     act(() => zeke.pushUnread({ _tag: "UnreadView", workspaces: [], newLine: null }));
     act(() => zeke.pushMissionControl(true));
     expect(cover()).not.toBeNull();
-    expect(cover()?.textContent).toBe("");
+    expect(cover()?.textContent).toBe("Zeke");
   });
 
   it("is gone at the first key, which still reaches the app", async () => {
