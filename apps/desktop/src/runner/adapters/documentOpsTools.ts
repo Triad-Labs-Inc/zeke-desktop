@@ -74,6 +74,10 @@ export const isStudioMcpToolOf = (
   name.startsWith(studioDocumentMcpToolPrefix) &&
   isStudioToolOf(input, name.slice(studioDocumentMcpToolPrefix.length));
 
+/** Every tool of a run by that name. */
+export const studioMcpToolNamesOf = (input: StudioToolsInput): ReadonlyArray<string> =>
+  listStudioTools(input).map(({ name }) => `${studioDocumentMcpToolPrefix}${name}`);
+
 export const getStudioDocumentToolSchemas = (
   input?: Pick<AdapterRunInput, "documentToolSchemas">,
 ): ReadonlyArray<StudioDocumentToolSchema> =>

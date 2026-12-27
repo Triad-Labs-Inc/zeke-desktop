@@ -483,7 +483,8 @@ describe("a run that may only read", () => {
     assert.deepStrictEqual(readOnlyClaudeOptions(input).sandbox, given?.sandbox);
 
     const ask = async (name: string, args: Record<string, unknown>) =>
-      (await evaluateClaudeToolPermission(input, name, args, signal)).behavior;
+      (await evaluateClaudeToolPermission(input, name, args, signal, { isBypassing: false }))
+        .behavior;
     assert.strictEqual(await ask("Read", { file_path: path.join(workDir, "a.ts") }), "allow");
     for (const [name, args] of [
       ["Write", { file_path: path.join(workDir, "new.ts"), content: "" }],
@@ -1087,7 +1088,6 @@ describe.skipIf(gitBinary === null)("gitFoldersOf", () => {
     // Neither the project's folders nor Studio's say anything of that repository.
     const { sandbox } = readOnlyClaudeOptions({
       workDir: worktree,
-      protectedRoots: [makeTempDir()],
       readOnlyRoots: [],
     });
     assert.includeMembers(sandbox.filesystem?.denyWrite ?? [], [worktree, shared]);

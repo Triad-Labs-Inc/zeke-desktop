@@ -52,14 +52,14 @@ describe("chooseThreadTarget", () => {
   });
 
   it("takes another provider's usual model, or the one named by its ID or name", () => {
-    expect(choose({ provider: "claude-code" })).toMatchObject({
+    expect(choose({ provider: "pi" })).toMatchObject({
       target: {
-        provider: "claude-code",
-        providerInstanceId: "claude-code:work",
-        model: "claude-code-big",
+        provider: "pi",
+        providerInstanceId: "pi:work",
+        model: "pi-big",
         options: { permissionMode: "allow_edits" },
       },
-      notes: ["It has the permission mode allow_edits, because claude-code has no auto."],
+      notes: ["It has the permission mode allow_edits, because pi has no auto."],
     });
     // Another model has options of its own.
     expect(choose({ model: "big one" })).toMatchObject({

@@ -15,7 +15,7 @@ import { makeDisconnectedCapability } from "../src/main/studio/studioProviderAct
 import { antigravityDescriptor } from "../src/runner/adapters/antigravityAdapter.ts";
 import { handleAcpPermissionRequest } from "../src/runner/adapters/antigravityPermissions.ts";
 import { claudeCodeDescriptor } from "../src/runner/adapters/claudeCodeAdapter.ts";
-import { evaluateClaudeToolPermission } from "../src/runner/adapters/claudePermissionMediator.ts";
+import { opencodeDescriptor } from "../src/runner/adapters/opencodeAdapter.ts";
 import { codexDescriptor, mapCodexPermissionPolicy } from "../src/runner/adapters/codexProtocol.ts";
 import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
 import {
@@ -94,9 +94,10 @@ describe("Studio file write policy in Auto", () => {
 });
 
 describe("Per-harness supported permission modes", () => {
-  it("declares Auto only where the harness can enforce it", () => {
+  it("declares Auto only where the agent has one", () => {
     expect(codexDescriptor.supportedPermissionModes).toContain("auto");
-    expect(claudeCodeDescriptor.supportedPermissionModes).not.toContain("auto");
+    expect(claudeCodeDescriptor.supportedPermissionModes).toContain("auto");
+    expect(opencodeDescriptor.supportedPermissionModes).not.toContain("auto");
     expect(antigravityDescriptor.supportedPermissionModes).toEqual([
       "supervised",
       "allow_edits",
@@ -123,11 +124,6 @@ describe("Per-harness supported permission modes", () => {
       antigravityDescriptor,
     );
     expect(agyAuto.options.permissionMode).toBe("allow_edits");
-    const claudeAuto = clampRunTargetToDescriptor(
-      targetFor("claude-code", "auto"),
-      claudeCodeDescriptor,
-    );
-    expect(claudeAuto.options.permissionMode).toBe("allow_edits");
     const codexAuto = targetFor("codex", "auto");
     expect(clampRunTargetToDescriptor(codexAuto, codexDescriptor)).toBe(codexAuto);
     const agyFull = targetFor("antigravity", "full_access");
@@ -153,42 +149,6 @@ describe("Per-harness supported permission modes", () => {
 });
 
 describe("Fail-closed Auto on harnesses without it", () => {
-  it("Claude Code treats a stray Auto as Allow edits: edits pass, commands still ask, protected roots deny", async () => {
-    const { workDir, libraryDir, protectedRoots } = makeWorkspace();
-    const prompted: Array<AdapterApprovalRequest> = [];
-    const input = makeAntigravityRunInput({
-      workDir,
-      protectedRoots,
-      target: targetFor("claude-code", "auto"),
-      onApproval: async (req) => {
-        prompted.push(req);
-        return { decision: "denied", decisionNote: null };
-      },
-    });
-    const signal = new AbortController().signal;
-
-    const write = await evaluateClaudeToolPermission(
-      input,
-      "Write",
-      { file_path: "./notes.md", content: "ok" },
-      signal,
-    );
-    expect(write.behavior).toBe("allow");
-
-    const protectedWrite = await evaluateClaudeToolPermission(
-      input,
-      "Write",
-      { file_path: path.join(libraryDir, "pwn.md"), content: "no" },
-      signal,
-    );
-    expect(protectedWrite.behavior).toBe("deny");
-
-    // In Full access this Bash call would be allowed without asking; Auto must ask.
-    const bash = await evaluateClaudeToolPermission(input, "Bash", { command: "ls" }, signal);
-    expect(bash.behavior).toBe("deny");
-    expect(prompted).toHaveLength(1);
-  });
-
   it("Antigravity treats a stray Auto as Allow edits and never auto-runs unsandboxed commands", async () => {
     const { workDir } = makeWorkspace();
     const prompted: Array<AdapterApprovalRequest> = [];
@@ -291,17 +251,17 @@ describe("Main-side clamping and the capability cache", () => {
       "full_access",
     ]);
 
-    // A tampered cache listing `"auto"` under Claude Code or Antigravity is intersected with
+    // A tampered cache listing `"auto"` under OpenCode or Pi is intersected with
     // `studioProviderPermissionModes` so disk data can never widen a provider's supported modes.
-    const claudeCap: RunnerProviderCapability = {
+    const openCodeCap: RunnerProviderCapability = {
       ...cap,
-      provider: "claude-code",
+      provider: "opencode",
       supportedPermissionModes: ["supervised", "allow_edits", "auto", "full_access"],
     };
     const tamperedCachePath = path.join(dir, "tampered-cache.json");
     const tamperedCache = makeFileStudioModelCache(tamperedCachePath);
     await Effect.runPromise(
-      tamperedCache.save(() => ({ capabilities: [claudeCap], disconnectedByScope: {} })),
+      tamperedCache.save(() => ({ capabilities: [openCodeCap], disconnectedByScope: {} })),
     );
     expect(tamperedCache.load().capabilities[0]?.supportedPermissionModes).toEqual([
       "supervised",
@@ -560,10 +520,10 @@ describe("Main-side clamping and the capability cache", () => {
     router.unregisterTurn(fullController);
   });
 
-  it("Main admission and cross-provider handoff clamp unsupported Auto to Allow edits on Claude Code", async () => {
+  it("Main admission and cross-provider handoff clamp unsupported Auto to Allow edits on OpenCode", async () => {
     const dispatchedTargets: Array<RunTarget> = [];
     const baseCodex = makeFakeAdapter({ provider: "codex", models: ["gpt-5.4"] });
-    const baseClaude = makeFakeAdapter({ provider: "claude-code", models: ["claude-sonnet-4-6"] });
+    const baseOpenCode = makeFakeAdapter({ provider: "opencode", models: ["opencode/big"] });
     const harness = makeStudioHarness({
       adapters: () => [
         {
@@ -574,10 +534,10 @@ describe("Main-side clamping and the capability cache", () => {
           },
         },
         {
-          ...baseClaude,
+          ...baseOpenCode,
           startRun: (input) => {
             dispatchedTargets.push(input.target);
-            return baseClaude.startRun(input);
+            return baseOpenCode.startRun(input);
           },
         },
       ],
@@ -588,19 +548,19 @@ describe("Main-side clamping and the capability cache", () => {
         const studio = yield* Studio;
         const store = yield* StudioStore;
 
-        // 1. Direct Claude Code run requesting `"auto"` clamps at admission & dispatch to `"allow_edits"`.
-        const created1 = yield* studio.createChat({ title: "Claude auto clamp" });
+        // 1. Direct OpenCode run requesting `"auto"` clamps at admission & dispatch to `"allow_edits"`.
+        const created1 = yield* studio.createChat({ title: "OpenCode auto clamp" });
         expect(created1.ok).toBe(true);
         if (!created1.ok) return;
         const chat1Id = created1.data.chatId;
         yield* studio.startRun({
           chatId: chat1Id,
-          clientRequestId: "req-claude-auto",
-          prompt: "First Claude turn",
+          clientRequestId: "req-opencode-auto",
+          prompt: "First OpenCode turn",
           target: {
-            providerInstanceId: "claude-code:default",
-            provider: "claude-code",
-            model: "claude-sonnet-4-6",
+            providerInstanceId: "opencode:default",
+            provider: "opencode",
+            model: "opencode/big",
             options: { permissionMode: "auto" },
           },
         });
@@ -613,9 +573,9 @@ describe("Main-side clamping and the capability cache", () => {
         expect(runs1[0]?.target.options.permissionMode).toBe("allow_edits");
         expect(dispatchedTargets[0]?.options.permissionMode).toBe("allow_edits");
 
-        // 2. Cross-provider handoff: Codex `"auto"` -> Claude `"full_access"` caps to `"auto"`,
-        //    then clamps to `"allow_edits"` because Claude does not support `"auto"`.
-        const created2 = yield* studio.createChat({ title: "Codex to Claude handoff" });
+        // 2. Cross-provider handoff: Codex `"auto"` -> OpenCode `"full_access"` caps to `"auto"`,
+        //    then clamps to `"allow_edits"` because OpenCode does not support `"auto"`.
+        const created2 = yield* studio.createChat({ title: "Codex to OpenCode handoff" });
         expect(created2.ok).toBe(true);
         if (!created2.ok) return;
         const chat2Id = created2.data.chatId;
@@ -637,12 +597,12 @@ describe("Main-side clamping and the capability cache", () => {
         );
         yield* studio.startRun({
           chatId: chat2Id,
-          clientRequestId: "req-handoff-claude",
-          prompt: "Handoff to Claude",
+          clientRequestId: "req-handoff-opencode",
+          prompt: "Handoff to OpenCode",
           target: {
-            providerInstanceId: "claude-code:default",
-            provider: "claude-code",
-            model: "claude-sonnet-4-6",
+            providerInstanceId: "opencode:default",
+            provider: "opencode",
+            model: "opencode/big",
             options: { permissionMode: "full_access" },
           },
         });

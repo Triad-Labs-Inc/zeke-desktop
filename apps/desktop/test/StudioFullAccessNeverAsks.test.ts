@@ -2,7 +2,6 @@ import type { StudioPermissionMode, StudioProvider } from "@zeke/shared";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { refusedByZekeNote } from "../src/runner/adapters/adapterUtils.ts";
 import { handleAcpPermissionRequest } from "../src/runner/adapters/antigravityPermissions.ts";
 import { evaluateClaudeToolPermission } from "../src/runner/adapters/claudePermissionMediator.ts";
 import { createCodexTurnRouter } from "../src/runner/adapters/codexRouting.ts";
@@ -87,17 +86,7 @@ interface Agent {
   readonly namelessEdit: (input: AdapterRunInput) => Promise<boolean>;
 }
 
-const agents: Readonly<Record<StudioProvider, Agent>> = {
-  "claude-code": {
-    command: async (input, command) =>
-      (await evaluateClaudeToolPermission(input, "Bash", { command }, signal)).behavior === "allow",
-    unknownTool: async (input) =>
-      (await evaluateClaudeToolPermission(input, "mcp__other__run", {}, signal)).behavior ===
-      "allow",
-    namelessEdit: async (input) =>
-      (await evaluateClaudeToolPermission(input, "Write", { content: "x" }, signal)).behavior ===
-      "allow",
-  },
+const agents: Readonly<Record<Exclude<StudioProvider, "claude-code">, Agent>> = {
   codex: {
     command: async (input, command) =>
       JSON.stringify(
@@ -181,7 +170,7 @@ const setUp = (provider: StudioProvider, permissionMode: StudioPermissionMode) =
   return { input, asked, notes, home, library, mainCheckout };
 };
 
-describe.each(["claude-code", "codex", "antigravity", "opencode", "pi"] as const)(
+describe.each(["codex", "antigravity", "opencode", "pi"] as const)(
   "%s in Full access",
   (provider) => {
     const agent = agents[provider];
@@ -327,28 +316,24 @@ describe("Full access", () => {
     await askCodex(input, "item/commandExecution/requestApproval", params);
     expect(asked).toEqual(["Allow network access"]);
   });
-
-  it("tells Claude why, without stopping it", async () => {
-    const { input, home } = setUp("claude-code", "full_access");
-    const command = `rm -rf ${home}/libr*`;
-    expect(await evaluateClaudeToolPermission(input, "Bash", { command }, signal)).toEqual({
-      behavior: "deny",
-      message: refusedByZekeNote,
-    });
-  });
 });
 
 describe("Claude Code's own removal check in Full access", () => {
   const command = "rm -rf $UNSET/*";
   const decide = (reason: string | undefined) => {
     const { input } = setUp("claude-code", "full_access");
-    return evaluateClaudeToolPermission(input, "Bash", { command }, signal, undefined, reason);
+    return evaluateClaudeToolPermission(input, "Bash", { command }, signal, {
+      decisionReason: reason,
+      decisionReasonType: "safetyCheck",
+      isBypassing: true,
+    });
   };
 
   it.each([
     "Dangerous rm operation on possibly-empty variable path: $UNSET/*",
     "\u001b[31mDangerous rmdir operation on critical path: /x\u001b[0m",
     "This shell -c script runs rm and could not be checked",
+    "A permission rule denies a command in this shell -c script",
     "This command could not be checked for dangerous rm operations: the shell may read it differently",
   ])("refuses, telling Claude why: %s", async (reason) => {
     const decision = await decide(reason);

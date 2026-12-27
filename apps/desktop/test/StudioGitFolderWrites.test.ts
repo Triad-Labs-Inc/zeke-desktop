@@ -1,11 +1,9 @@
 import type { StudioPermissionMode, StudioProvider } from "@zeke/shared";
-import { studioProviders } from "@zeke/shared/studioState";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { afterEach, assert, describe, expect, it } from "vitest";
 import { handleAcpPermissionRequest } from "../src/runner/adapters/antigravityPermissions.ts";
-import { evaluateClaudeToolPermission } from "../src/runner/adapters/claudePermissionMediator.ts";
 import {
   mapCodexItemActivity,
   mapCodexPermissionPolicy,
@@ -253,20 +251,12 @@ const askCodex = async (
   return JSON.stringify(answer) === JSON.stringify({ decision: "accept" });
 };
 
+/** Claude Code itself asks about these. */
+const askingProviders = ["codex", "antigravity", "opencode", "pi"] as const;
+type AskingProvider = (typeof askingProviders)[number];
+
 /** Asks an adapter for one edit of every path, as its agent does; `true` when it may go on. */
-const edits: Readonly<Record<StudioProvider, { readonly name: string; readonly edit: Edit }>> = {
-  "claude-code": {
-    name: "Claude",
-    edit: async (input, [file]) =>
-      (
-        await evaluateClaudeToolPermission(
-          input,
-          "Write",
-          { file_path: file, content: "x" },
-          new AbortController().signal,
-        )
-      ).behavior === "allow",
-  },
+const edits: Readonly<Record<AskingProvider, { readonly name: string; readonly edit: Edit }>> = {
   codex: {
     name: "Codex",
     edit: (input, paths) => askCodex(input, paths),
@@ -346,7 +336,7 @@ const makeRun = (
   return { asked, input };
 };
 
-describe.skipIf(gitBinary === null).each(studioProviders)(
+describe.skipIf(gitBinary === null).each(askingProviders)(
   "An edit of Git's folder by %s",
   (provider) => {
     const { edit, name } = edits[provider];

@@ -100,7 +100,7 @@ const harnesses: Readonly<Record<StudioProvider, Asks>> & { readonly opencode2: 
       `mcp__${studioDocumentMcpServerName}__${tool}`,
       { ...args },
       signal,
-      { name: studioDocumentMcpServerName, source: "sdk" },
+      { mcpServer: { name: studioDocumentMcpServerName, source: "sdk" }, isBypassing: false },
     );
     return (
       answer.behavior === "allow" && JSON.stringify(answer.updatedInput) === JSON.stringify(args)
@@ -303,7 +303,9 @@ describe("Claude Code's own question tool", () => {
   it("is turned away in every mode, with the name of the one that is answered", async () => {
     for (const permissionMode of studioProviderPermissionModes["claude-code"]) {
       const { input, asked } = inputFor("claude-code", permissionMode);
-      const answer = await evaluateClaudeToolPermission(input, "AskUserQuestion", {}, signal);
+      const answer = await evaluateClaudeToolPermission(input, "AskUserQuestion", {}, signal, {
+        isBypassing: permissionMode === "full_access",
+      });
       expect(answer).toMatchObject({ behavior: "deny" });
       expect(JSON.stringify(answer)).toContain(zekeAskUserTool.name);
       expect(asked).toEqual([]);

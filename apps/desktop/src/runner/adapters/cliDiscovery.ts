@@ -437,7 +437,9 @@ export const parseClaudeAuthStatus = (
 export const makeClaudeCliSpec = (probeTracker?: ProbeTracker): ProviderCliSpec => ({
   provider: "claude-code",
   binaryName: "claude",
-  minimumVersion: "2.0.0",
+  // Older ones can start in a mode that allows more when Auto is unavailable, and before
+  // 2.1.243 an organization's `disableAllHooks` also stops Zeke's own hook for read-only folders.
+  minimumVersion: "2.1.323",
   installCommand: vendorInstallCommands["claude-code"],
   authCommand: "claude auth login",
   // Keep `configDir: null` for default profile: setting `CLAUDE_CONFIG_DIR`

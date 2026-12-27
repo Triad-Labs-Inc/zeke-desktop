@@ -88,9 +88,9 @@ describe("Studio permission modes", () => {
     );
   });
 
-  it("declares Auto only for Codex", () => {
+  it("declares Auto only for agents that have one", () => {
     expect(studioProviderPermissionModes.codex).toContain("auto");
-    expect(studioProviderPermissionModes["claude-code"]).not.toContain("auto");
+    expect(studioProviderPermissionModes["claude-code"]).toContain("auto");
     expect(studioProviderPermissionModes.antigravity).toEqual([
       "supervised",
       "allow_edits",
