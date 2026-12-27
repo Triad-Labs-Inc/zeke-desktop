@@ -55,7 +55,7 @@ function LayoutSketch({ layout }: { readonly layout: StudioSlideLayoutId }) {
           <span className="flex h-[26px] items-end gap-[3px]">
             <span className={cn("h-3 w-2", line)} />
             <span className={cn("h-[18px] w-2", line)} />
-            <span className="h-6 w-2 bg-[#416181]" />
+            <span className={cn("h-6 w-2", ink)} />
           </span>
         </span>
       );

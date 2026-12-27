@@ -439,7 +439,7 @@ function PlaceLine({
       style={styles.place}
     >
       {number === null ? null : (
-        <View style={[styles.pin, { backgroundColor: colors.action }]}>
+        <View style={[styles.pin, { backgroundColor: colors.secondary }]}>
           <AppText
             variant="label"
             color="onAction"

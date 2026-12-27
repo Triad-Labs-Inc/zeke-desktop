@@ -52,7 +52,7 @@ export const publicDocStyles = `@font-face {
   --border: #e3e5ea;
   --code: #edeef2;
   --link: #416181;
-  --check: #416181;
+  --check: #1f2024;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -64,7 +64,7 @@ export const publicDocStyles = `@font-face {
     --border: #2b2d34;
     --code: #24262c;
     --link: #9dbddd;
-    --check: #9dbddd;
+    --check: #ecedef;
   }
 }
 

@@ -273,7 +273,7 @@ function CardAction({
   readonly onPress: () => void;
 }) {
   const { colors, spacing } = useTheme();
-  const ink = selected ? colors.action : colors.onSurface;
+  const ink = colors.onSurface;
   return (
     <Pressable
       accessibilityRole="button"
@@ -287,7 +287,7 @@ function CardAction({
         {
           gap: spacing.xs,
           borderColor: colors.border,
-          backgroundColor: pressed ? colors.hover : colors.surface,
+          backgroundColor: pressed ? colors.hover : selected ? colors.selected : colors.surface,
           opacity: disabled ? 0.45 : 1,
         },
       ]}

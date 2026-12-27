@@ -58,7 +58,7 @@ function RadioGroupTile({ className, ...props }: RadioGroupTileProps) {
       className={cn(
         "min-w-0 rounded-lg border-2 border-border-strong bg-background text-start",
         "hover:border-control-border focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
-        "data-checked:border-link data-disabled:cursor-not-allowed data-disabled:opacity-50",
+        "data-checked:border-primary data-disabled:cursor-not-allowed data-disabled:opacity-50",
         className,
       )}
       {...props}

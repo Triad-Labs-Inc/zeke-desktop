@@ -8,7 +8,7 @@
  * already live in styles.css, as do the tokens shadcn has no name for.
  *
  * Values come from the Paper design file (Design system, B2): cool neutral
- * greys and one steel blue. A value the design does not define is marked derived.
+ * greys, ink buttons and one steel blue. A value the design does not define is marked derived.
  */
 
 :root {
@@ -18,7 +18,7 @@
   --card-foreground: #1f2024;
   --popover: #ffffff;
   --popover-foreground: #1f2024;
-  --primary: #416181; /* steel blue: what a press does, and nothing else */
+  --primary: #1f2024; /* ink: every filled button, checkbox and switch */
   --primary-foreground: #ffffff;
   --secondary: #edeef2;
   --secondary-foreground: #1f2024;
@@ -30,7 +30,7 @@
   --destructive-foreground: #ffffff;
   --border: #e3e5ea;
   --input: #c5c8d0;
-  --ring: #416181;
+  --ring: #416181; /* steel blue: the focus and a selection, as --link is for links */
   /* As `studioChartSpec.ts`, which draws exports: a chart keeps its colours in a file. */
   --chart-1: #5b6b8c; /* derived */
   --chart-2: #6e8b6a; /* derived */
@@ -39,7 +39,7 @@
   --chart-5: #787774; /* derived */
   --sidebar: #f6f6f8;
   --sidebar-foreground: #1f2024;
-  --sidebar-primary: #1f2024; /* ink, not steel: the tile of a workspace without a picture */
+  --sidebar-primary: #1f2024; /* the tile of a workspace without a picture */
   --sidebar-primary-foreground: #ffffff;
   --sidebar-accent: #e4e6ec; /* what is selected, everywhere */
   --sidebar-accent-foreground: #1f2024;
@@ -64,7 +64,7 @@
   --card-foreground: #ecedef;
   --popover: #24262c; /* a step above --card, so menus and dialogs lift off cards too */
   --popover-foreground: #ecedef;
-  --primary: #9dbddd;
+  --primary: #ecedef;
   --primary-foreground: #151619;
   --secondary: #24262c;
   --secondary-foreground: #ecedef;

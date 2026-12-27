@@ -333,7 +333,7 @@ function ThreadChat({
                   }}
                   hitSlop={8}
                 >
-                  <AppText variant="footnote" color="action" style={styles.bold}>
+                  <AppText variant="footnote" color="link" style={styles.bold}>
                     Copy
                   </AppText>
                 </Pressable>

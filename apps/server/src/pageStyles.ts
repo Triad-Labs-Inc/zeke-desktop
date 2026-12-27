@@ -21,7 +21,7 @@ import { pageFontPath } from "./pageFonts/pageFonts.ts";
  * | `--track-chosen` | `#ffffff` | `#2b2e36` | `--inset-chosen`                       |
  *
  * The others (`--foreground`, `--muted-foreground`, `--border`, `--primary`,
- * `--primary-hover`, `--primary-pressed`, `--primary-foreground`, `--ring`) keep the desktop's names and values.
+ * `--primary-hover`, `--primary-pressed`, `--primary-foreground`, `--link`, `--ring`) keep the desktop's names and values.
  *
  * The theme: light values on `:root`. The dark values are written once, in
  * {@link darkTokens}, and used twice: when the system is dark and the person
@@ -36,9 +36,9 @@ const darkTokens = `color-scheme: dark;
     --foreground: #ecedef;
     --muted-foreground: #9699a3;
     --border: #2b2d34;
-    --primary: #9dbddd;
-    --primary-hover: #b3cde7;
-    --primary-pressed: #86aacf;
+    --primary: #ecedef;
+    --primary-hover: #ffffff;
+    --primary-pressed: #c5c8d0;
     --primary-foreground: #151619;
     --field: #1c1d21;
     --field-hover: #26282f;
@@ -47,6 +47,7 @@ const darkTokens = `color-scheme: dark;
     --track: #1c1d21;
     --track-chosen: #2b2e36;
     --track-chosen-shadow: none;
+    --link: #9dbddd;
     --ring: #9dbddd;
     --logo-tile: #ffffff;
     --logo-person: #1f2024;
@@ -82,9 +83,9 @@ ${fontFace("Manrope", pageFontPath("manrope"), "200 800")}
   --foreground: #1f2024;
   --muted-foreground: #5f636e;
   --border: #e3e5ea;
-  --primary: #416181;
-  --primary-hover: #365270;
-  --primary-pressed: #2d465f;
+  --primary: #1f2024;
+  --primary-hover: #34363d;
+  --primary-pressed: #0f1012;
   --primary-foreground: #ffffff;
   --field: #ffffff;
   --field-hover: #efeff3;
@@ -93,6 +94,7 @@ ${fontFace("Manrope", pageFontPath("manrope"), "200 800")}
   --track: #e9ebf0;
   --track-chosen: #ffffff;
   --track-chosen-shadow: 0 1px 2px #1f20241f;
+  --link: #416181;
   --ring: #416181;
   --logo-tile: #1f2024;
   --logo-person: #ffffff;
@@ -252,7 +254,7 @@ button svg {
   flex: none;
 }
 
-/* Google's "G" keeps its four colours on a white disc: its blue is lost on steel. */
+/* Google's "G" keeps its four colours on a white disc, so they read on the button. */
 #continue svg {
   background: #ffffff;
   border-radius: 50%;
@@ -366,7 +368,7 @@ a.download.suggested {
 }
 
 a.text-link {
-  color: var(--primary);
+  color: var(--link);
   font-weight: 500;
   text-decoration: underline;
   text-underline-offset: 3px;

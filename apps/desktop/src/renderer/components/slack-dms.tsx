@@ -43,7 +43,7 @@ import { Switch } from "./ui/switch.tsx";
  * - {@link PersonalDmSyncRow}: each member's and guest's own "Your direct
  *   messages" row (keyed by workspace in `slack-connected-rows.tsx`), with
  *   its opt-in dialog ({@link StartDmSyncDialog}), stop dialog
- *   ({@link StopDmSyncDialog}), reconnect-for-permission state, steel
+ *   ({@link StopDmSyncDialog}), reconnect-for-permission state,
  *   progress bar while conversations backfill, and revoked states.
  */
 

@@ -124,7 +124,7 @@ export const StudioSlidesRail = memo(function StudioSlidesRail({
                   "block shrink-0 overflow-hidden rounded-[4px] outline-offset-1 focus-visible:outline-2 focus-visible:outline-ring",
                   compact ? "w-24" : "w-[142px]",
                   active
-                    ? "outline-2 outline-primary"
+                    ? "outline-2 outline-ring"
                     : menuOpen
                       ? "outline-2 outline-muted-foreground"
                       : "",

@@ -1,7 +1,7 @@
 import { cn } from "../lib/utils.ts";
 
 /**
- * The steel dot that says an update is ready or available, beside the
+ * The ink dot that says an update is ready or available, beside the
  * account menu's avatar and the Settings list's Updates. Only for the eye:
  * whoever shows it also puts its words (`updateBadgeOf`) in the name of
  * what it sits on.

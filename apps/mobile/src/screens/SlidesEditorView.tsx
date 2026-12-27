@@ -309,7 +309,8 @@ export function SlidesEditorView({
             style={({ pressed }) => [
               styles.presentPill,
               {
-                backgroundColor: pressed ? colors.hover : colors.actionSoft,
+                backgroundColor: colors.actionSoft,
+                opacity: pressed ? 0.85 : 1,
                 gap: spacing.xs,
               },
             ]}
@@ -436,7 +437,7 @@ export function SlidesEditorView({
                             {
                               left: pin.x * stageSize.width - 12,
                               top: pin.y * stageSize.height - 12,
-                              backgroundColor: colors.action,
+                              backgroundColor: colors.secondary,
                               borderColor: colors.surface,
                             },
                           ]}
@@ -548,7 +549,7 @@ export function SlidesEditorView({
                   style={[
                     styles.thumb,
                     {
-                      borderColor: at === current ? colors.action : colors.border,
+                      borderColor: at === current ? colors.link : colors.border,
                       borderWidth: at === current ? 2 : StyleSheet.hairlineWidth,
                     },
                   ]}

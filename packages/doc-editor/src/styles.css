@@ -28,12 +28,16 @@
   --doc-danger: var(--destructive, #b12f3b);
   --doc-shadow: var(--shadow-md, 0px 6px 20px #1f202414);
   --doc-link: var(--link, #416181);
-  --doc-primary: var(--primary, #416181);
+  --doc-primary: var(--primary, #1f2024);
   /*
    * Commented text keeps the page's ink, so it never reads as a link: only
-   * its underline, and its tint once selected, are steel.
+   * its underline, and its tint once selected, mark it. Both are grey, so
+   * the line is neither a link's nor the ink of underlined words.
    */
-  --doc-comment-highlight: var(--primary-soft, #e8eef5);
+  --doc-comment-highlight: var(--primary-soft, #edeef2);
+  /* The selected one: a step on, so it shows on the grey of code and table headers too. */
+  --doc-comment-active: color-mix(in srgb, var(--doc-text) 15%, var(--doc-surface));
+  --doc-comment-line: var(--control-border, #767a86);
   /* The line beside what an agent changed. */
   --doc-change-line: var(--control-border, #767a86);
   --doc-font: var(--font-sans, "Geist Variable", "Geist", system-ui, sans-serif);
@@ -296,13 +300,13 @@
 
 /*
  * Comments (commentHighlights.ts), from boards U4 and S5: an open
- * comment's text under a thin steel underline; the selected one, and the
- * text a new comment is about, on a soft steel tint. A
+ * comment's text under a thin grey underline; the selected one, and the
+ * text a new comment is about, on a soft grey tint. A
  * viewer sees none of it: the plugin draws nothing for them either.
  */
 .zeke-doc-editor[data-comments] .ProseMirror .zeke-doc-comment--open {
   text-decoration: underline 1px;
-  text-decoration-color: var(--doc-primary);
+  text-decoration-color: var(--doc-comment-line);
   text-underline-position: from-font;
   cursor: pointer;
 }
@@ -310,7 +314,7 @@
 .zeke-doc-editor[data-comments] .ProseMirror .zeke-doc-comment--active,
 .zeke-doc-editor[data-comments] .ProseMirror .zeke-doc-comment--draft {
   border-radius: 2px;
-  background-color: var(--doc-comment-highlight);
+  background-color: var(--doc-comment-active);
 }
 
 /*

@@ -103,7 +103,7 @@ export const StudioSlidesFilmstrip = memo(function StudioSlidesFilmstrip({
                 className={cn(
                   "block h-[45px] w-20 shrink-0 overflow-hidden rounded-[3px] outline-offset-1 focus-visible:outline-2 focus-visible:outline-ring",
                   active
-                    ? "outline-2 outline-primary"
+                    ? "outline-2 outline-ring"
                     : menuOpen
                       ? "outline-2 outline-muted-foreground"
                       : "border border-border",

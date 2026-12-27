@@ -79,12 +79,12 @@
 :root {
   --font-display: "Manrope Variable", "Manrope", system-ui, sans-serif;
   /*
-   * Steel blue under the pointer and while pressed, and its soft fill: the
+   * --primary under the pointer and while pressed, and its soft fill, a grey: the
    * person's own reaction, an update to install, a row that takes a drop.
    */
-  --primary-hover: #365270;
-  --primary-pressed: #2d465f;
-  --primary-soft: #e8eef5;
+  --primary-hover: #34363d;
+  --primary-pressed: #0f1012;
+  --primary-soft: #edeef2;
   /* Presence dots: online is a filled dot, away a grey ring (person-avatar.tsx). */
   --online: #2f9e5b;
   --away: #5f636e;
@@ -310,11 +310,12 @@
    * shadow; and your selection, steel with a light outer ring and light
    * handles. The slide keeps its deck's colours in either theme, so dark
    * keeps this steel too (its own is 1.9:1 on a white slide), and the ring
-   * shows it on a dark slide. The selected comment's mark is ink.
+   * shows it on a dark slide. A comment's mark is grey, the selected one's ink.
    */
   --slide-stage: #edeef2;
   --slide-shadow: 0 1px 3px #1f20241f;
   --slide-selection: #416181;
+  --slide-comment: #5f636e;
   --slide-selected-mark: #1f2024;
   --slide-selection-ring: #ffffff;
   --slide-handle: #ffffff;
@@ -333,9 +334,9 @@
 }
 
 .dark {
-  --primary-hover: #b3cde7;
-  --primary-pressed: #86aacf;
-  --primary-soft: #25303c;
+  --primary-hover: #ffffff;
+  --primary-pressed: #c5c8d0;
+  --primary-soft: #2b2e36;
   --online: #4cc47e;
   --away: #9699a3;
   /* The same hues, dark enough for the light text to read at 4.5:1 or more. */
@@ -493,6 +494,7 @@
   --color-kind-whiteboard-tile: var(--kind-whiteboard-tile);
   --color-slide-stage: var(--slide-stage);
   --color-slide-selection: var(--slide-selection);
+  --color-slide-comment: var(--slide-comment);
   --color-slide-selected-mark: var(--slide-selected-mark);
   --color-slide-handle: var(--slide-handle);
   --shadow-slide: var(--slide-shadow);

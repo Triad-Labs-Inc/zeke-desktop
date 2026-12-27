@@ -44,8 +44,8 @@ import { useShortcutHint } from "../ui/shortcuts.tsx";
 
 /**
  * Comments on a Space workbook's cells and ranges in its grid (board D26):
- * a small steel corner on a cell with an open thread, whose hover shows the
- * thread and whose click opens it; the selected thread's cells tinted steel
+ * a small ink corner on a cell with an open thread, whose hover shows the
+ * thread and whose click opens it; the selected thread's cells tinted grey
  * inside a 2 px ink frame; "Comment" on a cell's right-click menu and ⌥⌘M.
  * Only a grid given {@link StudioSheetsCommentProps} draws any of it:
  * Studio's grid, a viewer's and a private workbook's never do.
@@ -115,7 +115,7 @@ export function SheetCellCommentMarks({
   );
 }
 
-/** The selected thread's steel tint over one of its cells, with the steel frame on the range's edges. */
+/** The selected thread's grey tint over one of its cells, with the ink frame on the range's edges. */
 function SheetCellCommentFrame({
   row,
   col,

@@ -7,9 +7,9 @@ import { cn } from "../../lib/utils.ts";
 
 /**
  * A Space deck's comments drawn over the slide being edited (boards B13,
- * B14): a numbered steel pin at each open comment on an object (on its top
+ * B14): a numbered grey pin at each open comment on an object (on its top
  * right corner) or on text (at the end of its last line, which is tinted
- * and underlined in steel). The selected thread's pin turns ink, and its
+ * and underlined in grey). The selected thread's pin turns ink, and its
  * anchor is outlined in ink. Only the editor's stage draws these: never a
  * thumbnail, presenting, an export or an older version.
  */
@@ -133,7 +133,7 @@ export function SlideCommentPinsLayer({
               "ring-1 ring-(--slide-selection-ring)",
               active
                 ? "z-10 bg-slide-selected-mark text-slide-handle"
-                : "bg-slide-selection text-slide-handle",
+                : "bg-slide-comment text-slide-handle",
             )}
             style={{
               width: pinSizePx,
@@ -150,7 +150,7 @@ export function SlideCommentPinsLayer({
   );
 }
 
-/** A commented range of a text box's text: a steel tint and underline per line, turned with the box. */
+/** A commented range of a text box's text: a grey tint and underline per line, turned with the box. */
 export function CommentUnderline({
   element,
   range,
@@ -176,8 +176,8 @@ export function CommentUnderline({
           className={cn(
             "absolute border-b-2 shadow-[0_1px_0_var(--slide-selection-ring)]",
             active
-              ? "border-slide-selected-mark bg-slide-selection/35"
-              : "border-slide-selection bg-slide-selection/18",
+              ? "border-slide-selected-mark bg-slide-comment/35"
+              : "border-slide-comment bg-slide-comment/18",
           )}
           style={{
             left: (rect.x - frame.x) * scale,

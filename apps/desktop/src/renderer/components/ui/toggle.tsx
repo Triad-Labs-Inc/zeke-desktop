@@ -23,8 +23,8 @@ const toggleVariants = cva(
         default: "",
         // A reaction under a message: a 26-pixel pill on a faint grey,
         // its emoji then its count in 12px medium. Pressed (the person's
-        // own), a 1px steel outline on a soft steel tint, the count in
-        // steel, semibold. The emoji is text, drawn by the system's
+        // own), a 1px ink outline on a soft grey, the count in
+        // ink, semibold. The emoji is text, drawn by the system's
         // font. Its focus outline is drawn inside its border so tight row
         // layouts never clip it.
         // Off, it still takes the pointer, so its tooltip shows who reacted,
@@ -43,7 +43,7 @@ const toggleVariants = cva(
           "in-data-reacting-blocked:data-pressed:hover:border-primary in-data-reacting-blocked:data-pressed:hover:text-primary",
         ],
         // A quick reaction in the bar over a message: an emoji on a 28-pixel
-        // square (with the `icon` size), outlined in steel while the person
+        // square (with the `icon` size), outlined in ink while the person
         // has reacted with it. Off, it still takes the pointer, so its
         // tooltip can say why, but the pointer changes nothing of its look.
         emoji: [

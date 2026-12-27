@@ -127,7 +127,7 @@ export function AttachmentChips({
                   onPress={() => onRetry(upload.id)}
                   hitSlop={8}
                 >
-                  <AppText variant="caption" color="action" style={styles.action}>
+                  <AppText variant="caption" color="link" style={styles.action}>
                     Retry
                   </AppText>
                 </Pressable>

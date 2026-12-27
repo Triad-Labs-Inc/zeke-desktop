@@ -157,7 +157,7 @@ export default function Inbox() {
                 }}
                 hitSlop={8}
               >
-                <AppText variant="footnote" color="action" style={styles.strong}>
+                <AppText variant="footnote" color="link" style={styles.strong}>
                   Turn on
                 </AppText>
               </Pressable>

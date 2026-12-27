@@ -88,7 +88,7 @@ export function MessageBody({
               key={at}
               accessibilityRole="link"
               onPress={() => openLink(piece.url)}
-              style={[styles.link, { color: colors.action }]}
+              style={[styles.link, { color: colors.link }]}
             >
               {inlines(piece.children, at)}
             </Text>

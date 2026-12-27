@@ -5,7 +5,7 @@ import { useTheme } from "../theme/ThemeProvider.tsx";
 /**
  * A header's circular action in the calm shell: 38 points on the card
  * surface with a hairline, filled in the muted tone while it is on, or in
- * steel for a screen's main action (`filled`; its icon in `onAction`).
+ * ink for a screen's main action (`filled`; its icon in `onAction`).
  */
 export function RoundIconButton({
   accessibilityLabel,
