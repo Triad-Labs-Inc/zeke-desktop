@@ -126,8 +126,8 @@ const tabCount = (count: number) => (
 );
 
 const noCodebases: ReadonlyArray<StudioProjectCodebase> = [];
-/** Quick threads' place among the collapsed groups, where a project has its id. */
-const quickThreadsKey = "quick-threads";
+/** The place of threads in no project among the collapsed groups, where a project has its id. */
+const noProjectKey = "no-project";
 
 /**
  * Studio's left sidebar. All projects shows every project as a group of its
@@ -239,7 +239,7 @@ export function StudioSidebar({
   const openGroupKey =
     openMain === undefined
       ? null
-      : (activeProjectIdOf(openMain.summary.chat.projectId, projects) ?? quickThreadsKey);
+      : (activeProjectIdOf(openMain.summary.chat.projectId, projects) ?? noProjectKey);
   useEffect(() => {
     if (openMainId !== null) {
       visitStudioThread(openMainId);
@@ -385,13 +385,13 @@ export function StudioSidebar({
           <h3 className="px-2.5 pt-1 pb-1.5 text-xs font-semibold tracking-wider text-muted-foreground uppercase">
             Recent · {looseThreads.length}
           </h3>
-          {threadList(quickThreadsKey, looseThreads, looseThreadsLabel, projectThreadLimit)}
+          {threadList(noProjectKey, looseThreads, looseThreadsLabel, projectThreadLimit)}
         </div>
       ) : (
         <StudioThreadGroup
-          name="Quick threads"
-          threadsName="quick threads"
-          newThreadName="New quick thread"
+          name="No project"
+          threadsName="threads in no project"
+          newThreadName="New thread in no project"
           icon={
             <MessagesSquareIcon
               aria-hidden="true"
@@ -400,12 +400,12 @@ export function StudioSidebar({
           }
           note={String(looseThreads.length)}
           needs={studioNeedsIn(looseThreads)}
-          open={!collapsed.has(quickThreadsKey)}
+          open={!collapsed.has(noProjectKey)}
           busy={busyAction}
-          onToggle={() => toggleGroup(quickThreadsKey)}
+          onToggle={() => toggleGroup(noProjectKey)}
           onNewThread={() => newThread(null)}
         >
-          {threadList(quickThreadsKey, looseThreads, looseThreadsLabel, groupThreadLimit)}
+          {threadList(noProjectKey, looseThreads, looseThreadsLabel, groupThreadLimit)}
         </StudioThreadGroup>
       )}
       {newProjectButton}

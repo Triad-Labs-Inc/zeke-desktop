@@ -353,15 +353,15 @@ describe("studioThreadDetail", () => {
 const settled = () => screen.queryByRole("region", { name: "Settled threads" });
 
 describe("All projects", () => {
-  it("starts a thread in the group whose + was pressed, and folds Quick threads", async () => {
+  it("starts a thread in the group whose + was pressed, and folds No project", async () => {
     const { user } = await mount({
       chats: [summaryOf(makeChat("c-quick", "Design crit", { projectId: null }))],
     });
     await user.click(screen.getByRole("button", { name: "New thread in Spring launch" }));
     expect(studioStore.getState().newChatProjectId).toBe(launch.projectId);
-    await user.click(screen.getByRole("button", { name: "New quick thread" }));
+    await user.click(screen.getByRole("button", { name: "New thread in no project" }));
     expect(studioStore.getState().newChatProjectId).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Hide quick threads" }));
+    await user.click(screen.getByRole("button", { name: "Hide threads in no project" }));
     expect(screen.queryByRole("button", { name: "Design crit" })).toBeNull();
   });
 
@@ -384,9 +384,9 @@ describe("All projects", () => {
       }),
     ).toBeTruthy();
     expect(marks().map((mark) => mark.textContent)).toEqual(["3"]);
-    await user.click(screen.getByRole("button", { name: "Hide quick threads" }));
+    await user.click(screen.getByRole("button", { name: "Hide threads in no project" }));
     expect(
-      screen.getByRole("button", { name: "Show quick threads, 1 interrupted thread" }),
+      screen.getByRole("button", { name: "Show threads in no project, 1 interrupted thread" }),
     ).toBeTruthy();
   });
 
@@ -395,7 +395,7 @@ describe("All projects", () => {
       chats: [summaryOf(makeChat("c-quick", "Design crit", { projectId: null }))],
     });
     act(() => studioStore.setState({ busyAction: true }));
-    for (const name of ["New thread", "New thread in Spring launch", "New quick thread"]) {
+    for (const name of ["New thread", "New thread in Spring launch", "New thread in no project"]) {
       expect(screen.getByRole("button", { name })).toHaveProperty("disabled", true);
     }
   });
@@ -606,7 +606,7 @@ describe("An unsent new thread", () => {
     expect(box().value).toBe("");
     expect(screen.queryByText("plan.pdf")).toBeNull();
     await user.type(box(), "Interview plan");
-    await user.click(screen.getByRole("button", { name: "New quick thread" }));
+    await user.click(screen.getByRole("button", { name: "New thread in no project" }));
     expect(box().value).toBe("");
 
     // A project's home has the same box as its new thread.
@@ -627,7 +627,7 @@ describe("An unsent new thread", () => {
 
   it("moves to no project, still unsent, when its project goes away", async () => {
     const { user } = await mount(twoProjects);
-    await user.click(screen.getByRole("button", { name: "New quick thread" }));
+    await user.click(screen.getByRole("button", { name: "New thread in no project" }));
     await user.type(box(), "Lunch");
     await user.click(screen.getByRole("button", { name: "New thread in Hiring" }));
     await user.type(box(), "Interview plan");
