@@ -38,9 +38,9 @@ import {
  *   ALL permission modes, including `full_access`.
  * - Lets a plain `ls` name what is in a folder that holds one (`ls ~`), never what is in
  *   the protected root itself.
- * - In `full_access`, never asks: refuses a command that removes, moves, or
- *   re-permissions files and could reach a protected root without naming it
- *   (wildcards, braces, `cd`), and allows every other one, `readOnlyRoots` included.
+ * - In `full_access`, never asks: refuses a command that could reach a protected root
+ *   without naming it (wildcards, braces, `cd`), and allows every other one,
+ *   `readOnlyRoots` included.
  * - Fails closed on NUL bytes, truncated inputs, unreadable `workDir`, or
  *   dangling symlinks escaping `workDir`.
  */
@@ -553,6 +553,12 @@ const isListingStep = (step: string, isPiped: boolean): boolean => {
       );
     case "cd":
       return args.length <= 1;
+    case "du":
+      // With `-s` it only gives the size of each folder it was asked about.
+      return (
+        args.some((arg) => /^-[hkmc]*s[hkmc]*$/.test(arg)) &&
+        args.every((arg) => !arg.startsWith("-") || /^-[shkmc]+$/.test(arg))
+      );
     case "pwd":
     case "echo":
       return true;
@@ -575,13 +581,14 @@ const isListingStep = (step: string, isPiped: boolean): boolean => {
 
 /**
  * Whether a command only names what is in folders, without going into the ones below them.
- * Anything this doesn't know, such as `-R`, a wildcard, or another program, makes it `false`.
+ * Anything this doesn't know, such as `-R` or another program, makes it `false`, and so does a
+ * wildcard unless `allowWildcards`.
  */
-const isPlainListing = (command: string): boolean => {
+const isPlainListing = (command: string, allowWildcards = false): boolean => {
   const text = command
     .replace(/\s2>\s?(?:\/dev\/null|&1)(?=$|[\s;|&])/g, " ")
     .replace(/\$(?:HOME|\{HOME\})(?=$|[\s/"])/g, "~");
-  if (/[`$(){}<>\\#*?[\]!]/.test(text)) {
+  if (/[`$(){}<>\\#!]/.test(text) || (!allowWildcards && /[*?[\]]/.test(text))) {
     return false;
   }
   const pieces = text.split(/(&&|\|\||[;|&\n])/);
@@ -915,20 +922,29 @@ export const doesExecuteCommandTouchProtectedRoot = (
     },
 ): boolean => doesExecuteCommandTouchRoots(toolCall, input, input.protectedRoots, "protected");
 
+/** Programs that go through every folder below the one they are given or run in. */
+const deepReaders = /^(?:[efz]?grep|rg|ag|ack|find|fd|tree|tar|zip|rsync|cp|ditto)$/;
+
+/** Blanks the wildcards a shell leaves alone, which are mostly search patterns. */
+const withoutQuotedWildcards = (text: string): string =>
+  text.replace(/'[^']*'|"(?:\\.|[^"\\])*"|\\./gs, (quoted) => quoted.replace(/[*?[{]/g, "_"));
+
 /**
  * Whether a shell command could reach one of `roots` through text the exact
  * checks above cannot resolve: a wildcard, a brace list, a path joined to a
  * short flag (`-C/folder`), the whole disk, or a `cd` to a folder that holds a
  * root. Below Full access these only ask, because such text is often a harmless pattern.
  *
- * `onlyIfItChangesFiles` leaves out commands that remove, move, or re-permission nothing. It
- * looks at the whole command, since `ls ~/x* | xargs rm` names the files in another part.
+ * `inFullAccess`, where nobody is asked, leaves out such harmless patterns: a command that
+ * removes, moves, or re-permissions nothing counts only for wildcards the shell itself fills
+ * in, or a search through the whole disk, and never for a plain listing. It looks at the whole
+ * command, since `ls ~/x* | xargs rm` names the files in another part.
  */
 export const couldExecuteCommandReachRoot = (
   toolCall: Record<string, unknown>,
   workDir: string,
   roots: ReadonlyArray<string>,
-  onlyIfItChangesFiles = false,
+  inFullAccess = false,
 ): boolean => {
   const cwd = extractExecuteCwd(toolCall);
   const canonicalWorkDir = resolveExistingDirectory(workDir) ?? workDir;
@@ -984,21 +1000,27 @@ export const couldExecuteCommandReachRoot = (
   return executeTexts(toolCall, strings).some((text) => {
     const parts = splitShellCommand(text, baseDir);
     if (parts === null) {
-      return !onlyIfItChangesFiles || mentionsChangingFiles(text);
+      return !inFullAccess || mentionsChangingFiles(text);
     }
-    if (onlyIfItChangesFiles && !parts.some(changesFiles)) {
+    const onlyReads = inFullAccess && !parts.some(changesFiles);
+    if (onlyReads && isPlainListing(text, true)) {
       return false;
     }
     return parts.some((part) => {
+      if (onlyReads && part.kind !== "command") {
+        return false;
+      }
       const movedDirs = part.baseDirs.filter((dir) => dir !== baseDir);
       if (
-        diskRootWords(part).length > 0 ||
-        movedDirs.some((moved) => guarded.some(({ dir }) => isWithinDirectory(moved, dir)))
+        (!onlyReads || deepReaders.test(programName(part.words))) &&
+        (diskRootWords(part).length > 0 ||
+          movedDirs.some((moved) => guarded.some(({ dir }) => isWithinDirectory(moved, dir))))
       ) {
         return true;
       }
       const removesFiles = changesFiles(part);
-      return Array.from(extractCandidatePathTokens(part.text)).some(([token, isFragment]) => {
+      const partText = onlyReads ? withoutQuotedWildcards(part.text) : part.text;
+      return Array.from(extractCandidatePathTokens(partText)).some(([token, isFragment]) => {
         if (isSlashesOnly(token)) {
           return removesFiles && /^\/\*?$/.test(token);
         }
@@ -1056,7 +1078,7 @@ export interface EvaluateShellCommandPolicyOptions {
 export type ShellCommandPolicyResult =
   | {
       readonly decision: "deny";
-      readonly reason: "protected_root" | "may_change_protected_root";
+      readonly reason: "protected_root" | "may_reach_protected_root";
       readonly commandText: string;
     }
   | {
@@ -1080,8 +1102,8 @@ export type ShellCommandPolicyResult =
  * - Flags empty/unparseable commands (`uninspectable_command`), commands referencing
  *   `readOnlyRoots` (`read_only_root`), and wildcard/brace/`cd` evasions
  *   (`may_reach_guarded_root`) as requiring approval.
- * - Never prompts in `full_access`: denies what may remove or move files in `protectedRoots`
- *   (`may_change_protected_root`) and allows the rest.
+ * - Never prompts in `full_access`: denies what could reach `protectedRoots` without
+ *   naming them (`may_reach_protected_root`) and allows the rest.
  */
 export const evaluateShellCommandPolicy = (
   options: EvaluateShellCommandPolicyOptions,
@@ -1112,7 +1134,7 @@ export const evaluateShellCommandPolicy = (
       options.protectedRoots,
       true,
     )
-      ? { decision: "deny", reason: "may_change_protected_root", commandText }
+      ? { decision: "deny", reason: "may_reach_protected_root", commandText }
       : { decision: "allow", commandText };
   }
 

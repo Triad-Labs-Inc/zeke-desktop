@@ -508,7 +508,7 @@
 - **Full access never asks for a permission:** people come back to it expecting finished work. Every
   permission that would ask must say what happens there instead (`inFullAccess` in
   [adapterUtils.ts](../../apps/desktop/src/runner/adapters/adapterUtils.ts)): it goes ahead, or is
-  refused where Zeke can't rule out a change to its own folders. Only an agent's own questions and
+  refused where Zeke can't rule out that it reaches Zeke's own folders. Only an agent's own questions and
   Codex's managed network rules, which an organization may set, still reach the person.
 - **Signing in from Studio (`providerSetupStep.ts`, `codexSignIn.ts`, `claudeSignIn.ts`):** the unmodified CLI runs its
   own sign-in and Studio believes only a fresh check of it. When the CLI leaves opening its page to

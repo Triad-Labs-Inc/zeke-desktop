@@ -235,7 +235,7 @@ describe("evaluateShellCommandPolicy (shared across Claude Code, Antigravity, Op
     ]) {
       expect(decide(command)).toEqual({
         decision: "deny",
-        reason: "may_change_protected_root",
+        reason: "may_reach_protected_root",
         commandText: command,
       });
     }
@@ -427,7 +427,7 @@ describe("plain listings of a folder that holds a protected one", () => {
       `grep -rn token ${home}`,
       `ls ${home} | xargs cat`,
       `ls ${home} & cat x`,
-      `ls ${home}; du -sh ${home}`,
+      `ls ${home}; du -h ${home}`,
       `ls ${home} | grep -r token`,
       `cd ${home} && ls | grep -retoken`,
       `cd ${home} && ls | grep "-Rtoken"`,
@@ -438,6 +438,42 @@ describe("plain listings of a folder that holds a protected one", () => {
     }
     expect(decide({ command: `ls ${home}`, script: `find ${home}` })).toBe("deny");
     expect(decide({ command: "ls studio", cwd: path.join(home, ".zeke") })).toBe("deny");
+  });
+
+  it("refuses reads that could reach it through a wildcard or the whole disk", () => {
+    const { home, decide } = makeHome();
+    for (const command of [
+      `grep -rn token ${home}/.z*`,
+      `grep -rn token "${home}"/.z*`,
+      `rg token ${home}/.ze?e`,
+      `bash -c 'grep -r token ${home}/.z*'`,
+      `cat ${home}/.z*/studio/library/notes.md`,
+      `cat ${home}/.{zeke,x}/studio/library/notes.md`,
+      `cd ${home}/.z* && cat studio/library/notes.md`,
+      `ls -d ${home}/.z*/studio/* | xargs cat`,
+      `cat $(ls -d ${home}/.z*/studio/*)`,
+      `ls -R ${home}/.z*`,
+      "grep -rn token /",
+      "cd / && grep -rn token .",
+    ]) {
+      expect([command, decide({ command })]).toEqual([command, "deny"]);
+    }
+  });
+
+  it("runs reads whose pattern is not for the shell, or can't match it", () => {
+    const { home, decide } = makeHome();
+    for (const command of [
+      `ls -la ${home}/.z*`,
+      `du -sh ${home}/.*`,
+      `cat ${home}/code/*/package.json`,
+      `grep -rn "/.*/studio" src`,
+      `grep -rnE '^/[a-z]+/.*' .`,
+      "find . -name '*.ts'",
+      "echo a/b | cut -d / -f 1",
+      "cd / && ls",
+    ]) {
+      expect([command, decide({ command })]).toEqual([command, "allow"]);
+    }
   });
 
   it("only asks about them below Full access", () => {

@@ -224,6 +224,12 @@ describe.each(["claude-code", "codex", "antigravity", "opencode", "pi"] as const
   },
 );
 
+/** A yes or no field whose yes reads as `title`. */
+const labelled = (title: string) => ({
+  oneOf: [{ const: "allow", title }, { const: "deny" }],
+  default: "allow",
+});
+
 describe("Full access", () => {
   it("runs a Codex command whose folder is another codebase", async () => {
     const { input, asked, mainCheckout } = setUp("codex", "full_access");
@@ -272,6 +278,13 @@ describe("Full access", () => {
     const lasting = { enum: ["allow_session", "allow_always", "deny"], default: "allow_always" };
     expect(await answer(lasting)).toEqual(no);
     expect(await answer({ enum: ["yes", "no"], default: "yes" }, "always_allow")).toEqual(no);
+    expect(await answer({ enum: ["allow", "deny"] }, "always_allow")).toEqual(no);
+    expect(await answer(labelled("Allow for this session"))).toEqual(no);
+    expect(await answer(labelled("Allow"))).toEqual({ action: "accept", content: { a: "allow" } });
+    const plainYes = (message: string) =>
+      askCodex(input, "mcpServer/elicitation/request", { message });
+    expect(await plainYes("Always allow calendar to read events?")).toEqual(no);
+    expect(await plainYes("Continue?")).toEqual({ action: "accept", content: {} });
     expect(await answer({ enum: ["once", "daily"], default: "daily" })).toEqual({
       action: "accept",
       content: { a: "daily" },
