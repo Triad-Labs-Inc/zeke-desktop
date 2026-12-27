@@ -30,3 +30,4 @@ internal doc update; follow [AGENTS.md](../AGENTS.md#documentation) before addin
 - [Packaged macOS app](./operations/packaged-app.md)
 - [Production deploy](./operations/production-deploy.md)
 - [Releases and auto-update](./operations/releases.md)
+- [Restore Studio threads from a backup](./operations/studio-backups.md)

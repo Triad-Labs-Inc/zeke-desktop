@@ -161,6 +161,7 @@ import {
   type ThreadSearchResult,
 } from "./studioThreadSearchOps.ts";
 import { StudioStoreCorruptError, StudioStoreVersionError } from "./studioStoreErrors.ts";
+import { backUpStudioDatabase } from "./studioBackups.ts";
 import { prepareStudioDbFile, tightenStudioSideFiles } from "./studioStoreFiles.ts";
 import { assertStudioScope } from "./studioValidation.ts";
 
@@ -620,6 +621,16 @@ export const openStudioDatabase = (
             return;
           }
           database.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+        }),
+      backUp: (now: Date) =>
+        backUpStudioDatabase({
+          db: database,
+          storageRoot,
+          scope,
+          now,
+          verify: (copy) => {
+            assertSupportedLayout(copy, dbPath, { quickCheck: true });
+          },
         }),
       ...reconcile,
       ...chat.ops,

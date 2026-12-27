@@ -30,6 +30,10 @@ import { StudioStoreIOError } from "./studioStoreErrors.ts";
 
 export const studioFolderName = "studio";
 
+/** Beside the databases' own folder, so that whatever empties that one leaves the copies. */
+export const studioBackupsFolder = (storageRoot: string): string =>
+  path.join(storageRoot, "studio-backups");
+
 const sideFileSuffixes = ["", "-wal", "-shm", "-journal"] as const;
 
 /**
