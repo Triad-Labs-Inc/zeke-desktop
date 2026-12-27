@@ -650,7 +650,26 @@ describe("GET /download/mac/<name>", () => {
   );
 });
 
-describe("GET /download", () => {
+describe("the download page", () => {
+  it.effect("redirects GET and HEAD at the root to /download without reading the store", () =>
+    Effect.gen(function* () {
+      const { downloads, keysAsked } = makeFakeDownloads(storedFiles);
+      for (const method of ["GET", "HEAD"]) {
+        const response = yield* fetchWith(downloads, "/", { method });
+        assert.strictEqual(response.status, 302, method);
+        assert.strictEqual(response.headers.get("location"), "/download");
+      }
+      assert.deepStrictEqual(keysAsked, []);
+    }),
+  );
+
+  it.effect("does not redirect POST at the root", () =>
+    Effect.gen(function* () {
+      const response = yield* fetchStored("/", { method: "POST" });
+      assert.strictEqual(response.status, 404);
+    }),
+  );
+
   it.effect("offers the disk image of each chip for the version the feed names", () =>
     Effect.gen(function* () {
       const { [macBucketKeyOf(withdrawnMarker)]: _marker, ...unmarked } = storedFiles;
@@ -761,9 +780,10 @@ describe("GET /download", () => {
 });
 
 describe("a server without downloads (Downloads.none)", () => {
-  it.effect("answers the page, its script and every file with the plain 404", () =>
+  it.effect("answers the root, page, script and every file with the plain 404", () =>
     Effect.gen(function* () {
       for (const path of [
+        "/",
         "/download",
         "/download/script.js",
         "/download/release-notes",
