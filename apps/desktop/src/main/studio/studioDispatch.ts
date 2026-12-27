@@ -58,7 +58,7 @@ import {
   keptByStopErrorCode,
   nothingToDeliverErrorCode,
 } from "./studioWakeRules.ts";
-import { makeStudioRunCheckout } from "./studioRunCheckout.ts";
+import { makeStudioRunCheckout, withLinkedCodebases } from "./studioRunCheckout.ts";
 import { cleanupDisposableRunInputs, stageDisposableRunInputs } from "./studioRunInputs.ts";
 import { makeCheckoutLeases, type StudioCheckoutLeases } from "./studioWorktrees.ts";
 import {
@@ -862,11 +862,16 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         entry.chatId,
         effectiveTarget,
       );
+      const access = withLinkedCodebases(
+        checkout,
+        effectiveTarget.options.permissionMode,
+        protectedRoots,
+      );
       const projectInstructions = yield* readProjectInstructions(entry.scope, entry.chatId);
       const editedNote = yield* editedFilesNote(store, entry.scope, entry.chatId);
       const runNotes = [
         ...(dispatchedInputsDir === null ? [] : [codebaseRunNote(dispatchedInputsDir)]),
-        ...(checkout.contextNote === null ? [] : [checkout.contextNote]),
+        ...(access.contextNote === null ? [] : [access.contextNote]),
         ...(withoutOwnSetup || checkout.readOnly === true ? [folderGuideNote] : []),
         ...(editedNote === null ? [] : [editedNote]),
       ];
@@ -891,8 +896,8 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
               : null,
         workDir: checkout.workDir,
         protectedRoots,
-        extraWritableRoots: checkout.extraWritableRoots,
-        readOnlyRoots: checkout.readOnlyRoots,
+        extraWritableRoots: access.extraWritableRoots,
+        readOnlyRoots: access.readOnlyRoots,
         ...(checkout.readOnly === true ? { readOnly: true } : {}),
         ...(withoutOwnSetup ? { withoutOwnSetup } : {}),
         inputsDir: dispatchedInputsDir,

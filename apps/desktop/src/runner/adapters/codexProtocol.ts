@@ -157,16 +157,11 @@ export const verifiedCodexExtraWritableRoots = (
  *
  * Security invariants:
  * - Never broadens access beyond what the user chose.
- * - `full_access` maps to `danger-full-access` when no `readOnlyRoots` require
- *   an OS sandbox boundary: when `protectedRoots` are active, it pairs
- *   `danger-full-access` with `approvalPolicy: "untrusted"` +
+ * - `full_access` always maps to `danger-full-access`, as a sandbox would have to ask
+ *   before each command it stops. When any folder is guarded, it pairs that with `approvalPolicy: "untrusted"` +
  *   `approvalsReviewer: "user"` so every mutating command and file change passes
- *   through Studio's pre-execution gate (`codexRouting.ts`), which auto-accepts
- *   safe commands/writes in `full_access` while hard-declining `protectedRoots`.
- *   When `readOnlyRoots` are active, `full_access` keeps `workspace-write` (or
- *   `read-only` if nested inside `workDir`) with `sandbox_approval: true` and
- *   `request_permissions: true` so Codex can ask the user to escalate instead of
- *   failing silently.
+ *   through Studio's pre-execution gate (`codexRouting.ts`), which answers without
+ *   asking anyone and declines `protectedRoots`.
  * - Excludes `$TMPDIR` or `/tmp` from `workspaceWrite` whenever any guarded root
  *   resides inside them.
  */
@@ -182,8 +177,7 @@ export const mapCodexPermissionPolicy = (
     ...verifiedCodexExtraWritableRoots(canonicalWork, roots, protectedRoots),
   ];
   const guardedRoots = [...protectedRoots, ...(roots.readOnlyRoots ?? [])];
-  const hasProtectedRoots = protectedRoots.some((root) => root.trim().length > 0);
-  const hasReadOnlyRoots = (roots.readOnlyRoots ?? []).some((root) => root.trim().length > 0);
+  const hasGuardedRoots = guardedRoots.some((root) => root.trim().length > 0);
   // Codex's `workspaceWrite` sandbox grants an entire root without a nested `denyWrite`
   // carve-out. If a read-only or protected root sits strictly inside any writable root
   // (or cannot be canonicalized), fail closed to `read-only` + `untrusted` so shell
@@ -213,7 +207,7 @@ export const mapCodexPermissionPolicy = (
     hasProtectedRootInsideDir(tmpdir(), keptFromTmp);
   const excludeSlashTmp = hasProtectedRootInsideDir("/tmp", keptFromTmp);
 
-  if (hasNestedGuardedRoot) {
+  if (hasNestedGuardedRoot && mode !== "full_access") {
     return {
       approvalPolicy: "untrusted",
       approvalsReviewer: "user",
@@ -274,33 +268,11 @@ export const mapCodexPermissionPolicy = (
         },
       };
     case "full_access": {
-      if (hasReadOnlyRoots) {
-        return {
-          approvalPolicy: {
-            granular: {
-              sandbox_approval: true,
-              rules: false,
-              skill_approval: false,
-              request_permissions: true,
-              mcp_elicitations: true,
-            },
-          },
-          approvalsReviewer: "user",
-          sandbox: "workspace-write",
-          sandboxPolicy: {
-            type: "workspaceWrite",
-            writableRoots,
-            networkAccess: true,
-            excludeTmpdirEnvVar,
-            excludeSlashTmp,
-          },
-        };
-      }
-      if (hasProtectedRoots) {
+      if (hasGuardedRoots) {
         // Keep `danger-full-access` so real-world workflows run unsandboxed, while
         // routing mutating commands and file writes through Studio's pre-execution
-        // approval handler (`codexRouting.ts`), which auto-accepts safe operations
-        // in `full_access` and hard-declines `protectedRoots`.
+        // approval handler (`codexRouting.ts`), which declines `protectedRoots` and
+        // answers everything else in `full_access` itself.
         return {
           approvalPolicy: "untrusted",
           approvalsReviewer: "user",

@@ -8,7 +8,7 @@ import { afterEach, expect } from "vitest";
 import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
 import { StudioDirectories } from "../src/main/studio/StudioDirectories.ts";
-import { projectCodebasesNote } from "../src/main/studio/studioRunCheckout.ts";
+import { projectCodebasesNote, withLinkedCodebases } from "../src/main/studio/studioRunCheckout.ts";
 import { selectCompatibleSessions } from "../src/main/studio/studioSessionHandoff.ts";
 import {
   chatWorktreeDir,
@@ -84,6 +84,42 @@ describe("studioWorktrees: names and parsing", () => {
     assert.include(note!, "never edit them");
     assert.include(note!, "- web: /code/web");
     assert.strictEqual(note!.match(/<\/project_codebases>/gu)?.length, 1);
+  });
+
+  it("opens the project's other codebases to edits only in Full access", () => {
+    const home = makeTempDir("zeke-linked-");
+    const [main, api, studioRoot] = ["app", "api", "studio"].map((name) => path.join(home, name));
+    const workDir = path.join(studioRoot!, "worktrees", "chat-1");
+    const managed = path.join(studioRoot!, "codebases", "web");
+    const inMain = path.join(main!, "docs");
+    for (const dir of [api!, workDir, managed, inMain]) {
+      mkdirSync(dir, { recursive: true });
+    }
+    const linked = (...roots: ReadonlyArray<string>) => ({
+      ok: true as const,
+      workDir,
+      extraWritableRoots: [],
+      readOnlyRoots: [main!],
+      linkedCodebases: roots.map((rootPath) => ({ name: path.basename(rootPath), rootPath })),
+      contextNote: null,
+    });
+
+    const full = withLinkedCodebases(linked(api!, managed, home), "full_access", [studioRoot!]);
+    assert.deepStrictEqual(full.extraWritableRoots, [api!, managed]);
+    // One that holds the main checkout stays read-only with it.
+    assert.deepStrictEqual(full.readOnlyRoots, [main!, home]);
+    assert.include(full.contextNote!, "you may edit");
+
+    const asking = withLinkedCodebases(linked(api!), "allow_edits", [studioRoot!]);
+    assert.deepStrictEqual(asking.extraWritableRoots, []);
+    assert.deepStrictEqual(asking.readOnlyRoots, [main!, api!]);
+    assert.notInclude(asking.contextNote!, "you may edit");
+
+    const review = { ...linked(api!), readOnly: true };
+    assert.deepStrictEqual(
+      withLinkedCodebases(review, "full_access", [studioRoot!]).extraWritableRoots,
+      [],
+    );
   });
 });
 
@@ -472,11 +508,18 @@ describe("Studio service: worktree threads end to end", () => {
             chatId,
             clientRequestId: "req-2",
             prompt: "And the header",
-            target: makeBaseTarget({ fakeScenario: "normal" }),
+            target: {
+              ...makeBaseTarget({ fakeScenario: "normal" }),
+              options: { permissionMode: "full_access", reasoningEffort: "medium" },
+            },
           });
           assert.isTrue(followUp.ok);
           yield* waitForEffect(() => Effect.sync(() => runs.length === 2), 15_000);
           assert.strictEqual(runs[1]!.workDir, worktree);
+          // Full access opens the project's other codebase, never the main checkout.
+          assert.include(runs[1]!.extraWritableRoots ?? [], sibling);
+          assert.deepStrictEqual(runs[1]!.readOnlyRoots, [repo]);
+          assert.include(runs[1]!.prompt, "you may edit");
           assert.strictEqual(git(worktree, "show", "HEAD:README.md"), "# Repo");
 
           // Settling is organizational: the worktree and its branch stay.

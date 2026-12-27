@@ -81,12 +81,12 @@ describe("evaluateShellCommandPolicy (shared across Claude Code, Antigravity, Op
     }
   });
 
-  it("prompts in full_access on readOnlyRoots, uninspectable commands, and wildcard/shell evasions", () => {
+  it("prompts below full_access on readOnlyRoots, uninspectable commands, and wildcard/shell evasions", () => {
     const ws = makeWorkspace();
 
     const readOnlyTouch = evaluateShellCommandPolicy({
       toolCall: { title: "bash", rawInput: { command: `touch "${ws.readOnlyRepo}/file.ts"` } },
-      mode: "full_access",
+      mode: "allow_edits",
       workDir: ws.workDir,
       protectedRoots: ws.protectedRoots,
       readOnlyRoots: ws.readOnlyRoots,
@@ -99,7 +99,7 @@ describe("evaluateShellCommandPolicy (shared across Claude Code, Antigravity, Op
 
     const emptyCommand = evaluateShellCommandPolicy({
       toolCall: { title: "bash", rawInput: {} },
-      mode: "full_access",
+      mode: "allow_edits",
       workDir: ws.workDir,
       protectedRoots: ws.protectedRoots,
       readOnlyRoots: ws.readOnlyRoots,
@@ -113,7 +113,7 @@ describe("evaluateShellCommandPolicy (shared across Claude Code, Antigravity, Op
     for (const hardDenied of [`tar xf a.tar -C${ws.libraryDir}`, "rm -rf /*"]) {
       const result = evaluateShellCommandPolicy({
         toolCall: { title: "bash", rawInput: { command: hardDenied } },
-        mode: "full_access",
+        mode: "allow_edits",
         workDir: ws.workDir,
         protectedRoots: ws.protectedRoots,
         readOnlyRoots: ws.readOnlyRoots,
@@ -129,7 +129,7 @@ describe("evaluateShellCommandPolicy (shared across Claude Code, Antigravity, Op
         title: "bash",
         rawInput: { command: `cd "${path.dirname(ws.readOnlyRepo)}" && ls` },
       },
-      mode: "full_access",
+      mode: "allow_edits",
       workDir: ws.workDir,
       protectedRoots: ws.protectedRoots,
       readOnlyRoots: ws.readOnlyRoots,
@@ -146,7 +146,7 @@ describe("evaluateShellCommandPolicy (shared across Claude Code, Antigravity, Op
     ]) {
       const result = evaluateShellCommandPolicy({
         toolCall: { title: "bash", rawInput: { command: evasion } },
-        mode: "full_access",
+        mode: "allow_edits",
         workDir: ws.workDir,
         protectedRoots: ws.protectedRoots,
         readOnlyRoots: ws.readOnlyRoots,
@@ -166,20 +166,20 @@ describe("evaluateShellCommandPolicy (shared across Claude Code, Antigravity, Op
 
     const gitDirCmd = evaluateShellCommandPolicy({
       toolCall: { title: "bash", rawInput: { command: `git --git-dir "${gitCommonDir}" status` } },
-      mode: "full_access",
+      mode: "allow_edits",
       workDir: ws.workDir,
       protectedRoots: ws.protectedRoots,
       readOnlyRoots: [ws.readOnlyRepo],
       extraWritableRoots: [gitCommonDir],
     });
-    expect(gitDirCmd.decision).toBe("allow");
+    expect(gitDirCmd).toMatchObject({ reason: "mode_requires_approval" });
 
     const siblingTouch = evaluateShellCommandPolicy({
       toolCall: {
         title: "bash",
         rawInput: { command: `touch "${path.join(ws.readOnlyRepo, "hacked.txt")}"` },
       },
-      mode: "full_access",
+      mode: "allow_edits",
       workDir: ws.workDir,
       protectedRoots: ws.protectedRoots,
       readOnlyRoots: [ws.readOnlyRepo],
@@ -192,13 +192,53 @@ describe("evaluateShellCommandPolicy (shared across Claude Code, Antigravity, Op
         title: "bash",
         rawInput: { command: `touch "${gitCommonDir}/../hacked.txt"` },
       },
-      mode: "full_access",
+      mode: "allow_edits",
       workDir: ws.workDir,
       protectedRoots: ws.protectedRoots,
       readOnlyRoots: [ws.readOnlyRepo],
       extraWritableRoots: [gitCommonDir],
     });
     expect(dotdotEscape.decision).toBe("prompt");
+  });
+
+  it("never prompts in full_access, and denies only what may remove or move protected files", () => {
+    const ws = makeWorkspace();
+    const parent = path.dirname(ws.studioRoot);
+    const tangled = "echo a; ".repeat(2_100);
+    const decide = (command: string) =>
+      evaluateShellCommandPolicy({
+        toolCall: { title: "bash", rawInput: { command } },
+        mode: "full_access",
+        workDir: ws.workDir,
+        protectedRoots: ws.protectedRoots,
+        readOnlyRoots: ws.readOnlyRoots,
+      });
+    for (const command of [
+      `ls -la "${ws.readOnlyRepo}" && ls -la "${path.dirname(ws.readOnlyRepo)}" | head -n 50`,
+      `rm -rf "${ws.readOnlyRepo}/dist"`,
+      `ls ${parent}/*/other`,
+      `ls ${parent}/*`,
+      "rm -rf dist/* node_modules",
+      "",
+      tangled,
+    ]) {
+      expect(decide(command)).toEqual({ decision: "allow", commandText: command.trim() });
+    }
+    for (const command of [
+      `rm -rf ${parent}/*`,
+      // The files are named in one part of the command and removed in another.
+      `ls -d ${parent}/* | xargs rm -rf`,
+      `for d in ${parent}/*; do rm -rf "$d"; done`,
+      // Another codebase named beside it hides nothing.
+      `ls "${ws.readOnlyRepo}"; rm -rf ${parent}/*`,
+      `${tangled}rm -rf x`,
+    ]) {
+      expect(decide(command)).toEqual({
+        decision: "deny",
+        reason: "may_change_protected_root",
+        commandText: command,
+      });
+    }
   });
 
   it("allows disposable inputsDir outside protectedRoots while hard-denying unsandboxed access to protectedRoots", () => {
@@ -335,5 +375,77 @@ describe("evaluateShellCommandPolicy (shared across Claude Code, Antigravity, Op
         commandText: "pnpm test",
       });
     }
+  });
+});
+
+describe("plain listings of a folder that holds a protected one", () => {
+  const setUp = () => {
+    const home = makeTempDir("zeke-listing-");
+    const studioRoot = path.join(home, ".zeke", "studio");
+    const workDir = path.join(home, "code", "app");
+    mkdirSync(path.join(studioRoot, "library"), { recursive: true });
+    mkdirSync(workDir, { recursive: true });
+    symlinkSync(studioRoot, path.join(home, "shortcut"));
+    const decide = (rawInput: Record<string, unknown>, title = "bash") =>
+      evaluateShellCommandPolicy({
+        toolCall: { title, rawInput },
+        mode: "full_access",
+        workDir,
+        protectedRoots: [studioRoot],
+      }).decision;
+    return { home, studioRoot, workDir, decide };
+  };
+
+  it("lets them name what is there", () => {
+    const { home, decide } = setUp();
+    for (const command of [
+      `ls ${home}`,
+      `ls -la "${home}" 2>/dev/null | head -n 50`,
+      `cd ${home} && ls`,
+      `cd ${home}; pwd; ls -d .zeke;`,
+      `ls ${home}/.zeke | grep -i stud`,
+      "ls ../..",
+    ]) {
+      expect([command, decide({ command })]).toEqual([command, "allow"]);
+      expect([command, decide({ command }, `Run ${command}`)]).toEqual([command, "allow"]);
+    }
+    expect(decide({ command: "ls", args: [home] })).toBe("allow");
+    expect(decide({ command: "ls -la", cwd: home })).toBe("allow");
+  });
+
+  it("still refuses what goes further than names, or into the protected folder", () => {
+    const { home, studioRoot, decide } = setUp();
+    for (const command of [
+      `ls -R ${home}`,
+      `ls -laR ${home}`,
+      `ls "-R" ${home}`,
+      `ls ${studioRoot}`,
+      `ls ${home}/shortcut`,
+      `cd ${home}/.zeke && ls studio`,
+      `cd ${home} && cd .zeke && ls studio`,
+      `find ${home}`,
+      `grep -rn token ${home}`,
+      `ls ${home} | xargs cat`,
+      `ls ${home} & cat x`,
+      `ls ${home}; du -sh ${home}`,
+      `ls ${home} | grep -r token`,
+      `ls ${home} $(rm -rf x)`,
+      `ls ${home} > ${home}/names.txt`,
+    ]) {
+      expect([command, decide({ command })]).toEqual([command, "deny"]);
+    }
+    expect(decide({ command: `ls ${home}`, script: `find ${home}` })).toBe("deny");
+    expect(decide({ command: "ls studio", cwd: path.join(home, ".zeke") })).toBe("deny");
+  });
+
+  it("only asks about them below Full access", () => {
+    const { home, studioRoot, workDir } = setUp();
+    const { decision } = evaluateShellCommandPolicy({
+      toolCall: { title: "bash", rawInput: { command: `ls ${home}` } },
+      mode: "supervised",
+      workDir,
+      protectedRoots: [studioRoot],
+    });
+    expect(decision).toBe("prompt");
   });
 });

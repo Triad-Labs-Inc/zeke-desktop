@@ -161,11 +161,12 @@ export const StartRunCommand = Schema.TaggedStruct("StartRun", {
   workDir: Schema.String.check(Schema.isMinLength(1)),
   protectedRoots: Schema.Array(Schema.String.check(Schema.isMinLength(1))),
   /**
-   * Folders outside `workDir` the run may also write: only a linked worktree's
-   * verified Git common dir, so `git add` and `git commit` work there.
+   * Folders outside `workDir` the run may also write: a linked worktree's
+   * verified Git common dir, so `git add` and `git commit` work there, and in
+   * Full access the project's other codebases.
    */
   extraWritableRoots: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isMinLength(1)))),
-  /** Folders the run may read but never write, such as a project's other codebases. */
+  /** Folders the run may read but never write, such as a worktree thread's main checkout. */
   readOnlyRoots: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isMinLength(1)))),
   /** The run may change nothing at all: the runner denies whatever would need an approval. */
   readOnly: Schema.optionalKey(Schema.Boolean),

@@ -529,7 +529,7 @@ describe("Pi permission gate & root containment", () => {
     }
     expect(stub.approvals).toHaveLength(0);
 
-    // Shell commands touching readOnlyRoots or wildcard evasions prompt the user in full_access.
+    // Shell commands may use readOnlyRoots; one that could remove a protected folder is refused.
     const deniedPrompt = makeRunInput({
       workDir,
       protectedRoots: [protectedDir],
@@ -547,7 +547,7 @@ describe("Pi permission gate & root containment", () => {
           cwd: workDir,
         },
       }),
-    ).toBe(false);
+    ).toBe(true);
     expect(
       await evaluatePiToolGate({
         input: deniedPrompt.input,
@@ -559,11 +559,9 @@ describe("Pi permission gate & root containment", () => {
         },
       }),
     ).toBe(false);
-    expect(deniedPrompt.stub.approvals).toHaveLength(2);
-    expect(deniedPrompt.stub.approvals[0]?.plainSummary).toContain("unsandboxed");
 
     // Relative file paths resolve against `gate.cwd` (cannot escape into protected/read-only cwd),
-    // and `find` with traversal patterns prompts instead of auto-allowing in full_access.
+    // and `find` with traversal patterns is refused in full_access.
     expect(
       await evaluatePiToolGate({
         input: deniedPrompt.input,
@@ -597,8 +595,6 @@ describe("Pi permission gate & root containment", () => {
         },
       }),
     ).toBe(false);
-    expect(deniedPrompt.stub.approvals).toHaveLength(2);
-
     expect(
       await evaluatePiToolGate({
         input: deniedPrompt.input,
@@ -610,7 +606,7 @@ describe("Pi permission gate & root containment", () => {
         },
       }),
     ).toBe(false);
-    expect(deniedPrompt.stub.approvals).toHaveLength(3);
+    expect(deniedPrompt.stub.approvals).toHaveLength(0);
   });
 
   it("auto-allows edits in workDir for allow_edits and prompts in supervised", async () => {

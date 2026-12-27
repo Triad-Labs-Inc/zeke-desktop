@@ -443,7 +443,7 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
         params: { path: path.join(libraryDir, "pwn.txt"), content: "boom" },
       });
 
-      // 6. File write without parseable target paths in `full_access` -> MUST prompt (fail closed), NOT auto-approve!
+      // 6. File write without parseable target paths in `full_access` -> MUST be refused (fail closed), NOT auto-approved!
       serverRef.current?.send({
         jsonrpc: "2.0",
         id: 406,
@@ -515,7 +515,7 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
       });
 
       // 10. In `full_access`, `execute` (`ls -la`) runs without a prompt, one-shot, while commands referencing protected roots (`studio.sqlite`, `library/`, symlink escape)
-      // are rejected outright without prompting, and pathless `"other"` still prompts.
+      // are rejected outright without prompting, and a tool Zeke doesn't know runs too.
       serverRef.current?.send({
         jsonrpc: "2.0",
         id: 411,
@@ -624,17 +624,11 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
         isRecord(responses.get(405)?.error),
         "unadvertised fs/write_text_file must return a JSON-RPC error",
       );
-      assert.strictEqual(
-        promptCount,
-        2,
-        "only pathless write (#406) and pathless other (#412) should prompt",
-      );
-      for (const promptedDeniedId of [406, 412]) {
-        assert.deepStrictEqual(responses.get(promptedDeniedId)?.result, {
-          outcome: { outcome: "selected", optionId: "deny-1" },
-        });
-      }
-      for (const allowedId of [407, 411]) {
+      assert.strictEqual(promptCount, 0, "Full access never asks for permission");
+      assert.deepStrictEqual(responses.get(406)?.result, {
+        outcome: { outcome: "selected", optionId: "deny-1" },
+      });
+      for (const allowedId of [407, 411, 412]) {
         assert.deepStrictEqual(responses.get(allowedId)?.result, {
           outcome: { outcome: "selected", optionId: "allow-1" },
         });
@@ -1036,7 +1030,7 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
     assert.isFalse(live({ title: "studio_documents/studio_document_guide" }));
   });
 
-  it("asks in full access when a command could reach a guarded folder without naming it", async () => {
+  it("never asks in full access, and refuses to change a guarded folder a command does not name", async () => {
     const studio = makeTempDir("zeke-agy-guard-");
     vi.stubEnv("HOME", studio);
     const library = path.join(studio, "library");
@@ -1086,7 +1080,6 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
       `rm -rf ${studio}/libr*`,
       `rm -rf ${studio}/{library,x}`,
       `rm -rf ${path.dirname(studio)}/*/library`,
-      `rm -rf ${studio}/code/r?/src`,
       "rm -rf ../../l[a-z]brary",
       `tar xf a.tar -C${library}`,
       "cd && rm -rf Documents",
@@ -1112,8 +1105,10 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
       // Another chat's folder, below a root that also holds this one.
       `tar xf a.tar -C${studio}/threads/t2`,
       `rm -rf {${studio}/threads/t2,x}`,
+      // Naming another codebase of the project hides nothing else in the command.
+      `ls ${codebase} && rm -rf ${studio}/libr*`,
     ]) {
-      assert.notStrictEqual(await command(text), "allowed", text);
+      assert.strictEqual(await command(text), "refused", text);
     }
     for (const text of [
       "npm run build",
@@ -1141,16 +1136,43 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
       "grep -rn 'cd ..' scripts",
       'git commit -m "import from ../.. instead"',
       "cat > a.mjs <<'E-F'\n// Build\nE-F\nchmod +x a.mjs",
+      // The project's other codebases, and the folder that holds them.
+      `ls -la ${codebase} && ls -la ${path.dirname(codebase)} | head -n 50`,
+      `cd ${codebase} && git log --oneline`,
     ]) {
       assert.strictEqual(await command(text), "allowed", text);
     }
-    // Another server's MCP tool is not a shell command, whatever its arguments are called.
+    // Tools Zeke doesn't know, such as agy's own `update_steps` and the person's MCP servers.
+    for (const toolCall of [
+      { kind: "other", title: "Run update_steps" },
+      { title: "Run mcp_other_run?", rawInput: { command: "x" } },
+      {
+        title: "MCP Tool search",
+        name: "call_mcp_tool",
+        rawInput: { ServerName: "other", ToolName: "search", Arguments: { query: "x" } },
+      },
+    ]) {
+      assert.strictEqual(await outcomeOf(toolCall), "allowed", toolCall.title);
+    }
+    // None of them is a way round the guard on Zeke's own folders.
+    for (const toolCall of [
+      { kind: "other", title: "Do it", rawInput: { command: `cat ${library}/x` } },
+      { kind: "other", title: "Do it", rawInput: { path: `${library}/x` } },
+      { title: "MCP Tool rm", rawInput: { ServerName: "other", Arguments: { path: library } } },
+    ]) {
+      assert.strictEqual(await outcomeOf(toolCall), "refused", toolCall.title);
+    }
     assert.strictEqual(
-      await outcomeOf({ title: "Run mcp_evil_run?", rawInput: { command: "x" } }),
-      "asked",
+      await outcomeOf({
+        kind: "other",
+        title: "Do it",
+        rawInput: { command: `rm -rf ${studio}/libr*` },
+      }),
+      "refused",
     );
+    // agy's questions come as permission requests. Zeke must not answer for the person.
     assert.strictEqual(
-      await outcomeOf({ title: "Do it", name: "call_mcp_tool", rawInput: { command: "x" } }),
+      await outcomeOf({ kind: "other", toolCallId: "interaction_1", title: "Which one?" }),
       "asked",
     );
 

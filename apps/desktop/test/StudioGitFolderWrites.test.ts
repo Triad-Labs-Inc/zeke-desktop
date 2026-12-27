@@ -605,7 +605,7 @@ describe.skipIf(gitBinary === null)("Codex commands in Auto", () => {
     expect(writableRootsOf("auto", work, [common])).toEqual([work]);
     // Every command asks in one, and none do in the other.
     expect(writableRootsOf("allow_edits", work, [common])).toEqual([work, common]);
-    expect(writableRootsOf("full_access", work, [common], [repo])).toEqual([work, common]);
+    expect(writableRootsOf("allow_edits", work, [common], [repo])).toEqual([work, common]);
     // A checkout is not a shared Git folder.
     expect(writableRootsOf("auto", work, [repo])).toEqual([work, repo]);
   });

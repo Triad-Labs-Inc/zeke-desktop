@@ -729,16 +729,14 @@ describe("Claude Code SDK Adapter", () => {
     }
     assert.strictEqual(fullAccessPrompts.length, 0);
 
-    // Commands touching `readOnlyRoots` or wildcard evasions prompt in `full_access`.
+    // Commands may use `readOnlyRoots`; one that could remove a protected folder is refused.
     const readOnlyCmd = await evaluateClaudeToolPermission(
       fullAccessBashInput,
       "Bash",
       { command: `touch "${path.join(readOnlyRepo, "x.txt")}"` },
       new AbortController().signal,
     );
-    assert.strictEqual(readOnlyCmd.behavior, "deny");
-    assert.strictEqual(fullAccessPrompts.length, 1);
-    assert.include(fullAccessPrompts[0] ?? "", "outside the sandbox");
+    assert.strictEqual(readOnlyCmd.behavior, "allow");
 
     const wildcardCmd = await evaluateClaudeToolPermission(
       fullAccessBashInput,
@@ -747,7 +745,10 @@ describe("Claude Code SDK Adapter", () => {
       new AbortController().signal,
     );
     assert.strictEqual(wildcardCmd.behavior, "deny");
-    assert.strictEqual(fullAccessPrompts.length, 2);
+    if (wildcardCmd.behavior === "deny") {
+      assert.include(wildcardCmd.message, "without asking anyone");
+      assert.notStrictEqual(wildcardCmd.interrupt, true);
+    }
 
     // Wildcard inside protected ancestor `scopeDir` is hard-denied with zero prompt.
     const protectedWildcardCmd = await evaluateClaudeToolPermission(
@@ -757,7 +758,6 @@ describe("Claude Code SDK Adapter", () => {
       new AbortController().signal,
     );
     assert.strictEqual(protectedWildcardCmd.behavior, "deny");
-    assert.strictEqual(fullAccessPrompts.length, 2);
 
     // `Read` inside protectedRoots is hard-denied even in `full_access`, while `readOnlyRoots` is readable.
     const protectedRead = await evaluateClaudeToolPermission(
@@ -782,8 +782,8 @@ describe("Claude Code SDK Adapter", () => {
     );
     assert.strictEqual(readOnlyWrite.behavior, "deny");
 
-    // Traversal `Glob` patterns and recursive searches enclosing protectedRoots must prompt in `full_access`
-    // (never silently fall through to `full_access` auto-allow).
+    // Traversal `Glob` patterns and recursive searches enclosing protectedRoots are refused in
+    // `full_access` (never silently fall through to its auto-allow).
     const fullAccessGlobTraversal = await evaluateClaudeToolPermission(
       fullAccessBashInput,
       "Glob",
@@ -791,7 +791,6 @@ describe("Claude Code SDK Adapter", () => {
       new AbortController().signal,
     );
     assert.strictEqual(fullAccessGlobTraversal.behavior, "deny");
-    assert.strictEqual(fullAccessPrompts.length, 3);
 
     const fullAccessGrepAncestor = await evaluateClaudeToolPermission(
       fullAccessBashInput,
@@ -800,7 +799,7 @@ describe("Claude Code SDK Adapter", () => {
       new AbortController().signal,
     );
     assert.strictEqual(fullAccessGrepAncestor.behavior, "deny");
-    assert.strictEqual(fullAccessPrompts.length, 4);
+    assert.strictEqual(fullAccessPrompts.length, 0);
 
     // `allow_edits` keeps Seatbelt enabled with allowLocalBinding and allowUnsandboxedCommands.
     const sbAllowEdits = buildClaudeSandboxSettings("allow_edits", workDir, [

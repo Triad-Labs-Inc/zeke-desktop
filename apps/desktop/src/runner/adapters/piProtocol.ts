@@ -1001,6 +1001,8 @@ export const evaluatePiToolGate = async (options: {
     return false;
   }
   const primaryPath = targetPaths[0] ?? null;
+  // Where Zeke can't tell that a path stays out of its protected folders.
+  let mayReachProtected = isFileChange && targetPaths.length === 0;
 
   // Read-only tools (`read`, `grep`, `find`, `ls`):
   // Hard-deny protected roots; auto-allow reads inside workDir, inputsDir, or readOnlyRoots.
@@ -1012,6 +1014,8 @@ export const evaluatePiToolGate = async (options: {
       [gate.input.pattern, gate.input.glob].some(
         (candidate) => typeof candidate === "string" && isTraversalOrAbsoluteGlobPattern(candidate),
       );
+    // Pi's `ls` names what is in one folder and goes no deeper.
+    const listsOneFolder = lowerTool === "ls";
     let enclosesProtectedRoot = false;
     if (gate.cwd !== null && !isReadableStudioPath(input, gate.cwd)) {
       if (
@@ -1027,6 +1031,7 @@ export const evaluatePiToolGate = async (options: {
       }
       if (
         isDirectorySearch &&
+        !listsOneFolder &&
         doesDirectoryGrantEncloseProtectedRoot(gate.cwd, input.workDir, input.protectedRoots)
       ) {
         enclosesProtectedRoot = true;
@@ -1047,6 +1052,7 @@ export const evaluatePiToolGate = async (options: {
         }
         if (
           isDirectorySearch &&
+          !listsOneFolder &&
           doesDirectoryGrantEncloseProtectedRoot(candidate, input.workDir, input.protectedRoots)
         ) {
           enclosesProtectedRoot = true;
@@ -1062,7 +1068,8 @@ export const evaluatePiToolGate = async (options: {
     ) {
       return true;
     }
-    if (mode === "full_access" && !hasTraversalPattern && !enclosesProtectedRoot) {
+    mayReachProtected = hasTraversalPattern || enclosesProtectedRoot;
+    if (mode === "full_access" && !mayReachProtected) {
       return true;
     }
   }
@@ -1167,6 +1174,8 @@ export const evaluatePiToolGate = async (options: {
       plainSummary,
       technicalDetails: isRecord(gate.input) ? gate.input : { input: gate.input },
       targetPath: primaryPath,
+      // The shell policy already answered in Full access.
+      inFullAccess: "refuse",
     });
     return mediated.outcome === "approved";
   }
@@ -1187,6 +1196,7 @@ export const evaluatePiToolGate = async (options: {
     technicalDetails: isRecord(gate.input) ? gate.input : { input: gate.input },
     targetPath: primaryPath,
     ...(gitPath !== null ? gitFolderQuestion("Pi", gitPath) : {}),
+    inFullAccess: mayReachProtected ? "refuse" : "allow",
   });
   return mediated.outcome === "approved";
 };

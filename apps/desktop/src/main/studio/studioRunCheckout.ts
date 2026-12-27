@@ -1,12 +1,17 @@
 import type {
   StudioActivityItem,
   StudioChat,
+  StudioPermissionMode,
   StudioProjectCodebase,
   StudioScope,
 } from "@zeke/shared";
 import { defaultStudioSettings, resolveStudioSettings } from "@zeke/shared/studioTitles";
 import { Effect } from "effect";
-import { isWithinDirectoryCaseInsensitive } from "../../studio/pathContainment.ts";
+import { filterVerifiedExtraWritableRoots } from "../../studio/fileWritePolicy.ts";
+import {
+  isWithinDirectoryCaseInsensitive,
+  resolveExistingDirectory,
+} from "../../studio/pathContainment.ts";
 import type { StudioPatch } from "../../studioIpc.ts";
 import type { StudioStoreService } from "./store/StudioStore.ts";
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
@@ -41,7 +46,7 @@ import {
 /**
  * Where a run works, decided right before it dispatches: the folder, the
  * extra folders it may write (a worktree's Git common dir), the project's
- * other codebases it may only read, and a note telling the agent about them.
+ * other codebases it may read (and edit in Full access), and a note telling the agent about them.
  *
  * A thread in `worktree` mode gets its worktree here on its first run: made on
  * a new `feat/<slug>` branch from the remote's latest default branch, or from
@@ -52,6 +57,8 @@ import {
  * never falls back to the main checkout.
  */
 
+type LinkedCodebase = Pick<StudioProjectCodebase, "name" | "rootPath">;
+
 export type PreparedRunCheckout =
   | {
       readonly ok: true;
@@ -60,6 +67,8 @@ export type PreparedRunCheckout =
       readonly workDir: string;
       readonly extraWritableRoots: ReadonlyArray<string>;
       readonly readOnlyRoots: ReadonlyArray<string>;
+      /** The project's other codebases; `withLinkedCodebases` decides what the run may do there. */
+      readonly linkedCodebases: ReadonlyArray<LinkedCodebase>;
       readonly contextNote: string | null;
     }
   | {
@@ -105,28 +114,79 @@ const sanitizeNoteText = (raw: string): string =>
     .replace(/\s+/gu, " ")
     .trim();
 
-/**
- * One short block naming the project's other codebases, which the run may read
- * but must not edit. `null` when there are none.
- */
-export const projectCodebasesNote = (
-  readable: ReadonlyArray<Pick<StudioProjectCodebase, "name" | "rootPath">>,
-): string | null => {
-  if (readable.length === 0) {
-    return null;
-  }
-  const listed = readable
+const listCodebases = (codebases: ReadonlyArray<LinkedCodebase>): ReadonlyArray<string> =>
+  codebases
     .slice(0, maxNoteCodebases)
     .map(
       (codebase) =>
         `- ${sanitizeNoteText(codebase.name).slice(0, maxNoteNameChars)}: ${sanitizeNoteText(codebase.rootPath)}`,
     );
-  return [
-    "<project_codebases>",
-    "Other folders in this project. Read them for context; never edit them:",
-    ...listed,
-    "</project_codebases>",
-  ].join("\n");
+
+/**
+ * One short block naming the project's other codebases, and whether the run may
+ * edit them. `null` when there are none.
+ */
+export const projectCodebasesNote = (
+  readable: ReadonlyArray<LinkedCodebase>,
+  editable: ReadonlyArray<LinkedCodebase> = [],
+): string | null =>
+  readable.length + editable.length === 0
+    ? null
+    : [
+        "<project_codebases>",
+        ...(readable.length === 0
+          ? []
+          : [
+              "Other folders in this project. Read them for context; never edit them:",
+              ...listCodebases(readable),
+            ]),
+        ...(editable.length === 0
+          ? []
+          : [
+              "Other folders in this project that you may edit when the task needs it. They are the person's own copies, not worktrees: keep work already there, and say which of these you changed:",
+              ...listCodebases(editable),
+            ]),
+        "</project_codebases>",
+      ].join("\n");
+
+/**
+ * What a run may do in the project's other codebases: edit them in Full access,
+ * otherwise only read them. One that can't be opened without also opening the main
+ * checkout or Zeke's own folders stays read-only. Takes the mode the run really starts
+ * with, which can be narrower than the one asked for.
+ */
+export const withLinkedCodebases = (
+  checkout: Extract<PreparedRunCheckout, { readonly ok: true }>,
+  permissionMode: StudioPermissionMode,
+  protectedRoots: ReadonlyArray<string>,
+): {
+  readonly extraWritableRoots: ReadonlyArray<string>;
+  readonly readOnlyRoots: ReadonlyArray<string>;
+  readonly contextNote: string | null;
+} => {
+  const canonicalWorkDir = resolveExistingDirectory(checkout.workDir);
+  const canEdit = ({ rootPath }: LinkedCodebase): boolean =>
+    permissionMode === "full_access" &&
+    checkout.readOnly !== true &&
+    canonicalWorkDir !== null &&
+    filterVerifiedExtraWritableRoots(canonicalWorkDir, {
+      protectedRoots,
+      readOnlyRoots: checkout.readOnlyRoots,
+      extraWritableRoots: [rootPath],
+    }).length > 0;
+  const editable = checkout.linkedCodebases.filter(canEdit);
+  const readable = checkout.linkedCodebases.filter((codebase) => !editable.includes(codebase));
+  const notes = [projectCodebasesNote(readable, editable), checkout.contextNote].filter(
+    (note) => note !== null,
+  );
+  return {
+    extraWritableRoots: [
+      ...checkout.extraWritableRoots,
+      ...editable.map((codebase) => codebase.rootPath),
+    ],
+    readOnlyRoots: [...checkout.readOnlyRoots, ...readable.map((codebase) => codebase.rootPath)],
+    contextNote: notes.length === 0 ? null : notes.join("\n\n"),
+  };
 };
 
 const shownCommand = (command: string): string =>
@@ -586,6 +646,7 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
               workDir: review.folder,
               extraWritableRoots: [],
               readOnlyRoots: codebases.map((codebase) => codebase.rootPath),
+              linkedCodebases: [],
               contextNote: review.note,
             }
           : failed("review_unavailable", review.message);
@@ -599,29 +660,28 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
           const autoPrep = yield* deps.autoCodebases.prepareBeforeRun(entry.scope, chat);
           const threadOwnedIds = new Set(autoPrep.threadCodebases.map((cb) => cb.codebaseId));
           const remainingReadable = readable.filter((cb) => !threadOwnedIds.has(cb.codebaseId));
-          const readOnlyRoots = remainingReadable.map((codebase) => codebase.rootPath);
           const extraWritableRoots = autoPrep.threadCodebases
             .map((cb) => cb.rootPath)
-            .filter((rootPath) => !readOnlyRoots.some((ro) => pathsOverlap(rootPath, ro)));
-          const projectNote = projectCodebasesNote(remainingReadable);
-          const allNotes = [
-            ...(projectNote === null ? [] : [projectNote]),
-            ...autoPrep.contextNotes,
-          ];
+            .filter(
+              (rootPath) => !remainingReadable.some((cb) => pathsOverlap(rootPath, cb.rootPath)),
+            );
           return {
             ok: true as const,
             workDir: entry.workDir,
             extraWritableRoots,
-            readOnlyRoots,
-            contextNote: allNotes.length === 0 ? null : allNotes.join("\n\n"),
+            readOnlyRoots: [],
+            linkedCodebases: remainingReadable,
+            contextNote:
+              autoPrep.contextNotes.length === 0 ? null : autoPrep.contextNotes.join("\n\n"),
           };
         }
         return {
           ok: true as const,
           workDir: entry.workDir,
           extraWritableRoots: [],
-          readOnlyRoots: readable.map((codebase) => codebase.rootPath),
-          contextNote: projectCodebasesNote(readable),
+          readOnlyRoots: [],
+          linkedCodebases: readable,
+          contextNote: null,
         };
       }
 
@@ -648,18 +708,15 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
       if (!worktree.ok) {
         return worktree;
       }
-      const notes = [
-        projectCodebasesNote(readable),
-        yield* setupNoteFor(entry, chat, codebase),
-      ].filter((note) => note !== null);
       return {
         ok: true as const,
         workDir: worktree.owned.path,
         extraWritableRoots: [worktree.owned.gitCommonDir],
         // The main checkout is read-only from a worktree thread; its `.git` stays
         // writable through `extraWritableRoots` so commits land on the branch.
-        readOnlyRoots: [codebase.rootPath, ...readable.map((item) => item.rootPath)],
-        contextNote: notes.length === 0 ? null : notes.join("\n\n"),
+        readOnlyRoots: [codebase.rootPath],
+        linkedCodebases: readable,
+        contextNote: yield* setupNoteFor(entry, chat, codebase),
       };
     });
 

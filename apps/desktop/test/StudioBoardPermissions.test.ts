@@ -315,7 +315,7 @@ describe("the titles Antigravity gives a call to Zeke's own tool", () => {
   const { name } = zekeCurrentThreadTool;
   const flat = `mcp_studio_documents_${name}`;
   const proxied = { ServerName: "studio_documents", ToolName: name, Arguments: {} };
-  type Asking = "never asks" | "asks outside Full access" | "always asks";
+  type Asking = "never asks" | "asks outside Full access";
 
   it.each<readonly [string, Readonly<Record<string, unknown>>, Asking]>([
     ["mcp(server/tool)", { title: `mcp(studio_documents/${name})` }, "never asks"],
@@ -339,9 +339,9 @@ describe("the titles Antigravity gives a call to Zeke's own tool", () => {
     [
       "the flat name, with another server named beside it",
       { title: `Run ${flat}?`, _meta: { mcpServer: "studio" } },
-      "always asks",
+      "asks outside Full access",
     ],
-    ["another server's tool", { title: `mcp(other/${name})` }, "always asks"],
+    ["another server's tool", { title: `mcp(other/${name})` }, "asks outside Full access"],
   ])("%s", async (_form, toolCall, asking) => {
     for (const permissionMode of studioProviderPermissionModes.antigravity) {
       const { input, asked } = inputFor("antigravity", permissionMode);
@@ -361,9 +361,7 @@ describe("the titles Antigravity gives a call to Zeke's own tool", () => {
         },
         { studioMcpActive: true, registeredMcpServerName: studioDocumentMcpServerName },
       );
-      const asks =
-        asking === "always asks" ||
-        (asking === "asks outside Full access" && permissionMode !== "full_access");
+      const asks = asking === "asks outside Full access" && permissionMode !== "full_access";
       expect({ permissionMode, asked: asked.length > 0 }).toEqual({ permissionMode, asked: asks });
       expect(JSON.stringify(answer).includes('"yes"')).toBe(!asks);
     }

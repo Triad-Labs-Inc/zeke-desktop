@@ -1371,7 +1371,7 @@ describe("makeOpenCodeAdapter OpenCode 2.x SDK & shared server lifecycle", () =>
     }
   });
 
-  it("auto-approves normal shell commands in full_access with active protectedRoots while hard-denying protectedRoots and prompting on readOnlyRoots or evasions", async () => {
+  it("auto-approves normal shell commands in full_access with active protectedRoots while refusing what uses or could change protectedRoots, and never asks", async () => {
     const rootDir = makeTempDir("zeke-oc-full-access-");
     const workDir = path.join(rootDir, "chats", "c1", "work");
     const inputsDir = path.join(rootDir, "chats", "c1", "inputs");
@@ -1427,9 +1427,10 @@ describe("makeOpenCodeAdapter OpenCode 2.x SDK & shared server lifecycle", () =>
     ).toBe("reject");
     expect(stub.approvals).toHaveLength(0);
 
-    // Commands touching readOnlyRoots, wildcard evasions, or wildcard-only patterns prompt.
-    for (const req of [
+    // Commands may use readOnlyRoots; one that could remove a protected folder is refused.
+    for (const { expected, ...req } of [
       {
+        expected: "once",
         id: "req-ro",
         sessionID: "ses-1",
         permission: "bash",
@@ -1437,6 +1438,7 @@ describe("makeOpenCodeAdapter OpenCode 2.x SDK & shared server lifecycle", () =>
         metadata: { command: `touch "${readOnlyDir}/x.ts"` },
       },
       {
+        expected: "reject",
         id: "req-glob",
         sessionID: "ses-1",
         permission: "bash",
@@ -1444,6 +1446,7 @@ describe("makeOpenCodeAdapter OpenCode 2.x SDK & shared server lifecycle", () =>
         metadata: { command: `rm -rf ${path.dirname(rootDir)}/*/library` },
       },
       {
+        expected: "once",
         id: "req-wild",
         sessionID: "ses-1",
         permission: "bash",
@@ -1458,9 +1461,9 @@ describe("makeOpenCodeAdapter OpenCode 2.x SDK & shared server lifecycle", () =>
           studioMcpActive: false,
           request: req,
         }),
-      ).toBe("reject");
+      ).toBe(expected);
     }
-    expect(stub.approvals).toHaveLength(3);
+    expect(stub.approvals).toHaveLength(0);
 
     // Reading inputsDir (staged attachments) is allowed, while reading library/ is hard-rejected.
     expect(

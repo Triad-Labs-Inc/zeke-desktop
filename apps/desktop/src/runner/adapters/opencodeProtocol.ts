@@ -1020,6 +1020,8 @@ export const evaluateOpenCodePermissionRequest = async (options: {
   const lowerPerm = request.permission.toLowerCase();
   const targetPaths = extractPermissionPaths(request);
   const primaryPath = targetPaths[0] ?? null;
+  // Where Zeke can't tell that a path stays out of its protected folders.
+  let mayReachProtected = false;
 
   // Read-only permissions (`read`, `glob`, `grep`, `list`):
   if (
@@ -1070,6 +1072,7 @@ export const evaluateOpenCodePermissionRequest = async (options: {
     ) {
       return "once";
     }
+    mayReachProtected = hasTraversalPattern || enclosesProtectedRoot;
   }
 
   // External directory grants: hard-deny protected/enclosing roots while allowing readable roots (e.g. `inputsDir`).
@@ -1105,6 +1108,7 @@ export const evaluateOpenCodePermissionRequest = async (options: {
     lowerPerm === "multiedit" ||
     lowerPerm === "apply_patch";
   let gitPath: string | null = null;
+  mayReachProtected ||= isFileWrite && targetPaths.length === 0;
   if (isFileWrite && targetPaths.length > 0) {
     let allAllowed = true;
     for (const candidate of targetPaths) {
@@ -1198,6 +1202,8 @@ export const evaluateOpenCodePermissionRequest = async (options: {
         metadata: request.metadata,
       },
       targetPath: primaryPath,
+      // The shell policy already answered in Full access.
+      inFullAccess: "refuse",
     });
     return mediated.outcome === "approved" ? "once" : "reject";
   }
@@ -1232,6 +1238,7 @@ export const evaluateOpenCodePermissionRequest = async (options: {
     },
     targetPath: primaryPath,
     ...(gitPath !== null ? gitFolderQuestion("OpenCode", gitPath) : {}),
+    inFullAccess: mayReachProtected ? "refuse" : "allow",
   });
   return mediated.outcome === "approved" ? "once" : "reject";
 };

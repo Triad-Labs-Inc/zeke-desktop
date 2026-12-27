@@ -14,6 +14,7 @@ import { Effect } from "effect";
 import { EventEmitter } from "node:events";
 import path from "node:path";
 import { PassThrough } from "node:stream";
+import { stripVTControlCharacters } from "node:util";
 import {
   doesDirectoryGrantEncloseProtectedRoot,
   evaluateStudioFileWritePolicy,
@@ -33,7 +34,13 @@ import { gitFoldersOf } from "../../studio/gitFolders.ts";
 import { killProcessGroup } from "../ProcessHost.ts";
 import { buildSanitizedChildEnv } from "../pathResolver.ts";
 import { pickProviderEnv, resolveConfigDir } from "../providerEnv.ts";
-import { clampStudioTitle, gitFolderQuestion, requestMediatedApproval } from "./adapterUtils.ts";
+import {
+  clampStudioTitle,
+  gitFolderQuestion,
+  type InFullAccess,
+  refusedByZekeNote,
+  requestMediatedApproval,
+} from "./adapterUtils.ts";
 import {
   isStudioMcpToolOf,
   isStudioToolOf,
@@ -598,6 +605,7 @@ const requestInteractiveClaudeApproval = async (
   runsUnsandboxed = false,
   commandTextOverride?: string,
   question?: { readonly title: string; readonly plainSummary: string },
+  inFullAccess: InFullAccess = "allow",
 ): Promise<PermissionResult> => {
   const summary =
     question ??
@@ -610,6 +618,7 @@ const requestInteractiveClaudeApproval = async (
     plainSummary: summary.plainSummary,
     technicalDetails: { toolName, input: toolInput },
     targetPath,
+    inFullAccess,
   });
   if (mediated.outcome === "cancelled") {
     return { behavior: "deny", message: "Task was stopped.", interrupt: true };
@@ -627,12 +636,19 @@ const requestInteractiveClaudeApproval = async (
   };
 };
 
+/** Claude gives this check no code of its own, only these words. */
+const isClaudeRemovalWarning = (reason: string): boolean =>
+  /^Dangerous rm(?:dir)?\b|\bdangerous removal\b/i.test(reason) ||
+  reason === "This shell -c script runs rm and could not be checked";
+
 export const evaluateClaudeToolPermission = async (
   input: AdapterRunInput,
   toolName: string,
   toolInput: Record<string, unknown>,
   signal: AbortSignal,
   mcpServer?: McpServerProvenance,
+  /** Why Claude Code asks, in its own words. */
+  decisionReason?: string,
 ): Promise<PermissionResult> => {
   if (signal.aborted || input.abortSignal.aborted) {
     return { behavior: "deny", message: "Task was stopped.", interrupt: true };
@@ -667,6 +683,19 @@ export const evaluateClaudeToolPermission = async (
   );
   const pathFields = extractClaudePathFields(toolName, toolInput);
   const targetPath = pathFields.primary?.value ?? null;
+  // Where Zeke can't tell that a path stays out of its protected folders.
+  const askAboutUncheckedPath = (shownPath: string | null) =>
+    requestInteractiveClaudeApproval(
+      input,
+      toolName,
+      toolInput,
+      shownPath,
+      signal,
+      false,
+      undefined,
+      undefined,
+      "refuse",
+    );
   const isWriteTool =
     claudeFileCreateOrWriteTools.has(toolName) || claudeFileEditTools.has(toolName);
 
@@ -705,12 +734,12 @@ export const evaluateClaudeToolPermission = async (
 
     if (pathFields.primary === null) {
       // Fail closed when a file-write tool omits its authoritative target path key.
-      return requestInteractiveClaudeApproval(input, toolName, toolInput, null, signal);
+      return askAboutUncheckedPath(null);
     }
 
     const primaryEval = evaluated.find((entry) => entry.key === pathFields.primary?.key);
     if (primaryEval === undefined) {
-      return requestInteractiveClaudeApproval(input, toolName, toolInput, null, signal);
+      return askAboutUncheckedPath(null);
     }
 
     // Reject multi-key path confusion where a write tool passes conflicting path fields.
@@ -788,8 +817,8 @@ export const evaluateClaudeToolPermission = async (
         return { behavior: "allow", updatedInput: toolInput };
       }
       // Reads/globs outside this conversation's workspace, traversal globs, or recursive
-      // searches enclosing protected roots always prompt (never fall through to full_access allow).
-      return requestInteractiveClaudeApproval(input, toolName, toolInput, targetPath, signal);
+      // searches enclosing protected roots prompt, or are refused in `full_access`.
+      return askAboutUncheckedPath(targetPath);
     }
     return { behavior: "allow", updatedInput: toolInput };
   }
@@ -821,14 +850,22 @@ export const evaluateClaudeToolPermission = async (
     if (shellPolicy.decision === "deny") {
       return {
         behavior: "deny",
-        message: "Refused command targeting a protected Studio folder.",
+        message: refusedByZekeNote,
+      };
+    }
+    const claudeWarning = stripVTControlCharacters(decisionReason ?? "").trim();
+    // Such as `rm -rf $UNSET/*`. Nobody is there to notice it in Full access.
+    if (mode === "full_access" && isClaudeRemovalWarning(claudeWarning)) {
+      return {
+        behavior: "deny",
+        message: `Claude Code's removal safety check stopped this command; the person did not reject it, and it did not run. Don't get around the check with a script or another tool. If the warning suggests a safe rewrite, use it. Otherwise carry on without the removal, and say what you needed to delete and why. Warning: ${claudeWarning}`,
       };
     }
     if (shellPolicy.decision === "allow") {
       return { behavior: "allow", updatedInput: toolInput };
     }
 
-    if (mode !== "full_access" && wantsUnsandboxed) {
+    if (wantsUnsandboxed) {
       if (
         shellPolicy.reason === "read_only_root" ||
         shellPolicy.reason === "uninspectable_command" ||
@@ -850,14 +887,20 @@ export const evaluateClaudeToolPermission = async (
       toolInput,
       targetPath,
       signal,
-      mode === "full_access" || wantsUnsandboxed,
+      wantsUnsandboxed,
       shellPolicy.commandText,
     );
   }
 
-  if (mode === "full_access" && toolName !== "AskUserQuestion") {
-    return { behavior: "allow", updatedInput: toolInput };
-  }
-
-  return requestInteractiveClaudeApproval(input, toolName, toolInput, targetPath, signal);
+  return requestInteractiveClaudeApproval(
+    input,
+    toolName,
+    toolInput,
+    targetPath,
+    signal,
+    false,
+    undefined,
+    undefined,
+    toolName === "AskUserQuestion" ? "ask" : "allow",
+  );
 };
