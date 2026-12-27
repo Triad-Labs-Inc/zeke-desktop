@@ -35,6 +35,7 @@ import {
 /**
  * The desktop app's downloads, public and without sign-in:
  *
+ * - `GET /`: a temporary redirect to the download page.
  * - `GET /download`: the page, offering the disk image of the version the
  *   feed names, one per chip, unless that version has a withdrawal marker
  *   (`downloadPage.ts`), with that version's headline when the release
@@ -64,8 +65,9 @@ import {
 
 const macFilePrefix = `${macDownloadsPath}/`;
 
-/** Whether a request path is the download page, its script, the release notes page or a Mac file. */
+/** Whether the request is for the root redirect, a download page, its script or a Mac file. */
 export const isDownloadsPath = (pathname: string) =>
+  pathname === "/" ||
   pathname === downloadPageRoutes.page ||
   pathname === downloadPageRoutes.script ||
   pathname === releaseNotesPagePath ||
@@ -282,6 +284,9 @@ export const handleDownloadsRequest = Effect.gen(function* () {
     return notFound();
   }
   const { pathname } = new URL(request.originalUrl);
+  if (pathname === "/") {
+    return HttpServerResponse.redirect(downloadPageRoutes.page, { status: 302 });
+  }
   if (pathname === downloadPageRoutes.page) {
     return yield* downloadPage(files.value);
   }
