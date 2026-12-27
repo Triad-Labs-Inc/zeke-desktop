@@ -2,12 +2,14 @@ import type { StudioProvider } from "@zeke/shared";
 import type { ReactNode } from "react";
 import type { MissionScene } from "../lib/missionScene.ts";
 import { StudioProviderIcon } from "./studio/studio-provider-icons.tsx";
+import { ZekeMark } from "./zeke-mark.tsx";
 
 /**
  * The scenes `MissionControlScene` shows, drawn on a 1440 × 900 canvas.
  * Mission Control shows the window at a third of its size or so, so
  * everything is very large, and the canvas's middle stays empty: macOS
- * writes the window's name there.
+ * writes the window's name there, but only under the pointer, so each
+ * scene is signed in its bottom left, which the pictures leave free.
  *
  * The characters' colours are their own, not theme tokens, on purpose, as
  * the logo's are (`zeke-mark.tsx`). On a light window what is white gets
@@ -57,6 +59,34 @@ export function MissionSceneArt({ scene }: { readonly scene: MissionScene }) {
         <Words scene={scene} />
       </svg>
     </>
+  );
+}
+
+/**
+ * Which app this is: the logo and the name, as large as the headline and
+ * always in the window's bottom left, with a scene or without one.
+ */
+export function MissionSignature() {
+  return (
+    <svg
+      viewBox={viewBox}
+      preserveAspectRatio="xMinYMax meet"
+      className="absolute inset-0 size-full font-sans"
+    >
+      <svg x={headlineLeft} y={704} width={128} height={128}>
+        <ZekeMark className="size-full" />
+      </svg>
+      <text
+        x={248}
+        y={817}
+        fontSize={headlineSize}
+        fontWeight={600}
+        letterSpacing="-0.066em"
+        className="fill-foreground"
+      >
+        Zeke
+      </text>
+    </svg>
   );
 }
 
@@ -112,14 +142,14 @@ function Picture({ scene: { kind, providers } }: { readonly scene: MissionScene 
     case "waiting":
       return (
         <>
-          <Dash d="M250 740C360 650 500 830 680 712" />
+          <Dash d="M250 580C350 500 500 690 690 624" />
           {providers
             .slice(0, 2)
             .map((provider, index) =>
               index === 0 ? (
-                <AgentMark key={provider} provider={provider} x={216} y={742} r={72} />
+                <AgentMark key={provider} provider={provider} x={170} y={580} r={68} />
               ) : (
-                <AgentMark key={provider} provider={provider} x={372} y={822} r={52} />
+                <AgentMark key={provider} provider={provider} x={340} y={580} r={52} />
               ),
             )}
           <g transform="translate(650 330) scale(2.14)">
@@ -130,14 +160,14 @@ function Picture({ scene: { kind, providers } }: { readonly scene: MissionScene 
     case "mention":
       return (
         <>
-          <Dash d="M190 700C330 560 700 560 968 540" />
-          <Dash d="M430 812C620 660 820 640 968 552" />
+          <Dash d="M190 580C340 480 700 500 968 530" />
+          <Dash d="M560 610C690 560 820 550 968 556" />
           <Dash d="M1390 330C1370 420 1330 470 1300 520" />
-          <Tile x={190} y={712} fill={mint} turn={-8}>
+          <Tile x={160} y={590} fill={mint} turn={-8}>
             @
           </Tile>
-          <Bubble x={436} y={804} />
-          <Bubble x={486} y={834} fill={periwinkle} flipped />
+          <Bubble x={500} y={584} />
+          <Bubble x={550} y={614} fill={periwinkle} flipped />
           <Tile x={1372} y={300} fill={sky} turn={10}>
             #
           </Tile>
@@ -152,12 +182,12 @@ function Picture({ scene: { kind, providers } }: { readonly scene: MissionScene 
           {/* Starts far to the left, so that a wide window does not show its end. */}
           <path
             {...round}
-            d="M-2400 640C-1700 420 -700 800 -20 640C180 520 260 860 470 760S560 560 690 700 760 800 800 700"
+            d="M-2400 560C-1700 340 -700 720 -20 560C140 450 250 650 430 600S570 490 690 650 760 800 800 700"
             stroke={lilacShade}
             strokeWidth={13}
           />
-          <Bubble x={200} y={610} />
-          <Bubble x={500} y={742} fill={periwinkle} flipped />
+          <Bubble x={200} y={540} />
+          <Bubble x={470} y={594} fill={periwinkle} flipped />
           <Bubble x={690} y={690} fill={sky} />
           <g transform="translate(500 352) scale(2.05)">
             <HonkTangled />
@@ -167,15 +197,14 @@ function Picture({ scene: { kind, providers } }: { readonly scene: MissionScene 
     case "working":
       return (
         <>
-          <Dash d="M150 640C330 520 480 740 660 640S860 520 930 640" />
-          {providers.length > 2 ? <Dash d="M330 850C520 740 640 860 800 800" /> : null}
+          <Dash d="M150 590C330 480 480 700 660 610S860 520 930 640" />
           {providers.slice(0, 3).map((provider, index) => {
             const { x, y } = workingPlaces[index] ?? workingPlaces[0];
             return <AgentMark key={provider} provider={provider} x={x} y={y} r={52} />;
           })}
-          <Bug x={610} y={596} scale={1.7} />
-          <Bug x={780} y={560} scale={1.4} />
-          <Bug x={740} y={762} scale={1.5} />
+          <Bug x={610} y={586} scale={1.7} />
+          <Bug x={752} y={540} scale={1.4} />
+          <Bug x={716} y={762} scale={1.5} />
           <g transform="translate(528 270) scale(2.46)">
             <Byte />
           </g>
@@ -198,9 +227,9 @@ function Picture({ scene: { kind, providers } }: { readonly scene: MissionScene 
 }
 
 const workingPlaces = [
-  { x: 170, y: 636 },
-  { x: 420, y: 628 },
-  { x: 330, y: 838 },
+  { x: 144, y: 584 },
+  { x: 316, y: 566 },
+  { x: 488, y: 616 },
 ] as const;
 
 function Dash({ d }: { readonly d: string }) {
