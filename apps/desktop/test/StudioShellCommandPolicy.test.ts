@@ -378,26 +378,26 @@ describe("evaluateShellCommandPolicy (shared across Claude Code, Antigravity, Op
   });
 });
 
-describe("plain listings of a folder that holds a protected one", () => {
-  const setUp = () => {
-    const home = makeTempDir("zeke-listing-");
-    const studioRoot = path.join(home, ".zeke", "studio");
-    const workDir = path.join(home, "code", "app");
-    mkdirSync(path.join(studioRoot, "library"), { recursive: true });
-    mkdirSync(workDir, { recursive: true });
-    symlinkSync(studioRoot, path.join(home, "shortcut"));
-    const decide = (rawInput: Record<string, unknown>, title = "bash") =>
-      evaluateShellCommandPolicy({
-        toolCall: { title, rawInput },
-        mode: "full_access",
-        workDir,
-        protectedRoots: [studioRoot],
-      }).decision;
-    return { home, studioRoot, workDir, decide };
-  };
+const makeHome = () => {
+  const home = makeTempDir("zeke-listing-");
+  const studioRoot = path.join(home, ".zeke", "studio");
+  const workDir = path.join(home, "code", "app");
+  mkdirSync(path.join(studioRoot, "library"), { recursive: true });
+  mkdirSync(workDir, { recursive: true });
+  symlinkSync(studioRoot, path.join(home, "shortcut"));
+  const decide = (rawInput: Record<string, unknown>, title = "bash") =>
+    evaluateShellCommandPolicy({
+      toolCall: { title, rawInput },
+      mode: "full_access",
+      workDir,
+      protectedRoots: [studioRoot],
+    }).decision;
+  return { home, studioRoot, workDir, decide };
+};
 
+describe("plain listings of a folder that holds a protected one", () => {
   it("lets them name what is there", () => {
-    const { home, decide } = setUp();
+    const { home, decide } = makeHome();
     for (const command of [
       `ls ${home}`,
       `ls -la "${home}" 2>/dev/null | head -n 50`,
@@ -414,7 +414,7 @@ describe("plain listings of a folder that holds a protected one", () => {
   });
 
   it("still refuses what goes further than names, or into the protected folder", () => {
-    const { home, studioRoot, decide } = setUp();
+    const { home, studioRoot, decide } = makeHome();
     for (const command of [
       `ls -R ${home}`,
       `ls -laR ${home}`,
@@ -439,7 +439,7 @@ describe("plain listings of a folder that holds a protected one", () => {
   });
 
   it("only asks about them below Full access", () => {
-    const { home, studioRoot, workDir } = setUp();
+    const { home, studioRoot, workDir } = makeHome();
     const { decision } = evaluateShellCommandPolicy({
       toolCall: { title: "bash", rawInput: { command: `ls ${home}` } },
       mode: "supervised",
