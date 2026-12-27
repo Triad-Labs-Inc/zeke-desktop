@@ -102,6 +102,8 @@ describe("The window in Mission Control", () => {
     expect(cover()?.querySelector("a, button, input, [tabindex]")).toBeNull();
     // Never in a session replay.
     expect(cover()?.classList.contains("ph-no-capture")).toBe(true);
+    // Fading in, the blur would let the messages through at first.
+    expect(cover()?.className).not.toMatch(/opacity|transition|animate/);
     expect(document.activeElement).toBe(box);
 
     act(() => zeke.pushMissionControl(false));

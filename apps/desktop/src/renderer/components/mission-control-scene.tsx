@@ -69,11 +69,15 @@ function Cover({ entry, unread, threads, inbox }: MissionControlSceneProps) {
       className={cn(
         noCaptureClass,
         "pointer-events-none fixed inset-0 m-0 size-full max-h-none max-w-none overflow-hidden border-0 p-0",
+        // Whole from the first frame: fading in, it would let messages through.
         "bg-background/70 backdrop-blur-xl",
-        "transition-opacity duration-150 motion-reduce:transition-none starting:opacity-0",
       )}
     >
-      {scene === null ? null : <MissionSceneArt scene={scene} />}
+      {scene === null ? null : (
+        <div className="transition-opacity duration-150 motion-reduce:transition-none starting:opacity-0">
+          <MissionSceneArt scene={scene} />
+        </div>
+      )}
     </div>
   );
 }
