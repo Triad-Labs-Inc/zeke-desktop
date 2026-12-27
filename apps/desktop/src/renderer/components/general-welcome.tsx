@@ -1,11 +1,6 @@
-import type { WorkspaceRole } from "@zeke/shared";
-import {
-  canCreateChannels,
-  canInvitePeople,
-  isAlwaysInGeneral,
-} from "@zeke/shared/workspacePermissions";
+import { canInvitePeople, isAlwaysInGeneral } from "@zeke/shared/workspacePermissions";
 import { XIcon } from "lucide-react";
-import { type MouseEvent, useId, useState } from "react";
+import { useId, useState } from "react";
 import { useDismissed } from "../lib/dismissals.ts";
 import { firstNameOf, rosterLine } from "../lib/roster.ts";
 import { isSyncedWithSlack } from "../lib/slackSync.ts";
@@ -25,14 +20,10 @@ import { InitialAvatar } from "./person-avatar.tsx";
 import { SlackMark } from "./slack-mark.tsx";
 import { Button } from "./ui/button.tsx";
 
-/** Whether `role` may see the solo first-run card (and open its Create channel dialog). */
-export const canShowSoloCard = (role: WorkspaceRole) =>
-  canInvitePeople(role) && canCreateChannels(role);
-
 /**
  * What an empty #general shows in place of "No messages yet." For an owner
- * or admin alone in it, a card that points to inviting people and making
- * channels, with a quiet way to Slack when the server supports Slack and the
+ * or admin alone in it, a card that points to Studio and to inviting people,
+ * with a quiet way to Slack when the server supports Slack and the
  * workspace is not connected yet; closing it is remembered per account and
  * workspace (`useDismissed`). It stays away from a #general synced with Slack,
  * whose history is on its way. Everyone else, and the owner once someone joins
@@ -46,17 +37,21 @@ export function GeneralWelcome({
   channel,
   members,
   canPost,
+  onTryStudio,
   onInviteTeammates,
-  onCreateChannel,
   onConnectSlack,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
   members: MembersController;
   canPost: boolean;
+  /**
+   * Goes to Studio; `null` where Studio is off, and the card only invites.
+   * `undefined` until that is known: the card waits, so its first button never
+   * changes under the pointer.
+   */
+  onTryStudio: (() => void) | null | undefined;
   onInviteTeammates: () => void;
-  /** Opens Create channel; `from` takes the focus back when it closes. */
-  onCreateChannel: (from: HTMLElement) => void;
   /** Opens Settings › Slack; present only when Slack is available, not connected, and manageable. */
   onConnectSlack?: (() => void) | undefined;
 }) {
@@ -65,16 +60,15 @@ export function GeneralWelcome({
   // unloaded members list never reads as "alone".
   if (
     channel.memberCount === 1 &&
-    canShowSoloCard(entry.workspace.role) &&
+    canInvitePeople(entry.workspace.role) &&
     !dismissed &&
     !isSyncedWithSlack(channel)
   ) {
-    return (
+    return onTryStudio === undefined ? null : (
       <SoloCard
-        workspaceName={entry.workspace.name}
         onDismiss={dismiss}
+        onTryStudio={onTryStudio}
         onInviteTeammates={onInviteTeammates}
-        onCreateChannel={(event) => onCreateChannel(event.currentTarget)}
         onConnectSlack={onConnectSlack}
       />
     );
@@ -89,16 +83,14 @@ export function GeneralWelcome({
 }
 
 function SoloCard({
-  workspaceName,
   onDismiss,
+  onTryStudio,
   onInviteTeammates,
-  onCreateChannel,
   onConnectSlack,
 }: {
-  workspaceName: string;
   onDismiss: () => void;
+  onTryStudio: (() => void) | null;
   onInviteTeammates: () => void;
-  onCreateChannel: (event: MouseEvent<HTMLElement>) => void;
   onConnectSlack?: (() => void) | undefined;
 }) {
   const titleId = useId();
@@ -120,14 +112,16 @@ function SoloCard({
         <h2 id={titleId} className="text-lg font-semibold">
           You’re the first one here
         </h2>
-        <p className="text-muted-foreground wrap-anywhere">
-          {`Bring your team into ${workspaceName} or create channels for your projects.`}
+        <p className="text-muted-foreground">
+          {onTryStudio === null
+            ? "Invite your teammates to join you here."
+            : "Start working privately with your AI in Studio, or invite your teammates to join you here."}
         </p>
       </div>
       <div className="flex flex-wrap gap-2">
-        <Button onClick={onInviteTeammates}>Invite teammates</Button>
-        <Button variant="outline" onClick={onCreateChannel}>
-          Create a channel
+        {onTryStudio === null ? null : <Button onClick={onTryStudio}>Try Studio</Button>}
+        <Button variant={onTryStudio === null ? "default" : "outline"} onClick={onInviteTeammates}>
+          Invite teammates
         </Button>
       </div>
       {onConnectSlack !== undefined ? (

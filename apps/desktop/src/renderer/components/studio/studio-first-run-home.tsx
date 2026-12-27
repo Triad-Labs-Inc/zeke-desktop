@@ -1,6 +1,6 @@
 import {
-  FileTextIcon,
   FolderPlusIcon,
+  ListChecksIcon,
   PresentationIcon,
   ShieldCheckIcon,
   TableIcon,
@@ -49,8 +49,9 @@ function StarterCard({
 
 /**
  * Studio's home for a new thread: the Studio mark, a calm welcome, four
- * starters (a project, or a prompt filled into the composer to edit), and a
- * reminder of the active permission tier (with thread-only vs default copy).
+ * starters (a complete prompt filled into the composer to edit or send, or a
+ * project), and a reminder of the active permission tier (with thread-only vs
+ * default copy).
  */
 export function StudioFirstRunHome({ chatId }: { readonly chatId: string | null }) {
   const projectCount = useStudioStore((s) => s.projects.length);
@@ -85,34 +86,35 @@ export function StudioFirstRunHome({ chatId }: { readonly chatId: string | null 
 
       <div className="grid gap-2.5 @lg:grid-cols-2">
         <StarterCard
-          icon={<FolderPlusIcon aria-hidden="true" className="size-4 text-muted-foreground" />}
-          title="Create a project"
-          description="Group threads and files with shared instructions."
-          onSelect={() => setNewProjectOpen(true)}
+          icon={<ListChecksIcon aria-hidden="true" className="size-4 text-muted-foreground" />}
+          title="Plan a launch"
+          description="A checklist with owners, deadlines, and open questions."
+          onSelect={() => prefill(studioStarterPrompts.launch)}
         />
         <StarterCard
           icon={<PresentationIcon aria-hidden="true" className="size-4 text-muted-foreground" />}
           title="Draft a slide deck"
-          description="An outline turned into editable slides."
+          description="Six slides introducing a new productivity app."
           onSelect={() => prefill(studioStarterPrompts.deck)}
         />
         <StarterCard
           icon={<TableIcon aria-hidden="true" className="size-4 text-muted-foreground" />}
           title="Build a spreadsheet"
-          description="A tracker, budget, or plan with working formulas."
+          description="A monthly budget with totals and working formulas."
           onSelect={() => prefill(studioStarterPrompts.sheet)}
         />
         <StarterCard
-          icon={<FileTextIcon aria-hidden="true" className="size-4 text-muted-foreground" />}
-          title="Write a brief or memo"
-          description="A clear first draft you can edit together."
-          onSelect={() => prefill(studioStarterPrompts.brief)}
+          icon={<FolderPlusIcon aria-hidden="true" className="size-4 text-muted-foreground" />}
+          title="Create a project"
+          description="Group threads and files with shared instructions."
+          onSelect={() => setNewProjectOpen(true)}
         />
       </div>
 
+      {/* As far down as the page's own padding, so no card shows between it and a tall message box. */}
       <p
         data-studio-permissions-hint=""
-        className="sticky bottom-0 flex items-center justify-center gap-1.5 bg-background/90 py-1 text-center text-xs text-muted-foreground"
+        className="sticky -bottom-6 flex items-center justify-center gap-1.5 bg-background py-1 text-center text-xs text-muted-foreground short:-bottom-3"
       >
         <ShieldCheckIcon aria-hidden="true" className="size-3.5 shrink-0" />
         <span>

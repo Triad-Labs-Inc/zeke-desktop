@@ -10,7 +10,7 @@ import {
   canManageSlack,
 } from "@zeke/shared/workspacePermissions";
 import { PinIcon, SearchIcon } from "lucide-react";
-import { type ReactNode, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ChannelDetailsTab } from "../lib/channelDetails.ts";
 import { channelPageRules } from "../lib/channelPageRules.ts";
 import { useChannelDetails } from "../lib/useChannelDetails.ts";
@@ -27,7 +27,6 @@ import {
   messageBoxLabel,
   placeName,
 } from "../lib/conversations.ts";
-import { CreateChannelContext } from "../lib/createChannel.ts";
 import { slackOf, type SlackController } from "../lib/useSlack.ts";
 import { MentionPeopleContext } from "../lib/mentionPeople.ts";
 import { editBlockedReason, editLastOf } from "../lib/messageEdits.ts";
@@ -58,6 +57,7 @@ import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import { rowNameOf } from "../lib/quickSwitcher.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { isSyncedWithSlack } from "../lib/slackSync.ts";
+import { useStudioStore } from "../lib/studioStore.ts";
 import {
   isSlackLocked,
   postsThroughSlackBot,
@@ -232,7 +232,9 @@ export function ChannelPage({
   const focusHeading = () => heading.current;
   const unarchive = useRef<ArchiveChannelOpener>(null);
   const unarchiveOpener = useRef<HTMLElement | null>(null);
-  const openCreateChannel = useContext(CreateChannelContext);
+  const studioEnabled = useStudioStore((s) =>
+    s.snapshotLoaded || s.snapshotError !== null ? s.enabled : undefined,
+  );
   const shown = channelsOf(channels, entry);
   const channel = selectedChannelOf(shown);
   const conversation = channel !== undefined && isConversation(channel) ? channel : undefined;
@@ -530,14 +532,15 @@ export function ChannelPage({
     canInvitePeople(role)
       ? slackView
       : undefined;
+  const openStudio = studioEnabled === true ? () => pages.go("studio") : null;
   const generalWelcome = inGeneral ? (
     <GeneralWelcome
       entry={entry}
       channel={channel}
       members={members}
       canPost={canPost}
+      onTryStudio={studioEnabled === undefined ? undefined : openStudio}
       onInviteTeammates={() => pages.go("invite")}
-      onCreateChannel={(from) => openCreateChannel?.(from)}
       onConnectSlack={canConnectSlack ? onOpenSlackSettings : undefined}
     />
   ) : undefined;
