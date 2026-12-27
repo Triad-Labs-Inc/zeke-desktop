@@ -8,7 +8,6 @@ import { useStudioStore } from "../lib/studioStore.ts";
 import { studioThreadForestOf } from "../lib/studioThreadTree.ts";
 import { followedThreadsOf } from "../lib/useFollowedThreads.ts";
 import { inboxOf } from "../lib/useInbox.ts";
-import { useMissionControl } from "../lib/useMissionControl.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { cn } from "../lib/utils.ts";
 import { MissionSceneArt } from "./mission-scene-art.tsx";
@@ -26,8 +25,11 @@ interface MissionControlSceneProps {
  * app and nothing more: the app stays mounted beneath, keeps the focus
  * and all it holds, and screen readers never meet the cover.
  */
-export function MissionControlScene(props: MissionControlSceneProps) {
-  return useMissionControl() ? createPortal(<Cover {...props} />, document.body) : null;
+export function MissionControlScene({
+  open,
+  ...facts
+}: MissionControlSceneProps & { readonly open: boolean }) {
+  return open ? createPortal(<Cover {...facts} />, document.body) : null;
 }
 
 function Cover({ entry, unread, threads, inbox }: MissionControlSceneProps) {

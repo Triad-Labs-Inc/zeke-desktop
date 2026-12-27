@@ -19,6 +19,7 @@ import { useJoin } from "../lib/useJoin.ts";
 import { useLive } from "../lib/useLive.ts";
 import { useMembers } from "../lib/useMembers.ts";
 import { useMessages } from "../lib/useMessages.ts";
+import { useMissionControl } from "../lib/useMissionControl.ts";
 import { notificationNoticeOf, useNotificationSettings } from "../lib/useNotificationSettings.ts";
 import { useReleaseNotes } from "../lib/useReleaseNotes.ts";
 import { useSettings } from "../lib/useSettings.ts";
@@ -101,6 +102,9 @@ export function AppShell() {
   const updates = useUpdates();
   const releaseNotes = useReleaseNotes();
   const appearance = useAppearance();
+  // Here, not with the scene: Mission Control may open over the loading
+  // screen, and the messages that replace it must come up covered.
+  const missionControlOpen = useMissionControl();
   const notificationSettings = useNotificationSettings();
   const composerChoices = useComposerChoices();
   const selectedEntry = findSelectedEntry(workspaces.view);
@@ -464,6 +468,7 @@ export function AppShell() {
               />
             )}
             <MissionControlScene
+              open={missionControlOpen}
               entry={selectedEntry}
               unread={unread}
               threads={threads.view}

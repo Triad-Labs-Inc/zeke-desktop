@@ -125,6 +125,23 @@ describe("The window in Mission Control", () => {
     expect(cover()?.getAttribute("popover")).toBe("manual");
   });
 
+  it("covers a workspace that finishes loading while it is open", async () => {
+    const zeke = stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces: {
+        ...emptyWorkspaces,
+        accounts: [{ accountId: adaAccount.id, status: "loading", workspaces: [] }],
+      },
+      channels,
+      unread: unreadWith(3),
+    });
+    render(<App />);
+    await screen.findByText("Loading your workspaces…");
+    act(() => zeke.pushMissionControl(true));
+    act(() => zeke.pushWorkspaces(workspaces));
+    await waitFor(() => expect(cover()?.textContent).toContain("3 mentions"));
+  });
+
   it("follows what changes meanwhile", async () => {
     const { zeke } = await openApp();
     act(() => zeke.pushMissionControl(true));
