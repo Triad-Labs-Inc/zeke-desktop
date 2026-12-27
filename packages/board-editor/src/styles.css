@@ -17,11 +17,12 @@
   --board-border: var(--border, #e3e5ea);
   --board-canvas: #ffffff;
   --board-focus: var(--ring, #416181);
-  --board-accent: var(--primary, #416181);
+  --board-accent: var(--primary, #1f2024);
   --board-on-accent: var(--primary-foreground, #ffffff);
   --board-shadow: 0px 10px 28px -10px #1f202440;
-  --board-pin: var(--board-accent);
-  --board-on-pin: var(--board-on-accent);
+  /* Grey at rest: the open comment's pin is ink. */
+  --board-pin: var(--board-muted-text);
+  --board-on-pin: var(--board-canvas);
   --board-pin-shadow: 0px 2px 5px #1f202440;
 
   container: zeke-board / inline-size;
@@ -47,7 +48,7 @@
   --board-border: var(--border, #41444e);
   --board-canvas: #151619;
   --board-focus: var(--ring, #9dbddd);
-  --board-accent: var(--primary, #9dbddd);
+  --board-accent: var(--primary, #ecedef);
   --board-on-accent: var(--primary-foreground, #151619);
   --board-shadow: 0px 10px 28px -10px #000000a6;
   --board-pin-shadow: 0px 2px 5px #00000080;

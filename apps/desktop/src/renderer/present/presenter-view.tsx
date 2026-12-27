@@ -139,7 +139,7 @@ export function PresenterView({ api }: { readonly api: PresenterWindowApi }) {
                   type="button"
                   disabled={next === undefined}
                   onClick={() => api.step(1)}
-                  className="rounded-lg bg-[#9DBDDD] px-3.5 py-[5px] text-detail font-semibold text-[#151619] outline-none hover:bg-[#B3CDE7] focus-visible:ring-2 focus-visible:ring-[#9DBDDD] focus-visible:ring-offset-2 focus-visible:ring-offset-[#151619] disabled:opacity-40"
+                  className="rounded-lg bg-[#ECEDEF] px-3.5 py-[5px] text-detail font-semibold text-[#151619] outline-none hover:bg-white focus-visible:ring-2 focus-visible:ring-[#9DBDDD] focus-visible:ring-offset-2 focus-visible:ring-offset-[#151619] disabled:opacity-40"
                 >
                   Next ›
                 </button>

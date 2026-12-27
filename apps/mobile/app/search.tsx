@@ -321,10 +321,10 @@ function SearchScreen({ scope }: { readonly scope: SearchScope | null }) {
           },
         ]}
       >
-        <AppText variant="footnote" color="action">
+        <AppText variant="footnote" color="link">
           {`Search all of ${workspaceName === "" ? "this workspace" : workspaceName}`}
         </AppText>
-        <ArrowRight size={14} color={colors.action} strokeWidth={iconStroke.regular} />
+        <ArrowRight size={14} color={colors.link} strokeWidth={iconStroke.regular} />
       </Pressable>
     );
 
@@ -481,7 +481,7 @@ function SearchScreen({ scope }: { readonly scope: SearchScope | null }) {
           }}
           hitSlop={8}
         >
-          <AppText variant="callout" color="action">
+          <AppText variant="callout" color="link">
             Cancel
           </AppText>
         </Pressable>

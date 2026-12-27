@@ -72,6 +72,7 @@ describe.each([
       "primary-hover",
       "primary-pressed",
       "primary-foreground",
+      "link",
       "ring",
     ]) {
       expect([name, page[name]]).toEqual([name, app[name]]);
@@ -97,7 +98,7 @@ describe.each([
       expect(contrast(page["foreground"], page[surface])).toBeGreaterThanOrEqual(4.5);
       expect(contrast(page["muted-foreground"], page[surface])).toBeGreaterThanOrEqual(4.5);
     }
-    expect(contrast(page["primary"], page["page"])).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(page["link"], page["page"])).toBeGreaterThanOrEqual(4.5);
     for (const fill of ["primary", "primary-hover", "primary-pressed"]) {
       expect(contrast(page["primary-foreground"], page[fill])).toBeGreaterThanOrEqual(4.5);
     }

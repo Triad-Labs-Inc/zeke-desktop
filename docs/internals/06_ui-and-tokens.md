@@ -31,8 +31,10 @@ Zeke Desktop aims for a calm, plain-language interface:
   drawn to fit a shape (initials, pictures of slides).
 - **Three faces, three jobs:** Geist for everything read or pressed, Manrope (`font-display`) for
   titles of 20px and up, Geist Mono for code, paths and diffs. A count is Geist with `tabular-nums`.
-- **Colour says one thing each time:** steel blue (`--primary`, `--link`, `--ring`) marks what a press
-  does and never decorates; what is selected, counted or mentioned is grey or ink; a warning is ink on
+- **Colour says one thing each time:** ink (`--primary`) fills what a press does and outlines a chosen
+  option; steel blue is only for links (`--link`), the focus, and a selection or a drop, its frame and
+  its faint fill (`--ring`, `--drop`, `--slide-selection`), never for a button or decoration; what is
+  counted, mentioned or commented is grey or ink; a warning is ink on
   `bg-notice`, carried by its icon and words. Clay is `--waiting`: a small dot, always beside
   words, for someone who waits for the person, and `--unread`'s ink where no words fit. Never words, an
   edge, a tint, or work under way, which is grey (`--working`). `test/contrast.test.ts` names the files that may draw it. The logo keeps its

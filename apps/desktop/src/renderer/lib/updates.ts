@@ -41,7 +41,7 @@ export function downloadedOf(received: number, total: number) {
 }
 
 /**
- * What the steel dot beside the account menu and the Updates section says,
+ * What the ink dot beside the account menu and the Updates section says,
  * for screen readers; `null` when there is no dot: only while an update is
  * ready or (automatic downloads off) available.
  */

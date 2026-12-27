@@ -200,6 +200,8 @@ describe.each([
     ["primary-foreground", "primary"],
     ["primary-foreground", "primary-hover"],
     ["primary-foreground", "primary-pressed"],
+    // Selected text in a field.
+    ["primary-foreground", "ring"],
     ["destructive-foreground", "destructive"],
     ["count-foreground", "count"],
     ["count-quiet-foreground", "count-quiet"],
@@ -490,7 +492,7 @@ it("shows a slide's selection on a white slide and, by its ring, on a dark one",
     expect(
       contrast(hex(tokens, "slide-selection-ring"), channels("#191816")),
     ).toBeGreaterThanOrEqual(3);
-    for (const mark of ["slide-selection", "slide-selected-mark"]) {
+    for (const mark of ["slide-selection", "slide-comment", "slide-selected-mark"]) {
       expect(contrast(hex(tokens, "slide-handle"), hex(tokens, mark))).toBeGreaterThanOrEqual(4.5);
     }
   }

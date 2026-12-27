@@ -335,7 +335,7 @@ export const StudioSheetsGridTable = memo(function StudioSheetsGridTable({
               : isFrozenCol
                 ? "sticky z-10 bg-background"
                 : "bg-background",
-          isInSel && !isActive && "bg-primary/10",
+          isInSel && !isActive && "bg-ring/10",
           isActive && "ring-2 ring-ring ring-inset",
           hasError && "text-destructive",
           cell?.style?.bold && "font-semibold",
@@ -418,7 +418,7 @@ export const StudioSheetsGridTable = memo(function StudioSheetsGridTable({
           className={cn(
             "sticky left-0 cursor-pointer border-r border-b border-border bg-muted/80 px-1.5 text-center tabular-nums text-xs font-normal text-muted-foreground select-none hover:bg-muted",
             isFrozenRow ? "z-30" : "z-20",
-            rowSelected && "bg-primary/15 text-foreground",
+            rowSelected && "bg-ring/15 text-foreground",
           )}
           style={{
             width: `${sheetRowHeaderWidthPx}px`,
@@ -469,7 +469,7 @@ export const StudioSheetsGridTable = memo(function StudioSheetsGridTable({
         className={cn(
           "sticky top-0 cursor-pointer border-r border-b border-border bg-muted/80 px-2 text-center tabular-nums text-xs font-medium text-muted-foreground select-none hover:bg-muted",
           isFrozenCol ? "z-30" : "z-20",
-          colSelected && "bg-primary/15 text-foreground",
+          colSelected && "bg-ring/15 text-foreground",
           someoneHere !== undefined && columnPresenceClassName,
         )}
         style={{

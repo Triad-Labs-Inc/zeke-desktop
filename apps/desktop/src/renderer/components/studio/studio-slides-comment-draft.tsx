@@ -27,7 +27,7 @@ import { CommentUnderline } from "./studio-slides-comment-pins.tsx";
  * floating on the slide just under what it is on, with the person's
  * avatar, what it is on ("On “61%”", "On the chart", "On Slide 2"), the
  * text with `@` for the deck's people, then Cancel and Comment. While it
- * is open, commented text keeps its steel tint and underline. Only the
+ * is open, commented text keeps its grey tint and underline. Only the
  * editor's stage draws it: never a thumbnail, presenting or an export.
  */
 

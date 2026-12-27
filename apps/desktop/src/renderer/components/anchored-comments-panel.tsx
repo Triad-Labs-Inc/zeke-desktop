@@ -233,7 +233,7 @@ function ThreadHead({
           data-pin-number={pinNumber}
           className={cn(
             "flex size-4 shrink-0 items-center justify-center rounded-full text-2xs leading-none font-semibold tabular-nums",
-            active ? "bg-foreground text-background" : "bg-primary text-primary-foreground",
+            active ? "bg-foreground text-background" : "bg-muted-foreground text-background",
           )}
         >
           {pinNumber}

@@ -9,7 +9,7 @@
  * its width and alignment with a muted caption under it; while editing,
  * pill handles on its sides and a dark translucent toolbar over its top
  * right on hover, focus or selection. A block comment shows as a count in
- * the top left and, when selected, the steel ring of commented text.
+ * the top left and, when selected, the ink ring of a selected comment.
  */
 .zeke-doc-editor {
   --doc-image-toolbar: rgb(21 22 25 / 0.86);

@@ -502,7 +502,7 @@ function ChartDataCell({
         setDraft({ typed, shows: applied ? appliedText(kind, typed) : text });
       }}
       className={cn(
-        "h-[30px] w-full min-w-0 bg-transparent px-2.5 text-foreground outline-none focus:bg-background focus:shadow-[inset_0_0_0_1.5px_var(--color-primary)]",
+        "h-[30px] w-full min-w-0 bg-transparent px-2.5 text-foreground outline-none focus:bg-background focus:shadow-[inset_0_0_0_1.5px_var(--color-ring)]",
         kind === "value" ? "text-right tabular-nums" : null,
         kind === "name" ? "text-right text-muted-foreground focus:text-foreground" : null,
         invalid ? "text-destructive shadow-[inset_0_0_0_1.5px_var(--color-destructive)]" : null,

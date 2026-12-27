@@ -173,7 +173,7 @@ export type DocEditorProps = {
   readonly showImageToolbar?: boolean;
   /**
    * The open comments standing on whole blocks (images), by block id: the
-   * block shows a count and a steel ring when one is selected. A viewer
+   * block shows a count and an ink ring when one is selected. A viewer
    * sees none of it, whatever this holds.
    */
   readonly openBlockComments?: ReadonlyMap<string, ReadonlyArray<string>>;

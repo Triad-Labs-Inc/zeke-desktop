@@ -130,7 +130,7 @@ export default function NotificationSettingsScreen() {
                     onPress={() => actions.edit({ pausedUntil: null })}
                     hitSlop={8}
                   >
-                    <AppText variant="callout" color="action">
+                    <AppText variant="callout" color="link">
                       Resume
                     </AppText>
                   </Pressable>

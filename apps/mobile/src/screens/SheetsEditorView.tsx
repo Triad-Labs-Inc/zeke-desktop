@@ -377,7 +377,7 @@ export function SheetsEditorView({
                         {
                           width,
                           backgroundColor:
-                            col === selection.col ? colors.actionSoft : colors.surfaceMuted,
+                            col === selection.col ? colors.selected : colors.surfaceMuted,
                           borderColor: colors.border,
                         },
                       ]}
@@ -600,7 +600,7 @@ const RowNumber = memo(function RowNumber({
       style={[
         styles.rowNumber,
         {
-          backgroundColor: selected ? colors.actionSoft : colors.surfaceMuted,
+          backgroundColor: selected ? colors.selected : colors.surfaceMuted,
           borderColor: colors.border,
         },
       ]}
@@ -691,7 +691,7 @@ const GridRow = memo(function GridRow({
             {selected ? (
               <View
                 pointerEvents="none"
-                style={[StyleSheet.absoluteFill, styles.outline, { borderColor: colors.action }]}
+                style={[StyleSheet.absoluteFill, styles.outline, { borderColor: colors.link }]}
               />
             ) : null}
           </Pressable>

@@ -268,13 +268,13 @@ const applyTheme = (root: HTMLElement, theme: EditorConfig["theme"]) => {
     ["--border", colors.border],
     ["--border-strong", colors.borderStrong],
     ["--control-border", colors.controlBorder],
-    ["--ring", colors.action],
+    ["--ring", colors.link],
     ["--popover", colors.popover],
     ["--popover-foreground", colors.onSurface],
     ["--destructive", colors.problem],
     ["--primary", colors.action],
     ["--primary-soft", colors.actionSoft],
-    ["--link", colors.action],
+    ["--link", colors.link],
     ["--caret", colors.onSurface],
   ];
   for (const [name, value] of variables) {

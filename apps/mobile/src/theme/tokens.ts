@@ -1,6 +1,6 @@
 /**
  * The app's colours for light and dark, from the Paper `Design system — B2`:
- * cool greys and one steel blue. Screens read them from `useTheme()`, never as
+ * cool greys, ink buttons and one steel blue. Screens read them from `useTheme()`, never as
  * literals, so both modes follow automatically. A value the design does not
  * define is marked derived.
  */
@@ -27,10 +27,12 @@ export interface ColorTokens {
   readonly secondary: string;
   /** Ink for a control that cannot be used now, such as Comment with nothing selected. */
   readonly disabled: string;
-  /** Steel blue: what a press does, as a fill or as words, links and the focus. Never decoration. */
+  /** Ink: what a press does, as a fill, or as words with an edge or a fill. */
   readonly action: string;
   readonly onAction: string;
-  /** Behind what is the person's own or marked in steel: their reaction, a commented text. */
+  /** Steel blue: a link, a button that is only words, the field in focus, the cell or slide selected. */
+  readonly link: string;
+  /** Behind what is the person's own or marked: their reaction, a commented text. */
   readonly actionSoft: string;
   /** Unread counts and dots, and a filter that is on: ink. */
   readonly badge: string;
@@ -87,9 +89,10 @@ export const lightColors: ColorTokens = {
   onSurface: "#1F2024",
   secondary: "#5F636E",
   disabled: "#A9ADB8", // derived
-  action: "#416181",
+  action: "#1F2024",
   onAction: "#FFFFFF",
-  actionSoft: "#E8EEF5",
+  link: "#416181",
+  actionSoft: "#EDEEF2",
   badge: "#1F2024",
   onBadge: "#FFFFFF",
   mentionChip: "#ECEEF2",
@@ -138,9 +141,10 @@ export const darkColors: ColorTokens = {
   onSurface: "#ECEDEF",
   secondary: "#9699A3",
   disabled: "#62656F", // derived
-  action: "#9DBDDD",
+  action: "#ECEDEF",
   onAction: "#151619",
-  actionSoft: "#25303C",
+  link: "#9DBDDD",
+  actionSoft: "#2B2E36",
   badge: "#ECEDEF",
   onBadge: "#151619",
   mentionChip: "#353740",

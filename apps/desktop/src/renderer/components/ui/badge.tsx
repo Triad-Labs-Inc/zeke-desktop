@@ -12,7 +12,7 @@ const badgeVariants = cva("inline-flex shrink-0 items-center whitespace-nowrap",
   variants: {
     variant: {
       default: `${pill} bg-count text-count-foreground`,
-      // An update to install: something to press, so a soft steel.
+      // An update to install.
       update: `${pill} bg-primary-soft text-foreground`,
       muted: `${pill} bg-muted text-muted-foreground`,
       // Status pills, each a tint of its hue with deeper ink (styles.css,
