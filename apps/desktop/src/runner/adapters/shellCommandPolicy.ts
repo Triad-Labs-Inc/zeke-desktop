@@ -514,9 +514,6 @@ const fileChangers = "rm|rmdir|unlink|mv|chmod|chown|chgrp";
 const fileChangingCalls = "\\b(?:rmtree|rmSync|rmdirSync|unlinkSync)\\b";
 const fileChangerWord = new RegExp(`^(?:\\S*/)?(?:${fileChangers}|-delete)$`);
 const fileChangingCode = new RegExp(`${fileChangingCalls}|\\brm\\s+-`);
-const fileChangerMention = new RegExp(
-  `(?:^|[\\s;&|(\`"'/])(?:${fileChangers})["']?\\s|-delete\\b|${fileChangingCalls}`,
-);
 
 /**
  * Whether a part removes, moves, or re-permissions files. For code and other
@@ -532,12 +529,20 @@ const changesFiles = (part: ShellCommandPart): boolean =>
     ) ||
     fileChangingCode.test(part.text));
 
-/** As `changesFiles`, for a command too tangled to split into words. */
-const mentionsChangingFiles = (text: string): boolean => fileChangerMention.test(text);
+const deepReaders = /^(?:[efz]?grep|rg|ag|ack|find|fd|tree|du|tar|zip|rsync|cp|ditto)$/;
+
+/** Whether a part goes through every folder below the one it is given or run in. */
+const readsDeeply = (part: ShellCommandPart): boolean => {
+  const program = programName(part.words);
+  return (
+    deepReaders.test(program) ||
+    (program === "ls" && part.words.some(({ value }) => /^(?:-\w*R|--recursive$)/.test(value)))
+  );
+};
 
 /** The whole disk as an argument of its own. `//` counts only where a comment can't be meant. */
 const diskRootWords = (part: ShellCommandPart): ReadonlyArray<string> => {
-  const pattern = changesFiles(part) ? /^\/+\*?$/ : /^\/\*?$/;
+  const pattern = changesFiles(part) || readsDeeply(part) ? /^\/+\*?$/ : /^\/\*?$/;
   return part.words.flatMap(({ value, quoted }) => (!quoted && pattern.test(value) ? [value] : []));
 };
 
@@ -552,13 +557,7 @@ const isListingStep = (step: string, isPiped: boolean): boolean => {
         (arg) => !arg.startsWith("-") || /^(?:-[A-QS-Za-z0-9@]+|--color\S*|--)$/.test(arg),
       );
     case "cd":
-      return args.length <= 1;
-    case "du":
-      // With `-s` it only gives the size of each folder it was asked about.
-      return (
-        args.some((arg) => /^-[hkmc]*s[hkmc]*$/.test(arg)) &&
-        args.every((arg) => !arg.startsWith("-") || /^-[shkmc]+$/.test(arg))
-      );
+      return args.length <= 1 && !args.some((arg) => /[*?[]/.test(arg));
     case "pwd":
     case "echo":
       return true;
@@ -922,9 +921,6 @@ export const doesExecuteCommandTouchProtectedRoot = (
     },
 ): boolean => doesExecuteCommandTouchRoots(toolCall, input, input.protectedRoots, "protected");
 
-/** Programs that go through every folder below the one they are given or run in. */
-const deepReaders = /^(?:[efz]?grep|rg|ag|ack|find|fd|tree|tar|zip|rsync|cp|ditto)$/;
-
 /** Blanks the wildcards a shell leaves alone, which are mostly search patterns. */
 const withoutQuotedWildcards = (text: string): string =>
   text.replace(/'[^']*'|"(?:\\.|[^"\\])*"|\\./gs, (quoted) => quoted.replace(/[*?[{]/g, "_"));
@@ -937,8 +933,9 @@ const withoutQuotedWildcards = (text: string): string =>
  *
  * `inFullAccess`, where nobody is asked, leaves out such harmless patterns: a command that
  * removes, moves, or re-permissions nothing counts only for wildcards the shell itself fills
- * in, or a search through the whole disk, and never for a plain listing. It looks at the whole
- * command, since `ls ~/x* | xargs rm` names the files in another part.
+ * in, or a search through the whole disk. A plain listing counts only where a wildcard can
+ * match a root itself, not a folder that holds one. It looks at the whole command, since
+ * `ls ~/x* | xargs rm` names the files in another part.
  */
 export const couldExecuteCommandReachRoot = (
   toolCall: Record<string, unknown>,
@@ -1000,26 +997,28 @@ export const couldExecuteCommandReachRoot = (
   return executeTexts(toolCall, strings).some((text) => {
     const parts = splitShellCommand(text, baseDir);
     if (parts === null) {
-      return !inFullAccess || mentionsChangingFiles(text);
+      return true;
     }
     const onlyReads = inFullAccess && !parts.some(changesFiles);
-    if (onlyReads && isPlainListing(text, true)) {
-      return false;
-    }
+    const onlyLists = onlyReads && isPlainListing(text, true);
     return parts.some((part) => {
       if (onlyReads && part.kind !== "command") {
         return false;
       }
       const movedDirs = part.baseDirs.filter((dir) => dir !== baseDir);
       if (
-        (!onlyReads || deepReaders.test(programName(part.words))) &&
+        (!onlyReads || (!onlyLists && readsDeeply(part))) &&
         (diskRootWords(part).length > 0 ||
           movedDirs.some((moved) => guarded.some(({ dir }) => isWithinDirectory(moved, dir))))
       ) {
         return true;
       }
       const removesFiles = changesFiles(part);
-      const partText = onlyReads ? withoutQuotedWildcards(part.text) : part.text;
+      // `eval` hands its quoted text to the shell, wildcards and all.
+      const partText =
+        onlyReads && programName(part.words) !== "eval"
+          ? withoutQuotedWildcards(part.text)
+          : part.text;
       return Array.from(extractCandidatePathTokens(partText)).some(([token, isFragment]) => {
         if (isSlashesOnly(token)) {
           return removesFiles && /^\/\*?$/.test(token);
@@ -1032,7 +1031,9 @@ export const couldExecuteCommandReachRoot = (
         if (flagPath === "/" || (flagPath === undefined && !/[*?[{]/.test(token))) {
           return false;
         }
-        const ignoreParents = !removesFiles && (isFragment || part.kind !== "command");
+        // Naming what is in a folder that holds a root is fine, but not in the root itself.
+        const ignoreParents =
+          onlyLists || (!removesFiles && (isFragment || part.kind !== "command"));
         const patterns = expandShellBraces(flagPath ?? token);
         return (
           patterns === null ||

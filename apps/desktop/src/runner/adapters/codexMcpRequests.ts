@@ -18,6 +18,8 @@ const onceWords = "once(?:[_\\s-]*only)?|(?:just[_\\s-]*)?this[_\\s-]*time";
 const isYes = (value: string): boolean => new RegExp(`^(?:${yesWords})$`, "i").test(value.trim());
 const saysOnce = (value: string): boolean =>
   new RegExp(`^(?:(?:${yesWords})[_\\s-]*)?(?:${onceWords})$`, "i").test(value.trim());
+const isOnce = ({ value, label }: Choice): boolean =>
+  saysOnce(value) || (isYes(value) && typeof label === "string" && saysOnce(label));
 const isNo = (value: string): boolean => /^(?:no|deny|decline|reject|cancel|block)\b/i.test(value);
 
 /** Whether any of these texts is about a lasting yes, which nobody here agreed to. */
@@ -77,13 +79,13 @@ export const acceptMcpRequest = (params: Record<string, unknown>): McpAcceptance
       ? choices.find(
           ({ value, label }) =>
             !isLasting(label) &&
-            (saysOnce(value) || (isYes(value) && !isLastingField && !isLastingRequest)),
+            (isOnce({ value, label }) || (isYes(value) && !isLastingField && !isLastingRequest)),
         )
       : undefined;
     const defaultLabel = choices.find(({ value }) => value === field.default)?.label;
     if (yes !== undefined) {
       content[key] = yes.value;
-      saidOnce ||= saysOnce(yes.value);
+      saidOnce ||= isOnce(yes);
     } else if (isLastingField || isLasting(field.default, defaultLabel)) {
       if (field.type === "boolean") {
         content[key] = false;

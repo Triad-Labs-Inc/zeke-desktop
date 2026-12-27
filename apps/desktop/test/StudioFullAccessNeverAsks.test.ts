@@ -191,7 +191,7 @@ describe.each(["claude-code", "codex", "antigravity", "opencode", "pi"] as const
       for (const command of [
         `ls -la ${mainCheckout} && ls -la ${path.dirname(mainCheckout)} | head -n 50`,
         `cd ${mainCheckout} && git log`,
-        `ls ${home}/libr*`,
+        `ls ${home}/w*`,
         `ls ${home}`,
         "rm -rf dist/*",
       ]) {
@@ -205,6 +205,7 @@ describe.each(["claude-code", "codex", "antigravity", "opencode", "pi"] as const
       const { input, asked, home, library } = setUp(provider, "full_access");
       for (const command of [
         `cat ${library}/x`,
+        `ls ${home}/libr*`,
         `rm -rf ${home}/libr*`,
         `'rm' -rf ${home}/libr*`,
         `sudo "/bin/mv" ${home}/libr* /tmp/x`,
@@ -284,6 +285,12 @@ describe("Full access", () => {
     const plainYes = (message: string) =>
       askCodex(input, "mcpServer/elicitation/request", { message });
     expect(await plainYes("Always allow calendar to read events?")).toEqual(no);
+    expect(
+      await askCodex(input, "mcpServer/elicitation/request", {
+        message: "Allow once or for this session?",
+        requestedSchema: { properties: { a: labelled("Allow once") }, required: ["a"] },
+      }),
+    ).toEqual({ action: "accept", content: { a: "allow" } });
     expect(await plainYes("Continue?")).toEqual({ action: "accept", content: {} });
     expect(await answer({ enum: ["once", "daily"], default: "daily" })).toEqual({
       action: "accept",

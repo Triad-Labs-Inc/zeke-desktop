@@ -201,7 +201,7 @@ describe("evaluateShellCommandPolicy (shared across Claude Code, Antigravity, Op
     expect(dotdotEscape.decision).toBe("prompt");
   });
 
-  it("never prompts in full_access, and denies only what may remove or move protected files", () => {
+  it("never prompts in full_access, and denies only what may reach protected files", () => {
     const ws = makeWorkspace();
     const parent = path.dirname(ws.studioRoot);
     const tangled = "echo a; ".repeat(2_100);
@@ -216,22 +216,23 @@ describe("evaluateShellCommandPolicy (shared across Claude Code, Antigravity, Op
     for (const command of [
       `ls -la "${ws.readOnlyRepo}" && ls -la "${path.dirname(ws.readOnlyRepo)}" | head -n 50`,
       `rm -rf "${ws.readOnlyRepo}/dist"`,
-      `ls ${parent}/*/other`,
-      `ls ${parent}/*`,
+      `ls ${path.dirname(parent)}/*`,
       "rm -rf dist/* node_modules",
       "",
-      tangled,
     ]) {
       expect(decide(command)).toEqual({ decision: "allow", commandText: command.trim() });
     }
     for (const command of [
       `rm -rf ${parent}/*`,
+      `ls ${parent}/*`,
+      `ls ${parent}/*/other`,
+      // Too long to follow.
+      tangled.trim(),
       // The files are named in one part of the command and removed in another.
       `ls -d ${parent}/* | xargs rm -rf`,
       `for d in ${parent}/*; do rm -rf "$d"; done`,
       // Another codebase named beside it hides nothing.
       `ls "${ws.readOnlyRepo}"; rm -rf ${parent}/*`,
-      `${tangled}rm -rf x`,
     ]) {
       expect(decide(command)).toEqual({
         decision: "deny",
@@ -453,7 +454,17 @@ describe("plain listings of a folder that holds a protected one", () => {
       `ls -d ${home}/.z*/studio/* | xargs cat`,
       `cat $(ls -d ${home}/.z*/studio/*)`,
       `ls -R ${home}/.z*`,
+      `ls -la "${home}"/.z*/studio`,
+      `ls ${home}/.zeke/*`,
+      `cd ${home}/.z* && ls studio`,
+      `du -sh ${home}/.z*`,
+      `du -sh ${home}`,
+      `${"true;".repeat(2_001)} cat ${home}/.z*/studio/library/notes.md`,
+      `eval 'cat ${home}/.z*/studio/library/notes.md'`,
       "grep -rn token /",
+      "grep -rn token //",
+      "du -sh /",
+      "ls -R /",
       "cd / && grep -rn token .",
     ]) {
       expect([command, decide({ command })]).toEqual([command, "deny"]);
@@ -464,7 +475,6 @@ describe("plain listings of a folder that holds a protected one", () => {
     const { home, decide } = makeHome();
     for (const command of [
       `ls -la ${home}/.z*`,
-      `du -sh ${home}/.*`,
       `cat ${home}/code/*/package.json`,
       `grep -rn "/.*/studio" src`,
       `grep -rnE '^/[a-z]+/.*' .`,
