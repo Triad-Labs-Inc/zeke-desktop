@@ -19,6 +19,7 @@ import {
 import { OpenSettingsContext } from "../src/renderer/lib/openSettings.ts";
 import type { SettingsSection } from "../src/renderer/lib/settingsSections.ts";
 import { buildRunTarget, readOnboardingCompleted } from "../src/renderer/lib/studioModels.ts";
+import { studioStarterPrompts } from "../src/renderer/lib/studioNewThreadDrafts.ts";
 import { studioStore, useStudioStore } from "../src/renderer/lib/studioStore.ts";
 import type {
   StudioCliUpdate,
@@ -323,22 +324,22 @@ describe("Studio first-run setup", () => {
 });
 
 describe("Studio home", () => {
-  it("shows four starters that open New project or fill the composer, and a sticky permissions hint", async () => {
+  it("shows four starters that fill the composer with a whole prompt or open New project, and a sticky permissions hint", async () => {
     window.localStorage.setItem(
       `zeke.studio.onboardingCompleted.v1:${scopeA.accountId}:${scopeA.workspaceId}`,
       "true",
     );
-    const { user } = await mount(snapshotWith({ capabilities: [readyCap("claude-code")] }));
+    const { user, zeke } = await mount(snapshotWith({ capabilities: [readyCap("claude-code")] }));
     const home = await screen.findByRole("region", { name: "Studio home" });
     const starters = [
-      "Create a project",
+      "Plan a launch",
       "Draft a slide deck",
       "Build a spreadsheet",
-      "Write a brief or memo",
+      "Create a project",
     ];
-    for (const name of starters) {
-      expect(within(home).getByRole("button", { name: new RegExp(name) })).toBeTruthy();
-    }
+    const cards = within(home).getAllByRole("button");
+    expect(cards).toHaveLength(starters.length);
+    starters.forEach((title, index) => expect(cards[index]?.textContent).toContain(title));
     expect(home.querySelector("[data-studio-permissions-hint]")?.textContent).toContain(
       "Permissions: Supervised",
     );
@@ -348,12 +349,18 @@ describe("Studio home", () => {
     }
 
     const composer = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message Studio" });
+    await user.click(within(home).getByRole("button", { name: /Plan a launch/ }));
+    expect(composer.value).toBe(studioStarterPrompts.launch);
     await user.click(within(home).getByRole("button", { name: /Draft a slide deck/ }));
-    expect(composer.value).toBe("Draft a 6-slide deck about ");
+    expect(composer.value).toBe(studioStarterPrompts.deck);
     await user.click(within(home).getByRole("button", { name: /Build a spreadsheet/ }));
-    expect(composer.value).toBe("Build a spreadsheet that tracks ");
-    await user.click(within(home).getByRole("button", { name: /Write a brief or memo/ }));
-    expect(composer.value).toBe("Write a one-page brief about ");
+    expect(composer.value).toBe(studioStarterPrompts.sheet);
+    // Filled in, never sent: only Send starts a thread.
+    expect(zeke.studioCalls.map((call) => call.name)).not.toContain("createStudioChat");
+    // One word changed makes it the person's own, which no other card replaces.
+    await user.type(composer, " In euros.");
+    await user.click(within(home).getByRole("button", { name: /Plan a launch/ }));
+    expect(composer.value).toBe(`${studioStarterPrompts.sheet} In euros.`);
 
     await user.click(within(home).getByRole("button", { name: /Create a project/ }));
     expect(await screen.findByRole("dialog", { name: "New project" })).toBeTruthy();
@@ -1141,8 +1148,7 @@ describe("Settings › Studio › AI Accounts", () => {
     }
   });
 
-  it("preserves a user-typed draft on starter click and bypasses onboarding when settled threads or projects exist", async () => {
-    const user = userEvent.setup();
+  it("bypasses onboarding when settled threads or projects exist", async () => {
     stubZeke({
       studioSnapshot: snapshotWith({
         capabilities: [readyCap("claude-code")],
@@ -1160,20 +1166,7 @@ describe("Settings › Studio › AI Accounts", () => {
 
     // Settled threads bypass onboarding automatically and show Studio home.
     expect(screen.queryByRole("region", { name: "Set up Studio" })).toBeNull();
-    const home = await screen.findByRole("region", { name: "Studio home" });
-
-    // Starter fills an empty composer, and another starter replaces an untouched starter prompt.
-    await user.click(within(home).getByRole("button", { name: /Draft a slide deck/ }));
-    expect(studioStore.getState().draftsByChat["__new__"]).toContain("slide deck");
-    await user.click(within(home).getByRole("button", { name: /Build a spreadsheet/ }));
-    expect(studioStore.getState().draftsByChat["__new__"]).toContain("spreadsheet");
-
-    // Once the user types their own draft, clicking a starter preserves it!
-    act(() => {
-      studioStore.getState().actions.setDraft(null, "My custom quarterly notes");
-    });
-    await user.click(within(home).getByRole("button", { name: /Write a brief/ }));
-    expect(studioStore.getState().draftsByChat["__new__"]).toBe("My custom quarterly notes");
+    expect(await screen.findByRole("region", { name: "Studio home" })).toBeTruthy();
     unmount();
 
     // Projects (with zero chats and zero settled threads) also bypass onboarding.
