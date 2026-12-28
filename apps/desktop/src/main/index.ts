@@ -109,6 +109,7 @@ import {
 } from "./macOptions/missionControlSensors.ts";
 import { builtTelemetrySettings, telemetryIngestUrlFor } from "../telemetryBuild.ts";
 import { thirdPartyNoticesFile } from "../thirdPartyNotices.ts";
+import { zoomLevelAfter, zoomStepOf, zoomViewOf } from "../windowZoom.ts";
 import {
   analyticsPlatformOf,
   electronTelemetryFacts,
@@ -784,6 +785,22 @@ const runApp = (
     ipcMain.handle(IpcChannel.getFullScreen, (event) => {
       refuseOtherSenders(event);
       return BrowserWindow.fromWebContents(event.sender)?.isFullScreen() ?? false;
+    });
+    // The zoom is the asking window's own too.
+    ipcMain.handle(IpcChannel.getZoom, (event) => {
+      refuseOtherSenders(event);
+      return zoomViewOf(event.sender.getZoomLevel());
+    });
+    ipcMain.handle(IpcChannel.changeZoom, (event, input: unknown) => {
+      refuseOtherSenders(event);
+      const step = zoomStepOf(input);
+      const level = event.sender.getZoomLevel();
+      if (step === null) {
+        return zoomViewOf(level);
+      }
+      const next = zoomLevelAfter(level, step);
+      event.sender.setZoomLevel(next);
+      return zoomViewOf(next);
     });
     // Not through `answerWindowCalls` either: it copies from the page that asks.
     ipcMain.handle(IpcChannel.copyImageAt, (event, input: unknown) => {

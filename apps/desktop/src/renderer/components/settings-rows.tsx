@@ -53,23 +53,31 @@ export function SettingsGroup({
  * One Settings row: its title, with a quieter line under it, on the left,
  * and its control (`children`) on the right. `titleId` lets the control
  * name itself after the title (`aria-labelledby`), and `descriptionId`
- * describe itself with the line under it (`aria-describedby`).
+ * describe itself with the line under it (`aria-describedby`). With `stacks`,
+ * a control too wide for a narrow window goes under its title there.
  */
 export function SettingsRow({
   titleId,
   descriptionId,
   title,
   description,
+  stacks = false,
   children,
 }: {
   titleId?: string;
   descriptionId?: string;
   title: ReactNode;
   description?: ReactNode;
+  stacks?: boolean;
   children?: ReactNode;
 }) {
   return (
-    <div className="flex items-center gap-4 py-4">
+    <div
+      className={cn(
+        "flex items-center gap-4 py-4",
+        stacks && "max-[760px]:flex-col max-[760px]:items-stretch",
+      )}
+    >
       <div className="min-w-0 flex-1">
         <p id={titleId} className="truncate text-sm font-medium">
           {title}

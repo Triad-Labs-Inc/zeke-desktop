@@ -99,6 +99,7 @@ export {
 export { threadsChannels, type ThreadsChannel } from "./threadsIpc.ts";
 export { workbookChannels, type WorkbookChannel } from "./workbookIpc.ts";
 import type { TitleBar } from "./titleBar.ts";
+import type { ZoomStep, ZoomView } from "./windowZoom.ts";
 
 /** IPC channel names shared by the main process and the preload script. */
 export const IpcChannel = {
@@ -329,6 +330,8 @@ export const IpcChannel = {
   messageFilesChanged: "message-files:changed",
   /** Whether the sender's window is full screen; answered only for the app's page. */
   getFullScreen: "window:get-full-screen",
+  getZoom: "window:get-zoom",
+  changeZoom: "window:change-zoom",
   /** Copies the image under a point of the sender's page; answered only for the app's page. */
   copyImageAt: "window:copy-image-at",
   /** Main to window: the window entered or left full screen. */
@@ -2057,6 +2060,10 @@ export interface ZekeApi
   setSidebarWidth(width: number): Promise<void>;
   /** Whether the window is full screen, where macOS hides the traffic lights. */
   isFullScreen(): Promise<boolean>;
+  /** The window's zoom, which the View menu changes too; see `windowZoom.ts`. */
+  getZoom(): Promise<ZoomView>;
+  /** Moves the window's zoom one step, or back to the usual size. */
+  changeZoom(step: ZoomStep): Promise<ZoomView>;
   /**
    * Copies the image under the point `x`, `y` of the page (CSS pixels from
    * its top left) to the clipboard, as Electron's Copy Image does: the
