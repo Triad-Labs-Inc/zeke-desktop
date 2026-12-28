@@ -3,7 +3,7 @@ import { type MainProcessView, useMainProcessView } from "./useMainProcessView.t
 
 export type AppearanceController = MainProcessView<AppearanceViewEncoded>;
 
-/** What each theme choice is called, in Settings › General and the account menu. */
+/** What each theme choice is called, in Settings › Appearance and the account menu. */
 export const themeLabels: Record<ThemeChoice, string> = {
   system: "System",
   light: "Light",
@@ -14,7 +14,7 @@ const getAppearance = () => window.zeke.getAppearance();
 const onAppearanceChanged = (listener: (view: AppearanceViewEncoded) => void) =>
   window.zeke.onAppearanceChanged(listener);
 
-/** The theme chosen on this computer, from the main process (see `useMainProcessView`). */
+/** The theme and the font chosen on this computer, from the main process (see `useMainProcessView`). */
 export function useAppearance(): AppearanceController {
   return useMainProcessView("appearance", getAppearance, onAppearanceChanged);
 }

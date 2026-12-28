@@ -25,7 +25,8 @@ import { SlackMark } from "./slack-mark.tsx";
  * selected chip instead (`selected`).
  *
  * It follows the text area's scrolling and its width (a scroll bar can
- * take some), after every render and at each scroll. A chip keeps exactly
+ * take some), after every render, at each scroll and at each new size, which
+ * another font can give it without either. A chip keeps exactly
  * the width of its words (`mentionChipClass` with `inBox`), so every
  * character here lies under the text area's own.
  */
@@ -78,7 +79,12 @@ export function ComposerChips({
       return undefined;
     }
     element.addEventListener("scroll", follow);
-    return () => element.removeEventListener("scroll", follow);
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(follow);
+    observer?.observe(element);
+    return () => {
+      element.removeEventListener("scroll", follow);
+      observer?.disconnect();
+    };
   }, [textarea, follow]);
 
   const pieces: Array<ReactNode> = [];

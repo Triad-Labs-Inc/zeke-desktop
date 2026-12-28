@@ -25,6 +25,7 @@
     "@fontsource-variable/geist": "^5.3.0",
     "@fontsource-variable/geist-mono": "^5.3.0",
     "@fontsource-variable/manrope": "^5.3.0",
+    "@fontsource/opendyslexic": "^6.0.0",
     "@ironcalc/wasm-xlsx": "0.9.1",
     "@json-render/core": "0.24.0",
     "@json-render/react": "0.24.0",

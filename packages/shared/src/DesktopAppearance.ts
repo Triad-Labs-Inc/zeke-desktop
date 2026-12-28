@@ -10,9 +10,19 @@ export const ThemeChoice = Schema.Literals(["system", "light", "dark"]);
 
 export type ThemeChoice = typeof ThemeChoice.Type;
 
-/** Everything the window needs to show the theme choice. */
+/**
+ * The font the desktop window is set in, for this computer too: Zeke's own,
+ * OpenDyslexic, or the monospaced font its code always has. The window
+ * applies it (`styles.css`).
+ */
+export const FontChoice = Schema.Literals(["default", "opendyslexic", "mono"]);
+
+export type FontChoice = typeof FontChoice.Type;
+
+/** Everything the window needs to show the theme and font choices. */
 export const AppearanceView = Schema.TaggedStruct("AppearanceView", {
   theme: ThemeChoice,
+  font: FontChoice,
   /** The last problem the person should hear about, as a plain sentence, or `null`. */
   notice: Schema.NullOr(Schema.String),
 });

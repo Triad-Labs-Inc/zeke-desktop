@@ -345,6 +345,7 @@ describe("The Settings sidebar", () => {
     // The app's sections, then the selected workspace's, under "Workspace settings".
     expect(rows.map((each) => each.textContent)).toEqual([
       "General",
+      "Appearance",
       "Notifications",
       "Accounts",
       // The private Studio's AI Accounts, thread titles and default permissions.
@@ -373,9 +374,10 @@ describe("The Settings sidebar", () => {
       null,
       null,
       null,
+      null,
     ]);
     expect(within(sectionList()).getByRole("list", { name: "App" }).textContent).toBe(
-      "GeneralNotificationsAccountsStudioUpdates",
+      "GeneralAppearanceNotificationsAccountsStudioUpdates",
     );
     expect(
       within(sectionList()).getByRole("list", { name: "Workspace settings" }).textContent,
@@ -399,6 +401,8 @@ describe("The Settings sidebar", () => {
     await settingsPage("General");
 
     row("General").focus();
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(row("Appearance"));
     await user.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(row("Notifications"));
     await user.keyboard("{ArrowDown}");
@@ -424,7 +428,7 @@ describe("The Settings sidebar", () => {
     await user.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(row("Docs"));
     await user.keyboard(
-      "{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}",
+      "{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}",
     );
     expect(document.activeElement).toBe(row("General"));
     await user.keyboard("{Home}");
@@ -453,14 +457,14 @@ describe("The Settings sidebar", () => {
   });
 });
 
-describe("Settings' General section", () => {
+describe("Settings' Appearance section", () => {
   it("names the theme after its row and checks the chosen theme", async () => {
     const zeke = stubZeke({ view: signedIn });
     render(<App />);
-    act(() => zeke.pushOpenSettings("general"));
-    const page = await settingsPage("General");
+    act(() => zeke.pushOpenSettings("appearance"));
+    const page = await settingsPage("Appearance");
 
-    expect(within(page).getByRole("region", { name: "Appearance" })).toBeTruthy();
+    expect(within(page).getByRole("heading", { level: 2, name: "Theme" })).toBeTruthy();
     const group = within(page).getByRole("radiogroup", { name: "Theme" });
     const radios = within(group).getAllByRole("radio");
     expect(radios.map((radio) => radio.getAttribute("aria-label"))).toEqual([
@@ -474,16 +478,15 @@ describe("Settings' General section", () => {
     expect(within(system).getByText("Active")).toBeTruthy();
     expect(within(group).getByRole("radio", { name: "Light" }).textContent).toBe("LightPaper");
     expect(within(group).getByRole("radio", { name: "Dark" }).textContent).toBe("DarkCharcoal");
-    expect(page.textContent).toContain("Appearance and desktop behavior on this computer.");
-    expect(page.textContent).toContain("On this computer only.");
+    expect(page.textContent).toContain("How Zeke looks on this computer only.");
   });
 
   it("chooses a theme with a click and with the arrow keys", async () => {
     const zeke = stubZeke({ view: signedIn });
     const user = userEvent.setup();
     render(<App />);
-    act(() => zeke.pushOpenSettings("general"));
-    const page = await settingsPage("General");
+    act(() => zeke.pushOpenSettings("appearance"));
+    const page = await settingsPage("Appearance");
 
     const group = within(page).getByRole("radiogroup", { name: "Theme" });
     await user.click(within(group).getByRole("radio", { name: "Dark" }));
@@ -502,11 +505,33 @@ describe("Settings' General section", () => {
     ]);
   });
 
+  it("chooses a font, with its name read for each sample", async () => {
+    const zeke = stubZeke({ view: signedIn });
+    const user = userEvent.setup();
+    render(<App />);
+    act(() => zeke.pushOpenSettings("appearance"));
+    const page = await settingsPage("Appearance");
+
+    const group = within(page).getByRole("radiogroup", { name: "Font" });
+    expect(
+      within(group)
+        .getAllByRole("radio")
+        .map((radio) => radio.getAttribute("aria-label")),
+    ).toEqual(["Default", "OpenDyslexic", "Mono"]);
+    await user.click(within(group).getByRole("radio", { name: "OpenDyslexic" }));
+    expect(zeke.appearanceCalls).toEqual([{ name: "setFont", font: "opendyslexic" }]);
+    await waitFor(() =>
+      expect(
+        within(group).getByRole("radio", { name: "OpenDyslexic" }).getAttribute("aria-checked"),
+      ).toBe("true"),
+    );
+  });
+
   it("moves the chosen theme when the menu bar chooses one, and shows the notice", async () => {
     const zeke = stubZeke({ view: signedIn });
     render(<App />);
-    act(() => zeke.pushOpenSettings("general"));
-    const page = await settingsPage("General");
+    act(() => zeke.pushOpenSettings("appearance"));
+    const page = await settingsPage("Appearance");
 
     act(() =>
       zeke.pushAppearance({ ...systemAppearance, theme: "light", notice: "Could not save." }),
@@ -528,6 +553,23 @@ const openMacGroup = async (zeke: ReturnType<typeof stubZeke>) => {
   await within(group).findByRole("switch", { name: "Keep Zeke running when the window is closed" });
   return group;
 };
+
+describe("The account menu's Font", () => {
+  it("chooses a font without leaving the page", async () => {
+    const zeke = stubZeke();
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("button", { name: "Continue with Google" });
+    await user.click(screen.getByRole("button", { name: "Account menu" }));
+    await user.click(await screen.findByRole("menuitem", { name: /^Font/ }));
+    const fonts = await screen.findByRole("menu", { name: /^Font/ });
+    expect(
+      within(fonts).getByRole("menuitemradio", { name: "Default" }).getAttribute("aria-checked"),
+    ).toBe("true");
+    await user.click(within(fonts).getByRole("menuitemradio", { name: "Mono" }));
+    expect(zeke.appearanceCalls).toEqual([{ name: "setFont", font: "mono" }]);
+  });
+});
 
 describe("Settings' Desktop group", () => {
   it("shows only spellcheck off macOS", async () => {
@@ -687,7 +729,10 @@ describe("Settings with nobody signed in", () => {
     await user.click(await screen.findByRole("menuitem", { name: "Settings" }));
     const general = await settingsPage("General");
     expect(screen.getByRole("button", { name: "Back" })).toBeTruthy();
-    await user.click(within(general).getByRole("radio", { name: "Light" }));
+    expect(general.textContent).toContain("Desktop behavior on this computer.");
+    await user.click(row("Appearance"));
+    const appearance = await settingsPage("Appearance");
+    await user.click(within(appearance).getByRole("radio", { name: "Light" }));
     expect(zeke.appearanceCalls).toEqual([{ name: "setTheme", theme: "light" }]);
 
     await user.click(row("Accounts"));

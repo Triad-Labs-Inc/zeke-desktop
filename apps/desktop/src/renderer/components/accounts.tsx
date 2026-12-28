@@ -1,6 +1,7 @@
-import type { ThemeChoice } from "@zeke/shared";
+import type { FontChoice, ThemeChoice } from "@zeke/shared";
 import { activePauseOf } from "@zeke/shared/notifySettings";
 import { CheckIcon, PlusIcon, SettingsIcon, UsersIcon } from "lucide-react";
+import { fontChoices, fontLabels } from "../../fontChoice.ts";
 import { roleName } from "../lib/roles.ts";
 import type { SettingsSection } from "../lib/settingsSections.ts";
 import { updateBadgeOf, updateTitleOf } from "../lib/updates.ts";
@@ -49,8 +50,8 @@ import { UpdateDot } from "./update-dot.tsx";
  * opens. The menu stays short whatever the number of accounts: it shows
  * the account on screen, then Notifications (while that account is not
  * signed out) with its quick Pause notifications, or Resume while paused
- * (`AccountPauseItems`, once its settings have loaded), Appearance (a
- * submenu of System, Light and Dark), Settings with its shortcut, and
+ * (`AccountPauseItems`, once its settings have loaded), Theme and
+ * Font (a submenu each), Settings with its shortcut, and
  * Check for updates… (only in a copy that updates itself). Every account
  * sits one level down, in the Switch account submenu, which the pointer or
  * the arrow key opens: each account with the active one checked, then Add
@@ -120,6 +121,7 @@ export function AccountMenu({
     accounts.view.server !== "none" &&
     accounts.view.signIn === "idle";
   const theme = appearance.view?.theme ?? "system";
+  const font = appearance.view?.font ?? "default";
 
   /**
    * Signs `account` out from the menu. Nothing of the menu is on screen by
@@ -248,12 +250,12 @@ export function AccountMenu({
           ) : null}
           <DropdownMenuSub>
             <DropdownMenuSubTrigger>
-              Appearance
-              <span className="ml-auto pl-4 text-xs text-muted-foreground">
+              Theme
+              <span className="ml-auto min-w-0 truncate pl-4 text-xs text-muted-foreground">
                 {themeLabels[theme]}
               </span>
             </DropdownMenuSubTrigger>
-            <DropdownMenuSubContent aria-label="Appearance" className="w-40">
+            <DropdownMenuSubContent aria-label="Theme" className="min-w-40">
               <DropdownMenuRadioGroup<ThemeChoice>
                 value={theme}
                 onValueChange={(value) => {
@@ -263,6 +265,28 @@ export function AccountMenu({
                 {(["system", "light", "dark"] as const).map((choice) => (
                   <DropdownMenuRadioItem key={choice} value={choice} closeOnSelect>
                     {themeLabels[choice]}
+                  </DropdownMenuRadioItem>
+                ))}
+              </DropdownMenuRadioGroup>
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger>
+              Font
+              <span className="ml-auto min-w-0 truncate pl-4 text-xs text-muted-foreground">
+                {fontLabels[font]}
+              </span>
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent aria-label="Font" className="min-w-40">
+              <DropdownMenuRadioGroup<FontChoice>
+                value={font}
+                onValueChange={(value) => {
+                  void appearance.act(() => window.zeke.setFont(value));
+                }}
+              >
+                {fontChoices.map((choice) => (
+                  <DropdownMenuRadioItem key={choice} value={choice} closeOnSelect>
+                    {fontLabels[choice]}
                   </DropdownMenuRadioItem>
                 ))}
               </DropdownMenuRadioGroup>

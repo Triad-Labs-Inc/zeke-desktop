@@ -7,7 +7,6 @@ import {
   type IpcMainEvent,
   type IpcMainInvokeEvent,
   Menu,
-  nativeTheme,
   shell,
 } from "electron";
 import { Cause, Effect, Layer } from "effect";
@@ -338,13 +337,14 @@ const saveStudioEditorsIn = makeStudioEditorSaves(ipcMain, (url) => isAppPage(ur
  * It opens where it was last, or filling the screen the first time
  * (`windowLayout/windowBounds.ts`), and remembers where it goes. On macOS
  * its page hears when Mission Control opens over it, while
- * `missionControlScene` is on.
+ * `missionControlScene` is on. `fontPageArgument` tells the page the font chosen by then.
  */
 const createWindow = (
   isKeepRunningOn: () => boolean,
   hasActiveStudioRuns: () => boolean,
   windowLayout: Pick<WindowLayoutStarted, "windowOptions" | "follow">,
   missionControlScene: MissionControlSetting,
+  fontPageArgument: () => string,
 ) =>
   Effect.sync(() => {
     // macOS hides its title bar and tells the page; elsewhere this adds nothing.
@@ -366,6 +366,7 @@ const createWindow = (
         additionalArguments: [
           ...(frame.webPreferences.additionalArguments ?? []),
           layout.pageArgument,
+          fontPageArgument(),
         ],
       },
     });
@@ -943,7 +944,7 @@ const runApp = (
                 ? undefined
                 : checkForUpdatesFromMenu(updates.checkNow),
               // As chosen by now, for a menu set again later.
-              { ...appearance.menu, chosen: nativeTheme.themeSource },
+              appearance.menus(),
               openSettingsFromMenu,
               {
                 taken,
@@ -967,6 +968,7 @@ const runApp = (
       hasActiveStudioRuns,
       windowLayout,
       macOptions.missionControlScene,
+      appearance.pageArgument,
     );
 
     // The Dock icon clicked, or the app opened again: the window hidden by
@@ -981,6 +983,7 @@ const runApp = (
             hasActiveStudioRuns,
             windowLayout,
             macOptions.missionControlScene,
+            appearance.pageArgument,
           ),
         );
       } else {

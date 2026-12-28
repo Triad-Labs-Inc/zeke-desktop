@@ -29,6 +29,7 @@ import { addedFilesHandedOver, type AddedFilesView } from "../addedFilesIpc.ts";
 import { contextBridge, type IpcRendererEvent, ipcRenderer, webUtils } from "electron";
 import type { DocCommentsChangedEvent, DocSessionEvent } from "../docsIpc.ts";
 import type { EditCommand } from "../editMenuIpc.ts";
+import { fontFromArguments } from "../fontChoice.ts";
 import { handedFilesMaxCount, IpcChannel, type ZekeApi } from "../ipc.ts";
 import type { PinsChange } from "../pinsIpc.ts";
 import { sidebarWidthFromArguments } from "../sidebarWidth.ts";
@@ -948,6 +949,9 @@ const api: ZekeApi = {
   },
   getAppearance: () => ipcRenderer.invoke(IpcChannel.getAppearance),
   setTheme: (theme) => ipcRenderer.invoke(IpcChannel.setTheme, { theme }),
+  setFont: (font) => ipcRenderer.invoke(IpcChannel.setFont, { font }),
+  // Read once, here, like the title bar.
+  font: fontFromArguments(process.argv),
   onAppearanceChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, view: AppearanceViewEncoded) => listener(view);
     ipcRenderer.on(IpcChannel.appearanceChanged, handler);

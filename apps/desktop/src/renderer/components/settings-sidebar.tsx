@@ -21,7 +21,7 @@ import { UpdateDot } from "./update-dot.tsx";
  * The sidebar column while Settings is open, in place of the workspace's:
  * Back (to the workspace on screen), the "Settings" heading, and the list
  * of sections, which look like the sidebar's pages, in two groups: "App"
- * (General, Notifications, Accounts, Updates), then, only while a
+ * (General, Appearance, Notifications, Accounts, Updates), then, only while a
  * workspace is selected, "Workspace settings": that workspace in a card
  * that switches to another (`SettingsWorkspaceSwitcher`), and its sections
  * its role lists (`workspacePermissions.ts`). Updates carries the ink dot

@@ -1,0 +1,71 @@
+/*
+ * OpenDyslexic, for whoever chooses it. Our own rules, not Fontsource's, for
+ * `size-adjust`: its letters are far larger than Geist's at the same size, and
+ * at 95% their x-height matches and accents fit a message's line. A face loads
+ * only when text needs it. "Extra" holds the letters beyond Western Europe's;
+ * what neither has, such as Cyrillic, falls back to Geist.
+ */
+@font-face {
+  font-family: "OpenDyslexic";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  size-adjust: 95%;
+  src: url("@fontsource/opendyslexic/files/opendyslexic-latin-400-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "OpenDyslexic";
+  font-style: italic;
+  font-weight: 400;
+  font-display: block;
+  size-adjust: 95%;
+  src: url("@fontsource/opendyslexic/files/opendyslexic-latin-400-italic.woff2") format("woff2");
+}
+@font-face {
+  font-family: "OpenDyslexic";
+  font-style: normal;
+  font-weight: 700;
+  font-display: block;
+  size-adjust: 95%;
+  src: url("@fontsource/opendyslexic/files/opendyslexic-latin-700-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "OpenDyslexic";
+  font-style: italic;
+  font-weight: 700;
+  font-display: block;
+  size-adjust: 95%;
+  src: url("@fontsource/opendyslexic/files/opendyslexic-latin-700-italic.woff2") format("woff2");
+}
+@font-face {
+  font-family: "OpenDyslexic Extra";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  size-adjust: 95%;
+  src: url("@fontsource/opendyslexic/files/opendyslexic-extra-400-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "OpenDyslexic Extra";
+  font-style: italic;
+  font-weight: 400;
+  font-display: block;
+  size-adjust: 95%;
+  src: url("@fontsource/opendyslexic/files/opendyslexic-extra-400-italic.woff2") format("woff2");
+}
+@font-face {
+  font-family: "OpenDyslexic Extra";
+  font-style: normal;
+  font-weight: 700;
+  font-display: block;
+  size-adjust: 95%;
+  src: url("@fontsource/opendyslexic/files/opendyslexic-extra-700-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "OpenDyslexic Extra";
+  font-style: italic;
+  font-weight: 700;
+  font-display: block;
+  size-adjust: 95%;
+  src: url("@fontsource/opendyslexic/files/opendyslexic-extra-700-italic.woff2") format("woff2");
+}
