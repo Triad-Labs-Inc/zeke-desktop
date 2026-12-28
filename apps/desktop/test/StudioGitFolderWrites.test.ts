@@ -681,6 +681,7 @@ describe.skipIf(gitBinary === null)("Mixed Git folder and outside-checkout appro
     expect(asked).toHaveLength(2);
     expect(asked[1]?.title).toContain("outside");
     expect(asked[1]?.plainSummary).toContain(outsideDir);
+    expect(asked[1]?.plainSummary).toContain(path.join(repo, "tmp"));
     expect(asked[1]?.plainSummary).toContain("Need write access");
     router.unregisterTurn(controller);
   });

@@ -506,10 +506,12 @@ export const makeStudioLimitHolds = (deps: StudioLimitHoldsDeps) => {
         for (const { run, limit } of held) {
           limits.restore(limit, { scopeKey, chatId: run.chatId });
           saved.set(run.runId, "");
-          if (run.recoveryOfRunId === null) {
+          if (run.recoveryOfRunId === null && run.target.options.permissionMode !== "full_access") {
             yield* dispatcher.requeueRun(scope, run);
             continue;
           }
+          // Restored recovery runs and Full access runs narrow to `supervised` across restart/upgrade
+          // so expanded Full access never runs unattended without fresh consent.
           yield* logged("save a waiting thread", supervise(run));
           yield* dispatcher.requeueRun(scope, { ...run, target: supervised(run.target) });
         }

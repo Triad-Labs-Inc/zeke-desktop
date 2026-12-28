@@ -1543,6 +1543,37 @@ describe("Usage limits across a restart", () => {
     });
   });
 
+  it.live("narrows a restored held Full access run to supervised across restart", () => {
+    const dirs = makeDirs();
+    const before = makeAgents();
+    const after = makeAgents();
+    return Effect.gen(function* () {
+      const [first, heldFull] = yield* withApp(
+        before,
+        Effect.gen(function* () {
+          return [
+            yield* cutOffThread(before, "first", anHour(), "claude-code", "supervised"),
+            yield* wakeThread("held-full", "claude-code", scopeA, "full_access"),
+          ] as const;
+        }),
+        dirs,
+      );
+      yield* withApp(
+        after,
+        Effect.gen(function* () {
+          yield* after.pass(61);
+          const firstGo = yield* workingRun(after, first);
+          after.finish(firstGo);
+          const resumed = yield* workingRun(after, heldFull);
+          assert.strictEqual(after.modeOf(resumed), "supervised");
+          after.finish(resumed);
+          yield* waitForStatuses(heldFull, ["completed"]);
+        }),
+        dirs,
+      );
+    });
+  });
+
   it.live("still goes on when the app closed between a failed message and the next try", () => {
     const dirs = makeDirs();
     const before = makeAgents();

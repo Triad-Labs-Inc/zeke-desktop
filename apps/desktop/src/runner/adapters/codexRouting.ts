@@ -439,7 +439,11 @@ const handlePermissionsApproval = async (
     });
     return policy.decision === "prompt";
   });
-  const visibleGrantPaths = outsideGrantPaths.length > 0 ? outsideGrantPaths : grantedWritePaths;
+  const outsideGrantSet = new Set(outsideGrantPaths);
+  const visibleGrantPaths = [
+    ...outsideGrantPaths,
+    ...grantedWritePaths.filter((candidate) => !outsideGrantSet.has(candidate)),
+  ];
   const reason =
     typeof params.reason === "string" && params.reason.trim().length > 0
       ? ` (${clipInlineText(params.reason.trim())})`

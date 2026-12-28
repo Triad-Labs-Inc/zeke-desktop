@@ -244,9 +244,9 @@ export const buildClaudeChildEnv = (
  * Security invariants:
  * - In `full_access`, returns `undefined` so commands run unsandboxed with the user's
  *   normal local permissions (`canUseTool` still enforces read-only roots for direct file edits).
- * - In `supervised` and `allow_edits` (whenever read-only roots are active),
- *   `enabled: true` + `failIfUnavailable: true` enforces OS-level default-deny-write
- *   outside `cwd` (`workDir`), `autoAllowBashIfSandboxed: false` keeps `canUseTool`
+ * - In `supervised` and `allow_edits`, `enabled: true` + `failIfUnavailable: true`
+ *   enforces OS-level default-deny-write outside `cwd` (`workDir`) even when no read-only
+ *   roots are configured, `autoAllowBashIfSandboxed: false` keeps `canUseTool`
  *   approval gates active, `network.allowLocalBinding: true` lets local dev servers bind
  *   loopback ports, and `allowUnsandboxedCommands: true` allows Claude to request
  *   user-approved one-shot `dangerouslyDisableSandbox: true` escalation when a command
@@ -267,10 +267,6 @@ export const buildClaudeSandboxSettings = (
     studioProviderPermissionModes["claude-code"],
   );
   if (effectiveMode === "full_access") {
-    return undefined;
-  }
-  const hasReadOnly = (roots.readOnlyRoots ?? []).some((root) => root.trim().length > 0);
-  if (!hasReadOnly) {
     return undefined;
   }
   const canonicalWorkDir =
