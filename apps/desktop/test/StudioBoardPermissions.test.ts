@@ -99,7 +99,7 @@ const harnesses: Readonly<Record<StudioProvider, Asks>> & { readonly opencode2: 
       `mcp__${studioDocumentMcpServerName}__${tool}`,
       { ...args },
       signal,
-      { name: studioDocumentMcpServerName, source: "sdk" },
+      { mcpServer: { name: studioDocumentMcpServerName, source: "sdk" }, isBypassing: false },
     );
     return (
       answer.behavior === "allow" && JSON.stringify(answer.updatedInput) === JSON.stringify(args)
@@ -301,7 +301,9 @@ describe("Claude Code's own question tool", () => {
   it("is turned away in every mode, with the name of the one that is answered", async () => {
     for (const permissionMode of studioProviderPermissionModes["claude-code"]) {
       const { input, asked } = inputFor("claude-code", permissionMode);
-      const answer = await evaluateClaudeToolPermission(input, "AskUserQuestion", {}, signal);
+      const answer = await evaluateClaudeToolPermission(input, "AskUserQuestion", {}, signal, {
+        isBypassing: permissionMode === "full_access",
+      });
       expect(answer).toMatchObject({ behavior: "deny" });
       expect(JSON.stringify(answer)).toContain(zekeAskUserTool.name);
       expect(asked).toEqual([]);
@@ -313,7 +315,7 @@ describe("the titles Antigravity gives a call to Zeke's own tool", () => {
   const { name } = zekeCurrentThreadTool;
   const flat = `mcp_studio_documents_${name}`;
   const proxied = { ServerName: "studio_documents", ToolName: name, Arguments: {} };
-  type Asking = "never asks" | "asks outside Full access";
+  type Asking = "never asks" | "asks outside Full access" | "asks outside Auto and Full access";
 
   it.each<readonly [string, Readonly<Record<string, unknown>>, Asking]>([
     ["mcp(server/tool)", { title: `mcp(studio_documents/${name})` }, "never asks"],
@@ -331,7 +333,8 @@ describe("the titles Antigravity gives a call to Zeke's own tool", () => {
       { title: `Run ${flat}?`, _meta: { mcpServer: "studio_documents" } },
       "never asks",
     ],
-    // `studio` with a tool `documents_zeke_current_thread` would be titled the same.
+    // `studio` with a tool `documents_zeke_current_thread` would be titled the same, so an
+    // uncorroborated flat name asks outside Full access (including Auto).
     ["the flat name alone", { title: `Run ${flat}?` }, "asks outside Full access"],
     ["the flat name, unasked", { title: `Run ${flat}` }, "asks outside Full access"],
     [
@@ -340,7 +343,7 @@ describe("the titles Antigravity gives a call to Zeke's own tool", () => {
       "asks outside Full access",
     ],
     ["another server's tool", { title: `mcp(other/${name})` }, "asks outside Full access"],
-  ])("%s", async (_form, toolCall, asking) => {
+  ] as const)("%s", async (_form, toolCall, asking) => {
     for (const permissionMode of studioProviderPermissionModes.antigravity) {
       const { input, asked } = inputFor("antigravity", permissionMode);
       const answer = await handleAcpPermissionRequest(
@@ -359,7 +362,7 @@ describe("the titles Antigravity gives a call to Zeke's own tool", () => {
         },
         { studioMcpActive: true, registeredMcpServerName: studioDocumentMcpServerName },
       );
-      const asks = asking === "asks outside Full access" && permissionMode !== "full_access";
+      const asks = asking !== "never asks" && permissionMode !== "full_access";
       expect({ permissionMode, asked: asked.length > 0 }).toEqual({ permissionMode, asked: asks });
       expect(JSON.stringify(answer).includes('"yes"')).toBe(!asks);
     }

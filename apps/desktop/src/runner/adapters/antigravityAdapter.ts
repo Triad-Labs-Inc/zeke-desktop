@@ -1,5 +1,5 @@
 import type { RunnerProviderCapability, RunProviderLimit } from "@zeke/shared";
-import { studioProviderPermissionModes } from "@zeke/shared/studioState";
+import { type StudioPermissionMode, studioProviderPermissionModes } from "@zeke/shared/studioState";
 import { randomUUID } from "node:crypto";
 import type {
   AdapterRunHandle,
@@ -11,6 +11,7 @@ import { antigravityInstallCommand } from "../../studio/providerSetup.ts";
 import { resolveConfigDir } from "../providerEnv.ts";
 import { refuseUnheldRun } from "../readOnlyRun.ts";
 import {
+  clampStudioId,
   isRecord,
   raceWithAbort,
   resolveEffectivePrompt,
@@ -20,6 +21,7 @@ import {
 } from "./adapterUtils.ts";
 import { handleAcpPermissionRequest } from "./antigravityPermissions.ts";
 import {
+  antigravityAutoModeId,
   agentDisallowsHttpMcp,
   antigravityColdStartGraceMillis,
   extractAcpConfigInfo,
@@ -230,42 +232,141 @@ const openOrResumeAcpSession = async (params: {
   return { sessionId: acpSessionId, sessionMeta, fellBackToFreshSession };
 };
 
+const withPermissionMode = (
+  input: AdapterRunInput,
+  permissionMode: StudioPermissionMode,
+): AdapterRunInput => ({
+  ...input,
+  target: { ...input.target, options: { ...input.target.options, permissionMode } },
+});
+
+interface CachedAcpModeCapabilities {
+  readonly offersAuto: boolean | null;
+  readonly matchedSupervisedModeId: string | null;
+  readonly modeConfigId: string | null;
+  readonly prefersConfigOption: boolean;
+}
+
 const configureAcpSession = async (params: {
   readonly rpc: JsonRpcTransport;
   readonly sessionId: string;
   readonly sessionMeta: unknown;
+  readonly cachedModeCapabilities: CachedAcpModeCapabilities | null;
   readonly input: AdapterRunInput;
   readonly signal: AbortSignal;
   readonly rpcTimeoutMillis: number;
-}): Promise<void> => {
-  const { rpc, sessionId, sessionMeta, input, signal, rpcTimeoutMillis } = params;
+}): Promise<{
+  readonly isInAuto: boolean;
+  readonly effectiveModeCapabilities: CachedAcpModeCapabilities;
+}> => {
+  const { rpc, sessionId, sessionMeta, cachedModeCapabilities, input, signal, rpcTimeoutMillis } =
+    params;
   const modeInfo = extractAcpModeInfo(sessionMeta);
-  if (modeInfo.advertisesModes && modeInfo.matchedSupervisedModeId === null) {
-    // Server advertised modes (e.g. `yolo`/`auto`) without any supervised/ask mode.
-    throw new Error("antigravity_supervised_mode_unavailable");
-  }
-  const targetModeId = modeInfo.matchedSupervisedModeId ?? "default";
-  try {
-    const racedMode = await raceWithAbort(
-      rpc.request("session/set_mode", { sessionId, modeId: targetModeId }, rpcTimeoutMillis),
+  const supervisedModeId = modeInfo.advertisesModes
+    ? (modeInfo.matchedSupervisedModeId ?? "default")
+    : (cachedModeCapabilities?.matchedSupervisedModeId ?? "default");
+  const effectiveOffersAuto = modeInfo.offersAuto ?? cachedModeCapabilities?.offersAuto ?? null;
+  const effectiveModeConfigId =
+    modeInfo.modeConfigId ??
+    (modeInfo.advertisesLegacyModes ? null : (cachedModeCapabilities?.modeConfigId ?? null));
+  const prefersConfigOption = modeInfo.advertisesModes
+    ? !modeInfo.advertisesLegacyModes && modeInfo.modeConfigId !== null
+    : (cachedModeCapabilities?.prefersConfigOption ?? false);
+  const effectiveModeCapabilities: CachedAcpModeCapabilities = {
+    offersAuto: effectiveOffersAuto,
+    matchedSupervisedModeId:
+      modeInfo.matchedSupervisedModeId ?? cachedModeCapabilities?.matchedSupervisedModeId ?? null,
+    modeConfigId: effectiveModeConfigId,
+    prefersConfigOption,
+  };
+  const setModeByConfigOption = async (configId: string, modeId: string): Promise<void> => {
+    const raced = await raceWithAbort(
+      rpc.request(
+        "session/set_config_option",
+        { sessionId, configId, value: modeId },
+        rpcTimeoutMillis,
+      ),
       signal,
     );
-    if (racedMode.aborted) {
+    if (raced.aborted) {
       throw new Error("run_aborted");
     }
-  } catch (modeError) {
-    if (signal.aborted || isJsonRpcTransportFailure(rpc, modeError)) {
-      throw modeError;
+  };
+  const setMode = async (modeId: string): Promise<void> => {
+    if (prefersConfigOption && effectiveModeConfigId !== null) {
+      await setModeByConfigOption(effectiveModeConfigId, modeId);
+      return;
     }
-    // Fail closed whenever supervision cannot be verified — including when ACP omits
-    // `modes` metadata and rejects `session/set_mode` — unless the server explicitly
-    // advertised modes and is already in the verified supervised mode.
-    const alreadySupervised =
-      modeInfo.advertisesModes &&
-      modeInfo.currentModeId !== null &&
-      modeInfo.currentModeId.toLowerCase() === targetModeId.toLowerCase();
-    if (!alreadySupervised) {
-      throw new Error("antigravity_supervised_mode_unavailable", { cause: modeError });
+    try {
+      const raced = await raceWithAbort(
+        rpc.request("session/set_mode", { sessionId, modeId }, rpcTimeoutMillis),
+        signal,
+      );
+      if (raced.aborted) {
+        throw new Error("run_aborted");
+      }
+    } catch (modeError) {
+      if (
+        effectiveModeConfigId === null ||
+        signal.aborted ||
+        isJsonRpcTransportFailure(rpc, modeError)
+      ) {
+        throw modeError;
+      }
+      await setModeByConfigOption(effectiveModeConfigId, modeId);
+    }
+  };
+  const wantsAuto = input.target.options.permissionMode === "auto";
+  let isInAuto = false;
+  if (wantsAuto && effectiveOffersAuto === true) {
+    try {
+      await setMode(antigravityAutoModeId);
+      isInAuto = true;
+    } catch (modeError) {
+      if (signal.aborted || isJsonRpcTransportFailure(rpc, modeError)) {
+        throw modeError;
+      }
+    }
+  }
+  if (wantsAuto && !isInAuto) {
+    const now = new Date().toISOString();
+    const detail =
+      effectiveOffersAuto === true
+        ? "Antigravity couldn't switch to Auto for this run, so it asks as in Supervised."
+        : effectiveOffersAuto === false
+          ? "Antigravity doesn't offer Auto to this account, so it asks as in Supervised."
+          : "Antigravity couldn't confirm whether Auto is available for this session, so it asks as in Supervised.";
+    input.emitter.emitActivity({
+      id: clampStudioId(`antigravity-mode-${input.runId}`),
+      kind: "note",
+      title: "Antigravity asks more than this mode does",
+      detail,
+      status: "completed",
+      startedAt: now,
+      finishedAt: now,
+    });
+  }
+  if (!isInAuto) {
+    if (modeInfo.advertisesModes && modeInfo.matchedSupervisedModeId === null) {
+      // Server advertised modes (e.g. `yolo`) without any supervised/ask mode.
+      throw new Error("antigravity_supervised_mode_unavailable");
+    }
+    try {
+      await setMode(supervisedModeId);
+    } catch (modeError) {
+      if (signal.aborted || isJsonRpcTransportFailure(rpc, modeError)) {
+        throw modeError;
+      }
+      // Fail closed whenever supervision cannot be verified — including when ACP omits
+      // `modes` metadata and rejects `session/set_mode` — unless the server explicitly
+      // advertised modes and is already in the verified supervised mode.
+      const alreadySupervised =
+        modeInfo.advertisesModes &&
+        modeInfo.currentModeId !== null &&
+        modeInfo.currentModeId.toLowerCase() === supervisedModeId.toLowerCase();
+      if (!alreadySupervised) {
+        throw new Error("antigravity_supervised_mode_unavailable", { cause: modeError });
+      }
     }
   }
 
@@ -371,7 +472,14 @@ const configureAcpSession = async (params: {
       }
     }
   }
+  return { isInAuto, effectiveModeCapabilities };
 };
+
+const modeCacheKey = (
+  canonicalConfigDir: string,
+  credentialGeneration: number,
+  sessionId: string,
+): string => `${canonicalConfigDir}\0${credentialGeneration}\0${sessionId}`;
 
 export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}): HarnessAdapter => {
   const credentialLock = options.credentialLock ?? makeCredentialLock();
@@ -382,6 +490,34 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
   const probeTracker = createProbeTracker();
   const accountTracker = makeAccountSessionTracker();
   const activeRuns = new Set<ActiveAcpRun>();
+  // Remember mode metadata advertised on `session/new` or `session/load` so follow-up
+  // `session/resume` calls that omit `modes` keep Auto working instead of downgrading.
+  const sessionModeCapabilities = new Map<string, CachedAcpModeCapabilities>();
+  const evictModeCacheForConfigDir = (canonicalConfigDir: string): void => {
+    const prefix = `${canonicalConfigDir}\0`;
+    for (const key of sessionModeCapabilities.keys()) {
+      if (key.startsWith(prefix)) {
+        sessionModeCapabilities.delete(key);
+      }
+    }
+  };
+  const rememberModeCapabilities = (key: string, capabilities: CachedAcpModeCapabilities): void => {
+    if (
+      capabilities.offersAuto === null &&
+      capabilities.matchedSupervisedModeId === null &&
+      capabilities.modeConfigId === null
+    ) {
+      return;
+    }
+    sessionModeCapabilities.delete(key);
+    if (sessionModeCapabilities.size >= 256) {
+      const oldest = sessionModeCapabilities.keys().next().value;
+      if (oldest !== undefined) {
+        sessionModeCapabilities.delete(oldest);
+      }
+    }
+    sessionModeCapabilities.set(key, capabilities);
+  };
   let disposeEpoch = 0;
 
   const prober = createCapabilityProber({
@@ -423,6 +559,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
         async (nextGeneration) => {
           prober.invalidate();
           const targetCanonical = canonicalizeConfigDir(configDir);
+          evictModeCacheForConfigDir(targetCanonical);
           accountTracker.markRetired(targetCanonical, nextGeneration);
           const matchingRuns = Array.from(activeRuns).filter(
             (run) =>
@@ -439,6 +576,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
       disposeEpoch += 1;
       probeTracker.terminateAll();
       prober.invalidate();
+      sessionModeCapabilities.clear();
       const runsToStop = Array.from(activeRuns);
       activeRuns.clear();
       for (const run of runsToStop) {
@@ -527,6 +665,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
           ? { expectedAccountFingerprint: input.expectedAccountFingerprint }
           : {}),
         onAccountSwitch: async (nextGeneration) => {
+          evictModeCacheForConfigDir(canonicalConfigDir);
           const matchingRuns = Array.from(activeRuns).filter(
             (run) =>
               run.canonicalConfigDir === canonicalConfigDir &&
@@ -706,6 +845,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
 
           const trackedTools = new Map<string, TrackedAcpToolCall>();
           let unansweredRequests = 0;
+          let permissionInput = input;
           const proseInput = { emitter: withParagraphBreaks(input.emitter) };
           const isTurnActiveForParams = (params: unknown): boolean =>
             acceptingTurnUpdates &&
@@ -740,10 +880,15 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
                   return { outcome: { outcome: "cancelled" } };
                 }
                 unansweredRequests += 1;
-                return handleAcpPermissionRequest(input, cancelController.signal, request, {
-                  studioMcpActive: docMcpServer !== undefined,
-                  registeredMcpServerName: docMcpServer?.mcpServerConfig.name ?? null,
-                }).finally(() => {
+                return handleAcpPermissionRequest(
+                  permissionInput,
+                  cancelController.signal,
+                  request,
+                  {
+                    studioMcpActive: docMcpServer !== undefined,
+                    registeredMcpServerName: docMcpServer?.mcpServerConfig.name ?? null,
+                  },
+                ).finally(() => {
                   unansweredRequests -= 1;
                 });
               }
@@ -865,14 +1010,23 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
             return;
           }
 
-          await configureAcpSession({
+          const cacheKey = modeCacheKey(canonicalConfigDir, setup.expectedGen, boundSessionId);
+          const cachedModeCapabilities = fellBackToFreshSession
+            ? null
+            : (sessionModeCapabilities.get(cacheKey) ?? null);
+          const { isInAuto, effectiveModeCapabilities } = await configureAcpSession({
             rpc,
             sessionId: boundSessionId,
             sessionMeta,
+            cachedModeCapabilities,
             input,
             signal: cancelController.signal,
             rpcTimeoutMillis,
           });
+          rememberModeCapabilities(cacheKey, effectiveModeCapabilities);
+          if (input.target.options.permissionMode === "auto" && !isInAuto) {
+            permissionInput = withPermissionMode(input, "supervised");
+          }
 
           if (cancelController.signal.aborted) {
             emitAbortedTerminal("Antigravity credentials changed before the turn could start.");

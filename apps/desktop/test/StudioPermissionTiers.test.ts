@@ -12,10 +12,13 @@ import { afterEach, describe, expect, it } from "vitest";
 import { makeFileStudioModelCache } from "../src/main/studio/studioCapabilityCache.ts";
 import { computeStudioHandoffPreview } from "../src/main/studio/studioContextHandoff.ts";
 import { makeDisconnectedCapability } from "../src/main/studio/studioProviderActions.ts";
-import { antigravityDescriptor } from "../src/runner/adapters/antigravityAdapter.ts";
+import {
+  antigravityDescriptor,
+  makeAntigravityAdapter,
+} from "../src/runner/adapters/antigravityAdapter.ts";
 import { handleAcpPermissionRequest } from "../src/runner/adapters/antigravityPermissions.ts";
 import { claudeCodeDescriptor } from "../src/runner/adapters/claudeCodeAdapter.ts";
-import { evaluateClaudeToolPermission } from "../src/runner/adapters/claudePermissionMediator.ts";
+import { opencodeDescriptor } from "../src/runner/adapters/opencodeAdapter.ts";
 import { codexDescriptor, mapCodexPermissionPolicy } from "../src/runner/adapters/codexProtocol.ts";
 import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
 import {
@@ -27,10 +30,16 @@ import {
   type ActiveTurnController,
   createCodexTurnRouter,
 } from "../src/runner/adapters/codexRouting.ts";
+import { piDescriptor } from "../src/runner/adapters/piAdapter.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
 import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
 import { evaluateStudioFileWritePolicy } from "../src/studio/fileWritePolicy.ts";
-import { makeAntigravityRunInput } from "./studioAntigravityTestHelpers.ts";
+import {
+  makeAntigravityRunInput,
+  makeReadyAntigravityDeps,
+  makeStandardMockAcpServer,
+} from "./studioAntigravityTestHelpers.ts";
+import { isRecord } from "../src/runner/adapters/adapterUtils.ts";
 import { cleanupTempDirs, makeTempDir, waitForEffect } from "./studioRunnerTestHelpers.ts";
 import { makeStudioHarness, scopeA } from "./studioServiceTestHelpers.ts";
 
@@ -52,12 +61,12 @@ const makeWorkspace = () => {
   mkdirSync(workDir, { recursive: true });
   mkdirSync(libraryDir, { recursive: true });
   writeFileSync(path.join(workDir, "existing.md"), "hi");
-  return { workDir, readOnlyDir: libraryDir, readOnlyRoots: [libraryDir] };
+  return { workDir, libraryDir, readOnlyRoots: [libraryDir] };
 };
 
 describe("Studio file write policy in Auto", () => {
-  it("edits inside the chat folder like Allow edits, prompts outside, and denies read-only roots", () => {
-    const { workDir, readOnlyDir, readOnlyRoots } = makeWorkspace();
+  it("edits inside the chat folder like Allow edits and still denies read-only folders", () => {
+    const { workDir, libraryDir, readOnlyRoots } = makeWorkspace();
     const edit = evaluateStudioFileWritePolicy({
       workDir,
       targetPath: "existing.md",
@@ -71,7 +80,7 @@ describe("Studio file write policy in Auto", () => {
     for (const mode of ["auto", "full_access"] as const) {
       const denied = evaluateStudioFileWritePolicy({
         workDir,
-        targetPath: path.join(readOnlyDir, "pwn.md"),
+        targetPath: path.join(libraryDir, "pwn.md"),
         mode,
         readOnlyRoots,
         allowCreateInSupervised: false,
@@ -80,7 +89,7 @@ describe("Studio file write policy in Auto", () => {
       expect(denied.decision).toBe("deny");
     }
 
-    // Outside the chat folder, Auto prompts where Full access would allow.
+    // Outside the chat folder, Auto asks where Full access goes ahead.
     const outside = evaluateStudioFileWritePolicy({
       workDir,
       targetPath: path.join(makeTempDir("zeke-perm-outside-"), "x.md"),
@@ -94,21 +103,19 @@ describe("Studio file write policy in Auto", () => {
 });
 
 describe("Per-harness supported permission modes", () => {
-  it("declares Auto only where the harness can enforce it", () => {
+  it("declares Auto only where the agent has one", () => {
     expect(codexDescriptor.supportedPermissionModes).toContain("auto");
-    expect(claudeCodeDescriptor.supportedPermissionModes).not.toContain("auto");
-    expect(antigravityDescriptor.supportedPermissionModes).toEqual([
-      "supervised",
-      "allow_edits",
-      "full_access",
-    ]);
+    expect(claudeCodeDescriptor.supportedPermissionModes).toContain("auto");
+    expect(opencodeDescriptor.supportedPermissionModes).not.toContain("auto");
+    expect(antigravityDescriptor.supportedPermissionModes).toContain("auto");
+    expect(piDescriptor.supportedPermissionModes).not.toContain("auto");
   });
 
-  it("maps Codex Auto to its sandboxed on-request preset with Studio as the reviewer", () => {
+  it("maps Codex Auto to its sandboxed on-request preset with its own reviewer", () => {
     const { workDir, readOnlyRoots } = makeWorkspace();
     const policy = mapCodexPermissionPolicy("auto", workDir, { readOnlyRoots });
     expect(policy.approvalPolicy).toBe("on-request");
-    expect(policy.approvalsReviewer).toBe("user");
+    expect(policy.approvalsReviewer).toBe("auto_review");
     expect(policy.sandbox).toBe("workspace-write");
     expect(policy.sandboxPolicy).toMatchObject({
       type: "workspaceWrite",
@@ -118,16 +125,8 @@ describe("Per-harness supported permission modes", () => {
   });
 
   it("narrows a run target the harness cannot enforce before it reaches the adapter", () => {
-    const agyAuto = clampRunTargetToDescriptor(
-      targetFor("antigravity", "auto"),
-      antigravityDescriptor,
-    );
-    expect(agyAuto.options.permissionMode).toBe("allow_edits");
-    const claudeAuto = clampRunTargetToDescriptor(
-      targetFor("claude-code", "auto"),
-      claudeCodeDescriptor,
-    );
-    expect(claudeAuto.options.permissionMode).toBe("allow_edits");
+    const piAuto = clampRunTargetToDescriptor(targetFor("pi", "auto"), piDescriptor);
+    expect(piAuto.options.permissionMode).toBe("allow_edits");
     const codexAuto = targetFor("codex", "auto");
     expect(clampRunTargetToDescriptor(codexAuto, codexDescriptor)).toBe(codexAuto);
     const agyFull = targetFor("antigravity", "full_access");
@@ -146,50 +145,12 @@ describe("Per-harness supported permission modes", () => {
     const byProvider = new Map(capabilities.map((cap) => [cap.provider, cap]));
     expect(byProvider.get("codex")?.supportedPermissionModes).toContain("auto");
     expect(byProvider.get("antigravity")?.supportedPermissionModes).toEqual(["supervised"]);
-    expect(makeDisconnectedCapability("antigravity").supportedPermissionModes).not.toContain(
-      "auto",
-    );
+    expect(makeDisconnectedCapability("pi").supportedPermissionModes).not.toContain("auto");
   });
 });
 
-describe("Fail-closed Auto on harnesses without it", () => {
-  it("Claude Code treats a stray Auto as Allow edits: edits pass, commands still ask, read-only roots deny", async () => {
-    const { workDir, readOnlyDir, readOnlyRoots } = makeWorkspace();
-    const prompted: Array<AdapterApprovalRequest> = [];
-    const input = makeAntigravityRunInput({
-      workDir,
-      readOnlyRoots,
-      target: targetFor("claude-code", "auto"),
-      onApproval: async (req) => {
-        prompted.push(req);
-        return { decision: "denied", decisionNote: null };
-      },
-    });
-    const signal = new AbortController().signal;
-
-    const write = await evaluateClaudeToolPermission(
-      input,
-      "Write",
-      { file_path: "./notes.md", content: "ok" },
-      signal,
-    );
-    expect(write.behavior).toBe("allow");
-
-    const readOnlyWrite = await evaluateClaudeToolPermission(
-      input,
-      "Write",
-      { file_path: path.join(readOnlyDir, "pwn.md"), content: "no" },
-      signal,
-    );
-    expect(readOnlyWrite.behavior).toBe("deny");
-
-    // In Full access this Bash call would be allowed without asking; Auto must ask.
-    const bash = await evaluateClaudeToolPermission(input, "Bash", { command: "ls" }, signal);
-    expect(bash.behavior).toBe("deny");
-    expect(prompted).toHaveLength(1);
-  });
-
-  it("Antigravity treats a stray Auto as Allow edits and never auto-runs unsandboxed commands", async () => {
+describe("What Antigravity asks in Auto", () => {
+  it("puts it to the person, as agy has already decided the rest by itself", async () => {
     const { workDir } = makeWorkspace();
     const prompted: Array<AdapterApprovalRequest> = [];
     const input = makeAntigravityRunInput({
@@ -214,10 +175,9 @@ describe("Fail-closed Auto on harnesses without it", () => {
         options,
       },
     });
-    expect(edit).toEqual({ outcome: { outcome: "selected", optionId: "once" } });
-    expect(prompted).toHaveLength(0);
+    expect(edit).toEqual({ outcome: { outcome: "selected", optionId: "deny" } });
+    expect(prompted).toHaveLength(1);
 
-    // With no protected roots, Full access would auto-approve this; Auto must ask the user.
     const command = await handleAcpPermissionRequest(input, signal, {
       id: 2,
       method: "session/request_permission",
@@ -227,19 +187,265 @@ describe("Fail-closed Auto on harnesses without it", () => {
       },
     });
     expect(command).toEqual({ outcome: { outcome: "selected", optionId: "deny" } });
-    expect(prompted).toHaveLength(1);
+    expect(prompted).toHaveLength(2);
+
+    const read = await handleAcpPermissionRequest(input, signal, {
+      id: 3,
+      method: "session/request_permission",
+      params: {
+        toolCall: { kind: "read", title: "Read", locations: [{ path: "existing.md" }] },
+        options,
+      },
+    });
+    expect(read).toEqual({ outcome: { outcome: "selected", optionId: "deny" } });
+    expect(prompted).toHaveLength(3);
+  });
+});
+
+const modesSetIn = async (permissionMode: StudioPermissionMode, offered: ReadonlyArray<string>) => {
+  const set: Array<unknown> = [];
+  const notes: Array<string> = [];
+  const adapter = makeAntigravityAdapter({
+    discoveryDeps: makeReadyAntigravityDeps(),
+    spawnAcp: async () =>
+      makeStandardMockAcpServer({
+        sessionNewResult: {
+          sessionId: "s",
+          modes: { availableModes: offered.map((id) => ({ id })), currentModeId: "plan" },
+        },
+        onMethod: ({ method, params }) => {
+          if (method === "session/set_mode") {
+            set.push(isRecord(params) ? params.modeId : null);
+          }
+          return false;
+        },
+      }),
+  });
+  const run = await adapter.startRun(
+    makeAntigravityRunInput({
+      workDir: makeTempDir("zeke-agy-mode-"),
+      target: targetFor("antigravity", permissionMode),
+      onActivity: ({ title }) => notes.push(title),
+    }),
+  );
+  await run.done;
+  adapter.dispose?.();
+  return { set, notes: notes.filter((title) => title.includes("asks more")) };
+};
+
+describe("Starting Antigravity in a mode", () => {
+  it("uses agy's own Auto where it is offered, and says so where it isn't", async () => {
+    const modes = ["default", "accept-edits", "auto", "plan"];
+    expect(await modesSetIn("auto", modes)).toEqual({ set: ["auto"], notes: [] });
+    expect(await modesSetIn("full_access", modes)).toEqual({ set: ["default"], notes: [] });
+    expect(await modesSetIn("auto", ["auto", "plan"])).toEqual({ set: ["auto"], notes: [] });
+    expect(await modesSetIn("auto", ["default", "plan"])).toEqual({
+      set: ["default"],
+      notes: ["Antigravity asks more than this mode does"],
+    });
+  });
+
+  it("keeps Auto on resumed turns that omit modes, reads mode configOptions, and reports unconfirmed Auto distinctly", async () => {
+    const workDir = makeTempDir("zeke-agy-resume-mode-");
+    const modesSet: Array<unknown> = [];
+    const notes: Array<{ readonly title: string; readonly detail: string | null | undefined }> = [];
+    let turn = 0;
+    const adapter = makeAntigravityAdapter({
+      discoveryDeps: makeReadyAntigravityDeps(),
+      spawnAcp: async () => {
+        turn += 1;
+        const currentTurn = turn;
+        return makeStandardMockAcpServer({
+          sessionNewResult: {
+            sessionId: "acp-auto-resume",
+            modes: {
+              availableModes: [{ id: "default" }, { id: "auto" }],
+              currentModeId: "default",
+            },
+          },
+          onMethod: (msg, send) => {
+            if (msg.method === "session/resume") {
+              // ACP allows `session/resume` to omit `modes` entirely.
+              send({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: { sessionId: currentTurn === 2 ? "acp-auto-resume" : "acp-unseen" },
+              });
+              return true;
+            }
+            if (msg.method === "session/set_mode") {
+              modesSet.push(isRecord(msg.params) ? msg.params.modeId : null);
+            }
+            return false;
+          },
+        });
+      },
+    });
+    try {
+      // Turn 1 (`session/new`) advertises Auto.
+      await (
+        await adapter.startRun(
+          makeAntigravityRunInput({
+            workDir,
+            target: targetFor("antigravity", "auto"),
+            onActivity: ({ title, detail }) => {
+              if (title.includes("asks more")) {
+                notes.push({ title, detail });
+              }
+            },
+          }),
+        )
+      ).done;
+      // Turn 2 (`session/resume`) omits `modes` -> reuses cached Auto capability.
+      await (
+        await adapter.startRun(
+          makeAntigravityRunInput({
+            workDir,
+            nativeSessionRef: "acp-auto-resume",
+            target: targetFor("antigravity", "auto"),
+            onActivity: ({ title, detail }) => {
+              if (title.includes("asks more")) {
+                notes.push({ title, detail });
+              }
+            },
+          }),
+        )
+      ).done;
+      // Turn 3 (`session/resume` for an uncached session) omits `modes` -> falls back to
+      // Supervised with an "unconfirmed" message instead of claiming the account lacks Auto.
+      await (
+        await adapter.startRun(
+          makeAntigravityRunInput({
+            workDir,
+            nativeSessionRef: "acp-unseen",
+            target: targetFor("antigravity", "auto"),
+            onActivity: ({ title, detail }) => {
+              if (title.includes("asks more")) {
+                notes.push({ title, detail });
+              }
+            },
+          }),
+        )
+      ).done;
+      expect(modesSet).toEqual(["auto", "auto", "default"]);
+      expect(notes).toEqual([
+        {
+          title: "Antigravity asks more than this mode does",
+          detail:
+            "Antigravity couldn't confirm whether Auto is available for this session, so it asks as in Supervised.",
+        },
+      ]);
+    } finally {
+      adapter.dispose?.();
+    }
+
+    // Mode advertisement via ACP `configOptions` (without top-level `modes`) uses
+    // `session/set_config_option` with the advertised `configId` (even if the server rejects
+    // legacy `session/set_mode`), and preserves that `configId` across resumes that omit it.
+    const configSet: Array<{ readonly configId: unknown; readonly value: unknown }> = [];
+    const configNotes: Array<string> = [];
+    const configAdapter = makeAntigravityAdapter({
+      discoveryDeps: makeReadyAntigravityDeps(),
+      spawnAcp: async () =>
+        makeStandardMockAcpServer({
+          sessionNewResult: {
+            sessionId: "acp-config-mode",
+            configOptions: [
+              {
+                id: "session_mode",
+                category: "mode",
+                type: "select",
+                currentValue: "auto",
+                options: [{ value: "default" }, { value: "auto" }],
+              },
+            ],
+          },
+          onMethod: (msg, send) => {
+            if (msg.method === "session/set_mode") {
+              send({
+                jsonrpc: "2.0",
+                id: msg.id,
+                error: { code: -32601, message: "session/set_mode not supported" },
+              });
+              return true;
+            }
+            if (msg.method === "session/resume") {
+              send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "acp-config-mode" } });
+              return true;
+            }
+            if (msg.method === "session/set_config_option" && isRecord(msg.params)) {
+              configSet.push({ configId: msg.params.configId, value: msg.params.value });
+            }
+            return false;
+          },
+        }),
+    });
+    try {
+      // Turn 1 (`session/new`): Auto via `session/set_config_option`.
+      await (
+        await configAdapter.startRun(
+          makeAntigravityRunInput({
+            workDir,
+            target: targetFor("antigravity", "auto"),
+            onActivity: ({ title }) => {
+              if (title.includes("asks more")) {
+                configNotes.push(title);
+              }
+            },
+          }),
+        )
+      ).done;
+      // Turn 2 (`session/resume` omitting `configOptions`): Auto still uses `session/set_config_option`.
+      await (
+        await configAdapter.startRun(
+          makeAntigravityRunInput({
+            workDir,
+            nativeSessionRef: "acp-config-mode",
+            target: targetFor("antigravity", "auto"),
+            onActivity: ({ title }) => {
+              if (title.includes("asks more")) {
+                configNotes.push(title);
+              }
+            },
+          }),
+        )
+      ).done;
+      // Turn 3 (`session/resume` switching back to Supervised): resets to `default` via `session/set_config_option`.
+      await (
+        await configAdapter.startRun(
+          makeAntigravityRunInput({
+            workDir,
+            nativeSessionRef: "acp-config-mode",
+            target: targetFor("antigravity", "supervised"),
+            onActivity: ({ title }) => {
+              if (title.includes("asks more")) {
+                configNotes.push(title);
+              }
+            },
+          }),
+        )
+      ).done;
+      expect(configSet).toEqual([
+        { configId: "session_mode", value: "auto" },
+        { configId: "session_mode", value: "auto" },
+        { configId: "session_mode", value: "default" },
+      ]);
+      expect(configNotes).toEqual([]);
+    } finally {
+      configAdapter.dispose?.();
+    }
   });
 });
 
 describe("Main-side clamping and the capability cache", () => {
   it("previews the mode the target harness will actually run in", () => {
-    const toAntigravity = computeStudioHandoffPreview({
-      target: targetFor("antigravity", "auto"),
+    const toPi = computeStudioHandoffPreview({
+      target: targetFor("pi", "auto"),
       runs: [],
       messages: [],
     });
-    expect(toAntigravity.requestedPermissionMode).toBe("auto");
-    expect(toAntigravity.effectivePermissionMode).toBe("allow_edits");
+    expect(toPi.requestedPermissionMode).toBe("auto");
+    expect(toPi.effectivePermissionMode).toBe("allow_edits");
 
     const toCodex = computeStudioHandoffPreview({
       target: targetFor("codex", "auto"),
@@ -291,17 +497,17 @@ describe("Main-side clamping and the capability cache", () => {
       "full_access",
     ]);
 
-    // A tampered cache listing `"auto"` under Claude Code or Antigravity is intersected with
+    // A tampered cache listing `"auto"` under OpenCode or Pi is intersected with
     // `studioProviderPermissionModes` so disk data can never widen a provider's supported modes.
-    const claudeCap: RunnerProviderCapability = {
+    const openCodeCap: RunnerProviderCapability = {
       ...cap,
-      provider: "claude-code",
+      provider: "opencode",
       supportedPermissionModes: ["supervised", "allow_edits", "auto", "full_access"],
     };
     const tamperedCachePath = path.join(dir, "tampered-cache.json");
     const tamperedCache = makeFileStudioModelCache(tamperedCachePath);
     await Effect.runPromise(
-      tamperedCache.save(() => ({ capabilities: [claudeCap], disconnectedByScope: {} })),
+      tamperedCache.save(() => ({ capabilities: [openCodeCap], disconnectedByScope: {} })),
     );
     expect(tamperedCache.load().capabilities[0]?.supportedPermissionModes).toEqual([
       "supervised",
@@ -319,8 +525,8 @@ describe("Main-side clamping and the capability cache", () => {
     ).toEqual(["supervised", "allow_edits", "full_access"]);
   });
 
-  it("Codex turn router in Auto auto-approves in-workDir edits, denies read-only roots/unsafe grantRoot, and mediates commands", async () => {
-    const { workDir, readOnlyDir, readOnlyRoots } = makeWorkspace();
+  it("Codex turn router in Auto auto-approves in-workDir edits, denies read-only folders, and mediates commands", async () => {
+    const { workDir, libraryDir, readOnlyRoots } = makeWorkspace();
     const prompted: Array<AdapterApprovalRequest> = [];
     const input = makeAntigravityRunInput({
       workDir,
@@ -363,31 +569,32 @@ describe("Main-side clamping and the capability cache", () => {
     expect(inWork).toEqual({ decision: "accept" });
     expect(prompted).toHaveLength(0);
 
-    // 2. Read-only root file change is hard-declined without prompting.
+    // 2. Read-only folder file change is hard-declined without prompting.
     const readOnlyChange = await router.handleServerRequest({
       id: 2,
       method: "item/fileChange/requestApproval",
       params: {
         threadId: "thread-auto",
         turnId: "turn-auto",
-        changes: [{ path: path.join(readOnlyDir, "secret.md") }],
+        changes: [{ path: path.join(libraryDir, "secret.md") }],
       },
     });
     expect(readOnlyChange).toEqual({ decision: "decline" });
     expect(prompted).toHaveLength(0);
 
-    // 3. Unsafe grantRoot enclosing a read-only root is hard-declined without prompting.
-    const unsafeGrant = await router.handleServerRequest({
+    // 3. A grant of a folder outside the chat folder is never given unasked.
+    const wideGrant = await router.handleServerRequest({
       id: 3,
       method: "item/fileChange/requestApproval",
       params: {
         threadId: "thread-auto",
         turnId: "turn-auto",
-        grantRoot: path.dirname(readOnlyDir),
+        grantRoot: path.dirname(workDir),
         changes: [{ path: path.join(workDir, "existing.md") }],
       },
     });
-    expect(unsafeGrant).toEqual({ decision: "decline" });
+    expect(wideGrant).toEqual({ decision: "decline" });
+    prompted.length = 0;
 
     // 4. Escalated command / network permission request mediates to user approval.
     const cmd = await router.handleServerRequest({
@@ -452,8 +659,8 @@ describe("Main-side clamping and the capability cache", () => {
     expect(nestedPrompted).toHaveLength(0);
     router.unregisterTurn(nestedController);
 
-    // 6. Codex `full_access` with `readOnlyRoots`: pre-execution gate auto-accepts commands and
-    //    non-read-only writes, hard-declines direct edits to `readOnlyRoots`, and never asks.
+    // 6. Codex `full_access` with a read-only folder: runs every command, refuses edits there,
+    //    and never asks.
     const fullPrompted: Array<AdapterApprovalRequest> = [];
     const fullController: ActiveTurnController = {
       input: makeAntigravityRunInput({
@@ -512,18 +719,19 @@ describe("Main-side clamping and the capability cache", () => {
       params: {
         threadId: "thread-full",
         turnId: "turn-full",
-        changes: [{ path: path.join(readOnlyDir, "secret.md") }],
+        changes: [{ path: path.join(libraryDir, "secret.md") }],
       },
     });
     expect(readOnlyWrite).toEqual({ decision: "decline" });
     expect(fullPrompted).toHaveLength(0);
+
     router.unregisterTurn(fullController);
   });
 
-  it("Main admission and cross-provider handoff clamp unsupported Auto to Allow edits on Claude Code", async () => {
+  it("Main admission and cross-provider handoff clamp unsupported Auto to Allow edits on OpenCode", async () => {
     const dispatchedTargets: Array<RunTarget> = [];
     const baseCodex = makeFakeAdapter({ provider: "codex", models: ["gpt-5.4"] });
-    const baseClaude = makeFakeAdapter({ provider: "claude-code", models: ["claude-sonnet-4-6"] });
+    const baseOpenCode = makeFakeAdapter({ provider: "opencode", models: ["opencode/big"] });
     const harness = makeStudioHarness({
       adapters: () => [
         {
@@ -534,10 +742,10 @@ describe("Main-side clamping and the capability cache", () => {
           },
         },
         {
-          ...baseClaude,
+          ...baseOpenCode,
           startRun: (input) => {
             dispatchedTargets.push(input.target);
-            return baseClaude.startRun(input);
+            return baseOpenCode.startRun(input);
           },
         },
       ],
@@ -548,19 +756,19 @@ describe("Main-side clamping and the capability cache", () => {
         const studio = yield* Studio;
         const store = yield* StudioStore;
 
-        // 1. Direct Claude Code run requesting `"auto"` clamps at admission & dispatch to `"allow_edits"`.
-        const created1 = yield* studio.createChat({ title: "Claude auto clamp" });
+        // 1. Direct OpenCode run requesting `"auto"` clamps at admission & dispatch to `"allow_edits"`.
+        const created1 = yield* studio.createChat({ title: "OpenCode auto clamp" });
         expect(created1.ok).toBe(true);
         if (!created1.ok) return;
         const chat1Id = created1.data.chatId;
         yield* studio.startRun({
           chatId: chat1Id,
-          clientRequestId: "req-claude-auto",
-          prompt: "First Claude turn",
+          clientRequestId: "req-opencode-auto",
+          prompt: "First OpenCode turn",
           target: {
-            providerInstanceId: "claude-code:default",
-            provider: "claude-code",
-            model: "claude-sonnet-4-6",
+            providerInstanceId: "opencode:default",
+            provider: "opencode",
+            model: "opencode/big",
             options: { permissionMode: "auto" },
           },
         });
@@ -573,9 +781,9 @@ describe("Main-side clamping and the capability cache", () => {
         expect(runs1[0]?.target.options.permissionMode).toBe("allow_edits");
         expect(dispatchedTargets[0]?.options.permissionMode).toBe("allow_edits");
 
-        // 2. Cross-provider handoff: Codex `"auto"` -> Claude `"full_access"` caps to `"auto"`,
-        //    then clamps to `"allow_edits"` because Claude does not support `"auto"`.
-        const created2 = yield* studio.createChat({ title: "Codex to Claude handoff" });
+        // 2. Cross-provider handoff: Codex `"auto"` -> OpenCode `"full_access"` caps to `"auto"`,
+        //    then clamps to `"allow_edits"` because OpenCode does not support `"auto"`.
+        const created2 = yield* studio.createChat({ title: "Codex to OpenCode handoff" });
         expect(created2.ok).toBe(true);
         if (!created2.ok) return;
         const chat2Id = created2.data.chatId;
@@ -597,12 +805,12 @@ describe("Main-side clamping and the capability cache", () => {
         );
         yield* studio.startRun({
           chatId: chat2Id,
-          clientRequestId: "req-handoff-claude",
-          prompt: "Handoff to Claude",
+          clientRequestId: "req-handoff-opencode",
+          prompt: "Handoff to OpenCode",
           target: {
-            providerInstanceId: "claude-code:default",
-            provider: "claude-code",
-            model: "claude-sonnet-4-6",
+            providerInstanceId: "opencode:default",
+            provider: "opencode",
+            model: "opencode/big",
             options: { permissionMode: "full_access" },
           },
         });

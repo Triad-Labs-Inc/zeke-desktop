@@ -987,8 +987,8 @@ describe("Studio Zustand store revisioning, scope isolation & draft/capability l
   it("loads an existing chat's permission mode without overwriting defaultPermissionMode, and restores the clamped default after delete/archive", async () => {
     const chatSupervised = makeChat("chat-sup", "Supervised chat", {
       lastTarget: {
-        providerInstanceId: "claude-code:default",
-        provider: "claude-code",
+        providerInstanceId: "pi:default",
+        provider: "pi",
         model: "claude-sonnet-4-6",
         options: { permissionMode: "supervised" },
       },
@@ -999,7 +999,7 @@ describe("Studio Zustand store revisioning, scope isolation & draft/capability l
         scopeRevision: 1,
         capabilities: [
           makeReadyCap("codex", ["gpt-5.4"]),
-          makeReadyCap("claude-code", ["claude-sonnet-4-6"]),
+          makeReadyCap("pi", ["claude-sonnet-4-6"]),
         ],
         chats: [makeSummary(chatSupervised)],
       },
@@ -1025,15 +1025,15 @@ describe("Studio Zustand store revisioning, scope isolation & draft/capability l
     expect(store.getState().defaultPermissionMode).toBe("auto");
     expect(store.getState().selectedPermissionMode).toBe("auto");
 
-    // Selecting an existing chat adopts its lastTarget ("supervised" on claude-code)
+    // Selecting an existing chat adopts its lastTarget ("supervised" on Pi)
     // WITHOUT overwriting `defaultPermissionMode`.
     await store.getState().actions.selectChat(chatSupervised.chatId);
-    expect(store.getState().selectedProvider).toBe("claude-code");
+    expect(store.getState().selectedProvider).toBe("pi");
     expect(store.getState().selectedPermissionMode).toBe("supervised");
     expect(store.getState().defaultPermissionMode).toBe("auto");
 
     // Deleting the selected chat resets to a new draft inheriting `defaultPermissionMode`,
-    // clamped to the active provider (`claude-code` clamps `"auto"` -> `"allow_edits"`).
+    // clamped to the active provider (`pi` clamps `"auto"` -> `"allow_edits"`).
     await store.getState().actions.deleteChat(chatSupervised.chatId);
     expect(store.getState().selectedChatId).toBeNull();
     expect(store.getState().defaultPermissionMode).toBe("auto");

@@ -603,13 +603,12 @@ describe("StudioModelPicker 3-column UI & native options", () => {
 
     expect(screen.getByRole("button", { name: "Permissions: Auto" })).toBeTruthy();
 
-    // Switch to Gemini 3.1 Pro -> gets default medium, NO fast mode, and clamps Auto -> Allow edits.
+    // Switch to Gemini 3.1 Pro -> gets default medium, NO fast mode, and keeps Auto.
     act(() => {
       studioStore.getState().actions.setModelSelection("antigravity", "gemini-3.1-pro");
     });
     expect(studioStore.getState().selectedModelOptions).toEqual({ thought_level: "medium" });
-    expect(studioStore.getState().selectedPermissionMode).toBe("allow_edits");
-    expect(screen.getByRole("button", { name: "Permissions: Allow edits" })).toBeTruthy();
+    expect(studioStore.getState().selectedPermissionMode).toBe("auto");
 
     // Set Gemini to High.
     act(() => {

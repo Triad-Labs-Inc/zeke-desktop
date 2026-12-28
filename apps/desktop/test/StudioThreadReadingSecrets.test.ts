@@ -114,8 +114,12 @@ const harnesses: ReadonlyArray<readonly [StudioProvider, Harness]> = [
         tracker.recordToolUse({ ...call, ...describeClaudeToolActivity(name, args, null) });
         tracker.recordToolResult(name, false);
       }
-      await evaluateClaudeToolPermission(input, "Write", { file_path: filePath }, signal);
-      await evaluateClaudeToolPermission(input, "Bash", { command }, signal);
+      await evaluateClaudeToolPermission(input, "Write", { file_path: filePath }, signal, {
+        isBypassing: false,
+      });
+      await evaluateClaudeToolPermission(input, "Bash", { command }, signal, {
+        isBypassing: false,
+      });
     },
   ],
   [

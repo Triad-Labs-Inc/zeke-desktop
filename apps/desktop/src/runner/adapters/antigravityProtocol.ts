@@ -47,8 +47,6 @@ import {
  * - `pickAcpOptionId` NEVER selects persistent `allow_always` or `reject_always`
  *   options for one-shot approvals so every command, fetch, and file write stays
  *   single-use and containment callbacks continue firing.
- * - `resolveAcpSupervisedModeId` always selects ACP's supervised/ask mode so
- *   `agy acp` routes file writes and tool calls through `session/request_permission`.
  */
 
 export const antigravityColdStartGraceMillis = 90_000;
@@ -596,13 +594,60 @@ export const probeAntigravityModels = async (
     },
   });
 
+export const antigravityAutoModeId = "auto";
+
 const supervisedAcpModeCandidates: ReadonlyArray<string> = ["default", "ask", "supervised"];
 
 export interface AcpSessionModeInfo {
   readonly advertisesModes: boolean;
+  readonly advertisesLegacyModes: boolean;
+  readonly modeConfigId: string | null;
   readonly currentModeId: string | null;
   readonly matchedSupervisedModeId: string | null;
+  /**
+   * Whether `agy` offers its own Auto mode for this session: `true` / `false` when the
+   * response advertised a mode list (or `auto` as current mode), and `null` when the
+   * response omitted mode metadata (as ACP allows on `session/resume`).
+   */
+  readonly offersAuto: boolean | null;
 }
+
+const extractAcpModeConfigOption = (
+  sessionMeta: unknown,
+): {
+  readonly id: string;
+  readonly values: ReadonlyArray<string>;
+  readonly currentValue: string | null;
+} | null => {
+  if (!isRecord(sessionMeta) || !Array.isArray(sessionMeta.configOptions)) {
+    return null;
+  }
+  for (const opt of sessionMeta.configOptions) {
+    if (!isRecord(opt)) {
+      continue;
+    }
+    if (typeof opt.type === "string" && opt.type.trim().toLowerCase() !== "select") {
+      continue;
+    }
+    const id = typeof opt.id === "string" ? opt.id.trim() : "";
+    if (id.length === 0) {
+      continue;
+    }
+    const category = typeof opt.category === "string" ? opt.category.trim().toLowerCase() : "";
+    if (category !== "mode" && id.toLowerCase() !== "mode") {
+      continue;
+    }
+    const values = extractAcpSelectValues(opt.options).map((entry) => entry.id);
+    const currentValue =
+      typeof opt.currentValue === "string" && opt.currentValue.trim().length > 0
+        ? opt.currentValue.trim()
+        : null;
+    if (values.length > 0 || currentValue !== null) {
+      return { id, values, currentValue };
+    }
+  }
+  return null;
+};
 
 const extractAdvertisedAcpModeIds = (sessionMeta: unknown): ReadonlyArray<string> => {
   if (!isRecord(sessionMeta)) {
@@ -651,8 +696,12 @@ const extractCurrentAcpModeId = (sessionMeta: unknown): string | null => {
 };
 
 export const extractAcpModeInfo = (sessionMeta: unknown): AcpSessionModeInfo => {
-  const advertised = extractAdvertisedAcpModeIds(sessionMeta);
-  const currentModeId = extractCurrentAcpModeId(sessionMeta);
+  const modeConfig = extractAcpModeConfigOption(sessionMeta);
+  const directAdvertised = extractAdvertisedAcpModeIds(sessionMeta);
+  const directCurrentModeId = extractCurrentAcpModeId(sessionMeta);
+  const advertisesLegacyModes = directAdvertised.length > 0 || directCurrentModeId !== null;
+  const advertised = directAdvertised.length > 0 ? directAdvertised : (modeConfig?.values ?? []);
+  const currentModeId = directCurrentModeId ?? modeConfig?.currentValue ?? null;
   const advertisesModes = advertised.length > 0 || currentModeId !== null;
   let matchedSupervisedModeId: string | null = null;
   if (advertised.length > 0) {
@@ -670,15 +719,25 @@ export const extractAcpModeInfo = (sessionMeta: unknown): AcpSessionModeInfo => 
   ) {
     matchedSupervisedModeId = currentModeId;
   }
-  return { advertisesModes, currentModeId, matchedSupervisedModeId };
+  const offersAuto =
+    advertised.includes(antigravityAutoModeId) || currentModeId === antigravityAutoModeId
+      ? true
+      : advertised.length > 0
+        ? false
+        : null;
+  return {
+    advertisesModes,
+    advertisesLegacyModes,
+    modeConfigId: modeConfig?.id ?? null,
+    currentModeId,
+    matchedSupervisedModeId,
+    offersAuto,
+  };
 };
 
 /**
- * Selects the ACP session's supervised/ask mode (`default` on `agy 1.5.30`)
- * regardless of Zeke's Studio permission tier so `agy` routes tool executions
- * through `session/request_permission`. Zeke's own permission handler enforces
- * `supervised` / `allow_edits` / `full_access` and blocks direct edits to
- * read-only roots across all tiers.
+ * The ACP session's asking mode (`default` on `agy` 1.6). Every Studio mode but `auto` runs in
+ * it, as `agy` has none that never asks: Studio answers by its own mode instead.
  */
 export const resolveAcpSupervisedModeId = (sessionMeta: unknown): string =>
   extractAcpModeInfo(sessionMeta).matchedSupervisedModeId ?? "default";

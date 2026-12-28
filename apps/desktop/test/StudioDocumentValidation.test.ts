@@ -590,9 +590,27 @@ describe("Studio Document Validation, Asset Authorization & Claude SDK MCP (#385
       `mcp__${studioDocumentMcpServerName}__${studioDocumentToolNames.create}`,
       { kind: "slides", title: "Deck" },
       new AbortController().signal,
-      { source: "sdk", name: studioDocumentMcpServerName },
+      { mcpServer: { source: "sdk", name: studioDocumentMcpServerName }, isBypassing: false },
     );
     assert.strictEqual(perm.behavior, "allow");
+
+    // What the person's own Claude Code settings ask about holds for Studio's tools too.
+    for (const why of [
+      { decisionReasonType: "rule" },
+      { decisionReasonType: "hook" },
+      { isAskRule: true },
+    ]) {
+      for (const isBypassing of [false, true]) {
+        const asked = await evaluateClaudeToolPermission(
+          permInput,
+          `mcp__${studioDocumentMcpServerName}__${studioDocumentToolNames.create}`,
+          { kind: "slides", title: "Deck" },
+          new AbortController().signal,
+          { mcpServer: { source: "sdk", name: studioDocumentMcpServerName }, isBypassing, ...why },
+        );
+        assert.strictEqual(asked.behavior, "deny");
+      }
+    }
 
     // Spoofed non-SDK MCP server provenance must NOT auto-allow (routes to interactive approval -> denied).
     const spoofed = await evaluateClaudeToolPermission(
@@ -600,7 +618,7 @@ describe("Studio Document Validation, Asset Authorization & Claude SDK MCP (#385
       `mcp__${studioDocumentMcpServerName}__${studioDocumentToolNames.create}`,
       { kind: "slides", title: "Deck" },
       new AbortController().signal,
-      { source: "managed", name: studioDocumentMcpServerName },
+      { mcpServer: { source: "managed", name: studioDocumentMcpServerName }, isBypassing: false },
     );
     assert.strictEqual(spoofed.behavior, "deny");
 
@@ -610,7 +628,7 @@ describe("Studio Document Validation, Asset Authorization & Claude SDK MCP (#385
       `mcp__${studioDocumentMcpServerName}__${studioDocumentToolNames.patch}`,
       { fileId: "doc-1", expectedBaseVersionNumber: 1, ops: [] },
       new AbortController().signal,
-      undefined,
+      { isBypassing: false },
     );
     assert.strictEqual(missingProvenance.behavior, "deny");
   });

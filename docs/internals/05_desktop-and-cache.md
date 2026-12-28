@@ -434,21 +434,23 @@
 
 ### What a run may write
 
-- **Agents' file edits never reach read-only roots:** a run may write its working folder and, for a
-  worktree, the repository's Git common dir (so commits work), but its edits never touch a worktree
-  thread's main checkout, in any permission mode, nor the project's other linked folders below Full
-  access. Outside-folder edits below Full access ask the person instead of being refused. In Full
-  access, shell commands and edits can reach the rest of the computer, including Zeke's own folders:
-  each agent runs only on the asker's own machine and subscription, so what it reads there is already
-  theirs, and daily verified Studio database backups (`studioBackups.ts`) cover the accidental-loss
-  risk for threads (library files, thread folders, and worktrees are not backed up). Where a harness
-  runs without an OS filesystem sandbox, only direct file operations naming a read-only root are
-  caught (best effort; shell commands and scripts remain opaque). A native session is resumed only in
-  the folder it was bound in (`provider_sessions.work_dir`).
+- **Agents' file edits stay out of read-only roots where Studio is consulted:** a run may write its
+  working folder and, for a worktree, the repository's Git common dir (so commits work). Direct file
+  edits to a worktree thread's main checkout (and, below Full access, the project's other linked
+  folders) are refused whenever the agent asks Studio or hits Claude's `PreToolUse` read-only hook.
+  Three cases decide without asking Studio: shell commands in Full access or approved by an agent's
+  Auto, direct edits approved by Codex's own `auto_review` reviewer in Auto, and `agy` 1.6.4's
+  unprompted file edits. Outside-folder edits below Full access ask the person instead of being
+  refused. In Full access, shell commands and edits can reach the rest of the computer, including
+  Zeke's own folders: each agent runs only on the asker's own machine and subscription, so what it
+  reads there is already theirs, and daily verified Studio database backups (`studioBackups.ts`)
+  cover the accidental-loss risk for threads (library files, thread folders, and worktrees are not
+  backed up). A native session is resumed only in the folder it was bound in
+  (`provider_sessions.work_dir`).
 - **Git's own folder asks below Full access:** Git runs hooks and settings from it by itself, so the
   shared write policy never lets an edit there through unasked, whatever the folder is called
-  ([gitFolders.ts](../../apps/desktop/src/studio/gitFolders.ts)). In Auto, Codex
-  asks Zeke only about what its sandbox blocks, so a worktree's shared Git folder is not writable
+  ([gitFolders.ts](../../apps/desktop/src/studio/gitFolders.ts)). In Allow edits and Auto, Codex
+  asks only about what its sandbox blocks, so a worktree's shared Git folder is not writable
   there; a nested repository's `.git` still is. Hooks kept in ordinary files (`core.hooksPath`) count
   as ordinary files everywhere.
 
@@ -497,19 +499,25 @@
   itself sends a chat's words only to the provider the person runs it on, titles included. An agent
   may still read the person's other Studio threads in that workspace, whatever provider either runs
   on, and so give them to its own; that is on purpose. Four permission tiers
-  (`supervised`, `allow_edits`, `auto`, `full_access`) clamp to what each harness can honestly
-  enforce (`auto` requires an OS sandbox and is Codex-only) and never widen across cross-provider
+  (`supervised`, `allow_edits`, `auto`, `full_access`) clamp to what each harness offers
+  (`auto` is the agent's own review of its actions) and never widen across cross-provider
   handoffs or resume fallbacks (`capPermissionMode`). Selecting `full_access` in the composer
   applies only to that thread (never overwriting the global default in Settings › Studio);
   per-harness sandbox and escape rules live in the adapters
   ([claudePermissionMediator.ts](../../apps/desktop/src/runner/adapters/claudePermissionMediator.ts),
-  [codexProtocol.ts](../../apps/desktop/src/runner/adapters/codexProtocol.ts)).
-- **Full access never asks for a permission:** people come back to it expecting finished work. Every
-  permission that would ask must say what happens there instead (`inFullAccess` in
-  [adapterUtils.ts](../../apps/desktop/src/runner/adapters/adapterUtils.ts)): it goes ahead, except
-  for an agent's own questions and Codex's managed network rules (which an organization may set).
-  Direct file edits to a worktree's read-only main checkout are still refused when the agent asks
-  Zeke first.
+  [codexProtocol.ts](../../apps/desktop/src/runner/adapters/codexProtocol.ts),
+  [antigravityPermissions.ts](../../apps/desktop/src/runner/adapters/antigravityPermissions.ts)).
+- **Claude Code runs in its own modes, with the person's own settings, rules, hooks and MCP servers**
+  ([claudePermissionMediator.ts](../../apps/desktop/src/runner/adapters/claudePermissionMediator.ts)),
+  as it does in a terminal, so most calls never reach `canUseTool`: what must hold in every mode has to
+  be a hook. Settings can turn a mode off. Claude Code then runs in a narrower one and only its first
+  message says so, so Zeke goes by that message, not by the mode it asked for.
+- **Zeke asks for no permission of its own in Full access:** people come back to it expecting
+  finished work, so a permission goes ahead unasked (`inFullAccess` in
+  [adapterUtils.ts](../../apps/desktop/src/runner/adapters/adapterUtils.ts)). Only an agent's own
+  questions, Codex's managed network rules (which an organization may set), and what the person's own
+  Claude Code settings ask about still reach the person. Direct file edits to a worktree's read-only
+  main checkout are still refused when the agent asks Zeke first or triggers Claude's read-only hook.
 - **Signing in from Studio (`providerSetupStep.ts`, `codexSignIn.ts`, `claudeSignIn.ts`):** the unmodified CLI runs its
   own sign-in and Studio believes only a fresh check of it. When the CLI leaves opening its page to
   Studio, main opens it and only if `validateSignInUrl` knows the host. That address holds the
@@ -529,6 +537,8 @@
   login. [Google's terms](https://antigravity.google/terms) allow the unmodified program through
   interfaces such as ACP, and forbid using its tokens elsewhere, so never read them, and do not add
   unattended or scheduled runs on a personal Google login.
+- **Antigravity's Auto is offered per account,** so Zeke uses it only when the session lists it. `agy`
+  then decides by itself, so whatever it still asks goes to the person, ordinary edits included.
 - **Tools main answers:** an agent's document tools and Zeke tools
   ([StudioZekeTools.ts](../../packages/shared/src/StudioZekeTools.ts)) cross from the runner to main,
   which takes the caller from its own record of the run, never from the arguments. They pass in every

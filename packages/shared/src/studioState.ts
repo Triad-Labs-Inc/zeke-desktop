@@ -312,16 +312,15 @@ export const isStudioPermissionMode = (value: unknown): value is StudioPermissio
   value === "supervised" || value === "allow_edits" || value === "auto" || value === "full_access";
 
 /**
- * Permission modes each harness currently exposes. `auto` is enabled where the
- * adapter wires the harness's native Auto mode (currently Codex; Claude Code and
- * Antigravity follow in the native-modes update).
+ * Permission modes each harness has. `auto` is the agent's own: it reviews what it is
+ * about to do and asks only about the rest, so a harness without one goes without it.
  */
 export const studioProviderPermissionModes: Readonly<
   Record<StudioProvider, ReadonlyArray<StudioPermissionMode>>
 > = {
-  "claude-code": ["supervised", "allow_edits", "full_access"],
+  "claude-code": ["supervised", "allow_edits", "auto", "full_access"],
   codex: ["supervised", "allow_edits", "auto", "full_access"],
-  antigravity: ["supervised", "allow_edits", "full_access"],
+  antigravity: ["supervised", "allow_edits", "auto", "full_access"],
   opencode: ["supervised", "allow_edits", "full_access"],
   pi: ["supervised", "allow_edits", "full_access"],
 };
