@@ -1,11 +1,9 @@
 import type { StudioPermissionMode, StudioProvider } from "@zeke/shared";
-import { studioProviders } from "@zeke/shared/studioState";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { afterEach, assert, describe, expect, it } from "vitest";
 import { handleAcpPermissionRequest } from "../src/runner/adapters/antigravityPermissions.ts";
-import { evaluateClaudeToolPermission } from "../src/runner/adapters/claudePermissionMediator.ts";
 import {
   mapCodexItemActivity,
   mapCodexPermissionPolicy,
@@ -248,20 +246,12 @@ const askCodex = async (
   return JSON.stringify(answer) === JSON.stringify({ decision: "accept" });
 };
 
+/** Claude Code itself asks about these. */
+const askingProviders = ["codex", "antigravity", "opencode", "pi"] as const;
+type AskingProvider = (typeof askingProviders)[number];
+
 /** Asks an adapter for one edit of every path, as its agent does; `true` when it may go on. */
-const edits: Readonly<Record<StudioProvider, { readonly name: string; readonly edit: Edit }>> = {
-  "claude-code": {
-    name: "Claude",
-    edit: async (input, [file]) =>
-      (
-        await evaluateClaudeToolPermission(
-          input,
-          "Write",
-          { file_path: file, content: "x" },
-          new AbortController().signal,
-        )
-      ).behavior === "allow",
-  },
+const edits: Readonly<Record<AskingProvider, { readonly name: string; readonly edit: Edit }>> = {
   codex: {
     name: "Codex",
     edit: (input, paths) => askCodex(input, paths),
@@ -341,7 +331,7 @@ const makeRun = (
   return { asked, input };
 };
 
-describe.skipIf(gitBinary === null).each(studioProviders)(
+describe.skipIf(gitBinary === null).each(askingProviders)(
   "An edit of Git's folder by %s",
   (provider) => {
     const { edit, name } = edits[provider];
@@ -375,6 +365,10 @@ describe.skipIf(gitBinary === null).each(studioProviders)(
         ["full_access", ".git/config"],
         ["full_access", ".git/hooks/pre-commit"],
       ] as const) {
+        if (mode === "auto" && provider === "antigravity") {
+          // agy decides by itself in Auto, so what it does ask is for the person.
+          continue;
+        }
         const { asked, input } = makeRun(provider, mode, repo);
         assert.strictEqual(await edit(input, [path.join(repo, file)]), true, `${mode} ${file}`);
         expect(asked).toHaveLength(0);
@@ -694,15 +688,14 @@ describe("The title of a Codex edit", () => {
   });
 });
 
-describe.skipIf(gitBinary === null)("Codex commands in Auto", () => {
+describe.skipIf(gitBinary === null)("Codex commands that run unasked", () => {
   it("may not write a worktree's shared Git folder", () => {
     const repo = makeGitRepo();
     const work = realpathSync.native(makeTempDir("zeke-git-write-"));
     const common = path.join(repo, ".git");
     expect(writableRootsOf("auto", work, [common])).toEqual([work]);
-    // Every command asks in one, and none do in the other.
-    expect(writableRootsOf("allow_edits", work, [common])).toEqual([work, common]);
-    expect(writableRootsOf("allow_edits", work, [common], [repo])).toEqual([work, common]);
+    expect(writableRootsOf("allow_edits", work, [common])).toEqual([work]);
+    expect(writableRootsOf("allow_edits", work, [common], [repo])).toEqual([work]);
     // A checkout is not a shared Git folder.
     expect(writableRootsOf("auto", work, [repo])).toEqual([work, repo]);
   });
@@ -713,11 +706,11 @@ describe.skipIf(gitBinary === null)("Codex commands in Auto", () => {
     const store = path.join(parent, "store");
     expect(mapCodexPermissionPolicy("auto", store)).toEqual({
       approvalPolicy: "on-request",
-      approvalsReviewer: "user",
+      approvalsReviewer: "auto_review",
       sandbox: "read-only",
       sandboxPolicy: { type: "readOnly", networkAccess: false },
     });
-    expect(writableRootsOf("allow_edits", store, [])).toEqual([store]);
+    expect(mapCodexPermissionPolicy("allow_edits", store).sandbox).toBe("read-only");
   });
 
   it("may not write a shared Git folder by way of the temporary folder either", () => {
@@ -728,6 +721,6 @@ describe.skipIf(gitBinary === null)("Codex commands in Auto", () => {
       mapCodexPermissionPolicy(mode, work, { extraWritableRoots: [common] }).sandboxPolicy
         .excludeTmpdirEnvVar;
     expect(excludes("auto")).toBe(true);
-    expect(excludes("allow_edits")).toBe(false);
+    expect(excludes("allow_edits")).toBe(true);
   });
 });

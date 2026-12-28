@@ -3,10 +3,6 @@ import {
   studioDocumentToolSchemas,
   zekeToolDefinitions,
 } from "@zeke/shared";
-import {
-  clampPermissionModeToSupported,
-  studioProviderPermissionModes,
-} from "@zeke/shared/studioState";
 import { isDeepStrictEqual } from "node:util";
 import {
   doesGrantEncloseReadOnlyRoot,
@@ -29,8 +25,8 @@ import type { JsonRpcServerRequest } from "./jsonRpcTransport.ts";
 import { extractShellCommandText, hasExecuteCommandInput } from "./toolCallText.ts";
 
 /**
- * Antigravity ACP `session/request_permission` mediation and Studio loopback MCP
- * provenance verification.
+ * Antigravity ACP `session/request_permission` mediation and Studio loopback
+ * MCP provenance verification.
  *
  * Security invariants:
  * - Strictly one-shot (`allow_once` / `reject_once`); NEVER mints `allow_always`
@@ -40,10 +36,11 @@ import { extractShellCommandText, hasExecuteCommandInput } from "./toolCallText.
  *   affirmatively identifies both `studio_documents` and one of the tools this
  *   run offers through it with zero filesystem/command targets.
  * - Refuses direct edits targeting or enclosing `readOnlyRoots` across ALL
- *   permission modes (including `full_access`).
- * - `full_access` never asks for permission; only `agy`'s own questions still reach the
- *   person. `agy acp` has no OS-level sandbox, and the permission control says Antigravity
- *   runs unsandboxed.
+ *   permission modes (including `full_access`) whenever `agy` asks Studio.
+ * - In `auto`, `agy` reviews its own actions and sends only what it wants a person to see.
+ *   In the other modes it asks about everything and Studio answers by the mode.
+ * - `full_access` never asks for a permission; only `agy`'s own questions still reach the
+ *   person.
  */
 
 export interface AcpPermissionContext {
@@ -419,17 +416,12 @@ export const handleAcpPermissionRequest = async (
     return { outcome: { outcome: "cancelled" } };
   }
 
-  // Never allow the agent to switch out of supervised mode (e.g. into `yolo`/`auto`).
+  // Never let the agent change the mode Studio started it in.
   if (toolKind === "switch_mode") {
     return rejectResult();
   }
 
-  // ACP's own `auto` is unsandboxed YOLO, so Studio never offers it here: an
-  // `auto` that slips through acts as `allow_edits`.
-  const mode = clampPermissionModeToSupported(
-    input.target.options.permissionMode,
-    studioProviderPermissionModes.antigravity,
-  );
+  const mode = input.target.options.permissionMode;
 
   // Auto-approve Studio's own registered loopback `studio_documents` MCP tool calls
   // via one-shot `allow_once`: Main answers each one, scoped to this run and under its
@@ -442,18 +434,15 @@ export const handleAcpPermissionRequest = async (
     return allowResult();
   }
 
-  const isReadOnlyOrNetwork =
-    toolKind === "read" || toolKind === "search" || toolKind === "think" || toolKind === "fetch";
-
   if (isFileWrite && mayEditReadOnlyFolder(input, targetPaths)) {
     return rejectResult();
   }
 
   let gitPath: string | null = null;
   const outsidePaths: Array<string> = [];
-  if (!isReadOnlyOrNetwork && targetPaths.length > 0) {
+  const mayChangeFiles = !["read", "search", "think", "fetch", "execute"].includes(toolKind);
+  if (mayChangeFiles && targetPaths.length > 0) {
     let allAllowed = true;
-    const readOnlyRoots = input.readOnlyRoots ?? [];
     for (const candidate of targetPaths) {
       const policy = evaluateStudioFileWritePolicy({
         workDir: input.workDir,
@@ -465,8 +454,7 @@ export const handleAcpPermissionRequest = async (
       });
       if (
         policy.decision === "deny" ||
-        (toolKind !== "execute" &&
-          doesGrantEncloseReadOnlyRoot(candidate, input.workDir, readOnlyRoots))
+        doesGrantEncloseReadOnlyRoot(candidate, input.workDir, input.readOnlyRoots ?? [])
       ) {
         return rejectResult();
       }
@@ -479,14 +467,16 @@ export const handleAcpPermissionRequest = async (
         }
       }
     }
-    if (isFileWrite && allAllowed) {
+    if (isFileWrite && allAllowed && mode !== "auto") {
       return allowResult();
     }
   }
 
-  // Reads inside this thread's folder, its attachments, or a project's other
+  // In Auto `agy` settles the ordinary ones itself, so one it asks about is for the person.
+  // Otherwise reads inside this thread's folder, its attachments, or a project's other
   // codebases (read-only roots) need no approval; writes there were refused above.
   if (
+    mode !== "auto" &&
     (toolKind === "read" || toolKind === "search") &&
     targetPaths.length > 0 &&
     targetPaths.every((candidate) => isReadableStudioPath(input, candidate))
@@ -494,7 +484,7 @@ export const handleAcpPermissionRequest = async (
     return allowResult();
   }
 
-  const commandText = toolKind === "execute" ? extractShellCommandText(toolCall) : "";
+  const commandText = extractShellCommandText(toolCall);
   // Reject persistent-only permission requests before prompting so a one-shot
   // "Allow once" button can never fail closed silently or mint an `allow_always` grant.
   if (pickAcpOptionId(acpOptions, "approved") === null) {

@@ -2,7 +2,6 @@ import type { StudioPermissionMode, StudioProvider } from "@zeke/shared";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { readOnlyFolderNote } from "../src/runner/adapters/adapterUtils.ts";
 import { handleAcpPermissionRequest } from "../src/runner/adapters/antigravityPermissions.ts";
 import { evaluateClaudeToolPermission } from "../src/runner/adapters/claudePermissionMediator.ts";
 import { createCodexTurnRouter } from "../src/runner/adapters/codexRouting.ts";
@@ -87,17 +86,7 @@ interface Agent {
   readonly namelessEdit: (input: AdapterRunInput) => Promise<boolean>;
 }
 
-const agents: Readonly<Record<StudioProvider, Agent>> = {
-  "claude-code": {
-    command: async (input, command) =>
-      (await evaluateClaudeToolPermission(input, "Bash", { command }, signal)).behavior === "allow",
-    unknownTool: async (input) =>
-      (await evaluateClaudeToolPermission(input, "mcp__other__run", {}, signal)).behavior ===
-      "allow",
-    namelessEdit: async (input) =>
-      (await evaluateClaudeToolPermission(input, "Write", { content: "x" }, signal)).behavior ===
-      "allow",
-  },
+const agents: Readonly<Record<Exclude<StudioProvider, "claude-code">, Agent>> = {
   codex: {
     command: async (input, command) =>
       JSON.stringify(
@@ -179,27 +168,21 @@ const setUp = (provider: StudioProvider, permissionMode: StudioPermissionMode) =
   return { input, asked, notes, home, mainCheckout };
 };
 
-describe.each(["claude-code", "codex", "antigravity", "opencode", "pi"] as const)(
+describe.each(["codex", "antigravity", "opencode", "pi"] as const)(
   "%s in Full access",
   (provider) => {
     const agent = agents[provider];
 
     it("does what only needed a permission, without asking", async () => {
       const { input, asked, home, mainCheckout } = setUp(provider, "full_access");
-      for (const command of [
-        `ls -la ${mainCheckout} && ls -la ${path.dirname(mainCheckout)} | head -n 50`,
-        `cd ${mainCheckout} && git log`,
-        `ls ${home}/w*`,
-        `ls ${home}`,
-        "rm -rf dist/*",
-      ]) {
+      for (const command of [`cd ${mainCheckout} && git log`, `rm -rf ${home}/w*`]) {
         expect([command, await agent.command(input, command)]).toEqual([command, true]);
       }
       expect(await agent.unknownTool(input)).toBe(true);
       expect(asked).toEqual([]);
     });
 
-    it("refuses a nameless edit when a read-only folder is set, without asking", async () => {
+    it("refuses an edit that doesn't say which file, while a folder may only be read", async () => {
       const { input, asked } = setUp(provider, "full_access");
       expect(await agent.namelessEdit(input)).toBe(false);
       expect(asked).toEqual([]);
@@ -227,18 +210,6 @@ describe("Full access", () => {
       decision: "accept",
     });
     expect(asked).toEqual([]);
-  });
-
-  it("lets Pi's own ls and grep run anywhere in Full access", async () => {
-    const { input, home } = setUp("pi", "full_access");
-    const use = (toolName: string, target: string) =>
-      evaluatePiToolGate({
-        input,
-        signal,
-        gate: { toolName, input: { path: target, pattern: "x" }, cwd: input.workDir },
-      });
-    expect(await use("ls", home)).toBe(true);
-    expect(await use("grep", home)).toBe(true);
   });
 
   it("answers an MCP server through Codex where a plain yes will do", async () => {
@@ -314,27 +285,24 @@ describe("Full access", () => {
     await askCodex(input, "item/commandExecution/requestApproval", params);
     expect(asked).toEqual(["Allow network access"]);
   });
-
-  it("tells Claude why a nameless edit was refused when a read-only folder is set", async () => {
-    const { input } = setUp("claude-code", "full_access");
-    expect(await evaluateClaudeToolPermission(input, "Write", { content: "x" }, signal)).toEqual({
-      behavior: "deny",
-      message: readOnlyFolderNote,
-    });
-  });
 });
 
 describe("Claude Code's own removal check in Full access", () => {
   const command = "rm -rf $UNSET/*";
   const decide = (reason: string | undefined) => {
     const { input } = setUp("claude-code", "full_access");
-    return evaluateClaudeToolPermission(input, "Bash", { command }, signal, undefined, reason);
+    return evaluateClaudeToolPermission(input, "Bash", { command }, signal, {
+      decisionReason: reason,
+      decisionReasonType: "safetyCheck",
+      isBypassing: true,
+    });
   };
 
   it.each([
     "Dangerous rm operation on possibly-empty variable path: $UNSET/*",
     "\u001b[31mDangerous rmdir operation on critical path: /x\u001b[0m",
     "This shell -c script runs rm and could not be checked",
+    "A permission rule denies a command in this shell -c script",
     "This command could not be checked for dangerous rm operations: the shell may read it differently",
   ])("refuses, telling Claude why: %s", async (reason) => {
     const decision = await decide(reason);

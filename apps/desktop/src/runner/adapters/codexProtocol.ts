@@ -63,23 +63,12 @@ import { maxEffortWireAliases } from "./modelDiscovery.ts";
  * directory-grant containment validators, reasoning-effort resolution, and error classifiers.
  */
 
-export type CodexApprovalPolicy =
-  | "untrusted"
-  | "on-request"
-  | "never"
-  | {
-      readonly granular: {
-        readonly sandbox_approval: boolean;
-        readonly rules: boolean;
-        readonly skill_approval: boolean;
-        readonly request_permissions: boolean;
-        readonly mcp_elicitations: boolean;
-      };
-    };
+export type CodexApprovalPolicy = "untrusted" | "on-request";
 
 export interface CodexPermissionPolicy {
   readonly approvalPolicy: CodexApprovalPolicy;
-  readonly approvalsReviewer: "user";
+  /** Who answers what Codex asks: the person, or Codex's own reviewer. */
+  readonly approvalsReviewer: "user" | "auto_review";
   readonly sandbox: "read-only" | "workspace-write" | "danger-full-access";
   readonly sandboxPolicy: Record<string, unknown>;
 }
@@ -100,17 +89,14 @@ const createUniqueStringCollector = () => {
   };
 };
 
+/** Whether `dirPath` holds one of `roots`, or that can't be told. */
 const holdsOneOf = (dirPath: string | undefined, roots: ReadonlyArray<string>): boolean => {
-  if (dirPath === undefined || dirPath.trim().length === 0 || roots.length === 0) {
+  if (dirPath === undefined || dirPath.trim().length === 0) {
     return false;
   }
   const canonicalDir = canonicalizePathWithMissingTail(path.resolve(dirPath.trim()));
-  return roots.some((rawRoot) => {
-    const trimmed = rawRoot.trim();
-    if (trimmed.length === 0) {
-      return false;
-    }
-    const canonicalRoot = canonicalizePathWithMissingTail(path.resolve(trimmed));
+  return roots.some((root) => {
+    const canonicalRoot = canonicalizePathWithMissingTail(path.resolve(root.trim()));
     return (
       canonicalDir === null ||
       canonicalRoot === null ||
@@ -120,114 +106,77 @@ const holdsOneOf = (dirPath: string | undefined, roots: ReadonlyArray<string>): 
 };
 
 /**
- * The extra folders Codex's OS sandbox may write beside `workDir`: each one
- * canonical and not holding or equal to a read-only root.
- */
-export const verifiedCodexExtraWritableRoots = (
-  canonicalWork: string,
-  roots: StudioWriteRoots,
-): ReadonlyArray<string> => filterVerifiedExtraWritableRoots(canonicalWork, roots);
-
-/**
- * Fail-closed mapping from Zeke permission tiers to Codex v2 `AskForApproval`
- * and `SandboxPolicy`.
+ * Studio's modes in Codex's own terms: its approval policy, who answers, and its sandbox.
+ * In `allow_edits` and `auto` commands run unasked in the sandbox, and only what must leave
+ * it is asked about, of the person or of Codex's own reviewer.
  *
- * Security invariants:
- * - Never broadens access beyond what the user chose.
- * - `full_access` always maps to `danger-full-access`, with `approvalPolicy: "on-request"`
- *   (or `"untrusted"` when `readOnlyRoots` is non-empty so direct edits to a worktree's
- *   main checkout can be refused by `codexRouting.ts`).
- * - Excludes `$TMPDIR` or `/tmp` from `workspaceWrite` whenever any read-only or
- *   excluded Git root resides inside them.
+ * In Full access `codexRouting.ts` answers at once, so nobody waits. Codex may still ask there,
+ * as it refuses what a `prompt` rule of the person's matches when it may not. With a folder the
+ * thread may only read (`readOnlyRoots`) it asks before each change, to refuse edits there.
  */
 export const mapCodexPermissionPolicy = (
   mode: StudioPermissionMode,
   workDir: string,
   roots: StudioWriteRoots = {},
 ): CodexPermissionPolicy => {
-  const canonicalWork = canonicalizeFsPath(workDir);
-  const writableRoots = [canonicalWork, ...verifiedCodexExtraWritableRoots(canonicalWork, roots)];
+  const readOnlySandbox = {
+    sandbox: "read-only",
+    sandboxPolicy: { type: "readOnly", networkAccess: false },
+  } as const;
   const readOnlyRoots = (roots.readOnlyRoots ?? []).filter((root) => root.trim().length > 0);
-  const hasNestedReadOnlyRoot = readOnlyRoots.some((rawRoot) => {
-    const canonicalRoot = canonicalizePathWithMissingTail(path.resolve(rawRoot.trim()));
-    if (canonicalRoot === null) {
-      return true;
-    }
-    return writableRoots.some(
-      (writable) =>
-        isWithinDirectoryCaseInsensitive(writable, canonicalRoot) &&
-        !isWithinDirectoryCaseInsensitive(canonicalRoot, writable),
-    );
-  });
-  const gitFolders = mode === "auto" ? writableRoots.filter(isGitFolder) : [];
-  const keptFromTmp = [...readOnlyRoots, ...gitFolders];
-  const excludeTmpdirEnvVar =
-    holdsOneOf(process.env.TMPDIR, keptFromTmp) || holdsOneOf(tmpdir(), keptFromTmp);
-  const excludeSlashTmp = holdsOneOf("/tmp", keptFromTmp);
 
-  if (hasNestedReadOnlyRoot && mode !== "full_access") {
+  if (mode === "supervised") {
+    return { approvalPolicy: "untrusted", approvalsReviewer: "user", ...readOnlySandbox };
+  }
+  if (mode === "full_access") {
     return {
-      approvalPolicy: "untrusted",
+      approvalPolicy: readOnlyRoots.length > 0 ? "untrusted" : "on-request",
       approvalsReviewer: "user",
-      sandbox: "read-only",
-      sandboxPolicy: { type: "readOnly", networkAccess: false },
+      sandbox: "danger-full-access",
+      sandboxPolicy: { type: "dangerFullAccess" },
     };
   }
 
-  switch (mode) {
-    case "supervised":
-      return {
-        approvalPolicy: "untrusted",
-        approvalsReviewer: "user",
-        sandbox: "read-only",
-        sandboxPolicy: { type: "readOnly", networkAccess: false },
-      };
-    case "allow_edits":
-      return {
-        approvalPolicy: "untrusted",
-        approvalsReviewer: "user",
-        sandbox: "workspace-write",
-        sandboxPolicy: {
-          type: "workspaceWrite",
-          writableRoots,
-          networkAccess: false,
-          excludeTmpdirEnvVar,
-          excludeSlashTmp,
-        },
-      };
-    case "auto":
-      if (gitFolders.includes(canonicalWork)) {
-        return {
-          approvalPolicy: "on-request",
-          approvalsReviewer: "user",
-          sandbox: "read-only",
-          sandboxPolicy: { type: "readOnly", networkAccess: false },
-        };
-      }
-      return {
-        approvalPolicy: "on-request",
-        approvalsReviewer: "user",
-        sandbox: "workspace-write",
-        sandboxPolicy: {
-          type: "workspaceWrite",
-          writableRoots: writableRoots.filter((root) => !gitFolders.includes(root)),
-          networkAccess: false,
-          excludeTmpdirEnvVar,
-          excludeSlashTmp,
-        },
-      };
-    case "full_access":
-      return {
-        approvalPolicy: readOnlyRoots.length > 0 ? "untrusted" : "on-request",
-        approvalsReviewer: "user",
-        sandbox: "danger-full-access",
-        sandboxPolicy: { type: "dangerFullAccess" },
-      };
-    default: {
-      const exhaustive: never = mode;
-      return exhaustive;
-    }
-  }
+  const canonicalWork = canonicalizeFsPath(workDir);
+  const candidates = [canonicalWork, ...filterVerifiedExtraWritableRoots(canonicalWork, roots)];
+  // Git runs the hooks and settings in its own folder, so commands that run unasked may write
+  // none. A commit from a worktree has to leave the sandbox either way, as Codex guards the
+  // worktree's own part of the shared one.
+  const gitFolders = candidates.filter(isGitFolder);
+  const writableRoots = candidates.filter((root) => !gitFolders.includes(root));
+  // Codex's sandbox opens a folder whole, so one that holds a read-only folder can't be
+  // opened, and neither can its working folder be left out.
+  const mustOnlyRead =
+    gitFolders.includes(canonicalWork) ||
+    readOnlyRoots.some((root) => {
+      const canonicalRoot = canonicalizePathWithMissingTail(path.resolve(root.trim()));
+      return (
+        canonicalRoot === null ||
+        writableRoots.some(
+          (writable) =>
+            isWithinDirectoryCaseInsensitive(writable, canonicalRoot) &&
+            !isWithinDirectoryCaseInsensitive(canonicalRoot, writable),
+        )
+      );
+    });
+  const keptFromTmp = [...readOnlyRoots, ...gitFolders];
+  return {
+    approvalPolicy: "on-request",
+    approvalsReviewer: mode === "auto" ? "auto_review" : "user",
+    ...(mustOnlyRead
+      ? readOnlySandbox
+      : {
+          sandbox: "workspace-write",
+          sandboxPolicy: {
+            type: "workspaceWrite",
+            writableRoots,
+            networkAccess: false,
+            excludeTmpdirEnvVar:
+              holdsOneOf(process.env.TMPDIR, keptFromTmp) || holdsOneOf(tmpdir(), keptFromTmp),
+            excludeSlashTmp: holdsOneOf("/tmp", keptFromTmp),
+          },
+        }),
+  };
 };
 
 export interface CodexOptionNote {

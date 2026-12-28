@@ -59,7 +59,7 @@ describe("Codex Adapter Contract, Discovery & Effort Mapping", () => {
       },
     });
     assert.strictEqual(oldVersion.status, "unsupported_version");
-    assert.strictEqual(oldVersion.minimumVersion, "0.100.0");
+    assert.strictEqual(oldVersion.minimumVersion, "0.136.0");
 
     let capturedCodexHome: string | undefined;
     const signedOut = await probeProviderCapability(spec, {
@@ -406,7 +406,7 @@ describe("Codex Sandbox, Read-Only Folders & Approval Mediation", () => {
     assert.deepStrictEqual(supervised.sandboxPolicy, { type: "readOnly", networkAccess: false });
 
     const allowEdits = mapCodexPermissionPolicy("allow_edits", workDir, { readOnlyRoots });
-    assert.strictEqual(allowEdits.approvalPolicy, "untrusted");
+    assert.strictEqual(allowEdits.approvalPolicy, "on-request");
     assert.strictEqual(allowEdits.approvalsReviewer, "user");
     assert.strictEqual(allowEdits.sandbox, "workspace-write");
     assert.deepStrictEqual(allowEdits.sandboxPolicy.writableRoots, [realpathSync.native(workDir)]);
@@ -415,8 +415,7 @@ describe("Codex Sandbox, Read-Only Folders & Approval Mediation", () => {
 
     assert.deepStrictEqual(mapCodexPermissionPolicy("auto", workDir, { readOnlyRoots }), {
       ...allowEdits,
-      approvalPolicy: "on-request",
-      approvalsReviewer: "user",
+      approvalsReviewer: "auto_review",
     });
 
     const nested = { readOnlyRoots: [nestedReadOnlyDir] };

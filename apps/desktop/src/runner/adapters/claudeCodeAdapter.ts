@@ -41,13 +41,16 @@ import {
   hasStudioTools,
   makeStudioDocumentSdkMcpServer,
   studioDocumentMcpServerName,
+  studioMcpToolNamesOf,
 } from "./documentOpsTools.ts";
 import {
   buildClaudeChildEnv,
-  buildClaudeSandboxSettings,
-  readOnlyClaudeOptions,
+  claudePermissionModes,
   createTrackedSdkProcessProxy,
   evaluateClaudeToolPermission,
+  readOnlyClaudeOptions,
+  claudeWorkFolders,
+  readOnlyFolderHooks,
 } from "./claudePermissionMediator.ts";
 import { makeClaudeLimitReader } from "./agentLimits.ts";
 import { createClaudeAttemptStreamTracker, routeClaudeSdkMessage } from "./claudeStreamHelpers.ts";
@@ -71,15 +74,13 @@ import { installVendorCli, updateVendorCli } from "./vendorCliInstall.ts";
  * Security & ToS invariants:
  * - Always passes `pathToClaudeCodeExecutable` pointing at the user's installed
  *   native `claude` binary (never a bundled CLI inside `app.asar`).
- * - Enables SDK isolation (`settingSources: []`, `strictMcpConfig: true`) so
- *   project/user `.claude/settings*.json` hooks, MCP configs, or `permissions.allow`
- *   rules can never bypass Studio's `canUseTool` or `readOnlyRoots` enforcement.
+ * - Loads the person's and the folder's own Claude settings, hooks, rules and MCP servers,
+ *   as `claude` in a terminal does. Runs that may do less than their mode (`readOnly`,
+ *   `withoutOwnSetup`) load none (`settingSources: []`, `strictMcpConfig: true`).
  * - Routes spawning through `ProcessHost.spawnTracked` via `spawnClaudeCodeProcess`
  *   with strict env allowlisting (SDK plumbing keys, Claude's own auth variables from
  *   `providerEnv.ts`, and optional `CLAUDE_CONFIG_DIR`),
  *   continuous `stderr` draining, and `EPIPE`-safe pipe handlers.
- * - Enforces symlink-safe `evaluateStudioFileWritePolicy` (`canEnforceNewFileOnly: false`)
- *   and rewrites allowed write targets in `updatedInput` to their verified canonical path.
  * - Keeps the stream open across background tasks (`run_in_background`) until the SDK
  *   reaches idle, and supports clean fresh-session retry using `fallbackPrompt` if a
  *   saved native session is no longer resumable.
@@ -670,6 +671,9 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
         let startedEmitted = false;
         let terminalEmitted = false;
         let currentPlanSteps: ReadonlyArray<StudioPlanStep> = [];
+        const requestedMode = claudePermissionModes[input.target.options.permissionMode];
+        /** The mode Claude Code says it runs in, which settings can make a narrower one. */
+        let runningMode: unknown;
 
         const emitTerminalOnce = (info: {
           readonly status: "completed" | "cancelled" | "failed";
@@ -737,8 +741,17 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                     toolName,
                     toolInput,
                     toolOptions.signal,
-                    toolOptions.mcpServer,
-                    toolOptions.decisionReason,
+                    {
+                      mcpServer: toolOptions.mcpServer,
+                      decisionReason: toolOptions.decisionReason,
+                      // Claude Code sends it, but the SDK's types leave it out.
+                      decisionReasonType:
+                        "decisionReasonType" in toolOptions
+                          ? toolOptions.decisionReasonType
+                          : undefined,
+                      isAskRule: toolOptions.matchedAskRule !== undefined,
+                      isBypassing: runningMode === "bypassPermissions",
+                    },
                   );
                 };
 
@@ -765,16 +778,21 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                   });
                 }
                 const readOnly = input.readOnly === true ? readOnlyClaudeOptions(input) : undefined;
-                const usualSandbox = buildClaudeSandboxSettings(
-                  input.target.options.permissionMode,
-                  input.workDir,
-                  {
-                    extraWritableRoots: input.extraWritableRoots ?? [],
-                    readOnlyRoots: input.readOnlyRoots ?? [],
-                  },
-                );
-                const sandbox = readOnly?.sandbox ?? usualSandbox;
-                const settings = resolvedOptions.fastMode ? { fastMode: true } : undefined;
+                const isIsolated = input.readOnly === true || input.withoutOwnSetup === true;
+                const sandbox = readOnly?.sandbox;
+                const hooks = readOnlyFolderHooks(input);
+                const workFolders = claudeWorkFolders(input);
+                const settings =
+                  resolvedOptions.fastMode || workFolders.length > 0
+                    ? {
+                        ...(resolvedOptions.fastMode ? { fastMode: true } : {}),
+                        // The SDK's own `additionalDirectories` would also load the skills,
+                        // commands and agents of a repository nobody chose to trust.
+                        ...(workFolders.length > 0
+                          ? { permissions: { additionalDirectories: workFolders } }
+                          : {}),
+                      }
+                    : undefined;
                 const settingsDelivery: "initialize" | "argv" | undefined =
                   sandbox !== undefined || settings !== undefined
                     ? capability.version !== null && semver.gte(capability.version, "2.1.327")
@@ -792,9 +810,17 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                   env: buildClaudeChildEnv(configDir),
                   model: input.target.model,
                   pathToClaudeCodeExecutable: binaryPath,
-                  permissionMode: "default",
-                  settingSources: [],
-                  strictMcpConfig: true,
+                  permissionMode: requestedMode,
+                  ...(requestedMode === "bypassPermissions"
+                    ? { allowDangerouslySkipPermissions: true }
+                    : {}),
+                  settingSources: isIsolated ? [] : ["user", "project", "local"],
+                  strictMcpConfig: isIsolated,
+                  ...(hooks !== undefined ? { hooks } : {}),
+                  // Claude Code's reviewer would judge these too, though Main has their rules.
+                  ...(requestedMode === "auto" && hasStudioTools(input)
+                    ? { allowedTools: [...studioMcpToolNamesOf(input)] }
+                    : {}),
                   includePartialMessages: true,
                   persistSession: true,
                   canUseTool,
@@ -896,6 +922,26 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
               }
               if (!isRecord(rawMessage)) {
                 continue;
+              }
+              if (rawMessage.type === "system" && rawMessage.subtype === "init") {
+                const isNarrowed =
+                  runningMode === undefined &&
+                  typeof rawMessage.permissionMode === "string" &&
+                  rawMessage.permissionMode !== requestedMode;
+                runningMode = rawMessage.permissionMode;
+                if (isNarrowed) {
+                  const now = new Date().toISOString();
+                  input.emitter.emitActivity({
+                    id: clampStudioId(`claude-mode-${input.runId}`),
+                    kind: "note",
+                    title: "Claude Code asks more than this mode does",
+                    detail:
+                      "This permission mode isn't available here, for example because Claude Code's settings turn it off.",
+                    status: "completed",
+                    startedAt: now,
+                    finishedAt: now,
+                  });
+                }
               }
               // The process says when it was given the prompt (`createTrackedSdkProcessProxy`);
               // any message but its own set-up is an answer to it.

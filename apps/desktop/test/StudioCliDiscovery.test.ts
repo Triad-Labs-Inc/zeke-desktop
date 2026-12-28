@@ -96,7 +96,7 @@ describe("Studio CLI 4-state discovery, CredentialLock & pathResolver", () => {
     assert.strictEqual(found, realBin);
   });
 
-  it("reports unsupported_version when Claude Code is below 2.0.0 and parses semver output", async () => {
+  it("reports unsupported_version when Claude Code is below 2.1.323 and parses semver output", async () => {
     assert.strictEqual(parseCliVersion("2.1.346 (Claude Code)"), "2.1.346");
     assert.isNull(parseCliVersion("not a version"));
 
@@ -109,7 +109,7 @@ describe("Studio CLI 4-state discovery, CredentialLock & pathResolver", () => {
     });
     assert.strictEqual(cap.status, "unsupported_version");
     assert.strictEqual(cap.version, "1.9.4");
-    assert.strictEqual(cap.minimumVersion, "2.0.0");
+    assert.strictEqual(cap.minimumVersion, "2.1.323");
   });
 
   it("reports signed_out and ready using native claude auth status --json without exposing emails", async () => {

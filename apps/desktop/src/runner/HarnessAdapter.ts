@@ -243,9 +243,10 @@ export interface AdapterRunInput {
    */
   readonly extraWritableRoots?: ReadonlyArray<string>;
   /**
-   * Folders this run may read but never write, in every permission mode
-   * (including `full_access`): a worktree thread's main checkout, and below
-   * `full_access` a project's other attached codebases.
+   * Folders this run may read but not directly edit (a worktree thread's main checkout,
+   * and below `full_access` a project's other attached codebases). Enforced whenever the
+   * harness asks Studio or triggers Claude's read-only hook; shell commands, Codex Auto's
+   * own reviewer, and `agy`'s unprompted file edits decide without asking Studio.
    */
   readonly readOnlyRoots?: ReadonlyArray<string>;
   /**
