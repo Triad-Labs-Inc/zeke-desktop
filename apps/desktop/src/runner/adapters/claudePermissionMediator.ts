@@ -661,6 +661,14 @@ export const evaluateClaudeToolPermission = async (
   if (reasonType === "rule") {
     return requestInteractiveClaudeApproval(input, toolName, toolInput, signal, context);
   }
+  // Never override Claude's own safety check or Auto classifier when it asks about a read,
+  // even when bypassPermissions is active.
+  if (
+    readOnlyLocalToolNames.has(toolName) &&
+    (reasonType === "safetyCheck" || reasonType === "classifier")
+  ) {
+    return requestInteractiveClaudeApproval(input, toolName, toolInput, signal, context);
+  }
   if (context.isBypassing) {
     // Without a type it could be a rule.
     return typeof reasonType === "string"
@@ -668,13 +676,7 @@ export const evaluateClaudeToolPermission = async (
       : requestInteractiveClaudeApproval(input, toolName, toolInput, signal, context);
   }
   // Attachments and the project's other folders lie outside the one Claude Code works in.
-  // Never override Claude's own safety check or Auto classifier when it asks about a read.
-  if (
-    reasonType !== "safetyCheck" &&
-    reasonType !== "classifier" &&
-    readOnlyLocalToolNames.has(toolName) &&
-    isReadableRequest(input, toolName, toolInput)
-  ) {
+  if (readOnlyLocalToolNames.has(toolName) && isReadableRequest(input, toolName, toolInput)) {
     return allowed;
   }
   return requestInteractiveClaudeApproval(input, toolName, toolInput, signal, context);

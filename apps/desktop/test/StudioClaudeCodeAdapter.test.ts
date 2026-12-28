@@ -1009,21 +1009,27 @@ describe("Claude Code SDK Adapter", () => {
     assert.notInclude(prompted[0]?.plainSummary ?? "", "\u001b");
 
     // 2. A Read flagged by Claude's own safetyCheck or Auto classifier must reach the person
-    //    even inside inputsDir / readable paths.
-    for (const decisionReasonType of ["safetyCheck", "classifier"] as const) {
-      const readRes = await evaluateClaudeToolPermission(
-        input,
-        "Read",
-        { file_path: path.join(inputsDir, ".env") },
-        signal,
-        {
-          isBypassing: false,
-          decisionReasonType,
-          decisionReason: "Sensitive file check",
-        },
-      );
-      assert.strictEqual(readRes.behavior, "deny", decisionReasonType);
+    //    even inside inputsDir / readable paths, in both normal and bypassPermissions modes.
+    for (const isBypassing of [false, true] as const) {
+      for (const decisionReasonType of ["safetyCheck", "classifier"] as const) {
+        const readRes = await evaluateClaudeToolPermission(
+          input,
+          "Read",
+          { file_path: path.join(inputsDir, ".env") },
+          signal,
+          {
+            isBypassing,
+            decisionReasonType,
+            decisionReason: "Sensitive file check",
+          },
+        );
+        assert.strictEqual(
+          readRes.behavior,
+          "deny",
+          `${String(isBypassing)} ${decisionReasonType}`,
+        );
+      }
     }
-    assert.strictEqual(prompted.length, 3);
+    assert.strictEqual(prompted.length, 5);
   });
 });
