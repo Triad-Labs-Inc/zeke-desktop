@@ -237,6 +237,9 @@ importers:
       '@fontsource-variable/manrope':
         specifier: ^5.3.0
         version: 5.3.0
+      '@fontsource/opendyslexic':
+        specifier: ^6.0.0
+        version: 6.0.0
       '@ironcalc/wasm-xlsx':
         specifier: 0.9.1
         version: 0.9.1
@@ -2406,6 +2409,9 @@ packages:
 
   '@fontsource-variable/shantell-sans@5.3.1':
     resolution: {integrity: sha512-Ex9nuKuoMfckWivJBjgZZHFg+EcFx5NlbWmhvFRGv4JCmggI2s5NpG+yDrrb5Xo1cNytY472zU8d0brZl0ZY8w==}
+
+  '@fontsource/opendyslexic@6.0.0':
+    resolution: {integrity: sha512-6+Gt1/CnrnuQjbkzDKWdcvn0ja6tZ6H1LzJ38h72eUjKXMbMgAlmItY7JIFUnA9c/Q6uWGv7dcabBJQR1sg4EQ==}
 
   '@hapi/hoek@9.3.0':
     resolution: {integrity: sha512-/c6rf4UJlmHlC9b5BaNvzAcFv7HZ2QHaV0D4/HNlBdvFnvQq8RI4kYdhyPCl7Xj+oWvTWQ8ujhqS53LIgAe6KQ==}
@@ -11418,6 +11424,8 @@ snapshots:
   '@fontsource-variable/manrope@5.3.0': {}
 
   '@fontsource-variable/shantell-sans@5.3.1': {}
+
+  '@fontsource/opendyslexic@6.0.0': {}
 
   '@hapi/hoek@9.3.0': {}
 

@@ -10,6 +10,7 @@
 @import "@fontsource-variable/geist";
 @import "@fontsource-variable/geist-mono";
 @import "@fontsource-variable/manrope";
+@import "./fonts.css";
 
 @import "./theme.css";
 /* The doc editor's body and menus, read off the tokens above. */
@@ -17,6 +18,13 @@
 
 /* Dark values sit under `.dark`, which systemAppearance.ts sets on <html>. */
 @custom-variant dark (&:is(.dark *));
+
+/*
+ * OpenDyslexic is about 1.6 times as wide as Geist. For the few places where a
+ * label has a fixed width and cannot be cut short: everywhere else it wraps or
+ * truncates.
+ */
+@custom-variant opendyslexic (&:is([data-font="opendyslexic"] *));
 
 /*
  * The inset title bar (macOS): lib/titleBar.ts sets `data-title-bar` and
@@ -465,6 +473,26 @@
 .dark :is([data-thread-open], [data-editing], [data-find-match="active"]) {
   --mention-chip: #41444e;
   --mention-chip-you: #4a4d5a;
+}
+
+/*
+ * The font the person chose (`data-font` on <html>, lib/chosenFont.ts), in
+ * place of both Geist and Manrope. Code keeps --font-mono. `.dark` sets
+ * --font-sans again, on <html> and on a viewer that is always dark, so each
+ * rule names it too. What must look the same for everyone (slides, charts,
+ * whiteboards) names its fonts itself and never reads these tokens.
+ */
+:root[data-font="opendyslexic"],
+:root[data-font="opendyslexic"] .dark {
+  --font-sans:
+    "OpenDyslexic", "OpenDyslexic Extra", "Geist Variable", "Geist", system-ui, sans-serif;
+  --font-display: var(--font-sans);
+}
+
+:root[data-font="mono"],
+:root[data-font="mono"] .dark {
+  --font-sans: var(--font-mono);
+  --font-display: var(--font-sans);
 }
 
 @theme inline {

@@ -22,7 +22,8 @@ export const StudioChartSvgPrimitives = memo(function StudioChartSvgPrimitives({
   foregroundFill = "var(--foreground, #37352f)",
   mutedFill = "var(--muted-foreground, #72716e)",
   borderStroke = "var(--border, #e9e9e7)",
-  fontFamily = "var(--font-sans, system-ui, sans-serif)",
+  // Named, not the text token: a chart looks the same whatever font the window is in.
+  fontFamily = '"Geist Variable", "Geist", system-ui, sans-serif',
 }: {
   readonly layout: StudioChartLayout;
   readonly backgroundFill?: string;

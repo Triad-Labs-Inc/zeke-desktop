@@ -55,6 +55,13 @@ const themeOf = Effect.gen(function* () {
   return (yield* (yield* Appearance).view).theme;
 });
 
+/** The choices an app starts with when its file holds `contents`. */
+const choicesFrom = (contents: unknown) =>
+  Effect.gen(function* () {
+    const { theme, font } = yield* (yield* Appearance).view;
+    return { theme, font };
+  }).pipe(Effect.provide(makeAppearanceWorld(JSON.stringify(contents)).layer));
+
 describe("Appearance", () => {
   it.effect("follows the system when nothing is remembered", () =>
     Effect.gen(function* () {
@@ -102,10 +109,54 @@ describe("Appearance", () => {
       }).pipe(Effect.provide(world.layer));
       assert.strictEqual(theme, "dark");
       assert.deepStrictEqual(world.systemThemes, ["system", "dark"]);
-      assert.strictEqual(world.file.contents, JSON.stringify({ version: 1, theme: "dark" }));
+      assert.strictEqual(
+        world.file.contents,
+        JSON.stringify({ version: 1, theme: "dark", font: "default" }),
+      );
       assert.deepStrictEqual(world.views, [
-        { _tag: "AppearanceView", theme: "dark", notice: null },
+        { _tag: "AppearanceView", theme: "dark", font: "default", notice: null },
       ]);
+    }),
+  );
+
+  it.effect("keeps the theme when the font is chosen, and the font when the theme is", () =>
+    Effect.gen(function* () {
+      const world = makeAppearanceWorld(JSON.stringify({ version: 1, theme: "light" }));
+      yield* Effect.gen(function* () {
+        const appearance = yield* Appearance;
+        assert.strictEqual((yield* appearance.view).font, "default");
+        yield* appearance.chooseFont("opendyslexic");
+        yield* appearance.choose("dark");
+      }).pipe(Effect.provide(world.layer));
+      // The font is the window's to apply: the system theme is not set again for it.
+      assert.deepStrictEqual(world.systemThemes, ["light", "dark"]);
+      const { contents } = world.file;
+      assert.strictEqual(
+        contents,
+        JSON.stringify({ version: 1, theme: "dark", font: "opendyslexic" }),
+      );
+      const restarted = yield* Effect.gen(function* () {
+        return yield* (yield* Appearance).view;
+      }).pipe(Effect.provide(makeAppearanceWorld(contents).layer));
+      assert.deepStrictEqual(restarted, {
+        _tag: "AppearanceView",
+        theme: "dark",
+        font: "opendyslexic",
+        notice: null,
+      });
+    }),
+  );
+
+  it.effect("loses only the choice it does not know", () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(yield* choicesFrom({ version: 1, theme: "dark", font: "wingdings" }), {
+        theme: "dark",
+        font: "default",
+      });
+      assert.deepStrictEqual(yield* choicesFrom({ version: 1, theme: "blue", font: "mono" }), {
+        theme: "system",
+        font: "mono",
+      });
     }),
   );
 

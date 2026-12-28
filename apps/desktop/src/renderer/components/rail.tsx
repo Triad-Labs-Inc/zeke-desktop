@@ -68,7 +68,7 @@ export function Rail({
   settings: SettingsController;
   /** Whether an update is ready or available, which the account menu shows and can restart into. */
   updates: UpdatesController;
-  /** The theme choice, which the account menu's Appearance changes. */
+  /** The theme and font choices, which the account menu's Theme and Font change. */
   appearance: AppearanceController;
   /** The accounts' notification settings, for the account menu's Pause and the avatar's moon. */
   notificationSettings: NotificationSettingsController;
@@ -211,6 +211,8 @@ export function Rail({
 const railPlaceClass = (active: boolean) =>
   cn(
     "relative flex w-[52px] flex-col items-center justify-center gap-[3px] rounded-lg py-1.5 text-2xs",
+    // Its letters stand far apart: "Settings" would not fit the 52.
+    "opendyslexic:tracking-[-0.15em]",
     "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
     active
       ? "bg-sidebar-accent font-semibold text-sidebar-foreground"

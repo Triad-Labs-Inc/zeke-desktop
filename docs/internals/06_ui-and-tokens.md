@@ -31,6 +31,12 @@ Zeke Desktop aims for a calm, plain-language interface:
   drawn to fit a shape (initials, pictures of slides).
 - **Three faces, three jobs:** Geist for everything read or pressed, Manrope (`font-display`) for
   titles of 20px and up, Geist Mono for code, paths and diffs. A count is Geist with `tabular-nums`.
+- **The person can swap the first two** for OpenDyslexic or Geist Mono on their computer
+  (`fontChoice.ts`). `data-font` on `<html>` changes `--font-sans` and `--font-display`, so anything
+  that must look the same for everyone (a slide, a chart, a whiteboard, an export) names its fonts
+  and never reads those tokens. OpenDyslexic is about 1.6 times as wide as Geist: a label beside
+  others needs `truncate` and `min-w-0`, not just room for Geist. Size is the window's zoom, never a
+  text scale: too many heights are fixed.
 - **Colour says one thing each time:** ink (`--primary`) fills what a press does and outlines a chosen
   option; steel blue is only for links (`--link`), the focus, and a selection or a drop, its frame and
   its faint fill (`--ring`, `--drop`, `--slide-selection`), never for a button or decoration; what is

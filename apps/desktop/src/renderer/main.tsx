@@ -2,12 +2,14 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.tsx";
 import { loadAnalyticsWhenEnabled } from "./lib/loadAnalytics.ts";
+import { followChosenFont } from "./lib/chosenFont.ts";
 import { followSystemAppearance } from "./lib/systemAppearance.ts";
 import { followTitleBar } from "./lib/titleBar.ts";
 import "./styles.css";
 
 // Set the light or dark class before the first render, so the window never flashes the wrong theme.
 followSystemAppearance();
+followChosenFont();
 // Mark the title bar before the first render too, so the strip for macOS's
 // traffic lights is there from the first paint.
 followTitleBar();

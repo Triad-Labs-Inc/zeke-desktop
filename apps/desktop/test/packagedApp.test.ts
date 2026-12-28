@@ -1,4 +1,4 @@
-import { desktopLinkScheme, type ThemeChoice } from "@zeke/shared";
+import { desktopLinkScheme, type FontChoice, type ThemeChoice } from "@zeke/shared";
 import { macChips, macReleaseFiles, macUpdateFeedUrl } from "@zeke/shared/desktopDownloads";
 import type { Configuration, MacConfiguration, TargetConfiguration } from "electron-builder";
 import type { MenuItemConstructorOptions } from "electron";
@@ -250,10 +250,16 @@ const openSettings = () => {};
 
 const openNotices = () => {};
 
-/** The theme items' part, recording each theme a click chooses. */
-const themeMenu = (chosen: ThemeChoice) => {
+/** The theme and font items' parts, recording each one a click chooses. */
+const appearanceMenus = (theme: ThemeChoice, font: FontChoice = "default") => {
   const chosenThemes: Array<ThemeChoice> = [];
-  return { chosen, choose: (theme: ThemeChoice) => void chosenThemes.push(theme), chosenThemes };
+  const chosenFonts: Array<FontChoice> = [];
+  return {
+    theme: { chosen: theme, choose: (choice: ThemeChoice) => void chosenThemes.push(choice) },
+    font: { chosen: font, choose: (choice: FontChoice) => void chosenFonts.push(choice) },
+    chosenThemes,
+    chosenFonts,
+  };
 };
 
 /** The Edit menu's part while the window answers `taken` itself; `sent` keeps what it was sent. */
@@ -279,7 +285,7 @@ const appMenuItems = (menu: ReadonlyArray<MenuItemConstructorOptions>) => {
 describe("The installed app's menu", () => {
   const menu = installedAppMenu(
     checkForUpdates,
-    themeMenu("system"),
+    appearanceMenus("system"),
     openSettings,
     editMenu(),
     openNotices,
@@ -330,7 +336,7 @@ describe("The installed app's menu", () => {
   });
 
   it("starts View with the three themes, the chosen one checked", () => {
-    const theme = themeMenu("dark");
+    const theme = appearanceMenus("dark");
     const items = viewMenuItems(
       installedAppMenu(checkForUpdates, theme, openSettings, editMenu(), openNotices),
     );
@@ -342,7 +348,9 @@ describe("The installed app's menu", () => {
       { id: "theme-dark", label: "Dark", type: "radio", checked: true },
       { id: undefined, label: undefined, type: "separator", checked: undefined },
     ]);
-    expect(items.slice(4).map((item) => item.role ?? item.type)).toEqual([
+    expect(items.slice(4).map((item) => item.role ?? item.label ?? item.type)).toEqual([
+      "Font",
+      "separator",
       "resetZoom",
       "zoomIn",
       "zoomOut",
@@ -351,8 +359,24 @@ describe("The installed app's menu", () => {
     ]);
   });
 
+  it("offers the fonts in View, the chosen one checked, and chooses the one clicked", () => {
+    const menus = appearanceMenus("system", "mono");
+    const fonts = viewMenuItems(
+      installedAppMenu(checkForUpdates, menus, openSettings, editMenu(), openNotices),
+    ).find((item) => item.label === "Font")?.submenu;
+    const items = Array.isArray(fonts) ? fonts : [];
+    expect(items.map(({ id, label, type, checked }) => ({ id, label, type, checked }))).toEqual([
+      { id: "font-default", label: "Default", type: "radio", checked: false },
+      { id: "font-opendyslexic", label: "OpenDyslexic", type: "radio", checked: false },
+      { id: "font-mono", label: "Mono", type: "radio", checked: true },
+    ]);
+    const click = items[1]?.click;
+    if (click !== undefined) Reflect.apply(click, undefined, []);
+    expect(menus.chosenFonts).toEqual(["opendyslexic"]);
+  });
+
   it("chooses the theme of the item clicked", () => {
-    const theme = themeMenu("system");
+    const theme = appearanceMenus("system");
     const items = viewMenuItems(
       installedAppMenu(checkForUpdates, theme, openSettings, editMenu(), openNotices),
     );
@@ -370,7 +394,7 @@ describe("The installed app's menu", () => {
   it("sends the window only the Edit commands it takes, under their usual keys", () => {
     const edit = editMenu("undo", "redo");
     const items = menuNamed(
-      installedAppMenu(checkForUpdates, themeMenu("system"), openSettings, edit, openNotices),
+      installedAppMenu(checkForUpdates, appearanceMenus("system"), openSettings, edit, openNotices),
       "Edit",
     );
     expect(
@@ -395,7 +419,7 @@ describe("The installed app's menu", () => {
   // A build signed ad hoc never updates itself: the item would do nothing.
   it("has no Check for Updates… in a build that does not update itself", () => {
     const items = appMenuItems(
-      installedAppMenu(undefined, themeMenu("system"), openSettings, editMenu(), openNotices),
+      installedAppMenu(undefined, appearanceMenus("system"), openSettings, editMenu(), openNotices),
     );
     expect(items.map((item) => item.role ?? item.label ?? item.type)).toEqual([
       "about",

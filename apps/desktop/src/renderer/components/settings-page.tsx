@@ -23,6 +23,7 @@ import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { readyVersionOf } from "../lib/updates.ts";
 import type { UpdatesController } from "../lib/useUpdates.ts";
 import { AccountsSettings } from "./accounts-settings.tsx";
+import { AppearanceSettings } from "./appearance-settings.tsx";
 import { MembersDirectory, MembersHeading } from "./members.tsx";
 import { GeneralSettings } from "./general-settings.tsx";
 import { NotificationSettingsSection } from "./notification-settings.tsx";
@@ -135,7 +136,7 @@ export function SettingsPage({
 
   return (
     <main aria-labelledby={titleId} className="flex min-w-0 flex-1 flex-col bg-background">
-      <div className="min-h-0 flex-1 overflow-y-auto px-16 pt-10 pb-16">
+      <div className="min-h-0 flex-1 overflow-y-auto px-16 pt-10 pb-16 max-[760px]:px-6">
         <div className={cn("flex w-full flex-col", columnClass[width ?? "reading"])}>
           <div className="flex flex-col gap-1">
             {subpage === undefined ? null : (
@@ -167,7 +168,8 @@ export function SettingsPage({
             )}
           </div>
           {section === "members" ? notices : <Notice text={notificationNotice} />}
-          {section === "general" ? <GeneralSettings appearance={appearance} /> : null}
+          {section === "general" ? <GeneralSettings /> : null}
+          {section === "appearance" ? <AppearanceSettings appearance={appearance} /> : null}
           {section === "notifications" ? (
             <NotificationSettingsSection
               accounts={accounts}

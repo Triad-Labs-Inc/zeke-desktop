@@ -67,8 +67,7 @@ describe("the type scale", () => {
         )
         .map((line) => `${file}: ${line.trim()}`),
     );
-    // A slide layout's own picture, drawn in the deck's title face.
-    expect(small.filter((line) => !line.includes("studio-slides-layouts.tsx"))).toEqual([]);
+    expect(small).toEqual([]);
   });
 
   it("never fades muted text below its own contrast", () => {

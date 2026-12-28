@@ -26,6 +26,7 @@ import {
 
 /** Every row's buttons sit in the same two columns, so they line up whatever each one says. */
 const columnsClass = "ml-auto grid shrink-0 gap-2";
+const twoColumnsClass = "grid-cols-[6rem_7.5rem] opendyslexic:grid-cols-[6rem_10.5rem]";
 const columnButtonClass = "w-full px-0 text-xs";
 
 /** How the newer version a check found can be had, or `null` once there is none for this version. */
@@ -366,7 +367,9 @@ function StudioAiAccountRow({
       <div
         className={cn(
           columnsClass,
-          showsUpdates ? "grid-cols-[5.25rem_5.5rem_7.25rem]" : "grid-cols-[6rem_7.5rem]",
+          showsUpdates
+            ? "grid-cols-[5.25rem_5.5rem_7.25rem] opendyslexic:grid-cols-[7rem_7rem_9.75rem]"
+            : twoColumnsClass,
         )}
       >
         {showsUpdates ? updateButton : null}
@@ -479,7 +482,7 @@ export function StudioAiAccounts() {
                 : "The AI you already use on this Mac. Zeke never stores your passwords or tokens."}
           </p>
         </div>
-        <div className={cn(columnsClass, "grid-cols-[6rem_7.5rem]")}>
+        <div className={cn(columnsClass, twoColumnsClass)}>
           <Button
             type="button"
             variant="outline"

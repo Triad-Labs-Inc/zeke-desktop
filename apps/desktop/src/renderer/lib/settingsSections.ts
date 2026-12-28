@@ -11,6 +11,7 @@ import {
   CircleArrowUpIcon,
   FileTextIcon,
   MessageSquareIcon,
+  PaletteIcon,
   SettingsIcon,
   SmileIcon,
   UsersIcon,
@@ -58,7 +59,12 @@ const settingsSections = {
   general: {
     label: "General",
     icon: SettingsIcon,
-    description: "Appearance and desktop behavior on this computer.",
+    description: "Desktop behavior on this computer.",
+  },
+  appearance: {
+    label: "Appearance",
+    icon: PaletteIcon,
+    description: "How Zeke looks on this computer only.",
   },
   notifications: { label: "Notifications", icon: BellIcon },
   accounts: {

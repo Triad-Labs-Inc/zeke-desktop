@@ -32,6 +32,7 @@ import type {
   ShownPage,
   MatchSlackPersonRequest,
   ChannelNotify,
+  FontChoice,
   ThemeChoice,
   UnreadViewEncoded,
   UpdatesViewEncoded,
@@ -79,7 +80,7 @@ import { type FakeThreadsOptions, fakeThreadsApi } from "./fakeThreads.ts";
  * `answerUpdates` and `pushUpdates`; release notes calls with
  * `releaseNotes`, `answerReleaseNotes` and `pushReleaseNotes`, recorded in
  * `releaseNotesCalls`; appearance calls with `appearance`
- * and `pushAppearance`, choosing the theme as the main process does; Mac
+ * and `pushAppearance`, choosing the theme and the font as the main process does; Mac
  * option calls with `macOptions` (off macOS by default), `answerMacOptions`
  * and `pushMacOptions`, recorded in `macOptionCalls`; the diagnostics
  * switch with `telemetry` (a build without telemetry by default) and
@@ -132,6 +133,7 @@ export const graceAccount = {
 export const systemAppearance: AppearanceViewEncoded = {
   _tag: "AppearanceView",
   theme: "system",
+  font: "default",
   notice: null,
 };
 
@@ -866,7 +868,9 @@ export function stubZeke(
 
   let currentAppearance = options.appearance ?? systemAppearance;
   const appearanceListeners = new Set<(view: AppearanceViewEncoded) => void>();
-  const appearanceCalls: Array<{ name: "setTheme"; theme: ThemeChoice }> = [];
+  const appearanceCalls: Array<
+    { name: "setTheme"; theme: ThemeChoice } | { name: "setFont"; font: FontChoice }
+  > = [];
 
   let currentComposerChoices: ComposerChoicesViewEncoded = options.composerChoices ?? {
     _tag: "ComposerChoicesView",
@@ -1467,6 +1471,12 @@ export function stubZeke(
       currentAppearance = { ...currentAppearance, theme };
       return Promise.resolve(currentAppearance);
     },
+    setFont: (font) => {
+      appearanceCalls.push({ name: "setFont", font });
+      currentAppearance = { ...currentAppearance, font };
+      return Promise.resolve(currentAppearance);
+    },
+    font: currentAppearance.font,
     onAppearanceChanged: (listener) => {
       appearanceListeners.add(listener);
       return () => appearanceListeners.delete(listener);

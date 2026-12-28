@@ -7,6 +7,7 @@ import type {
   AttachmentsViewEncoded,
   ChannelNotify,
   DraftPlace,
+  FontChoice,
   MessageFilePlaceView,
   MessageFilesViewEncoded,
   PdfUnopenableReason,
@@ -283,7 +284,8 @@ export const IpcChannel = {
   releaseNotesChanged: "release-notes:changed",
   getAppearance: "appearance:get",
   setTheme: "appearance:set-theme",
-  /** Main to window: the theme was chosen, here or in the menu. */
+  setFont: "appearance:set-font",
+  /** Main to window: the theme or the font was chosen, here or in the menu. */
   appearanceChanged: "appearance:changed",
   getMacOptions: "mac-options:get",
   setOpenAtLogin: "mac-options:set-open-at-login",
@@ -579,8 +581,12 @@ export const releaseNotesChannels = [
 
 export type ReleaseNotesChannel = (typeof releaseNotesChannels)[number];
 
-/** The channels the window invokes for the theme, like `accountsChannels`. */
-export const appearanceChannels = [IpcChannel.getAppearance, IpcChannel.setTheme] as const;
+/** The channels the window invokes for the theme and the font, like `accountsChannels`. */
+export const appearanceChannels = [
+  IpcChannel.getAppearance,
+  IpcChannel.setTheme,
+  IpcChannel.setFont,
+] as const;
 
 export type AppearanceChannel = (typeof appearanceChannels)[number];
 
@@ -1745,10 +1751,17 @@ export interface ZekeApi
   /** Calls `listener` with every new view; returns a function that stops it. */
   onReleaseNotesChanged(listener: (view: ReleaseNotesViewEncoded) => void): () => void;
 
-  /** The theme chosen on this computer: System, Light or Dark. */
+  /** The theme and the font chosen on this computer. */
   getAppearance(): Promise<AppearanceViewEncoded>;
   /** Chooses the theme for this computer, for every account. */
   setTheme(theme: ThemeChoice): Promise<AppearanceViewEncoded>;
+  /** Chooses the window's font for this computer, for every account. */
+  setFont(font: FontChoice): Promise<AppearanceViewEncoded>;
+  /**
+   * The font chosen when this window opened. A constant, not a call, so
+   * the first paint has it; see `fontChoice.ts`.
+   */
+  readonly font: FontChoice;
   /** Calls `listener` with every new view; returns a function that stops it. */
   onAppearanceChanged(listener: (view: AppearanceViewEncoded) => void): () => void;
 

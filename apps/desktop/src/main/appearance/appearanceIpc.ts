@@ -1,19 +1,20 @@
-import { AppearanceView, type AppearanceViewEncoded, ThemeChoice } from "@zeke/shared";
+import { AppearanceView, type AppearanceViewEncoded, FontChoice, ThemeChoice } from "@zeke/shared";
 import { Effect, Option, Schema } from "effect";
 import { type AppearanceChannel, IpcChannel } from "../../ipc.ts";
 import { Appearance } from "./Appearance.ts";
 
 /**
- * The main process's answers to the window's requests about the theme,
- * without Electron, like `updatesIpc.ts`. Every answer is the encoded
+ * The main process's answers to the window's requests about the theme
+ * and the font, without Electron, like `updatesIpc.ts`. Every answer is the encoded
  * `AppearanceView`. What the window sends is decoded first; anything but
- * one of the three themes changes nothing, and is never logged.
+ * a known theme or font changes nothing, and is never logged.
  */
 
 /** The view as it crosses IPC, for answers and for pushes. */
 export const encodeAppearanceView = Schema.encodeSync(AppearanceView);
 
 const decodeSetTheme = Schema.decodeUnknownOption(Schema.Struct({ theme: ThemeChoice }));
+const decodeSetFont = Schema.decodeUnknownOption(Schema.Struct({ font: FontChoice }));
 
 export type AppearanceIpcHandlers = Record<
   AppearanceChannel,
@@ -33,9 +34,17 @@ export const makeAppearanceIpcHandlers = Effect.gen(function* () {
       : Effect.logWarning("The window sent a theme that is not valid; nothing was done.");
   };
 
+  const setFont = (input: unknown) => {
+    const request = decodeSetFont(input);
+    return Option.isSome(request)
+      ? appearance.chooseFont(request.value.font)
+      : Effect.logWarning("The window sent a font that is not valid; nothing was done.");
+  };
+
   const handlers: AppearanceIpcHandlers = {
     [IpcChannel.getAppearance]: () => answer(Effect.void),
     [IpcChannel.setTheme]: (input) => answer(setTheme(input)),
+    [IpcChannel.setFont]: (input) => answer(setFont(input)),
   };
   return handlers;
 });

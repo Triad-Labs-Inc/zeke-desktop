@@ -123,7 +123,7 @@ export function QuietLine({
           Try again
         </Button>
       ) : null}
-      <p className="ml-auto shrink-0 text-xs whitespace-nowrap text-muted-foreground">
+      <p className="ml-auto shrink-0 text-xs whitespace-nowrap text-muted-foreground opendyslexic:min-w-0 opendyslexic:shrink opendyslexic:truncate">
         {sendKeysHint}
       </p>
     </div>

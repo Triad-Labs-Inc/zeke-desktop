@@ -62,7 +62,9 @@ function LayoutSketch({ layout }: { readonly layout: StudioSlideLayoutId }) {
     case "bigNumber":
       return (
         <span className={cn(tile, "flex-col justify-center gap-1 p-2")}>
-          <span className="font-display text-[16px]/[18px] font-bold text-[#1f2024]">61%</span>
+          <span className="font-[Manrope_Variable,sans-serif] text-[16px]/[18px] font-bold text-[#1f2024]">
+            61%
+          </span>
           <span className={cn("h-[3px] w-[50px]", line)} />
         </span>
       );

@@ -1,12 +1,19 @@
-import type { ThemeChoice } from "@zeke/shared";
+import type { FontChoice, ThemeChoice } from "@zeke/shared";
 import type { MenuItemConstructorOptions } from "electron";
 import type { EditCommand } from "../editMenuIpc.ts";
+import { fontChoices, fontLabels } from "../fontChoice.ts";
 import { installedAppName } from "./appIdentity.ts";
 
-/** The theme items' part of the menu: which is chosen, and what a click does. */
-export interface ThemeMenu {
-  readonly chosen: ThemeChoice;
-  choose(theme: ThemeChoice): void;
+/** The theme or the font items' part of the menu: which is chosen, and what a click does. */
+export interface ChoiceMenu<Choice> {
+  readonly chosen: Choice;
+  choose(choice: Choice): void;
+}
+
+/** The View menu's parts that the appearance gives. */
+export interface AppearanceMenus {
+  readonly theme: ChoiceMenu<ThemeChoice>;
+  readonly font: ChoiceMenu<FontChoice>;
 }
 
 /** The Edit menu's part: the commands the window answers itself, and how it is told. */
@@ -61,6 +68,13 @@ export const themeMenuItemId: Record<ThemeChoice, string> = {
   dark: "theme-dark",
 };
 
+/** The id of each font item, like {@link themeMenuItemId}. */
+export const fontMenuItemId: Record<FontChoice, string> = {
+  default: "font-default",
+  opendyslexic: "font-opendyslexic",
+  mono: "font-mono",
+};
+
 const themeChoices: ReadonlyArray<{ readonly choice: ThemeChoice; readonly label: string }> = [
   { choice: "system", label: "System" },
   { choice: "light", label: "Light" },
@@ -80,13 +94,13 @@ const themeChoices: ReadonlyArray<{ readonly choice: ThemeChoice; readonly label
  * app's name. The View menu is written out instead of taking the
  * `viewMenu` role, which would add Reload, Force Reload and Toggle
  * Developer Tools with their shortcuts: it keeps the theme (System,
- * Light, Dark), text size and full screen.
+ * Light, Dark), the font, zoom and full screen.
  *
  * A plain template, without Electron, so tests can read it; `index.ts`
  * builds and sets the menu, with `checkForUpdates`, which opens Settings at
  * Updates in the window and starts a check there (no dialog answers it),
  * and is `undefined` for a build that does not update itself (one signed
- * ad hoc): it gets no Check for Updates…, `theme` from the appearance, and
+ * ad hoc): it gets no Check for Updates…, `theme` and `font` from the appearance, and
  * `openSettings`, which tells the window to open Settings. The window also
  * answers ⌘, itself, for a development run's default menu; both open
  * Settings at General, so a press seen by both acts once. Help holds only
@@ -94,7 +108,7 @@ const themeChoices: ReadonlyArray<{ readonly choice: ThemeChoice; readonly label
  */
 export const installedAppMenu = (
   checkForUpdates: (() => void) | undefined,
-  theme: ThemeMenu,
+  { theme, font }: AppearanceMenus,
   openSettings: () => void,
   edit: EditMenu,
   openNotices: () => void,
@@ -130,6 +144,17 @@ export const installedAppMenu = (
         checked: theme.chosen === choice,
         click: () => theme.choose(choice),
       })),
+      { type: "separator" },
+      {
+        label: "Font",
+        submenu: fontChoices.map((choice): MenuItemConstructorOptions => ({
+          id: fontMenuItemId[choice],
+          label: fontLabels[choice],
+          type: "radio",
+          checked: font.chosen === choice,
+          click: () => font.choose(choice),
+        })),
+      },
       { type: "separator" },
       { role: "resetZoom" },
       { role: "zoomIn" },

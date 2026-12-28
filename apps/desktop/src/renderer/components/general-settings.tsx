@@ -1,168 +1,24 @@
-import type { ThemeChoice } from "@zeke/shared";
 import { useId } from "react";
 import { setComposerSpellcheck, useComposerSpellcheck } from "../lib/composerSpellcheck.ts";
-import { type AppearanceController, themeLabels } from "../lib/useAppearance.ts";
 import { useMacOptions } from "../lib/useMacOptions.ts";
 import { useTelemetry } from "../lib/useTelemetry.ts";
-import { cn } from "../lib/utils.ts";
 import { Notice } from "./notice.tsx";
 import { SettingsCard, SettingsGroup, SettingsRow } from "./settings-rows.tsx";
-import { sectionHeadingClass } from "./sidebar.tsx";
-import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
-import { SegmentedControl, SegmentedControlItem } from "./ui/segmented-control.tsx";
 import { Switch } from "./ui/switch.tsx";
 
 /**
- * Settings' General section: the theme, as three pictures of the window,
- * then the Desktop group (opening at login and keeping Zeke running on
- * macOS, and spellcheck in the message box everywhere), then Privacy's
- * diagnostics and session replay switches in a build that has telemetry.
+ * Settings' General section: the Desktop group (opening at login and keeping
+ * Zeke running on macOS, and spellcheck in the message box everywhere), then
+ * Privacy's diagnostics and session replay switches in a build that has
+ * telemetry.
  */
-export function GeneralSettings({ appearance }: { appearance: AppearanceController }) {
+export function GeneralSettings() {
   return (
     <div className="flex flex-col gap-6">
-      <AppearanceTiles appearance={appearance} />
-      <Notice text={appearance.notice} />
       <DesktopSettings />
       <PrivacySettings />
     </div>
-  );
-}
-
-const themeChoices: ReadonlyArray<ThemeChoice> = ["system", "light", "dark"];
-
-/** The quiet word beside a picture that is not the chosen one. */
-const themeCaptions: Record<ThemeChoice, string> = {
-  system: "Auto",
-  light: "Paper",
-  dark: "Charcoal",
-};
-
-/**
- * The Appearance group: System, Light and Dark as a radio group of
- * pictures of the window, the chosen one outlined with "Active" beside
- * its name. Choosing one changes the theme at once, on this computer only.
- * Arrow keys move the choice, as in any radio group.
- */
-function AppearanceTiles({ appearance }: { appearance: AppearanceController }) {
-  const titleId = useId();
-  const descriptionId = useId();
-  const chosen = appearance.view?.theme ?? "system";
-  const choose = (theme: ThemeChoice | null) => {
-    if (theme !== null) {
-      void appearance.act(() => window.zeke.setTheme(theme));
-    }
-  };
-  return (
-    <section aria-labelledby={titleId} className="flex flex-col gap-2">
-      <h2 id={titleId} className={sectionHeadingClass}>
-        Appearance
-      </h2>
-      <SegmentedControl<ThemeChoice>
-        aria-label="Theme"
-        aria-describedby={descriptionId}
-        value={chosen}
-        onValueChange={choose}
-        className="grid-cols-3 grid-flow-row gap-3.5 rounded-none bg-transparent p-0"
-      >
-        {themeChoices.map((theme) => (
-          <SegmentedControlItem
-            key={theme}
-            value={theme}
-            aria-label={themeLabels[theme]}
-            className={cn(
-              "h-auto flex-col items-stretch justify-start gap-2.5 rounded-xl border bg-card p-3 text-left whitespace-normal text-foreground",
-              "hover:not-data-checked:border-border-strong",
-              // The chosen picture: its outline twice as strong, never a stripe.
-              "data-checked:border-primary data-checked:bg-card-fill data-checked:shadow-[0_0_0_1px_var(--primary)]",
-            )}
-          >
-            <ThemePicture theme={theme} />
-            <span className="flex min-w-0 items-center justify-between gap-2">
-              <span className="truncate text-detail font-semibold">{themeLabels[theme]}</span>
-              {theme === chosen ? (
-                <Badge aria-hidden="true" className="px-[7px] py-px font-semibold">
-                  Active
-                </Badge>
-              ) : (
-                <span aria-hidden="true" className="text-xs text-muted-foreground">
-                  {themeCaptions[theme]}
-                </span>
-              )}
-            </span>
-          </SegmentedControlItem>
-        ))}
-      </SegmentedControl>
-      <p id={descriptionId} className="text-detail text-muted-foreground">
-        On this computer only.
-      </p>
-    </section>
-  );
-}
-
-/**
- * The colors of each theme's picture. Fixed, not the window's tokens: each
- * picture shows its own theme whichever theme the window is in (the
- * greys of `theme.css`).
- */
-const palettes = {
-  light: {
-    page: "bg-[#ffffff]",
-    side: "bg-[#f6f6f8]",
-    line: "border-[#e3e5ea]",
-    ink: "bg-[#1f2024]",
-    soft: "bg-[#c5c8d0]",
-    faint: "bg-[#e3e5ea]",
-  },
-  dark: {
-    page: "bg-[#151619]",
-    side: "bg-[#1c1d21]",
-    line: "border-[#2b2d34]",
-    ink: "bg-[#ecedef]",
-    soft: "bg-[#41444e]",
-    faint: "bg-[#2b2d34]",
-  },
-} as const;
-
-/** A small picture of the window in `theme`: System's is half light, half dark. */
-function ThemePicture({ theme }: { theme: ThemeChoice }) {
-  if (theme === "system") {
-    return (
-      <span aria-hidden="true" className="flex h-[82px] overflow-hidden rounded-md border">
-        <SystemHalf palette={palettes.light} background={palettes.light.side} />
-        <SystemHalf palette={palettes.dark} background={palettes.dark.page} />
-      </span>
-    );
-  }
-  const palette = palettes[theme];
-  return (
-    <span
-      aria-hidden="true"
-      className={cn("flex h-[82px] gap-2 rounded-md border p-2.5", palette.page, palette.line)}
-    >
-      <span className={cn("w-9 shrink-0 rounded-[4px] border", palette.side, palette.line)} />
-      <span className="flex min-w-0 flex-1 flex-col gap-1.5 pt-1">
-        <span className={cn("h-1.5 w-[58px] max-w-full rounded-[3px]", palette.ink)} />
-        <span className={cn("h-[5px] w-[84px] max-w-full rounded-[3px]", palette.soft)} />
-        <span className={cn("h-[5px] w-[68px] max-w-full rounded-[3px]", palette.faint)} />
-      </span>
-    </span>
-  );
-}
-
-function SystemHalf({
-  palette,
-  background,
-}: {
-  palette: (typeof palettes)[keyof typeof palettes];
-  background: string;
-}) {
-  return (
-    <span className={cn("flex min-w-0 flex-1 flex-col gap-[5px] p-2.5", background)}>
-      <span className={cn("h-1.5 w-[34px] max-w-full rounded-[3px]", palette.ink)} />
-      <span className={cn("h-[5px] w-12 max-w-full rounded-[3px]", palette.soft)} />
-    </span>
   );
 }
 
