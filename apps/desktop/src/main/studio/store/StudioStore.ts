@@ -6,6 +6,7 @@ import {
   type StartupReconciliationReport,
   type StudioDatabase,
 } from "./studioDatabase.ts";
+import { deleteStudioAccountBackups, hasStudioAccountBackups } from "./studioBackups.ts";
 import { classifyStudioSqliteError } from "./studioRows.ts";
 import type { StudioStoreError } from "./studioStoreErrors.ts";
 import {
@@ -33,7 +34,7 @@ import {
 
 type DatabaseOperations = Omit<
   StudioDatabase,
-  "dbPath" | "isOpen" | "close" | "checkpoint" | "reconcileStartup"
+  "dbPath" | "isOpen" | "close" | "checkpoint" | "backUp" | "reconcileStartup"
 >;
 
 export type ScopedStudioDatabaseOperations = {
@@ -60,6 +61,8 @@ export interface StudioStoreService extends ScopedStudioDatabaseOperations {
     knownScopeHashes?: ReadonlyArray<string>,
   ) => Effect.Effect<number, StudioStoreError>;
   readonly checkpointAll: Effect.Effect<void>;
+  /** Copies each open database that has no copy from today yet (`studioBackups.ts`). */
+  readonly backUpAll: Effect.Effect<void>;
   readonly closeAll: Effect.Effect<void>;
 }
 
@@ -154,6 +157,22 @@ const makeStudioStore = (options: StudioStoreLayerOptions) =>
 
     yield* Effect.addFinalizer(() => Effect.sync(closeAllSync));
 
+    const backUpAll = Effect.suspend(() =>
+      Effect.forEach(
+        Array.from(openDatabases.values()),
+        ({ db }) =>
+          Effect.tryPromise(() => db.backUp(new Date())).pipe(
+            Effect.catch(() => Effect.logWarning("Studio's threads could not be backed up.")),
+          ),
+        { discard: true },
+      ),
+    );
+    // Not at once, to leave the start of the app alone. Hourly, as the app can stay open for days.
+    yield* Effect.sleep("1 minute").pipe(
+      Effect.andThen(backUpAll.pipe(Effect.andThen(Effect.sleep("1 hour")), Effect.forever)),
+      Effect.forkScoped,
+    );
+
     const lift =
       <Args extends ReadonlyArray<unknown>, R>(
         pick: (db: StudioDatabase) => (...args: Args) => R,
@@ -182,8 +201,10 @@ const makeStudioStore = (options: StudioStoreLayerOptions) =>
           }
         }),
       hasAccountData: (accountId, knownWorkspaceIds, knownScopeHashes) =>
-        Effect.sync(() =>
-          hasStudioAccountDbFiles(storageRoot, accountId, knownWorkspaceIds, knownScopeHashes),
+        Effect.sync(
+          () =>
+            hasStudioAccountDbFiles(storageRoot, accountId, knownWorkspaceIds, knownScopeHashes) ||
+            hasStudioAccountBackups(storageRoot, accountId),
         ),
       deleteAccountData: (accountId, knownWorkspaceIds, knownScopeHashes) =>
         Effect.try({
@@ -193,6 +214,7 @@ const makeStudioStore = (options: StudioStoreLayerOptions) =>
                 closeEntry(key, entry.db);
               }
             }
+            deleteStudioAccountBackups(storageRoot, accountId);
             return deleteStudioAccountDbFiles(
               storageRoot,
               accountId,
@@ -211,6 +233,7 @@ const makeStudioStore = (options: StudioStoreLayerOptions) =>
           }
         }
       }),
+      backUpAll,
       closeAll: Effect.sync(closeAllSync),
 
       createChat: lift((db) => db.createChat),
