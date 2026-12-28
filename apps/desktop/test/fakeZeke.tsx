@@ -44,6 +44,7 @@ import { vi } from "vitest";
 import type { EditCommand } from "../src/editMenuIpc.ts";
 import type { SlackInviteInput, ZekeApi } from "../src/ipc.ts";
 import type { TitleBar } from "../src/titleBar.ts";
+import { zoomLevelAfter, zoomViewOf } from "../src/windowZoom.ts";
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
 import { type FakeBoardCardsOptions, fakeBoardCardsApi } from "./fakeBoardCards.ts";
 import { type FakeDocsOptions, fakeDocsApi } from "./fakeDocs.ts";
@@ -880,6 +881,7 @@ export function stubZeke(
   };
   const composerChoiceListeners = new Set<(view: ComposerChoicesViewEncoded) => void>();
   const sidebarWidthCalls: Array<number> = [];
+  let zoomLevel = 0;
   const composerChoiceCalls: Array<
     { name: "setFormattingShown"; shown: boolean } | { name: "rememberEmoji"; emoji: string }
   > = [];
@@ -1664,6 +1666,11 @@ export function stubZeke(
       return Promise.resolve();
     },
     isFullScreen: options.isFullScreen ?? (() => Promise.resolve(false)),
+    getZoom: () => Promise.resolve(zoomViewOf(zoomLevel)),
+    changeZoom: (step) => {
+      zoomLevel = zoomLevelAfter(zoomLevel, step);
+      return Promise.resolve(zoomViewOf(zoomLevel));
+    },
     onFullScreenChanged: (listener) => {
       fullScreenListeners.add(listener);
       return () => fullScreenListeners.delete(listener);
@@ -1807,6 +1814,11 @@ export function stubZeke(
       for (const listener of releaseNotesListeners) listener(view);
     },
     appearanceCalls,
+    /** Zooms as the View menu does: the page is only resized. */
+    pushZoomLevel(level: number) {
+      zoomLevel = level;
+      window.dispatchEvent(new Event("resize"));
+    },
     pushAppearance(view: AppearanceViewEncoded) {
       currentAppearance = view;
       for (const listener of appearanceListeners) listener(view);

@@ -66,6 +66,10 @@ const onMac = () => window.zeke.titleBar === "inset";
 /** The shortcut that opens Settings, as the account menu shows it. */
 export const settingsShortcutLabel = () => (onMac() ? "⌘," : "Ctrl+,");
 
+/** The View menu's zoom keys, as Settings names them. */
+export const zoomShortcutLabels = () =>
+  onMac() ? { in: "⌘+", out: "⌘−" } : { in: "Ctrl++", out: "Ctrl+−" };
+
 /** The same shortcut, as `aria-keyshortcuts` names it for screen readers. */
 export const settingsShortcutKeys = () => (onMac() ? "Meta+," : "Control+,");
 

@@ -1111,6 +1111,8 @@ const api: ZekeApi = {
   sidebarWidth: sidebarWidthFromArguments(process.argv),
   setSidebarWidth: (width) => ipcRenderer.invoke(IpcChannel.setSidebarWidth, { width }),
   isFullScreen: () => ipcRenderer.invoke(IpcChannel.getFullScreen),
+  getZoom: () => ipcRenderer.invoke(IpcChannel.getZoom),
+  changeZoom: (step) => ipcRenderer.invoke(IpcChannel.changeZoom, step),
   copyImageAt: (x, y) => ipcRenderer.invoke(IpcChannel.copyImageAt, { x, y }),
   onFullScreenChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, fullScreen: boolean) => listener(fullScreen);

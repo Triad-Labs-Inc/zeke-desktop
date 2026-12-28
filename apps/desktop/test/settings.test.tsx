@@ -15,6 +15,7 @@ import {
   systemAppearance,
   openWorkspaceSwitcher,
 } from "./fakeZeke.tsx";
+import { type ZoomView, zoomViewOf } from "../src/windowZoom.ts";
 
 installDialogShims();
 
@@ -525,6 +526,50 @@ describe("Settings' Appearance section", () => {
         within(group).getByRole("radio", { name: "OpenDyslexic" }).getAttribute("aria-checked"),
       ).toBe("true"),
     );
+  });
+
+  it("zooms the window, and follows a zoom from the menu", async () => {
+    const zeke = stubZeke({ view: signedIn });
+    const user = userEvent.setup();
+    render(<App />);
+    act(() => zeke.pushOpenSettings("appearance"));
+    const page = await settingsPage("Appearance");
+
+    const group = await within(page).findByRole("group", { name: "Size of everything" });
+    const shown = () => within(group).getByRole("status").textContent;
+    expect(shown()).toBe("100%");
+    await user.click(within(group).getByRole("button", { name: "Zoom in" }));
+    await waitFor(() => expect(shown()).toBe("110%"));
+    const isDisabled = (name: string) =>
+      within(group).getByRole("button", { name }).getAttribute("aria-disabled") === "true";
+    act(() => zeke.pushZoomLevel(3));
+    await waitFor(() => expect(shown()).toBe("173%"));
+    expect(isDisabled("Zoom in")).toBe(true);
+    act(() => zeke.pushZoomLevel(-0.5));
+    await waitFor(() => expect(shown()).toBe("91%"));
+    // The last press leaves the button its focus, though it does nothing more.
+    await user.click(within(group).getByRole("button", { name: "Zoom out" }));
+    await waitFor(() => expect(shown()).toBe("83%"));
+    expect(isDisabled("Zoom out")).toBe(true);
+    expect(document.activeElement).toBe(within(group).getByRole("button", { name: "Zoom out" }));
+    await user.click(within(group).getByRole("button", { name: "Reset" }));
+    await waitFor(() => expect(shown()).toBe("100%"));
+  });
+
+  it("shows the newest zoom when an older answer comes late", async () => {
+    const zeke = stubZeke({ view: signedIn });
+    const slow = Promise.withResolvers<ZoomView>();
+    render(<App />);
+    act(() => zeke.pushOpenSettings("appearance"));
+    const page = await settingsPage("Appearance");
+    const group = await within(page).findByRole("group", { name: "Size of everything" });
+
+    vi.spyOn(window.zeke, "getZoom").mockReturnValueOnce(slow.promise);
+    act(() => zeke.pushZoomLevel(1));
+    act(() => zeke.pushZoomLevel(2));
+    await waitFor(() => expect(within(group).getByRole("status").textContent).toBe("144%"));
+    await act(async () => slow.resolve(zoomViewOf(1)));
+    expect(within(group).getByRole("status").textContent).toBe("144%");
   });
 
   it("moves the chosen theme when the menu bar chooses one, and shows the notice", async () => {

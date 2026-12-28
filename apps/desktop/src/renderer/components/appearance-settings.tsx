@@ -1,22 +1,27 @@
 import type { FontChoice, ThemeChoice } from "@zeke/shared";
+import { MinusIcon, PlusIcon } from "lucide-react";
 import { useId } from "react";
 import { fontChoices, fontLabels } from "../../fontChoice.ts";
 import { type AppearanceController, themeLabels } from "../lib/useAppearance.ts";
+import { zoomShortcutLabels } from "../lib/useSettings.ts";
+import { useWindowZoom } from "../lib/useWindowZoom.ts";
 import { cn } from "../lib/utils.ts";
 import { Notice } from "./notice.tsx";
-import { SettingsGroup } from "./settings-rows.tsx";
+import { SettingsCard, SettingsGroup, SettingsRow } from "./settings-rows.tsx";
 import { Badge } from "./ui/badge.tsx";
+import { Button } from "./ui/button.tsx";
 import { SegmentedControl, SegmentedControlItem } from "./ui/segmented-control.tsx";
 
 /**
  * Settings' Appearance section, how the window looks on this computer: the
- * theme, as three pictures of the window, and the font, as three samples.
+ * theme, as three pictures of the window, the font, as three samples, and the zoom.
  */
 export function AppearanceSettings({ appearance }: { appearance: AppearanceController }) {
   return (
     <div className="flex flex-col gap-6">
       <ThemeTiles appearance={appearance} />
       <FontTiles appearance={appearance} />
+      <ZoomSettings />
       <Notice text={appearance.notice} />
     </div>
   );
@@ -140,6 +145,67 @@ function FontTiles({ appearance }: { appearance: AppearanceController }) {
       <p id={descriptionId} className="text-detail text-muted-foreground">
         Code, slides, charts and whiteboards keep their own fonts.
       </p>
+    </SettingsGroup>
+  );
+}
+
+/**
+ * The Zoom group: the View menu's zoom, where someone who needs larger text
+ * looks for it. Nothing shows until the main process has said the size.
+ */
+function ZoomSettings() {
+  const { zoom, change } = useWindowZoom();
+  const titleId = useId();
+  const descriptionId = useId();
+  if (zoom === undefined) {
+    return null;
+  }
+  const keys = zoomShortcutLabels();
+  return (
+    <SettingsGroup label="Zoom">
+      <SettingsCard className="py-0">
+        <SettingsRow
+          titleId={titleId}
+          descriptionId={descriptionId}
+          title="Size of everything"
+          description={`Text and controls together. Also ${keys.in} and ${keys.out}.`}
+          stacks
+        >
+          <div
+            role="group"
+            aria-labelledby={titleId}
+            aria-describedby={descriptionId}
+            className="flex shrink-0 items-center gap-1.5"
+          >
+            <Button variant="outline" size="sm" onClick={() => change("reset")}>
+              Reset
+            </Button>
+            <Button
+              variant="outline"
+              size="icon-sm"
+              aria-label="Zoom out"
+              disabled={!zoom.canZoomOut}
+              focusableWhenDisabled
+              onClick={() => change("out")}
+            >
+              <MinusIcon />
+            </Button>
+            <span role="status" className="min-w-11 text-center text-detail tabular-nums">
+              {zoom.percent}%
+            </span>
+            <Button
+              variant="outline"
+              size="icon-sm"
+              aria-label="Zoom in"
+              disabled={!zoom.canZoomIn}
+              focusableWhenDisabled
+              onClick={() => change("in")}
+            >
+              <PlusIcon />
+            </Button>
+          </div>
+        </SettingsRow>
+      </SettingsCard>
     </SettingsGroup>
   );
 }
