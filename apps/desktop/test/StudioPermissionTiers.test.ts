@@ -339,8 +339,10 @@ describe("Starting Antigravity in a mode", () => {
       adapter.dispose?.();
     }
 
-    // Mode advertisement via ACP `configOptions` (without top-level `modes`) also enables Auto.
-    const configSet: Array<unknown> = [];
+    // Mode advertisement via ACP `configOptions` (without top-level `modes`) uses
+    // `session/set_config_option` with the advertised `configId` (even if the server rejects
+    // legacy `session/set_mode`), and preserves that `configId` across resumes that omit it.
+    const configSet: Array<{ readonly configId: unknown; readonly value: unknown }> = [];
     const configNotes: Array<string> = [];
     const configAdapter = makeAntigravityAdapter({
       discoveryDeps: makeReadyAntigravityDeps(),
@@ -350,23 +352,36 @@ describe("Starting Antigravity in a mode", () => {
             sessionId: "acp-config-mode",
             configOptions: [
               {
-                id: "mode",
+                id: "session_mode",
                 category: "mode",
                 type: "select",
-                currentValue: "default",
+                currentValue: "auto",
                 options: [{ value: "default" }, { value: "auto" }],
               },
             ],
           },
-          onMethod: (msg) => {
+          onMethod: (msg, send) => {
             if (msg.method === "session/set_mode") {
-              configSet.push(isRecord(msg.params) ? msg.params.modeId : null);
+              send({
+                jsonrpc: "2.0",
+                id: msg.id,
+                error: { code: -32601, message: "session/set_mode not supported" },
+              });
+              return true;
+            }
+            if (msg.method === "session/resume") {
+              send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "acp-config-mode" } });
+              return true;
+            }
+            if (msg.method === "session/set_config_option" && isRecord(msg.params)) {
+              configSet.push({ configId: msg.params.configId, value: msg.params.value });
             }
             return false;
           },
         }),
     });
     try {
+      // Turn 1 (`session/new`): Auto via `session/set_config_option`.
       await (
         await configAdapter.startRun(
           makeAntigravityRunInput({
@@ -380,7 +395,41 @@ describe("Starting Antigravity in a mode", () => {
           }),
         )
       ).done;
-      expect(configSet).toEqual(["auto"]);
+      // Turn 2 (`session/resume` omitting `configOptions`): Auto still uses `session/set_config_option`.
+      await (
+        await configAdapter.startRun(
+          makeAntigravityRunInput({
+            workDir,
+            nativeSessionRef: "acp-config-mode",
+            target: targetFor("antigravity", "auto"),
+            onActivity: ({ title }) => {
+              if (title.includes("asks more")) {
+                configNotes.push(title);
+              }
+            },
+          }),
+        )
+      ).done;
+      // Turn 3 (`session/resume` switching back to Supervised): resets to `default` via `session/set_config_option`.
+      await (
+        await configAdapter.startRun(
+          makeAntigravityRunInput({
+            workDir,
+            nativeSessionRef: "acp-config-mode",
+            target: targetFor("antigravity", "supervised"),
+            onActivity: ({ title }) => {
+              if (title.includes("asks more")) {
+                configNotes.push(title);
+              }
+            },
+          }),
+        )
+      ).done;
+      expect(configSet).toEqual([
+        { configId: "session_mode", value: "auto" },
+        { configId: "session_mode", value: "auto" },
+        { configId: "session_mode", value: "default" },
+      ]);
       expect(configNotes).toEqual([]);
     } finally {
       configAdapter.dispose?.();

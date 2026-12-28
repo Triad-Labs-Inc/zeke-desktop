@@ -600,6 +600,8 @@ const supervisedAcpModeCandidates: ReadonlyArray<string> = ["default", "ask", "s
 
 export interface AcpSessionModeInfo {
   readonly advertisesModes: boolean;
+  readonly advertisesLegacyModes: boolean;
+  readonly modeConfigId: string | null;
   readonly currentModeId: string | null;
   readonly matchedSupervisedModeId: string | null;
   /**
@@ -612,7 +614,11 @@ export interface AcpSessionModeInfo {
 
 const extractAcpModeConfigOption = (
   sessionMeta: unknown,
-): { readonly values: ReadonlyArray<string>; readonly currentValue: string | null } | null => {
+): {
+  readonly id: string;
+  readonly values: ReadonlyArray<string>;
+  readonly currentValue: string | null;
+} | null => {
   if (!isRecord(sessionMeta) || !Array.isArray(sessionMeta.configOptions)) {
     return null;
   }
@@ -623,9 +629,12 @@ const extractAcpModeConfigOption = (
     if (typeof opt.type === "string" && opt.type.trim().toLowerCase() !== "select") {
       continue;
     }
-    const id = typeof opt.id === "string" ? opt.id.trim().toLowerCase() : "";
+    const id = typeof opt.id === "string" ? opt.id.trim() : "";
+    if (id.length === 0) {
+      continue;
+    }
     const category = typeof opt.category === "string" ? opt.category.trim().toLowerCase() : "";
-    if (category !== "mode" && id !== "mode") {
+    if (category !== "mode" && id.toLowerCase() !== "mode") {
       continue;
     }
     const values = extractAcpSelectValues(opt.options).map((entry) => entry.id);
@@ -634,7 +643,7 @@ const extractAcpModeConfigOption = (
         ? opt.currentValue.trim()
         : null;
     if (values.length > 0 || currentValue !== null) {
-      return { values, currentValue };
+      return { id, values, currentValue };
     }
   }
   return null;
@@ -689,8 +698,10 @@ const extractCurrentAcpModeId = (sessionMeta: unknown): string | null => {
 export const extractAcpModeInfo = (sessionMeta: unknown): AcpSessionModeInfo => {
   const modeConfig = extractAcpModeConfigOption(sessionMeta);
   const directAdvertised = extractAdvertisedAcpModeIds(sessionMeta);
+  const directCurrentModeId = extractCurrentAcpModeId(sessionMeta);
+  const advertisesLegacyModes = directAdvertised.length > 0 || directCurrentModeId !== null;
   const advertised = directAdvertised.length > 0 ? directAdvertised : (modeConfig?.values ?? []);
-  const currentModeId = extractCurrentAcpModeId(sessionMeta) ?? modeConfig?.currentValue ?? null;
+  const currentModeId = directCurrentModeId ?? modeConfig?.currentValue ?? null;
   const advertisesModes = advertised.length > 0 || currentModeId !== null;
   let matchedSupervisedModeId: string | null = null;
   if (advertised.length > 0) {
@@ -716,6 +727,8 @@ export const extractAcpModeInfo = (sessionMeta: unknown): AcpSessionModeInfo => 
         : null;
   return {
     advertisesModes,
+    advertisesLegacyModes,
+    modeConfigId: modeConfig?.id ?? null,
     currentModeId,
     matchedSupervisedModeId,
     offersAuto,

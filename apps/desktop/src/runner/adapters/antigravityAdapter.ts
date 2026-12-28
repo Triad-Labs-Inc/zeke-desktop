@@ -243,6 +243,8 @@ const withPermissionMode = (
 interface CachedAcpModeCapabilities {
   readonly offersAuto: boolean | null;
   readonly matchedSupervisedModeId: string | null;
+  readonly modeConfigId: string | null;
+  readonly prefersConfigOption: boolean;
 }
 
 const configureAcpSession = async (params: {
@@ -264,18 +266,54 @@ const configureAcpSession = async (params: {
     ? (modeInfo.matchedSupervisedModeId ?? "default")
     : (cachedModeCapabilities?.matchedSupervisedModeId ?? "default");
   const effectiveOffersAuto = modeInfo.offersAuto ?? cachedModeCapabilities?.offersAuto ?? null;
+  const effectiveModeConfigId =
+    modeInfo.modeConfigId ??
+    (modeInfo.advertisesLegacyModes ? null : (cachedModeCapabilities?.modeConfigId ?? null));
+  const prefersConfigOption = modeInfo.advertisesModes
+    ? !modeInfo.advertisesLegacyModes && modeInfo.modeConfigId !== null
+    : (cachedModeCapabilities?.prefersConfigOption ?? false);
   const effectiveModeCapabilities: CachedAcpModeCapabilities = {
     offersAuto: effectiveOffersAuto,
     matchedSupervisedModeId:
       modeInfo.matchedSupervisedModeId ?? cachedModeCapabilities?.matchedSupervisedModeId ?? null,
+    modeConfigId: effectiveModeConfigId,
+    prefersConfigOption,
   };
-  const setMode = async (modeId: string): Promise<void> => {
+  const setModeByConfigOption = async (configId: string, modeId: string): Promise<void> => {
     const raced = await raceWithAbort(
-      rpc.request("session/set_mode", { sessionId, modeId }, rpcTimeoutMillis),
+      rpc.request(
+        "session/set_config_option",
+        { sessionId, configId, value: modeId },
+        rpcTimeoutMillis,
+      ),
       signal,
     );
     if (raced.aborted) {
       throw new Error("run_aborted");
+    }
+  };
+  const setMode = async (modeId: string): Promise<void> => {
+    if (prefersConfigOption && effectiveModeConfigId !== null) {
+      await setModeByConfigOption(effectiveModeConfigId, modeId);
+      return;
+    }
+    try {
+      const raced = await raceWithAbort(
+        rpc.request("session/set_mode", { sessionId, modeId }, rpcTimeoutMillis),
+        signal,
+      );
+      if (raced.aborted) {
+        throw new Error("run_aborted");
+      }
+    } catch (modeError) {
+      if (
+        effectiveModeConfigId === null ||
+        signal.aborted ||
+        isJsonRpcTransportFailure(rpc, modeError)
+      ) {
+        throw modeError;
+      }
+      await setModeByConfigOption(effectiveModeConfigId, modeId);
     }
   };
   const wantsAuto = input.target.options.permissionMode === "auto";
@@ -464,7 +502,11 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
     }
   };
   const rememberModeCapabilities = (key: string, capabilities: CachedAcpModeCapabilities): void => {
-    if (capabilities.offersAuto === null && capabilities.matchedSupervisedModeId === null) {
+    if (
+      capabilities.offersAuto === null &&
+      capabilities.matchedSupervisedModeId === null &&
+      capabilities.modeConfigId === null
+    ) {
       return;
     }
     sessionModeCapabilities.delete(key);
