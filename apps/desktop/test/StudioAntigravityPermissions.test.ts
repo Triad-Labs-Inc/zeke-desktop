@@ -1,3 +1,4 @@
+import type { StudioPermissionMode } from "@zeke/shared/studioState";
 import { mkdirSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import { afterEach, assert, describe, it, vi } from "vitest";
@@ -33,7 +34,40 @@ const stubDocOpsFail = async () => ({
   message: "stub",
 });
 
-describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots", () => {
+const outcomeInFullAccess = async (toolCall: Record<string, unknown>) => {
+  let asked = false;
+  const result = await handleAcpPermissionRequest(
+    makeBaseInput({
+      workDir: makeTempDir("zeke-agy-full-"),
+      readOnlyRoots: [makeTempDir("zeke-agy-main-")],
+      target: {
+        providerInstanceId: "antigravity:default",
+        provider: "antigravity",
+        model: "gemini-3.1-pro",
+        options: { permissionMode: "full_access", reasoningEffort: "medium" },
+      },
+      onApproval: async () => {
+        asked = true;
+        return { decision: "denied", decisionNote: null };
+      },
+    }),
+    new AbortController().signal,
+    {
+      id: 1,
+      method: "session/request_permission",
+      params: {
+        toolCall: { kind: "execute", ...toolCall },
+        options: [
+          { optionId: "yes", kind: "allow_once" },
+          { optionId: "no", kind: "reject_once" },
+        ],
+      },
+    },
+  );
+  return asked ? "asked" : JSON.stringify(result).includes("yes") ? "allowed" : "refused";
+};
+
+describe("Antigravity One-Shot Approvals, No Persistent Grants & Read-Only Folders", () => {
   it("cancels BOTH allow-always-only command AND allow-always-only fetch (never selects allow_always) and handles allow_once / reject_once / mid-flight cancel", async () => {
     // Unit-level invariant: `pickAcpOptionId` NEVER selects `allow_always` or `reject_always`.
     assert.isNull(
@@ -307,7 +341,7 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
     fullAdapter.dispose?.();
   });
 
-  it("blocks protectedRoots, multi-location/content/rawInput escapes, switch_mode, protected execute commands, and unadvertised fs/* RPCs while allowing benign full_access execute", async () => {
+  it("blocks readOnlyRoots, multi-location/content/rawInput escapes, switch_mode, and unadvertised fs/* RPCs while allowing benign full_access execute", async () => {
     const parentRoot = makeTempDir("zeke-agy-sec-");
     const studioRoot = path.join(parentRoot, "studio");
     const storeDir = path.join(parentRoot, "store");
@@ -345,7 +379,7 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
       const handle = await adapter.startRun(
         makeBaseInput({
           workDir,
-          protectedRoots: [studioRoot, libraryDir, importsDir, storeDir],
+          readOnlyRoots: [studioRoot, libraryDir, importsDir, storeDir],
           target: {
             providerInstanceId: "antigravity:default",
             provider: "antigravity",
@@ -483,7 +517,7 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
         },
       });
 
-      // 9. `toolCall.content` diff + PascalCase `rawInput.TargetFile` hiding protected paths -> MUST reject without prompting.
+      // 9. `toolCall.content` diff + PascalCase `rawInput.TargetFile` hiding read-only paths -> MUST reject without prompting.
       serverRef.current?.send({
         jsonrpc: "2.0",
         id: 409,
@@ -508,14 +542,14 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
           toolCall: {
             kind: "other",
             title: "Custom patch tool",
-            rawInput: { TargetFile: path.join(importsDir, "protected.csv") },
+            rawInput: { TargetFile: path.join(importsDir, "data.csv") },
           },
           options: standardOpts,
         },
       });
 
-      // 10. In `full_access`, `execute` (`ls -la`) runs without a prompt, one-shot, while commands referencing protected roots (`studio.sqlite`, `library/`, symlink escape)
-      // are rejected outright without prompting, and a tool Zeke doesn't know runs too.
+      // 10. In `full_access`, `execute` (`ls -la`) runs without a prompt, one-shot,
+      // and a tool Zeke doesn't know runs too.
       serverRef.current?.send({
         jsonrpc: "2.0",
         id: 411,
@@ -549,73 +583,13 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
         },
       });
 
-      // 12. Commands touching protected roots MUST be rejected without prompting even in `full_access`.
-      serverRef.current?.send({
-        jsonrpc: "2.0",
-        id: 414,
-        method: "session/request_permission",
-        params: {
-          sessionId: "acp-sec-1",
-          toolCall: {
-            kind: "execute",
-            title: "Read sqlite",
-            rawInput: { command: `cat ${path.join(storeDir, "studio.sqlite")}` },
-          },
-          options: standardOpts,
-        },
-      });
-      serverRef.current?.send({
-        jsonrpc: "2.0",
-        id: 415,
-        method: "session/request_permission",
-        params: {
-          sessionId: "acp-sec-1",
-          toolCall: {
-            kind: "execute",
-            title: "Delete library",
-            rawInput: { command: `rm -rf ${libraryDir}` },
-          },
-          options: standardOpts,
-        },
-      });
-      serverRef.current?.send({
-        jsonrpc: "2.0",
-        id: 416,
-        method: "session/request_permission",
-        params: {
-          sessionId: "acp-sec-1",
-          toolCall: {
-            kind: "execute",
-            title: "Inline python read",
-            rawInput: {
-              command: `python3 -c "open('${path.join(libraryDir, "doc.json")}').read()"`,
-            },
-          },
-          options: standardOpts,
-        },
-      });
-      serverRef.current?.send({
-        jsonrpc: "2.0",
-        id: 417,
-        method: "session/request_permission",
-        params: {
-          sessionId: "acp-sec-1",
-          toolCall: {
-            kind: "execute",
-            title: "Symlink escape",
-            rawInput: { command: "cat escape-lib/secret.md" },
-          },
-          options: standardOpts,
-        },
-      });
-
       await waitFor(() =>
-        [401, 402, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413, 414, 415, 416, 417].every(
-          (id) => responses.has(id),
+        [401, 402, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413].every((id) =>
+          responses.has(id),
         ),
       );
 
-      for (const blockedId of [401, 402, 403, 404, 408, 409, 410, 414, 415, 416, 417]) {
+      for (const blockedId of [401, 402, 403, 404, 408, 409, 410]) {
         assert.deepStrictEqual(responses.get(blockedId)?.result, {
           outcome: { outcome: "selected", optionId: "deny-1" },
         });
@@ -699,8 +673,7 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
     const startPermSession = async (opts: {
       readonly sessionId: string;
       readonly documentOps?: AdapterDocumentOpsBridge;
-      readonly protectedRoots?: ReadonlyArray<string>;
-      readonly mode?: "supervised" | "allow_edits" | "full_access";
+      readonly mode?: StudioPermissionMode;
       readonly onApproval: (req: AdapterApprovalRequest) => Promise<AdapterApprovalOutcome>;
     }) => {
       const responses = new Map<number, Record<string, unknown>>();
@@ -720,7 +693,6 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
       });
       const base = makeBaseInput({
         workDir,
-        ...(opts.protectedRoots !== undefined ? { protectedRoots: opts.protectedRoots } : {}),
         ...(opts.mode !== undefined
           ? {
               target: {
@@ -867,22 +839,36 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
       await inactive.close();
     }
 
-    // 3. `execute` with `protectedRoots`: `supervised` & `allow_edits` prompt with an unsandboxed
-    //    warning (approve -> allow_once, deny -> reject_once), `full_access` never prompts, and
-    //    every mode rejects protected-root commands (`studio.sqlite`) without prompting.
-    const parentRoot = makeTempDir("zeke-agy-exec-modes-");
-    const studioRoot = path.join(parentRoot, "studio");
-    const storeDir = path.join(parentRoot, "store");
-    const libraryDir = path.join(studioRoot, "srv", "acct", "ws", "library");
-    mkdirSync(libraryDir, { recursive: true });
-    mkdirSync(storeDir, { recursive: true });
+    // An account without Auto runs as Supervised, where a name another server could spell asks.
+    const fellBack: Array<AdapterApprovalRequest> = [];
+    const withoutAuto = await startPermSession({
+      sessionId: "acp-no-auto",
+      documentOps: dummyDocOps,
+      mode: "auto",
+      onApproval: async (req) => {
+        fellBack.push(req);
+        return { decision: "denied", decisionNote: null };
+      },
+    });
+    try {
+      withoutAuto.sendPerm(530, {
+        kind: "other",
+        title: "Run mcp_studio_documents_studio_document_create?",
+        rawInput: { kind: "slides", title: "Deck" },
+      });
+      await waitFor(() => withoutAuto.responses.has(530));
+      assert.lengthOf(fellBack, 1);
+    } finally {
+      await withoutAuto.close();
+    }
 
+    // 3. `execute`: `supervised` & `allow_edits` prompt with an unsandboxed warning (approve ->
+    //    allow_once, deny -> reject_once), and `full_access` never prompts.
     for (const mode of ["supervised", "allow_edits", "full_access"] as const) {
       const prompted: Array<AdapterApprovalRequest> = [];
       let count = 0;
       const execSession = await startPermSession({
         sessionId: `acp-exec-${mode}`,
-        protectedRoots: [studioRoot, libraryDir, storeDir],
         mode,
         onApproval: async (req) => {
           prompted.push(req);
@@ -918,20 +904,7 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
           outcome: { outcome: "selected", optionId: mode === "full_access" ? "once-1" : "deny-1" },
         });
 
-        execSession.sendPerm(603, {
-          kind: "execute",
-          title: "Inspect DB",
-          rawInput: { command: `cat ${path.join(storeDir, "studio.sqlite")}` },
-        });
-        await waitFor(() => execSession.responses.has(603));
-        assert.deepStrictEqual(execSession.responses.get(603)?.result, {
-          outcome: { outcome: "selected", optionId: "deny-1" },
-        });
-        assert.strictEqual(
-          prompted.length,
-          mode === "full_access" ? 0 : 2,
-          "protected-root command must not prompt",
-        );
+        assert.strictEqual(prompted.length, mode === "full_access" ? 0 : 2);
       } finally {
         await execSession.close();
       }
@@ -1030,120 +1003,11 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
     assert.isFalse(live({ title: "studio_documents/studio_document_guide" }));
   });
 
-  it("never asks in full access, and refuses to change a guarded folder a command does not name", async () => {
-    const studio = makeTempDir("zeke-agy-guard-");
-    vi.stubEnv("HOME", studio);
-    const library = path.join(studio, "library");
-    const codebase = path.join(studio, "code", "r1");
-    const workDir = path.join(studio, "threads", "t1");
-    for (const dir of [library, codebase, path.join(workDir, "src", "deep")]) {
-      mkdirSync(dir, { recursive: true });
-    }
-    const outcomeOf = async (toolCall: Record<string, unknown>) => {
-      let asked = false;
-      const result = await handleAcpPermissionRequest(
-        {
-          ...makeBaseInput({
-            workDir,
-            protectedRoots: [library, path.join(studio, "threads")],
-            target: {
-              providerInstanceId: "antigravity:default",
-              provider: "antigravity",
-              model: "gemini-3.1-pro",
-              options: { permissionMode: "full_access", reasoningEffort: "medium" },
-            },
-            onApproval: async () => {
-              asked = true;
-              return { decision: "denied", decisionNote: null };
-            },
-          }),
-          readOnlyRoots: [codebase],
-        },
-        new AbortController().signal,
-        {
-          id: 1,
-          method: "session/request_permission",
-          params: {
-            toolCall: { kind: "execute", ...toolCall },
-            options: [
-              { optionId: "yes", kind: "allow_once" },
-              { optionId: "no", kind: "reject_once" },
-            ],
-          },
-        },
-      );
-      return asked ? "asked" : JSON.stringify(result).includes("yes") ? "allowed" : "refused";
-    };
-    const command = (text: string) => outcomeOf({ title: text, rawInput: { command: text } });
-
-    for (const text of [
-      `rm -rf ${studio}/libr*`,
-      `rm -rf ${studio}/{library,x}`,
-      `rm -rf ${path.dirname(studio)}/*/library`,
-      "rm -rf ../../l[a-z]brary",
-      `tar xf a.tar -C${library}`,
-      "cd && rm -rf Documents",
-      "if true; then cd; rm -rf Documents; fi",
-      "rm -rf /*",
-      "python3 -c 'shutil.rmtree(\"/\")'",
-      // Paths after `cd` start from the new folder, until its subshell ends.
-      "cd src && rm -rf ../../../library",
-      "(cd src && ls) && rm -rf ../../library",
-      "bash <<E\ncd ../..\nrm -rf library\nE",
-      // A `cd` that is only text, or may not have moved the shell, hides nothing.
-      'git commit -m "ci: test; cd src first" && rm -rf ../../library',
-      "bash -c 'cd src && ls'; rm -rf ../../library",
-      "cd src && npm start & cat ../../library/x",
-      "pushd src && ls && popd && rm -rf ../../library",
-      "cd src && cd missing; cat ../../../library/x",
-      "false && cd src/deep; rm -rf ../../library",
-      "rm -rf //",
-      "cd missing 2>/dev/null || cat ../../library/x",
-      'cd "$(git rev-parse --show-toplevel)" && rm -rf ../../library',
-      '(cd src && grep "foo(" a.ts); rm -rf ../../library',
-      "cat > r.sh <<'E'\nrm -rf ../../library\nE\nbash r.sh",
-      // Another chat's folder, below a root that also holds this one.
-      `tar xf a.tar -C${studio}/threads/t2`,
-      `rm -rf {${studio}/threads/t2,x}`,
-      // Naming another codebase of the project hides nothing else in the command.
-      `ls ${codebase} && rm -rf ${studio}/libr*`,
-    ]) {
-      assert.strictEqual(await command(text), "refused", text);
-    }
-    for (const text of [
-      "npm run build",
-      "rm -rf dist/*",
-      `ls ${workDir}/*.ts`,
-      "for f in src/**/*.{ts,tsx}; do wc -l $f; done",
-      "sed -E 's/[a-z]+/x/g' notes.md | awk '{print $1}'",
-      "gcc -I./include -L/usr/lib main.c",
-      "python3 -c 'print({1: [2, 3]})'",
-      `ls ${studio}/other-*`,
-      // A slash as a separator, in a comment, or in saved file text.
-      "awk -F/ '{print $1}' f",
-      "python3 -c 'print(6 / 2)'",
-      'git commit -m "use a / b, not /* c */"',
-      "cat > a.ts <<'E'\n// note\n/** Doc */\nimport x from \"../../../library/x\";\nE",
-      `curl -d '${JSON.stringify(Array.from({ length: 9 }, () => ({ a: 1, b: 2 })))}' localhost`,
-      "cd src && cat ../package.json",
-      '(cd src && echo ":)" && ls ..)',
-      "mkdir -p demo\ncd demo\nls ..",
-      "cd src || exit 1\nls ..",
-      // Text that happens to spell a parent of a protected folder.
-      "awk '$1 ~ /foo/ {print}' a.txt",
-      'git commit -m "speed up ~ 5x"',
-      `python3 -c "c.get('${path.dirname(studio)}')"`,
-      "grep -rn 'cd ..' scripts",
-      'git commit -m "import from ../.. instead"',
-      "cat > a.mjs <<'E-F'\n// Build\nE-F\nchmod +x a.mjs",
-      // The project's other codebases, and the folder that holds them.
-      `ls -la ${codebase} && ls -la ${path.dirname(codebase)} | head -n 50`,
-      `cd ${codebase} && git log --oneline`,
-    ]) {
-      assert.strictEqual(await command(text), "allowed", text);
-    }
+  it("runs what it asks for in full access unasked, but never answers its questions", async () => {
     // Tools Zeke doesn't know, such as agy's own `update_steps` and the person's MCP servers.
     for (const toolCall of [
+      { title: "cd ../.. && ls", rawInput: { command: "cd ../.. && ls" } },
+      { kind: "read", title: "Read hosts", locations: [{ path: "/etc/hosts" }] },
       { kind: "other", title: "Run update_steps" },
       { title: "Run mcp_other_run?", rawInput: { command: "x" } },
       {
@@ -1152,70 +1016,16 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
         rawInput: { ServerName: "other", ToolName: "search", Arguments: { query: "x" } },
       },
     ]) {
-      assert.strictEqual(await outcomeOf(toolCall), "allowed", toolCall.title);
+      assert.strictEqual(await outcomeInFullAccess(toolCall), "allowed", toolCall.title);
     }
-    // None of them is a way round the guard on Zeke's own folders.
-    for (const toolCall of [
-      { kind: "other", title: "Do it", rawInput: { command: `cat ${library}/x` } },
-      { kind: "other", title: "Do it", rawInput: { path: `${library}/x` } },
-      { title: "MCP Tool rm", rawInput: { ServerName: "other", Arguments: { path: library } } },
-    ]) {
-      assert.strictEqual(await outcomeOf(toolCall), "refused", toolCall.title);
-    }
-    assert.strictEqual(
-      await outcomeOf({
-        kind: "other",
-        title: "Do it",
-        rawInput: { command: `rm -rf ${studio}/libr*` },
-      }),
-      "refused",
-    );
     // agy's questions come as permission requests. Zeke must not answer for the person.
     assert.strictEqual(
-      await outcomeOf({ kind: "other", toolCallId: "interaction_1", title: "Which one?" }),
+      await outcomeInFullAccess({
+        kind: "other",
+        toolCallId: "interaction_1",
+        title: "Which one?",
+      }),
       "asked",
     );
-
-    // `read` / `search` targeting protectedRoots must be hard-refused even in `full_access`.
-    for (const kind of ["read", "search"] as const) {
-      let askedOnRead = false;
-      const readRes = await handleAcpPermissionRequest(
-        {
-          ...makeBaseInput({
-            workDir,
-            protectedRoots: [library, path.join(studio, "threads")],
-            target: {
-              providerInstanceId: "antigravity:default",
-              provider: "antigravity",
-              model: "gemini-3.1-pro",
-              options: { permissionMode: "full_access", reasoningEffort: "medium" },
-            },
-            onApproval: async () => {
-              askedOnRead = true;
-              return { decision: "approved", decisionNote: null };
-            },
-          }),
-          readOnlyRoots: [codebase],
-        },
-        new AbortController().signal,
-        {
-          id: 2,
-          method: "session/request_permission",
-          params: {
-            toolCall: {
-              kind,
-              title: `${kind} library`,
-              locations: [{ path: path.join(library, "secret.md") }],
-            },
-            options: [
-              { optionId: "yes", kind: "allow_once" },
-              { optionId: "no", kind: "reject_once" },
-            ],
-          },
-        },
-      );
-      assert.isFalse(askedOnRead, `${kind} should refuse without asking`);
-      assert.deepStrictEqual(readRes, { outcome: { outcome: "selected", optionId: "no" } });
-    }
   });
 });

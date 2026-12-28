@@ -4,7 +4,7 @@ import type {
   StudioDocumentOpResponse,
   StudioPermissionMode,
 } from "@zeke/shared";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -158,7 +158,6 @@ const makeRunInput = (
     prompt: "Summarize the project",
     fallbackPrompt: "Fallback context: Summarize the project",
     workDir,
-    protectedRoots: overrides?.protectedRoots ?? [],
     extraWritableRoots: overrides?.extraWritableRoots ?? [],
     readOnlyRoots: overrides?.readOnlyRoots ?? [],
     inputsDir: overrides?.inputsDir ?? null,
@@ -447,166 +446,36 @@ describe("Pi RPC protocol & model helpers", () => {
 });
 
 describe("Pi permission gate & root containment", () => {
-  it("hard-denies protectedRoots and readOnlyRoots across all modes including full_access", async () => {
-    const rootDir = makeTempDir("zeke-pi-policy-");
-    const workDir = path.join(rootDir, "work");
-    const protectedDir = path.join(rootDir, "library");
-    const readOnlyDir = path.join(rootDir, "other-repo");
-    mkdirSync(workDir, { recursive: true });
-    mkdirSync(protectedDir, { recursive: true });
-    mkdirSync(readOnlyDir, { recursive: true });
-
+  it("in full_access runs and reads anything unasked, and refuses only edits in read-only folders", async () => {
+    const workDir = makeTempDir("zeke-pi-policy-");
+    const readOnlyDir = makeTempDir("zeke-pi-readonly-");
+    const elsewhere = makeTempDir("zeke-pi-elsewhere-");
     const { input, stub } = makeRunInput({
       workDir,
-      protectedRoots: [protectedDir],
-      readOnlyRoots: [readOnlyDir],
-      target: makeRunTarget({ permissionMode: "full_access" }),
-    });
-    const signal = new AbortController().signal;
-
-    // Write to protected root is hard-denied with zero approval prompt.
-    expect(
-      await evaluatePiToolGate({
-        input,
-        signal,
-        gate: {
-          toolName: "write",
-          input: { path: path.join(protectedDir, "secret.md") },
-          cwd: workDir,
-        },
-      }),
-    ).toBe(false);
-
-    // Edit in readOnlyRoots is hard-denied in full_access.
-    expect(
-      await evaluatePiToolGate({
-        input,
-        signal,
-        gate: {
-          toolName: "edit",
-          input: { path: path.join(readOnlyDir, "index.ts") },
-          cwd: workDir,
-        },
-      }),
-    ).toBe(false);
-
-    // Reading inside readOnlyRoots is allowed without prompting.
-    expect(
-      await evaluatePiToolGate({
-        input,
-        signal,
-        gate: {
-          toolName: "read",
-          input: { path: path.join(readOnlyDir, "index.ts") },
-          cwd: workDir,
-        },
-      }),
-    ).toBe(true);
-
-    // Shell command referencing protected root is hard-denied with zero prompts.
-    expect(
-      await evaluatePiToolGate({
-        input,
-        signal,
-        gate: {
-          toolName: "bash",
-          input: { command: `rm -rf "${protectedDir}/deck.json"` },
-          cwd: workDir,
-        },
-      }),
-    ).toBe(false);
-    expect(stub.approvals).toHaveLength(0);
-
-    // Normal inspectable shell commands auto-approve in full_access even when guarded roots exist.
-    for (const command of ["pnpm test", "git clone https://github.com/org/repo.git"]) {
-      expect(
-        await evaluatePiToolGate({
-          input,
-          signal,
-          gate: { toolName: "bash", input: { command }, cwd: workDir },
-        }),
-      ).toBe(true);
-    }
-    expect(stub.approvals).toHaveLength(0);
-
-    // Shell commands may use readOnlyRoots; one that could remove a protected folder is refused.
-    const deniedPrompt = makeRunInput({
-      workDir,
-      protectedRoots: [protectedDir],
       readOnlyRoots: [readOnlyDir],
       target: makeRunTarget({ permissionMode: "full_access" }),
       approvalDecision: "denied",
     });
-    expect(
-      await evaluatePiToolGate({
-        input: deniedPrompt.input,
-        signal,
-        gate: {
-          toolName: "bash",
-          input: { command: `touch "${readOnlyDir}/hacked"` },
-          cwd: workDir,
-        },
-      }),
-    ).toBe(true);
-    expect(
-      await evaluatePiToolGate({
-        input: deniedPrompt.input,
-        signal,
-        gate: {
-          toolName: "bash",
-          input: { command: `rm -rf "${rootDir}/libr*"` },
-          cwd: workDir,
-        },
-      }),
-    ).toBe(false);
-
-    // Relative file paths resolve against `gate.cwd` (cannot escape into protected/read-only cwd),
-    // and `find` with traversal patterns is refused in full_access.
-    expect(
-      await evaluatePiToolGate({
-        input: deniedPrompt.input,
-        signal,
-        gate: {
-          toolName: "write",
-          input: { path: "pwn.md" },
-          cwd: protectedDir,
-        },
-      }),
-    ).toBe(false);
-    expect(
-      await evaluatePiToolGate({
-        input: deniedPrompt.input,
-        signal,
-        gate: {
-          toolName: "edit",
-          input: { path: "index.ts" },
-          cwd: readOnlyDir,
-        },
-      }),
-    ).toBe(false);
-    expect(
-      await evaluatePiToolGate({
-        input: deniedPrompt.input,
-        signal,
-        gate: {
-          toolName: "read",
-          input: { path: "secret.md" },
-          cwd: protectedDir,
-        },
-      }),
-    ).toBe(false);
-    expect(
-      await evaluatePiToolGate({
-        input: deniedPrompt.input,
-        signal,
-        gate: {
-          toolName: "find",
-          input: { pattern: "../../library/*" },
-          cwd: workDir,
-        },
-      }),
-    ).toBe(false);
-    expect(deniedPrompt.stub.approvals).toHaveLength(0);
+    for (const [expected, toolName, toolInput, cwd] of [
+      [false, "edit", { path: path.join(readOnlyDir, "index.ts") }, workDir],
+      // A relative path starts from the folder Pi is in.
+      [false, "write", { path: "index.ts" }, readOnlyDir],
+      [true, "read", { path: "index.ts" }, readOnlyDir],
+      [true, "bash", { command: `touch "${readOnlyDir}/x"` }, workDir],
+      [true, "bash", { command: "pnpm test" }, workDir],
+      [true, "write", { path: path.join(elsewhere, "x.md") }, workDir],
+      [true, "read", { path: path.join(elsewhere, "x.md") }, workDir],
+      [true, "ls", { path: elsewhere }, workDir],
+      [true, "find", { pattern: "../../library/*" }, workDir],
+    ] as const) {
+      const answer = await evaluatePiToolGate({
+        input,
+        signal: new AbortController().signal,
+        gate: { toolName, input: toolInput, cwd },
+      });
+      expect([toolName, toolInput, answer]).toEqual([toolName, toolInput, expected]);
+    }
+    expect(stub.approvals).toHaveLength(0);
   });
 
   it("auto-allows edits in workDir for allow_edits and prompts in supervised", async () => {

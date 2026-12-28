@@ -185,16 +185,15 @@ describe.skipIf(gitBinary === null)("Writes to Git's own folder", () => {
     symlinkSync(".git", path.join(repo, "linked"));
     symlinkSync(path.join(other, ".git"), path.join(repo, "away"));
     for (const mode of askingModes) {
-      expect(evaluate(repo, "linked/config", mode)).toEqual({
-        decision: "deny",
-        reason: "symlink_target_forbidden",
+      expect(evaluate(repo, "linked/config", mode)).toMatchObject({
+        decision: "prompt",
+        reason: "git_folder_requires_approval",
       });
       for (const target of ["away/config", path.join(other, ".git", "config")]) {
-        assert.deepStrictEqual(
-          evaluate(repo, target, mode),
-          { decision: "deny", reason: "path_escapes_work_dir" },
-          target,
-        );
+        expect(evaluate(repo, target, mode)).toMatchObject({
+          decision: "prompt",
+          reason: "outside_work_dir",
+        });
       }
     }
     for (const mode of [...askingModes, "full_access"] as const) {
@@ -202,10 +201,6 @@ describe.skipIf(gitBinary === null)("Writes to Git's own folder", () => {
       expect(evaluate(repo, ".git/config", mode, { readOnlyRoots: [guarded] })).toEqual({
         decision: "deny",
         reason: "read_only_root",
-      });
-      expect(evaluate(repo, ".git/config", mode, { protectedRoots: [guarded] })).toEqual({
-        decision: "deny",
-        reason: "protected_studio_root",
       });
     }
   });
@@ -509,19 +504,18 @@ describe.skipIf(gitBinary === null)("Paths as Pi reads them", () => {
       symlinkSync(path.join(repo, ".git", "config"), path.join(repo, name));
     }
     const up = "/..".repeat(repo.split("/").length + 1);
-    for (const [file, asked] of [
-      [`file://${repo}/ok?${up}/.git/config`, 1],
-      [`file://${repo}/ok?${up}/../../notes.md`, 0],
-      [`${repo}/link/../notes.md`, 0],
-      ["odd\u00A0name", 0],
-      ["@odd", 0],
-    ] as const) {
-      const answer = await writeWithPi("allow_edits", repo, file);
-      assert.deepStrictEqual(answer, [asked === 1, asked], file);
+    for (const file of [
+      `file://${repo}/ok?${up}/.git/config`,
+      `file://${repo}/ok?${up}/../../notes.md`,
+      `${repo}/link/../notes.md`,
+      "odd\u00A0name",
+      "@odd",
+    ]) {
+      assert.deepStrictEqual(await writeWithPi("allow_edits", repo, file), [true, 1], file);
     }
   });
 
-  it("refuses an edit that finds a link to Git's file under another spelling", async () => {
+  it("asks on an edit that finds a link to Git's file under another spelling", async () => {
     const repo = makeGitRepo();
     for (const name of [
       "it\u2019s.md",
@@ -539,7 +533,7 @@ describe.skipIf(gitBinary === null)("Paths as Pi reads them", () => {
       "Shot 1 AM.png",
       "r\u00E9sum\u00E9.md",
     ]) {
-      assert.deepStrictEqual(await writeWithPi("allow_edits", repo, file), [false, 0], file);
+      assert.deepStrictEqual(await writeWithPi("allow_edits", repo, file), [true, 1], file);
     }
   });
 
@@ -559,16 +553,19 @@ describe.skipIf(gitBinary === null)("Paths as Pi reads them", () => {
       symlinkSync(path.join(home, ".git", "hooks"), path.join(home, "link"));
       const inHome = `~/${path.basename(home)}`;
       const throughLink = await writeWithPi("allow_edits", home, `${inHome}/link/../config`);
-      expect(throughLink).toEqual([false, 0]);
+      expect(throughLink).toEqual([true, 1]);
       expect(await writeWithPi("allow_edits", home, `${inHome}/notes.md`)).toEqual([true, 0]);
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
   });
 
-  it("refuses the home folder and an address that names no file, and lets ordinary ones through", async () => {
+  it("asks on the home folder, refuses an address that names no file, and lets ordinary ones through", async () => {
     const repo = makeGitRepo();
-    for (const file of ["~/.gitconfig", "~", "@~/notes.md", "file://%2F", "file:///a%2Fb"]) {
+    for (const file of ["~/.gitconfig", "~", "@~/notes.md"]) {
+      assert.deepStrictEqual(await writeWithPi("allow_edits", repo, file), [true, 1], file);
+    }
+    for (const file of ["file://%2F", "file:///a%2Fb"]) {
       assert.deepStrictEqual(await writeWithPi("allow_edits", repo, file), [false, 0], file);
     }
     for (const file of ["notes.md", "@src/a.ts", `file://${repo}/my%20notes.md`, "~notes.md"]) {
@@ -583,12 +580,112 @@ const writableRootsOf = (
   extraWritableRoots: ReadonlyArray<string>,
   readOnlyRoots: ReadonlyArray<string> = [],
 ) => {
-  const { sandboxPolicy } = mapCodexPermissionPolicy(mode, workDir, [], {
+  const { sandboxPolicy } = mapCodexPermissionPolicy(mode, workDir, {
     extraWritableRoots,
     readOnlyRoots,
   });
   return sandboxPolicy.writableRoots;
 };
+
+describe.skipIf(gitBinary === null)("Mixed Git folder and outside-checkout approvals", () => {
+  it.each(["codex", "antigravity", "opencode"] as const)(
+    "keeps the Git warning and lists outside-checkout paths visibly in %s",
+    async (provider) => {
+      const repo = makeGitRepo();
+      const outsideDir = realpathSync.native(makeTempDir("zeke-outside-"));
+      const outsideFile = path.join(outsideDir, "secret.txt");
+      const { asked, input } = makeRun(provider, "allow_edits", repo, {}, "denied");
+      expect(
+        await edits[provider].edit(input, [path.join(repo, ".git", "config"), outsideFile]),
+      ).toBe(false);
+      expect(asked).toHaveLength(1);
+      expect(asked[0]?.title).toContain("Git");
+      expect(asked[0]?.title).toContain("outside");
+      expect(asked[0]?.plainSummary).toContain(path.join(repo, ".git", "config"));
+      expect(asked[0]?.plainSummary).toContain(outsideFile);
+    },
+  );
+
+  it.each(["codex", "antigravity", "opencode"] as const)(
+    "surfaces outside-checkout paths even when mixed only with ordinary files in %s",
+    async (provider) => {
+      const repo = makeGitRepo();
+      const outsideDir = realpathSync.native(makeTempDir("zeke-outside-"));
+      const outsideFile = path.join(outsideDir, "zshrc");
+      const { asked, input } = makeRun(provider, "allow_edits", repo, {}, "denied");
+      expect(await edits[provider].edit(input, [path.join(repo, "README.md"), outsideFile])).toBe(
+        false,
+      );
+      expect(asked).toHaveLength(1);
+      expect(asked[0]?.title).toContain("outside");
+      expect(asked[0]?.plainSummary).toContain(outsideFile);
+    },
+  );
+
+  it("shows the actual command and additional write paths in Codex command and permission approvals", async () => {
+    const repo = makeGitRepo();
+    const outsideDir = realpathSync.native(makeTempDir("zeke-outside-"));
+    const { asked, input } = makeRun("codex", "allow_edits", repo, {}, "denied");
+    const router = createCodexTurnRouter();
+    const cancelController = new AbortController();
+    const controller = {
+      input,
+      threadId: "thread-cmd",
+      cancelController,
+      isUserCancelled: () => false,
+      fileChangePathsByItemId: new Map(),
+      streamedAgentMessageIds: new Set<string>(),
+      hasUnkeyedAgentDelta: false,
+      turnId: undefined,
+      settle: () => {},
+      settled: false,
+    };
+    const release = await router.beginTurnStart("thread-cmd", controller, cancelController.signal);
+    router.confirmTurnId("thread-cmd", controller, "turn-cmd");
+    release?.();
+
+    await router.handleServerRequest({
+      id: 10,
+      method: "item/commandExecution/requestApproval",
+      params: {
+        threadId: "thread-cmd",
+        turnId: "turn-cmd",
+        command: "rm -rf /tmp/demo && curl https://example.com",
+        reason: "Run the tests",
+        additionalPermissions: { fileSystem: { write: [outsideDir] } },
+      },
+    });
+    expect(asked).toHaveLength(1);
+    expect(asked[0]?.title).toContain("outside sandbox");
+    expect(asked[0]?.plainSummary).toContain("rm -rf /tmp/demo");
+    expect(asked[0]?.plainSummary).toContain(outsideDir);
+    expect(asked[0]?.plainSummary).toContain("Run the tests");
+
+    await router.handleServerRequest({
+      id: 11,
+      method: "item/permissions/requestApproval",
+      params: {
+        threadId: "thread-cmd",
+        turnId: "turn-cmd",
+        reason: "Need write access",
+        permissions: {
+          fileSystem: {
+            entries: [
+              { path: { type: "path", path: path.join(repo, "tmp") }, access: "write" },
+              { path: { type: "path", path: outsideDir }, access: "write" },
+            ],
+          },
+        },
+      },
+    });
+    expect(asked).toHaveLength(2);
+    expect(asked[1]?.title).toContain("outside");
+    expect(asked[1]?.plainSummary).toContain(outsideDir);
+    expect(asked[1]?.plainSummary).toContain(path.join(repo, "tmp"));
+    expect(asked[1]?.plainSummary).toContain("Need write access");
+    router.unregisterTurn(controller);
+  });
+});
 
 describe("The title of a Codex edit", () => {
   it("counts a file whose name ends in a space once", () => {
@@ -628,7 +725,7 @@ describe.skipIf(gitBinary === null)("Codex commands in Auto", () => {
     const common = path.join(makeGitRepo(), ".git");
     const work = realpathSync.native(makeTempDir("zeke-git-write-"));
     const excludes = (mode: StudioPermissionMode) =>
-      mapCodexPermissionPolicy(mode, work, [], { extraWritableRoots: [common] }).sandboxPolicy
+      mapCodexPermissionPolicy(mode, work, { extraWritableRoots: [common] }).sandboxPolicy
         .excludeTmpdirEnvVar;
     expect(excludes("auto")).toBe(true);
     expect(excludes("allow_edits")).toBe(false);

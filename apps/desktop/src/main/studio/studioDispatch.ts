@@ -807,14 +807,12 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         pendingFallbackReceipts.set(entry.runId, pendingFallbackReceipt);
       }
 
-      const protectedRoots = directories.protectedRootsForScope(entry.scope);
       const stageInputs =
         inputsDir === null
           ? null
           : stageDisposableRunInputs({
               managedWorkDir: inputsDir,
               studioRoot: directories.studioRoot,
-              protectedRoots,
               workDir: checkout.workDir,
               ...(entry.stagedAttachmentPaths !== undefined
                 ? { requiredRelPaths: entry.stagedAttachmentPaths }
@@ -862,11 +860,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         entry.chatId,
         effectiveTarget,
       );
-      const access = withLinkedCodebases(
-        checkout,
-        effectiveTarget.options.permissionMode,
-        protectedRoots,
-      );
+      const access = withLinkedCodebases(checkout, effectiveTarget.options.permissionMode);
       const projectInstructions = yield* readProjectInstructions(entry.scope, entry.chatId);
       const editedNote = yield* editedFilesNote(store, entry.scope, entry.chatId);
       const runNotes = [
@@ -895,7 +889,6 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
               ? assemblePrompt(dispatchPrompt, true)
               : null,
         workDir: checkout.workDir,
-        protectedRoots,
         extraWritableRoots: access.extraWritableRoots,
         readOnlyRoots: access.readOnlyRoots,
         ...(checkout.readOnly === true ? { readOnly: true } : {}),

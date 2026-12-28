@@ -80,8 +80,7 @@ import { unsupportedSetupStep } from "./vendorCliInstall.ts";
  *   grace timeout on `initialize`, without blocking `CredentialLock` writers.
  * - Strictly validates any surfaced Google login URL to `https://accounts.google.com`.
  * - Inspects ALL paths in ACP `session/request_permission` (`toolCall.locations`
- *   and `toolCall.rawInput`) with fail-closed `evaluateStudioFileWritePolicy` and
- *   `doesDirectoryGrantEncloseProtectedRoot` across all permission tiers.
+ *   and `toolCall.rawInput`), so none can hide an edit in a read-only folder.
  * - Rejects persistent-only (`allow_always` / `reject_always`) permission choices
  *   for one-shot approvals so commands, fetches, and edits never mint persistent grants.
  * - Suppresses historical ACP `session/update` replays during `session/load` until

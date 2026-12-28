@@ -909,15 +909,10 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
           const policy =
             input.readOnly === true
               ? readOnlyCodexPolicy
-              : mapCodexPermissionPolicy(
-                  input.target.options.permissionMode,
-                  input.workDir,
-                  input.protectedRoots,
-                  {
-                    extraWritableRoots: input.extraWritableRoots ?? [],
-                    readOnlyRoots: input.readOnlyRoots ?? [],
-                  },
-                );
+              : mapCodexPermissionPolicy(input.target.options.permissionMode, input.workDir, {
+                  extraWritableRoots: input.extraWritableRoots ?? [],
+                  readOnlyRoots: input.readOnlyRoots ?? [],
+                });
 
           const setup = await credentialLock.withReadLock(
             { provider: "codex", configDir: codexHome },

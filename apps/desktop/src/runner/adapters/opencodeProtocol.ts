@@ -16,11 +16,9 @@ import {
 } from "@zeke/shared/studioState";
 import semver from "semver";
 import {
-  doesDirectoryGrantEncloseProtectedRoot,
+  doesGrantEncloseReadOnlyRoot,
   evaluateStudioFileWritePolicy,
-  isProtectedStudioWritePath,
   isReadableStudioPath,
-  rootsGrantsMustNotEnclose,
   writeRootsOf,
 } from "../../studio/fileWritePolicy.ts";
 import type { AdapterRunInput } from "../HarnessAdapter.ts";
@@ -32,7 +30,9 @@ import {
   gitFolderQuestion,
   isRecord,
   normalizePlanStepStatus,
+  outsideFolderQuestion,
   pathReadings,
+  mayEditReadOnlyFolder,
   requestMediatedApproval,
 } from "./adapterUtils.ts";
 import { openCodeLimitOf, openCodeRetryLimitOf } from "./agentLimits.ts";
@@ -44,10 +44,7 @@ import {
   normalizeDiscoveredEffort,
   sanitizeModelText,
 } from "./modelDiscovery.ts";
-import {
-  evaluateShellCommandPolicy,
-  isTraversalOrAbsoluteGlobPattern,
-} from "./shellCommandPolicy.ts";
+import { extractShellCommandText, isTraversalOrAbsoluteGlobPattern } from "./toolCallText.ts";
 import type { StudioDocumentMcpHttpServerHandle } from "./studioDocumentMcpHttp.ts";
 
 /**
@@ -59,8 +56,7 @@ import type { StudioDocumentMcpHttpServerHandle } from "./studioDocumentMcpHttp.
  * - Strictly restricts parsed server URLs to loopback hosts (`127.0.0.1`,
  *   `localhost`, `[::1]`) before sending `Authorization: Basic` credentials.
  * - Routes all mutating/command/external permissions through `"ask"` so Zeke's
- *   runner enforces `protectedRoots` and `readOnlyRoots` across ALL permission
- *   modes (including `full_access`) and replies strictly `"once"` or `"reject"`
+ *   runner answers by the permission mode, and replies strictly `"once"` or `"reject"`
  *   (never persistent `"always"`).
  * - Bounds SSE event buffering (`maxOpenCodeSseEventBytes`) to prevent OOM.
  */
@@ -166,9 +162,8 @@ const readOnlyOpenCodeRules = (
  *
  * OpenCode has no OS-level filesystem sandbox, so mutating tools (`edit`,
  * `write`, `bash`, `external_directory`) are always routed through `"ask"`
- * so Zeke's runner enforces `fileWritePolicy`, `protectedRoots`, and
- * `readOnlyRoots` consistently across every permission tier (auto-allowing
- * safe workspace edits in `allow_edits`/`full_access` in < 1ms via `"once"`).
+ * and Zeke's runner answers by the permission mode, which can change between
+ * turns, and refuses edits in `readOnlyRoots` in every one.
  */
 export const buildOpenCodePermissionRuleset = (
   /** This run's own tools (`openCodeStudioToolNames`), by exact name, never a prefix. */
@@ -994,8 +989,7 @@ const mapOpenCodeApprovalKind = (permission: string): StudioApprovalKind => {
 };
 
 /**
- * Evaluates an OpenCode `permission.asked` event against Zeke's authoritative
- * `fileWritePolicy`, `protectedRoots`, `readOnlyRoots`, and one-shot approval flow.
+ * Answers an OpenCode `permission.asked` event by the permission mode.
  * Always returns strictly `"once"` or `"reject"` (never persistent `"always"`).
  */
 export const evaluateOpenCodePermissionRequest = async (options: {
@@ -1020,8 +1014,6 @@ export const evaluateOpenCodePermissionRequest = async (options: {
   const lowerPerm = request.permission.toLowerCase();
   const targetPaths = extractPermissionPaths(request);
   const primaryPath = targetPaths[0] ?? null;
-  // Where Zeke can't tell that a path stays out of its protected folders.
-  let mayReachProtected = false;
 
   // Read-only permissions (`read`, `glob`, `grep`, `list`):
   if (
@@ -1030,66 +1022,25 @@ export const evaluateOpenCodePermissionRequest = async (options: {
     lowerPerm === "grep" ||
     lowerPerm === "list"
   ) {
-    const isDirectorySearch = lowerPerm === "glob" || lowerPerm === "grep" || lowerPerm === "list";
     const hasTraversalPattern =
       (lowerPerm === "glob" || lowerPerm === "grep") &&
       request.patterns.some((pattern) => isTraversalOrAbsoluteGlobPattern(pattern));
-    let enclosesProtectedRoot = false;
-    for (const candidate of targetPaths) {
-      if (!isReadableStudioPath(input, candidate)) {
-        if (
-          isProtectedStudioWritePath(
-            input.workDir,
-            candidate,
-            input.protectedRoots,
-            input.extraWritableRoots,
-            input.readOnlyRoots,
-          )
-        ) {
-          return "reject";
-        }
-        if (
-          isDirectorySearch &&
-          doesDirectoryGrantEncloseProtectedRoot(candidate, input.workDir, input.protectedRoots)
-        ) {
-          enclosesProtectedRoot = true;
-        }
-      }
-    }
     if (
       !hasTraversalPattern &&
-      !enclosesProtectedRoot &&
       targetPaths.length > 0 &&
       targetPaths.every((candidate) => isReadableStudioPath(input, candidate))
     ) {
       return "once";
     }
-    mayReachProtected = hasTraversalPattern || enclosesProtectedRoot;
   }
 
-  // External directory grants: hard-deny protected/enclosing roots while allowing readable roots (e.g. `inputsDir`).
-  if (lowerPerm === "external_directory") {
-    for (const candidate of targetPaths) {
-      if (
-        (!isReadableStudioPath(input, candidate) &&
-          isProtectedStudioWritePath(
-            input.workDir,
-            candidate,
-            input.protectedRoots,
-            input.extraWritableRoots,
-            input.readOnlyRoots,
-          )) ||
-        doesDirectoryGrantEncloseProtectedRoot(candidate, input.workDir, input.protectedRoots)
-      ) {
-        return "reject";
-      }
-    }
-    if (
-      targetPaths.length > 0 &&
-      targetPaths.every((candidate) => isReadableStudioPath(input, candidate))
-    ) {
-      return "once";
-    }
+  // Attachments and the project's other folders lie outside the one OpenCode works in.
+  if (
+    lowerPerm === "external_directory" &&
+    targetPaths.length > 0 &&
+    targetPaths.every((candidate) => isReadableStudioPath(input, candidate))
+  ) {
+    return "once";
   }
 
   // File-write permissions (`edit`, `write`, `patch`, `multiedit`, `apply_patch`):
@@ -1099,8 +1050,11 @@ export const evaluateOpenCodePermissionRequest = async (options: {
     lowerPerm === "patch" ||
     lowerPerm === "multiedit" ||
     lowerPerm === "apply_patch";
+  if (isFileWrite && mayEditReadOnlyFolder(input, targetPaths)) {
+    return "reject";
+  }
   let gitPath: string | null = null;
-  mayReachProtected ||= isFileWrite && targetPaths.length === 0;
+  const outsidePaths: Array<string> = [];
   if (isFileWrite && targetPaths.length > 0) {
     let allAllowed = true;
     for (const candidate of targetPaths) {
@@ -1114,11 +1068,7 @@ export const evaluateOpenCodePermissionRequest = async (options: {
       });
       if (
         policy.decision === "deny" ||
-        doesDirectoryGrantEncloseProtectedRoot(
-          candidate,
-          input.workDir,
-          rootsGrantsMustNotEnclose(input),
-        )
+        doesGrantEncloseReadOnlyRoot(candidate, input.workDir, input.readOnlyRoots ?? [])
       ) {
         return "reject";
       }
@@ -1127,6 +1077,8 @@ export const evaluateOpenCodePermissionRequest = async (options: {
         if (policy.reason === "git_folder_requires_approval") {
           // The last one: the first path of a patch is all of its paths in one string.
           gitPath = policy.canonicalTarget;
+        } else if (policy.reason === "outside_work_dir") {
+          outsidePaths.push(policy.canonicalTarget);
         }
       }
     }
@@ -1137,41 +1089,12 @@ export const evaluateOpenCodePermissionRequest = async (options: {
 
   // Shell commands (`bash`, `shell`, `powershell`):
   if (lowerPerm === "bash" || lowerPerm === "shell" || lowerPerm === "powershell") {
-    const { description: _description, ...execMetadata } = request.metadata;
-    const nonWildcardPatterns = request.patterns.filter(
-      (pattern) => pattern.trim() !== "*" && pattern.trim() !== "**",
-    );
-    const patternsCommand = nonWildcardPatterns.join(" ").trim();
-    const commandStr =
-      typeof request.metadata.command === "string" && request.metadata.command.trim().length > 0
-        ? request.metadata.command.trim()
-        : patternsCommand;
-    const commandToolCall: Record<string, unknown> = {
-      title: request.permission,
-      rawInput: {
-        ...execMetadata,
-        ...(commandStr.length > 0 ? { command: commandStr } : {}),
-        // Preserve any extra non-wildcard `patterns` alongside `metadata.command` so differing
-        // pattern targets cannot bypass shell-command inspection.
-        ...(nonWildcardPatterns.length > 0 && patternsCommand !== commandStr
-          ? { patterns: nonWildcardPatterns }
-          : {}),
-      },
-    };
-    const shellPolicy = evaluateShellCommandPolicy({
-      toolCall: commandToolCall,
-      mode,
-      workDir: input.workDir,
-      inputsDir: input.inputsDir,
-      ...writeRootsOf(input),
-    });
-    if (shellPolicy.decision === "deny") {
-      return "reject";
-    }
-    if (shellPolicy.decision === "allow") {
-      return "once";
-    }
-    const extractedCommand = shellPolicy.commandText;
+    const patternsCommand = request.patterns
+      .filter((pattern) => pattern.trim() !== "*" && pattern.trim() !== "**")
+      .join(" ")
+      .trim();
+    const extractedCommand =
+      extractShellCommandText({ rawInput: request.metadata }) || patternsCommand;
     const title = clampStudioTitle(
       extractedCommand.length > 0
         ? `Run ${firstSingleLine(extractedCommand, 100)}`
@@ -1194,8 +1117,7 @@ export const evaluateOpenCodePermissionRequest = async (options: {
         metadata: request.metadata,
       },
       targetPath: primaryPath,
-      // The shell policy already answered in Full access.
-      inFullAccess: "refuse",
+      inFullAccess: "allow",
     });
     return mediated.outcome === "approved" ? "once" : "reject";
   }
@@ -1224,8 +1146,12 @@ export const evaluateOpenCodePermissionRequest = async (options: {
       metadata: request.metadata,
     },
     targetPath: primaryPath,
-    ...(gitPath !== null ? gitFolderQuestion("OpenCode", gitPath) : {}),
-    inFullAccess: mayReachProtected ? "refuse" : "allow",
+    ...(gitPath !== null
+      ? gitFolderQuestion("OpenCode", gitPath, outsidePaths)
+      : outsidePaths.length > 0
+        ? outsideFolderQuestion("OpenCode", outsidePaths)
+        : {}),
+    inFullAccess: "allow",
   });
   return mediated.outcome === "approved" ? "once" : "reject";
 };

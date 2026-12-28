@@ -312,11 +312,9 @@ export const isStudioPermissionMode = (value: unknown): value is StudioPermissio
   value === "supervised" || value === "allow_edits" || value === "auto" || value === "full_access";
 
 /**
- * Permission modes each harness can enforce honestly. `auto` needs an OS sandbox
- * that confines commands to the chat's folder: Codex has one (its own `on-request`
- * + `workspace-write` preset). Claude Code's SDK `auto` classifier would approve
- * file edits without Studio's protected-folder check, and `agy acp` has no
- * filesystem sandbox at all, so both stay without it.
+ * Permission modes each harness currently exposes. `auto` is enabled where the
+ * adapter wires the harness's native Auto mode (currently Codex; Claude Code and
+ * Antigravity follow in the native-modes update).
  */
 export const studioProviderPermissionModes: Readonly<
   Record<StudioProvider, ReadonlyArray<StudioPermissionMode>>

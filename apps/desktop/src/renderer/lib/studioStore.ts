@@ -194,16 +194,22 @@ export const createStudioStore = (
         // while still resolving descriptor defaults when live capabilities exist.
         stickyOptions: {},
       });
+      const restoredMode = clampPermissionModeForProvider(
+        target.options.permissionMode,
+        reconciled.provider,
+        state.capabilities,
+      );
       return {
         selectedProvider: reconciled.provider,
         selectedModel: reconciled.model,
         selectedReasoningEffort: reconciled.reasoningEffort,
         selectedModelOptions: reconciled.extra ?? {},
-        selectedPermissionMode: clampPermissionModeForProvider(
-          target.options.permissionMode,
-          reconciled.provider,
-          state.capabilities,
-        ),
+        // Never silently restore a pre-upgrade Full access thread before the current
+        // Full access disclosure has been acknowledged in this workspace.
+        selectedPermissionMode:
+          restoredMode === "full_access" && !state.fullAccessAcknowledged
+            ? "supervised"
+            : restoredMode,
         userPickedModel: true,
         selectionFromChatTarget: true,
       };

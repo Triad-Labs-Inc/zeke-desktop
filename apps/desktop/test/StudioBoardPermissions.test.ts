@@ -8,7 +8,6 @@ import {
 } from "@zeke/shared";
 import { studioDocumentToolNames } from "@zeke/shared/studioDocumentContracts";
 import { studioProviderPermissionModes } from "@zeke/shared/studioState";
-import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { handleAcpPermissionRequest } from "../src/runner/adapters/antigravityPermissions.ts";
@@ -208,7 +207,6 @@ const inputFor = (provider: StudioProvider, permissionMode: StudioPermissionMode
   const executed: Array<Readonly<Record<string, unknown>>> = [];
   const input = makeAntigravityRunInput({
     workDir: makeTempDir("zeke-board-permissions-"),
-    protectedRoots: [path.join(makeTempDir("zeke-board-library-"), "library")],
     target: {
       providerInstanceId: `${provider}:default`,
       provider,

@@ -391,70 +391,53 @@ describe("Codex Adapter Contract, Discovery & Effort Mapping", () => {
   });
 });
 
-describe("Codex Sandbox, Protected Roots & Approval Mediation", () => {
-  it("maps full_access to danger-full-access whatever folders are guarded", () => {
-    const scopeDir = makeTempDir("zeke-codex-sandbox-");
-    const workDir = path.join(scopeDir, "chats", "chat-1", "work");
-    const libraryDir = path.join(scopeDir, "library");
-    const readOnlyDir = path.join(makeTempDir("zeke-codex-readonly-"), "sibling-repo");
+describe("Codex Sandbox, Read-Only Folders & Approval Mediation", () => {
+  it("maps Studio's modes to Codex's approval policy, reviewer and sandbox", () => {
+    const workDir = makeTempDir("zeke-codex-sandbox-");
+    const readOnlyDir = makeTempDir("zeke-codex-readonly-");
     const nestedReadOnlyDir = path.join(workDir, "nested-readonly");
-    mkdirSync(workDir, { recursive: true });
-    mkdirSync(libraryDir, { recursive: true });
-    mkdirSync(readOnlyDir, { recursive: true });
     mkdirSync(nestedReadOnlyDir, { recursive: true });
-    const canonicalWork = realpathSync.native(workDir);
+    const readOnlyRoots = [readOnlyDir];
 
-    const supervised = mapCodexPermissionPolicy("supervised", workDir, [scopeDir, libraryDir]);
+    const supervised = mapCodexPermissionPolicy("supervised", workDir, { readOnlyRoots });
     assert.strictEqual(supervised.approvalPolicy, "untrusted");
+    assert.strictEqual(supervised.approvalsReviewer, "user");
     assert.strictEqual(supervised.sandbox, "read-only");
     assert.deepStrictEqual(supervised.sandboxPolicy, { type: "readOnly", networkAccess: false });
 
-    const allowEdits = mapCodexPermissionPolicy("allow_edits", workDir, [scopeDir, libraryDir]);
+    const allowEdits = mapCodexPermissionPolicy("allow_edits", workDir, { readOnlyRoots });
     assert.strictEqual(allowEdits.approvalPolicy, "untrusted");
+    assert.strictEqual(allowEdits.approvalsReviewer, "user");
     assert.strictEqual(allowEdits.sandbox, "workspace-write");
-    assert.deepStrictEqual(allowEdits.sandboxPolicy.writableRoots, [canonicalWork]);
+    assert.deepStrictEqual(allowEdits.sandboxPolicy.writableRoots, [realpathSync.native(workDir)]);
     assert.strictEqual(allowEdits.sandboxPolicy.networkAccess, false);
     assert.strictEqual(allowEdits.sandboxPolicy.excludeTmpdirEnvVar, true);
 
-    const autoPolicy = mapCodexPermissionPolicy("auto", workDir, [scopeDir, libraryDir]);
-    assert.strictEqual(autoPolicy.approvalPolicy, "on-request");
-    assert.strictEqual(autoPolicy.approvalsReviewer, "user");
-    assert.strictEqual(autoPolicy.sandbox, "workspace-write");
-
-    // Standard `protectedRoots` keep `danger-full-access` paired with `approvalPolicy: "untrusted"`
-    // so Studio's pre-execution handler gates every command and file write instead of bypassing protected roots.
-    const fullWithProtectedRoots = mapCodexPermissionPolicy("full_access", workDir, [
-      scopeDir,
-      libraryDir,
-    ]);
-    assert.strictEqual(fullWithProtectedRoots.sandbox, "danger-full-access");
-    assert.deepStrictEqual(fullWithProtectedRoots.sandboxPolicy, { type: "dangerFullAccess" });
-    assert.strictEqual(fullWithProtectedRoots.approvalPolicy, "untrusted");
-    assert.strictEqual(fullWithProtectedRoots.approvalsReviewer, "user");
-
-    // A sandbox would have to ask before each command it stops, so none is used even with
-    // read-only folders beside `workDir` or inside it. Studio's handler still sees every command.
-    for (const readOnlyRoot of [readOnlyDir, nestedReadOnlyDir]) {
-      for (const protectedRoots of [[scopeDir, libraryDir], []]) {
-        assert.deepStrictEqual(
-          mapCodexPermissionPolicy("full_access", workDir, protectedRoots, {
-            readOnlyRoots: [readOnlyRoot],
-          }),
-          fullWithProtectedRoots,
-        );
-      }
-    }
-    const nestedInAllowEdits = mapCodexPermissionPolicy("allow_edits", workDir, [], {
-      readOnlyRoots: [nestedReadOnlyDir],
+    assert.deepStrictEqual(mapCodexPermissionPolicy("auto", workDir, { readOnlyRoots }), {
+      ...allowEdits,
+      approvalPolicy: "on-request",
+      approvalsReviewer: "user",
     });
-    assert.strictEqual(nestedInAllowEdits.sandbox, "read-only");
 
-    const fullUnprotected = mapCodexPermissionPolicy("full_access", workDir, []);
-    assert.strictEqual(fullUnprotected.sandbox, "danger-full-access");
-    assert.deepStrictEqual(fullUnprotected.sandboxPolicy, { type: "dangerFullAccess" });
+    const nested = { readOnlyRoots: [nestedReadOnlyDir] };
+    assert.strictEqual(
+      mapCodexPermissionPolicy("allow_edits", workDir, nested).sandbox,
+      "read-only",
+    );
+
+    // Codex asks before each change only while there is a folder it must not edit.
+    const full = mapCodexPermissionPolicy("full_access", workDir);
+    assert.deepStrictEqual(full.sandboxPolicy, { type: "dangerFullAccess" });
+    assert.strictEqual(full.approvalPolicy, "on-request");
+    for (const roots of [{ readOnlyRoots }, nested]) {
+      assert.deepStrictEqual(mapCodexPermissionPolicy("full_access", workDir, roots), {
+        ...full,
+        approvalPolicy: "untrusted",
+      });
+    }
   });
 
-  it("blocks protectedRoots & symlinks in fileChange/permissions approvals and mediates allow-once, deny, and cancel safely", async () => {
+  it("blocks readOnlyRoots & symlinks in fileChange/permissions approvals and mediates allow-once, deny, and cancel safely", async () => {
     const scopeDir = makeTempDir("zeke-codex-approvals-");
     const workDir = path.join(scopeDir, "chats", "chat-1", "work");
     const libraryDir = path.join(scopeDir, "library");
@@ -510,7 +493,7 @@ describe("Codex Sandbox, Protected Roots & Approval Mediation", () => {
         makeBaseInput({
           runId: "run-ap",
           workDir,
-          protectedRoots: [scopeDir, libraryDir, importsDir],
+          readOnlyRoots: [libraryDir, importsDir],
           abortSignal: ac.signal,
           onApproval: async (req) => {
             prompted.push(req);
@@ -540,7 +523,7 @@ describe("Codex Sandbox, Protected Roots & Approval Mediation", () => {
           turnId: "turn-ap",
           item: {
             type: "fileChange",
-            id: "fc-protected",
+            id: "fc-read-only",
             changes: [{ path: path.join(libraryDir, "secret.md"), kind: "update", diff: "" }],
           },
         },
@@ -549,7 +532,7 @@ describe("Codex Sandbox, Protected Roots & Approval Mediation", () => {
         jsonrpc: "2.0",
         id: 101,
         method: "item/fileChange/requestApproval",
-        params: { threadId: "thr-ap", turnId: "turn-ap", itemId: "fc-protected" },
+        params: { threadId: "thr-ap", turnId: "turn-ap", itemId: "fc-read-only" },
       });
 
       // 2. Symlink escape in grantRoot -> MUST decline without prompting!
@@ -687,7 +670,7 @@ describe("Codex Sandbox, Protected Roots & Approval Mediation", () => {
       const handle = await adapter.startRun(
         makeBaseInput({
           workDir,
-          protectedRoots: [studioRoot, libraryDir],
+          readOnlyRoots: [studioRoot, libraryDir],
           target: {
             providerInstanceId: "codex:default",
             provider: "codex",

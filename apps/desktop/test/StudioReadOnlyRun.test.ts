@@ -68,7 +68,6 @@ const fullAccess = (provider: StudioProvider) => {
 const reviewInput = (provider: StudioProvider, workDir: string): AdapterRunInput => ({
   ...makeCodexRunInput({
     workDir,
-    protectedRoots: [makeTempDir()],
     target: readOnlyTarget(fullAccess(provider)),
     onApproval: async () => readOnlyDenial,
   }),
@@ -1087,7 +1086,6 @@ describe.skipIf(gitBinary === null)("gitFoldersOf", () => {
     // Neither the project's folders nor Studio's say anything of that repository.
     const { sandbox } = readOnlyClaudeOptions({
       workDir: worktree,
-      protectedRoots: [makeTempDir()],
       readOnlyRoots: [],
     });
     assert.includeMembers(sandbox.filesystem?.denyWrite ?? [], [worktree, shared]);

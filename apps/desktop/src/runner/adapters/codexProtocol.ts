@@ -16,10 +16,9 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
-  doesDirectoryGrantEncloseProtectedRoot,
+  doesGrantEncloseReadOnlyRoot,
   evaluateStudioFileWritePolicy,
   filterVerifiedExtraWritableRoots,
-  rootsGrantsMustNotEnclose,
   type StudioWriteRoots,
 } from "../../studio/fileWritePolicy.ts";
 import { isGitFolder } from "../../studio/gitFolders.ts";
@@ -101,55 +100,33 @@ const createUniqueStringCollector = () => {
   };
 };
 
-const isCanonicalDirEnclosingProtectedRoot = (
-  canonicalCandidate: string,
-  protectedRoots: ReadonlyArray<string>,
-): boolean => {
-  for (const rawRoot of protectedRoots) {
-    const trimmedRoot = rawRoot.trim();
-    if (trimmedRoot.length === 0) {
-      continue;
-    }
-    const canonicalRoot = canonicalizePathWithMissingTail(path.resolve(trimmedRoot));
-    if (
-      canonicalRoot === null ||
-      isWithinDirectoryCaseInsensitive(canonicalCandidate, canonicalRoot)
-    ) {
-      return true;
-    }
-  }
-  return false;
-};
-
-const hasProtectedRootInsideDir = (
-  dirPath: string | undefined,
-  protectedRoots: ReadonlyArray<string>,
-): boolean => {
-  if (dirPath === undefined || dirPath.trim().length === 0 || protectedRoots.length === 0) {
+const holdsOneOf = (dirPath: string | undefined, roots: ReadonlyArray<string>): boolean => {
+  if (dirPath === undefined || dirPath.trim().length === 0 || roots.length === 0) {
     return false;
   }
   const canonicalDir = canonicalizePathWithMissingTail(path.resolve(dirPath.trim()));
-  if (canonicalDir === null) {
-    return true;
-  }
-  return isCanonicalDirEnclosingProtectedRoot(canonicalDir, protectedRoots);
+  return roots.some((rawRoot) => {
+    const trimmed = rawRoot.trim();
+    if (trimmed.length === 0) {
+      return false;
+    }
+    const canonicalRoot = canonicalizePathWithMissingTail(path.resolve(trimmed));
+    return (
+      canonicalDir === null ||
+      canonicalRoot === null ||
+      isWithinDirectoryCaseInsensitive(canonicalDir, canonicalRoot)
+    );
+  });
 };
 
 /**
  * The extra folders Codex's OS sandbox may write beside `workDir`: each one
- * canonical, outside every protected root, not holding one, and not holding
- * or equal to a read-only root. Anything else is dropped, never widened.
+ * canonical and not holding or equal to a read-only root.
  */
 export const verifiedCodexExtraWritableRoots = (
   canonicalWork: string,
-  roots: Pick<StudioWriteRoots, "extraWritableRoots" | "readOnlyRoots">,
-  protectedRoots: ReadonlyArray<string>,
-): ReadonlyArray<string> =>
-  filterVerifiedExtraWritableRoots(canonicalWork, {
-    protectedRoots,
-    readOnlyRoots: roots.readOnlyRoots ?? null,
-    extraWritableRoots: roots.extraWritableRoots ?? null,
-  }).filter((canonical) => !isCanonicalDirEnclosingProtectedRoot(canonical, protectedRoots));
+  roots: StudioWriteRoots,
+): ReadonlyArray<string> => filterVerifiedExtraWritableRoots(canonicalWork, roots);
 
 /**
  * Fail-closed mapping from Zeke permission tiers to Codex v2 `AskForApproval`
@@ -157,57 +134,38 @@ export const verifiedCodexExtraWritableRoots = (
  *
  * Security invariants:
  * - Never broadens access beyond what the user chose.
- * - `full_access` always maps to `danger-full-access`, as a sandbox would have to ask
- *   before each command it stops. When any folder is guarded, it pairs that with `approvalPolicy: "untrusted"` +
- *   `approvalsReviewer: "user"` so every mutating command and file change passes
- *   through Studio's pre-execution gate (`codexRouting.ts`), which answers without
- *   asking anyone and declines `protectedRoots`.
- * - Excludes `$TMPDIR` or `/tmp` from `workspaceWrite` whenever any guarded root
- *   resides inside them.
+ * - `full_access` always maps to `danger-full-access`, with `approvalPolicy: "on-request"`
+ *   (or `"untrusted"` when `readOnlyRoots` is non-empty so direct edits to a worktree's
+ *   main checkout can be refused by `codexRouting.ts`).
+ * - Excludes `$TMPDIR` or `/tmp` from `workspaceWrite` whenever any read-only or
+ *   excluded Git root resides inside them.
  */
 export const mapCodexPermissionPolicy = (
   mode: StudioPermissionMode,
   workDir: string,
-  protectedRoots: ReadonlyArray<string> = [],
-  roots: Pick<StudioWriteRoots, "extraWritableRoots" | "readOnlyRoots"> = {},
+  roots: StudioWriteRoots = {},
 ): CodexPermissionPolicy => {
   const canonicalWork = canonicalizeFsPath(workDir);
-  const writableRoots = [
-    canonicalWork,
-    ...verifiedCodexExtraWritableRoots(canonicalWork, roots, protectedRoots),
-  ];
-  const guardedRoots = [...protectedRoots, ...(roots.readOnlyRoots ?? [])];
-  const hasGuardedRoots = guardedRoots.some((root) => root.trim().length > 0);
-  // Codex's `workspaceWrite` sandbox grants an entire root without a nested `denyWrite`
-  // carve-out. If a read-only or protected root sits strictly inside any writable root
-  // (or cannot be canonicalized), fail closed to `read-only` + `untrusted` so shell
-  // commands never bypass it.
-  const hasNestedGuardedRoot = guardedRoots.some((rawRoot) => {
-    const trimmed = rawRoot.trim();
-    if (trimmed.length === 0) {
-      return false;
-    }
-    const canonicalGuarded = canonicalizePathWithMissingTail(path.resolve(trimmed));
-    if (canonicalGuarded === null) {
+  const writableRoots = [canonicalWork, ...verifiedCodexExtraWritableRoots(canonicalWork, roots)];
+  const readOnlyRoots = (roots.readOnlyRoots ?? []).filter((root) => root.trim().length > 0);
+  const hasNestedReadOnlyRoot = readOnlyRoots.some((rawRoot) => {
+    const canonicalRoot = canonicalizePathWithMissingTail(path.resolve(rawRoot.trim()));
+    if (canonicalRoot === null) {
       return true;
     }
     return writableRoots.some(
       (writable) =>
-        isWithinDirectoryCaseInsensitive(writable, canonicalGuarded) &&
-        !isWithinDirectoryCaseInsensitive(canonicalGuarded, writable),
+        isWithinDirectoryCaseInsensitive(writable, canonicalRoot) &&
+        !isWithinDirectoryCaseInsensitive(canonicalRoot, writable),
     );
   });
-  // Commands run unasked in `auto`, and Git runs the hooks and settings in its own folder, so
-  // there the sandbox may write none. A commit from a worktree has to leave the sandbox either
-  // way, as Codex guards the worktree's own part of the shared one.
   const gitFolders = mode === "auto" ? writableRoots.filter(isGitFolder) : [];
-  const keptFromTmp = [...guardedRoots, ...gitFolders];
+  const keptFromTmp = [...readOnlyRoots, ...gitFolders];
   const excludeTmpdirEnvVar =
-    hasProtectedRootInsideDir(process.env.TMPDIR, keptFromTmp) ||
-    hasProtectedRootInsideDir(tmpdir(), keptFromTmp);
-  const excludeSlashTmp = hasProtectedRootInsideDir("/tmp", keptFromTmp);
+    holdsOneOf(process.env.TMPDIR, keptFromTmp) || holdsOneOf(tmpdir(), keptFromTmp);
+  const excludeSlashTmp = holdsOneOf("/tmp", keptFromTmp);
 
-  if (hasNestedGuardedRoot && mode !== "full_access") {
+  if (hasNestedReadOnlyRoot && mode !== "full_access") {
     return {
       approvalPolicy: "untrusted",
       approvalsReviewer: "user",
@@ -225,9 +183,6 @@ export const mapCodexPermissionPolicy = (
         sandboxPolicy: { type: "readOnly", networkAccess: false },
       };
     case "allow_edits":
-      // Use `untrusted` + `approvalsReviewer: "user"` so Codex routes approval prompts
-      // to Studio (never `auto_review`) while `handleFileChangeApproval` auto-approves
-      // verified writes inside `workDir` (and outside `protectedRoots`).
       return {
         approvalPolicy: "untrusted",
         approvalsReviewer: "user",
@@ -241,13 +196,7 @@ export const mapCodexPermissionPolicy = (
         },
       };
     case "auto":
-      // Codex's own "Auto" preset: commands run without asking inside the
-      // `workspace-write` OS sandbox, and only requests to leave it (escalation,
-      // network, writes outside `workDir`) come back for approval. The reviewer
-      // stays `user`, never `auto_review`, so those requests still pass Studio's
-      // protected-folder checks instead of Codex's reviewer subagent.
       if (gitFolders.includes(canonicalWork)) {
-        // Codex always lets commands write the folder they work in, unless they may write none.
         return {
           approvalPolicy: "on-request",
           approvalsReviewer: "user",
@@ -267,34 +216,13 @@ export const mapCodexPermissionPolicy = (
           excludeSlashTmp,
         },
       };
-    case "full_access": {
-      if (hasGuardedRoots) {
-        // Keep `danger-full-access` so real-world workflows run unsandboxed, while
-        // routing mutating commands and file writes through Studio's pre-execution
-        // approval handler (`codexRouting.ts`), which declines `protectedRoots` and
-        // answers everything else in `full_access` itself.
-        return {
-          approvalPolicy: "untrusted",
-          approvalsReviewer: "user",
-          sandbox: "danger-full-access",
-          sandboxPolicy: { type: "dangerFullAccess" },
-        };
-      }
+    case "full_access":
       return {
-        approvalPolicy: {
-          granular: {
-            sandbox_approval: false,
-            rules: false,
-            skill_approval: false,
-            request_permissions: false,
-            mcp_elicitations: true,
-          },
-        },
+        approvalPolicy: readOnlyRoots.length > 0 ? "untrusted" : "on-request",
         approvalsReviewer: "user",
         sandbox: "danger-full-access",
         sandboxPolicy: { type: "dangerFullAccess" },
       };
-    }
     default: {
       const exhaustive: never = mode;
       return exhaustive;
@@ -712,7 +640,6 @@ const validateDirectoryWriteCandidate = (
   options: {
     readonly workDir: string;
     readonly mode: StudioPermissionMode;
-    readonly protectedRoots: ReadonlyArray<string>;
     readonly readOnlyRoots?: ReadonlyArray<string>;
     readonly extraWritableRoots?: ReadonlyArray<string>;
   },
@@ -727,7 +654,6 @@ const validateDirectoryWriteCandidate = (
     workDir: options.workDir,
     targetPath: trimmed,
     mode: options.mode,
-    protectedRoots: options.protectedRoots,
     readOnlyRoots: options.readOnlyRoots ?? null,
     extraWritableRoots: options.extraWritableRoots ?? null,
     allowCreateInSupervised: false,
@@ -737,13 +663,13 @@ const validateDirectoryWriteCandidate = (
     return { ok: false, reason: policy.reason };
   }
   if (
-    doesDirectoryGrantEncloseProtectedRoot(
+    doesGrantEncloseReadOnlyRoot(
       policy.canonicalTarget,
       options.workDir,
-      rootsGrantsMustNotEnclose(options),
+      options.readOnlyRoots ?? [],
     )
   ) {
-    return { ok: false, reason: "encloses_protected_root" };
+    return { ok: false, reason: "encloses_read_only_root" };
   }
   return { ok: true, canonicalTarget: policy.canonicalTarget };
 };
@@ -751,14 +677,13 @@ const validateDirectoryWriteCandidate = (
 /**
  * Strictly validates and reconstructs Codex `permissions.fileSystem` payloads
  * (never echoing untrusted keys or shapes back verbatim) and rejects any write
- * path that targets OR encloses a protected Studio root.
+ * path that targets OR encloses a read-only root.
  */
 export const validateCodexFileSystemPermissions = (
   rawFileSystem: unknown,
   options: {
     readonly workDir: string;
     readonly mode: StudioPermissionMode;
-    readonly protectedRoots: ReadonlyArray<string>;
     readonly readOnlyRoots?: ReadonlyArray<string>;
     readonly extraWritableRoots?: ReadonlyArray<string>;
   },
@@ -816,7 +741,10 @@ export const validateCodexFileSystemPermissions = (
     if (!Array.isArray(rawFileSystem.entries)) {
       return { ok: false, reason: "invalid_entries_list" };
     }
-    const sanitizedEntries: Array<{ readonly path: string; readonly access: string }> = [];
+    const sanitizedEntries: Array<{
+      readonly path: string | { readonly type: "path"; readonly path: string };
+      readonly access: string;
+    }> = [];
     for (const entry of rawFileSystem.entries) {
       if (!isRecord(entry)) {
         return { ok: false, reason: "invalid_entry_shape" };
@@ -826,26 +754,39 @@ export const validateCodexFileSystemPermissions = (
           return { ok: false, reason: `unsupported_entry_key:${key}` };
         }
       }
-      if (typeof entry.path !== "string" || typeof entry.access !== "string") {
+      const isTaggedPath =
+        isRecord(entry.path) &&
+        Object.keys(entry.path).every((key) => key === "type" || key === "path") &&
+        entry.path.type === "path" &&
+        typeof entry.path.path === "string";
+      const rawEntryPath =
+        typeof entry.path === "string"
+          ? entry.path
+          : isTaggedPath && isRecord(entry.path) && typeof entry.path.path === "string"
+            ? entry.path.path
+            : null;
+      if (rawEntryPath === null || typeof entry.access !== "string") {
         return { ok: false, reason: "invalid_entry_fields" };
       }
-      const trimmedPath = entry.path.trim();
+      const trimmedPath = rawEntryPath.trim();
       const access = entry.access.trim();
       if (trimmedPath.length === 0 || access.length === 0) {
         return { ok: false, reason: "empty_entry_fields" };
       }
+      const formatPath = (value: string) =>
+        isTaggedPath ? ({ type: "path", path: value } as const) : value;
       const normalizedAccess = access.toLowerCase();
       if (normalizedAccess !== "none") {
         const checked = validateDirectoryWriteCandidate(trimmedPath, options);
         if (!checked.ok) {
           return checked;
         }
-        sanitizedEntries.push({ path: checked.canonicalTarget, access });
+        sanitizedEntries.push({ path: formatPath(checked.canonicalTarget), access });
         if (normalizedAccess !== "read") {
           writePaths.push(checked.canonicalTarget);
         }
       } else {
-        sanitizedEntries.push({ path: trimmedPath, access });
+        sanitizedEntries.push({ path: formatPath(trimmedPath), access });
       }
     }
     sanitized.entries = sanitizedEntries;
@@ -893,14 +834,13 @@ export const validateCodexNetworkPermissions = (
 /**
  * Validates `additionalPermissions` attached to `item/commandExecution/requestApproval`
  * before prompting the user so commands cannot smuggle unknown permission keys or
- * request write grants over or enclosing protected Studio folders.
+ * request write grants over or enclosing read-only folders.
  */
 export const validateCodexAdditionalPermissions = (
   additionalPermissions: unknown,
   options: {
     readonly workDir: string;
     readonly mode: StudioPermissionMode;
-    readonly protectedRoots: ReadonlyArray<string>;
     readonly readOnlyRoots?: ReadonlyArray<string>;
     readonly extraWritableRoots?: ReadonlyArray<string>;
   },

@@ -81,8 +81,7 @@ import {
  *   (cleared from `process.env` immediately upon extension load) and cleans it
  *   up deterministically in `finally`.
  * - Routes every non-document Pi `tool_call` through Zeke's authoritative runner
- *   permission gate, enforcing `protectedRoots` and `readOnlyRoots` in every
- *   permission tier including `full_access`.
+ *   permission gate, which answers by the permission mode.
  * - Sends best-effort `clear_queue` + `abort` over RPC on cancellation before
  *   OS process-group teardown through `ProcessHost`.
  */
