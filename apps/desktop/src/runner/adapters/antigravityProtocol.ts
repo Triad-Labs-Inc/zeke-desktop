@@ -602,9 +602,43 @@ export interface AcpSessionModeInfo {
   readonly advertisesModes: boolean;
   readonly currentModeId: string | null;
   readonly matchedSupervisedModeId: string | null;
-  /** `agy`'s own Auto, which it offers only to some accounts. */
-  readonly offersAuto: boolean;
+  /**
+   * Whether `agy` offers its own Auto mode for this session: `true` / `false` when the
+   * response advertised a mode list (or `auto` as current mode), and `null` when the
+   * response omitted mode metadata (as ACP allows on `session/resume`).
+   */
+  readonly offersAuto: boolean | null;
 }
+
+const extractAcpModeConfigOption = (
+  sessionMeta: unknown,
+): { readonly values: ReadonlyArray<string>; readonly currentValue: string | null } | null => {
+  if (!isRecord(sessionMeta) || !Array.isArray(sessionMeta.configOptions)) {
+    return null;
+  }
+  for (const opt of sessionMeta.configOptions) {
+    if (!isRecord(opt)) {
+      continue;
+    }
+    if (typeof opt.type === "string" && opt.type.trim().toLowerCase() !== "select") {
+      continue;
+    }
+    const id = typeof opt.id === "string" ? opt.id.trim().toLowerCase() : "";
+    const category = typeof opt.category === "string" ? opt.category.trim().toLowerCase() : "";
+    if (category !== "mode" && id !== "mode") {
+      continue;
+    }
+    const values = extractAcpSelectValues(opt.options).map((entry) => entry.id);
+    const currentValue =
+      typeof opt.currentValue === "string" && opt.currentValue.trim().length > 0
+        ? opt.currentValue.trim()
+        : null;
+    if (values.length > 0 || currentValue !== null) {
+      return { values, currentValue };
+    }
+  }
+  return null;
+};
 
 const extractAdvertisedAcpModeIds = (sessionMeta: unknown): ReadonlyArray<string> => {
   if (!isRecord(sessionMeta)) {
@@ -653,8 +687,10 @@ const extractCurrentAcpModeId = (sessionMeta: unknown): string | null => {
 };
 
 export const extractAcpModeInfo = (sessionMeta: unknown): AcpSessionModeInfo => {
-  const advertised = extractAdvertisedAcpModeIds(sessionMeta);
-  const currentModeId = extractCurrentAcpModeId(sessionMeta);
+  const modeConfig = extractAcpModeConfigOption(sessionMeta);
+  const directAdvertised = extractAdvertisedAcpModeIds(sessionMeta);
+  const advertised = directAdvertised.length > 0 ? directAdvertised : (modeConfig?.values ?? []);
+  const currentModeId = extractCurrentAcpModeId(sessionMeta) ?? modeConfig?.currentValue ?? null;
   const advertisesModes = advertised.length > 0 || currentModeId !== null;
   let matchedSupervisedModeId: string | null = null;
   if (advertised.length > 0) {
@@ -672,11 +708,17 @@ export const extractAcpModeInfo = (sessionMeta: unknown): AcpSessionModeInfo => 
   ) {
     matchedSupervisedModeId = currentModeId;
   }
+  const offersAuto =
+    advertised.includes(antigravityAutoModeId) || currentModeId === antigravityAutoModeId
+      ? true
+      : advertised.length > 0
+        ? false
+        : null;
   return {
     advertisesModes,
     currentModeId,
     matchedSupervisedModeId,
-    offersAuto: advertised.includes(antigravityAutoModeId),
+    offersAuto,
   };
 };
 

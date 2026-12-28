@@ -244,6 +244,148 @@ describe("Starting Antigravity in a mode", () => {
       notes: ["Antigravity asks more than this mode does"],
     });
   });
+
+  it("keeps Auto on resumed turns that omit modes, reads mode configOptions, and reports unconfirmed Auto distinctly", async () => {
+    const workDir = makeTempDir("zeke-agy-resume-mode-");
+    const modesSet: Array<unknown> = [];
+    const notes: Array<{ readonly title: string; readonly detail: string | null | undefined }> = [];
+    let turn = 0;
+    const adapter = makeAntigravityAdapter({
+      discoveryDeps: makeReadyAntigravityDeps(),
+      spawnAcp: async () => {
+        turn += 1;
+        const currentTurn = turn;
+        return makeStandardMockAcpServer({
+          sessionNewResult: {
+            sessionId: "acp-auto-resume",
+            modes: {
+              availableModes: [{ id: "default" }, { id: "auto" }],
+              currentModeId: "default",
+            },
+          },
+          onMethod: (msg, send) => {
+            if (msg.method === "session/resume") {
+              // ACP allows `session/resume` to omit `modes` entirely.
+              send({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: { sessionId: currentTurn === 2 ? "acp-auto-resume" : "acp-unseen" },
+              });
+              return true;
+            }
+            if (msg.method === "session/set_mode") {
+              modesSet.push(isRecord(msg.params) ? msg.params.modeId : null);
+            }
+            return false;
+          },
+        });
+      },
+    });
+    try {
+      // Turn 1 (`session/new`) advertises Auto.
+      await (
+        await adapter.startRun(
+          makeAntigravityRunInput({
+            workDir,
+            target: targetFor("antigravity", "auto"),
+            onActivity: ({ title, detail }) => {
+              if (title.includes("asks more")) {
+                notes.push({ title, detail });
+              }
+            },
+          }),
+        )
+      ).done;
+      // Turn 2 (`session/resume`) omits `modes` -> reuses cached Auto capability.
+      await (
+        await adapter.startRun(
+          makeAntigravityRunInput({
+            workDir,
+            nativeSessionRef: "acp-auto-resume",
+            target: targetFor("antigravity", "auto"),
+            onActivity: ({ title, detail }) => {
+              if (title.includes("asks more")) {
+                notes.push({ title, detail });
+              }
+            },
+          }),
+        )
+      ).done;
+      // Turn 3 (`session/resume` for an uncached session) omits `modes` -> falls back to
+      // Supervised with an "unconfirmed" message instead of claiming the account lacks Auto.
+      await (
+        await adapter.startRun(
+          makeAntigravityRunInput({
+            workDir,
+            nativeSessionRef: "acp-unseen",
+            target: targetFor("antigravity", "auto"),
+            onActivity: ({ title, detail }) => {
+              if (title.includes("asks more")) {
+                notes.push({ title, detail });
+              }
+            },
+          }),
+        )
+      ).done;
+      expect(modesSet).toEqual(["auto", "auto", "default"]);
+      expect(notes).toEqual([
+        {
+          title: "Antigravity asks more than this mode does",
+          detail:
+            "Antigravity couldn't confirm whether Auto is available for this session, so it asks as in Supervised.",
+        },
+      ]);
+    } finally {
+      adapter.dispose?.();
+    }
+
+    // Mode advertisement via ACP `configOptions` (without top-level `modes`) also enables Auto.
+    const configSet: Array<unknown> = [];
+    const configNotes: Array<string> = [];
+    const configAdapter = makeAntigravityAdapter({
+      discoveryDeps: makeReadyAntigravityDeps(),
+      spawnAcp: async () =>
+        makeStandardMockAcpServer({
+          sessionNewResult: {
+            sessionId: "acp-config-mode",
+            configOptions: [
+              {
+                id: "mode",
+                category: "mode",
+                type: "select",
+                currentValue: "default",
+                options: [{ value: "default" }, { value: "auto" }],
+              },
+            ],
+          },
+          onMethod: (msg) => {
+            if (msg.method === "session/set_mode") {
+              configSet.push(isRecord(msg.params) ? msg.params.modeId : null);
+            }
+            return false;
+          },
+        }),
+    });
+    try {
+      await (
+        await configAdapter.startRun(
+          makeAntigravityRunInput({
+            workDir,
+            target: targetFor("antigravity", "auto"),
+            onActivity: ({ title }) => {
+              if (title.includes("asks more")) {
+                configNotes.push(title);
+              }
+            },
+          }),
+        )
+      ).done;
+      expect(configSet).toEqual(["auto"]);
+      expect(configNotes).toEqual([]);
+    } finally {
+      configAdapter.dispose?.();
+    }
+  });
 });
 
 describe("Main-side clamping and the capability cache", () => {
