@@ -251,7 +251,7 @@ export function AccountMenu({
           <DropdownMenuSub>
             <DropdownMenuSubTrigger>
               Theme
-              <span className="ml-auto truncate pl-4 text-xs text-muted-foreground">
+              <span className="ml-auto min-w-0 truncate pl-4 text-xs text-muted-foreground">
                 {themeLabels[theme]}
               </span>
             </DropdownMenuSubTrigger>
@@ -273,7 +273,7 @@ export function AccountMenu({
           <DropdownMenuSub>
             <DropdownMenuSubTrigger>
               Font
-              <span className="ml-auto truncate pl-4 text-xs text-muted-foreground">
+              <span className="ml-auto min-w-0 truncate pl-4 text-xs text-muted-foreground">
                 {fontLabels[font]}
               </span>
             </DropdownMenuSubTrigger>
