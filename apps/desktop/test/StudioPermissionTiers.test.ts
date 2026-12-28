@@ -52,17 +52,17 @@ const makeWorkspace = () => {
   mkdirSync(workDir, { recursive: true });
   mkdirSync(libraryDir, { recursive: true });
   writeFileSync(path.join(workDir, "existing.md"), "hi");
-  return { workDir, libraryDir, protectedRoots: [libraryDir] };
+  return { workDir, readOnlyDir: libraryDir, readOnlyRoots: [libraryDir] };
 };
 
 describe("Studio file write policy in Auto", () => {
-  it("edits inside the chat folder like Allow edits and still denies protected roots", () => {
-    const { workDir, libraryDir, protectedRoots } = makeWorkspace();
+  it("edits inside the chat folder like Allow edits, prompts outside, and denies read-only roots", () => {
+    const { workDir, readOnlyDir, readOnlyRoots } = makeWorkspace();
     const edit = evaluateStudioFileWritePolicy({
       workDir,
       targetPath: "existing.md",
       mode: "auto",
-      protectedRoots,
+      readOnlyRoots,
       allowCreateInSupervised: false,
       canEnforceNewFileOnly: false,
     });
@@ -71,25 +71,25 @@ describe("Studio file write policy in Auto", () => {
     for (const mode of ["auto", "full_access"] as const) {
       const denied = evaluateStudioFileWritePolicy({
         workDir,
-        targetPath: path.join(libraryDir, "pwn.md"),
+        targetPath: path.join(readOnlyDir, "pwn.md"),
         mode,
-        protectedRoots,
+        readOnlyRoots,
         allowCreateInSupervised: false,
         canEnforceNewFileOnly: false,
       });
       expect(denied.decision).toBe("deny");
     }
 
-    // Outside the chat folder, Auto still refuses where Full access would allow.
+    // Outside the chat folder, Auto prompts where Full access would allow.
     const outside = evaluateStudioFileWritePolicy({
       workDir,
       targetPath: path.join(makeTempDir("zeke-perm-outside-"), "x.md"),
       mode: "auto",
-      protectedRoots,
+      readOnlyRoots,
       allowCreateInSupervised: false,
       canEnforceNewFileOnly: false,
     });
-    expect(outside.decision).toBe("deny");
+    expect(outside.decision).toBe("prompt");
   });
 });
 
@@ -105,8 +105,8 @@ describe("Per-harness supported permission modes", () => {
   });
 
   it("maps Codex Auto to its sandboxed on-request preset with Studio as the reviewer", () => {
-    const { workDir, protectedRoots } = makeWorkspace();
-    const policy = mapCodexPermissionPolicy("auto", workDir, protectedRoots);
+    const { workDir, readOnlyRoots } = makeWorkspace();
+    const policy = mapCodexPermissionPolicy("auto", workDir, { readOnlyRoots });
     expect(policy.approvalPolicy).toBe("on-request");
     expect(policy.approvalsReviewer).toBe("user");
     expect(policy.sandbox).toBe("workspace-write");
@@ -153,12 +153,12 @@ describe("Per-harness supported permission modes", () => {
 });
 
 describe("Fail-closed Auto on harnesses without it", () => {
-  it("Claude Code treats a stray Auto as Allow edits: edits pass, commands still ask, protected roots deny", async () => {
-    const { workDir, libraryDir, protectedRoots } = makeWorkspace();
+  it("Claude Code treats a stray Auto as Allow edits: edits pass, commands still ask, read-only roots deny", async () => {
+    const { workDir, readOnlyDir, readOnlyRoots } = makeWorkspace();
     const prompted: Array<AdapterApprovalRequest> = [];
     const input = makeAntigravityRunInput({
       workDir,
-      protectedRoots,
+      readOnlyRoots,
       target: targetFor("claude-code", "auto"),
       onApproval: async (req) => {
         prompted.push(req);
@@ -175,13 +175,13 @@ describe("Fail-closed Auto on harnesses without it", () => {
     );
     expect(write.behavior).toBe("allow");
 
-    const protectedWrite = await evaluateClaudeToolPermission(
+    const readOnlyWrite = await evaluateClaudeToolPermission(
       input,
       "Write",
-      { file_path: path.join(libraryDir, "pwn.md"), content: "no" },
+      { file_path: path.join(readOnlyDir, "pwn.md"), content: "no" },
       signal,
     );
-    expect(protectedWrite.behavior).toBe("deny");
+    expect(readOnlyWrite.behavior).toBe("deny");
 
     // In Full access this Bash call would be allowed without asking; Auto must ask.
     const bash = await evaluateClaudeToolPermission(input, "Bash", { command: "ls" }, signal);
@@ -319,12 +319,12 @@ describe("Main-side clamping and the capability cache", () => {
     ).toEqual(["supervised", "allow_edits", "full_access"]);
   });
 
-  it("Codex turn router in Auto auto-approves in-workDir edits, denies protected roots/unsafe grantRoot, and mediates commands", async () => {
-    const { workDir, libraryDir, protectedRoots } = makeWorkspace();
+  it("Codex turn router in Auto auto-approves in-workDir edits, denies read-only roots/unsafe grantRoot, and mediates commands", async () => {
+    const { workDir, readOnlyDir, readOnlyRoots } = makeWorkspace();
     const prompted: Array<AdapterApprovalRequest> = [];
     const input = makeAntigravityRunInput({
       workDir,
-      protectedRoots,
+      readOnlyRoots,
       target: targetFor("codex", "auto"),
       onApproval: async (req) => {
         prompted.push(req);
@@ -363,47 +363,33 @@ describe("Main-side clamping and the capability cache", () => {
     expect(inWork).toEqual({ decision: "accept" });
     expect(prompted).toHaveLength(0);
 
-    // 2. Protected root file change is hard-declined without prompting.
-    const protectedChange = await router.handleServerRequest({
+    // 2. Read-only root file change is hard-declined without prompting.
+    const readOnlyChange = await router.handleServerRequest({
       id: 2,
       method: "item/fileChange/requestApproval",
       params: {
         threadId: "thread-auto",
         turnId: "turn-auto",
-        changes: [{ path: path.join(libraryDir, "secret.md") }],
+        changes: [{ path: path.join(readOnlyDir, "secret.md") }],
       },
     });
-    expect(protectedChange).toEqual({ decision: "decline" });
+    expect(readOnlyChange).toEqual({ decision: "decline" });
     expect(prompted).toHaveLength(0);
 
-    // 3. Unsafe grantRoot outside workDir is NOT auto-approved (declined or mediated, never silent accept).
+    // 3. Unsafe grantRoot enclosing a read-only root is hard-declined without prompting.
     const unsafeGrant = await router.handleServerRequest({
       id: 3,
       method: "item/fileChange/requestApproval",
       params: {
         threadId: "thread-auto",
         turnId: "turn-auto",
-        grantRoot: path.dirname(workDir),
+        grantRoot: path.dirname(readOnlyDir),
         changes: [{ path: path.join(workDir, "existing.md") }],
       },
     });
     expect(unsafeGrant).toEqual({ decision: "decline" });
 
-    // 4. Escalated command touching a protected root is hard-declined without prompting.
-    const protectedCmd = await router.handleServerRequest({
-      id: 4,
-      method: "item/commandExecution/requestApproval",
-      params: {
-        threadId: "thread-auto",
-        turnId: "turn-auto",
-        command: `rm -rf "${path.join(libraryDir, "secret.md")}"`,
-        cwd: workDir,
-      },
-    });
-    expect(protectedCmd).toEqual({ decision: "decline" });
-    expect(prompted).toHaveLength(0);
-
-    // 5. Escalated command / network permission request mediates to user approval.
+    // 4. Escalated command / network permission request mediates to user approval.
     const cmd = await router.handleServerRequest({
       id: 5,
       method: "item/commandExecution/requestApproval",
@@ -418,7 +404,7 @@ describe("Main-side clamping and the capability cache", () => {
     expect(prompted.length).toBeGreaterThanOrEqual(1);
     router.unregisterTurn(controller);
 
-    // 6. Nested readOnlyRoot inside workDir: `handleCommandApproval` still accepts benign `ls` in workDir
+    // 5. Nested readOnlyRoot inside workDir: `handleCommandApproval` still accepts benign `ls` in workDir
     //    instead of silently declining every command because `workDir` encloses the nested readOnlyRoot.
     const nestedReadOnly = path.join(workDir, "vendor-ro");
     mkdirSync(nestedReadOnly, { recursive: true });
@@ -427,7 +413,6 @@ describe("Main-side clamping and the capability cache", () => {
       input: {
         ...makeAntigravityRunInput({
           workDir,
-          protectedRoots,
           target: targetFor("codex", "full_access"),
           onApproval: async (req) => {
             nestedPrompted.push(req);
@@ -467,13 +452,13 @@ describe("Main-side clamping and the capability cache", () => {
     expect(nestedPrompted).toHaveLength(0);
     router.unregisterTurn(nestedController);
 
-    // 7. Codex `full_access` with `protectedRoots` (no `readOnlyRoots`): pre-execution gate auto-accepts
-    //    safe inspectable commands and non-protected writes, hard-declines protectedRoots, and never asks.
+    // 6. Codex `full_access` with `readOnlyRoots`: pre-execution gate auto-accepts commands and
+    //    non-read-only writes, hard-declines direct edits to `readOnlyRoots`, and never asks.
     const fullPrompted: Array<AdapterApprovalRequest> = [];
     const fullController: ActiveTurnController = {
       input: makeAntigravityRunInput({
         workDir,
-        protectedRoots,
+        readOnlyRoots,
         target: targetFor("codex", "full_access"),
         onApproval: async (req) => {
           fullPrompted.push(req);
@@ -510,18 +495,6 @@ describe("Main-side clamping and the capability cache", () => {
     });
     expect(safeCmd).toEqual({ decision: "accept" });
 
-    const protectedFullCmd = await router.handleServerRequest({
-      id: 8,
-      method: "item/commandExecution/requestApproval",
-      params: {
-        threadId: "thread-full",
-        turnId: "turn-full",
-        command: `rm -rf "${path.join(libraryDir, "secret.md")}"`,
-        cwd: workDir,
-      },
-    });
-    expect(protectedFullCmd).toEqual({ decision: "decline" });
-
     const safeWrite = await router.handleServerRequest({
       id: 9,
       method: "item/fileChange/requestApproval",
@@ -533,29 +506,16 @@ describe("Main-side clamping and the capability cache", () => {
     });
     expect(safeWrite).toEqual({ decision: "accept" });
 
-    const protectedWrite = await router.handleServerRequest({
+    const readOnlyWrite = await router.handleServerRequest({
       id: 10,
       method: "item/fileChange/requestApproval",
       params: {
         threadId: "thread-full",
         turnId: "turn-full",
-        changes: [{ path: path.join(libraryDir, "secret.md") }],
+        changes: [{ path: path.join(readOnlyDir, "secret.md") }],
       },
     });
-    expect(protectedWrite).toEqual({ decision: "decline" });
-    expect(fullPrompted).toHaveLength(0);
-
-    const evasionCmd = await router.handleServerRequest({
-      id: 11,
-      method: "item/commandExecution/requestApproval",
-      params: {
-        threadId: "thread-full",
-        turnId: "turn-full",
-        command: `rm -rf ${path.dirname(libraryDir)}/libr*`,
-        cwd: workDir,
-      },
-    });
-    expect(evasionCmd).toEqual({ decision: "decline" });
+    expect(readOnlyWrite).toEqual({ decision: "decline" });
     expect(fullPrompted).toHaveLength(0);
     router.unregisterTurn(fullController);
   });

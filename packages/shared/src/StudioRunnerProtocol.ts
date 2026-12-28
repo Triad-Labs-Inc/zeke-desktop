@@ -159,7 +159,6 @@ export const StartRunCommand = Schema.TaggedStruct("StartRun", {
   prompt: Schema.String,
   fallbackPrompt: Schema.NullOr(Schema.String),
   workDir: Schema.String.check(Schema.isMinLength(1)),
-  protectedRoots: Schema.Array(Schema.String.check(Schema.isMinLength(1))),
   /**
    * Folders outside `workDir` the run may also write: a linked worktree's
    * verified Git common dir, so `git add` and `git commit` work there, and in

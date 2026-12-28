@@ -224,7 +224,7 @@ export const makeCodexRunInput = (overrides: {
   readonly runId?: string;
   readonly chatId?: string;
   readonly workDir: string;
-  readonly protectedRoots?: ReadonlyArray<string>;
+  readonly readOnlyRoots?: ReadonlyArray<string>;
   readonly inputsDir?: string | null;
   readonly prompt?: string;
   readonly fallbackPrompt?: string | null;
@@ -255,7 +255,7 @@ export const makeCodexRunInput = (overrides: {
   prompt: overrides.prompt ?? "Hello Codex",
   fallbackPrompt: overrides.fallbackPrompt ?? null,
   workDir: overrides.workDir,
-  protectedRoots: overrides.protectedRoots ?? [],
+  readOnlyRoots: overrides.readOnlyRoots ?? [],
   inputsDir: overrides.inputsDir ?? null,
   attachments: [],
   target: overrides.target ?? {

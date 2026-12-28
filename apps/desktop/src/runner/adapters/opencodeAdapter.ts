@@ -20,7 +20,7 @@ import {
   buildProviderChildEnv,
   isRecord,
   raceWithAbort,
-  refusedByZekeNote,
+  readOnlyFolderNote,
   resolveEffectivePrompt,
 } from "./adapterUtils.ts";
 import { type CliDiscoveryDeps, defaultExecProbe, findCliBinaries } from "./cliDiscovery.ts";
@@ -95,7 +95,7 @@ import { installVendorCli, unsupportedSetupStep, updateVendorCli } from "./vendo
  * - Shares one pooled OpenCode 2.x daemon per `(binaryPath, configDir, credentialGeneration)`
  *   with `cwd: tmpdir()`, `sharedDaemon: true`, and idle teardown, while keeping
  *   concurrent Document MCP runs isolated per directory.
- * - Enforces `protectedRoots` / `readOnlyRoots` in every permission mode via
+ * - Answers every permission request by the permission mode, via
  *   runner-mediated `"once"` / `"reject"` replies (with rejection message on 2.x).
  * - Sends best-effort abort/interrupt on cancel before teardown or borrow release.
  */
@@ -1396,7 +1396,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
                               ? {
                                   message:
                                     input.target.options.permissionMode === "full_access"
-                                      ? refusedByZekeNote
+                                      ? readOnlyFolderNote
                                       : "Denied by Zeke Studio policy or user.",
                                 }
                               : {}),
@@ -1792,7 +1792,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
                           body:
                             reply === "reject" &&
                             input.target.options.permissionMode === "full_access"
-                              ? { reply, message: refusedByZekeNote }
+                              ? { reply, message: readOnlyFolderNote }
                               : { reply },
                           signal: cancelController.signal,
                           timeoutMillis: requestTimeoutMillis,

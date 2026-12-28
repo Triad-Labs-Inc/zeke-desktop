@@ -675,10 +675,10 @@ export const extractAcpModeInfo = (sessionMeta: unknown): AcpSessionModeInfo => 
 
 /**
  * Selects the ACP session's supervised/ask mode (`default` on `agy 1.5.30`)
- * regardless of Zeke's Studio permission tier so `agy` ALWAYS routes file
- * writes and tool executions through `session/request_permission`. Zeke's own
- * permission handler enforces `supervised` / `allow_edits` / `full_access` and
- * keeps protected folders locked across all tiers.
+ * regardless of Zeke's Studio permission tier so `agy` routes tool executions
+ * through `session/request_permission`. Zeke's own permission handler enforces
+ * `supervised` / `allow_edits` / `full_access` and blocks direct edits to
+ * read-only roots across all tiers.
  */
 export const resolveAcpSupervisedModeId = (sessionMeta: unknown): string =>
   extractAcpModeInfo(sessionMeta).matchedSupervisedModeId ?? "default";

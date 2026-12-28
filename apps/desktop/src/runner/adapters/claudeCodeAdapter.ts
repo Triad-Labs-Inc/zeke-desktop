@@ -73,7 +73,7 @@ import { installVendorCli, updateVendorCli } from "./vendorCliInstall.ts";
  *   native `claude` binary (never a bundled CLI inside `app.asar`).
  * - Enables SDK isolation (`settingSources: []`, `strictMcpConfig: true`) so
  *   project/user `.claude/settings*.json` hooks, MCP configs, or `permissions.allow`
- *   rules can never bypass Studio's `canUseTool` or `protectedRoots` enforcement.
+ *   rules can never bypass Studio's `canUseTool` or `readOnlyRoots` enforcement.
  * - Routes spawning through `ProcessHost.spawnTracked` via `spawnClaudeCodeProcess`
  *   with strict env allowlisting (SDK plumbing keys, Claude's own auth variables from
  *   `providerEnv.ts`, and optional `CLAUDE_CONFIG_DIR`),
@@ -768,7 +768,6 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                 const usualSandbox = buildClaudeSandboxSettings(
                   input.target.options.permissionMode,
                   input.workDir,
-                  input.protectedRoots,
                   {
                     extraWritableRoots: input.extraWritableRoots ?? [],
                     readOnlyRoots: input.readOnlyRoots ?? [],

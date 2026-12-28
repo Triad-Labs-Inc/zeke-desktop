@@ -122,7 +122,7 @@ export const descriptorPermissionModes = (
 
 /**
  * Narrows a run's permission mode to one the adapter can enforce, so a mode the
- * harness lacks (such as `auto` on Antigravity) never reaches it unchanged.
+ * harness lacks (such as `auto` on Pi) never reaches it unchanged.
  */
 export const clampRunTargetToDescriptor = (
   target: RunTarget,
@@ -236,7 +236,6 @@ export interface AdapterRunInput {
    */
   readonly fallbackPrompt?: string | null;
   readonly workDir: string;
-  readonly protectedRoots: ReadonlyArray<string>;
   /**
    * Folders outside `workDir` this run may also write: a linked worktree's
    * Git common dir, verified by Main, so Git commands work in the worktree, and in

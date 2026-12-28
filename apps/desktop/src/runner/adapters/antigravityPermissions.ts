@@ -9,29 +9,28 @@ import {
 } from "@zeke/shared/studioState";
 import { isDeepStrictEqual } from "node:util";
 import {
-  doesDirectoryGrantEncloseProtectedRoot,
+  doesGrantEncloseReadOnlyRoot,
   evaluateStudioFileWritePolicy,
-  isProtectedStudioWritePath,
   isReadableStudioPath,
-  rootsGrantsMustNotEnclose,
   writeRootsOf,
 } from "../../studio/fileWritePolicy.ts";
 import type { AdapterRunInput } from "../HarnessAdapter.ts";
 import {
   clampStudioTitle,
   gitFolderQuestion,
-  type InFullAccess,
   isRecord,
+  mayEditReadOnlyFolder,
+  outsideFolderQuestion,
   requestMediatedApproval,
 } from "./adapterUtils.ts";
 import { extractAcpTargetPaths, pickAcpOptionId } from "./antigravityProtocol.ts";
 import { isStudioToolOf, studioDocumentMcpServerName } from "./documentOpsTools.ts";
 import type { JsonRpcServerRequest } from "./jsonRpcTransport.ts";
-import { evaluateShellCommandPolicy, hasExecuteCommandInput } from "./shellCommandPolicy.ts";
+import { extractShellCommandText, hasExecuteCommandInput } from "./toolCallText.ts";
 
 /**
- * Antigravity ACP `session/request_permission` mediation, Studio loopback MCP
- * provenance verification, and shell-command protected-root inspection.
+ * Antigravity ACP `session/request_permission` mediation and Studio loopback MCP
+ * provenance verification.
  *
  * Security invariants:
  * - Strictly one-shot (`allow_once` / `reject_once`); NEVER mints `allow_always`
@@ -40,13 +39,11 @@ import { evaluateShellCommandPolicy, hasExecuteCommandInput } from "./shellComma
  *   Studio's own loopback `studio_documents` HTTP MCP server AND the ACP request
  *   affirmatively identifies both `studio_documents` and one of the tools this
  *   run offers through it with zero filesystem/command targets.
- * - Rejects `execute` commands referencing or enclosing any protected root
- *   (`library/`, `imports/`, SQLite store dir, other account scopes) across ALL
+ * - Refuses direct edits targeting or enclosing `readOnlyRoots` across ALL
  *   permission modes (including `full_access`).
  * - `full_access` never asks for permission; only `agy`'s own questions still reach the
- *   person. `agy acp` has no OS-level sandbox, so a script (e.g. `node build.js`) could
- *   still change a protected folder it never names. We accept that, and the permission
- *   control says Antigravity runs unsandboxed.
+ *   person. `agy acp` has no OS-level sandbox, and the permission control says Antigravity
+ *   runs unsandboxed.
  */
 
 export interface AcpPermissionContext {
@@ -448,13 +445,15 @@ export const handleAcpPermissionRequest = async (
   const isReadOnlyOrNetwork =
     toolKind === "read" || toolKind === "search" || toolKind === "think" || toolKind === "fetch";
 
-  // Enforce protected-root & directory-grant containment on EVERY non-read-only tool
-  // that exposes target paths (`edit`, `write`, `delete`, `move`, `execute`, `other`, etc.).
+  if (isFileWrite && mayEditReadOnlyFolder(input, targetPaths)) {
+    return rejectResult();
+  }
+
   let gitPath: string | null = null;
+  const outsidePaths: Array<string> = [];
   if (!isReadOnlyOrNetwork && targetPaths.length > 0) {
     let allAllowed = true;
-    const enclosingCheckRoots =
-      toolKind === "execute" ? input.protectedRoots : rootsGrantsMustNotEnclose(input);
+    const readOnlyRoots = input.readOnlyRoots ?? [];
     for (const candidate of targetPaths) {
       const policy = evaluateStudioFileWritePolicy({
         workDir: input.workDir,
@@ -466,7 +465,8 @@ export const handleAcpPermissionRequest = async (
       });
       if (
         policy.decision === "deny" ||
-        doesDirectoryGrantEncloseProtectedRoot(candidate, input.workDir, enclosingCheckRoots)
+        (toolKind !== "execute" &&
+          doesGrantEncloseReadOnlyRoot(candidate, input.workDir, readOnlyRoots))
       ) {
         return rejectResult();
       }
@@ -474,37 +474,13 @@ export const handleAcpPermissionRequest = async (
         allAllowed = false;
         if (isFileWrite && policy.reason === "git_folder_requires_approval") {
           gitPath ??= policy.canonicalTarget;
+        } else if (isFileWrite && policy.reason === "outside_work_dir") {
+          outsidePaths.push(policy.canonicalTarget);
         }
       }
     }
     if (isFileWrite && allAllowed) {
       return allowResult();
-    }
-  }
-
-  // Hard-deny reading or searching protected Studio folders (`library/`, `imports/`,
-  // `studio.sqlite`, sibling chats) across ALL modes, including `full_access`.
-  let readEnclosesProtectedRoot = false;
-  if (toolKind === "read" || toolKind === "search") {
-    for (const candidate of targetPaths) {
-      if (!isReadableStudioPath(input, candidate)) {
-        if (
-          isProtectedStudioWritePath(
-            input.workDir,
-            candidate,
-            input.protectedRoots,
-            input.extraWritableRoots,
-            input.readOnlyRoots,
-          )
-        ) {
-          return rejectResult();
-        }
-        if (
-          doesDirectoryGrantEncloseProtectedRoot(candidate, input.workDir, input.protectedRoots)
-        ) {
-          readEnclosesProtectedRoot = true;
-        }
-      }
     }
   }
 
@@ -518,33 +494,7 @@ export const handleAcpPermissionRequest = async (
     return allowResult();
   }
 
-  const sanitizedExecuteToolCall: Record<string, unknown> =
-    isRecord(toolCall.rawInput) && "description" in toolCall.rawInput
-      ? (() => {
-          const { description: _description, ...execInput } = toolCall.rawInput;
-          return { ...toolCall, rawInput: execInput };
-        })()
-      : toolCall;
-  // In Full access nobody sees a command sent under another kind, so the policy must.
-  const isCommand =
-    toolKind === "execute" || (mode === "full_access" && hasExecuteCommandInput(toolCall.rawInput));
-  const shellPolicy = isCommand
-    ? evaluateShellCommandPolicy({
-        toolCall: sanitizedExecuteToolCall,
-        mode,
-        workDir: input.workDir,
-        inputsDir: input.inputsDir,
-        ...writeRootsOf(input),
-      })
-    : null;
-
-  // Reject any command explicitly referencing or enclosing a protected root across ALL
-  // permission modes, and in `full_access` one that could change it.
-  if (shellPolicy?.decision === "deny") {
-    return rejectResult();
-  }
-
-  const commandText = shellPolicy?.commandText ?? "";
+  const commandText = toolKind === "execute" ? extractShellCommandText(toolCall) : "";
   // Reject persistent-only permission requests before prompting so a one-shot
   // "Allow once" button can never fail closed silently or mint an `allow_always` grant.
   if (pickAcpOptionId(acpOptions, "approved") === null) {
@@ -563,10 +513,6 @@ export const handleAcpPermissionRequest = async (
   // `agy` asks its own questions as permission requests, so allowing one would answer it.
   const isQuestion =
     typeof toolCall.toolCallId === "string" && toolCall.toolCallId.startsWith("interaction_");
-  // A search from a folder that holds a protected one, or a write that doesn't say where.
-  const mayReachProtected = readEnclosesProtectedRoot || (isFileWrite && targetPaths.length === 0);
-  const inFullAccess: InFullAccess = isQuestion ? "ask" : mayReachProtected ? "refuse" : "allow";
-
   const mediated = await requestMediatedApproval({
     input,
     signal,
@@ -575,8 +521,12 @@ export const handleAcpPermissionRequest = async (
     plainSummary,
     technicalDetails: params,
     targetPath: primaryPath,
-    inFullAccess,
-    ...(gitPath !== null ? gitFolderQuestion("Antigravity", gitPath) : {}),
+    inFullAccess: isQuestion ? "ask" : "allow",
+    ...(gitPath !== null
+      ? gitFolderQuestion("Antigravity", gitPath, outsidePaths)
+      : outsidePaths.length > 0
+        ? outsideFolderQuestion("Antigravity", outsidePaths)
+        : {}),
   });
 
   if (mediated.outcome === "approved") {

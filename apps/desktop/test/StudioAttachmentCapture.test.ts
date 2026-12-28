@@ -25,7 +25,6 @@ import { recoverInterruptedScopeStorage } from "../src/main/studio/studioScopeRe
 import { makeStudioProjection, scopeKeyOf } from "../src/main/studio/studioProjection.ts";
 import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
 import type { HarnessAdapter } from "../src/runner/HarnessAdapter.ts";
-import { evaluateStudioFileWritePolicy } from "../src/studio/fileWritePolicy.ts";
 import { StudioIpcChannel } from "../src/studioIpc.ts";
 import { makeBaseTarget, makeTempDir, waitForEffect } from "./studioRunnerTestHelpers.ts";
 import {
@@ -98,30 +97,12 @@ describe("Studio M1 attachment import, file capture & restart recovery", () => {
           if (!budgetRef?.fileId || !notesRef?.fileId) return;
 
           // Originals live under protected imports/<fileId>/ outside workDir.
-          const budgetImportPath = yield* dirs.validateAttachmentRelativePath(
-            scopeA,
-            budgetRef.relativePath,
-          );
           const notesImportPath = yield* dirs.validateAttachmentRelativePath(
             scopeA,
             notesRef.relativePath,
           );
           assert.isTrue(budgetRef.relativePath.startsWith(`imports/${budgetRef.fileId}/`));
           assert.isTrue(notesRef.relativePath.startsWith(`imports/${notesRef.fileId}/`));
-
-          // Even in full_access mode, protectedRoots deny agent writes to imports/ and library/.
-          const chatPaths = dirs.chatPaths(scopeA, chatId);
-          const protectedRoots = dirs.protectedRootsForScope(scopeA);
-          for (const target of [budgetImportPath, notesImportPath, dirs.libraryRootDir(scopeA)]) {
-            const decision = evaluateStudioFileWritePolicy({
-              workDir: chatPaths.workDir,
-              targetPath: target,
-              mode: "full_access",
-              protectedRoots,
-              allowCreateInSupervised: true,
-            });
-            assert.strictEqual(decision.decision, "deny");
-          }
 
           // Run agent with the attached files.
           const runAns = yield* studio.startRun({

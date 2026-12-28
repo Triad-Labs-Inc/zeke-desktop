@@ -218,8 +218,9 @@ export function StudioPermissionControl({
             </Badge>
             <AlertDialogTitle>Enable Full access?</AlertDialogTitle>
             <AlertDialogDescription>
-              In Full access, Studio agents can edit files and run commands outside the sandbox,
-              with your user permissions, without asking for confirmation first.
+              In Full access, Studio agents can edit or delete any file you can — including Zeke’s
+              own files — and run commands outside the sandbox, with your user permissions, without
+              asking for confirmation first.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <p className="rounded-md border border-border bg-muted/50 px-3 py-2 text-detail text-muted-foreground">

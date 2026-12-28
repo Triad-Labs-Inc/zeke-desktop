@@ -52,7 +52,6 @@ const readyClaudeDeps = () => makeReadyClaudeDiscoveryDeps("claude-sonnet-4-6");
 
 const makeBaseInput = (overrides: {
   readonly workDir: string;
-  readonly protectedRoots?: ReadonlyArray<string>;
   readonly readOnlyRoots?: ReadonlyArray<string>;
   readonly inputsDir?: string | null;
   readonly prompt?: string;
@@ -84,7 +83,6 @@ const makeBaseInput = (overrides: {
   prompt: overrides.prompt ?? "Hello Claude",
   fallbackPrompt: overrides.fallbackPrompt ?? null,
   workDir: overrides.workDir,
-  protectedRoots: overrides.protectedRoots ?? [],
   readOnlyRoots: overrides.readOnlyRoots ?? [],
   inputsDir: overrides.inputsDir ?? null,
   attachments: [],
@@ -225,7 +223,7 @@ describe("Claude Code SDK Adapter", () => {
 
     const input = makeBaseInput({
       workDir,
-      protectedRoots: [scopeDir, inputsDir, libraryDir],
+      readOnlyRoots: [libraryDir],
       inputsDir,
       onApproval: async (req) => {
         approvals.push(req);
@@ -272,27 +270,32 @@ describe("Claude Code SDK Adapter", () => {
     assert.strictEqual(permissionResults[3]?.behavior, "deny");
   });
 
-  it("blocks protected roots and symlink escapes across allow_edits and full_access modes", async () => {
+  it("blocks read-only roots and asks on outside edits across allow_edits and full_access modes", async () => {
     const outer = makeTempDir("zeke-claude-outer-");
     const workDir = path.join(outer, "chats", "c1", "work");
-    const libraryDir = path.join(outer, "library");
+    const readOnlyDir = path.join(outer, "main-checkout");
     const outsideDir = makeTempDir("zeke-claude-outside-");
     mkdirSync(workDir, { recursive: true });
-    mkdirSync(libraryDir, { recursive: true });
+    mkdirSync(readOnlyDir, { recursive: true });
     symlinkSync(outsideDir, path.join(workDir, "escape-link"));
 
-    const protectedRoots = [outer, libraryDir];
+    const readOnlyRoots = [readOnlyDir];
     const ac = new AbortController();
 
-    // allow_edits: clean write inside workDir allowed with canonical path; symlink escape denied.
+    // allow_edits: clean write inside workDir allowed with canonical path; outside symlink prompts.
+    let promptedCount = 0;
     const allowEditsInput = makeBaseInput({
       workDir,
-      protectedRoots,
+      readOnlyRoots,
       target: {
         providerInstanceId: "claude-code:default",
         provider: "claude-code",
         model: "claude-sonnet-4-6",
         options: { permissionMode: "allow_edits" },
+      },
+      onApproval: async () => {
+        promptedCount += 1;
+        return { decision: "denied", decisionNote: null };
       },
     });
     const cleanAllowed = await evaluateClaudeToolPermission(
@@ -307,18 +310,19 @@ describe("Claude Code SDK Adapter", () => {
       path.join(realpathSync.native(workDir), "report.md"),
     );
 
-    const symlinkDenied = await evaluateClaudeToolPermission(
+    const symlinkPrompted = await evaluateClaudeToolPermission(
       allowEditsInput,
       "Write",
       { file_path: path.join(workDir, "escape-link", "pwn.txt"), content: "no" },
       ac.signal,
     );
-    assert.strictEqual(symlinkDenied.behavior, "deny");
+    assert.strictEqual(symlinkPrompted.behavior, "deny");
+    assert.strictEqual(promptedCount, 1);
 
-    // full_access: protected libraryDir & .zeke-versions MUST still be denied!
+    // full_access: readOnlyDir MUST still be denied!
     const fullAccessInput = makeBaseInput({
       workDir,
-      protectedRoots,
+      readOnlyRoots,
       target: {
         providerInstanceId: "claude-code:default",
         provider: "claude-code",
@@ -326,21 +330,13 @@ describe("Claude Code SDK Adapter", () => {
         options: { permissionMode: "full_access" },
       },
     });
-    const protectedLibDenied = await evaluateClaudeToolPermission(
+    const readOnlyDenied = await evaluateClaudeToolPermission(
       fullAccessInput,
       "Write",
-      { file_path: path.join(libraryDir, "original.pdf"), content: "overwrite" },
+      { file_path: path.join(readOnlyDir, "original.pdf"), content: "overwrite" },
       ac.signal,
     );
-    assert.strictEqual(protectedLibDenied.behavior, "deny");
-
-    const protectedVersionsDenied = await evaluateClaudeToolPermission(
-      fullAccessInput,
-      "Edit",
-      { file_path: path.join(workDir, ".zeke-versions", "v1.md") },
-      ac.signal,
-    );
-    assert.strictEqual(protectedVersionsDenied.behavior, "deny");
+    assert.strictEqual(readOnlyDenied.behavior, "deny");
   });
 
   it("sanitizes SDK child env and fails cleanly on result with is_error: true", async () => {
@@ -623,7 +619,7 @@ describe("Claude Code SDK Adapter", () => {
       },
     });
     const runHandle = await adapter.startRun(
-      makeBaseInput({ workDir, protectedRoots: [scopeDir, protectedRoot] }),
+      makeBaseInput({ workDir, readOnlyRoots: [scopeDir, protectedRoot] }),
     );
     await runHandle.done;
     assert.deepStrictEqual(capturedSettingSources, []);
@@ -631,16 +627,16 @@ describe("Claude Code SDK Adapter", () => {
     assert.strictEqual(capturedSettingsDelivery, "initialize");
     assert.deepStrictEqual(
       capturedSandbox,
-      buildClaudeSandboxSettings("supervised", workDir, [scopeDir, protectedRoot]),
+      buildClaudeSandboxSettings("supervised", workDir, {
+        readOnlyRoots: [scopeDir, protectedRoot],
+      }),
     );
     // Ancestor `scopeDir` must be omitted from `denyWrite` so `workDir` remains writable,
     // while non-ancestor `protectedRoot` and lazy/nonexistent `imports` are canonicalized.
     const lazyImports = path.join(scopeDir, "imports");
-    const sb = buildClaudeSandboxSettings("supervised", workDir, [
-      scopeDir,
-      protectedRoot,
-      lazyImports,
-    ]);
+    const sb = buildClaudeSandboxSettings("supervised", workDir, {
+      readOnlyRoots: [scopeDir, protectedRoot, lazyImports],
+    });
     assert.isTrue(sb?.enabled);
     assert.isTrue(sb?.failIfUnavailable);
     assert.isFalse(sb?.autoAllowBashIfSandboxed);
@@ -655,7 +651,9 @@ describe("Claude Code SDK Adapter", () => {
 
     // In `full_access`, Seatbelt sandbox is NOT forced on (`undefined`).
     assert.isUndefined(
-      buildClaudeSandboxSettings("full_access", workDir, [scopeDir, protectedRoot, lazyImports]),
+      buildClaudeSandboxSettings("full_access", workDir, {
+        readOnlyRoots: [scopeDir, protectedRoot, lazyImports],
+      }),
     );
     let capturedFullAccessSandbox: unknown = "unset";
     let capturedFullAccessSettingsDelivery: unknown = "unset";
@@ -672,7 +670,7 @@ describe("Claude Code SDK Adapter", () => {
     const fullRunHandle = await fullAccessAdapter.startRun(
       makeBaseInput({
         workDir,
-        protectedRoots: [scopeDir, protectedRoot],
+        readOnlyRoots: [scopeDir, protectedRoot],
         target: {
           providerInstanceId: "claude-code:default",
           provider: "claude-code",
@@ -689,7 +687,6 @@ describe("Claude Code SDK Adapter", () => {
     const fullAccessPrompts: Array<string> = [];
     const fullAccessBashInput = makeBaseInput({
       workDir,
-      protectedRoots: [scopeDir, protectedRoot],
       readOnlyRoots: [readOnlyRepo],
       target: {
         providerInstanceId: "claude-code:default",
@@ -703,21 +700,12 @@ describe("Claude Code SDK Adapter", () => {
       },
     });
 
-    // `Bash` touching protected roots MUST be hard-denied even in `full_access` (zero prompt).
-    const unsandboxedBash = await evaluateClaudeToolPermission(
-      fullAccessBashInput,
-      "Bash",
-      { command: "touch ../library/pwned", dangerouslyDisableSandbox: true },
-      new AbortController().signal,
-    );
-    assert.strictEqual(unsandboxedBash.behavior, "deny");
-    assert.strictEqual(fullAccessPrompts.length, 0);
-
-    // Normal inspectable commands auto-allow in `full_access` (even when `description` mentions `~`).
+    // Normal and unsandboxed commands auto-allow in `full_access`.
     for (const command of [
       "git clone https://github.com/org/repo.git",
       "swift build",
       "make app-adhoc",
+      `touch "${path.join(readOnlyRepo, "x.txt")}"`,
     ]) {
       const allowed = await evaluateClaudeToolPermission(
         fullAccessBashInput,
@@ -729,44 +717,7 @@ describe("Claude Code SDK Adapter", () => {
     }
     assert.strictEqual(fullAccessPrompts.length, 0);
 
-    // Commands may use `readOnlyRoots`; one that could remove a protected folder is refused.
-    const readOnlyCmd = await evaluateClaudeToolPermission(
-      fullAccessBashInput,
-      "Bash",
-      { command: `touch "${path.join(readOnlyRepo, "x.txt")}"` },
-      new AbortController().signal,
-    );
-    assert.strictEqual(readOnlyCmd.behavior, "allow");
-
-    const wildcardCmd = await evaluateClaudeToolPermission(
-      fullAccessBashInput,
-      "Bash",
-      { command: `rm -rf ${path.dirname(scopeDir)}/*/library` },
-      new AbortController().signal,
-    );
-    assert.strictEqual(wildcardCmd.behavior, "deny");
-    if (wildcardCmd.behavior === "deny") {
-      assert.include(wildcardCmd.message, "without asking anyone");
-      assert.notStrictEqual(wildcardCmd.interrupt, true);
-    }
-
-    // Wildcard inside protected ancestor `scopeDir` is hard-denied with zero prompt.
-    const protectedWildcardCmd = await evaluateClaudeToolPermission(
-      fullAccessBashInput,
-      "Bash",
-      { command: `rm -rf "${scopeDir}/libr*"` },
-      new AbortController().signal,
-    );
-    assert.strictEqual(protectedWildcardCmd.behavior, "deny");
-
-    // `Read` inside protectedRoots is hard-denied even in `full_access`, while `readOnlyRoots` is readable.
-    const protectedRead = await evaluateClaudeToolPermission(
-      fullAccessBashInput,
-      "Read",
-      { file_path: path.join(protectedRoot, "secret.md") },
-      new AbortController().signal,
-    );
-    assert.strictEqual(protectedRead.behavior, "deny");
+    // `readOnlyRoots` is readable, while direct file writes there are refused even in `full_access`.
     const readOnlyRead = await evaluateClaudeToolPermission(
       fullAccessBashInput,
       "Read",
@@ -781,43 +732,22 @@ describe("Claude Code SDK Adapter", () => {
       new AbortController().signal,
     );
     assert.strictEqual(readOnlyWrite.behavior, "deny");
-
-    // Traversal `Glob` patterns and recursive searches enclosing protectedRoots are refused in
-    // `full_access` (never silently fall through to its auto-allow).
-    const fullAccessGlobTraversal = await evaluateClaudeToolPermission(
-      fullAccessBashInput,
-      "Glob",
-      { pattern: "../../library/**" },
-      new AbortController().signal,
-    );
-    assert.strictEqual(fullAccessGlobTraversal.behavior, "deny");
-
-    const fullAccessGrepAncestor = await evaluateClaudeToolPermission(
-      fullAccessBashInput,
-      "Grep",
-      { path: path.dirname(scopeDir), pattern: "secret" },
-      new AbortController().signal,
-    );
-    assert.strictEqual(fullAccessGrepAncestor.behavior, "deny");
     assert.strictEqual(fullAccessPrompts.length, 0);
 
-    // `allow_edits` keeps Seatbelt enabled with allowLocalBinding and allowUnsandboxedCommands.
-    const sbAllowEdits = buildClaudeSandboxSettings("allow_edits", workDir, [
-      scopeDir,
-      protectedRoot,
-    ]);
+    // `allow_edits` keeps Seatbelt enabled when `readOnlyRoots` are set.
+    const sbAllowEdits = buildClaudeSandboxSettings("allow_edits", workDir, {
+      readOnlyRoots: [scopeDir, protectedRoot],
+    });
     assert.isTrue(sbAllowEdits?.enabled);
     assert.isTrue(sbAllowEdits?.allowUnsandboxedCommands);
     assert.isTrue(sbAllowEdits?.network?.allowLocalBinding);
 
-    // In `supervised` / `allow_edits`, `dangerouslyDisableSandbox: true` prompts for normal commands
-    // with an explicit unsandboxed summary and approves strictly that one command (never widening mode),
-    // while still hard-denying protectedRoots, readOnlyRoots, and uninspectable commands.
+    // In `supervised` / `allow_edits`, `dangerouslyDisableSandbox: true` prompts with an explicit
+    // unsandboxed summary and approves strictly that one command (never widening mode).
     for (const tier of ["supervised", "allow_edits"] as const) {
       const escalationSummaries: Array<string> = [];
       const tierInput = makeBaseInput({
         workDir,
-        protectedRoots: [scopeDir, protectedRoot],
         readOnlyRoots: [readOnlyRepo],
         target: {
           providerInstanceId: "claude-code:default",
@@ -846,91 +776,13 @@ describe("Claude Code SDK Adapter", () => {
         escalationSummaries[0] ?? "",
         "outside the sandbox (with your user permissions)",
       );
-
-      const deniedProtected = await evaluateClaudeToolPermission(
-        tierInput,
-        "Bash",
-        {
-          command: `cat "${path.join(protectedRoot, "secret.md")}"`,
-          dangerouslyDisableSandbox: true,
-        },
-        new AbortController().signal,
-      );
-      assert.strictEqual(deniedProtected.behavior, "deny");
-
-      const deniedReadOnly = await evaluateClaudeToolPermission(
-        tierInput,
-        "Bash",
-        { command: `touch "${path.join(readOnlyRepo, "x.txt")}"`, dangerouslyDisableSandbox: true },
-        new AbortController().signal,
-      );
-      assert.strictEqual(deniedReadOnly.behavior, "deny");
-
-      const deniedEmpty = await evaluateClaudeToolPermission(
-        tierInput,
-        "Bash",
-        { command: "", dangerouslyDisableSandbox: true },
-        new AbortController().signal,
-      );
-      assert.strictEqual(deniedEmpty.behavior, "deny");
-
-      const deniedEvasion = await evaluateClaudeToolPermission(
-        tierInput,
-        "Bash",
-        { command: `rm -rf ${path.dirname(scopeDir)}/*/library`, dangerouslyDisableSandbox: true },
-        new AbortController().signal,
-      );
-      assert.strictEqual(deniedEvasion.behavior, "deny");
-      // None of the four hard-denied calls prompted the user.
-      assert.strictEqual(escalationSummaries.length, 1);
-
-      // Attached-codebase thread: sandboxed Bash reading a staged attachment in `inputsDir`
-      // prompts for user approval (Seatbelt enforces read-only) while `dangerouslyDisableSandbox: true`
-      // and writes to `inputsDir` remain hard-denied.
-      const attachedRepo = makeTempDir("zeke-claude-attached-");
-      const attachedPrompts: Array<string> = [];
-      const attachedInput = makeBaseInput({
-        workDir: attachedRepo,
-        inputsDir: workDir,
-        protectedRoots: [scopeDir, protectedRoot],
-        target: {
-          providerInstanceId: "claude-code:default",
-          provider: "claude-code",
-          model: "claude-sonnet-4-6",
-          options: { permissionMode: tier, reasoningEffort: "medium" },
-        },
-        onApproval: async (req) => {
-          attachedPrompts.push(req.plainSummary);
-          return { decision: "approved", decisionNote: null };
-        },
-      });
-      const readStaged = await evaluateClaudeToolPermission(
-        attachedInput,
-        "Bash",
-        { command: `pdftotext "${path.join(workDir, "brief.pdf")}" -` },
-        new AbortController().signal,
-      );
-      assert.strictEqual(readStaged.behavior, "allow");
-      assert.strictEqual(attachedPrompts.length, 1);
-
-      const unsandboxedStaged = await evaluateClaudeToolPermission(
-        attachedInput,
-        "Bash",
-        {
-          command: `pdftotext "${path.join(workDir, "brief.pdf")}" -`,
-          dangerouslyDisableSandbox: true,
-        },
-        new AbortController().signal,
-      );
-      assert.strictEqual(unsandboxedStaged.behavior, "deny");
-      assert.strictEqual(attachedPrompts.length, 1);
     }
 
-    // 2. Multi-key path confusion: NotebookEdit decoy `file_path` + protected `notebook_path`
+    // 2. Multi-key path confusion: NotebookEdit decoy `file_path` + read-only `notebook_path`
     //    must be denied even in `full_access` mode.
     const fullAccessInput = makeBaseInput({
       workDir,
-      protectedRoots: [protectedRoot],
+      readOnlyRoots: [protectedRoot],
       target: {
         providerInstanceId: "claude-code:default",
         provider: "claude-code",
@@ -1249,7 +1101,6 @@ describe("Claude Code SDK Adapter", () => {
         prompt: "Read a.txt",
         fallbackPrompt: null,
         workDir,
-        protectedRoots: [],
         inputsDir: null,
         attachments: [],
         target: {

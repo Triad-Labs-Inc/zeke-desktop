@@ -18,7 +18,7 @@ import path from "node:path";
  *   case-sensitive APFS volumes while still working on case-insensitive APFS
  *   because existing segments pass through `realpathSync.native`), while DENY
  *   checks (`isWithinDirectoryCaseInsensitive` / `foldPathSegment`) case-fold
- *   on `darwin`/`win32` so nonexistent lazy protected roots fail closed.
+ *   on `darwin`/`win32` so nonexistent lazy roots fail closed.
  * - Fails closed on NUL bytes, empty paths, symlink loops, missing roots, and
  *   stat errors.
  */
@@ -66,7 +66,7 @@ const isWindows = process.platform === "win32";
 const isCaseInsensitivePlatform = process.platform === "darwin" || isWindows;
 const macOsRootAliases = ["/var", "/tmp", "/etc"] as const;
 
-export const foldPathSegment = (value: string): string =>
+const foldPathSegment = (value: string): string =>
   isCaseInsensitivePlatform ? value.toLowerCase() : value;
 
 const isRelativeInside = (rel: string): boolean =>
@@ -85,7 +85,7 @@ export const isWithinDirectory = (rootDir: string, candidate: string): boolean =
   );
 
 /**
- * Containment check for DENY decisions (protected roots, managed storage
+ * Containment check for DENY decisions (read-only roots, managed storage
  * refusals): case-folds on `darwin`/`win32` so nonexistent lazy roots fail
  * closed on case-insensitive APFS/NTFS volumes.
  */

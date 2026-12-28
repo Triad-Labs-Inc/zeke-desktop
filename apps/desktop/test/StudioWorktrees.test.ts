@@ -103,22 +103,19 @@ describe("studioWorktrees: names and parsing", () => {
       contextNote: null,
     });
 
-    const full = withLinkedCodebases(linked(api!, managed, home), "full_access", [studioRoot!]);
+    const full = withLinkedCodebases(linked(api!, managed, home), "full_access");
     assert.deepStrictEqual(full.extraWritableRoots, [api!, managed]);
     // One that holds the main checkout stays read-only with it.
     assert.deepStrictEqual(full.readOnlyRoots, [main!, home]);
     assert.include(full.contextNote!, "you may edit");
 
-    const asking = withLinkedCodebases(linked(api!), "allow_edits", [studioRoot!]);
+    const asking = withLinkedCodebases(linked(api!), "allow_edits");
     assert.deepStrictEqual(asking.extraWritableRoots, []);
     assert.deepStrictEqual(asking.readOnlyRoots, [main!, api!]);
     assert.notInclude(asking.contextNote!, "you may edit");
 
     const review = { ...linked(api!), readOnly: true };
-    assert.deepStrictEqual(
-      withLinkedCodebases(review, "full_access", [studioRoot!]).extraWritableRoots,
-      [],
-    );
+    assert.deepStrictEqual(withLinkedCodebases(review, "full_access").extraWritableRoots, []);
   });
 });
 

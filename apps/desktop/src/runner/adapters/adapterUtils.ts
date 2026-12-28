@@ -80,17 +80,23 @@ export const raceWithTimeout = <T>(
 
 /**
  * What to do in Full access with a request that would otherwise ask the person, who chose it
- * to come back to finished work:
- * - `allow`: do it.
- * - `refuse`: Zeke can't rule out that it reaches Zeke's own folders, so the agent carries on
- *   without it.
- * - `ask`: a question only the person can answer, not a permission.
+ * to come back to finished work: do it (`allow`), or `ask` when it is a question only the
+ * person can answer, not a permission.
  */
-export type InFullAccess = "allow" | "refuse" | "ask";
+export type InFullAccess = "allow" | "ask";
 
-/** For the agent, which must not wait for an answer or take this for the person's own "no". */
-export const refusedByZekeNote =
-  "Zeke refused this without asking anyone: it uses, or could change, a folder this thread may not touch, such as one Zeke keeps for itself. Carry on without it, or name exact files elsewhere.";
+/** Whether Full access can't tell if an edit is in a read-only folder, as it names no file. */
+export const mayEditReadOnlyFolder = (
+  input: AdapterRunInput,
+  targetPaths: ReadonlyArray<string>,
+): boolean =>
+  targetPaths.length === 0 &&
+  input.target.options.permissionMode === "full_access" &&
+  (input.readOnlyRoots ?? []).length > 0;
+
+/** For the agent, which must not take this for the person's own "no". */
+export const readOnlyFolderNote =
+  "This thread may read that folder but not edit it. Work in this thread's own folder instead.";
 
 export type MediatedApprovalOutcome =
   | { readonly outcome: "approved"; readonly decisionNote: string | null }
@@ -117,10 +123,8 @@ export const requestMediatedApproval = async (options: {
   if (signal.aborted || input.abortSignal.aborted) {
     return { outcome: "cancelled" };
   }
-  if (input.target.options.permissionMode === "full_access" && options.inFullAccess !== "ask") {
-    return options.inFullAccess === "allow"
-      ? { outcome: "approved", decisionNote: null }
-      : { outcome: "denied", decisionNote: refusedByZekeNote };
+  if (input.target.options.permissionMode === "full_access" && options.inFullAccess === "allow") {
+    return { outcome: "approved", decisionNote: null };
   }
   const approvalId = randomUUID();
   try {
@@ -159,15 +163,68 @@ export const pathReadings = (value: unknown): ReadonlyArray<string> =>
     ? Array.from(new Set([value.trim(), value]))
     : [];
 
+const dedupePaths = (paths: ReadonlyArray<string>, exclude?: string): ReadonlyArray<string> =>
+  Array.from(
+    new Set(
+      paths
+        .map((candidate) => candidate.trim())
+        .filter((candidate) => candidate.length > 0 && candidate !== exclude),
+    ),
+  );
+
+const formatPathList = (paths: ReadonlyArray<string>): string => {
+  const shown = paths.slice(0, 3).join(", ");
+  const more = paths.length > 3 ? `, and ${paths.length - 3} more` : "";
+  return `${shown}${more}`;
+};
+
+/** Clips long inline command or reason text with an ellipsis so a truncated tail is obvious. */
+export const clipInlineText = (value: string, max = 140): string =>
+  value.length > max ? `${value.slice(0, max)}…` : value;
+
 /**
  * What to ask before an edit changes `gitPath`, in a repository's Git folder. Never in the
- * agent's own words, which may come from a file it read.
+ * agent's own words, which may come from a file it read. When the same approval also edits
+ * paths outside the thread's folder (`extraOutsidePaths`), keep the Git warning and surface
+ * those paths visibly so accepting the batch never hides them in technical details.
  */
-export const gitFolderQuestion = (agentName: string, gitPath: string) => ({
-  title: "Change Git's own files",
-  plainSummary: `${agentName} wants to change files Git keeps for itself in a repository. They can hold settings and scripts that Git uses without asking, for example when you commit. Allow this only if you expected it.`,
-  targetPath: gitPath,
-});
+export const gitFolderQuestion = (
+  agentName: string,
+  gitPath: string,
+  extraOutsidePaths: ReadonlyArray<string> = [],
+) => {
+  const outside = dedupePaths(extraOutsidePaths, gitPath);
+  if (outside.length === 0) {
+    return {
+      title: "Change Git's own files",
+      plainSummary: `${agentName} wants to change files Git keeps for itself in a repository. They can hold settings and scripts that Git uses without asking, for example when you commit. Allow this only if you expected it.`,
+      targetPath: gitPath,
+    };
+  }
+  return {
+    title: "Change Git's own files and files outside this folder",
+    plainSummary: `${agentName} wants to change files Git keeps for itself (${gitPath}) and files outside this folder (${formatPathList(outside)}). Git files can hold settings and scripts that Git uses without asking, for example when you commit. Allow this only if you expected all of these edits.`,
+    targetPath: gitPath,
+  };
+};
+
+/**
+ * What to ask when an edit targets one or more paths outside the thread's folder (including
+ * symlinks inside the folder that resolve outside). Uses canonical targets so an inside file
+ * or link never hides an outside write in collapsed technical details.
+ */
+export const outsideFolderQuestion = (agentName: string, outsidePaths: ReadonlyArray<string>) => {
+  const outside = dedupePaths(outsidePaths);
+  const first = outside[0] ?? null;
+  return {
+    title: outside.length > 1 ? "Edit files outside this folder" : "Edit file outside this folder",
+    plainSummary:
+      outside.length > 0
+        ? `${agentName} wants to change files outside this folder (${formatPathList(outside)}). Allow this only if you expected all of these edits.`
+        : `${agentName} wants to change files outside this folder.`,
+    targetPath: first,
+  };
+};
 
 /** Selects `fallbackPrompt` when an adapter fell back to a fresh native session after resume failed. */
 export const resolveEffectivePrompt = (

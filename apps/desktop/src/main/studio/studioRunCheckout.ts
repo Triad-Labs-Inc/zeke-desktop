@@ -152,13 +152,12 @@ export const projectCodebasesNote = (
 /**
  * What a run may do in the project's other codebases: edit them in Full access,
  * otherwise only read them. One that can't be opened without also opening the main
- * checkout or Zeke's own folders stays read-only. Takes the mode the run really starts
+ * checkout stays read-only. Takes the mode the run really starts
  * with, which can be narrower than the one asked for.
  */
 export const withLinkedCodebases = (
   checkout: Extract<PreparedRunCheckout, { readonly ok: true }>,
   permissionMode: StudioPermissionMode,
-  protectedRoots: ReadonlyArray<string>,
 ): {
   readonly extraWritableRoots: ReadonlyArray<string>;
   readonly readOnlyRoots: ReadonlyArray<string>;
@@ -170,7 +169,6 @@ export const withLinkedCodebases = (
     checkout.readOnly !== true &&
     canonicalWorkDir !== null &&
     filterVerifiedExtraWritableRoots(canonicalWorkDir, {
-      protectedRoots,
       readOnlyRoots: checkout.readOnlyRoots,
       extraWritableRoots: [rootPath],
     }).length > 0;

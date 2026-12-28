@@ -755,13 +755,14 @@ const stickyEffortStoragePrefix = "zeke.studio.stickyEfforts.v1";
 const stickyModelOptionsStoragePrefix = "zeke.studio.stickyModelOptions.v1";
 const lastModelsStoragePrefix = "zeke.studio.lastModels.v1";
 const maxStickyModelOptionEntries = 256;
-// Versioned separately from `.v1` so legacy composer `full_access` defaults
-// cannot be resurrected by a thread-only confirmation after upgrade.
+// Versioned separately from `.v1` / `.v2` so saved `full_access` defaults from before
+// Studio removed its managed-folder guard are not carried over without a fresh choice.
 const legacyDefaultPermissionModeStoragePrefix = "zeke.studio.defaultPermissionMode.v1";
-const defaultPermissionModeStoragePrefix = "zeke.studio.defaultPermissionMode.v2";
-// Versioned separately from `.v1` so workspaces that acknowledged Full access
-// before Claude Code and Codex ran unsandboxed must re-confirm once.
-const fullAccessAcknowledgedStoragePrefix = "zeke.studio.fullAccessAcknowledged.v2";
+const previousDefaultPermissionModeStoragePrefix = "zeke.studio.defaultPermissionMode.v2";
+const defaultPermissionModeStoragePrefix = "zeke.studio.defaultPermissionMode.v3";
+// Versioned separately from `.v1` / `.v2` so workspaces that acknowledged Full access
+// before agents could edit Zeke's own folders must re-confirm once.
+const fullAccessAcknowledgedStoragePrefix = "zeke.studio.fullAccessAcknowledged.v3";
 const onboardingCompletedStoragePrefix = "zeke.studio.onboardingCompleted.v1";
 
 const scopedStorageKey = (prefix: string, scope: StudioScope | null): string =>
@@ -1008,25 +1009,25 @@ export const readDefaultPermissionMode = (
     return "supervised";
   }
   try {
-    const rawV2 = storage.getItem(scopedStorageKey(defaultPermissionModeStoragePrefix, scope));
-    if (rawV2 !== null) {
-      const parsedV2: unknown = JSON.parse(rawV2);
-      return isStudioPermissionMode(parsedV2) ? parsedV2 : "supervised";
+    const rawV3 = storage.getItem(scopedStorageKey(defaultPermissionModeStoragePrefix, scope));
+    if (rawV3 !== null) {
+      const parsedV3: unknown = JSON.parse(rawV3);
+      return isStudioPermissionMode(parsedV3) ? parsedV3 : "supervised";
     }
-    const rawV1 = storage.getItem(
-      scopedStorageKey(legacyDefaultPermissionModeStoragePrefix, scope),
-    );
-    if (rawV1 === null) {
+    const rawPrior =
+      storage.getItem(scopedStorageKey(previousDefaultPermissionModeStoragePrefix, scope)) ??
+      storage.getItem(scopedStorageKey(legacyDefaultPermissionModeStoragePrefix, scope));
+    if (rawPrior === null) {
       return "supervised";
     }
-    const parsedV1: unknown = JSON.parse(rawV1);
-    if (!isStudioPermissionMode(parsedV1)) {
+    const parsedPrior: unknown = JSON.parse(rawPrior);
+    if (!isStudioPermissionMode(parsedPrior)) {
       return "supervised";
     }
-    // Never restore a legacy `.v1` Full access default (written by the old
-    // composer when Claude Code and Codex were still sandboxed). Only an
-    // explicit Settings › Studio selection writes `"full_access"` to `.v2`.
-    return parsedV1 === "full_access" ? "supervised" : parsedV1;
+    // Never restore a `.v1` or `.v2` Full access default written before Zeke removed its
+    // managed-folder guard. Non-full-access defaults carry forward; Full access requires a
+    // fresh Settings › Studio selection written to `.v3`.
+    return parsedPrior === "full_access" ? "supervised" : parsedPrior;
   } catch {
     return "supervised";
   }

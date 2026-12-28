@@ -577,7 +577,6 @@ describe("Studio Document Validation, Asset Authorization & Claude SDK MCP (#385
       attachments: [],
       workDir: makeTempDir("studio-claude-perm"),
       inputsDir: null,
-      protectedRoots: [],
       nativeSessionRef: null,
       providerSessionId: null,
       resumeGeneration: 1,
