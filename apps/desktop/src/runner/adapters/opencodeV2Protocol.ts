@@ -523,11 +523,14 @@ export const loadOpenCode2Inventory = async (
       }
       await sleepWithAbort(catalogPollMillis, options.signal);
     } catch (error) {
-      if (
-        options.signal?.aborted ||
-        !isOpenCode2ActivatingPluginsError(error) ||
-        Date.now() + 500 >= deadline
-      ) {
+      if (options.signal?.aborted) {
+        return null;
+      }
+      if (!isOpenCode2ActivatingPluginsError(error) || Date.now() + 500 >= deadline) {
+        // Models it already listed prove it is set up, whatever a later request ran into.
+        if (lastModelIds !== null && lastModelIds.length > 0) {
+          break;
+        }
         return null;
       }
       await sleepWithAbort(500, options.signal).catch(() => undefined);

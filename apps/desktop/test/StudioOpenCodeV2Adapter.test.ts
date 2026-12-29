@@ -215,9 +215,12 @@ const makeV2Model = (providerID: string, id: string) => ({
   limit: { context: 200_000, output: 32_000 },
 });
 
-/** A server whose model list grows with each answer, as at a cold start; the last answer stays. */
+/**
+ * A server whose model list grows with each answer, as at a cold start; the last answer stays.
+ * `"fails"` answers 500.
+ */
 const withCatalogServer = async <A>(
-  answers: ReadonlyArray<ReadonlyArray<ReturnType<typeof makeV2Model>>>,
+  answers: ReadonlyArray<ReadonlyArray<ReturnType<typeof makeV2Model>> | "fails">,
   run: (baseUrl: string, modelRequests: () => number) => Promise<A>,
 ): Promise<A> => {
   let modelRequests = 0;
@@ -225,6 +228,10 @@ const withCatalogServer = async <A>(
     const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
     const data =
       pathname === "/api/model" ? answers[Math.min(modelRequests++, answers.length - 1)] : [];
+    if (data === "fails") {
+      res.writeHead(500).end();
+      return;
+    }
     res.setHeader("content-type", "application/json");
     res.end(JSON.stringify({ location: { directory: "/tmp" }, data }));
   });
@@ -331,6 +338,16 @@ describe("OpenCode 2.x protocol helpers", () => {
         "anthropic/claude-opus-4-6",
         "openai/gpt-5.4",
       ]);
+    });
+  });
+
+  it("keeps the models it has when a later request fails", async () => {
+    const claude = makeV2Model("anthropic", "claude-opus-4-6");
+    await withCatalogServer([[], [claude], "fails"], async (baseUrl) => {
+      const client = await createOpenCode2Client({ baseUrl, password: "pw" });
+      const inventory = await loadOpenCode2Inventory(client, { timeoutMillis: 10_000 });
+      expect(inventory?.authenticated).toBe(true);
+      expect(inventory?.models.map((model) => model.id)).toEqual(["anthropic/claude-opus-4-6"]);
     });
   });
 
