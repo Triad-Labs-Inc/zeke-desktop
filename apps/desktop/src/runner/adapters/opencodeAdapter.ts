@@ -857,7 +857,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
         configDir: initialConfigDir,
       });
 
-      const probed = await probeOpenCodeCapability({ useCache: true });
+      const probed = await probeOpenCodeCapability({ useCache: true, signal: input.abortSignal });
       const { capability, variantsByModel } = probed;
       const runGeneration: "v1" | "v2" = probed.generation === "v2" ? "v2" : "v1";
       if (input.abortSignal.aborted) {

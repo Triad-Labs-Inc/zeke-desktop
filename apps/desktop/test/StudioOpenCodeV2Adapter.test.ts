@@ -26,8 +26,10 @@ import {
   buildOpenCode2Env,
   buildOpenCode2PermissionRuleset,
   consumeOpenCode2SseStream,
+  createOpenCode2Client,
   createOpenCode2StreamState,
   handleOpenCode2SseEvent,
+  loadOpenCode2Inventory,
   OpenCode2SilentStreamError,
   parseOpenCode2Catalog,
   parseOpenCode2PermissionRequest,
@@ -198,6 +200,54 @@ const makeV2InboxUser = (sessionID: string, text: string) => ({
   time: { created: Date.now() },
 });
 
+const makeV2Model = (providerID: string, id: string) => ({
+  id,
+  modelID: id,
+  providerID,
+  type: "chat",
+  name: id,
+  capabilities: { tools: true, input: ["text"], output: ["text"] },
+  variants: [],
+  time: { released: 0 },
+  cost: [],
+  status: "active",
+  enabled: true,
+  limit: { context: 200_000, output: 32_000 },
+});
+
+/**
+ * A server whose model list grows with each answer, as at a cold start; the last answer stays.
+ * `"fails"` answers 500.
+ */
+const withCatalogServer = async <A>(
+  answers: ReadonlyArray<ReadonlyArray<ReturnType<typeof makeV2Model>> | "fails">,
+  run: (baseUrl: string, modelRequests: () => number) => Promise<A>,
+): Promise<A> => {
+  let modelRequests = 0;
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    const data =
+      pathname === "/api/model" ? answers[Math.min(modelRequests++, answers.length - 1)] : [];
+    if (data === "fails") {
+      res.writeHead(500).end();
+      return;
+    }
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ location: { directory: "/tmp" }, data }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (address === null || typeof address === "string") {
+    throw new Error("no port");
+  }
+  try {
+    return await run(`http://127.0.0.1:${address.port}`, () => modelRequests);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+};
+
 const isStudioRule = (rule: unknown) => JSON.stringify(rule).includes("studio_documents_");
 
 describe("OpenCode 2.x protocol helpers", () => {
@@ -275,6 +325,42 @@ describe("OpenCode 2.x protocol helpers", () => {
       data: [{ providerID: "p", id: longButValidModelId, name: "Exact Long", variants: [] }],
     });
     expect(exactCatalog.models.map((m) => m.id)).toEqual([`p/${longButValidModelId}`]);
+  });
+
+  it("waits for every provider's models from a server that is still starting", async () => {
+    const claude = makeV2Model("anthropic", "claude-opus-4-6");
+    const gpt = makeV2Model("openai", "gpt-5.4");
+    await withCatalogServer([[], [], [claude], [claude, gpt]], async (baseUrl) => {
+      const client = await createOpenCode2Client({ baseUrl, password: "pw" });
+      const inventory = await loadOpenCode2Inventory(client, { timeoutMillis: 10_000 });
+      expect(inventory?.authenticated).toBe(true);
+      expect(inventory?.models.map((model) => model.id)).toEqual([
+        "anthropic/claude-opus-4-6",
+        "openai/gpt-5.4",
+      ]);
+    });
+  });
+
+  it("keeps the models it has when a later request fails", async () => {
+    const claude = makeV2Model("anthropic", "claude-opus-4-6");
+    await withCatalogServer([[], [claude], "fails"], async (baseUrl) => {
+      const client = await createOpenCode2Client({ baseUrl, password: "pw" });
+      const inventory = await loadOpenCode2Inventory(client, { timeoutMillis: 10_000 });
+      expect(inventory?.authenticated).toBe(true);
+      expect(inventory?.models.map((model) => model.id)).toEqual(["anthropic/claude-opus-4-6"]);
+    });
+  });
+
+  it("reports no models once the list has stayed empty", async () => {
+    await withCatalogServer([[]], async (baseUrl, modelRequests) => {
+      const client = await createOpenCode2Client({ baseUrl, password: "pw" });
+      const inventory = await loadOpenCode2Inventory(client, {
+        timeoutMillis: 10_000,
+        emptyCatalogWaitMillis: 150,
+      });
+      expect(inventory).toMatchObject({ authenticated: false, models: [] });
+      expect(modelRequests()).toBeGreaterThan(1);
+    });
   });
 
   it("caps repeated empty SSE data lines so malformed streams cannot grow unboundedly", async () => {
@@ -712,6 +798,28 @@ describe("makeOpenCodeAdapter OpenCode 2.x SDK & shared server lifecycle", () =>
       server.closeAllConnections?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+
+  it("stops checking OpenCode when the run is cancelled before it starts", async () => {
+    const abort = new AbortController();
+    const adapter = makeOpenCodeAdapter({
+      discoveryDeps: {
+        findBinary: () => "/usr/local/bin/opencode",
+        resolvedPath: () => "/usr/local/bin",
+        execProbe: async () => ({ exitCode: 0, stdout: "2.2.6\n", stderr: "", timedOut: false }),
+      },
+      // Ends only when cancelled, like a server whose list is still empty.
+      probeV2Inventory: ({ signal }) =>
+        new Promise((resolve) => {
+          signal?.addEventListener("abort", () => resolve(null), { once: true });
+          abort.abort();
+        }),
+    });
+    const { input, stub } = makeRunInput({ abortSignal: abort.signal });
+    await (
+      await adapter.startRun(input)
+    ).done;
+    expect(stub.terminals).toEqual([{ status: "cancelled" }]);
   });
 
   it("reuses one pooled v2 daemon across turns, updates permissions/model on resume, and closes after idle TTL", async () => {

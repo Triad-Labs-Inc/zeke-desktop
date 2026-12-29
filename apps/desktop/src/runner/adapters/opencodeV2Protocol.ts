@@ -472,37 +472,65 @@ const sleepWithAbort = (ms: number, signal?: AbortSignal): Promise<void> =>
     signal?.addEventListener("abort", onAbort, { once: true });
   });
 
+const catalogPollMillis = 100;
+const defaultCatalogSettleMillis = 500;
+const defaultEmptyCatalogWaitMillis = 5_000;
+
 /**
  * Loads the OpenCode 2.x model/provider/default catalog via `@opencode/client`,
  * retrying cold-start `ServiceUnavailableError` (plugin activation) within the budget.
+ *
+ * A server that just started answers 200 with no models, then adds each provider's as it loads,
+ * and nothing in the answer says it is done. So a list only counts once it has stayed the same for
+ * `catalogSettleMillis`, or for `emptyCatalogWaitMillis` when empty: that reads as signed out.
  */
 export const loadOpenCode2Inventory = async (
   client: OpenCodeClient,
   options: {
     readonly directory?: string;
     readonly timeoutMillis: number;
+    readonly catalogSettleMillis?: number;
+    readonly emptyCatalogWaitMillis?: number;
     readonly signal?: AbortSignal;
   },
 ): Promise<OpenCodeDiscoveredInventory | null> => {
   const deadline = Date.now() + options.timeoutMillis;
+  const settleMillis = options.catalogSettleMillis ?? defaultCatalogSettleMillis;
+  const emptyWaitMillis = options.emptyCatalogWaitMillis ?? defaultEmptyCatalogWaitMillis;
   const remaining = () => Math.max(250, deadline - Date.now());
   const locationQuery =
     options.directory !== undefined ? { location: { directory: options.directory } } : undefined;
 
   let modelsPayload: unknown = null;
+  let lastModelIds: string | null = null;
+  let unchangedSince = Date.now();
   for (;;) {
     try {
-      modelsPayload = await runOpenCode2Effect(client.model.list(locationQuery), {
+      const models = await runOpenCode2Effect(client.model.list(locationQuery), {
         ...(options.signal !== undefined ? { signal: options.signal } : {}),
         timeoutMillis: remaining(),
       });
-      break;
+      modelsPayload = models;
+      const modelIds = models.data.map((model) => `${model.providerID}/${model.id}`).join("\n");
+      const now = Date.now();
+      if (modelIds !== lastModelIds) {
+        lastModelIds = modelIds;
+        unchangedSince = now;
+      }
+      const waitMillis = models.data.length > 0 ? settleMillis : emptyWaitMillis;
+      if (now - unchangedSince >= waitMillis || now + catalogPollMillis >= deadline) {
+        break;
+      }
+      await sleepWithAbort(catalogPollMillis, options.signal);
     } catch (error) {
-      if (
-        options.signal?.aborted ||
-        !isOpenCode2ActivatingPluginsError(error) ||
-        Date.now() + 500 >= deadline
-      ) {
+      if (options.signal?.aborted) {
+        return null;
+      }
+      if (!isOpenCode2ActivatingPluginsError(error) || Date.now() + 500 >= deadline) {
+        // Models it already listed prove it is set up, whatever a later request ran into.
+        if (lastModelIds !== null && lastModelIds.length > 0) {
+          break;
+        }
         return null;
       }
       await sleepWithAbort(500, options.signal).catch(() => undefined);
