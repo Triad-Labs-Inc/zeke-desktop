@@ -218,7 +218,7 @@ const makeV2Model = (providerID: string, id: string) => ({
 /** A server whose model list grows with each answer, as at a cold start; the last answer stays. */
 const withCatalogServer = async <A>(
   answers: ReadonlyArray<ReadonlyArray<ReturnType<typeof makeV2Model>>>,
-  run: (baseUrl: string) => Promise<A>,
+  run: (baseUrl: string, modelRequests: () => number) => Promise<A>,
 ): Promise<A> => {
   let modelRequests = 0;
   const server = createServer((req, res) => {
@@ -234,7 +234,7 @@ const withCatalogServer = async <A>(
     throw new Error("no port");
   }
   try {
-    return await run(`http://127.0.0.1:${address.port}`);
+    return await run(`http://127.0.0.1:${address.port}`, () => modelRequests);
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -335,13 +335,14 @@ describe("OpenCode 2.x protocol helpers", () => {
   });
 
   it("reports no models once the list has stayed empty", async () => {
-    await withCatalogServer([[]], async (baseUrl) => {
+    await withCatalogServer([[]], async (baseUrl, modelRequests) => {
       const client = await createOpenCode2Client({ baseUrl, password: "pw" });
       const inventory = await loadOpenCode2Inventory(client, {
         timeoutMillis: 10_000,
         emptyCatalogWaitMillis: 150,
       });
       expect(inventory).toMatchObject({ authenticated: false, models: [] });
+      expect(modelRequests()).toBeGreaterThan(1);
     });
   });
 
@@ -780,6 +781,28 @@ describe("makeOpenCodeAdapter OpenCode 2.x SDK & shared server lifecycle", () =>
       server.closeAllConnections?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+
+  it("stops checking OpenCode when the run is cancelled before it starts", async () => {
+    const abort = new AbortController();
+    const adapter = makeOpenCodeAdapter({
+      discoveryDeps: {
+        findBinary: () => "/usr/local/bin/opencode",
+        resolvedPath: () => "/usr/local/bin",
+        execProbe: async () => ({ exitCode: 0, stdout: "2.2.6\n", stderr: "", timedOut: false }),
+      },
+      // Ends only when cancelled, like a server whose list is still empty.
+      probeV2Inventory: ({ signal }) =>
+        new Promise((resolve) => {
+          signal?.addEventListener("abort", () => resolve(null), { once: true });
+          abort.abort();
+        }),
+    });
+    const { input, stub } = makeRunInput({ abortSignal: abort.signal });
+    await (
+      await adapter.startRun(input)
+    ).done;
+    expect(stub.terminals).toEqual([{ status: "cancelled" }]);
   });
 
   it("reuses one pooled v2 daemon across turns, updates permissions/model on resume, and closes after idle TTL", async () => {
