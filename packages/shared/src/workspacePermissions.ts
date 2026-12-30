@@ -534,6 +534,13 @@ export const canChangeLinkPreviews = (role: WorkspaceRole) => runsWorkspace(role
 export const canManagePublicDocLinks = (role: WorkspaceRole) => runsWorkspace(role);
 
 /**
+ * Turning connected agents (Claude Code and other outside apps) on or off
+ * for the whole workspace: owners and admins. They never see what anyone's
+ * agents read.
+ */
+export const canManageConnectedAgents = (role: WorkspaceRole) => runsWorkspace(role);
+
+/**
  * Seeing how much of the workspace's file storage its files hold
  * (`storagePool.ts`): owners and admins. Everyone else meets the pool
  * only when it is full.

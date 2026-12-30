@@ -1,59 +1,53 @@
 import { assert, describe, it } from "@effect/vitest";
-import { sql } from "drizzle-orm";
-import { Deferred, Effect, Exit, Fiber } from "effect";
-import { drizzleOf, inTransaction, toDatabaseError, type Transaction } from "../src/Database.ts";
-import { Database, sweepUnapprovedOAuthClients } from "../src/index.ts";
-import { sweepUnapprovedOAuthClientsWith } from "../src/oauthClients.ts";
-import { oauthConsents } from "../src/schema.ts";
+import { eq, sql } from "drizzle-orm";
+import { Deferred, Effect, Fiber } from "effect";
+import { drizzleOf, inTransaction, toDatabaseError } from "../src/Database.ts";
 import {
+  Database,
+  endAgentConnection,
+  saveAgentConnection,
+  sweepOAuthTokens,
+  sweepUnapprovedOAuthClients,
+} from "../src/index.ts";
+import {
+  addSpentOAuthTokenForTests,
   ageOAuthClientForTests,
-  approveOAuthClientForTests,
   readOAuthClientForTests,
+  readOAuthTokenHashesForTests,
 } from "../src/testing.ts";
+import { oauthClients } from "../src/schema.ts";
 import { atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
 
 const id = (what: string) => `${what}-${crypto.randomUUID()}`;
-
-/** A person's approval, as Better Auth stores it. */
-const approve = (on: Pick<Transaction, "insert">, clientId: string, userId: string) =>
-  on
-    .insert(oauthConsents)
-    .values({
-      id: id("consent"),
-      clientId,
-      userId,
-      scopes: ["read"],
-      createdAt: sql`now()`,
-      updatedAt: sql`now()`,
-    })
-    .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
+const everywhere = { workspaces: "all", canSend: false, canEdit: true } as const;
 
 describe("sweepUnapprovedOAuthClients", () => {
   it.effect(
-    "deletes week-old apps nobody approved, and no other",
+    "deletes week-old apps nobody approved, and no other, also once disconnected",
     () =>
       atLocalDatabase(
         Effect.gen(function* () {
           const ada = yield* insertUser("Ada");
-          const forgotten = id("forgotten");
-          const recent = id("recent");
+          const [forgotten, recent, approved, ended] = [
+            id("forgotten"),
+            id("recent"),
+            id("approved"),
+            id("ended"),
+          ];
           yield* ageOAuthClientForTests(forgotten, 24 * 7 + 1);
           yield* ageOAuthClientForTests(recent, 24 * 7 - 1);
-          const approved = yield* Effect.forEach(
-            ["consent", "refresh", "access"] as const,
-            (kind) =>
-              Effect.gen(function* () {
-                const clientId = id(kind);
-                yield* ageOAuthClientForTests(clientId, 24 * 90);
-                yield* approveOAuthClientForTests(clientId, ada, kind);
-                return clientId;
-              }),
+          for (const clientId of [approved, ended]) {
+            yield* ageOAuthClientForTests(clientId, 24 * 90);
+          }
+          yield* saveAgentConnection({ userId: ada, clientId: approved, choice: everywhere });
+          yield* endAgentConnection(
+            yield* saveAgentConnection({ userId: ada, clientId: ended, choice: everywhere }),
           );
 
           assert.isAtLeast(yield* sweepUnapprovedOAuthClients, 1);
 
           assert.isUndefined(yield* readOAuthClientForTests(forgotten));
-          for (const kept of [recent, ...approved]) {
+          for (const kept of [recent, approved, ended]) {
             assert.isDefined(yield* readOAuthClientForTests(kept), kept);
           }
         }),
@@ -61,85 +55,65 @@ describe("sweepUnapprovedOAuthClients", () => {
     timeout,
   );
 
-  it.effect(
-    "looks again once it holds an app, and sees an approval it had missed",
-    () =>
-      atLocalDatabase(
-        Effect.gen(function* () {
-          const ada = yield* insertUser("Ada");
-          const clientId = id("missed");
-          yield* ageOAuthClientForTests(clientId, 24 * 90);
-          yield* sweepUnapprovedOAuthClientsWith((tx) => approve(tx, clientId, ada));
-          assert.isDefined(yield* readOAuthClientForTests(clientId));
-        }),
-      ),
-    timeout,
-  );
-
   it.live(
-    "never deletes an approval another connection is making",
+    "leaves an app whose approval another connection is writing",
     () =>
       atLocalDatabase(
         Effect.gen(function* () {
           const drizzle = drizzleOf(yield* Database);
-          const ada = yield* insertUser("Ada");
-          const [first, second] = [id("first"), id("second")];
-          yield* ageOAuthClientForTests(first, 24 * 90);
-          yield* ageOAuthClientForTests(second, 24 * 90);
-
-          // The first approval is written, not committed, when the sweep starts.
+          const clientId = id("approving");
+          yield* ageOAuthClientForTests(clientId, 24 * 90);
           const written = yield* Deferred.make<void>();
           const release = yield* Deferred.make<void>();
-          const approvingFirst = yield* inTransaction(drizzle, (tx) =>
+          const approving = yield* inTransaction(drizzle, (tx) =>
             Effect.gen(function* () {
-              yield* approve(tx, first, ada);
+              yield* tx
+                .update(oauthClients)
+                .set({ approvedAt: sql`now()` })
+                .where(eq(oauthClients.clientId, clientId))
+                .pipe(Effect.mapError(toDatabaseError));
               yield* Deferred.succeed(written, undefined);
               yield* Deferred.await(release);
             }),
           ).pipe(Effect.forkChild);
           yield* Deferred.await(written);
-
-          // The second starts while the sweep holds its app: it waits, then fails.
-          const locked = yield* Deferred.make<number>();
-          const seenWaiting = yield* Deferred.make<void>();
-          const sweeping = yield* sweepUnapprovedOAuthClientsWith((tx) =>
-            Effect.gen(function* () {
-              const { rows } = yield* tx
-                .execute<{ readonly pid: number }>(sql`select pg_backend_pid()::int as pid`)
-                .pipe(Effect.mapError(toDatabaseError));
-              yield* Deferred.succeed(locked, rows[0]?.pid ?? 0);
-              yield* Deferred.await(seenWaiting);
-            }),
-          ).pipe(Effect.forkChild);
-          const sweepPid = yield* Deferred.await(locked);
-          const approvingSecond = yield* approve(drizzle, second, ada).pipe(
-            Effect.exit,
-            Effect.forkChild,
-          );
-          const waits = drizzle
-            .execute(
-              sql`select 1 from pg_stat_activity
-                where datname = current_database()
-                  and ${sweepPid}::int = any(pg_blocking_pids(pid))`,
-            )
-            .pipe(
-              Effect.map((result) => result.rows.length > 0),
-              Effect.mapError(toDatabaseError),
-            );
-          let waiting = yield* waits;
-          for (let tries = 0; !waiting && tries < 200; tries++) {
-            yield* Effect.sleep("10 millis");
-            waiting = yield* waits;
-          }
-          yield* Deferred.succeed(seenWaiting, undefined);
-          assert.isTrue(waiting, "the approval waits for the sweep");
-          yield* Fiber.join(sweeping);
-          assert.isTrue(Exit.isFailure(yield* Fiber.join(approvingSecond)));
-          assert.isUndefined(yield* readOAuthClientForTests(second));
-
+          yield* sweepUnapprovedOAuthClients;
           yield* Deferred.succeed(release, undefined);
-          yield* Fiber.join(approvingFirst);
-          assert.isDefined(yield* readOAuthClientForTests(first));
+          yield* Fiber.join(approving);
+          assert.isDefined(yield* readOAuthClientForTests(clientId));
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("sweepOAuthTokens", () => {
+  it.effect(
+    "deletes expired tokens, and renewed ones after a week",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const userId = yield* insertUser("Ada");
+          const clientId = id("app");
+          yield* ageOAuthClientForTests(clientId, 1);
+          const connection = yield* saveAgentConnection({ userId, clientId, choice: everywhere });
+          const add = (kind: "access" | "refresh" | "renewed", hours: number) =>
+            addSpentOAuthTokenForTests({
+              connectionId: connection.id,
+              userId,
+              clientId,
+              kind,
+              hours,
+            });
+          yield* add("access", 1);
+          yield* add("refresh", 1);
+          yield* add("renewed", 24 * 8);
+          const kept = [yield* add("access", -1), yield* add("refresh", -1)];
+          kept.push(yield* add("renewed", 24 * 6));
+
+          assert.isAtLeast(yield* sweepOAuthTokens, 3);
+
+          assert.sameMembers([...(yield* readOAuthTokenHashesForTests(clientId))], kept);
         }),
       ),
     timeout,

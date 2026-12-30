@@ -76,8 +76,8 @@ export {
   testDatabaseUrlFor,
 } from "./localTestDatabase.ts";
 export {
+  addSpentOAuthTokenForTests,
   ageOAuthClientForTests,
-  approveOAuthClientForTests,
   readOAuthClientForTests,
   readOAuthTokenHashesForTests,
 } from "./oauthClients.ts";

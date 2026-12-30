@@ -314,7 +314,9 @@ export const findWorkspaceMember = (input: {
  * Turning a doc's public link on puts the `workspaces` row `FOR SHARE`
  * between the two, and the workspace's public links switch locks the
  * actor's member row, then the `workspaces` row `FOR NO KEY UPDATE`, and
- * locks no doc (`docPublicLinks.ts`).
+ * locks no doc (`docPublicLinks.ts`). The connected agents switch does the
+ * same, and approving an agent puts `workspaces` rows `FOR SHARE` after the
+ * person's own member rows (`agentConnections.ts`).
  *
  * Starring or unstarring (`setChannelFavorite` in `channelFavorites.ts`)
  * takes step 3 (`channels` with `FOR KEY SHARE`) before step 4

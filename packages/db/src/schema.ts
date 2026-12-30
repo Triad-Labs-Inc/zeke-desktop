@@ -435,6 +435,10 @@ export const oauthClients = pgTable(
     dpopBoundAccessTokens: boolean("dpop_bound_access_tokens").default(false),
     referenceId: text("reference_id"),
     metadata: jsonb("metadata"),
+    // Ours, not Better Auth's: when someone first approved it. The sweep then
+    // leaves it, so an app that was disconnected can still connect again with
+    // the registration it kept.
+    approvedAt: timestamp("approved_at", { withTimezone: true }),
   },
   (table) => [
     index("oauth_clients_user_id_idx").on(table.userId),
@@ -485,6 +489,40 @@ export const oauthClientResources = pgTable(
   ],
 );
 
+/**
+ * An app one person connected, and what they let it do: at most one per
+ * person and app. Disconnecting deletes the row, and with it, through
+ * foreign keys, its tokens, consents, workspaces and opened DMs, so
+ * connecting again is a new row that no older token belongs to.
+ * `agentConnections.ts` has the operations. The id is text because Better
+ * Auth carries it as its `referenceId`.
+ */
+export const agentConnections = pgTable(
+  "agent_connections",
+  {
+    id: text("id")
+      .primaryKey()
+      .default(sql`gen_random_uuid()::text`),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    clientId: text("client_id")
+      .notNull()
+      .references(() => oauthClients.clientId, { onDelete: "cascade" }),
+    canSend: boolean("can_send").notNull(),
+    canEdit: boolean("can_edit").notNull(),
+    allWorkspaces: boolean("all_workspaces").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex("agent_connections_user_id_client_id_key").on(table.userId, table.clientId),
+    // What the tables below reference, so their person is always the connection's.
+    unique("agent_connections_id_user_id_key").on(table.id, table.userId),
+    index("agent_connections_client_id_idx").on(table.clientId),
+  ],
+);
+
 /** An app's refresh token. `token` is its SHA-256 hash, never the token. */
 export const oauthRefreshTokens = pgTable(
   "oauth_refresh_tokens",
@@ -499,7 +537,9 @@ export const oauthRefreshTokens = pgTable(
     userId: text("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
-    referenceId: text("reference_id"),
+    // The connection it belongs to (`agentConnections`): a renewal that races a
+    // disconnect fails on this key.
+    referenceId: text("reference_id").notNull(),
     authorizationCodeId: text("authorization_code_id"),
     resources: text("resources").array(),
     requestedUserInfoClaims: text("requested_user_info_claims").array(),
@@ -515,6 +555,17 @@ export const oauthRefreshTokens = pgTable(
     scopes: text("scopes").array().notNull(),
   },
   (table) => [
+    foreignKey({
+      name: "oauth_refresh_tokens_connection_fkey",
+      columns: [table.referenceId, table.userId],
+      foreignColumns: [agentConnections.id, agentConnections.userId],
+    }).onDelete("cascade"),
+    index("oauth_refresh_tokens_reference_id_idx").on(table.referenceId),
+    // The sweep's.
+    index("oauth_refresh_tokens_expires_at_idx").on(table.expiresAt),
+    index("oauth_refresh_tokens_revoked_idx")
+      .on(table.revoked)
+      .where(sql`${table.revoked} is not null`),
     index("oauth_refresh_tokens_client_id_idx").on(table.clientId),
     index("oauth_refresh_tokens_session_id_idx").on(table.sessionId),
     index("oauth_refresh_tokens_user_id_idx").on(table.userId),
@@ -533,7 +584,7 @@ export const oauthAccessTokens = pgTable(
       .references(() => oauthClients.clientId, { onDelete: "cascade" }),
     sessionId: text("session_id").references(() => sessions.id, { onDelete: "set null" }),
     userId: text("user_id").references(() => users.id, { onDelete: "cascade" }),
-    referenceId: text("reference_id"),
+    referenceId: text("reference_id").notNull(),
     authorizationCodeId: text("authorization_code_id"),
     resources: text("resources").array(),
     requestedUserInfoClaims: text("requested_user_info_claims").array(),
@@ -547,6 +598,14 @@ export const oauthAccessTokens = pgTable(
     scopes: text("scopes").array().notNull(),
   },
   (table) => [
+    foreignKey({
+      name: "oauth_access_tokens_connection_fkey",
+      columns: [table.referenceId, table.userId],
+      foreignColumns: [agentConnections.id, agentConnections.userId],
+    }).onDelete("cascade"),
+    index("oauth_access_tokens_reference_id_idx").on(table.referenceId),
+    // The sweep's.
+    index("oauth_access_tokens_expires_at_idx").on(table.expiresAt),
     index("oauth_access_tokens_client_id_idx").on(table.clientId),
     index("oauth_access_tokens_session_id_idx").on(table.sessionId),
     index("oauth_access_tokens_user_id_idx").on(table.userId),
@@ -564,7 +623,7 @@ export const oauthConsents = pgTable(
       .notNull()
       .references(() => oauthClients.clientId, { onDelete: "cascade" }),
     userId: text("user_id").references(() => users.id, { onDelete: "cascade" }),
-    referenceId: text("reference_id"),
+    referenceId: text("reference_id").notNull(),
     resources: text("resources").array(),
     requestedUserInfoClaims: text("requested_user_info_claims").array(),
     scopes: text("scopes").array().notNull(),
@@ -572,6 +631,12 @@ export const oauthConsents = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
   },
   (table) => [
+    foreignKey({
+      name: "oauth_consents_connection_fkey",
+      columns: [table.referenceId, table.userId],
+      foreignColumns: [agentConnections.id, agentConnections.userId],
+    }).onDelete("cascade"),
+    index("oauth_consents_reference_id_idx").on(table.referenceId),
     index("oauth_consents_client_id_idx").on(table.clientId),
     index("oauth_consents_user_id_idx").on(table.userId),
   ],
@@ -661,6 +726,10 @@ export const workspaces = pgTable(
     // unless an owner or admin turned them off, which also deletes every
     // link. A Worker from before it never reads it.
     publicDocLinksEnabled: boolean("public_doc_links_enabled").default(true).notNull(),
+    // Whether its people's connected agents may work here
+    // (`agentConnections.ts`): on unless an owner or admin turned them off.
+    // A Worker from before it never reads it.
+    connectedAgentsEnabled: boolean("connected_agents_enabled").default(true).notNull(),
     // "Keep messages" (`messageRetention.ts`): one of `retentionChoices`
     // but `forever`, or null for forever, the default. A Worker from
     // before it never reads it.
@@ -1046,6 +1115,76 @@ export const channelFavorites = pgTable(
       columns: [table.channelId, table.userId],
       foreignColumns: [channelMembers.channelId, channelMembers.userId],
     }).onDelete("cascade"),
+  ],
+);
+
+/**
+ * What a connection (`agent_connections`) may reach, workspace by workspace.
+ * A row with `allowed` is one the person picked. One without is one they
+ * must allow again, since an owner or admin turned connected agents off
+ * there; it also holds for a connection to all their workspaces. Leaving
+ * the workspace deletes the row.
+ */
+export const agentConnectionWorkspaces = pgTable(
+  "agent_connection_workspaces",
+  {
+    connectionId: text("connection_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    userId: text("user_id").notNull(),
+    allowed: boolean("allowed").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.connectionId, table.workspaceId] }),
+    foreignKey({
+      name: "agent_connection_workspaces_connection_fkey",
+      columns: [table.connectionId, table.userId],
+      foreignColumns: [agentConnections.id, agentConnections.userId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "agent_connection_workspaces_member_fkey",
+      columns: [table.workspaceId, table.userId],
+      foreignColumns: [workspaceMembers.workspaceId, workspaceMembers.userId],
+    }).onDelete("cascade"),
+    index("agent_connection_workspaces_member_idx").on(table.workspaceId, table.userId),
+  ],
+);
+
+/**
+ * The conversations a person opened to a connection, one by one; no agent
+ * reads any other. Only someone in the conversation has one: the foreign
+ * key to their `channel_members` row deletes it when they leave the
+ * workspace, and coming back does not open it again.
+ */
+export const agentConnectionConversations = pgTable(
+  "agent_connection_conversations",
+  {
+    connectionId: text("connection_id").notNull(),
+    channelId: uuid("channel_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    userId: text("user_id").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.connectionId, table.channelId] }),
+    foreignKey({
+      name: "agent_connection_conversations_connection_fkey",
+      columns: [table.connectionId, table.userId],
+      foreignColumns: [agentConnections.id, agentConnections.userId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "agent_connection_conversations_channel_fkey",
+      columns: [table.channelId, table.workspaceId],
+      foreignColumns: [channels.id, channels.workspaceId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "agent_connection_conversations_channel_member_fkey",
+      columns: [table.channelId, table.userId],
+      foreignColumns: [channelMembers.channelId, channelMembers.userId],
+    }).onDelete("cascade"),
+    index("agent_connection_conversations_channel_id_user_id_idx").on(
+      table.channelId,
+      table.userId,
+    ),
+    index("agent_connection_conversations_workspace_id_idx").on(table.workspaceId),
   ],
 );
 

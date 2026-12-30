@@ -155,7 +155,33 @@ export {
   readPushRecipientForDocPublicLink,
 } from "./docPushes.ts";
 export { makeAuthDatabase } from "./authDatabase.ts";
-export { sweepUnapprovedOAuthClients } from "./oauthClients.ts";
+export {
+  type AgentChoice,
+  type AgentConnection,
+  type AgentWorkspace,
+  AgentWorkspaceNotAllowed,
+  ConnectedAgentsTurnedOff,
+  endAgentConnection,
+  findAgentConnection,
+  findAgentConnectionByToken,
+  findAgentConnectionToApp,
+  findAgentWorkspace,
+  listOpenAgentConversations,
+  listWorkspacesForAgent,
+  NoAgentConnection,
+  noteAgentConnectionUsed,
+  saveAgentConnection,
+  setAgentConnectionAccess,
+  setAgentConversationOpen,
+  setConnectedAgentsEnabled,
+  type WorkspaceForAgent,
+} from "./agentConnections.ts";
+export {
+  findOAuthClient,
+  type OAuthClientRow,
+  sweepOAuthTokens,
+  sweepUnapprovedOAuthClients,
+} from "./oauthClients.ts";
 export { findSessionByToken, type VerifiedSession } from "./sessions.ts";
 export {
   createDocFolder,
