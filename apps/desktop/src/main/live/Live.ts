@@ -53,8 +53,10 @@ import {
   networkReturnDelayMillis,
   networkReturnLimit,
   networkReturnPongMillis,
+  networkReturnReadMillis,
   newConnection,
   presenceFromHello,
+  recentOpens,
   reconnectingAfterMillis,
   startTyping,
   stopTyping,
@@ -197,8 +199,11 @@ export interface LiveSettings {
 /** A connection as `Live` keeps it, with the number of the fiber that runs it. */
 interface RunningConnection extends LiveConnection {
   readonly generation: number;
-  /** When that fiber started, by the clock's milliseconds. */
-  readonly startedAt: number;
+  /** When its last try began, by the clock's milliseconds. */
+  readonly triedAt: number;
+  /** When its sockets opened lately, those of the fibers before included. */
+  readonly opens: ReadonlyArray<number>;
+  readonly failures: Ref.Ref<number>;
   /** The last socket that opened, and when anything last arrived on it. */
   readonly socket?: { readonly raw: LiveSocketConnection; readonly heard: Ref.Ref<number> };
 }
@@ -439,7 +444,11 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
      */
     const markDown = (running: RunningConnection, status: Exclude<ConnectionStatus, "open">) =>
       Effect.gen(function* () {
-        yield* updateConnection(running, (connection) => connectionDown(connection, status));
+        const now = yield* Clock.currentTimeMillis;
+        yield* updateConnection(running, (connection) => ({
+          ...connectionDown(connection, status),
+          triedAt: status === "opening" ? now : connection.triedAt,
+        }));
         if (status === "stopped") {
           yield* FiberMap.remove(downTimers, running.key);
           return;
@@ -814,15 +823,18 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
 
     /** How `running`'s fiber reports to this file. */
     const hooksFor = (running: RunningConnection): ConnectionHooks => ({
+      failures: running.failures,
       down: (status) => markDown(running, status),
       opened: (socket, heard) =>
         Effect.gen(function* () {
           yield* ownSignals.opened(running.key, socket);
           yield* FiberMap.remove(downTimers, running.key);
+          const now = yield* Clock.currentTimeMillis;
           yield* updateConnection(running, (connection) => ({
             ...connection,
             status: "open",
             downForLong: false,
+            opens: [...recentOpens(connection.opens, now), now],
             socket: { raw: socket, heard },
           }));
           // Every open, the first one included: a notice sent before this
@@ -842,23 +854,28 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
     /**
      * Starts the fiber of `wanted` as a new generation, in place of any
      * fiber of the same key (`FiberMap.run` interrupts that one);
-     * `previous` keeps the window's "Reconnecting…" as it was.
+     * `previous` keeps the window's "Reconnecting…" as it was. The pauses
+     * start as after `failedTries` tries.
      */
     const startConnection = (
       { key, accountId, workspaceId, token }: WantedConnection,
       address: string,
-      previous: LiveConnection | undefined,
+      previous: RunningConnection | undefined,
+      failedTries = 0,
     ) =>
       Effect.gen(function* () {
         const wanted = { key, accountId, workspaceId, token };
-        const startedAt = yield* Clock.currentTimeMillis;
+        const triedAt = yield* Clock.currentTimeMillis;
+        const failures = yield* Ref.make(failedTries);
         const running = yield* Ref.modify(state, (current) => {
           const generation = current.lastGeneration + 1;
           const connection: RunningConnection = {
             ...newConnection(wanted),
             downForLong: previous?.downForLong ?? false,
             generation,
-            startedAt,
+            triedAt,
+            opens: previous?.opens ?? [],
+            failures,
           };
           return [
             connection,
@@ -946,6 +963,8 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
     /**
      * Pings `connection`'s open socket and starts the connection again if
      * nothing arrives in time, unless it closed or was replaced meanwhile.
+     * A return reported later starts the wait again (`pings`): after a wake
+     * the first ping goes out before there is a network.
      */
     const restartUnlessAnswers = (connection: RunningConnection, address: string) =>
       Effect.gen(function* () {
@@ -956,49 +975,69 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
         const pingedAt = yield* Clock.currentTimeMillis;
         yield* socket.raw.sendText(livePing);
         yield* Effect.sleep(networkReturnPongMillis);
+        yield* Effect.sleep(networkReturnReadMillis);
         if ((yield* Ref.get(socket.heard)) >= pingedAt) {
           return;
         }
         yield* Effect.gen(function* () {
           const current = (yield* Ref.get(state)).connections.get(connection.key);
           if (current?.status === "open" && current.socket === socket) {
-            yield* startConnection(current, address, current);
+            const now = yield* Clock.currentTimeMillis;
+            yield* startConnection(
+              current,
+              address,
+              current,
+              recentOpens(current.opens, now).length,
+            );
           }
         }).pipe(Semaphore.withPermit(reconcileLock));
       });
 
-    const actOnNetworkReturn = Effect.gen(function* () {
-      yield* Effect.forkIn(accounts.checkUnreachableAccounts, scope);
-      if (serverAddress === undefined) {
-        return;
-      }
-      const now = yield* Clock.currentTimeMillis;
-      for (const connection of (yield* Ref.get(state)).connections.values()) {
-        const next = afterNetworkReturn(connection, now);
-        if (next === "restart") {
-          yield* startConnection(connection, serverAddress, connection);
-        } else if (next === "ping") {
-          yield* Effect.forkIn(restartUnlessAnswers(connection, serverAddress), scope);
+    const pings = yield* FiberMap.make<string>();
+
+    const actOnNetworkReturn = (reportedAt: number) =>
+      Effect.gen(function* () {
+        yield* Effect.forkIn(accounts.checkUnreachableAccounts, scope);
+        if (serverAddress === undefined) {
+          return;
         }
-      }
-    }).pipe(Semaphore.withPermit(reconcileLock));
+        const now = yield* Clock.currentTimeMillis;
+        for (const connection of (yield* Ref.get(state)).connections.values()) {
+          const next = afterNetworkReturn(connection, reportedAt, now);
+          // Tries that failed for want of a network no longer count; sockets that opened do.
+          const opened = recentOpens(connection.opens, now).length;
+          if (next === "restart") {
+            yield* startConnection(connection, serverAddress, connection, opened);
+          } else if (next === "keep-trying") {
+            yield* Ref.update(connection.failures, (failures) => Math.min(failures, opened));
+          } else if (next === "ping") {
+            yield* FiberMap.run(
+              pings,
+              connection.key,
+              restartUnlessAnswers(connection, serverAddress),
+            );
+          }
+        }
+      }).pipe(Semaphore.withPermit(reconcileLock));
 
     // When the app last acted on the network's return, oldest first, and
-    // whether it is about to: a return reported meanwhile is that one.
+    // whether it is about to: a return reported meanwhile is that one, and
+    // `reportedAt` the last of them.
     const networkReturns = yield* Ref.make<{
       readonly acted: ReadonlyArray<number>;
       readonly pending: boolean;
-    }>({ acted: [], pending: false });
+      readonly reportedAt: number;
+    }>({ acted: [], pending: false, reportedAt: 0 });
 
     const networkReturned = Effect.gen(function* () {
       const random = yield* Random.next;
       const now = yield* Clock.currentTimeMillis;
       const delay = yield* Ref.modify(networkReturns, (current) =>
         current.pending
-          ? ([undefined, current] as const)
+          ? ([undefined, { ...current, reportedAt: now }] as const)
           : ([
               networkReturnDelayMillis(current.acted, now, random),
-              { ...current, pending: true },
+              { ...current, pending: true, reportedAt: now },
             ] as const),
       );
       if (delay === undefined) {
@@ -1007,12 +1046,16 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
       yield* Effect.sleep(delay).pipe(
         Effect.andThen(Clock.currentTimeMillis),
         Effect.flatMap((actedAt) =>
-          Ref.update(networkReturns, ({ acted }) => ({
-            acted: [...acted, actedAt].slice(-networkReturnLimit),
-            pending: false,
-          })),
+          Ref.modify(networkReturns, ({ acted, reportedAt }) => [
+            reportedAt,
+            {
+              acted: [...acted, actedAt].slice(-networkReturnLimit),
+              pending: false,
+              reportedAt,
+            },
+          ]),
         ),
-        Effect.andThen(actOnNetworkReturn),
+        Effect.flatMap(actOnNetworkReturn),
         Effect.forkIn(scope),
       );
     });

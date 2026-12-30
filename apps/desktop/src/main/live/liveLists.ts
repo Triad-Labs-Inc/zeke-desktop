@@ -136,16 +136,16 @@ export const networkReturnSpreadMillis = 500;
 /**
  * How often the app may act on the network's return: at most
  * `networkReturnLimit` times in any `networkReturnWindowMillis`, since each
- * time starts the pauses again from the shortest. A return past the limit
- * waits until the window allows it and is never dropped; the pauses, still
- * short from the time before, go on meanwhile.
+ * time cuts the pauses short. A return past the limit waits until the
+ * window allows it and is never dropped; the pauses go on meanwhile.
  */
-export const networkReturnLimit = 3;
+export const networkReturnLimit = 2;
 export const networkReturnWindowMillis = 30_000;
 
 /**
  * The wait before acting on the network's return at `now`, after having
  * acted at the times in `acted` (oldest first). `random` is between 0 and 1.
+ * Never longer than the window, also when the clock was set back.
  */
 export const networkReturnDelayMillis = (
   acted: ReadonlyArray<number>,
@@ -154,9 +154,31 @@ export const networkReturnDelayMillis = (
 ) => {
   const oldest = acted.at(-networkReturnLimit);
   const allowedIn =
-    oldest === undefined ? 0 : Math.max(0, oldest + networkReturnWindowMillis - now);
+    oldest === undefined
+      ? 0
+      : Math.min(networkReturnWindowMillis, Math.max(0, oldest + networkReturnWindowMillis - now));
   return allowedIn + Math.round(networkReturnSpreadMillis * random);
 };
+
+/**
+ * How long the room may hold a socket that died unseen: three heartbeats
+ * (`heartbeatSilenceMilliseconds` in the server's `roomRouting.ts`).
+ */
+const roomHoldsDeadMillis = 3 * liveHeartbeatSeconds * 1000;
+
+/** `opens` (when a connection's sockets opened) without those the room must have let go of by `now`. */
+export const recentOpens = (opens: ReadonlyArray<number>, now: number) =>
+  opens.filter((at) => at <= now && now - at < roomHoldsDeadMillis);
+
+/**
+ * How many recent opens a connection may have for the network's return to
+ * still touch it. Every socket a flapping network kills unseen keeps a place
+ * in the room, and past ten places the room closes the person's idle
+ * computer, which then stays away until someone uses it. So a return cuts
+ * a pause short only until the second open, and the pauses after it grow
+ * with every open: no more opens than the pauses alone allow at worst.
+ */
+const flappingOpens = 2;
 
 /**
  * How long an open socket has to answer the `ping` sent when the network
@@ -167,11 +189,17 @@ export const networkReturnDelayMillis = (
 export const networkReturnPongMillis = 5000;
 
 /**
- * A connection started this recently (by the window's focus, say) already
- * tries over the new network with the shortest pauses: starting it again
- * would only make a second attempt.
+ * After that wait, how long an answer that already arrived gets to be
+ * read: a main thread that was blocked runs the timer before the input.
  */
-const justStartedMillis = 2000;
+export const networkReturnReadMillis = 50;
+
+/**
+ * How long before the report of a return a try may have begun and still
+ * use the new network: the window's focus and the computer waking come at
+ * the same moment, in any order. An older try may hang until its deadline.
+ */
+const sameMomentMillis = 250;
 
 /**
  * What the network's return does to a connection:
@@ -180,19 +208,36 @@ const justStartedMillis = 2000;
  *   may hang until its deadline.
  * - `ping`: it is open. A healthy one must not reconnect or load again, so
  *   it only has to answer.
- * - `leave`: it has just started, or it is `stopped`. The network did not
- *   stop that one: a refused token stays refused, and two apps that push
- *   each other out would start again. Only the window's focus tries it.
+ * - `keep-trying`: its try began with the return or after it. It goes on,
+ *   with short pauses should it fail.
+ * - `leave`: it keeps opening and dropping (`flappingOpens`), or it is
+ *   `stopped`. The network did not stop that one: a refused token stays
+ *   refused, and two apps that push each other out would start again. Only
+ *   the window's focus tries it.
  */
 export const afterNetworkReturn = (
-  connection: { readonly status: ConnectionStatus; readonly startedAt: number },
+  connection: {
+    readonly status: ConnectionStatus;
+    readonly triedAt: number;
+    readonly opens: ReadonlyArray<number>;
+  },
+  reportedAt: number,
   now: number,
-): "restart" | "ping" | "leave" => {
+): "restart" | "ping" | "keep-trying" | "leave" => {
+  if (
+    connection.status === "stopped" ||
+    recentOpens(connection.opens, now).length >= flappingOpens
+  ) {
+    return "leave";
+  }
   if (connection.status === "open") {
     return "ping";
   }
-  return connection.status === "stopped" || now - connection.startedAt < justStartedMillis
-    ? "leave"
+  // A try from the future began before the clock was set back.
+  return connection.status === "opening" &&
+    connection.triedAt <= now &&
+    connection.triedAt >= reportedAt - sameMomentMillis
+    ? "keep-trying"
     : "restart";
 };
 

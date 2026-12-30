@@ -48,6 +48,11 @@ export interface ConnectionTarget {
 
 /** How `Live` hears about one connection, and acts for it. */
 export interface ConnectionHooks {
+  /**
+   * How many tries in a row ended before they were stable, which decides
+   * the next pause. `Live` starts it, and lowers it when the network returns.
+   */
+  readonly failures: Ref.Ref<number>;
   /** The connection is not open, and stands at `status`. */
   readonly down: (status: Exclude<ConnectionStatus, "open">) => Effect.Effect<void>;
   /**
@@ -220,8 +225,6 @@ export const makeConnectionRunner = (options: {
   /** The connection's life: tries, and decides after each how long to wait. */
   const runConnection = (target: ConnectionTarget, hooks: ConnectionHooks): Effect.Effect<void> =>
     Effect.gen(function* () {
-      // Failed tries in a row, for the pause.
-      let attempt = 0;
       for (;;) {
         yield* hooks.down("opening");
         const outcome = yield* tryOnce(target, hooks);
@@ -230,7 +233,7 @@ export const makeConnectionRunner = (options: {
           reaction = yield* whyNotOpened(target);
         } else {
           if (outcome.upMillis >= stableAfterMillis) {
-            attempt = 0;
+            yield* Ref.set(hooks.failures, 0);
           }
           reaction = reactionToEnd(outcome.end);
         }
@@ -254,10 +257,9 @@ export const makeConnectionRunner = (options: {
         }
         const pause = pauseBeforeReconnect(
           reaction === "reconnect-now",
-          attempt,
+          yield* Ref.getAndUpdate(hooks.failures, (failures) => failures + 1),
           yield* Random.next,
         );
-        attempt += 1;
         yield* hooks.down("waiting");
         yield* Effect.sleep(pause);
       }

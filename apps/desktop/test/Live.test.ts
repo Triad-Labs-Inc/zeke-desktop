@@ -1,12 +1,22 @@
 import { assert, describe, it } from "@effect/vitest";
 import { type ChannelsView, livePing, type LiveView } from "@zeke/shared";
-import { Effect, Logger, Random } from "effect";
+import { reconnectDelayMillis } from "@zeke/shared/reconnectTimings";
+import { Clock, Effect, Logger, Random } from "effect";
 import { TestClock } from "effect/testing";
+// The room's own rules: pure, and nothing of the Worker comes with them.
+import {
+  connect,
+  emptyRoom,
+  expire,
+  heartbeatSilenceMilliseconds,
+  type RoomConnection,
+  type RoomMember,
+} from "../../server/src/live/roomRouting.ts";
 import { CustomEmoji } from "../src/main/customEmoji/CustomEmoji.ts";
 import { Accounts } from "../src/main/accounts/Accounts.ts";
 import { Channels, notices as channelNotices } from "../src/main/channels/Channels.ts";
 import { Live } from "../src/main/live/Live.ts";
-import { networkReturnPongMillis } from "../src/main/live/liveLists.ts";
+import { networkReturnPongMillis, networkReturnReadMillis } from "../src/main/live/liveLists.ts";
 import { stateChangeGapMillis } from "../src/main/live/ownSignals.ts";
 import type { Members } from "../src/main/members/Members.ts";
 import { Messages } from "../src/main/messages/Messages.ts";
@@ -570,6 +580,39 @@ const triesFor = (room: LiveWorld["room"], workspaceId: string) =>
 const pingsOn = (socket: LiveWorld["room"]["sockets"][number] | undefined) =>
   socket?.sent.filter((text) => text === livePing).length;
 
+/** The most of the times in `opened` that fall within the 90 seconds a room holds a silent socket. */
+const mostInRoomSilence = (opened: ReadonlyArray<number>) =>
+  Math.max(
+    0,
+    ...opened.map(
+      (at) =>
+        opened.filter((other) => other >= at && other < at + heartbeatSilenceMilliseconds).length,
+    ),
+  );
+
+/**
+ * How often the pauses alone let an app open in that time, on the worst
+ * network: one that always works for the try and drops it at once.
+ */
+const opensByPausesAlone = (() => {
+  let [opens, at] = [0, 0];
+  for (; at < heartbeatSilenceMilliseconds; opens += 1) at += reconnectDelayMillis(opens, 0.5);
+  return opens;
+})();
+
+/** One of Ada's connections as a room holds it, opened and checked at `now`. */
+const roomConnectionAt = (connectionId: string, now: number): RoomConnection => ({
+  connectionId,
+  userId: ada.id,
+  sessionId: connectionId,
+  sessionExpiresAt: now + 86_400_000,
+  connectedAt: now,
+  checkedAt: now,
+  viewing: null,
+  presence: "online",
+  client: "desktop",
+});
+
 describe("The network comes back", () => {
   it.effect("reconnects within half a second, whatever the pause had grown to", () =>
     Effect.gen(function* () {
@@ -605,7 +648,7 @@ describe("The network comes back", () => {
           room.openSockets(engine)[0]?.close(1006);
           yield* settleALot;
           // The try begins after one second, and would hang for fifteen.
-          yield* advance(4000);
+          yield* advance(1300);
           const hung = room.sockets.at(-1);
           room.hang = false;
           yield* live.networkReturned;
@@ -632,12 +675,12 @@ describe("The network comes back", () => {
           yield* live.networkReturned;
           yield* advance(250);
           assert.strictEqual(pingsOn(socket), 1);
-          yield* advance(networkReturnPongMillis);
+          yield* advance(networkReturnPongMillis + networkReturnReadMillis);
           assert.lengthOf(room.sockets, 2);
           assert.lengthOf(room.openSockets(), 2);
           assert.strictEqual(world.server.requests.length, requests);
           // The heartbeat keeps its own rhythm, half a minute after the opening.
-          yield* advance(30_000 - 1000 - 250 - networkReturnPongMillis);
+          yield* advance(30_000 - 1000 - 250 - networkReturnPongMillis - networkReturnReadMillis);
           assert.strictEqual(pingsOn(socket), 2);
         }),
       );
@@ -653,7 +696,7 @@ describe("The network comes back", () => {
           const dead = room.openSockets(engine)[0];
           room.silent = true;
           yield* live.networkReturned;
-          yield* advance(250 + networkReturnPongMillis - 1);
+          yield* advance(networkReturnPongMillis + 299);
           assert.isFalse(dead?.closedByApp);
           yield* advance(1);
           assert.isTrue(dead?.closedByApp);
@@ -676,7 +719,7 @@ describe("The network comes back", () => {
           yield* settleALot;
           yield* advance(1000);
           assert.strictEqual(triesFor(room, engine), 2);
-          yield* advance(networkReturnPongMillis);
+          yield* advance(networkReturnPongMillis + networkReturnReadMillis);
           assert.strictEqual(triesFor(room, engine), 2);
         }),
       );
@@ -736,7 +779,7 @@ describe("The network comes back", () => {
       const { world, liveWorld, room, engine } = at;
       yield* run(world, liveWorld, (live) =>
         Effect.gen(function* () {
-          yield* loseNetwork(at, 62_000);
+          yield* loseNetwork(at, 100_000);
           const before = triesFor(room, engine);
           yield* live.networkReturned;
           // Tries at 0.25 and 1.25 seconds fail; the network works from 2.
@@ -786,14 +829,14 @@ describe("The network comes back", () => {
     }),
   );
 
-  it.effect("starts the pauses again at most three times in half a minute, however it flaps", () =>
+  it.effect("cuts the pauses short at most twice in half a minute, however it flaps", () =>
     Effect.gen(function* () {
       const at = adaWorld();
       const { world, liveWorld, room, engine } = at;
       // For a minute the network says every `everySeconds` that it is back, and never works.
       const triesWhileFlapping = (live: Live["Service"], everySeconds: number) =>
         Effect.gen(function* () {
-          yield* loseNetwork(at, 62_000);
+          yield* loseNetwork(at, 100_000);
           const before = triesFor(room, engine);
           for (let second = 0; second < 60; second += 1) {
             if (second % everySeconds === 0) yield* live.networkReturned;
@@ -803,16 +846,170 @@ describe("The network comes back", () => {
         });
       yield* run(world, liveWorld, (live) =>
         Effect.gen(function* () {
-          // Ten flaps: six are acted on. Between them fit three tries (at
+          // Ten flaps: four are acted on. Between them fit three tries (at
           // 0, 1 and 3 seconds), or five while the limit holds the next back.
-          assert.strictEqual(yield* triesWhileFlapping(live, 6), 2 * (3 + 3 + 5));
+          assert.strictEqual(yield* triesWhileFlapping(live, 6), 2 * (3 + 5));
           // The last return is not dropped: once it works, the app is back.
           world.server.mode = "up";
           yield* advance(30_500);
           assert.lengthOf(room.openSockets(engine), 1);
           // Sixty flaps cost no more than ten.
-          assert.isAtMost(yield* triesWhileFlapping(live, 1), 22);
+          assert.isAtMost(yield* triesWhileFlapping(live, 1), 16);
         }),
+      );
+    }),
+  );
+
+  for (const drops of [10, 60]) {
+    it.effect(`keeps the person's idle computer connected through ${drops} drops a minute`, () =>
+      Effect.gen(function* () {
+        const { world, liveWorld, room, engine } = adaWorld();
+        const minutes = 3;
+        const half = 30_000 / drops;
+        /** When a socket reached the room, while the network drops and comes back for three minutes. */
+        const flap = (returned: Effect.Effect<void>) =>
+          Effect.gen(function* () {
+            yield* advance(200_000);
+            const opened: Array<number> = [];
+            for (let drop = 0; drop < drops * minutes; drop += 1) {
+              world.server.mode = "down";
+              for (const socket of room.openSockets()) socket.close(1006);
+              yield* advance(half);
+              world.server.mode = "up";
+              yield* returned;
+              const before = triesFor(room, engine);
+              yield* advance(half);
+              const now = yield* Clock.currentTimeMillis;
+              const reached = room.sockets
+                .filter((socket) => socket.url.includes(engine))
+                .slice(before)
+                .filter((socket) => socket.accepted).length;
+              for (let index = 0; index < reached; index += 1) opened.push(now);
+            }
+            return opened;
+          });
+        const opened = yield* run(world, liveWorld, (live) => flap(live.networkReturned));
+        assert.isAtLeast(opened.length, 3);
+        assert.isAtMost(mostInRoomSilence(opened), opensByPausesAlone);
+
+        // The room hears of none of the drops: only silence tells it.
+        const start = opened[0] ?? 0;
+        const member: RoomMember = {
+          userId: ada.id,
+          role: "owner",
+          accessEndsAt: null,
+          channelIds: [],
+          conversationIds: [],
+          spaceIds: [],
+          readAtMicros: 1,
+        };
+        let state = connect(
+          emptyRoom,
+          { connection: roomConnectionAt("idle", start - 60_000), member },
+          start - 60_000,
+        ).state;
+        for (const [index, now] of [start - 1000, ...opened].entries()) {
+          const swept = expire(state, new Map([["idle", now]]), now);
+          const next = connect(
+            swept.state,
+            { connection: roomConnectionAt(`flapping ${index}`, now), member },
+            now,
+          );
+          assert.deepStrictEqual(next.closings, []);
+          state = next.state;
+        }
+        assert.isTrue(state.connections.has("idle"));
+      }),
+    );
+  }
+
+  it.effect("reads an answer that arrived while the main thread was blocked", () =>
+    Effect.gen(function* () {
+      const { world, liveWorld, room, engine } = adaWorld();
+      yield* run(world, liveWorld, (live) =>
+        Effect.gen(function* () {
+          room.silent = true;
+          yield* live.networkReturned;
+          yield* advance(250);
+          yield* advance(networkReturnPongMillis);
+          // The timer ran first; the answer is read right after it.
+          room.openSockets(engine)[0]?.notify({
+            _tag: "Presence",
+            userId: grace.id,
+            presence: "online",
+          });
+          yield* advance(networkReturnReadMillis);
+          assert.strictEqual(triesFor(room, engine), 1);
+        }),
+      );
+    }),
+  );
+
+  it.effect("gives an open connection its whole wait again when the network returns later", () =>
+    Effect.gen(function* () {
+      const { world, liveWorld, room, engine } = adaWorld();
+      yield* run(world, liveWorld, (live) =>
+        Effect.gen(function* () {
+          // The computer wakes, its Wi-Fi is back four seconds later, and
+          // the answer comes after six: too late for the first ping alone.
+          room.silent = true;
+          yield* live.networkReturned;
+          yield* advance(4000);
+          yield* live.networkReturned;
+          yield* advance(250);
+          yield* advance(1750);
+          room.silent = false;
+          room.openSockets(engine)[0]?.notify({
+            _tag: "Presence",
+            userId: grace.id,
+            presence: "online",
+          });
+          yield* advance(10_000);
+          assert.strictEqual(triesFor(room, engine), 1);
+        }),
+      );
+    }),
+  );
+
+  it.effect("lets a try go on that began after the network came back, with short pauses", () =>
+    Effect.gen(function* () {
+      const at = adaWorld();
+      const { world, liveWorld, room, engine } = at;
+      yield* run(world, liveWorld, (live) =>
+        Effect.gen(function* () {
+          // The next try comes at 121 seconds by itself, and hangs.
+          yield* loseNetwork(at, 120_900);
+          room.hang = true;
+          const before = triesFor(room, engine);
+          yield* live.networkReturned;
+          yield* advance(250);
+          assert.strictEqual(triesFor(room, engine), before + 1);
+          assert.isFalse(room.sockets.at(-1)?.closedByApp);
+          // It gives up after 15 seconds; the next follows after one.
+          yield* advance(14_850);
+          yield* advance(1000);
+          assert.strictEqual(triesFor(room, engine), before + 2);
+        }),
+      );
+    }),
+  );
+
+  it.effect("checks an unreachable account again, then connects", () =>
+    Effect.gen(function* () {
+      const { world, liveWorld, room } = adaWorld();
+      world.server.mode = "down";
+      yield* run(
+        world,
+        liveWorld,
+        (live) =>
+          Effect.gen(function* () {
+            yield* waitForView((view) => view.accounts[0]?.status === "unreachable");
+            world.server.mode = "up";
+            yield* live.networkReturned;
+            yield* advance(250);
+            yield* waitUntil("connected", () => room.openSockets().length === 2);
+          }),
+        { ready: false },
       );
     }),
   );
