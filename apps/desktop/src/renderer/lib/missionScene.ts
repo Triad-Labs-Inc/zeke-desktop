@@ -71,7 +71,7 @@ const waitingScene = (
   return {
     kind: "waiting",
     headline: [who, what],
-    detail: "Honk has the ring",
+    detail: "Echo has the ring",
     providers,
   };
 };
@@ -131,7 +131,7 @@ export const missionSceneOf = ({
   if (replies >= longThreadReplies) {
     return {
       kind: "replies",
-      headline: [`${replies.toLocaleString("en-US")} replies.`, "Honk is in there."],
+      headline: [`${replies.toLocaleString("en-US")} replies.`, "Echo is in there."],
       detail: null,
       providers: [],
     };

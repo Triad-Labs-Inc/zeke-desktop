@@ -13,8 +13,7 @@ import { ZekeMark } from "./zeke-mark.tsx";
  *
  * The characters' colours are their own, not theme tokens, on purpose, as
  * the logo's are (`zeke-mark.tsx`). On a light window what is white gets
- * an ink outline, and Honk's beak and legs are ink; on a dark one there
- * is no outline, and they are pale.
+ * an ink outline; on a dark one there is none.
  */
 
 const canvas = { width: 1440, height: 900 };
@@ -30,9 +29,6 @@ const periwinkle = "#D8DCF0";
 const frog = "#B9E0BE";
 
 const whiteFill = "fill-white stroke-[#1F2024] dark:stroke-none";
-const beakFill = "fill-[#1F2024] stroke-[#1F2024] dark:fill-[#F1CDB9] dark:stroke-[#F1CDB9]";
-const legStroke = "stroke-[#1F2024] dark:stroke-[#F1CDB9]";
-const tuftStroke = "stroke-[#1F2024] dark:stroke-white";
 
 const round = { fill: "none", strokeLinecap: "round", strokeLinejoin: "round" } as const;
 
@@ -142,7 +138,7 @@ function Picture({ scene: { kind, providers } }: { readonly scene: MissionScene 
     case "waiting":
       return (
         <>
-          <Dash d="M250 580C350 500 500 690 690 624" />
+          <Dash d="M250 580C350 500 600 720 846 640" />
           {providers
             .slice(0, 2)
             .map((provider, index) =>
@@ -152,8 +148,8 @@ function Picture({ scene: { kind, providers } }: { readonly scene: MissionScene 
                 <AgentMark key={provider} provider={provider} x={340} y={580} r={52} />
               ),
             )}
-          <g transform="translate(650 330) scale(2.14)">
-            <HonkWithRing />
+          <g transform="translate(550 262) scale(2.88)">
+            <EchoWithRing />
           </g>
         </>
       );
@@ -182,15 +178,15 @@ function Picture({ scene: { kind, providers } }: { readonly scene: MissionScene 
           {/* Starts far to the left, so that a wide window does not show its end. */}
           <path
             {...round}
-            d="M-2400 560C-1700 340 -700 720 -20 560C140 450 250 650 430 600S570 490 690 650 760 800 800 700"
+            d="M-2400 560C-1700 340 -700 720 -20 560C140 450 250 650 430 600S570 490 690 650 760 800 860 790"
             stroke={lilacShade}
             strokeWidth={13}
           />
           <Bubble x={200} y={540} />
           <Bubble x={470} y={594} fill={periwinkle} flipped />
           <Bubble x={690} y={690} fill={sky} />
-          <g transform="translate(500 352) scale(2.05)">
-            <HonkTangled />
+          <g transform="translate(548 330) scale(2.3)">
+            <EchoTangled />
           </g>
         </>
       );
@@ -338,6 +334,10 @@ function Snore({ x, y, size }: Place & { readonly size: number }) {
   );
 }
 
+/** Echo with one ear folded. */
+const echoBody =
+  "M121 175C100 95 133 48 166 110L185 147L219 145Q258 70 291 123Q303 144 278 178C313 235 261 253 202 250C120 255 87 218 121 175Z";
+
 function EchoListening() {
   return (
     <>
@@ -361,10 +361,7 @@ function EchoListening() {
 function EchoAsleep() {
   return (
     <>
-      <path
-        d="M121 175C100 95 133 48 166 110L185 147L219 145Q258 70 291 123Q303 144 278 178C313 235 261 253 202 250C120 255 87 218 121 175Z"
-        fill={lilac}
-      />
+      <path d={echoBody} fill={lilac} />
       <path {...round} d="M232 149Q261 108 274 151" stroke={lilacShade} strokeWidth={7} />
       <path {...round} d="M150 188q13 12 26 0M214 188q13 12 26 0" stroke={ink} strokeWidth={5} />
       <path {...round} d="M191 206q6 6 12 0" stroke={ink} strokeWidth={4} />
@@ -372,62 +369,69 @@ function EchoAsleep() {
   );
 }
 
-function HonkWithRing() {
+function EchoWithRing() {
   return (
-    <g transform="matrix(-1 0 0 1 400 0)">
+    <>
+      <path d={echoBody} fill={lilac} />
+      <path {...round} d="M232 149Q261 108 274 151" stroke={lilacShade} strokeWidth={7} />
+      <ellipse cx={164} cy={184} rx={8} ry={15} fill={ink} />
+      <ellipse cx={227} cy={184} rx={8} ry={15} fill={ink} />
+      <path {...round} d="M189 202q7 9 14 0" stroke={ink} strokeWidth={4} />
+      <ellipse
+        cx={200}
+        cy={49}
+        rx={49}
+        ry={14}
+        transform="rotate(-9 200 49)"
+        fill="none"
+        stroke={clay}
+        strokeWidth={11}
+      />
       <path
         {...round}
-        d="M157 213L157 255 183 255M217 213L217 255 243 255"
-        strokeWidth={10}
-        className={legStroke}
+        d="M266 35l18 -12M271 48l21 1"
+        strokeWidth={4}
+        className="stroke-foreground"
       />
-      <path
-        d="M71 139Q102 157 156 142Q194 131 198 92C201 24 289 27 297 83Q301 116 268 131C249 147 282 229 188 232Q105 235 71 139Z"
-        strokeWidth={6}
-        strokeLinejoin="round"
-        className={whiteFill}
-      />
-      <path {...round} d="M218 38L207 24M230 32L225 14" strokeWidth={6} className={tuftStroke} />
-      <path {...round} d="M127 171Q152 203 199 169M176 193L195 184" stroke={ink} strokeWidth={6} />
-      <ellipse cx={265} cy={81} rx={5} ry={8} fill={ink} />
-      <circle cx={332} cy={132} r={37} fill="none" stroke={clay} strokeWidth={13} />
-      <path
-        d="M293 82Q320 95 345 92Q348 113 290 106Q282 94 293 82Z"
-        strokeWidth={6}
-        strokeLinejoin="round"
-        className={beakFill}
-      />
-    </g>
+    </>
   );
 }
 
-function HonkTangled() {
+/** The loops of thread around Echo: three round the body, one round an ear. */
+const threadLoops = [
+  { x: 201, y: 196, rx: 114, ry: 27, turn: 4 },
+  { x: 201, y: 206, rx: 120, ry: 27, turn: -9 },
+  { x: 201, y: 214, rx: 120, ry: 27, turn: 10 },
+  { x: 146, y: 112, rx: 42, ry: 13, turn: -16 },
+] as const;
+
+function EchoTangled() {
+  // Each loop's far half goes behind Echo and its near half in front.
+  const halves = (sweep: 0 | 1) =>
+    threadLoops.map(({ x, y, rx, ry, turn }) => (
+      <path
+        key={y}
+        {...round}
+        transform={`translate(${x} ${y}) rotate(${turn})`}
+        d={`M${-rx} 0A${rx} ${ry} 0 0 ${sweep} ${rx} 0`}
+        stroke={lilacShade}
+        strokeWidth={6}
+      />
+    ));
   return (
     <>
+      {halves(1)}
+      <path d={echoBody} fill={lilac} />
+      <path {...round} d="M232 149Q261 108 274 151" stroke={lilacShade} strokeWidth={7} />
+      <ellipse cx={164} cy={184} rx={8} ry={15} fill={ink} />
+      <ellipse cx={227} cy={184} rx={8} ry={15} fill={ink} />
+      <path {...round} d="M188 208q8 -8 16 0" stroke={ink} strokeWidth={4} />
+      {halves(0)}
       <path
         {...round}
-        d="M183 199L144 267 117 257M272 206L324 253 348 235"
-        strokeWidth={9}
-        className={legStroke}
-      />
-      <path
-        d="M94 119Q180 164 210 103C196 37 282 9 310 68Q326 104 285 129C322 152 335 240 239 251Q144 265 94 119Z"
-        strokeWidth={6}
-        strokeLinejoin="round"
-        className={whiteFill}
-      />
-      <path
-        d="M304 70L372 48Q385 59 316 88L354 117Q344 131 293 101Z"
-        className="fill-[#1F2024] dark:fill-[#F1CDB9]"
-      />
-      <ellipse cx={275} cy={74} rx={15} ry={18} fill="#FFFFFF" stroke={ink} strokeWidth={5} />
-      <circle cx={280} cy={72} r={5} fill={ink} />
-      <path {...round} d="M240 32L226 16M250 28L246 8" strokeWidth={6} className={tuftStroke} />
-      <path
-        {...round}
-        d="M123 161C62 172 153 278 303 189S350 136 272 144C18 174 171 297 315 218S302 87 188 142S196 274 313 246C454 215 392 279 371 252S432 202 452 228M110 145Q140 243 318 162M165 226Q255 298 316 142"
+        d="M319 187C352 160 376 196 352 214S318 196 346 184 384 196 372 226"
         stroke={lilacShade}
-        strokeWidth={7}
+        strokeWidth={6}
       />
     </>
   );
