@@ -45,7 +45,7 @@ export const conversationEntryOf = (
   ) {
     return null;
   }
-  const shown = page.messages.findLast(({ reply }) => reply === null || reply.alsoInChannel);
+  const shown = page.messages.filter(({ reply }) => reply === null || reply.alsoInChannel).at(-1);
   if (shown === undefined) {
     return { lastEntryAt: newest.createdAt };
   }

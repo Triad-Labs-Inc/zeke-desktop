@@ -1077,6 +1077,17 @@ describe("workspace controller: read states saved", () => {
     id: uuidOf(index + 1, 5),
     name: `project-${index}`,
   }));
+  /** The channel at index 7. */
+  const target = uuidOf(8, 5);
+  const stateOf = (channelId: string, change: Record<string, unknown> = {}) => ({
+    channelId,
+    latestSequence: 4,
+    lastReadSequence: 4,
+    unreadCount: 0,
+    mentionCount: 0,
+    notifySetting: "usual",
+    ...change,
+  });
   /** Asks for the counts alone: loading the lists would save every row again. */
   const countAgain = {
     _tag: "MessagesChanged",
@@ -1092,14 +1103,7 @@ describe("workspace controller: read states saved", () => {
       conversations: [bramDm],
       hidden: [],
     });
-    const sequences = [...manyChannels, bramDm].map(({ id }) => ({
-      channelId: id,
-      latestSequence: 4,
-      lastReadSequence: 4,
-      unreadCount: 0,
-      mentionCount: 0,
-      notifySetting: "usual",
-    }));
+    const sequences = [...manyChannels, bramDm].map(({ id }) => stateOf(id));
     parts.server.sequences.set(acmeWorkspace.id, sequences);
     const updates = () =>
       counting.statements.filter((sql) => sql.includes(readStatesUpdate)).length;
@@ -1114,7 +1118,7 @@ describe("workspace controller: read states saved", () => {
     await controller.refresh();
     expect(updates()).toBe(0);
 
-    sequences[7] = { ...sequences[7]!, latestSequence: 6, unreadCount: 2 };
+    sequences[7] = stateOf(target, { latestSequence: 6, unreadCount: 2 });
     server.sequences.set(acmeWorkspace.id, sequences);
     await controller.refresh();
     expect(updates()).toBe(1);
@@ -1126,11 +1130,11 @@ describe("workspace controller: read states saved", () => {
     const { controller, cache, counting, sequences, server, socket } = await setupMany();
     controller.bind(adaInAcme);
     await settle();
-    sequences[7] = { ...sequences[7]!, latestSequence: 6, unreadCount: 2 };
+    sequences[7] = stateOf(target, { latestSequence: 6, unreadCount: 2 });
     server.sequences.set(acmeWorkspace.id, sequences);
     socket().open();
     await settle();
-    sequences[7] = { ...sequences[7]!, latestSequence: 9, unreadCount: 5 };
+    sequences[7] = stateOf(target, { latestSequence: 9, unreadCount: 5 });
     counting.refuse(readStatesUpdate);
     socket().receive(countAgain);
     await settle();
@@ -1146,8 +1150,7 @@ describe("workspace controller: read states saved", () => {
 
   it("writes a count back that a live notice had saved over", async () => {
     const { controller, cache, sequences, server, socket } = await setupMany();
-    const target = manyChannels[7]!.id;
-    sequences[7] = { ...sequences[7]!, lastReadSequence: 3, unreadCount: 1 };
+    sequences[7] = stateOf(target, { lastReadSequence: 3, unreadCount: 1 });
     controller.bind(adaInAcme);
     await settle();
     socket().open();
@@ -1167,7 +1170,6 @@ describe("workspace controller: read states saved", () => {
 
   it("never compares with what was saved for another account", async () => {
     const { controller, cache, server, socket } = await setupMany();
-    const target = manyChannels[7]!.id;
     controller.bind(adaInAcme);
     await settle();
     // Bram's own copy, from an earlier day, is behind.
