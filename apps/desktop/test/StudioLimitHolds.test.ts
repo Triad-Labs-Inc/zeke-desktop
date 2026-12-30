@@ -8,7 +8,7 @@ import type {
 import { studioProviderLimitErrorCode } from "@zeke/shared/studioState";
 import { readStudioReport } from "@zeke/shared/studioThreadProgress";
 import { studioTalkLimits } from "@zeke/shared/studioThreadTalks";
-import { Effect } from "effect";
+import { Deferred, Effect, Fiber } from "effect";
 import { existsSync, renameSync } from "node:fs";
 import { afterEach } from "vitest";
 import { RunnerSupervisor } from "../src/main/studio/RunnerSupervisor.ts";
@@ -34,6 +34,7 @@ import {
   waitForEffect,
 } from "./studioRunnerTestHelpers.ts";
 import {
+  filesRecovered,
   makeStudioHarness,
   scopeA,
   scopeB,
@@ -134,6 +135,7 @@ const withApp = <A, E>(
   return Effect.gen(function* () {
     const supervisor = yield* RunnerSupervisor;
     yield* supervisor.waitUntilReady();
+    yield* filesRecovered();
     return yield* work;
   }).pipe(Effect.provide(harness.layer));
 };
@@ -267,6 +269,26 @@ const cutOffThread = (
     yield* waitForStatuses(chatId, ["interrupted", "queued"]);
     return chatId;
   });
+
+/** A thread its limit cut off right before the app closed, with nothing queued for it yet. */
+const cutOffAsAppClosed = Effect.gen(function* () {
+  const store = yield* StudioStore;
+  const chat = yield* makeChat("Cut off");
+  const { run } = yield* store.startRun(scopeA, {
+    chatId: chat,
+    clientRequestId: "cut-off",
+    prompt: "",
+    target: targetOn("claude-code"),
+    origin: "delegation",
+  });
+  yield* store.transitionRun(scopeA, { runId: run.runId, to: "starting" });
+  yield* store.finishRun(scopeA, {
+    runId: run.runId,
+    status: "interrupted",
+    errorCode: studioProviderLimitErrorCode,
+  });
+  return chat;
+});
 
 describe("Usage limits while threads work", () => {
   it.live("leaves the line over a doc open while the work waits, and as it goes on", () => {
@@ -1278,6 +1300,59 @@ const notQueued = (agents: Agents) => ({
   providerLimitTiming: { ...agents.timing, retryMillis: [600_000 * 60] },
 });
 
+/** The app started again, with the files of the first workspace being checked until `release`. */
+const whileRecovering = <A, E>(
+  dirs: ReturnType<typeof makeDirs>,
+  agents: Agents,
+  work: (at: {
+    readonly harness: ReturnType<typeof makeStudioHarness>;
+    readonly control: { failures: number };
+    readonly release: Effect.Effect<unknown>;
+  }) => Effect.Effect<A, E, Studio | StudioStore>,
+) => {
+  const released = Deferred.makeUnsafe<void>();
+  const control = { failures: 0 };
+  const harness = makeStudioHarness({
+    ...dirs,
+    adapters: () =>
+      agents.adapters.map((adapter) => ({
+        ...adapter,
+        runSetupStep: async () => ({ outcome: "done" as const, message: null }),
+      })),
+    providerLimitTiming: agents.timing,
+    wrapStore: (real) => ({
+      listLibraryFiles: (scope, options) =>
+        options?.limit === 500 && scope.workspaceId === scopeA.workspaceId
+          ? Deferred.await(released).pipe(
+              Effect.andThen(
+                Effect.suspend(() => {
+                  if (control.failures === 0) return real.listLibraryFiles(scope, options);
+                  control.failures -= 1;
+                  return Effect.die(new Error("recovery broke"));
+                }),
+              ),
+            )
+          : real.listLibraryFiles(scope, options),
+    }),
+  });
+  return work({ harness, control, release: Deferred.succeed(released, undefined) }).pipe(
+    Effect.provide(harness.layer),
+  );
+};
+
+/** The limit is long over, and nothing of the thread began again. */
+const staysEnded = (agents: Agents, chatId: string) =>
+  Effect.gen(function* () {
+    const store = yield* StudioStore;
+    assert.deepStrictEqual(yield* store.listHeldRuns(scopeA), []);
+    yield* agents.pass(70);
+    // Any run that waited is looked at with the next one that starts, and before it.
+    const later = yield* wakeThread("later", "codex");
+    yield* workingRun(agents, later);
+    assert.deepStrictEqual(agents.startedChats(), [later]);
+    assert.deepStrictEqual(yield* statusesOf(chatId), ["interrupted", "cancelled"]);
+  });
+
 describe("Usage limits across a restart", () => {
   it.live("waits for no limit once that is over, though there is no slot for it yet", () => {
     const dirs = makeDirs();
@@ -1320,6 +1395,91 @@ describe("Usage limits across a restart", () => {
           }
         }),
         dirs,
+      );
+    });
+  });
+
+  it.live.each([
+    ["disconnect", true],
+    ["sign_out", true],
+    ["sign_out", false],
+  ] as const)(
+    "ends for good, by a %s while its workspace is recovered, work that waits",
+    ([action, isQueued]) => {
+      const dirs = makeDirs();
+      const before = makeAgents();
+      const after = makeAgents();
+      return Effect.gen(function* () {
+        const work = isQueued ? cutOffThread(before, "held", anHour()) : cutOffAsAppClosed;
+        const chatId = yield* withApp(before, work, dirs);
+        yield* whileRecovering(dirs, after, ({ release }) =>
+          Effect.gen(function* () {
+            const studio = yield* Studio;
+            const ending = yield* Effect.forkChild(
+              studio.triggerProviderAction({ provider: "claude-code", action }),
+              { startImmediately: true },
+            );
+            // It had its turn at the lock once this, asked later, has.
+            yield* studio.getSnapshot;
+            yield* release;
+            assert.isTrue((yield* Fiber.join(ending)).ok);
+            yield* staysEnded(after, chatId);
+          }),
+        );
+      });
+    },
+  );
+
+  it.live(
+    "ends a held run by a sign-out from another workspace, while its own is recovered",
+    () => {
+      const dirs = makeDirs();
+      const before = makeAgents();
+      const after = makeAgents();
+      return Effect.gen(function* () {
+        const chatId = yield* withApp(before, cutOffThread(before, "held", anHour()), dirs);
+        yield* whileRecovering(dirs, after, ({ harness, release }) =>
+          Effect.gen(function* () {
+            const studio = yield* Studio;
+            yield* harness.selectWorkspace(scopeB.accountId, scopeB.workspaceId);
+            const ending = yield* Effect.forkChild(
+              studio.triggerProviderAction({ provider: "claude-code", action: "sign_out" }),
+              { startImmediately: true },
+            );
+            yield* studio.getSnapshot;
+            yield* release;
+            assert.isTrue((yield* Fiber.join(ending)).ok);
+            yield* harness.selectWorkspace(scopeA.accountId, scopeA.workspaceId);
+            yield* staysEnded(after, chatId);
+          }),
+        );
+      });
+    },
+  );
+
+  it.live("ends a held run by a sign-out although its workspace could not be recovered", () => {
+    const dirs = makeDirs();
+    const before = makeAgents();
+    const after = makeAgents();
+    return Effect.gen(function* () {
+      const chatId = yield* withApp(before, cutOffThread(before, "held", anHour()), dirs);
+      yield* whileRecovering(dirs, after, ({ control, release }) =>
+        Effect.gen(function* () {
+          const studio = yield* Studio;
+          control.failures = 1;
+          yield* release;
+          yield* waitForEffect(() =>
+            studio.getSnapshot.pipe(Effect.map(({ notice }) => notice !== null)),
+          );
+          const ended = yield* studio.triggerProviderAction({
+            provider: "claude-code",
+            action: "sign_out",
+          });
+          assert.isTrue(ended.ok);
+          // The next thing asked for tries again, and it works.
+          yield* filesRecovered(scopeA);
+          yield* staysEnded(after, chatId);
+        }),
       );
     });
   });
@@ -1494,6 +1654,7 @@ describe("Usage limits across a restart", () => {
       yield* harness.signInAccount(scopeA.accountId);
       yield* harness.selectWorkspace(scopeA.accountId, scopeA.workspaceId);
       yield* isOpen(scopeA);
+      yield* filesRecovered(scopeA);
       assert.isUndefined(yield* store.getCutOffLimit(scopeA, cutOff));
     }).pipe(Effect.provide(harness.layer));
   });
@@ -1766,28 +1927,7 @@ describe("Usage limits across a restart", () => {
     const before = makeAgents();
     const after = makeAgents();
     return Effect.gen(function* () {
-      const chatId = yield* withApp(
-        before,
-        Effect.gen(function* () {
-          const store = yield* StudioStore;
-          const chat = yield* makeChat("Cut off");
-          const { run } = yield* store.startRun(scopeA, {
-            chatId: chat,
-            clientRequestId: "cut-off",
-            prompt: "",
-            target: targetOn("claude-code"),
-            origin: "delegation",
-          });
-          yield* store.transitionRun(scopeA, { runId: run.runId, to: "starting" });
-          yield* store.finishRun(scopeA, {
-            runId: run.runId,
-            status: "interrupted",
-            errorCode: studioProviderLimitErrorCode,
-          });
-          return chat;
-        }),
-        dirs,
-      );
+      const chatId = yield* withApp(before, cutOffAsAppClosed, dirs);
       yield* withApp(
         after,
         Effect.gen(function* () {

@@ -103,6 +103,10 @@ export const makeStudioOrganizeOps = (deps: {
     expectedScope: StudioScope | undefined,
     work: (scope: StudioScope) => Effect.Effect<StudioAnswer<A>>,
   ) => Effect.Effect<StudioAnswer<A>>;
+  readonly readActiveScope: <A>(
+    expectedScope: StudioScope | undefined,
+    work: (scope: StudioScope) => Effect.Effect<StudioAnswer<A>>,
+  ) => Effect.Effect<StudioAnswer<A>>;
   readonly runStoreAnswer: <A>(
     scope: StudioScope,
     effect: Effect.Effect<A, StudioStoreError>,
@@ -121,8 +125,15 @@ export const makeStudioOrganizeOps = (deps: {
     | { readonly ok: true; readonly rootPath: string }
     | { readonly ok: false; readonly message: string };
 }): StudioOrganizeService => {
-  const { store, projection, withActiveScope, runStoreAnswer, fileLock, hasActiveRunForChat } =
-    deps;
+  const {
+    store,
+    projection,
+    withActiveScope,
+    readActiveScope,
+    runStoreAnswer,
+    fileLock,
+    hasActiveRunForChat,
+  } = deps;
 
   /** Runs a store change, then emits the scope patches its result calls for. */
   const changeAndEmit = <A>(
@@ -225,7 +236,7 @@ export const makeStudioOrganizeOps = (deps: {
       ),
 
     findChat: (chatId, expectedScope) =>
-      withActiveScope(expectedScope, (scope) =>
+      readActiveScope(expectedScope, (scope) =>
         runStoreAnswer(
           scope,
           store
@@ -259,12 +270,12 @@ export const makeStudioOrganizeOps = (deps: {
       ),
 
     listArchivedChats: (expectedScope, view) =>
-      withActiveScope(expectedScope, (scope) =>
+      readActiveScope(expectedScope, (scope) =>
         runStoreAnswer(scope, store.listArchivedChats(scope, view)),
       ),
 
     countArchivedChats: (projectId, expectedScope) =>
-      withActiveScope(expectedScope, (scope) =>
+      readActiveScope(expectedScope, (scope) =>
         runStoreAnswer(scope, store.countArchivedChats(scope, projectId)),
       ),
 
@@ -339,7 +350,7 @@ export const makeStudioOrganizeOps = (deps: {
       ),
 
     getSettings: (expectedScope) =>
-      withActiveScope(expectedScope, (scope) => runStoreAnswer(scope, store.getSettings(scope))),
+      readActiveScope(expectedScope, (scope) => runStoreAnswer(scope, store.getSettings(scope))),
 
     updateSettings: (request) =>
       withActiveScope(request.expectedScope, (scope) =>

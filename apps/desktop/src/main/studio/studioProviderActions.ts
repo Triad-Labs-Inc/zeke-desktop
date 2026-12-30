@@ -400,6 +400,13 @@ const runProviderAction = (deps: {
   readonly request: StudioProviderActionRequest;
   readonly enabled: boolean;
   readonly scopeSyncMutex: Semaphore.Semaphore;
+  /** Holds `scopeSyncMutex` too, with the runs that waited in every open scope in the scheduler. */
+  readonly withWaitingRunsQueued: <A>(work: Effect.Effect<A>) => Effect.Effect<A>;
+  /** Adds those of a scope whose recovery failed. Only right before they are cancelled. */
+  readonly queueHeldRunsOf: (
+    provider: StudioProvider,
+    isMeant: (scopeKey: string) => boolean,
+  ) => Effect.Effect<void>;
   readonly resolveActiveScope: Effect.Effect<StudioScope | null>;
   readonly ensureScopeOpenLocked: (scope: StudioScope) => Effect.Effect<boolean>;
   readonly knownOpenScopes: ReadonlyMap<string, StudioScope>;
@@ -424,6 +431,8 @@ const runProviderAction = (deps: {
       request,
       enabled,
       scopeSyncMutex,
+      withWaitingRunsQueued,
+      queueHeldRunsOf,
       resolveActiveScope,
       ensureScopeOpenLocked,
       knownOpenScopes,
@@ -474,7 +483,11 @@ const runProviderAction = (deps: {
         }
       | { readonly kind: "copy_update"; readonly command: string };
 
-    const phase: ActionPhase = yield* scopeSyncMutex.withPermits(1)(
+    const withLock =
+      request.action === "disconnect" || request.action === "sign_out"
+        ? withWaitingRunsQueued
+        : scopeSyncMutex.withPermits(1);
+    const phase: ActionPhase = yield* withLock(
       Effect.gen(function* () {
         if (!enabled) {
           return { kind: "answer" as const, answer: studioDisabledAnswer() };
@@ -519,6 +532,7 @@ const runProviderAction = (deps: {
         }
         if (request.action === "disconnect") {
           const sKey = scopeKeyOf(activeScope);
+          yield* queueHeldRunsOf(request.provider, (scopeKey) => scopeKey === sKey);
           const preparedCancel = dispatcher.prepareCancelMatchingRuns(
             (entry) => entry.provider === request.provider && entry.scopeKey === sKey,
             "provider_disconnected",
@@ -634,6 +648,7 @@ const runProviderAction = (deps: {
             }
             // Closed before its runs are listed, so none can start in between and be missed.
             beginSignOut();
+            yield* queueHeldRunsOf(request.provider, () => true);
           }
           return {
             kind: "setup" as const,

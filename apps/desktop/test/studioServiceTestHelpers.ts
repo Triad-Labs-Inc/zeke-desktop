@@ -1,4 +1,4 @@
-import type { AccountsView, WorkspacesView } from "@zeke/shared";
+import type { AccountsView, StudioScope, WorkspacesView } from "@zeke/shared";
 import { Effect, Layer } from "effect";
 import { rmSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
@@ -490,6 +490,16 @@ export const makeStudioHarness = (options?: {
     layer: studioLayer,
   };
 };
+
+/** Waits until the workspace's files are recovered, and what waited for that went on. */
+export const filesRecovered = (scope?: StudioScope) =>
+  Effect.gen(function* () {
+    const studio = yield* Studio;
+    const opened = yield* studio.inActiveScope(scope, () =>
+      Effect.succeed({ ok: true as const, data: null }),
+    );
+    yield* opened.ok ? Effect.void : Effect.die(new Error(opened.message));
+  });
 
 /** Runs `work` and answers how often it called a function of Node's file modules. */
 export const countCalls = <A, E, R>(module: object, name: string, work: Effect.Effect<A, E, R>) =>

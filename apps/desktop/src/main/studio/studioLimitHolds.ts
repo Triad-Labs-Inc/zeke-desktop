@@ -542,6 +542,9 @@ export const makeStudioLimitHolds = (deps: StudioLimitHoldsDeps) => {
         if (held.length + cutOff.length > 0) yield* dispatcher.pumpScheduler;
       }),
 
+    /** Whether paused work is being queued right now, which it is holding the scope lock. */
+    isQueueingPaused: (): boolean => Array.from(paused.values()).some((item) => item.isStarting),
+
     /** The person wants a held run to go now. `false` when it does not wait for a limit. */
     tryNow: (scope: StudioScope, runId: string): Effect.Effect<boolean> =>
       Effect.suspend(() => {

@@ -257,6 +257,7 @@ const makeApp = (store: StudioStoreService, world: World) =>
       serviceScope,
       withScopeLock: (work) => work,
       isScopeOpen: () => true,
+      isScopeReady: () => true,
       isChatDeleting: () => false,
       isGitBusy: () => Effect.succeed(false),
     });

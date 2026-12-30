@@ -232,6 +232,17 @@
   ([studioDatabase.ts](../../apps/desktop/src/main/studio/store/studioDatabase.ts)). First scope
   open reconciles unfinished runs, partial streamed text, unsettled approvals, and active sessions
   without replaying side effects ([studioReconcile.ts](../../apps/desktop/src/main/studio/store/studioReconcile.ts)).
+- **File recovery never holds up the window:** after a scope's database opens, checking its whole
+  library for what a crash left takes seconds, so it runs beside everything else. Whatever uses the
+  library's files, starts work, or changes what a person made waits for it, per scope
+  ([studioRecoveryGate.ts](../../apps/desktop/src/main/studio/studioRecoveryGate.ts)); it would
+  otherwise work on files that are half repaired. That is what `withActiveScope` does, so a new
+  Studio call takes it. Without waiting go only calls that touch no library file: reads of the
+  database (`readActiveScope`, the snapshot), which thread is open, the tools' state and setup,
+  an account's data (deleting it stops recovery first), and saving a message to a thread, which
+  is woken only afterwards. Runs that waited for a usage limit are back in the scheduler only
+  after recovery too, so what ends a tool's runs in several workspaces has to wait for each of them
+  (`withWaitingRunsQueued`).
 
 - **A reply is held back in the window, never on its way there:** the store and the window's state get
   text as the agent writes it, so a crash loses nothing and every harness behaves alike. Only what is
