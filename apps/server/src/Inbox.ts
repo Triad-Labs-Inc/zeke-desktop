@@ -22,7 +22,7 @@ import {
   MessageNotFound,
   type WorkspaceNotFound,
   type WorkspacesUnavailable,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { Context, Effect } from "effect";
 import { channelFailures } from "./Channels.ts";
 import { databaseFailures, runOn, workspaceNotFound, workspacesUnavailable } from "./Workspaces.ts";

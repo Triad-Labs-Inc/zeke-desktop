@@ -6,7 +6,6 @@ import {
   type ConnectionProps,
   connectionStringFromBinding,
   connectWith,
-  localConnection,
 } from "./DatabaseHyperdrive.ts";
 
 /**
@@ -180,7 +179,7 @@ export const connectServerDatabase = Effect.gen(function* () {
   }
   const server = yield* Cloudflare.Worker;
   yield* server.bind`${databaseKindBindingName}`({ env: databaseKindEnvironment(kind) });
-  let connection: ConnectionProps = localConnection;
+  let connection: ConnectionProps;
   if (kind === "production") {
     const { declareProductionDatabase } = yield* Effect.promise(
       () => import("./productionDatabase.ts"),
@@ -201,6 +200,9 @@ export const connectServerDatabase = Effect.gen(function* () {
       env: { [deployedAfterMigrationBindingName]: production.newestMigration },
     });
     connection = production.connection;
+  } else {
+    const { localConnection } = yield* Effect.promise(() => import("./localDatabaseConnection.ts"));
+    connection = localConnection;
   }
   return { kind, connectionString: yield* connectWith(connection) };
 });

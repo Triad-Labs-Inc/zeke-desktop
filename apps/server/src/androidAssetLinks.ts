@@ -1,4 +1,4 @@
-import { mobileBundleId } from "@zeke/shared";
+import { mobileBundleId } from "@zeke/shared/desktopSignIn";
 import { Config, Context, Effect, Option } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 

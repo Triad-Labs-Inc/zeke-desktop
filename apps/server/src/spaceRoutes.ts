@@ -25,7 +25,7 @@ import {
   SpaceList,
   SpaceSummary,
   UpdateSpaceRequest,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { canEditWithDocRole } from "@zeke/shared/docRules";
 import { DateTime, Effect } from "effect";
 import { captureMemberEvent } from "./analytics/Analytics.ts";

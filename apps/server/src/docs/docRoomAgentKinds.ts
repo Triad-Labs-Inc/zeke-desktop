@@ -42,7 +42,7 @@ import {
   type StudioDocPlace,
   takeBackStudioDocRun,
 } from "@zeke/doc-format/studioDocAgents";
-import type { DocAgentEditRefused, DocAgentOp } from "@zeke/shared";
+import type { DocAgentEditRefused, DocAgentOp } from "@zeke/shared/Server";
 import type { DocAgentUndoCounts } from "@zeke/shared/docAgentRunWords";
 import type { DocKind } from "@zeke/shared/docRules";
 import type { StudioDocBlockNoun, StudioDocMark } from "@zeke/shared/studioDocRuns";

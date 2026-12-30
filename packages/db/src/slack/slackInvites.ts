@@ -1,4 +1,4 @@
-import type { GrantableRole } from "@zeke/shared";
+import type { GrantableRole } from "@zeke/shared/Server";
 import { emailInvitesPerUserWindow, normalizeInviteEmail } from "@zeke/shared/inviteEmails";
 import { and, eq, inArray } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";

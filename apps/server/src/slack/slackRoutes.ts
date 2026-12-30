@@ -41,7 +41,7 @@ import {
   SlackSharedChannelCreated,
   StartSlackConnectRequest,
   StopSlackDmSyncRequest,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { fileContentTypes } from "@zeke/shared/messageFileRules";
 import { slackIconsPathPrefix, slackIconTokenOf } from "@zeke/shared/slackIcons";
 import { Effect, Option, Schema } from "effect";

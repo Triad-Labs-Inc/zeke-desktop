@@ -1,5 +1,5 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
-import { productionServerOrigin } from "@zeke/shared";
+import { productionServerOrigin } from "@zeke/shared/Server";
 import * as Output from "alchemy/Output";
 import { Config, Effect } from "effect";
 

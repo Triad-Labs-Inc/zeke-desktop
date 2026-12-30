@@ -1,6 +1,6 @@
 import { mentionClaimsOf, mentionsNothing } from "@zeke/shared/mentionClaims";
 import type { ChannelNotify } from "@zeke/shared/notifySettings";
-import { messageChangesMaxLimit } from "@zeke/shared";
+import { messageChangesMaxLimit } from "@zeke/shared/Server";
 import { canPostInChannel, canPostInConversation } from "@zeke/shared/workspacePermissions";
 import { and, asc, eq, gt, inArray, lt, lte, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";

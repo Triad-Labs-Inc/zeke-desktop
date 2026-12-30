@@ -32,7 +32,7 @@ import {
   type WorkspaceActionNotAllowed,
   type WorkspaceNotFound,
   WorkspacesUnavailable,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { Context, Effect } from "effect";
 import type { SignedInUser } from "./Auth.ts";
 import { Email, type EmailSendErrorKind } from "./email/Email.ts";

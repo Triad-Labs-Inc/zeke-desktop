@@ -20,7 +20,7 @@ import {
   archivedChannelRefusal,
   WorkspaceActionNotAllowed,
   type WorkspacesUnavailable,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { Context, Effect } from "effect";
 import { channelFailures, type ChannelWriteFailure } from "./Channels.ts";
 import { databaseFailures, runOn, workspacesUnavailable } from "./Workspaces.ts";

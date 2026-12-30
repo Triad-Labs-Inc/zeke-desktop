@@ -5,7 +5,7 @@ import {
   NotSignedIn,
   SignInUnavailable,
   signOutPath,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { sanitizeUrlOrPath } from "@zeke/shared/analyticsSanitize";
 import { Cause, DateTime, Effect, Option } from "effect";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";

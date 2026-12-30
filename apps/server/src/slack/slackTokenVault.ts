@@ -17,7 +17,7 @@ import {
   slackRevokeGiveUpDays,
   type WorkspaceMember,
 } from "@zeke/db";
-import type { WorkspacesUnavailable } from "@zeke/shared";
+import type { WorkspacesUnavailable } from "@zeke/shared/Server";
 import { slackBotUsername } from "@zeke/shared/slackBot";
 import { slackIconPath } from "@zeke/shared/slackIcons";
 import { Effect, Option, Redacted } from "effect";

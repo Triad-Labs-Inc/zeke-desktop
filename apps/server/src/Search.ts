@@ -5,7 +5,7 @@ import {
   type WorkspaceMember,
   type WorkspaceSearchQuery,
 } from "@zeke/db";
-import type { WorkspacesUnavailable } from "@zeke/shared";
+import type { WorkspacesUnavailable } from "@zeke/shared/Server";
 import { Context, Effect } from "effect";
 import { databaseFailures, runOn, workspacesUnavailable } from "./Workspaces.ts";
 

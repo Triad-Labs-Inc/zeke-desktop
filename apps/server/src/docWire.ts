@@ -1,5 +1,5 @@
 import type { DocDetails as DocDetailsRow, DocSummary } from "@zeke/db";
-import type { Doc, DocDetails } from "@zeke/shared";
+import type { Doc, DocDetails } from "@zeke/shared/Server";
 import { DateTime } from "effect";
 
 /** A doc as the routes answer it: for `docRoutes.ts`, `docVersionRoutes.ts` and `spaceRoutes.ts`. */

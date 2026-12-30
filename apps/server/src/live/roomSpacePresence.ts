@@ -1,4 +1,4 @@
-import type { LiveSpaceDocCount } from "@zeke/shared";
+import type { LiveSpaceDocCount } from "@zeke/shared/Server";
 import type { RoomMember } from "./roomProtocol.ts";
 
 /**

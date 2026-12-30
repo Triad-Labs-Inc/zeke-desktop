@@ -4,7 +4,7 @@ import {
   CustomEmojiRemoved,
   InvalidWorkspaceRequest,
   SlackEmojiImport,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import {
   customEmojiMaxBytes,
   customEmojiNameProblem,

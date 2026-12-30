@@ -16,7 +16,7 @@ import {
   SendEmailInvitesRequest,
   SendSlackInvitesRequest,
   SlackInvitesSent,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { ByteSize, DateTime, Effect } from "effect";
 import { Analytics, captureMemberEvent } from "./analytics/Analytics.ts";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";

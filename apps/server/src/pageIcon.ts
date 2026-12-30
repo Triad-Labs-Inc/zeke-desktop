@@ -1,4 +1,4 @@
-import { signInPagePath } from "@zeke/shared";
+import { signInPagePath } from "@zeke/shared/Server";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
 /**

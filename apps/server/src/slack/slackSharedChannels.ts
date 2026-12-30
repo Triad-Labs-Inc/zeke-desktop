@@ -23,7 +23,7 @@ import {
   type WorkspaceActionNotAllowed,
   type WorkspaceNotFound,
   WorkspacesUnavailable,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { canManageSlack } from "@zeke/shared/workspacePermissions";
 import { Effect, Option, type Redacted, Result } from "effect";
 import {

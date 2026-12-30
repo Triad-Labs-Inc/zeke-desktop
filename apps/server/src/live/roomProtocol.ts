@@ -1,4 +1,4 @@
-import { type LiveChannelUnread, WorkspaceRole } from "@zeke/shared";
+import { type LiveChannelUnread, WorkspaceRole } from "@zeke/shared/Server";
 import type { ChannelNotify } from "@zeke/shared/notifySettings";
 import { Effect, Schema } from "effect";
 

@@ -67,7 +67,7 @@ import {
   type WorkspacesUnavailable,
   CustomEmojiNotFound,
   customEmojiSentences,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { maxReactionsPerMessage } from "@zeke/shared/reactionEmoji";
 import { Context, Effect } from "effect";
 import { channelFailures, channelNotFound, type ChannelWriteFailure } from "./Channels.ts";

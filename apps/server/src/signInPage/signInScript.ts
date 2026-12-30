@@ -6,7 +6,7 @@ import {
   desktopCallbackPath,
   desktopLinkScheme,
   signOutPath,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { authBasePath } from "../Auth.ts";
 
 /**

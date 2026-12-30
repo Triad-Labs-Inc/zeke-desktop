@@ -1,5 +1,5 @@
 import type { DocRolesWithSpace } from "@zeke/db";
-import { DocKind, DocRole } from "@zeke/shared";
+import { DocKind, DocRole } from "@zeke/shared/Server";
 import type { DocAccessRole } from "@zeke/shared/docRules";
 import { Effect, Schema } from "effect";
 

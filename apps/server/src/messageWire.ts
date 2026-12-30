@@ -4,7 +4,7 @@ import {
   type Message,
   type SlackFile,
   type ThreadSummary,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { DateTime, Effect } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import { toMessageFile } from "./MessageFiles.ts";

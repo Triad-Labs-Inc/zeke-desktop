@@ -11,7 +11,7 @@ import {
   macReleaseNotesMaxBytes,
   macUpdateFeedFile,
   type PublishedRelease,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { compareReleaseVersions } from "@zeke/shared/releaseNotes";
 import { Effect, Option } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";

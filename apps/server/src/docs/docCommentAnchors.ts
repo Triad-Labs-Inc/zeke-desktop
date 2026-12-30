@@ -1,4 +1,4 @@
-import type { DocCommentRequestAnchor } from "@zeke/shared";
+import type { DocCommentRequestAnchor } from "@zeke/shared/Server";
 import { docCommentAnchorMaxBytes } from "@zeke/shared/docRules";
 import { applyCommentMarkToYDoc } from "@zeke/doc-format";
 import { applyDeckCommentAnchorToYDoc, type DeckCommentAnchorBytes } from "@zeke/doc-format/deck";

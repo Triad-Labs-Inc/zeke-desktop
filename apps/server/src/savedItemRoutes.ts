@@ -15,7 +15,7 @@ import {
   SaveMessageRequest,
   SavedItem as SavedItemSchema,
   UpdateSavedItemRequest,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { isUtcInstantText } from "@zeke/shared/utcInstants";
 import { uuidPattern } from "@zeke/shared/uuids";
 import { DateTime, Effect } from "effect";

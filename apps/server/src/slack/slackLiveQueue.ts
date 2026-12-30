@@ -3,7 +3,8 @@ import { RuntimeContext } from "alchemy";
 import { Effect, Option, Schema, Stream } from "effect";
 import type { InboxResult } from "./slackInbound.ts";
 import type { OutboundResult } from "./slackOutbound.ts";
-import { type ReadMarkResult, readMarkKeyString } from "./slackReadMarks.ts";
+import type { ReadMarkResult } from "./slackReadMarks.ts";
+import { readMarkKeyString } from "./slackReadMarkKeys.ts";
 import type { SlackWork } from "./slackWork.ts";
 import { queueRetryDelay } from "../queueBatch.ts";
 

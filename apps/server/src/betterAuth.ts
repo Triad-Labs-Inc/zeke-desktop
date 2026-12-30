@@ -1,7 +1,7 @@
 import { BetterAuth, type Database as AuthDatabase } from "@alchemy.run/better-auth";
 import { electron } from "@better-auth/electron";
 import { Database, findSessionByToken } from "@zeke/db";
-import { appTrustedOrigins } from "@zeke/shared";
+import { appTrustedOrigins } from "@zeke/shared/Server";
 import { RuntimeContext } from "alchemy";
 import { bearer } from "better-auth/plugins";
 import { Effect, type Layer, Redacted } from "effect";

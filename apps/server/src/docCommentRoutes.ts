@@ -8,7 +8,7 @@ import {
   DocCommentReply,
   InvalidWorkspaceRequest,
   ResolveDocCommentRequest,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { docCommentAnchorMaxBytes } from "@zeke/shared/docRules";
 import { ByteSize, DateTime, Effect } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";

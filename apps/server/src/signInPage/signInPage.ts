@@ -1,4 +1,4 @@
-import { signInPagePath } from "@zeke/shared";
+import { signInPagePath } from "@zeke/shared/Server";
 import { pageDocument, pageFileResponse, pageLogo } from "../pages.ts";
 import { signInScript } from "./signInScript.ts";
 

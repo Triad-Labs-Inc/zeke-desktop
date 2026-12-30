@@ -23,7 +23,7 @@ import {
   SetDocPublicLinkRequest,
   ShareDocRequest,
   UnshareDocRequest,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { docMaxPresenceNameLength } from "@zeke/shared/docSyncProtocol";
 import { DateTime, Effect } from "effect";
 import { captureMemberEvent } from "./analytics/Analytics.ts";

@@ -1,4 +1,4 @@
-import { followedThreadsMaxLimit } from "@zeke/shared";
+import { followedThreadsMaxLimit } from "@zeke/shared/Server";
 import { threadHasNewReplies } from "@zeke/shared/threadSummaries";
 import { isUtcInstantText } from "@zeke/shared/utcInstants";
 import { sql } from "drizzle-orm";

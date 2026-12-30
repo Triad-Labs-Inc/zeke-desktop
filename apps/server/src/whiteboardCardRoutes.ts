@@ -9,7 +9,7 @@ import {
   WhiteboardCardState,
   type WhiteboardCardStateKind,
   whiteboardCardStateKinds,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { ByteSize, DateTime, Effect } from "effect";
 import { Base64 } from "effect/encoding";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";

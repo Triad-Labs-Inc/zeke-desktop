@@ -1,4 +1,4 @@
-import { messagePageMaxLimit, SlackFile, threadExcerptLength } from "@zeke/shared";
+import { messagePageMaxLimit, SlackFile, threadExcerptLength } from "@zeke/shared/Server";
 import { docAccessRoles } from "@zeke/shared/docRules";
 import { maxReactionPeopleNamed } from "@zeke/shared/reactionEmoji";
 import { fileKinds, mediaKinds } from "@zeke/shared/messageFileRules";

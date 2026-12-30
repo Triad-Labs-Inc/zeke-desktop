@@ -1,5 +1,5 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
-import { unsentFileLifetimeHours } from "@zeke/db";
+import { unsentUploadLifetimeHours } from "@zeke/shared/messageFileRules";
 import { RemovalPolicy, RuntimeContext } from "alchemy";
 import { Effect, Option, Predicate } from "effect";
 import { FileStore, FileStoreUnavailable } from "../FileStore.ts";
@@ -39,7 +39,7 @@ const declareMessageFilesBucket = (kind: ConnectedDatabaseKind) => {
         id: "abort-unfinished-uploads",
         enabled: true,
         abortMultipartUploadsTransition: {
-          condition: { type: "Age", maxAge: unsentFileLifetimeHours * 60 * 60 },
+          condition: { type: "Age", maxAge: unsentUploadLifetimeHours * 60 * 60 },
         },
       },
     ],

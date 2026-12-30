@@ -28,7 +28,7 @@ import {
   type WorkspaceIconRefused,
   WorkspaceNotFound,
   WorkspacesUnavailable,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import type { RetentionChoice } from "@zeke/shared/messageRetention";
 import { type WorkspaceIconKind, workspaceIconOf } from "@zeke/shared/workspaceIcons";
 import { canChangeWorkspaceIcon } from "@zeke/shared/workspacePermissions";

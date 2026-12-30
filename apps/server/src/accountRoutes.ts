@@ -10,7 +10,7 @@ import {
   SaveNotificationSettingsRequest,
   UnsentUploadsRemoved,
   unsentUploadsRemovePath,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import type { NotificationSettingsValues } from "@zeke/shared/notifySettings";
 import { Effect } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";

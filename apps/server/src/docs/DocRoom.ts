@@ -5,12 +5,11 @@ import { Clock, Duration, Effect, Exit, Option, Semaphore } from "effect";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { connectDocProjectionWriter, type SendDocProjection } from "./docProjectionQueue.ts";
-import {
-  type DocCommentMarkRequest,
-  type DocFormatChange,
-  type DocSeedRequest,
-  type DocSocket,
-  makeDocRoomCore,
+import type {
+  DocCommentMarkRequest,
+  DocFormatChange,
+  DocSeedRequest,
+  DocSocket,
 } from "./docRoomCore.ts";
 import type {
   DocAgentCallRequest,
@@ -19,15 +18,8 @@ import type {
 } from "./docRoomAgentRuns.ts";
 import type { RoomCommand } from "../live/roomProtocol.ts";
 import Room from "../live/Room.ts";
-import {
-  type DocRoomAccessChange,
-  type DocRoomAttachment,
-  type DocRoomCheck,
-  decodeDocConnectRequest,
-  decodeDocRoomAttachment,
-  docConnectionHeader,
-} from "./docRoomProtocol.ts";
-import { type DocSql, makeDocRoomStorage } from "./docRoomStorage.ts";
+import type { DocRoomAccessChange, DocRoomAttachment, DocRoomCheck } from "./docRoomProtocol.ts";
+import type { DocSql } from "./docRoomStorage.ts";
 
 /**
  * A doc's room: one Durable Object per doc, named by its id, holding the
@@ -85,12 +77,13 @@ const toDocSocket = (
   socket: Cloudflare.WebSocket,
   cache: WeakMap<object, CachedAttachment>,
   pingedAt: () => number | null,
+  decodeAttachment: (raw: unknown) => Option.Option<DocRoomAttachment>,
 ): DocSocket => {
   const readCached = (): CachedAttachment => {
     let entry = cache.get(socket.ws);
     if (entry === undefined) {
       entry = {
-        attachment: Option.getOrUndefined(decodeDocRoomAttachment(socket.deserializeAttachment())),
+        attachment: Option.getOrUndefined(decodeAttachment(socket.deserializeAttachment())),
       };
       cache.set(socket.ws, entry);
     }
@@ -148,6 +141,19 @@ export const makeDocRoom = ({
           .toArray(),
       transaction: (run) => nativeStorage.transactionSync(run),
     };
+    // Loaded lazily so Cloudflare's script-startup CPU budget does not pay for
+    // Yjs/Tiptap/agent-edit modules before a DocRoom wakes.
+    const [
+      { makeDocRoomCore },
+      { decodeDocConnectRequest, decodeDocRoomAttachment, docConnectionHeader },
+      { makeDocRoomStorage },
+    ] = yield* Effect.promise(() =>
+      Promise.all([
+        import("./docRoomCore.ts"),
+        import("./docRoomProtocol.ts"),
+        import("./docRoomStorage.ts"),
+      ]),
+    );
     const storage = makeDocRoomStorage(sql);
 
     // Decoded attachment cache per live WebSocket; survives across events
@@ -170,7 +176,9 @@ export const makeDocRoom = ({
     const readSockets = Effect.gen(function* () {
       const sockets: Array<DocSocket> = [];
       for (const socket of yield* roomState.getWebSockets()) {
-        sockets.push(toDocSocket(socket, attachmentCache, lastPingOf(socket)));
+        sockets.push(
+          toDocSocket(socket, attachmentCache, lastPingOf(socket), decodeDocRoomAttachment),
+        );
       }
       current = sockets;
     });
@@ -339,7 +347,7 @@ export const makeDocRoom = ({
         // After the upgrade, so the socket just accepted is among them.
         yield* readSockets;
         core.open(
-          toDocSocket(socket, attachmentCache, () => null),
+          toDocSocket(socket, attachmentCache, () => null, decodeDocRoomAttachment),
           connectRequest.value,
           yield* Clock.currentTimeMillis,
         );
@@ -430,7 +438,7 @@ export const makeDocRoom = ({
       ) {
         yield* withSockets((now) =>
           core.receive(
-            toDocSocket(socket, attachmentCache, () => null),
+            toDocSocket(socket, attachmentCache, () => null, decodeDocRoomAttachment),
             message,
             now,
           ),
@@ -445,7 +453,7 @@ export const makeDocRoom = ({
         // The last connection gone sends a waiting projection job at once.
         yield* withSockets((now) =>
           core.socketClosed(
-            toDocSocket(socket, attachmentCache, () => null),
+            toDocSocket(socket, attachmentCache, () => null, decodeDocRoomAttachment),
             now,
           ),
         );
@@ -459,7 +467,7 @@ export const makeDocRoom = ({
         // The runtime closes the socket after this handler.
         yield* withSockets((now) =>
           core.socketClosed(
-            toDocSocket(socket, attachmentCache, () => null),
+            toDocSocket(socket, attachmentCache, () => null, decodeDocRoomAttachment),
             now,
           ),
         );

@@ -1,4 +1,4 @@
-import { InvalidWorkspaceRequest } from "@zeke/shared";
+import { InvalidWorkspaceRequest } from "@zeke/shared/Server";
 import { docKindsQueryName, parseDocKinds } from "@zeke/shared/docRules";
 import { Effect } from "effect";
 import * as Headers from "effect/http/Headers";

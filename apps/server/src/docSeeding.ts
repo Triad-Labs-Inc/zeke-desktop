@@ -1,5 +1,5 @@
 import type { WorkspaceMember } from "@zeke/db";
-import { type DocSeed, InvalidWorkspaceRequest } from "@zeke/shared";
+import { type DocSeed, InvalidWorkspaceRequest } from "@zeke/shared/Server";
 import {
   type DocKind,
   docKinds,

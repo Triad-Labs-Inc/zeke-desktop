@@ -5,7 +5,7 @@ import {
   DocVersionList,
   type DocVersionSummary,
   InvalidWorkspaceRequest,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { docKinds, docTitleMaxLength, newestDocFormatVersionOf } from "@zeke/shared/docRules";
 import { DateTime, Effect } from "effect";
 import { Base64 } from "effect/encoding";

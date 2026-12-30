@@ -15,7 +15,7 @@ import {
   saveLinkPreviewPage,
   sweepLinkPreviewPages,
 } from "@zeke/db";
-import type { ChannelNotFound, WorkspacesUnavailable } from "@zeke/shared";
+import type { ChannelNotFound, WorkspacesUnavailable } from "@zeke/shared/Server";
 import { publicWebAddress } from "@zeke/shared/linkPreviewAddresses";
 import {
   linkPreviewDescriptionMaxLength,

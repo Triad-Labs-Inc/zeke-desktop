@@ -1,4 +1,8 @@
-import { localServerOrigin, productionServerOrigin, serverOriginProblem } from "@zeke/shared";
+import {
+  localServerOrigin,
+  productionServerOrigin,
+  serverOriginProblem,
+} from "@zeke/shared/serverOrigins";
 import { Config, Effect, Schema } from "effect";
 import type { ConnectedDatabaseKind } from "./serverDatabase.ts";
 

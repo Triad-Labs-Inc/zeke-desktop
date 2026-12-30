@@ -10,7 +10,7 @@ import {
   liveStateChangeIntervalSeconds,
   liveTypingExpirySeconds,
   readLiveClientMessage,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { Predicate } from "effect";
 
 /**

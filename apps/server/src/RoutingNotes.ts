@@ -9,7 +9,7 @@ import {
   type RoutingNotesRead,
   type WorkspaceMember,
 } from "@zeke/db";
-import type { WorkspaceNotFound, WorkspacesUnavailable } from "@zeke/shared";
+import type { WorkspaceNotFound, WorkspacesUnavailable } from "@zeke/shared/Server";
 import { Context, Effect } from "effect";
 import type { RoomMember, RoomNotesRead } from "./live/roomProtocol.ts";
 import { databaseFailures, runOn, workspaceNotFound, workspacesUnavailable } from "./Workspaces.ts";

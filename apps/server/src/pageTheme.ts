@@ -1,4 +1,4 @@
-import { signInPagePath } from "@zeke/shared";
+import { signInPagePath } from "@zeke/shared/Server";
 
 /**
  * The theme script of the sign-in, invite and download pages: the System,

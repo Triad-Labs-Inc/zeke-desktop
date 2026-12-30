@@ -11,7 +11,7 @@ import {
   SlackFileTryLater,
   SlackFileUnreachable,
   type WorkspacesUnavailable,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import {
   detectExecutable,
   executableSniffLength,

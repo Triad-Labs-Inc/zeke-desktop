@@ -54,7 +54,7 @@ import type {
   WorkspaceActionNotAllowed,
   WorkspaceNotFound,
   WorkspacesUnavailable,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import type { Effect, Option, Redacted } from "effect";
 import type { SignedInUser } from "../Auth.ts";
 import type { Picture } from "../otherSiteFetch.ts";

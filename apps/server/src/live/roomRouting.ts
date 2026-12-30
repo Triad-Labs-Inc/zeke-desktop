@@ -8,7 +8,7 @@ import {
   liveCloseCodes,
   liveHeartbeatSeconds,
   liveProtocolVersion,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { DateTime, Option, Predicate } from "effect";
 import { isTypingMessage, typingNotice } from "./clientMessages.ts";
 import {

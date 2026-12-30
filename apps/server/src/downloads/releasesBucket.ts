@@ -1,5 +1,5 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
-import { macBucketKeyOf, releaseFileNamePrefix } from "@zeke/shared";
+import { macBucketKeyOf, releaseFileNamePrefix } from "@zeke/shared/desktopDownloads";
 import { RemovalPolicy, RuntimeContext } from "alchemy";
 import { Effect, Option } from "effect";
 import { Downloads, DownloadsUnavailable, type StoredFile } from "../Downloads.ts";

@@ -6,7 +6,7 @@ import {
   SetChannelMessageRetentionRequest,
   SetWorkspaceMessageRetentionRequest,
   Workspace,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { isRetentionChoice } from "@zeke/shared/messageRetention";
 import { Effect } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";

@@ -18,7 +18,7 @@ import {
   WorkspaceActionNotAllowed,
   type WorkspaceNotFound,
   type WorkspacesUnavailable,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { Context, Effect } from "effect";
 import { databaseFailures, memberFailures, runOn, workspacesUnavailable } from "./Workspaces.ts";
 

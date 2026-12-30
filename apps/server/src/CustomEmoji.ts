@@ -24,7 +24,7 @@ import {
   type WorkspaceActionNotAllowed,
   type WorkspaceNotFound,
   WorkspacesUnavailable,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { type CustomEmojiImageProblem, customEmojiImageOf } from "@zeke/shared/customEmojiImages";
 import type { FileKind } from "@zeke/shared/messageFileRules";
 import {

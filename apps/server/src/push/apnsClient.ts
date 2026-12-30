@@ -1,4 +1,4 @@
-import type { PushEnvironment } from "@zeke/shared";
+import type { PushEnvironment } from "@zeke/shared/Server";
 import { Duration, Effect, Option } from "effect";
 import type { ApnsSetUp } from "./apnsSetUp.ts";
 

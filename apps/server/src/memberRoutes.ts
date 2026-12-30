@@ -5,7 +5,7 @@ import {
   Member,
   MemberList,
   WorkspaceList,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { canManageMembers } from "@zeke/shared/workspacePermissions";
 import { DateTime, Effect } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";

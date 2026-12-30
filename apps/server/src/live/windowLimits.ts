@@ -5,7 +5,7 @@ import {
   reactionToggleWindowSeconds,
   slackDownloadStartLimit,
   slackDownloadWindowSeconds,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { slackReadsRoomWindowSeconds } from "@zeke/shared/slackReadMarks";
 
 /**

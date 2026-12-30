@@ -28,7 +28,7 @@ import {
   type WorkspaceActionNotAllowed,
   type WorkspaceNotFound,
   type WorkspacesUnavailable,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { customEmojiImageOf } from "@zeke/shared/customEmojiImages";
 import { canImportSlackEmoji } from "@zeke/shared/workspacePermissions";
 import { DateTime, Duration, Effect, type Redacted, Result, Schema } from "effect";

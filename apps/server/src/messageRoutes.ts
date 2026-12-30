@@ -27,7 +27,7 @@ import {
   ThreadPage,
   ThreadReadPosition,
   ClientMessageId,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { mentionClaimsOf } from "@zeke/shared/mentionClaims";
 import { maxReactionEmojiLength, reactionOf } from "@zeke/shared/reactionEmoji";
 import { ByteSize, Effect, Schema } from "effect";

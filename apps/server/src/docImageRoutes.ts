@@ -1,4 +1,4 @@
-import { DocImageUploaded, InvalidWorkspaceRequest } from "@zeke/shared";
+import { DocImageUploaded, InvalidWorkspaceRequest } from "@zeke/shared/Server";
 import { docImageMaxBytes } from "@zeke/shared/docImageRules";
 import { canEditWithDocRole } from "@zeke/shared/docRules";
 import { Effect, Option } from "effect";

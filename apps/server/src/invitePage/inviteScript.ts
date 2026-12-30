@@ -7,7 +7,7 @@ import {
   desktopLinkScheme,
   inviteCodeMaxLength,
   invitePreviewPath,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { deadInviteSentence } from "../inviteCodes.ts";
 
 /**

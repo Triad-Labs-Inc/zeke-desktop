@@ -17,7 +17,7 @@ import {
   SlackMatchTaken,
   type SlackPerson,
   SlackPersonNotFound,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { Effect, Option } from "effect";
 import { databaseFailures, writeFailures } from "../Workspaces.ts";
 import { decodePeopleCursor, encodePeopleCursor } from "./peopleCursor.ts";

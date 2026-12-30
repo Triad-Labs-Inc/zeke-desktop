@@ -1,4 +1,5 @@
 import { Effect } from "effect";
+import { savedReminderSchedule } from "./cronSchedules.ts";
 import { Push } from "./Push.ts";
 import type { Rooms } from "./Rooms.ts";
 import type { SavedItems } from "./SavedItems.ts";
@@ -23,8 +24,7 @@ import { tellSavedItemsChanged } from "./tellOwnRooms.ts";
  * counts only, never an id.
  */
 
-/** The cron of the reminders: every minute. */
-export const savedReminderSchedule = "* * * * *";
+export { savedReminderSchedule };
 
 /** How many reminders one run claims at most. */
 export const savedRemindersPerRun = 50;

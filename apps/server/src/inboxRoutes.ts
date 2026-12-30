@@ -13,7 +13,7 @@ import {
   type MarkInboxDocCommentReadRequest,
   type MarkInboxDocPublicLinkReadRequest,
   MarkInboxItemReadRequest,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { type DocKind, docKindsQueryName, parseDocKinds } from "@zeke/shared/docRules";
 import { inboxMaxLimit, inboxPageSize, isInboxFilter } from "@zeke/shared/inboxFilters";
 import { DateTime, Effect } from "effect";

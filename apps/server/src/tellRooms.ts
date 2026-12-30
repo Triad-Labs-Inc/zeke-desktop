@@ -9,7 +9,7 @@ import type {
   SentMessage,
   WorkspaceMember,
 } from "@zeke/db";
-import type { WorkspacesUnavailable } from "@zeke/shared";
+import type { WorkspacesUnavailable } from "@zeke/shared/Server";
 import type { ChannelNotify } from "@zeke/shared/notifySettings";
 import { Context, Effect, Option } from "effect";
 import type { SignedInUser } from "./Auth.ts";

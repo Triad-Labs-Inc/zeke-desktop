@@ -28,7 +28,7 @@ import {
   EditWorkbookWithAgentRequest,
   InvalidWorkspaceRequest,
   WorkbookAgentEdited,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { docAgentChangeCount } from "@zeke/shared/docAgentRunWords";
 import { canEditWithDocRole } from "@zeke/shared/docRules";
 import type { StudioDocMark } from "@zeke/shared/studioDocRuns";

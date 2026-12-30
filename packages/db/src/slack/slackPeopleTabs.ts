@@ -1,4 +1,4 @@
-import type { SlackMembersCounts, SlackMembersFilter } from "@zeke/shared";
+import type { SlackMembersCounts, SlackMembersFilter } from "@zeke/shared/Server";
 import { canManageInvites, canSeeSlackPeople } from "@zeke/shared/workspacePermissions";
 import { and, asc, eq, isNull, lt, or, type SQL, sql } from "drizzle-orm";
 import { Effect } from "effect";

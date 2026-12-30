@@ -8,7 +8,7 @@ import {
   MessageDraftsList,
   messageMaxLength,
   SaveMessageDraftRequest,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { maxMentionedPeople } from "@zeke/shared/mentionTokens";
 import { formatCharacterCount } from "@zeke/shared/messageText";
 import { ByteSize, DateTime, Effect, Schema } from "effect";

@@ -1,4 +1,4 @@
-import type { GrantableRole } from "@zeke/shared";
+import type { GrantableRole } from "@zeke/shared/Server";
 import { inviteLifetimeDays } from "@zeke/shared/desktopInvites";
 import { escapeHtml } from "../pages.ts";
 import { emailLogoPath } from "./emailLogo.ts";

@@ -24,7 +24,7 @@ import {
   savedItemNotFoundRefusal,
   savedReminderRefusals,
   type WorkspacesUnavailable,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { Context, Effect } from "effect";
 import { databaseFailures, runOn, workspacesUnavailable } from "./Workspaces.ts";
 

@@ -1,4 +1,4 @@
-import { DownloadingTooFast, WorkspaceActionNotAllowed } from "@zeke/shared";
+import { DownloadingTooFast, WorkspaceActionNotAllowed } from "@zeke/shared/Server";
 import { downloadingTooFastSentence } from "@zeke/shared/slackFiles";
 import { Effect } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";

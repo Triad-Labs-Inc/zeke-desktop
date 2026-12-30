@@ -1,5 +1,5 @@
 import { checkDatabase, Database } from "@zeke/db";
-import type { DatabaseStatus } from "@zeke/shared";
+import type { DatabaseStatus } from "@zeke/shared/Server";
 import { Context, Duration, Effect } from "effect";
 
 /**

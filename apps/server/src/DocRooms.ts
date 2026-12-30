@@ -1,4 +1,4 @@
-import type { WorkspacesUnavailable } from "@zeke/shared";
+import type { WorkspacesUnavailable } from "@zeke/shared/Server";
 import { Context, Duration, Effect, Option } from "effect";
 import * as Headers from "effect/http/Headers";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
