@@ -108,6 +108,11 @@ export const docBlockContent = (node: ProseMirrorNode, withComments: boolean): u
   return { type: node.type.name, attrs, content };
 };
 
+/**
+ * What a block says, as a mark to compare. The apps in use send theirs to the
+ * server, which compares its own: were this to change for a block that did
+ * not, their agents' edits would be refused until they update.
+ */
 export const docBlockMark = (node: ProseMirrorNode): string =>
   contentMark(docBlockContent(node, false));
 

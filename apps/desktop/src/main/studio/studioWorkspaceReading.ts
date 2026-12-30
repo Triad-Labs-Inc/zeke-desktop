@@ -32,6 +32,8 @@ import { DateTime, Effect, Schema } from "effect";
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
 import { cleanAgentText } from "./studioAgentText.ts";
 import { type DmGrantLookup, dmsOpenTo } from "./studioDmGrants.ts";
+import type { SpaceDocViews } from "./studioSpaceDocViews.ts";
+import type { StudioSpaceEditingService } from "./studioSpaceEditing.ts";
 import { cleanThreadLabel } from "./studioThreadReading.ts";
 import type { StudioWorkspaceService, WorkspaceReadFailed } from "./StudioWorkspace.ts";
 
@@ -108,6 +110,9 @@ const answerMarginMillis = 1_000;
 export interface WorkspaceReadingDeps extends DmGrantLookup {
   readonly workspace: StudioWorkspaceService;
   readonly store: DmGrantLookup["store"] & Pick<StudioStoreService, "notePrivateRead">;
+  /** What is read of a Space's doc is what may be changed there (`studioSpaceEditing.ts`). */
+  readonly views: SpaceDocViews;
+  readonly spaceLost: StudioSpaceEditingService["spaceLost"];
 }
 
 /** Who asks; `ZekeToolCall` has more. */
@@ -323,7 +328,7 @@ const itemKinds: Readonly<Record<DocKind, string>> = {
   sheets: "sheets",
 };
 
-type SpaceDoc = Doc & { readonly spaceId: string };
+export type SpaceDoc = Doc & { readonly spaceId: string };
 
 /** The docs that are in one of `spaces`. A doc of no Space is somebody's private one. */
 export const spaceDocsIn = (
@@ -334,6 +339,19 @@ export const spaceDocsIn = (
   return docs.flatMap((doc) =>
     doc.spaceId !== null && ids.has(doc.spaceId) ? [{ ...doc, spaceId: doc.spaceId }] : [],
   );
+};
+
+/** The ID `reference` names a doc of the workspace by: its link, copied or an agent's, or the ID. */
+export const spaceDocIdOf = (
+  origin: string | undefined,
+  scope: StudioScope,
+  reference: string,
+): string | undefined => {
+  const copied = origin === undefined ? undefined : readDocLink(reference.trim(), origin);
+  if (copied !== undefined) {
+    return copied.workspaceId === scope.workspaceId.toLowerCase() ? copied.docId : undefined;
+  }
+  return referredTo(reference, ["doc"])?.toLowerCase();
 };
 
 export const spaceLabel = ({ name }: Pick<SpaceSummary, "name">): string =>
@@ -678,15 +696,21 @@ export const makeStudioWorkspaceReading = (deps: WorkspaceReadingDeps) => {
     });
 
   const listSpaceItems = (
-    { scope }: Caller,
+    caller: Caller,
     { space: reference, ...args }: typeof zekeListSpaceItemsTool.args.Type,
   ): Answer<Failure> =>
     Effect.gen(function* () {
+      const { scope } = caller;
       const { spaces, docs } = yield* readSpaces(scope);
       const id =
         reference === undefined ? undefined : referredTo(reference, ["space"])?.toLowerCase();
       const space = spaces.find((each) => each.id === id);
-      if (reference !== undefined && space === undefined) return spaceNotFound;
+      if (reference !== undefined && space === undefined) {
+        if (id !== undefined && caller.canStillAct()) {
+          yield* deps.spaceLost(caller, { spaceId: id });
+        }
+        return spaceNotFound;
+      }
       const page = pageOf(
         docs
           .filter(({ spaceId }) => space === undefined || spaceId === space.id)
@@ -703,29 +727,39 @@ export const makeStudioWorkspaceReading = (deps: WorkspaceReadingDeps) => {
       });
     });
 
-  const docIdOf = (scope: StudioScope, reference: string): string | undefined => {
-    const { origin } = workspace;
-    const copied = origin === undefined ? undefined : readDocLink(reference.trim(), origin);
-    if (copied !== undefined) {
-      return copied.workspaceId === scope.workspaceId.toLowerCase() ? copied.docId : undefined;
-    }
-    return referredTo(reference, ["doc"])?.toLowerCase();
-  };
-
   const readSpaceDoc = (
     caller: Caller,
     { doc: reference, page, blocks: ids }: typeof zekeReadSpaceDocTool.args.Type,
   ): Answer<Failure> =>
     Effect.gen(function* () {
-      const { scope } = caller;
-      const docId = docIdOf(scope, reference);
+      const { scope, chatId } = caller;
+      const docId = spaceDocIdOf(workspace.origin, scope, reference);
       if (docId === undefined) return docNotFound;
       const [details, { spaces }] = yield* Effect.all(
-        [workspace.doc(scope, docId), workspace.spaces(scope)],
+        [
+          workspace.doc(scope, docId).pipe(
+            Effect.catchIf(
+              ({ reason }) => reason === "not_found",
+              () => Effect.succeed(null),
+            ),
+          ),
+          workspace.spaces(scope),
+        ],
         { concurrency: 2 },
       );
-      const [doc] = spaceDocsIn([{ ...details, _tag: "Doc" }], spaces);
-      if (doc === undefined) return docNotFound;
+      const doc =
+        details === null ? undefined : spaceDocsIn([{ ...details, _tag: "Doc" }], spaces)[0];
+      if (doc === undefined) {
+        const lost = deps.views.now()({ scope, chatId }, docId);
+        if (
+          lost !== undefined &&
+          spaces.every(({ id }) => id !== lost.spaceId) &&
+          caller.canStillAct()
+        ) {
+          yield* deps.spaceLost(caller, { spaceId: lost.spaceId, docId });
+        }
+        return docNotFound;
+      }
       if (doc.kind !== "doc") {
         return refuse(
           "not_allowed",
@@ -751,6 +785,13 @@ export const makeStudioWorkspaceReading = (deps: WorkspaceReadingDeps) => {
       if (read === null) {
         return refuse("not_allowed", "That doc holds something this version of Zeke can't read.");
       }
+      if (!caller.canStillAct()) return stopped;
+      deps.views.read({ scope, chatId }, docId, {
+        spaceId: doc.spaceId,
+        title: doc.title,
+        update,
+        blocks: read.blocks,
+      });
       return answer({
         doc: itemRow(doc, spaces, scope.workspaceId, workspace.origin),
         page: read.page,

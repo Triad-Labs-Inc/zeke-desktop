@@ -117,6 +117,7 @@ import {
   type AskQuestionResult,
   makeQuestionOps,
 } from "./studioQuestionOps.ts";
+import { makeSpaceEditOps } from "./studioSpaceEditOps.ts";
 import { makeWorkspaceSendOps } from "./studioWorkspaceSendOps.ts";
 import {
   type DecideTalkInput,
@@ -578,6 +579,13 @@ export const openStudioDatabase = (
       askQuestionInTx: questions.helpers.askQuestionInTx,
       addThreadMessageInTx: threadMessages.helpers.addThreadMessageInTx,
     });
+    const spaceEdits = makeSpaceEditOps({
+      db: database,
+      dbPath,
+      runOp,
+      askQuestionInTx: questions.helpers.askQuestionInTx,
+      addThreadMessageInTx: threadMessages.helpers.addThreadMessageInTx,
+    });
     const runStream = makeRunStreamOps({
       db: database,
       dbPath,
@@ -651,6 +659,7 @@ export const openStudioDatabase = (
       ...threadSearch.ops,
       ...questions.ops,
       ...workspaceSends,
+      ...spaceEdits,
       ...threadMail,
       ...threadTalks.ops,
       ...runStream,

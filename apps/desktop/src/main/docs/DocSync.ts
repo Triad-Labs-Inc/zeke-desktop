@@ -12,6 +12,7 @@ import {
   mergedDocState,
 } from "@zeke/doc-sync";
 import type { Doc } from "@zeke/shared";
+import { docAgentUndoWaitsMillis } from "@zeke/shared/docAgentRunWords";
 import type { DocLocalPlace } from "@zeke/shared/docSyncProtocol";
 import { reconnectDelayMillis, stableAfterMillis } from "@zeke/shared/reconnectTimings";
 import { Clock, Context, Effect, Fiber, Layer, Queue, Random, Semaphore } from "effect";
@@ -109,6 +110,9 @@ interface OpenDoc {
   /** No new connection starts before this time (`Clock` millis): the pause after `session-ended`. */
   reconnectAt: number;
 }
+
+/** How often `flushPending` looks whether the room has the edits. */
+const flushCheckMillis = 25;
 
 /** What the log says about a window edit that was dropped. */
 const droppedEditLogs = {
@@ -758,6 +762,44 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
         yield* forget(accountId, workspaceId, docId);
       });
 
+    /** Writes the window's queued edits first; the drain then goes on, for edits after them. */
+    const writeQueued = (open: OpenDoc) => stopDrain(open).pipe(Effect.andThen(startDrain(open)));
+
+    const flushPending = (
+      accountId: string,
+      workspaceId: string,
+      docId: string,
+    ): Effect.Effect<boolean> =>
+      Effect.gen(function* () {
+        const open = yield* oneAtATime(
+          Effect.gen(function* () {
+            const found = openDocOf(accountId, workspaceId, docId);
+            if (found !== undefined) yield* writeQueued(found);
+            return found;
+          }),
+        );
+        if (open === undefined) {
+          return (yield* cache.cachedDoc(accountId, workspaceId, docId)).unsent.length === 0;
+        }
+        const { session } = open;
+        // Only those made so far: someone who goes on writing would keep it waiting.
+        const waiting = new Set(session.pending().map(({ seq }) => seq));
+        yield* run(open, (each) => each.flush());
+        const startedAt = yield* Clock.currentTimeMillis;
+        while (session.pending().some(({ seq }) => waiting.has(seq))) {
+          const { status } = session.state();
+          if (
+            open.phase !== "open" ||
+            (status !== "live" && status !== "connecting") ||
+            (yield* Clock.currentTimeMillis) - startedAt >= docAgentUndoWaitsMillis
+          ) {
+            return false;
+          }
+          yield* Effect.sleep(flushCheckMillis);
+        }
+        return true;
+      });
+
     const saveUnsentDocCopy = (
       accountId: string,
       workspaceId: string,
@@ -979,6 +1021,7 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
           const open = openOf(sessionId);
           return open === undefined ? Effect.void : run(open, (session) => session.cursor(place));
         }),
+      flushPending,
       saveUnsentDocCopy,
       duplicateWhiteboard,
       sendUpdate,
@@ -994,11 +1037,7 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
           if (open === undefined) {
             return Effect.void;
           }
-          // The queued edits are written first; the drain then goes on, for edits after them.
-          return stopDrain(open).pipe(
-            Effect.andThen(startDrain(open)),
-            Effect.andThen(saveSnapshot(open)),
-          );
+          return writeQueued(open).pipe(Effect.andThen(saveSnapshot(open)));
         }),
       ),
     });
@@ -1019,6 +1058,11 @@ export class DocSync extends Context.Service<
     applyLocalUpdate(sessionId: string, update: Uint8Array): Effect.Effect<void>;
     /** The window's place in the doc of `sessionId` (`null`: none), for the others; never stored. */
     sendCursor(sessionId: string, place: DocLocalPlace): Effect.Effect<void>;
+    /**
+     * Sends every edit the window made in the doc until now, and waits a few seconds for the
+     * room to have them; whether it has. `false` at once while the doc is offline.
+     */
+    flushPending(accountId: string, workspaceId: string, docId: string): Effect.Effect<boolean>;
     /**
      * Saves the doc's unsent edits, merged with this computer's copy, as a
      * new Private doc titled "`title` (copy)", then forgets the edits it

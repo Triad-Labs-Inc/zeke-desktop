@@ -213,6 +213,8 @@ export const installDocRoutes = (server: FakeServer) => {
     previews: new Map<string, Array<FakeDocLinkPreview>>(),
     /** Whether the workspace shows link previews. */
     previewsOn: true,
+    /** Told as an Undo of an agent's change reaches the server, which then answers there is none. */
+    onAgentUndo: undefined as ((docId: string) => void) | undefined,
     /** The page resolving each link lists. */
     resolvable: new Map<string, FakeDocLinkPreview>(),
     /** Each listed page's pictures, by `<pageId>/<image|icon>`. */
@@ -492,6 +494,10 @@ export const installDocRoutes = (server: FakeServer) => {
     const isOwner = doc.ownerId === user.id;
     if (action === "live/check" && method === "POST") {
       return json(200, { _tag: "DocLiveChecked", role, formatVersion: doc.formatVersion });
+    }
+    if (action !== undefined && /^agent-runs\/[^/]+\/undo$/.test(action) && method === "POST") {
+      routes.onAgentUndo?.(doc.id);
+      return notFound("DocNotFound");
     }
     if (action !== undefined && /^comments(?:\/|$)/.test(action)) {
       // Comments are for `comment` and `edit`: a viewer is refused every route.

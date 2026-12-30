@@ -1,11 +1,17 @@
 import type { BoardCardSource, BoardPlace } from "@zeke/board-editor/cardAnswers";
+import {
+  type ClosedDocAgentRuns,
+  closedDocAgentRunsIn,
+  withClosedDocAgentRuns,
+} from "@zeke/shared/docAgentRunsView";
 import { docImageMaxBytes } from "@zeke/shared/docImageRules";
 import type { DocKind } from "@zeke/shared/docRules";
 import type { ApiClient, ApiFailure, ApiResult, WorkspaceSearchOptions } from "../lib/apiClient.ts";
 import type { BoardCardStateKind } from "../lib/boardCardWire.ts";
-import type { CacheDb } from "../lib/cacheDb.ts";
+import { type CacheDb, metaKeys } from "../lib/cacheDb.ts";
 import type { DocSocketFactory } from "../lib/docConnection.ts";
 import {
+  docAgentRunFailureSentence,
   docCommentFailureSentence,
   docFailureSentence,
   docShareFailureSentence,
@@ -75,6 +81,9 @@ export interface DocServicesOptions {
     | "createDocComment"
     | "replyToDocComment"
     | "setDocCommentResolved"
+    | "listDocAgentRuns"
+    | "getDocAgentRun"
+    | "undoDocAgentRun"
     | "listDocVersions"
     | "getDocVersion"
     | "copyDocVersion"
@@ -187,6 +196,8 @@ export const createDocServices = (options: DocServicesOptions) => {
   const docsChangedListeners = new Set<() => void>();
   /** Open doc screens' comments, told when a doc's comments changed. */
   const docCommentsChangedListeners = new Set<(docId: string) => void>();
+  /** Open doc screens, told when what agents changed in a doc is another; `null` when any may be. */
+  const docAgentRunsChangedListeners = new Set<(docId: string | null) => void>();
   /** Open whiteboards, whose cards may show something else after a notice. */
   const boardNoticeListeners = new Set<(notice: BoardNotice) => void>();
   let isLive = false;
@@ -411,6 +422,13 @@ export const createDocServices = (options: DocServicesOptions) => {
     return result;
   };
 
+  /** Saves of closed lines go one after another: each reads what the last one wrote. */
+  let closedSaved: Promise<unknown> = Promise.resolve();
+
+  const tellAgentRuns = (docId: string | null) => {
+    for (const listener of docAgentRunsChangedListeners) listener(docId);
+  };
+
   const tellBoards = (notice: BoardNotice) => {
     for (const listener of boardNoticeListeners) listener(notice);
   };
@@ -451,7 +469,10 @@ export const createDocServices = (options: DocServicesOptions) => {
     liveStatus: (status: LiveStatus) => {
       const wasLive = isLive;
       isLive = status === "connected";
-      if (isLive && !wasLive && binding !== null) tellBoards("caught-up");
+      if (isLive && !wasLive && binding !== null) {
+        tellBoards("caught-up");
+        tellAgentRuns(null);
+      }
     },
 
     /** The docs' images and link previews, read with the bound workspace's token. */
@@ -499,6 +520,10 @@ export const createDocServices = (options: DocServicesOptions) => {
         for (const listener of docCommentsChangedListeners) {
           listener(notice.docId);
         }
+        return;
+      }
+      if (notice["_tag"] === "DocAgentRunsChanged") {
+        tellAgentRuns(notice.docId);
         return;
       }
       if (notice["_tag"] !== "DocsChanged") {
@@ -565,6 +590,60 @@ export const createDocServices = (options: DocServicesOptions) => {
           resolved,
         ),
       ),
+
+    /** Calls `listener` with the doc agents changed, or `null` for any; the answer stops it. */
+    onDocAgentRunsChanged: (listener: (docId: string | null) => void) => {
+      docAgentRunsChangedListeners.add(listener);
+      return () => {
+        docAgentRunsChangedListeners.delete(listener);
+      };
+    },
+
+    /** What agents changed in a Space's doc, for everyone who has it. Never kept on the phone. */
+    listDocAgentRuns: (docId: string) =>
+      commentCall(
+        (bound) => options.api.listDocAgentRuns(bound.token, bound.workspaceId, docId),
+        docAgentRunFailureSentence,
+      ),
+
+    getDocAgentRun: (docId: string, runId: string) =>
+      commentCall(
+        (bound) => options.api.getDocAgentRun(bound.token, bound.workspaceId, docId, runId),
+        docAgentRunFailureSentence,
+      ),
+
+    /** Takes back what nobody edited since, for everyone; editors only. */
+    undoDocAgentRun: (docId: string, runId: string) =>
+      commentCall(
+        (bound) => options.api.undoDocAgentRun(bound.token, bound.workspaceId, docId, runId),
+        docAgentRunFailureSentence,
+      ),
+
+    /** The lines about agents' changes the person closed in the doc; none when the phone can't say. */
+    closedDocAgentRuns: async (docId: string): Promise<ClosedDocAgentRuns> => {
+      const bound = binding;
+      const cache = options.cache();
+      if (bound === null || cache === null) return {};
+      const text = await cache
+        .getMeta(bound.accountId, metaKeys.closedDocAgentRuns(bound.workspaceId))
+        .catch(() => undefined);
+      return closedDocAgentRunsIn(text, docId);
+    },
+
+    keepClosedDocAgentRuns: (docId: string, closed: ClosedDocAgentRuns): void => {
+      const bound = binding;
+      const cache = options.cache();
+      if (bound === null || cache === null) return;
+      const key = metaKeys.closedDocAgentRuns(bound.workspaceId);
+      closedSaved = closedSaved
+        .then(async () => {
+          const text = await cache.getMeta(bound.accountId, key);
+          // Signed out or left meanwhile: what the phone forgot stays forgotten.
+          if (bindingOf(bound.accountId, bound.workspaceId) === null) return;
+          await cache.setMeta(bound.accountId, key, withClosedDocAgentRuns(text, docId, closed));
+        })
+        .catch(() => undefined);
+    },
 
     /**
      * The doc's kept versions, newest first (Paper M17); the server answers

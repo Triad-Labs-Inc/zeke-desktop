@@ -1,0 +1,277 @@
+import { Schema } from "effect";
+import { DocEditor, docPath } from "./Docs.ts";
+import { SentByAgent } from "./Messages.ts";
+import { studioDocBlockNouns } from "./studioDocRuns.ts";
+import { isWellFormedText } from "./wellFormedText.ts";
+
+/**
+ * The wire contracts of agents' changes to a prose doc (`kind` `doc`) in a
+ * Space. A person's agent sends its operations here, and the doc's room
+ * applies them to the doc as it is and records what they changed, so nothing
+ * of an agent goes live that nobody can undo. A run is one turn of the agent:
+ * its calls are listed, and undone, as one.
+ *
+ * Everyone who has the doc sees its runs; whoever may edit it may undo one,
+ * whoever's agent it was. A doc outside a Space, or of another kind, answers
+ * `DocNotFound`.
+ */
+
+/** `GET` lists the runs ({@link DocAgentRunList}); `POST` {@link EditDocWithAgentRequest} changes the doc. */
+export const docAgentRunsPath = (workspaceId: string, docId: string) =>
+  `${docPath(workspaceId, docId)}/agent-runs`;
+
+/** `GET` reads one run with where its changes are ({@link DocAgentRunDetail}). */
+export const docAgentRunPath = (workspaceId: string, docId: string, runId: string) =>
+  `${docAgentRunsPath(workspaceId, docId)}/${encodeURIComponent(runId)}`;
+
+/** `POST` with `{}` takes back what nobody edited since; answers the {@link DocAgentRunDetail}. */
+export const docAgentRunUndoPath = (workspaceId: string, docId: string, runId: string) =>
+  `${docAgentRunPath(workspaceId, docId, runId)}/undo`;
+
+/**
+ * `GET` says what became of a call of the person's own whose answer never came
+ * ({@link DocAgentCallCheck}); somebody else's reads like one that never was.
+ */
+export const docAgentCallPath = (workspaceId: string, docId: string, callId: string) =>
+  `${docAgentRunsPath(workspaceId, docId)}/calls/${encodeURIComponent(callId)}`;
+
+/** Most operations in one call: `maxDocOps` in `@zeke/doc-format`. */
+export const docAgentMaxOps = 200;
+
+/** The body of a `POST` to {@link docAgentRunsPath}, in bytes. */
+export const docAgentEditMaxBytes = 1024 * 1024;
+
+const maxNamedBlocks = 2_000;
+const maxSeenBlocks = 20_000;
+
+const BlockId = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64));
+const BlockIds = Schema.Array(BlockId).check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(maxNamedBlocks),
+);
+
+/** An operation on a doc's blocks: `StudioDocOp` in `@zeke/doc-format` says what each does. */
+export const DocAgentOp = Schema.Union([
+  Schema.Struct({
+    op: Schema.Literal("replace_blocks"),
+    blocks: BlockIds,
+    markdown: Schema.String,
+  }),
+  Schema.Struct({
+    op: Schema.Literal("insert_blocks"),
+    after: Schema.NullOr(BlockId),
+    markdown: Schema.String,
+  }),
+  Schema.Struct({ op: Schema.Literal("delete_blocks"), blocks: BlockIds }),
+  Schema.Struct({ op: Schema.Literal("set_title"), title: Schema.String }),
+]);
+
+export type DocAgentOp = typeof DocAgentOp.Type;
+
+/** Kept as text in Postgres, which takes no NUL. */
+const RunKey = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(200),
+  Schema.makeFilter(
+    (key: string) => (isWellFormedText(key) && !/\p{Cc}/u.test(key)) || "text on one line",
+  ),
+);
+
+export const EditDocWithAgentRequest = Schema.Struct({
+  /** The same call sent again, because its answer never came, has the same id and is done once. */
+  callId: Schema.String.check(Schema.isUUID()),
+  /** Which of the person's runs the call is of, by a key of their app's own. */
+  runKey: RunKey,
+  /** The agent, by a name to show. */
+  agent: SentByAgent,
+  /**
+   * The Space the person let the agent change the doc in. Who reads a doc goes by its Space, so
+   * once it is in another this is refused with `DocPlaceChanged`.
+   */
+  spaceId: Schema.String.check(Schema.isUUID()),
+  ops: Schema.Array(DocAgentOp).check(Schema.isMinLength(1), Schema.isMaxLength(docAgentMaxOps)),
+  /** What the agent last read: an operation on something that is no longer so is refused. */
+  seen: Schema.Struct({
+    title: Schema.NullOr(Schema.String),
+    /** The `mark` of each block, as `readStudioDocBlocks` in `@zeke/doc-format` gives it. */
+    blocks: Schema.Array(
+      Schema.Struct({
+        id: BlockId,
+        mark: Schema.String.check(Schema.isMaxLength(128)),
+      }),
+    ).check(Schema.isMaxLength(maxSeenBlocks)),
+    /** The Yjs state vector of the doc it read, in base64: names who changed a block since. */
+    stateVector: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256 * 1024))),
+  }),
+});
+
+export type EditDocWithAgentRequest = typeof EditDocWithAgentRequest.Type;
+
+const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+
+/** What a run changed all in all: a block written three times changed once. */
+export const DocAgentRunSummary = Schema.Struct({
+  added: Count,
+  changed: Count,
+  moved: Count,
+  removed: Count,
+  noun: Schema.Literals(studioDocBlockNouns),
+  renamed: Schema.Boolean,
+});
+
+/** What an Undo did: the words for it are in `docAgentRunWords.ts`. */
+export const DocAgentRunUndone = Schema.Struct({
+  restored: Count,
+  removed: Count,
+  edited: Count,
+  tied: Count,
+  onlyCopy: Count,
+  stillThere: Count,
+  noun: Schema.Literals(studioDocBlockNouns),
+  title: Schema.NullOr(Schema.Literals(["restored", "kept"])),
+  /** Who edited what stays, as far as the server can tell. */
+  editors: Schema.Array(DocEditor),
+  /** Whether something was edited or deleted by someone it cannot name. */
+  isEditorUnknown: Schema.Boolean,
+  /** `null` once their account is gone. */
+  by: Schema.NullOr(DocEditor),
+  at: Schema.DateTimeUtcFromString,
+});
+
+export type DocAgentRunUndone = typeof DocAgentRunUndone.Type;
+
+const runFields = {
+  id: Schema.String.check(Schema.isUUID()),
+  /** The app's own key of the run, for the person whose it is; `null` for everyone else. */
+  runKey: Schema.NullOr(Schema.String),
+  agent: Schema.String,
+  /** Whose agent it was; `null` once their account is gone. */
+  person: Schema.NullOr(DocEditor),
+  summary: DocAgentRunSummary,
+  changedAt: Schema.DateTimeUtcFromString,
+  undone: Schema.NullOr(DocAgentRunUndone),
+};
+
+export const DocAgentRun = Schema.TaggedStruct("DocAgentRun", runFields);
+
+export type DocAgentRun = typeof DocAgentRun.Type;
+
+/** `GET` {@link docAgentRunsPath}: the runs the server keeps, the latest first, without a word of the doc. */
+export const DocAgentRunList = Schema.TaggedStruct("DocAgentRunList", {
+  runs: Schema.Array(DocAgentRun),
+});
+
+export type DocAgentRunList = typeof DocAgentRunList.Type;
+
+/** `StudioDocMark` in `studioDocRuns.ts`, as the wire carries it. */
+export const DocAgentRunMark = Schema.Struct({
+  key: Schema.String,
+  kind: Schema.Literals(["added", "changed", "moved", "removed"]),
+  blockId: Schema.NullOr(Schema.String),
+  /**
+   * What the block said before, as ProseMirror JSON. Always `null` for
+   * someone who may not edit the doc: like its older versions, it can hold
+   * words that were taken out before they could see them.
+   */
+  before: Schema.Unknown,
+  /** The ProseMirror kind the block was; `null` for one the run added. */
+  wasKind: Schema.NullOr(Schema.String),
+  above: Schema.Array(Schema.String),
+  below: Schema.Array(Schema.String),
+});
+
+export type DocAgentRunMark = typeof DocAgentRunMark.Type;
+
+/** One run with its changes; of one that was undone, those that stay. */
+export const DocAgentRunDetail = Schema.TaggedStruct("DocAgentRunDetail", {
+  run: DocAgentRun,
+  marks: Schema.Array(DocAgentRunMark),
+});
+
+export type DocAgentRunDetail = typeof DocAgentRunDetail.Type;
+
+/** The agent's operations are in the doc. */
+export const DocAgentEdited = Schema.TaggedStruct("DocAgentEdited", {
+  /** `null` when the doc read like this already, or it was done so long ago that its run is gone. */
+  runId: Schema.NullOr(Schema.String),
+  /** The doc's title now. */
+  title: Schema.String,
+  /** The blocks it wrote or moved, to go on with (`StudioDocWrittenBlock` in `@zeke/doc-format`). */
+  written: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      wasId: Schema.optionalKey(Schema.String),
+      mark: Schema.String,
+      start: Schema.String,
+    }),
+  ),
+  /** What the Markdown held that a doc shows only the words of. */
+  leftOut: Schema.Struct({ pictures: Count, links: Schema.Boolean, tables: Schema.Boolean }),
+  /** How many comments went with the words they were on. */
+  lostComments: Count,
+});
+
+export type DocAgentEdited = typeof DocAgentEdited.Type;
+
+/** Nothing was changed, and why, for the agent to think again. */
+export const DocAgentEditRefused = Schema.TaggedStruct("DocAgentEditRefused", {
+  problems: Schema.Array(
+    Schema.Struct({
+      /** Which operation, from 0; `null` for the call or the doc as a whole. */
+      index: Schema.NullOr(Schema.Int),
+      op: Schema.NullOr(Schema.String),
+      code: Schema.Literals(["invalid_payload", "limit_exceeded", "not_found", "version_conflict"]),
+      message: Schema.String,
+    }),
+  ),
+  /** The blocks the problems are about as they are now (`StudioDocBlock` in `@zeke/doc-format`). */
+  blocks: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      markdown: Schema.String,
+      mark: Schema.NullOr(Schema.String),
+      fullLength: Schema.optionalKey(Schema.Int),
+      isPart: Schema.Boolean,
+      parts: Schema.Array(
+        Schema.Struct({
+          id: Schema.String,
+          kind: Schema.Literals(["picture", "link preview", "table", "other"]),
+          text: Schema.String,
+        }),
+      ),
+      comments: Count,
+    }),
+  ),
+  /** Who changed those blocks since the agent read them; empty when it is not known. */
+  changedBy: Schema.Array(DocEditor),
+});
+
+export type DocAgentEditRefused = typeof DocAgentEditRefused.Type;
+
+/** The answer of a `POST` to {@link docAgentRunsPath}. */
+export const DocAgentEditAnswer = Schema.Union([DocAgentEdited, DocAgentEditRefused]);
+
+export type DocAgentEditAnswer = typeof DocAgentEditAnswer.Type;
+
+/** What became of a call, for the {@link docAgentCallPath} it is asked at. */
+export const DocAgentCallCheck = Schema.TaggedStruct("DocAgentCallCheck", {
+  /**
+   * `applied`: it was done, also if it was undone since. `never`: it was not, and nothing of it
+   * is on its way. `unknown`: neither can be said now.
+   */
+  state: Schema.Literals(["applied", "never", "unknown"]),
+});
+
+export type DocAgentCallCheck = typeof DocAgentCallCheck.Type;
+
+/** The run is not on this doc, or no longer kept: one answer for every case. */
+export class DocAgentRunNotFound extends Schema.TaggedError<
+  DocAgentRunNotFound,
+  { readonly brand: unique symbol }
+>()("DocAgentRunNotFound", { message: Schema.String }) {}
+
+/** The doc or the run has no room for this change, and nothing was changed. */
+export class DocAgentChangeTooLarge extends Schema.TaggedError<
+  DocAgentChangeTooLarge,
+  { readonly brand: unique symbol }
+>()("DocAgentChangeTooLarge", { message: Schema.String }) {}

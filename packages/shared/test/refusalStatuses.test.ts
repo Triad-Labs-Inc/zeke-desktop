@@ -39,6 +39,7 @@ import {
   SlackTextTooLong,
   TooManyReactions,
 } from "../src/Messages.ts";
+import { DocAgentChangeTooLarge, DocAgentRunNotFound } from "../src/DocAgentRuns.ts";
 import { DocCommentNotFound } from "../src/DocComments.ts";
 import { DocVersionNotFound } from "../src/DocVersions.ts";
 import { DocImageNotFound, DocLinkPreviewNotFound } from "../src/DocMedia.ts";
@@ -175,6 +176,8 @@ describe("refusalStatuses", () => {
       new DocActionNotAllowed({ message: "" }),
       new DocCommentNotFound({ message: "" }),
       new DocVersionNotFound({ message: "" }),
+      new DocAgentRunNotFound({ message: "" }),
+      new DocAgentChangeTooLarge({ message: "" }),
       new PublicDocLinksDisabled({ message: "" }),
       new PublicDocLinkNotFound({ message: "" }),
       new DocImageNotFound({ message: "" }),

@@ -1,19 +1,24 @@
 /**
- * What one agent run changed on a private doc, in the words the window says
- * it with. The record is kept in Studio's database (`studioDocRunOps.ts` in
- * the desktop app), never in the doc. Pure and Effect-free.
+ * What one agent run changed on a prose doc, and the words the window says it
+ * with for a private one (`docAgentRunWords.ts` has a Space's). The record is
+ * never in the doc: a private one's is in Studio's database
+ * (`studioDocRunOps.ts` in the desktop app), a Space's on the server. Pure
+ * and Effect-free.
  */
 
-export type StudioDocBlockNoun =
-  | "paragraph"
-  | "heading"
-  | "list"
-  | "quote"
-  | "code block"
-  | "table"
-  | "picture"
-  | "divider"
-  | "block";
+export const studioDocBlockNouns = [
+  "paragraph",
+  "heading",
+  "list",
+  "quote",
+  "code block",
+  "table",
+  "picture",
+  "divider",
+  "block",
+] as const;
+
+export type StudioDocBlockNoun = (typeof studioDocBlockNouns)[number];
 
 const nounOfNode: Readonly<Record<string, StudioDocBlockNoun>> = {
   paragraph: "paragraph",
@@ -45,6 +50,23 @@ export const studioDocBlockWords = (count: number, noun: StudioDocBlockNoun): st
 /** "1 paragraph removed", where it was. */
 export const studioDocRemovedWords = (nodeNames: ReadonlyArray<string>): string =>
   `${studioDocBlockWords(nodeNames.length, studioDocBlockNoun(nodeNames))} removed`;
+
+/** One block of a doc that an agent's run changed. */
+export interface StudioDocMark {
+  /** The same as long as the run is listed. */
+  readonly key: string;
+  readonly kind: "added" | "changed" | "moved" | "removed";
+  /** The block's id in the doc (`docElementIds.ts`); `null` for one that is gone. */
+  readonly blockId: string | null;
+  /** The block before the run, as ProseMirror JSON; `null` for one the run added. */
+  readonly before: unknown;
+  /**
+   * Where a block that is gone was: the ids that stood above it, nearest first,
+   * and below it. Empty above means the start of the doc.
+   */
+  readonly above: ReadonlyArray<string>;
+  readonly below: ReadonlyArray<string>;
+}
 
 export interface StudioDocRunSummary {
   readonly added: number;

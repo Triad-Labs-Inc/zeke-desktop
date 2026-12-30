@@ -13,6 +13,8 @@ import {
   DocLinkPreviewNotFound,
   DocNotFound,
   DocPlaceChanged,
+  DocAgentChangeTooLarge,
+  DocAgentRunNotFound,
   DocVersionNotFound,
   PublicDocLinkNotFound,
   PublicDocLinksDisabled,
@@ -234,6 +236,10 @@ export const docPlaceChanged = new DocPlaceChanged({ message: "This changed in t
 export const noSuchDocComment = new DocCommentNotFound({ message: "No such comment." });
 /** The version routes' one answer for a version that is not on the doc (`DocVersionNotFound`). */
 export const noSuchDocVersion = new DocVersionNotFound({ message: "No such version." });
+/** The agent run routes' one answer for a run that is not kept on the doc (`DocAgentRunNotFound`). */
+export const noSuchDocAgentRun = new DocAgentRunNotFound({ message: "No such run." });
+/** The doc has no room for an agent's change, or for what an Undo brings back (`DocAgentChangeTooLarge`). */
+export const docAgentChangeTooLarge = new DocAgentChangeTooLarge({ message: "No room for it." });
 /** The image routes' one answer for an image that is not one of the doc's (`DocImageNotFound`). */
 export const noSuchDocImage = new DocImageNotFound({ message: "No such image." });
 /**

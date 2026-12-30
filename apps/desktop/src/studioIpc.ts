@@ -48,6 +48,7 @@ import type { StudioChatPrStatus, StudioPrMergeMethod } from "@zeke/shared/studi
 import type { StudioBoardJobId } from "@zeke/shared/studioBoardJobs";
 import type { StudioBoardRunSummary } from "@zeke/shared/studioBoardRuns";
 import type {
+  StudioDocMark,
   StudioDocRunLimit,
   StudioDocRunSummary,
   StudioDocUndoSummary,
@@ -57,6 +58,7 @@ import type { StudioDocBody } from "@zeke/shared/studioDocs";
 import type { StudioPrivateFilesFound } from "@zeke/shared/studioPrivateFiles";
 import type { GeneratedUiAnswers } from "@zeke/shared/generatedUi";
 import type { StudioThreadQuestion } from "@zeke/shared/studioQuestions";
+import type { StudioSpaceEdit } from "@zeke/shared/studioSpaceEdits";
 import type { StudioWorkspaceSend } from "@zeke/shared/studioWorkspaceSends";
 import type { StudioPausedTalk, StudioTalkDecision } from "@zeke/shared/studioThreadTalks";
 import type { RunnerSupervisorPhase } from "@zeke/shared/studioState";
@@ -88,6 +90,7 @@ export const StudioIpcChannel = {
   continueStudioChatWithMail: "studio:continue-with-mail",
   answerStudioQuestion: "studio:answer-question",
   answerStudioSend: "studio:answer-send",
+  answerStudioSpaceEdit: "studio:answer-space-edit",
   decideStudioTalk: "studio:decide-talk",
   getStudioCapabilities: "studio:get-capabilities",
   triggerStudioProviderAction: "studio:trigger-provider-action",
@@ -189,6 +192,7 @@ export const studioChannels = [
   StudioIpcChannel.continueStudioChatWithMail,
   StudioIpcChannel.answerStudioQuestion,
   StudioIpcChannel.answerStudioSend,
+  StudioIpcChannel.answerStudioSpaceEdit,
   StudioIpcChannel.decideStudioTalk,
   StudioIpcChannel.getStudioCapabilities,
   StudioIpcChannel.triggerStudioProviderAction,
@@ -392,6 +396,13 @@ export interface StudioAnswerSendRequest {
   readonly expectedScope?: StudioScope;
 }
 
+/** The person's word on a change an agent wants to make to a doc in a Space. */
+export interface StudioAnswerSpaceEditRequest {
+  readonly editId: string;
+  readonly action: "allow" | "decline";
+  readonly expectedScope?: StudioScope;
+}
+
 export interface StudioAnswerQuestionRequest {
   readonly questionId: string;
   readonly reply: StudioQuestionReply;
@@ -488,6 +499,11 @@ export interface StudioChatPage {
    * One it asked for is about the question with the same id.
    */
   readonly workspaceSends?: ReadonlyArray<StudioWorkspaceSend>;
+  /**
+   * What its agent changed in Spaces' docs, asked the person to allow, or could not, oldest first.
+   * One it asked for is about the question with the same id.
+   */
+  readonly spaceEdits?: ReadonlyArray<StudioSpaceEdit>;
   /** What its agent sent to other threads, oldest first; `fromRunId` is the run that did. */
   readonly sentThreadMessages?: ReadonlyArray<StudioThreadMessage>;
   /** The settled threads each run started, oldest first: the list of threads has none of them. */
@@ -571,6 +587,12 @@ export type StudioPatch =
       readonly kind: "workspace_send_changed";
       readonly chatId: string;
       readonly send: StudioWorkspaceSend;
+    }
+  | {
+      /** A change to a doc in a Space was asked for, made, declined or refused. */
+      readonly kind: "space_edit_changed";
+      readonly chatId: string;
+      readonly edit: StudioSpaceEdit;
     }
   | {
       /** All the threads that wait for the person's word now; it replaces what was known. */
@@ -970,6 +992,7 @@ export interface StudioUpdateSettingsRequest extends StudioExpectedScopeGuard {
   readonly copyPrivateFiles?: boolean | undefined;
   readonly maxRunningThreads?: number | undefined;
   readonly fullAccessMaySend?: boolean | undefined;
+  readonly fullAccessMayEditSpaces?: boolean | undefined;
 }
 
 export interface StudioUpdateDraftRequest extends StudioExpectedScopeGuard {
@@ -1413,23 +1436,6 @@ export interface StudioStopBoardRunsResult {
   readonly left: number;
 }
 
-/** One block of a private doc that an agent's run changed. */
-export interface StudioDocMark {
-  /** The same as long as the run is listed. */
-  readonly key: string;
-  readonly kind: "added" | "changed" | "moved" | "removed";
-  /** The block's id in the doc (`docElementIds.ts`); `null` for one that is gone. */
-  readonly blockId: string | null;
-  /** The block before the run, as ProseMirror JSON; `null` for one the run added. */
-  readonly before: unknown;
-  /**
-   * Where a block that is gone was: the ids that stood above it, nearest first,
-   * and below it. Empty above means the start of the doc.
-   */
-  readonly above: ReadonlyArray<string>;
-  readonly below: ReadonlyArray<string>;
-}
-
 /** What Undo did with a run's changes of a doc. */
 export interface StudioDocUndone extends StudioDocUndoSummary {
   /** The blocks that stay, with their wording before the run. */
@@ -1542,6 +1548,9 @@ export interface StudioZekeApi {
   readonly answerStudioSend: (
     request: StudioAnswerSendRequest,
   ) => Promise<StudioAnswer<{ readonly send: StudioWorkspaceSend }>>;
+  readonly answerStudioSpaceEdit: (
+    request: StudioAnswerSpaceEditRequest,
+  ) => Promise<StudioAnswer<{ readonly edit: StudioSpaceEdit }>>;
   readonly decideStudioTalk: (
     request: StudioDecideTalkRequest,
   ) => Promise<StudioAnswer<StudioDecideTalkResult>>;

@@ -13,9 +13,11 @@ import type { DocKind } from "@zeke/shared/docRules";
 import type { InboxFilter } from "@zeke/shared/inboxFilters";
 import type { RetentionChoice } from "@zeke/shared/messageRetention";
 import type { ChannelNotify } from "@zeke/shared/notifySettings";
+import type { DocAgentRunDetailShown, DocAgentRunShown } from "@zeke/shared/docAgentRunsView";
 import { type RefusalTag, refusalStatuses } from "@zeke/shared/refusalStatuses";
 import type { SavedItemStatus } from "@zeke/shared/savedItemRules";
 import type { SearchFileType, SearchSort, SearchTab } from "@zeke/shared/searchQuery";
+import { readDocAgentRunDetail, readDocAgentRunList } from "./docAgentRunsWire.ts";
 import { serverOriginProblem } from "@zeke/shared/serverOrigins";
 import type { AnsweredBoardCard, BoardCardSource } from "@zeke/board-editor/cardAnswers";
 import {
@@ -728,6 +730,14 @@ export const apiPaths = {
   /** `docCommentResolvePath` in `DocComments.ts`. */
   docCommentResolve: (workspaceId: string, docId: string, commentId: string) =>
     `${docPath(workspaceId, docId)}/comments/${encodeURIComponent(commentId)}/resolve`,
+  /** `docAgentRunsPath` in `DocAgentRuns.ts`. */
+  docAgentRuns: (workspaceId: string, docId: string) => `${docPath(workspaceId, docId)}/agent-runs`,
+  /** `docAgentRunPath` in `DocAgentRuns.ts`. */
+  docAgentRun: (workspaceId: string, docId: string, runId: string) =>
+    `${docPath(workspaceId, docId)}/agent-runs/${encodeURIComponent(runId)}`,
+  /** `docAgentRunUndoPath` in `DocAgentRuns.ts`. */
+  docAgentRunUndo: (workspaceId: string, docId: string, runId: string) =>
+    `${docPath(workspaceId, docId)}/agent-runs/${encodeURIComponent(runId)}/undo`,
   /** `docVersionsPath` in `DocVersions.ts`. */
   docVersions: (workspaceId: string, docId: string) => `${docPath(workspaceId, docId)}/versions`,
   /** `docVersionPath` in `DocVersions.ts`. */
@@ -1146,6 +1156,9 @@ const docRefusals: ReadonlyArray<RefusalTag> = [
 
 /** A route of one comment: also a comment gone. */
 const docCommentRefusals: ReadonlyArray<RefusalTag> = [...docRefusals, "DocCommentNotFound"];
+
+/** A route of what one agent's run changed: also a run no longer kept. */
+const docAgentRunRefusals: ReadonlyArray<RefusalTag> = [...docRefusals, "DocAgentRunNotFound"];
 
 /** A route of one kept version: also a version gone. */
 const docVersionRefusals: ReadonlyArray<RefusalTag> = [...docRefusals, "DocVersionNotFound"];
@@ -3607,6 +3620,49 @@ export const createApiClient = (options: ApiClientOptions) => {
         },
         docCommentRefusals,
         readDocComment,
+      ),
+
+    /** What agents changed in a Space's doc, turn by turn, the latest first. */
+    listDocAgentRuns: (
+      token: string,
+      workspaceId: string,
+      docId: string,
+    ): Promise<ApiResult<{ readonly runs: ReadonlyArray<DocAgentRunShown> }>> =>
+      call(
+        { method: "GET", path: apiPaths.docAgentRuns(workspaceId, docId), token },
+        docRefusals,
+        readDocAgentRunList,
+      ),
+
+    /** One of them with where its changes are, and for the doc's editors what was there before. */
+    getDocAgentRun: (
+      token: string,
+      workspaceId: string,
+      docId: string,
+      runId: string,
+    ): Promise<ApiResult<DocAgentRunDetailShown>> =>
+      call(
+        { method: "GET", path: apiPaths.docAgentRun(workspaceId, docId, runId), token },
+        docAgentRunRefusals,
+        readDocAgentRunDetail,
+      ),
+
+    /** Takes back what nobody edited since; the same answer when it was undone before. */
+    undoDocAgentRun: (
+      token: string,
+      workspaceId: string,
+      docId: string,
+      runId: string,
+    ): Promise<ApiResult<DocAgentRunDetailShown>> =>
+      call(
+        {
+          method: "POST",
+          path: apiPaths.docAgentRunUndo(workspaceId, docId, runId),
+          token,
+          body: "{}",
+        },
+        [...docAgentRunRefusals, "DocAgentChangeTooLarge"],
+        readDocAgentRunDetail,
       ),
 
     /** The doc's kept versions, newest first; editors only. */

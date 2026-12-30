@@ -82,6 +82,10 @@ const titles: Readonly<Record<ZekeToolName, ToolTitle>> = {
     return space === undefined ? "Listed items in Spaces" : `Listed items in ${space}`;
   },
   zeke_read_space_doc: (_args, data) => `Read ${textAt(data, "doc", "title") ?? "a doc"}`,
+  zeke_edit_space_doc: (_args, data) => {
+    const title = textAt(data, "doc", "title") ?? "a doc";
+    return textAt(data, "state") === "waiting" ? `Asked you to edit ${title}` : `Edited ${title}`;
+  },
 };
 
 type StartedThread = NonNullable<StudioActivityItem["startedThread"]>;
@@ -142,6 +146,7 @@ const failedTitles: Partial<Readonly<Record<ZekeToolName, string>>> = {
   zeke_list_spaces: "Tried to list Spaces",
   zeke_list_space_items: "Tried to list items in Spaces",
   zeke_read_space_doc: "Tried to read a doc",
+  zeke_edit_space_doc: "Tried to edit a doc",
 };
 
 const names: ReadonlySet<string> = new Set(zekeTools.map(({ name }) => name));

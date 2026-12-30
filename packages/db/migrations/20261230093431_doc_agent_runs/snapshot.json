@@ -1,0 +1,984 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "0057c221-c806-48f2-9a7f-a11308cb830d",
+  "prevIds": [
+    "8dd5cbec-d54b-481b-97fd-4e7521c39b29"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "doc_agent_run_calls"
+      ],
+      "writes": [
+        "s|tbl|public.doc_agent_run_calls",
+        "n|tbl|public.doc_agent_run_calls",
+        "e|tbl|public.doc_agent_run_calls",
+        "n|rel|public.doc_agent_run_calls",
+        "n|type|public.doc_agent_run_calls",
+        "n|rel|public.doc_agent_run_calls_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "doc_agent_runs"
+      ],
+      "writes": [
+        "s|tbl|public.doc_agent_runs",
+        "n|tbl|public.doc_agent_runs",
+        "e|tbl|public.doc_agent_runs",
+        "n|rel|public.doc_agent_runs",
+        "n|type|public.doc_agent_runs",
+        "n|rel|public.doc_agent_runs_pkey",
+        "n|rel|public.doc_agent_runs_id_doc_id_workspace_id_key"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "doc_agent_run_calls",
+        "doc_agent_run_calls_run_id_seq_idx"
+      ],
+      "writes": [
+        "s|idx|public.doc_agent_run_calls_run_id_seq_idx",
+        "n|idx|public.doc_agent_run_calls_run_id_seq_idx",
+        "e|idx|public.doc_agent_run_calls_run_id_seq_idx",
+        "n|rel|public.doc_agent_run_calls_run_id_seq_idx"
+      ],
+      "reads": [
+        "n|tbl|public.doc_agent_run_calls",
+        "n|sch|public",
+        "n|col|public.doc_agent_run_calls.run_id",
+        "n|col|public.doc_agent_run_calls.seq"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "doc_agent_runs",
+        "doc_agent_runs_doc_id_changed_at_idx"
+      ],
+      "writes": [
+        "s|idx|public.doc_agent_runs_doc_id_changed_at_idx",
+        "n|idx|public.doc_agent_runs_doc_id_changed_at_idx",
+        "e|idx|public.doc_agent_runs_doc_id_changed_at_idx",
+        "n|rel|public.doc_agent_runs_doc_id_changed_at_idx"
+      ],
+      "reads": [
+        "n|tbl|public.doc_agent_runs",
+        "n|sch|public",
+        "n|col|public.doc_agent_runs.doc_id",
+        "n|col|public.doc_agent_runs.changed_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "doc_agent_runs",
+        "doc_agent_runs_open_run_idx"
+      ],
+      "writes": [
+        "s|idx|public.doc_agent_runs_open_run_idx",
+        "n|idx|public.doc_agent_runs_open_run_idx",
+        "e|idx|public.doc_agent_runs_open_run_idx",
+        "n|rel|public.doc_agent_runs_open_run_idx"
+      ],
+      "reads": [
+        "n|tbl|public.doc_agent_runs",
+        "n|sch|public",
+        "n|col|public.doc_agent_runs.doc_id",
+        "n|col|public.doc_agent_runs.user_id",
+        "n|col|public.doc_agent_runs.run_key"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "doc_agent_runs",
+        "doc_agent_runs_user_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.doc_agent_runs_user_id_idx",
+        "n|idx|public.doc_agent_runs_user_id_idx",
+        "e|idx|public.doc_agent_runs_user_id_idx",
+        "n|rel|public.doc_agent_runs_user_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.doc_agent_runs",
+        "n|sch|public",
+        "n|col|public.doc_agent_runs.user_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "doc_agent_runs",
+        "doc_agent_runs_undone_by_user_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.doc_agent_runs_undone_by_user_id_idx",
+        "n|idx|public.doc_agent_runs_undone_by_user_id_idx",
+        "e|idx|public.doc_agent_runs_undone_by_user_id_idx",
+        "n|rel|public.doc_agent_runs_undone_by_user_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.doc_agent_runs",
+        "n|sch|public",
+        "n|col|public.doc_agent_runs.undone_by_user_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "doc_agent_run_calls"
+      ],
+      "writes": [
+        "s|fk|public.doc_agent_run_calls.doc_agent_run_calls_run_fkey",
+        "n|fk|public.doc_agent_run_calls.doc_agent_run_calls_run_fkey",
+        "e|fk|public.doc_agent_run_calls.doc_agent_run_calls_run_fkey",
+        "n|con|public.doc_agent_run_calls.doc_agent_run_calls_run_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.doc_agent_run_calls",
+        "n|sch|public",
+        "n|tbl|public.doc_agent_runs",
+        "n|sch|public",
+        "n|col|public.doc_agent_run_calls.run_id",
+        "n|col|public.doc_agent_run_calls.doc_id",
+        "n|col|public.doc_agent_run_calls.workspace_id",
+        "n|col|public.doc_agent_runs.id",
+        "n|col|public.doc_agent_runs.doc_id",
+        "n|col|public.doc_agent_runs.workspace_id",
+        "e|uniqueness|public.doc_agent_runs.doc_id.id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "doc_agent_runs"
+      ],
+      "writes": [
+        "s|fk|public.doc_agent_runs.doc_agent_runs_workspace_id_workspaces_id_fkey",
+        "n|fk|public.doc_agent_runs.doc_agent_runs_workspace_id_workspaces_id_fkey",
+        "e|fk|public.doc_agent_runs.doc_agent_runs_workspace_id_workspaces_id_fkey",
+        "n|con|public.doc_agent_runs.doc_agent_runs_workspace_id_workspaces_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.doc_agent_runs",
+        "n|sch|public",
+        "n|tbl|public.workspaces",
+        "n|sch|public",
+        "n|col|public.doc_agent_runs.workspace_id",
+        "n|col|public.workspaces.id",
+        "e|uniqueness|public.workspaces.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "doc_agent_runs"
+      ],
+      "writes": [
+        "s|fk|public.doc_agent_runs.doc_agent_runs_user_id_users_id_fkey",
+        "n|fk|public.doc_agent_runs.doc_agent_runs_user_id_users_id_fkey",
+        "e|fk|public.doc_agent_runs.doc_agent_runs_user_id_users_id_fkey",
+        "n|con|public.doc_agent_runs.doc_agent_runs_user_id_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.doc_agent_runs",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.doc_agent_runs.user_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "doc_agent_runs"
+      ],
+      "writes": [
+        "s|fk|public.doc_agent_runs.doc_agent_runs_undone_by_user_id_users_id_fkey",
+        "n|fk|public.doc_agent_runs.doc_agent_runs_undone_by_user_id_users_id_fkey",
+        "e|fk|public.doc_agent_runs.doc_agent_runs_undone_by_user_id_users_id_fkey",
+        "n|con|public.doc_agent_runs.doc_agent_runs_undone_by_user_id_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.doc_agent_runs",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.doc_agent_runs.undone_by_user_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "doc_agent_runs"
+      ],
+      "writes": [
+        "s|fk|public.doc_agent_runs.doc_agent_runs_doc_fkey",
+        "n|fk|public.doc_agent_runs.doc_agent_runs_doc_fkey",
+        "e|fk|public.doc_agent_runs.doc_agent_runs_doc_fkey",
+        "n|con|public.doc_agent_runs.doc_agent_runs_doc_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.doc_agent_runs",
+        "n|sch|public",
+        "n|tbl|public.docs",
+        "n|sch|public",
+        "n|col|public.doc_agent_runs.doc_id",
+        "n|col|public.doc_agent_runs.workspace_id",
+        "n|col|public.docs.id",
+        "n|col|public.docs.workspace_id",
+        "e|uniqueness|public.docs.id.workspace_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "doc_agent_run_calls",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "doc_agent_runs",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_agent_run_calls",
+        "name": "doc_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_agent_run_calls",
+        "name": "call_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_agent_run_calls",
+        "name": "workspace_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_agent_run_calls",
+        "name": "run_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_agent_run_calls",
+        "name": "seq",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_agent_run_calls",
+        "name": "changes",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_agent_run_calls",
+        "name": "byte_length",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_agent_run_calls",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_agent_runs",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_agent_runs",
+        "name": "workspace_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_agent_runs",
+        "name": "doc_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_agent_runs",
+        "name": "user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_agent_runs",
+        "name": "run_key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_agent_runs",
+        "name": "agent",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_agent_runs",
+        "name": "summary",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_agent_runs",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_agent_runs",
+        "name": "changed_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_agent_runs",
+        "name": "undone_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_agent_runs",
+        "name": "undone_by_user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_agent_runs",
+        "name": "undone",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_agent_runs",
+        "name": "undone_marks",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_agent_runs",
+        "name": "undone_editor_ids",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 1,
+        "default": "'{}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_agent_run_calls",
+        "name": "doc_agent_run_calls_run_id_seq_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "run_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "seq",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_agent_runs",
+        "name": "doc_agent_runs_doc_id_changed_at_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "doc_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "changed_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_agent_runs",
+        "name": "doc_agent_runs_open_run_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "doc_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "run_key",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"undone_at\" is null",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_agent_runs",
+        "name": "doc_agent_runs_user_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_agent_runs",
+        "name": "doc_agent_runs_undone_by_user_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "undone_by_user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"undone_by_user_id\" is not null",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_agent_run_calls",
+        "name": "doc_agent_run_calls_run_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "run_id",
+          "doc_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "doc_agent_runs",
+        "columnsTo": [
+          "id",
+          "doc_id",
+          "workspace_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_agent_runs",
+        "name": "doc_agent_runs_workspace_id_workspaces_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspaces",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_agent_runs",
+        "name": "doc_agent_runs_user_id_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_agent_runs",
+        "name": "doc_agent_runs_undone_by_user_id_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "undone_by_user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_agent_runs",
+        "name": "doc_agent_runs_doc_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "doc_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "docs",
+        "columnsTo": [
+          "id",
+          "workspace_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_agent_run_calls",
+        "name": "doc_agent_run_calls_pkey",
+        "columns": [
+          "doc_id",
+          "call_id"
+        ],
+        "nameExplicit": true,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_agent_runs",
+        "name": "doc_agent_runs_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_agent_runs",
+        "name": "doc_agent_runs_id_doc_id_workspace_id_key",
+        "nameExplicit": true,
+        "columns": [
+          "id",
+          "doc_id",
+          "workspace_id"
+        ],
+        "nullsNotDistinct": false,
+        "entityType": "uniques"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_agent_run_calls",
+        "name": "doc_agent_run_calls_settled_check",
+        "value": "(\"seq\" is null) = (\"changes\" is null) and (\"seq\" is null) = (\"byte_length\" is null) and \"byte_length\" >= 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_agent_runs",
+        "name": "doc_agent_runs_run_key_check",
+        "value": "char_length(\"run_key\") between 1 and 200",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_agent_runs",
+        "name": "doc_agent_runs_agent_check",
+        "value": "char_length(\"agent\") between 1 and 64",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_agent_runs",
+        "name": "doc_agent_runs_undone_check",
+        "value": "(\"undone_at\" is null) = (\"undone\" is null) and (\"undone_at\" is null) = (\"undone_marks\" is null) and (\"undone_by_user_id\" is null or \"undone_at\" is not null)",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

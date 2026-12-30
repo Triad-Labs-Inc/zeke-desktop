@@ -1254,14 +1254,10 @@ describe("a change of someone's Spaces", () => {
   });
 });
 
-describe("a change of a doc's comments", () => {
+describe.each(["DocCommentsChanged", "DocAgentRunsChanged"] as const)("%s", (kind) => {
   it("reaches only the connections of the people named, with the doc's id", () => {
     const state = withSecondAda();
-    const outcome = applyCommand(
-      state,
-      { kind: "DocCommentsChanged", docId: "doc-1", userIds: ["ada"] },
-      now,
-    );
+    const outcome = applyCommand(state, { kind, docId: "doc-1", userIds: ["ada"] }, now);
     assert.strictEqual(outcome.state, state);
     assert.deepStrictEqual(outcome.closings, []);
     assert.deepStrictEqual(outcome.deliveries.map((delivery) => delivery.connectionId).toSorted(), [
@@ -1269,11 +1265,10 @@ describe("a change of a doc's comments", () => {
       "ada-2",
     ]);
     for (const delivery of outcome.deliveries) {
-      assert.deepStrictEqual(delivery.notice, { _tag: "DocCommentsChanged", docId: "doc-1" });
+      assert.deepStrictEqual(delivery.notice, { _tag: kind, docId: "doc-1" });
     }
     assert.deepStrictEqual(
-      applyCommand(fullRoom(), { kind: "DocCommentsChanged", docId: "doc-1", userIds: [] }, now)
-        .deliveries,
+      applyCommand(fullRoom(), { kind, docId: "doc-1", userIds: [] }, now).deliveries,
       [],
     );
   });

@@ -213,8 +213,17 @@ export const SpaceDetails = Schema.TaggedStruct("SpaceDetails", {
 
 export type SpaceDetails = typeof SpaceDetails.Type;
 
-/** `GET` {@link workspaceSpacesPath}: the Spaces the person is in, by name. */
-export const SpaceList = Schema.TaggedStruct("SpaceList", { spaces: Schema.Array(SpaceSummary) });
+/**
+ * `GET` {@link workspaceSpacesPath}: the Spaces the person is in, by name.
+ *
+ * `agentDocEditsSupported` says that this server applies and records agents'
+ * changes to a Space's docs (`DocAgentRuns.ts`). An app must not let an agent
+ * edit one when it is missing: there would be nothing to show or undo.
+ */
+export const SpaceList = Schema.TaggedStruct("SpaceList", {
+  spaces: Schema.Array(SpaceSummary),
+  agentDocEditsSupported: Schema.optionalKey(Schema.Boolean),
+});
 
 export type SpaceList = typeof SpaceList.Type;
 

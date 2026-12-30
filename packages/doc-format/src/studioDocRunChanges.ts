@@ -247,8 +247,15 @@ export const takeBackStudioDocChanges = (
     const kept: Array<StudioDocBlockChange> = [];
     const keptReasons = new Map<StudioDocBlockChange, StudioDocKeptReason>();
 
+    /**
+     * The blocks that a later one of `calls` left something in that stays, by the ids they had
+     * before it. What an older call did there stays too: whoever then put its very words back
+     * wrote them, though they read as the agent's.
+     */
+    const stayed = new Set<string>();
     const isUntouched = (change: StudioDocBlockChange): boolean => {
       if (change.kind === "removed") return true;
+      if (stayed.has(change.id)) return false;
       const row = rows[rowOf(change.id)];
       return row !== undefined && isSameBlock(row.node, nodeOf(change.after));
     };
@@ -344,6 +351,7 @@ export const takeBackStudioDocChanges = (
         else if (change.kind !== "added" || rowOf(change.id) !== -1) kept.push(change);
         // What the agent added and someone deleted is gone: nothing is left to say of it.
         else keptReasons.delete(change);
+        if (!isBack && change.kind !== "added") stayed.add(change.wasId);
         if (!isBack && (change.kind === "changed" || change.kind === "moved")) {
           if (change.id !== change.wasId) stayedAs.set(change.wasId, change.id);
         }
@@ -380,7 +388,8 @@ export const takeBackStudioDocChanges = (
       for (const call of [...calls].reverse()) {
         takeBack(call);
         if (call.title === null) continue;
-        if (title === call.title.after) title = call.title.before;
+        // As with a block: under a title that stays, no older one is taken back.
+        if (!keepsTitle && title === call.title.after) title = call.title.before;
         else keepsTitle = true;
       }
       if (rows.length === 0 && model.blocks.length > 0) {

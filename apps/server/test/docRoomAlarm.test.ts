@@ -284,6 +284,35 @@ const makeRealDocRooms = () => {
         const entry = yield* roomOf(input.docId);
         return yield* entry.room.seedSnapshot(input).pipe(Effect.provide(RuntimeContext.phantom));
       }),
+    applyAgentCall: (input) =>
+      Effect.gen(function* () {
+        const entry = yield* roomOf(input.doc.docId);
+        return yield* entry.room.applyAgentCall(input).pipe(Effect.provide(RuntimeContext.phantom));
+      }),
+    agentCallsDone: (docId, callIds) =>
+      Effect.gen(function* () {
+        const entry = yield* roomOf(docId);
+        return yield* entry.room
+          .agentCallsDone(callIds)
+          .pipe(Effect.provide(RuntimeContext.phantom));
+      }),
+    agentCallState: (docId, callId, userId) =>
+      Effect.gen(function* () {
+        const entry = yield* roomOf(docId);
+        return yield* entry.room
+          .agentCallState(callId, userId)
+          .pipe(Effect.provide(RuntimeContext.phantom));
+      }),
+    undoAgentRun: (input) =>
+      Effect.gen(function* () {
+        const entry = yield* roomOf(input.doc.docId);
+        return yield* entry.room.undoAgentRun(input).pipe(Effect.provide(RuntimeContext.phantom));
+      }),
+    agentWorkSettled: (docId, work) =>
+      Effect.gen(function* () {
+        const entry = yield* roomOf(docId);
+        yield* entry.room.agentWorkSettled(work).pipe(Effect.provide(RuntimeContext.phantom));
+      }),
     readSnapshot: (docId) =>
       Effect.gen(function* () {
         const entry = yield* roomOf(docId);

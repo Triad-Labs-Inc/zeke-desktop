@@ -29,6 +29,7 @@ import {
   createTempRootTracker,
   defaultTarget,
   noQuestionTools,
+  noSpaceTools,
   withStudioStore,
 } from "./studioStoreTestHelpers.ts";
 import { serverAddressOf } from "./workspacesFakes.ts";
@@ -144,6 +145,7 @@ const atDesk = <A, E>(
       const call = makeStudioZekeTools({
         store,
         workspace,
+        ...noSpaceTools(),
         questions: noQuestionTools,
         sendMessage: noQuestionTools.askUser,
         sendChannelMessage: noQuestionTools.askUser,

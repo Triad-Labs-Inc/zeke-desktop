@@ -655,5 +655,6 @@ export const StudioSettings = Schema.Struct({
   copyPrivateFiles: Schema.optional(Schema.Boolean),
   maxRunningThreads: Schema.optional(StudioMaxRunningThreads),
   fullAccessMaySend: Schema.optional(Schema.Boolean),
+  fullAccessMayEditSpaces: Schema.optional(Schema.Boolean),
 });
 export type StudioSettings = typeof StudioSettings.Type;

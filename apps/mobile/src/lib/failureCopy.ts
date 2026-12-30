@@ -402,6 +402,23 @@ export const docCommentFailureSentence = (failure: ApiFailure): string => {
   }
 };
 
+/** The sentence of a failed look at, or Undo of, what an agent changed in a Space's doc. */
+export const docAgentRunFailureSentence = (failure: ApiFailure): string => {
+  if (failure.kind !== "refused") {
+    return failureSentence(failure);
+  }
+  switch (failure.tag) {
+    case "DocAgentRunNotFound":
+      return "These changes can no longer be undone.";
+    case "DocAgentChangeTooLarge":
+      return "This doc has no room for what was there before. Delete something first.";
+    case "DocActionNotAllowed":
+      return "You can't edit this doc any more.";
+    default:
+      return docFailureSentence(failure);
+  }
+};
+
 /**
  * The sentence of a failed Version history call (the list, a version,
  * opening one as a new doc): a version gone, or a role that no longer

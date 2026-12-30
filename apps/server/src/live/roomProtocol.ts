@@ -327,6 +327,10 @@ export interface RoomReaction {
  *   connections of `userIds`, and nobody else's. The Worker names only
  *   the people with `comment` or `edit` on the doc, never a viewer. A
  *   room from before it ignores it.
+ * - `DocAgentRunsChanged`: an agent changed a Space's doc `docId`, or that
+ *   was undone: tell the connections of `userIds`, and nobody else's. The
+ *   Worker names the people who have the doc. A room from before it ignores
+ *   it.
  * - `PinsChanged`: a message of the channel was pinned or unpinned, and
  *   it now shows `pinnedCount` pins: routed as a `MessagesChanged` of the
  *   channel is (`isPublic` from the actor's `ChannelAccess`). A room from
@@ -472,6 +476,11 @@ export type RoomCommand =
     }
   | {
       readonly kind: "DocCommentsChanged";
+      readonly docId: string;
+      readonly userIds: ReadonlyArray<string>;
+    }
+  | {
+      readonly kind: "DocAgentRunsChanged";
       readonly docId: string;
       readonly userIds: ReadonlyArray<string>;
     }

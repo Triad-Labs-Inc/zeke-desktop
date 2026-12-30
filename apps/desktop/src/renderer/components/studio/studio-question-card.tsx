@@ -6,6 +6,7 @@ import {
   type StudioThreadQuestion,
 } from "@zeke/shared/studioQuestions";
 import { isThreadMessageFromPerson } from "@zeke/shared/studioState";
+import { isStudioSpaceEditQuestion, type StudioSpaceEdit } from "@zeke/shared/studioSpaceEdits";
 import { isStudioSendQuestion, type StudioWorkspaceSend } from "@zeke/shared/studioWorkspaceSends";
 import {
   memo,
@@ -24,6 +25,7 @@ import { usePressInPlace } from "../../lib/pressInPlace.ts";
 import {
   answerStudioQuestion,
   answerStudioSend,
+  answerStudioSpaceEdit,
   forgetQuestionAnswering,
   questionAnsweringOf,
   useQuestionAnswering,
@@ -45,6 +47,7 @@ import { studioStore, useStudioStore } from "../../lib/studioStore.ts";
 import { cn } from "../../lib/utils.ts";
 import { studioCardClass, studioStrongCardClass } from "./studio-card.tsx";
 import { StudioRepoQuestion } from "./studio-repo-question.tsx";
+import { StudioSpaceEditOutcome, StudioSpaceEditRequest } from "./studio-space-edit.tsx";
 import { StudioSendOutcome, StudioSendRequest } from "./studio-workspace-send.tsx";
 
 /**
@@ -79,12 +82,15 @@ export function StudioQuestionLine({
 function OpenQuestion({
   question,
   send,
+  edit,
   card,
   onLeave,
 }: {
   readonly question: StudioThreadMessage;
   /** The message it asks about, when it is about sending one. */
   readonly send: StudioWorkspaceSend | undefined;
+  /** The change it asks about, when it is about editing a doc in a Space. */
+  readonly edit: StudioSpaceEdit | undefined;
   readonly card: { readonly current: HTMLElement | null };
   /**
    * Called just before this goes from the page, while the focus is still
@@ -147,6 +153,23 @@ function OpenQuestion({
             notePressed();
             // Why nothing was sent shows below.
             answerStudioSend(question.id, action).catch(analyticsException);
+          }}
+        />
+        {problemLine}
+      </>
+    );
+  }
+  if (edit !== undefined) {
+    return (
+      <>
+        <StudioSpaceEditRequest
+          edit={edit}
+          line={<StudioQuestionLine>Waiting for your reply</StudioQuestionLine>}
+          saving={saving}
+          onAnswer={(action) => {
+            notePressed();
+            // Why nothing was changed shows below.
+            answerStudioSpaceEdit(question.id, action).catch(analyticsException);
           }}
         />
         {problemLine}
@@ -251,8 +274,15 @@ export const StudioQuestionCard = memo(function StudioQuestionCard({
       ? s.chatPages[question.fromChatId]?.workspaceSends?.find(({ id }) => id === question.id)
       : undefined,
   );
+  const edit = useStudioStore((s) =>
+    question.fromChatId !== null && isStudioSpaceEditQuestion(question)
+      ? s.chatPages[question.fromChatId]?.spaceEdits?.find(({ id }) => id === question.id)
+      : undefined,
+  );
   const isOpen =
-    status === "with_person" && !isSettled && (send === undefined || send.status === "waiting");
+    status === "with_person" &&
+    !isSettled &&
+    ((send ?? edit) === undefined || (send ?? edit)?.status === "waiting");
   const title = useMemo(() => studioQuestionTitle(question), [question]);
   const cardRef = useRef<HTMLElement>(null);
   usePressInPlace(cardRef, isOpen);
@@ -297,7 +327,7 @@ export const StudioQuestionCard = memo(function StudioQuestionCard({
   }, [isOpen, status, question.id]);
 
   const isPersonsAnswer =
-    send === undefined &&
+    (send ?? edit) === undefined &&
     status === "answered" &&
     answer !== null &&
     isThreadMessageFromPerson(answer);
@@ -318,10 +348,21 @@ export const StudioQuestionCard = memo(function StudioQuestionCard({
       )}
     >
       {isOpen ? (
-        <OpenQuestion question={question} send={send} card={cardRef} onLeave={noteLeave} />
+        <OpenQuestion
+          question={question}
+          send={send}
+          edit={edit}
+          card={cardRef}
+          onLeave={noteLeave}
+        />
       ) : send !== undefined ? (
         <StudioSendOutcome
           send={send}
+          closed={isSettled ? "Not answered" : <ClosedWords closedBy={closedBy} />}
+        />
+      ) : edit !== undefined ? (
+        <StudioSpaceEditOutcome
+          edit={edit}
           closed={isSettled ? "Not answered" : <ClosedWords closedBy={closedBy} />}
         />
       ) : (

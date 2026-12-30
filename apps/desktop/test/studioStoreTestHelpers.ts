@@ -1,3 +1,4 @@
+import { makeSpaceDocViews } from "../src/main/studio/studioSpaceDocViews.ts";
 import { assert } from "@effect/vitest";
 import type { RunTarget, StudioScope } from "@zeke/shared";
 import { Effect } from "effect";
@@ -18,6 +19,10 @@ import {
   type StudioSending,
   WorkspaceSendFailed,
 } from "../src/main/studio/StudioSending.ts";
+import {
+  SpaceWriteFailed,
+  type StudioSpaceWriting,
+} from "../src/main/studio/StudioSpaceWriting.ts";
 import {
   type StudioWorkspaceService,
   WorkspaceReadFailed,
@@ -142,6 +147,11 @@ export const noStudioSending: StudioSending["Service"] = {
   findSent: unsent,
   send: unsent,
 };
+export const noStudioSpaceWriting: StudioSpaceWriting["Service"] = {
+  edit: () => Effect.fail(new SpaceWriteFailed({ reason: "unknown" })),
+  callState: () => Effect.fail(new SpaceWriteFailed({ reason: "unknown" })),
+};
+
 export const noStudioNotices: StudioNotices["Service"] = { show: () => Effect.void };
 
 /** For tests of the other Zeke tools; `StudioQuestions.test.ts` has the real ones. */
@@ -151,3 +161,9 @@ export const noQuestionTools = {
   answerQuestion: refusedQuestion,
   passQuestion: refusedQuestion,
 };
+
+/** An agent that changes no Space, and has read none of their docs. */
+export const noSpaceTools = () => ({
+  spaceEditing: { editSpaceDoc: refusedQuestion, spaceLost: () => Effect.void },
+  spaceDocViews: makeSpaceDocViews(),
+});

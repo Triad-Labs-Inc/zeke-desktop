@@ -469,7 +469,7 @@ const isStringOrNull = (value: unknown): value is string | null =>
   value === null || typeof value === "string";
 
 /** An ISO 8601 date-time, as `Schema.DateTimeUtcFromString` writes it. */
-const isDateTimeText = (value: unknown): value is string =>
+export const isDateTimeText = (value: unknown): value is string =>
   typeof value === "string" && !Number.isNaN(Date.parse(value));
 
 const isDateTimeOrNull = (value: unknown): value is string | null =>

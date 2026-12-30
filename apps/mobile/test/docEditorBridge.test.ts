@@ -222,6 +222,7 @@ describe("reading messages", () => {
       { type: "commentRequested", selection: { from: 1, to: 4, text: "Kes", anchor: null } },
       { type: "commentUnavailable", reason: "empty" },
       { type: "commentUnavailable", reason: "code" },
+      { type: "copyText", text: "Ship on Monday.\nTell the team." },
       { type: "linkRejected", message: "That link can’t be used." },
     ];
     for (const message of messages) {
@@ -244,6 +245,7 @@ describe("reading messages", () => {
       `{"type":"commentRequested","selection":{"from":1,"to":4,"text":"Kes","anchor":{"start":"!!","end":"${anchorEnd}"}}}`,
       `{"type":"commentRequested","selection":{"from":1,"to":4,"text":"${"a".repeat(1001)}","anchor":null}}`,
       '{"type":"commentUnavailable","reason":"Kestrel Freight"}',
+      '{"type":"copyText","text":7}',
       '{"type":"linkRejected"}',
     ]) {
       expect(readEditorToNative(bad)).toBeUndefined();
@@ -327,6 +329,20 @@ describe("presence messages", () => {
 const commentA = "7a1d2c3e-4b5f-4a6b-8c7d-9e0f1a2b3c4d";
 const commentB = "8b2e3d4f-5c6a-4b7c-9d8e-0f1a2b3c4d5e";
 
+/** A paragraph an agent's run changed, as the page draws it. */
+const changeMark = {
+  key: "0",
+  kind: "changed",
+  blockId: "12:3",
+  before: { type: "paragraph", content: [{ type: "text", text: "Ship on Monday." }] },
+  above: ["12:1"],
+  below: [],
+  group: "run-1",
+  by: "Claude Code",
+  isOpen: true,
+  canCopy: false,
+} as const;
+
 /** A `comments` message, as JSON, with whatever it is given. */
 const commentsJsonOf = (openIds: unknown, activeId: unknown) =>
   JSON.stringify({ type: "comments", openIds, activeId });
@@ -377,6 +393,9 @@ describe("comment messages", () => {
         blocks: [{ blockId: "img-1", commentIds: [commentB] }],
       },
       { type: "scrollToComment", commentId: commentA },
+      { type: "changeMarks", marks: [] },
+      { type: "changeMarks", marks: [changeMark, { ...changeMark, blockId: null, before: null }] },
+      { type: "scrollToChange", group: "run-1" },
     ];
     for (const message of messages) {
       expect(readNativeToEditor(encodeMessage(message))).toEqual(message);
@@ -393,6 +412,11 @@ describe("comment messages", () => {
         Array.from({ length: docMaxCommentsPerDoc + 1 }, () => commentA),
         null,
       ),
+      '{"type":"changeMarks"}',
+      `{"type":"changeMarks","marks":[${JSON.stringify({ ...changeMark, kind: "burnt" })}]}`,
+      `{"type":"changeMarks","marks":[${JSON.stringify({ ...changeMark, above: [7] })}]}`,
+      `{"type":"changeMarks","marks":[${JSON.stringify({ ...changeMark, isOpen: "yes" })}]}`,
+      '{"type":"scrollToChange"}',
       '{"type":"scrollToComment"}',
       '{"type":"scrollToComment","commentId":"[data-comment-id]"}',
     ]) {
@@ -573,6 +597,19 @@ describe("image and link preview messages", () => {
 });
 
 describe("the screen's outbox", () => {
+  it("keeps the latest changes to draw past a snapshot, and scrolls to one after both", () => {
+    const outbox = createEditorOutbox(() => undefined);
+    outbox.send({ type: "scrollToChange", group: "run-1" });
+    outbox.send({ type: "changeMarks", marks: [] });
+    outbox.send({ type: "changeMarks", marks: [changeMark] });
+    outbox.send({ type: "snapshot", update: "AAA=", config: editConfig });
+    expect(outbox.pending()).toEqual([
+      { type: "snapshot", update: "AAA=", config: editConfig },
+      { type: "changeMarks", marks: [changeMark] },
+      { type: "scrollToChange", group: "run-1" },
+    ]);
+  });
+
   it("keeps only the latest comments waiting, past a snapshot, which they outlive", () => {
     const posted: Array<string> = [];
     const outbox = createEditorOutbox((text) => posted.push(text));

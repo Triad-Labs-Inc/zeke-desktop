@@ -1,5 +1,6 @@
 import {
   type CommentSelection,
+  type DocChangeMark,
   type DocBlockCommentTarget,
   DocEditor,
   type DocEditorHandle,
@@ -30,6 +31,7 @@ import { type CommentFilter, openBlockCommentsOf, openCommentIdsOf } from "../li
 import { docTitleOf } from "../lib/docsSidebar.ts";
 import { relativeTime } from "../lib/relativeTime.ts";
 import { canTakePrivateCopyOf, usePrivateCopy } from "../lib/studioPrivateCopy.ts";
+import { useDocAgentRuns } from "../lib/useDocAgentRuns.ts";
 import { type DocCommentsController, useDocComments } from "../lib/useDocComments.ts";
 import { useDocMedia } from "../lib/useDocMedia.ts";
 import { useDocVersions } from "../lib/useDocVersions.ts";
@@ -37,6 +39,7 @@ import type { CommentFocus, DocsController } from "../lib/useDocs.ts";
 import { type DocSessionStore, useDocSessionValue } from "../lib/useDocSession.ts";
 import { useNow } from "../lib/useNow.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
+import { DocAgentBar } from "./doc-agent-bar.tsx";
 import { DocGone } from "./doc-banners.tsx";
 import { useDocumentAttempt, useDocumentFrame } from "./document-frame.tsx";
 import { type CommentDraft, DocCommentsPanel } from "./doc-comments-panel.tsx";
@@ -184,6 +187,29 @@ function OpenDocPage({
     docId,
     canEdit: canEditBody,
   });
+  const canSeeHistory = useDocSessionValue(
+    store,
+    (snapshot) => docCapabilitiesOf(snapshot.state, listedRole).canSeeHistory,
+  );
+  const agentRuns = useDocAgentRuns({
+    accountId: entry.accountId,
+    workspaceId: entry.workspace.id,
+    docId,
+    isInSpace: gone === null && typeof doc?.spaceId === "string",
+    // By the listed role until the doc's session says, or each opening would read the runs twice.
+    canEdit: canSeeHistory,
+  });
+  const scroller = useRef<HTMLDivElement>(null);
+  /** What the person reads stays where it is; at the very top it may move down instead. */
+  const keepPlace = useCallback((by: number) => {
+    if (scroller.current !== null && scroller.current.scrollTop > 0) {
+      scroller.current.scrollTop += by;
+    }
+  }, []);
+  const scrollToChange = useCallback((runId: string) => {
+    editorRef.current?.scrollToChange(runId);
+  }, []);
+  const focusBody = useCallback(() => editorRef.current?.getEditor().view.focus(), []);
   const viewsOnly = useDocSessionValue(store, (snapshot) => snapshot.state?.role === "view");
   useCommentFocus(
     docs.commentFocus !== null && docs.commentFocus.docId === docId ? docs.commentFocus : null,
@@ -194,10 +220,6 @@ function OpenDocPage({
     docs.clearCommentFocus,
   );
 
-  const canSeeHistory = useDocSessionValue(
-    store,
-    (snapshot) => docCapabilitiesOf(snapshot.state, listedRole).canSeeHistory,
-  );
   const history = useHistorySide(side.open, side.close, canSeeHistory);
   const historyOpen = history.open && gone === null && canSeeHistory;
   const versions = useDocVersions({
@@ -291,7 +313,18 @@ function OpenDocPage({
           className="relative flex min-h-0 flex-1 flex-col"
         >
           {canDropImages ? <FileDropFrame /> : null}
-          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+          {agentRuns.runs === null ? null : (
+            <DocAgentBar
+              viewerId={entry.accountId}
+              view={agentRuns.view}
+              runs={agentRuns.runs}
+              canUndo={canEditBody}
+              onResize={keepPlace}
+              onScrollToChange={scrollToChange}
+              onLeave={focusBody}
+            />
+          )}
+          <div ref={scroller} className="flex min-h-0 flex-1 flex-col overflow-y-auto">
             {notices === null ? null : <div className="px-6 pt-2">{notices}</div>}
             {download.said === null ? null : (
               <div className="flex items-center gap-3 px-6 pt-2 text-detail">
@@ -343,6 +376,7 @@ function OpenDocPage({
                     activeCommentId={side.activeCommentId}
                     draftCommentRange={side.draftRange}
                     showComments={canComment}
+                    changeMarks={agentRuns.view.marks}
                     onRequestComment={canComment ? side.requestComment : undefined}
                     onSelectComment={side.selectFromDoc}
                     imageAdapter={media.imageAdapter}
@@ -834,6 +868,7 @@ const DocBody = memo(function DocBody({
   activeCommentId,
   draftCommentRange,
   showComments,
+  changeMarks,
   onRequestComment,
   onSelectComment,
   imageAdapter,
@@ -849,6 +884,8 @@ const DocBody = memo(function DocBody({
   draftCommentRange: { readonly from: number; readonly to: number } | null;
   /** Whether the person may comment, even while the body only reads. */
   showComments: boolean;
+  /** What an agent changed, while someone looks at it. */
+  changeMarks: ReadonlyArray<DocChangeMark>;
   /** Only for someone who may comment. */
   onRequestComment: ((selection: CommentSelection) => void) | undefined;
   onSelectComment: (commentId: string) => void;
@@ -882,6 +919,7 @@ const DocBody = memo(function DocBody({
       activeCommentId={activeCommentId}
       draftCommentRange={draftCommentRange}
       showComments={showComments}
+      changeMarks={changeMarks}
       onSelectComment={onSelectComment}
       imageAdapter={imageAdapter}
       linkPreviewAdapter={linkPreviewAdapter}

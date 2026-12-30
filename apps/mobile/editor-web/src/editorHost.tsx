@@ -4,6 +4,7 @@ import {
   commentRefusalOf,
   createRemoteCursorStore,
   type DocBlockCommentTarget,
+  type DocChangeMark,
   DocEditor,
   type DocEditorHandle,
   domSelectionRange,
@@ -62,6 +63,9 @@ import { createPageMedia, type PageMedia } from "./pageMedia.ts";
  * one store for the page's life, which the editor draws without rendering
  * React, as on the desktop; the person's own goes back as `cursor`.
  *
+ * What an agent changed comes as a whole list (`changeMarks`), drawn beside
+ * the blocks while someone looks at it, as on the desktop.
+ *
  * Comments come as a whole list too (`comments`): the open ones' ids,
  * whose text the doc already marks, and the selected one. They outlive a
  * snapshot (the marks are in every copy of the doc); the editor draws none
@@ -104,6 +108,8 @@ const noComments: ShownComments = {
   blocks: new Map(),
   draftBlockId: null,
 };
+
+const noChanges: ReadonlyArray<DocChangeMark> = [];
 
 type PageEditor = ReturnType<DocEditorHandle["getEditor"]>;
 
@@ -470,7 +476,9 @@ function LinkChip({
 function EditorPage({
   shown,
   comments,
+  changes,
   onSelectComment,
+  copyText,
   send,
   editorRef,
   reportToolbar,
@@ -482,7 +490,9 @@ function EditorPage({
 }: {
   readonly shown: Shown;
   readonly comments: ShownComments;
+  readonly changes: ReadonlyArray<DocChangeMark>;
   readonly onSelectComment: (commentId: string) => void;
+  readonly copyText: (text: string) => Promise<void>;
   readonly send: (message: EditorToNativeMessage) => void;
   readonly editorRef: RefObject<DocEditorHandle | null>;
   readonly reportToolbar: (state: ToolbarState) => void;
@@ -517,6 +527,8 @@ function EditorPage({
         draftCommentRange={draftRange}
         openCommentIds={comments.openIds}
         activeCommentId={comments.activeId}
+        changeMarks={changes}
+        copyText={copyText}
         onSelectComment={onSelectComment}
         onOpenLink={(href) => send({ type: "openLink", href })}
         remoteCursors={remoteCursors}
@@ -565,6 +577,7 @@ function EditorPage({
 export const startEditorHost = ({ container, post }: EditorHostOptions) => {
   let shown: Shown | null = null;
   let comments: ShownComments = noComments;
+  let changes = noChanges;
   const listeners = new Set<() => void>();
   const editorRef: RefObject<DocEditorHandle | null> = { current: null };
   let pending: Array<Uint8Array> = [];
@@ -574,6 +587,11 @@ export const startEditorHost = ({ container, post }: EditorHostOptions) => {
   let pendingScroll: string | null = null;
 
   const send = (message: EditorToNativeMessage) => post(encodeMessage(message));
+
+  const copyText = (text: string) => {
+    send({ type: "copyText", text });
+    return Promise.resolve();
+  };
 
   const media = createPageMedia({ send, canResolve: () => shown?.config.mode === "edit" });
 
@@ -800,6 +818,15 @@ export const startEditorHost = ({ container, post }: EditorHostOptions) => {
         }
         return;
       }
+      case "changeMarks":
+        changes = message.marks;
+        // Else kept for the snapshot to come.
+        if (shown !== null) show(shown);
+        return;
+      case "scrollToChange":
+        // Once the earlier wording is laid out.
+        requestAnimationFrame(() => editorRef.current?.scrollToChange(message.group));
+        return;
       case "draftBlockComment": {
         const next = { ...comments, draftBlockId: message.blockId };
         if (shown === null) comments = next;
@@ -846,10 +873,19 @@ export const startEditorHost = ({ container, post }: EditorHostOptions) => {
       },
       () => comments,
     );
+    const currentChanges = useSyncExternalStore(
+      (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      () => changes,
+    );
     return current === null ? null : (
       <EditorPage
         shown={current}
         comments={currentComments}
+        changes={currentChanges}
+        copyText={copyText}
         onSelectComment={selectComment}
         send={send}
         editorRef={editorRef}

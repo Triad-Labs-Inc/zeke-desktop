@@ -24,20 +24,27 @@ import {
   type StudioSendReason,
   type StudioWorkspaceSend,
 } from "@zeke/shared/studioWorkspaceSends";
-import { DateTime, Deferred, Effect, Exit, type Scope } from "effect";
+import { DateTime, Effect, type Scope } from "effect";
 import type { StudioAnswer, StudioAnswerSendRequest } from "../../studioIpc.ts";
 import { studioQuestionLimits } from "./store/studioQuestionOps.ts";
 import {
-  StudioInvalidTransitionError,
   StudioNotFoundError,
   type StudioStoreError,
   type StudioStoreService,
 } from "./store/StudioStore.ts";
 import type { SavedWorkspaceSend, WorkspaceSendOutcome } from "./store/studioWorkspaceSendOps.ts";
 import { uuidOfCall } from "./studioCallKey.ts";
+import { makeStudioDeliveries } from "./studioDeliveries.ts";
 import { studioAgentNames } from "./studioContextHandoff.ts";
-import { canBeGivenDms, type DmGrantLookup } from "./studioDmGrants.ts";
+import { isPersonsOwnTurn, type DmGrantLookup } from "./studioDmGrants.ts";
 import type { StudioMailboxService } from "./studioMailbox.ts";
+import {
+  fail,
+  isOver,
+  keyOf,
+  makePersonsPress,
+  type PersonsPressDeps,
+} from "./studioPersonsPress.ts";
 import type { StudioQuestionFeed } from "./studioQuestionFeed.ts";
 import { type StudioNotices, type StudioSending, WorkspaceSendFailed } from "./StudioSending.ts";
 import type { StudioWorkspaceService } from "./StudioWorkspace.ts";
@@ -178,7 +185,7 @@ interface PlaceOptions {
   readonly byName: boolean;
 }
 
-export interface StudioWorkspaceSendingDeps extends DmGrantLookup {
+export interface StudioWorkspaceSendingDeps extends DmGrantLookup, Omit<PersonsPressDeps, "store"> {
   readonly store: StudioStoreService;
   readonly workspace: StudioWorkspaceService;
   readonly sending: StudioSending["Service"];
@@ -189,9 +196,6 @@ export interface StudioWorkspaceSendingDeps extends DmGrantLookup {
   readonly changed: (scope: StudioScope, send: StudioWorkspaceSend) => Effect.Effect<void>;
   /** What leaves is written down there, also when its agent has stopped waiting. */
   readonly serviceScope: Scope.Scope;
-  readonly withScopeLock: <A, E>(work: Effect.Effect<A, E>) => Effect.Effect<A, E>;
-  readonly isScopeOpen: (scope: StudioScope) => boolean;
-  readonly isChatDeleting: (scope: StudioScope, chatId: string) => boolean;
 }
 
 /** Of the time an agent waits, what is left for handing it the answer. */
@@ -245,9 +249,6 @@ const messageTarget = ({ place, messageId }: SavedWorkspaceSend) => ({
   threadParentId: place.alsoInChannel ? null : (place.replyTo?.messageId ?? null),
 });
 
-const keyOf = ({ accountId, workspaceId }: StudioScope, id: string) =>
-  `${accountId}:${workspaceId}:${id}`;
-
 const answerOf = ({ status, isOpen, place, messageId, failure }: SavedWorkspaceSend) => {
   const to = { to: { kind: place.kind, name: studioSendPlaceName(place) } };
   if (status === "sent") {
@@ -263,17 +264,6 @@ const answerOf = ({ status, isOpen, place, messageId, failure }: SavedWorkspaceS
     ? refuse("not_allowed", `Nothing was sent: ${failure ?? cannotPost}`)
     : refuse("not_allowed", "The person did not send this message. Do not ask again.");
 };
-
-/** Its thread was deleted, or it was settled or closed before. */
-const isOver = (
-  error: StudioStoreError,
-): error is StudioInvalidTransitionError | StudioNotFoundError =>
-  error instanceof StudioInvalidTransitionError || error instanceof StudioNotFoundError;
-
-const fail = (
-  error: "not_found" | "invalid_state" | "invalid_request" | "not_signed_in",
-  message: string,
-): StudioAnswer<never> => ({ ok: false, error, message });
 
 const wasSent = (
   send: SavedWorkspaceSend,
@@ -494,16 +484,15 @@ export const makeStudioWorkspaceSending = (deps: StudioWorkspaceSendingDeps) => 
       });
     }).pipe(Effect.forkIn(deps.serviceScope), Effect.asVoid);
 
-  /** Does `work` under the scope's lock, or nothing (`undefined`) once the scope was closed. */
-  const whileOpen = <A, E>(
-    scope: StudioScope,
-    work: Effect.Effect<A, E>,
-  ): Effect.Effect<A | undefined, E> =>
-    deps.withScopeLock(
-      Effect.suspend((): Effect.Effect<A | undefined, E> =>
-        deps.isScopeOpen(scope) ? work : Effect.undefined,
-      ),
-    );
+  const { whileOpen, findWaiting, press, gone, closed } = makePersonsPress(
+    deps,
+    store.getWorkspaceSend,
+    {
+      gone: "This message is no longer in Studio.",
+      closed: "This was closed before. Nothing was sent.",
+      beingDone: "This is being sent already.",
+    },
+  );
 
   /** Records what became of one, if its thread is still there to say it in. Holds the scope's lock. */
   const settle = (
@@ -590,8 +579,7 @@ export const makeStudioWorkspaceSending = (deps: StudioWorkspaceSendingDeps) => 
           };
     });
 
-  /** What is on its way now, by thread's account and id: a second try waits for the first. */
-  const onTheirWay = new Map<string, Deferred.Deferred<Delivery, StudioStoreError>>();
+  const deliverOnce = makeStudioDeliveries<Delivery, StudioStoreError>(deps.serviceScope);
 
   /** Sends one that needs nobody's word, and goes on when its agent has stopped waiting. */
   const deliver = (
@@ -600,65 +588,45 @@ export const makeStudioWorkspaceSending = (deps: StudioWorkspaceSendingDeps) => 
     /** Whether an earlier try may have arrived. */
     isAgain: boolean,
   ): Effect.Effect<Delivery, StudioStoreError> =>
-    Effect.gen(function* () {
-      const key = keyOf(scope, send.id);
-      const running = onTheirWay.get(key);
-      if (running !== undefined) return yield* Deferred.await(running);
-      const done = yield* Deferred.make<Delivery, StudioStoreError>();
-      onTheirWay.set(key, done);
-      yield* Effect.gen(function* () {
-        const posted = yield* post(scope, send, send.text).pipe(
-          Effect.catchIf(
-            ({ reason }) => isAgain && reason !== "unknown",
-            // Refused now, which says nothing of the earlier try.
-            (failure) =>
-              findArrived(scope, send).pipe(
-                Effect.mapError(
-                  ({ message }) => new WorkspaceSendFailed({ reason: "unknown", message }),
-                ),
-                Effect.flatMap((arrived) =>
-                  arrived === null ? Effect.fail(failure) : Effect.succeed(arrived),
-                ),
+    deliverOnce(
+      keyOf(scope, send.id),
+      post(scope, send, send.text).pipe(
+        Effect.catchIf(
+          ({ reason }) => isAgain && reason !== "unknown",
+          // Refused now, which says nothing of the earlier try.
+          (failure) =>
+            findArrived(scope, send).pipe(
+              Effect.mapError(
+                ({ message }) => new WorkspaceSendFailed({ reason: "unknown", message }),
               ),
-          ),
-          Effect.map((outcome) => {
-            const sent = { ...send, ...outcome, settledAt: outcome.at };
-            return { outcome, delivery: { kind: "sent", send: sent } satisfies Delivery };
-          }),
-          Effect.catchTag("WorkspaceSendFailed", ({ reason, message }) =>
-            Effect.succeed({
-              // The server may have it, so it stays on its way until the same call is made again.
-              outcome:
-                reason === "unknown" ? null : { status: "failed" as const, failure: message },
-              delivery: { kind: "not_sent", reason, message } satisfies Delivery,
-            }),
-          ),
-          // Before the lock: whoever deletes the thread holds it until this call has its answer.
-          Effect.onExit((exit) =>
-            Deferred.done(
-              done,
-              Exit.map(exit, ({ delivery }) => delivery),
+              Effect.flatMap((arrived) =>
+                arrived === null ? Effect.fail(failure) : Effect.succeed(arrived),
+              ),
             ),
-          ),
-        );
-        if (posted.delivery.kind === "sent") {
-          // It was sent, so they are told, whatever became of its thread meanwhile.
-          const title = `${send.agent} sent a message as you`;
-          yield* notify(scope, posted.delivery.send, title, messageTarget(posted.delivery.send));
-        }
-        if (posted.outcome === null) return;
-        yield* settle(scope, send.id, posted.outcome).pipe(
-          Effect.catchIf(isOver, () => Effect.void),
-        );
-      }).pipe(
-        Effect.catchCause((cause) =>
-          Effect.logError("Zeke could not record what became of an agent's message.", cause),
         ),
-        Effect.ensuring(Effect.sync(() => onTheirWay.delete(key))),
-        Effect.forkIn(deps.serviceScope),
-      );
-      return yield* Deferred.await(done);
-    });
+        Effect.map((outcome) => {
+          const sent = { ...send, ...outcome, settledAt: outcome.at };
+          return { outcome, told: { kind: "sent", send: sent } satisfies Delivery };
+        }),
+        Effect.catchTag("WorkspaceSendFailed", ({ reason, message }) =>
+          Effect.succeed({
+            // The server may have it, so it stays on its way until the same call is made again.
+            outcome: reason === "unknown" ? null : { status: "failed" as const, failure: message },
+            told: { kind: "not_sent", reason, message } satisfies Delivery,
+          }),
+        ),
+      ),
+      ({ outcome, told }) =>
+        Effect.gen(function* () {
+          if (told.kind === "sent") {
+            // It was sent, so they are told, whatever became of its thread meanwhile.
+            const title = `${send.agent} sent a message as you`;
+            yield* notify(scope, told.send, title, messageTarget(told.send));
+          }
+          if (outcome === null) return;
+          yield* settle(scope, send.id, outcome).pipe(Effect.catchIf(isOver, () => Effect.void));
+        }),
+    );
 
   const deliverFor = (
     call: ZekeToolCall,
@@ -689,7 +657,7 @@ export const makeStudioWorkspaceSending = (deps: StudioWorkspaceSendingDeps) => 
       const { scope, chatId, runId, callKey } = call;
       const run = yield* store.getRun(scope, runId);
       // What opens a direct message to a run is what makes it the person's own turn.
-      if (run === undefined || !(yield* canBeGivenDms(deps, scope, { chatId, runId }))) {
+      if (run === undefined || !(yield* isPersonsOwnTurn(deps, scope, { chatId, runId }))) {
         return refuse("not_allowed", notTheirs);
       }
       const before = yield* store.getWorkspaceSend(scope, callKey);
@@ -779,33 +747,6 @@ export const makeStudioWorkspaceSending = (deps: StudioWorkspaceSendingDeps) => 
         orElse: () => Effect.succeed(unknownOutcome),
       }),
     );
-
-  const gone = fail("not_found", "This message is no longer in Studio.");
-  const closed = fail("invalid_state", "This was closed before. Nothing was sent.");
-  const answeredBefore = fail("invalid_state", "You already decided this one.");
-  const beingSent = fail("invalid_state", "This is being sent already.");
-
-  /** One that the person can still send or decline, or why not. */
-  const findWaiting = (scope: StudioScope, sendId: string) =>
-    Effect.gen(function* () {
-      const send = yield* store.getWorkspaceSend(scope, sendId);
-      const chat = send === undefined ? undefined : yield* store.getChat(scope, send.chatId);
-      if (
-        send === undefined ||
-        !send.isAsked ||
-        chat === undefined ||
-        chat.deletedAt !== null ||
-        deps.isChatDeleting(scope, chat.chatId)
-      ) {
-        return gone;
-      }
-      if (send.status !== "waiting") return answeredBefore;
-      if (!send.isOpen) return closed;
-      if (chat.status !== "active") {
-        return fail("invalid_state", "This thread is settled. Reopen it to answer.");
-      }
-      return { ok: true as const, data: send };
-    });
 
   type Answer = StudioAnswer<{ readonly send: StudioWorkspaceSend }>;
 
@@ -943,28 +884,16 @@ export const makeStudioWorkspaceSending = (deps: StudioWorkspaceSendingDeps) => 
       ),
     );
 
-  /**
-   * What the person pressed. One press at a time, and it reads the message only once it is that
-   * one, or it would not know of a try before it. It holds no lock while it is sent.
-   */
+  /** What the person pressed. */
   const answerAsPerson = (
     scope: StudioScope,
     { sendId, action }: Pick<StudioAnswerSendRequest, "sendId" | "action">,
   ): Effect.Effect<Answer, StudioStoreError> =>
-    Effect.suspend(() => {
-      const key = keyOf(scope, sendId);
-      if (beingAnswered.has(key)) return Effect.succeed(beingSent);
-      beingAnswered.add(key);
-      return Effect.gen(function* () {
-        const waiting = yield* whileOpen(scope, findWaiting(scope, sendId));
-        if (waiting === undefined) return gone;
-        if (!waiting.ok) return waiting;
-        return action.kind === "decline"
-          ? yield* decline(scope, waiting.data)
-          : yield* sendForPerson(scope, waiting.data, action.text);
-      }).pipe(Effect.ensuring(Effect.sync(() => beingAnswered.delete(key))));
-    });
-  const beingAnswered = new Set<string>();
+    press(scope, sendId, (waiting) =>
+      action.kind === "decline"
+        ? decline(scope, waiting)
+        : sendForPerson(scope, waiting, action.text),
+    );
 
   return { sendChannelMessage, answerAsPerson };
 };

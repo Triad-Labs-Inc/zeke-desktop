@@ -175,6 +175,8 @@ export type {
  *   the Space): nobody else learns a Space exists.
  * - `DocCommentsChanged`: likewise only the people the Worker names (those
  *   with `comment` or `edit`): a viewer never hears of comments.
+ * - `DocAgentRunsChanged`: likewise only the people the Worker names (those
+ *   who have the doc).
  * - `PinsChanged`: the same connections as a `MessagesChanged` of the
  *   channel, by the same test: everyone it reaches may read the pins.
  * - `SavedItemsChanged`: the connections of the one person whose saved
@@ -1442,14 +1444,14 @@ export const applyCommand = (state: RoomState, command: RoomCommand, now: number
       closings: [],
     };
   }
-  if (command.kind === "DocCommentsChanged") {
+  if (command.kind === "DocCommentsChanged" || command.kind === "DocAgentRunsChanged") {
     const userIds = new Set(command.userIds);
     return {
       state,
       deliveries: deliverTo(
         state,
         now,
-        { _tag: "DocCommentsChanged", docId: command.docId },
+        { _tag: command.kind, docId: command.docId },
         (_connection, member) => userIds.has(member.userId),
       ),
       closings: [],

@@ -122,6 +122,8 @@ export type LiveNotice =
   | { readonly _tag: "DocsChanged" }
   | { readonly _tag: "SpacesChanged" }
   | { readonly _tag: "DocCommentsChanged"; readonly docId: string }
+  /** Agents changed a Space's doc, or somebody undid what they did. */
+  | { readonly _tag: "DocAgentRunsChanged"; readonly docId: string }
   /** The count of a Space's document changed; `0` once the last person closed it. */
   | ({ readonly _tag: "SpaceDocHereNow" } & SpaceDocCount)
   /** A channel's pins changed: its count of shown pins is now `pinnedCount`. */
@@ -375,9 +377,10 @@ const readNotice = (body: Record<string, unknown>): LiveNotice | undefined => {
       const count = readSpaceDocCount(body);
       return count === undefined ? undefined : { _tag: "SpaceDocHereNow", ...count };
     }
-    case "DocCommentsChanged": {
+    case "DocCommentsChanged":
+    case "DocAgentRunsChanged": {
       const { docId } = body;
-      return isUuid(docId) ? { _tag: "DocCommentsChanged", docId } : undefined;
+      return isUuid(docId) ? { _tag: body["_tag"], docId } : undefined;
     }
     case "SlackChanged": {
       const { linksChanged } = body;

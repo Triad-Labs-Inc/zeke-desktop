@@ -31,6 +31,7 @@ import {
   StudioDirectoriesConfig,
   studioRootForBuild,
 } from "./StudioDirectories.ts";
+import { studioSpaceWritingLayer } from "./studioSpaceWritingLayer.ts";
 import { studioNoticesLayer, studioSendingLayer } from "./studioSendingLayer.ts";
 import { studioWorkspaceLayer } from "./studioWorkspaceLayer.ts";
 
@@ -210,6 +211,7 @@ export const studioServiceLayer = (options: {
         Layer.provide(DocSocket.layerWith(openNetWebSocket)),
       ),
       studioSendingLayer,
+      studioSpaceWritingLayer,
       studioNoticesLayer.pipe(
         Layer.provide([
           electronNotifier(options.appPageUrl),

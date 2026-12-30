@@ -28,7 +28,11 @@ import type {
 } from "@zeke/shared";
 import { addedFilesHandedOver, type AddedFilesView } from "../addedFilesIpc.ts";
 import { contextBridge, type IpcRendererEvent, ipcRenderer, webUtils } from "electron";
-import type { DocCommentsChangedEvent, DocSessionEvent } from "../docsIpc.ts";
+import type {
+  DocAgentRunsChangedEvent,
+  DocCommentsChangedEvent,
+  DocSessionEvent,
+} from "../docsIpc.ts";
 import type { EditCommand } from "../editMenuIpc.ts";
 import { fontFromArguments } from "../fontChoice.ts";
 import { handedFilesMaxCount, IpcChannel, type ZekeApi } from "../ipc.ts";
@@ -786,6 +790,12 @@ const api: ZekeApi = {
       commentId,
       resolved,
     }),
+  listDocAgentRuns: (accountId, workspaceId, docId) =>
+    ipcRenderer.invoke(IpcChannel.listDocAgentRuns, { accountId, workspaceId, docId }),
+  getDocAgentRun: (accountId, workspaceId, docId, runId) =>
+    ipcRenderer.invoke(IpcChannel.getDocAgentRun, { accountId, workspaceId, docId, runId }),
+  undoDocAgentRun: (accountId, workspaceId, docId, runId) =>
+    ipcRenderer.invoke(IpcChannel.undoDocAgentRun, { accountId, workspaceId, docId, runId }),
   listDocVersions: (accountId, workspaceId, docId) =>
     ipcRenderer.invoke(IpcChannel.listDocVersions, { accountId, workspaceId, docId }),
   getDocVersion: (accountId, workspaceId, docId, versionId) =>
@@ -809,6 +819,13 @@ const api: ZekeApi = {
     ipcRenderer.on(IpcChannel.boardCardsChanged, handler);
     return () => {
       ipcRenderer.off(IpcChannel.boardCardsChanged, handler);
+    };
+  },
+  onDocAgentRunsChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, event: DocAgentRunsChangedEvent) => listener(event);
+    ipcRenderer.on(IpcChannel.docAgentRunsChanged, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.docAgentRunsChanged, handler);
     };
   },
   onDocCommentsChanged: (listener) => {

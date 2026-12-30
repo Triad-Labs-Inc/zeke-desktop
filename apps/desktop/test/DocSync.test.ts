@@ -948,6 +948,43 @@ describe("DocSync", () => {
     }),
   );
 
+  it.effect("says whether the room has every edit made so far, sending them at once", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      yield* run(setup, (events) =>
+        Effect.gen(function* () {
+          const docSync = yield* DocSync;
+          const flush = docSync.flushPending(ada.id, setup.engine, setup.notes.id);
+          assert.isTrue(yield* flush);
+          const { sessionId } = yield* openAsAda(setup, setup.notes);
+          yield* waitForState(events, "live and synced", (state) => state.synced);
+          assert.isTrue(yield* flush);
+          const window = makeWindow(events);
+          window.catchUp();
+
+          // Still queued as Undo is pressed; the clock never moves.
+          yield* docSync.applyLocalUpdate(sessionId, window.type("Mine"));
+          const flushed = yield* Effect.forkChild(flush);
+          yield* settle;
+          yield* TestClock.adjust("50 millis");
+          assert.isTrue(yield* Fiber.join(flushed));
+          assert.strictEqual(docText(setup.room.ydocOf(setup.notes.id)), "Mine");
+
+          setup.room.noAcks = true;
+          yield* docSync.applyLocalUpdate(sessionId, window.type(" too"));
+          const unanswered = yield* Effect.forkChild(flush);
+          yield* settle;
+          yield* TestClock.adjust("6 seconds");
+          assert.isFalse(yield* Fiber.join(unanswered));
+
+          // Closed, they still wait on this computer.
+          yield* docSync.closeDoc(sessionId);
+          assert.isFalse(yield* flush);
+        }),
+      );
+    }),
+  );
+
   it.effect("keeps an edit the window sent just before closing the doc", () =>
     Effect.gen(function* () {
       const setup = adaWorld();

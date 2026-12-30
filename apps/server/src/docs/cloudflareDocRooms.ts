@@ -33,6 +33,15 @@ export const docRoomsFromNamespace = (
         rooms.getByName(change.docId).formatVersionChanged(change).pipe(inWorker),
       addCommentMark: (input) => rooms.getByName(input.docId).addCommentMark(input).pipe(inWorker),
       seedSnapshot: (input) => rooms.getByName(input.docId).seedSnapshot(input).pipe(inWorker),
+      applyAgentCall: (input) =>
+        rooms.getByName(input.doc.docId).applyAgentCall(input).pipe(inWorker),
+      agentCallsDone: (docId, callIds) =>
+        rooms.getByName(docId).agentCallsDone(callIds).pipe(inWorker),
+      agentCallState: (docId, callId, userId) =>
+        rooms.getByName(docId).agentCallState(callId, userId).pipe(inWorker),
+      undoAgentRun: (input) => rooms.getByName(input.doc.docId).undoAgentRun(input).pipe(inWorker),
+      agentWorkSettled: (docId, work) =>
+        rooms.getByName(docId).agentWorkSettled(work).pipe(inWorker),
       docDeleted: (docId) => rooms.getByName(docId).docDeleted().pipe(inWorker),
       readSnapshot: (docId) => rooms.getByName(docId).readSnapshot().pipe(inWorker),
       inBackground: (effect) => Cloudflare.waitUntil(effect).pipe(inWorker),

@@ -1784,6 +1784,7 @@ export function stubZeke(
     setPublicDocLinks: docs.setPublicLinks,
     holdDocVersionReads: docs.holdVersionReads,
     heldDocVersionReads: docs.heldVersionReads,
+    pushDocAgentRunsChanged: docs.pushDocAgentRunsChanged,
     pushDocCommentsChanged: docs.pushDocCommentsChanged,
     spaceCalls: spaces.spaceCalls,
     /** Every call about files added to Spaces, in order. */

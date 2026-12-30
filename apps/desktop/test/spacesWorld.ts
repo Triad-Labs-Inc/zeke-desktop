@@ -97,7 +97,11 @@ export const run = <A, E>(
       server,
       Layer.succeed(
         DocsListener,
-        DocsListener.of({ changed: () => Effect.void, commentsChanged: () => Effect.void }),
+        DocsListener.of({
+          changed: () => Effect.void,
+          commentsChanged: () => Effect.void,
+          agentRunsChanged: () => Effect.void,
+        }),
       ),
     ]),
     Layer.provideMerge(docSync),

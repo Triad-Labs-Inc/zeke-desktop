@@ -99,17 +99,20 @@ const run = <A, E>(
   use: (
     views: Array<DocsView>,
     commentChanges: Array<DocCommentsChange>,
+    agentRunChanges: Array<DocCommentsChange>,
   ) => Effect.Effect<A, E, Docs | DocSync | Cache | Workspaces>,
   done: (view: DocsView) => boolean = (view) =>
     view.workspace?.status === "loaded" && !view.workspace.fromCache,
 ) => {
   const views: Array<DocsView> = [];
   const commentChanges: Array<DocCommentsChange> = [];
+  const agentRunChanges: Array<DocCommentsChange> = [];
   const docsListener = Layer.succeed(
     DocsListener,
     DocsListener.of({
       changed: (view) => Effect.sync(() => views.push(view)),
       commentsChanged: (change) => Effect.sync(() => commentChanges.push(change)),
+      agentRunsChanged: (change) => Effect.sync(() => agentRunChanges.push(change)),
     }),
   );
   const docSyncListener = Layer.succeed(
@@ -133,7 +136,7 @@ const run = <A, E>(
     yield* waitForView((view) => view.accounts.every((account) => account.status !== "checking"));
     yield* waitForWorkspaces((view) => view.accounts.every((list) => list.status !== "loading"));
     yield* waitForDocs(done);
-    return yield* use(views, commentChanges);
+    return yield* use(views, commentChanges, agentRunChanges);
   }).pipe(
     Effect.provide(
       Docs.layer.pipe(
@@ -635,6 +638,28 @@ describe("Docs", () => {
     }),
   );
 
+  it.effect("passes on that agents changed a doc, and that a notice of it may have been lost", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      yield* run(setup, (_views, _commentChanges, agentRunChanges) =>
+        Effect.gen(function* () {
+          yield* TestClock.adjust("1 second");
+          yield* settle;
+          // The socket caught up when it opened.
+          assert.isTrue(agentRunChanges.some(({ docId }) => docId === null));
+          agentRunChanges.length = 0;
+          for (const socket of setup.liveWorld.room.openSockets(setup.engine)) {
+            socket.notify({ _tag: "DocAgentRunsChanged", docId: setup.notes.id });
+          }
+          yield* waitUntil("the notice passed on", () => agentRunChanges.length > 0);
+          assert.deepStrictEqual(agentRunChanges, [
+            { accountId: ada.id, workspaceId: setup.engine, docId: setup.notes.id },
+          ]);
+        }),
+      );
+    }),
+  );
+
   it.effect("makes every kind in Personal, each ready to open, and says so when offline", () =>
     Effect.gen(function* () {
       const setup = adaWorld();
@@ -970,6 +995,59 @@ describe("Docs", () => {
             unsent: [],
           });
           assert.strictEqual(docText(setup.docRoom.ydocOf(setup.notes.id)), "Text");
+        }),
+      );
+    }),
+  );
+
+  it.effect("undoes an agent's change only once the room has the person's own last edits", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const undoneOver: Array<string> = [];
+      setup.routes.onAgentUndo = (docId) => {
+        undoneOver.push(docText(setup.docRoom.ydocOf(docId)));
+      };
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          const docs = yield* Docs;
+          const docSync = yield* DocSync;
+          const opened = yield* docSync.openDoc(ada.id, setup.engine, setup.notes.id);
+          if (opened.status !== "opened") throw new Error(opened.message);
+          yield* waitUntil(
+            "connected",
+            () => setup.docRoom.openSockets(setup.notes.id).length === 1,
+          );
+          yield* settle;
+          const window = new Y.Doc();
+          const type = (text: string) => {
+            const before = Y.encodeStateVector(window);
+            window.getText("t").insert(window.getText("t").length, text);
+            return docSync.applyLocalUpdate(
+              opened.sessionId,
+              Y.encodeStateAsUpdate(window, before),
+            );
+          };
+          const undo = (wait: "50 millis" | "6 seconds") =>
+            Effect.gen(function* () {
+              const asked = yield* Effect.forkChild(
+                docs.undoAgentRun(ada.id, setup.engine, setup.notes.id, crypto.randomUUID()),
+              );
+              yield* settle;
+              yield* TestClock.adjust(wait);
+              return yield* Fiber.join(asked);
+            });
+          yield* type("Mine");
+          yield* undo("50 millis");
+          assert.deepStrictEqual(undoneOver, ["Mine"]);
+
+          // The room does not say it has the next one.
+          setup.docRoom.noAcks = true;
+          yield* type(" too");
+          assert.deepStrictEqual(yield* undo("6 seconds"), {
+            status: "error",
+            message: docNotices.agentUndoWaits,
+          });
+          assert.deepStrictEqual(undoneOver, ["Mine"]);
         }),
       );
     }),

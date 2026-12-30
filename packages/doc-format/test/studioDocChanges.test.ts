@@ -7,6 +7,7 @@ import {
   type StudioDocChanges,
   type StudioDocState,
   takeBackStudioDocChanges,
+  takeBackStudioDocRun,
 } from "../src/studioDocAgents.ts";
 import {
   allBlocks,
@@ -65,6 +66,31 @@ const joinedThenEdited = (moved: string, second: unknown, markdown: string) => {
   const since = edited(after, (fragment) => textAt(fragment, 0).insert(0, "So: "));
   const { doc: now, kept, keptReasons } = takeBackStudioDocChanges(since, [changes]);
   return { now: markdownOf(now), reasons: kept.map((change) => keptReasons.get(change)) };
+};
+
+/** The doc after `calls`, each given the ids the blocks have by then. */
+const runOf = (
+  doc: StudioDocState,
+  ...calls: ReadonlyArray<(ids: ReadonlyArray<string>) => object>
+) => {
+  const changes: Array<StudioDocChanges> = [];
+  let now = doc;
+  for (const call of calls) {
+    const answer = applied(now, call(idsOf(now)));
+    now = answer.doc;
+    changes.push(answer.changes);
+  }
+  return { now, changes };
+};
+const replaceAt = (at: number, markdown: string) => (ids: ReadonlyArray<string>) => ({
+  op: "replace_blocks",
+  blocks: [ids[at]],
+  markdown,
+});
+const rewriteAt = (at: number, value: string) => (fragment: Y.XmlFragment) => {
+  const line = textAt(fragment, at);
+  line.delete(0, line.length);
+  line.insert(0, value);
 };
 
 describe("Taking back what an agent changed", () => {
@@ -279,6 +305,85 @@ describe("Taking back what an agent changed", () => {
     expect(blocksLeft(said, "Launch it now. Goals")).toBe(3);
     // One the doc had twice was never the other's words.
     expect(blocksLeft(words("Launch it now."), "Launch it now. Today.")).toBe(3);
+  });
+
+  describe("once a person put back words that an earlier call had written", () => {
+    it.each([
+      ["of other words", "Ship on Monday.", "Ship on Tuesday.", "Ship on Friday."],
+      // The words of the first are none that would be lost, so nothing else keeps these.
+      ["of the same words", "ship on monday.", "Ship on Monday.", "Ship on Friday."],
+    ])("keeps them, in blocks %s", (_name, a, b, c) => {
+      const doc = docOf([words(a), words("End")]);
+      const { now, changes } = runOf(doc, replaceAt(0, b), replaceAt(0, c));
+      const since = edited(now, rewriteAt(0, b));
+      const back = takeBackStudioDocRun(since, changes, []);
+      expect(markdownOf(takeBackStudioDocChanges(since, changes).doc)).toEqual([b, "End"]);
+      expect(back).toMatchObject({ restored: 0, removed: 0 });
+      expect(back.kept).toHaveLength(1);
+      expect(back.kept[0]).toMatchObject({ reason: "edited", mark: { kind: "changed" } });
+      expect(schema.nodeFromJSON(back.kept[0]?.mark.before).textContent).toBe(a);
+    });
+
+    it("keeps them in a block the run had added, and where the run had moved one", () => {
+      const doc = docOf([words("One is here."), words("Two is here.")]);
+      const added = runOf(
+        doc,
+        (ids) => ({ op: "insert_blocks", after: ids[1], markdown: "Extra." }),
+        replaceAt(2, "Extra, longer."),
+      );
+      const kept = takeBackStudioDocChanges(
+        edited(added.now, rewriteAt(2, "Extra.")),
+        added.changes,
+      );
+      expect(markdownOf(kept.doc)).toEqual(["One is here.", "Two is here.", "Extra."]);
+      expect(kept.restored).toBe(0);
+
+      // As a call records a block it moved up there.
+      const top = docOf([words("Two is here."), words("One is here.")]);
+      const [two = "", one = ""] = idsOf(top);
+      const json: unknown = nodeOf(top).child(0).toJSON();
+      const move: StudioDocChanges = {
+        version: 1,
+        title: null,
+        blocks: [
+          {
+            kind: "moved",
+            id: two,
+            wasId: "gone.1",
+            before: json,
+            after: json,
+            place: { above: one, below: null },
+          },
+        ],
+      };
+      expect(markdownOf(takeBackStudioDocChanges(top, [move]).doc)).toEqual([
+        "One is here.",
+        "Two is here.",
+      ]);
+      const again = runOf(top, replaceAt(0, "Something else."));
+      const stays = takeBackStudioDocChanges(edited(again.now, rewriteAt(0, "Two is here.")), [
+        move,
+        ...again.changes,
+      ]);
+      expect(markdownOf(stays.doc)).toEqual(["Two is here.", "One is here."]);
+      expect(stays.kept).toHaveLength(2);
+    });
+
+    it("keeps a title of theirs", () => {
+      const { now, changes } = runOf(
+        docOf([words("one")]),
+        () => ({ op: "set_title", title: "Draft" }),
+        () => ({ op: "set_title", title: "Final" }),
+      );
+      expect(takeBackStudioDocRun({ ...now, title: "Draft" }, changes, [])).toMatchObject({
+        title: "Draft",
+        renaming: "kept",
+      });
+      expect(takeBackStudioDocRun(now, changes, [])).toMatchObject({
+        title: "Plan",
+        renaming: "restored",
+      });
+    });
   });
 
   it("tells why each change stays", () => {

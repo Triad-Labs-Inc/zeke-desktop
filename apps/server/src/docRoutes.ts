@@ -36,6 +36,7 @@ import { routeDocComments } from "./docCommentRoutes.ts";
 import { routeDocImages } from "./docImageRoutes.ts";
 import { routeDocLinkPreviews } from "./docLinkPreviewRoutes.ts";
 import { createDocFromRequest, seededCreateMaxBodySize } from "./docSeeding.ts";
+import { routeDocAgentRuns } from "./docAgentRunRoutes.ts";
 import { routeDocVersions } from "./docVersionRoutes.ts";
 import { toDoc, toDocDetails } from "./docWire.ts";
 import { Docs } from "./Docs.ts";
@@ -88,6 +89,8 @@ import { tellArranged, tellDocCardPosted, tellDocsChanged } from "./tellRooms.ts
  *   hears `InboxChanged`; turning it on also queues the owner's push. The
  *   public page itself is `publicDocPage.ts`.
  * - `docs/<docId>/comments…`: the doc's comments (`docCommentRoutes.ts`).
+ * - `docs/<docId>/agent-runs…`: what agents changed in a Space's prose doc
+ *   (`docAgentRunRoutes.ts`).
  * - `docs/<docId>/versions…`: the doc's kept versions (`docVersionRoutes.ts`).
  * - `docs/<docId>/images…`: the doc's images (`docImageRoutes.ts`).
  * - `docs/<docId>/link-previews…`: the doc's link previews (`docLinkPreviewRoutes.ts`).
@@ -463,6 +466,9 @@ export const routeDocs = (method: string, workspaceId: string, segments: Readonl
   }
   if (collection === "docs" && item !== undefined && action === "comments") {
     return routeDocComments(method, workspaceId, item, rest);
+  }
+  if (collection === "docs" && item !== undefined && action === "agent-runs") {
+    return routeDocAgentRuns(method, workspaceId, item, rest);
   }
   if (collection === "docs" && item !== undefined && action === "versions") {
     return routeDocVersions(method, workspaceId, item, rest);

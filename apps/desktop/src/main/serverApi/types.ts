@@ -14,6 +14,8 @@ import type {
   DocLinkPreviewNotFound,
   DocNotFound,
   DocPlaceChanged,
+  DocAgentChangeTooLarge,
+  DocAgentRunNotFound,
   DocVersionNotFound,
   SpaceActionNotAllowed,
   SpaceFolderNotFound,
@@ -394,6 +396,8 @@ export type DocsCallFailure =
   | DocPlaceChanged
   | DocCommentNotFound
   | DocVersionNotFound
+  | DocAgentRunNotFound
+  | DocAgentChangeTooLarge
   | PublicDocLinksDisabled
   | PublicDocLinkNotFound
   | RequestNotEncoded;

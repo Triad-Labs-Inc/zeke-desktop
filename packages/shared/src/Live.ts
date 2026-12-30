@@ -609,6 +609,18 @@ export const LiveDocCommentsChanged = Schema.TaggedStruct("DocCommentsChanged", 
 export type LiveDocCommentsChanged = typeof LiveDocCommentsChanged.Type;
 
 /**
+ * An agent changed a Space's doc, or such a change was undone: read the
+ * doc's runs again (`docAgentRunsPath`). Sent only to the connections of
+ * the people who have the doc now. It names the doc and nothing else. An app
+ * that does not know it ignores it.
+ */
+export const LiveDocAgentRunsChanged = Schema.TaggedStruct("DocAgentRunsChanged", {
+  docId: Schema.String,
+});
+
+export type LiveDocAgentRunsChanged = typeof LiveDocAgentRunsChanged.Type;
+
+/**
  * The head count of a Space's document changed ("2 here now"); `0` once
  * the last person closed it, or when it left that Space. Sent only to the
  * connections of the Space's members, never to a workspace owner or admin
@@ -691,6 +703,7 @@ export const LiveNotice = Schema.Union([
   LiveDocsChanged,
   LiveSpacesChanged,
   LiveDocCommentsChanged,
+  LiveDocAgentRunsChanged,
   LiveSpaceDocHereNow,
   LivePinsChanged,
   LiveSavedItemsChanged,

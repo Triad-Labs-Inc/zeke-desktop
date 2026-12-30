@@ -11,7 +11,7 @@ import { DocSyncListener } from "./DocSync.ts";
 import { SpacesListener } from "../spaces/Spaces.ts";
 import { encodeSpacesView } from "../spaces/spacesIpc.ts";
 
-/** Sends every new docs view, and each change of a doc's comments, to the app's windows. */
+/** Sends every new docs view, and each change of a doc's comments or runs, to the app's windows. */
 export const electronDocsListener = (appPageUrl: string) =>
   Layer.succeed(
     DocsListener,
@@ -20,6 +20,8 @@ export const electronDocsListener = (appPageUrl: string) =>
       // Names the doc and nothing else: the window asks for the comments.
       commentsChanged: (change) =>
         sendToAppWindows(appPageUrl, IpcChannel.docCommentsChanged, change),
+      agentRunsChanged: (change) =>
+        sendToAppWindows(appPageUrl, IpcChannel.docAgentRunsChanged, change),
     }),
   );
 

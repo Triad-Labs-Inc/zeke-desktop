@@ -1,3 +1,9 @@
+import {
+  type ClosedDocAgentRuns,
+  docAgentRunLine,
+  type DocAgentRunDetailShown,
+} from "@zeke/shared/docAgentRunsView";
+import { docAgentUndoWaitsWords } from "@zeke/shared/docAgentRunWords";
 import type { DocSessionState } from "@zeke/doc-sync";
 import { describe, expect, it } from "vitest";
 import { base64ToBytes, bytesToBase64 } from "../src/lib/base64.ts";
@@ -20,6 +26,14 @@ import {
 import { phoneDocNotices } from "../src/state/docSyncController.ts";
 import type { DocCommentResult, OpenDocOptions } from "../src/state/docServices.ts";
 import type { DocComment, DocCommentList } from "../src/lib/wire.ts";
+import {
+  otherRunId,
+  runDetail,
+  runId,
+  runMark,
+  runShown,
+  undoneButOne,
+} from "./docAgentRunSamples.ts";
 import { commentOf, firstCommentId, listOf, secondCommentId } from "./docCommentSamples.ts";
 import { createDocMedia } from "../src/state/docMedia.ts";
 import {
@@ -108,7 +122,7 @@ const noCopy = () => Promise.reject(new Error("closed"));
 const refuseSave = (): Promise<DocsAnswer<Doc>> =>
   Promise.resolve({ status: "error", message: "Not in this test." });
 
-const fakeSync = () => {
+const fakeSync = (options: { readonly flushPending?: () => Promise<boolean> } = {}) => {
   const applied: Array<Uint8Array> = [];
   /** The page's cursors given to the sync, as `[anchor, head]`. */
   const cursorsSent: Array<readonly [string | null, string | null]> = [];
@@ -130,6 +144,7 @@ const fakeSync = () => {
     sendCursor: (anchor, head) => {
       cursorsSent.push([anchor, head]);
     },
+    flushPending: options.flushPending ?? (() => Promise.resolve(true)),
     close: () => {
       closes += 1;
       return Promise.resolve();
@@ -164,7 +179,19 @@ const fakeSync = () => {
 /** The signed-in person in these tests: the `accountId` of `liveState`. */
 const viewer = "ada";
 
-const setup = (options: { readonly listed?: Doc } = {}) => {
+const setup = (
+  options: {
+    readonly listed?: Doc;
+    readonly agentRuns?: ReadonlyArray<DocAgentRunDetailShown>;
+    readonly undoAgentRun?: (runId: string) => DocAgentRunDetailShown;
+    readonly closedAgentRuns?: ClosedDocAgentRuns;
+  } = {},
+) => {
+  let agentRuns = options.agentRuns ?? [];
+  let agentRunLists = 0;
+  const agentRunsChanged = new Set<(docId: string | null) => void>();
+  const closedAgentRuns: Array<ClosedDocAgentRuns> = [];
+  const copied: Array<string> = [];
   const posted: Array<NativeToEditorMessage> = [];
   const links: Array<string> = [];
   const requests: Array<OpenDocOptions> = [];
@@ -233,6 +260,30 @@ const setup = (options: { readonly listed?: Doc } = {}) => {
         commentsChanged.delete(listener);
       };
     },
+    listDocAgentRuns: () => {
+      agentRunLists += 1;
+      return Promise.resolve({ ok: true, value: { runs: agentRuns.map(({ run }) => run) } });
+    },
+    getDocAgentRun: (_docId, id) => {
+      const found = agentRuns.find(({ run }) => run.id === id);
+      return Promise.resolve(
+        found === undefined ? { ok: false, problem: "Gone." } : { ok: true, value: found },
+      );
+    },
+    undoDocAgentRun: (_docId, id) => {
+      const undone = options.undoAgentRun?.(id);
+      if (undone === undefined) return Promise.resolve({ ok: false, problem: "No room." });
+      agentRuns = agentRuns.map((each) => (each.run.id === id ? undone : each));
+      return Promise.resolve({ ok: true, value: undone });
+    },
+    onDocAgentRunsChanged: (listener) => {
+      agentRunsChanged.add(listener);
+      return () => {
+        agentRunsChanged.delete(listener);
+      };
+    },
+    closedDocAgentRuns: () => Promise.resolve(options.closedAgentRuns ?? {}),
+    keepClosedDocAgentRuns: (_docId, closed) => closedAgentRuns.push(closed),
     listDocVersions: () => {
       versionLists += 1;
       return Promise.resolve({ ok: true, value: { _tag: "DocVersionList", versions: [] } });
@@ -249,6 +300,7 @@ const setup = (options: { readonly listed?: Doc } = {}) => {
       posted.push(message);
     },
     openLink: (href) => links.push(href),
+    copyText: (text) => copied.push(text),
     theme: "light",
     now,
   });
@@ -258,6 +310,15 @@ const setup = (options: { readonly listed?: Doc } = {}) => {
     requests.at(-1)?.listener.snapshot(bytes, state);
   return {
     link,
+    copied,
+    closedAgentRuns,
+    agentRunLists: () => agentRunLists,
+    /** Agents changed the doc: the server lists `next` now, and the room says so. */
+    changeAgentRuns: (next: ReadonlyArray<DocAgentRunDetailShown>, changedDocId: string | null) => {
+      agentRuns = next;
+      for (const listener of agentRunsChanged) listener(changedDocId);
+    },
+    isHearingAgentRuns: () => agentRunsChanged.size > 0,
     posted,
     links,
     requests,
@@ -1236,6 +1297,157 @@ const copyDoc: Doc = {
   id: "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
   title: "Fernhill launch plan (copy)",
 };
+
+describe("what agents changed in a Space's doc", () => {
+  const inSpace: Doc = { ...plans, kind: "doc", spaceId: "s-launch" };
+  const other = { ...runDetail(), run: runShown({ id: otherRunId }) };
+  const recent = Date.now() - 60_000;
+  const fresh = (detail: DocAgentRunDetailShown): DocAgentRunDetailShown => ({
+    ...detail,
+    run: { ...detail.run, changedAt: new Date(recent).toISOString() },
+  });
+  const maya = fresh(runDetail());
+  const leftOne: DocAgentRunDetailShown = { ...maya, run: { ...maya.run, undone: undoneButOne } };
+  const openedWith = async (
+    options: Parameters<typeof setup>[0] = {},
+    sync: Parameters<typeof fakeSync>[0] = {},
+  ) => {
+    const context = setup({ listed: inSpace, agentRuns: [maya], ...options });
+    const leave = context.link.start();
+    context.snapshot(Uint8Array.of(1, 2, 3));
+    context.opening.resolve(fakeSync(sync).sync);
+    await settle();
+    context.fromPage({ type: "ready" });
+    await settle();
+    const lines = () =>
+      context.link.agentRuns.view().runs.map((run) => docAgentRunLine(run, viewer));
+    const drawn = () =>
+      context.posted.filter(({ type }) => type === "changeMarks" || type === "scrollToChange");
+    return { ...context, leave, lines, drawn };
+  };
+
+  it("has a line for each run, and draws one's changes only while they are looked at", async () => {
+    const { link, lines, drawn } = await openedWith();
+    expect(lines()).toEqual(["Maya changed 3 things with Claude Code"]);
+    expect(drawn()).toEqual([]);
+    link.agentRuns.show(runId);
+    await settle();
+    expect(drawn()).toEqual([
+      {
+        type: "changeMarks",
+        marks: [{ ...runMark, group: runId, by: "Claude Code", isOpen: true, canCopy: false }],
+      },
+    ]);
+    link.agentRuns.show(null);
+    await settle();
+    expect(drawn().slice(1)).toEqual([{ type: "changeMarks", marks: [] }]);
+  });
+
+  it("undoes for everyone, then shows and scrolls to what stays, and copies its words", async () => {
+    const { link, lines, drawn, fromPage, copied } = await openedWith({
+      undoAgentRun: () => leftOne,
+    });
+    link.agentRuns.undo(runId);
+    await settle();
+    expect(lines()).toEqual(["2 changes undone. 1 kept, because Jonah edited it."]);
+    link.agentRuns.show(runId);
+    await settle();
+    expect(drawn().map(({ type }) => type)).toEqual(["changeMarks", "scrollToChange"]);
+    expect(drawn()[1]).toEqual({ type: "scrollToChange", group: runId });
+    fromPage({ type: "copyText", text: "Ship on Monday." });
+    expect(copied).toEqual(["Ship on Monday."]);
+  });
+
+  it("undoes only once the doc's room has the person's own last edits", async () => {
+    const undone: Array<string> = [];
+    const undoAgentRun = (id: string) => {
+      undone.push(id);
+      return leftOne;
+    };
+    const flushed = deferred<boolean>();
+    const waiting = await openedWith({ undoAgentRun }, { flushPending: () => flushed.promise });
+    waiting.link.agentRuns.undo(runId);
+    await settle();
+    expect(undone).toEqual([]);
+    expect(waiting.link.agentRuns.view().busyRunId).toBe(runId);
+    flushed.resolve(true);
+    await settle();
+    expect(undone).toEqual([runId]);
+
+    const unsent = await openedWith(
+      { undoAgentRun },
+      { flushPending: () => Promise.resolve(false) },
+    );
+    unsent.link.agentRuns.undo(runId);
+    await settle();
+    expect(undone).toEqual([runId]);
+    expect(unsent.link.agentRuns.view()).toMatchObject({
+      busyRunId: null,
+      problem: { runId, message: docAgentUndoWaitsWords },
+    });
+  });
+
+  it("says why an Undo did not work, beside its line", async () => {
+    const { link } = await openedWith();
+    link.agentRuns.undo(runId);
+    await settle();
+    expect(link.agentRuns.view()).toMatchObject({
+      busyRunId: null,
+      problem: { runId, message: "No room." },
+    });
+  });
+
+  it("follows the room's word and a phone back online, and stops on leaving", async () => {
+    const context = await openedWith();
+    context.changeAgentRuns([fresh(other), maya], "another-doc");
+    await settle();
+    expect(context.lines()).toHaveLength(1);
+    context.changeAgentRuns([fresh(other), maya], docId);
+    await settle();
+    expect(context.lines()).toHaveLength(2);
+    context.changeAgentRuns([], null);
+    await settle();
+    expect(context.lines()).toEqual([]);
+    context.leave();
+    expect(context.isHearingAgentRuns()).toBe(false);
+  });
+
+  it("keeps a line the person closed closed, for them alone", async () => {
+    const { link, lines, closedAgentRuns } = await openedWith();
+    link.agentRuns.dismiss(runId);
+    expect(lines()).toEqual([]);
+    expect(closedAgentRuns).toEqual([{ [runId]: maya.run.changedAt }]);
+    const again = await openedWith({ closedAgentRuns: closedAgentRuns[0]! });
+    expect(again.lines()).toEqual([]);
+  });
+
+  it("gives a page that loaded again the changes shown, and asks anew once the role changes", async () => {
+    const context = await openedWith();
+    context.link.agentRuns.show(runId);
+    await settle();
+    context.link.pageEnded();
+    const before = context.posted.length;
+    context.fromPage({ type: "ready" });
+    await settle();
+    expect(context.posted.slice(before).map(({ type }) => type)).toContain("changeMarks");
+    const lists = context.agentRunLists();
+    context.requests.at(-1)?.listener.state(liveState({ role: "view", canEdit: false }));
+    await settle();
+    // What was read as an editor is gone from the page with the role.
+    expect(context.drawn().at(-1)).toEqual({ type: "changeMarks", marks: [] });
+    expect(context.agentRunLists()).toBe(lists + 1);
+    expect(context.lines()).toHaveLength(1);
+  });
+
+  it("asks nothing for a private doc, or once the doc is gone", async () => {
+    expect((await openedWith({ listed: plans })).agentRunLists()).toBe(0);
+    const context = await openedWith();
+    context.requests.at(-1)?.listener.state(liveState({ status: "access-ended" }));
+    await settle();
+    expect(context.lines()).toEqual([]);
+    expect(context.isHearingAgentRuns()).toBe(false);
+  });
+});
 
 describe("a doc that is gone for the person (M21)", () => {
   it("drops every part of the doc the moment access ends: no comments, Share, faces, history or keyboard", async () => {

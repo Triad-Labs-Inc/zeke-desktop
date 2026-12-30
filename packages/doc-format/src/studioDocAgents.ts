@@ -1,4 +1,4 @@
-/** What agents read of, and change in, a private prose doc: for the desktop's main process. */
+/** What agents read of, and change in, a prose doc: for the desktop's main process, and the server for a Space's. */
 export {
   docPageLength,
   readDocBlockMarks,
@@ -29,3 +29,11 @@ export {
   type StudioDocTakenBack,
   takeBackStudioDocChanges,
 } from "./studioDocRunChanges.ts";
+export {
+  shownStudioDocChanges,
+  type StudioDocKeptChange,
+  studioDocMarkOf,
+  type StudioDocRunTakenBack,
+  takeBackStudioDocRun,
+} from "./studioDocRunNet.ts";
+export { docUpdateClientIds, readDocBlockEditors, readDocStateVector } from "./studioDocEditors.ts";

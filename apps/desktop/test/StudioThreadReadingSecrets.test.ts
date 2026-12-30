@@ -33,6 +33,7 @@ import { makeProcessHost } from "../src/runner/ProcessHost.ts";
 import { cleanupTempDirs, makeBaseTarget, makeTempDir } from "./studioRunnerTestHelpers.ts";
 import {
   noQuestionTools,
+  noSpaceTools,
   noStudioWorkspace,
   scopeA,
   startTestRun,
@@ -258,6 +259,7 @@ describe("what another thread learns of a command or a file", () => {
           const tools = makeStudioZekeTools({
             workspace: noStudioWorkspace,
             store,
+            ...noSpaceTools(),
             questions: noQuestionTools,
             sendMessage: noQuestionTools.askUser,
             sendChannelMessage: noQuestionTools.askUser,

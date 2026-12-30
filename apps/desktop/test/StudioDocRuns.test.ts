@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { decodeYDocFromUpdate, docYjsFragmentName } from "@zeke/doc-format";
 import { mergeIntoOpenDoc } from "@zeke/doc-format/docMerge";
 import { markdownToDoc } from "@zeke/doc-format/markdown";
+import { shownStudioDocChanges } from "@zeke/doc-format/studioDocAgents";
 import { studioDocBodyOf } from "@zeke/shared/studioDocs";
 import { Effect } from "effect";
 import { randomUUID } from "node:crypto";
@@ -13,7 +14,6 @@ import {
   studioMaxDocRunRecords,
 } from "../src/main/studio/store/studioDocRunOps.ts";
 import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
-import { shownDocChanges } from "../src/main/studio/studioDocRuns.ts";
 import { makeStudioSourceDeps } from "../src/main/studio/studioPublish.ts";
 import { makeTestDocumentOps } from "./studioCheckpointTestHelpers.ts";
 import { cleanupTempDirs, makeBaseTarget, makeTempDir } from "./studioRunnerTestHelpers.ts";
@@ -241,7 +241,7 @@ describe("what is kept of a run's changes", () => {
         const oldest = yield* desk.startRun();
         yield* oldest.rewrite("Two", "00");
         yield* oldest.finish;
-        const nothing = JSON.stringify(shownDocChanges([]).summary);
+        const nothing = JSON.stringify(shownStudioDocChanges([]).summary);
         // As many more as fit, without a version of the doc for each.
         for (let made = 0; made < studioMaxDocRunRecords - 1; made += 1) {
           const { runId, finish } = yield* desk.startRun();

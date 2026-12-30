@@ -90,6 +90,11 @@ export const makeRecordingDocRooms = (
           const answer = seedAnswer.current;
           return answer === "unreachable" ? Effect.fail("down") : Effect.succeed(answer);
         }),
+      applyAgentCall: () => Effect.fail("no room"),
+      agentCallsDone: () => Effect.fail("no room"),
+      agentCallState: () => Effect.fail("no room"),
+      undoAgentRun: () => Effect.fail("no room"),
+      agentWorkSettled: () => Effect.void,
       readSnapshot: (docId) =>
         Effect.suspend(() => {
           const snapshot = snapshots.get(docId) ?? null;
