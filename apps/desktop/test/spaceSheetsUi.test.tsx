@@ -481,12 +481,14 @@ describe("A Space workbook's grid", () => {
     }
     expect(asked).toHaveLength(1);
 
-    // The first answer is for inputs since replaced: it is not shown, and
-    // the newest inputs calculate next, the edit between them never.
+    // The newest inputs calculate next, the edit between them never. The
+    // first answer is for inputs since replaced: it shows on the formula,
+    // whose own input is as calculated, and not on the cell typed in since.
     asked[0]!.answer();
     await waitFor(() => expect(asked).toHaveLength(2));
     expect(asked[1]!.workbook.sheets[0]?.cells["B1"]?.input).toBe("950");
-    expect(cell("B2").textContent).not.toBe("1482");
+    await waitFor(() => expect(cell("B2").textContent).toBe("1482"));
+    expect(cell("B1").textContent).toBe("950");
 
     asked[1]!.answer();
     await waitFor(() => expect(cell("B2").textContent).toBe("1900"));

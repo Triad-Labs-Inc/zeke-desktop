@@ -372,4 +372,46 @@ describe("The window's workbook", () => {
     assert.isUndefined(withCalculatedValues(typed, calculated).sheets[0]?.cells["A1"]?.formatted);
     assert.strictEqual(withCalculatedValues(two, null), two);
   });
+
+  it("shows an answer of earlier inputs without an old value on any cell changed since", () => {
+    const sheet = two.sheets[0]!;
+    const earlier: StudioSheetsWorkbook = {
+      ...two,
+      sheets: [
+        {
+          ...sheet,
+          cells: {
+            A1: { input: "5", value: 5, formatted: "5" },
+            A2: { input: "0.5", numberFormat: "0%", value: 0.5, formatted: "50%" },
+            A3: { input: "=A1*2", value: 10, formatted: "10" },
+            A4: { input: "gone", value: "gone", formatted: "gone" },
+            A5: { input: "=1/0", value: null, formatted: "#DIV/0!", error: "#DIV/0!" },
+          },
+        },
+      ],
+    };
+    const now: StudioSheetsWorkbook = {
+      ...two,
+      sheets: [
+        {
+          ...sheet,
+          cells: {
+            A1: { input: "6" },
+            A2: { input: "0.5", numberFormat: "0.00" },
+            A3: { input: "=A1*2" },
+            A5: { input: "=1/1" },
+            A6: { input: "new" },
+          },
+        },
+      ],
+    };
+    assert.deepStrictEqual(withCalculatedValues(now, earlier).sheets[0]?.cells, {
+      A1: { input: "6" },
+      A2: { input: "0.5", numberFormat: "0.00" },
+      // Its own input is as calculated: the previous result until the next answer.
+      A3: { input: "=A1*2", value: 10, formatted: "10" },
+      A5: { input: "=1/1" },
+      A6: { input: "new" },
+    });
+  });
 });
