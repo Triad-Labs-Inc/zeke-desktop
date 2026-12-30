@@ -313,7 +313,7 @@ export const applySpaceWorkbookOps = (
     const workbook = changesBetween(before, after, wrote, answer.ops);
     const order = workbookPart.order();
     const isInOrder = workbookPartMark(before, order) === workbookPartMark(after, order);
-    const cellParts = new Set([
+    const cellParts = [
       // One it left as it was may still be there, which the agent can't tell from the operation.
       ...workbookPartsOf(answer.ops.filter(isPlainSheetRecord)).emptied.filter(
         (part) => readWorkbookPart(part).kind === "cell",
@@ -326,7 +326,15 @@ export const applySpaceWorkbookOps = (
           ? [...(after.sheets.get(id)?.cells.keys() ?? [])].map((at) => workbookPart.cell(id, at))
           : [],
       ),
-    ]);
+    ];
+    const marked = (parts: ReadonlyArray<string>) =>
+      [...new Set(parts)].flatMap((part) => {
+        const mark = workbookPartMark(after, part);
+        const was = workbookPartMark(before, part);
+        // Never one the agent had not read as it was, or it would not learn what others did.
+        const isKnown = was === null || seen.parts.get(part) === was;
+        return mark !== null && isKnown ? [{ id: part, mark }] : [];
+      });
     return {
       ok: true,
       changes: {
@@ -341,16 +349,10 @@ export const applySpaceWorkbookOps = (
         ),
         ids: answer.ids,
         written: [
-          ...partsChanged(workbook),
-          ...(isInOrder ? [] : [order]),
-          ...[...cellParts].slice(0, maxCellsWritten),
-        ].flatMap((part) => {
-          const mark = workbookPartMark(after, part);
-          const was = workbookPartMark(before, part);
-          // Never one the agent had not read as it was, or it would not learn what others did.
-          const isKnown = was === null || seen.parts.get(part) === was;
-          return mark !== null && isKnown ? [{ id: part, mark }] : [];
-        }),
+          ...marked([...partsChanged(workbook), ...(isInOrder ? [] : [order])]),
+          // Those with a mark alone count, or cells it left blank would crowd out the ones it wrote.
+          ...marked(cellParts).slice(0, maxCellsWritten),
+        ],
       },
       change,
       stateVector: Y.encodeStateVector(ydoc),

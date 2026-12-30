@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import {
   applySpaceWorkbookOps,
+  maxCellsWritten,
   readSpaceWorkbook,
   readSpaceWorkbookEditors,
   shownSpaceWorkbookChanges,
@@ -369,6 +370,16 @@ describe("an agent's operations on a Space's workbook", () => {
     const bold = { op: "set_cell", sheetId: "budget", cell: "A1", style: { bold: true } };
     const { written } = book.run().agent([bold, type("budget", "A2", "")]);
     expect(written.map(({ id }) => id)).toEqual(["cell#budget!A1"]);
+  });
+
+  it("answer with the mark of a cell they wrote among many they left blank", () => {
+    const book = bookDoc();
+    const blank = Array.from({ length: maxCellsWritten }, (_, at) => [`D${at + 1}`, null] as const);
+    const cells = { ...Object.fromEntries(blank), B2: { input: "1300" } };
+    const { written } = book.run().agent([{ op: "set_cells", sheetId: "budget", cells }]);
+    const now = readSpaceWorkbook(book.now().update).entries;
+    const part = "cell#budget!B2";
+    expect(written).toEqual([{ id: part, mark: workbookPartMark(now, part) }]);
   });
 
   it("leave a workbook without a title be", () => {
