@@ -36,10 +36,21 @@ const runtimeSpecifiersInSource = (source: string): ReadonlyArray<string> => {
 };
 
 const loadWorkspaceExports = (pkgDir: string): Readonly<Record<string, string>> => {
-  const raw = JSON.parse(readFileSync(path.join(pkgDir, "package.json"), "utf8")) as {
-    readonly exports?: Record<string, string>;
-  };
-  return raw.exports ?? {};
+  const raw: unknown = JSON.parse(readFileSync(path.join(pkgDir, "package.json"), "utf8"));
+  if (typeof raw !== "object" || raw === null || !("exports" in raw)) {
+    return {};
+  }
+  const exportsField: unknown = raw.exports;
+  if (typeof exportsField !== "object" || exportsField === null) {
+    return {};
+  }
+  const result: Record<string, string> = {};
+  for (const [key, value] of Object.entries(exportsField)) {
+    if (typeof value === "string") {
+      result[key] = value;
+    }
+  }
+  return result;
 };
 
 const sharedDir = path.join(repoRoot, "packages/shared");
