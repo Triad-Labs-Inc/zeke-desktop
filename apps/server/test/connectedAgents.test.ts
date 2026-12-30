@@ -22,6 +22,7 @@ import {
 } from "../src/connectedAgents/connectedAgentsService.ts";
 import { connectedAgentsOnOf } from "../src/connectedAgents/connectedAgentsSwitch.ts";
 import { knownApps } from "../src/connectedAgents/knownApps.ts";
+import { HostUnresolved } from "../src/linkPreviews/dnsOverHttps.ts";
 import {
   createSignedInUser,
   deleteUser,
@@ -125,6 +126,12 @@ const document =
       ...more,
     });
 
+const answering =
+  (status: number): Site =>
+  () =>
+    new Response(null, { status });
+const unresolved = () => Effect.fail(new HostUnresolved());
+
 afterEach(() => {
   vi.restoreAllMocks();
 });
@@ -208,6 +215,7 @@ describe("discovery", () => {
         secret: testSecrets.betterAuthSecret,
         publicOrigin: localServerOrigin,
         clientDocument: () => Promise.reject(new Error("Not asked here.")),
+        allowsNewApp: () => Promise.resolve(false),
       });
       const answer = yield* Effect.flatMap(auth, (instance) =>
         Effect.promise(() =>
@@ -343,6 +351,16 @@ describe("an app with a published identity", () => {
         "https://printer.local/app.json",
         "https://db.internal/app.json",
         "https://work.zeke.so/app.json",
+        // Other spellings of an address that is fine.
+        `${address}?n=1`,
+        `${address}?`,
+        `${address}#part`,
+        "https://notes.example.com:443/app.json",
+        "https://notes.example.com./app.json",
+        "https://NOTES.example.com/app.json",
+        "https://notes.example.com/a/../app.json",
+        "https://notes.example.com/",
+        "https://notes.example.com",
       ]) {
         assert.strictEqual(yield* statusAt(never, document(never)), 403, never);
       }
@@ -363,27 +381,171 @@ describe("an app with a published identity", () => {
       for (const [index, site] of refusals.entries()) {
         assert.strictEqual(yield* statusAt(address, site), 403, String(index));
       }
+      for (const status of [400, 401, 403, 404, 410]) {
+        assert.strictEqual(yield* statusAt(address, answering(status)), 403, String(status));
+      }
+      for (const status of [408, 429, 500, 503]) {
+        assert.strictEqual(yield* statusAt(address, answering(status)), 503, String(status));
+      }
       assert.strictEqual(yield* statusAt(address), 503);
+      const documents = makeClientDocuments({
+        fetch: () => Promise.reject(new Error("Not reached.")),
+        resolve: unresolved,
+        ownHost: "localhost",
+      });
+      assert.strictEqual((yield* Effect.promise(() => documents(address))).status, 503);
     }),
   );
 
-  it.effect("cannot make one Worker instance fetch without end", () =>
+  it.effect("cannot make one Worker instance fetch without end, nor use up others' share", () =>
     Effect.gen(function* () {
-      let count = 0;
+      const asked: Array<string> = [];
+      const release: Array<() => void> = [];
       const documents = makeClientDocuments({
-        fetch: () => {
-          count += 1;
-          return Promise.reject(new Error("No site."));
+        fetch: (input) => {
+          const url = urlOf(input);
+          asked.push(url);
+          return url.startsWith("https://slow.")
+            ? new Promise((_resolve, reject) => {
+                release.push(() => reject(new Error("Too slow.")));
+              })
+            : Promise.reject(new Error("No site."));
         },
         resolve: () => Effect.succeed(["93.184.216.34"]),
         ownHost: "localhost",
       });
+      const ask = (address: string) => Effect.promise(() => documents(address));
+
+      // Addresses that are refused cost nothing.
       for (let time = 0; time < 100; time += 1) {
-        yield* Effect.promise(() => documents(`https://notes.example.com/${time}`));
+        yield* ask(`https://notes.example.com/app.json?n=${time}`);
       }
-      assert.strictEqual(count, 60);
-      assert.strictEqual((yield* Effect.promise(() => documents(claudeCode))).status, 200);
+      assert.strictEqual(asked.length, 0);
+
+      // Two at once from one site; another site still gets its turn.
+      const slow = [1, 2, 3].map((n) => documents(`https://slow.example.com/${n}`));
+      assert.strictEqual((yield* Effect.promise(() => slow[2] ?? Promise.reject())).status, 503);
+      yield* ask("https://quick.example.com/app.json");
+      assert.include(asked, "https://quick.example.com/app.json");
+      assert.notInclude(asked, "https://slow.example.com/3");
+      for (const end of release) {
+        end();
+      }
+      yield* Effect.promise(() => Promise.all(slow));
+
+      for (let time = 0; time < 100; time += 1) {
+        yield* ask(`https://notes.example.com/${time}`);
+      }
+      assert.strictEqual(asked.filter((url) => url.startsWith("https://notes.")).length, 10);
+      for (let time = 0; time < 100; time += 1) {
+        yield* ask(`https://site-${time}.example.com/app.json`);
+      }
+      assert.strictEqual(asked.length, 60);
+      assert.strictEqual((yield* ask(claudeCode)).status, 200);
     }),
+  );
+
+  it.live(
+    "that is known works however many strangers' addresses came before",
+    () =>
+      Effect.gen(function* () {
+        const { fetch } = yield* makeAgentsServer();
+        const ask = (clientId: string, uri: string) =>
+          fetch(authorizePath({ client_id: clientId, redirect_uri: uri }));
+        // More sites than Better Auth's reader remembers in a minute.
+        yield* Effect.forEach(
+          Array.from({ length: 1050 }, (_, n) => `https://site-${n}.example.com/app.json`),
+          (clientId) => ask(clientId, callback),
+          { concurrency: 10 },
+        );
+        const answer = yield* ask(claudeCode, callback);
+        assert.strictEqual(locationOf(answer).pathname, "/connect/sign-in");
+      }),
+    timeout,
+  );
+
+  it.live(
+    "is one app under one spelling of its address, added only by a sign-in request, and counted",
+    () =>
+      Effect.gen(function* () {
+        const clientId = `https://notes.example.com/${crypto.randomUUID()}.json`;
+        const returnsTo = "https://notes.example.com/callback";
+        const counted: Array<string> = [];
+        let allowed = false;
+        const { fetch, fetched, stored } = yield* makeAgentsServer(
+          { [clientId]: document(clientId), [`${clientId}?n=1`]: document(`${clientId}?n=1`) },
+          {
+            allowsRegistration: (address) =>
+              Effect.sync(() => {
+                counted.push(address);
+                return allowed;
+              }),
+          },
+        );
+        const ask = (id: string) =>
+          fetch(authorizePath({ client_id: id, redirect_uri: returnsTo }), {
+            // The page's own word for who is asking is not taken.
+            headers: { "cf-connecting-ip": "203.0.113.7", "x-zeke-new-app-from": "other" },
+          });
+        for (const other of [`${clientId}?n=1`, `${claudeCode}?n=1`, `${clientId}#a`]) {
+          assert.strictEqual(locationOf(yield* ask(other)).pathname, "/api/auth/error", other);
+          assert.isUndefined(yield* stored(other));
+        }
+        const token = yield* fetch(agentsAuthPaths.token, {
+          method: "POST",
+          headers: {
+            "content-type": "application/x-www-form-urlencoded",
+            "x-zeke-new-app-from": "203.0.113.7",
+          },
+          body: new URLSearchParams({
+            grant_type: "authorization_code",
+            client_id: clientId,
+            code: "x",
+            code_verifier: "x".repeat(43),
+            redirect_uri: returnsTo,
+          }).toString(),
+        });
+        assert.isAtLeast(token.status, 400);
+        assert.isUndefined(yield* stored(clientId));
+        assert.deepStrictEqual([counted, fetched], [[], []]);
+
+        assert.strictEqual((yield* ask(clientId)).status, 429);
+        assert.isUndefined(yield* stored(clientId));
+        allowed = true;
+        for (let time = 0; time < 2; time += 1) {
+          assert.strictEqual(locationOf(yield* ask(clientId)).pathname, "/connect/sign-in");
+        }
+        // Counted while it is new, and not once it is there; known apps never.
+        assert.strictEqual(locationOf(yield* ask(claudeCode)).origin, localServerOrigin);
+        assert.deepStrictEqual(counted, ["203.0.113.7", "203.0.113.7"]);
+      }),
+    timeout,
+  );
+
+  it.live(
+    "keeps working while its site is down, and stops once its document is gone",
+    () =>
+      Effect.gen(function* () {
+        const clientId = `https://notes.example.com/${crypto.randomUUID()}.json`;
+        // Each server starts with nothing in memory, as after an hour or on another machine.
+        const answerWith = (site: Site, deps: Partial<ConnectedAgentsDeps> = {}) =>
+          Effect.gen(function* () {
+            const { fetch } = yield* makeAgentsServer({ [clientId]: site }, deps);
+            const answer = yield* fetch(
+              authorizePath({
+                client_id: clientId,
+                redirect_uri: "https://notes.example.com/callback",
+              }),
+            );
+            return answer.status === 302 ? locationOf(answer).pathname : answer.status;
+          });
+        const signIn = "/connect/sign-in";
+        assert.strictEqual(yield* answerWith(document(clientId)), signIn);
+        assert.strictEqual(yield* answerWith(answering(503)), signIn);
+        assert.strictEqual(yield* answerWith(document(clientId), { resolve: unresolved }), signIn);
+        assert.strictEqual(yield* answerWith(answering(404)), 400);
+      }),
+    timeout,
   );
 });
 
@@ -631,6 +793,7 @@ describe("once a person approves (the page itself is not built yet)", () => {
           secret: testSecrets.betterAuthSecret,
           publicOrigin: localServerOrigin,
           clientDocument: () => Promise.reject(new Error("Not asked here.")),
+          allowsNewApp: () => Promise.resolve(false),
         });
         const consent = {
           method: "POST",

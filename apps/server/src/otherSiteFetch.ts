@@ -39,7 +39,7 @@ export class PictureRefused extends Schema.TaggedError<
  * many redirects; `too-large`, a `200` whose `content-length` says more
  * than `maxBytes`; `rate-limited`, a `429`, with its `Retry-After` in
  * seconds; `failed`, no answer, a redirect with no usable `location`, or
- * any other status. Most callers answer every reason alike.
+ * any other `status`. Most callers answer every reason alike.
  */
 export class OtherSiteRefused extends Schema.TaggedError<
   OtherSiteRefused,
@@ -47,6 +47,7 @@ export class OtherSiteRefused extends Schema.TaggedError<
 >()("OtherSiteRefused", {
   reason: Schema.Literals(["not-allowed", "too-large", "rate-limited", "failed"]),
   retryAfterSeconds: Schema.optionalKey(Schema.Number),
+  status: Schema.optionalKey(Schema.Number),
 }) {}
 
 /** A refusal of `reason` with no wait. */
@@ -168,7 +169,7 @@ export const followRedirects = (
       }
       if (response.status !== 200) {
         yield* cancelBody(response);
-        return yield* refused("failed");
+        return yield* new OtherSiteRefused({ reason: "failed", status: response.status });
       }
       const length = Number(response.headers.get("content-length") ?? "0");
       if (rules.maxBytes !== undefined && length > rules.maxBytes) {

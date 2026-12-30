@@ -15,6 +15,7 @@ import {
   protectedResourceDocumentPaths,
 } from "./agentAddresses.ts";
 import { baseAgentScopes, requestedAgentScopes } from "./agentScopes.ts";
+import { newAppFromHeader } from "./clientDiscovery.ts";
 import { makeClientDocuments } from "./clientDocuments.ts";
 import { readClientMetadata } from "./clientMetadata.ts";
 import type { ConnectedAgentsService } from "./ConnectedAgents.ts";
@@ -152,6 +153,7 @@ export const makeConnectedAgents = (deps: ConnectedAgentsDeps): ConnectedAgentsS
         secret: deps.secret,
         publicOrigin,
         clientDocument,
+        allowsNewApp: (address) => Effect.runPromise(deps.allowsRegistration(address)),
       }),
     ),
   );
@@ -180,7 +182,8 @@ export const makeConnectedAgents = (deps: ConnectedAgentsDeps): ConnectedAgentsS
     );
 
   const authorize = Effect.gen(function* () {
-    if (!(yield* deps.allowsRequest(yield* counted))) {
+    const from = yield* counted;
+    if (!(yield* deps.allowsRequest(from))) {
       return HttpServerResponse.text("Too many requests. Try again in a minute.", tooMany);
     }
     const request = yield* HttpServerRequest;
@@ -196,7 +199,11 @@ export const makeConnectedAgents = (deps: ConnectedAgentsDeps): ConnectedAgentsS
     }
     const cookie = request.headers["cookie"];
     const answer = yield* ask(`${agentsAuthPaths.authorize}?${query}`, {
-      headers: { accept: "text/html", ...(cookie === undefined ? {} : { cookie }) },
+      headers: {
+        accept: "text/html",
+        [newAppFromHeader]: from,
+        ...(cookie === undefined ? {} : { cookie }),
+      },
     });
     return HttpServerResponse.fromWeb(answer).pipe(HttpServerResponse.setHeaders(notStored));
   });

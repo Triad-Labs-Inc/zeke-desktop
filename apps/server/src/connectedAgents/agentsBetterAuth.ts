@@ -1,10 +1,11 @@
 import { BetterAuth, type Database as AuthDatabase } from "@alchemy.run/better-auth";
-import { cimd } from "@better-auth/cimd";
 import { mcp } from "@better-auth/mcp";
+import { extendOAuthProvider } from "@better-auth/oauth-provider";
 import { Effect, type Layer, type Redacted } from "effect";
 import { sharedBetterAuthOptions } from "../betterAuth.ts";
 import { agentsApprovePath, agentsSignInPath, mcpResourceOf } from "./agentAddresses.ts";
 import { allAgentScopes, baseAgentScopes } from "./agentScopes.ts";
+import { type ClientDiscoveryOptions, makeClientDiscovery } from "./clientDiscovery.ts";
 
 /**
  * Better Auth for connected agents: the OAuth server that apps sign in to.
@@ -27,18 +28,16 @@ const logAgentsBetterAuth = (level: string) => {
   }
 };
 
-const unlimited = 1_000_000;
-
 export const makeAgentsBetterAuth = (
   database: Layer.Layer<AuthDatabase>,
-  options: {
+  options: ClientDiscoveryOptions & {
     readonly secret: Redacted.Redacted;
     readonly publicOrigin: string;
-    /** The document at a client id (`clientDocuments.ts`). */
-    readonly clientDocument: (clientId: string, signal?: AbortSignal | null) => Promise<Response>;
   },
 ) => {
   const resource = mcpResourceOf(options.publicOrigin);
+  // One object: `init` runs again with each request, and adds it once.
+  const extension = { clientDiscovery: makeClientDiscovery(options) };
   return BetterAuth({
     ...sharedBetterAuthOptions(options.secret, options.publicOrigin),
     logger: { log: logAgentsBetterAuth },
@@ -62,28 +61,12 @@ export const makeAgentsBetterAuth = (
         // instance, and are too low for the many people behind one address.
         rateLimit: { authorize: false, token: false, register: false, revoke: false },
       }),
-      cimd({
-        metadataProfile: "mcp-2026-07-28",
-        fetchClientMetadataResource: (address, init) =>
-          options.clientDocument(
-            typeof address === "string"
-              ? address
-              : address instanceof URL
-                ? address.href
-                : address.url,
-            init?.signal,
-          ),
-        // An app keeps working for a day while its site is down.
-        metadataStaleIfError: 24 * 60 * 60,
-        // These also count known apps, which cost no fetch, so strangers
-        // could use them up; `clientDocuments.ts` limits real fetches.
-        metadataFetchPolicy: {
-          maximumConcurrentFetches: unlimited,
-          maximumConcurrentFetchesPerOrigin: unlimited,
-          maximumFetchesPerMinute: unlimited,
-          maximumFetchesPerOriginPerMinute: unlimited,
+      {
+        id: "zeke-client-discovery",
+        init: (context) => {
+          extendOAuthProvider(context, extension);
         },
-      }),
+      },
     ],
   }).pipe(Effect.provide(database));
 };
