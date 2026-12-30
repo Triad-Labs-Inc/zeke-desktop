@@ -18,9 +18,9 @@ import { isReadableStudioPath, isReadOnlyRootWritePath } from "../../studio/file
 import {
   closedPrivateRoots,
   doesCommandNamePrivateFolder,
-  folderOfGlob,
   isPrivateStudioPath,
   privateFolderNote,
+  startOfGlob,
 } from "../../studio/privateFolders.ts";
 import { canonicalizePathWithMissingTail } from "../../studio/pathContainment.ts";
 import type { AdapterRunInput } from "../HarnessAdapter.ts";
@@ -112,14 +112,14 @@ const privateFolderMatcher = (input: FolderInput): HookCallbackMatcher => ({
       if (event.hook_event_name !== "PreToolUse" || !isRecord(event.tool_input)) return {};
       const { tool_name: tool, tool_input: call, cwd } = event;
       const named = extractClaudePathFields(tool, call).all.map(({ value }) => value);
-      const glob = tool === "Glob" ? call.pattern : tool === "Grep" ? call.glob : undefined;
-      if (typeof glob === "string") named.push(folderOfGlob(glob));
-      // Without a path, a search starts where Claude Code's shell is.
-      if (
-        (tool === "Glob" || tool === "Grep" || tool === "LS") &&
-        (typeof call.path !== "string" || call.path.trim().length === 0)
-      ) {
-        named.push(cwd);
+      if (tool === "Glob" || tool === "Grep" || tool === "LS") {
+        // Without a path, a search starts where Claude Code's shell is.
+        const folder =
+          typeof call.path === "string" && call.path.trim().length > 0 ? call.path.trim() : cwd;
+        named.push(folder);
+        const glob = tool === "Glob" ? call.pattern : tool === "Grep" ? call.glob : undefined;
+        // One that only starts above the app data is for `privateFolderDenyRules`.
+        if (typeof glob === "string") named.push(startOfGlob(glob, folder));
       }
       const isRefused =
         named.some((candidate) => isPrivateStudioPath(input, candidate, cwd)) ||

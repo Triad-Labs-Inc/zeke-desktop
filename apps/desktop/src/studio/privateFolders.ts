@@ -129,6 +129,17 @@ export const folderOfGlob = (pattern: string): string => {
   return before.slice(0, Math.max(before.lastIndexOf("/"), before.lastIndexOf("\\")) + 1);
 };
 
+/**
+ * Where a search in `folder` for files like `glob` starts, as a glob can lead out of the folder;
+ * blank when that is the folder itself.
+ */
+export const startOfGlob = (glob: string, folder: string): string => {
+  const start = folderOfGlob(glob);
+  return start.trim().length === 0 || path.isAbsolute(start) || /^~[\\/]/u.test(start)
+    ? start
+    : `${folder}/${start}`;
+};
+
 /** A command and a path in one spelling: no quotes or escapes, one kind of slash, one case. */
 const plainText = (text: string): string => {
   const home = homedir();

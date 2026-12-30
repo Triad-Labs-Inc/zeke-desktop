@@ -22,6 +22,7 @@ import {
   folderOfGlob,
   isPrivateStudioPath,
   privateFolderNote,
+  startOfGlob,
 } from "../src/studio/privateFolders.ts";
 import { makeCodexRunInput } from "./studioCodexTestHelpers.ts";
 import { cleanupTempDirs, makeBaseTarget, makeTempDir } from "./studioRunnerTestHelpers.ts";
@@ -155,6 +156,11 @@ describe("Zeke's own app data", () => {
     assert.strictEqual(folderOfGlob("/a/b c/**/*.sqlite"), "/a/b c/");
     assert.strictEqual(folderOfGlob("*.ts"), "");
     assert.strictEqual(folderOfGlob("/a/b.txt"), "/a/b.txt");
+    // A glob is of the folder it is given with, and can lead out of it.
+    assert.strictEqual(startOfGlob("../b/*.md", "/a"), "/a/../b/");
+    assert.strictEqual(startOfGlob("/b/*.md", "/a"), "/b/");
+    assert.strictEqual(startOfGlob("~/b/*.md", "/a"), "~/b/");
+    assert.strictEqual(startOfGlob("*.md", "/a"), "");
   });
 });
 
@@ -199,6 +205,15 @@ describe("What keeps each harness out of it, also in Full access", () => {
       ["Glob", { pattern: "*.sqlite", path: " " }, cache],
       ["LS", { path: "" }, cache],
       ["Grep", { pattern: "secret", glob: `${desk.appData}/**/*.sqlite` }],
+      // A glob is of the call's own folder, not of the shell's.
+      ["Glob", { pattern: "Zeke/**", path: path.dirname(desk.appData) }],
+      ["Glob", { pattern: "../Application Support/Zeke/**", path: desk.workDir }, desk.home],
+      ["Grep", { pattern: "x", glob: "Zeke/cache/*", path: path.dirname(desk.appData) }],
+      [
+        "Grep",
+        { pattern: "x", glob: "../../Application Support/Zeke/**", path: `${desk.home}/a/b` },
+      ],
+      ["Glob", { pattern: "Zeke/**", path: "../Application Support" }],
       ["Bash", { command: `sqlite3 "${desk.cacheFile}" .dump` }],
     ];
     for (const [tool, input, cwd] of refused) {
@@ -211,6 +226,8 @@ describe("What keeps each harness out of it, also in Full access", () => {
       ["Glob", { pattern: "**/*.md" }],
       ["Grep", { pattern: desk.appData }],
       ["Grep", { pattern: "notes", path: "", glob: "**/*.md" }],
+      // Only from the shell's folder would this lead there.
+      ["Glob", { pattern: "../Application Support/Zeke/**", path: `${desk.home}/a/b` }],
       ["Bash", { command: "git status" }],
     ];
     for (const [tool, input] of allowed) {
@@ -243,11 +260,33 @@ describe("What keeps each harness out of it, also in Full access", () => {
     assert.isFalse(await ask("write", { path: desk.cacheFile, content: "" }));
     assert.isFalse(await ask("grep", { pattern: "secret", path: desk.home }));
     assert.isFalse(await ask("find", { pattern: `${desk.appData}/*` }));
+    assert.isFalse(await ask("find", { pattern: `${desk.home}/**/*.sqlite` }));
+    assert.isFalse(await ask("find", { pattern: "../**/*.sqlite" }));
+    assert.isFalse(await ask("grep", { pattern: "secret", glob: `${desk.home}/**` }));
+    const [other, inside] = [path.join(desk.home, "other"), path.join(desk.workDir, "src")];
+    assert.isFalse(await ask("find", { path: other, pattern: "../Application Support/Zeke/*" }));
+    assert.isFalse(await ask("grep", { path: other, pattern: "x", glob: "../**" }));
+    // From the search's own folder this stays in the thread's.
+    assert.isTrue(await ask("find", { path: inside, pattern: "../*.md" }));
+    // What `grep` looks for names no file.
+    assert.isTrue(await ask("grep", { pattern: `/.*${desk.appData}` }));
     assert.isFalse(await ask("bash", { command: `cat "${desk.cacheFile}"` }));
     assert.isTrue(await ask("read", { path: "notes.md" }));
     assert.isTrue(await ask("grep", { pattern: "notes" }));
     assert.isTrue(await ask("bash", { command: "cat notes.md" }));
     assert.isTrue(await ask("read", { path: path.join(desk.home, "elsewhere.md") }));
+    // Without a path, in the folder Pi is in.
+    const askIn = (cwd: string, toolName: string, call: Record<string, unknown> = {}) =>
+      evaluatePiToolGate({ input, signal, gate: { toolName, input: call, cwd } });
+    const cache = path.dirname(desk.cacheFile);
+    assert.isFalse(await askIn(cache, "ls"));
+    assert.isFalse(await askIn(cache, "read"));
+    for (const cwd of [cache, desk.home]) {
+      assert.isFalse(await askIn(cwd, "grep", { pattern: "secret" }));
+      assert.isFalse(await askIn(cwd, "find", { pattern: "*.sqlite" }));
+    }
+    assert.isTrue(await askIn(desk.home, "ls"));
+    assert.isTrue(await askIn(desk.workDir, "ls"));
   });
 
   it("OpenCode: folders outside the thread's own, edits and commands", async () => {
@@ -288,6 +327,20 @@ describe("What keeps each harness out of it, also in Full access", () => {
     }
     assert.strictEqual(await ask("glob", [`${desk.home}/**/*.sqlite`]), "reject");
     assert.strictEqual(await ask("grep", ["notes"]), "once");
+    // A glob is of the search's own folder; what `grep` looks for names no file.
+    const other = { path: path.join(desk.home, "other") };
+    const lead = "../Application Support/Zeke/**";
+    assert.strictEqual(await ask("glob", [lead], other), "reject");
+    assert.strictEqual(await ask("grep", ["x"], { ...other, include: lead }), "reject");
+    assert.strictEqual(await ask("grep", ["/.*x"], other), "once");
+    // Searches outside the thread's folder come as this, and so does reading a file there.
+    for (const above of [desk.home, path.dirname(desk.appData)]) {
+      assert.strictEqual(await ask("external_directory", [`${above}/*`]), "reject", above);
+      const searched = { filepath: above, parentDir: above };
+      assert.strictEqual(await ask("external_directory", [`${above}/*`], searched), "reject");
+      const file = { filepath: path.join(above, "notes.md"), parentDir: above };
+      assert.strictEqual(await ask("external_directory", [`${above}/*`], file), "once", above);
+    }
     // Without a path it starts in the thread's folder, which may be above it too.
     assert.strictEqual(
       await evaluateOpenCodePermissionRequest({

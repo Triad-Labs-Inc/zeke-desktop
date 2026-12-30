@@ -26,6 +26,7 @@ import {
   doesSearchReachPrivateFolder,
   folderOfGlob,
   isPrivateStudioPath,
+  startOfGlob,
 } from "../../studio/privateFolders.ts";
 import type { AdapterRunInput } from "../HarnessAdapter.ts";
 import {
@@ -962,6 +963,39 @@ const extractPermissionPaths = (req: OpenCodePermissionRequestPayload): Readonly
   return Array.from(new Set(paths));
 };
 
+/** The folders a request opens with all that is in them, for a search to walk through. */
+const searchedFolders = ({
+  permission,
+  patterns,
+  metadata,
+}: OpenCodePermissionRequestPayload): ReadonlyArray<string> => {
+  switch (permission.toLowerCase()) {
+    case "glob":
+    case "grep": {
+      const paths = pathReadings(metadata.path);
+      // Without a path, a search starts in the thread's folder.
+      const folders = paths.length > 0 ? paths : ["."];
+      // What `grep` looks for is text, and only its `include` says which files.
+      const globs = permission.toLowerCase() === "glob" ? patterns : pathReadings(metadata.include);
+      return [
+        ...folders,
+        ...folders.flatMap((folder) => globs.map((glob) => startOfGlob(glob, folder))),
+      ];
+    }
+    case "list":
+      return [...pathReadings(metadata.path), ...patterns.map(folderOfGlob)];
+    case "external_directory": {
+      // How OpenCode asks for a file or a search outside the thread's folder: by the folder of
+      // either. Version 1 also says which of the two it is; version 2 doesn't, so there a file
+      // right above the app data is refused with the searches.
+      const named = pathReadings(metadata.filepath);
+      return named.length > 0 ? named : patterns.map(folderOfGlob);
+    }
+    default:
+      return [];
+  }
+};
+
 const isStudioToolPermission = (
   input: AdapterRunInput,
   permission: string,
@@ -1022,14 +1056,9 @@ export const evaluateOpenCodePermissionRequest = async (options: {
   const primaryPath = targetPaths[0] ?? null;
 
   const isCommand = lowerPerm === "bash" || lowerPerm === "shell" || lowerPerm === "powershell";
-  const isSearch = lowerPerm === "glob" || lowerPerm === "grep" || lowerPerm === "list";
-  const folders = targetPaths.map(folderOfGlob);
-  // Without a path, a search starts in the thread's folder.
-  if (isSearch && pathReadings(request.metadata.path).length === 0) folders.push(".");
   if (
-    folders.some((folder) =>
-      isSearch ? doesSearchReachPrivateFolder(input, folder) : isPrivateStudioPath(input, folder),
-    ) ||
+    targetPaths.some((candidate) => isPrivateStudioPath(input, folderOfGlob(candidate))) ||
+    searchedFolders(request).some((folder) => doesSearchReachPrivateFolder(input, folder)) ||
     (isCommand &&
       [extractShellCommandText({ rawInput: request.metadata }), ...request.patterns].some(
         (command) => doesCommandNamePrivateFolder(input, command),
