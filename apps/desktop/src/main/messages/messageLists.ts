@@ -5,9 +5,14 @@ import {
   messagePageMaxLimit,
   type UnsentMessageView,
 } from "@zeke/shared";
+import { DateTime } from "effect";
 import { type ChannelKey, isSameChannel } from "../channelKey.ts";
 import type { OptimisticUnreadPosition } from "../unread/optimisticUnread.ts";
-import { type ChannelOnScreen, statusWithoutToken } from "../channels/channelLists.ts";
+import {
+  type ChannelOnScreen,
+  type EntryMessage,
+  statusWithoutToken,
+} from "../channels/channelLists.ts";
 import {
   asPosition,
   beforePageStretch,
@@ -558,6 +563,28 @@ export const newestPostsIn = (state: MessagesState, key: ChannelKey): NewestPost
     newest.set(place, ofPlace);
   }
   return newest;
+};
+
+/**
+ * Message `sequence` of `key` as an entry of its conversation, when the
+ * channel or the thread on screen holds it; `undefined` when neither does,
+ * when it is deleted, or when its author is only in Slack, whose name as
+ * the server lists it the view does not keep (`slackAuthorNameOf`).
+ */
+export const heldMessageIn = (
+  state: MessagesState,
+  key: ChannelKey,
+  sequence: number,
+): EntryMessage | undefined => {
+  if (!isOnScreen(state, key)) {
+    return undefined;
+  }
+  const held =
+    state.channel?.messages.findLast((message) => message.sequence === sequence) ??
+    state.thread?.replies.findLast((message) => message.sequence === sequence);
+  return held === undefined || held.deleted || held.slackAuthor !== undefined
+    ? undefined
+    : { ...held, createdAt: DateTime.makeUnsafe(held.sentAt) };
 };
 
 /**

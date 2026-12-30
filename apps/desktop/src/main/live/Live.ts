@@ -26,7 +26,7 @@ import {
   Semaphore,
 } from "effect";
 import { Accounts } from "../accounts/Accounts.ts";
-import type { ChannelKey } from "../channelKey.ts";
+import { type ChannelKey, isSameChannel } from "../channelKey.ts";
 import { Channels } from "../channels/Channels.ts";
 import { makeFollowers } from "../followers.ts";
 import { CustomEmoji } from "../customEmoji/CustomEmoji.ts";
@@ -34,7 +34,7 @@ import { Members } from "../members/Members.ts";
 import { Slack } from "../slack/Slack.ts";
 import { Messages } from "../messages/Messages.ts";
 import { NotificationSettings } from "../notificationSettings/NotificationSettings.ts";
-import { Notifications } from "../notifications/Notifications.ts";
+import { type MessageRead, Notifications } from "../notifications/Notifications.ts";
 import { ServerApi } from "../ServerApi.ts";
 import { Unread } from "../unread/Unread.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
@@ -87,8 +87,10 @@ import { makeOwnSignals } from "./ownSignals.ts";
  *   `Channels.refresh` when the person's list lacks the channel
  *   (`Channels.listChangedBy`): a conversation reaches the list, or comes
  *   back to it after being hidden, only so. A conversation of the list
- *   moves to its top at once (`Channels.bumpConversation`), and the list
- *   loads again (coalesced) for its preview, which no notice carries.
+ *   moves to its top with that message's preview
+ *   (`Channels.bumpConversation`), read alone since no notice carries it
+ *   (`conversationMoved`); the list loads again (coalesced) only when that
+ *   read cannot say.
  *   The catch-up after an open or a passed check reloads the list for a
  *   channel the server listed that the list lacks. The notice goes to
  *   `Unread.channelMessage` too, which counts it as unread in any
@@ -200,6 +202,12 @@ interface LiveState {
   /** Tokens the server refused, not used again until the window's refresh. */
   readonly refusedTokens: ReadonlySet<string>;
 }
+
+/**
+ * How long a conversation's move in the list waits for its message, before
+ * it moves without it and the list loads again for its preview.
+ */
+const entryReadTimeout = "3 seconds";
 
 /** `channelId` in `connection`'s workspace, through its account. */
 const channelOf = (connection: WantedConnection, channelId: string): ChannelKey => ({
@@ -529,6 +537,59 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
         );
       });
 
+    /**
+     * A conversation of the list got the entry `notice` names: moves it up
+     * with that entry's preview, from the message itself, and loads the
+     * whole list (coalesced) only when that cannot be told for certain. The
+     * message is the one `caughtUp` brought to the channel on screen, else
+     * `page`, the read `Notifications` shares.
+     *
+     * A notice that says nothing of its message (`inMainList` missing) is an
+     * older server's, or a line that is no message: people added, whom only
+     * the list names, a doc card or a Slack link. It loads the list.
+     */
+    const conversationMoved = (
+      running: RunningConnection,
+      key: ChannelKey,
+      notice: LiveChannelMessage,
+      caughtUp: Effect.Effect<void>,
+      page: MessageRead,
+    ) =>
+      Effect.gen(function* () {
+        if (!(yield* channels.lacksEntry(key, notice.sequence))) {
+          return;
+        }
+        const read = Effect.gen(function* () {
+          const onScreen = yield* channels.onScreen;
+          if (onScreen !== undefined && isSameChannel(onScreen, key)) {
+            yield* caughtUp;
+            const held = yield* messages.heldMessage(key, notice.sequence);
+            if (held !== undefined) {
+              return held;
+            }
+          }
+          const { messages: found } = yield* page;
+          return found.find((message) => message.sequence === notice.sequence);
+        });
+        const message =
+          notice.inMainList === undefined
+            ? undefined
+            : yield* read.pipe(
+                Effect.timeout(entryReadTimeout),
+                Effect.orElseSucceed(() => undefined),
+              );
+        // Hidden while it was read: only the list says whether it comes back.
+        if (yield* reloadChannelsIfChangedBy(running, [key.channelId])) {
+          return;
+        }
+        // Deleted since, its preview is an earlier entry's, which only the list knows.
+        const isThere =
+          message !== undefined && (message.deletedAt === undefined || message.deletedAt === null);
+        if (yield* channels.bumpConversation(key, notice.sequence, isThere ? message : undefined)) {
+          yield* reloadChannels;
+        }
+      });
+
     const channelMessage = (running: RunningConnection, notice: LiveChannelMessage) => {
       const key = channelOf(running, notice.channelId);
       // In the background, so the socket keeps being read meanwhile.
@@ -536,27 +597,36 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
       // the one on screen. A message in a channel the list lacks (a
       // conversation someone else just started, or one the person hid)
       // loads the list again: that is the only notice of it. One in a
-      // conversation of the list moves it to the top here at once
-      // (`Channels.bumpConversation`), and a coalesced load brings its
-      // preview and the server's order.
-      return Effect.forkIn(
-        Effect.all(
+      // conversation of the list moves it to the top (`conversationMoved`).
+      const work = Effect.gen(function* () {
+        // In a fiber of its own, started by whoever needs the message first,
+        // so one that stops waiting does not take it from the other.
+        const reading = yield* Effect.cached(
+          Effect.forkIn(
+            server.listMessagesAfter(running.token, key.workspaceId, key.channelId, {
+              after: notice.sequence - 1,
+              limit: 1,
+            }),
+            scope,
+          ),
+        );
+        const page = Effect.flatMap(reading, Fiber.join);
+        const catchingUp = yield* Effect.forkIn(
+          messages.channelAdvanced(
+            key,
+            notice.position === undefined ? undefined : asPosition(notice.position),
+          ),
+          scope,
+        );
+        const caughtUp = Fiber.join(catchingUp);
+        yield* Effect.all(
           [
             unread.channelMessage(key, notice),
-            notifications.channelMessage(key, notice),
-            messages
-              .channelAdvanced(
-                key,
-                notice.position === undefined ? undefined : asPosition(notice.position),
-              )
-              .pipe(Effect.andThen(endTypingOfPosters(running, notice.channelId))),
+            notifications.channelMessage(key, notice, page),
+            caughtUp.pipe(Effect.andThen(endTypingOfPosters(running, notice.channelId))),
             reloadChannelsIfChangedBy(running, [notice.channelId]).pipe(
               Effect.flatMap((reloaded) =>
-                reloaded
-                  ? Effect.void
-                  : channels
-                      .bumpConversation(key, notice.sequence)
-                      .pipe(Effect.flatMap((moved) => (moved ? reloadChannels : Effect.void))),
+                reloaded ? Effect.void : conversationMoved(running, key, notice, caughtUp, page),
               ),
             ),
             // A live message from someone only in Slack (`authorUserId === null`)
@@ -568,9 +638,9 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
               : Effect.void,
           ],
           { concurrency: "unbounded", discard: true },
-        ),
-        scope,
-      ).pipe(Effect.asVoid);
+        );
+      });
+      return Effect.forkIn(work, scope).pipe(Effect.asVoid);
     };
 
     /** Messages of a channel changed (an edit, a delete): in the background, as above. */
@@ -587,8 +657,9 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
               notice.reactionOnly === true,
               notice.copied === true,
             ),
-            // An edit or a delete may be a conversation's last entry: the
-            // DMs list must not keep its old words. A reaction changes none.
+            // An edit or a delete may be a conversation's last entry (the
+            // notice does not say which message an edit changed): the DMs
+            // list must not keep its old words. A reaction changes none.
             notice.reactionOnly === true
               ? Effect.void
               : channels

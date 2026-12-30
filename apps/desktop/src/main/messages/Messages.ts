@@ -12,6 +12,7 @@ import { isCurrentSession as isCurrent, sessionNotices } from "../accounts/accou
 import { Cache } from "../cache/Cache.ts";
 import type { Position } from "../cache/messageRuns.ts";
 import type { ChannelKey } from "../channelKey.ts";
+import type { EntryMessage } from "../channels/channelLists.ts";
 import { Channels } from "../channels/Channels.ts";
 import { makeCoalesced } from "../coalesced.ts";
 import { ServerApi } from "../ServerApi.ts";
@@ -20,6 +21,7 @@ import { Workspaces } from "../workspaces/Workspaces.ts";
 import { makeLoadFailures } from "./loadFailures.ts";
 import {
   type NewestPosts,
+  heldMessageIn,
   newestLoadedIn,
   newestPostsIn,
   revealHandled,
@@ -385,6 +387,8 @@ const makeMessages = Effect.gen(function* () {
       Ref.get(state).pipe(Effect.map((current) => newestLoadedIn(current, key))),
     newestPostsIn: (key) =>
       Ref.get(state).pipe(Effect.map((current) => newestPostsIn(current, key))),
+    heldMessage: (key, sequence) =>
+      Ref.get(state).pipe(Effect.map((current) => heldMessageIn(current, key, sequence))),
     heldFile: (key, messageId, fileId) =>
       Ref.get(state).pipe(Effect.map((current) => heldFileIn(current, key, messageId, fileId))),
     heldSlackFile: (key, messageId, position) =>
@@ -714,6 +718,12 @@ export class Messages extends Context.Service<
      * landed in the box they typed in.
      */
     newestPostsIn(key: ChannelKey): Effect.Effect<NewestPosts | undefined>;
+    /**
+     * Message `sequence` of `key` when it is on screen, or `undefined`
+     * (`heldMessageIn`). For `Live`, which shows it in the DMs list with no
+     * read of its own.
+     */
+    heldMessage(key: ChannelKey, sequence: number): Effect.Effect<EntryMessage | undefined>;
     /**
      * The file `fileId` of message `messageId` of `key` as the window shows
      * it (`heldFileIn`), or `undefined`: for the files of messages, which

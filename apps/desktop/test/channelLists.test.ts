@@ -3,7 +3,6 @@ import type {
   ChannelMember,
   ChannelView,
   Conversation,
-  Message,
   MessageFile,
 } from "@zeke/shared";
 import { DateTime } from "effect";
@@ -16,6 +15,8 @@ import {
   channelOnScreen,
   channelsForView,
   type ChannelsState,
+  enterMessage,
+  type EntryWords,
   finishBrowseLoad,
   finishCandidatesLoad,
   finishLoad,
@@ -25,6 +26,7 @@ import {
   fromConversation,
   heldSlackPersonIn,
   isConversation,
+  lacksEntry,
   loadAgainAfterBump,
   mergeChannelSlackPeople,
   noChannels,
@@ -938,14 +940,13 @@ const file = (id: string): MessageFile => ({
 const saved = (
   text: string,
   files: ReadonlyArray<MessageFile> = [],
-  reply: { readonly alsoInChannel: boolean } | null = null,
-): Pick<Message, "text" | "author" | "files"> & {
-  readonly reply: { readonly alsoInChannel: boolean } | null;
-} => ({
+  reply: EntryWords["reply"] = null,
+): EntryWords => ({
   text,
-  author: { _tag: "Person", userId: "ada", name: "Ada", image: null },
+  author: { userId: "ada", name: "Ada" },
   files,
   reply,
+  event: null,
 });
 
 describe("a conversation's preview after a move", () => {
@@ -985,6 +986,139 @@ describe("a conversation's preview after a move", () => {
       bumpConversation(loading, "id-grace", 4, now, { loadFollows: true }).bumpedDuringLoad,
     ).toBe(false);
     expect(bumpConversation(loading, "id-grace", 4, now).bumpedDuringLoad).toBe(true);
+  });
+});
+
+/** Message `sequence` of someone else, saved `sequence` minutes past noon. */
+const heardFrom = (sequence: number, text: string, more: Partial<EntryWords> = {}) => ({
+  ...saved(text),
+  author: { userId: "grace", name: "Grace" },
+  ...more,
+  sequence,
+  createdAt: DateTime.makeUnsafe(Date.UTC(2026, 10, 28, 12, sequence)),
+});
+const loadedList = () => loadedWith(fromChannelList(serverList(), "ada").list);
+const graceIn = (state: ChannelsState) =>
+  state.channels.find((entry) => entry.id === "id-grace")?.conversation;
+
+describe("a message read for a conversation of the list", () => {
+  const reply = { alsoInChannel: false };
+
+  it("shows it as the server's list would: whose it is, and nothing for an entry without words", () => {
+    const state = loadedList();
+    const previewOf = (message: EntryWords) => savedEntryPreview(state, "id-grace", message);
+    expect(previewOf(heardFrom(5, "Hi <@ada>, <@nobody>"))).toEqual({
+      kind: "message",
+      text: "Hi @Ada, @unknown",
+      authorName: "Grace",
+      isSelf: false,
+    });
+    expect(previewOf(heardFrom(5, "", { files: [file("a")] }))).toMatchObject({
+      kind: "file",
+      text: "Shared a file",
+      isSelf: false,
+    });
+    const slackAuthor = {
+      slackPersonId: "slack-1",
+      name: "Linus",
+      kind: "person" as const,
+      company: null,
+      hasPicture: false,
+    };
+    expect(previewOf(heardFrom(5, "From Slack", { author: null, slackAuthor }))).toMatchObject({
+      authorName: "Linus",
+      isSelf: false,
+    });
+    // An account that is gone.
+    expect(previewOf(heardFrom(5, "Bye", { author: null }))).toMatchObject({
+      authorName: null,
+      isSelf: false,
+    });
+    expect(previewOf(heardFrom(5, "aside", { reply }))).toBeUndefined();
+    expect(previewOf(heardFrom(5, "", { deletedAt: DateTime.makeUnsafe(0) }))).toBeUndefined();
+    expect(
+      previewOf(
+        heardFrom(5, "", { event: { _tag: "PeopleAdded", people: [], sharedHistory: false } }),
+      ),
+    ).toBeUndefined();
+    // The server reads only the first 1,000 code points of a text.
+    expect(previewOf(heardFrom(5, `👋${" ".repeat(999)}late`))?.text).toBe("👋");
+  });
+
+  it("moves the conversation up with the message's own time and words", () => {
+    const { state, isUnsure } = enterMessage(loadedList(), "id-group", heardFrom(5, "Both of you"));
+    expect(isUnsure).toBe(false);
+    expect(state.channels.map((entry) => entry.id).slice(2)).toEqual([
+      "id-notes",
+      "id-group",
+      "id-grace",
+    ]);
+    expect(state.channels[3]?.conversation).toMatchObject({
+      lastEntryAt: heardFrom(5, "").createdAt,
+      lastEntryPreview: { text: "Both of you" },
+    });
+    // The same message again changes nothing, and is not worth reading.
+    expect(lacksEntry(state, "id-group", 5)).toBe(false);
+    expect(lacksEntry(state, "id-group", 6)).toBe(true);
+    expect(enterMessage(state, "id-group", heardFrom(5, "Both of you")).state).toBe(state);
+    // A channel, and one the list lacks.
+    expect(lacksEntry(state, "id-design", 9)).toBe(false);
+    expect(lacksEntry(state, "id-unknown", 9)).toBe(false);
+  });
+
+  it("keeps the newest of two messages read at once, whichever answers first", () => {
+    const newest = enterMessage(loadedList(), "id-grace", heardFrom(6, "Second")).state;
+    const late = enterMessage(newest, "id-grace", heardFrom(5, "First"));
+    expect(late).toEqual({ state: newest, isUnsure: false });
+    expect(graceIn(late.state)?.lastEntryPreview?.text).toBe("Second");
+  });
+
+  it("moves for a plain reply without its words, and is unsure of a message read after it", () => {
+    const before = enterMessage(loadedList(), "id-grace", heardFrom(5, "Before")).state;
+    const replied = enterMessage(before, "id-grace", heardFrom(7, "aside", { reply })).state;
+    expect(graceIn(replied)).toMatchObject({
+      lastEntryAt: heardFrom(7, "").createdAt,
+      lastEntryPreview: { text: "Before" },
+    });
+    // Its words are the newest the DMs list shows, or an older one's: the list says.
+    expect(lacksEntry(replied, "id-grace", 6)).toBe(true);
+    expect(enterMessage(replied, "id-grace", heardFrom(6, "Between"))).toEqual({
+      state: replied,
+      isUnsure: true,
+    });
+    // A reply behind it has no words to lose.
+    expect(enterMessage(replied, "id-grace", heardFrom(6, "aside", { reply })).isUnsure).toBe(
+      false,
+    );
+  });
+
+  it("never puts a message read before a list landed over that list", () => {
+    const at = (sequence: number, text: string) => {
+      const entered = enterMessage(loadedList(), "id-grace", heardFrom(sequence, text)).state;
+      return setChannels(entered, entered.channels, []);
+    };
+    // The list holds the message already, edited since it was read.
+    const edited = at(5, "Edited");
+    expect(enterMessage(edited, "id-grace", heardFrom(5, "Old words"))).toEqual({
+      state: edited,
+      isUnsure: false,
+    });
+    // The list is past it.
+    const newer = at(6, "Newer");
+    expect(enterMessage(newer, "id-grace", heardFrom(5, "Older"))).toEqual({
+      state: newer,
+      isUnsure: true,
+    });
+    // The list is from before it.
+    const older = at(5, "Older");
+    expect(
+      graceIn(enterMessage(older, "id-grace", heardFrom(6, "Newer")).state)?.lastEntryPreview?.text,
+    ).toBe("Newer");
+  });
+
+  it("asks for one more load when it moved during one, whose answer may be older", () => {
+    const [loading] = startLoadOf(loadedList());
+    expect(enterMessage(loading, "id-grace", heardFrom(5, "Hi")).state.bumpedDuringLoad).toBe(true);
   });
 });
 

@@ -4,6 +4,7 @@ import {
   type LiveMessageReacted,
   type LiveMessagesChanged,
   type Message,
+  type MessagePage,
   NotSignedIn,
   type SavedItem,
 } from "@zeke/shared";
@@ -30,7 +31,7 @@ import {
 import { slackAuthorNameOf } from "../messages/messageViews.ts";
 import { NotificationSettings } from "../notificationSettings/NotificationSettings.ts";
 import { makeMessageOpener, type OpenOutcome } from "./openMessage.ts";
-import { ServerApi } from "../ServerApi.ts";
+import { type ChannelsCallFailure, ServerApi } from "../ServerApi.ts";
 import { Unread } from "../unread/Unread.ts";
 import { activeAccountIdOf } from "../workspaces/workspaceLists.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
@@ -98,8 +99,8 @@ import {
  *   are kept as they were and can be stale (a rename) until the next
  *   lookup of that workspace.
  * - the message itself, one `messages?after=<sequence - 1>&limit=1` per
- *   notice that passed every other check, for its text and the server's
- *   `mentionsReader`; for a reaction, for its text, that it is still the
+ *   notice that passed every other check (`Live.ts` shares that read with
+ *   the DMs list), for its text and the server's `mentionsReader`; for a reaction, for its text, that it is still the
  *   person's and still there, that the reaction is still on it, the
  *   reactor's name (its reactions name up to ten people) and, for a
  *   reply, its thread, at most once per message per minute, one read out
@@ -164,6 +165,9 @@ export class Notifier extends Context.Service<
     readonly bringWindowForward: Effect.Effect<void>;
   }
 >()("@zeke/desktop/Notifier") {}
+
+/** A read of the one-message page of a notice (`ServerApi.listMessagesAfter`). */
+export type MessageRead = Effect.Effect<MessagePage, ChannelsCallFailure>;
 
 /** A read of a message that had no answer: no token, a failed call, or stopped. */
 const readFailed = "read-failed";
@@ -365,20 +369,27 @@ const makeNotifications = Effect.gen(function* () {
   /**
    * The message of `sequence` (and `messageId`, when given), `undefined`
    * when the server's answer holds no such message (gone, or deleted), or
-   * {@link readFailed} when there was no answer.
+   * {@link readFailed} when there was no answer. `page` is the same read
+   * when the caller shares one.
    */
-  const readMessage = (key: ChannelKey, sequence: number, messageId: string | undefined) =>
+  const readMessage = (
+    key: ChannelKey,
+    sequence: number,
+    messageId: string | undefined,
+    page?: MessageRead,
+  ) =>
     Effect.gen(function* () {
       const token = yield* tokenOf(key.accountId);
       if (token === undefined) {
         return readFailed;
       }
-      const answer = yield* server
-        .listMessagesAfter(token, key.workspaceId, key.channelId, {
+      const answer = yield* (
+        page ??
+        server.listMessagesAfter(token, key.workspaceId, key.channelId, {
           after: sequence - 1,
           limit: 1,
         })
-        .pipe(Effect.result);
+      ).pipe(Effect.result);
       if (Result.isFailure(answer)) {
         yield* callFailed("Reading a message for a notification failed", answer.failure);
         return readFailed;
@@ -724,6 +735,7 @@ const makeNotifications = Effect.gen(function* () {
     },
     notedIn: Ref.Ref<Noted>,
     noteAs: number,
+    page?: MessageRead,
   ) =>
     Effect.gen(function* () {
       if (!(yield* isActiveAccount(key.accountId))) {
@@ -778,7 +790,7 @@ const makeNotifications = Effect.gen(function* () {
             return;
           }
           case "read-it": {
-            const message = yield* readMessage(key, sequence, notice.messageId);
+            const message = yield* readMessage(key, sequence, notice.messageId, page);
             if (message === undefined || message === readFailed) {
               return;
             }
@@ -796,7 +808,7 @@ const makeNotifications = Effect.gen(function* () {
       }
     });
 
-  const channelMessage = (key: ChannelKey, notice: LiveChannelMessage) =>
+  const channelMessage = (key: ChannelKey, notice: LiveChannelMessage, page?: MessageRead) =>
     decide(
       key,
       {
@@ -810,6 +822,7 @@ const makeNotifications = Effect.gen(function* () {
       },
       noted,
       notice.sequence,
+      page,
     );
 
   /**
@@ -996,8 +1009,8 @@ const makeNotifications = Effect.gen(function* () {
     });
 
   return Notifications.of({
-    channelMessage: (key, notice) =>
-      channelMessage(key, notice).pipe(
+    channelMessage: (key, notice, page) =>
+      channelMessage(key, notice, page).pipe(
         Effect.catchCause(() => Effect.logWarning("Deciding a notification failed.")),
       ),
     messagesChanged: (key, notice) =>
@@ -1022,8 +1035,15 @@ export class Notifications extends Context.Service<
     /**
      * For `Live`: the room said channel `key` has a new message, live. It
      * may show a notification (see `notificationRules.ts`); it never fails.
+     * `page` reads the message (`listMessagesAfter` its sequence less one,
+     * one row) and is run only if the decision needs it: `Live` shares that
+     * read with the DMs list.
      */
-    channelMessage(key: ChannelKey, notice: LiveChannelMessage): Effect.Effect<void>;
+    channelMessage(
+      key: ChannelKey,
+      notice: LiveChannelMessage,
+      page?: MessageRead,
+    ): Effect.Effect<void>;
     /**
      * For `Live`: the room said messages of channel `key` changed, live.
      * When an edit newly mentioned someone, it may show a notification of

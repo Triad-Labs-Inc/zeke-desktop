@@ -13,7 +13,6 @@ import {
   type ChannelVisibility,
   InvalidWorkspaceRequest,
   MemberNotFound,
-  type Message,
   type MessageRetentionSaveAnswer,
   NotSignedIn,
   type OpenedConversation,
@@ -51,6 +50,8 @@ import {
   addChannel,
   addConversation,
   bumpConversation,
+  enterMessage,
+  type EntryMessage,
   type ChannelOnScreen,
   channelNameOf,
   channelOf,
@@ -70,6 +71,7 @@ import {
   isConversation,
   isOnScreen,
   isTarget,
+  lacksEntry,
   loadAgainAfterBump,
   mergeChannelSlackPeople,
   noChannels,
@@ -79,7 +81,6 @@ import {
   setChannels,
   setPeople,
   type StartedChannelsLoad,
-  savedEntryPreview,
   startBrowseLoad,
   startCandidatesLoad,
   startLoad,
@@ -368,6 +369,21 @@ const makeChannels = Effect.gen(function* () {
   };
 
   const saveToCache = Effect.flatMap(Ref.get(state), saveStateToCache);
+
+  /**
+   * Saves conversation `key` of the list in the cache, as it is now, after
+   * a message moved it with no load of the list: the one row, so a start
+   * offline shows its preview and place.
+   */
+  const saveConversationToCache = (key: ChannelKey) =>
+    Effect.flatMap(Ref.get(state), (current) => {
+      const conversation = isOnScreen(current, key.accountId, key.workspaceId)
+        ? current.channels.find((channel) => channel.id === key.channelId)?.conversation
+        : undefined;
+      return conversation === undefined || conversation === null
+        ? Effect.void
+        : cache.saveConversation(key, conversation);
+    });
 
   /**
    * What every failed load does besides recording it: a workspace or
@@ -1730,27 +1746,37 @@ const makeChannels = Effect.gen(function* () {
             ),
         ),
       ),
-    bumpConversation: (key, sequence, saved) =>
+    bumpConversation: (key, sequence, message) =>
       Effect.gen(function* () {
         const now = yield* DateTime.now;
         // Told to the window only when it moved.
-        const [bumped, viewedHidden] = yield* Ref.modify(state, (current) => {
-          const onScreen = isOnScreen(current, key.accountId, key.workspaceId);
-          const preview =
-            saved === undefined ? undefined : savedEntryPreview(current, key.channelId, saved);
-          const next = onScreen
-            ? bumpConversation(current, key.channelId, sequence, now, {
-                ...(preview === undefined ? {} : { preview }),
-                loadFollows: saved === undefined,
-              })
-            : current;
+        const { bumped, isUnsure, viewedHidden } = yield* Ref.modify(state, (current) => {
+          if (!isOnScreen(current, key.accountId, key.workspaceId)) {
+            return [{ bumped: false, isUnsure: false, viewedHidden: false }, current] as const;
+          }
+          const entered =
+            message === undefined
+              ? {
+                  state: bumpConversation(current, key.channelId, sequence, now, {
+                    loadFollows: true,
+                  }),
+                  isUnsure: lacksEntry(current, key.channelId, sequence),
+                }
+              : enterMessage(current, key.channelId, message);
           return [
-            [next !== current, onScreen && isViewingHiddenConversation(current, key.channelId)],
-            next,
+            {
+              bumped: entered.state !== current,
+              isUnsure: entered.isUnsure,
+              viewedHidden: isViewingHiddenConversation(current, key.channelId),
+            },
+            entered.state,
           ] as const;
         });
         if (bumped) {
           yield* publish;
+          if (message !== undefined) {
+            yield* saveConversationToCache(key);
+          }
         }
         // The person's own message in a hidden conversation they view
         // brought it back to their list on the server: load it, so Home
@@ -1758,8 +1784,16 @@ const makeChannels = Effect.gen(function* () {
         if (viewedHidden) {
           yield* Effect.forkIn(reload, scope);
         }
-        return bumped && saved === undefined;
+        return isUnsure;
       }),
+    lacksEntry: (key, sequence) =>
+      Ref.get(state).pipe(
+        Effect.map(
+          (current) =>
+            isOnScreen(current, key.accountId, key.workspaceId) &&
+            lacksEntry(current, key.channelId, sequence),
+        ),
+      ),
     isConversationOnScreen: (key) =>
       Ref.get(state).pipe(
         Effect.map(
@@ -1884,17 +1918,28 @@ export class Channels extends Context.Service<
      * conversations here at once (`bumpConversation` in
      * `channelLists.ts`). Nothing for a channel, a conversation the list
      * lacks (`listChangedBy` covers it), or a workspace not on screen.
-     * `saved` is the person's own message just saved: its preview shows at
-     * once. Without it (a live notice, which carries no words) it answers
-     * whether the conversation moved, so the caller loads the list for its
-     * preview; that load stands in for the one a move during a load asks
-     * for (`loadFollows` in `channelLists.ts`).
+     * `message` is that entry, the person's own just saved or anyone's just
+     * read: its preview shows with the move, and the cache keeps both.
+     * Answers whether the caller must load the list: when `message` cannot
+     * be placed for certain (`enterMessage` in `channelLists.ts`), or when
+     * it is missing and the lists lack it (`lacksEntry` there); that load
+     * stands in for the one a move during a load asks for (`loadFollows`).
      */
-    bumpConversation(key: ChannelKey, sequence: number, saved?: Message): Effect.Effect<boolean>;
+    bumpConversation(
+      key: ChannelKey,
+      sequence: number,
+      message?: EntryMessage,
+    ): Effect.Effect<boolean>;
+    /**
+     * For `Live`: whether message `sequence` of `key`, a conversation of
+     * the workspace on screen, may still change its place or preview, so
+     * it is worth reading (`lacksEntry` in `channelLists.ts`).
+     */
+    lacksEntry(key: ChannelKey, sequence: number): Effect.Effect<boolean>;
     /**
      * For `Live`: whether `key` is a conversation of the workspace on
      * screen the lists know (listed, hidden, or being viewed), whose
-     * preview in the DMs list a notice of a new, edited or deleted message
+     * preview in the DMs list a notice of an edited or deleted message
      * makes stale until the list loads again.
      */
     isConversationOnScreen(key: ChannelKey): Effect.Effect<boolean>;

@@ -2586,6 +2586,19 @@ const hiddenConversationView = (id: string, text: string, lastEntryAt: string): 
 const previews = (views: ReadonlyArray<ChannelView>) =>
   views.map((view) => view.conversation?.lastEntryPreview?.text);
 
+/** Every channel row of the cache file, as text, in the order of their ids. */
+const rowsWithPositions = (file: string) => {
+  const raw = new DatabaseSync(file, { readOnly: true });
+  try {
+    return raw
+      .prepare("SELECT * FROM channels ORDER BY channel_id")
+      .all()
+      .map((row) => JSON.stringify(row));
+  } finally {
+    raw.close();
+  }
+};
+
 describe("hidden conversations for the DMs list", () => {
   const hiddenId = "20000000-0000-4000-8000-000000000009";
 
@@ -2684,6 +2697,50 @@ describe("hidden conversations for the DMs list", () => {
     }),
   );
 
+  it.effect("moves one conversation on by its own row alone, in its new place when read", () =>
+    Effect.sync(() => {
+      const folder = makeCacheFolder();
+      const file = prepareCacheFile(folder, cacheFileName(ada));
+      const database = openCacheDatabase(file);
+      database.replaceWorkspaces([workspace(engine, "Analytical Engine")]);
+      const ids = [1, 2, 3].map((index) => `20000000-0000-4000-8000-00000000002${index}`);
+      const [notesId = "", firstId = "", lastId = ""] = ids;
+      const notes = hiddenConversationView(notesId, "a note", "2026-11-01T00:00:00.000Z");
+      if (notes.conversation === null) throw new Error("No conversation");
+      const last = hiddenConversationView(lastId, "old words", "2026-11-02T00:00:00.000Z");
+      database.replaceChannels(
+        engine,
+        [
+          channel(generalId, "general"),
+          { ...notes, conversation: { ...notes.conversation, isNotes: true } },
+          hiddenConversationView(firstId, "first", "2026-11-03T00:00:00.000Z"),
+          last,
+        ],
+        [],
+      );
+      const moved = hiddenConversationView(
+        lastId,
+        "new words",
+        "2026-11-04T00:00:00.000Z",
+      ).conversation;
+      if (moved === null) throw new Error("No conversation");
+      const before = rowsWithPositions(file);
+      database.saveConversation(engine, lastId, moved);
+      const changed = rowsWithPositions(file).filter((row, index) => row !== before[index]);
+      assert.lengthOf(changed, 1);
+      // Another workspace's, or one the cache lacks: nothing.
+      database.saveConversation(compilers, firstId, moved);
+      database.saveConversation(engine, "20000000-0000-4000-8000-000000000099", moved);
+      const listed = database.channels(engine);
+      assert.deepStrictEqual(
+        listed.map((view) => view.id),
+        [generalId, notesId, lastId, firstId],
+      );
+      assert.deepStrictEqual(previews(listed), [undefined, "a note", "new words", "first"]);
+      database.close();
+    }),
+  );
+
   it.effect(
     "takes previews past Keep messages off the disk, listed and hidden, and keeps the newer ones",
     () =>
@@ -2703,8 +2760,8 @@ describe("hidden conversations for the DMs list", () => {
         database.replaceChannels(
           engine,
           [
-            hiddenConversationView(listedId, "expired listed words", old),
             hiddenConversationView(freshListedId, "fresh listed words", fresh),
+            hiddenConversationView(listedId, "expired listed words", old),
           ],
           [
             hiddenConversationView(hiddenId, "expired hidden words", old),
@@ -2716,24 +2773,24 @@ describe("hidden conversations for the DMs list", () => {
         // Read before the drop ran: the expired words never show, though
         // the disk still holds them.
         assert.deepStrictEqual(previews(database.channels(engine, positionBelow)), [
-          undefined,
           "fresh listed words",
+          undefined,
         ]);
         assert.deepStrictEqual(previews(database.hiddenConversations(engine, positionBelow)), [
           undefined,
           "fresh hidden words",
         ]);
         assert.deepStrictEqual(previews(database.channels(engine)), [
-          "expired listed words",
           "fresh listed words",
+          "expired listed words",
         ]);
 
         database.dropRunsPastRetention(engine, positionBelow);
         // Their words are still in the write-ahead log: it is to be truncated.
         assert.isTrue(database.takeTextOverwritten());
         assert.deepStrictEqual(previews(database.channels(engine)), [
-          undefined,
           "fresh listed words",
+          undefined,
         ]);
         assert.deepStrictEqual(previews(database.hiddenConversations(engine)), [
           undefined,
@@ -2744,7 +2801,7 @@ describe("hidden conversations for the DMs list", () => {
           database.hiddenConversations(engine).map((view) => view.id),
           [hiddenId, freshHiddenId],
         );
-        assert.strictEqual(database.channels(engine)[0]?.conversation?.lastEntryAt?.toJSON(), old);
+        assert.strictEqual(database.channels(engine)[1]?.conversation?.lastEntryAt?.toJSON(), old);
         // Nothing left to take: no truncation asked for again.
         database.dropRunsPastRetention(engine, positionBelow);
         assert.isFalse(database.takeTextOverwritten());
