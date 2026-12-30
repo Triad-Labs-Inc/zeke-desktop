@@ -272,7 +272,11 @@ Apps such as Claude Code and ChatGPT sign in for a person through OAuth
 - **A token's scopes are not permissions.** They choose which page a person sees; what a connection
   may do is read from what the person saved, on every call.
 - **Known apps come from our copy** (`knownApps.ts`), never from their sites. When one changes its
-  return addresses, its sign-in fails until the copy is updated and deployed.
+  return addresses, its sign-in fails until the copy is updated and deployed. They also have a reader
+  of Better Auth's to themselves (`clientDiscovery.ts`): the other one refuses everyone once strangers
+  have sent it enough addresses.
+- **A well-known name needs its own return addresses** (`namedApps.ts`). Cursor registers itself like
+  any app, so only where it sends people back tells it from another app called "Cursor".
 - **`global_fetch_strictly_public`** (`Server.ts`): the server fetches addresses strangers give it.
   Without the flag a fetch of our own zone skips Cloudflare and reaches the zone's origin. With it,
   a `fetch` of our own address comes back in through the front door, to this same Worker.
