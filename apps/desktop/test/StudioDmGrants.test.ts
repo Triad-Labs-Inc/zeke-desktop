@@ -107,7 +107,112 @@ const reading = (agent: Agent, index: number) =>
     .call(index, "zeke_read_channel", { channel: dmId })
     .pipe(Effect.map((answer) => (answer.ok ? "read" : answer.error)));
 
+/** The person writes while the thread is at work, so the message waits. */
+const queue = (chatId: string, prompt: string) =>
+  Effect.gen(function* () {
+    const queued = yield* (yield* Studio).startRun({
+      chatId,
+      clientRequestId: `queued ${prompt}`,
+      prompt,
+      target: makeBaseTarget(),
+    });
+    assert.isTrue(queued.ok);
+    return queued.ok ? queued.data.run.runId : "";
+  });
+
 describe("a direct message the person opened", () => {
+  it.live("opens with the turn of the message that tags it, not while that waits", () => {
+    const agent = makeAgent();
+    return withApp(
+      agent,
+      Effect.gen(function* () {
+        const main = yield* makeChat("Launch");
+        yield* say(agent, main, "Look around", 1);
+        yield* queue(main, tagged);
+        assert.strictEqual(yield* reading(agent, 0), "not_allowed");
+        const listed = yield* agent.call(0, "zeke_list_channels", {});
+        assert.notInclude(JSON.stringify(listed), dmId);
+        yield* finish(agent, 0);
+        yield* turns(agent, 2);
+        // What it is told as it begins agrees with what it can do.
+        assert.include(agent.inputs[1]!.prompt, dmId);
+        assert.notInclude(agent.inputs[1]!.prompt, "you can't read it here");
+        assert.strictEqual(yield* reading(agent, 1), "read");
+        yield* finish(agent, 1);
+        yield* say(agent, main, "Go on", 3);
+        assert.strictEqual(yield* reading(agent, 2), "read");
+      }),
+    );
+  });
+
+  it.live("is never open when they took the message back while it waited", () => {
+    const agent = makeAgent();
+    return withApp(
+      agent,
+      Effect.gen(function* () {
+        const main = yield* makeChat("Launch");
+        yield* say(agent, main, "Look around", 1);
+        const runId = yield* queue(main, tagged);
+        assert.strictEqual(yield* reading(agent, 0), "not_allowed");
+        yield* (yield* Studio).cancelRun({ runId });
+        assert.strictEqual(yield* reading(agent, 0), "not_allowed");
+        yield* finish(agent, 0);
+        yield* say(agent, main, "Go on", 2);
+        assert.strictEqual(yield* reading(agent, 1), "not_allowed");
+      }),
+    );
+  });
+
+  it.live("is not open to later turns when no agent got the message", () => {
+    const agent = makeAgent();
+    return withApp(
+      agent,
+      Effect.gen(function* () {
+        const store = yield* StudioStore;
+        const main = yield* makeChat("Launch");
+        agent.control.refuse = true;
+        const runId = yield* queue(main, tagged);
+        yield* waitForEffect(() =>
+          store.getRun(scopeA, runId).pipe(Effect.map((run) => run?.status === "failed")),
+        );
+        agent.control.refuse = false;
+        yield* say(agent, main, "Go on", 1);
+        assert.strictEqual(yield* reading(agent, 0), "not_allowed");
+      }),
+    );
+  });
+
+  it.live("opens when they press Retry on a message no agent got, and stays open", () => {
+    const agent = makeAgent();
+    return withApp(
+      agent,
+      Effect.gen(function* () {
+        const store = yield* StudioStore;
+        const main = yield* makeChat("Launch");
+        // As one that waited when the app closed.
+        const { run } = yield* store.startRun(scopeA, {
+          chatId: main,
+          clientRequestId: "before",
+          prompt: tagged,
+          target: makeBaseTarget(),
+        });
+        yield* store.finishRun(scopeA, { runId: run.runId, status: "interrupted" });
+        const again = yield* (yield* Studio).recoverRun({
+          chatId: main,
+          runId: run.runId,
+          clientRequestId: "again",
+          mode: "retry",
+        });
+        assert.isTrue(again.ok);
+        yield* turns(agent, 1);
+        assert.strictEqual(yield* reading(agent, 0), "read");
+        yield* finish(agent, 0);
+        yield* say(agent, main, "Go on", 2);
+        assert.strictEqual(yield* reading(agent, 1), "read");
+      }),
+    );
+  });
+
   it.live("stays open when they answer the agent's question", () => {
     const agent = makeAgent();
     return withApp(

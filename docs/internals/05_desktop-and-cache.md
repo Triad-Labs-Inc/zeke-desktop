@@ -414,6 +414,7 @@
   may only read, opens none, or an agent could pass the opening on. Nor does a turn another thread's
   message woke; one woken by nothing but the person's own answer keeps what they opened. That is
   settled when the turn takes its messages, as the store forgets ones passed on or cancelled later.
+  A message that waits its turn opens nothing until its own turn, or cancelling it would come too late.
   Tagging a person opens nothing.
 - **The search over threads is a disposable file of its own**, `<database>.search.sqlite`
   ([studioThreadSearchIndex.ts](../../apps/desktop/src/main/studio/store/studioThreadSearchIndex.ts)):

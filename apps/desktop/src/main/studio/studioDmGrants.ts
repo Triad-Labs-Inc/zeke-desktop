@@ -11,6 +11,8 @@ import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.t
  *   answer, tool result, report, title or another thread's message, whatever link
  *   it holds. Nor do lines the message box quotes for them (`> `), which are somebody
  *   else's words, such as a review comment's.
+ * - Nor does a message still waiting for its turn, or one whose agent never got it: it opens
+ *   nothing to the turn at work, which it was not written for, and can still be taken back.
  * - A thread another thread started, and one that only reads, get none. Neither has
  *   the person's own words in it when it starts, and what was opened to the thread
  *   above was opened to that thread alone.
@@ -74,5 +76,12 @@ export const dmsOpenTo = (
   Effect.gen(function* () {
     if (!(yield* canBeGivenDms(lookup, scope, caller))) return none;
     const typed = yield* lookup.store.listTypedMessages(scope, caller.chatId);
-    return new Set(typed.flatMap(({ text }) => [...dmsTaggedIn(text)]));
+    return new Set(
+      typed
+        // Its own words count before it begins: that is when it is told what they name.
+        .filter(({ runs }) =>
+          runs.some(({ runId, hasBegun }) => hasBegun || runId === caller.runId),
+        )
+        .flatMap(({ text }) => [...dmsTaggedIn(text)]),
+    );
   });
