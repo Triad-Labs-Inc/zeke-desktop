@@ -72,6 +72,7 @@ describe.each([
       "primary-hover",
       "primary-pressed",
       "primary-foreground",
+      "control-border",
       "link",
       "ring",
     ]) {

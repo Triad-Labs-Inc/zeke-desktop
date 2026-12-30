@@ -20,7 +20,7 @@ import { pageFontPath } from "./pageFonts/pageFonts.ts";
  * | `--track`        | `#e9ebf0` | `#1c1d21` | light `--inset`, dark `--card`         |
  * | `--track-chosen` | `#ffffff` | `#2b2e36` | `--inset-chosen`                       |
  *
- * The others (`--foreground`, `--muted-foreground`, `--border`, `--primary`,
+ * The others (`--control-border`, `--foreground`, `--muted-foreground`, `--border`, `--primary`,
  * `--primary-hover`, `--primary-pressed`, `--primary-foreground`, `--link`, `--ring`) keep the desktop's names and values.
  *
  * The theme: light values on `:root`. The dark values are written once, in
@@ -44,6 +44,7 @@ const darkTokens = `color-scheme: dark;
     --field-hover: #26282f;
     --field-pressed: #2b2e36;
     --field-border: #41444e;
+    --control-border: #80848f;
     --track: #1c1d21;
     --track-chosen: #2b2e36;
     --track-chosen-shadow: none;
@@ -91,6 +92,7 @@ ${fontFace("Manrope", pageFontPath("manrope"), "200 800")}
   --field-hover: #efeff3;
   --field-pressed: #e4e6ec;
   --field-border: #c5c8d0;
+  --control-border: #767a86;
   --track: #e9ebf0;
   --track-chosen: #ffffff;
   --track-chosen-shadow: 0 1px 2px #1f20241f;
@@ -255,7 +257,8 @@ button svg {
 }
 
 /* Google's "G" keeps its four colours on a white disc, so they read on the button. */
-#continue svg {
+#continue svg,
+#google svg {
   background: #ffffff;
   border-radius: 50%;
   box-shadow: 0 0 0 3px #ffffff;
@@ -432,6 +435,186 @@ a.text-link {
   font: 500 13px/20px var(--font-sans);
 }
 
+/* Connecting an app (\`connectedAgents/approvalPages.ts\`), read left to right. */
+.column-approval {
+  max-width: 440px;
+  align-items: stretch;
+  gap: 24px;
+  text-align: left;
+}
+
+.approval-header {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.approval-title {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+
+.approval-title h1 {
+  font: 600 22px/28px var(--font-sans);
+}
+
+.note {
+  display: block;
+  color: var(--muted-foreground);
+  font: 400 13px/20px var(--font-sans);
+}
+
+.return-address {
+  margin-block: 4px;
+  font: 600 18px/26px var(--font-sans);
+  overflow-wrap: anywhere;
+}
+
+.approval-form {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.choices {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.choices:not(:last-of-type) {
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--border);
+}
+
+.choices h2 {
+  font: 600 14px/20px var(--font-sans);
+}
+
+.choices-workspaces {
+  gap: 12px;
+}
+
+.picked {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-left: 30px;
+}
+
+.option {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  cursor: pointer;
+}
+
+.option-plain {
+  gap: 10px;
+}
+
+.option:has(input:disabled) {
+  cursor: default;
+}
+
+.option > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.option-label {
+  display: block;
+  font: 500 14px/20px var(--font-sans);
+}
+
+.option-plain .option-label {
+  font-weight: 400;
+}
+
+.option input:disabled ~ span .option-label {
+  color: var(--muted-foreground);
+}
+
+.mark {
+  flex: none;
+  margin-top: 1px;
+  border-radius: 999px;
+}
+
+.mark:has(.mark-box) {
+  border-radius: 5px;
+}
+
+.mark-edge {
+  fill: var(--field);
+  stroke: var(--control-border);
+}
+
+.mark-dot {
+  fill: none;
+}
+
+.mark-check {
+  fill: none;
+  stroke: none;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.option input:disabled + .mark {
+  opacity: 0.5;
+}
+
+.option input:checked + .mark .mark-edge {
+  stroke: var(--primary);
+  stroke-width: 1.5;
+}
+
+.option input:checked + .mark .mark-box {
+  fill: var(--primary);
+  stroke-width: 1;
+}
+
+.option input:checked + .mark .mark-dot {
+  fill: var(--primary);
+}
+
+.option input:checked + .mark .mark-check {
+  stroke: var(--primary-foreground);
+}
+
+.option input:focus-visible + .mark {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.actions button {
+  width: auto;
+  height: 36px;
+  border-radius: 6px;
+}
+
+.problem {
+  margin-top: -12px;
+  color: var(--foreground);
+  font: 500 13px/20px var(--font-sans);
+}
+
+.problem:empty,
+.finished:empty {
+  display: none;
+}
+
 button:focus-visible,
 input:focus-visible,
 a.download:focus-visible,
@@ -451,6 +634,17 @@ a.text-link:focus-visible {
   background: var(--track);
   border: 1px solid var(--border);
   border-radius: 999px;
+}
+
+/* A tall approval scrolls under the picker on a narrow screen: leave it at the end. */
+@media (max-width: 760px) {
+  body:has(.column-approval) {
+    position: relative;
+  }
+
+  .column-approval + .theme-picker {
+    position: absolute;
+  }
 }
 
 .theme-picker label {
