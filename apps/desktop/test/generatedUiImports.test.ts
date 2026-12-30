@@ -91,6 +91,8 @@ describe("json-render and zod", () => {
       // The loader takes json-render, and zod only once it is told not to compile.
       [`${folder}/jsonRender.ts`]: 2,
       [`${folder}/zodWithoutEval.ts`]: 2,
+      // Better Auth's OAuth plugins and the MCP SDK speak zod; json-render stays out.
+      "apps/server/src/connectedAgents/probe.ts": 2,
     });
   });
 
