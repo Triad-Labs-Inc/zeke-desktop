@@ -114,7 +114,8 @@ describe("SendMessageRequest", () => {
   it.effect("takes the name of the agent that sends it: one plain line, never padded", () =>
     Effect.gen(function* () {
       const decode = Schema.decodeUnknownEffect(SendMessageRequest);
-      for (const sentByAgent of ["Claude Code", "x".repeat(64)]) {
+      // A zero-width joiner is part of an emoji.
+      for (const sentByAgent of ["Claude Code", "x".repeat(64), "👩\u200d💻", "字"]) {
         const body = { clientMessageId, text: "hi", sentByAgent };
         assert.deepStrictEqual(yield* decode(body), body);
       }
@@ -128,6 +129,12 @@ describe("SendMessageRequest", () => {
         "Co\u0000dex",
         "Co\u2028dex",
         "Co\u202edex",
+        "Co\u061cdex",
+        "\u200b",
+        "\u200c\u200d",
+        "\ufeff",
+        "\u3164",
+        "\u2800",
         "Co\ud800dex",
         null,
         42,

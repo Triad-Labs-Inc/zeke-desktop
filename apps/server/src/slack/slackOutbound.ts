@@ -1000,7 +1000,8 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
       if (message.files.length > 0) {
         return yield* postFiles(job, linked, message.files, text, threadTs, lane);
       }
-      if (text.trim() === "") {
+      // Its files are gone: the line that names an agent is no message by itself.
+      if (message.text.trim() === "" || text.trim() === "") {
         return { kind: "skipped" } as const;
       }
       // A bot post carries its author's Zeke name, and their picture.

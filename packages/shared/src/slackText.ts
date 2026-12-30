@@ -772,12 +772,28 @@ export const slackLengthOf = (text: string, sentByAgent: string | null = null) =
 
 /**
  * `slackText` (as {@link zekeTextToSlack} wrote it) with the line below it that names the agent
- * that sent the message as its author, or as it is when they sent it themselves.
+ * that sent the message as its author, or as it is when they sent it themselves. The name never
+ * notifies anyone, whoever posts it: a file share's comment takes no `parse=none`.
  */
 export const withAgentLineForSlack = (slackText: string, sentByAgent: string | null): string => {
   if (sentByAgent === null) return slackText;
-  const line = escapeForSlack(slackAgentLine(sentByAgent));
+  const line = quietSlackBroadcasts(escapeForSlack(slackAgentLine(sentByAgent)));
   return slackText.trim() === "" ? line : `${slackText}\n${line}`;
+};
+
+/**
+ * `text`, read back from Slack ({@link slackTextToZeke}), without the line
+ * {@link withAgentLineForSlack} put below it: as that line reads after the same way there and
+ * back, or as it is written in Zeke.
+ */
+export const withoutSlackAgentLine = (text: string, agent: string): string => {
+  const end = text.trimEnd();
+  const readBack = slackTextToZeke(withAgentLineForSlack("", agent), { person: () => undefined });
+  for (const line of [readBack, slackAgentLine(agent)]) {
+    if (end === line) return "";
+    if (end.endsWith(`\n${line}`)) return end.slice(0, -line.length - 1);
+  }
+  return text;
 };
 
 /**

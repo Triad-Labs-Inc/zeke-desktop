@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { personToken } from "@zeke/shared/mentionTokens";
 import { threadHasNewReplies } from "@zeke/shared/threadSummaries";
-import { eq, sql } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { Effect, Result } from "effect";
 import { drizzleOf, inTransaction, toDatabaseError } from "../src/Database.ts";
 import {
@@ -40,6 +40,7 @@ import { threadPageFilter } from "../src/threads.ts";
 import {
   addWorkspaceMemberForTests,
   deletedForTests,
+  deleteMessageAsBeforeFilesForTests,
   insertMessagesForTests,
 } from "../src/testing.ts";
 import {
@@ -142,6 +143,7 @@ const storedRow = (messageId: string) =>
         authorUserId: messages.authorUserId,
         clientMessageId: messages.clientMessageId,
         change: messages.change,
+        sentByAgent: messages.sentByAgent,
       })
       .from(messages)
       .where(eq(messages.id, messageId));
@@ -732,6 +734,55 @@ describe("deleting in a thread", () => {
               assert.instanceOf(shown?.deletedAt, Date);
             }
           }
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("the agent that sent a message", () => {
+  it.live(
+    "goes with the message, in its row and in a copied history",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const pair = yield* startConversation(yield* team.memberOf(team.ada), [team.linus]);
+          const id = pair.conversation.id;
+          const sendAsAgent = (text: string) =>
+            Effect.flatMap(team.accessOf(team.ada, id), (access) =>
+              sendMessage(access, {
+                clientMessageId: crypto.randomUUID(),
+                text,
+                reply: null,
+                sentByAgent: "Claude Code",
+              }),
+            );
+          const gone = yield* sendAsAgent("gone");
+          const goneBefore = yield* sendAsAgent("gone before the name went too");
+          yield* sendAsAgent("stays");
+          assert.strictEqual((yield* storedRow(gone.message.id)).sentByAgent, "Claude Code");
+          yield* team.remove(team.ada, id, gone.message.id);
+          assert.isNull((yield* storedRow(gone.message.id)).sentByAgent);
+          // A tombstone whose row still holds it.
+          yield* deleteMessageAsBeforeFilesForTests(goneBefore.message.id);
+          assert.strictEqual((yield* storedRow(goneBefore.message.id)).sentByAgent, "Claude Code");
+          const added = yield* addConversationPeople(
+            yield* team.accessOf(team.ada, id),
+            [team.owner],
+            "shared",
+          );
+          const drizzle = drizzleOf(yield* Database);
+          const copied = yield* drizzle
+            .select({ text: messages.text, sentByAgent: messages.sentByAgent })
+            .from(messages)
+            .where(and(eq(messages.channelId, added.conversation.id), eq(messages.kind, "text")))
+            .orderBy(asc(messages.sequence));
+          assert.deepStrictEqual(copied, [
+            { text: "", sentByAgent: null },
+            { text: "", sentByAgent: null },
+            { text: "stays", sentByAgent: "Claude Code" },
+          ]);
         }),
       ),
     timeout,

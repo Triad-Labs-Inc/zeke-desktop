@@ -80,7 +80,8 @@ export const copyEntriesStatement = (access: ChannelAccess, channelId: string) =
           when original.deleted_at is not null then 0
           else least(original.files_not_copied + original.file_count, ${sql.raw(String(maxFilesPerMessage))})
         end,
-        original.position, original.sent_by_agent
+        original.position,
+        case when original.deleted_at is not null then null else original.sent_by_agent end
       from messages as original
       where original.workspace_id = ${access.workspaceId}::uuid
         and original.channel_id = ${access.channelId}::uuid`;

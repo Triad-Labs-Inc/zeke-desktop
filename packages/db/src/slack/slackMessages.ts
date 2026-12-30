@@ -1,5 +1,5 @@
 import { mentionClaimsOf } from "@zeke/shared/mentionClaims";
-import { withoutSlackAgentLine } from "@zeke/shared/sentByAgent";
+import { withoutSlackAgentLine } from "@zeke/shared/slackText";
 import { grantsDmSync } from "@zeke/shared/slackDms";
 import { canSeeSlackPeople } from "@zeke/shared/workspacePermissions";
 import { isReaction, maxReactionsPerMessage } from "@zeke/shared/reactionEmoji";
@@ -1148,7 +1148,6 @@ export const editSlackMessage = (
     if (!isSlackTs(input.slackTs) || !isSlackTs(input.versionTs)) {
       return { kind: "unmapped" } as const;
     }
-    const claims = mentionClaimsOf(input.text);
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
@@ -1182,7 +1181,8 @@ export const editSlackMessage = (
         const edited = yield* rewriteMessage(tx, scopeOf(linked), {
           row: found.row,
           kind: channel.kind,
-          claims,
+          // Of the message's own words: an agent's name mentions nobody.
+          claims: mentionClaimsOf(text),
           text,
           editId: null,
           authorUserId: found.row.authorUserId,

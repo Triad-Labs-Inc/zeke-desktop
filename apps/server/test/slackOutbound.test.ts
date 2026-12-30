@@ -590,6 +590,63 @@ describe("what members write in a channel synced with Slack", () => {
   );
 
   it.live(
+    "an agent's name notifies nobody in Slack, and comes off again however Slack's text changes it",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          /** Posts one an agent sent, then changes its text in Slack: what Zeke shows. */
+          const changed = (sentByAgent: string, lineSent: string, lineBack: string) =>
+            Effect.gen(function* () {
+              const saved = (yield* expectJson(
+                yield* team.fetchSlack(
+                  channelMessagesPath(team.workspaceId, linked.channelId),
+                  jsonRequest("POST", team.linus.token, {
+                    clientMessageId: crypto.randomUUID(),
+                    text: "First words",
+                    sentByAgent,
+                  }),
+                ),
+                200,
+                MessageSent,
+              )).message;
+              yield* team.takeOutbound();
+              assert.strictEqual(
+                writesOf(team, "chat.postMessage").at(-1)?.form["text"],
+                `First words\n${lineSent}`,
+              );
+              const ts = (yield* slackTsOf(team, saved.id))?.slackTs ?? "";
+              const user = team.slack.people.linus.id;
+              yield* deliverAndTake(
+                team,
+                slackEvents.messageChanged(
+                  team.slack.teams.test.id,
+                  general,
+                  { user, text: `Changed in Slack\n${lineBack}`, ts },
+                  nowTs(60),
+                  { user, text: "before", ts },
+                ),
+              );
+              const shown = written(yield* mainList(team, linked)).find(
+                ({ id }) => id === saved.id,
+              );
+              assert.deepInclude(shown, { text: "Changed in Slack", sentByAgent });
+              assert.isNull(shown?.mentions ?? null);
+            });
+          const line = "Sent by A &lt;b&gt; \\ `c` :smile: \uff20here, from Zeke";
+          yield* changed("A <b> \\ `c` :smile: @here", line, line);
+          // As it is written in Zeke, the name mentions nobody here either.
+          yield* changed(
+            "Run @here",
+            "Sent by Run \uff20here, from Zeke",
+            "Sent by Run @here, from Zeke",
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
     "reactions go to Slack as the person, and Slack's events of them, in any order, never count twice or flicker",
     () =>
       withSlackTeam((team) =>
@@ -1871,8 +1928,7 @@ describe("writing to Slack: the review's fixes", () => {
           // never "files-only". Here its bytes were never stored, so the
           // post has nothing to upload and is skipped, on the history
           // queue the live queue hands its uploads to.
-          const fileJob = yield* onDatabase(
-            team.database,
+          const sendFileAlone = (sentByAgent?: string) =>
             Effect.gen(function* () {
               const access = yield* accessOf(team, linked, team.linus);
               const { fileId } = yield* startFileUpload(access, {
@@ -1890,10 +1946,11 @@ describe("writing to Slack: the review's fixes", () => {
                 text: "",
                 reply: null,
                 fileIds: [fileId],
+                ...(sentByAgent === undefined ? {} : { sentByAgent }),
               });
               return filesOnly.slackJobId;
-            }),
-          );
+            });
+          const fileJob = yield* onDatabase(team.database, sendFileAlone());
           assert.isDefined(fileJob);
           team.outbound.push(fileJob ?? "");
           yield* team.takeOutbound();
@@ -1902,6 +1959,16 @@ describe("writing to Slack: the review's fixes", () => {
           const filesOnly = (yield* jobs(team)).find((job) => job.id === fileJob);
           assert.strictEqual(filesOnly?.state, "skipped");
           assert.isNull(filesOnly?.failure ?? null);
+          // Nor is the line that names the agent posted alone.
+          const agentJob = yield* onDatabase(team.database, sendFileAlone("Claude Code"));
+          team.outbound.push(agentJob ?? "");
+          yield* team.takeOutbound();
+          yield* team.takeUploads();
+          assert.strictEqual(
+            (yield* jobs(team)).find((job) => job.id === agentJob)?.state,
+            "skipped",
+          );
+          assert.deepStrictEqual(writesOf(team, "chat.postMessage"), []);
           const shown = yield* mainList(team, linked);
           const replyShown = (yield* onDatabase(
             team.database,

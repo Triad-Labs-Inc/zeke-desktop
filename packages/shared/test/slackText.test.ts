@@ -3,7 +3,6 @@ import { mentionClaimsOf } from "../src/mentionClaims.ts";
 import { countedMentions } from "../src/messageMarkdown.ts";
 import { maxMentionedPeople } from "../src/mentionTokens.ts";
 import { messageMaxLength } from "../src/messageText.ts";
-import { withoutSlackAgentLine } from "../src/sentByAgent.ts";
 import {
   convertSlackText,
   emojiOfSlackName,
@@ -15,6 +14,7 @@ import {
   quietSlackBroadcasts,
   slackLengthOf,
   withAgentLineForSlack,
+  withoutSlackAgentLine,
   type ZekeMentioned,
   zekeTextToSlack,
 } from "../src/slackText.ts";
@@ -650,6 +650,40 @@ describe("the line that names the agent in Slack", () => {
       "Ready & done",
     );
     assert.strictEqual(withoutSlackAgentLine("Sent by Codex, from Zeke", "Codex"), "");
+  });
+
+  it("notifies nobody, whoever posts it, and stays as long", () => {
+    for (const word of ["@channel", "@here", "@Everyone"]) {
+      const agent = `Bot ${word}`;
+      const named = withAgentLineForSlack("Hi", agent);
+      assert.strictEqual(named, `Hi\nSent by Bot \uff20${word.slice(1)}, from Zeke`);
+      assert.strictEqual(slackLengthOf("Hi", agent), named.length);
+    }
+    // The author's own words are theirs to notify with.
+    assert.match(withAgentLineForSlack("<!here> now", "Codex"), /^<!here> now\n/);
+  });
+
+  it("comes off as Slack gives it back, whatever the name and the text above it", () => {
+    const nobody = { person: () => undefined };
+    for (const agent of [
+      "Claude Code",
+      "A <b> & c",
+      "A\\b",
+      "A `b` c`",
+      "A :smile: b",
+      "A @here",
+      "*A* _b_ ~c~",
+      "🤖 A",
+    ]) {
+      for (const text of ["Hi", "- a\n- b", "> quote", "```\ncode\n```", "Ends in \\"]) {
+        const posted = zekeTextToSlack(text, nobody);
+        const readBack = slackTextToZeke(withAgentLineForSlack(posted, agent), nobody);
+        const alone = slackTextToZeke(posted, nobody);
+        assert.strictEqual(withoutSlackAgentLine(readBack, agent), alone, `${agent}: ${text}`);
+      }
+      const line = slackTextToZeke(withAgentLineForSlack("", agent), nobody);
+      assert.strictEqual(withoutSlackAgentLine(line, agent), "", agent);
+    }
   });
 
   it("comes off only where it stands as its own last line, for that agent", () => {
