@@ -103,15 +103,16 @@ export interface RateLimiter {
   }) => Effect.Effect<{ readonly success: boolean }, unknown, RuntimeContext>;
 }
 
-/** The limits of connected agents, by network address. */
+/** The limits of connected agents: by network address, and `call` by connection. */
 export interface AgentsRateLimits {
   readonly registration: RateLimiter;
   readonly request: RateLimiter;
+  readonly call: RateLimiter;
 }
 
-/** Whether `limiter` lets an address through. One that fails lets it: it must not cost us our own users. */
-const allowedBy = (limiter: RateLimiter) => (address: string) =>
-  limiter.limit({ key: address }).pipe(
+/** Whether `limiter` lets an address or a connection through. One that fails lets it: it must not cost us our own users. */
+const allowedBy = (limiter: RateLimiter) => (key: string) =>
+  limiter.limit({ key }).pipe(
     Effect.map(({ success }) => success),
     Effect.provide(RuntimeContext.phantom),
     Effect.catchCause(() => Effect.succeed(true)),
@@ -217,6 +218,7 @@ const makeDatabaseServices = (
             resolve: dnsOverHttpsResolver((input, init) => fetch(input, init)),
             allowsRegistration: allowedBy(agentsRateLimits.registration),
             allowsRequest: allowedBy(agentsRateLimits.request),
+            allowsCall: allowedBy(agentsRateLimits.call),
           })
         : ConnectedAgents.none;
     const linkPreviews = LinkPreviews.fromDatabase(database, {

@@ -801,6 +801,36 @@
                   "**/zodWithoutEval*"
                 ],
                 "message": "That file belongs to lib/generatedUi. Draw a question with its generated-question.tsx, and check one with @zeke/shared/generatedUi."
+              },
+              {
+                "group": ["@modelcontextprotocol/**"],
+                "message": "Only agentMcpServer.ts speaks MCP. A tool is made with defineAgentTool (agentTool.ts) and listed in agentTools.ts."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      // A tool of the MCP server gets what it may use from the access layer,
+      // already checked, so it can import nothing that takes an id.
+      "files": ["apps/server/src/connectedAgents/tools/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "regex": "^(?:\\.\\./\\.\\./|@[^z]|@zeke/db|node:|alchemy|better-auth|drizzle-orm)",
+                "message": "A tool reaches the workspace only through what defineAgentTool (../agentTool.ts) hands it. Add a read that takes a checked capability to agentReads.ts."
+              },
+              {
+                "group": ["../*", "!../agentTool.ts"],
+                "message": "A tool reaches the workspace only through what defineAgentTool (../agentTool.ts) hands it. Add a read that takes a checked capability to agentReads.ts."
+              },
+              {
+                "group": ["@zeke/shared/generatedUi*"],
+                "message": "A tool answers with data, never with a layout."
               }
             ]
           }
