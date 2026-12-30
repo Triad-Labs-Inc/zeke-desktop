@@ -214,7 +214,8 @@ export function useComposerTriggers({
         return;
       }
       // Nobody to offer, so the picker will not open, which would load them.
-      if (!picker.isOpen() && offeredMentions(mentionChoices, query).length === 0) {
+      // A bare `@` always opens it, if only for a moment.
+      if (query !== "" && !picker.isOpen() && offeredMentions(mentionChoices, query).length === 0) {
         onMentionPickerOpen?.();
       }
       if (onSearchSlackPeople === undefined) {

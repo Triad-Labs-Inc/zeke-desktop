@@ -318,11 +318,39 @@ describe("People who arrive while someone types", () => {
     expect(await options()).toHaveLength(3);
   });
 
-  it("asks for the people when nobody matches the first letters", async () => {
+  // As often as the picker did when it drew everyone: it opened for a moment
+  // at each letter nobody matched, and asked each time.
+  it("asks for the people on opening, then at each letter while closed with no match", async () => {
     const onPickerOpen = vi.fn<() => void>();
     show(channelOf(crowd(3), { onPickerOpen }));
-    await type("@zo");
-    expect(onPickerOpen).toHaveBeenCalled();
+    const asked: Array<number> = [];
+    for (const key of ["@", "z", "q", "x", " ", "@", "m"]) {
+      onPickerOpen.mockClear();
+      await type(key);
+      asked.push(onPickerOpen.mock.calls.length);
+    }
+    expect(asked).toEqual([1, 0, 1, 1, 1, 1, 0]);
+  });
+
+  it("asks once for a later @ while there is still no one to offer", async () => {
+    const onPickerOpen = vi.fn<() => void>();
+    show(channelOf([], { inChannel: false, onPickerOpen }));
+    await type("@");
+    await type("z");
+    await type(" ");
+    onPickerOpen.mockClear();
+    await type("@");
+    expect(onPickerOpen).toHaveBeenCalledOnce();
+  });
+
+  it("asks once for a name that comes with its @ in one go, as a paste does", async () => {
+    const onPickerOpen = vi.fn<() => void>();
+    show(channelOf([], { inChannel: false, onPickerOpen }));
+    // The menu first hears of the text at the last letter.
+    box().value = "@an";
+    box().setSelectionRange(3, 3);
+    await type("n");
+    expect(onPickerOpen).toHaveBeenCalledOnce();
   });
 
   it("writes a person's new name, changed while the list was closed or open", async () => {
