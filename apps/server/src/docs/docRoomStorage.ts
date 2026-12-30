@@ -1,6 +1,7 @@
 import { type DocKind, isDocKind } from "@zeke/shared/docRules";
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
 import * as Y from "yjs";
+import { makeDocRoomAgentRows } from "./docRoomAgentRows.ts";
 
 /**
  * A doc's authoritative editing copy, in its room's own SQLite storage (the
@@ -26,6 +27,7 @@ import * as Y from "yjs";
  *   quiet (the room's alarm). It rebuilds the doc with garbage collection
  *   ({@link compactUpdates}), so deleted text stops counting against
  *   `docMaxEncodedBytes`.
+ * - `doc_clients`, `agent_calls`, `agent_undos`: `docRoomAgentRows.ts`.
  *
  * Everything is synchronous, as Durable Object SQLite is: the room's
  * output gate holds every frame it sends until these writes are durable,
@@ -206,6 +208,8 @@ export const makeDocRoomStorage = (sql: DocSql) => {
        and not exists (select 1 from doc_projection)`,
   );
 
+  const agentRows = makeDocRoomAgentRows(sql);
+
   // Read from SQLite once per wake, then kept up to date by every write.
   let meta: DocMeta | null | undefined;
   let totals: Totals | undefined;
@@ -358,6 +362,7 @@ export const makeDocRoomStorage = (sql: DocSql) => {
     edited: boolean,
     keepLiveDoc: boolean,
     editedBy?: string,
+    alongside?: () => void,
   ) => {
     sql.transaction(() => {
       sql.exec("delete from doc_updates");
@@ -365,6 +370,7 @@ export const makeDocRoomStorage = (sql: DocSql) => {
       if (edited) {
         touchMeta(now, editedBy);
       }
+      alongside?.();
     });
     totals = { rows: 1, bytes: compacted.length, baseBytes: compacted.length, lastWriteAt: now };
     snapshot = compacted;
@@ -392,6 +398,12 @@ export const makeDocRoomStorage = (sql: DocSql) => {
 
   return {
     readMeta,
+
+    /** What the room keeps for undoing agents' changes. */
+    agentRows,
+
+    /** Runs `write` in one transaction, for rows that go with no update. */
+    transaction: (write: () => void) => sql.transaction(write),
 
     /**
      * Records which doc this room holds, on its first connection (nobody
@@ -492,6 +504,7 @@ export const makeDocRoomStorage = (sql: DocSql) => {
      * wait. `edit: false` stores an update that changes no block (a
      * comment's mark): the doc's `updated_at` stays and no projection is
      * owed for it. `editedBy` is the user id of who made an edit.
+     * `alongside` writes what belongs to the update in its transaction.
      */
     append: (
       update: Uint8Array,
@@ -500,6 +513,7 @@ export const makeDocRoomStorage = (sql: DocSql) => {
         readonly maxBytes?: number;
         readonly edit?: boolean;
         readonly editedBy?: string;
+        readonly alongside?: () => void;
       } = {},
     ): AppendResult => {
       const maxBytes = options.maxBytes ?? docMaxEncodedBytes;
@@ -521,7 +535,7 @@ export const makeDocRoomStorage = (sql: DocSql) => {
         if (compacted.length > maxBytes) {
           return { kind: "too_large" };
         }
-        replaceRows(compacted, now, edit, false, options.editedBy);
+        replaceRows(compacted, now, edit, false, options.editedBy, options.alongside);
         return { kind: "stored" };
       }
       sql.transaction(() => {
@@ -529,6 +543,7 @@ export const makeDocRoomStorage = (sql: DocSql) => {
         if (edit) {
           touchMeta(now, options.editedBy);
         }
+        options.alongside?.();
       });
       if (edit) {
         noteEdited();
@@ -589,6 +604,7 @@ export const makeDocRoomStorage = (sql: DocSql) => {
         sql.exec("delete from doc_updates");
         sql.exec("delete from doc_meta");
         sql.exec("delete from doc_projection");
+        agentRows.clear();
       });
       meta = null;
       totals = noRows;

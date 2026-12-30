@@ -16,6 +16,14 @@ import type {
   DocRoomSnapshot,
   DocSeedRequest,
 } from "./docs/docRoomCore.ts";
+import type {
+  DocAgentCallAnswer,
+  DocAgentCallRequest,
+  DocAgentCallsDone,
+  DocAgentUndoAnswer,
+  DocAgentUndoRequest,
+  DocAgentWorkSettledNotice,
+} from "./docs/docRoomAgentRuns.ts";
 import { liveUnavailable } from "./Rooms.ts";
 
 /** How long a doc's room may take to accept a WebSocket. */
@@ -29,6 +37,9 @@ const snapshotTimeout = Duration.seconds(10);
 
 /** How long seeding a new doc's room may take: it stores up to `docMaxEncodedBytes`. */
 const seedTimeout = Duration.seconds(10);
+
+/** How long a room may take over an agent's change or an Undo, which read the whole doc. */
+const agentTimeout = Duration.seconds(10);
 
 /** How long one notice to a room may take before it is given up. */
 const tellTimeout = Duration.seconds(2);
@@ -64,6 +75,18 @@ export interface DocRoomTransport {
   readonly formatVersionChanged: (change: DocFormatChange) => Effect.Effect<boolean, unknown>;
   readonly addCommentMark: (input: DocCommentMarkRequest) => Effect.Effect<boolean, unknown>;
   readonly seedSnapshot: (input: DocSeedRequest) => Effect.Effect<boolean, unknown>;
+  readonly applyAgentCall: (
+    input: DocAgentCallRequest,
+  ) => Effect.Effect<DocAgentCallAnswer, unknown>;
+  readonly agentCallsDone: (
+    docId: string,
+    callIds: ReadonlyArray<string>,
+  ) => Effect.Effect<DocAgentCallsDone, unknown>;
+  readonly undoAgentRun: (input: DocAgentUndoRequest) => Effect.Effect<DocAgentUndoAnswer, unknown>;
+  readonly agentWorkSettled: (
+    docId: string,
+    work: DocAgentWorkSettledNotice,
+  ) => Effect.Effect<void, unknown>;
   readonly readSnapshot: (docId: string) => Effect.Effect<DocRoomSnapshot | null, unknown>;
   /** Runs `effect` after the current request without delaying its answer (a Worker's `waitUntil`). */
   readonly inBackground: (effect: Effect.Effect<void>) => Effect.Effect<void>;
@@ -178,6 +201,32 @@ export class DocRooms extends Context.Service<
     readonly seedSnapshot: (input: DocSeedRequest) => Effect.Effect<boolean, WorkspacesUnavailable>;
 
     /**
+     * Has the room apply an agent's operations to a prose doc its person may
+     * edit. `WorkspacesUnavailable` (ten seconds) leaves open whether it did:
+     * the same call sent again is done once.
+     */
+    readonly applyAgentCall: (
+      input: DocAgentCallRequest,
+    ) => Effect.Effect<DocAgentCallAnswer, WorkspacesUnavailable>;
+
+    /** Asks the room what became of agents' calls whose answer was lost. */
+    readonly agentCallsDone: (
+      docId: string,
+      callIds: ReadonlyArray<string>,
+    ) => Effect.Effect<DocAgentCallsDone, WorkspacesUnavailable>;
+
+    /** Has the room take back an agent's run; a repeat is answered as {@link applyAgentCall}'s is. */
+    readonly undoAgentRun: (
+      input: DocAgentUndoRequest,
+    ) => Effect.Effect<DocAgentUndoAnswer, WorkspacesUnavailable>;
+
+    /** Tells the room what Postgres has of agents' work; never fails (the next Undo tells it again). */
+    readonly agentWorkSettled: (
+      docId: string,
+      work: DocAgentWorkSettledNotice,
+    ) => Effect.Effect<void>;
+
+    /**
      * Tells the room its doc was deleted; never fails. A room it could not
      * reach (two seconds) is handed to the `retryDocDeleted` that
      * `DocRooms.make` was given, which leaves a `delete` job on the
@@ -220,6 +269,10 @@ export class DocRooms extends Context.Service<
     docDeleted: () => Effect.void,
     addCommentMark: () => Effect.succeed(false),
     seedSnapshot: () => Effect.fail(liveUnavailable),
+    applyAgentCall: () => Effect.fail(liveUnavailable),
+    agentCallsDone: () => Effect.fail(liveUnavailable),
+    undoAgentRun: () => Effect.fail(liveUnavailable),
+    agentWorkSettled: () => Effect.void,
     wipeDeletedDoc: () => Effect.fail(liveUnavailable),
     readSnapshot: () => Effect.fail(liveUnavailable),
     inBackground: () => Effect.void,
@@ -290,6 +343,26 @@ export class DocRooms extends Context.Service<
 
       seedSnapshot: (input) =>
         reach(transport.seedSnapshot(input), seedTimeout, "Seeding a new doc's room failed."),
+
+      applyAgentCall: (input) =>
+        reach(transport.applyAgentCall(input), agentTimeout, "An agent's change to a doc failed."),
+
+      agentCallsDone: (docId, callIds) =>
+        reach(
+          transport.agentCallsDone(docId, callIds),
+          tellTimeout,
+          "Asking a doc's room for agents' changes failed.",
+        ),
+
+      undoAgentRun: (input) =>
+        reach(transport.undoAgentRun(input), agentTimeout, "Undoing an agent's changes failed."),
+
+      agentWorkSettled: (docId, work) =>
+        bounded(
+          transport.agentWorkSettled(docId, work),
+          tellTimeout,
+          "Telling a doc's room what is on record",
+        ),
 
       wipeDeletedDoc: (docId) =>
         reach(transport.docDeleted(docId), tellTimeout, "Wiping a deleted doc's room failed."),

@@ -193,7 +193,7 @@ const answerSpaceList = (member: WorkspaceMember) =>
   Effect.gen(function* () {
     const spaces = yield* (yield* Spaces).list(member);
     return yield* encodeSpaceList(
-      { _tag: "SpaceList", spaces: spaces.map(toSpaceSummary) },
+      { _tag: "SpaceList", spaces: spaces.map(toSpaceSummary), agentDocEditsSupported: true },
       privateResponse,
     );
   });

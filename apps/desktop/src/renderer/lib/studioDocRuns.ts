@@ -1,9 +1,13 @@
 import type { DocChangeMark } from "@zeke/doc-editor";
 import type { StudioScope } from "@zeke/shared";
-import { studioDocRunWords, studioDocUndoWords } from "@zeke/shared/studioDocRuns";
+import {
+  type StudioDocMark,
+  studioDocRunWords,
+  studioDocUndoWords,
+} from "@zeke/shared/studioDocRuns";
 import { sameStudioScope } from "@zeke/shared/studioState";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
-import type { StudioDocMark, StudioDocRun } from "../../studioIpc.ts";
+import type { StudioDocRun } from "../../studioIpc.ts";
 import { studioProviderLabels } from "./studioModels.ts";
 import { studioStore, useStudioStore } from "./studioStore.ts";
 import { saveStudioFile } from "./studioWorkspaceSwitch.ts";

@@ -12,6 +12,11 @@ import {
   type DocSocket,
   makeDocRoomCore,
 } from "./docRoomCore.ts";
+import type {
+  DocAgentCallRequest,
+  DocAgentUndoRequest,
+  DocAgentWorkSettledNotice,
+} from "./docRoomAgentRuns.ts";
 import type { RoomCommand } from "../live/roomProtocol.ts";
 import Room from "../live/Room.ts";
 import {
@@ -39,7 +44,8 @@ import { type DocSql, makeDocRoomStorage } from "./docRoomStorage.ts";
  *
  * Only the Worker reaches it: the upgrade it forwards with the checked
  * `DocRoomConnectRequest`, the `check`, `accessChanged`, `formatVersionChanged`,
- * `addCommentMark`, `seedSnapshot` and `docDeleted` RPC methods, and the projection consumer's read-only `readSnapshot`.
+ * `addCommentMark`, `seedSnapshot`, agents' (`applyAgentCall`,
+ * `agentCallsDone`, `undoAgentRun`, `agentWorkSettled`) and `docDeleted` RPC methods, and the projection consumer's read-only `readSnapshot`.
  * For a doc in a Space it tells the workspace's room (`live/Room.ts`,
  * through its `tell`) how many people have it open (`docRoomSpaceCount.ts`).
  * After edits it sends a job to the doc projection queue
@@ -356,6 +362,22 @@ export const makeDocRoom = ({
       /** Marks the text of a comment the Worker just stored; whether it did. */
       addCommentMark: (input: DocCommentMarkRequest) =>
         withSockets((now) => core.addCommentMark(input, now)),
+
+      /** Applies an agent's operations, for a person who may edit the doc (`docRoomAgentRuns.ts`). */
+      applyAgentCall: (input: DocAgentCallRequest) =>
+        withSockets((now) => core.agentRuns.applyCall(input, now)),
+
+      /** What became of agents' calls whose answer was lost; changes nothing. */
+      agentCallsDone: (callIds: ReadonlyArray<string>) =>
+        Effect.sync(() => core.agentRuns.callsDone(callIds)),
+
+      /** Takes back what an agent's run changed, for a person who may edit the doc. */
+      undoAgentRun: (input: DocAgentUndoRequest) =>
+        withSockets((now) => core.agentRuns.undoRun(input, now)),
+
+      /** Postgres has what agents and Undos did. */
+      agentWorkSettled: (work: DocAgentWorkSettledNotice) =>
+        Effect.map(Clock.currentTimeMillis, (now) => core.agentRuns.settled(work, now)),
 
       /**
        * Gives a brand-new doc's empty room its first state (a copy of a

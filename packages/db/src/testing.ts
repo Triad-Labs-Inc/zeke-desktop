@@ -24,6 +24,7 @@ import {
 import { tsMicros } from "./historyBand.ts";
 import type { DeletedMessage, MessageDeleteOutcome } from "./messageDeletes.ts";
 import {
+  docAgentRunCalls,
   channelMembers,
   channels,
   messageDrafts,
@@ -1953,4 +1954,30 @@ export const countUserEmailInvitesForTests = (userId: string) =>
       .where(and(eq(workspaceInvites.createdBy, userId), isNotNull(workspaceInvites.email)))
       .pipe(Effect.mapError(toDatabaseError));
     return row?.count ?? 0;
+  });
+
+/**
+ * How many agents' calls on a doc are on record, settled or not. With
+ * `agedSeconds`, each is first moved back as if it was made then, so a test
+ * need not wait for one to be late. For tests only.
+ */
+export const docAgentCallsForTests = (
+  docId: string,
+  options: { readonly agedSeconds?: number } = {},
+): Effect.Effect<number, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    if (options.agedSeconds !== undefined) {
+      yield* drizzle
+        .update(docAgentRunCalls)
+        .set({ createdAt: sql`now() - make_interval(secs => ${options.agedSeconds})` })
+        .where(eq(docAgentRunCalls.docId, docId))
+        .pipe(Effect.mapError(toDatabaseError));
+    }
+    const calls = yield* drizzle
+      .select({ callId: docAgentRunCalls.callId })
+      .from(docAgentRunCalls)
+      .where(eq(docAgentRunCalls.docId, docId))
+      .pipe(Effect.mapError(toDatabaseError));
+    return calls.length;
   });

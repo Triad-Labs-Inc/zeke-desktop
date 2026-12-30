@@ -80,6 +80,8 @@ export const refusalStatuses = {
   DocPlaceChanged: 409,
   DocCommentNotFound: 404,
   DocVersionNotFound: 404,
+  DocAgentRunNotFound: 404,
+  DocAgentChangeTooLarge: 409,
   PublicDocLinksDisabled: 403,
   PublicDocLinkNotFound: 404,
   DocImageNotFound: 404,

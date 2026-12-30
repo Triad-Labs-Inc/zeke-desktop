@@ -48,6 +48,7 @@ import type { StudioChatPrStatus, StudioPrMergeMethod } from "@zeke/shared/studi
 import type { StudioBoardJobId } from "@zeke/shared/studioBoardJobs";
 import type { StudioBoardRunSummary } from "@zeke/shared/studioBoardRuns";
 import type {
+  StudioDocMark,
   StudioDocRunLimit,
   StudioDocRunSummary,
   StudioDocUndoSummary,
@@ -1411,23 +1412,6 @@ export interface StudioSettleBoardRunResult {
 export interface StudioStopBoardRunsResult {
   /** How many could not be stopped. */
   readonly left: number;
-}
-
-/** One block of a private doc that an agent's run changed. */
-export interface StudioDocMark {
-  /** The same as long as the run is listed. */
-  readonly key: string;
-  readonly kind: "added" | "changed" | "moved" | "removed";
-  /** The block's id in the doc (`docElementIds.ts`); `null` for one that is gone. */
-  readonly blockId: string | null;
-  /** The block before the run, as ProseMirror JSON; `null` for one the run added. */
-  readonly before: unknown;
-  /**
-   * Where a block that is gone was: the ids that stood above it, nearest first,
-   * and below it. Empty above means the start of the doc.
-   */
-  readonly above: ReadonlyArray<string>;
-  readonly below: ReadonlyArray<string>;
 }
 
 /** What Undo did with a run's changes of a doc. */

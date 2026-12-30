@@ -305,6 +305,27 @@ export {
   type StagedPublishImage,
 } from "./spacePublishImages.ts";
 export {
+  type DocAgentCallDone,
+  DocAgentCallIdTaken,
+  type DocAgentCallOpened,
+  type DocAgentDocRead,
+  type DocAgentPerson,
+  type DocAgentRunDetailRow,
+  DocAgentRunFull,
+  DocAgentRunNotFound,
+  type DocAgentRunRow,
+  type DocAgentUndoDone,
+  type DocAgentUndoInput,
+  type DocAgentWorkSettled,
+  dropDocAgentCalls,
+  getDocAgentRun,
+  listDocAgentRuns,
+  openDocAgentCall,
+  readDocAgentPeople,
+  readDocAgentUndo,
+  settleDocAgentWork,
+} from "./docAgentRuns.ts";
+export {
   DocVersionNotFound,
   type DocVersionDetailRow,
   type DocVersionSummaryRow,

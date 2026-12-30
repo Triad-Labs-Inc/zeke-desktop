@@ -1,13 +1,17 @@
 import {
   renameStudioDocChanges,
+  shownStudioDocChanges,
   type StudioDocChanges,
   type StudioDocPlace,
 } from "@zeke/doc-format/studioDocAgents";
 import { isTerminalRunStatus, type StudioRun, studioTerminalRunStatuses } from "@zeke/shared";
-import type { StudioDocRunLimit, StudioDocRunSummary } from "@zeke/shared/studioDocRuns";
+import type {
+  StudioDocMark,
+  StudioDocRunLimit,
+  StudioDocRunSummary,
+} from "@zeke/shared/studioDocRuns";
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
-import type { StudioDocMark, StudioDocUndone } from "../../../studioIpc.ts";
-import { shownDocChanges } from "../studioDocRuns.ts";
+import type { StudioDocUndone } from "../../../studioIpc.ts";
 import { decodeRunRow, inStudioTransaction, nowIso, readTextColumn } from "./studioRows.ts";
 import { assertNonEmptyId } from "./studioValidation.ts";
 
@@ -125,7 +129,7 @@ const isTrace = (value: unknown): value is DocBlockTrace =>
 
 /** For `summary_json` and `marks_json`. */
 const shownJson = (calls: ReadonlyArray<StudioDocChanges>) => {
-  const { summary, marks } = shownDocChanges(calls);
+  const { summary, marks } = shownStudioDocChanges(calls);
   return [JSON.stringify(summary), JSON.stringify(marks)] as const;
 };
 
@@ -152,7 +156,7 @@ export const makeDocRunOps = (deps: {
     ON CONFLICT (run_id, file_id) DO UPDATE SET
       size_bytes = ?3, changed_at = ?4, summary_json = ?5, marks_json = ?6, calls_json = ?7
   `);
-  const nothingShown = JSON.stringify(shownDocChanges([]).summary);
+  const nothingShown = JSON.stringify(shownStudioDocChanges([]).summary);
   const limitStmt = db.prepare(`
     INSERT INTO doc_run_changes
       (run_id, file_id, limited_by, changed_at, summary_json, calls_json, marks_json, size_bytes)

@@ -5226,6 +5226,112 @@ export const docVersions = pgTable(
 );
 
 /**
+ * An agent's run on a Space's prose doc (`docAgentRuns.ts`): whose agent it
+ * was, what it changed all in all, and what an Undo made of it. `run_key` is
+ * the person's app's own key of the run; their calls with one key are one
+ * run, until it is undone. `summary` stays null until the first call is
+ * known to be in the doc.
+ *
+ * What was changed is JSON kept as text, never `jsonb`: a doc may hold
+ * characters `jsonb` refuses, and nothing here is asked for by its parts.
+ */
+export const docAgentRuns = pgTable(
+  "doc_agent_runs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    docId: uuid("doc_id").notNull(),
+    userId: text("user_id").references(() => users.id, { onDelete: "set null" }),
+    runKey: text("run_key").notNull(),
+    agent: text("agent").notNull(),
+    summary: text("summary"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    changedAt: timestamp("changed_at", { withTimezone: true }).defaultNow().notNull(),
+    undoneAt: timestamp("undone_at", { withTimezone: true }),
+    undoneByUserId: text("undone_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    /** What was taken back and what stays, counted. */
+    undone: text("undone"),
+    /** Where what stays is. */
+    undoneMarks: text("undone_marks"),
+    /** Who had edited what stays. */
+    undoneEditorIds: text("undone_editor_ids")
+      .array()
+      .default(sql`'{}'::text[]`)
+      .notNull(),
+  },
+  (table) => [
+    foreignKey({
+      name: "doc_agent_runs_doc_fkey",
+      columns: [table.docId, table.workspaceId],
+      foreignColumns: [docs.id, docs.workspaceId],
+    }).onDelete("cascade"),
+    // Referenced by `doc_agent_run_calls`, so a call cannot name another doc's run.
+    unique("doc_agent_runs_id_doc_id_workspace_id_key").on(
+      table.id,
+      table.docId,
+      table.workspaceId,
+    ),
+    // One doc's runs, the latest first (`listDocAgentRuns`).
+    index("doc_agent_runs_doc_id_changed_at_idx").on(table.docId, table.changedAt),
+    // After an Undo the same run starts anew.
+    uniqueIndex("doc_agent_runs_open_run_idx")
+      .on(table.docId, table.userId, table.runKey)
+      .where(sql`${table.undoneAt} is null`),
+    // The foreign keys to `users`, for deleting an account.
+    index("doc_agent_runs_user_id_idx").on(table.userId),
+    index("doc_agent_runs_undone_by_user_id_idx")
+      .on(table.undoneByUserId)
+      .where(sql`${table.undoneByUserId} is not null`),
+    check("doc_agent_runs_run_key_check", sql`char_length(${table.runKey}) between 1 and 200`),
+    check(
+      "doc_agent_runs_agent_check",
+      sql`char_length(${table.agent}) between 1 and ${sql.raw(String(agentNameMaxLength))}`,
+    ),
+    check(
+      "doc_agent_runs_undone_check",
+      sql`(${table.undoneAt} is null) = (${table.undone} is null) and (${table.undoneAt} is null) = (${table.undoneMarks} is null) and (${table.undoneByUserId} is null or ${table.undoneAt} is not null)`,
+    ),
+  ],
+);
+
+/**
+ * One call of an agent's run: `changes` is the `StudioDocChanges` of
+ * `@zeke/doc-format`, as the doc's room recorded it. `call_id` is the app's, so a
+ * call sent again is done once. A row is written before the room is asked
+ * and settled (`seq`, `changes`, `byte_length`) after, so a call whose
+ * settling was lost is known and can be asked for. `seq` is the order in
+ * which the room applied the doc's calls.
+ */
+export const docAgentRunCalls = pgTable(
+  "doc_agent_run_calls",
+  {
+    docId: uuid("doc_id").notNull(),
+    callId: uuid("call_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    runId: uuid("run_id").notNull(),
+    seq: integer("seq"),
+    changes: text("changes"),
+    byteLength: integer("byte_length"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({ name: "doc_agent_run_calls_pkey", columns: [table.docId, table.callId] }),
+    foreignKey({
+      name: "doc_agent_run_calls_run_fkey",
+      columns: [table.runId, table.docId, table.workspaceId],
+      foreignColumns: [docAgentRuns.id, docAgentRuns.docId, docAgentRuns.workspaceId],
+    }).onDelete("cascade"),
+    index("doc_agent_run_calls_run_id_seq_idx").on(table.runId, table.seq),
+    check(
+      "doc_agent_run_calls_settled_check",
+      sql`(${table.seq} is null) = (${table.changes} is null) and (${table.seq} is null) = (${table.byteLength} is null) and ${table.byteLength} >= 0`,
+    ),
+  ],
+);
+
+/**
  * A comment on a doc (`docComments.ts`). Its text, author, mentions and
  * replies live here only: the doc's Yjs copy holds just a `comment` mark
  * with the comment's id, which the doc's room adds (`@zeke/doc-format`).

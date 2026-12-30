@@ -14,6 +14,7 @@ import {
   encodeDocSyncFrame,
 } from "@zeke/shared/docSyncProtocol";
 import { decodeYDocFromUpdate } from "@zeke/doc-format";
+import { docUpdateClientIds } from "@zeke/doc-format/studioDocAgents";
 import * as Y from "yjs";
 import type { DocCommentMarkRequest } from "./docCommentAnchors.ts";
 import type {
@@ -28,7 +29,8 @@ import { admitFrame, type FrameWindow } from "./docRoomFrameWindow.ts";
 import { makeDocRoomPresence } from "./docRoomPresence.ts";
 import { makeDocRoomSpaceCount, type SpaceCountReport } from "./docRoomSpaceCount.ts";
 import { type DocSeedRequest, seedEmptyRoom } from "./docRoomSeeding.ts";
-import type { DocRoomStorage } from "./docRoomStorage.ts";
+import { makeDocRoomAgentRuns } from "./docRoomAgentRuns.ts";
+import type { AppendResult, DocRoomStorage } from "./docRoomStorage.ts";
 
 /**
  * What a doc's room does, apart from Cloudflare: `DocRoom.ts` is the thin
@@ -54,6 +56,9 @@ import type { DocRoomStorage } from "./docRoomStorage.ts";
  *   kind's anchor (`commentAnchors.apply`: a prose doc's formatting of the
  *   commented text, a deck's entry of where the comment stands), never a
  *   rewrite of the doc, so the commenter still gets no edit rights.
+ * - An agent's operations on a prose doc, and undoing them, are the other
+ *   changes the room makes itself (`docRoomAgentRuns.ts`), for a person the
+ *   Worker found may edit it just now. They go the way of any edit.
  * - A connection closes `checkAgain` once its last check is older than
  *   `docCheckDeadlineSeconds`, its session expires, or its heartbeat stops;
  *   `accessEnded` when a check or a write finds the person lost the doc;
@@ -332,6 +337,45 @@ export const makeDocRoomCore = (input: {
   /** The kind of doc this room holds: a prose doc in a room from before kinds. */
   const roomKind = (): DocKind => storage.readMeta()?.kind ?? "doc";
 
+  /**
+   * Stores an edit `inspectUpdate` read, and sends it to every connection
+   * but the one it came from.
+   */
+  const storeEdit = (
+    update: Uint8Array,
+    requiredFormatVersion: number,
+    now: number,
+    options: {
+      readonly editedBy: string;
+      readonly fromConnection?: string;
+      readonly alongside?: () => void;
+    },
+  ): AppendResult["kind"] => {
+    const { fromConnection, ...stored } = options;
+    const { kind } = storage.append(update, now, stored);
+    if (kind !== "stored") {
+      return kind;
+    }
+    // Raise the room's format and notify EVERY connected peer with a lower
+    // attachment format BEFORE relaying an update that introduces newer-format
+    // nodes (or when meta was already bumped without notifying older sockets),
+    // so older clients turn read-only before receiving it and cannot strip nodes.
+    const targetFormat = Math.max(
+      storage.readMeta()?.formatVersion ?? docStartFormatVersion,
+      requiredFormatVersion,
+    );
+    if (targetFormat > docStartFormatVersion) {
+      raiseFormat(targetFormat);
+    }
+    const encoded = encodeDocSyncFrame({ kind: "Update", clientSeq: 0, update });
+    for (const open of openSockets()) {
+      if (open.attachment.connectionId !== fromConnection) {
+        sendEncoded(open.socket, encoded);
+      }
+    }
+    return kind;
+  };
+
   const receiveUpdate = (open: OpenSocket, update: Uint8Array, clientSeq: number, now: number) => {
     const read = docKindFormatOf(roomKind()).inspectUpdate(update);
     if (read === null) {
@@ -345,31 +389,17 @@ export const makeDocRoomCore = (input: {
       return;
     }
     if (!read.empty) {
-      const stored = storage.append(update, now, { editedBy: open.attachment.userId });
-      if (stored.kind !== "stored") {
-        refuse(
-          open.socket,
-          stored.kind === "too_large" ? "doc_too_large" : "invalid_frame",
-          clientSeq,
-        );
+      const { userId, connectionId } = open.attachment;
+      const stored = storeEdit(update, read.requiredFormatVersion, now, {
+        editedBy: userId,
+        fromConnection: connectionId,
+      });
+      if (stored !== "stored") {
+        refuse(open.socket, stored === "too_large" ? "doc_too_large" : "invalid_frame", clientSeq);
         return;
       }
-      // Raise the room's format and notify EVERY connected peer with a lower
-      // attachment format BEFORE relaying an update that introduces newer-format
-      // nodes (or when meta was already bumped without notifying older sockets),
-      // so older clients turn read-only before receiving it and cannot strip nodes.
-      const targetFormat = Math.max(
-        storage.readMeta()?.formatVersion ?? docStartFormatVersion,
-        read.requiredFormatVersion,
-      );
-      if (targetFormat > docStartFormatVersion) {
-        raiseFormat(targetFormat);
-      }
-      const encoded = encodeDocSyncFrame({ kind: "Update", clientSeq: 0, update });
-      for (const other of openSockets()) {
-        if (other.attachment.connectionId !== open.attachment.connectionId) {
-          sendEncoded(other.socket, encoded);
-        }
+      if (roomKind() === "doc") {
+        storage.agentRows.noteClients(docUpdateClientIds(update), userId, now);
       }
     }
     if (clientSeq > 0) {
@@ -446,43 +476,63 @@ export const makeDocRoomCore = (input: {
     }
   };
 
-  return {
-    /**
-     * Whether a connection to this doc may open here: the room records
-     * which doc it holds, and its kind, on its first connection, and
-     * refuses one for any other doc, workspace or kind from then on. A
-     * room from before kinds takes the kind of its next connection.
-     */
-    admit: (request: DocRoomConnectRequest, now: number): DocRoomAdmission => {
-      if (deleted) {
-        return { kind: "refused" };
-      }
-      const requestKind = request.kind ?? "doc";
-      const meta = storage.readMeta();
-      if (meta === undefined) {
-        storage.writeMeta({
-          workspaceId: request.workspaceId,
-          docId: request.docId,
-          formatVersion: request.formatVersion,
-          updatedAt: now,
-          kind: requestKind,
-        });
-        return { kind: "admitted" };
-      }
-      if (meta.workspaceId !== request.workspaceId || meta.docId !== request.docId) {
-        return { kind: "refused" };
-      }
-      if (meta.kind === null) {
-        storage.writeMeta({ ...meta, kind: requestKind });
-      } else if (meta.kind !== requestKind) {
-        return { kind: "refused" };
-      }
-      // Only ever up: a connect read before a raise the room already heard of is stale.
-      if (meta.formatVersion < request.formatVersion) {
-        storage.writeMeta({ ...meta, formatVersion: request.formatVersion });
-      }
+  /**
+   * Whether a connection to this doc may open here: the room records
+   * which doc it holds, and its kind, on its first connection, and
+   * refuses one for any other doc, workspace or kind from then on. A
+   * room from before kinds takes the kind of its next connection.
+   */
+  const admit = (
+    request: Pick<DocRoomConnectRequest, "workspaceId" | "docId" | "formatVersion" | "kind">,
+    now: number,
+  ): DocRoomAdmission => {
+    if (deleted) {
+      return { kind: "refused" };
+    }
+    const requestKind = request.kind ?? "doc";
+    const meta = storage.readMeta();
+    if (meta === undefined) {
+      storage.writeMeta({
+        workspaceId: request.workspaceId,
+        docId: request.docId,
+        formatVersion: request.formatVersion,
+        updatedAt: now,
+        kind: requestKind,
+      });
       return { kind: "admitted" };
+    }
+    if (meta.workspaceId !== request.workspaceId || meta.docId !== request.docId) {
+      return { kind: "refused" };
+    }
+    if (meta.kind === null) {
+      storage.writeMeta({ ...meta, kind: requestKind });
+    } else if (meta.kind !== requestKind) {
+      return { kind: "refused" };
+    }
+    // Only ever up: a connect read before a raise the room already heard of is stale.
+    if (meta.formatVersion < request.formatVersion) {
+      storage.writeMeta({ ...meta, formatVersion: request.formatVersion });
+    }
+    return { kind: "admitted" };
+  };
+
+  const agentRuns = makeDocRoomAgentRuns({
+    storage,
+    admit: (doc, now) => admit({ ...doc, kind: "doc" }, now).kind === "admitted",
+    isStale,
+    store: (update, now, options) => {
+      const read = docKindFormatOf("doc").inspectUpdate(update);
+      return read === null
+        ? "invalid"
+        : storeEdit(update, read.requiredFormatVersion, now, options);
     },
+  });
+
+  return {
+    admit: (request: DocRoomConnectRequest, now: number) => admit(request, now),
+
+    /** Agents' changes and undoing them; a prose doc's room only. */
+    agentRuns,
 
     /**
      * A WebSocket accepted for an admitted connection: keeps its attachment
