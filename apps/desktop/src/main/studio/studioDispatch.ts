@@ -1015,6 +1015,21 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
     yield* publishRunWaits;
   });
 
+  /**
+   * Starts none of the queued runs that match during `work`, however it ends. For an
+   * action that is to end them but has to wait first: they would begin after the
+   * person asked for it. They stay queued, as it may yet be refused.
+   */
+  const keepingBack = <A>(
+    match: (entry: QueuedRunEntry) => boolean,
+    work: Effect.Effect<A>,
+  ): Effect.Effect<A> =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => scheduler.keepBack(match)),
+      () => work,
+      () => Effect.sync(() => scheduler.letGo(match)).pipe(Effect.andThen(pumpScheduler)),
+    );
+
   /** Tells the window about a run just saved, in the chat and in the lists. */
   const emitStartedRun = (
     scope: StudioScope,
@@ -1803,6 +1818,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
 
   return {
     startRun,
+    keepingBack,
     requeueRun,
     recordUnstartedRun,
     dropQueuedWakes,

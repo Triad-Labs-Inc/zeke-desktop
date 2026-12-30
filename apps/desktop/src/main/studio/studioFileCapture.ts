@@ -10,8 +10,10 @@ import { Data, Effect, type Scope } from "effect";
 import { randomUUID } from "node:crypto";
 import { sha256FileNoFollowAsync, studioMaxFileBytes } from "../../studio/fsHelpers.ts";
 import {
+  type ContainmentRoot,
   resolveExistingDirectory,
   StudioPathContainmentError,
+  verifyContainmentRoot,
 } from "../../studio/pathContainment.ts";
 import type { StudioAnswer, StudioPatch } from "../../studioIpc.ts";
 import {
@@ -128,6 +130,8 @@ export interface CaptureChatOptions {
   readonly only?: Extract<LocatedWorkFile, { readonly kind: "found" }>;
   readonly stagedTracker?: StudioStagedAttachmentTracker;
   readonly fileLock?: StudioLibraryFileLock;
+  /** `directories.studioRoot`, verified once by a pass over many chats. */
+  readonly verifiedRoot?: ContainmentRoot;
   /** When `true`, any per-file or scan failure aborts so scratch data is never deleted unverified. */
   readonly strictVerify?: boolean;
   /** Test/fault-injection seam executed before capturing each discovered file. */
@@ -292,10 +296,12 @@ export const captureChatWorkFiles = (
             skippedRegularFiles: 0,
             retryableWalkErrors: 0,
           }
-        : collectWorkFiles(
-            chatPaths.workDir,
-            options?.excludeRelativePaths,
-            directories.studioRoot,
+        : yield* Effect.promise(() =>
+            collectWorkFiles(
+              chatPaths.workDir,
+              options?.excludeRelativePaths,
+              options?.verifiedRoot ?? directories.studioRoot,
+            ),
           );
     if (
       strictVerify &&
@@ -352,6 +358,7 @@ export const captureChatWorkFiles = (
       options?.stagedTracker,
     );
 
+    const verifiedWorkRoot = verifyContainmentRoot(walkResult.workReal);
     const scannedRelativePaths: Array<string> = [];
     const captured: Array<CapturedFileEntry> = [];
     const libraryFiles = new Map<string, TakenWorkFile>();
@@ -396,7 +403,7 @@ export const captureChatWorkFiles = (
         const hashedResult = yield* Effect.tryPromise({
           try: () =>
             sha256FileNoFollowAsync(workFile.absolutePath, studioMaxFileBytes, {
-              containmentRoot: walkResult.workReal,
+              containmentRoot: verifiedWorkRoot,
               expectedIdentity: { dev: workFile.dev, ino: workFile.ino },
             }),
           catch: (error) => toCaptureError(error, "Could not hash generated file."),
@@ -647,6 +654,8 @@ export interface StudioFileCaptureControllerDeps {
   readonly stagedTracker: StudioStagedAttachmentTracker;
   readonly fileLock?: StudioLibraryFileLock;
   readonly isScopeOpen: (scopeKey: string) => boolean;
+  /** Returns once the scope's crash recovery is over, which works on the same files. */
+  readonly awaitRecovery: (scope: StudioScope) => Effect.Effect<void>;
   readonly isChatDeleting: (scopeKey: string, chatId: string) => boolean;
   readonly hasActiveRunForChat: (scopeKey: string, chatId: string) => boolean;
   readonly maxVersions?: number;
@@ -674,7 +683,9 @@ const isRetryableCaptureError = (error: StudioStoreError | StudioCaptureError): 
 const captureChatKey = (scopeKey: string, chatId: string): string => `${scopeKey}:${chatId}`;
 
 export const makeStudioFileCaptureController = (deps: StudioFileCaptureControllerDeps) => {
-  const withChatFileLock = makeChatFileLock();
+  const chatFileLock = makeChatFileLock();
+  const withChatFileLock: typeof chatFileLock = (scope, chatId, effect) =>
+    deps.awaitRecovery(scope).pipe(Effect.andThen(chatFileLock(scope, chatId, effect)));
   const fileLock = deps.fileLock ?? makeLibraryFileLock();
   const activeTokens = new Map<string, symbol>();
   const inflightByChat = new Map<string, Set<Promise<void>>>();
@@ -992,7 +1003,10 @@ export const makeStudioFileCaptureController = (deps: StudioFileCaptureControlle
     return fileIds.length === 0
       ? Effect.void
       : Effect.forkIn(
-          trackInflight(captureChatKey(sKey, "old-versions"), freeAll),
+          trackInflight(
+            captureChatKey(sKey, "old-versions"),
+            deps.awaitRecovery(scope).pipe(Effect.andThen(freeAll)),
+          ),
           deps.serviceScope,
         ).pipe(Effect.asVoid);
   };

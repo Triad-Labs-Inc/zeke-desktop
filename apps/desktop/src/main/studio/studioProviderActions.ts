@@ -38,6 +38,7 @@ import {
 } from "./studioCliUpdates.ts";
 import { normalizeCapabilityIdentity } from "./studioCapabilitySanitize.ts";
 import { scopeKeyOf, studioDisabledAnswer } from "./studioProjection.ts";
+import type { QueuedRunEntry } from "./studioScheduler.ts";
 
 /**
  * Trusted static provider setup constants, capability merge/overlay rules, and
@@ -400,6 +401,16 @@ const runProviderAction = (deps: {
   readonly request: StudioProviderActionRequest;
   readonly enabled: boolean;
   readonly scopeSyncMutex: Semaphore.Semaphore;
+  /** Holds `scopeSyncMutex` too, with the runs that waited in every open scope in the scheduler. */
+  readonly withWaitingRunsQueued: <A>(
+    refuse: (activeScope: StudioScope | null) => A | null,
+    work: Effect.Effect<A>,
+  ) => Effect.Effect<A>;
+  /** Adds those of a scope whose recovery failed. Only right before they are cancelled. */
+  readonly queueHeldRunsOf: (
+    provider: StudioProvider,
+    isMeant: (scopeKey: string) => boolean,
+  ) => Effect.Effect<void>;
   readonly resolveActiveScope: Effect.Effect<StudioScope | null>;
   readonly ensureScopeOpenLocked: (scope: StudioScope) => Effect.Effect<boolean>;
   readonly knownOpenScopes: ReadonlyMap<string, StudioScope>;
@@ -424,6 +435,8 @@ const runProviderAction = (deps: {
       request,
       enabled,
       scopeSyncMutex,
+      withWaitingRunsQueued,
+      queueHeldRunsOf,
       resolveActiveScope,
       ensureScopeOpenLocked,
       knownOpenScopes,
@@ -474,7 +487,39 @@ const runProviderAction = (deps: {
         }
       | { readonly kind: "copy_update"; readonly command: string };
 
-    const phase: ActionPhase = yield* scopeSyncMutex.withPermits(1)(
+    const notSignedIn = {
+      kind: "answer" as const,
+      answer: {
+        ok: false as const,
+        error: "not_signed_in" as const,
+        message: "Sign in and select a workspace to manage Studio tools.",
+      },
+    };
+    const scopeChanged = {
+      kind: "answer" as const,
+      answer: {
+        ok: false as const,
+        error: "scope_mismatch" as const,
+        message: "Active workspace changed. Please try again.",
+      },
+    };
+    const waitsForRecovery = request.action === "disconnect" || request.action === "sign_out";
+    // One that names no workspace is for the one open now, not one chosen while it waits.
+    const meantFor =
+      request.expectedScope ??
+      (enabled && waitsForRecovery ? yield* resolveActiveScope : undefined);
+    const isMeantFor = (scope: StudioScope): boolean =>
+      meantFor === undefined || (meantFor !== null && sameStudioScope(scope, meantFor));
+    const refuse = (activeScope: StudioScope | null) =>
+      activeScope === null ? notSignedIn : isMeantFor(activeScope) ? null : scopeChanged;
+    /** A tool is disconnected in one workspace, and signed out of in all of them. */
+    const isToEnd = ({ target, scope }: QueuedRunEntry): boolean =>
+      target.provider === request.provider && (request.action === "sign_out" || isMeantFor(scope));
+    const withLock = waitsForRecovery
+      ? (work: Effect.Effect<ActionPhase>) =>
+          dispatcher.keepingBack(isToEnd, withWaitingRunsQueued<ActionPhase>(refuse, work))
+      : scopeSyncMutex.withPermits(1);
+    const phase: ActionPhase = yield* withLock(
       Effect.gen(function* () {
         if (!enabled) {
           return { kind: "answer" as const, answer: studioDisabledAnswer() };
@@ -486,29 +531,8 @@ const runProviderAction = (deps: {
           return { kind: "answer" as const, answer: { ok: true as const, data: {} } };
         }
         const activeScope = yield* resolveActiveScope;
-        if (activeScope === null) {
-          return {
-            kind: "answer" as const,
-            answer: {
-              ok: false as const,
-              error: "not_signed_in" as const,
-              message: "Sign in and select a workspace to manage Studio tools.",
-            },
-          };
-        }
-        if (
-          request.expectedScope !== undefined &&
-          !sameStudioScope(activeScope, request.expectedScope)
-        ) {
-          return {
-            kind: "answer" as const,
-            answer: {
-              ok: false as const,
-              error: "scope_mismatch" as const,
-              message: "Active workspace changed. Please try again.",
-            },
-          };
-        }
+        if (activeScope === null) return notSignedIn;
+        if (!isMeantFor(activeScope)) return scopeChanged;
         if (
           (request.action === "disconnect" ||
             request.action === "connect" ||
@@ -519,6 +543,7 @@ const runProviderAction = (deps: {
         }
         if (request.action === "disconnect") {
           const sKey = scopeKeyOf(activeScope);
+          yield* queueHeldRunsOf(request.provider, (scopeKey) => scopeKey === sKey);
           const preparedCancel = dispatcher.prepareCancelMatchingRuns(
             (entry) => entry.provider === request.provider && entry.scopeKey === sKey,
             "provider_disconnected",
@@ -634,6 +659,7 @@ const runProviderAction = (deps: {
             }
             // Closed before its runs are listed, so none can start in between and be missed.
             beginSignOut();
+            yield* queueHeldRunsOf(request.provider, () => true);
           }
           return {
             kind: "setup" as const,

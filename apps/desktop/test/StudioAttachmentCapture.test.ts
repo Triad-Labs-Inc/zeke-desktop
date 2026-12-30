@@ -29,6 +29,7 @@ import type { HarnessAdapter } from "../src/runner/HarnessAdapter.ts";
 import { StudioIpcChannel } from "../src/studioIpc.ts";
 import { makeBaseTarget, makeTempDir, waitForEffect } from "./studioRunnerTestHelpers.ts";
 import {
+  filesRecovered,
   makeStudioHarness,
   scopeA,
   scopeB,
@@ -251,6 +252,7 @@ describe("Studio M1 attachment import, file capture & restart recovery", () => {
             serviceScope,
             stagedTracker,
             isScopeOpen: () => true,
+            awaitRecovery: () => Effect.void,
             isChatDeleting: () => false,
             hasActiveRunForChat: () => false,
           });
@@ -490,13 +492,11 @@ describe("Studio M1 attachment import, file capture & restart recovery", () => {
           studioRoot: sharedStudioRoot,
         });
         yield* Effect.gen(function* () {
-          const studio = yield* Studio;
           const store = yield* StudioStore;
           const dirs = yield* StudioDirectories;
 
           // Opening scope triggers startup recovery: sweeps orphaned temp files and captures out-2.md + out-3.md without duplicating out-1.md!
-          const snapshot = yield* studio.getSnapshot;
-          assert.isTrue(snapshot.enabled);
+          yield* filesRecovered(scopeA);
           assert.isFalse(existsSync(path.join(dirs.libraryRootDir(scopeA), orphan)));
           assert.isFalse(existsSync(path.join(workDirPath, orphan)));
 

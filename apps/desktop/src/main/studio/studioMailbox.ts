@@ -189,6 +189,8 @@ export interface StudioMailboxDeps {
    */
   readonly withScopeLock: <A>(work: Effect.Effect<A>) => Effect.Effect<A>;
   readonly isScopeOpen: (scopeKey: string) => boolean;
+  /** Whether threads may be woken in it: its crash recovery is over. */
+  readonly isScopeReady: (scopeKey: string) => boolean;
   readonly isChatDeleting: (scopeKey: string, chatId: string) => boolean;
   /** Whether a Git action in the thread's folder keeps runs out for now. */
   readonly isGitBusy: (scope: StudioScope, chatId: string) => Effect.Effect<boolean>;
@@ -594,7 +596,12 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
 
   const canWakeNow = (chat: WaitingChat): boolean => {
     const { phase, suspended } = supervisor.state();
-    return phase === "ready" && !suspended && !scheduler.isChatBusy(chat.scopeKey, chat.chatId);
+    return (
+      phase === "ready" &&
+      !suspended &&
+      deps.isScopeReady(chat.scopeKey) &&
+      !scheduler.isChatBusy(chat.scopeKey, chat.chatId)
+    );
   };
 
   const schedule = (chat: WaitingChat): Effect.Effect<void> =>

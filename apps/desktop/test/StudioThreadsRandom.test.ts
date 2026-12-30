@@ -455,6 +455,7 @@ const makeApp = (
       serviceScope,
       withScopeLock: (work) => work,
       isScopeOpen: () => true,
+      isScopeReady: () => true,
       isChatDeleting: (_scope, chatId) => deleting.has(chatId),
       isGitBusy: () => Effect.succeed(false),
       goOnWithPaused: (scope, chatId) => limitHolds.goOnWithPaused(scope, chatId),

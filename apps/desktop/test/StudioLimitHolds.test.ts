@@ -8,9 +8,14 @@ import type {
 import { studioProviderLimitErrorCode } from "@zeke/shared/studioState";
 import { readStudioReport } from "@zeke/shared/studioThreadProgress";
 import { studioTalkLimits } from "@zeke/shared/studioThreadTalks";
-import { Effect } from "effect";
+import { Cause, Deferred, Effect, Exit, Fiber } from "effect";
 import { existsSync, renameSync } from "node:fs";
 import { afterEach } from "vitest";
+import type {
+  StudioAnswer,
+  StudioProviderActionRequest,
+  StudioProviderActionResult,
+} from "../src/studioIpc.ts";
 import { RunnerSupervisor } from "../src/main/studio/RunnerSupervisor.ts";
 import {
   studioDbPath,
@@ -34,6 +39,7 @@ import {
   waitForEffect,
 } from "./studioRunnerTestHelpers.ts";
 import {
+  filesRecovered,
   makeStudioHarness,
   scopeA,
   scopeB,
@@ -134,6 +140,7 @@ const withApp = <A, E>(
   return Effect.gen(function* () {
     const supervisor = yield* RunnerSupervisor;
     yield* supervisor.waitUntilReady();
+    yield* filesRecovered();
     return yield* work;
   }).pipe(Effect.provide(harness.layer));
 };
@@ -267,6 +274,27 @@ const cutOffThread = (
     yield* waitForStatuses(chatId, ["interrupted", "queued"]);
     return chatId;
   });
+
+/** A thread its limit cut off right before the app closed, with nothing queued for it yet. */
+const cutOffAsAppClosed = Effect.gen(function* () {
+  const store = yield* StudioStore;
+  const chat = yield* makeChat("Cut off");
+  yield* (yield* StudioDirectories).ensureChatWorkDir(scopeA, chat);
+  const { run } = yield* store.startRun(scopeA, {
+    chatId: chat,
+    clientRequestId: "cut-off",
+    prompt: "",
+    target: targetOn("claude-code"),
+    origin: "delegation",
+  });
+  yield* store.transitionRun(scopeA, { runId: run.runId, to: "starting" });
+  yield* store.finishRun(scopeA, {
+    runId: run.runId,
+    status: "interrupted",
+    errorCode: studioProviderLimitErrorCode,
+  });
+  return chat;
+});
 
 describe("Usage limits while threads work", () => {
   it.live("leaves the line over a doc open while the work waits, and as it goes on", () => {
@@ -1278,6 +1306,122 @@ const notQueued = (agents: Agents) => ({
   providerLimitTiming: { ...agents.timing, retryMillis: [600_000 * 60] },
 });
 
+/** The app started again, with the files of the first workspace being checked until `release`. */
+const whileRecovering = <A, E>(
+  dirs: ReturnType<typeof makeDirs>,
+  agents: Agents,
+  work: (at: {
+    readonly harness: ReturnType<typeof makeStudioHarness>;
+    readonly control: { failures: number };
+    readonly release: Effect.Effect<unknown>;
+  }) => Effect.Effect<A, E, Studio | StudioStore>,
+  wrapMore: (real: StudioStoreService) => Partial<StudioStoreService> = () => ({}),
+) => {
+  const released = Deferred.makeUnsafe<void>();
+  const control = { failures: 0 };
+  const harness = makeStudioHarness({
+    ...dirs,
+    adapters: () =>
+      agents.adapters.map((adapter) => ({
+        ...adapter,
+        runSetupStep: async () => ({ outcome: "done" as const, message: null }),
+      })),
+    providerLimitTiming: agents.timing,
+    wrapStore: (real) => ({
+      listLibraryFiles: (scope, options) =>
+        options?.limit === 500 && scope.workspaceId === scopeA.workspaceId
+          ? Deferred.await(released).pipe(
+              Effect.andThen(
+                Effect.suspend(() => {
+                  if (control.failures === 0) return real.listLibraryFiles(scope, options);
+                  control.failures -= 1;
+                  return Effect.die(new Error("recovery broke"));
+                }),
+              ),
+            )
+          : real.listLibraryFiles(scope, options),
+      ...wrapMore(real),
+    }),
+  });
+  return work({ harness, control, release: Deferred.succeed(released, undefined) }).pipe(
+    Effect.provide(harness.layer),
+  );
+};
+
+const isPending = <A, E>(fiber: Fiber.Fiber<A, E>) => fiber.pollUnsafe() === undefined;
+
+/** A held run, and another workspace that has files to check too. */
+const heldBesideAnother = (agents: Agents, other: StudioScope = scopeB) =>
+  Effect.gen(function* () {
+    yield* (yield* StudioDirectories).ensureChatWorkDir(other, "any");
+    return yield* cutOffThread(agents, "held", anHour());
+  });
+
+/**
+ * The limit of a held run ends, and `request` on its tool is asked for, while
+ * both open workspaces are still being checked. The action outlives Studio.
+ */
+const asLimitEndsMeanwhile = <A, E>(
+  after: Agents,
+  dirs: ReturnType<typeof makeDirs>,
+  request: StudioProviderActionRequest,
+  work: (at: {
+    readonly acting: Fiber.Fiber<StudioAnswer<StudioProviderActionResult>>;
+    readonly release: (scope: StudioScope) => Effect.Effect<unknown>;
+    readonly harness: ReturnType<typeof makeStudioHarness>;
+  }) => Effect.Effect<A, E, Studio | StudioStore>,
+  other: StudioScope = scopeB,
+) => {
+  const checked = new Map<string, Deferred.Deferred<void>>(
+    [scopeA, other].map(({ workspaceId }) => [workspaceId, Deferred.makeUnsafe<void>()]),
+  );
+  const isChecked = ({ workspaceId }: StudioScope) => checked.get(workspaceId)!;
+  return whileRecovering(
+    dirs,
+    after,
+    ({ harness }) =>
+      Effect.gen(function* () {
+        const studio = yield* Studio;
+        yield* studio.getSnapshot;
+        yield* harness.selectWorkspace(other.accountId, other.workspaceId);
+        yield* studio.getSnapshot;
+        yield* harness.selectWorkspace(scopeA.accountId, scopeA.workspaceId);
+        yield* after.pass(70);
+        const acting = yield* Effect.forkDetach(studio.triggerProviderAction(request), {
+          startImmediately: true,
+        });
+        // It had its turn at the lock once this, asked later, has.
+        yield* studio.getSnapshot;
+        return yield* work({
+          acting,
+          harness,
+          release: (scope) => Deferred.succeed(isChecked(scope), undefined),
+        });
+      }),
+    (real) => ({
+      listLibraryFiles: (scope, options) =>
+        options?.limit === 500
+          ? Deferred.await(isChecked(scope)).pipe(
+              Effect.andThen(real.listLibraryFiles(scope, options)),
+            )
+          : real.listLibraryFiles(scope, options),
+    }),
+  );
+};
+
+/** The limit is long over, and nothing of the thread began again. */
+const staysEnded = (agents: Agents, chatId: string) =>
+  Effect.gen(function* () {
+    const store = yield* StudioStore;
+    assert.deepStrictEqual(yield* store.listHeldRuns(scopeA), []);
+    yield* agents.pass(70);
+    // Any run that waited is looked at with the next one that starts, and before it.
+    const later = yield* wakeThread("later", "codex");
+    yield* workingRun(agents, later);
+    assert.deepStrictEqual(agents.startedChats(), [later]);
+    assert.deepStrictEqual(yield* statusesOf(chatId), ["interrupted", "cancelled"]);
+  });
+
 describe("Usage limits across a restart", () => {
   it.live("waits for no limit once that is over, though there is no slot for it yet", () => {
     const dirs = makeDirs();
@@ -1323,6 +1467,310 @@ describe("Usage limits across a restart", () => {
       );
     });
   });
+
+  it.live.each([
+    ["disconnect", true],
+    ["sign_out", true],
+    ["sign_out", false],
+  ] as const)(
+    "ends for good, by a %s while its workspace is recovered, work that waits",
+    ([action, isQueued]) => {
+      const dirs = makeDirs();
+      const before = makeAgents();
+      const after = makeAgents();
+      return Effect.gen(function* () {
+        const work = isQueued ? cutOffThread(before, "held", anHour()) : cutOffAsAppClosed;
+        const chatId = yield* withApp(before, work, dirs);
+        yield* whileRecovering(dirs, after, ({ release }) =>
+          Effect.gen(function* () {
+            const studio = yield* Studio;
+            const ending = yield* Effect.forkChild(
+              studio.triggerProviderAction({ provider: "claude-code", action }),
+              { startImmediately: true },
+            );
+            // It had its turn at the lock once this, asked later, has.
+            yield* studio.getSnapshot;
+            yield* release;
+            assert.isTrue((yield* Fiber.join(ending)).ok);
+            yield* staysEnded(after, chatId);
+          }),
+        );
+      });
+    },
+  );
+
+  it.live(
+    "ends a held run by a sign-out from another workspace, while its own is recovered",
+    () => {
+      const dirs = makeDirs();
+      const before = makeAgents();
+      const after = makeAgents();
+      return Effect.gen(function* () {
+        const chatId = yield* withApp(before, cutOffThread(before, "held", anHour()), dirs);
+        yield* whileRecovering(dirs, after, ({ harness, release }) =>
+          Effect.gen(function* () {
+            const studio = yield* Studio;
+            yield* harness.selectWorkspace(scopeB.accountId, scopeB.workspaceId);
+            const ending = yield* Effect.forkChild(
+              studio.triggerProviderAction({ provider: "claude-code", action: "sign_out" }),
+              { startImmediately: true },
+            );
+            yield* studio.getSnapshot;
+            yield* release;
+            assert.isTrue((yield* Fiber.join(ending)).ok);
+            yield* harness.selectWorkspace(scopeA.accountId, scopeA.workspaceId);
+            yield* staysEnded(after, chatId);
+          }),
+        );
+      });
+    },
+  );
+
+  it.live.each(["disconnect", "sign_out"] as const)(
+    "starts no agent of a tool once a %s of it waits for another workspace",
+    (action) => {
+      const dirs = makeDirs();
+      const before = makeAgents();
+      const after = makeAgents();
+      return Effect.gen(function* () {
+        const chatId = yield* withApp(before, heldBesideAnother(before), dirs);
+        yield* asLimitEndsMeanwhile(
+          after,
+          dirs,
+          { provider: "claude-code", action },
+          ({ acting, release, harness }) =>
+            Effect.gen(function* () {
+              yield* release(scopeA);
+              yield* filesRecovered(scopeA);
+              // Another tool's work goes on meanwhile, and what was queued before it would be first.
+              const later = yield* wakeThread("later", "codex");
+              yield* workingRun(after, later);
+              // Told of a change, it looks again, and it still applies.
+              yield* harness.selectWorkspace(scopeA.accountId, scopeA.workspaceId);
+              yield* (yield* Studio).getSnapshot;
+              yield* (yield* Studio).getSnapshot;
+              assert.isTrue(isPending(acting));
+              assert.deepStrictEqual(after.startedChats(), [later]);
+              yield* release(scopeB);
+              assert.isTrue((yield* Fiber.join(acting)).ok);
+              assert.deepStrictEqual(after.startedChats(), [later]);
+              assert.deepStrictEqual(yield* statusesOf(chatId), ["interrupted", "cancelled"]);
+            }),
+        );
+      });
+    },
+  );
+
+  it.live.each(["refused", "interrupted"] as const)(
+    "lets a tool's work go on once a sign-out that waited is %s",
+    (how) => {
+      const dirs = makeDirs();
+      const before = makeAgents();
+      const after = makeAgents();
+      return Effect.gen(function* () {
+        const chatId = yield* withApp(before, heldBesideAnother(before), dirs);
+        const request = { provider: "claude-code", action: "sign_out" } as const;
+        yield* asLimitEndsMeanwhile(
+          after,
+          dirs,
+          how === "refused" ? { ...request, expectedScope: scopeB } : request,
+          ({ acting, release }) =>
+            Effect.gen(function* () {
+              yield* release(scopeA);
+              yield* filesRecovered(scopeA);
+              assert.deepStrictEqual(after.startedChats(), []);
+              if (how === "interrupted") {
+                yield* Fiber.interrupt(acting);
+              } else {
+                yield* release(scopeB);
+                assert.isFalse((yield* Fiber.join(acting)).ok);
+              }
+              yield* workingRun(after, chatId);
+              assert.deepStrictEqual(yield* statusesOf(chatId), ["interrupted", "running"]);
+            }),
+        );
+      });
+    },
+  );
+
+  it.live.each([
+    { action: "disconnect", request: { expectedScope: scopeA } },
+    { action: "sign_out", request: { expectedScope: scopeA } },
+    { action: "disconnect", request: {} },
+    { action: "sign_out", request: {} },
+  ] as const)(
+    "answers a $action that waits as soon as the person goes to another workspace ($request)",
+    ({ action, request }) => {
+      const dirs = makeDirs();
+      const before = makeAgents();
+      const after = makeAgents();
+      return Effect.gen(function* () {
+        const chatId = yield* withApp(before, heldBesideAnother(before), dirs);
+        yield* asLimitEndsMeanwhile(
+          after,
+          dirs,
+          { provider: "claude-code", action, ...request },
+          ({ acting, release, harness }) =>
+            Effect.gen(function* () {
+              yield* release(scopeB);
+              const other = yield* wakeThread("other", "claude-code", scopeB);
+              if (action === "disconnect") {
+                // It is about the other workspace only, so nothing here waits for it.
+                yield* workingRun(after, other, scopeB);
+              } else {
+                yield* workingRun(after, yield* wakeThread("on codex", "codex", scopeB), scopeB);
+                assert.deepStrictEqual(yield* statusesOf(other, scopeB), ["queued"]);
+              }
+              assert.isTrue(isPending(acting));
+
+              yield* harness.selectWorkspace(scopeB.accountId, scopeB.workspaceId);
+              const answer = yield* Fiber.join(acting);
+              assert.isTrue(!answer.ok && answer.error === "scope_mismatch");
+              yield* workingRun(after, other, scopeB);
+              assert.deepStrictEqual(yield* statusesOf(chatId), ["interrupted", "queued"]);
+
+              // Back again, nothing is left of it.
+              yield* harness.selectWorkspace(scopeA.accountId, scopeA.workspaceId);
+              yield* release(scopeA);
+              yield* workingRun(after, chatId);
+              assert.deepStrictEqual(yield* statusesOf(chatId), ["interrupted", "running"]);
+            }),
+        );
+      });
+    },
+  );
+
+  it.live("answers a tool's sign-out that waits as soon as the person's account signs out", () => {
+    const dirs = makeDirs();
+    const before = makeAgents();
+    const after = makeAgents();
+    return Effect.gen(function* () {
+      yield* withApp(before, heldBesideAnother(before, scopeOtherAccount), dirs);
+      yield* asLimitEndsMeanwhile(
+        after,
+        dirs,
+        { provider: "claude-code", action: "sign_out", expectedScope: scopeA },
+        ({ acting, release, harness }) =>
+          Effect.gen(function* () {
+            yield* release(scopeA);
+            yield* filesRecovered(scopeA);
+            assert.isTrue(isPending(acting));
+            yield* harness.beginSignOutAccount(scopeA.accountId);
+            const answer = yield* Fiber.join(acting);
+            assert.isTrue(!answer.ok && answer.error === "not_signed_in");
+          }),
+        scopeOtherAccount,
+      );
+    });
+  });
+
+  it.live("neither signs a tool out nor ends its runs once Studio closes instead", () => {
+    const dirs = makeDirs();
+    const before = makeAgents();
+    const after = makeAgents();
+    const next = makeAgents();
+    return Effect.gen(function* () {
+      const chatId = yield* withApp(before, heldBesideAnother(before), dirs);
+      const acting = yield* asLimitEndsMeanwhile(
+        after,
+        dirs,
+        { provider: "claude-code", action: "sign_out", expectedScope: scopeA },
+        ({ acting: waiting }) => Effect.succeed(waiting),
+      );
+      const exit = yield* Fiber.await(acting);
+      assert.isTrue(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause));
+      yield* withApp(
+        next,
+        Effect.gen(function* () {
+          yield* next.pass(70);
+          yield* workingRun(next, chatId);
+        }),
+        dirs,
+      );
+    });
+  });
+
+  it.live("ends a held run by a sign-out that comes right before its recovery's last step", () => {
+    const dirs = makeDirs();
+    const before = makeAgents();
+    const after = makeAgents();
+    const lockTaken = Deferred.makeUnsafe<void>();
+    const letGo = Deferred.makeUnsafe<void>();
+    const filesChecked = Deferred.makeUnsafe<void>();
+    const at = { isBlocking: false };
+    return Effect.gen(function* () {
+      const chatId = yield* withApp(before, cutOffThread(before, "held", anHour()), dirs);
+      yield* whileRecovering(
+        dirs,
+        after,
+        ({ harness, release }) =>
+          Effect.gen(function* () {
+            const studio = yield* Studio;
+            yield* harness.selectWorkspace(scopeB.accountId, scopeB.workspaceId);
+            yield* filesRecovered(scopeB);
+            at.isBlocking = true;
+            const holding = yield* Effect.forkChild(studio.getSnapshot);
+            yield* Deferred.await(lockTaken);
+            const ending = yield* Effect.forkChild(
+              studio.triggerProviderAction({ provider: "claude-code", action: "sign_out" }),
+              { startImmediately: true },
+            );
+            // Now recovery ends, and its last step gets in line for the lock behind the sign-out.
+            yield* release;
+            yield* Deferred.await(filesChecked);
+            yield* Deferred.succeed(letGo, undefined);
+            yield* Fiber.join(holding);
+            assert.isTrue((yield* Fiber.join(ending)).ok);
+            yield* harness.selectWorkspace(scopeA.accountId, scopeA.workspaceId);
+            yield* staysEnded(after, chatId);
+          }),
+        (real) => ({
+          listPausedTalks: (scope) =>
+            at.isBlocking && scope.workspaceId === scopeB.workspaceId
+              ? Deferred.succeed(lockTaken, undefined).pipe(
+                  Effect.andThen(Deferred.await(letGo)),
+                  Effect.andThen(real.listPausedTalks(scope)),
+                )
+              : real.listPausedTalks(scope),
+          // The last thing recovery reads: without threads it is over in the same step.
+          listChats: (scope) =>
+            at.isBlocking && scope.workspaceId === scopeA.workspaceId
+              ? Deferred.succeed(filesChecked, undefined).pipe(Effect.as([]))
+              : real.listChats(scope),
+        }),
+      );
+    });
+  });
+
+  it.live.each(["disconnect", "sign_out"] as const)(
+    "ends a held run by a %s although its workspace could not be recovered",
+    (action) => {
+      const dirs = makeDirs();
+      const before = makeAgents();
+      const after = makeAgents();
+      return Effect.gen(function* () {
+        const chatId = yield* withApp(before, cutOffThread(before, "held", anHour()), dirs);
+        yield* whileRecovering(dirs, after, ({ control, release }) =>
+          Effect.gen(function* () {
+            const studio = yield* Studio;
+            control.failures = 1;
+            yield* release;
+            yield* waitForEffect(() =>
+              studio.getSnapshot.pipe(Effect.map(({ notice }) => notice !== null)),
+            );
+            const ended = yield* studio.triggerProviderAction({
+              provider: "claude-code",
+              action,
+            });
+            assert.isTrue(ended.ok);
+            // The next thing asked for tries again, and it works.
+            yield* filesRecovered(scopeA);
+            yield* staysEnded(after, chatId);
+          }),
+        );
+      });
+    },
+  );
 
   it.live("waits for no limit once the person said to try now, though there is no slot", () => {
     const agents = makeAgents();
@@ -1494,6 +1942,7 @@ describe("Usage limits across a restart", () => {
       yield* harness.signInAccount(scopeA.accountId);
       yield* harness.selectWorkspace(scopeA.accountId, scopeA.workspaceId);
       yield* isOpen(scopeA);
+      yield* filesRecovered(scopeA);
       assert.isUndefined(yield* store.getCutOffLimit(scopeA, cutOff));
     }).pipe(Effect.provide(harness.layer));
   });
@@ -1761,33 +2210,56 @@ describe("Usage limits across a restart", () => {
     });
   });
 
+  it.live(
+    "holds up no action on a tool when going on with a thread broke, and tries that again",
+    () => {
+      const dirs = makeDirs();
+      const before = makeAgents();
+      const after = makeAgents();
+      const broke = Deferred.makeUnsafe<void>();
+      const fault = { left: 0 };
+      return Effect.gen(function* () {
+        const chatId = yield* withApp(before, cutOffAsAppClosed, dirs);
+        yield* withApp(
+          after,
+          Effect.gen(function* () {
+            const studio = yield* Studio;
+            fault.left = 1;
+            yield* after.pass(2);
+            yield* Deferred.await(broke);
+            const ended = yield* studio.triggerProviderAction({
+              provider: "codex",
+              action: "disconnect",
+            });
+            assert.isTrue(ended.ok);
+            yield* workingRun(after, chatId);
+            assert.deepStrictEqual(yield* statusesOf(chatId), ["interrupted", "running"]);
+          }),
+          {
+            ...dirs,
+            wrapStore: (real) => ({
+              listPendingThreadMessages: (scope, id) =>
+                Effect.suspend(() => {
+                  if (fault.left === 0 || id !== chatId) {
+                    return real.listPendingThreadMessages(scope, id);
+                  }
+                  fault.left -= 1;
+                  Deferred.doneUnsafe(broke, Effect.void);
+                  return Effect.die(new Error("going on broke"));
+                }),
+            }),
+          },
+        );
+      });
+    },
+  );
+
   it.live("goes on with work a limit cut off right before the app closed", () => {
     const dirs = makeDirs();
     const before = makeAgents();
     const after = makeAgents();
     return Effect.gen(function* () {
-      const chatId = yield* withApp(
-        before,
-        Effect.gen(function* () {
-          const store = yield* StudioStore;
-          const chat = yield* makeChat("Cut off");
-          const { run } = yield* store.startRun(scopeA, {
-            chatId: chat,
-            clientRequestId: "cut-off",
-            prompt: "",
-            target: targetOn("claude-code"),
-            origin: "delegation",
-          });
-          yield* store.transitionRun(scopeA, { runId: run.runId, to: "starting" });
-          yield* store.finishRun(scopeA, {
-            runId: run.runId,
-            status: "interrupted",
-            errorCode: studioProviderLimitErrorCode,
-          });
-          return chat;
-        }),
-        dirs,
-      );
+      const chatId = yield* withApp(before, cutOffAsAppClosed, dirs);
       yield* withApp(
         after,
         Effect.gen(function* () {

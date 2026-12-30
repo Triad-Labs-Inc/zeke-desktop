@@ -8,7 +8,7 @@ import {
   type StudioRun,
   type StudioScope,
 } from "@zeke/shared";
-import { Effect, type Scope } from "effect";
+import { Cause, Effect, type Scope } from "effect";
 import type { RunnerSupervisorService } from "./RunnerSupervisor.ts";
 import { needsPersonForProvider } from "../../studio/providerErrors.ts";
 import type {
@@ -352,6 +352,14 @@ export const makeStudioLimitHolds = (deps: StudioLimitHoldsDeps) => {
             ),
           )
           .pipe(
+            // Left as starting, it would keep every sign-out of a tool waiting for good.
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause)
+                ? Effect.failCause(cause)
+                : Effect.logError("Studio could not go on with a thread", cause).pipe(
+                    Effect.as("failed" as const),
+                  ),
+            ),
             Effect.flatMap((outcome = "failed") => {
               item.isStarting = false;
               if (paused.get(key) !== item) return Effect.void;
@@ -541,6 +549,9 @@ export const makeStudioLimitHolds = (deps: StudioLimitHoldsDeps) => {
         }
         if (held.length + cutOff.length > 0) yield* dispatcher.pumpScheduler;
       }),
+
+    /** Whether paused work is being queued right now, which it is holding the scope lock. */
+    isQueueingPaused: (): boolean => Array.from(paused.values()).some((item) => item.isStarting),
 
     /** The person wants a held run to go now. `false` when it does not wait for a limit. */
     tryNow: (scope: StudioScope, runId: string): Effect.Effect<boolean> =>

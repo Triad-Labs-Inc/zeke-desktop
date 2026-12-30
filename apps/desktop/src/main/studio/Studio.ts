@@ -13,7 +13,7 @@ import {
   type StudioSettings,
 } from "@zeke/shared";
 import { resolveStudioSettings, studioUntitledChatTitle } from "@zeke/shared/studioTitles";
-import { Context, Effect, Layer, Semaphore } from "effect";
+import { Context, Deferred, Effect, Layer, Semaphore } from "effect";
 import type {
   StudioAnswer,
   StudioBoardRun,
@@ -121,6 +121,7 @@ import type { SheetsWorkerFactory } from "./studioSheetsEngine.ts";
 import type { StudioSlidesPdfPrinter } from "./studioSlidesPdfExport.ts";
 import type { StudioBoardPreviewRenderer } from "./studioBoardPreview.ts";
 import type { StudioSlidesPreviewRenderer } from "./studioSlidesPreview.ts";
+import { makeStudioRecoveryGate } from "./studioRecoveryGate.ts";
 import { recoverInterruptedScopeStorage } from "./studioScopeRecovery.ts";
 import { type FetchText, fetchTextFromWeb } from "./studioCliUpdates.ts";
 import {
@@ -343,6 +344,10 @@ const chatDeleteKey = (scopeKey: string, chatId: string): string => `${scopeKey}
 const pullRequestReadTimeoutMillis = 5_000;
 /** An agent that is given a report waits no longer than this for Git. */
 const reportedFolderTimeoutMillis = 5_000;
+const signInFirst = "Sign in and select a workspace to use Studio.";
+const storageNeedsAttention = "Studio storage needs attention before opening.";
+const filesNotCheckedNotice =
+  "Studio could not check its files after the last start. Try again, or restart Zeke.";
 const studioStoppedNotice = "Studio stopped after repeated errors.";
 
 const makeStudio = Effect.gen(function* () {
@@ -450,13 +455,26 @@ const makeStudio = Effect.gen(function* () {
   ): Effect.Effect<StudioAnswer<A>> =>
     runStoreAnswerWithHandler(effect, (err) => recordScopeError(scope, err));
 
+  const recovery = makeStudioRecoveryGate({
+    serviceScope,
+    withScopeLock: (work) => scopeSyncMutex.withPermits(1)(work),
+    onFailed: (scope) =>
+      Effect.suspend(() => {
+        scopeNotices.set(scopeKeyOf(scope), filesNotCheckedNotice);
+        return projection.emitScopeInvalidated(scope, "reconciled");
+      }),
+  });
+
+  const isScopeReady = (sKey: string) => knownOpenScopes.has(sKey) && !recovery.isHeldUp(sKey);
+
   const fileCapture = makeStudioFileCaptureController({
     store,
     directories,
     projection,
     serviceScope,
     stagedTracker,
-    isScopeOpen: (sKey) => knownOpenScopes.has(sKey),
+    isScopeOpen: (sKey) => knownOpenScopes.has(sKey) && recovery.phaseOf(sKey) !== "failed",
+    awaitRecovery: recovery.awaitFiles,
     isChatDeleting: (sKey, chatId) => deletingChatKeys.has(chatDeleteKey(sKey, chatId)),
     hasActiveRunForChat: (sKey, chatId) =>
       scheduler.activeMatching((entry) => entry.scopeKey === sKey && entry.chatId === chatId)
@@ -584,6 +602,7 @@ const makeStudio = Effect.gen(function* () {
     serviceScope,
     withScopeLock: (work) => scopeSyncMutex.withPermits(1)(work),
     isScopeOpen: (sKey) => knownOpenScopes.has(sKey),
+    isScopeReady,
     isChatDeleting: (sKey, chatId) => deletingChatKeys.has(chatDeleteKey(sKey, chatId)),
     isGitBusy,
     folderOf: (scope, chatId) =>
@@ -721,6 +740,14 @@ const makeStudio = Effect.gen(function* () {
     return { accountId: selected.accountId, workspaceId: selected.workspaceId };
   });
 
+  /** Done, and replaced, whenever `resolveActiveScope` may answer something else. */
+  let activeScopeChange = Deferred.makeUnsafe<void>();
+  const activeScopeMayHaveChanged = Effect.sync(() => {
+    const change = activeScopeChange;
+    activeScopeChange = Deferred.makeUnsafe<void>();
+    Deferred.doneUnsafe(change, Effect.void);
+  });
+
   /** The workspace whose `maxRunningThreads` the scheduler goes by. */
   let runningLimitScopeKey: string | null = null;
 
@@ -771,6 +798,46 @@ const makeStudio = Effect.gen(function* () {
       );
     });
 
+  /**
+   * Checks the files of a scope just opened, beside everything else: the window
+   * reads lists and threads meanwhile, and what `withActiveScope` runs waits.
+   */
+  const startRecovery = (scope: StudioScope, isWindowBehind: boolean): Effect.Effect<void> =>
+    recovery.start(
+      scope,
+      recoverInterruptedScopeStorage(store, directories, scope, {
+        stagedTracker,
+        fileLock: fileCapture.fileLock,
+      }),
+      (report) =>
+        Effect.gen(function* () {
+          yield* fileOps.enqueueIndexBackfill(scope);
+          // First, so messages that wait for these threads join what they go on with.
+          yield* limitHolds.scopeOpened(scope);
+          yield* mailbox.scopeOpened(scope);
+          yield* Effect.forkIn(
+            keepThreadSearchUpToDate({
+              store,
+              scope,
+              // This very opening: one that comes after has its own.
+              isScopeOpen: () => knownOpenScopes.get(scopeKeyOf(scope)) === scope,
+              workerFactory: config.indexWorkerFactory ?? makeNodeWorkerThreadFactory(),
+            }),
+            serviceScope,
+          );
+          const hasQueuedRuns =
+            scheduler.queuedMatching((entry) => entry.scopeKey === scopeKeyOf(scope)).length > 0;
+          if (
+            isWindowBehind ||
+            hasQueuedRuns ||
+            report.repairedFileIds.length > 0 ||
+            report.recoveredOutputFileIds.length > 0
+          ) {
+            yield* projection.emitScopeInvalidated(scope, "reconciled");
+          }
+        }),
+    );
+
   /** Must be called while holding `scopeSyncMutex` so open/close never races teardown. */
   const ensureScopeOpenLocked = (scope: StudioScope): Effect.Effect<boolean> =>
     Effect.gen(function* () {
@@ -780,6 +847,7 @@ const makeStudio = Effect.gen(function* () {
       rememberWorkspaceId(scope.accountId, scope.workspaceId);
       const sKey = scopeKeyOf(scope);
       if (knownOpenScopes.has(sKey)) {
+        yield* recovery.finishLocked(scope);
         yield* followRunningLimit(scope);
         return true;
       }
@@ -795,42 +863,23 @@ const makeStudio = Effect.gen(function* () {
       }
       knownOpenScopes.set(sKey, scope);
       scopeNotices.delete(sKey);
-      const recovery = yield* recoverInterruptedScopeStorage(store, directories, scope, {
-        stagedTracker,
-        fileLock: fileCapture.fileLock,
-      });
-      if (
-        opened.report.interruptedRunIds.length > 0 ||
-        opened.report.orphanedApprovalIds.length > 0 ||
-        recovery.repairedFileIds.length > 0 ||
-        recovery.recoveredOutputFileIds.length > 0
-      ) {
-        yield* projection.emitScopeInvalidated(scope, "reconciled");
-      }
-      yield* fileOps.enqueueIndexBackfill(scope);
+      // Before anything below can ask for work on the scope's files, which waits for it.
+      yield* startRecovery(
+        scope,
+        opened.report.interruptedRunIds.length + opened.report.orphanedApprovalIds.length > 0,
+      );
       yield* projection.scopeOpened(scope);
       yield* questionFeed.scopeOpened(scope);
       yield* followRunningLimit(scope);
       yield* talkFeed.scopeOpened(scope);
-      // First, so messages that wait for these threads join what they go on with.
-      yield* limitHolds.scopeOpened(scope);
-      yield* mailbox.scopeOpened(scope);
-      yield* Effect.forkIn(
-        keepThreadSearchUpToDate({
-          store,
-          scope,
-          // This very opening: one that comes after has its own.
-          isScopeOpen: () => knownOpenScopes.get(sKey) === scope,
-          workerFactory: config.indexWorkerFactory ?? makeNodeWorkerThreadFactory(),
-        }),
-        serviceScope,
-      );
       return true;
     });
 
   const closeAndTeardownScope = (scope: StudioScope, reason: string): Effect.Effect<void> =>
     Effect.gen(function* () {
       const sKey = scopeKeyOf(scope);
+      // First: the captures awaited below may be waiting for it.
+      yield* recovery.stop(sKey);
       yield* lowerRunningLimitWithout(scope);
       yield* dispatcher.cancelMatchingRuns((entry) => entry.scopeKey === sKey, reason, false);
       yield* mailbox.dropUnstarted(scope);
@@ -911,12 +960,67 @@ const makeStudio = Effect.gen(function* () {
     }),
   );
 
-  const withActiveScope = <A>(
-    expectedScope: StudioScope | undefined,
+  /**
+   * Opens the scope `pick` answers and runs `work` in it, holding `scopeSyncMutex`.
+   * Unless `isRead`, it first waits for the scope's recovery, without the mutex so
+   * other calls go on, and picks again: the workspace may have changed meanwhile.
+   */
+  const runInScope = <A>(
+    pick: Effect.Effect<StudioAnswer<StudioScope>>,
+    isRead: boolean,
     work: (scope: StudioScope) => Effect.Effect<StudioAnswer<A>>,
   ): Effect.Effect<StudioAnswer<A>> =>
-    scopeSyncMutex.withPermits(1)(
-      Effect.gen(function* () {
+    Effect.gen(function* () {
+      let hasWaited = false;
+      while (true) {
+        const attempt = yield* scopeSyncMutex.withPermits(1)(
+          Effect.gen(function* () {
+            const picked = yield* pick;
+            if (!picked.ok) {
+              return picked;
+            }
+            const scope = picked.data;
+            const sKey = scopeKeyOf(scope);
+            const needsAttention = () => ({
+              ok: false as const,
+              error: "storage_recovery_required" as const,
+              message: scopeNotices.get(sKey) ?? storageNeedsAttention,
+            });
+            if (!(yield* ensureScopeOpenLocked(scope))) {
+              return needsAttention();
+            }
+            const phase = recovery.phaseOf(sKey);
+            if (isRead || phase === "ready") {
+              return yield* work(scope);
+            }
+            if (phase === "failed" || phase === undefined) {
+              if (hasWaited) {
+                return needsAttention();
+              }
+              scopeNotices.delete(sKey);
+              // The object that stands for this opening: `scope` is a new one with each call.
+              yield* startRecovery(knownOpenScopes.get(sKey) ?? scope, true);
+            }
+            return { waitFor: scope };
+          }),
+        );
+        if (!("waitFor" in attempt)) {
+          return attempt;
+        }
+        yield* recovery.awaitFiles(attempt.waitFor);
+        hasWaited = true;
+      }
+    });
+
+  const runInActiveScope = <A>(
+    expectedScope: StudioScope | undefined,
+    isRead: boolean,
+    work: (scope: StudioScope) => Effect.Effect<StudioAnswer<A>>,
+  ): Effect.Effect<StudioAnswer<A>> =>
+    Effect.suspend(() => {
+      // What was asked for in one workspace is never done in the one chosen while it waited.
+      let expected = expectedScope;
+      const pick = Effect.gen(function* () {
         if (!config.enabled) {
           return studioDisabledAnswer();
         }
@@ -925,32 +1029,105 @@ const makeStudio = Effect.gen(function* () {
           return {
             ok: false as const,
             error: "not_signed_in" as const,
-            message: "Sign in and select a workspace to use Studio.",
+            message: signInFirst,
           };
         }
-        if (expectedScope !== undefined && !sameStudioScope(activeScope, expectedScope)) {
+        if (expected !== undefined && !sameStudioScope(activeScope, expected)) {
           return {
             ok: false as const,
             error: "scope_mismatch" as const,
             message: "Active workspace changed. Please try again.",
           };
         }
+        expected = activeScope;
         if (!sameStudioScope(currentScope, activeScope)) {
           currentScope = activeScope;
           visibleChatId = null;
         }
-        const opened = yield* ensureScopeOpenLocked(activeScope);
-        if (!opened) {
-          return {
-            ok: false as const,
-            error: "storage_recovery_required" as const,
-            message:
-              scopeNotices.get(scopeKeyOf(activeScope)) ??
-              "Studio storage needs attention before opening.",
-          };
-        }
-        return yield* work(activeScope);
-      }),
+        return { ok: true as const, data: activeScope };
+      });
+      return runInScope(pick, isRead, work);
+    });
+
+  const withActiveScope = <A>(
+    expectedScope: StudioScope | undefined,
+    work: (scope: StudioScope) => Effect.Effect<StudioAnswer<A>>,
+  ): Effect.Effect<StudioAnswer<A>> => runInActiveScope(expectedScope, false, work);
+
+  /**
+   * For work that only reads the database, and so need not wait for the scope's
+   * files to be recovered. Anything that writes to the scope, opens a file or starts
+   * work takes `withActiveScope`.
+   */
+  const readActiveScope = <A>(
+    expectedScope: StudioScope | undefined,
+    read: (scope: StudioScope) => Effect.Effect<StudioAnswer<A>>,
+  ): Effect.Effect<StudioAnswer<A>> => runInActiveScope(expectedScope, true, read);
+
+  /**
+   * Runs `work` holding `scopeSyncMutex`, once the runs that waited in any open
+   * scope are in the scheduler, as they are only after its recovery. For what ends
+   * a tool's runs: one it can't see would start later. A scope whose recovery
+   * failed is not waited for (`queueHeldRunsOf`). Ends at once with what `refuse`
+   * answers, also when the active scope changes meanwhile.
+   */
+  const withWaitingRunsQueued = <A>(
+    refuse: (activeScope: StudioScope | null) => A | null,
+    work: Effect.Effect<A>,
+  ): Effect.Effect<A> =>
+    Effect.gen(function* () {
+      while (true) {
+        const attempt = yield* scopeSyncMutex.withPermits(1)(
+          Effect.gen(function* () {
+            // Closing stops every recovery, so the runs that wait would never be queued.
+            if (serviceClosed) return yield* Effect.interrupt;
+            // Taken before the scope is read, so no change after that is missed.
+            const changed = activeScopeChange;
+            const activeScope = config.enabled ? yield* resolveActiveScope : null;
+            const refusal = config.enabled ? refuse(activeScope) : null;
+            if (refusal !== null) return { done: refusal };
+            if (activeScope !== null) yield* ensureScopeOpenLocked(activeScope);
+            const scopes = Array.from(knownOpenScopes.values());
+            const recovering = scopes.filter(
+              (scope) => recovery.phaseOf(scopeKeyOf(scope)) === "recovering",
+            );
+            if (recovering.length > 0) return { recovering, changed };
+            yield* Effect.forEach(scopes, recovery.finishLocked, { discard: true });
+            // It needs the lock for that, so it gets it first.
+            if (limitHolds.isQueueingPaused()) return { recovering, changed };
+            return { done: yield* work };
+          }),
+        );
+        if ("done" in attempt) return attempt.done;
+        yield* Effect.raceFirst(
+          Effect.forEach(attempt.recovering, recovery.awaitFiles, { discard: true }),
+          Deferred.await(attempt.changed),
+        );
+        yield* Effect.yieldNow;
+      }
+    });
+
+  /** The same for a scope whose recovery failed: a later try would take its runs up again. */
+  const queueHeldRunsOf = (
+    provider: StudioProvider,
+    isMeant: (scopeKey: string) => boolean,
+  ): Effect.Effect<void> =>
+    Effect.forEach(
+      Array.from(knownOpenScopes).filter(
+        ([sKey]) => recovery.phaseOf(sKey) === "failed" && isMeant(sKey),
+      ),
+      ([, scope]) =>
+        store.listHeldRuns(scope).pipe(
+          Effect.orElseSucceed(() => []),
+          Effect.flatMap((held) =>
+            Effect.forEach(
+              held.filter(({ run }) => run.target.provider === provider),
+              ({ run }) => dispatcher.requeueRun(scope, run),
+              { discard: true },
+            ),
+          ),
+        ),
+      { discard: true },
     );
 
   const stillWorking = {
@@ -1083,13 +1260,14 @@ const makeStudio = Effect.gen(function* () {
     ...(config.slidesPreviewRenderer !== undefined
       ? { slidesPreviewRenderer: config.slidesPreviewRenderer }
       : {}),
-    isScopeOpen: (sKey) => knownOpenScopes.has(sKey),
+    isScopeOpen: isScopeReady,
     runPromise,
     runFork: (effect) => {
       runFork(effect);
     },
     resolveActiveScope,
     withActiveScope,
+    readActiveScope,
     recordScopeError,
   });
   supervisor.setDocumentOpHandler?.((args) =>
@@ -1188,6 +1366,7 @@ const makeStudio = Effect.gen(function* () {
     store,
     projection,
     withActiveScope,
+    readActiveScope,
     runStoreAnswer,
     fileLock: fileCapture.fileLock,
     hasActiveRunForChat,
@@ -1264,6 +1443,7 @@ const makeStudio = Effect.gen(function* () {
   yield* Effect.addFinalizer(() =>
     Effect.gen(function* () {
       serviceClosed = true;
+      yield* Effect.forEach(Array.from(knownOpenScopes.keys()), recovery.stop, { discard: true });
       supervisor.setDocumentOpHandler?.(undefined);
       supervisor.setZekeToolHandler?.(undefined);
       unsubscribeSupervisor();
@@ -1283,13 +1463,21 @@ const makeStudio = Effect.gen(function* () {
     Effect.suspend(() => {
       signingOutAccountIds.add(session.accountId);
       signingOutTokens.set(session.accountId, session.token);
-      return scopeSyncMutex.withPermits(1)(
-        teardownAccountScopes(session.accountId, "account_signed_out"),
+      return activeScopeMayHaveChanged.pipe(
+        Effect.andThen(
+          scopeSyncMutex.withPermits(1)(
+            teardownAccountScopes(session.accountId, "account_signed_out"),
+          ),
+        ),
       );
     }),
   );
-  yield* accounts.follow(Effect.forkIn(syncActiveScope, serviceScope).pipe(Effect.asVoid));
-  yield* workspaces.follow(Effect.forkIn(syncActiveScope, serviceScope).pipe(Effect.asVoid));
+  const followScopeChange = activeScopeMayHaveChanged.pipe(
+    Effect.andThen(Effect.forkIn(syncActiveScope, serviceScope)),
+    Effect.asVoid,
+  );
+  yield* accounts.follow(followScopeChange);
+  yield* workspaces.follow(followScopeChange);
 
   // Initialize active scope once on startup.
   yield* syncActiveScope;
@@ -1359,8 +1547,7 @@ const makeStudio = Effect.gen(function* () {
             true,
             activeScope,
             runnerPhase,
-            scopeNotices.get(scopeKeyOf(activeScope)) ??
-              "Studio storage needs attention before opening.",
+            scopeNotices.get(scopeKeyOf(activeScope)) ?? storageNeedsAttention,
           );
         }
 
@@ -1389,7 +1576,7 @@ const makeStudio = Effect.gen(function* () {
     ),
 
     getChatPage: (chatId, expectedScope) =>
-      withActiveScope(expectedScope, (scope) =>
+      readActiveScope(expectedScope, (scope) =>
         Effect.gen(function* () {
           const pageAnswer = yield* runStoreAnswer(scope, projection.loadChatPage(scope, chatId));
           if (!pageAnswer.ok) {
@@ -1545,63 +1732,48 @@ const makeStudio = Effect.gen(function* () {
           // Phase 3 (locked): finish the already-accepted deletion against its captured
           // `scope` even if the user switched workspaces during Phase 2, so an already
           // removed worktree never leaves a broken thread behind.
-          return yield* scopeSyncMutex
-            .withPermits(1)(
-              Effect.gen(function* () {
-                if (!config.enabled) {
-                  return studioDisabledAnswer();
-                }
-                const opened = yield* ensureScopeOpenLocked(scope);
-                if (!opened) {
-                  return {
-                    ok: false as const,
-                    error: "storage_recovery_required" as const,
-                    message:
-                      scopeNotices.get(scopeKeyOf(scope)) ??
-                      "Studio storage needs attention before opening.",
-                  };
-                }
-                const deleted = yield* runStoreAnswer(scope, store.deleteChat(scope, chatId));
-                if (!deleted.ok) {
-                  return deleted;
-                }
-                stagedTracker.clearChat(sKey, chatId);
-                autoCodebases.clearChatNotes(scope, chatId);
-                const trashedFolder = yield* directories
-                  .trashChatWorkDir(scope, chatId)
-                  .pipe(Effect.orElseSucceed(() => false));
-                if (sameStudioScope(currentScope, scope) && visibleChatId === chatId) {
-                  visibleChatId = null;
-                }
-                projection.clearHiddenDirty(scope, chatId);
-                if (sameStudioScope(currentScope, scope)) {
-                  // The threads that were inside it are top-level now, or inside another one.
-                  const moved = yield* patchesOfMoved(
-                    scope,
-                    deleted.data.movedChats.map((chat) => chat.chatId),
-                  );
-                  yield* projection.emitScopePatches(scope, [
-                    { kind: "chat_deleted", chatId, detachLibraryFiles: true },
-                    ...moved,
-                    // A settled thread deleted from the drawer lowers the Settled count.
-                    ...(yield* archivedCountPatches(store, scope)),
-                  ]);
-                }
-                yield* questionFeed.changed(scope);
-                yield* mailbox.threadDeleted(scope, deleted.data.sentToIt);
-                yield* mailbox.lookForAll(scope);
-                return {
-                  ok: true as const,
-                  data: { deleted: true, trashedFolder, removedWorktree },
-                };
-              }),
-            )
-            .pipe(
-              // The private turn snapshots go with the thread, outside `scopeSyncMutex`.
-              Effect.tap((answer) =>
-                answer.ok ? turnSnapshots.removeChatSnapshots(scope, chatId) : Effect.void,
-              ),
-            );
+          return yield* runInScope(Effect.succeed({ ok: true as const, data: scope }), false, () =>
+            Effect.gen(function* () {
+              const deleted = yield* runStoreAnswer(scope, store.deleteChat(scope, chatId));
+              if (!deleted.ok) {
+                return deleted;
+              }
+              stagedTracker.clearChat(sKey, chatId);
+              autoCodebases.clearChatNotes(scope, chatId);
+              const trashedFolder = yield* directories
+                .trashChatWorkDir(scope, chatId)
+                .pipe(Effect.orElseSucceed(() => false));
+              if (sameStudioScope(currentScope, scope) && visibleChatId === chatId) {
+                visibleChatId = null;
+              }
+              projection.clearHiddenDirty(scope, chatId);
+              if (sameStudioScope(currentScope, scope)) {
+                // The threads that were inside it are top-level now, or inside another one.
+                const moved = yield* patchesOfMoved(
+                  scope,
+                  deleted.data.movedChats.map((chat) => chat.chatId),
+                );
+                yield* projection.emitScopePatches(scope, [
+                  { kind: "chat_deleted", chatId, detachLibraryFiles: true },
+                  ...moved,
+                  // A settled thread deleted from the drawer lowers the Settled count.
+                  ...(yield* archivedCountPatches(store, scope)),
+                ]);
+              }
+              yield* questionFeed.changed(scope);
+              yield* mailbox.threadDeleted(scope, deleted.data.sentToIt);
+              yield* mailbox.lookForAll(scope);
+              return {
+                ok: true as const,
+                data: { deleted: true, trashedFolder, removedWorktree },
+              };
+            }),
+          ).pipe(
+            // The private turn snapshots go with the thread, outside `scopeSyncMutex`.
+            Effect.tap((answer) =>
+              answer.ok ? turnSnapshots.removeChatSnapshots(scope, chatId) : Effect.void,
+            ),
+          );
         }).pipe(
           Effect.tap((answer) =>
             Effect.sync(() => {
@@ -1871,6 +2043,8 @@ const makeStudio = Effect.gen(function* () {
         request,
         enabled: config.enabled,
         scopeSyncMutex,
+        withWaitingRunsQueued,
+        queueHeldRunsOf,
         resolveActiveScope,
         ensureScopeOpenLocked,
         knownOpenScopes,

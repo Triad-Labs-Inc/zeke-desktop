@@ -100,6 +100,7 @@ export class StudioRunScheduler {
   private readonly queuedOrder: Array<QueuedRun> = [];
   private maxRunning = defaultStudioSettings.maxRunningThreads;
   private readonly limits: StudioProviderLimits | undefined;
+  private readonly keptBack = new Set<(entry: QueuedRunEntry) => boolean>();
 
   constructor(limits?: StudioProviderLimits) {
     this.limits = limits;
@@ -113,6 +114,19 @@ export class StudioRunScheduler {
   /** The same, but only if it is lower than the limit now. */
   lowerMaxRunning(maxRunning: number): void {
     this.maxRunning = Math.min(this.maxRunning, maxRunning);
+  }
+
+  /** Keeps the queued runs that match in the queue until `letGo`. Those at work go on. */
+  keepBack(match: (entry: QueuedRunEntry) => boolean): void {
+    this.keptBack.add(match);
+  }
+
+  letGo(match: (entry: QueuedRunEntry) => boolean): void {
+    this.keptBack.delete(match);
+  }
+
+  private isKeptBack(entry: QueuedRunEntry): boolean {
+    return Array.from(this.keptBack).some((match) => match(entry));
   }
 
   enqueue(entry: QueuedRunEntry): void {
@@ -189,7 +203,9 @@ export class StudioRunScheduler {
   popNextDispatchable(): QueuedRunEntry | undefined {
     const waitReason = this.waitReasonOf();
     const next = chooseNextRun(
-      this.nextOfIdleChats().filter(({ entry }) => waitReason(entry) === null),
+      this.nextOfIdleChats().filter(
+        ({ entry }) => !this.isKeptBack(entry) && waitReason(entry) === null,
+      ),
       this.queuedOrder,
     );
     return next === undefined ? undefined : this.removeQueued(next.entry.runId);

@@ -261,6 +261,10 @@ export interface StudioFileOperationsDeps {
     expectedScope: StudioScope | undefined,
     work: (scope: StudioScope) => Effect.Effect<StudioAnswer<A>>,
   ) => Effect.Effect<StudioAnswer<A>>;
+  readonly readActiveScope: <A>(
+    expectedScope: StudioScope | undefined,
+    work: (scope: StudioScope) => Effect.Effect<StudioAnswer<A>>,
+  ) => Effect.Effect<StudioAnswer<A>>;
   readonly recordScopeError: (scope: StudioScope, error: StudioStoreError) => void;
 }
 
@@ -304,6 +308,7 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
     runFork,
     resolveActiveScope,
     withActiveScope,
+    readActiveScope,
     recordScopeError,
   } = deps;
   const fileLock = deps.fileLock ?? makeLibraryFileLock();
@@ -582,7 +587,7 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
     listLibraryFiles: (
       request?: StudioListLibraryFilesRequest,
     ): Effect.Effect<StudioAnswer<ReadonlyArray<StudioLibraryFile>>> =>
-      withActiveScope(request?.expectedScope, (scope) =>
+      readActiveScope(request?.expectedScope, (scope) =>
         runStoreAnswer(
           store.listLibraryFiles(scope, {
             ...(request?.sourceChatId !== undefined ? { sourceChatId: request.sourceChatId } : {}),
@@ -598,7 +603,7 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
     searchLibraryFiles: (
       request: StudioSearchLibraryFilesRequest,
     ): Effect.Effect<StudioAnswer<ReadonlyArray<StudioLibrarySearchMatch>>> =>
-      withActiveScope(request.expectedScope, (scope) =>
+      readActiveScope(request.expectedScope, (scope) =>
         runStoreAnswer(
           store.searchLibraryFiles(scope, request.query, {
             ...(request.filter !== undefined ? { filter: request.filter } : {}),

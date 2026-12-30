@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -32,6 +33,7 @@ import {
   isWithinDirectory,
   isWithinDirectoryCaseInsensitive,
   StudioPathContainmentError,
+  verifyContainmentRoot,
 } from "../src/studio/pathContainment.ts";
 
 const tempDirs: Array<string> = [];
@@ -582,5 +584,131 @@ describe("Shared Studio path containment & write policy", () => {
     expect(validateGoogleAuthUrl("https://accounts.google.com:8443/login")).toBeNull();
     expect(validateGoogleAuthUrl("https://user:pass@accounts.google.com/login")).toBeNull();
     expect(validateGoogleAuthUrl("javascript:alert(1)")).toBeNull();
+  });
+});
+
+const layout = () => {
+  const outer = realpathSync.native(makeTempDir());
+  const root = path.join(outer, "root");
+  const outside = path.join(outer, "outside");
+  mkdirSync(path.join(root, "library", "file"), { recursive: true });
+  mkdirSync(path.join(outside, "file"), { recursive: true });
+  for (const dir of [path.join(root, "library", "file"), path.join(outside, "file")]) {
+    writeFileSync(path.join(dir, "notes.md"), dir);
+  }
+  return { outer, root, outside, file: path.join(root, "library", "file", "notes.md") };
+};
+
+/** The path, or why it was refused. */
+const check = (...args: Parameters<typeof assertContainedPath>): string => {
+  try {
+    return assertContainedPath(...args);
+  } catch (error) {
+    return error instanceof StudioPathContainmentError ? error.reason : String(error);
+  }
+};
+
+describe("a containment root verified once for many files", () => {
+  /** Swaps parts of the tree after the root was verified, as another process could. */
+  const swaps: Record<string, (at: ReturnType<typeof layout>) => void> = {
+    "nothing changed": () => {},
+    "the file is a symlink": ({ file, outside }) => {
+      rmSync(file);
+      symlinkSync(path.join(outside, "file", "notes.md"), file);
+    },
+    "the file is a dangling symlink": ({ file, outside }) => {
+      rmSync(file);
+      symlinkSync(path.join(outside, "gone"), file);
+    },
+    "a folder is a symlink out of the root": ({ root, outside }) => {
+      rmSync(path.join(root, "library"), { recursive: true });
+      symlinkSync(outside, path.join(root, "library"));
+    },
+    "a folder is a symlink inside the root": ({ root }) => {
+      renameSync(path.join(root, "library"), path.join(root, "moved"));
+      symlinkSync(path.join(root, "moved"), path.join(root, "library"));
+    },
+    "a folder is a file": ({ root }) => {
+      rmSync(path.join(root, "library"), { recursive: true });
+      writeFileSync(path.join(root, "library"), "");
+    },
+    "the file is gone": ({ file }) => rmSync(file),
+    "the root is another folder": ({ root, outer }) => {
+      renameSync(root, path.join(outer, "old"));
+      mkdirSync(root);
+    },
+    "the root is a symlink": ({ root, outside }) => {
+      rmSync(root, { recursive: true });
+      mkdirSync(path.join(outside, "library"));
+      renameSync(path.join(outside, "file"), path.join(outside, "library", "file"));
+      symlinkSync(outside, root);
+    },
+    "the root is gone": ({ root }) => rmSync(root, { recursive: true }),
+  };
+
+  for (const [name, swap] of Object.entries(swaps)) {
+    it(`answers as the full check does when ${name}`, () => {
+      const at = layout();
+      const verified = verifyContainmentRoot(at.root);
+      expect(verified).not.toBe(at.root);
+      swap(at);
+      for (const target of [
+        at.file,
+        path.join(at.root, "library"),
+        path.join(at.root, "library", "missing.md"),
+        path.join(at.outside, "file", "notes.md"),
+        `${at.root}/library/../../outside/file/notes.md`,
+        `${at.root}-twin/notes.md`,
+        "library/file/notes.md",
+        at.root,
+      ]) {
+        for (const options of [undefined, { rejectSymlinks: false }, { allowNonExistent: true }]) {
+          expect(check(verified, target, options)).toBe(check(at.root, target, options));
+        }
+      }
+    });
+  }
+
+  it("reads nothing from where the root's link leads once it was pointed elsewhere", () => {
+    const { outer, root, outside, file } = layout();
+    mkdirSync(path.join(outside, "library"));
+    renameSync(path.join(outside, "file"), path.join(outside, "library", "file"));
+    const alias = path.join(outer, "alias");
+    symlinkSync(root, alias);
+    const verified = verifyContainmentRoot(alias);
+    rmSync(alias);
+    symlinkSync(outside, alias);
+    const viaAlias = path.join(alias, "library", "file", "notes.md");
+    // The one place it differs from the full check: the folder it verified is still the root.
+    expect(check(alias, file)).toBe("outside_root");
+    expect(check(verified, file)).toBe(file);
+    expect(check(verified, viaAlias)).toBe(file);
+    expect(() => openFileNoFollow(viaAlias, { containmentRoot: verified })).toThrow(
+      "File path or ancestor changed during open.",
+    );
+  });
+
+  it("answers as the full check does when another folder took the root's place", () => {
+    const { outer, root, outside, file } = layout();
+    const alias = path.join(outer, "alias");
+    symlinkSync(root, alias);
+    const verified = verifyContainmentRoot(alias);
+    rmSync(alias);
+    symlinkSync(outside, alias);
+    renameSync(root, path.join(outer, "old"));
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, "not what was verified");
+    expect(check(alias, file)).toBe("outside_root");
+    expect(check(verified, file)).toBe("outside_root");
+  });
+
+  it("resolves a root that is reached through a symlink, and one that is missing, as before", () => {
+    const { outer, root, file } = layout();
+    const alias = path.join(outer, "alias");
+    symlinkSync(root, alias);
+    const viaAlias = path.join(alias, "library", "file", "notes.md");
+    expect(assertContainedPath(verifyContainmentRoot(alias), viaAlias)).toBe(file);
+    const missing = path.join(outer, "missing");
+    expect(verifyContainmentRoot(missing)).toBe(missing);
   });
 });

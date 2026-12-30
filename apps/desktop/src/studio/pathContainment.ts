@@ -365,6 +365,70 @@ export const isPathWithinRoot = (
   return isWithinDirectory(canonicalRoot, walked.resolvedPath);
 };
 
+/** A root that `verifyContainmentRoot` resolved, for a pass that checks many files below it. */
+export interface VerifiedContainmentRoot {
+  readonly rootDir: string;
+  readonly realPath: string;
+  readonly dev: number;
+  readonly ino: number;
+}
+
+export type ContainmentRoot = string | VerifiedContainmentRoot;
+
+/** Answers `rootDir` itself when it can't be resolved now, so every check runs in full and fails. */
+export const verifyContainmentRoot = (rootDir: string): ContainmentRoot => {
+  const realPath = resolveExistingDirectory(rootDir);
+  if (realPath === null) {
+    return rootDir;
+  }
+  try {
+    const { dev, ino } = lstatSync(realPath);
+    return { rootDir: path.resolve(rootDir), realPath, dev, ino };
+  } catch {
+    return rootDir;
+  }
+};
+
+/**
+ * The real path of `targetPath`, when it plainly exists below a verified root:
+ * the root is still the folder that was verified, no part below it is a
+ * symlink, and the system resolves it to itself. `null` says nothing about the
+ * path, only that it needs the full check.
+ *
+ * It leaves out resolving the root and its ancestors again. So if one of those is
+ * a symlink that is pointed elsewhere meanwhile, `assertContainedPath` refuses
+ * what is in the old folder and this still accepts it. That folder is the very
+ * one that was verified, by device and inode. And a file is read only when, once
+ * open, it is the one at the path answered here (`openFileNoFollow`), so nothing
+ * is taken from where the link leads now. Copies are written after a full check.
+ */
+const plainPathBelow = (root: VerifiedContainmentRoot, targetPath: string): string | null => {
+  const base = [root.realPath, root.rootDir].find((dir) =>
+    targetPath.startsWith(`${dir}${path.sep}`),
+  );
+  if (base === undefined) {
+    return null;
+  }
+  const segments = splitPathSegments(targetPath.slice(base.length));
+  try {
+    const rootStat = lstatSync(root.realPath);
+    if (!rootStat.isDirectory() || rootStat.dev !== root.dev || rootStat.ino !== root.ino) {
+      return null;
+    }
+    let current = root.realPath;
+    for (const [index, segment] of segments.entries()) {
+      current = path.join(current, segment);
+      const stat = lstatSync(current);
+      if (stat.isSymbolicLink() || (index < segments.length - 1 && !stat.isDirectory())) {
+        return null;
+      }
+    }
+    return realpathSync.native(current) === current ? current : null;
+  } catch {
+    return null;
+  }
+};
+
 const hasTraversalSegment = (rawPath: string): boolean =>
   rawPath.split(/[\\/]/).some((segment) => segment === "..");
 
@@ -375,10 +439,11 @@ const hasTraversalSegment = (rawPath: string): boolean =>
  * encounters a forbidden symlink, or does not exist when required.
  */
 export const assertContainedPath = (
-  rootDir: string,
+  root: ContainmentRoot,
   targetPath: string,
   options?: ContainedPathOptions,
 ): string => {
+  const rootDir = typeof root === "string" ? root : root.rootDir;
   const allowNonExistent = options?.allowNonExistent ?? false;
   const rejectSymlinks = options?.rejectSymlinks ?? true;
 
@@ -401,6 +466,11 @@ export const assertContainedPath = (
       reason: "outside_root",
       message: "Path traversal segments are not permitted.",
     });
+  }
+
+  const plainPath = typeof root === "string" ? null : plainPathBelow(root, targetPath);
+  if (plainPath !== null) {
+    return plainPath;
   }
 
   const rootReal = resolveExistingDirectory(rootDir);

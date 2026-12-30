@@ -562,7 +562,9 @@ export const copyPrivateFiles = (args: {
       };
     }
 
-    cleanupStaleTempFiles(path.dirname(worktreePath), 0);
+    yield* Effect.promise((signal) =>
+      cleanupStaleTempFiles(path.dirname(worktreePath), { maxDepth: 0, signal }),
+    );
     const copied: Array<string> = [];
     const overLimit: Array<string> = [];
     let bytesLeft = args.maxTotalBytes ?? maxPrivateFilesTotalBytes;

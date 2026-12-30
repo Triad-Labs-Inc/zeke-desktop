@@ -232,6 +232,11 @@
   ([studioDatabase.ts](../../apps/desktop/src/main/studio/store/studioDatabase.ts)). First scope
   open reconciles unfinished runs, partial streamed text, unsettled approvals, and active sessions
   without replaying side effects ([studioReconcile.ts](../../apps/desktop/src/main/studio/store/studioReconcile.ts)).
+- **File recovery never holds up the window:** checking a scope's library for what a crash left takes
+  seconds, so it runs beside everything else and work on that scope waits for it, or it would use half
+  repaired files. The trap: `withActiveScope` waits and `readActiveScope` does not, so take the second
+  only for what touches no file, writes nothing to the scope and starts no work
+  ([studioRecoveryGate.ts](../../apps/desktop/src/main/studio/studioRecoveryGate.ts)).
 
 - **A reply is held back in the window, never on its way there:** the store and the window's state get
   text as the agent writes it, so a crash loses nothing and every harness behaves alike. Only what is
