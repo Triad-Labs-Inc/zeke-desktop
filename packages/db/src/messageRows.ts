@@ -1313,6 +1313,10 @@ export const selectMessages = (
     : query.orderBy(inOrder(bound.order, columnBy(page, bound.by)));
 };
 
+/** The statement of {@link readLatestSequence}. Its own function so a test can `EXPLAIN` it. */
+export const latestSequenceStatement = (access: ChannelScope) =>
+  sql`select ${latestSequenceOf(access.workspaceId, access.channelId)} as latest`;
+
 /**
  * The channel's latest sequence: 0 when it has no message. Inside a write
  * that holds the channel's lock it is also the number of its entries, since
@@ -1326,13 +1330,9 @@ export const selectMessages = (
 export const readLatestSequence = (db: EffectPgDatabase | Transaction, access: ChannelScope) =>
   Effect.gen(function* () {
     const [row] = yield* db
-      .select({ latest: sql`coalesce(max(${messages.sequence}), 0)`.mapWith(Number) })
-      .from(messages)
-      .where(
-        and(eq(messages.workspaceId, access.workspaceId), eq(messages.channelId, access.channelId)),
-      )
+      .execute<{ readonly latest: string | number }>(latestSequenceStatement(access), "objects")
       .pipe(Effect.mapError(toDatabaseError));
-    return row?.latest ?? 0;
+    return Number(row?.latest ?? 0);
   });
 
 /** The channel's latest sequence and latest change, read together. */
