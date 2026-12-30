@@ -155,6 +155,7 @@ export {
   readPushRecipientForDocPublicLink,
 } from "./docPushes.ts";
 export { makeAuthDatabase } from "./authDatabase.ts";
+export { sweepUnapprovedOAuthClients } from "./oauthClients.ts";
 export { findSessionByToken, type VerifiedSession } from "./sessions.ts";
 export {
   createDocFolder,

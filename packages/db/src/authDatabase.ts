@@ -17,7 +17,7 @@ import { authRelations, authTables } from "./schema.ts";
  * `makeDatabase`. This function builds that second client inside the
  * package. The tables, the pool and the Drizzle instance are never exported:
  * code outside gets only this opaque Layer, and Better Auth can reach only
- * the four auth tables through it.
+ * the auth tables through it.
  *
  * The pool is opened per request and closed when the request ends, because
  * a Worker's sockets belong to the request that opened them. Alchemy runs
