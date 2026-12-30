@@ -452,11 +452,16 @@
   Auto, direct edits approved by Codex's own `auto_review` reviewer in Auto, and `agy` 1.6.4's
   unprompted file edits. Outside-folder edits below Full access ask the person instead of being
   refused. In Full access, shell commands and edits can reach the rest of the computer, including
-  Zeke's own folders: each agent runs only on the asker's own machine and subscription, so what it
-  reads there is already theirs, and daily verified Studio database backups (`studioBackups.ts`)
+  Studio's own folders, and daily verified Studio database backups (`studioBackups.ts`)
   cover the accidental-loss risk for threads (library files, thread folders, and worktrees are not
   backed up). A native session is resumed only in the folder it was bound in
   (`provider_sessions.work_dir`).
+- **Zeke's app data is closed to agents in every mode** (`userData`: the message cache, drafts,
+  sign-ins, Studio's store), or a saved file would give away the direct messages the tools refuse.
+  It holds only where a harness asks Zeke first;
+  [privateFolders.ts](../../apps/desktop/src/studio/privateFolders.ts) says how far that is for each.
+  A shell command that doesn't name the folder gets through, and Codex reads files without asking, so
+  this stops an agent that goes looking, not one set on getting in.
 - **Git's own folder asks below Full access:** Git runs hooks and settings from it by itself, so the
   shared write policy never lets an edit there through unasked, whatever the folder is called
   ([gitFolders.ts](../../apps/desktop/src/studio/gitFolders.ts)). In Allow edits and Auto, Codex

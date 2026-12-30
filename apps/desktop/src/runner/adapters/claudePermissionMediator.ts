@@ -15,6 +15,13 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { isReadableStudioPath, isReadOnlyRootWritePath } from "../../studio/fileWritePolicy.ts";
+import {
+  closedPrivateRoots,
+  doesCommandNamePrivateFolder,
+  folderOfGlob,
+  isPrivateStudioPath,
+  privateFolderNote,
+} from "../../studio/privateFolders.ts";
 import { canonicalizePathWithMissingTail } from "../../studio/pathContainment.ts";
 import type { AdapterRunInput } from "../HarnessAdapter.ts";
 import { gitFoldersOf, isGitFolder } from "../../studio/gitFolders.ts";
@@ -45,8 +52,8 @@ import { isTraversalOrAbsoluteGlobPattern } from "./toolCallText.ts";
  * tracked OS process proxy (`spawnClaudeCodeProcess`), for `claudeCodeAdapter.ts`.
  *
  * Claude Code decides what needs asking, by its own mode and the person's settings. Zeke
- * passes those questions on, and keeps to itself only the folders a run may never edit
- * (`readOnlyFolderHooks`).
+ * passes those questions on, and keeps to itself only the folders a run may never edit or
+ * never open (`folderHooks`).
  */
 
 /** Studio's modes in Claude Code's own terms. */
@@ -67,44 +74,105 @@ export const claudeWorkFolders = (
   input: Pick<AdapterRunInput, "extraWritableRoots">,
 ): Array<string> => (input.extraWritableRoots ?? []).filter((root) => !isGitFolder(root));
 
+const refusedByFolder = (reason: string) => ({
+  hookSpecificOutput: {
+    hookEventName: "PreToolUse" as const,
+    permissionDecision: "deny" as const,
+    permissionDecisionReason: reason,
+  },
+});
+
+const claudeCommandTools: ReadonlySet<string> = new Set(["Bash", "Shell", "PowerShell", "Monitor"]);
+
+const claudeOpeningMatcher = [
+  "Read",
+  "NotebookRead",
+  "Glob",
+  "Grep",
+  "LS",
+  ...claudeCommandTools,
+  claudeFileEditMatcher,
+].join("|");
+
+type FolderInput = Pick<
+  AdapterRunInput,
+  "workDir" | "readOnlyRoots" | "extraWritableRoots" | "privateRoots"
+> &
+  Partial<Pick<AdapterRunInput, "inputsDir">>;
+
+/**
+ * Keeps Claude Code out of Zeke's own app data (`privateFolders.ts`) in every mode. A hook, as it
+ * reads without calling `canUseTool`; it holds for its sub-agents too, but not for MCP servers
+ * and programs of the person's own.
+ */
+const privateFolderMatcher = (input: FolderInput): HookCallbackMatcher => ({
+  matcher: claudeOpeningMatcher,
+  hooks: [
+    async (event) => {
+      if (event.hook_event_name !== "PreToolUse" || !isRecord(event.tool_input)) return {};
+      const { tool_name: tool, tool_input: call, cwd } = event;
+      const named = extractClaudePathFields(tool, call).all.map(({ value }) => value);
+      if (tool === "Glob" && typeof call.pattern === "string") {
+        named.push(folderOfGlob(call.pattern));
+      }
+      // Without a path, a search starts where Claude Code's shell is.
+      if ((tool === "Glob" || tool === "Grep" || tool === "LS") && typeof call.path !== "string") {
+        named.push(cwd);
+      }
+      const isRefused =
+        named.some((candidate) => isPrivateStudioPath(input, candidate, cwd)) ||
+        (claudeCommandTools.has(tool) &&
+          typeof call.command === "string" &&
+          doesCommandNamePrivateFolder(input, call.command, cwd));
+      return isRefused ? refusedByFolder(privateFolderNote) : {};
+    },
+  ],
+});
+
+/**
+ * Claude Code's own rules against reading Zeke's app data. They keep a search that starts above
+ * it from walking in, which the hook sees only as a search of the folder above.
+ */
+export const privateFolderDenyRules = (input: FolderInput): Array<string> =>
+  closedPrivateRoots(input)
+    .map((root) => root.replace(/^([A-Za-z]):/u, "/$1").replace(/\\/gu, "/"))
+    // A rule is a pattern, so a folder whose name reads as one has only the hook.
+    .filter((root) => !/[*?[\](){}!]/u.test(root))
+    .map((root) => `Read(/${root}/**)`);
+
 /**
  * Refuses edits in the folders a run may only read, such as a worktree thread's main
  * checkout. A hook, as Claude Code edits without calling `canUseTool` in most modes.
  */
-export const readOnlyFolderHooks = (
-  input: Pick<AdapterRunInput, "workDir" | "readOnlyRoots" | "extraWritableRoots">,
-): ClaudeSdkOptions["hooks"] => {
-  if ((input.readOnlyRoots ?? []).length === 0) return undefined;
-  const matcher: HookCallbackMatcher = {
-    matcher: claudeFileEditMatcher,
-    hooks: [
-      async (event) => {
-        if (event.hook_event_name !== "PreToolUse" || !isRecord(event.tool_input)) return {};
-        const { all } = extractClaudePathFields(event.tool_name, event.tool_input);
-        const isRefused = all.some(({ value }) =>
-          // Claude Code's shell can have moved to another folder, where a short path starts.
-          isReadOnlyRootWritePath(
-            input.workDir,
-            path.isAbsolute(value) ? value : `${event.cwd}/${value}`,
-            {
-              readOnlyRoots: input.readOnlyRoots ?? [],
-              extraWritableRoots: input.extraWritableRoots ?? [],
-            },
-          ),
-        );
-        return isRefused
-          ? {
-              hookSpecificOutput: {
-                hookEventName: "PreToolUse",
-                permissionDecision: "deny",
-                permissionDecisionReason: readOnlyFolderNote,
-              },
-            }
-          : {};
-      },
-    ],
-  };
-  return { PreToolUse: [matcher] };
+const readOnlyFolderMatcher = (input: FolderInput): HookCallbackMatcher => ({
+  matcher: claudeFileEditMatcher,
+  hooks: [
+    async (event) => {
+      if (event.hook_event_name !== "PreToolUse" || !isRecord(event.tool_input)) return {};
+      const { all } = extractClaudePathFields(event.tool_name, event.tool_input);
+      const isRefused = all.some(({ value }) =>
+        // Claude Code's shell can have moved to another folder, where a short path starts.
+        isReadOnlyRootWritePath(
+          input.workDir,
+          path.isAbsolute(value) ? value : `${event.cwd}/${value}`,
+          {
+            readOnlyRoots: input.readOnlyRoots ?? [],
+            extraWritableRoots: input.extraWritableRoots ?? [],
+          },
+        ),
+      );
+      return isRefused ? refusedByFolder(readOnlyFolderNote) : {};
+    },
+  ],
+});
+
+/** What keeps a run out of the folders it may not edit, or not open. */
+export const folderHooks = (input: FolderInput): ClaudeSdkOptions["hooks"] => {
+  const matchers = [
+    ...((input.privateRoots ?? []).length > 0 ? [privateFolderMatcher(input)] : []),
+    ...((input.readOnlyRoots ?? []).length > 0 ? [readOnlyFolderMatcher(input)] : []),
+  ];
+  return matchers.length === 0 ? undefined : { PreToolUse: matchers };
 };
 
 const allowedSdkInternalEnvKeys: ReadonlyArray<string> = [
@@ -289,7 +357,7 @@ export const buildClaudeChildEnv = (
  * Code 2.1.358 (`readOnlyAgents.ts`).
  */
 export const readOnlyClaudeOptions = (
-  input: Pick<AdapterRunInput, "workDir" | "readOnlyRoots">,
+  input: FolderInput,
 ): { readonly tools: Array<string>; readonly sandbox: SandboxSettings } => {
   const workDir = path.resolve(input.workDir);
   const canonicalWorkDir = canonicalizePathWithMissingTail(workDir) ?? workDir;
@@ -309,6 +377,9 @@ export const readOnlyClaudeOptions = (
             ...(input.readOnlyRoots ?? []),
           ]),
         ],
+        ...(closedPrivateRoots(input).length > 0
+          ? { denyRead: [...closedPrivateRoots(input)] }
+          : {}),
       },
     },
   };

@@ -24,6 +24,12 @@ import {
   isReadableStudioPath,
   writeRootsOf,
 } from "../../studio/fileWritePolicy.ts";
+import {
+  doesCommandNamePrivateFolder,
+  doesSearchReachPrivateFolder,
+  folderOfGlob,
+  isPrivateStudioPath,
+} from "../../studio/privateFolders.ts";
 import type { AdapterRunInput } from "../HarnessAdapter.ts";
 import {
   clampActivityDetail,
@@ -993,10 +999,33 @@ export const evaluatePiToolGate = async (options: {
   }
   const primaryPath = targetPaths[0] ?? null;
 
+  const isSearch = lowerTool === "find" || lowerTool === "grep";
+  if (
+    targetPaths.some((candidate) =>
+      isSearch
+        ? doesSearchReachPrivateFolder(input, candidate, baseCwd)
+        : isPrivateStudioPath(input, candidate, baseCwd),
+    ) ||
+    (isSearch &&
+      isRecord(gate.input) &&
+      [gate.input.pattern, gate.input.glob].some(
+        (pattern) =>
+          typeof pattern === "string" && isPrivateStudioPath(input, folderOfGlob(pattern), baseCwd),
+      )) ||
+    (isCommand &&
+      doesCommandNamePrivateFolder(
+        input,
+        extractShellCommandText({ rawInput: gate.input }),
+        baseCwd,
+      ))
+  ) {
+    return false;
+  }
+
   // Reads inside workDir, inputsDir, or readOnlyRoots need nobody.
   if (isReadOnly) {
     const hasTraversalPattern =
-      (lowerTool === "find" || lowerTool === "grep") &&
+      isSearch &&
       isRecord(gate.input) &&
       [gate.input.pattern, gate.input.glob].some(
         (candidate) => typeof candidate === "string" && isTraversalOrAbsoluteGlobPattern(candidate),

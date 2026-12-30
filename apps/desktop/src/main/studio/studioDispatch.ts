@@ -253,6 +253,7 @@ export const zekeToolInstructions = [
   "<zeke_instructions>",
   "Tools whose names start with `zeke_` work with Zeke itself. Call them directly. Studio lets them through without asking the person, except that Antigravity may ask.",
   ...zekeToolLines,
+  "Never open Zeke's own app data or saved message files on this computer, with any tool or command. They hold private conversations.",
   "</zeke_instructions>",
 ].join("\n");
 
@@ -895,6 +896,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         workDir: checkout.workDir,
         extraWritableRoots: access.extraWritableRoots,
         readOnlyRoots: access.readOnlyRoots,
+        privateRoots: directories.privateRoots,
         ...(checkout.readOnly === true ? { readOnly: true } : {}),
         ...(withoutOwnSetup ? { withoutOwnSetup } : {}),
         inputsDir: dispatchedInputsDir,

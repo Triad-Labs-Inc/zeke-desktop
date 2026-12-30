@@ -21,6 +21,11 @@ import {
   isReadableStudioPath,
   writeRootsOf,
 } from "../../studio/fileWritePolicy.ts";
+import {
+  doesCommandNamePrivateFolder,
+  folderOfGlob,
+  isPrivateStudioPath,
+} from "../../studio/privateFolders.ts";
 import type { AdapterRunInput } from "../HarnessAdapter.ts";
 import {
   clampActivityDetail,
@@ -1015,6 +1020,17 @@ export const evaluateOpenCodePermissionRequest = async (options: {
   const targetPaths = extractPermissionPaths(request);
   const primaryPath = targetPaths[0] ?? null;
 
+  const isCommand = lowerPerm === "bash" || lowerPerm === "shell" || lowerPerm === "powershell";
+  if (
+    targetPaths.some((candidate) => isPrivateStudioPath(input, folderOfGlob(candidate))) ||
+    (isCommand &&
+      [extractShellCommandText({ rawInput: request.metadata }), ...request.patterns].some(
+        (command) => doesCommandNamePrivateFolder(input, command),
+      ))
+  ) {
+    return "reject";
+  }
+
   // Read-only permissions (`read`, `glob`, `grep`, `list`):
   if (
     lowerPerm === "read" ||
@@ -1088,7 +1104,7 @@ export const evaluateOpenCodePermissionRequest = async (options: {
   }
 
   // Shell commands (`bash`, `shell`, `powershell`):
-  if (lowerPerm === "bash" || lowerPerm === "shell" || lowerPerm === "powershell") {
+  if (isCommand) {
     const patternsCommand = request.patterns
       .filter((pattern) => pattern.trim() !== "*" && pattern.trim() !== "**")
       .join(" ")

@@ -50,7 +50,8 @@ import {
   evaluateClaudeToolPermission,
   readOnlyClaudeOptions,
   claudeWorkFolders,
-  readOnlyFolderHooks,
+  folderHooks,
+  privateFolderDenyRules,
 } from "./claudePermissionMediator.ts";
 import { makeClaudeLimitReader } from "./agentLimits.ts";
 import { createClaudeAttemptStreamTracker, routeClaudeSdkMessage } from "./claudeStreamHelpers.ts";
@@ -780,16 +781,25 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                 const readOnly = input.readOnly === true ? readOnlyClaudeOptions(input) : undefined;
                 const isIsolated = input.readOnly === true || input.withoutOwnSetup === true;
                 const sandbox = readOnly?.sandbox;
-                const hooks = readOnlyFolderHooks(input);
+                const hooks = folderHooks(input);
+                const denyRules = privateFolderDenyRules(input);
                 const workFolders = claudeWorkFolders(input);
                 const settings =
-                  resolvedOptions.fastMode || workFolders.length > 0
+                  resolvedOptions.fastMode || workFolders.length > 0 || denyRules.length > 0
                     ? {
                         ...(resolvedOptions.fastMode ? { fastMode: true } : {}),
-                        // The SDK's own `additionalDirectories` would also load the skills,
-                        // commands and agents of a repository nobody chose to trust.
-                        ...(workFolders.length > 0
-                          ? { permissions: { additionalDirectories: workFolders } }
+                        ...(workFolders.length > 0 || denyRules.length > 0
+                          ? {
+                              permissions: {
+                                // The SDK's own `additionalDirectories` would also load the
+                                // skills, commands and agents of a repository nobody chose to
+                                // trust.
+                                ...(workFolders.length > 0
+                                  ? { additionalDirectories: workFolders }
+                                  : {}),
+                                ...(denyRules.length > 0 ? { deny: denyRules } : {}),
+                              },
+                            }
                           : {}),
                       }
                     : undefined;

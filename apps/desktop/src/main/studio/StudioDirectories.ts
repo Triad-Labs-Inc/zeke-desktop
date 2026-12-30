@@ -125,6 +125,8 @@ export class StudioDirectoriesConfig extends Context.Service<
 
 export interface StudioDirectoriesService {
   readonly studioRoot: string;
+  /** Zeke's own app data (the message cache, sign-ins, Studio's store), closed to agents. */
+  readonly privateRoots: ReadonlyArray<string>;
   readonly buildServerHash: string;
   readonly accountDir: (accountId: string) => string;
   readonly scopeDir: (scope: StudioScope) => string;
@@ -877,6 +879,7 @@ const makeStudioDirectories = Effect.gen(function* () {
 
   const service: StudioDirectoriesService = {
     studioRoot: config.studioRoot,
+    privateRoots: deniedSourceRoots,
     buildServerHash,
     accountDir: (accountId) => buildAccountDir(buildRoot, accountId),
     scopeDir: (scope) => buildScopeBase(buildRoot, scope).scopeDir,
