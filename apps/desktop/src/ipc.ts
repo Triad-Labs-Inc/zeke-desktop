@@ -1622,9 +1622,12 @@ export interface ZekeApi
   getLive(): Promise<LiveViewEncoded>;
   /**
    * The window got focus: connections waiting before their next try try
-   * now, and a session the server refused is tried again.
+   * now, and a session the server refused is tried again. Or, with
+   * `network-returned`, the browser says the network came back: every
+   * connection the outage may have broken tries again, but no refused
+   * session.
    */
-  refreshLive(): Promise<LiveViewEncoded>;
+  refreshLive(reason: "focus" | "network-returned"): Promise<LiveViewEncoded>;
   /**
    * The person used the app (a click or a key press). The window sends it
    * at most every 30 seconds; the main process tells the rooms when the

@@ -52,9 +52,12 @@ export interface ConnectionHooks {
   readonly down: (status: Exclude<ConnectionStatus, "open">) => Effect.Effect<void>;
   /**
    * The socket opened. It runs in the try's scope: what it acquires is
-   * released when the socket ends.
+   * released when the socket ends. `heard` holds when anything last arrived.
    */
-  readonly opened: (socket: LiveSocketConnection) => Effect.Effect<void, never, Scope.Scope>;
+  readonly opened: (
+    socket: LiveSocketConnection,
+    heard: Ref.Ref<number>,
+  ) => Effect.Effect<void, never, Scope.Scope>;
   /** The room sent `notice`. It must not wait for long: the socket is not read meanwhile. */
   readonly heard: (notice: LiveNotice) => Effect.Effect<void>;
   /** A regular check passed: the room keeps the connection for another deadline. */
@@ -175,8 +178,8 @@ export const makeConnectionRunner = (options: {
           return { kind: "not-opened" } as const;
         }
         const openedAt = yield* Clock.currentTimeMillis;
-        yield* hooks.opened(socket);
         const heard = yield* Ref.make(openedAt);
+        yield* hooks.opened(socket, heard);
         const end = yield* Effect.raceAll([
           readSocket(socket, heard, hooks),
           // The room counts its silence from the last ping

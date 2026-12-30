@@ -131,7 +131,7 @@ import {
   makeMessageLinksIpcHandlers,
   type MessageLinksIpcHandlers,
 } from "./messageLinks/messageLinksIpc.ts";
-import { electronLiveListener } from "./live/electronServices.ts";
+import { electronLiveListener, followResume } from "./live/electronServices.ts";
 import { Live } from "./live/Live.ts";
 import { type LiveIpcHandlers, makeLiveIpcHandlers } from "./live/liveIpc.ts";
 import { Docs } from "./docs/Docs.ts";
@@ -1070,7 +1070,7 @@ const runApp = (
       studioMachineLoadHandlers.resolve(yield* makeStudioMachineLoadIpcHandlers);
       // Electron calls these outside this Effect; they run with its services.
       const services = yield* Effect.context<
-        Accounts | Join | Unread | SlackReads | Attachments | Slack | DocSync
+        Accounts | Join | Unread | SlackReads | Attachments | Slack | DocSync | Live
       >();
       const runFork = Effect.runForkWith(services);
       const runPromise = Effect.runPromiseWith(services);
@@ -1124,6 +1124,8 @@ const runApp = (
         runFork(unread.windowFocusChanged(focused));
         runFork(slackReads.windowFocusChanged(focused));
       });
+      const live = yield* Live;
+      followResume(() => runFork(live.networkReturned));
       // Links that arrived earlier wait in `appLinks` until now.
       appLinks.deliverTo({
         signIn: (code) => runFork(accounts.completeSignIn(code)),

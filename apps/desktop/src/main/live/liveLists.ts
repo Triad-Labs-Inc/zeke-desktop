@@ -38,6 +38,10 @@ import { activeAccountIdOf } from "../workspaces/workspaceLists.ts";
  *   together do not come back together (`reconnectDelayMillis` in
  *   `@zeke/shared/reconnectTimings`). A connection that stayed up for
  *   `stableAfterMillis` starts the pauses again from the shortest.
+ * - When the network comes back, or the computer wakes, every connection is
+ *   looked at once ({@link afterNetworkReturn}), so nobody waits out a pause
+ *   that grew while there was no network. A server that closes everyone's
+ *   connections causes no such event, so those pauses keep their randomness.
  * - Each close code has its own answer (`reactionToClose`); see the code
  *   list in `packages/shared/src/Live.ts`.
  * - A token the server refused (401, or the room's "session ended") is not
@@ -119,6 +123,78 @@ export const heartbeatMillis = liveHeartbeatSeconds * 1000;
  * shows nothing.
  */
 export const reconnectingAfterMillis = 5000;
+
+/**
+ * The longest random wait before the app acts on the network's return: an
+ * office's Wi-Fi brings everyone back at the same moment. Half a second
+ * spreads a hundred apps to some twenty per tenth of a second, and is
+ * still too short to notice. It also makes one of the reports of several
+ * windows and of the computer waking, which come together.
+ */
+export const networkReturnSpreadMillis = 500;
+
+/**
+ * How often the app may act on the network's return: at most
+ * `networkReturnLimit` times in any `networkReturnWindowMillis`, since each
+ * time starts the pauses again from the shortest. A return past the limit
+ * waits until the window allows it and is never dropped; the pauses, still
+ * short from the time before, go on meanwhile.
+ */
+export const networkReturnLimit = 3;
+export const networkReturnWindowMillis = 30_000;
+
+/**
+ * The wait before acting on the network's return at `now`, after having
+ * acted at the times in `acted` (oldest first). `random` is between 0 and 1.
+ */
+export const networkReturnDelayMillis = (
+  acted: ReadonlyArray<number>,
+  now: number,
+  random: number,
+) => {
+  const oldest = acted.at(-networkReturnLimit);
+  const allowedIn =
+    oldest === undefined ? 0 : Math.max(0, oldest + networkReturnWindowMillis - now);
+  return allowedIn + Math.round(networkReturnSpreadMillis * random);
+};
+
+/**
+ * How long an open socket has to answer the `ping` sent when the network
+ * came back: a socket may outlive a short outage, or be dead with nothing
+ * closing it. Shorter than `pongWithinMillis`, since here it is likely
+ * dead, and still several round trips of a slow network with a lost packet.
+ */
+export const networkReturnPongMillis = 5000;
+
+/**
+ * A connection started this recently (by the window's focus, say) already
+ * tries over the new network with the shortest pauses: starting it again
+ * would only make a second attempt.
+ */
+const justStartedMillis = 2000;
+
+/**
+ * What the network's return does to a connection:
+ *
+ * - `restart`: it waits out a pause, or its try began before the return and
+ *   may hang until its deadline.
+ * - `ping`: it is open. A healthy one must not reconnect or load again, so
+ *   it only has to answer.
+ * - `leave`: it has just started, or it is `stopped`. The network did not
+ *   stop that one: a refused token stays refused, and two apps that push
+ *   each other out would start again. Only the window's focus tries it.
+ */
+export const afterNetworkReturn = (
+  connection: { readonly status: ConnectionStatus; readonly startedAt: number },
+  now: number,
+): "restart" | "ping" | "leave" => {
+  if (connection.status === "open") {
+    return "ping";
+  }
+  return connection.status === "stopped" || now - connection.startedAt < justStartedMillis
+    ? "leave"
+    : "restart";
+};
 
 /** How long the app waits for the channel on screen to settle before sending `Viewing`. */
 export const viewingSettleMillis = 300;
