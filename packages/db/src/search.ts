@@ -333,13 +333,16 @@ const isPinnedOf = sql`exists (
 /**
  * The statement of the Messages tab, exported for the plan test; with no
  * free text, channel, author or `pinned`, `undefined` (nothing is found).
+ * `within` narrows what the person may read further, over `place` and `own`
+ * (`agentReach.ts`).
  */
 export const searchMessagesStatement = (
   member: WorkspaceMember,
   query: WorkspaceSearchQuery,
   parts: SearchTextParts = searchTextParts(query.text),
+  within?: SQL,
 ): SQL | undefined => {
-  const extra: Array<SQL> = [];
+  const extra: Array<SQL> = within === undefined ? [] : [within];
   const pinnedOnly = query.pinned === true;
   const startsFromWorkspacePins =
     pinnedOnly && query.channelId === undefined && query.authorUserId === undefined;
@@ -533,6 +536,17 @@ const pageOf = <Row extends CursorRow>(
 export const searchWorkspace = (
   member: WorkspaceMember,
   query: WorkspaceSearchQuery,
+): Effect.Effect<SearchResultsDetails, DatabaseError, Database> => searchWithin(member, query);
+
+/**
+ * {@link searchWorkspace} with its messages narrowed by `messagesWithin`
+ * inside the statement, before the page is cut (`agentReach.ts`).
+ * `index.ts` does not export it.
+ */
+export const searchWithin = (
+  member: WorkspaceMember,
+  query: WorkspaceSearchQuery,
+  messagesWithin?: SQL,
 ): Effect.Effect<SearchResultsDetails, DatabaseError, Database> =>
   Effect.gen(function* () {
     if (!isWholeQuery(query)) {
@@ -550,7 +564,9 @@ export const searchWorkspace = (
           );
     if (query.tab === "messages") {
       const parts = searchTextParts(query.text);
-      const rows = yield* rowsOf<MessageHitRow>(searchMessagesStatement(member, query, parts));
+      const rows = yield* rowsOf<MessageHitRow>(
+        searchMessagesStatement(member, query, parts, messagesWithin),
+      );
       return pageOf(query, rows, (row) => toMessageHit(row, parts));
     }
     if (query.tab === "docs") {

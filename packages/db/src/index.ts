@@ -177,6 +177,13 @@ export {
   type WorkspaceForAgent,
 } from "./agentConnections.ts";
 export {
+  type AgentChannel,
+  type AgentMessageSearch,
+  findAgentChannel,
+  listAgentConversations,
+  searchMessagesForAgent,
+} from "./agentReach.ts";
+export {
   findOAuthClient,
   type OAuthClientRow,
   sweepOAuthTokens,

@@ -67,7 +67,10 @@ export const channelLabel = ({ name }: Pick<Channel, "name">): string =>
   `#${cleanThreadLabel(name, "channel")}`;
 
 /** "DM with Priya Raman", as the person sees it in the `@` list; the notes are only theirs. */
-export const dmLabel = (conversation: Conversation, viewerId: string): string => {
+export const dmLabel = (
+  conversation: Pick<Conversation, "people" | "slackPeople" | "isNotes">,
+  viewerId: string,
+): string => {
   const title = cleanThreadLabel(conversationTitleOf(conversation, viewerId), "someone");
   return conversation.isNotes ? title : `DM with ${title}`;
 };
@@ -259,6 +262,20 @@ export const messageHitsIn = (
 export const hitsMention = (hits: ReadonlyArray<SearchMessageHit>): boolean =>
   hits.some(({ excerpt }) => excerpt.includes("<@"));
 
+/** A message a search found, wherever it is. `names` as {@link readSearchHits} takes them. */
+export const searchHitRow = (hit: SearchMessageHit, names: ReadonlyMap<string, string>) => ({
+  id: hit.messageId,
+  thread: hit.parentMessageId ?? hit.messageId,
+  ...authorOf(hit),
+  at: isoOf(hit.createdAt),
+  excerpt: cleanText(
+    `${hit.excerptCutBefore ? "…" : ""}${plainMentionText(hit.excerpt, (id) => names.get(id))}${hit.excerptCut ? "…" : ""}`,
+    limits.excerpt,
+  ),
+  ...(hit.replyCount === 0 ? {} : { replies: hit.replyCount }),
+  ...(hit.fileCount === 0 ? {} : { files: hit.fileCount }),
+});
+
 /** What a search of `place` found. `hits` are those of {@link messageHitsIn}, `names` by user ID. */
 export const readSearchHits = (
   place: AgentPlace,
@@ -267,28 +284,18 @@ export const readSearchHits = (
   names: ReadonlyMap<string, string>,
 ) => ({
   channel: placeRow(place),
-  messages: hits.map((hit) => ({
-    id: hit.messageId,
-    thread: hit.parentMessageId ?? hit.messageId,
-    ...authorOf(hit),
-    at: isoOf(hit.createdAt),
-    excerpt: cleanText(
-      `${hit.excerptCutBefore ? "…" : ""}${plainMentionText(hit.excerpt, (id) => names.get(id))}${hit.excerptCut ? "…" : ""}`,
-      limits.excerpt,
-    ),
-    ...(hit.replyCount === 0 ? {} : { replies: hit.replyCount }),
-    ...(hit.fileCount === 0 ? {} : { files: hit.fileCount }),
-  })),
+  messages: hits.map((hit) => searchHitRow(hit, names)),
   ...(nextCursor === null ? {} : { next: encodeSearchCursor(nextCursor) }),
 });
 
-const encodeSearchCursor = (cursor: SearchCursor): string =>
+/** A cursor as one word; {@link decodeSearchCursor} reads it. */
+export const encodeSearchCursor = (cursor: SearchCursor): string =>
   btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(cursor))))
     .replace(/\+/gu, "-")
     .replace(/\//gu, "_")
     .replace(/=+$/u, "");
 
-/** The cursor {@link readSearchHits} gave as `next`; `null` for anything else. */
+/** The cursor {@link encodeSearchCursor} wrote; `null` for anything else. */
 export const decodeSearchCursor = (text: string): SearchCursor | null => {
   try {
     const bytes = Uint8Array.from(atob(text.replace(/-/gu, "+").replace(/_/gu, "/")), (each) =>
