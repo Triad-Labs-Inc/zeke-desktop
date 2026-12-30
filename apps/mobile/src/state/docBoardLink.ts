@@ -373,6 +373,8 @@ export const createDocBoardLink = (options: DocBoardLinkOptions) => {
     },
     onSnapshot: (update) => {
       copy += 1;
+      // What the page still says of the copy before is dropped, so its `flushed` means nothing.
+      endFlushes();
       if (update.length > emptyUpdateBytes) hasBoard = true;
       sendCopy(update);
     },

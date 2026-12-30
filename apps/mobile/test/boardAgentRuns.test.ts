@@ -3,7 +3,7 @@ import { docAgentRunLine, type DocAgentRunDetailShown } from "@zeke/shared/docAg
 import { docAgentUndoWaitsWords } from "@zeke/shared/docAgentRunWords";
 import { docSyncCloseCodes } from "@zeke/shared/docSyncProtocol";
 import { describe, expect, it } from "vitest";
-import { readNativeToBoard } from "../src/lib/boardBridge.ts";
+import { encodeBoardMessage, readNativeToBoard } from "../src/lib/boardBridge.ts";
 import {
   docId,
   phoneOf,
@@ -174,6 +174,33 @@ describe("what agents changed on a Space's whiteboard", () => {
     await rendered();
     expect(agentRuns.view().problem).toEqual({ runId, message: docAgentUndoWaitsWords });
     expect(asked("undo")).toEqual([]);
+  });
+
+  it("undoes nothing when the page gets another copy before it answered", async () => {
+    const { phone, room, agentRuns, asked } = await open();
+    phone.holdBridge();
+    await phone.addSticky(200, 300, "Mine");
+    agentRuns.undo(runId);
+    await rendered();
+    const copies = () =>
+      phone.posted.flatMap((text) => {
+        const message = readNativeToBoard(text);
+        return message?.type === "snapshot" ? [message.copy] : [];
+      });
+    const before = copies();
+    const copy = before.at(-1) ?? 0;
+    // The sync can't read it, and gives its own copy back.
+    phone.link.receive(encodeBoardMessage({ type: "update", copy, update: "/////w==" }));
+    await rendered();
+    expect(copies()).toEqual([...before, copy + 1]);
+
+    await phone.letThrough();
+    await room.take();
+    await rendered();
+    expect(phone.said.map(({ type }) => type)).toContain("flushed");
+    expect(JSON.stringify(room.ydoc.getMap("items"))).not.toContain("Mine");
+    expect(asked("undo")).toEqual([]);
+    expect(agentRuns.view().problem).toEqual({ runId, message: docAgentUndoWaitsWords });
   });
 
   it("undoes nothing when the page ends or the board closes before it answered", async () => {
