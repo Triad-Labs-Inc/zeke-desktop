@@ -44,8 +44,8 @@ export function useDocAgentRuns({
   );
   useEffect(() => {
     if (runs === null) return undefined;
-    void runs.refresh();
-    return window.zeke.onDocAgentRunsChanged((event) => {
+    void runs.start();
+    const unsubscribe = window.zeke.onDocAgentRunsChanged((event) => {
       if (
         event.accountId === accountId &&
         event.workspaceId === workspaceId &&
@@ -54,6 +54,10 @@ export function useDocAgentRuns({
         void runs.refresh();
       }
     });
+    return () => {
+      unsubscribe();
+      runs.stop();
+    };
   }, [runs, accountId, workspaceId, docId]);
   return { runs, view: useSyncExternalStore(runs?.subscribe ?? noListener, runs?.get ?? noView) };
 }

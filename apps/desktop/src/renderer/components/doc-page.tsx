@@ -187,12 +187,17 @@ function OpenDocPage({
     docId,
     canEdit: canEditBody,
   });
+  const canSeeHistory = useDocSessionValue(
+    store,
+    (snapshot) => docCapabilitiesOf(snapshot.state, listedRole).canSeeHistory,
+  );
   const agentRuns = useDocAgentRuns({
     accountId: entry.accountId,
     workspaceId: entry.workspace.id,
     docId,
     isInSpace: gone === null && typeof doc?.spaceId === "string",
-    canEdit: canEditBody,
+    // By the listed role until the doc's session says, or each opening would read the runs twice.
+    canEdit: canSeeHistory,
   });
   const scroller = useRef<HTMLDivElement>(null);
   /** What the person reads stays where it is; at the very top it may move down instead. */
@@ -215,10 +220,6 @@ function OpenDocPage({
     docs.clearCommentFocus,
   );
 
-  const canSeeHistory = useDocSessionValue(
-    store,
-    (snapshot) => docCapabilitiesOf(snapshot.state, listedRole).canSeeHistory,
-  );
   const history = useHistorySide(side.open, side.close, canSeeHistory);
   const historyOpen = history.open && gone === null && canSeeHistory;
   const versions = useDocVersions({

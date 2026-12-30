@@ -1000,6 +1000,59 @@ describe("Docs", () => {
     }),
   );
 
+  it.effect("undoes an agent's change only once the room has the person's own last edits", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const undoneOver: Array<string> = [];
+      setup.routes.onAgentUndo = (docId) => {
+        undoneOver.push(docText(setup.docRoom.ydocOf(docId)));
+      };
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          const docs = yield* Docs;
+          const docSync = yield* DocSync;
+          const opened = yield* docSync.openDoc(ada.id, setup.engine, setup.notes.id);
+          if (opened.status !== "opened") throw new Error(opened.message);
+          yield* waitUntil(
+            "connected",
+            () => setup.docRoom.openSockets(setup.notes.id).length === 1,
+          );
+          yield* settle;
+          const window = new Y.Doc();
+          const type = (text: string) => {
+            const before = Y.encodeStateVector(window);
+            window.getText("t").insert(window.getText("t").length, text);
+            return docSync.applyLocalUpdate(
+              opened.sessionId,
+              Y.encodeStateAsUpdate(window, before),
+            );
+          };
+          const undo = (wait: "50 millis" | "6 seconds") =>
+            Effect.gen(function* () {
+              const asked = yield* Effect.forkChild(
+                docs.undoAgentRun(ada.id, setup.engine, setup.notes.id, crypto.randomUUID()),
+              );
+              yield* settle;
+              yield* TestClock.adjust(wait);
+              return yield* Fiber.join(asked);
+            });
+          yield* type("Mine");
+          yield* undo("50 millis");
+          assert.deepStrictEqual(undoneOver, ["Mine"]);
+
+          // The room does not say it has the next one.
+          setup.docRoom.noAcks = true;
+          yield* type(" too");
+          assert.deepStrictEqual(yield* undo("6 seconds"), {
+            status: "error",
+            message: docNotices.agentUndoWaits,
+          });
+          assert.deepStrictEqual(undoneOver, ["Mine"]);
+        }),
+      );
+    }),
+  );
+
   it.effect("answers a calm sentence for a refusal, and checks a title before asking", () =>
     Effect.gen(function* () {
       const setup = adaWorld();

@@ -317,6 +317,8 @@ export const openDocSync = async (options: OpenDocSyncOptions) => {
   let rescuing: Promise<DocsAnswer<Doc>> | undefined;
   /** Set as `close` is called: from then on nothing connects, queues or schedules. */
   let closing: Promise<void> | undefined;
+  /** Look again whether the edits they wait for left, after each step (`flushPending`). */
+  const flushWaiters = new Set<() => void>();
   /** Read through a call: `closing` is set while an `await` waits. */
   const closingNow = () => closing;
 
@@ -386,6 +388,7 @@ export const openDocSync = async (options: OpenDocSyncOptions) => {
     if (step.stateChanged) {
       listener.state(session.state());
     }
+    for (const look of flushWaiters) look();
   };
 
   /** Sends the unsent edits not sent yet, a moment from now, as one frame. */
@@ -670,6 +673,32 @@ export const openDocSync = async (options: OpenDocSyncOptions) => {
     return closed;
   };
 
+  const flushPending = async (withinMillis: number): Promise<boolean> => {
+    // After every edit queued before it. Only those made so far: someone who goes on writing
+    // would keep it waiting.
+    const waiting = await serially(() => {
+      act(session.flush());
+      return new Set(session.pending().map(({ seq }) => seq));
+    });
+    return new Promise((resolve) => {
+      const finish = (isSent: boolean) => {
+        cancelWait();
+        flushWaiters.delete(look);
+        resolve(isSent);
+      };
+      const look = () => {
+        const { status } = session.state();
+        if (!session.pending().some(({ seq }) => waiting.has(seq))) finish(true);
+        else if (closing !== undefined || (status !== "live" && status !== "connecting")) {
+          finish(false);
+        }
+      };
+      const cancelWait = services.setTimer(() => finish(false), withinMillis);
+      flushWaiters.add(look);
+      look();
+    });
+  };
+
   // Checked again after the cache reads above, before anything connects or is told.
   if (left()) {
     // Left before it opened: closed from the start, nothing connects or is told.
@@ -796,6 +825,12 @@ export const openDocSync = async (options: OpenDocSyncOptions) => {
      */
     currentCopy: (): Promise<{ readonly update: Uint8Array; readonly state: DocSessionState }> =>
       serially(() => ({ update: session.encode(), state: session.state() })),
+
+    /**
+     * Sends every edit made in the doc until now, and waits `withinMillis` for the room to have
+     * them; whether it has. `false` at once while the doc is offline.
+     */
+    flushPending,
 
     /** Writes the queued edits and the doc's copy now. */
     saveNow: async () => {

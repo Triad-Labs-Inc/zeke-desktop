@@ -20,6 +20,7 @@ import {
   WorkspaceNotFound,
 } from "@zeke/shared";
 import { docSyncNoticesOf } from "@zeke/doc-sync";
+import { docAgentUndoWaitsWords } from "@zeke/shared/docAgentRunWords";
 import { docTitleMaxLength } from "@zeke/shared/docRules";
 import { type DocsCallFailure, ServerUnreachable, type SpacesCallFailure } from "../ServerApi.ts";
 import { refusalSentence } from "../serverRefusals.ts";
@@ -108,6 +109,7 @@ export const docNotices = {
   agentRunsNotLoaded: "Zeke could not load what agents changed.",
   agentRunGone: "These changes can no longer be undone.",
   agentUndoFailed: "Zeke could not undo these changes. Try again in a moment.",
+  agentUndoWaits: docAgentUndoWaitsWords,
   noRoomToUndo: "This doc has no room for what was there before. Delete something first.",
   publicLinksOff: "Public links are turned off for this workspace.",
   publicLinkGone: "This doc's public link is already off.",

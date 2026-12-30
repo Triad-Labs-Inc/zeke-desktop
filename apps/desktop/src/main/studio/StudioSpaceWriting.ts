@@ -1,6 +1,6 @@
 import type {
+  DocAgentCallCheck,
   DocAgentEditAnswer,
-  DocAgentRun,
   EditDocWithAgentRequest,
   StudioScope,
 } from "@zeke/shared";
@@ -36,10 +36,11 @@ export class StudioSpaceWriting extends Context.Service<
       docId: string,
       request: EditDocWithAgentRequest,
     ) => Effect.Effect<DocAgentEditAnswer, SpaceWriteFailed>;
-    /** What agents changed in the doc, the person's own with the `runKey` it was sent with. */
-    readonly runs: (
+    /** What became of a call whose answer never came. */
+    readonly callState: (
       scope: StudioScope,
       docId: string,
-    ) => Effect.Effect<ReadonlyArray<DocAgentRun>, SpaceWriteFailed>;
+      callId: string,
+    ) => Effect.Effect<DocAgentCallCheck["state"], SpaceWriteFailed>;
   }
 >()("@zeke/desktop/StudioSpaceWriting") {}

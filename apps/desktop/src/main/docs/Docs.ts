@@ -773,12 +773,19 @@ const makeDocs = Effect.gen(function* () {
         (answer) => withFallback(answer, docNotices.agentRunsNotLoaded),
       ),
     undoAgentRun: (accountId, workspaceId, docId, runId) =>
-      Effect.map(
-        ask(accountId, workspaceId, "Undoing what an agent changed in a doc", (token) =>
-          server.undoDocAgentRun(token, workspaceId, docId, runId),
-        ),
-        (answer) => withFallback(answer, docNotices.agentUndoFailed),
-      ),
+      Effect.gen(function* () {
+        // The server keeps what people edited since, and can only know of edits it has.
+        if (!(yield* docSync.flushPending(accountId, workspaceId, docId))) {
+          return { status: "error", message: docNotices.agentUndoWaits } as const;
+        }
+        const answer = yield* ask(
+          accountId,
+          workspaceId,
+          "Undoing what an agent changed in a doc",
+          (token) => server.undoDocAgentRun(token, workspaceId, docId, runId),
+        );
+        return withFallback(answer, docNotices.agentUndoFailed);
+      }),
     listVersions: (accountId, workspaceId, docId) =>
       Effect.map(
         ask(accountId, workspaceId, "Loading a doc's versions", (token) =>

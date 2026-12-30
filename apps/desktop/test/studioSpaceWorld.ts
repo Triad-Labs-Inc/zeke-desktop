@@ -7,7 +7,6 @@ import {
 } from "@zeke/doc-format/studioDocAgents";
 import {
   type DocAgentEditAnswer,
-  DocAgentRun,
   DocDetails,
   DocList,
   type EditDocWithAgentRequest,
@@ -39,7 +38,6 @@ export const docIds = {
   mine: uuid(45),
 } as const;
 
-const at = "2026-12-28T10:00:00.000Z";
 const jonah = { userId: "jonah", name: "Jonah Reyes" };
 
 type Role = "view" | "comment" | "edit";
@@ -60,7 +58,6 @@ const docOf = (title: string, spaceId: string | null, markdown = ""): WorldDoc =
 const decodeSpaces = Schema.decodeUnknownSync(SpaceList);
 const decodeDocs = Schema.decodeUnknownSync(DocList);
 const decodeDetails = Schema.decodeUnknownSync(DocDetails);
-const decodeRun = Schema.decodeUnknownSync(DocAgentRun);
 
 export const makeSpaceWorld = () => {
   const docs = new Map<string, WorldDoc>([
@@ -85,7 +82,8 @@ export const makeSpaceWorld = () => {
     /** Runs whenever the Spaces are read, before the answer. */
     onSpaces: undefined as Effect.Effect<void> | undefined,
     readsFail: undefined as "unreachable" | "signed_out" | undefined,
-    runsFail: false,
+    /** The server can't say what became of a call. */
+    checksFail: false,
     /** Whether the doc's room can tell who changed something. */
     knowsEditors: true,
   };
@@ -189,38 +187,18 @@ export const makeSpaceWorld = () => {
         if (next === "lost") return yield* new SpaceWriteFailed({ reason: "unknown" });
         return answer;
       }),
-    runs: (_scope, docId) =>
-      Effect.suspend(() =>
-        state.runsFail
-          ? Effect.fail(new SpaceWriteFailed({ reason: "unknown" }))
-          : Effect.succeed(
-              tries
-                .filter(
-                  (each) =>
-                    each.docId === docId &&
-                    answered.get(each.request.callId)?.["_tag"] === "DocAgentEdited",
-                )
-                .map(({ request }, index) =>
-                  decodeRun({
-                    _tag: "DocAgentRun",
-                    id: uuid(900 + index),
-                    runKey: request.runKey,
-                    agent: request.agent,
-                    person: { userId: "acct-a", name: "Ada" },
-                    summary: {
-                      added: 0,
-                      changed: 1,
-                      moved: 0,
-                      removed: 0,
-                      noun: "paragraph",
-                      renamed: false,
-                    },
-                    changedAt: at,
-                    undone: null,
-                  }),
-                ),
-            ),
-      ),
+    callState: (_scope, docId, callId) =>
+      Effect.suspend(() => {
+        if (state.checksFail) return Effect.fail(new SpaceWriteFailed({ reason: "unknown" }));
+        if (spaceOf(docs.get(docId)) === undefined) {
+          return Effect.fail(new SpaceWriteFailed({ reason: "not_found" }));
+        }
+        return Effect.succeed(
+          answered.get(callId)?.["_tag"] === "DocAgentEdited"
+            ? ("applied" as const)
+            : ("never" as const),
+        );
+      }),
   };
 
   const textOf = (docId: string) => renderDocMarkdownFromUpdate(docs.get(docId)!.update).trim();

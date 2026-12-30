@@ -4,6 +4,7 @@ import {
   makeDocAgentRuns,
   noDocAgentRuns,
 } from "@zeke/shared/docAgentRunsView";
+import { docAgentUndoWaitsWords } from "@zeke/shared/docAgentRunWords";
 import type { NativeToEditorMessage } from "../lib/docEditorBridge.ts";
 import type { DocCommentResult, DocServices } from "./docServices.ts";
 
@@ -43,11 +44,14 @@ export const createDocAgentRunsLink = ({
   docId,
   services,
   send,
+  beforeUndo,
 }: {
   readonly docId: string;
   readonly services: DocAgentRunServices;
   /** Hands a message to the page. */
   readonly send: (message: NativeToEditorMessage) => void;
+  /** Whether the doc's room has every edit made here: an Undo keeps only edits it knows of. */
+  readonly beforeUndo: () => Promise<boolean>;
 }) => {
   const listeners = new Set<() => void>();
   let access: DocAgentRunAccess = { isInSpace: false, canEdit: false };
@@ -96,7 +100,10 @@ export const createDocAgentRunsLink = ({
     const opened = makeDocAgentRuns({
       list: async () => answerOf(await services.listDocAgentRuns(docId)),
       read: async (runId) => answerOf(await services.getDocAgentRun(docId, runId)),
-      undo: async (runId) => answerOf(await services.undoDocAgentRun(docId, runId)),
+      undo: async (runId) =>
+        (await beforeUndo())
+          ? answerOf(await services.undoDocAgentRun(docId, runId))
+          : { status: "error", message: docAgentUndoWaitsWords },
       closed,
       saveClosed: (next) => services.keepClosedDocAgentRuns(docId, next),
     });

@@ -267,10 +267,38 @@ describe("editing a Space's doc with Full access", () => {
         world.state.next.push("lost");
         yield* edit(agent, index, block, "Ship on Friday.");
         world.setRole(spaceIds.launch, "view");
+        world.state.checksFail = true;
         const refused = yield* edit(agent, index, block, "Ship on Friday.");
         assert.strictEqual(stateOf(refused), "outcome_unknown");
         assert.include(wordsOf(refused), "Don't send it again");
         assert.strictEqual((yield* onlyEdit(chatId)).status, "editing");
+
+        // Once the server can say, it is known for what it was.
+        world.state.checksFail = false;
+        const told = yield* edit(agent, index, block, "Ship on Friday.");
+        assert.strictEqual(stateOf(told), "edited", wordsOf(told));
+        assert.strictEqual((yield* onlyEdit(chatId)).status, "edited");
+        assert.strictEqual(world.textOf(docIds.plan), after);
+      }),
+    ),
+  );
+
+  it.live("says a change was not made once the server knows that no try of it arrived", () =>
+    inApp(({ agent, world }) =>
+      Effect.gen(function* () {
+        const { chatId, index } = yield* begin(agent);
+        const block = yield* read(agent, index, docIds.plan, "Ship on");
+        yield* edit(agent, index, yield* read(agent, index, docIds.plan, "Tell"), "Tell all.");
+        world.state.next.push(failed("unknown"));
+        yield* edit(agent, index, block, "Ship on Friday.");
+        world.setRole(spaceIds.launch, "view");
+        // The turn's other change did arrive: that says nothing of this one.
+        const refused = yield* edit(agent, index, block, "Ship on Friday.");
+        assert.strictEqual(stateOf(refused), "not_allowed");
+        assert.deepStrictEqual(
+          (yield* editsOf(chatId)).map(({ status }) => status),
+          ["edited", "view_only"],
+        );
       }),
     ),
   );
@@ -426,6 +454,79 @@ describe("editing in the other permission modes", () => {
           assert.lengthOf(world.tries, 2);
         }),
       ),
+  );
+
+  it.live("asks in the Space a tagged doc was moved to, for it and for every other doc there", () =>
+    inApp(({ agent, world }) =>
+      Effect.gen(function* () {
+        const moveTo = (spaceId: string) =>
+          world.docs.set(docIds.plan, { ...world.docs.get(docIds.plan)!, spaceId });
+        const prompt = `Fix ${tag("doc", docIds.plan)}`;
+        const { chatId, index } = yield* begin(agent, "supervised", prompt);
+        moveTo(spaceIds.research);
+        assert.strictEqual(stateOf(yield* toFriday(agent, index)), "waiting");
+        const findings = yield* read(agent, index, docIds.findings, "People");
+        assert.strictEqual(
+          stateOf(yield* edit(agent, index, findings, "No.", docIds.findings)),
+          "waiting",
+        );
+        assert.deepStrictEqual(world.tries, []);
+        // The Space it was in stays open: that is the one they meant.
+        const notes = yield* read(agent, index, docIds.notes, "Nothing");
+        assert.strictEqual(
+          stateOf(yield* edit(agent, index, notes, "Soon.", docIds.notes)),
+          "edited",
+        );
+        yield* finish(agent, index, chatId);
+
+        // Nor is it looked up anew in a later turn, or when the person has the same words retried.
+        const next = yield* say(agent, chatId, "Go on", "supervised");
+        const again = yield* read(agent, next, docIds.findings, "People");
+        assert.strictEqual(
+          stateOf(yield* edit(agent, next, again, "Nobody.", docIds.findings)),
+          "waiting",
+        );
+        yield* finish(agent, next, chatId);
+
+        // Tagging it where it is now is their word for that Space.
+        const here = yield* say(agent, chatId, prompt, "supervised");
+        const now = yield* read(agent, here, docIds.findings, "People");
+        assert.strictEqual(
+          stateOf(yield* edit(agent, here, now, "Some.", docIds.findings)),
+          "edited",
+        );
+      }),
+    ),
+  );
+
+  it.live("does not open where a tagged doc went when the same words are retried", () =>
+    inApp(({ agent, world }) =>
+      Effect.gen(function* () {
+        const prompt = `Fix ${tag("doc", docIds.plan)}`;
+        const { chatId, index } = yield* begin(agent, "supervised", prompt);
+        agent.inputs[index]!.emitter.emitTerminal({ status: "interrupted", errorCode: "x" });
+        const store = yield* StudioStore;
+        yield* waitForEffect(() =>
+          store
+            .listRuns(scopeA, chatId)
+            .pipe(Effect.map((runs) => runs.at(-1)?.status === "interrupted")),
+        );
+        world.docs.set(docIds.plan, {
+          ...world.docs.get(docIds.plan)!,
+          spaceId: spaceIds.research,
+        });
+        const retried = yield* (yield* Studio).recoverRun({
+          chatId,
+          runId: agent.inputs[index]!.runId,
+          clientRequestId: crypto.randomUUID(),
+          mode: "retry",
+        });
+        assert.isTrue(retried.ok, JSON.stringify(retried));
+        yield* waitForEffect(() => Effect.sync(() => agent.inputs.length > index + 1));
+        assert.strictEqual(stateOf(yield* toFriday(agent, index + 1)), "waiting");
+        assert.deepStrictEqual(world.tries, []);
+      }),
+    ),
   );
 
   it.live("counts only what the person typed there, in a message that began a turn", () =>
@@ -612,10 +713,10 @@ describe("checking again when the person presses Allow", () => {
         const { id } = yield* onlyEdit(chatId);
         world.state.next.push("lost");
         yield* press(id, "allow");
-        world.state.runsFail = true;
+        world.state.checksFail = true;
         assert.isFalse((yield* press(id, "decline")).ok);
         assert.strictEqual((yield* onlyEdit(chatId)).status, "waiting");
-        world.state.runsFail = false;
+        world.state.checksFail = false;
         const answer = yield* press(id, "decline");
         assert.strictEqual(answer.ok && answer.data.edit.status, "edited");
       }),

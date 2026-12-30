@@ -149,7 +149,7 @@ export const noStudioSending: StudioSending["Service"] = {
 };
 export const noStudioSpaceWriting: StudioSpaceWriting["Service"] = {
   edit: () => Effect.fail(new SpaceWriteFailed({ reason: "unknown" })),
-  runs: () => Effect.fail(new SpaceWriteFailed({ reason: "unknown" })),
+  callState: () => Effect.fail(new SpaceWriteFailed({ reason: "unknown" })),
 };
 
 export const noStudioNotices: StudioNotices["Service"] = { show: () => Effect.void };

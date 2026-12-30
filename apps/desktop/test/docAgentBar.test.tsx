@@ -230,6 +230,18 @@ describe("the line over a Space's doc an agent changed", () => {
     expect(screen.queryByRole("group", { name: "Agents’ changes" })).toBeNull();
   });
 
+  it("reads what agents changed once as the doc opens, and nothing after it closed", async () => {
+    const { zeke, view, server } = await open();
+    await bar();
+    const lists = () => zeke.docCalls.filter(({ name }) => name === "listDocAgentRuns");
+    expect(lists()).toHaveLength(1);
+    server.runs = [];
+    view.unmount();
+    const { id: accountId } = adaAccount;
+    zeke.pushDocAgentRunsChanged({ accountId, workspaceId: engineId, docId: null });
+    expect(lists()).toHaveLength(1);
+  });
+
   it("asks nothing for a doc of the person's own", async () => {
     const { zeke } = await open({ isInSpace: false });
     expect(zeke.docCalls.filter(({ name }) => name === "listDocAgentRuns")).toEqual([]);

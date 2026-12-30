@@ -55,9 +55,9 @@ export const studioSpaceWritingLayer = Layer.effect(
     return {
       edit: (scope, docId, request) =>
         call(scope, (token, id) => server.editDocWithAgent(token, id, docId, request)),
-      runs: (scope, docId) =>
-        call(scope, (token, id) => server.listDocAgentRuns(token, id, docId)).pipe(
-          Effect.map(({ runs }) => runs),
+      callState: (scope, docId, callId) =>
+        call(scope, (token, id) => server.checkDocAgentCall(token, id, docId, callId)).pipe(
+          Effect.map(({ state }) => state),
         ),
     };
   }),

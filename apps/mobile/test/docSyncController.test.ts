@@ -295,6 +295,38 @@ describe("doc sync controller", () => {
     expect(taken).toBeGreaterThan(0);
   });
 
+  it("sends the edits made so far at once when asked, and says when the room has them", async () => {
+    const context = await setup();
+    const room = fakeRoom("Notes");
+    const socket = context.sockets.last();
+    await room.connect(socket);
+    const taken = await room.take(socket);
+    expect(await context.sync.flushPending(5_000)).toBe(true);
+
+    context.sync.applyLocalUpdate(context.editor.type(" one"));
+    const answers: Array<boolean> = [];
+    void context.sync.flushPending(5_000).then((isSent) => answers.push(isSent));
+    await settle();
+    // Not after the usual moment, and not before the room said so.
+    expect(updatesSent(socket)).toHaveLength(1);
+    expect(answers).toEqual([]);
+    // One written meanwhile is not waited for.
+    context.sync.applyLocalUpdate(context.editor.type(" two"));
+    await room.take(socket, taken);
+    expect(room.text()).toBe("Notes one");
+    expect(answers).toEqual([true]);
+
+    // The room says nothing in time, and then the phone goes offline.
+    void context.sync.flushPending(5_000).then((isSent) => answers.push(isSent));
+    await settle();
+    await context.clock.advance(5_000);
+    expect(answers).toEqual([true, false]);
+    socket.drop(1006);
+    await settle();
+    expect(await context.sync.flushPending(5_000)).toBe(false);
+    expect((await context.cache.loadCachedDoc(place)).unsent).toHaveLength(1);
+  });
+
   it("passes the room's edits to the editor", async () => {
     const context = await setup();
     const room = fakeRoom("A");

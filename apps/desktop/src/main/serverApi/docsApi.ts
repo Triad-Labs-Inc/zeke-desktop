@@ -12,6 +12,8 @@ import {
   docCommentResolvePath,
   docCommentsPath,
   docChannelMembersQueryName,
+  DocAgentCallCheck,
+  docAgentCallPath,
   type DocAgentEditAnswer,
   DocAgentEditAnswer as DocAgentEditAnswerSchema,
   DocAgentRunDetail,
@@ -106,6 +108,7 @@ const decodeDocVersionList = Schema.decodeUnknownEffect(DocVersionList);
 const decodeDocVersionDetail = Schema.decodeUnknownEffect(DocVersionDetail);
 const decodeAgentRunList = Schema.decodeUnknownEffect(DocAgentRunList);
 const decodeAgentRunDetail = Schema.decodeUnknownEffect(DocAgentRunDetail);
+const decodeAgentCallCheck = Schema.decodeUnknownEffect(DocAgentCallCheck);
 const decodeAgentEditAnswer = Schema.decodeUnknownEffect(DocAgentEditAnswerSchema);
 const encodeAgentEdit = Schema.encodeEffect(EditDocWithAgentRequest);
 const decodePublicLinks = Schema.decodeUnknownEffect(WorkspacePublicDocLinks);
@@ -299,6 +302,13 @@ export interface DocsApi {
     docId: string,
     request: EditDocWithAgentRequest,
   ): Effect.Effect<DocAgentEditAnswer, DocsCallFailure>;
+  /** What became of such a call of the person's, when its answer never came. */
+  checkDocAgentCall(
+    token: string,
+    workspaceId: string,
+    docId: string,
+    callId: string,
+  ): Effect.Effect<DocAgentCallCheck, DocsCallFailure>;
   /**
    * The workspace's public links switch and every doc with a link on, by
    * title; owners and admins only (`WorkspaceActionNotAllowed` for the
@@ -578,6 +588,14 @@ export const makeDocsApi = ({ sendReadingRefusals }: ServerApiTransport): DocsAp
         decodeAgentEditAnswer,
       );
     }),
+
+  checkDocAgentCall: (token, workspaceId, docId, callId) =>
+    sendReadingRefusals(
+      docAgentCallPath(workspaceId, docId, callId),
+      { method: "GET", headers: bearer(token) },
+      docRefusals,
+      decodeAgentCallCheck,
+    ),
 
   listWorkspacePublicDocLinks: (token, workspaceId) =>
     sendReadingRefusals(

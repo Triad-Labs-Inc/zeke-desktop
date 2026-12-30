@@ -1,4 +1,5 @@
 import type { DocPresenceNow, DocSessionState } from "@zeke/doc-sync";
+import { docAgentUndoWaitsMillis } from "@zeke/shared/docAgentRunWords";
 import { sameDocPresencePeople } from "@zeke/shared/docPresence";
 import type { DocPresencePerson, DocRemoteCursor } from "@zeke/shared/docSyncProtocol";
 import { base64ToBytes, bytesToBase64 } from "../lib/base64.ts";
@@ -101,7 +102,13 @@ export const docProblemCopy = {
 /** What the link uses of an open doc. */
 export type LinkedDocSync = Pick<
   DocSync,
-  "applyLocalUpdate" | "currentCopy" | "sendCursor" | "close" | "saveUnsentCopy" | "discardUnsent"
+  | "applyLocalUpdate"
+  | "currentCopy"
+  | "sendCursor"
+  | "flushPending"
+  | "close"
+  | "saveUnsentCopy"
+  | "discardUnsent"
 >;
 
 /** What the link uses of the session's doc media. */
@@ -306,6 +313,8 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
     docId,
     services: docs,
     send: (message) => outbox.send(message),
+    beforeUndo: () =>
+      sync === null ? Promise.resolve(false) : sync.flushPending(docAgentUndoWaitsMillis),
   });
 
   const details = createDocTitleLink({

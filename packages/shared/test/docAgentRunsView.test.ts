@@ -242,6 +242,13 @@ describe("what agents changed in an open doc", () => {
     await reading;
     expect(told).toBe(0);
     expect(runs.get().runs).toEqual([]);
+    // A screen that shows the same doc again starts it anew.
+    runs.subscribe(() => {
+      told += 1;
+    });
+    await runs.start();
+    expect(told).toBeGreaterThan(0);
+    expect(runs.get().runs.map(({ id }) => id)).toEqual(["a"]);
   });
 });
 

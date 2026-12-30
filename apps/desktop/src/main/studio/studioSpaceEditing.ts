@@ -74,8 +74,8 @@ import type { ZekeToolCall } from "./studioZekeTools.ts";
  * - Only on a server that records what agents change, so that everyone there can undo it.
  * - Only what is still as this chat read it. Whoever changed it first keeps their words.
  * - Without asking only in a Space the person tagged in this thread (`studioDmGrants.ts`), or an
- *   item of which they tagged, and with Full access once they agreed that it edits their Spaces
- *   (`fullAccessMayEditSpaces`): a thread may have it from before it did.
+ *   item of which they tagged while it was in there, and with Full access once they agreed that it
+ *   edits their Spaces (`fullAccessMayEditSpaces`): a thread may have it from before it did.
  * - Else the person allows each change by itself. Allowing one opens nothing for the next.
  * - It is written down before it leaves, with the id the server knows it by, so a call or a press
  *   that is tried again never changes the doc twice.
@@ -178,10 +178,12 @@ export interface StudioSpaceEditingDeps extends DmGrantLookup, Omit<PersonsPress
 type Delivery =
   | { readonly kind: "edited"; readonly answer: Edited }
   | { readonly kind: "refused"; readonly answer: Refused; readonly changedBy: Names | null }
+  /** An earlier try did arrive, though this one was refused. */
+  | { readonly kind: "arrived" }
   | {
       readonly kind: "failed";
       readonly reason: SpaceWriteFailed["reason"];
-      /** An earlier try may have arrived, and this one was refused before the server could say. */
+      /** An earlier try may have arrived, and the server can't say. */
       readonly isLost: boolean;
     };
 
@@ -425,17 +427,11 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
       };
     });
 
-  /** Whether the person tagged the Space `doc` is in, or anything that is in it now. */
-  const isTagged = (call: ZekeToolCall, doc: SpaceDoc, spaces: ReadonlyArray<SpaceSummary>) =>
-    Effect.gen(function* () {
-      const { spaceIds, docIds } = yield* spaceTagsFor(deps, call.scope, call);
-      if (spaceIds.has(doc.spaceId) || docIds.has(doc.id)) return true;
-      if (docIds.size === 0) return false;
-      const { docs } = yield* workspace.docs(call.scope);
-      return spaceDocsIn(docs, spaces).some(
-        ({ id, spaceId }) => spaceId === doc.spaceId && docIds.has(id),
-      );
-    });
+  /** Whether the person opened the Space `doc` is in now; that they tagged the doc is not enough. */
+  const isTagged = (call: ZekeToolCall, doc: SpaceDoc) =>
+    spaceTagsFor(deps, call.scope, call).pipe(
+      Effect.map(({ spaceIds }) => spaceIds.has(doc.spaceId)),
+    );
 
   const agentNameOf = (scope: StudioScope, runId: string) =>
     store
@@ -512,7 +508,7 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
     scope: StudioScope,
     edit: SavedSpaceEdit,
     work: SpaceEditWork,
-  ): Effect.Effect<Exclude<Delivery, { kind: "failed" }>, SpaceWriteFailed> =>
+  ): Effect.Effect<Extract<Delivery, { kind: "edited" | "refused" }>, SpaceWriteFailed> =>
     writing
       .edit(scope, edit.docId ?? "", {
         callId: edit.callId,
@@ -532,24 +528,11 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
         ),
       );
 
-  /**
-   * What became of an earlier try the server never answered: a turn's own changes are all listed
-   * as one, which says that one of them arrived and not which.
-   */
-  const earlierTry = (
-    scope: StudioScope,
-    edit: SavedSpaceEdit,
-  ): Effect.Effect<"arrived" | "never" | "unknown"> =>
-    writing.runs(scope, edit.docId ?? "").pipe(
-      Effect.map((runs) =>
-        runs.every(({ runKey }) => runKey !== runKeyOf(edit))
-          ? ("never" as const)
-          : edit.isAsked
-            ? ("arrived" as const)
-            : ("unknown" as const),
-      ),
-      Effect.orElseSucceed(() => "unknown" as const),
-    );
+  /** What became of an earlier try the server never answered. */
+  const earlierTry = (scope: StudioScope, edit: SavedSpaceEdit) =>
+    writing
+      .callState(scope, edit.docId ?? "", edit.callId)
+      .pipe(Effect.orElseSucceed(() => "unknown" as const));
 
   /** What the agent wrote itself, it has seen. */
   const rememberOwn = (
@@ -588,11 +571,11 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
             ? earlierTry(scope, edit)
             : Effect.succeed("never" as const)
           ).pipe(
-            Effect.map((earlier) => ({
-              kind: "failed" as const,
-              reason,
-              isLost: earlier !== "never",
-            })),
+            Effect.map((earlier): Delivery =>
+              earlier === "applied"
+                ? { kind: "arrived" }
+                : { kind: "failed", reason, isLost: earlier === "unknown" },
+            ),
           ),
         ),
         Effect.map(
@@ -617,6 +600,9 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
                     ? { status: "refused" }
                     : { status: "changed_first", changedBy },
               };
+            }
+            if (told.kind === "arrived") {
+              return { told, outcome: { status: "edited", title: edit.title } };
             }
             const { reason } = told;
             // The server may have it, so it stays on its way until the same call is made again.
@@ -646,6 +632,7 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
       Effect.map((delivery): ZekeToolResponse => {
         if (delivery.kind === "edited") return tellEdited(edit, delivery.answer);
         if (delivery.kind === "refused") return whyRefused(delivery.answer, delivery.changedBy);
+        if (delivery.kind === "arrived") return answerOf({ ...edit, status: "edited" });
         const { reason, isLost } = delivery;
         if (reason === "unknown") return unknownOutcome;
         if (!isLost) return failures[reason].agent;
@@ -748,7 +735,7 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
         const isFull = run.target.options.permissionMode === "full_access";
         const isUnasked =
           (isFull && (yield* store.getSettings(scope)).fullAccessMayEditSpaces === true) ||
-          (yield* isTagged(call, doc, spaces));
+          (yield* isTagged(call, doc));
         if (!isUnasked) {
           const problem = yield* tryHere(scope, doc, work);
           if (problem === "same") {
@@ -860,7 +847,7 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
     Effect.gen(function* () {
       const earlier = edit.isUnsure ? yield* earlierTry(scope, edit) : "never";
       if (earlier === "unknown") return cannotTell;
-      return earlier === "arrived"
+      return earlier === "applied"
         ? yield* record(scope, edit.id, { status: "edited", title: edit.title }, wasEdited(edit))
         : yield* record(scope, edit.id, outcome, answer);
     });

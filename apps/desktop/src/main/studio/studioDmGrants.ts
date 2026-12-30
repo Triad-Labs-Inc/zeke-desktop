@@ -22,6 +22,9 @@ import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.t
  *   answer to a question of the thread is them going on in it, when nothing else came along.
  * - Tagging a person names them, and opens nothing.
  *
+ * A doc they tagged opens the Space it was in when their words began their turn
+ * (`noteTaggedDoc`), and no other: whoever moves it later opens nothing to anyone.
+ *
  * It says what was opened, not that the person is still in the conversation:
  * whoever reads one checks that with the server first.
  */
@@ -68,12 +71,19 @@ export const isPersonsOwnTurn = (
     );
   });
 
-/** What the person tagged for this run's thread, by the rules above; nothing for a run that gets none. */
-export const taggedFor = (
+/** One message of the person's, with what it tags. */
+interface TaggingMessage {
+  /** The run it was typed for, before any Continue or Retry of it. */
+  readonly runId: string | undefined;
+  readonly targets: ReadonlyArray<StudioLinkTarget>;
+}
+
+/** The messages that open something to this run's thread, by the rules above; none for a run that gets none. */
+const messagesFor = (
   lookup: DmGrantLookup,
   scope: StudioScope,
   caller: { readonly chatId: string; readonly runId: string },
-): Effect.Effect<ReadonlyArray<StudioLinkTarget>, StudioStoreError> =>
+): Effect.Effect<ReadonlyArray<TaggingMessage>, StudioStoreError> =>
   Effect.gen(function* () {
     if (!(yield* isPersonsOwnTurn(lookup, scope, caller))) return [];
     const typed = yield* lookup.store.listTypedMessages(scope, caller.chatId);
@@ -83,9 +93,13 @@ export const taggedFor = (
         .filter(({ runs }) =>
           runs.some(({ runId, hasBegun }) => hasBegun || runId === caller.runId),
         )
-        .flatMap(({ text }) => targetsTaggedIn(text))
+        .map(({ text, runs }) => ({ runId: runs[0]?.runId, targets: targetsTaggedIn(text) }))
     );
   });
+
+/** What the person tagged for this run's thread. */
+const taggedFor = (...args: Parameters<typeof messagesFor>) =>
+  messagesFor(...args).pipe(Effect.map((messages) => messages.flatMap(({ targets }) => targets)));
 
 const idsOf = (
   targets: ReadonlyArray<StudioLinkTarget>,
@@ -97,17 +111,58 @@ const idsOf = (
 export const dmsOpenTo = (...args: Parameters<typeof taggedFor>) =>
   taggedFor(...args).pipe(Effect.map((targets) => idsOf(targets, "dm")));
 
-/** The Spaces, and the items of Spaces, the person tagged for this run's thread. */
+interface SpaceGrantLookup extends DmGrantLookup {
+  readonly store: DmGrantLookup["store"] & Pick<StudioStoreService, "listTaggedDocs">;
+}
+
 export interface SpaceTags {
+  /** The Spaces opened to this run's thread. */
   readonly spaceIds: ReadonlySet<string>;
+  /** The items of Spaces the person tagged; this opens nothing by itself. */
   readonly docIds: ReadonlySet<string>;
 }
 export const spaceTagsFor = (
-  ...args: Parameters<typeof taggedFor>
+  lookup: SpaceGrantLookup,
+  scope: StudioScope,
+  caller: { readonly chatId: string; readonly runId: string },
 ): Effect.Effect<SpaceTags, StudioStoreError> =>
-  taggedFor(...args).pipe(
-    Effect.map((targets) => ({
-      spaceIds: idsOf(targets, "space"),
-      docIds: idsOf(targets, "doc"),
-    })),
-  );
+  Effect.gen(function* () {
+    const messages = yield* messagesFor(lookup, scope, caller);
+    const targets = messages.flatMap((message) => message.targets);
+    const docIds = idsOf(targets, "doc");
+    const openRunIds = new Set(messages.map(({ runId }) => runId));
+    const taggedDocs =
+      docIds.size === 0 ? [] : yield* lookup.store.listTaggedDocs(scope, caller.chatId);
+    return {
+      spaceIds: new Set([
+        ...idsOf(targets, "space"),
+        ...taggedDocs.flatMap(({ runId, spaceId }) => (openRunIds.has(runId) ? [spaceId] : [])),
+      ]),
+      docIds,
+    };
+  });
+
+/**
+ * Writes down which Space a doc is in that the words this run is about to begin with tag. Words
+ * that began a turn before keep what was written then: a Retry never opens where a doc went since.
+ */
+export const noteTaggedDoc = (
+  { store }: { readonly store: Pick<StudioStoreService, "listTypedMessages" | "noteTaggedDoc"> },
+  scope: StudioScope,
+  { chatId, runId }: { readonly chatId: string; readonly runId: string },
+  { docId, spaceId }: { readonly docId: string; readonly spaceId: string },
+): Effect.Effect<void, StudioStoreError> =>
+  Effect.gen(function* () {
+    const typed = yield* store.listTypedMessages(scope, chatId);
+    const message = typed.find(({ runs }) => runs.some((run) => run.runId === runId));
+    const first = message?.runs[0];
+    if (
+      message === undefined ||
+      first === undefined ||
+      message.runs.some(({ hasBegun }) => hasBegun) ||
+      !idsOf(targetsTaggedIn(message.text), "doc").has(docId)
+    ) {
+      return;
+    }
+    yield* store.noteTaggedDoc(scope, { runId: first.runId, docId, spaceId });
+  });

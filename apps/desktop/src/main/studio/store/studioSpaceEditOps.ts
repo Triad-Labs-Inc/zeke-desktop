@@ -20,6 +20,7 @@ import {
   inStudioTransaction,
   nowIso,
   parseJsonColumn,
+  readTextColumn,
   type SqlRow,
 } from "./studioRows.ts";
 import { StudioInvalidTransitionError, StudioNotFoundError } from "./studioStoreErrors.ts";
@@ -50,6 +51,13 @@ export interface SavedSpaceEdit extends StudioSpaceEdit {
   readonly callId: string;
   /** For one that waited for the person: whether they can still allow or decline it. */
   readonly isOpen: boolean;
+}
+
+/** A doc the person tagged in the words that began `runId`, and the Space it was in then. */
+export interface TaggedDoc {
+  readonly runId: string;
+  readonly docId: string;
+  readonly spaceId: string;
 }
 
 export type BeginSpaceEditResult =
@@ -180,6 +188,14 @@ export const makeSpaceEditOps = (args: {
            settled_at = ?, is_unsure = 0, work_json = NULL
      WHERE id = ? AND status IN ('editing', 'waiting')`);
 
+  const insertTaggedStmt = db.prepare(
+    "INSERT OR IGNORE INTO tagged_docs (run_id, doc_id, space_id) VALUES (?, ?, ?)",
+  );
+  const listTaggedStmt = db.prepare(
+    `SELECT t.run_id, t.doc_id, t.space_id FROM tagged_docs t JOIN runs r ON r.run_id = t.run_id
+      WHERE r.chat_id = ?`,
+  );
+
   const decode = (row: SqlRow): SavedSpaceEdit => {
     const columns = decodeSafe(dbPath, "corrupt_space_edit_row", decodeColumns, row);
     return {
@@ -257,6 +273,21 @@ export const makeSpaceEditOps = (args: {
   };
 
   return {
+    /** Written down once: where the doc went since changes nothing. */
+    noteTaggedDoc: ({ runId, docId, spaceId }: TaggedDoc): void =>
+      runOp("note_tagged_doc", () => {
+        insertTaggedStmt.run(runId, docId, spaceId);
+      }),
+
+    listTaggedDocs: (chatId: string): ReadonlyArray<TaggedDoc> =>
+      runOp("list_tagged_docs", () =>
+        listTaggedStmt.all(chatId).map((row) => ({
+          runId: readTextColumn(dbPath, row.run_id, "corrupt_run_id"),
+          docId: readTextColumn(dbPath, row.doc_id, "corrupt_tagged_doc"),
+          spaceId: readTextColumn(dbPath, row.space_id, "corrupt_tagged_doc"),
+        })),
+      ),
+
     getSpaceEdit: (id: string): SavedSpaceEdit | undefined =>
       runOp("get_space_edit", () => find(id)),
 

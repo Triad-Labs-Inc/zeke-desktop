@@ -3,6 +3,7 @@ import {
   docAgentRunLine,
   type DocAgentRunDetailShown,
 } from "@zeke/shared/docAgentRunsView";
+import { docAgentUndoWaitsWords } from "@zeke/shared/docAgentRunWords";
 import type { DocSessionState } from "@zeke/doc-sync";
 import { describe, expect, it } from "vitest";
 import { base64ToBytes, bytesToBase64 } from "../src/lib/base64.ts";
@@ -121,7 +122,7 @@ const noCopy = () => Promise.reject(new Error("closed"));
 const refuseSave = (): Promise<DocsAnswer<Doc>> =>
   Promise.resolve({ status: "error", message: "Not in this test." });
 
-const fakeSync = () => {
+const fakeSync = (options: { readonly flushPending?: () => Promise<boolean> } = {}) => {
   const applied: Array<Uint8Array> = [];
   /** The page's cursors given to the sync, as `[anchor, head]`. */
   const cursorsSent: Array<readonly [string | null, string | null]> = [];
@@ -143,6 +144,7 @@ const fakeSync = () => {
     sendCursor: (anchor, head) => {
       cursorsSent.push([anchor, head]);
     },
+    flushPending: options.flushPending ?? (() => Promise.resolve(true)),
     close: () => {
       closes += 1;
       return Promise.resolve();
@@ -1306,11 +1308,14 @@ describe("what agents changed in a Space's doc", () => {
   });
   const maya = fresh(runDetail());
   const leftOne: DocAgentRunDetailShown = { ...maya, run: { ...maya.run, undone: undoneButOne } };
-  const openedWith = async (options: Parameters<typeof setup>[0] = {}) => {
+  const openedWith = async (
+    options: Parameters<typeof setup>[0] = {},
+    sync: Parameters<typeof fakeSync>[0] = {},
+  ) => {
     const context = setup({ listed: inSpace, agentRuns: [maya], ...options });
     const leave = context.link.start();
     context.snapshot(Uint8Array.of(1, 2, 3));
-    context.opening.resolve(fakeSync().sync);
+    context.opening.resolve(fakeSync(sync).sync);
     await settle();
     context.fromPage({ type: "ready" });
     await settle();
@@ -1351,6 +1356,35 @@ describe("what agents changed in a Space's doc", () => {
     expect(drawn()[1]).toEqual({ type: "scrollToChange", group: runId });
     fromPage({ type: "copyText", text: "Ship on Monday." });
     expect(copied).toEqual(["Ship on Monday."]);
+  });
+
+  it("undoes only once the doc's room has the person's own last edits", async () => {
+    const undone: Array<string> = [];
+    const undoAgentRun = (id: string) => {
+      undone.push(id);
+      return leftOne;
+    };
+    const flushed = deferred<boolean>();
+    const waiting = await openedWith({ undoAgentRun }, { flushPending: () => flushed.promise });
+    waiting.link.agentRuns.undo(runId);
+    await settle();
+    expect(undone).toEqual([]);
+    expect(waiting.link.agentRuns.view().busyRunId).toBe(runId);
+    flushed.resolve(true);
+    await settle();
+    expect(undone).toEqual([runId]);
+
+    const unsent = await openedWith(
+      { undoAgentRun },
+      { flushPending: () => Promise.resolve(false) },
+    );
+    unsent.link.agentRuns.undo(runId);
+    await settle();
+    expect(undone).toEqual([runId]);
+    expect(unsent.link.agentRuns.view()).toMatchObject({
+      busyRunId: null,
+      problem: { runId, message: docAgentUndoWaitsWords },
+    });
   });
 
   it("says why an Undo did not work, beside its line", async () => {

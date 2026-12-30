@@ -206,7 +206,10 @@ export const makeDocAgentRuns = (source: DocAgentRunsSource) => {
       isListedAgain = false;
       const startedAt = version;
       const answer = await source.list().catch(() => null);
-      if (isStopped) return;
+      if (isStopped) {
+        isListing = false;
+        return;
+      }
       if (startedAt !== version) {
         isListedAgain = true;
       } else if (answer?.status === "done") {
@@ -268,6 +271,13 @@ export const makeDocAgentRuns = (source: DocAgentRunsSource) => {
       show(view.openRunId === runId ? { openRunId: null, problem: null } : { problem: null });
     },
 
+    /** Reads the list as the doc opens; also after a `stop`. */
+    start: (): Promise<void> => {
+      isStopped = false;
+      return refresh();
+    },
+
+    /** Nothing that is still being read changes what shows. */
     stop: (): void => {
       isStopped = true;
       listeners.clear();

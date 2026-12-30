@@ -803,6 +803,17 @@ export const studioMigrations: ReadonlyArray<(database: DatabaseSync, dbPath: st
       CREATE INDEX space_edits_run_idx ON space_edits (run_id);
     `);
   },
+  (database) => {
+    database.exec(`
+      -- The Space each doc the person tagged was in when their words began a turn.
+      CREATE TABLE tagged_docs (
+        run_id TEXT NOT NULL REFERENCES runs (run_id) ON DELETE CASCADE,
+        doc_id TEXT NOT NULL,
+        space_id TEXT NOT NULL,
+        PRIMARY KEY (run_id, doc_id)
+      ) STRICT, WITHOUT ROWID;
+    `);
+  },
 ];
 
 export type StudioExpectedSchema = Readonly<Record<string, ReadonlyArray<string>>>;
@@ -1098,6 +1109,7 @@ export const studioExpectedSchema: StudioExpectedSchema = {
     "settled_at",
     "work_json",
   ],
+  tagged_docs: ["run_id", "doc_id", "space_id"],
 };
 
 export const studioExpectedTables: ReadonlyArray<string> = Object.keys(studioExpectedSchema);
@@ -1126,6 +1138,7 @@ const studioTableAddedIn: Readonly<Record<string, number>> = {
   workspace_sends: 18,
   private_reads: 18,
   space_edits: 19,
+  tagged_docs: 20,
 };
 
 /**

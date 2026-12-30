@@ -3,7 +3,7 @@ import type { StudioLinkKind, StudioLinkTarget } from "@zeke/shared/studioLinks"
 import { studioMentionsIn } from "@zeke/shared/studioMentions";
 import { Effect } from "effect";
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
-import { type DmGrantLookup, dmsOpenTo } from "./studioDmGrants.ts";
+import { type DmGrantLookup, dmsOpenTo, noteTaggedDoc } from "./studioDmGrants.ts";
 import { quoteSlashCommands } from "./studioHandoffFormat.ts";
 import type { StudioSpaceEditingService } from "./studioSpaceEditing.ts";
 import { cleanThreadLabel } from "./studioThreadReading.ts";
@@ -24,7 +24,8 @@ import {
  * up as the run's own account and workspace, and one that is not there is answered
  * alike whether it was deleted, is another workspace's, or never was.
  *
- * The note opens nothing by itself. Whether a tagged direct message may be read is
+ * The note opens nothing by itself, though the Space of a tagged doc is written down here, as the
+ * words begin their turn (`noteTaggedDoc`). Whether a tagged direct message may be read is
  * asked of the rule the tools go by (`studioDmGrants.ts`), so the two never differ.
  */
 
@@ -65,7 +66,7 @@ const rulesOf: Readonly<Record<StudioLinkKind, ReadonlyArray<string>>> = {
 
 export interface MentionLookup extends DmGrantLookup {
   readonly store: DmGrantLookup["store"] &
-    Pick<StudioStoreService, "getThreadOverview" | "getProject">;
+    Pick<StudioStoreService, "getThreadOverview" | "getProject" | "noteTaggedDoc">;
   readonly workspace: StudioWorkspaceService;
   /** Tells the person when it is they who tagged it (`studioSpaceEditing.ts`). */
   readonly spaceLost?: StudioSpaceEditingService["spaceLost"] | undefined;
@@ -146,14 +147,14 @@ const makeInWorkspace = (lookup: MentionLookup, { scope, ...run }: NamedIn) =>
             const mine = (yield* spaces).spaces;
             const doc = spaceDocsIn((yield* docs).docs, mine).find((each) => each.id === id);
             const space = mine.find((each) => each.id === doc?.spaceId);
-            return doc === undefined || space === undefined
-              ? undefined
-              : lineOf(target, {
-                  id,
-                  title: docLabel(doc),
-                  kind: doc.kind,
-                  space: spaceLabel(space),
-                });
+            if (doc === undefined || space === undefined) return undefined;
+            yield* noteTaggedDoc(lookup, scope, run, { docId: id, spaceId: space.id });
+            return lineOf(target, {
+              id,
+              title: docLabel(doc),
+              kind: doc.kind,
+              space: spaceLabel(space),
+            });
           }
           case "channel": {
             const channel = (yield* channels).channels.find(

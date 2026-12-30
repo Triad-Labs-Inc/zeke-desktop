@@ -92,3 +92,10 @@ export const docAgentUndoWords = (
         : `because of what ${docEditorNames(known)} edited`;
   return `${back === 0 ? "No changes" : changes(back)} undone. ${kept.toLocaleString("en")} kept, ${why}.`;
 };
+
+/** Why an Undo did not start: the server would not know of the person's own last edits, and undo over them. */
+export const docAgentUndoWaitsWords =
+  "Your last edits are not in this doc yet, so nothing was undone. Try again in a moment.";
+
+/** How long an Undo waits for the doc's room to have those edits. */
+export const docAgentUndoWaitsMillis = 5_000;
