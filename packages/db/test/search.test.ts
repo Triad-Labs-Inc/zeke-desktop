@@ -36,8 +36,11 @@ import {
   analyzePlanDatabase,
   atLocalDatabase,
   atPlanDatabase,
+  decodeExplained,
   insertUser,
+  planNodes,
   planTestTimeout,
+  rowsVisited,
   timeout,
 } from "./testDatabase.ts";
 
@@ -767,7 +770,7 @@ describe("workspace search's plans", () => {
               }).pipe(Effect.mapError(toDatabaseError)),
             );
           const messagesPlan = yield* explain(searchMessagesStatement(member, query));
-          assert.include(messagesPlan, `"Index Name":"messages_search_idx"`);
+          assert.include(messagesPlan, `"Index Name":"messages_workspace_search_idx"`);
           const filesPlan = yield* explain(
             searchFilesStatement(member, { ...query, tab: "files" }),
           );
@@ -776,6 +779,71 @@ describe("workspace search's plans", () => {
           assert.lengthOf(messages.hits, 10);
           const files = yield* team.search(team.linus, { ...query, tab: "files" });
           assert.lengthOf(files.hits, 10);
+        }),
+      ),
+    planTestTimeout,
+  );
+
+  it.live(
+    "scans the word index once and gets only the searching workspace's messages from it",
+    () =>
+      atPlanDatabase(
+        Effect.gen(function* () {
+          // Every message holds the word searched for: 1,000 in the workspace
+          // searched, over 20 channels, and 16,000 in eight others.
+          const channels = 20;
+          const perChannel = 50;
+          const team = yield* makeTeam;
+          const member = yield* team.memberOf(team.ada);
+          for (let n = 1; n <= channels; n += 1) {
+            const { id } = yield* createChannel(member, {
+              name: `room-${n}`,
+              visibility: "public",
+            });
+            yield* insertMessagesForTests({
+              workspaceId: team.workspaceId,
+              channelId: id,
+              authorUserId: team.ada,
+              count: perChannel,
+            });
+          }
+          for (let n = 1; n <= 8; n += 1) {
+            const other = yield* makeTeam;
+            yield* insertMessagesForTests({
+              workspaceId: other.workspaceId,
+              channelId: other.generalId,
+              authorUserId: other.ada,
+              count: 2_000,
+            });
+          }
+          yield* analyzePlanDatabase;
+          const drizzle = drizzleOf(yield* Database);
+          for (const sort of ["newest", "relevant"] as const) {
+            const statement = searchMessagesStatement(member, {
+              tab: "messages",
+              text: "message",
+              hasFile: false,
+              hasLink: false,
+              fileType: "all",
+              sort,
+              limit: 20,
+            });
+            if (statement === undefined) {
+              return assert.fail("Free text always makes a statement.");
+            }
+            // The planner's own choice: no setting steers it.
+            const result = yield* drizzle.execute(sql`explain (analyze, format json) ${statement}`);
+            const nodes = planNodes(decodeExplained(result.rows)[0]["QUERY PLAN"][0].Plan);
+            const wordScans = nodes.filter(
+              (node) => node["Index Name"] === "messages_workspace_search_idx",
+            );
+            assert.lengthOf(wordScans, 1);
+            // Rows the index returned over every loop: over the words alone
+            // these were every workspace's 17,000, up to once per channel.
+            const rowsReturned = wordScans.reduce((total, node) => total + rowsVisited(node), 0);
+            assert.strictEqual(rowsReturned, channels * perChannel);
+          }
+          return undefined;
         }),
       ),
     planTestTimeout,
