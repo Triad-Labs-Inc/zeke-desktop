@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { type StudioProseState, useStudioReplyPace } from "../../lib/useStudioReplyPace.ts";
 import {
   MarkdownContent,
@@ -10,7 +11,7 @@ import { StudioWorkingMark, studioWorkingTextClass } from "./studio-card.tsx";
  * a finished block at a time, so what is on screen never changes, with one
  * live line under them.
  */
-export function StudioReplyProse({
+export const StudioReplyProse = memo(function StudioReplyProse({
   proseId,
   text,
   state,
@@ -51,4 +52,4 @@ export function StudioReplyProse({
       )}
     </div>
   );
-}
+});

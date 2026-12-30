@@ -10,6 +10,7 @@ import type {
   StudioMessage,
   StudioRun,
   StudioRunStatus,
+  StudioThreadMessage,
 } from "@zeke/shared";
 import { studioBoardJobWords } from "@zeke/shared/studioBoardJobs";
 import { isStudioBoardPath } from "@zeke/shared/studioBoards";
@@ -44,7 +45,8 @@ import {
 import { buildRunTarget } from "../../lib/studioModels.ts";
 import { computeStudioTimelineSwitches } from "../../lib/studioModelSwitch.ts";
 import { isStudioOnboardingActive } from "../../lib/studioOnboarding.ts";
-import { placeStudioQuestions } from "../../lib/studioQuestionView.ts";
+import { groupStudioQuestions, placeStudioQuestions } from "../../lib/studioQuestionView.ts";
+import { areSameProps } from "../../lib/sameProps.ts";
 import { studioRunWaitWords, useStudioRunWaitWords } from "../../lib/studioRunWaits.ts";
 import { isStudioThreadSettled } from "../../lib/studioSettled.ts";
 import { studioStore, useStudioStore } from "../../lib/studioStore.ts";
@@ -154,6 +156,7 @@ const scrollToEnd = (el: HTMLElement) => {
 };
 const emptyLibraryFiles: ReadonlyArray<StudioLibraryFile> = [];
 const emptyActivities: ReadonlyArray<StudioActivityItem> = [];
+const emptyApprovals: ReadonlyArray<StudioApproval> = [];
 
 const unusualStatusMeta = (
   activeRunStatus: StudioRunStatus | null,
@@ -288,7 +291,7 @@ function StudioTurn({
     <>
       {run !== undefined ? <StudioPlanCard run={run} /> : null}
       {showsEmptyReceipt ? (
-        <StudioBurstReceiptForRun run={run} items={emptyActivities} first last />
+        <StudioFinishedBurst run={run} items={emptyActivities} first last />
       ) : null}
       {segments.map((segment, index) => {
         const last = index === lastIndex;
@@ -325,14 +328,10 @@ function StudioTurn({
             </Fragment>
           );
         }
+        // Built like the live one above, so that a list the person opened stays open when it ends.
         return (
           <Fragment key={segment.key}>
-            <StudioBurstReceiptForRun
-              run={run}
-              items={segment.burst.items}
-              first={first}
-              last={last}
-            />
+            <StudioFinishedBurst run={run} items={segment.burst.items} first={first} last={last} />
             <StudioReadThreadsLines items={segment.burst.items} />
           </Fragment>
         );
@@ -366,7 +365,8 @@ function StudioTurn({
   );
 }
 
-function StudioBurstReceiptForRun({
+/** A burst of steps that is over. */
+const StudioFinishedBurst = memo(function StudioFinishedBurst({
   run,
   items,
   first,
@@ -382,7 +382,7 @@ function StudioBurstReceiptForRun({
     return null;
   }
   return <StudioBurstReceipt run={run} items={items} startMs={startMs} endMs={endMs} last={last} />;
-}
+}, areSameProps);
 
 /** "On Why new users leave · 10 stickies", under what the person asked from a whiteboard. */
 function StudioBoardAskLine({
@@ -410,6 +410,258 @@ function StudioBoardAskLine({
     </p>
   );
 }
+
+/**
+ * One message with everything under it. A reply that streams in changes the
+ * thread's page many times a second, so a row is given only what is its own, as
+ * values that stay the same until that changes: the other rows are not drawn again.
+ */
+const StudioTimelineMessage = memo(function StudioTimelineMessage({
+  message,
+  run,
+  hasReply,
+  isFirstRun,
+  isNewestRun,
+  isNewestReply,
+  isAfterLimit,
+  hasAsked,
+  switchedFrom,
+  switchedTo,
+  sameProviderSwitch,
+  receipt,
+  activities,
+  approvals,
+  files,
+  mail,
+  sentMail,
+  stoppedCount,
+  answersShown,
+  isAnswerWaiting,
+  brief,
+  capabilities,
+  isBusy,
+  resolveLocalLink,
+  onDecideApproval,
+  onStartNewChatWithFile,
+  onPreviewFile,
+  onOpenFilesPanel,
+}: {
+  readonly message: StudioMessage;
+  readonly run: StudioRun | undefined;
+  /** Whether the run has a reply, which then shows the run's work instead of the person's message. */
+  readonly hasReply: boolean;
+  readonly isFirstRun: boolean;
+  readonly isNewestRun: boolean;
+  readonly isNewestReply: boolean;
+  /** The run goes on with work a usage limit cut off. */
+  readonly isAfterLimit: boolean;
+  /** Whether the run asked the person something. */
+  readonly hasAsked: boolean;
+  /** Both labels, where another provider takes over. */
+  readonly switchedFrom: string | undefined;
+  readonly switchedTo: string | undefined;
+  readonly sameProviderSwitch: string | undefined;
+  readonly receipt: StudioHandoffReceipt | undefined;
+  readonly activities: ReadonlyArray<StudioActivityItem>;
+  readonly approvals: ReadonlyArray<StudioApproval>;
+  readonly files: ReadonlyArray<StudioLibraryFile> | undefined;
+  /** What the run read from other threads. */
+  readonly mail: ReadonlyArray<StudioThreadMessage> | undefined;
+  /** What the run sent to other threads. */
+  readonly sentMail: ReadonlyArray<StudioThreadMessage> | undefined;
+  readonly stoppedCount: number;
+  readonly answersShown: ReadonlySet<string>;
+  readonly isAnswerWaiting: boolean;
+  readonly brief: StudioChatPage["brief"];
+  readonly capabilities: ReadonlyArray<RunnerProviderCapability>;
+  readonly isBusy: boolean;
+  readonly resolveLocalLink: (filePath: string) => MarkdownLocalLinkResolution | null;
+  readonly onDecideApproval: (
+    runId: string,
+    approvalId: string,
+    decision: StudioApprovalDecision,
+  ) => Promise<void>;
+  readonly onStartNewChatWithFile: (fileId: string) => Promise<unknown>;
+  readonly onPreviewFile: (fileId: string) => void;
+  readonly onOpenFilesPanel: () => void;
+}) {
+  const hasWords = message.content.trim().length > 0;
+  if (message.role === "user") {
+    // A run other threads' messages started has none of the person's words.
+    const isTyped = run?.origin !== "delegation";
+    if (
+      run !== undefined &&
+      !isNewestRun &&
+      !hasAsked &&
+      activities.length === 0 &&
+      isSpentStudioWake(run, mail, stoppedCount) &&
+      sentMail === undefined
+    ) {
+      return null;
+    }
+    return (
+      <div
+        data-studio-part={message.messageId}
+        className="flex min-w-0 flex-col gap-4.5 empty:hidden"
+      >
+        {switchedFrom !== undefined ? (
+          <div
+            role="separator"
+            aria-label={`Switched from ${switchedFrom} to ${switchedTo}`}
+            className="flex items-center gap-3 text-xs text-muted-foreground"
+          >
+            <span className="h-px flex-1 bg-border" />
+            <span className="min-w-0 truncate">
+              {switchedFrom} → {switchedTo}
+            </span>
+            <span className="h-px flex-1 bg-border" />
+          </div>
+        ) : sameProviderSwitch !== undefined ? (
+          <p className="text-center text-xs text-muted-foreground">
+            Switched to {sameProviderSwitch}
+          </p>
+        ) : null}
+        {receipt !== undefined ? (
+          <StudioHandoffReceiptCard receipt={receipt} capabilities={capabilities} />
+        ) : null}
+        {run !== undefined ? (
+          <StudioThreadMail
+            run={run}
+            messages={mail}
+            answersShown={answersShown}
+            isAnswerWaiting={isAnswerWaiting}
+            brief={brief}
+            isFirst={isFirstRun}
+            stoppedCount={stoppedCount}
+            isAfterLimit={isAfterLimit}
+            onOpenLink={openStudioLink}
+            resolveLocalLink={resolveLocalLink}
+          />
+        ) : null}
+        {isTyped ? (
+          <div className="group/copy flex flex-col items-end">
+            <div className="max-w-[min(520px,90%)] min-w-0 rounded-2xl bg-muted px-4.5 py-3 text-reading text-foreground">
+              {hasWords ? (
+                <div data-studio-copied="">
+                  <StudioFoldedText
+                    id={message.messageId}
+                    text={message.content}
+                    what="your message"
+                    lines={8}
+                    showCopyButton
+                    surface="muted"
+                    onOpenLink={openStudioLink}
+                    resolveLocalLink={resolveLocalLink}
+                  />
+                </div>
+              ) : null}
+              {message.board === undefined ? null : (
+                <StudioBoardAskLine
+                  ask={message.board}
+                  words={message.content}
+                  onPreviewFile={onPreviewFile}
+                />
+              )}
+              <StudioMessageAttachmentChips
+                attachments={message.attachments}
+                disabled={isBusy}
+                onStartNewChatWithFile={onStartNewChatWithFile}
+                onPreviewFile={onPreviewFile}
+              />
+            </div>
+            {hasWords ? (
+              // Most of its height is the gap that is under the message anyway.
+              <StudioCopyWords
+                what="message"
+                text={message.content}
+                className="mt-1 -mr-[5px] -mb-2.5 flex-row-reverse"
+              />
+            ) : null}
+          </div>
+        ) : null}
+
+        {run !== undefined && !hasReply ? (
+          <div className="flex min-w-0 flex-col gap-2.5">
+            <StudioTurn
+              run={run}
+              replyId={run.runId}
+              isOnBoard={hasBoard(files)}
+              content=""
+              streaming={false}
+              activities={activities}
+              approvals={approvals}
+              onDecideApproval={onDecideApproval}
+              resolveLocalLink={resolveLocalLink}
+            />
+            <StudioSentMail
+              messages={sentMail}
+              onOpenLink={openStudioLink}
+              resolveLocalLink={resolveLocalLink}
+            />
+            <StudioRunArtifacts
+              runId={run.runId}
+              files={files}
+              onOpen={onPreviewFile}
+              onOpenFilesPanel={onOpenFilesPanel}
+            />
+            <StudioRunCodebaseReceipts chatId={run.chatId} runId={run.runId} />
+            <StudioStoppedMail count={stoppedCount} />
+            <StudioUndoTurn run={run} />
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
+  return (
+    <article
+      aria-label="Studio response"
+      data-studio-part={message.messageId}
+      className="group/copy flex min-w-0 flex-col gap-2.5"
+    >
+      <StudioTurn
+        run={run}
+        replyId={message.messageId}
+        isOnBoard={run !== undefined && hasBoard(files)}
+        content={message.content}
+        streaming={!message.finalized}
+        activities={activities}
+        approvals={approvals}
+        onDecideApproval={onDecideApproval}
+        resolveLocalLink={resolveLocalLink}
+      />
+      {run !== undefined ? (
+        <>
+          <StudioSentMail
+            messages={sentMail}
+            onOpenLink={openStudioLink}
+            resolveLocalLink={resolveLocalLink}
+          />
+          <StudioRunArtifacts
+            runId={run.runId}
+            files={files}
+            onOpen={onPreviewFile}
+            onOpenFilesPanel={onOpenFilesPanel}
+          />
+          <StudioRunCodebaseReceipts chatId={run.chatId} runId={run.runId} />
+          <StudioStoppedMail count={stoppedCount} />
+        </>
+      ) : null}
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2.5 empty:hidden">
+        {run !== undefined ? <StudioUndoTurn run={run} /> : null}
+        {/* Last, so "Copied" moves nothing. */}
+        {hasWords && message.finalized ? (
+          <StudioCopyWords
+            what="reply"
+            text={message.content}
+            isAlwaysShown={isNewestReply}
+            className="-ml-[5px]"
+          />
+        ) : null}
+      </div>
+    </article>
+  );
+});
 
 function StudioMessageTimeline({
   messages,
@@ -472,18 +724,11 @@ function StudioMessageTimeline({
       }),
     [runs, messages, activitiesByRun, capabilities, composerTarget, hasActiveRun],
   );
-  const approvalsByRun = useMemo(() => {
-    const grouped = new Map<string, Array<StudioApproval>>();
-    for (const approval of approvals) {
-      const list = grouped.get(approval.runId);
-      if (list !== undefined) {
-        list.push(approval);
-      } else {
-        grouped.set(approval.runId, [approval]);
-      }
-    }
-    return grouped;
-  }, [approvals]);
+  const approvalsByRun = useMemo(() => Map.groupBy(approvals, ({ runId }) => runId), [approvals]);
+  const sentMailByRun = useMemo(
+    () => Map.groupBy(sentThreadMessages ?? [], ({ fromRunId }) => fromRunId),
+    [sentThreadMessages],
+  );
 
   const assistantMessageRunIds = useMemo(() => {
     const set = new Set<string>();
@@ -535,206 +780,54 @@ function StudioMessageTimeline({
   // What only a thread that goes on can do: the next message, and picking up an interrupted task.
   const isSettled = useStudioStore((s) => isStudioThreadSettled(s, s.selectedChatId));
   const asked = useMemo(
-    () => placeStudioQuestions(questions, messages, threadMessagesByRun),
-    [questions, messages, threadMessagesByRun],
+    () => groupStudioQuestions(questions, threadMessagesByRun),
+    [questions, threadMessagesByRun],
+  );
+  const questionPlaces = useMemo(
+    () => placeStudioQuestions(asked.groups, messages),
+    [asked, messages],
   );
 
   const newestReplyId = messages.findLast(({ role }) => role === "assistant")?.messageId;
 
   const drawMessage = (message: StudioMessage) => {
-    const hasWords = message.content.trim().length > 0;
-    const run = message.runId !== null ? runsById.get(message.runId) : undefined;
-    const handoff = switches.handoffByMessageId.get(message.messageId);
-    const sameProviderSwitch = switches.sameProviderSwitchByMessageId.get(message.messageId);
-    const stoppedCount = run !== undefined ? (stoppedMessagesByRun?.[run.runId] ?? 0) : 0;
-    const receipt = run !== undefined ? handoffReceipts[run.runId] : undefined;
-    if (message.role === "user") {
-      const runHasNoAssistantYet = run !== undefined && !assistantMessageRunIds.has(run.runId);
-      const runApprovals = run !== undefined ? (approvalsByRun.get(run.runId) ?? []) : [];
-      const runActivities =
-        run !== undefined ? (activitiesByRun[run.runId] ?? emptyActivities) : emptyActivities;
-      const mail = run !== undefined ? threadMessagesByRun?.[run.runId] : undefined;
-      // A run other threads' messages started has none of the person's words.
-      const isTyped = run?.origin !== "delegation";
-      if (
-        run !== undefined &&
-        run !== newestRun &&
-        !asked.askingRunIds.has(run.runId) &&
-        runActivities.length === 0 &&
-        isSpentStudioWake(run, mail, stoppedCount) &&
-        !sentThreadMessages?.some(({ fromRunId }) => fromRunId === run.runId)
-      ) {
-        return null;
-      }
-      return (
-        <div
-          key={message.messageId}
-          data-studio-part={message.messageId}
-          className="flex min-w-0 flex-col gap-4.5 empty:hidden"
-        >
-          {handoff !== undefined ? (
-            <div
-              role="separator"
-              aria-label={`Switched from ${handoff.fromLabel} to ${handoff.toLabel}`}
-              className="flex items-center gap-3 text-xs text-muted-foreground"
-            >
-              <span className="h-px flex-1 bg-border" />
-              <span className="min-w-0 truncate">
-                {handoff.fromLabel} → {handoff.toLabel}
-              </span>
-              <span className="h-px flex-1 bg-border" />
-            </div>
-          ) : sameProviderSwitch !== undefined ? (
-            <p className="text-center text-xs text-muted-foreground">
-              Switched to {sameProviderSwitch}
-            </p>
-          ) : null}
-          {receipt !== undefined ? (
-            <StudioHandoffReceiptCard receipt={receipt} capabilities={capabilities} />
-          ) : null}
-          {run !== undefined ? (
-            <StudioThreadMail
-              run={run}
-              messages={mail}
-              answersShown={asked.answerIds}
-              isAnswerWaiting={asked.isAnswerWaiting}
-              brief={brief}
-              isFirst={run === runs[0]}
-              stoppedCount={stoppedCount}
-              isAfterLimit={isStudioRunCutOff(runsById.get(run.recoveryOfRunId ?? ""))}
-              onOpenLink={openStudioLink}
-              resolveLocalLink={resolveLocalLink}
-            />
-          ) : null}
-          {isTyped ? (
-            <div className="group/copy flex flex-col items-end">
-              <div className="max-w-[min(520px,90%)] min-w-0 rounded-2xl bg-muted px-4.5 py-3 text-reading text-foreground">
-                {hasWords ? (
-                  <div data-studio-copied="">
-                    <StudioFoldedText
-                      id={message.messageId}
-                      text={message.content}
-                      what="your message"
-                      lines={8}
-                      showCopyButton
-                      surface="muted"
-                      onOpenLink={openStudioLink}
-                      resolveLocalLink={resolveLocalLink}
-                    />
-                  </div>
-                ) : null}
-                {message.board === undefined ? null : (
-                  <StudioBoardAskLine
-                    ask={message.board}
-                    words={message.content}
-                    onPreviewFile={onPreviewFile}
-                  />
-                )}
-                <StudioMessageAttachmentChips
-                  attachments={message.attachments}
-                  disabled={busyAction}
-                  onStartNewChatWithFile={onStartNewChatWithFile}
-                  onPreviewFile={onPreviewFile}
-                />
-              </div>
-              {hasWords ? (
-                // Most of its height is the gap that is under the message anyway.
-                <StudioCopyWords
-                  what="message"
-                  text={message.content}
-                  className="mt-1 -mr-[5px] -mb-2.5 flex-row-reverse"
-                />
-              ) : null}
-            </div>
-          ) : null}
-
-          {runHasNoAssistantYet && run !== undefined ? (
-            <div className="flex min-w-0 flex-col gap-2.5">
-              <StudioTurn
-                run={run}
-                replyId={run.runId}
-                isOnBoard={hasBoard(filesByRun?.[run.runId])}
-                content=""
-                streaming={false}
-                activities={runActivities}
-                approvals={runApprovals}
-                onDecideApproval={onDecideApproval}
-                resolveLocalLink={resolveLocalLink}
-              />
-              <StudioSentMail
-                runId={run.runId}
-                messages={sentThreadMessages}
-                onOpenLink={openStudioLink}
-                resolveLocalLink={resolveLocalLink}
-              />
-              <StudioRunArtifacts
-                runId={run.runId}
-                files={filesByRun?.[run.runId]}
-                onOpen={onPreviewFile}
-                onOpenFilesPanel={onOpenFilesPanel}
-              />
-              <StudioRunCodebaseReceipts chatId={run.chatId} runId={run.runId} />
-              <StudioStoppedMail count={stoppedCount} />
-              <StudioUndoTurn run={run} />
-            </div>
-          ) : null}
-        </div>
-      );
-    }
-
-    const runApprovals = run !== undefined ? (approvalsByRun.get(run.runId) ?? []) : [];
-    const runActivities =
-      run !== undefined ? (activitiesByRun[run.runId] ?? emptyActivities) : emptyActivities;
-
+    const { messageId } = message;
+    const run = message.runId === null ? undefined : runsById.get(message.runId);
+    const runId = run?.runId ?? "";
+    const handoff = switches.handoffByMessageId.get(messageId);
     return (
-      <article
-        key={message.messageId}
-        aria-label="Studio response"
-        data-studio-part={message.messageId}
-        className="group/copy flex min-w-0 flex-col gap-2.5"
-      >
-        <StudioTurn
-          run={run}
-          replyId={message.messageId}
-          isOnBoard={run !== undefined && hasBoard(filesByRun?.[run.runId])}
-          content={message.content}
-          streaming={!message.finalized}
-          activities={runActivities}
-          approvals={runApprovals}
-          onDecideApproval={onDecideApproval}
-          resolveLocalLink={resolveLocalLink}
-        />
-        {run !== undefined ? (
-          <>
-            <StudioSentMail
-              runId={run.runId}
-              messages={sentThreadMessages}
-              onOpenLink={openStudioLink}
-              resolveLocalLink={resolveLocalLink}
-            />
-            <StudioRunArtifacts
-              runId={run.runId}
-              files={filesByRun?.[run.runId]}
-              onOpen={onPreviewFile}
-              onOpenFilesPanel={onOpenFilesPanel}
-            />
-            <StudioRunCodebaseReceipts chatId={run.chatId} runId={run.runId} />
-            <StudioStoppedMail count={stoppedCount} />
-          </>
-        ) : null}
-        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2.5 empty:hidden">
-          {run !== undefined ? <StudioUndoTurn run={run} /> : null}
-          {/* Last, so "Copied" moves nothing. */}
-          {hasWords && message.finalized ? (
-            <StudioCopyWords
-              what="reply"
-              text={message.content}
-              isAlwaysShown={message.messageId === newestReplyId}
-              className="-ml-[5px]"
-            />
-          ) : null}
-        </div>
-      </article>
+      <StudioTimelineMessage
+        key={messageId}
+        message={message}
+        run={run}
+        hasReply={assistantMessageRunIds.has(runId)}
+        isFirstRun={run === runs[0]}
+        isNewestRun={run === newestRun}
+        isNewestReply={messageId === newestReplyId}
+        isAfterLimit={isStudioRunCutOff(runsById.get(run?.recoveryOfRunId ?? ""))}
+        hasAsked={asked.groups.has(runId)}
+        switchedFrom={handoff?.fromLabel}
+        switchedTo={handoff?.toLabel}
+        sameProviderSwitch={switches.sameProviderSwitchByMessageId.get(messageId)}
+        receipt={handoffReceipts[runId]}
+        activities={activitiesByRun[runId] ?? emptyActivities}
+        approvals={approvalsByRun.get(runId) ?? emptyApprovals}
+        files={filesByRun?.[runId]}
+        mail={threadMessagesByRun?.[runId]}
+        sentMail={sentMailByRun.get(runId)}
+        stoppedCount={stoppedMessagesByRun?.[runId] ?? 0}
+        answersShown={asked.answerIds}
+        isAnswerWaiting={asked.isAnswerWaiting}
+        brief={brief}
+        capabilities={capabilities}
+        // Only files can be pressed here, so the other messages need not know.
+        isBusy={busyAction && message.attachments.length > 0}
+        resolveLocalLink={resolveLocalLink}
+        onDecideApproval={onDecideApproval}
+        onStartNewChatWithFile={onStartNewChatWithFile}
+        onPreviewFile={onPreviewFile}
+        onOpenFilesPanel={onOpenFilesPanel}
+      />
     );
   };
 
@@ -750,12 +843,14 @@ function StudioMessageTimeline({
       {/* One list, so a run's questions stay the same elements when its reply comes in above them. */}
       {[
         ...messages.flatMap((message) => {
-          const group = asked.afterMessage.get(message.messageId);
+          const group = questionPlaces.afterMessage.get(message.messageId);
           return group === undefined
             ? [drawMessage(message)]
             : [drawMessage(message), <StudioQuestionCards key={group.key} group={group} />];
         }),
-        ...asked.unplaced.map((group) => <StudioQuestionCards key={group.key} group={group} />),
+        ...questionPlaces.unplaced.map((group) => (
+          <StudioQuestionCards key={group.key} group={group} />
+        )),
       ]}
 
       {switches.pendingHandoff !== null && !isSettled ? (
