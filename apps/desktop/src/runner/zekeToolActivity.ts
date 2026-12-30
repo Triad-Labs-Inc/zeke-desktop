@@ -15,7 +15,7 @@ import type { AdapterToolCall } from "./HarnessAdapter.ts";
  * titles such a step with the tool's name, in a form of its own, and often
  * with the ID it was given; the person should read "Read Pricing ideas".
  *
- * The name of a thread is only known from Zeke's answer, which the runner
+ * The name of a thread, channel or doc is only known from Zeke's answer, which the runner
  * passes on before the harness reports the step as done. So a step starts with
  * what its arguments say, and gets its last title when it ends.
  */
@@ -63,6 +63,19 @@ const titles: Readonly<Record<ZekeToolName, ToolTitle>> = {
     const title = textAt(data, "title");
     return title === undefined ? "Stopped a thread" : `Stopped “${title}”`;
   },
+  zeke_list_channels: () => "Listed channels",
+  zeke_read_channel: (_args, data) => `Read ${textAt(data, "channel", "name") ?? "a channel"}`,
+  zeke_search_channel_messages: (args, data) => {
+    const query = textAt(args, "query");
+    const searched = `Searched ${textAt(data, "channel", "name") ?? "a channel"}`;
+    return query === undefined ? searched : `${searched} for “${query}”`;
+  },
+  zeke_list_spaces: () => "Listed Spaces",
+  zeke_list_space_items: (_args, data) => {
+    const space = textAt(data, "space", "name");
+    return space === undefined ? "Listed items in Spaces" : `Listed items in ${space}`;
+  },
+  zeke_read_space_doc: (_args, data) => `Read ${textAt(data, "doc", "title") ?? "a doc"}`,
 };
 
 type StartedThread = NonNullable<StudioActivityItem["startedThread"]>;
@@ -116,6 +129,12 @@ const failedTitles: Partial<Readonly<Record<ZekeToolName, string>>> = {
   zeke_send_message: "Tried to write to another thread",
   zeke_start_thread: "Tried to start a thread",
   zeke_stop_thread: "Tried to stop a thread",
+  zeke_list_channels: "Tried to list channels",
+  zeke_read_channel: "Tried to read a channel",
+  zeke_search_channel_messages: "Tried to search a channel",
+  zeke_list_spaces: "Tried to list Spaces",
+  zeke_list_space_items: "Tried to list items in Spaces",
+  zeke_read_space_doc: "Tried to read a doc",
 };
 
 const names: ReadonlySet<string> = new Set(zekeTools.map(({ name }) => name));

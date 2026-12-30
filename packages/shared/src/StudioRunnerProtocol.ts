@@ -167,6 +167,8 @@ export const StartRunCommand = Schema.TaggedStruct("StartRun", {
   extraWritableRoots: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isMinLength(1)))),
   /** Folders the run may read but never write, such as a worktree thread's main checkout. */
   readOnlyRoots: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isMinLength(1)))),
+  /** Zeke's own app data, which the run may neither read nor write; its own folders in it stay open. */
+  privateRoots: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isMinLength(1)))),
   /** The run may change nothing at all: the runner denies whatever would need an approval. */
   readOnly: Schema.optionalKey(Schema.Boolean),
   /** The harness loads nothing set up for it that it would use without asking. */

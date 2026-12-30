@@ -460,15 +460,17 @@ const reachedFrom = (entries: ReadonlyArray<string>) => {
 };
 
 describe("Agents and Space decks", () => {
-  it("no agent tool can list, read or change a deck in the workspace", () => {
+  it("no agent tool can read or change a deck in the workspace", () => {
     const src = path.resolve(import.meta.dirname, "../src");
-    // The agent's process, and main's side of its document tools: Studio's own library only.
+    // The agent's process, and main's side of its tools: Studio's own library, and of the workspace
+    // only what `StudioWorkspace` reads, which has no call that changes something.
     const { files, packages } = reachedFrom(
       [
         "runner/index.ts",
         "main/studio/RunnerSupervisor.ts",
         "main/studio/studioDispatch.ts",
         "main/studio/studioDocumentOps.ts",
+        "main/studio/studioZekeTools.ts",
         "main/studio/studioFileOperations.ts",
       ].map((file) => path.join(src, file)),
     );

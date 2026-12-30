@@ -20,6 +20,7 @@ import {
   decodeThreadMessageRow,
   inStudioTransaction,
   nonTerminalRunSql,
+  readNullableTextColumn,
   readTextColumn,
   requireRow,
   type SqlRow,
@@ -110,6 +111,12 @@ export interface RefusedThreadMessages {
   readonly refused: ReadonlyArray<StudioThreadMessage>;
   /** What refused answers were to, now for the person. */
   readonly questionsForPerson: ReadonlyArray<StudioThreadMessage>;
+}
+
+/** A turn that was for something the person typed (`listTypedMessages`). */
+export interface StudioTypedMessageRun {
+  readonly runId: string;
+  readonly hasBegun: boolean;
 }
 
 interface Pair {
@@ -816,11 +823,17 @@ export const makeThreadTalkOps = (args: {
   // Zeke writes the words of a run that goes on from another, and one stopped before its agent
   // had it was taken back.
   const listTypedStmt = db.prepare(
-    `SELECT m.content, m.created_at, m.seq FROM messages m JOIN runs r ON r.run_id = m.run_id
+    `SELECT m.content, m.created_at, m.seq, m.run_id FROM messages m JOIN runs r ON r.run_id = m.run_id
       WHERE m.chat_id = ? AND m.role = 'user' AND m.content <> ''
         AND r.origin = 'studio' AND r.recovery_of_run_id IS NULL
         AND NOT (r.started_at IS NULL AND r.error_code IS '${studioUserStopErrorCode}')
       ORDER BY m.seq DESC`,
+  );
+  // Only the person's: a turn that messages woke, or a limit's end, can go on from one whose
+  // agent never got the words, and nobody asked for those again.
+  const listTurnsStmt = db.prepare(
+    `SELECT run_id, recovery_of_run_id, started_at IS NOT NULL AS has_begun
+       FROM runs WHERE chat_id = ? AND origin = 'studio' ORDER BY rowid ASC`,
   );
   // What the thread that sent it still shows. Other kinds go with the thread they were for.
   const keepSentStmt = db.prepare(
@@ -1202,21 +1215,38 @@ export const makeThreadTalkOps = (args: {
       releasePausedMessages: (): ReadonlyArray<StudioThreadMessage> =>
         runOp("release_paused_messages", () => inStudioTransaction(db, releaseInTx)),
 
-      /** Everything the person typed in a thread, the newest first. */
+      /**
+       * Everything the person typed in a thread, the newest first, what still waits for its turn
+       * too. `runs` are the turns each was for: its own, and those the person's Continue or Retry
+       * made of it. One has begun once its agent was given the words, and not when that failed.
+       */
       listTypedMessages: (
         chatId: string,
       ): ReadonlyArray<{
         readonly text: string;
         readonly at: string;
         readonly position: number;
+        readonly runs: ReadonlyArray<StudioTypedMessageRun>;
       }> =>
-        runOp("list_typed_messages", () =>
-          listTypedStmt.all(chatId).map((row) => ({
+        runOp("list_typed_messages", () => {
+          const firstOf = new Map<string, string>();
+          const runsOf = new Map<string, Array<StudioTypedMessageRun>>();
+          for (const row of listTurnsStmt.all(chatId)) {
+            const runId = readTextColumn(dbPath, row.run_id, "corrupt_run_id");
+            const before = readNullableTextColumn(dbPath, row.recovery_of_run_id);
+            const first = (before === null ? undefined : firstOf.get(before)) ?? runId;
+            firstOf.set(runId, first);
+            const runs = runsOf.get(first) ?? [];
+            runs.push({ runId, hasBegun: row.has_begun === 1 });
+            runsOf.set(first, runs);
+          }
+          return listTypedStmt.all(chatId).map((row) => ({
             text: readTextColumn(dbPath, row.content, "corrupt_message_content"),
             at: readTextColumn(dbPath, row.created_at, "corrupt_message_created_at"),
             position: Number(row.seq),
-          })),
-        ),
+            runs: runsOf.get(readTextColumn(dbPath, row.run_id, "corrupt_run_id")) ?? [],
+          }));
+        }),
 
       /** The person went on in a thread without typing: Continue, or Retry. */
       notePersonSpoke: (chatId: string): void =>

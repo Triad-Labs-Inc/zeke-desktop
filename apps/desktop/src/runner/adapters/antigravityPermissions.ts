@@ -10,6 +10,11 @@ import {
   isReadableStudioPath,
   writeRootsOf,
 } from "../../studio/fileWritePolicy.ts";
+import {
+  doesCommandNamePrivateFolder,
+  doesSearchReachPrivateFolder,
+  isPrivateStudioPath,
+} from "../../studio/privateFolders.ts";
 import type { AdapterRunInput } from "../HarnessAdapter.ts";
 import {
   clampStudioTitle,
@@ -432,6 +437,18 @@ export const handleAcpPermissionRequest = async (
     })
   ) {
     return allowResult();
+  }
+
+  if (
+    targetPaths.some((candidate) =>
+      toolKind === "search"
+        ? doesSearchReachPrivateFolder(input, candidate)
+        : isPrivateStudioPath(input, candidate),
+    ) ||
+    (toolKind === "execute" &&
+      doesCommandNamePrivateFolder(input, extractShellCommandText(toolCall)))
+  ) {
+    return rejectResult();
   }
 
   if (isFileWrite && mayEditReadOnlyFolder(input, targetPaths)) {

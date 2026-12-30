@@ -5,7 +5,8 @@ import { SlackMark } from "./slack-mark.tsx";
 /**
  * The classes of a mention chip, the one look of a mention in a sent
  * message (`message-text.tsx`) and in the message box
- * (`composer-chips.tsx`): ink on a grey chip for someone else (`other`)
+ * (`composer-chips.tsx`): ink on a grey chip for someone else, or in Studio a Space, document,
+ * channel or direct message (`other`)
  * and, a step stronger, for the person looking (`you`), the same for someone only
  * in Slack (`slack`, which a sent message ends with the Slack mark,
  * `MentionSlackMark`), a link's colour for a Studio thread or

@@ -24,6 +24,12 @@ import {
   isReadableStudioPath,
   writeRootsOf,
 } from "../../studio/fileWritePolicy.ts";
+import {
+  doesCommandNamePrivateFolder,
+  doesSearchReachPrivateFolder,
+  isPrivateStudioPath,
+  startOfGlob,
+} from "../../studio/privateFolders.ts";
 import type { AdapterRunInput } from "../HarnessAdapter.ts";
 import {
   clampActivityDetail,
@@ -993,18 +999,46 @@ export const evaluatePiToolGate = async (options: {
   }
   const primaryPath = targetPaths[0] ?? null;
 
+  const isSearch = lowerTool === "find" || lowerTool === "grep";
+  // Without a path, these work in Pi's own folder.
+  const openedPaths = isReadOnly && targetPaths.length === 0 ? [baseCwd] : targetPaths;
+  // What `grep` looks for is text, and only its `glob` says which files.
+  const glob = !isRecord(gate.input)
+    ? undefined
+    : lowerTool === "find"
+      ? gate.input.pattern
+      : lowerTool === "grep"
+        ? gate.input.glob
+        : undefined;
+  if (
+    openedPaths.some((candidate) =>
+      isSearch
+        ? doesSearchReachPrivateFolder(input, candidate, baseCwd) ||
+          (typeof glob === "string" &&
+            doesSearchReachPrivateFolder(input, startOfGlob(glob, candidate), baseCwd))
+        : isPrivateStudioPath(input, candidate, baseCwd),
+    ) ||
+    (isCommand &&
+      doesCommandNamePrivateFolder(
+        input,
+        extractShellCommandText({ rawInput: gate.input }),
+        baseCwd,
+      ))
+  ) {
+    return false;
+  }
+
   // Reads inside workDir, inputsDir, or readOnlyRoots need nobody.
   if (isReadOnly) {
     const hasTraversalPattern =
-      (lowerTool === "find" || lowerTool === "grep") &&
+      isSearch &&
       isRecord(gate.input) &&
       [gate.input.pattern, gate.input.glob].some(
         (candidate) => typeof candidate === "string" && isTraversalOrAbsoluteGlobPattern(candidate),
       );
-    const readPaths = targetPaths.length > 0 ? targetPaths : [baseCwd];
     if (
       !hasTraversalPattern &&
-      readPaths.every((candidate) => isReadableStudioPath(input, candidate, baseCwd))
+      openedPaths.every((candidate) => isReadableStudioPath(input, candidate, baseCwd))
     ) {
       return true;
     }

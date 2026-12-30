@@ -40,6 +40,19 @@ describe("a Studio thread or project named in a message", () => {
     expect(withPlainStudioMentions("Mail me@example.com")).toBe("Mail me@example.com");
   });
 
+  it.each(["space", "doc", "channel", "dm"] as const)("can be a %s", (kind) => {
+    const text = `Read ${studioMentionText({ kind, id }, "launch")} first`;
+    expect(studioMentionsIn(text)).toMatchObject([{ target: { kind, id }, name: "launch" }]);
+    expect(withPlainStudioMentions(text)).toBe("Read @launch first");
+  });
+
+  it("can be a person, whose ID keeps its capitals", () => {
+    const target = { kind: "person", id: "aB3xYz9QwErTyUiOpAsDfGhJkLzXcVbN" } as const;
+    const text = `Ask ${studioMentionText(target, "Priya Raman")}`;
+    expect(studioMentionsIn(text)).toMatchObject([{ target, name: "Priya Raman" }]);
+    expect(withPlainStudioMentions(text)).toBe("Ask @Priya Raman");
+  });
+
   it("is found as an agent writes it too, also with brackets in the title", () => {
     expect(studioMarkdownLink({ kind: "thread", id }, "Fix [WIP] build")).toBe(
       `[Fix (WIP) build](${link})`,
@@ -82,17 +95,24 @@ describe("a Studio thread or project named in a message", () => {
 });
 
 describe("a text that breaks off inside a link", () => {
-  it.each(["", "z", "zeke-desktop:", "zeke-desktop-dev://studio/pro", link.slice(0, -5), link])(
-    "shows the link's words, broken off after %j",
-    (start) => {
-      const text = `See [Launch [v2] plan](${start}`;
-      expect(withoutCutOffStudioLink(text)).toBe("See Launch [v2] plan");
-      expect(withoutCutOffStudioLink(`${text}\n`)).toBe("See Launch [v2] plan");
-      expect(withPlainStudioMentions(`[Site](${link}): ${text}`)).toBe(
-        "Site: See Launch [v2] plan",
-      );
-    },
-  );
+  it.each([
+    "",
+    "z",
+    "zeke-desktop:",
+    "zeke-desktop-dev://studio/pro",
+    link.slice(0, -5),
+    link,
+    "zeke-desktop://studio/d",
+    `zeke-desktop://studio/dms/${id.slice(0, 9)}`,
+    `zeke-desktop://studio/channels/${id}`,
+    "zeke-desktop://studio/people/",
+    "zeke-desktop://studio/people/aB3xYz9Q",
+  ])("shows the link's words, broken off after %j", (start) => {
+    const text = `See [Launch [v2] plan](${start}`;
+    expect(withoutCutOffStudioLink(text)).toBe("See Launch [v2] plan");
+    expect(withoutCutOffStudioLink(`${text}\n`)).toBe("See Launch [v2] plan");
+    expect(withPlainStudioMentions(`[Site](${link}): ${text}`)).toBe("Site: See Launch [v2] plan");
+  });
 
   it.each([
     `See [Launch plan](${link})`,
@@ -102,6 +122,8 @@ describe("a text that breaks off inside a link", () => {
     `See [Launch plan](${link}0`,
     "See [Launch plan](zeke-desktop://studio/threads/not-an-id",
     "See [Launch plan](zeke-desktop://studio/threads/0b9f and more",
+    "See [Launch plan](zeke-desktop://studio/files/0b9f",
+    "See [Priya](zeke-desktop://studio/people/a.b",
     "const first = list[0](",
     "![a picture](",
     "Nothing [](zeke-desktop",

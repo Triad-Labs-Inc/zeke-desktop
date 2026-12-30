@@ -16,7 +16,7 @@ import {
   createTrackedSdkProcessProxy,
   evaluateClaudeToolPermission,
   type ClaudeAskContext,
-  readOnlyFolderHooks,
+  folderHooks,
 } from "../src/runner/adapters/claudePermissionMediator.ts";
 import {
   type ClaudeQueryRunner,
@@ -335,7 +335,7 @@ describe("Claude Code SDK Adapter", () => {
     const workDir = path.join(mainCheckout, "worktrees", "one");
     mkdirSync(workDir, { recursive: true });
     symlinkSync(mainCheckout, path.join(workDir, "way-out"));
-    const hook = readOnlyFolderHooks({ workDir, readOnlyRoots: [mainCheckout] })?.PreToolUse?.[0];
+    const hook = folderHooks({ workDir, readOnlyRoots: [mainCheckout] })?.PreToolUse?.[0];
     assert.isDefined(hook);
     const decisionFor = async (
       toolName: string,
