@@ -354,20 +354,25 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
           // Sweep before connecting only when a sweep is overdue or this person
           // is at `maxConnectionsPerPerson` so silent sockets make room first
           // without turning reconnect storms into O(N^2) sweeps.
-          let userConnections = 0;
-          for (const existing of state.connections.values()) {
-            if (existing.userId === note.userId) {
-              userConnections += 1;
+          const atLimit = () => {
+            let userConnections = 0;
+            for (const existing of state.connections.values()) {
+              if (existing.userId === note.userId) {
+                userConnections += 1;
+              }
             }
-          }
+            return userConnections >= maxConnectionsPerPerson;
+          };
           const beforeUpgrade = yield* Clock.currentTimeMillis;
           if (
-            userConnections >= maxConnectionsPerPerson ||
+            atLimit() ||
             (state.connections.size > 0 && beforeUpgrade - sweptAt >= sweepIntervalMilliseconds)
           ) {
             yield* sweep;
           }
           const [response, socket] = yield* Cloudflare.upgrade();
+          // Still at the limit after the sweep: `connect` needs the silent ones.
+          const pings = atLimit() ? yield* lastPings : undefined;
           // Read only now, after the waits above: a guest end date or a
           // session expiry that passed during them refuses the connection.
           const now = yield* Clock.currentTimeMillis;
@@ -384,7 +389,7 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
           };
           sockets.set(connection.connectionId, socket);
           socketIds.set(socket.ws, connection.connectionId);
-          yield* applyOutcome(connect(state, { connection, member: note }, now));
+          yield* applyOutcome(connect(state, { connection, member: note }, now, pings));
           return response;
         }),
 
