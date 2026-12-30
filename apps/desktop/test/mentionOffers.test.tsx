@@ -239,11 +239,13 @@ describe("@channel and @here", () => {
   });
 });
 
+const named = (name: string) => channelOf([person("u-ann", name)]);
+
 describe("People who arrive while someone types", () => {
   const found = inSlack("s-zoe", "Zoé Partner", "Example Partner");
 
   it("searches Slack once typing pauses and opens again with who was found", async () => {
-    const search = vi.fn(() => Promise.resolve());
+    const search = vi.fn<(query: string) => Promise<void>>(() => Promise.resolve());
     const extra = { onSearchSlackPeople: search };
     const update = show(channelOf(crowd(200), extra));
     await type("@zoe");
@@ -289,7 +291,7 @@ describe("People who arrive while someone types", () => {
   });
 
   it("asks for the people when there is no one to offer yet, and offers them once here", async () => {
-    const onPickerOpen = vi.fn();
+    const onPickerOpen = vi.fn<() => void>();
     const update = show(channelOf([], { inChannel: false, onPickerOpen }));
     await type("@");
     expect(onPickerOpen).toHaveBeenCalledOnce();
@@ -300,14 +302,13 @@ describe("People who arrive while someone types", () => {
   });
 
   it("asks for the people when nobody matches the first letters", async () => {
-    const onPickerOpen = vi.fn();
+    const onPickerOpen = vi.fn<() => void>();
     show(channelOf(crowd(3), { onPickerOpen }));
     await type("@zo");
     expect(onPickerOpen).toHaveBeenCalled();
   });
 
   it("writes a person's new name, changed while the list was closed or open", async () => {
-    const named = (name: string) => channelOf([person("u-ann", name)]);
     const update = show(named("Ann Old"));
     await type("@ann", "Enter");
     await act(async () => update(named("Ann New")));

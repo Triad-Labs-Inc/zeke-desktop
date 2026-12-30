@@ -81,9 +81,9 @@ const dataOf = (read: () => ReadonlyArray<MentionItem>) => [
 ];
 
 /**
- * The menu's triggers for `@`: one for a bare `@`, as the menu shows all of
- * a trigger's data while nothing is typed, and one that narrows as a name is
- * typed.
+ * The menu's triggers for `@`: for a bare `@`, as the menu shows all of
+ * a trigger's data while nothing is typed, and for a name being typed, which
+ * narrows it.
  *
  * People arrive while the menu is open (a Slack search, a channel's
  * people), but it keeps the data it opened with, and takes new triggers only
@@ -118,14 +118,24 @@ export function mentionTriggersOf(
     const person = typeof value === "string" ? choicesNow().byId.get(value) : undefined;
     return `@${person === undefined ? label : writtenName(person.name)} `;
   };
+  const isEmpty = () => offeredMentions(choicesNow(), "").length === 0;
   return [
+    // With no one to offer yet, a bare `@` without data: the menu then opens
+    // for a moment and closes, and its opening is what loads a guest's people.
+    // A length no text has turns a trigger off.
     {
       char: "@",
-      maxLength: 0,
-      // With no one to offer yet, no data: the menu then opens for a moment
-      // and closes, and its opening is what loads a guest's people.
+      get maxLength() {
+        return isEmpty() ? 0 : -1;
+      },
+    },
+    {
+      char: "@",
+      get maxLength() {
+        return isEmpty() ? -1 : 0;
+      },
       get items() {
-        return offeredMentions(choicesNow(), "").length > 0 ? listNow().first : undefined;
+        return listNow().first;
       },
       get filter() {
         return listNow().filter;
