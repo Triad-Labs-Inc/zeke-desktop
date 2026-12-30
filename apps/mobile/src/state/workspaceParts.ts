@@ -53,7 +53,8 @@ export const inboxPart = ({ accountId, members, live }: WorkspaceSnapshot) => ({
   liveStatus: live.status,
 });
 
-export const threadsPart = ({ accountId, members }: WorkspaceSnapshot) => ({ accountId, members });
+/** The people, and which of them is the person: Threads, and who may be added to a Space. */
+export const peoplePart = ({ accountId, members }: WorkspaceSnapshot) => ({ accountId, members });
 
 /** Who the person is, for what they may do with a doc. */
 export const viewerPart = ({ accountId }: WorkspaceSnapshot) => ({ accountId });

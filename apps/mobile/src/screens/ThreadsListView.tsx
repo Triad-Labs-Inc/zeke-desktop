@@ -11,7 +11,7 @@ import {
 import { replyCountLabel, threadPlaceLabel, threadPreviewLines } from "../lib/messageModel.ts";
 import { relativeTimeLabel } from "../lib/sidebarModel.ts";
 import { useThreadsList, useWorkspacePart } from "../state/AppSessionProvider.tsx";
-import { threadsPart } from "../state/workspaceParts.ts";
+import { peoplePart } from "../state/workspaceParts.ts";
 import { useTheme } from "../theme/ThemeProvider.tsx";
 import { AppText } from "../ui/AppText.tsx";
 import { Banner } from "../ui/Banner.tsx";
@@ -33,7 +33,7 @@ function ThreadSeparator() {
 export function ThreadsListView() {
   const router = useRouter();
   const { colors, spacing } = useTheme();
-  const workspace = useWorkspacePart(threadsPart);
+  const workspace = useWorkspacePart(peoplePart);
   const { threads, actions } = useThreadsList();
   const [refreshing, setRefreshing] = useState(false);
   const viewerId = workspace.accountId ?? "";

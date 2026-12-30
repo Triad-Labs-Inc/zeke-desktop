@@ -1,5 +1,5 @@
 import { unreadCountWords } from "@zeke/shared/unreadCounts";
-import { memo, useRef } from "react";
+import { memo, type NamedExoticComponent, useRef } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import ReanimatedSwipeable, {
   type SwipeableMethods,
@@ -33,25 +33,7 @@ const paddingVertical: Readonly<Record<SidebarRowVariant, number>> = {
   dm: 12,
 };
 
-/**
- * One channel or conversation in Home or the DMs tab. A conversation
- * swipes left to Hide; a long press offers the same, and the star, for
- * anyone who does not swipe. That a row syncs with Slack, or that someone is
- * away or offline, is only spoken: the chat's header shows Slack.
- *
- * Memoized, as Home may hold a thousand: give it a kept row
- * (`createHomeSections`) and actions that stay the same (`useRowActions`),
- * never a function made while drawing.
- */
-export const SidebarRowView = memo(function SidebarRowView({
-  row,
-  variant = "compact",
-  timeLabel,
-  canHide,
-  onOpen,
-  onHide,
-  onToggleFavorite,
-}: {
+interface SidebarRowProps {
   readonly row: SidebarRow;
   readonly variant?: SidebarRowVariant;
   /** The time of the newest activity, for the `unread` and `dm` rows. */
@@ -62,7 +44,27 @@ export const SidebarRowView = memo(function SidebarRowView({
   readonly onOpen: (id: string) => void;
   readonly onHide: (id: string) => void;
   readonly onToggleFavorite: (id: string) => void;
-}) {
+}
+
+/**
+ * One channel or conversation in Home or the DMs tab. A conversation
+ * swipes left to Hide; a long press offers the same, and the star, for
+ * anyone who does not swipe. That a row syncs with Slack, or that someone is
+ * away or offline, is only spoken: the chat's header shows Slack.
+ *
+ * Memoized, as Home may hold a thousand: give it a kept row
+ * (`createHomeSections`) and actions that stay the same (`useRowActions`),
+ * never a function made while drawing. Its type makes taking `memo` away an error.
+ */
+export const SidebarRowView: NamedExoticComponent<SidebarRowProps> = memo(function SidebarRowView({
+  row,
+  variant = "compact",
+  timeLabel,
+  canHide,
+  onOpen,
+  onHide,
+  onToggleFavorite,
+}: SidebarRowProps) {
   const { colors, spacing } = useTheme();
   const swipeable = useRef<SwipeableMethods>(null);
   const emphasized = row.unread || row.mentionCount > 0;
