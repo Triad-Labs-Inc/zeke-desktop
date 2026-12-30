@@ -1598,6 +1598,7 @@ export {
   zekeMaxToolMessageLength,
   zekeMaxToolNameLength,
   zekeMaxChannelMessagesPerRun,
+  zekeMaxSpaceEditsPerRun,
   zekeMaxToolResultBytes,
   zekeSendChannelMessageTool,
   zekeReadThreadTool,

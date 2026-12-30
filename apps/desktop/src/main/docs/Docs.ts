@@ -1,6 +1,8 @@
 import type {
   CreateDocCommentRequest,
   Doc,
+  DocAgentRunDetail,
+  DocAgentRunList,
   DocComment,
   DocCommentList,
   DocCommentReply,
@@ -104,6 +106,9 @@ import {
  *   for them while it shows the doc to someone who may comment, and
  *   reads them again when `DocCommentsChanged` names the doc (or after a
  *   catch-up, when a notice may have been lost; `DocsListener`).
+ * - What agents changed in a Space's doc is not kept here either: the window
+ *   reads it while the doc is open, and again on `DocAgentRunsChanged`, as
+ *   it does the comments.
  * - A doc's older versions are not kept here either: the window reads
  *   them while its History panel is open. Opening one as a new doc adds
  *   that new Private doc to the list; nothing here writes to the doc it
@@ -126,12 +131,16 @@ export interface DocCommentsChange {
   readonly docId: string | null;
 }
 
+/** Which doc's changes by agents are others now; `docId` as in {@link DocCommentsChange}. */
+export type DocAgentRunsChange = DocCommentsChange;
+
 /** Hears about every change, to pass it on to the window. */
 export class DocsListener extends Context.Service<
   DocsListener,
   {
     changed(view: DocsView): Effect.Effect<void>;
     commentsChanged(change: DocCommentsChange): Effect.Effect<void>;
+    agentRunsChanged(change: DocAgentRunsChange): Effect.Effect<void>;
   }
 >()("@zeke/desktop/DocsListener") {}
 
@@ -427,9 +436,14 @@ const makeDocs = Effect.gen(function* () {
         yield* listener.commentsChanged({ accountId, workspaceId, docId: heard.notice.docId });
         return;
       }
+      if (Predicate.isTagged(heard.notice, "DocAgentRunsChanged")) {
+        yield* listener.agentRunsChanged({ accountId, workspaceId, docId: heard.notice.docId });
+        return;
+      }
       if (heard.notice === "caught-up") {
-        // A comment notice may have been lost too.
+        // Such a notice may have been lost too.
         yield* listener.commentsChanged({ accountId, workspaceId, docId: null });
+        yield* listener.agentRunsChanged({ accountId, workspaceId, docId: null });
       }
       if (noticeChangesDocs(heard.notice)) {
         yield* list.reloadSoon(accountId, workspaceId);
@@ -744,6 +758,27 @@ const makeDocs = Effect.gen(function* () {
         resolved ? "Resolving a doc comment" : "Reopening a doc comment",
         (token) => server.setDocCommentResolved(token, workspaceId, docId, commentId, resolved),
       ),
+    listAgentRuns: (accountId, workspaceId, docId) =>
+      Effect.map(
+        ask(accountId, workspaceId, "Loading what agents changed in a doc", (token) =>
+          server.listDocAgentRuns(token, workspaceId, docId),
+        ),
+        (answer) => withFallback(answer, docNotices.agentRunsNotLoaded),
+      ),
+    getAgentRun: (accountId, workspaceId, docId, runId) =>
+      Effect.map(
+        ask(accountId, workspaceId, "Reading what an agent changed in a doc", (token) =>
+          server.getDocAgentRun(token, workspaceId, docId, runId),
+        ),
+        (answer) => withFallback(answer, docNotices.agentRunsNotLoaded),
+      ),
+    undoAgentRun: (accountId, workspaceId, docId, runId) =>
+      Effect.map(
+        ask(accountId, workspaceId, "Undoing what an agent changed in a doc", (token) =>
+          server.undoDocAgentRun(token, workspaceId, docId, runId),
+        ),
+        (answer) => withFallback(answer, docNotices.agentUndoFailed),
+      ),
     listVersions: (accountId, workspaceId, docId) =>
       Effect.map(
         ask(accountId, workspaceId, "Loading a doc's versions", (token) =>
@@ -1011,6 +1046,26 @@ export class Docs extends Context.Service<
       commentId: string,
       resolved: boolean,
     ): Effect.Effect<DocsAnswer<DocComment>>;
+    /** What agents changed in a Space's prose doc, the latest first; everyone who has the doc. */
+    listAgentRuns(
+      accountId: string,
+      workspaceId: string,
+      docId: string,
+    ): Effect.Effect<DocsAnswer<DocAgentRunList>>;
+    /** One of them with where its changes are. */
+    getAgentRun(
+      accountId: string,
+      workspaceId: string,
+      docId: string,
+      runId: string,
+    ): Effect.Effect<DocsAnswer<DocAgentRunDetail>>;
+    /** Takes back what nobody edited since; editors only (`edit` role). */
+    undoAgentRun(
+      accountId: string,
+      workspaceId: string,
+      docId: string,
+      runId: string,
+    ): Effect.Effect<DocsAnswer<DocAgentRunDetail>>;
     /** The doc's older versions, newest first; editors only (`edit` role). */
     listVersions(
       accountId: string,

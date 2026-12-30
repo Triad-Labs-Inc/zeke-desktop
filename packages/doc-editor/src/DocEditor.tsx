@@ -18,7 +18,14 @@ import {
   type Ref,
 } from "react";
 import type * as Y from "yjs";
-import { ChangeMarks, changeMarksKey, type DocChangeMark, noChangeMarks } from "./changeMarks.ts";
+import {
+  ChangeMarks,
+  changeMarksKey,
+  copyInBrowser,
+  type CopyText,
+  type DocChangeMark,
+  noChangeMarks,
+} from "./changeMarks.ts";
 import { CommentButton } from "./CommentButton.tsx";
 import {
   CommentHighlights,
@@ -144,6 +151,8 @@ export type DocEditorProps = {
   readonly editorRef?: Ref<DocEditorHandle>;
   /** What an agent changed, drawn beside the blocks and never kept in the doc. Keep it stable. */
   readonly changeMarks?: ReadonlyArray<DocChangeMark>;
+  /** Copies earlier wording; by default with the browser's own clipboard, which a WebView may refuse. */
+  readonly copyText?: CopyText;
   /** The others' carets and selections to draw; read without rendering React. */
   readonly remoteCursors?: RemoteCursorStore;
   /**
@@ -282,6 +291,7 @@ export function DocEditor({
   className,
   editorRef,
   changeMarks = noChangeMarks,
+  copyText = copyInBrowser,
   remoteCursors,
   onLocalCursorChange,
   fitCursorFlags = false,
@@ -325,6 +335,10 @@ export function DocEditor({
     }),
   );
   const [changes] = useState(() => createBox(changeMarks));
+  const [copy] = useState(() => createBox(copyText));
+  useLayoutEffect(() => {
+    copy.set(copyText);
+  }, [copy, copyText]);
   const [selectComment] = useState(() => createBox(onSelectComment));
   useLayoutEffect(() => {
     selectComment.set(onSelectComment);
@@ -381,6 +395,7 @@ export function DocEditor({
       ChangeMarks.configure({
         fragment: ydoc.getXmlFragment(docYjsFragmentName),
         read: changes.get,
+        copyText: (text) => copy.get()(text),
       }),
       DocImageUploads.configure({ controller: uploads }),
       LinkPreviewPaste.configure({ adapter: linkPreviews.get }),
@@ -397,6 +412,7 @@ export function DocEditor({
       comments,
       selectComment,
       changes,
+      copy,
       uploads,
       linkPreviews,
     ],

@@ -377,8 +377,8 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
 
           const inspect = new DatabaseSync(dbPath, { readOnly: true });
           try {
-            assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 18);
-            assert.strictEqual(studioSchemaVersion, 18);
+            assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 19);
+            assert.strictEqual(studioSchemaVersion, 19);
             // v5: a native session remembers the folder it was bound in.
             assert.include(
               inspect
@@ -399,6 +399,8 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
             assert.include(indexes, "idx_coding_turn_snapshots_chat_created");
             // v17: what each agent run changed in a private doc.
             assert.include(indexes, "doc_run_changes_file_idx");
+            // v19: what agents changed, or asked to change, in Spaces' docs.
+            assert.include(indexes, "space_edits_run_idx");
             // v8: a file remembers the run that made it.
             assert.include(indexes, "library_files_created_run_idx");
             assert.lengthOf(inspect.prepare("PRAGMA foreign_key_check").all(), 0);
@@ -692,6 +694,7 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
               copyPrivateFiles: true,
               maxRunningThreads: 9,
               fullAccessMaySend: true,
+              fullAccessMayEditSpaces: true,
             });
             assert.deepStrictEqual(chosen, {
               titleModel: { provider: "claude-code", model: "claude-haiku-4-5" },
@@ -701,6 +704,7 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
               copyPrivateFiles: true,
               maxRunningThreads: 9,
               fullAccessMaySend: true,
+              fullAccessMayEditSpaces: true,
             });
             assert.deepStrictEqual(
               (yield* studio.updateSettings(scopeA, { titleModel: "off" })).titleModel,
@@ -732,6 +736,7 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
               copyPrivateFiles: true,
               maxRunningThreads: 9,
               fullAccessMaySend: true,
+              fullAccessMayEditSpaces: true,
             });
           }),
         );

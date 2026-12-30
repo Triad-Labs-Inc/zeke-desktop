@@ -41,6 +41,10 @@ export interface DocChangeMark {
   readonly canCopy: boolean;
 }
 
+export type CopyText = (text: string) => Promise<void>;
+
+export const copyInBrowser: CopyText = (text) => navigator.clipboard.writeText(text);
+
 export const noChangeMarks: ReadonlyArray<DocChangeMark> = [];
 
 export const changeMarksKey = new PluginKey<ChangeMarksState>("zekeDocChangeMarks");
@@ -150,14 +154,14 @@ const wordsOf = (block: ProseMirrorNode): string =>
     ? [block.attrs["caption"], block.attrs["alt"], block.attrs["url"]].filter(Boolean).join("\n")
     : block.textBetween(0, block.content.size, "\n", "\n");
 
-const copyButton = (words: string): HTMLElement => {
+const copyButton = (words: string, copyText: CopyText): HTMLElement => {
   const button = document.createElement("button");
   button.type = "button";
   button.className = "zeke-doc-earlier__copy";
   button.textContent = "Copy";
   button.setAttribute("aria-label", "Copy the earlier wording");
   button.addEventListener("click", () => {
-    navigator.clipboard.writeText(words).then(
+    copyText(words).then(
       () => {
         button.textContent = "Copied";
       },
@@ -170,7 +174,12 @@ const copyButton = (words: string): HTMLElement => {
 };
 
 /** The block as it was, struck through and only to be read. */
-const drawEarlier = (schema: Schema, block: ProseMirrorNode, mark: DocChangeMark): HTMLElement => {
+const drawEarlier = (
+  schema: Schema,
+  block: ProseMirrorNode,
+  mark: DocChangeMark,
+  copyText: CopyText,
+): HTMLElement => {
   const box = widgetBox("zeke-doc-earlier", mark);
   box.append(hiddenWords("Earlier wording: "));
   const words = document.createElement("div");
@@ -185,7 +194,7 @@ const drawEarlier = (schema: Schema, block: ProseMirrorNode, mark: DocChangeMark
   }
   box.append(words);
   const plain = wordsOf(block);
-  if (mark.canCopy && plain !== "") box.append(copyButton(plain));
+  if (mark.canCopy && plain !== "") box.append(copyButton(plain, copyText));
   return box;
 };
 
@@ -205,6 +214,7 @@ const drawMarks = (
   doc: ProseMirrorNode,
   schema: Schema,
   placed: ReadonlyArray<PlacedMark>,
+  copyText: CopyText,
 ): DecorationSet => {
   const decorations: Array<Decoration> = [];
   const widget = (pos: number, key: string, side: number, draw: () => HTMLElement) => {
@@ -220,7 +230,7 @@ const drawMarks = (
       // Above the block, and what was removed there above both.
       const side = mark.blockId === null ? -2 : -1;
       const key = `earlier ${mark.group} ${mark.key} ${mark.canCopy}`;
-      widget(pos, key, side, () => drawEarlier(schema, block, mark));
+      widget(pos, key, side, () => drawEarlier(schema, block, mark, copyText));
     }
     if (mark.blockId === null) {
       if (block !== null) continue;
@@ -260,21 +270,23 @@ export interface ChangeMarksOptions {
   readonly fragment: Y.XmlFragment | null;
   /** Read at draw time, so new marks need no new editor. */
   readonly read: () => ReadonlyArray<DocChangeMark>;
+  readonly copyText: CopyText;
 }
 
 const stateOf = (
   { doc, schema }: EditorState,
   placed: ReadonlyArray<PlacedMark>,
+  copyText: CopyText,
   hasLost = false,
 ): ChangeMarksState => ({
   placed,
   hasLost,
-  drawn: placed.length === 0 ? DecorationSet.empty : drawMarks(doc, schema, placed),
+  drawn: placed.length === 0 ? DecorationSet.empty : drawMarks(doc, schema, placed, copyText),
 });
 
-const changeMarksPlugin = ({ fragment, read }: ChangeMarksOptions) => {
+const changeMarksPlugin = ({ fragment, read, copyText }: ChangeMarksOptions) => {
   const found = (state: EditorState) =>
-    stateOf(state, fragment === null ? [] : placeMarks(state.doc, fragment, read()));
+    stateOf(state, fragment === null ? [] : placeMarks(state.doc, fragment, read()), copyText);
   return new Plugin<ChangeMarksState>({
     key: changeMarksKey,
     state: {
@@ -293,7 +305,12 @@ const changeMarksPlugin = ({ fragment, read }: ChangeMarksOptions) => {
           };
         }
         const placed = mapMarks(previous.placed, transaction);
-        return stateOf(state, placed, previous.hasLost || placed.length < previous.placed.length);
+        return stateOf(
+          state,
+          placed,
+          copyText,
+          previous.hasLost || placed.length < previous.placed.length,
+        );
       },
     },
     // Runs after the sync plugin's own, whose extension has a higher priority: Yjs has the edit by now.
@@ -312,7 +329,7 @@ const changeMarksPlugin = ({ fragment, read }: ChangeMarksOptions) => {
 /** The Tiptap extension around {@link changeMarksPlugin}. */
 export const ChangeMarks = Extension.create<ChangeMarksOptions>({
   name: "zekeDocChangeMarks",
-  addOptions: () => ({ fragment: null, read: () => noChangeMarks }),
+  addOptions: () => ({ fragment: null, read: () => noChangeMarks, copyText: copyInBrowser }),
   addProseMirrorPlugins() {
     return [changeMarksPlugin(this.options)];
   },

@@ -1,3 +1,4 @@
+import * as Clipboard from "expo-clipboard";
 import { useRouter } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { KeyboardAvoidingView, Platform, Pressable, StyleSheet, View } from "react-native";
@@ -31,6 +32,7 @@ import { BackButton } from "../ui/BackButton.tsx";
 import { Banner } from "../ui/Banner.tsx";
 import { Ellipsis, Eye, MessageSquare, WifiOff } from "../ui/icons.ts";
 import { LocalImageViewerModal } from "../ui/ImageViewerModal.tsx";
+import { DocAgentRunsStrip } from "./DocAgentRunsStrip.tsx";
 import { DocCommentsSheet } from "./DocCommentsSheet.tsx";
 import { DocGoneView } from "./DocGoneView.tsx";
 import { DocHistorySheet } from "./DocHistorySheet.tsx";
@@ -144,6 +146,7 @@ export function DocEditorView({
         // oxlint-disable-next-line unicorn/require-post-message-target-origin
         post: (text) => view?.postMessage(text),
         openLink,
+        copyText: (text) => void Clipboard.setStringAsync(text).catch(() => undefined),
         theme: scheme,
         now,
       }),
@@ -194,6 +197,7 @@ export function DocEditorView({
     [pendingComment, pendingBlockComment],
   );
   const commentsView = useSyncExternalStore(link.comments.subscribe, link.comments.view);
+  const agentRunsView = useSyncExternalStore(link.agentRuns.subscribe, link.agentRuns.view);
   const historyView = useSyncExternalStore(link.history.subscribe, link.history.view);
   // The people `@` offers in a comment; the list changes rarely.
   const viewerId = docs.viewerId();
@@ -484,6 +488,15 @@ export function DocEditorView({
           onSaveCopy={() => {
             void link.saveCopy();
           }}
+        />
+      )}
+      {editing || viewerId === null ? null : (
+        <DocAgentRunsStrip
+          view={agentRunsView}
+          agentRuns={link.agentRuns}
+          viewerId={viewerId}
+          canUndo={config.mode === "edit"}
+          now={now}
         />
       )}
       {rescue.problem === null || notice?.rescue !== true ? null : (

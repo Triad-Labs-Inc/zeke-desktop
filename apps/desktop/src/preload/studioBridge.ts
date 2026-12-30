@@ -72,6 +72,8 @@ export const createStudioPreloadApi = (
   answerStudioQuestion: (request) =>
     ipcRenderer.invoke(StudioIpcChannel.answerStudioQuestion, request),
   answerStudioSend: (request) => ipcRenderer.invoke(StudioIpcChannel.answerStudioSend, request),
+  answerStudioSpaceEdit: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.answerStudioSpaceEdit, request),
   decideStudioTalk: (request) => ipcRenderer.invoke(StudioIpcChannel.decideStudioTalk, request),
   continueStudioChatWithMail: (request) =>
     ipcRenderer.invoke(StudioIpcChannel.continueStudioChatWithMail, request),

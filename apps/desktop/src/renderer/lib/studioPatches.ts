@@ -709,6 +709,7 @@ export const applyChatPatches = (
   let questions = page.questions;
   let sentThreadMessages = page.sentThreadMessages;
   let workspaceSends = page.workspaceSends;
+  let spaceEdits = page.spaceEdits;
 
   for (const patch of patches) {
     switch (patch.kind) {
@@ -762,6 +763,14 @@ export const applyChatPatches = (
           : [...(workspaceSends ?? []), send];
         break;
       }
+      case "space_edit_changed": {
+        const { edit } = patch;
+        const isKnown = spaceEdits?.some(({ id }) => id === edit.id) === true;
+        spaceEdits = isKnown
+          ? spaceEdits?.map((each) => (each.id === edit.id ? edit : each))
+          : [...(spaceEdits ?? []), edit];
+        break;
+      }
       case "library_file_upserted":
         if (patch.file.sourceChatId === page.chatId) {
           libraryFiles = upsertLibraryFile(libraryFiles ?? [], patch.file);
@@ -809,6 +818,7 @@ export const applyChatPatches = (
     ...(questions !== undefined ? { questions } : {}),
     ...(sentThreadMessages !== undefined ? { sentThreadMessages } : {}),
     ...(workspaceSends !== undefined ? { workspaceSends } : {}),
+    ...(spaceEdits !== undefined ? { spaceEdits } : {}),
   };
 };
 

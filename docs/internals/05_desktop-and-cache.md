@@ -145,7 +145,7 @@
   sent again in one run changes nothing while what it made is still there, since an agent whose
   answer never arrived tries again. So a run at work never forgets a call it saved, whatever other
   runs do, and the call is noted when SQLite has the version, as saving can still fail after that. A
-  Space's doc has no agent path.
+  Space's doc is changed through the server instead (below).
 - **A file dropped on a Space becomes a document in Main, and never leaves the computer itself:**
   only the finished document's seed is sent
   ([AddedFiles.ts](../../apps/desktop/src/main/addedFiles/AddedFiles.ts)). When the answer to a create
@@ -436,6 +436,17 @@
   with the same id, so whatever closes questions closes it, and only Send and Decline settle it. Its
   text never counts as the person's own words, though they let it go out in their name. The agent's
   call must not wait for the scope's lock: deleting its thread holds that lock until the call is over.
+- **An agent edits a Space's prose doc live, under rules main keeps in every permission mode**
+  ([studioSpaceEditing.ts](../../apps/desktop/src/main/studio/studioSpaceEditing.ts)): only a turn
+  that could send can edit, and only where the person may, asked of the server again when they press
+  Allow. It goes unasked in a Space the person tagged, or one that holds an item they tagged, by the
+  same rules as a tagged direct message, and with Full access once they agreed to that: this consent
+  is apart from the one for sending, as a thread may have Full access from before either. Allow is for
+  that one change, opens nothing for the next, and makes it a run of its own to undo; the unasked
+  changes of a turn are one run together. What a chat has seen of a doc is kept in memory only, so
+  after a restart its agent reads the doc again before it can change it. Each change is written down
+  before it leaves, as a message is, and one the person must allow is first tried on a copy here, so
+  they are never asked for a change that can't be made.
 - **The search over threads is a disposable file of its own**, `<database>.search.sqlite`
   ([studioThreadSearchIndex.ts](../../apps/desktop/src/main/studio/store/studioThreadSearchIndex.ts)):
   the database only logs what changed, so a damaged or missing index never stops anyone from opening

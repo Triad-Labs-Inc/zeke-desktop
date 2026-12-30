@@ -1,5 +1,7 @@
 import {
   DocActionNotAllowed,
+  DocAgentChangeTooLarge,
+  DocAgentRunNotFound,
   DocCommentNotFound,
   DocFolderNotFound,
   DocNotFound,
@@ -103,6 +105,10 @@ export const docNotices = {
   versionNotLoaded: "Zeke could not open this version.",
   versionGone: "This version is not available any more.",
   versionCopyFailed: "Zeke could not open this version as a new doc. Try again in a moment.",
+  agentRunsNotLoaded: "Zeke could not load what agents changed.",
+  agentRunGone: "These changes can no longer be undone.",
+  agentUndoFailed: "Zeke could not undo these changes. Try again in a moment.",
+  noRoomToUndo: "This doc has no room for what was there before. Delete something first.",
   publicLinksOff: "Public links are turned off for this workspace.",
   publicLinkGone: "This doc's public link is already off.",
   publicLinksNotLoaded: "Zeke could not load the public links.",
@@ -124,6 +130,12 @@ export const docsNoticeOf = (
   }
   if (failure instanceof DocVersionNotFound) {
     return docNotices.versionGone;
+  }
+  if (failure instanceof DocAgentRunNotFound) {
+    return docNotices.agentRunGone;
+  }
+  if (failure instanceof DocAgentChangeTooLarge) {
+    return docNotices.noRoomToUndo;
   }
   if (failure instanceof PublicDocLinksDisabled) {
     return docNotices.publicLinksOff;

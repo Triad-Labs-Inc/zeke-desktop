@@ -99,17 +99,20 @@ const run = <A, E>(
   use: (
     views: Array<DocsView>,
     commentChanges: Array<DocCommentsChange>,
+    agentRunChanges: Array<DocCommentsChange>,
   ) => Effect.Effect<A, E, Docs | DocSync | Cache | Workspaces>,
   done: (view: DocsView) => boolean = (view) =>
     view.workspace?.status === "loaded" && !view.workspace.fromCache,
 ) => {
   const views: Array<DocsView> = [];
   const commentChanges: Array<DocCommentsChange> = [];
+  const agentRunChanges: Array<DocCommentsChange> = [];
   const docsListener = Layer.succeed(
     DocsListener,
     DocsListener.of({
       changed: (view) => Effect.sync(() => views.push(view)),
       commentsChanged: (change) => Effect.sync(() => commentChanges.push(change)),
+      agentRunsChanged: (change) => Effect.sync(() => agentRunChanges.push(change)),
     }),
   );
   const docSyncListener = Layer.succeed(
@@ -133,7 +136,7 @@ const run = <A, E>(
     yield* waitForView((view) => view.accounts.every((account) => account.status !== "checking"));
     yield* waitForWorkspaces((view) => view.accounts.every((list) => list.status !== "loading"));
     yield* waitForDocs(done);
-    return yield* use(views, commentChanges);
+    return yield* use(views, commentChanges, agentRunChanges);
   }).pipe(
     Effect.provide(
       Docs.layer.pipe(
@@ -628,6 +631,28 @@ describe("Docs", () => {
           }
           yield* waitUntil("the comment notice passed on", () => commentChanges.length > 0);
           assert.deepStrictEqual(commentChanges, [
+            { accountId: ada.id, workspaceId: setup.engine, docId: setup.notes.id },
+          ]);
+        }),
+      );
+    }),
+  );
+
+  it.effect("passes on that agents changed a doc, and that a notice of it may have been lost", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      yield* run(setup, (_views, _commentChanges, agentRunChanges) =>
+        Effect.gen(function* () {
+          yield* TestClock.adjust("1 second");
+          yield* settle;
+          // The socket caught up when it opened.
+          assert.isTrue(agentRunChanges.some(({ docId }) => docId === null));
+          agentRunChanges.length = 0;
+          for (const socket of setup.liveWorld.room.openSockets(setup.engine)) {
+            socket.notify({ _tag: "DocAgentRunsChanged", docId: setup.notes.id });
+          }
+          yield* waitUntil("the notice passed on", () => agentRunChanges.length > 0);
+          assert.deepStrictEqual(agentRunChanges, [
             { accountId: ada.id, workspaceId: setup.engine, docId: setup.notes.id },
           ]);
         }),

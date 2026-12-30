@@ -224,7 +224,8 @@ export function StudioSendRequest({
   );
 }
 
-function OutcomeRow({
+/** What became of something an agent did, or asked to do, in the workspace. */
+export function OutcomeRow({
   icon: Icon,
   children,
   detail,

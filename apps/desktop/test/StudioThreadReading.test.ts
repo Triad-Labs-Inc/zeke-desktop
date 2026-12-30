@@ -13,6 +13,7 @@ import {
 } from "../src/main/studio/studioZekeTools.ts";
 import {
   noQuestionTools,
+  noSpaceTools,
   noStudioWorkspace,
   createTempRootTracker,
   defaultTarget,
@@ -56,6 +57,7 @@ const agentIn = (
   const call = makeStudioZekeTools({
     workspace: noStudioWorkspace,
     store,
+    ...noSpaceTools(),
     questions: noQuestionTools,
     sendMessage: noQuestionTools.askUser,
     sendChannelMessage: noQuestionTools.askUser,

@@ -15,6 +15,7 @@ import type {
   DocShareSlackPerson,
   DocsAnswer,
   DocsZekeApi,
+  DocAgentRunDetailEncoded,
   DocVersionDetailEncoded,
   PickedDocImage,
   WorkspacePublicDocLinksEncoded,
@@ -68,7 +69,11 @@ import type { DocDownloadAnswer, DocFileZekeApi } from "../src/docFileIpc.ts";
 export type DocsCall =
   | Exclude<
       keyof DocsZekeApi,
-      "docs" | "onDocsChanged" | "onDocSessionEvent" | "onDocCommentsChanged"
+      | "docs"
+      | "onDocsChanged"
+      | "onDocSessionEvent"
+      | "onDocCommentsChanged"
+      | "onDocAgentRunsChanged"
     >
   | keyof WorkbookZekeApi
   | keyof DeckZekeApi
@@ -140,6 +145,12 @@ export interface FakeDocsOptions {
   readonly shareSlackPeople?: ReadonlyArray<DocShareSlackPerson>;
   /** The comments on the server at the start, each naming its doc. */
   readonly comments?: ReadonlyArray<DocCommentEncoded>;
+  /** What agents changed in every doc a test opens, as main answers it at each call. */
+  readonly agentRuns?: () => ReadonlyArray<DocAgentRunDetailEncoded>;
+  /** What undoing one answers, at once or later. */
+  readonly undoAgentRun?: (
+    runId: string,
+  ) => ReturnType<DocsZekeApi["undoDocAgentRun"]> | DocsAnswer<DocAgentRunDetailEncoded>;
   /** The kept versions on the server, each naming its doc, newest first. */
   readonly versions?: ReadonlyArray<DocVersionDetailEncoded>;
   /** The workspace's public links switch and its docs with a link on, for Settings › Docs. */
@@ -333,6 +344,7 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
   const docCursors: Array<{ readonly sessionId: string; readonly place: DocLocalPlace }> = [];
   const closedSessions: Array<string> = [];
   const commentListeners = new Set<(event: DocCommentsChangedEvent) => void>();
+  const agentRunListeners = new Set<(event: DocCommentsChangedEvent) => void>();
   let comments: ReadonlyArray<DocCommentEncoded> = options.comments ?? [];
   let commentsMade = 0;
   const versions: ReadonlyArray<DocVersionDetailEncoded> = options.versions ?? [];
@@ -830,6 +842,20 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
       }));
       return Promise.resolve(changed === undefined ? refused : { status: "done", value: changed });
     },
+    listDocAgentRuns: (...args) => {
+      record("listDocAgentRuns", args);
+      const runs = options.agentRuns?.().map(({ run }) => run) ?? [];
+      return Promise.resolve({ status: "done", value: { _tag: "DocAgentRunList", runs } });
+    },
+    getDocAgentRun: (...args) => {
+      record("getDocAgentRun", args);
+      const found = options.agentRuns?.().find(({ run }) => run.id === args[3]);
+      return Promise.resolve(found === undefined ? refused : { status: "done", value: found });
+    },
+    undoDocAgentRun: (...args) => {
+      record("undoDocAgentRun", args);
+      return Promise.resolve(options.undoAgentRun?.(args[3]) ?? refused);
+    },
     listDocVersions: (...args) => {
       record("listDocVersions", args);
       const failure = failingVersionCalls.get("list");
@@ -955,6 +981,12 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
             : { _tag: "DocLinkPreviewResolved", preview, formatVersion: 2 },
       });
     },
+    onDocAgentRunsChanged: (listener) => {
+      agentRunListeners.add(listener);
+      return () => {
+        agentRunListeners.delete(listener);
+      };
+    },
     onDocCommentsChanged: (listener) => {
       commentListeners.add(listener);
       return () => {
@@ -983,6 +1015,10 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
   const setComments = (next: ReadonlyArray<DocCommentEncoded>) => {
     comments = next;
   };
+  const pushDocAgentRunsChanged = (event: DocCommentsChangedEvent) => {
+    for (const listener of agentRunListeners) listener(event);
+  };
+
   const pushDocCommentsChanged = (event: DocCommentsChangedEvent) => {
     for (const listener of commentListeners) {
       listener(event);
@@ -1019,6 +1055,7 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
     heldVersionReads,
     setComments,
     setLinkPreviews,
+    pushDocAgentRunsChanged,
     pushDocCommentsChanged,
     docUpdates,
     docCursors,

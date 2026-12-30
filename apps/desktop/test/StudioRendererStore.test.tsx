@@ -1143,7 +1143,11 @@ describe("Studio Zustand store revisioning, scope isolation & draft/capability l
           ? Promise.reject(new Error("Main is gone"))
           : Promise.resolve({
               ok: true,
-              data: { titleModel: "auto" as const, fullAccessMaySend: true },
+              data: {
+                titleModel: "auto" as const,
+                fullAccessMaySend: true,
+                fullAccessMayEditSpaces: true,
+              },
             }),
       );
       const fake = fakeStudioApi({
@@ -1159,7 +1163,7 @@ describe("Studio Zustand store revisioning, scope isolation & draft/capability l
 
       actions.acknowledgeFullAccess();
       expect(updateStudioSettings.mock.calls).toEqual([
-        [{ fullAccessMaySend: true, expectedScope: scopeA }],
+        [{ fullAccessMaySend: true, fullAccessMayEditSpaces: true, expectedScope: scopeA }],
       ]);
       isBroken = false;
       await actions.loadSnapshot();
@@ -1219,7 +1223,7 @@ describe("Studio Zustand store revisioning, scope isolation & draft/capability l
     }
   });
 
-  it.each(["v2", "v3"])(
+  it.each(["v2", "v3", "v4"])(
     "downgrades %s Full access defaults and saved Full access threads to supervised until what it allows now is acknowledged",
     async (prior) => {
       const scopeKey = `${scopeA.accountId}:${scopeA.workspaceId}`;

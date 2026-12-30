@@ -44,7 +44,7 @@ import {
   waitForEffect,
   withReadySupervisor,
 } from "./studioRunnerTestHelpers.ts";
-import { noQuestionTools, noStudioWorkspace } from "./studioStoreTestHelpers.ts";
+import { noQuestionTools, noSpaceTools, noStudioWorkspace } from "./studioStoreTestHelpers.ts";
 import { makeStudioHarness } from "./studioServiceTestHelpers.ts";
 
 afterEach(cleanupTempDirs);
@@ -273,6 +273,7 @@ describe("main's answers to the Zeke tools", () => {
         store,
         startThread,
         stopThread,
+        ...noSpaceTools(),
         questions: noQuestionTools,
         sendMessage: noQuestionTools.askUser,
         sendChannelMessage: noQuestionTools.askUser,
@@ -292,6 +293,7 @@ describe("main's answers to the Zeke tools", () => {
         store,
         startThread,
         stopThread,
+        ...noSpaceTools(),
         questions: noQuestionTools,
         sendMessage: noQuestionTools.askUser,
         sendChannelMessage: noQuestionTools.askUser,
@@ -358,6 +360,7 @@ describe("main's answers to the Zeke tools", () => {
         store,
         startThread,
         stopThread,
+        ...noSpaceTools(),
         questions: noQuestionTools,
         sendMessage: noQuestionTools.askUser,
         sendChannelMessage: noQuestionTools.askUser,
@@ -507,7 +510,7 @@ describe("the way from a run to main", () => {
 
 describe("what a new session is told about the Zeke tools", () => {
   it("is a short block of its own, after the document guidance", () => {
-    assert.isBelow(zekeToolInstructions.length, 2_100);
+    assert.isBelow(zekeToolInstructions.length, 2_200);
     assert.include(zekeToolInstructions, `\`${tool}\``);
     assert.notInclude(studioDocumentWorkflowInstructions, "zeke_");
     assert.strictEqual(

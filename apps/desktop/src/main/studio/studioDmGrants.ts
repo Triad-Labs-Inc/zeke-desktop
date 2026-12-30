@@ -1,11 +1,13 @@
 import type { StudioScope } from "@zeke/shared";
+import type { StudioLinkTarget } from "@zeke/shared/studioLinks";
 import { studioMentionsIn } from "@zeke/shared/studioMentions";
 import { Effect } from "effect";
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
 
 /**
- * Which direct messages an agent may read: only those the person tagged with `@`,
- * themselves, in the very thread the agent works in.
+ * What the person's tags open to an agent: the direct messages it may read, which are only those
+ * the person tagged with `@`, themselves, in the very thread the agent works in; and by the same
+ * rules the Spaces whose docs it may change without asking them (`studioSpaceEditing.ts`).
  *
  * - Only what the person typed in that thread counts (`listTypedMessages`): no
  *   answer, tool result, report, title or another thread's message, whatever link
@@ -32,22 +34,23 @@ export interface DmGrantLookup {
 
 const isQuoted = (line: string): boolean => /^\s*>/u.test(line);
 
-/** The direct messages that `words`, the person's own, tag. */
-export const dmsTaggedIn = (words: string): ReadonlySet<string> =>
-  new Set(
-    studioMentionsIn(
-      words
-        .split("\n")
-        .filter((line) => !isQuoted(line))
-        .join("\n"),
-    ).flatMap(({ target, label }) =>
-      // Only a tag starts with `@`: a link an agent wrote, pasted along, does not.
-      target.kind === "dm" && label.startsWith("@") ? [target.id] : [],
-    ),
+/** What `words`, the person's own, tag. */
+export const targetsTaggedIn = (words: string): ReadonlyArray<StudioLinkTarget> =>
+  studioMentionsIn(
+    words
+      .split("\n")
+      .filter((line) => !isQuoted(line))
+      .join("\n"),
+  ).flatMap(({ target, label }) =>
+    // Only a tag starts with `@`: a link an agent wrote, pasted along, does not.
+    label.startsWith("@") ? [target] : [],
   );
 
-/** Whether a direct message can be opened to this run at all. */
-export const canBeGivenDms = (
+/**
+ * Whether this run is a turn of the person's own, in a thread of their own that may do more than
+ * read: only such a one can be given anything by what they tag, or act as them in the workspace.
+ */
+export const isPersonsOwnTurn = (
   { store, isWokenByAnswerAlone }: DmGrantLookup,
   scope: StudioScope,
   { chatId, runId }: { readonly chatId: string; readonly runId: string },
@@ -65,23 +68,46 @@ export const canBeGivenDms = (
     );
   });
 
-const none: ReadonlySet<string> = new Set();
-
-/** The IDs of the direct messages opened to this run's thread. */
-export const dmsOpenTo = (
+/** What the person tagged for this run's thread, by the rules above; nothing for a run that gets none. */
+export const taggedFor = (
   lookup: DmGrantLookup,
   scope: StudioScope,
   caller: { readonly chatId: string; readonly runId: string },
-): Effect.Effect<ReadonlySet<string>, StudioStoreError> =>
+): Effect.Effect<ReadonlyArray<StudioLinkTarget>, StudioStoreError> =>
   Effect.gen(function* () {
-    if (!(yield* canBeGivenDms(lookup, scope, caller))) return none;
+    if (!(yield* isPersonsOwnTurn(lookup, scope, caller))) return [];
     const typed = yield* lookup.store.listTypedMessages(scope, caller.chatId);
-    return new Set(
+    return (
       typed
         // Its own words count before it begins: that is when it is told what they name.
         .filter(({ runs }) =>
           runs.some(({ runId, hasBegun }) => hasBegun || runId === caller.runId),
         )
-        .flatMap(({ text }) => [...dmsTaggedIn(text)]),
+        .flatMap(({ text }) => targetsTaggedIn(text))
     );
   });
+
+const idsOf = (
+  targets: ReadonlyArray<StudioLinkTarget>,
+  kind: StudioLinkTarget["kind"],
+): ReadonlySet<string> =>
+  new Set(targets.filter((target) => target.kind === kind).map(({ id }) => id));
+
+/** The IDs of the direct messages opened to this run's thread. */
+export const dmsOpenTo = (...args: Parameters<typeof taggedFor>) =>
+  taggedFor(...args).pipe(Effect.map((targets) => idsOf(targets, "dm")));
+
+/** The Spaces, and the items of Spaces, the person tagged for this run's thread. */
+export interface SpaceTags {
+  readonly spaceIds: ReadonlySet<string>;
+  readonly docIds: ReadonlySet<string>;
+}
+export const spaceTagsFor = (
+  ...args: Parameters<typeof taggedFor>
+): Effect.Effect<SpaceTags, StudioStoreError> =>
+  taggedFor(...args).pipe(
+    Effect.map((targets) => ({
+      spaceIds: idsOf(targets, "space"),
+      docIds: idsOf(targets, "doc"),
+    })),
+  );

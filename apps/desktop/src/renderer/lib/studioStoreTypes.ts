@@ -73,6 +73,7 @@ import type {
   StudioStopThreadResult,
   StudioZekeApi,
   StudioAnswerSendRequest,
+  StudioAnswerSpaceEditRequest,
   StudioQuestionReply,
 } from "../../studioIpc.ts";
 import type { DownloadFormat } from "../../downloadFormats.ts";
@@ -427,6 +428,11 @@ export interface StudioStoreActions {
   readonly answerSend: (
     sendId: string,
     action: StudioAnswerSendRequest["action"],
+  ) => Promise<StudioQuestionOutcome>;
+  /** And for a change an agent wants to make to a doc in a Space. */
+  readonly answerSpaceEdit: (
+    editId: string,
+    action: StudioAnswerSpaceEditRequest["action"],
   ) => Promise<StudioQuestionOutcome>;
   readonly recoverRun: (chatId: string, runId: string, mode: StudioRecoverMode) => Promise<void>;
   readonly archiveChat: (chatId: string) => Promise<void>;

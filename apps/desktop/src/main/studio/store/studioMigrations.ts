@@ -774,6 +774,35 @@ export const studioMigrations: ReadonlyArray<(database: DatabaseSync, dbPath: st
       END;
     `);
   },
+  // 19: What agents change in Spaces' docs, or ask the person to allow (`studioSpaceEditOps.ts`).
+  (database) => {
+    database.exec(`
+      -- work_json, which can be large, is last: SQLite reads through all before the one asked for.
+      CREATE TABLE space_edits (
+        id TEXT PRIMARY KEY,
+        chat_id TEXT NOT NULL REFERENCES chats (chat_id) ON DELETE CASCADE,
+        run_id TEXT NOT NULL REFERENCES runs (run_id) ON DELETE CASCADE,
+        status TEXT NOT NULL
+          CHECK (status IN ('editing', 'waiting', 'edited', 'declined', 'changed_first',
+                            'view_only', 'no_access', 'refused', 'failed')),
+        is_asked INTEGER NOT NULL CHECK (is_asked IN (0, 1)),
+        is_unsure INTEGER NOT NULL DEFAULT 0 CHECK (is_unsure IN (0, 1)),
+        call_id TEXT NOT NULL UNIQUE,
+        agent TEXT NOT NULL,
+        doc_id TEXT,
+        title TEXT NOT NULL,
+        space_id TEXT NOT NULL,
+        space_name TEXT NOT NULL,
+        changed_by_json TEXT,
+        failure TEXT,
+        created_at TEXT NOT NULL,
+        settled_at TEXT,
+        work_json TEXT
+      ) STRICT;
+      CREATE INDEX space_edits_chat_idx ON space_edits (chat_id, created_at);
+      CREATE INDEX space_edits_run_idx ON space_edits (run_id);
+    `);
+  },
 ];
 
 export type StudioExpectedSchema = Readonly<Record<string, ReadonlyArray<string>>>;
@@ -1050,6 +1079,25 @@ export const studioExpectedSchema: StudioExpectedSchema = {
     "settled_at",
   ],
   private_reads: ["chat_id", "place_id", "kind", "label", "is_through_thread", "read_at"],
+  space_edits: [
+    "id",
+    "chat_id",
+    "run_id",
+    "status",
+    "is_asked",
+    "is_unsure",
+    "call_id",
+    "agent",
+    "doc_id",
+    "title",
+    "space_id",
+    "space_name",
+    "changed_by_json",
+    "failure",
+    "created_at",
+    "settled_at",
+    "work_json",
+  ],
 };
 
 export const studioExpectedTables: ReadonlyArray<string> = Object.keys(studioExpectedSchema);
@@ -1077,6 +1125,7 @@ const studioTableAddedIn: Readonly<Record<string, number>> = {
   doc_call_traces: 17,
   workspace_sends: 18,
   private_reads: 18,
+  space_edits: 19,
 };
 
 /**

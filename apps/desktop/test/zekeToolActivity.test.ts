@@ -341,6 +341,20 @@ describe("a call to a Zeke tool in the conversation", () => {
       "Read Product principles",
       "Tried to read a doc",
     ],
+    [
+      "zeke_edit_space_doc",
+      { doc: id, ops: [] },
+      { state: "edited", doc: { title: "Launch plan" } },
+      "Edited Launch plan",
+      "Tried to edit a doc",
+    ],
+    [
+      "zeke_edit_space_doc",
+      { doc: id, ops: [] },
+      { state: "waiting", doc: { title: "Launch plan" } },
+      "Asked you to edit Launch plan",
+      "Tried to edit a doc",
+    ],
   ] as const)("says what %s did in the workspace", (tool, args, data, done, tried) => {
     for (const [, harness] of harnesses) {
       const steps = stepsOf(harness, tool, args, { ok: true, data });

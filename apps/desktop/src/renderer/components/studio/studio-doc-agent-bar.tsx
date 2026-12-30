@@ -213,7 +213,7 @@ function StopButton({ chatId, runId }: { readonly chatId: string; readonly runId
 }
 
 /** Says each line once to a screen reader, whatever else on the bar changes. */
-function Announcer({ lines }: { readonly lines: ReadonlyArray<string> }) {
+export function Announcer({ lines }: { readonly lines: ReadonlyArray<string> }) {
   const said = useRef(new Set<string>());
   const [words, setWords] = useState("");
   const all = lines.join("\n");

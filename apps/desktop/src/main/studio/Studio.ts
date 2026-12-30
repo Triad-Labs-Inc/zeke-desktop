@@ -1,5 +1,6 @@
 import type { StudioChatDiffSummary, StudioChatFileDiff } from "@zeke/shared/studioDiff";
 import type { StudioChatPrStatus } from "@zeke/shared/studioPrLoop";
+import type { StudioSpaceEdit } from "@zeke/shared/studioSpaceEdits";
 import type { StudioWorkspaceSend } from "@zeke/shared/studioWorkspaceSends";
 import {
   type RunnerProviderCapability,
@@ -21,6 +22,7 @@ import type {
   StudioAnswerQuestionRequest,
   StudioAnswerQuestionResult,
   StudioAnswerSendRequest,
+  StudioAnswerSpaceEditRequest,
   StudioCancelRunRequest,
   StudioChangedEvent,
   StudioChatFolderRequest,
@@ -109,6 +111,9 @@ import { makeStartThread } from "./studioStartThread.ts";
 import { makeStopThreads } from "./studioStopThreads.ts";
 import { makeStudioZekeTools } from "./studioZekeTools.ts";
 import { StudioNotices, StudioSending } from "./StudioSending.ts";
+import { makeSpaceDocViews } from "./studioSpaceDocViews.ts";
+import { makeStudioSpaceEditing } from "./studioSpaceEditing.ts";
+import { StudioSpaceWriting } from "./StudioSpaceWriting.ts";
 import { StudioWorkspace } from "./StudioWorkspace.ts";
 import { makeStudioWorkspaceSending } from "./studioWorkspaceSending.ts";
 import { makeStudioFileCaptureController } from "./studioFileCapture.ts";
@@ -314,6 +319,9 @@ export interface StudioService
   readonly answerSend: (
     request: StudioAnswerSendRequest,
   ) => Effect.Effect<StudioAnswer<{ readonly send: StudioWorkspaceSend }>>;
+  readonly answerSpaceEdit: (
+    request: StudioAnswerSpaceEditRequest,
+  ) => Effect.Effect<StudioAnswer<{ readonly edit: StudioSpaceEdit }>>;
   /** Lets a run that waits for its account's usage limit go now, at the person's word. */
   readonly tryHeldRunNow: (
     request: StudioCancelRunRequest,
@@ -369,6 +377,7 @@ const makeStudio = Effect.gen(function* () {
   const workspace = yield* StudioWorkspace;
   const sending = yield* StudioSending;
   const notices = yield* StudioNotices;
+  const spaceWriting = yield* StudioSpaceWriting;
   const serviceScope = yield* Effect.scope;
   const mainContext = yield* Effect.context();
   const runPromise = Effect.runPromiseWith(mainContext);
@@ -523,6 +532,7 @@ const makeStudio = Effect.gen(function* () {
     },
     store,
     workspace,
+    spaceLost: (...lost) => spaceEditing.spaceLost(...lost),
     directories,
     supervisor,
     scheduler,
@@ -666,23 +676,37 @@ const makeStudio = Effect.gen(function* () {
       deletingChatKeys.has(chatDeleteKey(scopeKeyOf(scope), chatId)),
   });
 
-  const workspaceSending = makeStudioWorkspaceSending({
+  /** Of the scope and what is locked, for what agents do in the workspace as the person. */
+  const asPerson = {
     store,
     workspace,
-    sending,
     notices,
     mailbox,
     feed: questionFeed,
     isWokenByAnswerAlone: mailbox.isWokenByAnswerAlone,
+    serviceScope,
+    withScopeLock: <A, E>(work: Effect.Effect<A, E>) => scopeSyncMutex.withPermits(1)(work),
+    isScopeOpen: (scope: StudioScope) => knownOpenScopes.has(scopeKeyOf(scope)),
+    isChatDeleting: (scope: StudioScope, chatId: string) =>
+      deletingChatKeys.has(chatDeleteKey(scopeKeyOf(scope), chatId)),
+  };
+  const workspaceSending = makeStudioWorkspaceSending({
+    ...asPerson,
+    sending,
     changed: (scope, send) =>
       projection.emitChatPatchesOrInvalidate(scope, send.chatId, [
         { kind: "workspace_send_changed", chatId: send.chatId, send },
       ]),
-    serviceScope,
-    withScopeLock: (work) => scopeSyncMutex.withPermits(1)(work),
-    isScopeOpen: (scope) => knownOpenScopes.has(scopeKeyOf(scope)),
-    isChatDeleting: (scope, chatId) =>
-      deletingChatKeys.has(chatDeleteKey(scopeKeyOf(scope), chatId)),
+  });
+  const spaceDocViews = makeSpaceDocViews();
+  const spaceEditing = makeStudioSpaceEditing({
+    ...asPerson,
+    writing: spaceWriting,
+    views: spaceDocViews,
+    changed: (scope, edit) =>
+      projection.emitChatPatchesOrInvalidate(scope, edit.chatId, [
+        { kind: "space_edit_changed", chatId: edit.chatId, edit },
+      ]),
   });
 
   const messages = makeStudioSendMessage({
@@ -1132,6 +1156,8 @@ const makeStudio = Effect.gen(function* () {
       questions: questions.tools,
       sendMessage: messages.sendMessage,
       sendChannelMessage: workspaceSending.sendChannelMessage,
+      spaceEditing,
+      spaceDocViews,
       deliveryOf: messages.deliveryOf,
       isScopeOpen: (scope) => config.enabled && knownOpenScopes.has(scopeKeyOf(scope)),
       pullRequestOf: (scope, chatId) =>
@@ -1889,6 +1915,20 @@ const makeStudio = Effect.gen(function* () {
         const answer = yield* runStoreAnswer(
           active.data,
           workspaceSending.answerAsPerson(active.data, { sendId, action }),
+        );
+        return answer.ok ? answer.data : answer;
+      }),
+
+    // As `answerSend`.
+    answerSpaceEdit: ({ editId, action, expectedScope }) =>
+      Effect.gen(function* () {
+        const active = yield* withActiveScope(expectedScope, (scope) =>
+          Effect.succeed({ ok: true as const, data: scope }),
+        );
+        if (!active.ok) return active;
+        const answer = yield* runStoreAnswer(
+          active.data,
+          spaceEditing.answerAsPerson(active.data, { editId, action }),
         );
         return answer.ok ? answer.data : answer;
       }),

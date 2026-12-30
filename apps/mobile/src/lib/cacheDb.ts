@@ -1421,9 +1421,10 @@ export const openCacheDb = async (driver: SqliteDriver) => {
             workspaceId,
           ]);
         }
-        await driver.run("DELETE FROM kv_meta WHERE account_id = ? AND key = ?", [
+        await driver.run("DELETE FROM kv_meta WHERE account_id = ? AND key IN (?, ?)", [
           accountId,
           metaKeys.savedInProgress(workspaceId),
+          metaKeys.closedDocAgentRuns(workspaceId),
         ]);
         const prefix = draftPrefixOf(accountId, workspaceId);
         await driver.run(
@@ -1741,4 +1742,6 @@ export const metaKeys = {
   lastWorkspaceId: "last_workspace_id",
   /** How many saved messages of the workspace were in progress when the server last said. */
   savedInProgress: (workspaceId: string) => `saved_in_progress:${workspaceId}`,
+  /** The lines about agents' changes the account closed in each doc of the workspace (`closedDocAgentRuns.ts`). */
+  closedDocAgentRuns: (workspaceId: string) => `closed_doc_agent_runs:${workspaceId}`,
 } as const;

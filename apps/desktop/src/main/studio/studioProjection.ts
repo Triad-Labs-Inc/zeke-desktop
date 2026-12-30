@@ -497,6 +497,7 @@ export const buildStudioChatPage = (
       brief,
       settledThreadsByRun,
       workspaceSends,
+      spaceEdits,
     ] = yield* Effect.all([
       store.listMessages(scope, chatId),
       store.listRuns(scope, chatId),
@@ -509,6 +510,7 @@ export const buildStudioChatPage = (
       store.getThreadMessage(scope, threadBriefId(chatId)),
       store.listSettledThreadsStartedIn(scope, chatId),
       store.listWorkspaceSends(scope, chatId),
+      store.listSpaceEdits(scope, chatId),
     ]);
     const threadMessagesByRun: Record<string, Array<StudioThreadMessage>> = {};
     for (const message of threadMessages) {
@@ -549,6 +551,7 @@ export const buildStudioChatPage = (
       sentThreadMessages,
       settledThreadsByRun,
       workspaceSends,
+      spaceEdits,
       ...(brief?.kind === "brief" && brief.toChatId === chatId ? { brief } : {}),
     };
   });

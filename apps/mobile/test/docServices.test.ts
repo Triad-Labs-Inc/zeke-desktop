@@ -19,6 +19,7 @@ import type {
 import { createDocServices } from "../src/state/docServices.ts";
 import type { DocSyncListener } from "../src/state/docSyncController.ts";
 import type { WorkspaceBinding } from "../src/state/workspaceController.ts";
+import { runId, runShown } from "./docAgentRunSamples.ts";
 import { commentOf, firstCommentId, listOf, replyOf } from "./docCommentSamples.ts";
 import { fakeDocSockets, helloFrame } from "./docFakes.ts";
 import { fakeDocImageFiles, fakeDocMediaApi, imageId, pngBytes } from "./docMediaFakes.ts";
@@ -116,6 +117,8 @@ const setup = async (options: { readonly slowDocList?: Promise<void> } = {}) => 
     value: listOf(commentOf(firstCommentId)),
   };
   let commentAnswer: ApiResult<DocComment> = { ok: true, value: commentOf(firstCommentId) };
+  /** What each call about agents' changes sent, with its token. */
+  const agentRunCalls: Array<unknown> = [];
   /** What each version call sent, with its token. */
   const versionCalls: Array<unknown> = [];
   let versionListAnswer: Promise<ApiResult<DocVersionList>> = Promise.resolve({
@@ -173,6 +176,24 @@ const setup = async (options: { readonly slowDocList?: Promise<void> } = {}) => 
         commentCalls.push(["resolve", token, workspaceId, resolvedDocId, commentId, resolved]);
         return Promise.resolve(commentAnswer);
       },
+      listDocAgentRuns: (token, workspaceId, listedDocId) => {
+        agentRunCalls.push(["list", token, workspaceId, listedDocId]);
+        return Promise.resolve({ ok: true, value: { runs: [runShown()] } });
+      },
+      getDocAgentRun: (token, workspaceId, readDocId, id) => {
+        agentRunCalls.push(["read", token, workspaceId, readDocId, id]);
+        return Promise.resolve({
+          ok: false,
+          error: { kind: "refused", tag: "DocAgentRunNotFound", status: 404 },
+        });
+      },
+      undoDocAgentRun: (token, workspaceId, undoneDocId, id) => {
+        agentRunCalls.push(["undo", token, workspaceId, undoneDocId, id]);
+        return Promise.resolve({
+          ok: false,
+          error: { kind: "refused", tag: "DocAgentChangeTooLarge", status: 409 },
+        });
+      },
       listDocVersions: (token, workspaceId, listedDocId) => {
         versionCalls.push(["list", token, workspaceId, listedDocId]);
         return versionListAnswer;
@@ -229,6 +250,7 @@ const setup = async (options: { readonly slowDocList?: Promise<void> } = {}) => 
     answerComment: (result: ApiResult<DocComment>) => {
       commentAnswer = result;
     },
+    agentRunCalls,
     versionCalls,
     answerVersions: (result: Promise<ApiResult<DocVersionList>>) => {
       versionListAnswer = result;
@@ -583,6 +605,61 @@ describe("doc services", () => {
     stop();
     context.docs.heard({ _tag: "DocCommentsChanged", docId });
     expect(heard).toEqual([docId]);
+  });
+
+  it("tells its screens when agents changed a doc, and any doc once back online", async () => {
+    const context = await setup();
+    const heard: Array<string | null> = [];
+    const stop = context.docs.onDocAgentRunsChanged((changed) => heard.push(changed));
+    context.docs.heard({ _tag: "DocAgentRunsChanged", docId });
+    context.docs.liveStatus("connected");
+    expect(heard).toEqual([]);
+    context.docs.liveStatus("reconnecting");
+    context.docs.bind(binding);
+    context.docs.heard({ _tag: "DocAgentRunsChanged", docId });
+    context.docs.liveStatus("connected");
+    context.docs.liveStatus("connected");
+    expect(heard).toEqual([docId, null]);
+    stop();
+    context.docs.heard({ _tag: "DocAgentRunsChanged", docId });
+    expect(heard).toEqual([docId, null]);
+  });
+
+  it("reads and undoes agents' changes with the binding's token, and says calmly why not", async () => {
+    const context = await setup();
+    expect(await context.docs.listDocAgentRuns(docId)).toMatchObject({ ok: false });
+    expect(context.agentRunCalls).toEqual([]);
+    context.docs.bind(binding);
+    const listed = await context.docs.listDocAgentRuns(docId);
+    expect(listed.ok && listed.value.runs.map(({ id }) => id)).toEqual([runId]);
+    const problems = [
+      await context.docs.getDocAgentRun(docId, runId),
+      await context.docs.undoDocAgentRun(docId, runId),
+    ].map((result) => (result.ok ? "" : result.problem));
+    expect(problems.every((problem) => problem.length > 0 && !problem.includes("DocAgent"))).toBe(
+      true,
+    );
+    expect(new Set(problems).size).toBe(2);
+    expect(context.agentRunCalls).toEqual([
+      ["list", "session-secret", acmeWorkspace.id, docId],
+      ["read", "session-secret", acmeWorkspace.id, docId, runId],
+      ["undo", "session-secret", acmeWorkspace.id, docId, runId],
+    ]);
+  });
+
+  it("keeps on the phone which lines the person closed, until they leave the workspace", async () => {
+    const context = await setup();
+    const closed = { [runId]: "2026-12-12T09:23:00.000Z" };
+    context.docs.keepClosedDocAgentRuns(docId, closed);
+    context.docs.bind(binding);
+    expect(await context.docs.closedDocAgentRuns(docId)).toEqual({});
+    context.docs.keepClosedDocAgentRuns(docId, closed);
+    context.docs.keepClosedDocAgentRuns("another-doc", {});
+    await settle();
+    expect(await context.docs.closedDocAgentRuns(docId)).toEqual(closed);
+    expect(await context.docs.closedDocAgentRuns("another-doc")).toEqual({});
+    context.docs.bind({ ...binding, workspaceId: "another-workspace" });
+    expect(await context.docs.closedDocAgentRuns(docId)).toEqual({});
   });
 
   it("reads and writes comments with the binding's token, keeping none of them", async () => {

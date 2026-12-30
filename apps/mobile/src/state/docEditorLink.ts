@@ -40,6 +40,7 @@ import {
 } from "../lib/docScreenModel.ts";
 import { docShareEntryOf } from "../lib/docShareModel.ts";
 import type { DocImageInfo } from "../lib/docMediaModel.ts";
+import { createDocAgentRunsLink, type DocAgentRunServices } from "./docAgentRunsLink.ts";
 import { createDocCommentsController, type DocCommentServices } from "./docCommentsController.ts";
 import { createDocHistoryController, type DocHistoryServices } from "./docHistoryController.ts";
 import { createDocImageLink, type DocImageMedia, type ImageNotice } from "./docImageLink.ts";
@@ -71,6 +72,9 @@ import { type DocSync, phoneDocNotices } from "./docSyncController.ts";
  *
  * Version history (`docHistoryController.ts`, Paper M17, M18): the link
  * says when an editor may open it: online, in a doc that has not ended.
+ *
+ * What agents changed in a Space's doc (`docAgentRunsLink.ts`): the lines
+ * under the header, and the changes the page draws while one is looked at.
  *
  * The doc's details and the person's renames are read and sent in
  * `docTitleLink.ts`.
@@ -106,7 +110,8 @@ export type DocEditorMedia = DocMediaLinkServices & DocImageMedia;
 export type { ImageNotice };
 
 /** What the link uses of the session's doc services. */
-export interface DocEditorLinkDocs extends DocCommentServices, DocHistoryServices {
+export interface DocEditorLinkDocs
+  extends DocAgentRunServices, DocCommentServices, DocHistoryServices {
   readonly media: DocEditorMedia;
   readonly openDoc: (request: OpenDocOptions) => Promise<LinkedDocSync | null>;
   readonly listedDoc: DocServices["listedDoc"];
@@ -123,6 +128,8 @@ export interface DocEditorLinkOptions {
   readonly post: (text: string) => void;
   /** A link in the doc was tapped. */
   readonly openLink: (href: string) => void;
+  /** Copy was tapped on earlier wording in the doc. */
+  readonly copyText: (text: string) => void;
   readonly theme: EditorTheme;
   /** The time the meta line's "Edited …" is measured from. */
   readonly now: number;
@@ -295,6 +302,12 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
 
   const history = createDocHistoryController({ docId, services: docs });
 
+  const agentRuns = createDocAgentRunsLink({
+    docId,
+    services: docs,
+    send: (message) => outbox.send(message),
+  });
+
   const details = createDocTitleLink({
     docId,
     docs,
@@ -448,6 +461,12 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
     });
     // The history closes, for good, once the person may no longer see it.
     history.setAllowed(view.history);
+    const doc = details.doc();
+    agentRuns.setAccess({
+      isInSpace:
+        view.gone === null && doc !== undefined && doc.kind === "doc" && doc.spaceId !== null,
+      canEdit: docRoleOf(state, doc) === "edit",
+    });
     for (const listener of listeners) {
       listener();
     }
@@ -554,6 +573,9 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
     /** The doc's Version history (Paper M17, M18): the sheet and the preview. */
     history,
 
+    /** What agents changed in the doc: the lines under the header. */
+    agentRuns,
+
     saveCopy,
 
     closeGone,
@@ -591,6 +613,7 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
       mediaLink.start();
       images.start();
       history.start();
+      agentRuns.start();
       const leaving = new AbortController();
       details.readListed(leaving.signal);
       details.readDetails(leaving.signal);
@@ -660,6 +683,7 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
         stopDocsChanged();
         stopComments();
         history.stop();
+        agentRuns.stop();
         sync = null;
         snapshotSent = false;
         pendingScroll = null;
@@ -691,6 +715,9 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
         }
         case "openLink":
           options.openLink(message.href);
+          return;
+        case "copyText":
+          options.copyText(message.text);
           return;
         case "rename":
           details.rename(message.title);
@@ -785,6 +812,7 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
       if (pendingBlockComment !== null) {
         outbox.send({ type: "draftBlockComment", blockId: pendingBlockComment.blockId });
       }
+      agentRuns.pageEnded();
       needsCopy = true;
       editing = false;
       bodyFocused = false;

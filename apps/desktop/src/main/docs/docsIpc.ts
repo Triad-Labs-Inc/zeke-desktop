@@ -2,6 +2,8 @@ import {
   AccountId,
   Doc,
   DocBlockId,
+  DocAgentRunDetail,
+  DocAgentRunList,
   DocComment,
   DocCommentList,
   DocCommentReply,
@@ -27,6 +29,8 @@ import {
 } from "@zeke/shared/docSyncProtocol";
 import { Effect, Option, Schema } from "effect";
 import type {
+  DocAgentRunDetailEncoded,
+  DocAgentRunListEncoded,
   DocCommentEncoded,
   DocCommentListEncoded,
   DocCommentReplyEncoded,
@@ -63,6 +67,8 @@ const encodeDetails = Schema.encodeSync(DocDetails);
 const encodeComment = Schema.encodeSync(DocComment);
 const encodeCommentList = Schema.encodeSync(DocCommentList);
 const encodeCommentReply = Schema.encodeSync(DocCommentReply);
+const encodeAgentRunList = Schema.encodeSync(DocAgentRunList);
+const encodeAgentRunDetail = Schema.encodeSync(DocAgentRunDetail);
 const encodeVersionList = Schema.encodeSync(DocVersionList);
 const encodeVersionDetail = Schema.encodeSync(DocVersionDetail);
 const encodePublicLinks = Schema.encodeSync(WorkspacePublicDocLinks);
@@ -183,6 +189,9 @@ const decodeNewReply = Schema.decodeUnknownOption(
 const decodeResolve = Schema.decodeUnknownOption(
   Schema.Struct({ ...Workspace, docId: Uuid, commentId: Uuid, resolved: Schema.Boolean }),
 );
+const decodeAgentRunCall = Schema.decodeUnknownOption(
+  Schema.Struct({ ...Workspace, docId: Uuid, runId: Uuid }),
+);
 const decodeVersionCall = Schema.decodeUnknownOption(
   Schema.Struct({ ...Workspace, docId: Uuid, versionId: Uuid }),
 );
@@ -251,6 +260,9 @@ interface DocsIpcAnswers {
   readonly [IpcChannel.createDocComment]: DocsAnswer<DocCommentEncoded>;
   readonly [IpcChannel.replyToDocComment]: DocsAnswer<DocCommentReplyEncoded>;
   readonly [IpcChannel.setDocCommentResolved]: DocsAnswer<DocCommentEncoded>;
+  readonly [IpcChannel.listDocAgentRuns]: DocsAnswer<DocAgentRunListEncoded>;
+  readonly [IpcChannel.getDocAgentRun]: DocsAnswer<DocAgentRunDetailEncoded>;
+  readonly [IpcChannel.undoDocAgentRun]: DocsAnswer<DocAgentRunDetailEncoded>;
   readonly [IpcChannel.listDocVersions]: DocsAnswer<DocVersionListEncoded>;
   readonly [IpcChannel.getDocVersion]: DocsAnswer<DocVersionDetailEncoded>;
   readonly [IpcChannel.copyDocVersion]: DocsAnswer<DocEncoded>;
@@ -514,6 +526,33 @@ export const makeDocsIpcHandlers = Effect.gen(function* () {
           docs
             .setCommentResolved(accountId, workspaceId, docId, commentId, resolved)
             .pipe(Effect.map(encoded(encodeComment))),
+      ),
+    [IpcChannel.listDocAgentRuns]: (input) =>
+      onValid(
+        decodeDocCall(input),
+        "what agents changed in a doc",
+        ({ accountId, workspaceId, docId }) =>
+          docs
+            .listAgentRuns(accountId, workspaceId, docId)
+            .pipe(Effect.map(encoded(encodeAgentRunList))),
+      ),
+    [IpcChannel.getDocAgentRun]: (input) =>
+      onValid(
+        decodeAgentRunCall(input),
+        "an agent's changes to read",
+        ({ accountId, workspaceId, docId, runId }) =>
+          docs
+            .getAgentRun(accountId, workspaceId, docId, runId)
+            .pipe(Effect.map(encoded(encodeAgentRunDetail))),
+      ),
+    [IpcChannel.undoDocAgentRun]: (input) =>
+      onValid(
+        decodeAgentRunCall(input),
+        "an agent's changes to undo",
+        ({ accountId, workspaceId, docId, runId }) =>
+          docs
+            .undoAgentRun(accountId, workspaceId, docId, runId)
+            .pipe(Effect.map(encoded(encodeAgentRunDetail))),
       ),
     [IpcChannel.listDocVersions]: (input) =>
       onValid(

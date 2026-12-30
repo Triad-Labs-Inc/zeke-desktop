@@ -389,6 +389,9 @@ export const makeStudioOrganizeOps = (deps: {
               ...(request.fullAccessMaySend !== undefined
                 ? { fullAccessMaySend: request.fullAccessMaySend }
                 : {}),
+              ...(request.fullAccessMayEditSpaces !== undefined
+                ? { fullAccessMayEditSpaces: request.fullAccessMayEditSpaces }
+                : {}),
             }),
           );
           if (updated.ok) {

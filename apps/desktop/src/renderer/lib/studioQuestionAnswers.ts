@@ -1,5 +1,9 @@
 import { useSyncExternalStore } from "react";
-import type { StudioAnswerSendRequest, StudioQuestionReply } from "../../studioIpc.ts";
+import type {
+  StudioAnswerSendRequest,
+  StudioAnswerSpaceEditRequest,
+  StudioQuestionReply,
+} from "../../studioIpc.ts";
 import { forgetQuestionDraft } from "./studioQuestionDrafts.ts";
 import { studioStore } from "./studioStore.ts";
 import type { StudioQuestionOutcome } from "./studioStoreTypes.ts";
@@ -82,6 +86,15 @@ export const answerStudioSend = (
 ): Promise<void> =>
   save(questionId, action.kind === "decline" ? "skip" : "send", () =>
     studioStore.getState().actions.answerSend(questionId, action),
+  );
+
+/** Allows or declines the change to a doc a question is about, which has the same ID. */
+export const answerStudioSpaceEdit = (
+  questionId: string,
+  action: StudioAnswerSpaceEditRequest["action"],
+): Promise<void> =>
+  save(questionId, action === "decline" ? "skip" : "send", () =>
+    studioStore.getState().actions.answerSpaceEdit(questionId, action),
   );
 
 /** Once a question is no longer open. */

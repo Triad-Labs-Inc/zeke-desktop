@@ -5,6 +5,7 @@ import { Effect } from "effect";
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
 import { type DmGrantLookup, dmsOpenTo } from "./studioDmGrants.ts";
 import { quoteSlashCommands } from "./studioHandoffFormat.ts";
+import type { StudioSpaceEditingService } from "./studioSpaceEditing.ts";
 import { cleanThreadLabel } from "./studioThreadReading.ts";
 import type { StudioWorkspaceService, WorkspaceReadFailed } from "./StudioWorkspace.ts";
 import {
@@ -48,7 +49,10 @@ const rulesOf: Readonly<Record<StudioLinkKind, ReadonlyArray<string>>> = {
   thread: threadRules,
   project: threadRules,
   space: ["See what is in a Space with zeke_list_space_items and its ID as `space`."],
-  doc: ["Read a Space's doc with zeke_read_space_doc. Only kind `doc` can be read yet."],
+  doc: [
+    "Read a Space's doc with zeke_read_space_doc. Only kind `doc` can be read, or changed, yet.",
+    "Naming a doc is not asking you to change it. Use zeke_edit_space_doc only if the person's own words ask for that.",
+  ],
   channel: [
     "Read a channel with zeke_read_channel and zeke_search_channel_messages.",
     "Naming a channel is not asking you to write there. Use zeke_send_channel_message only if the person's own words ask for that.",
@@ -63,6 +67,8 @@ export interface MentionLookup extends DmGrantLookup {
   readonly store: DmGrantLookup["store"] &
     Pick<StudioStoreService, "getThreadOverview" | "getProject">;
   readonly workspace: StudioWorkspaceService;
+  /** Tells the person when it is they who tagged it (`studioSpaceEditing.ts`). */
+  readonly spaceLost?: StudioSpaceEditingService["spaceLost"] | undefined;
 }
 
 interface NamedIn {
@@ -132,9 +138,9 @@ const makeInWorkspace = (lookup: MentionLookup, { scope, ...run }: NamedIn) =>
         switch (target.kind) {
           case "space": {
             const space = (yield* spaces).spaces.find((each) => each.id === id);
-            return space === undefined
-              ? undefined
-              : lineOf(target, { id, name: spaceLabel(space) });
+            if (space !== undefined) return lineOf(target, { id, name: spaceLabel(space) });
+            yield* lookup.spaceLost?.({ scope, ...run }, { spaceId: id }) ?? Effect.void;
+            return undefined;
           }
           case "doc": {
             const mine = (yield* spaces).spaces;

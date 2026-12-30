@@ -12,6 +12,13 @@ import {
   docCommentResolvePath,
   docCommentsPath,
   docChannelMembersQueryName,
+  type DocAgentEditAnswer,
+  DocAgentEditAnswer as DocAgentEditAnswerSchema,
+  DocAgentRunDetail,
+  DocAgentRunList,
+  docAgentRunPath,
+  docAgentRunsPath,
+  docAgentRunUndoPath,
   DocDeleted,
   DocDetails,
   DocFolder,
@@ -21,6 +28,7 @@ import {
   docFolderPositionPath,
   DocList,
   DocLiveChecked,
+  EditDocWithAgentRequest,
   docLiveCheckPath,
   docPath,
   docMakePrivatePath,
@@ -49,9 +57,11 @@ import {
 } from "@zeke/shared";
 import { Effect, Schema } from "effect";
 import {
+  docAgentChangeTooLarge,
   docNotAllowed,
   docPlaceChanged,
   noSuchDoc,
+  noSuchDocAgentRun,
   noSuchDocComment,
   noSuchDocFolder,
   noSuchDocVersion,
@@ -94,6 +104,10 @@ const encodeCreateReply = Schema.encodeEffect(CreateDocCommentReplyRequest);
 const encodeResolveComment = Schema.encodeEffect(ResolveDocCommentRequest);
 const decodeDocVersionList = Schema.decodeUnknownEffect(DocVersionList);
 const decodeDocVersionDetail = Schema.decodeUnknownEffect(DocVersionDetail);
+const decodeAgentRunList = Schema.decodeUnknownEffect(DocAgentRunList);
+const decodeAgentRunDetail = Schema.decodeUnknownEffect(DocAgentRunDetail);
+const decodeAgentEditAnswer = Schema.decodeUnknownEffect(DocAgentEditAnswerSchema);
+const encodeAgentEdit = Schema.encodeEffect(EditDocWithAgentRequest);
 const decodePublicLinks = Schema.decodeUnknownEffect(WorkspacePublicDocLinks);
 const encodeSetPublicLinks = Schema.encodeEffect(SetWorkspacePublicDocLinksRequest);
 
@@ -103,6 +117,8 @@ const docRefusals = [noSuchWorkspace, noSuchDoc, docNotAllowed];
 const commentRefusals = [...docRefusals, noSuchDocComment];
 /** What a route of one kept version can refuse with, likewise. */
 const versionRefusals = [...docRefusals, noSuchDocVersion];
+/** What a route of one run of an agent can refuse with, likewise. */
+const agentRunRefusals = [...docRefusals, noSuchDocAgentRun];
 /** What a folder route can refuse with, likewise. */
 const folderRefusals = [noSuchWorkspace, noSuchDocFolder];
 
@@ -256,6 +272,33 @@ export interface DocsApi {
     docId: string,
     versionId: string,
   ): Effect.Effect<Doc, DocsCallFailure>;
+  /** What agents changed in the doc, turn by turn, the latest first; for everyone who has it. */
+  listDocAgentRuns(
+    token: string,
+    workspaceId: string,
+    docId: string,
+  ): Effect.Effect<DocAgentRunList, DocsCallFailure>;
+  /** One of them with where its changes are. */
+  getDocAgentRun(
+    token: string,
+    workspaceId: string,
+    docId: string,
+    runId: string,
+  ): Effect.Effect<DocAgentRunDetail, DocsCallFailure>;
+  /** Takes back what nobody edited since; the same answer when it was undone before. */
+  undoDocAgentRun(
+    token: string,
+    workspaceId: string,
+    docId: string,
+    runId: string,
+  ): Effect.Effect<DocAgentRunDetail, DocsCallFailure>;
+  /** Changes the doc as an agent of the person; done once for one `callId`. */
+  editDocWithAgent(
+    token: string,
+    workspaceId: string,
+    docId: string,
+    request: EditDocWithAgentRequest,
+  ): Effect.Effect<DocAgentEditAnswer, DocsCallFailure>;
   /**
    * The workspace's public links switch and every doc with a link on, by
    * title; owners and admins only (`WorkspaceActionNotAllowed` for the
@@ -500,6 +543,41 @@ export const makeDocsApi = ({ sendReadingRefusals }: ServerApiTransport): DocsAp
       versionRefusals,
       decodeDoc,
     ),
+
+  listDocAgentRuns: (token, workspaceId, docId) =>
+    sendReadingRefusals(
+      docAgentRunsPath(workspaceId, docId),
+      { method: "GET", headers: bearer(token) },
+      docRefusals,
+      decodeAgentRunList,
+    ),
+
+  getDocAgentRun: (token, workspaceId, docId, runId) =>
+    sendReadingRefusals(
+      docAgentRunPath(workspaceId, docId, runId),
+      { method: "GET", headers: bearer(token) },
+      agentRunRefusals,
+      decodeAgentRunDetail,
+    ),
+
+  undoDocAgentRun: (token, workspaceId, docId, runId) =>
+    sendReadingRefusals(
+      docAgentRunUndoPath(workspaceId, docId, runId),
+      { ...jsonRequest("POST", "{}", bearer(token)), timeout: wholeDocumentTimeout },
+      [...agentRunRefusals, docAgentChangeTooLarge],
+      decodeAgentRunDetail,
+    ),
+
+  editDocWithAgent: (token, workspaceId, docId, request) =>
+    Effect.gen(function* () {
+      const body = yield* encodeBody(encodeAgentEdit(request));
+      return yield* sendReadingRefusals(
+        docAgentRunsPath(workspaceId, docId),
+        { ...jsonRequest("POST", body, bearer(token)), timeout: wholeDocumentTimeout },
+        [...docRefusals, docAgentChangeTooLarge],
+        decodeAgentEditAnswer,
+      );
+    }),
 
   listWorkspacePublicDocLinks: (token, workspaceId) =>
     sendReadingRefusals(

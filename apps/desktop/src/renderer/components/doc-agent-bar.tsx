@@ -1,0 +1,170 @@
+import {
+  type DocAgentRuns,
+  docAgentRunLine,
+  type DocAgentRunShown,
+  type DocAgentRunsView,
+  docAgentShowWords,
+} from "@zeke/shared/docAgentRunsView";
+import { XIcon } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef } from "react";
+import { shortWhen } from "../lib/messageGroups.ts";
+import { useNow } from "../lib/useNow.ts";
+import { Announcer, useFocusAfterUndo } from "./studio/studio-doc-agent-bar.tsx";
+
+/**
+ * What agents changed in the open doc of a Space, under its header, a line for each of their
+ * turns: whose agent it was and when, with Show changes, Undo for those who may edit, and a
+ * Close that is this person's alone. The page under it keeps its place as lines come and go.
+ */
+export function DocAgentBar({
+  viewerId,
+  view,
+  runs,
+  canUndo,
+  onResize,
+  onScrollToChange,
+  onLeave,
+}: {
+  readonly viewerId: string;
+  readonly view: DocAgentRunsView;
+  readonly runs: DocAgentRuns;
+  readonly canUndo: boolean;
+  /** The bar takes `by` pixels more of the page below it, or fewer. Keep the three stable. */
+  readonly onResize: (by: number) => void;
+  readonly onScrollToChange: (runId: string) => void;
+  /** The focused button is gone with its line. */
+  readonly onLeave: () => void;
+}) {
+  const bar = useRef<HTMLDivElement>(null);
+  const height = useRef(0);
+  useLayoutEffect(() => {
+    const next = bar.current?.offsetHeight ?? 0;
+    const by = next - height.current;
+    height.current = next;
+    if (by !== 0) onResize(by);
+  });
+
+  // What an Undo left may be anywhere in the doc, and its marks are read only when asked for.
+  const jumpsTo =
+    view.marks.length === 0
+      ? null
+      : (view.runs.find(({ id, undone }) => id === view.openRunId && undone !== null)?.id ?? null);
+  useEffect(() => {
+    if (jumpsTo === null) return undefined;
+    // Once the earlier wording is drawn.
+    const frame = requestAnimationFrame(() => onScrollToChange(jumpsTo));
+    return () => cancelAnimationFrame(frame);
+  }, [jumpsTo, onScrollToChange]);
+
+  return (
+    <>
+      <Announcer lines={view.runs.map((run) => docAgentRunLine(run, viewerId))} />
+      {view.runs.length === 0 ? null : (
+        <div
+          ref={bar}
+          role="group"
+          aria-label="Agents’ changes"
+          className="max-h-[122px] shrink-0 overflow-y-auto border-b border-border bg-background text-detail"
+        >
+          {view.runs.map((run) => (
+            <RunLine
+              key={run.id}
+              run={run}
+              viewerId={viewerId}
+              isOpen={run.id === view.openRunId}
+              isBusy={view.busyRunId !== null}
+              canUndo={canUndo}
+              problem={view.problem?.runId === run.id ? view.problem.message : null}
+              onOpen={(isOpen) => void runs.open(isOpen ? run.id : null)}
+              onUndo={() => void runs.undo(run.id)}
+              onClose={() => {
+                runs.close(run.id);
+                onLeave();
+              }}
+            />
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
+
+const actionClass =
+  "shrink-0 rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
+
+function RunLine({
+  run,
+  viewerId,
+  isOpen,
+  isBusy,
+  canUndo,
+  problem,
+  onOpen,
+  onUndo,
+  onClose,
+}: {
+  readonly run: DocAgentRunShown;
+  readonly viewerId: string;
+  readonly isOpen: boolean;
+  readonly isBusy: boolean;
+  readonly canUndo: boolean;
+  readonly problem: string | null;
+  readonly onOpen: (isOpen: boolean) => void;
+  readonly onUndo: () => void;
+  readonly onClose: () => void;
+}) {
+  const close = useRef<HTMLButtonElement>(null);
+  const keepFocus = useFocusAfterUndo(isBusy, close);
+  const now = useNow(60_000);
+  const showWords = docAgentShowWords(run, isOpen);
+  return (
+    <div className="flex min-h-10 items-center gap-4 px-6 py-1.5">
+      <p className="min-w-0 flex-1 text-foreground wrap-anywhere">
+        <span className="font-semibold">{docAgentRunLine(run, viewerId)}</span>
+        {run.undone === null ? (
+          <time dateTime={run.changedAt} className="ml-2 text-muted-foreground">
+            {shortWhen(run.changedAt, new Date(now))}
+          </time>
+        ) : null}
+        {problem === null ? null : (
+          <span role="alert" className="block text-destructive">
+            {problem}
+          </span>
+        )}
+      </p>
+      {showWords === null ? null : (
+        <button
+          type="button"
+          aria-expanded={isOpen}
+          className={actionClass}
+          onClick={() => onOpen(!isOpen)}
+        >
+          {showWords}
+        </button>
+      )}
+      {canUndo && run.undone === null ? (
+        <button
+          type="button"
+          disabled={isBusy}
+          className={actionClass}
+          onClick={() => {
+            keepFocus();
+            onUndo();
+          }}
+        >
+          Undo
+        </button>
+      ) : null}
+      <button
+        ref={close}
+        type="button"
+        aria-label="Close"
+        disabled={isBusy}
+        className={actionClass}
+        onClick={onClose}
+      >
+        <XIcon aria-hidden="true" className="size-3.5" />
+      </button>
+    </div>
+  );
+}

@@ -1,5 +1,7 @@
 import type {
   Doc,
+  DocAgentRunDetail,
+  DocAgentRunList,
   DocComment,
   DocImageUploaded,
   DocLinkPreview,
@@ -78,6 +80,9 @@ export const DocsIpcChannel = {
   createDocComment: "docs:create-comment",
   replyToDocComment: "docs:reply-to-comment",
   setDocCommentResolved: "docs:resolve-comment",
+  listDocAgentRuns: "docs:agent-runs",
+  getDocAgentRun: "docs:agent-run",
+  undoDocAgentRun: "docs:undo-agent-run",
   listDocVersions: "docs:versions",
   getDocVersion: "docs:version",
   copyDocVersion: "docs:copy-version",
@@ -97,6 +102,8 @@ export const DocsIpcChannel = {
   docsChanged: "docs:changed",
   /** Main to window: a doc's comments changed ({@link DocCommentsChangedEvent}). */
   docCommentsChanged: "docs:comments-changed",
+  /** Main to window: what agents changed in a doc is another now ({@link DocAgentRunsChangedEvent}). */
+  docAgentRunsChanged: "docs:agent-runs-changed",
   /** Main to window: the open doc's snapshot, a room's update, or its state. */
   docSessionEvent: "docs:session-event",
 } as const;
@@ -131,6 +138,9 @@ export const docsChannels = [
   DocsIpcChannel.createDocComment,
   DocsIpcChannel.replyToDocComment,
   DocsIpcChannel.setDocCommentResolved,
+  DocsIpcChannel.listDocAgentRuns,
+  DocsIpcChannel.getDocAgentRun,
+  DocsIpcChannel.undoDocAgentRun,
   DocsIpcChannel.listDocVersions,
   DocsIpcChannel.getDocVersion,
   DocsIpcChannel.copyDocVersion,
@@ -158,6 +168,8 @@ export type DocDetailsEncoded = typeof DocDetails.Encoded;
 export type DocCommentEncoded = typeof DocComment.Encoded;
 export type DocCommentListEncoded = typeof DocCommentList.Encoded;
 export type DocCommentReplyEncoded = typeof DocCommentReply.Encoded;
+export type DocAgentRunListEncoded = typeof DocAgentRunList.Encoded;
+export type DocAgentRunDetailEncoded = typeof DocAgentRunDetail.Encoded;
 export type DocVersionListEncoded = typeof DocVersionList.Encoded;
 export type DocVersionDetailEncoded = typeof DocVersionDetail.Encoded;
 export type WorkspacePublicDocLinksEncoded = typeof WorkspacePublicDocLinks.Encoded;
@@ -213,6 +225,9 @@ export interface DocCommentsChangedEvent {
   readonly workspaceId: string;
   readonly docId: string | null;
 }
+
+/** Agents changed a doc, or somebody undid what they did; `docId` is `null` when a notice may have been lost. */
+export type DocAgentRunsChangedEvent = DocCommentsChangedEvent;
 
 /** Someone only on Slack, as the share picker shows them: never pickable. */
 export interface DocShareSlackPerson {
@@ -494,6 +509,26 @@ export interface DocsZekeApi {
     commentId: string,
     resolved: boolean,
   ): Promise<DocsAnswer<DocCommentEncoded>>;
+  /** What agents changed in a Space's prose doc, turn by turn, the latest first. */
+  listDocAgentRuns(
+    accountId: string,
+    workspaceId: string,
+    docId: string,
+  ): Promise<DocsAnswer<DocAgentRunListEncoded>>;
+  /** One of them with where its changes are, and for its editors what was there before. */
+  getDocAgentRun(
+    accountId: string,
+    workspaceId: string,
+    docId: string,
+    runId: string,
+  ): Promise<DocsAnswer<DocAgentRunDetailEncoded>>;
+  /** Takes back what nobody edited since; editors only. */
+  undoDocAgentRun(
+    accountId: string,
+    workspaceId: string,
+    docId: string,
+    runId: string,
+  ): Promise<DocsAnswer<DocAgentRunDetailEncoded>>;
   /**
    * The doc's older versions, newest first, without their Yjs state. For
    * anyone who may open the doc.
@@ -591,6 +626,8 @@ export interface DocsZekeApi {
     readonly docId: string;
     readonly url: string;
   }): Promise<DocsAnswer<DocLinkPreviewResolvedEncoded | null>>;
+  /** Calls `listener` whenever {@link DocAgentRunsChangedEvent} says so; returns a function that stops it. */
+  onDocAgentRunsChanged(listener: (event: DocAgentRunsChangedEvent) => void): () => void;
   /** Calls `listener` whenever a doc's comments changed; returns a function that stops it. */
   onDocCommentsChanged(listener: (event: DocCommentsChangedEvent) => void): () => void;
   /** Calls `listener` with every new docs view; returns a function that stops it. */

@@ -59,7 +59,7 @@ export const docAgentKeptCount = ({
   edited + tied + onlyCopy + stillThere + (title === "kept" ? 1 : 0);
 
 /** "Jonah", "Jonah and Priya", "Jonah, Priya and 2 others". */
-const namesOf = (people: ReadonlyArray<string>): string => {
+export const docEditorNames = (people: ReadonlyArray<string>): string => {
   const names = people.map(firstNameOf);
   const others = names.length - 2;
   if (others <= 0) return names.join(" and ");
@@ -86,9 +86,9 @@ export const docAgentUndoWords = (
     undone.edited + (undone.title === "kept" ? 1 : 0) === kept
       ? known.length === 0
         ? `because ${isOne ? "it was" : "they were"} edited since`
-        : `because ${namesOf(known)} edited ${isOne ? "it" : "them"}`
+        : `because ${docEditorNames(known)} edited ${isOne ? "it" : "them"}`
       : known.length === 0
         ? "because of other edits since"
-        : `because of what ${namesOf(known)} edited`;
+        : `because of what ${docEditorNames(known)} edited`;
   return `${back === 0 ? "No changes" : changes(back)} undone. ${kept.toLocaleString("en")} kept, ${why}.`;
 };

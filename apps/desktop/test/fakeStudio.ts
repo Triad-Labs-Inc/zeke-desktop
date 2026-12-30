@@ -335,6 +335,17 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         })
       );
     },
+    answerStudioSpaceEdit: (request) => {
+      record("answerStudioSpaceEdit", request);
+      return (
+        options.studioHandlers?.answerStudioSpaceEdit?.(request) ??
+        Promise.resolve({
+          ok: false,
+          error: "not_found",
+          message: "This change is no longer in Studio.",
+        })
+      );
+    },
     decideStudioTalk: (request) => {
       record("decideStudioTalk", request);
       return (

@@ -19,6 +19,7 @@
  * `docEditorMediaBridge.ts`.
  */
 
+import type { DocAgentChangeMark } from "@zeke/shared/docAgentRunsView";
 import { docCommentAnchorMaxBytes, docCommentQuoteMaxLength } from "@zeke/shared/docRules";
 import {
   type DocRemoteCursor,
@@ -177,6 +178,10 @@ export type NativeToEditorMessage =
   | { readonly type: "draftBlockComment"; readonly blockId: string | null }
   /** Brings the text of an open comment into view. */
   | { readonly type: "scrollToComment"; readonly commentId: string }
+  /** What an agent changed, to draw while someone looks at it, replacing the last list; empty for none. */
+  | { readonly type: "changeMarks"; readonly marks: ReadonlyArray<DocAgentChangeMark> }
+  /** Brings the first change of the run `group` into view. */
+  | { readonly type: "scrollToChange"; readonly group: string }
   /**
    * Everyone else's caret or selection to draw now, replacing the last
    * list; empty while the doc is not live. Each has both positions.
@@ -208,6 +213,8 @@ export type EditorToNativeMessage =
   | { readonly type: "commentSelected"; readonly commentId: string }
   /** Comment was asked for with nothing to comment on. */
   | { readonly type: "commentUnavailable"; readonly reason: CommentRefusal }
+  /** Copy was tapped on earlier wording: a WebView may refuse its page the clipboard. */
+  | { readonly type: "copyText"; readonly text: string }
   /** The link typed cannot be used; `message` says why. */
   | { readonly type: "linkRejected"; readonly message: string }
   /**
@@ -378,6 +385,42 @@ const readRemoteCursors = (value: unknown): ReadonlyArray<DocRemoteCursor> | und
   return cursors;
 };
 
+const markKinds = ["added", "changed", "moved", "removed"] as const;
+
+const isTexts = (value: unknown): value is ReadonlyArray<string> =>
+  Array.isArray(value) && value.every(isShortText);
+
+const readChangeMark = (value: unknown): DocAgentChangeMark | undefined => {
+  const field = fieldsOfValue(value);
+  const key = field?.("key");
+  const kind = markKinds.find((each) => each === field?.("kind"));
+  const blockId = field?.("blockId");
+  const above = field?.("above");
+  const below = field?.("below");
+  const group = field?.("group");
+  const by = field?.("by");
+  const isOpen = field?.("isOpen");
+  const canCopy = field?.("canCopy");
+  return field !== undefined &&
+    isShortText(key) &&
+    kind !== undefined &&
+    (blockId === null || isShortText(blockId)) &&
+    isTexts(above) &&
+    isTexts(below) &&
+    isShortText(group) &&
+    isShortText(by) &&
+    typeof isOpen === "boolean" &&
+    typeof canCopy === "boolean"
+    ? { key, kind, blockId, before: field("before"), above, below, group, by, isOpen, canCopy }
+    : undefined;
+};
+
+const readChangeMarks = (value: unknown): ReadonlyArray<DocAgentChangeMark> | undefined => {
+  if (!Array.isArray(value)) return undefined;
+  const marks = value.map(readChangeMark);
+  return marks.every((mark) => mark !== undefined) ? marks : undefined;
+};
+
 const readConfig = (value: unknown): EditorConfig | undefined => {
   const field = fieldsOfValue(value);
   if (field === undefined) {
@@ -442,6 +485,14 @@ export const readNativeToEditor = (text: string): NativeToEditorMessage | undefi
         (activeId === null || isCommentId(activeId))
         ? { type: "comments", openIds, activeId, blocks }
         : undefined;
+    }
+    case "changeMarks": {
+      const marks = readChangeMarks(field?.("marks"));
+      return marks === undefined ? undefined : { type: "changeMarks", marks };
+    }
+    case "scrollToChange": {
+      const group = field?.("group");
+      return isShortText(group) ? { type: "scrollToChange", group } : undefined;
     }
     case "scrollToComment": {
       const commentId = field?.("commentId");
@@ -508,6 +559,10 @@ export const readEditorToNative = (text: string): EditorToNativeMessage | undefi
         ? { type: "commentUnavailable", reason }
         : undefined;
     }
+    case "copyText": {
+      const words = field("text");
+      return typeof words === "string" ? { type: "copyText", text: words } : undefined;
+    }
     case "linkRejected": {
       const message = field("message");
       return isShortText(message) ? { type: "linkRejected", message } : undefined;
@@ -538,12 +593,13 @@ export const encodeMessage = (message: NativeToEditorMessage | EditorToNativeMes
  * Holds the screen's messages until the editor is `ready`, then sends
  * them in order; after that, sends each at once. A `snapshot` replaces
  * the whole doc, so one queued drops everything queued before it but the
- * others' cursors, the comments to draw and the block a comment is being
- * written about, which outlive the doc's copy (a comment's mark, and a
- * block's id, is in every copy of it); a `config` queued after a
- * snapshot goes into it; only the latest `cursors` and `comments` wait.
- * The latest `scrollToComment` waits too, past a snapshot, and goes
- * last: the text it scrolls to is in the doc and drawn by then. Media
+ * others' cursors, the comments and agents' changes to draw and the block
+ * a comment is being written about, which outlive the doc's copy (a
+ * comment's mark, and a block's id, is in every copy of it); a `config`
+ * queued after a snapshot goes into it; only the latest of each of those
+ * lists waits. The latest `scrollToComment` or `scrollToChange` waits too,
+ * past a snapshot, and goes last: what it scrolls to is in the doc and
+ * drawn by then. Media
  * answers and edits to blocks are for the page that asked or the doc it
  * shows: a snapshot drops them with the rest. (An uploaded image never
  * waits here: `docImageLink.ts` holds it until the page shows a doc.)
@@ -553,7 +609,10 @@ export const encodeMessage = (message: NativeToEditorMessage | EditorToNativeMes
 export const createEditorOutbox = (post: (text: string) => void) => {
   let ready = false;
   let queued: Array<NativeToEditorMessage> = [];
-  let scroll: Extract<NativeToEditorMessage, { readonly type: "scrollToComment" }> | null = null;
+  let scroll: Extract<
+    NativeToEditorMessage,
+    { readonly type: "scrollToComment" | "scrollToChange" }
+  > | null = null;
 
   const enqueue = (message: NativeToEditorMessage) => {
     switch (message.type) {
@@ -564,16 +623,19 @@ export const createEditorOutbox = (post: (text: string) => void) => {
             (each) =>
               each.type === "cursors" ||
               each.type === "comments" ||
+              each.type === "changeMarks" ||
               each.type === "draftBlockComment",
           ),
         ];
         return;
       case "cursors":
       case "comments":
+      case "changeMarks":
       case "draftBlockComment":
         queued = [...queued.filter((each) => each.type !== message.type), message];
         return;
       case "scrollToComment":
+      case "scrollToChange":
         scroll = message;
         return;
       case "config": {
