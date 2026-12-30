@@ -22,13 +22,14 @@ import { bramDm, generalChannel, notesConversation } from "./shellSamples.ts";
 
 /**
  * A server whose conversations change while its answers and notices reach the
- * phone in a random order (from a fixed seed): once everything has arrived,
- * the phone must show and keep exactly what the server lists.
+ * phone in a random order (from a fixed seed), and some of the phone's writes
+ * fail: once everything has arrived, the phone must show and keep exactly
+ * what the server lists.
  */
 
 const serverOrigin = "https://work.zeke.so";
 /** Orders that broke earlier versions of the row and count updates, then a few plain ones. */
-const seeds = [88, 173, 202, 215, 19, 37, 106, 141, 147, 556, 1, 2, 3, 4, 5, 6];
+const seeds = [41, 567, 570, 643, 26, 30, 1, 2, 3, 4];
 const steps = 24;
 
 interface Written {
@@ -190,7 +191,19 @@ const run = async (seed: number) => {
     await travel();
     return body;
   });
-  const cache = await openCacheDb(nodeSqliteDriver());
+  /** One write in this many fails, in every second run: as when the phone's disk is full. */
+  const pickWrite = randomFrom(seed + 1000);
+  let isDiskFull = false;
+  const driver = nodeSqliteDriver();
+  const cache = await openCacheDb({
+    ...driver,
+    run: async (sql, params) => {
+      if (isDiskFull && pickWrite(10) === 0) {
+        throw new Error("The disk is full.");
+      }
+      return driver.run(sql, params);
+    },
+  });
   const sockets = fakeSockets({ autoPong: true });
   const time = fakeClock();
   const open = () => {
@@ -234,58 +247,95 @@ const run = async (seed: number) => {
     sockets.last()?.receive(notice);
     await settle();
   };
-  const act = () => {
-    const place = places[pick(places.length)];
-    if (place === undefined) {
+  const post = (place: Place, change: Partial<Written> = {}) => {
+    const message = write(place, change);
+    notices.push({
+      _tag: "ChannelMessage",
+      channelId: place.id,
+      sequence: message.sequence,
+      position: message.sequence * 2 - 1,
+      ...(message.isCard
+        ? {}
+        : {
+            authorUserId: message.byViewer ? ada.id : bram.id,
+            inMainList: inMainList(message),
+            ...(message.reply === null ? {} : { isReply: true }),
+          }),
+    });
+  };
+  const edit = (place: Place, isDeleted = false) => {
+    const newest = place.messages
+      .filter((message) => isWords(message) && (message.sequence > 1 || !isDeleted))
+      .at(-1);
+    if (newest === undefined) {
       return;
     }
-    const channelId = place.id;
+    words += 1;
+    newest.isDeleted = isDeleted;
+    newest.text = `edited ${words}`;
+    notices.push({
+      _tag: "MessagesChanged",
+      channelId: place.id,
+      change: words,
+      ...(isDeleted ? { countsChanged: true, deletedSequence: newest.sequence } : {}),
+    });
+  };
+  const act = (place: Place) => {
     const kind = pick(10);
     if (kind < 7) {
-      const isCard = kind === 6;
-      const message = write(place, {
-        isCard,
+      post(place, {
+        isCard: kind === 6,
         byViewer: kind === 0,
         reply: kind === 4 || kind === 5 ? { alsoInChannel: kind === 5 } : null,
       });
-      notices.push({
-        _tag: "ChannelMessage",
-        channelId,
-        sequence: message.sequence,
-        position: message.sequence * 2 - 1,
-        ...(isCard
-          ? {}
-          : {
-              authorUserId: message.byViewer ? ada.id : bram.id,
-              inMainList: inMainList(message),
-              ...(message.reply === null ? {} : { isReply: true }),
-            }),
-      });
     } else if (kind === 7) {
       place.lastRead = place.messages.length;
-      notices.push({ _tag: "ChannelRead", channelId, lastReadSequence: place.lastRead });
-    } else {
-      const newest = place.messages
-        .filter((message) => message.sequence > 1 && isWords(message))
-        .at(-1);
-      if (newest === undefined) {
-        return;
-      }
-      words += 1;
-      newest.isDeleted = kind === 8;
-      newest.text = `edited ${words}`;
       notices.push({
-        _tag: "MessagesChanged",
-        channelId,
-        change: words,
-        ...(newest.isDeleted ? { countsChanged: true, deletedSequence: newest.sequence } : {}),
+        _tag: "ChannelRead",
+        channelId: place.id,
+        lastReadSequence: place.lastRead,
       });
+    } else {
+      edit(place, kind === 8);
     }
   };
+  const [busy, edited] = places;
+  if (busy === undefined || edited === undefined) {
+    throw new Error("There should be conversations.");
+  }
+
+  // One conversation gets a message for every answer, while another's is edited twice.
+  let editShownAfter = 0;
+  const hop = async () => {
+    for (const next of onTheWay.splice(0)) {
+      next();
+    }
+    await settle();
+  };
+  edit(edited);
+  await hear();
+  await hop();
+  await hop();
+  // The first edit's lists are here, and the counts asked for after them are not.
+  edit(edited);
+  await hear();
+  const isEditShown = () => {
+    const newest = edited.messages.filter(isWords).at(-1);
+    const shown = phone.getSnapshot().conversations.find(({ id }) => id === edited.id);
+    return shown?.lastEntryPreview?.text === newest?.text;
+  };
+  while (!isEditShown() && editShownAfter < 20) {
+    editShownAfter += 1;
+    post(busy);
+    await hear();
+    await hop();
+  }
+
+  isDiskFull = seed % 2 === 0;
   for (let step = 0; step < steps; step += 1) {
     const next = pick(3);
     if (next === 0) {
-      act();
+      act(places[pick(places.length)] ?? busy);
     } else if (next === 1 && notices.length > 0) {
       await hear();
     } else {
@@ -298,30 +348,40 @@ const run = async (seed: number) => {
       await arrive();
     }
   }
+
   await arriveAll();
+  if (isDiskFull) {
+    // The next message repairs what the phone could not save.
+    isDiskFull = false;
+    post(busy);
+    await hear();
+    await arriveAll();
+  }
 
   const wanted = rowsOf([notesConversation, ...listed()]);
   const shown = rowsOf(phone.getSnapshot().conversations);
-  const { readState } = phone.getSnapshot();
   const wantedCounts = counts();
-  const shownCounts = wantedCounts.map(({ channelId }) => ({
-    channelId,
-    ...readState.get(channelId),
-  }));
+  const countsIn = (controller: typeof phone) =>
+    places.map(({ id }) => ({ channelId: id, ...controller.getSnapshot().readState.get(id) }));
+  const shownCounts = countsIn(phone);
   phone.bind(null);
   offline = true;
   const restarted = open();
   await settle();
   const reopened = rowsOf(restarted.getSnapshot().conversations);
+  const reopenedCounts = countsIn(restarted);
   restarted.bind(null);
-  return { wanted, shown, reopened, wantedCounts, shownCounts };
+  return { wanted, shown, reopened, wantedCounts, shownCounts, reopenedCounts, editShownAfter };
 };
 
 it("shows and keeps the server's rows and counts, whatever order answers and notices arrive in", async () => {
   for (const seed of seeds) {
-    const { wanted, shown, reopened, wantedCounts, shownCounts } = await run(seed);
-    expect(shown, `shown, seed ${seed}`).toEqual(wanted);
-    expect(reopened, `opened offline, seed ${seed}`).toEqual(wanted);
-    expect(shownCounts, `counts, seed ${seed}`).toMatchObject(wantedCounts);
+    const result = await run(seed);
+    const { wanted, wantedCounts } = result;
+    expect(result.shown, `shown, seed ${seed}`).toEqual(wanted);
+    expect(result.reopened, `opened offline, seed ${seed}`).toEqual(wanted);
+    expect(result.shownCounts, `counts, seed ${seed}`).toMatchObject(wantedCounts);
+    expect(result.reopenedCounts, `counts offline, seed ${seed}`).toMatchObject(wantedCounts);
+    expect(result.editShownAfter, `messages before an edit, seed ${seed}`).toBeLessThan(6);
   }
 });

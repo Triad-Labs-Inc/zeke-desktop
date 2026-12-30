@@ -1,7 +1,7 @@
 import { type ChannelNotify, isMutedSetting } from "@zeke/shared/notifySettings";
 import { unreadCountCap } from "@zeke/shared/unreadCounts";
 import type { ApiClient, ApiFailure } from "../lib/apiClient.ts";
-import type { CacheDb, CachedChannel, CachedReadState } from "../lib/cacheDb.ts";
+import type { CacheDb, CachedChannel } from "../lib/cacheDb.ts";
 import {
   conversationEntryOf,
   orderConversations,
@@ -153,14 +153,6 @@ const readStateOf = (sequence: ChannelSequence, activityAt: number | null): Read
   activityAt,
 });
 
-const sameReadState = (saved: CachedReadState | undefined, entry: CachedReadState) =>
-  saved !== undefined &&
-  saved.latestSequence === entry.latestSequence &&
-  saved.lastReadSequence === entry.lastReadSequence &&
-  saved.unreadCount === entry.unreadCount &&
-  saved.mentionCount === entry.mentionCount &&
-  saved.notify === entry.notify;
-
 const withoutId = <A extends { readonly id: string }>(items: ReadonlyArray<A>, id: string) =>
   items.filter((item) => item.id !== id);
 
@@ -184,16 +176,11 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
   let listsVersion = 0;
   /**
    * Whether the lists shown are whole: none is loading, and the last load of
-   * them or of the counts did not fail. Until then a new message loads the
-   * lists, as its one row would leave what else was missed.
+   * them or of the counts, or the last save of a row, did not fail. Until
+   * then a new message loads the lists, as its one row would leave what else
+   * was missed.
    */
   let listsCurrent = false;
-  /**
-   * What the cache holds of each channel's read state, or will once the
-   * writes under way are done, so a sync writes only what changed. A channel
-   * left out is unknown and written: after a failed write, or a new binding.
-   */
-  let savedReadStates = new Map<string, CachedReadState>();
   /**
    * Monotonic counter + per-channel versions so an older `channel-sequences`
    * answer never undoes a notification setting changed here or heard live.
@@ -331,24 +318,14 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
   };
 
   /**
-   * Notes `entries` as saved by `write`, which the cache runs after every
-   * write asked for before it. When it fails they are unknown again, also
-   * what a later write noted: at worst a row is written once more.
+   * Waits for a write of the rows. After one failed the lists are no longer
+   * whole, so the next new message of a conversation saves every row again.
    */
-  const savingReadStates = async (
-    write: Promise<unknown>,
-    entries: ReadonlyArray<CachedReadState>,
-  ) => {
-    const saved = savedReadStates;
-    for (const entry of entries) {
-      saved.set(entry.channelId, entry);
-    }
+  const savingRows = async (write: Promise<unknown> | undefined) => {
     try {
       await write;
     } catch {
-      for (const { channelId } of entries) {
-        saved.delete(channelId);
-      }
+      listsCurrent = false;
     }
   };
 
@@ -358,18 +335,7 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
     if (bound === null || cache === null) {
       return;
     }
-    const rows = cachedRows();
-    await savingReadStates(
-      cache.replaceChannels(bound.accountId, bound.workspaceId, rows),
-      rows.map((row) => ({
-        channelId: row.id,
-        latestSequence: row.latestSequence,
-        lastReadSequence: row.lastReadSequence,
-        unreadCount: row.unreadCount,
-        mentionCount: row.mentionCount,
-        notify: row.notify,
-      })),
-    );
+    await savingRows(cache.replaceChannels(bound.accountId, bound.workspaceId, cachedRows()));
   };
 
   const saveMembers = async (started: number, members: ReadonlyArray<Member>) => {
@@ -524,22 +490,19 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
         for (const conversation of snapshot.conversations) ids.add(conversation.id);
         for (const conversation of snapshot.hiddenConversations) ids.add(conversation.id);
         for (const channelId of readState.keys()) ids.add(channelId);
-        const entries = [...ids]
-          .map((channelId): CachedReadState => {
-            const state = readState.get(channelId);
-            return {
-              channelId,
-              latestSequence: state?.latestSequence ?? 0,
-              lastReadSequence: state?.lastReadSequence ?? null,
-              unreadCount: state?.unreadCount ?? 0,
-              mentionCount: state?.mentionCount ?? 0,
-              notify: notify.get(channelId) ?? null,
-            };
-          })
-          .filter((entry) => !sameReadState(savedReadStates.get(entry.channelId), entry));
-        await savingReadStates(
+        const entries = [...ids].map((channelId) => {
+          const state = readState.get(channelId);
+          return {
+            channelId,
+            latestSequence: state?.latestSequence ?? 0,
+            lastReadSequence: state?.lastReadSequence ?? null,
+            unreadCount: state?.unreadCount ?? 0,
+            mentionCount: state?.mentionCount ?? 0,
+            notify: notify.get(channelId) ?? null,
+          };
+        });
+        await savingRows(
           cache.updateChannelReadStates(bound.accountId, bound.workspaceId, entries),
-          entries,
         );
       }
     }
@@ -560,6 +523,8 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
       return;
     }
     if (!result.ok) {
+      // Another load may have said they are: one from before a switch and back.
+      listsCurrent = false;
       update({ status: "ready", problem: failureSentence(result.error) });
       failed(started, result.error);
       return;
@@ -573,7 +538,9 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
       favBefore,
     );
     await scheduleSaveLists();
-    await refreshSequences();
+    // Not waited for: new messages can make the counts load several times, and
+    // the next load of the lists, for an edit say, must not wait for that.
+    void refreshSequences();
   };
 
   /** Grows with every members list asked for or written here, so an older answer never paints over a newer one. */
@@ -633,15 +600,16 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
     }
     const conversation = { ...known, ...entry };
     update({ conversations: placeConversation(snapshot.conversations, conversation) });
-    void services
-      .cache()
-      ?.updateConversationPayload(
-        bound.accountId,
-        bound.workspaceId,
-        channelId,
-        JSON.stringify(conversation),
-      )
-      .catch(() => undefined);
+    void savingRows(
+      services
+        .cache()
+        ?.updateConversationPayload(
+          bound.accountId,
+          bound.workspaceId,
+          channelId,
+          JSON.stringify(conversation),
+        ),
+    );
     return true;
   };
 
@@ -687,17 +655,11 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
     update({ readState });
     const bound = binding;
     if (snapshot.status === "ready" && bound !== null) {
-      const cache = services.cache();
-      const saved = savedReadStates.get(channelId);
-      if (cache !== null) {
-        const { latestSequence, lastReadSequence, unreadCount, mentionCount } = next;
-        void savingReadStates(
-          cache.updateChannelReadState(bound.accountId, bound.workspaceId, channelId, next),
-          saved === undefined
-            ? []
-            : [{ ...saved, latestSequence, lastReadSequence, unreadCount, mentionCount }],
-        );
-      }
+      void savingRows(
+        services
+          .cache()
+          ?.updateChannelReadState(bound.accountId, bound.workspaceId, channelId, next),
+      );
     }
   };
 
@@ -709,14 +671,10 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
     update({ notify });
     const bound = binding;
     if (snapshot.status === "ready" && bound !== null) {
-      const cache = services.cache();
-      const saved = savedReadStates.get(channelId);
-      if (cache !== null) {
-        void savingReadStates(
-          cache.updateChannelNotify(bound.accountId, bound.workspaceId, channelId, setting),
-          saved === undefined ? [] : [{ ...saved, notify: setting }],
-        );
-      }
+      void services
+        .cache()
+        ?.updateChannelNotify(bound.accountId, bound.workspaceId, channelId, setting)
+        .catch(() => undefined);
     }
   };
 
@@ -1069,7 +1027,6 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
       resetRunners();
       readStateVersions.clear();
       favoriteVersions.clear();
-      savedReadStates = new Map();
       notifyVersions.clear();
       for (const queue of notifyQueues.values()) {
         for (const resolve of queue.waiters) {
@@ -1347,6 +1304,8 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
     applyChannelList: (list: ChannelList, favBefore: number) => {
       update({ status: "ready" });
       applyLists(list.channels, list.conversations, list.hiddenConversations ?? [], favBefore);
+      // They may be older than the lists they replace.
+      listsCurrent = false;
       void scheduleSaveLists();
       void refreshSequences();
     },
@@ -1460,6 +1419,8 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
         if (snapshot.status === "ready") {
           void scheduleSaveLists();
         }
+        // It may be older than the row it replaces.
+        listsCurrent = false;
         reloadIfOlder(favBefore);
         return { ok: true, value: conversation.id };
       }

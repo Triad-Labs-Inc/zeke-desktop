@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { createApiClient } from "../src/lib/apiClient.ts";
 import { type CacheDb, openCacheDb, type SqliteDriver } from "../src/lib/cacheDb.ts";
-import { isRecord } from "../src/lib/wire.ts";
+import { isRecord, readChannelList } from "../src/lib/wire.ts";
 import {
   createWorkspaceController,
   type WorkspaceBinding,
@@ -178,6 +178,10 @@ const fakeServer = () => {
         resolve();
       }
       held.delete(key);
+    },
+    /** Lets the request held longest go; the others stay held. */
+    releaseOne: (key: string) => {
+      held.get(key)?.shift()?.();
     },
     refuse: (key: string, response: Response) => {
       refusing.set(key, response);
@@ -1073,147 +1077,6 @@ const countingDriver = (database = new DatabaseSync(":memory:")) => {
   };
 };
 
-const readStatesUpdate = "mention_count = ?, notify = ?";
-
-/** A channel's counts as `channel-sequences` answers them: all read, unless `change` says otherwise. */
-const stateOf = (channelId: string, change: Record<string, unknown> = {}) => ({
-  channelId,
-  latestSequence: 4,
-  lastReadSequence: 4,
-  unreadCount: 0,
-  mentionCount: 0,
-  notifySetting: "usual",
-  ...change,
-});
-
-describe("workspace controller: read states saved", () => {
-  const manyChannels = Array.from({ length: 300 }, (_, index) => ({
-    ...designChannel,
-    id: uuidOf(index + 1, 5),
-    name: `project-${index}`,
-  }));
-  /** The channel at index 7. */
-  const target = uuidOf(8, 5);
-  /** Asks for the counts alone: loading the lists would save every row again. */
-  const countAgain = {
-    _tag: "MessagesChanged",
-    channelId: uuidOf(1, 5),
-    change: 1,
-    mentionsRemoved: true,
-  };
-  const setupMany = async () => {
-    const counting = countingDriver();
-    const parts = await setup({ cache: await openCacheDb(counting.driver) });
-    parts.server.lists.set(acmeWorkspace.id, {
-      channels: manyChannels,
-      conversations: [bramDm],
-      hidden: [],
-    });
-    const sequences = [...manyChannels, bramDm].map(({ id }) => stateOf(id));
-    parts.server.sequences.set(acmeWorkspace.id, sequences);
-    const updates = () =>
-      counting.statements.filter((sql) => sql.includes(readStatesUpdate)).length;
-    return { ...parts, counting, sequences, updates };
-  };
-
-  it("writes only the channels whose read state changed", async () => {
-    const { controller, cache, counting, sequences, server, updates } = await setupMany();
-    controller.bind(adaInAcme);
-    await settle();
-    counting.statements.length = 0;
-    await controller.refresh();
-    expect(updates()).toBe(0);
-
-    sequences[7] = stateOf(target, { latestSequence: 6, unreadCount: 2 });
-    server.sequences.set(acmeWorkspace.id, sequences);
-    await controller.refresh();
-    expect(updates()).toBe(1);
-    const rows = await cache.listChannels(ada.id, acmeWorkspace.id);
-    expect(rows[7]).toMatchObject({ latestSequence: 6, unreadCount: 2 });
-  });
-
-  it("writes a read state again after its save failed", async () => {
-    const { controller, cache, counting, sequences, server, socket } = await setupMany();
-    controller.bind(adaInAcme);
-    await settle();
-    sequences[7] = stateOf(target, { latestSequence: 6, unreadCount: 2 });
-    server.sequences.set(acmeWorkspace.id, sequences);
-    socket().open();
-    await settle();
-    sequences[7] = stateOf(target, { latestSequence: 9, unreadCount: 5 });
-    counting.refuse(readStatesUpdate);
-    socket().receive(countAgain);
-    await settle();
-    expect((await cache.listChannels(ada.id, acmeWorkspace.id))[7]?.latestSequence).toBe(6);
-    counting.refuse(null);
-    socket().receive(countAgain);
-    await settle();
-    expect((await cache.listChannels(ada.id, acmeWorkspace.id))[7]).toMatchObject({
-      latestSequence: 9,
-      unreadCount: 5,
-    });
-  });
-
-  it("writes a count back that a live notice had saved over", async () => {
-    const { controller, cache, sequences, server, socket } = await setupMany();
-    sequences[7] = stateOf(target, { lastReadSequence: 3, unreadCount: 1 });
-    controller.bind(adaInAcme);
-    await settle();
-    socket().open();
-    await settle();
-    controller.noteChannelRead(target, 4);
-    await settle();
-    expect((await cache.listChannels(ada.id, acmeWorkspace.id))[7]?.unreadCount).toBe(0);
-    // Marked unread elsewhere: the counts are again what the last whole save held.
-    server.sequences.set(acmeWorkspace.id, sequences);
-    socket().receive(countAgain);
-    await settle();
-    expect((await cache.listChannels(ada.id, acmeWorkspace.id))[7]).toMatchObject({
-      lastReadSequence: 3,
-      unreadCount: 1,
-    });
-  });
-
-  it("writes a notification setting back that a live notice had saved over", async () => {
-    const { controller, cache, socket } = await setupMany();
-    controller.bind(adaInAcme);
-    await settle();
-    socket().open();
-    await settle();
-    const saved = async () => (await cache.listChannels(ada.id, acmeWorkspace.id))[7]?.notify;
-    socket().receive({ _tag: "ChannelNotifyChanged", channelId: target, setting: "nothing" });
-    await settle();
-    expect(await saved()).toBe("nothing");
-    // Changed back elsewhere, its notice lost: the counts say what the last whole save held.
-    socket().receive(countAgain);
-    await settle();
-    expect(await saved()).toBe("usual");
-  });
-
-  it("never compares with what was saved for another account", async () => {
-    const { controller, cache, server, socket } = await setupMany();
-    controller.bind(adaInAcme);
-    await settle();
-    // Bram's own copy, from an earlier day, is behind.
-    const rows = await cache.listChannels(ada.id, acmeWorkspace.id);
-    await cache.replaceChannels(
-      bram.id,
-      acmeWorkspace.id,
-      rows.map((row) => ({ ...row, latestSequence: 1, lastReadSequence: 1 })),
-    );
-    server.refuse(`GET /api/workspaces/${acmeWorkspace.id}/channels`, json(500, {}));
-    controller.bind({ accountId: bram.id, workspaceId: acmeWorkspace.id, token: "bram-token" });
-    await settle();
-    socket().open();
-    await settle();
-    socket().receive(countAgain);
-    await settle();
-    expect(
-      (await cache.listChannels(bram.id, acmeWorkspace.id)).find(({ id }) => id === target),
-    ).toMatchObject({ latestSequence: 4, lastReadSequence: 4 });
-  });
-});
-
 const isEntryRead = (url: string) => url.includes("/messages?positions=1&afterPosition=");
 const at = (minute: number) => new Date(Date.UTC(2026, 11, 30, 10, minute)).toISOString();
 const written = (channelId: string, sequence: number, change: Record<string, unknown> = {}) =>
@@ -1639,6 +1502,167 @@ describe("workspace controller: a conversation's new message", () => {
     await settle();
     expect(listLoads()).toBe(2);
     expect(shown(bramDm.id)).toEqual(bramDmAt(4));
+  });
+
+  it("loads the lists for an edit while new messages keep crossing the counts", async () => {
+    const { controller, post, socket, server, shown, requests } = await connected();
+    const counts = `GET /api/workspaces/${acmeWorkspace.id}/channel-sequences`;
+    const countLoads = () =>
+      requests.filter(({ url }) => url.endsWith("/channel-sequences")).length;
+    const edited = (text: string) => {
+      server.lists.set(acmeWorkspace.id, {
+        channels: [],
+        conversations: [notesConversation, bramDmAt(2, text), groupConversation],
+        hidden: [],
+      });
+      socket().receive({ _tag: "MessagesChanged", channelId: bramDm.id, change: 1 });
+    };
+    server.hold(counts);
+    edited("first edit");
+    await settle();
+    edited("second edit");
+    await settle();
+    const states = server.sequences.get(acmeWorkspace.id) ?? [];
+    const rounds = 6;
+    for (let sequence = 3; sequence < 3 + rounds; sequence += 1) {
+      // The answer on its way is from before this message.
+      post(groupConversation.id, written(groupConversation.id, sequence));
+      socket().receive(notice(groupConversation.id, sequence));
+      await settle();
+      server.release(counts);
+      server.hold(counts);
+      await settle();
+    }
+    expect(shown(bramDm.id)?.lastEntryPreview?.text).toBe("second edit");
+    // Once more for each message that crossed them, at most.
+    expect(countLoads()).toBeLessThanOrEqual(rounds + 2);
+    server.sequences.set(
+      acmeWorkspace.id,
+      states.map((state) =>
+        state.channelId === groupConversation.id
+          ? { ...state, latestSequence: 2 + rounds, unreadCount: rounds }
+          : state,
+      ),
+    );
+    server.release(counts);
+    await settle();
+    const settled = countLoads();
+    await settle();
+    expect(countLoads()).toBe(settled);
+    expect(controller.getSnapshot().readState.get(groupConversation.id)?.unreadCount).toBe(rounds);
+  });
+
+  it("loads the lists for the next message after a join, or a conversation opened, answered late", async () => {
+    const { controller, post, socket, server, shown, listLoads } = await connected();
+    const asked = controller.favoriteVersion();
+    const answer = readChannelList({
+      _tag: "ChannelList",
+      channels: [generalChannel],
+      conversations: [notesConversation, bramDm, groupConversation],
+      unlistedConversationIds: [],
+      hiddenConversations: [],
+    });
+    if (answer === undefined) {
+      throw new Error("The sample lists should read.");
+    }
+    server.lists.set(acmeWorkspace.id, {
+      channels: [],
+      conversations: [notesConversation, bramDmAt(2, "edited"), groupConversation],
+      hidden: [],
+    });
+    socket().receive({ _tag: "MessagesChanged", channelId: bramDm.id, change: 1 });
+    await settle();
+    expect(shown(bramDm.id)?.lastEntryPreview?.text).toBe("edited");
+    controller.applyChannelList(answer, asked);
+    await settle();
+    const isRepairedBy = async (sequence: number) => {
+      const before = listLoads();
+      post(groupConversation.id, written(groupConversation.id, sequence));
+      socket().receive(notice(groupConversation.id, sequence));
+      await settle();
+      expect(listLoads()).toBe(before + 1);
+      expect(shown(bramDm.id)?.lastEntryPreview?.text).toBe("edited");
+    };
+    await isRepairedBy(3);
+
+    server.refuse(
+      `POST /api/workspaces/${acmeWorkspace.id}/conversations/find`,
+      json(200, { _tag: "FoundConversation", conversation: bramDm }),
+    );
+    await controller.openConversation([bram.id]);
+    expect(shown(bramDm.id)).toEqual(bramDm);
+    await isRepairedBy(4);
+  });
+
+  it("loads the lists for the next message when one of two loads failed after a switch and back", async () => {
+    const { controller, post, socket, server, listLoads } = await connected();
+    server.hold(listsRoute);
+    void controller.refresh();
+    void controller.refresh();
+    await settle();
+    controller.bind({ ...adaInAcme, workspaceId: designWorkspace.id });
+    await settle();
+    controller.bind(adaInAcme);
+    await settle();
+    socket().open();
+    await settle();
+    // The load from before the switch ends, and its second run starts beside
+    // the new one's two. The last of these three fails, after the others came.
+    for (const _ of [1, 2, 3]) {
+      server.releaseOne(listsRoute);
+      await settle();
+    }
+    expect(controller.getSnapshot().problem).toBeNull();
+    server.refuse(listsRoute, json(500, {}));
+    server.release(listsRoute);
+    await settle();
+    expect(controller.getSnapshot().problem).not.toBeNull();
+
+    server.refuseNothing();
+    const before = listLoads();
+    post(groupConversation.id, written(groupConversation.id, 3));
+    socket().receive(notice(groupConversation.id, 3));
+    await settle();
+    expect(listLoads()).toBe(before + 1);
+    expect(controller.getSnapshot().problem).toBeNull();
+  });
+
+  it.each([
+    ["a conversation's row", "SET payload = ?"],
+    ["a conversation's counts", "mention_count = ?"],
+    ["every row", "INSERT INTO channels"],
+  ])("saves again with the next message after a failed save of %s", async (_, refused) => {
+    const counting = countingDriver();
+    const cache = await openCacheDb(counting.driver);
+    const { controller, post, socket, server, reads } = await connected({ cache });
+    counting.refuse(refused);
+    server.lists.set(acmeWorkspace.id, {
+      channels: [],
+      conversations: [notesConversation, bramDmAt(3), groupConversation],
+      hidden: [],
+    });
+    post(bramDm.id, written(bramDm.id, 3));
+    socket().receive(notice(bramDm.id, 3));
+    await settle();
+    if (refused.startsWith("INSERT")) {
+      await controller.refresh();
+    }
+    counting.refuse(null);
+    const before = reads();
+    server.sequences.set(
+      acmeWorkspace.id,
+      (server.sequences.get(acmeWorkspace.id) ?? []).map((state) =>
+        state.channelId === bramDm.id ? { ...state, latestSequence: 3, unreadCount: 1 } : state,
+      ),
+    );
+    socket().receive(notice(groupConversation.id, 3));
+    await settle();
+    expect(reads()).toBe(before);
+    const row = (await cache.listChannels(ada.id, acmeWorkspace.id)).find(
+      ({ id }) => id === bramDm.id,
+    );
+    expect(row).toMatchObject({ latestSequence: 3, unreadCount: 1 });
+    expect(row?.payload).toContain("Message 3");
   });
 
   it("does not count a message read on another device before its notice came", async () => {

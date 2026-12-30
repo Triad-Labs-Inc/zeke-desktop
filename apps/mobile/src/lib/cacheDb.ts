@@ -334,12 +334,6 @@ export interface CachedChannel {
   readonly pinnedCount?: number;
 }
 
-/** A channel's read counts and notification setting, as its row keeps them. */
-export type CachedReadState = Pick<
-  CachedChannel,
-  "latestSequence" | "lastReadSequence" | "unreadCount" | "mentionCount" | "notify"
-> & { readonly channelId: string };
-
 export interface CachedMember {
   readonly userId: string;
   /** The server's `Member` as JSON text. */
@@ -926,7 +920,14 @@ export const openCacheDb = async (driver: SqliteDriver) => {
     updateChannelReadStates: (
       accountId: string,
       workspaceId: string,
-      entries: ReadonlyArray<CachedReadState>,
+      entries: ReadonlyArray<{
+        readonly channelId: string;
+        readonly latestSequence: number;
+        readonly lastReadSequence: number | null;
+        readonly unreadCount: number;
+        readonly mentionCount: number;
+        readonly notify: string | null;
+      }>,
     ) =>
       entries.length === 0
         ? Promise.resolve()
