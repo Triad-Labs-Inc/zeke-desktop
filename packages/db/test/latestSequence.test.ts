@@ -171,6 +171,10 @@ describe("the latest sequence, change and position", () => {
           });
           const drizzle = drizzleOf(yield* Database);
           yield* drizzle.execute(sql`update messages set change = sequence`);
+          // In the order of their random ids, so channels are mixed on disk as in
+          // real use. Written channel by channel, whether the old plan showed
+          // depended on how the channels' random ids happened to sort.
+          yield* drizzle.execute(sql`cluster messages using messages_pkey`);
           yield* markChannelRead(team.access, 6_000);
           yield* analyzePlanDatabase;
           const visited = (query: { getSQL: () => ReturnType<typeof sql> }) =>
