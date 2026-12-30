@@ -1,6 +1,13 @@
 import { eq, sql } from "drizzle-orm";
 import { Effect } from "effect";
-import { Database, drizzleOf, toDatabaseError } from "./Database.ts";
+import {
+  Database,
+  type DatabaseError,
+  drizzleOf,
+  inTransaction,
+  toDatabaseError,
+  type Transaction,
+} from "./Database.ts";
 import { oauthAccessTokens, oauthClients, oauthConsents, oauthRefreshTokens } from "./schema.ts";
 
 /**
@@ -18,40 +25,58 @@ const sweepPerRun = 5_000;
  */
 const keepsClient = [oauthConsents, oauthRefreshTokens, oauthAccessTokens];
 
+/** The sweep below; `afterLocking` runs between its two statements, for tests. */
+export const sweepUnapprovedOAuthClientsWith = (
+  afterLocking: (tx: Transaction) => Effect.Effect<void, DatabaseError>,
+) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const unapproved = sql.join(
+      keepsClient.map(
+        (table) =>
+          sql`and not exists (select 1 from ${table} where ${table.clientId} = ${oauthClients.clientId})`,
+      ),
+      sql` `,
+    );
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        const locked = yield* tx
+          .select({ id: oauthClients.id })
+          .from(oauthClients)
+          .where(sql`${oauthClients.createdAt} < now() - interval '7 days' ${unapproved}`)
+          .orderBy(oauthClients.createdAt)
+          .limit(sweepPerRun)
+          .for("update", { skipLocked: true })
+          .pipe(Effect.mapError(toDatabaseError));
+        yield* afterLocking(tx);
+        if (locked.length === 0) {
+          return 0;
+        }
+        const ids = sql.param(locked.map(({ id }) => id));
+        const removed = yield* tx
+          .delete(oauthClients)
+          .where(sql`${oauthClients.id} = any(${ids}::text[]) ${unapproved}`)
+          .returning({ id: oauthClients.id })
+          .pipe(Effect.mapError(toDatabaseError));
+        return removed.length;
+      }),
+    );
+  });
+
 /**
- * Deletes the registrations older than a day that nobody approved, at most
+ * Deletes the registrations older than a week that nobody approved, at most
  * {@link sweepPerRun}, the oldest first; answers how many. Anyone on the
- * internet can register an app, so they would otherwise pile up. An app
- * deleted while someone still means to approve it registers again.
+ * internet can register an app, so they would otherwise pile up. A week,
+ * because an app remembers its registration and does not make another when
+ * it is gone.
+ *
+ * An approval may commit while the first statement runs, unseen by it. Once
+ * the app is locked no new one can (its foreign key waits for the lock), so
+ * the second statement looks again and sees them all.
  */
-export const sweepUnapprovedOAuthClients = Effect.gen(function* () {
-  const drizzle = drizzleOf(yield* Database);
-  const unapproved = sql.join(
-    keepsClient.map(
-      (table) =>
-        sql`and not exists (select 1 from ${table} where ${table.clientId} = ${oauthClients.clientId})`,
-    ),
-    sql` `,
-  );
-  const [row] = yield* drizzle
-    .execute<{ readonly removed: number }>(
-      sql`with removed as (
-          delete from ${oauthClients}
-          where id in (
-            select ${oauthClients.id} from ${oauthClients}
-            where ${oauthClients.createdAt} < now() - interval '1 day' ${unapproved}
-            order by ${oauthClients.createdAt}
-            limit ${sweepPerRun}
-            for update of ${oauthClients} skip locked
-          )
-          returning 1
-        )
-        select count(*)::int as removed from removed`,
-      "objects",
-    )
-    .pipe(Effect.mapError(toDatabaseError));
-  return row?.removed ?? 0;
-}).pipe(Effect.withSpan("sweepUnapprovedOAuthClients"));
+export const sweepUnapprovedOAuthClients = sweepUnapprovedOAuthClientsWith(() => Effect.void).pipe(
+  Effect.withSpan("sweepUnapprovedOAuthClients"),
+);
 
 /** For tests: an app's row, or `undefined`. */
 export const readOAuthClientForTests = (clientId: string) =>
