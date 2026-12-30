@@ -23,6 +23,7 @@ export function DocAgentBar({
   runs,
   canUndo,
   overBoard = false,
+  beforeUndo,
   onResize,
   onScrollToChange,
   onLeave,
@@ -36,6 +37,8 @@ export function DocAgentBar({
    * go, and what it shows is always brought into view: it may be anywhere.
    */
   readonly overBoard?: boolean;
+  /** Puts in the doc what the person is still writing: an Undo keeps only the edits it knows of. */
+  readonly beforeUndo?: () => void;
   /** The bar takes `by` pixels more of the page below it, or fewer. Keep the three stable. */
   readonly onResize: (by: number) => void;
   readonly onScrollToChange: (runId: string) => void;
@@ -96,7 +99,10 @@ export function DocAgentBar({
               className={overBoard ? "px-3.5" : "px-6"}
               problem={view.problem?.runId === run.id ? view.problem.message : null}
               onOpen={(isOpen) => void runs.open(isOpen ? run.id : null)}
-              onUndo={() => void runs.undo(run.id)}
+              onUndo={() => {
+                beforeUndo?.();
+                void runs.undo(run.id);
+              }}
               onClose={() => {
                 runs.close(run.id);
                 onLeave();

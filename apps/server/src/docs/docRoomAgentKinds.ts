@@ -2,6 +2,7 @@ import {
   applySpaceBoardOps,
   isEmptySpaceBoardChange,
   readSpaceBoardEditors,
+  type SpaceBoardAgentCopies,
   type SpaceBoardChanges,
   type SpaceBoardMark,
   takeBackSpaceBoardRun,
@@ -269,27 +270,20 @@ export const boardMark = ({ id, kind }: SpaceBoardMark): StudioDocMark => ({
 });
 
 /** `null` when the board would have more items than one may. */
-const takeBackBoard = (doc: DocNow, own: ReadonlyArray<AgentCallMade>): AgentTakenBack | null => {
-  const calls = own.filter(isBoardCall);
+const takeBackBoard = (
+  doc: DocNow,
+  own: ReadonlyArray<AgentCallMade>,
+  copies: SpaceBoardAgentCopies,
+): AgentTakenBack | null => {
   const back = takeBackSpaceBoardRun(
     doc,
-    calls.map(({ changes }) => changes),
+    own
+      .filter(isBoardCall)
+      .map(({ changes, stateVector }) => ({ changes, stateVector: vectorOf(stateVector) })),
+    copies,
   );
   if (back.isTooLarge) return null;
   const { restored, removed, kept, gone } = back;
-  const asked = kept.map(({ id, fields }) =>
-    fields.map(({ name, at }) => ({ id, name, since: vectorOf(calls[at]?.stateVector) })),
-  );
-  const found = readSpaceBoardEditors(
-    doc.update,
-    asked.flat().flatMap(({ since, ...field }) => (since === null ? [] : [{ ...field, since }])),
-  ).values();
-  // Each field that stays was written by someone, and all of them are named or nobody is.
-  const editors = asked.flatMap((fields): ReadonlyArray<Copies | null> =>
-    fields.length === 0
-      ? [null]
-      : fields.map(({ since }) => (since === null ? null : (found.next().value ?? null))),
-  );
   return {
     change: back.change,
     title: back.title,
@@ -304,7 +298,10 @@ const takeBackBoard = (doc: DocNow, own: ReadonlyArray<AgentCallMade>): AgentTak
       title: back.renaming,
     },
     marks: kept.map(boardMark),
-    editors: [...editors, ...Array.from({ length: gone }, () => null)],
+    editors: [
+      ...kept.flatMap(({ editors }) => editors),
+      ...Array.from({ length: gone }, () => null),
+    ],
     renamed: [],
     places: [],
   };
@@ -313,15 +310,17 @@ const takeBackBoard = (doc: DocNow, own: ReadonlyArray<AgentCallMade>): AgentTak
 /**
  * Takes back what the calls of a run (`own`) changed, as far as nobody
  * changed it since; `null` when the doc has no room for what was there.
- * `others` are the other runs on record, whose blocks may stand beside.
+ * `others` are the other runs on record, whose blocks may stand beside, and
+ * `copies` those that agents and Undos wrote a board as.
  */
 export const takeBackAgentRun = (
   kind: AgentDocKind,
   doc: DocNow,
   own: ReadonlyArray<AgentCallMade>,
   others: ReadonlyArray<ReadonlyArray<AgentChanges>>,
+  copies: SpaceBoardAgentCopies,
 ): AgentTakenBack | null =>
-  kind === "whiteboard" ? takeBackBoard(doc, own) : takeBackProse(doc, own, others);
+  kind === "whiteboard" ? takeBackBoard(doc, own, copies) : takeBackProse(doc, own, others);
 
 /** A call on record as it reads after an Undo that made blocks anew. An item keeps its id. */
 export const followAgentUndo = (

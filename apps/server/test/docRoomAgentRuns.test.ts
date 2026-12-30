@@ -234,7 +234,13 @@ describe("an agent's call in the doc's room", () => {
     expect(room.undo()).toEqual({ kind: "unreadable" });
     room.core.docDeleted();
     expect(room.undo()).toEqual({ kind: "gone" });
-    for (const table of ["doc_clients", "agent_calls", "agent_undos", "refused_calls"]) {
+    for (const table of [
+      "doc_clients",
+      "agent_calls",
+      "agent_undos",
+      "undo_clients",
+      "refused_calls",
+    ]) {
       expect(room.sql.exec(`select * from ${table}`)).toEqual([]);
     }
   });
@@ -429,14 +435,15 @@ describe("a whiteboard's room", () => {
       core: Pick<typeof room.core, "agentRuns">,
       callId: string,
       boardOps: ReadonlyArray<Readonly<Record<string, unknown>>>,
+      runId = "run-1",
     ) =>
       core.agentRuns.applyCall(
-        { doc: board, callId, runId: "run-1", userId: "maya", boardOps, seen: read() },
+        { doc: board, callId, runId, userId: "maya", boardOps, seen: read() },
         tick(),
       );
-    const undo = (core: Pick<typeof room.core, "agentRuns"> = room.core) =>
+    const undo = (core: Pick<typeof room.core, "agentRuns"> = room.core, runId = "run-1") =>
       core.agentRuns.undoRun(
-        { doc: board, runId: "run-1", userId: "priya", calls: [], undoneRunIds: [] },
+        { doc: board, runId, userId: "priya", calls: [], undoneRunIds: [] },
         tick(),
       );
     return { ...room, jonah, read, callWith, undo };
@@ -462,6 +469,25 @@ describe("a whiteboard's room", () => {
     expect(room.callWith(room.core, "call-3", [say("two", "TWO")])).toMatchObject({
       kind: "runUndone",
     });
+  });
+
+  it("undoes one run after another, the last first, and takes no Undo for someone's edit", () => {
+    const room = makeBoardRoom();
+    const wake = () =>
+      makeDocRoomCore({ storage: makeDocRoomStorage(room.sql), sockets: () => [] });
+    room.callWith(room.core, "call-1", [say("one", "ONE"), { op: "add_sticky", text: "extra" }]);
+    const extra = Object.keys(room.read().texts).find((id) => id !== "one" && id !== "two")!;
+    room.callWith(room.core, "call-2", [say("one", "Uno"), say(extra, "más")], "run-2");
+    expect(room.undo(wake(), "run-2")).toMatchObject({ kind: "undone" });
+    expect(room.read().texts).toEqual({ one: "ONE", two: "two", [extra]: "extra" });
+    const last = room.undo(wake());
+    if (last.kind !== "undone") throw new Error(last.kind);
+    expect(last.work.undos.at(-1)?.body.counts).toMatchObject({
+      restored: 1,
+      removed: 1,
+      edited: 0,
+    });
+    expect(room.read().texts).toEqual({ one: "one", two: "two" });
   });
 
   it("names nobody for a copy it does not know, and refuses what is too large to undo", () => {

@@ -381,6 +381,7 @@ export const makeDocRoomAgentRuns = (room: {
         (call) => call.runId,
       );
 
+      const ownClients = new Set(own.flatMap(({ callId }) => rows.call(callId)?.clientIds ?? []));
       let back: AgentTakenBack | null;
       try {
         back = takeBackAgentRun(
@@ -391,13 +392,13 @@ export const makeDocRoomAgentRuns = (room: {
             stateVector: rows.call(callId)?.stateVector ?? null,
           })),
           [...others.values()].map((run) => run.map(({ changes }) => changes)),
+          { own: ownClients, undone: rows.undoneClients() },
         );
       } catch {
         return { kind: "unreadable" };
       }
       if (back === null) return { kind: "tooLarge" };
       const { change, counts, marks, renamed, places } = back;
-      const ownClients = new Set(own.flatMap(({ callId }) => rows.call(callId)?.clientIds ?? []));
       const body: DocAgentUndoBody = {
         counts,
         ...editorsOf(back.editors, ownClients),
@@ -406,8 +407,9 @@ export const makeDocRoomAgentRuns = (room: {
         renamed,
         places,
       };
+      const clientIds = change === null ? [] : docUpdateClientIds(change);
       const alongside = () => {
-        rows.addUndo({ runId, userId, body: undoJson(body) });
+        rows.addUndo({ runId, userId, body: undoJson(body), clientIds });
         for (const row of held) {
           const call = row.runId === runId ? null : heldCall(row);
           if (call === null) continue;
@@ -423,7 +425,7 @@ export const makeDocRoomAgentRuns = (room: {
         const stored = room.store(change, now, { editedBy: userId, alongside });
         if (stored === "invalid") return { kind: "unreadable" };
         if (stored === "too_large") return { kind: "tooLarge" };
-        rows.noteClients(docUpdateClientIds(change), userId, now);
+        rows.noteClients(clientIds, userId, now);
       }
       return { kind: "undone", work: heldWork(knownCalls, knownUndos) };
     },

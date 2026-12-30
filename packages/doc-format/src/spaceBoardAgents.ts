@@ -28,7 +28,7 @@ import {
 } from "./studioBoardRunChanges.ts";
 import { mergeStudioBoard, studioBoardFromYDoc } from "./whiteboardFile.ts";
 import { whiteboardRootNames } from "./whiteboardYjsLayout.ts";
-import { isYMap, updateOfTransaction } from "./yjsEntries.ts";
+import { isYMap, sameValue, updateOfTransaction } from "./yjsEntries.ts";
 
 /**
  * Agents' changes to a whiteboard in a Space, and taking back what a run did.
@@ -178,10 +178,19 @@ export const shownSpaceBoardChanges = (
   };
 };
 
-/** A field someone changed after the run's call `at`. */
-interface HeldField {
-  readonly name: string;
-  readonly at: number;
+/** A call of a run that is to be taken back. */
+export interface SpaceBoardCallMade {
+  readonly changes: SpaceBoardChanges;
+  /** The board's state vector right after it; `null` where nobody knows it any more. */
+  readonly stateVector: ReadonlyMap<number, number> | null;
+}
+
+/** The copies of the board that agents and Undos wrote as, which are nobody's own edits. */
+export interface SpaceBoardAgentCopies {
+  /** The run's own calls. */
+  readonly own: ReadonlySet<number>;
+  /** Runs that were taken back, and what took them back: all in all, those changed nothing. */
+  readonly undone: ReadonlySet<number>;
 }
 
 export interface SpaceBoardTakenBack {
@@ -194,72 +203,127 @@ export interface SpaceBoardTakenBack {
   readonly restored: number;
   /** How many items the run had added are gone again. */
   readonly removed: number;
-  /** What stays as someone changed it. */
-  readonly kept: ReadonlyArray<SpaceBoardMark & { readonly fields: ReadonlyArray<HeldField> }>;
+  /** What stays as someone changed it, with whose copies did; `null` where that cannot be known. */
+  readonly kept: ReadonlyArray<
+    SpaceBoardMark & { readonly editors: ReadonlyArray<ReadonlySet<number> | null> }
+  >;
   /** How many items the run had changed someone deleted. */
   readonly gone: number;
   /** Whether the board would hold more than one may. */
   readonly isTooLarge: boolean;
 }
 
-/** The last of `calls` that wrote this field of the item, or at least the item. */
-const lastCallOn = (calls: ReadonlyArray<SpaceBoardChanges>, id: string, name: string): number => {
-  const stepsOf = ({ board }: SpaceBoardChanges) =>
-    board.items.find((item) => item.id === id)?.steps ?? [];
-  const at = lastIndexWhere(calls, (call) =>
-    stepsOf(call).some((step) => name in step.after || name in step.before),
-  );
-  return at >= 0 ? at : lastIndexWhere(calls, (call) => stepsOf(call).length > 0);
+type ItemStep = StudioBoardRunChanges["items"][number]["steps"][number];
+
+/** What each of a run's calls did to an item, oldest first. */
+type ItemCalls = ReadonlyArray<{ readonly at: number; readonly step: ItemStep }>;
+
+const callsByItem = (calls: ReadonlyArray<SpaceBoardCallMade>): ReadonlyMap<string, ItemCalls> => {
+  const known = new Map<string, Array<ItemCalls[number]>>();
+  for (const [at, { changes }] of calls.entries()) {
+    for (const { id, steps } of changes.board.items) {
+      const own = known.get(id) ?? [];
+      known.set(id, own);
+      for (const step of steps) own.push({ at, step });
+    }
+  }
+  return known;
 };
 
-/** The last of `calls` that added the item. */
-const callAdding = (calls: ReadonlyArray<SpaceBoardChanges>, id: string): number =>
-  lastIndexWhere(calls, ({ board }) =>
-    board.items.some((item) => item.id === id && item.steps.some(({ kind }) => kind === "added")),
+const addedAt = (own: ItemCalls): number =>
+  own[lastIndexWhere(own, ({ step }) => step.kind === "added")]?.at ?? 0;
+
+/**
+ * The call since which the field is the run's: the last that wrote it, or
+ * the first of those that each found it as the one before had left it.
+ * Taking the last back takes back all of these.
+ */
+const ownedSince = (own: ItemCalls, name: string): number => {
+  const writes = own.filter(
+    ({ step }) => step.kind !== "changed" || name in step.before || name in step.after,
   );
+  let index = writes.length - 1;
+  while (index > 0) {
+    const [{ step: before }, { step }] = [writes[index - 1]!, writes[index]!];
+    if (step.kind !== "changed" || !sameValue(before.after[name], step.before[name])) break;
+    index -= 1;
+  }
+  return writes[index]?.at ?? own.at(-1)?.at ?? 0;
+};
 
 /**
  * Takes back what a run's `calls` changed, oldest first, wherever nobody
- * changed the same since. An item somebody did stays whole, as it is now.
+ * wrote the same since, be it what the run had left there. An item somebody
+ * did stays whole, as it is now. Where a call's state vector is not known,
+ * only the next one's tells, or else what is there now.
  * Throws on a document that does not read as a board.
  */
 export const takeBackSpaceBoardRun = (
   { title, update }: SpaceBoardState,
-  calls: ReadonlyArray<SpaceBoardChanges>,
+  calls: ReadonlyArray<SpaceBoardCallMade>,
+  copies: SpaceBoardAgentCopies,
 ): SpaceBoardTakenBack => {
-  const titles = calls.map((call) => call.title);
+  const changes = calls.map((call) => call.changes);
+  const titles = changes.map((call) => call.title);
   const backTitle = takeBackTitle(title, titles);
-  const { marks } = shownSpaceBoardChanges(calls);
+  const { marks } = shownSpaceBoardChanges(changes);
   const kindOf = new Map(marks.map(({ id, kind }) => [id, kind]));
+  const callsOn = callsByItem(calls);
   const ydoc = decodeYDocFromUpdate(update);
   try {
     const before = studioBoardFromYDoc(ydoc);
-    const { state, items } = undoStudioBoardRun(boardState(before), joined(calls), {
-      isWhole: true,
-    });
+    const stored = ydoc.getMap<unknown>(whiteboardRootNames.items);
+    /** Who wrote the field since the run's call `at`; `null` when no call since is known. */
+    const writers = (id: string, name: string, at: number): ReadonlySet<number> | null => {
+      const since = calls.slice(at).find(({ stateVector }) => stateVector !== null)?.stateVector;
+      if (since === null || since === undefined) return null;
+      const all = [...editorsIn(stored, { id, name, since })].filter(
+        (each) => !copies.own.has(each),
+      );
+      const people = all.filter((each) => !copies.undone.has(each));
+      return new Set(people.length > 0 ? people : all);
+    };
+    const isEdited = (id: string, name: string, own: ItemCalls): boolean =>
+      [...(writers(id, name, ownedSince(own, name)) ?? [])].some(
+        (each) => !copies.undone.has(each),
+      );
+
+    const run = joined(changes);
+    const there = new Map(before.items.map((item) => [item.id, item]));
+    const edited = new Map(
+      run.items.flatMap(({ id, steps }) => {
+        const item = there.get(id);
+        const own = callsOn.get(id);
+        if (item === undefined || own === undefined) return [];
+        const names = new Set(
+          steps.flatMap((step) => [...Object.keys(step.before), ...Object.keys(step.after)]),
+        );
+        const found = [...names].filter((name) => isEdited(id, name, own));
+        return found.length === 0 ? [] : [[id, new Set(found)] as const];
+      }),
+    );
+    const { state, items } = undoStudioBoardRun(boardState(before), run, { isWhole: true, edited });
     const count = (outcome: "restored" | "removed" | "gone") =>
       items.filter((each) => each.outcome === outcome).length;
     const size = state.body.items.length;
+    const kept = items.flatMap(({ id, outcome, held, isSinceAdded }) => {
+      if (outcome !== "kept") return [];
+      const own = callsOn.get(id) ?? [];
+      const editors = held.map((name) =>
+        writers(id, name, isSinceAdded ? addedAt(own) : ownedSince(own, name)),
+      );
+      // Nobody is known to have changed one that stays for its own many steps.
+      return [
+        { id, kind: kindOf.get(id) ?? "changed", editors: held.length === 0 ? [null] : editors },
+      ];
+    });
     return {
       change: updateOfTransaction(ydoc, () => mergeStudioBoard(ydoc, before, state.body)),
       title: backTitle.title,
       renaming: !isRenamedBy(titles) ? null : backTitle.keeps ? "kept" : "restored",
       restored: count("restored"),
       removed: count("removed"),
-      kept: items.flatMap(({ id, outcome, held, isSinceAdded }) =>
-        outcome === "kept"
-          ? [
-              {
-                id,
-                kind: kindOf.get(id) ?? "changed",
-                fields: held.map((name) => ({
-                  name,
-                  at: isSinceAdded ? callAdding(calls, id) : lastCallOn(calls, id, name),
-                })),
-              },
-            ]
-          : [],
-      ),
+      kept,
       gone: count("gone"),
       isTooLarge: size > whiteboardMaxItems && size > before.items.length,
     };
@@ -293,10 +357,29 @@ export interface SpaceBoardFieldAsked {
 }
 
 /**
- * The copies of the board that wrote each of the fields `asked` for, also
- * where another wrote it again after. Yjs does not say who took a field or an
- * item away, so a set may be empty.
+ * The copies of the board that wrote what is asked for, also where another
+ * wrote it again after. Yjs does not say who took a field or an item away,
+ * so it may be none.
  */
+const editorsIn = (
+  items: Y.Map<unknown>,
+  { id, name, since }: SpaceBoardFieldAsked,
+): ReadonlySet<number> => {
+  const clients = new Set<number>();
+  const map = items.get(id);
+  if (!isYMap(map)) return clients;
+  // oxlint-disable-next-line eslint/no-underscore-dangle -- as above
+  for (const [key, item] of map._map) {
+    if (item.deleted || (name === null ? key === "order" : key !== name)) continue;
+    // To its left are the values it replaced, which someone else may have written.
+    for (let each: Y.Item | null = item; each !== null; each = each.left) {
+      writersSince(each, since, clients);
+    }
+  }
+  return clients;
+};
+
+/** The copies of the board that wrote each of the fields `asked` for. */
 export const readSpaceBoardEditors = (
   update: Uint8Array,
   asked: ReadonlyArray<SpaceBoardFieldAsked>,
@@ -305,20 +388,7 @@ export const readSpaceBoardEditors = (
   const ydoc = decodeYDocFromUpdate(update);
   try {
     const items = ydoc.getMap<unknown>(whiteboardRootNames.items);
-    return asked.map(({ id, name, since }) => {
-      const clients = new Set<number>();
-      const map = items.get(id);
-      if (!isYMap(map)) return clients;
-      // oxlint-disable-next-line eslint/no-underscore-dangle -- as above
-      for (const [key, item] of map._map) {
-        if (item.deleted || (name === null ? key === "order" : key !== name)) continue;
-        // To its left are the values it replaced, which someone else may have written.
-        for (let each: Y.Item | null = item; each !== null; each = each.left) {
-          writersSince(each, since, clients);
-        }
-      }
-      return clients;
-    });
+    return asked.map((each) => editorsIn(items, each));
   } finally {
     ydoc.destroy();
   }

@@ -63,6 +63,11 @@ Which person the room keeps for each Yjs client id is only for showing who edite
 item, and must never decide what someone may do ([docAgentRunRoutes.ts](../../apps/server/src/docAgentRunRoutes.ts),
 [docRoomAgentRuns.ts](../../apps/server/src/docs/docRoomAgentRuns.ts)).
 
+Undoing a run on a whiteboard goes by who wrote a field since, not by whether it reads the same: a
+teammate may have put the agent's words back on purpose. So whatever else the room itself writes
+into a board must be noted as nobody's edit, as an Undo's own writes are (`undo_clients`), or no
+earlier run can be undone after it.
+
 A doc can be prose, a deck, a workbook or a whiteboard (`docs.kind`), and every kind syncs as plain Yjs updates:
 there is no command protocol. The room stores the kind the Worker read from Postgres at the first
 connect and refuses any connect of another kind, so a client can never open one kind's bytes as

@@ -478,18 +478,39 @@ interface Undone {
   readonly isSinceAdded: boolean;
 }
 
+interface StudioBoardUndoOptions<Edited> {
+  readonly isWhole: boolean;
+  /** The fields someone else wrote since the run did. */
+  readonly edited: Edited;
+}
+
+const noNames: ReadonlySet<string> = new Set();
+
 /**
  * An item without what the run did to it. With `isWhole`, one that has a
  * field the run changed and someone else changed since is left all as it is;
  * its place in the stack is no such field, unless the run changed only that.
+ * So is one with a field of `edited` that taking back would change: someone
+ * wrote that since, though it reads as the run left it.
  */
-const undoSteps = (now: Fields | null, known: Steps, isWhole = false): Undone => {
+const undoSteps = (
+  now: Fields | null,
+  known: Steps,
+  { isWhole = false, edited = noNames }: Partial<StudioBoardUndoOptions<ReadonlySet<string>>> = {},
+): Undone => {
   let fields = now;
   let { stays } = known;
   let isSinceAdded = false;
   // One the run deleted comes back as it was then, with what others had made of it.
   let isBack = false;
   const isOnlyOrder = known.steps.every((step) => namesIn(step).every((name) => name === "order"));
+  const counts = (name: string) => name !== "order" || isOnlyOrder;
+  const whole = (names: ReadonlyArray<string>): Undone => ({
+    fields: now,
+    stays: true,
+    held: [...new Set([...names, ...[...edited].filter(counts)])],
+    isSinceAdded,
+  });
   const held: Array<string> = [];
   const closed = new Set<string>();
   const undone = new Set<string>();
@@ -521,19 +542,20 @@ const undoSteps = (now: Fields | null, known: Steps, isWhole = false): Undone =>
       const theirs = closedNow.filter(
         (name) => !isBack && !undone.has(name) && !sameValue(found[name], step.before[name]),
       );
-      const content = theirs.filter((name) => name !== "order");
-      if (isWhole && content.length > 0) {
-        return { fields: now, stays: true, held: content, isSinceAdded };
-      }
-      const kept = isWhole && !isOnlyOrder ? content : theirs;
+      const kept = isWhole ? theirs.filter(counts) : theirs;
+      if (isWhole && kept.length > 0) return whole(kept);
       stays ||= kept.length > 0;
       held.push(...kept);
       for (const name of namesIn(step)) undone.add(name);
     }
   }
-  if (isWhole && now === null) return { fields, stays: false, held: [], isSinceAdded };
   stays &&= fields !== null;
-  return { fields: isWhole && stays ? now : fields, stays, held, isSinceAdded };
+  if (!isWhole) return { fields, stays, held, isSinceAdded };
+  if (now === null) return { fields, stays: false, held: [], isSinceAdded };
+  const isWrittenOver = (name: string) => fields === null || !sameValue(fields[name], now[name]);
+  if (stays || [...edited].some((name) => counts(name) && isWrittenOver(name))) return whole(held);
+  if (fields !== null && edited.has("order")) fields = withField(fields, "order", now);
+  return { fields, stays, held, isSinceAdded };
 };
 
 /** What became of one item as a run was taken back. */
@@ -579,12 +601,16 @@ export const takeBackStudioBoardRunChanges = (
 /**
  * {@link takeBackStudioBoardRunChanges}, with what became of each item. With
  * `isWhole` an item someone changed where the run had is not taken apart: it
- * stays as it is, with all the run did to it.
+ * stays as it is, with all the run did to it. `edited` holds the fields of
+ * each item that someone wrote since, also where they read as the run left them.
  */
 export const undoStudioBoardRun = (
   now: StudioBoardState,
   changes: StudioBoardRunChanges,
-  { isWhole = false }: { readonly isWhole?: boolean } = {},
+  {
+    isWhole = false,
+    edited,
+  }: Partial<StudioBoardUndoOptions<ReadonlyMap<string, ReadonlySet<string>>>> = {},
 ): {
   readonly state: StudioBoardState;
   readonly items: ReadonlyArray<StudioBoardItemTakenBack>;
@@ -600,7 +626,7 @@ export const undoStudioBoardRun = (
     const { id } = change;
     const item = before.get(id);
     const is = item === undefined ? null : fieldsOf(item);
-    const undone = undoSteps(is, change, isWhole);
+    const undone = undoSteps(is, change, { isWhole, edited: edited?.get(id) ?? noNames });
     const { fields, held, isSinceAdded } = undone;
     const outcome = outcomeOf(change, is, undone);
     outcomes.push({

@@ -13,6 +13,7 @@ import type { DocSql, DocSqlValue } from "./docRoomStorage.ts";
  *   happen one after another, so its rows decide whether a call or an Undo
  *   was done already. `body` holds what Postgres is to be told, until it
  *   was told ({@link keepSettledMs} longer, for requests on their way).
+ * - `undo_clients`: the Yjs ids an Undo wrote as, kept as long as its row.
  * - `refused_calls`: the last calls that changed nothing, with their answer.
  */
 
@@ -98,7 +99,12 @@ export const makeDocRoomAgentRows = (sql: DocSql) => {
       settled_at integer
     )`,
   );
-
+  sql.exec(
+    `create table if not exists undo_clients (
+      client_id integer primary key,
+      run_id text not null
+    )`,
+  );
   sql.exec(
     `create table if not exists refused_calls (
       seq integer primary key autoincrement,
@@ -208,13 +214,34 @@ export const makeDocRoomAgentRows = (sql: DocSql) => {
     heldUndos: (): ReadonlyArray<AgentUndoRow> =>
       sql.exec("select * from agent_undos where body is not null order by seq").map(undoOf),
 
-    addUndo: ({ runId, userId, body }: AgentUndoRow) => {
+    /** The Yjs ids that runs which were undone wrote as, and their Undos. */
+    undoneClients: (): ReadonlySet<number> =>
+      new Set([
+        ...sql
+          .exec("select * from agent_calls where run_id in (select run_id from agent_undos)")
+          .flatMap((row) => callOf(row).clientIds),
+        ...sql.exec("select client_id from undo_clients").map((row) => Number(row["client_id"])),
+      ]),
+
+    addUndo: ({
+      runId,
+      userId,
+      body,
+      clientIds,
+    }: AgentUndoRow & { readonly clientIds: ReadonlyArray<number> }) => {
       sql.exec(
         "insert into agent_undos (run_id, user_id, body) values (?, ?, ?)",
         runId,
         userId,
         body,
       );
+      for (const clientId of clientIds) {
+        sql.exec(
+          "insert or replace into undo_clients (client_id, run_id) values (?, ?)",
+          clientId,
+          runId,
+        );
+      }
     },
 
     /** Postgres has these: their bodies go once nothing on its way can still ask for them. */
@@ -244,6 +271,7 @@ export const makeDocRoomAgentRows = (sql: DocSql) => {
           maxDoneRows,
         );
       }
+      sql.exec("delete from undo_clients where run_id not in (select run_id from agent_undos)");
     },
 
     /** Forgets all of it, inside the transaction that forgets the doc. */
@@ -251,6 +279,7 @@ export const makeDocRoomAgentRows = (sql: DocSql) => {
       sql.exec("delete from doc_clients");
       sql.exec("delete from agent_calls");
       sql.exec("delete from agent_undos");
+      sql.exec("delete from undo_clients");
       sql.exec("delete from refused_calls");
       clients = undefined;
     },

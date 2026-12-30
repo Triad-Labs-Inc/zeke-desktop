@@ -5,8 +5,8 @@ import {
   applySpaceBoardOps,
   isEmptySpaceBoardChange,
   readSpaceBoard,
-  readSpaceBoardEditors,
   shownSpaceBoardChanges,
+  type SpaceBoardCallMade,
   type SpaceBoardChanges,
   studioBoardItemMark,
   studioBoardText,
@@ -20,7 +20,9 @@ import {
   whiteboardItemText,
   writeWhiteboardText,
 } from "../src/whiteboardYjs.ts";
+import { docUpdateClientIds } from "../src/studioDocEditors.ts";
 import { emptyStudioBoardBody, studioBoardToYDoc } from "../src/whiteboardFile.ts";
+import { whiteboardRootNames } from "../src/whiteboardYjsLayout.ts";
 
 const sticky = (id: string, x: number, text = id): StudioBoardItem => ({
   id,
@@ -39,12 +41,20 @@ const arrow: StudioBoardItem = {
   to: { itemId: "b", at: [374, 74] },
 };
 
+/** Puts an item back where it was in the stack, as a person's own undo does. */
+const putOrder = (ydoc: Y.Doc, id: string, order: string) => {
+  const item = ydoc.getMap(whiteboardRootNames.items).get(id);
+  if (item instanceof Y.Map) item.set("order", order);
+};
+
 /** A Space's board: the room's copy of it, and each person's own. */
 const spaceBoard = (items: ReadonlyArray<StudioBoardItem>, title = "Plan") => {
   const room = studioBoardToYDoc({ ...emptyStudioBoardBody, items });
   const state = { title, update: Y.encodeStateAsUpdate(room) };
   const now = () => ({ title: state.title, update: Y.encodeStateAsUpdate(room) });
-  const calls: Array<{ readonly changes: SpaceBoardChanges; readonly after: Uint8Array }> = [];
+  const calls: Array<SpaceBoardCallMade> = [];
+  /** The copies the agent wrote as. */
+  const own = new Set<number>();
   const open = () => {
     const ydoc = new Y.Doc();
     Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(room));
@@ -73,16 +83,19 @@ const spaceBoard = (items: ReadonlyArray<StudioBoardItem>, title = "Plan") => {
       },
     );
     if (!answer.ok) throw new Error(JSON.stringify(answer.problems));
-    if (answer.change !== null) Y.applyUpdate(room, answer.change);
+    if (answer.change !== null) {
+      Y.applyUpdate(room, answer.change);
+      for (const client of docUpdateClientIds(answer.change)) own.add(client);
+    }
     state.title = answer.changes.title?.after ?? state.title;
     // As the room and Postgres keep it.
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- what was just written
     const changes = JSON.parse(JSON.stringify(answer.changes)) as SpaceBoardChanges;
-    calls.push({ changes, after: answer.stateVector });
+    calls.push({ changes, stateVector: Y.decodeStateVector(answer.stateVector) });
     return answer.changes;
   };
-  const takeBack = () => {
-    const back = takeBackSpaceBoardRun(now(), allChanges());
+  const takeBack = (made: ReadonlyArray<SpaceBoardCallMade> = calls) => {
+    const back = takeBackSpaceBoardRun(now(), made, { own, undone: new Set() });
     return {
       ...back,
       put: () => {
@@ -348,10 +361,7 @@ describe("taking back a run on a Space's board", () => {
     moveWhiteboardItems(jonah, ["b"], 0, 500);
     board.sync(jonah);
     const back = board.takeBack();
-    expect(back.kept).toEqual([{ id: "a", kind: "changed", fields: [{ name: "text", at: 0 }] }]);
-    const since = Y.decodeStateVector(board.calls[0]!.after);
-    const [editors] = readSpaceBoardEditors(board.now().update, [{ id: "a", name: "text", since }]);
-    expect([...editors!]).toEqual([jonah.clientID]);
+    expect(back.kept).toEqual([{ id: "a", kind: "changed", editors: [new Set([jonah.clientID])] }]);
     back.put();
     expect(board.at("a")).toMatchObject({ text: "agent and Jonah", color: "pink" });
     expect(board.at("b")).toMatchObject({ text: "b", box: [300, 500, 148, 148] });
@@ -372,9 +382,10 @@ describe("taking back a run on a Space's board", () => {
     board.sync(jonah);
     const back = board.takeBack();
     expect(back).toMatchObject({ restored: 0, change: null });
-    expect(back.kept.map(({ id, fields }) => [id, fields])).toEqual([
-      ["s", [{ name: "text", at: 1 }]],
-      ["t", [{ name: "color", at: 1 }]],
+    const byJonah = [new Set([jonah.clientID])];
+    expect(back.kept.map(({ id, editors }) => [id, editors])).toEqual([
+      ["s", byJonah],
+      ["t", byJonah],
     ]);
     back.put();
     expect(board.at("s")).toMatchObject({ text: "B" });
@@ -447,23 +458,21 @@ describe("taking back a run on a Space's board", () => {
       { op: "set_text", item: "b", text: "agent" },
       { op: "reorder", items: ["b"], to: "front" },
     ]);
-    board.jonah((mine) => {
+    const jonah = board.jonah((mine) => {
       reorderWhiteboardItems(mine, ["b"], "back");
       writeWhiteboardText(whiteboardItemText(mine, "b")!, "Jonah");
     });
     const { kept } = board.takeBack();
-    expect(kept).toEqual([{ id: "b", kind: "changed", fields: [{ name: "text", at: 0 }] }]);
+    expect(kept).toEqual([{ id: "b", kind: "changed", editors: [new Set([jonah])] }]);
   });
 
   it("keeps the place a teammate gave an item the run had only stacked elsewhere", () => {
     const board = spaceBoard([sticky("a", 0), sticky("b", 300), sticky("c", 600)]);
     board.agent([{ op: "reorder", items: ["b"], to: "front" }]);
-    board.jonah((mine) => reorderWhiteboardItems(mine, ["b"], "back"));
+    const jonah = board.jonah((mine) => reorderWhiteboardItems(mine, ["b"], "back"));
     const back = board.takeBack();
     expect(back).toMatchObject({ restored: 0, change: null });
-    expect(back.kept.map(({ id, fields }) => [id, fields])).toEqual([
-      ["b", [{ name: "order", at: 0 }]],
-    ]);
+    expect(back.kept.map(({ id, editors }) => [id, editors])).toEqual([["b", [new Set([jonah])]]]);
   });
 
   it("keeps an added item whole that a teammate changed before the run did again", () => {
@@ -479,20 +488,82 @@ describe("taking back a run on a Space's board", () => {
     ]);
     const back = board.takeBack();
     expect(back).toMatchObject({ restored: 0, removed: 0, change: null });
-    expect(back.kept).toHaveLength(1);
-    expect(back.kept[0]?.fields.map(({ name, at }) => [name, at]).toSorted()).toEqual([
-      ["color", 0],
-      ["text", 0],
-    ]);
     // Each value names Jonah, though the run wrote over it.
-    const since = Y.decodeStateVector(board.calls[0]!.after);
-    const editors = readSpaceBoardEditors(
-      board.now().update,
-      ["color", "text"].map((name) => ({ id, name, since })),
-    );
-    expect(editors.map((clients) => clients.has(jonah))).toEqual([true, true]);
+    const byJonah = new Set([jonah]);
+    expect(back.kept.map(({ editors }) => editors)).toEqual([[byJonah, byJonah]]);
     back.put();
     expect(board.at(id)).toMatchObject({ text: "agent again", color: "pink" });
+  });
+
+  it("keeps what a teammate changed and then put back as the agent had it", () => {
+    const board = spaceBoard([sticky("a", 0), sticky("b", 300), sticky("c", 600)]);
+    const { ids } = board.agent([
+      { op: "set_text", item: "a", text: "agent" },
+      { op: "set_color", items: ["b"], color: "pink" },
+      { op: "set_text", item: "c", text: "agent" },
+      { op: "add_sticky", id: "n", text: "agent" },
+    ]);
+    const id = ids["n"]!;
+    const items = () => readSpaceBoard(board.now().update).items;
+    const left = items();
+    const jonah = board.jonah((mine) => {
+      for (const text of ["Jonah", "agent"]) {
+        for (const each of ["a", id]) writeWhiteboardText(whiteboardItemText(mine, each)!, text);
+      }
+      for (const color of ["green", "pink"] as const) styleWhiteboardItems(mine, ["b"], { color });
+    });
+    expect(items()).toEqual(left);
+    const back = board.takeBack();
+    expect(back).toMatchObject({ restored: 1, removed: 0, gone: 0 });
+    const byJonah = [new Set([jonah])];
+    expect(new Map(back.kept.map(({ id: kept, editors }) => [kept, editors]))).toEqual(
+      new Map([
+        ["a", byJonah],
+        ["b", byJonah],
+        [id, byJonah],
+      ]),
+    );
+    back.put();
+    expect(items()).toEqual(left.map((each) => (each.id === "c" ? { ...each, text: "c" } : each)));
+  });
+
+  it("keeps it also when the run went on from there", () => {
+    const board = spaceBoard([sticky("a", 0)]);
+    board.agent([{ op: "set_text", item: "a", text: "agent" }]);
+    const jonah = board.jonah((mine) => {
+      const text = whiteboardItemText(mine, "a")!;
+      for (const next of ["Jonah", "agent"]) writeWhiteboardText(text, next);
+    });
+    board.agent([{ op: "set_text", item: "a", text: "agent again" }]);
+    const back = board.takeBack();
+    expect(back).toMatchObject({ restored: 0, change: null });
+    expect(back.kept.map(({ editors }) => editors)).toEqual([[new Set([jonah])]]);
+  });
+
+  it("takes back an item a teammate only stacked elsewhere and back, and leaves its place", () => {
+    const board = spaceBoard([sticky("a", 0), sticky("b", 300), sticky("c", 600)]);
+    const { ids } = board.agent([
+      { op: "set_text", item: "b", text: "agent" },
+      { op: "reorder", items: ["b"], to: "front" },
+      { op: "add_sticky", id: "n", text: "new" },
+    ]);
+    const { order } = board.at("b")!;
+    board.jonah((mine) => {
+      reorderWhiteboardItems(mine, ["b", ids["n"]!], "back");
+      putOrder(mine, "b", String(order));
+    });
+    const back = board.takeBack();
+    expect(back).toMatchObject({ restored: 1, removed: 1, kept: [] });
+    back.put();
+    expect(board.at("b")).toMatchObject({ text: "b", order });
+  });
+
+  it("goes by what is there for a call nobody has the state after any more", () => {
+    const board = spaceBoard([sticky("a", 0), sticky("b", 300)]);
+    for (const item of ["a", "b"]) board.agent([{ op: "set_text", item, text: "agent" }]);
+    board.jonah((mine) => writeWhiteboardText(whiteboardItemText(mine, "b")!, "Jonah"));
+    const back = board.takeBack(board.calls.map((call) => ({ ...call, stateVector: null })));
+    expect(back).toMatchObject({ restored: 1, kept: [{ id: "b", editors: [null] }] });
   });
 
   it("counts nothing for an item that is as before the run already", () => {

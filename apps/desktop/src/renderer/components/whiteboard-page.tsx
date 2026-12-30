@@ -346,6 +346,7 @@ function useBoardAgents({
     [board],
   );
   const leave = useCallback(() => board.current?.focus(), [board]);
+  const settle = useCallback(() => board.current?.settle(), [board]);
   return {
     changedItems,
     coveredTop: height === 0 ? 0 : height + barInset,
@@ -357,6 +358,7 @@ function useBoardAgents({
           view={view}
           runs={runs}
           canUndo={canUndo}
+          beforeUndo={settle}
           onResize={onResize}
           onScrollToChange={showChanges}
           onLeave={leave}

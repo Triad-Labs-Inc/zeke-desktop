@@ -8,6 +8,8 @@ export {
   readSpaceBoard,
   readSpaceBoardEditors,
   shownSpaceBoardChanges,
+  type SpaceBoardAgentCopies,
+  type SpaceBoardCallMade,
   type SpaceBoardChanges,
   type SpaceBoardFieldAsked,
   type SpaceBoardMark,

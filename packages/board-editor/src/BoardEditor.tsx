@@ -71,6 +71,11 @@ export interface BoardEditorHandle {
   readonly finishTyping: () => void;
   /** Ends a press or a touch whose release will not be heard: a stroke is kept, a drag given up. */
   readonly interrupt: () => void;
+  /**
+   * Ends all the person is in the middle of, as `finishTyping` and `interrupt` do, so that every
+   * edit is in the document when this returns: something is about to go by what they wrote.
+   */
+  readonly settle: () => void;
   /** Starts a comment on what is selected, or in the middle of what shows. */
   readonly startComment: () => void;
   /** Brings a comment's pin into view; `false` when it stands nowhere. */
@@ -373,6 +378,7 @@ function Board({
       focus: () => holder.get()?.focus(),
       finishTyping: () => holder.get()?.finishTyping(),
       interrupt: () => holder.get()?.interrupt(),
+      settle: () => holder.get()?.settle(),
       startComment: () => board()?.startComment(),
       commentLabel: (place) => {
         const held = board();

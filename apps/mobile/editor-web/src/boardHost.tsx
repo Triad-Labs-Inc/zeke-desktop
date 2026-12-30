@@ -249,6 +249,11 @@ export const startBoardHost = ({
       case "interrupt":
         board?.interrupt();
         return;
+      case "flush":
+        board?.settle();
+        sendMade();
+        send({ type: "flushed", id: command.id });
+        return;
     }
   };
 

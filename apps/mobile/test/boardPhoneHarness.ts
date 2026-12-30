@@ -286,15 +286,19 @@ export const phoneOf = async (role: Role = "edit", server = fakeBoardServer()) =
       theme: "dark",
       insets: { bottom: 34, left: 0, right: 0 },
       setTimer: clock.setTimer,
+      now: clock.now,
     });
     const hear = (text: string) => {
       const message = readBoardToNative(text);
       if (message !== undefined) said.push(message);
       link.receive(text);
     };
+    /** What the page said that is still on its way over the bridge, while a test holds it up. */
+    let onItsWay: Array<string> | null = null;
     let pageAlive = false;
     const disposePage = () => {
       pageAlive = false;
+      onItsWay = null;
       const current = page;
       page = null;
       current?.destroy();
@@ -313,8 +317,9 @@ export const phoneOf = async (role: Role = "edit", server = fakeBoardServer()) =
         container,
         post: (text) => {
           if (!thisPageAlive || !pageAlive) return;
-          if (isUp) hear(text);
-          else early.push(text);
+          if (!isUp) early.push(text);
+          else if (onItsWay === null) hear(text);
+          else onItsWay.push(text);
         },
       });
       page = {
@@ -373,6 +378,16 @@ export const phoneOf = async (role: Role = "edit", server = fakeBoardServer()) =
         await rendered();
       },
       sendSoon: () => clock.advance(1_000),
+      /** What the page says from now on stays on its way, until it arrives in the same order. */
+      holdBridge: () => {
+        onItsWay = [];
+      },
+      letThrough: async () => {
+        const texts = onItsWay ?? [];
+        onItsWay = null;
+        for (const text of texts) hear(text);
+        await rendered();
+      },
       /** The OS ends the page's process: nothing of it runs any more, and it says nothing. */
       endPage: async () => {
         disposePage();

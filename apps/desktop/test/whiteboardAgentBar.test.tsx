@@ -245,6 +245,21 @@ describe("the line over a Space's whiteboard an agent changed", () => {
     expect(button("Hide it")).toBeTruthy();
   });
 
+  it("puts in the board what the person is still doing before it asks for an Undo", async () => {
+    const { zeke, user } = await open();
+    await bar();
+    const undos = () => zeke.docCalls.filter(({ name }) => name === "undoDocAgentRun").length;
+    const undosBefore: Array<number> = [];
+    const { settle } = given().board.current!;
+    vi.spyOn(given().board.current!, "settle").mockImplementation(() => {
+      undosBefore.push(undos());
+      settle();
+    });
+    await user.click(button("Undo"));
+    await waitFor(() => expect(undos()).toBe(1));
+    expect(undosBefore).toEqual([0]);
+  });
+
   it("follows what others undo without a click, and goes for the person who closes it", async () => {
     const { zeke, user, server } = await open();
     await bar();

@@ -71,8 +71,12 @@ const open = async (role: Role = "edit") => {
       phone.posted.flatMap((text) => {
         const message = readNativeToBoard(text);
         if (message?.type === "changes") return [message.items.map(({ id }) => id)];
-        return message?.type === "command" ? [message.command.kind] : [];
+        return message?.type === "command" && message.command.kind !== "flush"
+          ? [message.command.kind]
+          : [];
       }),
+    /** How often the page was asked for what it still holds. */
+    flushes: () => phone.posted.filter((text) => text.includes('"flush"')).length,
   };
 };
 
@@ -117,6 +121,79 @@ describe("what agents changed on a Space's whiteboard", () => {
     await room.take();
     await rendered();
     expect(asked("undo")).toEqual([`undo ${runId}`]);
+  });
+
+  it("first takes in what is still being typed, and what is on its way from the page", async () => {
+    const { phone, room, agentRuns, asked, flushes } = await open();
+    phone.holdBridge();
+    await phone.addSticky(200, 300, "Mine");
+    agentRuns.undo(runId);
+    await rendered();
+    await room.take();
+    expect(room.ids()).toHaveLength(2);
+    expect(asked("undo")).toEqual([]);
+    expect(flushes()).toBe(1);
+
+    const said = phone.said.length;
+    await phone.letThrough();
+    const kinds = phone.said.slice(said).map(({ type }) => type);
+    expect(kinds.lastIndexOf("update")).toBeGreaterThan(-1);
+    expect(kinds.lastIndexOf("update")).toBeLessThan(kinds.indexOf("flushed"));
+    // Here, but not in the room yet.
+    expect(asked("undo")).toEqual([]);
+    await room.take();
+    await rendered();
+    expect(JSON.stringify(room.ydoc.getMap("items"))).toContain("Mine");
+    expect(asked("undo")).toEqual([`undo ${runId}`]);
+  });
+
+  it("undoes nothing when the page does not answer, however late it does then", async () => {
+    const { device, phone, room, agentRuns, asked } = await open();
+    phone.holdBridge();
+    await phone.addSticky(200, 300, "Mine");
+    agentRuns.undo(runId);
+    await rendered();
+    await device.clock.advance(6_000);
+    await rendered();
+    expect(agentRuns.view().problem).toEqual({ runId, message: docAgentUndoWaitsWords });
+    await phone.letThrough();
+    await room.take();
+    expect(asked("undo")).toEqual([]);
+  });
+
+  it("waits no longer in all for the page and the room than for one of them", async () => {
+    const { device, phone, agentRuns, asked } = await open();
+    phone.holdBridge();
+    await phone.addSticky(200, 300, "Mine");
+    agentRuns.undo(runId);
+    await rendered();
+    await device.clock.advance(4_000);
+    await phone.letThrough();
+    expect(agentRuns.view().busyRunId).toBe(runId);
+    await device.clock.advance(1_100);
+    await rendered();
+    expect(agentRuns.view().problem).toEqual({ runId, message: docAgentUndoWaitsWords });
+    expect(asked("undo")).toEqual([]);
+  });
+
+  it("undoes nothing when the page ends or the board closes before it answered", async () => {
+    const { device, phone, agentRuns, asked } = await open();
+    phone.holdBridge();
+    agentRuns.undo(runId);
+    await rendered();
+    await phone.endPage();
+    expect(agentRuns.view().problem).toEqual({ runId, message: docAgentUndoWaitsWords });
+    await phone.load();
+
+    phone.holdBridge();
+    const timers = device.clock.pending();
+    agentRuns.undo(runId);
+    await rendered();
+    expect(device.clock.pending()).toBeGreaterThan(timers);
+    await phone.stop();
+    expect(device.clock.pending()).toBeLessThanOrEqual(timers);
+    await device.clock.advance(6_000);
+    expect(asked("undo")).toEqual([]);
   });
 
   it("says so, and undoes nothing, when the room does not get them", async () => {

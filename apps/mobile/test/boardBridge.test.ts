@@ -54,6 +54,7 @@ const toBoard: ReadonlyArray<NativeToBoardMessage> = [
   { type: "command", command: { kind: "addPicture", picture: { assetId, width: 4, height: 3 } } },
   { type: "command", command: { kind: "showComment", commentId: assetId } },
   { type: "command", command: { kind: "showChanges" } },
+  { type: "command", command: { kind: "flush", id: 1 } },
   {
     type: "changes",
     items: [
@@ -96,6 +97,7 @@ const toNative: ReadonlyArray<BoardToNativeMessage> = [
   { type: "addRequest", kind: "card" },
   { type: "commentPlaces", places: [{ id: assetId, label: "On a card", order: null }] },
   { type: "openComment", commentId: assetId },
+  { type: "flushed", id: 1 },
   { type: "startComment", place: { itemId: "a" }, quote: "", label: "On a card" },
 ];
 
@@ -127,6 +129,8 @@ describe("the whiteboard's bridge", () => {
       { v: 1, type: "openCard", target: { kind: "whiteboard", docId: assetId } },
       { v: 1, type: "addRequest", kind: "file" },
       { v: 1, type: "commentPlaces", places: [{ id: "a", label: "", order: 0 }] },
+      { v: 1, type: "flushed" },
+      { v: 1, type: "flushed", id: "1" },
       { v: 1, type: "startComment", place: {}, quote: "", label: "" },
       { v: 1, type: "startComment", place: { x: 1, y: 1 }, quote: "a".repeat(401), label: "" },
       null,
@@ -144,6 +148,8 @@ describe("the whiteboard's bridge", () => {
       { v: 1, type: "people", people: [person, { ...person, board: {} }] },
       { v: 1, type: "picture", assetId, dataUrl: "https://elsewhere.example/a.png" },
       { v: 1, type: "command", command: { kind: "erase" } },
+      { v: 1, type: "command", command: { kind: "flush" } },
+      { v: 1, type: "command", command: { kind: "flush", id: -1 } },
       { v: 1, type: "command", command: { kind: "addCard", target: { kind: "doc" } } },
       { v: 1, type: "cards", cards: [{ target, card: { status: "ready" } }] },
       { v: 1, type: "cards", cards: [{ target, card: { status: "ready", content: words } }] },

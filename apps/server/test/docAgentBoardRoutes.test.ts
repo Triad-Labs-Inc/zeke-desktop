@@ -263,6 +263,44 @@ describe("two people on a whiteboard while an agent's run is undone", () => {
   );
 
   it.live(
+    "keeps notes Jonah changed and then put back as the agent had them, and names Jonah",
+    () =>
+      withBoard(["one", "two"], ({ team, people, board, open, edit, read }) =>
+        Effect.gen(function* () {
+          const jonah = open(people.jonah);
+          const changesAndPutsBack = (item: string, text: string) => {
+            jonah.receive();
+            jonah.say(item, `${text} by Jonah`);
+            jonah.send();
+            jonah.say(item, text);
+            jonah.send();
+          };
+          const changed = yield* edit([say("one", "ONE"), say("two", "TWO")]);
+          changesAndPutsBack("one", "ONE");
+          const first = yield* undo(team, people.creator, board.id, changed.runId);
+          assert.deepInclude(first.run.undone, { restored: 1, removed: 0, edited: 1, gone: 0 });
+          assert.deepStrictEqual(first.run.undone?.editors, [personOf(people.jonah)]);
+          assert.isFalse(first.run.undone?.isEditorUnknown);
+          assert.deepStrictEqual(read().texts, { one: "ONE", two: "two" });
+
+          const added = yield* edit([{ op: "add_sticky", id: "n", text: "extra" }], {
+            runKey: "turn-2",
+          });
+          const extra = added.ids["n"] ?? "";
+          changesAndPutsBack(extra, "extra");
+          const second = yield* undo(team, people.creator, board.id, added.runId);
+          assert.deepInclude(second.run.undone, { restored: 0, removed: 0, edited: 1, gone: 0 });
+          assert.strictEqual(
+            undoLine(second),
+            "No changes undone. 1 kept, because Jonah edited it.",
+          );
+          assert.deepStrictEqual(read().texts, { one: "ONE", two: "two", [extra]: "extra" });
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
     "names nobody once the account of who edited is deleted, or when an item was deleted",
     () =>
       withBoard(["one", "two"], ({ team, people, board, open, edit }) =>

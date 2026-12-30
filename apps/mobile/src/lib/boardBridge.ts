@@ -111,7 +111,9 @@ export type BoardCommand =
   /** Brings what an agent changed into view, as the last `changes` has it. */
   | { readonly kind: "showChanges" }
   /** The app goes away: a touch in progress ends here, and a stroke is kept. */
-  | { readonly kind: "interrupt" };
+  | { readonly kind: "interrupt" }
+  /** Ends all the person is in the middle of; `flushed` answers, after every edit made until then. */
+  | { readonly kind: "flush"; readonly id: number };
 
 export type NativeToBoardMessage =
   /** Replaces the page's whole copy, opened at `place`, or showing everything. */
@@ -171,6 +173,8 @@ export type BoardToNativeMessage =
       readonly quote: string;
       readonly label: string;
     }
+  /** The page posted every edit made before the `flush` with this `id`. */
+  | { readonly type: "flushed"; readonly id: number }
   /** Something unexpected happened: never any of the board's content. */
   | { readonly type: "error"; readonly reason: "snapshot" | "update" | "render" };
 
@@ -338,6 +342,10 @@ const readCommand = (value: unknown): BoardCommand | undefined => {
       const commentId = field?.("commentId");
       return isUuid(commentId) ? { kind, commentId } : undefined;
     }
+    case "flush": {
+      const id = field?.("id");
+      return isCount(id) ? { kind, id } : undefined;
+    }
     case "showEverything":
     case "showChanges":
     case "finishTyping":
@@ -467,6 +475,10 @@ export const readBoardToNative = (text: string): BoardToNativeMessage | undefine
       return place !== undefined && isShortText(quote) && isShortText(label)
         ? { type: "startComment", place, quote, label }
         : undefined;
+    }
+    case "flushed": {
+      const id = field?.("id");
+      return isCount(id) ? { type: "flushed", id } : undefined;
     }
     case "error": {
       const reason = field?.("reason");

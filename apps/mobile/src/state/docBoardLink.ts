@@ -76,6 +76,7 @@ export interface DocBoardLinkOptions {
   readonly theme: EditorTheme;
   readonly insets: BoardInsets;
   readonly setTimer?: SetTimer;
+  readonly now?: () => number;
 }
 
 /** What the board asks of its screen. */
@@ -165,6 +166,7 @@ export const createDocBoardLink = (options: DocBoardLinkOptions) => {
   const { docId, docs } = options;
   const outbox = createBoardOutbox(options.post, () => images.pageShowsDoc());
   const after = options.setTimer ?? setTimer;
+  const now = options.now ?? Date.now;
   let theme = options.theme;
   let insets = options.insets;
   let sync: BoardDocSync | null = null;
@@ -196,6 +198,39 @@ export const createDocBoardLink = (options: DocBoardLinkOptions) => {
   let active: string | null = null;
   /** The picture that did not go up, for another try. */
   let failedPicture: Uint8Array<ArrayBuffer> | null = null;
+
+  /** Those who wait for the page's edits, by the `id` of their `flush`. */
+  const flushes = new Map<number, (isFlushed: boolean) => void>();
+  let lastFlush = 0;
+
+  /** Whether every edit made on the page by now is here; not known of a page that goes or stays silent. */
+  const flushPage = (withinMillis: number): Promise<boolean> => {
+    // A page without its copy has nothing anyone made on it.
+    if (!outbox.hasCopy()) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      lastFlush += 1;
+      const id = lastFlush;
+      const finish = (isFlushed: boolean) => {
+        cancelWait();
+        flushes.delete(id);
+        resolve(isFlushed);
+      };
+      const cancelWait = after(() => finish(false), withinMillis);
+      flushes.set(id, finish);
+      command({ kind: "flush", id });
+    });
+  };
+
+  const endFlushes = () => {
+    for (const finish of flushes.values()) finish(false);
+  };
+
+  /** Whether the doc's room has every edit made here, on the page too. */
+  const flushAll = async (): Promise<boolean> => {
+    const startedAt = now();
+    if (!(await flushPage(docAgentUndoWaitsMillis)) || sync === null) return false;
+    return sync.flushPending(Math.max(0, docAgentUndoWaitsMillis - (now() - startedAt)));
+  };
 
   const comments = createDocCommentsController({
     docId,
@@ -265,8 +300,7 @@ export const createDocBoardLink = (options: DocBoardLinkOptions) => {
     draw: (marks) => outbox.send({ type: "changes", items: docAgentChangedItems(marks) }),
     // They may be anywhere on the board.
     reveal: () => command({ kind: "showChanges" }),
-    beforeUndo: () =>
-      sync === null ? Promise.resolve(false) : sync.flushPending(docAgentUndoWaitsMillis),
+    beforeUndo: flushAll,
   });
 
   const readDocsList = () => {
@@ -507,6 +541,9 @@ export const createDocBoardLink = (options: DocBoardLinkOptions) => {
           screen.changed();
           return;
         }
+        case "flushed":
+          flushes.get(message.id)?.(true);
+          return;
         case "error":
           pageFailed = true;
           screen.changed();
@@ -519,6 +556,7 @@ export const createDocBoardLink = (options: DocBoardLinkOptions) => {
     /** The OS ended the page's process: the screen loads a new page, which opens where this one was. */
     pageEnded: () => {
       outbox.reset();
+      endFlushes();
       setPlace(null);
       needsCopy = true;
       status = null;
@@ -547,6 +585,7 @@ export const createDocBoardLink = (options: DocBoardLinkOptions) => {
         cards.stop();
         images.stop();
         agentRuns.stop();
+        endFlushes();
         stopHearing();
         stopList();
         stopComments();
