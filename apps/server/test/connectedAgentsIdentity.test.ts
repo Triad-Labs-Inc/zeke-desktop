@@ -11,26 +11,31 @@ import { knownApps } from "../src/connectedAgents/knownApps.ts";
 import { returnAddressKind } from "../src/connectedAgents/returnAddresses.ts";
 
 const claudeCode = "https://claude.ai/oauth/claude-code-client-metadata";
-const registered = (name: string | null): AppRow => ({
-  clientId: "abc",
-  clientDiscoveryId: null,
-  name,
-});
+const registered = (
+  name: string | null,
+  redirectUris: ReadonlyArray<string> = ["https://notes.example.com/callback"],
+): AppRow => ({ clientId: "abc", clientDiscoveryId: null, name, redirectUris });
 
-const publishedAs = (name: string) =>
+const publishedAs = (name: string, host = "goose-docs.ai") =>
   appIdentityOf({
-    clientId: "https://goose-docs.ai/oauth/client-metadata.json",
+    clientId: `https://${host}/oauth/client-metadata.json`,
     clientDiscoveryId: "cimd",
     name,
+    redirectUris: ["http://127.0.0.1/callback"],
   });
 
 describe("who an app is", () => {
   it("knows an app by its address alone, whatever name its row has", () => {
     expect(
-      appIdentityOf({ clientId: claudeCode, clientDiscoveryId: "cimd", name: "Other" }),
+      appIdentityOf({
+        clientId: claudeCode,
+        clientDiscoveryId: "cimd",
+        name: "Other",
+        redirectUris: [],
+      }),
     ).toEqual({ name: "Claude Code", verified: { kind: "known" } });
     // A row that did not come from a document cannot claim the address.
-    expect(appIdentityOf({ clientId: claudeCode, name: "Claude Code" })).toEqual({
+    expect(appIdentityOf({ clientId: claudeCode, name: "Claude Code", redirectUris: [] })).toEqual({
       name: unverifiedAppName,
       verified: { kind: "self-registered" },
     });
@@ -40,12 +45,38 @@ describe("who an app is", () => {
     const verified = { kind: "published", host: "goose-docs.ai" };
     expect(publishedAs("goose")).toEqual({ name: "goose", verified });
     expect(publishedAs("Claude")).toEqual({ name: unverifiedAppName, verified });
+    expect(publishedAs("goose", "evil.example.com").name).toBe(unverifiedAppName);
+    expect(publishedAs("Zed", "zed.dev").name).toBe("Zed");
   });
 
   it("shows a self-registered app by its own name, unless it has none", () => {
-    expect(appIdentityOf(registered("Cursor")).name).toBe("Cursor");
+    expect(appIdentityOf(registered("Notes")).name).toBe("Notes");
     expect(appIdentityOf(registered(null)).name).toBe(unverifiedAppName);
     expect(appIdentityOf(registered("\u202E\u200B")).name).toBe(unverifiedAppName);
+  });
+
+  const cursor = [
+    "cursor://anysphere.cursor-mcp/oauth/callback",
+    "https://www.cursor.com/agents/mcp/oauth/callback",
+    "http://localhost:8787/callback",
+  ];
+  it.each([
+    ["Cursor", cursor, true],
+    ["Cursor", cursor.slice(0, 1), true],
+    ["Cursor", cursor.slice(2), false],
+    ["Cursor", [...cursor, "https://evil.example.com/callback"], false],
+    ["Cursor", ["cursor://evil.extension/oauth/callback"], false],
+    ["Cursor", ["https://cursor.com.evil.example.com/callback"], false],
+    ["C\u00FCrs0r Agent", ["https://evil.example.com/callback"], false],
+    ["Warp", ["warp://mcp/oauth2callback"], true],
+    ["Zed AI", ["http://localhost:1234/callback"], false],
+    ["Windsurf", ["windsurf://some.extension/callback"], false],
+    ["Organized", ["https://notes.example.com/callback"], true],
+  ])("shows %s returning to %j: %s", (name, redirectUris, shown) => {
+    expect(appIdentityOf(registered(name, redirectUris))).toEqual({
+      name: shown ? name : unverifiedAppName,
+      verified: { kind: "self-registered" },
+    });
   });
 
   it.each([
@@ -70,20 +101,40 @@ describe("who an app is", () => {
     "Ζeke", // Greek Ζ
     "Zeke Support",
     "Αpp", // Greek Α beside Latin
+    "C\u01C0aude", // a click letter
+    "Chat\u0261PT", // the phonetic g
+    "Code\uAB53", // a dialect letter x
+    "\uA4DA\uA4E1\uA4EE\uA4F4\uA4D3\uA4F0", // all Lisu
+    "\u13DF\u13DE\u13AA\u13D3\u13AC", // all Cherokee
+    "\u2CA5\u2C97\u2C9F\u2C87\u2C89", // all Coptic
+    "\u15F0ork", // Canadian syllabics
+    "\u{1F172}\u{1F17B}\u{1F170}\u{1F184}\u{1F173}\u{1F174}", // letters in squares
+    "\u{1F1E8}\u{1F1F1}\u{1F1E6}", // letters of flags
+    "C\u2223aude", // a mathematical bar
+    "C\u0661aude", // an Arabic digit
+    "Cl\u00E6ude",
   ])("never shows %s as an app's own name", (name) => {
     expect(passesForKnownApp(name)).toBe(true);
     expect(appIdentityOf(registered(name)).name).toBe(unverifiedAppName);
   });
 
   it.each([
-    "Cursor",
-    "Zed",
-    "Windsurf",
     "Gemini CLI MCP Client",
     "MCP Inspector",
     "Мой помощник",
     "メモ App",
     "Café",
+    "Łódź Smørrebrød",
+    "Türkçe Asistanı",
+    "Việt Trợ Lý",
+    "Σημειώσεις",
+    "笔记助手",
+    "메모 앱",
+    "مساعد الملاحظات",
+    "עוזר",
+    "नोट्स",
+    "ผู้ช่วย",
+    "Notes™ 😀",
   ])("leaves %s alone", (name) => {
     expect(appIdentityOf(registered(name)).name).toBe(name);
   });

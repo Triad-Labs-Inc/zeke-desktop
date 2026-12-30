@@ -1,10 +1,12 @@
 import { knownApps } from "./knownApps.ts";
+import { isOnSiteOf, namedApps, returnsToNamedApp } from "./namedApps.ts";
 
 /**
  * What a person is told about an app. Anyone can register under any name, so
  * a name only counts as an app's own when its identity is one of
  * {@link knownApps}; everything else is shown as unverified, and never under
- * a name that could pass for a known app or for Zeke.
+ * a name that could pass for a known app, for Zeke, or for one of
+ * {@link namedApps} that it is not.
  */
 export interface AppIdentity {
   /** The name to show. */
@@ -26,6 +28,7 @@ export interface AppRow {
   /** Set on an app known by its document's address, never by one that registered itself. */
   readonly clientDiscoveryId?: string | null | undefined;
   readonly name?: string | null | undefined;
+  readonly redirectUris: ReadonlyArray<string>;
 }
 
 /** The name of an app that has none, or one it may not use. */
@@ -52,12 +55,12 @@ export const cleanAppName = (name: unknown): string | undefined => {
   return short === "" ? undefined : short;
 };
 
-/** Characters drawn like the Latin letter after them: other scripts', small capitals, digits, signs. */
+/** Characters drawn like the Latin letter after them: accents that stay, other scripts', digits, signs. */
 const lookalikes = new Map(
   [
-    "ıi łl øo đd ɑa ᴀa ᴄc ᴅd ᴇe ɢg ʜh ɪi ᴋk ʟl ɴn ᴏo ᴘp ʀr ꜱs ᴛt ᴜu ᴠv ᴢz",
-    "аa сc ԁd еe һh нh іi ӏl кk пn оo рp гr ѕs тt цu џu ѵv хx",
-    "αa εe ηn ιi κk νv οo ρp σo τt υu χx ζz օo սu հh ոn",
+    "ıi łl øo đd ðd əe æa œo ħh ŋn",
+    "аa сc ԁd еe һh нh іi ӏl кk пn оo рp гr ѕs тt цu џu ѵv хx уy ғf ԍg ԝw",
+    "αa εe ηn ιi κk νv οo ρp σo τt υu χx ζz γy δd օo սu հh ոn ցg",
     "0o 1i 3e 4a 5s 7t @a $s |i !i",
   ]
     .flatMap((pairs) => pairs.split(" "))
@@ -86,17 +89,48 @@ const reservedNames = [
   "Zeke",
 ].map(skeleton);
 
-/** Letters of a script with many Latin lookalikes, beside Latin letters: no real name does that. */
-const mixesLookalikeScripts = (name: string) =>
-  /\p{Script=Latin}/u.test(name) &&
-  /[\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Armenian}\p{Script=Cherokee}\p{Script=Coptic}\p{Script=Lisu}]/u.test(
-    name.normalize("NFKD"),
+/** Latin letters of everyday spelling that are not an ASCII letter with a mark. */
+const everydayLatin = /[æœøłđðþßħŋəı]/iu;
+
+/**
+ * The scripts people write names in today, but for Latin (Unicode's
+ * "recommended" ones, https://www.unicode.org/reports/tr31/#Table_Recommended_Scripts).
+ * The rest, such as Cherokee, Lisu and Coptic, mostly serve to imitate Latin.
+ */
+const everydayScripts =
+  /[\p{scx=Arab}\p{scx=Armn}\p{scx=Beng}\p{scx=Bopo}\p{scx=Cyrl}\p{scx=Deva}\p{scx=Ethi}\p{scx=Geor}\p{scx=Grek}\p{scx=Gujr}\p{scx=Guru}\p{scx=Hang}\p{scx=Hani}\p{scx=Hebr}\p{scx=Hira}\p{scx=Kana}\p{scx=Khmr}\p{scx=Knda}\p{scx=Laoo}\p{scx=Mlym}\p{scx=Mymr}\p{scx=Orya}\p{scx=Sinh}\p{scx=Taml}\p{scx=Telu}\p{scx=Thaa}\p{scx=Thai}\p{scx=Tibt}]/u;
+
+/** Whether `letters` (NFKD) are all ones a name is really written with. */
+const hasOnlyEverydayLetters = (letters: string) =>
+  (letters.match(/[\p{Alphabetic}\p{Regional_Indicator}]/gu) ?? []).every(
+    (letter) => /[a-z]/i.test(letter) || everydayLatin.test(letter) || everydayScripts.test(letter),
   );
 
-/** Whether a name could be taken for a known app's, or Zeke's. */
+/** A letter of a script with many Latin lookalikes, or a sign or digit inside a Latin word. */
+const mixesLookalikes = (letters: string) =>
+  (/\p{Script=Latin}/u.test(letters) &&
+    /[\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Armenian}]/u.test(letters)) ||
+  /\p{Script=Latin}(?!\p{ASCII})[\p{Sm}\p{So}\p{N}]\p{Script=Latin}/u.test(letters);
+
+/** Whether a name could be taken for a known app's, or Zeke's, or is written to deceive. */
 export const passesForKnownApp = (name: string): boolean => {
+  const letters = name.normalize("NFKD");
   const read = skeleton(name);
-  return mixesLookalikeScripts(name) || reservedNames.some((reserved) => read.includes(reserved));
+  return (
+    !hasOnlyEverydayLetters(letters) ||
+    mixesLookalikes(letters) ||
+    reservedNames.some((reserved) => read.includes(reserved))
+  );
+};
+
+/** The app of {@link namedApps} a name says it is. A short one must be a word: "Organized" is not Zed. */
+const namedAppIn = (name: string) => {
+  const read = skeleton(name);
+  const words = name.split(/[^\p{L}\p{M}\p{N}@$|!]+/u).map(skeleton);
+  return namedApps.find((app) => {
+    const own = skeleton(app.name);
+    return read === own || (own.length < 6 ? words.includes(own) : read.includes(own));
+  });
 };
 
 /** Who an app is, for the person asked to approve it. */
@@ -107,9 +141,14 @@ export const appIdentityOf = (row: AppRow): AppIdentity => {
     return { name: known.name, verified: { kind: "known" } };
   }
   const claimed = cleanAppName(row.name);
-  const name = claimed === undefined || passesForKnownApp(claimed) ? unverifiedAppName : claimed;
+  const named = claimed === undefined ? undefined : namedAppIn(claimed);
+  const mayUse =
+    claimed !== undefined &&
+    !passesForKnownApp(claimed) &&
+    (named === undefined ||
+      (publishes ? isOnSiteOf(named, row.clientId) : returnsToNamedApp(named, row.redirectUris)));
   return {
-    name,
+    name: mayUse ? claimed : unverifiedAppName,
     verified:
       publishes && URL.canParse(row.clientId)
         ? { kind: "published", host: new URL(row.clientId).hostname }
