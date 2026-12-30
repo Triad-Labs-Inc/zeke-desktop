@@ -255,12 +255,14 @@ describe("People who arrive while someone types", () => {
     const extra = { onSearchSlackPeople: search };
     const update = show(channelOf(crowd(200), extra));
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    let typed = false;
-    const typing = type("@zoe").then(() => (typed = true));
-    while (!typed) {
+    const typing = { done: false };
+    const typed = type("@zoe").finally(() => {
+      typing.done = true;
+    });
+    while (!typing.done) {
       await vi.advanceTimersByTimeAsync(0);
     }
-    await typing;
+    await typed;
     expect(screen.queryByRole("listbox")).toBeNull();
     act(() => void vi.advanceTimersByTime(149));
     expect(search).not.toHaveBeenCalled();
@@ -459,9 +461,9 @@ describe("Who Enter picks", () => {
       // Within the limit: past it the two lists differ on purpose.
       const steps = downs(random(8));
       const more = random(3) === 0 ? "0" : "";
+      const at = (view: number) => channelOf(views[view] ?? [], { inChannel: false });
       const pickedIn = async (Shown: typeof Box) => {
         onPick.mockClear();
-        const at = (view: number) => channelOf(views[view] ?? [], { inChannel: false });
         const shown = render(<Shown mentions={at(0)} />);
         await type(text);
         await type("", ...steps);
