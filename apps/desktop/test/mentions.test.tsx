@@ -231,13 +231,17 @@ const messagesView = (
 
 const show = (
   selected: ChannelEncoded = general,
-  extra: { messages?: MessagesViewEncoded; unread?: UnreadViewEncoded } = {},
+  extra: {
+    messages?: MessagesViewEncoded;
+    unread?: UnreadViewEncoded;
+    members?: MembersViewEncoded;
+  } = {},
 ) =>
   stubZeke({
     view: { ...emptyView, accounts: [adaAccount] },
     workspaces: workspacesAs(),
     channels: channelsView(selected),
-    members: membersView,
+    members: extra.members ?? membersView,
     live: liveView,
     messages: extra.messages ?? messagesView(selected),
     ...(extra.unread === undefined ? {} : { unread: extra.unread }),
@@ -272,6 +276,29 @@ describe("The mention picker", () => {
     ]);
     await like.type(box, "li");
     await waitFor(() => expect(optionNames(list)).toEqual(["LLinus Torvalds, offline"]));
+  });
+
+  it("draws a few of a large workspace's people, and finds and sends any of them", async () => {
+    const crowded = Array.from({ length: 200 }, (_, at) =>
+      member({ userId: `u-crowd-${at}`, name: `Crowd Member ${at}` }),
+    );
+    const { workspace } = membersView;
+    const zeke = show(general, {
+      members: {
+        ...membersView,
+        workspace: workspace && { ...workspace, members: [...workspace.members, ...crowded] },
+      },
+    });
+    render(<App />);
+    const box = await textBox("#general");
+    await like.type(box, "@");
+    // Hidden ones count too: 50 people, @channel and @here.
+    expect((await picker()).querySelectorAll('[role="option"]')).toHaveLength(52);
+    await like.type(box, "member 199");
+    await like.keys(box, "Enter");
+    await waitFor(() => expect(box.value).toBe("@Crowd Member 199 "));
+    await like.keys(box, "Enter");
+    await waitFor(() => expect(sentTexts(zeke)).toEqual(["<@u-crowd-199> "]));
   });
 
   it("picks with Enter or Tab, moves with the arrows, and sends the picked names as mentions", async () => {

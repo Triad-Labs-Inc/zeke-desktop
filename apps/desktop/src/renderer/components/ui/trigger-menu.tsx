@@ -10,6 +10,7 @@ import {
   TriggerMenuStatus as TriggerMenuStatusPrimitive,
   type TriggerDefinition,
 } from "@ui-sdk/react/trigger-menu";
+import { matchRanges } from "@ui-sdk/react/text-match";
 import type { ComponentProps } from "react";
 import { noCaptureClass } from "../../lib/noCapture.ts";
 import { cn } from "../../lib/utils.ts";
@@ -132,8 +133,17 @@ function TriggerMenuStatus(props: ComponentProps<typeof TriggerMenuStatusPrimiti
   );
 }
 
+/**
+ * Whether the menu's own filter would keep an item with this `label` once
+ * `typed` is typed: it holds it, whatever the case and accents. For a
+ * trigger with a `filter` of its own.
+ */
+const matchesTyped = (label: string, typed: string): boolean =>
+  matchRanges(label, typed, "contains").length > 0;
+
 export {
   createTriggerMenuController,
+  matchesTyped,
   type TriggerDefinition,
   TriggerMenu,
   TriggerMenuContent,

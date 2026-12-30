@@ -168,6 +168,10 @@ json-render and our own components. What is easy to undo by accident:
   reorders data either, so Studio's `@` gives it rows and works out at each key what they hold
   ([useStudioMentions.ts](../../apps/desktop/src/renderer/lib/useStudioMentions.ts)). That has to be
   state the list subscribes to: React Compiler otherwise draws the old rows while Enter takes the new.
+  It keeps the data it opened with, and takes new `triggers` only after its list has drawn, so the
+  message box's `@` reads its people from a store
+  ([mentionOffers.ts](../../apps/desktop/src/renderer/lib/mentionOffers.ts)): Slack's answer can come
+  while the list is open.
 
 - **The person can hide the sidebar's column** in every place but Settings. What only the sidebar says
   then shows above the page (`HiddenSidebarNotices`): add a new line of that kind there too.
