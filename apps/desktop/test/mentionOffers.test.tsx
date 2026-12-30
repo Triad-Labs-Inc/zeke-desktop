@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { button as buttonPrimitive } from "@ui-sdk/core/button";
 import { mount } from "@ui-sdk/core/testing";
 import { useRef, useState } from "react";
@@ -163,7 +163,7 @@ describe("Which people @ offers", () => {
 
   it("keeps the page's order, and matches any part of a name, whatever its case and accents", () => {
     const offered = (typed: string) =>
-      offeredMentions(mentionChoicesOf(some, true), typed).map((item) => item.value);
+      offeredMentions(mentionChoicesOf(some, true), typed).items.map((item) => item.value);
     expect(offered("")).toEqual([...some.map((each) => each.userId), "channel", "here"]);
     expect(offered("sam")).toEqual(["u-sam-1", "u-sam-2", "u-out"]);
     expect(offered("JOSE al")).toEqual(["u-jose"]);
@@ -218,7 +218,10 @@ describe("@channel and @here", () => {
       "@hereEveryone online in # general",
     ]);
     const line = (await list()).querySelector('[data-slot="trigger-menu-separator"]');
-    expect(line?.previousElementSibling?.textContent).toContain("Member 0049");
+    // The people, then the words that say there are more, then the line.
+    expect(line?.previousElementSibling?.previousElementSibling?.textContent).toContain(
+      "Member 0049",
+    );
     expect(line?.nextElementSibling?.textContent).toContain("@channel");
     expect(line?.hasAttribute("hidden")).toBe(false);
     await type("", "ArrowUp", "Enter");
@@ -508,4 +511,105 @@ describe("Who Enter picks", () => {
       expect(await pickedIn(Box)).toEqual(before);
     },
   );
+});
+
+describe("The line that says to keep typing", () => {
+  const words = "Keep typing to find others";
+  /** The line in the list, not what a screen reader is told beside it. */
+  const line = async () => within(await list()).queryByText(words);
+  const inDm = { inChannel: false };
+
+  it.each(["@", "@p"])("shows after %s for 51 people, not for 50", async (typed) => {
+    const update = show(channelOf(numbered(0, 50)));
+    await type(typed);
+    expect(await options()).toHaveLength(mentionPeopleLimit + (typed === "@" ? 2 : 0));
+    expect(await line()).toBeNull();
+    // One more arrives while the list is open, then leaves.
+    await act(async () => update(channelOf(numbered(0, 51))));
+    expect((await line())?.previousElementSibling?.textContent).toContain("P 049");
+    await act(async () => update(channelOf(numbered(0, 50))));
+    expect(await line()).toBeNull();
+  });
+
+  it("comes before the separator, or straight before @channel where there is none", async () => {
+    const chans = Array.from({ length: 51 }, (_, at) => person(`u-${at}`, `Chan ${at}`));
+    show(channelOf(chans));
+    await type("@");
+    const separator = (await line())?.nextElementSibling;
+    expect(separator?.getAttribute("data-slot")).toBe("trigger-menu-separator");
+    expect(separator?.nextElementSibling?.textContent).toContain("@channel");
+    await type("chan");
+    expect((await line())?.nextElementSibling?.textContent).toContain("@channel");
+  });
+
+  it("goes once everyone who matches is offered", async () => {
+    show(channelOf(numbered(0, 120)));
+    await type("@p");
+    expect(await line()).not.toBeNull();
+    await type(" 11");
+    expect(await options()).toHaveLength(10);
+    expect(await line()).toBeNull();
+  });
+
+  it("is passed over by the arrow keys and Enter, and a press on it picks nobody", async () => {
+    show(channelOf(numbered(0, 60)));
+    await type("@");
+    fireEvent.click((await line())!);
+    expect(onPick).not.toHaveBeenCalled();
+    expect(box().value).toBe("@");
+    // From the first person down past the 50th to @channel, and back.
+    await type("", ...downs(50));
+    expect((await list()).querySelector("[data-highlighted]")?.textContent).toContain("@channel");
+    await type("", "ArrowUp", "Enter");
+    expect(onPick).toHaveBeenCalledExactlyOnceWith(person("u-049", "P 049"), 0);
+  });
+
+  it.each(["@", "@p"])("counts the person kept past the limit after %s", async (typed) => {
+    const all = numbered(0, 52);
+    const update = show(channelOf(all.slice(0, 50), inDm));
+    await type(typed);
+    await type("", "ArrowUp");
+    // 51 match, and all of them are offered.
+    await act(async () => update(channelOf([all[50]!, ...all.slice(0, 50)], inDm)));
+    expect(await options()).toHaveLength(51);
+    expect(await line()).toBeNull();
+    // 52 match: one is not.
+    await act(async () => update(channelOf([all[51]!, all[50]!, ...all.slice(0, 50)], inDm)));
+    expect(await options()).toHaveLength(51);
+    expect((await line())?.previousElementSibling?.textContent).toContain("P 049");
+    // The kept person may also come before the one that is not offered.
+    await act(async () => update(channelOf([...all.slice(1, 51), all[49]!, all[0]!], inDm)));
+    expect(await line()).not.toBeNull();
+  });
+
+  it("is no option, and is said beside the list once typing pauses", async () => {
+    show(channelOf(crowd(60)));
+    await type("@");
+    const shown = await line();
+    expect(shown?.closest('[aria-hidden="true"]')).not.toBeNull();
+    expect(shown?.closest('[role="option"]')).toBeNull();
+    await waitFor(() => expect(screen.getAllByText(words)).toHaveLength(2));
+    const said = screen.getAllByText(words).find((each) => each !== shown);
+    expect(said?.getAttribute("aria-live")).toBe("polite");
+    expect(said?.closest('[role="listbox"]')).toBeNull();
+    // The count stays that of what can be chosen.
+    expect(screen.getByRole("status").textContent).toMatch(/^52 suggestions/);
+    await type("0007");
+    expect(screen.queryByText(words)).toBeNull();
+  });
+
+  it("searches the people once per text, and stops at the first who is not offered", () => {
+    let read = 0;
+    const people = crowd(1000).map(({ userId: value, name }) => ({
+      value,
+      get label() {
+        read += 1;
+        return name;
+      },
+    }));
+    const choices = { ...mentionChoicesOf([], true), people };
+    expect(offeredMentions(choices, "member").hasMore).toBe(true);
+    expect(offeredMentions(choices, "member").items).toHaveLength(mentionPeopleLimit);
+    expect(read).toBe(mentionPeopleLimit + 1);
+  });
 });

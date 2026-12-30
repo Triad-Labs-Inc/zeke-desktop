@@ -47,24 +47,56 @@ export const mentionChoicesOf = (
   byId: new Map(candidates.map((candidate) => [candidate.userId, candidate])),
 });
 
-/** What is offered for `typed`, the text after the `@`. */
-export function offeredMentions(
-  choices: MentionChoices,
-  typed: string,
-): ReadonlyArray<MentionItem> {
+/** What is offered for a text after the `@`. */
+export interface MentionOffers {
+  readonly items: ReadonlyArray<MentionItem>;
+  /** Whether more people match than are offered. */
+  readonly hasMore: boolean;
+}
+
+const searchFor = (choices: MentionChoices, typed: string): MentionOffers => {
   const matches = ({ label }: MentionItem) => typed === "" || matchesTyped(label, typed);
-  const offered: Array<MentionItem> = [];
+  const items: Array<MentionItem> = [];
+  let hasMore = false;
+  let { highlighted } = choices;
   for (const person of choices.people) {
-    const isFull = offered.length >= mentionPeopleLimit;
-    if (isFull && choices.highlighted === undefined) {
+    if (hasMore && highlighted === undefined) {
       break;
     }
-    if ((!isFull || person.value === choices.highlighted) && matches(person)) {
-      offered.push(person);
+    const isHighlighted = person.value === highlighted;
+    const isFull = items.length >= mentionPeopleLimit;
+    if ((!hasMore || isHighlighted) && matches(person)) {
+      if (isFull && !isHighlighted) {
+        hasMore = true;
+      } else {
+        items.push(person);
+      }
+    }
+    if (isHighlighted) {
+      highlighted = undefined;
     }
   }
-  offered.push(...choices.broadcasts.filter(matches));
-  return offered;
+  items.push(...choices.broadcasts.filter(matches));
+  return { items, hasMore };
+};
+
+const lastOffers = new WeakMap<
+  MentionChoices,
+  { readonly typed: string; readonly offers: MentionOffers }
+>();
+
+/**
+ * What is offered for `typed`, the text after the `@`. The menu, its list
+ * and its status all ask at each key: the people are searched once for them.
+ */
+export function offeredMentions(choices: MentionChoices, typed: string): MentionOffers {
+  const last = lastOffers.get(choices);
+  if (last?.typed === typed) {
+    return last.offers;
+  }
+  const offers = searchFor(choices, typed);
+  lastOffers.set(choices, { typed, offers });
+  return offers;
 }
 
 /** The menu's filter over `choices`, asked for each in turn at each key: one search, then lookups. */
@@ -74,7 +106,7 @@ const filterOf = (choices: MentionChoices) => {
   return ({ value }: { readonly value: unknown }, typed: string): boolean => {
     if (typed !== lastTyped) {
       lastTyped = typed;
-      offered = new Set(offeredMentions(choices, typed).map((item) => item.value));
+      offered = new Set(offeredMentions(choices, typed).items.map((item) => item.value));
     }
     return offered.has(value);
   };
@@ -109,7 +141,7 @@ export function mentionTriggersOf(
   // Made anew for new choices: the menu remembers each item by its data.
   const listOf = (choices: MentionChoices) => ({
     choices,
-    first: dataOf(() => offeredMentions(choicesNow(), "")),
+    first: dataOf(() => offeredMentions(choicesNow(), "").items),
     all: dataOf(() => {
       const { people, broadcasts: words } = choicesNow();
       return [...people, ...words];
@@ -129,7 +161,7 @@ export function mentionTriggersOf(
     const person = typeof value === "string" ? choicesNow().byId.get(value) : undefined;
     return `@${person === undefined ? label : writtenName(person.name)} `;
   };
-  const isEmpty = () => offeredMentions(choicesNow(), "").length === 0;
+  const isEmpty = () => offeredMentions(choicesNow(), "").items.length === 0;
   return [
     // With no one to offer yet, a bare `@` without data: the menu then opens
     // for a moment and closes, and its opening is what loads a guest's people.

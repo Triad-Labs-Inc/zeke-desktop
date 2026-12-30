@@ -1,9 +1,9 @@
 import { AtSignIcon } from "lucide-react";
-import { type RefObject, useState } from "react";
+import { type RefObject, useEffect, useState } from "react";
 import { spacedChannelName } from "@zeke/shared/channelNames";
 import { slackPictureUrl } from "@zeke/shared/slackPictures";
 import { type EmojiChoices, emojiTrigger } from "../lib/emojiSuggestions.ts";
-import type { MentionChoices } from "../lib/mentionOffers.ts";
+import { type MentionChoices, offeredMentions } from "../lib/mentionOffers.ts";
 import { type MentionCandidate, writtenName } from "../lib/mentions.ts";
 import type { Presence } from "../lib/useLive.ts";
 import { EmojiSuggestionItems } from "./composer-emoji-suggestions.tsx";
@@ -67,11 +67,12 @@ export const noComposerMentions: ComposerMentions = {
 /**
  * The picker's list, above the text box (`anchor`). After `@`: the
  * channel's people, then anyone else it may name, each with "Not in this
- * channel" at the right, at most `mentionPeopleLimit` of them, then in a
- * channel a line and `@channel` and `@here`; picking a person inserts their
- * name as `writtenName` writes it. After `:` and two letters, the emoji it
- * offers (`emoji`, `lib/emojiSuggestions.ts`). Goes inside the composer's
- * `TriggerMenu`, whose `onSelect` hears what was picked.
+ * channel" at the right, at most `mentionPeopleLimit` of them and a line of
+ * words when more match, then in a channel a separator and `@channel` and
+ * `@here`; picking a person inserts their name as `writtenName` writes it.
+ * After `:` and two letters, the emoji it offers (`emoji`,
+ * `lib/emojiSuggestions.ts`). Goes inside the composer's `TriggerMenu`,
+ * whose `onSelect` hears what was picked.
  *
  * Both are the menu's data, and only what it shows is drawn: the menu
  * decides whether to open, and what Enter takes, before React draws again.
@@ -95,29 +96,61 @@ export function MentionPickerContent({
 }) {
   return (
     <TriggerMenuContent side="top" align="start" anchor={anchor} aria-label={label}>
-      {/* Inside the popup, so it is on the page only while the popup is. */}
-      <TriggerMenuStatus />
-      <TriggerMenuList>
-        {(state) => {
-          const values = state.items
-            .flatMap((item) => (typeof item === "object" && "items" in item ? item.items : [item]))
-            .flatMap((item) => (typeof item === "object" && "value" in item ? [item.value] : []));
-          if (state.trigger === emojiTrigger.char) {
-            return <EmojiSuggestionItems values={values} choices={emoji} />;
-          }
-          // Closing: no trigger, and the menu no longer narrows its data.
-          return state.trigger === null ? null : (
-            <MentionItems
-              values={values}
-              typed={state.query}
-              mentions={mentions}
-              choices={choices}
-              picturePlace={picturePlace}
-            />
-          );
-        }}
-      </TriggerMenuList>
+      {(popup) => (
+        <>
+          {/* Inside the popup, so it is on the page only while the popup is. */}
+          <TriggerMenuStatus />
+          <MoreMentionsStatus
+            typed={popup.query}
+            hasMore={popup.trigger === "@" && offeredMentions(choices, popup.query).hasMore}
+          />
+          <TriggerMenuList>
+            {(state) => {
+              const values = state.items
+                .flatMap((item) =>
+                  typeof item === "object" && "items" in item ? item.items : [item],
+                )
+                .flatMap((item) =>
+                  typeof item === "object" && "value" in item ? [item.value] : [],
+                );
+              if (state.trigger === emojiTrigger.char) {
+                return <EmojiSuggestionItems values={values} choices={emoji} />;
+              }
+              // Closing: no trigger, and the menu no longer narrows its data.
+              return state.trigger === null ? null : (
+                <MentionItems
+                  values={values}
+                  typed={state.query}
+                  mentions={mentions}
+                  choices={choices}
+                  picturePlace={picturePlace}
+                />
+              );
+            }}
+          </TriggerMenuList>
+        </>
+      )}
     </TriggerMenuContent>
+  );
+}
+
+const moreMentionsWords = "Keep typing to find others";
+
+/**
+ * Says the words at the end of the people to a screen reader, each time
+ * typing pauses and after the menu's own status (350 ms) has said its count. The
+ * line itself is hidden from it: a listbox may hold only options.
+ */
+function MoreMentionsStatus({ typed, hasMore }: { typed: string; hasMore: boolean }) {
+  const [pausedAt, setPausedAt] = useState<string>();
+  useEffect(() => {
+    const timer = setTimeout(() => setPausedAt(typed), 500);
+    return () => clearTimeout(timer);
+  }, [typed]);
+  return (
+    <div className="sr-only" aria-live="polite" aria-atomic="true">
+      {hasMore && pausedAt === typed ? moreMentionsWords : null}
+    </div>
   );
 }
 
@@ -181,6 +214,11 @@ function MentionItems({
           </TriggerMenuItem>
         );
       })}
+      {offeredMentions(choices, typed).hasMore ? (
+        <div aria-hidden="true" className="shrink-0 p-2 text-xs text-muted-foreground select-none">
+          {moreMentionsWords}
+        </div>
+      ) : null}
       {typed === "" && people.length > 0 && people.length < values.length ? (
         <TriggerMenuSeparator />
       ) : null}

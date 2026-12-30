@@ -143,7 +143,7 @@ export function useComposerTriggers({
       pendingReopen.current = false;
       return;
     }
-    if (offeredMentions(mentionChoices, match.query).length > 0) {
+    if (offeredMentions(mentionChoices, match.query).items.length > 0) {
       pendingReopen.current = false;
       picker.setOpen(true);
     }
@@ -215,7 +215,11 @@ export function useComposerTriggers({
       }
       // Nobody to offer, so the picker will not open, which would load them.
       // A bare `@` always opens it, if only for a moment.
-      if (query !== "" && !picker.isOpen() && offeredMentions(mentionChoices, query).length === 0) {
+      if (
+        query !== "" &&
+        !picker.isOpen() &&
+        offeredMentions(mentionChoices, query).items.length === 0
+      ) {
         onMentionPickerOpen?.();
       }
       if (onSearchSlackPeople === undefined) {
