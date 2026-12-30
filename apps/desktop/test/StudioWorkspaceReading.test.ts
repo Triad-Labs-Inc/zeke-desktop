@@ -277,6 +277,99 @@ describe("reading channels", () => {
     );
   });
 
+  it.live(
+    "shows the same messages whichever way it is read, and threads' replies in neither",
+    () => {
+      const setup = makeSetup();
+      const { launch, messages } = setup;
+      const start = messages.post(launch, grace, "Start");
+      const parent = messages.post(launch, grace, "Ship it?");
+      messages.reply(parent, ada, "Only in the thread");
+      messages.reply(parent, ada, "In the channel too", { alsoInChannel: true });
+      const asked = messages.post(launch, grace, "Since deleted");
+      messages.reply(asked, ada, "Still there");
+      messages.remove(asked);
+      messages.reply(parent, ada, "Only in the thread, last");
+      messages.post(launch, grace, "End");
+      messages.reply(parent, ada, "After the end");
+      return atDesk(setup, ({ thread }) =>
+        Effect.gen(function* () {
+          const agent = yield* thread("Read it");
+          const read = (args: Args) =>
+            agent.ok("zeke_read_channel", { channel: launch.id, ...args });
+          const expected = ["Ship it?", "In the channel too", "", "End"];
+          const newest = yield* read({ limit: 4 });
+          assert.deepStrictEqual(pick(rows(newest, "messages"), "text"), expected);
+          const after = yield* read({ after: start.position });
+          assert.deepStrictEqual(at(after, "messages"), at(newest, "messages"));
+          assert.isUndefined(at(after, "newer"));
+
+          // One at a time: each once, none left out, whatever is between them.
+          const seen: Array<unknown> = [];
+          let more: Args | undefined = { after: start.position };
+          while (more !== undefined && seen.length < 10) {
+            const page: unknown = yield* read({ ...more, limit: 1 });
+            seen.push(...pick(rows(page, "messages"), "text"));
+            more = at(page, "newer") === undefined ? undefined : argsAt(page, "newer");
+          }
+          assert.deepStrictEqual(seen, expected);
+        }),
+      );
+    },
+  );
+
+  it.live("gets past any number of threads' replies to what is newer in the channel", () => {
+    const setup = makeSetup();
+    const { launch, messages } = setup;
+    const parent = messages.post(launch, grace, "Ship it?");
+    messages.replyMany(parent, ada, 250);
+    messages.post(launch, grace, "Shipped");
+    messages.replyMany(parent, ada, 750);
+    messages.post(launch, grace, "Next");
+    return atDesk(setup, ({ thread }) =>
+      Effect.gen(function* () {
+        const agent = yield* thread("Read it");
+        const read = (args: Args) => agent.ok("zeke_read_channel", { channel: launch.id, ...args });
+        // One answer goes only so far, and says where to go on even with nothing to show.
+        const first = yield* read({ after: parent.position });
+        assert.deepStrictEqual(pick(rows(first, "messages"), "text"), ["Shipped"]);
+        const second = yield* read(argsAt(first, "newer"));
+        assert.deepStrictEqual(rows(second, "messages"), []);
+        const third = yield* read(argsAt(second, "newer"));
+        assert.deepStrictEqual(pick(rows(third, "messages"), "text"), ["Next"]);
+        assert.isUndefined(at(third, "newer"));
+      }),
+    );
+  });
+
+  it.live("goes on behind the last message shown when what is newer is too long", () => {
+    const setup = makeSetup();
+    const { launch, messages } = setup;
+    const parent = messages.post(launch, grace, "Ship it?");
+    for (let index = 1; index <= 9; index += 1) {
+      messages.post(launch, grace, `${index}: ${"x".repeat(9_000)}`);
+      messages.reply(parent, ada, "Meanwhile");
+    }
+    return atDesk(setup, ({ thread }) =>
+      Effect.gen(function* () {
+        const agent = yield* thread("Read it");
+        const seen: Array<string> = [];
+        let more: Args | undefined = { after: parent.position };
+        for (let page = 0; page < 9 && more !== undefined; page += 1) {
+          const read: unknown = yield* agent.ok("zeke_read_channel", {
+            channel: launch.id,
+            ...more,
+          });
+          const texts = pick(rows(read, "messages"), "text").map(String);
+          assert.isAtMost(texts.join("").length, 32_000);
+          seen.push(...texts.map((text) => text.slice(0, 1)));
+          more = at(read, "newer") === undefined ? undefined : argsAt(read, "newer");
+        }
+        assert.strictEqual(seen.join(""), "123456789");
+      }),
+    );
+  });
+
   it.live("reads a message with its replies, and nobody's deleted words", () => {
     const setup = makeSetup();
     const { launch, messages } = setup;

@@ -5,6 +5,7 @@ import {
   type Conversation,
   type Doc,
   type Message,
+  messagePageMaxLimit,
   type SearchMessageHit,
   type SpaceSummary,
   type StudioScope,
@@ -94,6 +95,12 @@ const limits = {
   excerpt: 1_000,
   description: 500,
 } as const;
+
+/**
+ * How many pages one answer goes through for what is newer. The server's hold every reply, so a
+ * busy thread can fill one with nothing the channel's own list shows.
+ */
+const maxNewerPages = 5;
 
 /** Of the time an agent waits, what is left for handing it the answer. */
 const answerMarginMillis = 1_000;
@@ -453,6 +460,37 @@ export const makeStudioWorkspaceReading = (deps: WorkspaceReadingDeps) => {
       });
     });
 
+  /**
+   * The messages of a channel's own list after a position. The server's pages after one hold
+   * the threads' replies too, which its pages before one leave out, so those are passed over.
+   * `reached` is where the next page goes on: every message up to there is here or was passed over.
+   */
+  const newerMessages = (
+    { scope, canStillAct }: Caller,
+    channelId: string,
+    after: number,
+    limit: number,
+  ) =>
+    Effect.gen(function* () {
+      const messages: Array<Message & { readonly position: number }> = [];
+      let reached = after;
+      let hasMore = true;
+      for (let page = 0; page < maxNewerPages && hasMore && messages.length < limit; page += 1) {
+        if (!canStillAct()) return null;
+        const next = yield* workspace.messages(scope, channelId, {
+          limit: messagePageMaxLimit,
+          afterPosition: reached,
+        });
+        messages.push(
+          ...next.messages.filter(({ reply }) => reply === null || reply.alsoInChannel),
+        );
+        const last = next.messages.at(-1)?.position;
+        hasMore = next.hasMore && last !== undefined;
+        reached = last ?? reached;
+      }
+      return { messages, hasMore, reached };
+    });
+
   const readChannel = (
     caller: Caller,
     { channel, thread, ...args }: typeof zekeReadChannelTool.args.Type,
@@ -468,36 +506,49 @@ export const makeStudioWorkspaceReading = (deps: WorkspaceReadingDeps) => {
       if (!caller.canStillAct()) return stopped;
       if (thread !== undefined) return yield* readThread(caller, place, { thread, ...args });
 
-      const page = yield* workspace.messages(
-        caller.scope,
-        place.id,
-        after === undefined
-          ? { limit, ...(before === undefined ? {} : { beforePosition: before }) }
-          : { limit, afterPosition: after },
-      );
-      const all = page.messages
-        .filter(({ channelId }) => channelId === place.id)
-        .map((message) => ({
-          position: message.position,
-          row: { ...messageRow(message), position: message.position },
-        }));
+      const rowsOf = (messages: ReadonlyArray<Message & { readonly position: number }>) =>
+        messages
+          .filter(({ channelId }) => channelId === place.id)
+          .map((message) => ({
+            position: message.position,
+            row: { ...messageRow(message), position: message.position },
+          }));
       // What does not fit is on the side the reader is going to.
-      const shown =
-        after === undefined
-          ? fitting(all.toReversed(), limits.messagesInAll).toReversed()
-          : fitting(all, limits.messagesInAll);
-      const goesOn = page.hasMore || shown.length < all.length;
+      if (after !== undefined) {
+        const newer = yield* newerMessages(caller, place.id, after, limit);
+        if (newer === null) return stopped;
+        const all = rowsOf(newer.messages);
+        const shown = fitting(all.slice(0, limit), limits.messagesInAll);
+        const first = shown[0]?.position;
+        // Behind what was read but not shown, else behind all that was read.
+        const goOnAfter =
+          shown.length < all.length
+            ? shown.at(-1)?.position
+            : newer.hasMore
+              ? newer.reached
+              : undefined;
+        return answer({
+          channel: placeRow(place),
+          messages: shown.map(({ row }) => row),
+          ...(first === undefined ? {} : { older: { before: first } }),
+          ...(goOnAfter === undefined ? {} : { newer: { after: goOnAfter } }),
+        });
+      }
+      const page = yield* workspace.messages(caller.scope, place.id, {
+        limit,
+        ...(before === undefined ? {} : { beforePosition: before }),
+      });
+      const all = rowsOf(page.messages);
+      const shown = fitting(all.toReversed(), limits.messagesInAll).toReversed();
       const first = shown[0]?.position;
       const last = shown.at(-1)?.position;
       return answer({
         channel: placeRow(place),
         messages: shown.map(({ row }) => row),
-        ...(first !== undefined && (after !== undefined || goesOn)
+        ...(first !== undefined && (page.hasMore || shown.length < all.length)
           ? { older: { before: first } }
           : {}),
-        ...(last !== undefined && (after === undefined ? before !== undefined : goesOn)
-          ? { newer: { after: last } }
-          : {}),
+        ...(last !== undefined && before !== undefined ? { newer: { after: last } } : {}),
       });
     });
 
