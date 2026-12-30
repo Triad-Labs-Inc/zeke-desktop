@@ -214,6 +214,15 @@ describe("an agent's operations on a Space's deck", () => {
     deck.run().agent([{ op: "delete_element", element: "a" }]);
     const elements = deck.open().getMap<Y.Map<Y.Map<unknown>>>("slides").get("s1")?.get("elements");
     expect(elements?.has("el-new")).toBe(true);
+
+    deck.jonah((mine) => {
+      mine.getMap<Y.Map<unknown>>("slides").get("s2")?.set("transition", "fade");
+    });
+    expect(deck.ask([{ op: "delete_slide", slide: "s2" }])).toMatchObject({
+      ok: false,
+      problems: [{ message: expect.stringContaining("newer version") as unknown }],
+    });
+    expect(deck.ask([{ op: "delete_slide", slide: "s3" }]).ok).toBe(true);
   });
 
   it("say what is wrong with them", () => {
@@ -254,6 +263,33 @@ describe("reading a Space's deck", () => {
     const first = spaceDeckPage(readSpaceDeck(deckToYjsUpdate(many)));
     expect(first.pageCount).toBeGreaterThan(1);
     expect(JSON.stringify(first.slides).length).toBeLessThan(30_000);
+  });
+
+  it("says something is gone only where it shows that", () => {
+    const words = (from: number, to: number) =>
+      Array.from({ length: to - from }, (_, at) => text(`e${from + at}`, "x".repeat(1_500)));
+    const read = readSpaceDeck(
+      deckToYjsUpdate(deckOf(slide("s1", text("a", "alpha")), slide("s2", ...words(0, 40)))),
+    );
+    const isGoneOn = (asked: Parameters<typeof spaceDeckPage>[1]) => {
+      const { isGone, pageCount } = spaceDeckPage(read, asked);
+      expect(pageCount > 1).toBe(asked?.slides?.[0] !== 1);
+      return [isGone("was", "s1"), isGone("was", "s2"), isGone("was", undefined)];
+    };
+    expect(isGoneOn({ slides: [1] })).toEqual([true, false, false]);
+    // The first page has all of s1, and only the start of s2.
+    expect(isGoneOn({})).toEqual([true, false, false]);
+    expect(isGoneOn({ page: 2 })).toEqual([false, false, false]);
+    const { isGone } = spaceDeckPage(read, { slides: ["s9"] });
+    expect([isGone("s9", undefined), isGone("was", "s9"), isGone("s8", undefined)]).toEqual([
+      true,
+      true,
+      false,
+    ]);
+    expect(isGone("s1", undefined)).toBe(false);
+    const small = spaceDeckPage(readSpaceDeck(deckToYjsUpdate(usual())));
+    expect(small.isGone("was", undefined)).toBe(true);
+    expect(small.slideOf.get("c")).toBe("s2");
   });
 });
 
@@ -497,6 +533,72 @@ describe("undoing a run in a deck", () => {
     expect(back).toMatchObject({ restored: 1, kept: 1 });
     expect(back.editors.map((each) => [...(each ?? [])])).toEqual([[jonah]]);
     expect(deck.ids()).toEqual(["s2", "s1", "s3", "s4", "s5"]);
+  });
+
+  it("counts a slide it puts back beside the one it changed places with", () => {
+    for (const [ids, slideId, after] of [
+      [["s1", "s2"], "s1", "s2"],
+      [["s1", "s2"], "s2", null],
+      [["s1", "s2", "s3", "s4"], "s2", "s3"],
+      [["s1", "s2", "s3", "s4"], "s3", "s1"],
+    ] as const) {
+      const deck = deckDoc(deckOf(...ids.map((id) => slide(id))));
+      const run = deck.run();
+      run.agent([{ op: "move_slide", slide: slideId, after }]);
+      expect(deck.ids()).not.toEqual(ids);
+      expect(shownSpaceDeckChanges(run.changes()).summary).toMatchObject({ moved: 1 });
+      expect(run.takeBack().put()).toMatchObject({ restored: 1, kept: 0 });
+      expect(deck.ids()).toEqual(ids);
+    }
+    // Someone had put it back already.
+    const deck = deckDoc(deckOf(slide("s1"), slide("s2")));
+    const run = deck.run();
+    run.agent([{ op: "move_slide", slide: "s1", after: "s2" }]);
+    deck.edit((slides) => slides.toReversed());
+    expect(run.takeBack()).toMatchObject({ restored: 0, change: null });
+  });
+
+  it("takes away the slide it added in place of the deck's only one", () => {
+    for (const isAtOnce of [true, false]) {
+      const deck = deckDoc(deckOf(slide("s1", text("a", "alpha"))));
+      const run = deck.run();
+      const remove = { op: "delete_slide", slide: "s1" };
+      run.agent([{ op: "add_slide", id: "n" }, ...(isAtOnce ? [remove] : [])]);
+      if (!isAtOnce) run.agent([remove]);
+      expect(deck.ids()).not.toContain("s1");
+      expect(run.takeBack().put()).toMatchObject({ restored: 1, removed: 1, kept: 0, editors: [] });
+      expect(deck.ids()).toEqual(["s1"]);
+      expect(deck.words("a")).toBe("alpha");
+    }
+  });
+
+  it("brings back what someone put on a slide it added, where the agent deleted that later", () => {
+    for (const isForgotten of [false, true]) {
+      const deck = deckDoc();
+      const run = deck.run();
+      const { ids } = run.agent([
+        { op: "add_slide", id: "n", elements: [text("t", "one"), text("u", "two", 500)] },
+      ]);
+      const jonah = deck.edit((slides) =>
+        slides.map((each) =>
+          each.id === ids["n"]
+            ? { ...each, elements: [...each.elements, text("j", "mine")] }
+            : each,
+        ),
+      );
+      run.agent([say("j", "ours")]);
+      run.agent([
+        { op: "delete_element", element: "j" },
+        { op: "delete_element", element: ids["u"] },
+      ]);
+      const back = run.takeBack(isForgotten ? forgotten(run.calls) : run.calls).put();
+      expect(back).toMatchObject({ removed: 0, kept: 1 });
+      expect(back.editors.map((each) => each && [...each])).toEqual([isForgotten ? null : [jonah]]);
+      expect(back.marks).toMatchObject([{ slideId: ids["n"], elementId: null, kind: "added" }]);
+      expect(deck.words("j")).toBe("mine");
+      expect(deck.words(ids["t"]!)).toBe("one");
+      expect(deck.words(ids["u"]!)).toBeUndefined();
+    }
   });
 
   it("undoes two runs one after the other, whichever goes first", () => {

@@ -273,7 +273,7 @@ export interface Deed {
 }
 
 /** Whether nobody but the run wrote anything of what a step deleted. */
-const isOnlyOwn = ({ wrote = {} }: RunStep, own: ReadonlySet<number>): boolean =>
+export const isOnlyOwn = ({ wrote = {} }: RunStep, own: ReadonlySet<number>): boolean =>
   Object.values(wrote).every((each) =>
     each.every((client, index) => index % 2 === 1 || own.has(client)),
   );

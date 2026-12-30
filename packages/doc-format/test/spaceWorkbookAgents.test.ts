@@ -7,7 +7,10 @@ import {
   readSpaceWorkbookEditors,
   shownSpaceWorkbookChanges,
   spaceWorkbookPage,
+  type SpaceWorkbookRead,
   takeBackSpaceWorkbookRun,
+  wholeSheetMark,
+  workbookPart,
 } from "../src/spaceWorkbookAgents.ts";
 import { applyWorkbookPatchOpsToYDoc, workbookToYjsUpdate } from "../src/workbookYjs.ts";
 import { isDeletedSheet } from "../src/workbookYjsLayout.ts";
@@ -49,6 +52,18 @@ const usual = (): StudioSheetsWorkbook => ({
   ],
 });
 
+/** The marks an agent has once it read every page of a sheet. */
+const allOf = (read: SpaceWorkbookRead, sheet: string) => {
+  const { pageCount } = spaceWorkbookPage(read, { sheet });
+  const seen = new Map(
+    Array.from({ length: pageCount }, (_, at) =>
+      spaceWorkbookPage(read, { sheet, page: at + 1 }),
+    ).flatMap(({ marks }) => [...marks]),
+  );
+  const whole = wholeSheetMark(read.entries, sheet, seen);
+  return whole === null ? seen : seen.set(workbookPart.wholeSheet(sheet), whole);
+};
+
 const bookDoc = (title = "Plan") => {
   const doc = spaceDoc(
     {
@@ -56,11 +71,7 @@ const bookDoc = (title = "Plan") => {
         applySpaceWorkbookOps(state, { sheetOps, title: next }, seen),
       marks: (update) => {
         const read = readSpaceWorkbook(update);
-        return new Map(
-          read.workbook.sheets.flatMap(({ sheetId }) => [
-            ...spaceWorkbookPage(read, { sheet: sheetId }).marks,
-          ]),
-        );
+        return new Map(read.workbook.sheets.flatMap(({ sheetId }) => [...allOf(read, sheetId)]));
       },
       takeBack: takeBackSpaceWorkbookRun,
     },
@@ -85,6 +96,13 @@ const bookDoc = (title = "Plan") => {
 const type = (sheetId: string, cell: string, input: string) =>
   ({ op: "set_cell", sheetId, cell, input }) as const;
 const total = (formula: string) => ({ op: "set_named_range", name: "Total", formula }) as const;
+const chart = (id: string, name = "S") => ({
+  id,
+  sheetId: "costs",
+  kind: "bar" as const,
+  categoriesRange: "A1:A2",
+  seriesRanges: [{ id: "s", name, range: "A1:A2" }],
+});
 const clients = (editors: ReadonlyArray<ReadonlySet<number> | null>) =>
   editors.map((each) => [...(each ?? [])]);
 
@@ -167,6 +185,27 @@ describe("an agent's operations on a Space's workbook", () => {
     ]);
   });
 
+  it("never add a chart anew that someone deleted since the agent read it", () => {
+    const book = bookDoc();
+    const seen = {
+      title: "Plan",
+      parts: spaceWorkbookPage(readSpaceWorkbook(book.now().update)).marks,
+    };
+    const upsert = (id: string) =>
+      applySpaceWorkbookOps(
+        book.now(),
+        { sheetOps: [{ op: "upsert_sheet_chart", chart: chart(id, "Mine") }] },
+        seen,
+      );
+    book.edit({ op: "remove_sheet_chart", chartId: "chart-1" });
+    expect(upsert("chart-1")).toMatchObject({
+      ok: false,
+      problems: [{ index: 0, code: "version_conflict", changedIds: ["chart#chart-1"] }],
+    });
+    // One it made up is new.
+    expect(upsert("mine").ok).toBe(true);
+  });
+
   it("are refused by Studio's rules without naming cells nobody asked about", () => {
     const book = bookDoc();
     const long = `=${"Costs!A1+".repeat(900)}1`;
@@ -219,6 +258,89 @@ describe("reading a Space's workbook", () => {
       spaceWorkbookPage(long, { sheet: "notes", page: at + 1 }),
     ).flatMap((each) => each.cells);
     expect(all).toHaveLength(2_000);
+  });
+
+  it("counts a sheet as read whole only once all of it was", () => {
+    const book = bookDoc();
+    const whole = "all#budget";
+    const read = readSpaceWorkbook(book.now().update);
+    const has = (asked: Parameters<typeof spaceWorkbookPage>[1]) =>
+      spaceWorkbookPage(read, { sheet: "budget", ...asked }).marks.has(whole);
+    expect([has({}), has({ range: "A1:A1" }), has({ range: "A1:Z99" }), has({ page: 2 })]).toEqual([
+      true,
+      false,
+      false,
+      false,
+    ]);
+    const cells = Object.fromEntries(
+      Array.from({ length: 2_000 }, (_, at) => [`A${at + 1}`, { input: `row ${at}` }]),
+    );
+    book.edit({ op: "set_cells", sheetId: "costs", cells });
+    const long = readSpaceWorkbook(book.now().update);
+    const first = spaceWorkbookPage(long, { sheet: "costs" });
+    expect(first.marks.has("all#costs")).toBe(false);
+    expect(wholeSheetMark(long.entries, "costs", first.marks)).toBeNull();
+    const seen = allOf(long, "costs");
+    expect(seen.get("all#costs")).toBeTruthy();
+    // Nor where the agent still has a cell that is no more, or misses the chart.
+    expect(
+      wholeSheetMark(long.entries, "costs", new Map([...seen, ["cell#costs!B9", "x"]])),
+    ).toBeNull();
+    seen.delete("chart#chart-1");
+    expect(wholeSheetMark(long.entries, "costs", seen)).toBeNull();
+  });
+
+  it("says a part is gone only where it shows that", () => {
+    const book = bookDoc();
+    const isGoneOn = (asked: Parameters<typeof spaceWorkbookPage>[1]) => {
+      const { isGone } = spaceWorkbookPage(readSpaceWorkbook(book.now().update), asked);
+      return (...parts: ReadonlyArray<string>) => parts.map(isGone);
+    };
+    const parts = ["cell#budget!C2", "chart#gone", "range#*:gone", "sheet#gone"];
+    expect(isGoneOn({ sheet: "budget" })(...parts)).toEqual([true, true, true, true]);
+    expect(isGoneOn({ sheet: "budget" })("cell#budget!A2", "chart#chart-1")).toEqual([
+      false,
+      false,
+    ]);
+    expect(isGoneOn({ sheet: "costs" })(...parts)).toEqual([false, true, true, true]);
+    expect(isGoneOn({ sheet: "budget", range: "A1:B9" })(...parts)).toEqual([
+      false,
+      true,
+      true,
+      true,
+    ]);
+    expect(isGoneOn({ sheet: "budget", range: "C2:C2" })(...parts)).toEqual([
+      true,
+      true,
+      true,
+      true,
+    ]);
+    expect(isGoneOn({ sheet: "budget", page: 2 })(...parts)).toEqual([false, false, false, true]);
+
+    const cells = Object.fromEntries(
+      Array.from({ length: 2_000 }, (_, at) => [`B${at + 1}`, { input: `row ${at}` }]),
+    );
+    book.edit({ op: "set_cells", sheetId: "notes", cells });
+    const { pageCount, cells: shown } = spaceWorkbookPage(readSpaceWorkbook(book.now().update), {
+      sheet: "notes",
+    });
+    const lastOnFirst = Number(shown.at(-1)!.cell.slice(1));
+    const long = ["A1", `A${lastOnFirst}`, `C${lastOnFirst}`, `C${lastOnFirst + 1}`, "A2001"].map(
+      (at) => `cell#notes!${at}`,
+    );
+    expect(isGoneOn({ sheet: "notes" })(...long)).toEqual([true, true, false, false, false]);
+    // C of the last row on the first page is between the two.
+    expect(isGoneOn({ sheet: "notes", page: 2 })(...long)).toEqual([
+      false,
+      false,
+      false,
+      true,
+      false,
+    ]);
+    expect(isGoneOn({ sheet: "notes", page: pageCount })(...long).at(-1)).toBe(true);
+    // The pages of a range are no more than its own.
+    const ranged = isGoneOn({ sheet: "notes", range: "A1:C2000", page: 2 });
+    expect(ranged("cell#notes!A1", `cell#notes!C${lastOnFirst + 1}`)).toEqual([false, true]);
   });
 });
 
@@ -309,6 +431,16 @@ describe("undoing a run in a workbook", () => {
     book.edit(total("=Costs!$A$2"));
     const back = run.takeBack().put();
     expect(back).toMatchObject({ restored: 1, kept: 1, gone: 0, unshown: 1, marks: [] });
+  });
+
+  it("has no place to show a chart someone deleted", () => {
+    const book = bookDoc();
+    const run = book.run();
+    run.agent([{ op: "upsert_sheet_chart", chart: chart("chart-1", "Mine") }]);
+    expect(shownSpaceWorkbookChanges(run.changes()).marks).toMatchObject([{ chartId: "chart-1" }]);
+    book.edit({ op: "remove_sheet_chart", chartId: "chart-1" });
+    expect(run.takeBack().put()).toMatchObject({ restored: 0, kept: 1, unshown: 1, marks: [] });
+    expect(book.read().charts).toEqual([]);
   });
 
   it("reverts what the agent typed in a cell someone colored since", () => {
@@ -423,6 +555,56 @@ describe("undoing a run in a workbook", () => {
     expect(back).toMatchObject({ restored: 0, kept: 1 });
     expect(clients(back.editors)).toEqual([[jonah]]);
     expect(book.names()).toEqual(["Budget", "Costs", "Notes"]);
+  });
+
+  it("counts a sheet it puts back beside the one it changed places with", () => {
+    for (const sheetIds of [
+      ["costs", "budget", "notes"],
+      ["budget", "notes", "costs"],
+    ]) {
+      const book = bookDoc();
+      const run = book.run();
+      run.agent([{ op: "reorder_sheets", sheetIds }]);
+      expect(shownSpaceWorkbookChanges(run.changes()).summary).toMatchObject({ moved: 1 });
+      expect(run.takeBack().put()).toMatchObject({ restored: 1, kept: 0 });
+      expect(book.names()).toEqual(["Budget", "Costs", "Notes"]);
+    }
+  });
+
+  it("takes away the sheet it added in place of the workbook's only one", () => {
+    for (const isAtOnce of [true, false]) {
+      const book = bookDoc();
+      book.edit({ op: "delete_sheet", sheetId: "costs" }, { op: "delete_sheet", sheetId: "notes" });
+      const run = book.run();
+      const remove = { op: "delete_sheet", sheetId: "budget" };
+      run.agent([{ op: "add_sheet", name: "New" }, ...(isAtOnce ? [remove] : [])]);
+      if (!isAtOnce) run.agent([remove]);
+      expect(book.names()).toEqual(["New"]);
+      expect(run.takeBack().put()).toMatchObject({ restored: 1, removed: 1, kept: 0, editors: [] });
+      expect(book.names()).toEqual(["Budget"]);
+      expect(book.cell("budget", "A2")?.input).toBe("Rent");
+    }
+  });
+
+  it("does not bring back its own sheet that it deleted, also without a state vector", () => {
+    for (const [isForgotten, isShared] of [
+      [false, false],
+      [true, false],
+      [false, true],
+      [true, true],
+    ]) {
+      const book = bookDoc();
+      const run = book.run();
+      const { ids } = run.agent([{ op: "add_sheet", sheetId: "n", name: "Extra" }]);
+      run.agent([type(ids["n"]!, "A1", "1")]);
+      if (isShared === true) book.edit(type(ids["n"]!, "B1", "mine"));
+      run.agent([{ op: "delete_sheet", sheetId: ids["n"] }]);
+      const back = run.takeBack(isForgotten === true ? forgotten(run.calls) : run.calls).put();
+      // Only one with someone's work on it comes back.
+      expect(back).toMatchObject({ restored: isShared === true ? 1 : 0, removed: 0, kept: 0 });
+      expect(book.names().includes("Extra")).toBe(isShared);
+      expect(book.cell(ids["n"]!, "B1")?.input).toBe(isShared === true ? "mine" : undefined);
+    }
   });
 
   it("does nothing where someone took it back by hand, also without a state vector", () => {

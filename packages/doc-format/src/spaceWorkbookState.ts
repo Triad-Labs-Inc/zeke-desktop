@@ -129,6 +129,32 @@ export const workbookPartMark = (entries: WorkbookEntries, part: string): string
   }
 };
 
+/**
+ * The mark of a whole sheet, once the parts in `seen` are all of it as it is now; else `null`. An
+ * agent must have read all of a sheet to delete it, and a long one takes several pages.
+ */
+export const wholeSheetMark = (
+  entries: WorkbookEntries,
+  sheetId: string,
+  seen: ReadonlyMap<string, string>,
+): string | null => {
+  const sheet = entries.sheets.get(sheetId);
+  if (sheet === undefined) return null;
+  const isSeen = (part: string) => seen.get(part) === workbookPartMark(entries, part);
+  const isStale = (part: string) => {
+    const { kind, id, address } = readWorkbookPart(part);
+    return kind === "cell" && id === sheetId && !sheet.cells.has(address ?? "");
+  };
+  const isWhole =
+    isSeen(workbookPart.sheet(sheetId)) &&
+    [...sheet.cells.keys()].every((address) => isSeen(workbookPart.cell(sheetId, address))) &&
+    [...entries.charts].every(
+      ([id, chart]) => sheetIdOfChart(chart) !== sheetId || isSeen(workbookPart.chart(id)),
+    ) &&
+    ![...seen.keys()].some(isStale);
+  return isWhole ? workbookPartMark(entries, workbookPart.wholeSheet(sheetId)) : null;
+};
+
 /** A workbook for an agent to read, with what a later change needs to know of it. */
 export interface SpaceWorkbookRead {
   readonly workbook: StudioSheetsWorkbook;
@@ -148,6 +174,13 @@ export const readSpaceWorkbook = (update: Uint8Array): SpaceWorkbookRead => {
     ydoc.destroy();
   }
 };
+
+interface Place {
+  readonly row: number;
+  readonly col: number;
+}
+
+const byPlace = (a: Place, b: Place): number => a.row - b.row || a.col - b.col;
 
 interface ShownCell {
   readonly cell: string;
@@ -177,6 +210,8 @@ export interface SpaceWorkbookPage {
   readonly namedRanges: ReadonlyArray<unknown>;
   /** The mark of each part shown, for the agent's next change: not for the agent. */
   readonly marks: ReadonlyMap<string, string>;
+  /** Whether this page shows that a part read before is gone. One it says nothing of is not. */
+  readonly isGone: (part: string) => boolean;
 }
 
 /**
@@ -208,32 +243,50 @@ export const spaceWorkbookPage = (
     const is = workbookPartMark(entries, part);
     if (is !== null) marks.set(part, is);
   };
+  const isAsked = ({ row, col }: Place) =>
+    range === undefined ||
+    (within !== null &&
+      row >= within.startRow &&
+      row <= within.endRow &&
+      col >= within.startCol &&
+      col <= within.endCol);
   const cells = Object.entries(sheet?.cells ?? {})
     .flatMap(([cell, { input, numberFormat, style }]) => {
       const at = parseA1Ref(cell);
-      const isIn =
-        at !== null &&
-        (range === undefined ||
-          (within !== null &&
-            at.row >= within.startRow &&
-            at.row <= within.endRow &&
-            at.col >= within.startCol &&
-            at.col <= within.endCol));
       const shown: ShownCell = {
         cell,
         input,
         ...(numberFormat === undefined ? {} : { numberFormat }),
         ...(style === undefined ? {} : { style }),
       };
-      return isIn ? [{ at, shown }] : [];
+      return at !== null && isAsked(at) ? [{ at, shown }] : [];
     })
-    .sort((a, b) => a.at.row - b.at.row || a.at.col - b.at.col)
-    .map(({ shown }) => shown);
-  const pages = pagesOf(cells, (cell) => JSON.stringify(cell).length, spacePageLength);
-  const shownCells = pages[page - 1] ?? [];
+    .sort((a, b) => byPlace(a.at, b.at));
+  const pages = pagesOf(cells, ({ shown }) => JSON.stringify(shown).length, spacePageLength);
+  const pageCount = Math.max(1, pages.length);
+  const onPage = pages[page - 1] ?? [];
+  const shownCells = onPage.map(({ shown }) => shown);
+  /** Whether a cell would be on this page. One between two pages is on neither. */
+  const isOnPage = (at: Place) => {
+    const [first, last] = [onPage[0], onPage.at(-1)];
+    if (first === undefined || last === undefined) return page === 1;
+    return (
+      (page === 1 || byPlace(first.at, at) <= 0) &&
+      (page === pageCount || byPlace(at, last.at) <= 0)
+    );
+  };
+  const isShownHere = (part: string): boolean => {
+    const { kind, id, address } = readWorkbookPart(part);
+    if (kind === "chart" || kind === "range") return page === 1;
+    if (kind !== "cell") return true;
+    const at = parseA1Ref(address ?? "");
+    return id === sheet?.sheetId && at !== null && isAsked(at) && isOnPage(at);
+  };
   for (const { sheetId } of workbook.sheets) mark(workbookPart.sheet(sheetId));
   if (sheet !== undefined) {
-    mark(workbookPart.wholeSheet(sheet.sheetId));
+    if (range === undefined && page === 1 && pageCount === 1) {
+      mark(workbookPart.wholeSheet(sheet.sheetId));
+    }
     for (const { cell } of shownCells) mark(workbookPart.cell(sheet.sheetId, cell));
   }
   if (page === 1) {
@@ -251,11 +304,12 @@ export const spaceWorkbookPage = (
     frozenRows: sheet?.frozenRows,
     frozenCols: sheet?.frozenCols,
     page,
-    pageCount: Math.max(1, pages.length),
+    pageCount,
     cells: shownCells,
     charts: page === 1 ? workbook.charts : [],
     namedRanges: page === 1 ? (workbook.namedRanges ?? []) : [],
     marks,
+    isGone: (part) => workbookPartMark(entries, part) === null && isShownHere(part),
   };
 };
 

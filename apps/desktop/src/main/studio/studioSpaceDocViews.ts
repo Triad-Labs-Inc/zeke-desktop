@@ -12,6 +12,8 @@ export interface SpaceDocView {
   readonly title: string;
   /** The `mark` of each block, item, slide, cell and so on, by its id; the latest read last. */
   readonly marks: ReadonlyMap<string, string>;
+  /** The slide each object of a deck was on. */
+  readonly slideOf: ReadonlyMap<string, string>;
   /** The Yjs state vector of the doc as it was read last, in base64: it tells who wrote since. */
   readonly stateVector: string;
 }
@@ -20,6 +22,11 @@ export interface SpaceDocView {
 interface Marked {
   readonly id: string;
   readonly mark: string | null;
+}
+
+interface MarkedOnSlide extends Marked {
+  /** Of an object, the slide it is on. */
+  readonly slideId?: string | undefined;
 }
 
 /** What a change of an agent's own made of a doc. */
@@ -63,21 +70,33 @@ export const makeSpaceDocViews = () => {
         update,
         parts,
         isGone = () => false,
+        alsoSeen = () => [],
       }: Pick<SpaceDocView, "spaceId" | "title"> & {
         readonly update: Uint8Array;
-        readonly parts: ReadonlyArray<Marked>;
+        readonly parts: ReadonlyArray<MarkedOnSlide>;
         /**
-         * Whether a part read before is there no more. A cell someone emptied is not among the
-         * parts shown, so its old mark would have the agent read it again for ever.
+         * Whether the read showed that a part read before is there no more. A cell someone emptied
+         * is not among the parts shown, so its old mark would have the agent read it again for
+         * ever. One the read says nothing of must stay, or the agent writes over what became of it.
          */
-        readonly isGone?: (id: string) => boolean;
+        readonly isGone?: (id: string, slideId: string | undefined) => boolean;
+        /** What the agent has seen by now that no single read showed. */
+        readonly alsoSeen?: (marks: ReadonlyMap<string, string>) => ReadonlyArray<Marked>;
       },
     ): void => {
-      const before = views.get(agent, docId)?.marks;
+      const before = views.get(agent, docId);
+      const goneIds = [...(before?.marks.keys() ?? [])].filter((id) =>
+        isGone(id, before?.slideOf.get(id)),
+      );
+      const marks = marksWith(before?.marks, parts, goneIds);
+      const slideOf = new Map(before?.slideOf);
+      for (const id of goneIds) slideOf.delete(id);
+      for (const { id, slideId } of parts) if (slideId !== undefined) slideOf.set(id, slideId);
       views.remember(agent, docId, {
         spaceId,
         title,
-        marks: marksWith(before, parts, [...(before?.keys() ?? [])].filter(isGone)),
+        marks: marksWith(marks, alsoSeen(marks)),
+        slideOf,
         stateVector: Buffer.from(encodeStateVectorFromUpdate(update)).toString("base64"),
       });
     },

@@ -110,10 +110,14 @@ export const workbookPartsOf = (
   return { named: ops.flatMap(partsWritten), emptied };
 };
 
-/** `ops` with a random id for each sheet and chart they add, and `ids` from those the agent made up. */
+/**
+ * `ops` with a random id for each sheet and chart they add, and `ids` from those the agent made up.
+ * A chart it read is never one it adds: if that is gone, someone deleted it since.
+ */
 const withOwnIds = (
   ops: ReadonlyArray<unknown>,
   { sheets, charts }: WorkbookEntries,
+  seen: ReadonlyMap<string, string>,
 ): {
   readonly ops: ReadonlyArray<unknown>;
   readonly ids: ReadonlyMap<string, string>;
@@ -146,7 +150,12 @@ const withOwnIds = (
     const { chart } = op;
     if (op["op"] === "upsert_sheet_chart" && isPlainSheetRecord(chart)) {
       const given = chart["id"];
-      if (typeof given === "string" && !ids.has(given) && !charts.has(given)) {
+      if (
+        typeof given === "string" &&
+        !ids.has(given) &&
+        !charts.has(given) &&
+        !seen.has(workbookPart.chart(given))
+      ) {
         ids.set(given, `chart-${randomUuid()}`);
       }
       next["chart"] = {
@@ -233,7 +242,7 @@ export const applyWorkbookOps = (
   ops: ReadonlyArray<unknown>,
   seen: ReadonlyMap<string, string>,
 ): WorkbookOpsAnswer => {
-  const own = withOwnIds(ops, entries);
+  const own = withOwnIds(ops, entries, seen);
   const problems = [...own.problems];
   for (const [index, op] of own.ops.entries()) {
     if (problems.length >= maxProblems) break;

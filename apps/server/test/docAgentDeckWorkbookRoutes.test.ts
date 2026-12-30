@@ -158,6 +158,23 @@ interface Fixture extends AgentTeam {
 
 const rate = (formula: string) => ({ op: "set_named_range", name: "Rate", formula });
 
+const bars = (id: string, name: string) => ({
+  op: "upsert_sheet_chart",
+  chart: {
+    id,
+    sheetId: "one",
+    kind: "bar",
+    categoriesRange: "A1:A2",
+    seriesRanges: [{ id: "s", name, range: "A1:A2" }],
+  },
+});
+
+const isNothingToShow = (undone: DocAgentRunDetail) => {
+  assert.deepInclude(undone.run.undone, { edited: 1, gone: 1 });
+  assert.deepStrictEqual(undone.marks, []);
+  assert.isNull(docAgentShowWords(Schema.encodeSync(DocAgentRunDetail)(undone).run, false));
+};
+
 const personOf = ({ user }: TestSession) => ({ userId: user.id, name: user.name });
 
 const undoLine = ({ run }: DocAgentRunDetail) =>
@@ -376,17 +393,19 @@ describe.each(kinds)("a Space's $kind", (each) => {
   );
 
   it.live.runIf(kind === "sheets")(
-    "has nothing to show when only a named range stays",
+    "has nothing to show when only a named range stays, or a chart someone deleted",
     () =>
       withParts(["one"], ({ team, people, doc, edit }) =>
         Effect.gen(function* () {
           const first = yield* edit([say("one", "ONE"), rate("=1")]);
           yield* edit([rate("=2")], { runKey: "turn-2" });
-          const undone = yield* undo(team, people.creator, doc.id, first.runId);
-          assert.deepInclude(undone.run.undone, { restored: 1, edited: 1, gone: 1 });
-          assert.deepStrictEqual(undone.marks, []);
-          const { run } = Schema.encodeSync(DocAgentRunDetail)(undone);
-          assert.isNull(docAgentShowWords(run, false));
+          isNothingToShow(yield* undo(team, people.creator, doc.id, first.runId));
+
+          const { ids } = yield* edit([bars("c", "One")], { runKey: "turn-3" });
+          const chartId = ids["c"] ?? "";
+          const changed = yield* edit([bars(chartId, "Two")], { runKey: "turn-4" });
+          yield* edit([{ op: "remove_sheet_chart", chartId }], { runKey: "turn-5" });
+          isNothingToShow(yield* undo(team, people.creator, doc.id, changed.runId));
         }),
       ),
     timeout,

@@ -92,6 +92,13 @@ export interface SpaceDeckPage {
   readonly missing: ReadonlyArray<string | number>;
   /** The mark of each slide and object shown whole, for the agent's next change: not for the agent. */
   readonly marks: ReadonlyMap<string, string>;
+  /** The slide each of those objects is on. */
+  readonly slideOf: ReadonlyMap<string, string>;
+  /**
+   * Whether this page shows that a slide or object read before is gone. `slideId` is the slide the
+   * object was on; without it only the whole deck tells.
+   */
+  readonly isGone: (id: string, slideId: string | undefined) => boolean;
 }
 
 /**
@@ -126,6 +133,7 @@ export const spaceDeckPage = (
   const pages = pagesOf(parts, ({ length }) => length, spacePageLength);
   const slides: Array<ShownSlide & { elements: Array<ShownElement> }> = [];
   const marks = new Map<string, string>();
+  const slideOf = new Map<string, string>();
   for (const part of pages[page - 1] ?? []) {
     let slide = slides.at(-1);
     if (slide?.id !== part.own.id) {
@@ -141,16 +149,37 @@ export const spaceDeckPage = (
       continue;
     }
     slide.elements.push(part.shown);
-    if (!part.isCut) marks.set(part.element.id, deckElementMark(part.element));
+    if (part.isCut) continue;
+    marks.set(part.element.id, deckElementMark(part.element));
+    slideOf.set(part.element.id, slide.id);
   }
+  const missing = (asked ?? []).filter(
+    (each) => !found.some(({ slide, number }) => slide.id === each || number === each),
+  );
+  const there = new Set(
+    deck.slides.flatMap(({ id, elements }) => [id, ...elements.map((element) => element.id)]),
+  );
+  const isWholeDeck = asked === undefined && page === 1 && pages.length <= 1;
+  /** Those shown from their start to their last object, and those asked for that there are not. */
+  const told = new Set<string | number>([
+    ...missing,
+    ...slides
+      .filter(({ number, continued, elements }) => {
+        const { length } = deck.slides[number - 1]!.elements;
+        return continued !== true && elements.length === length;
+      })
+      .map(({ id }) => id),
+  ]);
   return {
     slideCount: deck.slides.length,
     page,
     pageCount: Math.max(1, pages.length),
     slides,
-    missing: (asked ?? []).filter(
-      (each) => !found.some(({ slide, number }) => slide.id === each || number === each),
-    ),
+    missing,
     marks,
+    slideOf,
+    isGone: (id, slideId) =>
+      !there.has(id) &&
+      (isWholeDeck || told.has(id) || (slideId !== undefined && told.has(slideId))),
   };
 };

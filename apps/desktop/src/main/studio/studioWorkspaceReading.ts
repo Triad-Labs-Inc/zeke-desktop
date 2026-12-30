@@ -2,7 +2,8 @@ import { readSpaceDeck, spaceDeckPage } from "@zeke/doc-format/spaceDeckAgents";
 import {
   readSpaceWorkbook,
   spaceWorkbookPage,
-  workbookPartMark,
+  wholeSheetMark,
+  workbookPart,
 } from "@zeke/doc-format/spaceWorkbookAgents";
 import {
   readSpaceBoard,
@@ -920,30 +921,30 @@ export const makeStudioWorkspaceReading = (deps: WorkspaceReadingDeps) => {
       if (!opened.ok) return opened.refusal;
       const { doc, update, row } = opened;
       const { spaceId, title } = doc;
-      const read = yield* readable("slides", () => {
-        const { deck, ...rest } = readSpaceDeck(update);
-        return {
-          ...spaceDeckPage(
-            { deck, ...rest },
-            {
-              ...(page === undefined ? {} : { page }),
-              ...(asked === undefined ? {} : { slides: asked }),
-            },
-          ),
-          ids: new Set(
-            deck.slides.flatMap(({ id, elements }) => [id, ...elements.map((each) => each.id)]),
-          ),
-        };
-      });
+      const read = yield* readable("slides", () =>
+        spaceDeckPage(readSpaceDeck(update), {
+          ...(page === undefined ? {} : { page }),
+          ...(asked === undefined ? {} : { slides: asked }),
+        }),
+      );
       if (!read.ok) return read.refusal;
       if (!caller.canStillAct()) return stopped;
-      const { marks, ids, slideCount, page: at, pageCount, slides, missing } = read.value;
+      const {
+        marks,
+        slideOf,
+        isGone,
+        slideCount,
+        page: at,
+        pageCount,
+        slides,
+        missing,
+      } = read.value;
       deps.views.read(caller, doc.id, {
         spaceId,
         title,
         update,
-        parts: partsOf(marks),
-        isGone: (id) => !ids.has(id),
+        parts: partsOf(marks).map((part) => ({ ...part, slideId: slideOf.get(part.id) })),
+        isGone,
       });
       return answer({
         deck: row,
@@ -973,7 +974,7 @@ export const makeStudioWorkspaceReading = (deps: WorkspaceReadingDeps) => {
       });
       if (!read.ok) return read.refusal;
       if (!caller.canStillAct()) return stopped;
-      const { marks, entries, sheets, sheetId, page, pageCount, ...shown } = read.value;
+      const { marks, isGone, entries, sheets, sheetId, page, pageCount, ...shown } = read.value;
       if (sheetId === null && asked.sheet !== undefined) {
         return refuse(
           "not_found",
@@ -985,7 +986,16 @@ export const makeStudioWorkspaceReading = (deps: WorkspaceReadingDeps) => {
         title,
         update,
         parts: partsOf(marks),
-        isGone: (part) => workbookPartMark(entries, part) === null,
+        isGone,
+        alsoSeen: (seen) =>
+          sheetId === null
+            ? []
+            : [
+                {
+                  id: workbookPart.wholeSheet(sheetId),
+                  mark: wholeSheetMark(entries, sheetId, seen),
+                },
+              ],
       });
       return answer({
         workbook: row,

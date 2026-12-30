@@ -588,6 +588,8 @@ const cell = (at: string, input: string): Op => ({
   input,
 });
 
+const rate = (formula: string): Op => ({ op: "set_named_range", name: "Rate", formula });
+
 describe("what an agent knows of a workbook's cells", () => {
   it.live("lets it fill in again a cell it emptied itself", () =>
     inApp(({ agent, world }) =>
@@ -625,6 +627,60 @@ describe("what an agent knows of a workbook's cells", () => {
     ),
   );
 
+  it.live.each([
+    { since: "another sheet", more: { sheet: "later" } },
+    { since: "a range beside it", more: { sheet: "checks", range: "A1:A9" } },
+    { since: "another page", more: { sheet: "checks", page: 2 } },
+  ])("never writes over what a teammate emptied when it read only $since since", ({ more }) =>
+    inApp(({ agent, world }) =>
+      Effect.gen(function* () {
+        const { index } = yield* begin(agent);
+        world.jonahChanges(docIds.budget, [rate("=1")]);
+        yield* read(agent, index, workbook);
+        world.jonahChanges(docIds.budget, [
+          cell("B1", ""),
+          { op: "remove_named_range", name: "Rate" },
+        ]);
+        const other = yield* read(agent, index, workbook, more);
+        assert.isTrue(other.ok, wordsOf(other));
+        const ops = "page" in more ? [cell("B1", "Done"), rate("=2")] : [cell("B1", "Done")];
+        for (const op of ops) {
+          const stale = yield* change(agent, index, workbook, [op]);
+          assert.include(wordsOf(stale), "Jonah changed it first");
+        }
+        assert.notProperty(world.cellsOf(docIds.budget), "checks!B1");
+        // Once it read that very place, it knows.
+        yield* read(agent, index, workbook, { sheet: "checks", range: "B1:B1" });
+        const answer = yield* change(agent, index, workbook, ops);
+        assert.strictEqual(stateOf(answer), "edited", wordsOf(answer));
+      }),
+    ),
+  );
+
+  it.live("deletes a long sheet once it read every page of it", () =>
+    inApp(({ agent, world }) =>
+      Effect.gen(function* () {
+        const { index } = yield* begin(agent);
+        const cells = Object.fromEntries(
+          Array.from({ length: 900 }, (_, at) => [`A${at + 1}`, { input: `row ${at}` }]),
+        );
+        world.jonahChanges(docIds.budget, [{ op: "set_cells", sheetId: "later", cells }]);
+        const remove = { op: "delete_sheet", sheetId: "later" };
+        const pages = Number(
+          field(dataOf(yield* read(agent, index, workbook, { sheet: "later" })), "pages"),
+        );
+        assert.isAbove(pages, 1);
+        const early = yield* change(agent, index, workbook, [remove]);
+        assert.notStrictEqual(stateOf(early), "edited");
+        for (let page = 2; page <= pages; page += 1) {
+          yield* read(agent, index, workbook, { sheet: "later", page });
+        }
+        const answer = yield* change(agent, index, workbook, [remove]);
+        assert.strictEqual(stateOf(answer), "edited", wordsOf(answer));
+      }),
+    ),
+  );
+
   it.live("deletes a sheet only as it was read", () =>
     inApp(({ agent, world }) =>
       Effect.gen(function* () {
@@ -641,6 +697,49 @@ describe("what an agent knows of a workbook's cells", () => {
         yield* read(agent, index, workbook, { sheet: "later" });
         assert.strictEqual(stateOf(yield* change(agent, index, workbook, [remove])), "edited");
         assert.notProperty(world.cellsOf(docIds.budget), "later!A1");
+      }),
+    ),
+  );
+});
+
+describe("what an agent knows of a deck's slides", () => {
+  const onSecond: Op = { op: "update_element", element: "second-text", set: { text: "Hi" } };
+
+  it.live("still tells who deleted a slide when it read only another since", () =>
+    inApp(({ agent, world }) =>
+      Effect.gen(function* () {
+        const { index } = yield* begin(agent);
+        yield* read(agent, index, deck);
+        world.jonahChanges(docIds.deck, [{ op: "delete_slide", slide: "second" }]);
+        yield* read(agent, index, deck, { slides: [1] });
+        for (const op of [onSecond, { op: "delete_slide", slide: "second" }]) {
+          const stale = yield* change(agent, index, deck, [op]);
+          assert.include(wordsOf(stale), "Jonah changed it first");
+        }
+        // It asked for that slide and was told there is none.
+        yield* read(agent, index, deck, { slides: ["second"] });
+        const answer = yield* change(agent, index, deck, [onSecond]);
+        assert.include(wordsOf(answer), "There is no object");
+      }),
+    ),
+  );
+
+  it.live("forgets an object once it read the slide without it", () =>
+    inApp(({ agent, world }) =>
+      Effect.gen(function* () {
+        const { index } = yield* begin(agent);
+        yield* read(agent, index, deck);
+        world.jonahChanges(docIds.deck, [{ op: "delete_element", element: "second-text" }]);
+        yield* read(agent, index, deck, { slides: [1] });
+        assert.include(
+          wordsOf(yield* change(agent, index, deck, [onSecond])),
+          "Jonah changed it first",
+        );
+        yield* read(agent, index, deck, { slides: [2] });
+        assert.include(
+          wordsOf(yield* change(agent, index, deck, [onSecond])),
+          "There is no object",
+        );
       }),
     ),
   );

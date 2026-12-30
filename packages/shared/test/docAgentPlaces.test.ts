@@ -51,11 +51,12 @@ describe("the sheets an agent changed", () => {
     { kind: "removed", blockId: "costs", chartId: "c2", before: null },
     { kind: "changed", blockId: "names", before: { name: "Was" } },
     { kind: "added", blockId: "charts", chartId: "c3", before: null },
+    { kind: "removed", blockId: "bare", chartId: "c4", before: null },
   ];
   const sheets = docAgentChangedSheets(marks);
 
   it("has each that is still there, with its cells and charts", () => {
-    expect([...sheets.keys()]).toEqual(["costs", "names", "charts"]);
+    expect([...sheets.keys()]).toEqual(["costs", "names", "charts", "bare"]);
     expect(sheets.get("costs")).toEqual({
       kind: null,
       cells: new Map([
@@ -65,6 +66,8 @@ describe("the sheets an agent changed", () => {
       chartIds: new Set(["c1"]),
     });
     expect(sheets.get("names")?.kind).toBe("changed");
+    // Its chart went, and the sheet changed by that.
+    expect(sheets.get("bare")).toEqual({ kind: null, cells: new Map(), chartIds: new Set() });
   });
 
   it("goes to a cell of the sheet that shows, else of the first in the workbook", () => {
@@ -81,6 +84,11 @@ describe("the sheets an agent changed", () => {
       sheetId: "charts",
       cell: null,
       isChart: true,
+    });
+    expect(docAgentSheetPlaceToShow(sheets, ["other", "bare"], "other")).toEqual({
+      sheetId: "bare",
+      cell: null,
+      isChart: false,
     });
     expect(docAgentSheetPlaceToShow(new Map(), order, "costs")).toBeNull();
   });

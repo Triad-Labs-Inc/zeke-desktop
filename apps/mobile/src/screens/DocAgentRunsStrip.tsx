@@ -35,6 +35,8 @@ export function DocAgentRunsStrip({
   if (view.runs.length === 0) return null;
   return (
     <ScrollView
+      // Undo and Show it work at the first tap, also while a cell is typed in.
+      keyboardShouldPersistTaps="handled"
       style={[
         styles.strip,
         { backgroundColor: colors.surfacePaper, borderBottomColor: colors.border },

@@ -36,6 +36,32 @@ export const idsMovedBetween = (
   return new Set(common.filter((id) => !stays.has(id)));
 };
 
+const placeIn = (order: ReadonlyArray<string>): ReadonlyMap<string, number> =>
+  new Map(order.map((id, index) => [id, index]));
+
+/**
+ * Those of `ids` that stand elsewhere among the others in `after` than in `before`. Of two that
+ * changed places either may be the one that moved, so {@link idsMovedBetween} may name the other.
+ */
+export const idsPutElsewhere = (
+  before: ReadonlyArray<string>,
+  after: ReadonlyArray<string>,
+  ids: ReadonlySet<string>,
+): ReadonlySet<string> => {
+  const [was, is] = [placeIn(before), placeIn(after)];
+  const others = before.filter((id) => is.has(id) && !ids.has(id));
+  const isPastOthers = (id: string) =>
+    ids.has(id) &&
+    is.has(id) &&
+    others.some((other) => was.get(other)! < was.get(id)! !== is.get(other)! < is.get(id)!);
+  const past = before.filter(isPastOthers);
+  const among = idsMovedBetween(
+    before.filter((id) => !past.includes(id)),
+    after,
+  );
+  return new Set([...past, ...among]);
+};
+
 /**
  * Makes `array` list exactly `target`, moving as few ids as it can: the
  * ids already in `target`'s order stay where they are, and every other one

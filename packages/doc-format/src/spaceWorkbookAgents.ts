@@ -28,6 +28,7 @@ import {
   editorsSinceCalls,
   type Fields,
   isByPeople,
+  isOnlyOwn,
   type OrderChange,
   peopleOf,
   putBackIn,
@@ -63,7 +64,7 @@ import {
   workbookSheetMapName,
 } from "./workbookYjsLayout.ts";
 import { isPlainValue, sameValue, setEntry, updateOfTransaction } from "./yjsEntries.ts";
-import { idsMovedBetween, writeIdOrder } from "./yjsIdOrder.ts";
+import { idsMovedBetween, idsPutElsewhere, writeIdOrder } from "./yjsIdOrder.ts";
 
 /**
  * Agents' changes to a workbook in a Space, and taking back what a run did.
@@ -647,6 +648,10 @@ export const takeBackSpaceWorkbookRun = (
     const chartsBack = entriesBack(chartsMade, before.charts, maps.charts);
     const rangesBack = entriesBack(rangesMade, before.namedRanges, maps.namedRanges);
 
+    const isRunsSheet = (id: string) => wasAdded(sheetsMade.get(id));
+    const sheetsBack = new Map<string, ThingTakenBack>();
+    const isAnyBack = () =>
+      [...sheetsBack].some(([id, { fields }]) => fields !== null && !before.sheets.has(id));
     /** Whose work is on a sheet the run added, or counts on it from elsewhere. */
     const editsOn = (sheetId: string, at: number): ReadonlyArray<Editors> => {
       const editors: Array<Editors> = [];
@@ -659,14 +664,18 @@ export const takeBackSpaceWorkbookRun = (
       const since = editorsSince(wrote, at);
       if (since !== null) {
         if (isByPeople(since, copies)) editors.push(people(since));
+      } else if (sheet === undefined) {
+        // One the run deleted again: the record of that says who had written on it.
+        const last = sheetsMade.get(sheetId)?.at(-1);
+        if (last !== undefined && !isOnlyOwn(last.step, copies.own)) editors.push(null);
       } else {
         // Only what is on it tells then, and that only while the run wrote nothing more there.
         const mark = sheetsMade.get(sheetId)?.find(({ step }) => step.kind === "added")?.cellsMark;
-        if (sheet === undefined || cellsMark(sheet) !== mark) editors.push(null);
+        if (cellsMark(sheet) !== mark) editors.push(null);
       }
       if (sheet === undefined) return editors;
       // A workbook keeps a sheet, also when someone deleted every other.
-      if ([...before.sheets.keys()].every((id) => wasAdded(sheetsMade.get(id)))) editors.push(null);
+      if (!isAnyBack() && [...before.sheets.keys()].every(isRunsSheet)) editors.push(null);
       for (const [id, chart] of before.charts) {
         const isPutBack = chartsBack.get(id)?.fields?.["value"] === undefined && chartsBack.has(id);
         if (sheetIdOfChart(chart) === sheetId && !isPutBack) note(wroteEntry(maps.charts, id));
@@ -691,8 +700,13 @@ export const takeBackSpaceWorkbookRun = (
       return editors;
     };
 
-    const sheetsBack = new Map<string, ThingTakenBack>();
-    for (const [id, made] of sheetsMade) {
+    // Those that come back first: a sheet the run added may go once another one is there again.
+    const isThere = ([id]: readonly [string, unknown]) => before.sheets.has(id);
+    const goneFirst = [
+      ...[...sheetsMade].filter((each) => !isThere(each)),
+      ...[...sheetsMade].filter(isThere),
+    ];
+    for (const [id, made] of goneFirst) {
       const sheet = before.sheets.get(id);
       const props = maps.props(id);
       const last = made.at(-1)!;
@@ -855,14 +869,14 @@ export const takeBackSpaceWorkbookRun = (
       order = [...putBackIn(order, ids, workbook.order.before)];
     }
     const { summary: _summary, marks } = deedsOf(changes);
-    const placesNow = idsMovedBetween(listed, order);
+    const placesBack = idsPutElsewhere(listed, order, movedBack);
     const onlyMoved = new Set(
       marks.flatMap(({ kind, sheetId }) => (kind === "moved" ? [sheetId] : [])),
     );
     for (const id of onlyMoved) {
       const by = moveHeld.get(id);
       if (by !== undefined) keep(workbookPart.sheet(id), [by]);
-      else if (movedBack.has(id) && placesNow.has(id)) restored += 1;
+      else if (placesBack.has(id)) restored += 1;
       else if (!before.sheets.has(id)) gone += 1;
     }
 
@@ -897,7 +911,11 @@ export const takeBackSpaceWorkbookRun = (
         : chartId !== null
           ? workbookPart.chart(chartId)
           : workbookPart.sheet(sheetId);
-    const heldMarks = marks.filter((mark) => held.has(partOf(mark)));
+    // A chart someone deleted has no place to show, as a named range has none.
+    const heldMarks = marks.filter(
+      (mark) =>
+        held.has(partOf(mark)) && (mark.chartId === null || before.charts.has(mark.chartId)),
+    );
     return {
       change:
         isTooLarge || isSame
@@ -961,6 +979,7 @@ export {
   type SpaceWorkbookPage,
   spaceWorkbookPage,
   type SpaceWorkbookRead,
+  wholeSheetMark,
   workbookPart,
   workbookPartMark,
 } from "./spaceWorkbookState.ts";

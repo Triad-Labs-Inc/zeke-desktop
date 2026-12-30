@@ -56,7 +56,7 @@ import {
   wrotePlace,
 } from "./spaceRunSteps.ts";
 import { sameValue, updateOfTransaction, yMapAt } from "./yjsEntries.ts";
-import { idsMovedBetween } from "./yjsIdOrder.ts";
+import { idsMovedBetween, idsPutElsewhere } from "./yjsIdOrder.ts";
 
 /**
  * Agents' changes to a deck in a Space, and taking back what a run did. What
@@ -165,18 +165,24 @@ const storedIn = (ydoc: Y.Doc) => {
   return { slides, slide, elements, element };
 };
 
+const slideKeys: ReadonlySet<string> = new Set(Object.values(deckSlideKeys));
 const isKnownElementKey = (key: string) =>
   key === deckElementKeys.paragraphs || deckElementPropertyNames.has(key);
 
 /** The slides and objects that hold something this version does not read. */
 const unreadIn = (
-  { elements, element }: ReturnType<typeof storedIn>,
+  { slide: slideMap, elements, element }: ReturnType<typeof storedIn>,
   deck: StudioSlidesDeck,
 ): ReadonlySet<string> => {
   const unread = new Set<string>();
   for (const slide of deck.slides) {
     const read = new Set(idsOf(slide.elements));
-    if ([...(elements(slide.id)?.keys() ?? [])].some((id) => !read.has(id))) unread.add(slide.id);
+    if (
+      [...(slideMap(slide.id)?.keys() ?? [])].some((key) => !slideKeys.has(key)) ||
+      [...(elements(slide.id)?.keys() ?? [])].some((id) => !read.has(id))
+    ) {
+      unread.add(slide.id);
+    }
     for (const { id } of slide.elements) {
       const map = element(slide.id, id);
       if (map !== undefined && ![...map.keys()].every(isKnownElementKey)) unread.add(id);
@@ -513,11 +519,24 @@ export const takeBackSpaceDeckRun = (
 
     const isRunsSlide = (id: string) =>
       slidesMade.get(id)?.some(({ step }) => step.kind === "added") === true;
+    const isRunsElement = (slideId: string, id: string) =>
+      elementsMade.get(elementKey(slideId, id))?.some(({ step }) => step.kind === "added") === true;
+    /** What someone else put on a slide the run added, which the run deleted there: it comes back. */
+    const othersDeletedOn = (slideId: string): ReadonlyArray<string> => {
+      const slide = slidesNow.get(slideId);
+      return [...(touched.get(slideId) ?? [])].filter(
+        (id) =>
+          slide?.elements.every((element) => element.id !== id) === true &&
+          !isRunsElement(slideId, id) &&
+          (elementsBack.get(elementKey(slideId, id))?.fields ?? null) !== null,
+      );
+    };
+    const slidesBack = new Map<string, ThingTakenBack>();
+    const isAnyBack = () =>
+      [...slidesBack].some(([id, { fields }]) => fields !== null && !slidesNow.has(id));
     /** Whose edits are on a slide the run added: an object not of the run's, one changed or one gone. */
     const editsOn = (slideId: string, at: number, isBack: boolean): ReadonlyArray<Editors> => {
-      const isRuns = (id: string) =>
-        elementsMade.get(elementKey(slideId, id))?.some(({ step }) => step.kind === "added") ===
-        true;
+      const isRuns = (id: string) => isRunsElement(slideId, id);
       const editors: Array<Editors> = [];
       if (isBack) {
         for (const id of touched.get(slideId) ?? []) {
@@ -527,7 +546,7 @@ export const takeBackSpaceDeckRun = (
         return editors;
       }
       // A deck keeps a slide, also when someone deleted every other.
-      if (before.slides.every(({ id }) => isRunsSlide(id))) editors.push(null);
+      if (!isAnyBack() && before.slides.every(({ id }) => isRunsSlide(id))) editors.push(null);
       const map = stored.elements(slideId);
       for (const id of map?.keys() ?? []) {
         const back = elementsBack.get(elementKey(slideId, id));
@@ -542,11 +561,20 @@ export const takeBackSpaceDeckRun = (
         const last = elementsMade.get(elementKey(slideId, id))?.at(-1);
         if (map?.has(id) !== true && last?.step.kind !== "deleted") editors.push(null);
       }
+      for (const id of othersDeletedOn(slideId)) {
+        const wrote = elementsMade.get(elementKey(slideId, id))?.at(-1)?.step.wrote ?? {};
+        editors.push(people(editorsSince(Object.values(wrote).flat(), at)));
+      }
       return editors;
     };
 
-    const slidesBack = new Map<string, ThingTakenBack>();
-    for (const [id, made] of slidesMade) {
+    // Those that come back first: a slide the run added may go once another one is there again.
+    const isThere = ([id]: readonly [string, unknown]) => slidesNow.has(id);
+    const goneFirst = [
+      ...[...slidesMade].filter((each) => !isThere(each)),
+      ...[...slidesMade].filter(isThere),
+    ];
+    for (const [id, made] of goneFirst) {
       const slide = slidesNow.get(id);
       const map = stored.slide(id);
       const back = takeBackThing(slide === undefined ? null : slideFields(slide), made, {
@@ -595,7 +623,7 @@ export const takeBackSpaceDeckRun = (
       }
       order = putBackIn(order, ids, deck.order.before);
     }
-    const placesNow = idsMovedBetween(idsOf(before.slides), order);
+    const placesBack = idsPutElsewhere(idsOf(before.slides), order, movedBack);
 
     let restored = 0;
     let removed = 0;
@@ -610,12 +638,6 @@ export const takeBackSpaceDeckRun = (
     for (const slideId of new Set([...slidesMade.keys(), ...touched.keys(), ...told])) {
       const now = slidesNow.get(slideId);
       const back = slidesBack.get(slideId);
-      if (now !== undefined && back?.isAddedKept === true) {
-        kept += 1;
-        editors.push(...back.editors);
-        heldKeys.add(slideId);
-        continue;
-      }
       if (now !== undefined && back?.fields === null) {
         removed += 1;
         continue;
@@ -637,9 +659,15 @@ export const takeBackSpaceDeckRun = (
         const part = elementsBack.get(elementKey(slideId, id));
         if (part === undefined) continue;
         if (back?.isAddedKept === true) {
-          // The run's own slide, deleted with someone's work on it: it comes back as it was.
-          const last = elementsMade.get(elementKey(slideId, id))?.at(-1)?.step;
-          if (last?.kind === "deleted") elements.set(id, elementOf(id, last.before));
+          // The run's own slide stays, or was deleted with someone's work on it and comes back.
+          const last = elementsMade.get(elementKey(slideId, id))?.at(-1);
+          const wentWithIt = last?.at === slidesMade.get(slideId)?.at(-1)?.at;
+          if (now === undefined && wentWithIt && last?.step.kind === "deleted") {
+            elements.set(id, elementOf(id, last.step.before));
+          } else if (part.fields !== null && !elements.has(id) && !isRunsElement(slideId, id)) {
+            elements.set(id, elementOf(id, part.fields));
+            isPutBack = true;
+          }
           continue;
         }
         if (part.outcome === "kept") {
@@ -655,8 +683,7 @@ export const takeBackSpaceDeckRun = (
         }
       }
       if (now !== undefined) {
-        const isMovedBack = movedBack.has(slideId) && placesNow.has(slideId);
-        if (isMovedBack) isPutBack = true;
+        if (placesBack.has(slideId)) isPutBack = true;
         // Someone who put it elsewhere is no reason to keep what else the run did to it.
         const held = moveHeld.get(slideId);
         const isOnlyMove = marks.some((mark) => mark.slideId === slideId && mark.kind === "moved");

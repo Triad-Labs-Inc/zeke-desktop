@@ -63,12 +63,14 @@ export const docAgentChangedSheets = (marks: ReadonlyArray<Mark>): DocAgentChang
     { kind: StillThere | null; cells: Map<string, string | null>; chartIds: Set<string> }
   >();
   for (const { blockId, cell, chartId, kind, before } of marks) {
-    if (blockId === null || (cell === undefined && kind === "removed")) continue;
+    if (blockId === null) continue;
+    if (kind === "removed" && cell === undefined && chartId === undefined) continue;
     const sheet = sheets.get(blockId) ?? { kind: null, cells: new Map(), chartIds: new Set() };
     sheets.set(blockId, sheet);
     if (cell !== undefined) sheet.cells.set(cell, saidBefore(before, "input"));
+    else if (kind === "removed") continue;
     else if (chartId !== undefined) sheet.chartIds.add(chartId);
-    else if (kind !== "removed") sheet.kind = kind;
+    else sheet.kind = kind;
   }
   return sheets;
 };
