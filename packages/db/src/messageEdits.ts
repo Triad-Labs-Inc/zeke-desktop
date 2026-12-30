@@ -341,7 +341,7 @@ export const editMessage = (
                 fromSlack: row.slackAuthorId !== null,
               });
         if (change !== undefined && (!sync?.isDm || change.inSlack)) {
-          yield* checkSlackLength(input.text);
+          yield* checkSlackLength(input.text, row.sentByAgent);
         }
         const editAs = change?.as ?? null;
         // A message from Slack changes only in Slack, as its own Slack

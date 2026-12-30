@@ -312,6 +312,50 @@ describe("the message routes", () => {
   );
 });
 
+describe("a message an agent sends as a person", () => {
+  it.live(
+    "is the person's, with the agent named beside them; the channel list says that this server keeps it",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const list = yield* expectJson(
+            yield* read(team, team.linus, workspaceChannelsPath(team.workspaceId)),
+            200,
+            ChannelList,
+          );
+          assert.isTrue(list.agentSendSupported);
+          const generalId = yield* generalOf(team);
+          const post = (sentByAgent: unknown) =>
+            team.fetch(
+              channelMessagesPath(team.workspaceId, generalId),
+              jsonRequest("POST", team.linus.token, {
+                clientMessageId: crypto.randomUUID(),
+                text: "The plan is ready",
+                sentByAgent,
+              }),
+            );
+          const sent = yield* expectJson(yield* post("Claude Code"), 200, MessageSent);
+          assert.strictEqual(sent.message.sentByAgent, "Claude Code");
+          assert.deepInclude(sent.message.author, {
+            _tag: "Person",
+            userId: team.linus.user.id,
+          });
+          assert.strictEqual((yield* post("Claude\nCode")).status, 400);
+          const page = yield* expectJson(
+            yield* read(team, team.grace, messagesBeforePath(team.workspaceId, generalId)),
+            200,
+            MessagePage,
+          );
+          assert.deepStrictEqual(
+            page.messages.map((message) => message.sentByAgent),
+            ["Claude Code"],
+          );
+        }),
+      ),
+    timeout,
+  );
+});
+
 describe("the order of the checks", () => {
   it.live(
     "answers a non-member 404 WorkspaceNotFound, whatever the body or query",

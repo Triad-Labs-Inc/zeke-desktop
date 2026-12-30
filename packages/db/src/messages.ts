@@ -313,6 +313,10 @@ export const checkConversationPerson = (
  * in this transaction, so it is gone exactly when the message is there; a
  * retry ends it too. A draft of another box than the message's own is left
  * alone, and a send without one touches no draft.
+ *
+ * Agents: with `sentByAgent`, an agent sends it as the person, who stays its
+ * author in every rule above. The name is saved beside the text and goes to
+ * Slack as a line below it, which counts to Slack's length.
  */
 export const sendMessage = (
   access: ChannelAccess,
@@ -328,6 +332,8 @@ export const sendMessage = (
     readonly slackBot?: boolean;
     /** The draft it was written as, a uuid; none when left out. */
     readonly draftId?: string | undefined;
+    /** The agent that sends it as the person, by name; none when they do. */
+    readonly sentByAgent?: string | undefined;
   },
 ): Effect.Effect<
   SentMessage,
@@ -412,7 +418,9 @@ export const sendMessage = (
         if (conversationKey !== null && sync === undefined) {
           yield* checkConversationPerson(tx, access, conversationKey);
         }
-        const postAs = sync === undefined ? null : yield* checkSlackPost(sync, input.text);
+        const sentByAgent = input.sentByAgent ?? null;
+        const postAs =
+          sync === undefined ? null : yield* checkSlackPost(sync, input.text, { sentByAgent });
         const parentMessageId =
           input.reply === null
             ? null
@@ -442,6 +450,7 @@ export const sendMessage = (
           slackAuthorId: null,
           onlineUserIds: input.onlineUserIds ?? [],
           linkPreviews,
+          sentByAgent,
         });
         if (fileIds.length > 0) {
           yield* attachFiles(tx, access, { messageId: inserted.messageId, fileIds });
@@ -511,6 +520,7 @@ export const sendMessage = (
                 // A message just sent is in no one's pins or saved items yet.
                 pinned: null,
                 isSaved: false,
+                sentByAgent,
               }
             : yield* readMessage(tx, access, inserted.messageId);
         const sent: SentMessage = {
@@ -554,6 +564,8 @@ export interface MessageToInsert {
   readonly linkPreviews: ReadonlyArray<StoredLinkPreview> | null;
   /** For a doc card (`docCards.ts`): the row is `doc-shared`, not `text`. */
   readonly docShared?: DocSharedEvent;
+  /** The agent that sends it as its author, by name; none when left out. */
+  readonly sentByAgent?: string | null;
 }
 
 /**
@@ -592,6 +604,7 @@ export const insertMessage = (tx: Transaction, scope: ChannelScope, input: Messa
         slackAuthorId: input.slackAuthorId,
         position: positionSql,
         linkPreviews: input.linkPreviews,
+        sentByAgent: input.sentByAgent ?? null,
       })
       .returning({ id: messages.id, position: messages.position, createdAt: messages.createdAt })
       .pipe(Effect.mapError(toDatabaseError));

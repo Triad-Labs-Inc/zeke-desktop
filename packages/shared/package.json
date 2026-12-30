@@ -62,6 +62,7 @@
     "./savedItemRules": "./src/savedItemRules.ts",
     "./searchQuery": "./src/searchQuery.ts",
     "./searchResolution": "./src/searchResolution.ts",
+    "./sentByAgent": "./src/sentByAgent.ts",
     "./serverOrigins": "./src/serverOrigins.ts",
     "./slackAutoSync": "./src/slackAutoSync.ts",
     "./slackBot": "./src/slackBot.ts",

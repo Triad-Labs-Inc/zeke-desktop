@@ -198,6 +198,7 @@ const storedEntries = (channelId: string) =>
         createdAt: messages.createdAt,
         kind: messages.kind,
         event: messages.event,
+        sentByAgent: messages.sentByAgent,
       })
       .from(messages)
       .where(eq(messages.channelId, channelId))
@@ -213,6 +214,7 @@ const withoutId = (entry: Effect.Success<ReturnType<typeof storedEntries>>[numbe
   createdAt: entry.createdAt,
   kind: entry.kind,
   event: entry.event,
+  sentByAgent: entry.sentByAgent,
 });
 
 /** Moves a guest's end date straight in the table, as if it passed meanwhile. */
@@ -1163,7 +1165,12 @@ describe("addConversationPeople", () => {
           const team = yield* makeTeam;
           const pair = yield* team.start(team.member, [team.otherMember]);
           yield* team.send(team.member, pair, "one");
-          yield* team.send(team.otherMember, pair, "two");
+          yield* sendMessage(yield* team.accessOf(team.otherMember, pair), {
+            clientMessageId: crypto.randomUUID(),
+            text: "two",
+            reply: null,
+            sentByAgent: "Claude Code",
+          });
           const pairAccess = yield* team.accessOf(team.member, pair);
           const first = yield* addConversationPeople(pairAccess, [team.admin], "shared");
           assert.isTrue(first.created);
@@ -1193,6 +1200,10 @@ describe("addConversationPeople", () => {
           for (const [index, entry] of trioBefore.entries()) {
             assert.notStrictEqual(copied[index]?.id, entry.id);
           }
+          assert.deepStrictEqual(
+            trioBefore.map((entry) => entry.sentByAgent),
+            [null, "Claude Code", null],
+          );
           assert.deepStrictEqual(trioBefore[2]?.event, {
             addedUserIds: [team.admin],
             sharedHistory: true,

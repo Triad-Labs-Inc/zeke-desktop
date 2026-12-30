@@ -8,6 +8,7 @@ import {
   createWorkspace,
   Database,
   DatabaseError,
+  editMessage,
   findChannelAccess,
   findWorkspaceMember,
   joinChannel,
@@ -186,6 +187,7 @@ describe("sendMessage", () => {
               slackFiles: [],
               pinned: null,
               isSaved: false,
+              sentByAgent: null,
             },
           );
           assert.instanceOf(first.message.createdAt, Date);
@@ -305,6 +307,55 @@ describe("sendMessage", () => {
           assert.deepStrictEqual(
             sequencesOf(yield* team.readAll(team.owner, team.generalId)),
             [1, 2],
+          );
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("a message an agent sends as a person", () => {
+  it.live(
+    "keeps the person as its author and the agent's name beside it: in every read, a retry and an edit",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const access = yield* team.accessOf(team.member, team.generalId);
+          const clientMessageId = crypto.randomUUID();
+          const input = { clientMessageId, text: "The plan is ready", reply: null };
+          const sent = yield* sendMessage(access, { ...input, sentByAgent: "Claude Code" });
+          assert.strictEqual(sent.message.author?.userId, team.member);
+          assert.strictEqual(sent.message.sentByAgent, "Claude Code");
+          // The saved message answers a retry, whatever the retry says.
+          const retry = yield* sendMessage(access, { ...input, sentByAgent: "Codex" });
+          assert.strictEqual(retry.message.sentByAgent, "Claude Code");
+          const reply = yield* sendMessage(access, {
+            clientMessageId: crypto.randomUUID(),
+            text: "In the thread",
+            reply: { parentMessageId: sent.message.id, alsoInChannel: false },
+            sentByAgent: "Codex",
+          });
+          assert.strictEqual(reply.message.sentByAgent, "Codex");
+
+          const edited = yield* editMessage(access, {
+            messageId: sent.message.id,
+            text: "The plan is ready now",
+          });
+          assert.strictEqual(edited.message.sentByAgent, "Claude Code");
+          yield* team.send(team.member, team.generalId, "Mine");
+          const read = yield* team.readAll(team.owner, team.generalId);
+          assert.deepStrictEqual(
+            read.messages.map((message) => [
+              message.author?.userId,
+              message.text,
+              message.sentByAgent,
+            ]),
+            [
+              [team.member, "The plan is ready now", "Claude Code"],
+              [team.member, "In the thread", "Codex"],
+              [team.member, "Mine", null],
+            ],
           );
         }),
       ),

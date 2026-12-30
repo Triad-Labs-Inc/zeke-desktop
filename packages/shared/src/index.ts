@@ -306,6 +306,7 @@ export {
   MarkThreadReadRequest,
   ReplyNotAllowed,
   SendMessageRequest,
+  SentByAgent,
   excerptOf,
   threadExcerptLength,
   ThreadPage,

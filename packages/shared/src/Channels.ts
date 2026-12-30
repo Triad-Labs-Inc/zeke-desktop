@@ -408,12 +408,17 @@ export type Conversation = typeof Conversation.Type;
  * (its next message does). Optional, so an answer from a server before it
  * still reads (as none), and an app before it ignores it, never listing
  * a hidden conversation.
+ *
+ * `agentSendSupported` says that this server keeps which agent sent a message
+ * (`SendMessageRequest.sentByAgent`). One from before it drops the name
+ * without a word, so an app must not let an agent send when it is missing.
  */
 export const ChannelList = Schema.TaggedStruct("ChannelList", {
   channels: Schema.Array(Channel),
   conversations: Schema.Array(Conversation),
   unlistedConversationIds: Schema.Array(ChannelId),
   hiddenConversations: Schema.optionalKey(Schema.Array(Conversation)),
+  agentSendSupported: Schema.optionalKey(Schema.Boolean),
 });
 
 export type ChannelList = typeof ChannelList.Type;

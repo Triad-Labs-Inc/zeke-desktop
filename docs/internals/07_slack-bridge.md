@@ -43,6 +43,9 @@ workspace, both ways. Never call the Slack app "Zeke" (to avoid confusion with t
   blocked executable, or pool full — in which case they stay in Slack and stream on demand through
   `slackFileRoutes.ts`. External Slack Connect files with `file_access: "check_file_info"` call
   `files.info` first and fall back to "Open in Slack" if refused.
+- **Agent-sent messages** post as the person, with `Sent by <agent>, from Zeke` below the text. The
+  line counts to Slack's 4,000 characters in both checks (`checkSlackLength` and the live job), and
+  an edit made in Slack has it taken off again: Zeke keeps the name in its own column.
 - **Read marks:** Synced both ways (`conversations.mark` outbound, `conversations.info` `last_read`
   inbound) when optional write scopes are granted.
 

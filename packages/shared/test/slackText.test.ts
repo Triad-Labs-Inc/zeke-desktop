@@ -3,6 +3,7 @@ import { mentionClaimsOf } from "../src/mentionClaims.ts";
 import { countedMentions } from "../src/messageMarkdown.ts";
 import { maxMentionedPeople } from "../src/mentionTokens.ts";
 import { messageMaxLength } from "../src/messageText.ts";
+import { withoutSlackAgentLine } from "../src/sentByAgent.ts";
 import {
   convertSlackText,
   emojiOfSlackName,
@@ -12,6 +13,8 @@ import {
   slackUserIdsIn,
   convertZekeText,
   quietSlackBroadcasts,
+  slackLengthOf,
+  withAgentLineForSlack,
   type ZekeMentioned,
   zekeTextToSlack,
 } from "../src/slackText.ts";
@@ -629,5 +632,34 @@ describe("quietSlackBroadcasts", () => {
     );
     expect(quietSlackBroadcasts("@ada and <!channel>")).toBe("@ada and <!channel>");
     expect(quietSlackBroadcasts("@here").length).toBe("@here".length);
+  });
+});
+
+describe("the line that names the agent in Slack", () => {
+  it("goes below the text, counts to its length, and comes off again", () => {
+    const named = withAgentLineForSlack("Ready &amp; done", "Claude Code");
+    assert.strictEqual(named, "Ready &amp; done\nSent by Claude Code, from Zeke");
+    assert.strictEqual(slackLengthOf("Ready & done", "Claude Code"), named.length);
+    assert.strictEqual(withAgentLineForSlack("Mine", null), "Mine");
+    assert.strictEqual(
+      withAgentLineForSlack("Hi", "A <!here>"),
+      "Hi\nSent by A &lt;!here&gt;, from Zeke",
+    );
+    assert.strictEqual(
+      withoutSlackAgentLine("Ready & done\nSent by Claude Code, from Zeke", "Claude Code"),
+      "Ready & done",
+    );
+    assert.strictEqual(withoutSlackAgentLine("Sent by Codex, from Zeke", "Codex"), "");
+  });
+
+  it("comes off only where it stands as its own last line, for that agent", () => {
+    for (const text of [
+      "Sent by Claude Code, from Zeke is what it says",
+      "He wrote: Sent by Claude Code, from Zeke",
+      "Hi\nSent by Codex, from Zeke",
+      "Sent by Claude Code, from Zeke\nand more",
+    ]) {
+      assert.strictEqual(withoutSlackAgentLine(text, "Claude Code"), text);
+    }
   });
 });

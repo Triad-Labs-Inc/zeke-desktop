@@ -478,6 +478,7 @@ const sendMessage = (rawWorkspaceId: string, rawChannelId: string) =>
       onlineUserIds,
       fileIds: body.fileIds ?? [],
       draftId: body.draftId,
+      sentByAgent: body.sentByAgent,
     });
     yield* tellMessageSent(access, sent);
     if (body.draftId !== undefined && sent.draftEnded) {

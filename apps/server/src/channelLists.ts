@@ -96,6 +96,7 @@ export const channelListResponse = (member: WorkspaceMember) =>
         conversations: directory.listed.map(toConversation),
         unlistedConversationIds: directory.hidden.map((conversation) => conversation.id),
         hiddenConversations: directory.hidden.map(toConversation),
+        agentSendSupported: true,
       },
       privateResponse,
     );

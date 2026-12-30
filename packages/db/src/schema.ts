@@ -46,6 +46,7 @@ import { slackPosters } from "@zeke/shared/slackBot";
 import { slackNotSentReasons } from "@zeke/shared/slackNotSent";
 import { slackHistoryFailures, slackHistoryWaitings } from "@zeke/shared/slackHistoryFailures";
 import { maxRecentRepliers } from "@zeke/shared/threadSummaries";
+import { agentNameMaxLength } from "@zeke/shared/sentByAgent";
 import {
   docImageContentTypes,
   docImageMaxBytes,
@@ -1416,6 +1417,8 @@ export const messages = pgTable(
     copiedFromSlack: boolean("copied_from_slack").default(false).notNull(),
     position: bigint("position", { mode: "number" }).notNull(),
     linkPreviews: jsonb("link_previews").$type<ReadonlyArray<StoredLinkPreview>>(),
+    /** The agent that sent it as its author, by name; null when the person did. */
+    sentByAgent: text("sent_by_agent"),
   },
   (table) => [
     // Like `channel_members`: the channel and the row always belong to the
@@ -1608,6 +1611,10 @@ export const messages = pgTable(
     check(
       "messages_files_not_copied_check",
       sql`${table.filesNotCopied} between 0 and ${sql.raw(String(maxFilesPerMessage))}`,
+    ),
+    check(
+      "messages_sent_by_agent_check",
+      sql`char_length(${table.sentByAgent}) between 1 and ${sql.raw(String(agentNameMaxLength))}`,
     ),
   ],
 );

@@ -39,6 +39,10 @@ Every message has two monotonic coordinates inside its channel:
   with replies keep a bodiless tombstone (`This message was deleted.`) until their last reply goes.
 - **Author-only edits** anytime; **deletes** by the author, plus owners/admins in channels (never in
   DMs).
+- **A message an agent sends** is the person's: they stay its author in every rule, and
+  `sentByAgent` names the agent beside them. It is never a new `MessageAuthor` kind (released apps
+  refuse one they do not know). A server from before the field drops it silently, so an app lets an
+  agent send only when `ChannelList.agentSendSupported` says the name is kept.
 - **Threads** keep `reply_count`, `last_reply_at`, `last_reply_sequence`, and recent replier IDs on
   the parent row, with per-user seen positions in `thread_reads`.
   - **Following:** a `thread_reads` row with `following = true`, or no row at all for the parent's

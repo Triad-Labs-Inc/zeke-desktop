@@ -279,6 +279,8 @@ export class Messages extends Context.Service<
         readonly fileIds: ReadonlyArray<string>;
         /** The sender's draft that ends with it, if any. */
         readonly draftId: string | undefined;
+        /** The agent that sends it as the person, by name. */
+        readonly sentByAgent?: string | undefined;
       },
     ) => Effect.Effect<
       SentMessage,
