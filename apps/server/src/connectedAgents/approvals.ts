@@ -2,12 +2,12 @@ import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import {
   type AgentConnection,
   Database,
-  endAgentConnection,
   findAgentConnectionToApp,
   findOAuthClient,
   listWorkspacesForAgent,
   saveAgentConnection,
   setAgentConnectionAccess,
+  undoNewAgentConnection,
   type WorkspaceForAgent,
 } from "@zeke/db";
 import { Effect, Exit, Redacted, Schema, type Scope } from "effect";
@@ -289,8 +289,8 @@ export const makeApprovals = (deps: ApprovalsDeps) => {
       if (choice.kind === "cancel") {
         return goTo(yield* deps.answer({ request: signed }));
       }
-      const before = yield* findAgentConnectionToApp({ userId, clientId });
       if (choice.kind === "more") {
+        const before = yield* findAgentConnectionToApp({ userId, clientId });
         if (before === undefined) {
           return refusals.ended;
         }
@@ -301,15 +301,15 @@ export const makeApprovals = (deps: ApprovalsDeps) => {
         });
         return goTo(yield* approve(signed, scopes, connection));
       }
-      const connection = yield* saveAgentConnection({
+      const { connection, isNew } = yield* saveAgentConnection({
         userId,
         clientId,
         choice: { workspaces: choice.workspaces, canSend: choice.send, canEdit: choice.edit },
       });
       const url = yield* approve(signed, scopes, connection);
-      if (url === undefined && before === undefined) {
+      if (url === undefined && isNew) {
         // The app never heard of it, so it is not connected.
-        yield* endAgentConnection(connection);
+        yield* undoNewAgentConnection(connection);
       }
       return goTo(url);
     }).pipe(
