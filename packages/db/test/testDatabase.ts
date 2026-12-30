@@ -95,7 +95,7 @@ export const atLocalDatabase = <A, E>(effect: Effect.Effect<A, E, Database | Ins
  * before each test. `globalSetup`'s teardown drops every worker plan database
  * created by the run.
  *
- * Tests that mutate DDL (e.g. dropping a constraint) must use
+ * Tests that mutate DDL (e.g. dropping a constraint) or run `cluster` must use
  * {@link atDisposablePlanDatabase} instead, since `TRUNCATE` resets rows only.
  */
 export const atPlanDatabase = <A, E>(effect: Effect.Effect<A, E, Database | InsertedUsers>) =>
