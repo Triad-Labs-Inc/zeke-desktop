@@ -198,6 +198,8 @@ const answerSpaceList = (member: WorkspaceMember) =>
         spaces: spaces.map(toSpaceSummary),
         agentDocEditsSupported: true,
         agentBoardEditsSupported: true,
+        agentSlidesEditsSupported: true,
+        agentSheetsEditsSupported: true,
       },
       privateResponse,
     );

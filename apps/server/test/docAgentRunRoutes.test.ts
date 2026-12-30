@@ -643,18 +643,12 @@ describe("asking what became of a call", () => {
 
           const second = yield* createSpaceDoc(team, team.linus, spaceId, { title: "Second" });
           assert.strictEqual(yield* stateOf(team, people.maya, second.id, callId), "never");
-          const deck = yield* createSpaceDoc(team, team.linus, spaceId, {
-            title: "Deck",
-            kind: "slides",
-          });
           const own = yield* createDoc(team, people.maya, { title: "Mine" });
-          for (const { id } of [deck, own]) {
-            yield* expectJson(
-              yield* get(team, people.maya, docAgentCallPath(team.workspaceId, id, callId)),
-              404,
-              DocNotFound,
-            );
-          }
+          yield* expectJson(
+            yield* get(team, people.maya, docAgentCallPath(team.workspaceId, own.id, callId)),
+            404,
+            DocNotFound,
+          );
 
           // Who may only view it now still hears of what they did.
           yield* memberSet(team, team.linus, spaceId, people.maya.user.id, "view");
@@ -854,19 +848,13 @@ describe("who may, and where", () => {
           );
 
           const own = yield* createDoc(team, team.linus, { title: "Mine" });
-          const others = [own];
-          for (const kind of ["slides", "sheets"] as const) {
-            others.push(yield* createSpaceDoc(team, team.linus, spaceId, { title: kind, kind }));
-          }
-          for (const other of others) {
-            const at = docAgentRunsPath(team.workspaceId, other.id);
-            for (const answer of [
-              yield* get(team, team.linus, at),
-              yield* send(team, team.linus, "POST", at, body(ops)),
-              yield* pressUndo(team, team.linus, other.id, runId),
-            ]) {
-              yield* expectJson(answer, 404, DocNotFound);
-            }
+          const at = docAgentRunsPath(team.workspaceId, own.id);
+          for (const answer of [
+            yield* get(team, team.linus, at),
+            yield* send(team, team.linus, "POST", at, body(ops)),
+            yield* pressUndo(team, team.linus, own.id, runId),
+          ]) {
+            yield* expectJson(answer, 404, DocNotFound);
           }
 
           // A run is only of its own doc.

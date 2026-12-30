@@ -10,6 +10,7 @@ import {
 import { writeDeckNotes, writeDeckParagraphs } from "./deckYjsText.ts";
 import { readDeckFromYDoc } from "./deckYjsRead.ts";
 import { isYArray, isYMap, isYText, setEntry, yMapAt } from "./yjsEntries.ts";
+import { writeIdOrder } from "./yjsIdOrder.ts";
 
 /** Writing a Space deck to its Yjs layout (`deckYjsLayout.ts`). */
 
@@ -31,72 +32,6 @@ const mapAt = (map: Y.Map<unknown>, key: string) => typeAt(map, key, isYMap, () 
 const textAt = (map: Y.Map<unknown>, key: string) => typeAt(map, key, isYText, () => new Y.Text());
 const arrayAt = (map: Y.Map<unknown>, key: string) =>
   typeAt(map, key, isYArray, () => new Y.Array());
-
-/** Indexes into `values` of one longest strictly increasing run of them, in order. */
-const longestIncreasing = (values: ReadonlyArray<number>): Array<number> => {
-  // tails[k]: the index of the smallest last value of an increasing run of length k + 1.
-  const tails: Array<number> = [];
-  const previous: Array<number> = [];
-  values.forEach((value, index) => {
-    let low = 0;
-    let high = tails.length;
-    while (low < high) {
-      const middle = (low + high) >> 1;
-      if (values[tails[middle]!]! < value) low = middle + 1;
-      else high = middle;
-    }
-    previous[index] = low > 0 ? tails[low - 1]! : -1;
-    tails[low] = index;
-  });
-  const run: Array<number> = [];
-  for (let index = tails.at(-1) ?? -1; index >= 0; index = previous[index]!) run.push(index);
-  return run.reverse();
-};
-
-/**
- * Makes `array` list exactly `target`, moving as few ids as it can: the
- * ids already in `target`'s order stay where they are, and every other one
- * is deleted and inserted where it goes. A slide moved by one person and
- * another moved by someone else at once both end where they were put.
- */
-const writeIdOrder = (array: Y.Array<unknown>, target: ReadonlyArray<string>) => {
-  const current = array.toArray();
-  const targetIndex = new Map(target.map((id, index) => [id, index]));
-  // Each id's first place, in `current`'s order: later ones are deleted.
-  const candidates: Array<{ readonly id: string; readonly position: number }> = [];
-  const seen = new Set<string>();
-  current.forEach((value, position) => {
-    if (typeof value === "string" && targetIndex.has(value) && !seen.has(value)) {
-      seen.add(value);
-      candidates.push({ id: value, position });
-    }
-  });
-  const kept = longestIncreasing(candidates.map(({ id }) => targetIndex.get(id)!)).map(
-    (index) => candidates[index]!,
-  );
-  const stays = new Set(kept.map(({ position }) => position));
-  for (let end = current.length; end > 0;) {
-    if (stays.has(end - 1)) {
-      end -= 1;
-      continue;
-    }
-    let start = end - 1;
-    while (start > 0 && !stays.has(start - 1)) start -= 1;
-    array.delete(start, end - start);
-    end = start;
-  }
-  const staying = new Set(kept.map(({ id }) => id));
-  for (let index = 0; index < target.length;) {
-    if (staying.has(target[index]!)) {
-      index += 1;
-      continue;
-    }
-    let end = index + 1;
-    while (end < target.length && !staying.has(target[end]!)) end += 1;
-    array.insert(index, target.slice(index, end));
-    index = end;
-  }
-};
 
 /**
  * `target` with the ids `array` lists that the reader skipped (`isSkipped`)

@@ -40,6 +40,16 @@ const idRefOf = (sheetId: string): string => {
   return `${idRefMark}${hex}`;
 };
 
+/** Whether a stored `formula` names the sheet, by its id ref. */
+export const refersToSheet = (formula: string, sheetId: string): boolean => {
+  const ref = idRefOf(sheetId);
+  for (let at = formula.indexOf(ref); at >= 0; at = formula.indexOf(ref, at + 1)) {
+    const next = formula[at + ref.length];
+    if (next === undefined || !hexDigits.includes(next)) return true;
+  }
+  return false;
+};
+
 /** The most hex digits an id ref of a valid sheet id has: two per character. */
 const maxIdRefDigits = studioMaxSheetIdLength * 2;
 

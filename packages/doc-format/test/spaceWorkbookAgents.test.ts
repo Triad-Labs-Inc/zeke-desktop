@@ -1,0 +1,466 @@
+import type { StudioSheetsWorkbook } from "@zeke/shared/studioSheets";
+import { describe, expect, it } from "vitest";
+import * as Y from "yjs";
+import {
+  applySpaceWorkbookOps,
+  readSpaceWorkbook,
+  readSpaceWorkbookEditors,
+  shownSpaceWorkbookChanges,
+  spaceWorkbookPage,
+  takeBackSpaceWorkbookRun,
+} from "../src/spaceWorkbookAgents.ts";
+import { applyWorkbookPatchOpsToYDoc, workbookToYjsUpdate } from "../src/workbookYjs.ts";
+import { isDeletedSheet } from "../src/workbookYjsLayout.ts";
+import { forgotten, spaceDoc } from "./spaceAgentHarness.ts";
+
+const usual = (): StudioSheetsWorkbook => ({
+  schemaVersion: 1,
+  sheets: [
+    {
+      sheetId: "budget",
+      name: "Budget",
+      index: 0,
+      frozenRows: 1,
+      columnWidths: { "1": 180 },
+      cells: {
+        A1: { input: "Item", style: { bold: true } },
+        A2: { input: "Rent" },
+        B2: { input: "1200", numberFormat: "0.00" },
+        B3: { input: "=Costs!A1*2" },
+      },
+    },
+    {
+      sheetId: "costs",
+      name: "Costs",
+      index: 1,
+      cells: { A1: { input: "10" }, A2: { input: "20" } },
+    },
+    { sheetId: "notes", name: "Notes", index: 2, cells: {} },
+  ],
+  namedRanges: [{ name: "Total", formula: "=Costs!$A$1:$A$2" }],
+  charts: [
+    {
+      id: "chart-1",
+      sheetId: "costs",
+      kind: "bar",
+      categoriesRange: "A1:A2",
+      seriesRanges: [{ id: "s", name: "S", range: "A1:A2" }],
+    },
+  ],
+});
+
+const bookDoc = (title = "Plan") => {
+  const doc = spaceDoc(
+    {
+      apply: (state, sheetOps, next, seen) =>
+        applySpaceWorkbookOps(state, { sheetOps, title: next }, seen),
+      marks: (update) => {
+        const read = readSpaceWorkbook(update);
+        return new Map(
+          read.workbook.sheets.flatMap(({ sheetId }) => [
+            ...spaceWorkbookPage(read, { sheet: sheetId }).marks,
+          ]),
+        );
+      },
+      takeBack: takeBackSpaceWorkbookRun,
+    },
+    workbookToYjsUpdate(usual()),
+    title,
+  );
+  const read = () => readSpaceWorkbook(doc.now().update).workbook;
+  return {
+    ...doc,
+    read,
+    edit: (...ops: Parameters<typeof applyWorkbookPatchOpsToYDoc>[1]) =>
+      doc.jonah((mine) => {
+        const answer = applyWorkbookPatchOpsToYDoc(mine, ops);
+        if (!answer.ok) throw new Error(answer.message);
+      }),
+    cell: (sheetId: string, address: string) =>
+      read().sheets.find((sheet) => sheet.sheetId === sheetId)?.cells[address],
+    names: () => read().sheets.map(({ name }) => name),
+  };
+};
+
+const type = (sheetId: string, cell: string, input: string) =>
+  ({ op: "set_cell", sheetId, cell, input }) as const;
+const clients = (editors: ReadonlyArray<ReadonlySet<number> | null>) =>
+  editors.map((each) => [...(each ?? [])]);
+
+const cellMark = (sheetId: string, cell: string, before: unknown) => ({
+  sheetId,
+  cell,
+  chartId: null,
+  kind: "changed",
+  before,
+});
+
+describe("an agent's operations on a Space's workbook", () => {
+  it("merge with what others do at once, and give new sheets and charts random ids", () => {
+    const book = bookDoc();
+    const jonah = book.open();
+    applyWorkbookPatchOpsToYDoc(jonah, [type("budget", "A2", "Rent, by Jonah")]);
+    const { ids, written } = book.run().agent([
+      type("budget", "B2", "1300"),
+      { op: "add_sheet", sheetId: "new", name: "Plan", cells: { A1: { input: "=Costs!A1" } } },
+      { op: "set_cells", sheetId: "new", cells: { B1: { input: "hi" } } },
+      {
+        op: "upsert_sheet_chart",
+        chart: {
+          id: "c",
+          sheetId: "new",
+          kind: "line",
+          categoriesRange: "A1:A2",
+          seriesRanges: [{ id: "s", name: "S", range: "B1:B2" }],
+        },
+      },
+    ]);
+    book.sync(jonah);
+    expect(ids["new"]).toMatch(/^[0-9a-f-]{36}$/);
+    expect(ids["c"]).toMatch(/^chart-[0-9a-f-]{36}$/);
+    expect(book.cell("budget", "A2")?.input).toBe("Rent, by Jonah");
+    expect(book.cell("budget", "B2")).toEqual({ input: "1300", numberFormat: "0.00" });
+    expect(book.cell(ids["new"]!, "A1")?.input).toBe("=Costs!A1");
+    expect(book.read().charts.map(({ sheetId }) => sheetId)).toEqual(["costs", ids["new"]]);
+    expect(written.map(({ id }) => id)).toEqual(
+      expect.arrayContaining(["cell#budget!B2", `cell#${ids["new"]}!B1`, `chart#${ids["c"]}`]),
+    );
+  });
+
+  it("are refused where someone changed the same since, without a word of what it says now", () => {
+    const book = bookDoc();
+    const read = readSpaceWorkbook(book.now().update);
+    const seen = { title: "Plan", parts: spaceWorkbookPage(read).marks };
+    const jonah = book.edit(type("budget", "B2", "SECRET"), type("notes", "A1", "SECRET"), {
+      op: "rename_sheet",
+      sheetId: "costs",
+      name: "SECRET",
+    });
+    book.state.title = "SECRET plan";
+    const answer = applySpaceWorkbookOps(
+      book.now(),
+      {
+        sheetOps: [
+          type("budget", "A2", "fine"),
+          type("budget", "B2", "1"),
+          type("notes", "A1", "x"),
+          { op: "rename_sheet", sheetId: "costs", name: "Mine" },
+          { op: "delete_sheet", sheetId: "budget" },
+        ],
+        title: "Mine",
+      },
+      seen,
+    );
+    if (answer.ok) throw new Error("applied");
+    expect(answer.problems.map(({ index }) => index)).toEqual([null, 1, 2, 3, 4]);
+    expect(answer.problems.every(({ code }) => code === "version_conflict")).toBe(true);
+    expect(answer.problems[1]?.changedIds).toEqual(["cell#budget!B2"]);
+    expect(JSON.stringify(answer)).not.toContain("SECRET");
+    const since = Y.decodeStateVector(read.stateVector);
+    const parts = ["cell#budget!B2", "all#budget", "sheet#costs", "cell#budget!A2"];
+    expect(clients(readSpaceWorkbookEditors(book.now().update, parts, since))).toEqual([
+      [jonah],
+      [jonah],
+      [jonah],
+      [],
+    ]);
+  });
+
+  it("are refused by Studio's rules without naming cells nobody asked about", () => {
+    const book = bookDoc();
+    const long = `=${"Costs!A1+".repeat(900)}1`;
+    book.edit(type("budget", "Z9", long));
+    const answer = book.ask([{ op: "rename_sheet", sheetId: "costs", name: "A much longer name" }]);
+    expect(answer).toMatchObject({ ok: false, problems: [{ code: "limit_exceeded" }] });
+    expect(JSON.stringify(answer)).not.toMatch(/Z9|Budget/);
+    expect(book.ask([{ op: "insert_rows", sheetId: "budget" }])).toMatchObject({
+      ok: false,
+      problems: [{ index: 0, op: "insert_rows", code: "invalid_payload" }],
+    });
+  });
+
+  it("leave a workbook without a title be", () => {
+    expect(
+      bookDoc("")
+        .run()
+        .agent([type("budget", "A2", "x")]).title,
+    ).toBeNull();
+  });
+});
+
+describe("reading a Space's workbook", () => {
+  it("comes by sheet, range and page", () => {
+    const book = bookDoc();
+    const read = readSpaceWorkbook(book.now().update);
+    const page = spaceWorkbookPage(read, { sheet: "budget", range: "A2:B3" });
+    expect(page.cells).toEqual([
+      { cell: "A2", input: "Rent" },
+      { cell: "B2", input: "1200", numberFormat: "0.00" },
+      { cell: "B3", input: "=Costs!A1*2" },
+    ]);
+    expect(page.sheets[0]).toEqual({
+      sheetId: "budget",
+      name: "Budget",
+      used: "A1:B3",
+      cellCount: 4,
+    });
+    expect(page.marks.has("cell#budget!A1")).toBe(false);
+    expect(spaceWorkbookPage(read, { sheet: "COSTS" }).sheetId).toBe("costs");
+    expect(spaceWorkbookPage(read, { sheet: "nope" }).sheetId).toBeNull();
+    const cells = Object.fromEntries(
+      Array.from({ length: 2_000 }, (_, at) => [`A${at + 1}`, { input: `row ${at}` }]),
+    );
+    book.edit({ op: "set_cells", sheetId: "notes", cells });
+    const long = readSpaceWorkbook(book.now().update);
+    const first = spaceWorkbookPage(long, { sheet: "notes" });
+    expect(first.pageCount).toBeGreaterThan(1);
+    const all = Array.from({ length: first.pageCount }, (_, at) =>
+      spaceWorkbookPage(long, { sheet: "notes", page: at + 1 }),
+    ).flatMap((each) => each.cells);
+    expect(all).toHaveLength(2_000);
+  });
+});
+
+describe("what a run changed in a workbook", () => {
+  it("counts each cell once, with what was typed there", () => {
+    const book = bookDoc();
+    const run = book.run();
+    run.agent([type("budget", "B3", "5"), type("notes", "C1", "new")]);
+    run.agent([
+      type("budget", "B3", "6"),
+      { op: "set_cell", sheetId: "budget", cell: "A1", style: null },
+      { op: "delete_sheet", sheetId: "costs" },
+      { op: "add_sheet", name: "Extra", cells: { A1: { input: "1" } } },
+    ]);
+    const { summary, marks } = shownSpaceWorkbookChanges(run.changes());
+    expect(summary).toEqual({
+      kind: "sheets",
+      cells: 3,
+      added: 1,
+      changed: 0,
+      moved: 0,
+      removed: 1,
+      charts: 0,
+      namedRanges: 0,
+      renamed: false,
+    });
+    expect(marks).toEqual(
+      expect.arrayContaining([
+        cellMark("budget", "B3", { input: "=Costs!A1*2" }),
+        cellMark("notes", "C1", { input: "" }),
+        cellMark("budget", "A1", null),
+        { sheetId: "costs", cell: null, chartId: null, kind: "removed", before: { name: "Costs" } },
+      ]),
+    );
+  });
+});
+
+describe("undoing a run in a workbook", () => {
+  it("puts back all it did, a deleted sheet with its chart, names and formulas too", () => {
+    const book = bookDoc();
+    const before = book.read();
+    const run = book.run();
+    run.agent(
+      [
+        {
+          op: "set_cells",
+          sheetId: "budget",
+          cells: { A2: null, B2: { input: "9", style: { bold: true } } },
+        },
+        { op: "delete_sheet", sheetId: "costs" },
+        { op: "add_sheet", name: "Extra", index: 0 },
+        { op: "set_column_width", sheetId: "budget", column: "A", width: 90 },
+      ],
+      "Draft",
+    );
+    expect(book.cell("budget", "B3")?.input).toBe("=#REF!*2");
+    run.agent([
+      type("budget", "B2", "10"),
+      { op: "rename_sheet", sheetId: "budget", name: "Money" },
+      { op: "set_named_range", name: "Rate", formula: "=Money!$B$2" },
+    ]);
+    const back = run.takeBack().put();
+    expect(back).toMatchObject({ title: "Plan", renaming: "restored", kept: 0, gone: 0 });
+    expect(book.read()).toEqual(before);
+    expect(isDeletedSheet(book.open(), "costs")).toBe(false);
+  });
+
+  it("keeps the cells someone else edited, names them, and reverts the rest", () => {
+    const book = bookDoc();
+    const run = book.run();
+    run.agent([type("budget", "A2", "Lease"), type("budget", "B2", "5"), type("costs", "A1", "1")]);
+    const jonah = book.edit(type("budget", "B2", "6"));
+    const back = run.takeBack().put();
+    expect(back).toMatchObject({ restored: 2, kept: 1, removed: 0, gone: 0 });
+    expect(clients(back.editors)).toEqual([[jonah]]);
+    expect(back.marks).toEqual([
+      { sheetId: "budget", cell: "B2", chartId: null, kind: "changed", before: { input: "1200" } },
+    ]);
+    expect(book.cell("budget", "A2")?.input).toBe("Rent");
+    expect(book.cell("budget", "B2")?.input).toBe("6");
+    expect(book.cell("costs", "A1")?.input).toBe("10");
+  });
+
+  it("reverts what the agent typed in a cell someone colored since", () => {
+    const book = bookDoc();
+    const run = book.run();
+    run.agent([type("budget", "A2", "Lease")]);
+    book.edit({ op: "set_cell", sheetId: "budget", cell: "A2", style: { bgColor: "#ff0000" } });
+    expect(run.takeBack().put()).toMatchObject({ restored: 1, kept: 0 });
+    expect(book.cell("budget", "A2")).toEqual({ input: "Rent", style: { bgColor: "#ff0000" } });
+  });
+
+  it("keeps a value someone put back as the agent had it, or as it had it on the way", () => {
+    for (const isOnTheWay of [false, true]) {
+      const book = bookDoc();
+      const run = book.run();
+      run.agent([type("budget", "A2", "one")]);
+      if (isOnTheWay) run.agent([type("budget", "A2", "two")]);
+      else book.edit(type("budget", "A2", "else"));
+      const jonah = book.edit(type("budget", "A2", "one"));
+      const back = run.takeBack().put();
+      expect(back).toMatchObject({ restored: 0, kept: 1 });
+      expect(clients(back.editors).flat()).toContain(jonah);
+      expect(book.cell("budget", "A2")?.input).toBe("one");
+    }
+  });
+
+  it("goes back only to what someone wrote between two of its calls", () => {
+    const book = bookDoc();
+    const run = book.run();
+    run.agent([type("costs", "A1", "one")]);
+    book.edit(type("costs", "A1", "Jonah's"));
+    book.edit(type("costs", "A1", "one"));
+    run.agent([{ op: "delete_sheet", sheetId: "costs" }]);
+    expect(run.takeBack().put()).toMatchObject({ restored: 1, kept: 0 });
+    expect(book.cell("costs", "A1")?.input).toBe("one");
+    expect(book.cell("costs", "A2")?.input).toBe("20");
+  });
+
+  it("keeps a sheet the agent added once someone worked on it, or counts on it", () => {
+    for (const isElsewhere of [false, true]) {
+      const book = bookDoc();
+      const run = book.run();
+      const { ids } = run.agent([{ op: "add_sheet", sheetId: "n", name: "Extra" }]);
+      const id = ids["n"]!;
+      run.agent([type(id, "A1", "1")]);
+      const jonah = book.edit(
+        isElsewhere ? type("notes", "A1", "=Extra!A1") : type(id, "B1", "mine"),
+      );
+      run.agent([type(id, "A1", "2")]);
+      const back = run.takeBack().put();
+      expect(back).toMatchObject({ restored: 0, removed: 0, kept: 1 });
+      expect(clients(back.editors)).toEqual([[jonah]]);
+      expect(back.marks).toMatchObject([{ sheetId: id, cell: null, kind: "added" }]);
+      expect(book.cell(id, "A1")?.input).toBe("2");
+    }
+  });
+
+  it("leaves a tombstone for a sheet it takes away, which a late reorder does not bring back", () => {
+    const book = bookDoc();
+    const run = book.run();
+    const { ids } = run.agent([
+      { op: "add_sheet", sheetId: "n", name: "Extra", cells: { A1: { input: "1" } } },
+    ]);
+    const jonah = book.open();
+    applyWorkbookPatchOpsToYDoc(jonah, [
+      { op: "reorder_sheets", sheetIds: [ids["n"]!, "notes", "costs", "budget"] },
+    ]);
+    expect(run.takeBack().put()).toMatchObject({ removed: 1, kept: 0 });
+    book.sync(jonah);
+    expect(isDeletedSheet(book.open(), ids["n"]!)).toBe(true);
+    expect(book.names()).toEqual(["Notes", "Costs", "Budget"]);
+  });
+
+  it("does not bring back a sheet someone deleted, also at the same time as the agent", () => {
+    const book = bookDoc();
+    const run = book.run();
+    run.agent([type("costs", "A1", "1"), type("budget", "A2", "Lease")]);
+    book.edit({ op: "delete_sheet", sheetId: "costs" });
+    expect(run.takeBack().put()).toMatchObject({ restored: 1, kept: 0, gone: 1, marks: [] });
+    expect(isDeletedSheet(book.open(), "costs")).toBe(true);
+
+    const other = bookDoc();
+    const again = other.run();
+    const jonah = other.open();
+    applyWorkbookPatchOpsToYDoc(jonah, [{ op: "delete_sheet", sheetId: "costs" }]);
+    again.agent([{ op: "delete_sheet", sheetId: "costs" }]);
+    other.sync(jonah);
+    expect(again.takeBack().put()).toMatchObject({ restored: 0, gone: 1 });
+    expect(other.names()).toEqual(["Budget", "Notes"]);
+  });
+
+  it("keeps what someone typed on a sheet while the agent deleted it", () => {
+    const book = bookDoc();
+    const run = book.run();
+    const jonah = book.open();
+    applyWorkbookPatchOpsToYDoc(jonah, [type("costs", "A2", "Jonah's")]);
+    run.agent([{ op: "delete_sheet", sheetId: "costs" }]);
+    book.sync(jonah);
+    expect(run.takeBack().put()).toMatchObject({ restored: 1 });
+    expect(book.cell("costs", "A1")?.input).toBe("10");
+    expect(book.cell("costs", "A2")?.input).toBe("Jonah's");
+  });
+
+  it("puts sheets back in order, but one someone moved since", () => {
+    const book = bookDoc();
+    const run = book.run();
+    run.agent([{ op: "reorder_sheets", sheetIds: ["notes", "budget", "costs"] }]);
+    expect(shownSpaceWorkbookChanges(run.changes()).summary).toMatchObject({ moved: 1 });
+    expect(run.takeBack()).toMatchObject({ restored: 1, kept: 0 });
+    const jonah = book.edit({ op: "reorder_sheets", sheetIds: ["budget", "costs", "notes"] });
+    const back = run.takeBack().put();
+    expect(back).toMatchObject({ restored: 0, kept: 1 });
+    expect(clients(back.editors)).toEqual([[jonah]]);
+    expect(book.names()).toEqual(["Budget", "Costs", "Notes"]);
+  });
+
+  it("does nothing where someone took it back by hand, also without a state vector", () => {
+    for (const isForgotten of [false, true]) {
+      const book = bookDoc();
+      const run = book.run();
+      run.agent([type("budget", "A2", "one")]);
+      book.edit(type("budget", "A2", "Rent"));
+      const back = run.takeBack(isForgotten ? forgotten(run.calls) : run.calls);
+      expect(back).toMatchObject({ restored: 0, removed: 0, kept: 0, gone: 0, change: null });
+    }
+  });
+
+  it("undoes two runs one after the other, whichever goes first", () => {
+    for (const isLastFirst of [true, false]) {
+      const book = bookDoc();
+      const before = book.read();
+      const [first, second] = [book.run(), book.run()];
+      first.agent([type("budget", "A2", "one"), { op: "delete_sheet", sheetId: "costs" }]);
+      second.agent([type("budget", "B2", "2"), { op: "add_sheet", name: "Extra" }]);
+      const [one, other] = isLastFirst ? [second, first] : [first, second];
+      expect(one.takeBack().put()).toMatchObject({ kept: 0, gone: 0 });
+      expect(other.takeBack().put()).toMatchObject({ kept: 0, gone: 0 });
+      expect(book.read()).toEqual(before);
+    }
+  });
+
+  it("undoes a run over what a later one wrote and took back", () => {
+    const book = bookDoc();
+    const [first, second] = [book.run(), book.run()];
+    first.agent([type("budget", "A2", "one")]);
+    second.agent([type("budget", "A2", "two")]);
+    second.takeBack().put();
+    expect(first.takeBack().put()).toMatchObject({ restored: 1, kept: 0 });
+    expect(book.cell("budget", "A2")?.input).toBe("Rent");
+  });
+
+  it("takes seconds at most on a workbook as large as one gets", () => {
+    const book = bookDoc();
+    const cells = Object.fromEntries(
+      Array.from({ length: 20_000 }, (_, at) => [`A${at + 1}`, { input: String(at) }]),
+    );
+    book.edit({ op: "set_cells", sheetId: "notes", cells });
+    const run = book.run();
+    const startedAt = performance.now();
+    run.agent([{ op: "delete_sheet", sheetId: "notes" }]);
+    expect(run.takeBack().put()).toMatchObject({ restored: 1 });
+    expect(book.cell("notes", "A20000")?.input).toBe("19999");
+    expect(performance.now() - startedAt).toBeLessThan(5_000);
+  });
+});

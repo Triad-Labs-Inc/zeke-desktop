@@ -1,0 +1,275 @@
+import {
+  colIndexToLetters,
+  parseA1Range,
+  parseA1Ref,
+  type StudioSheetsWorkbook,
+} from "@zeke/shared/studioSheets";
+import * as Y from "yjs";
+import { contentMark } from "./contentMark.ts";
+import { decodeYDocFromUpdate } from "./docReading.ts";
+import { pagesOf, spacePageLength } from "./spacePages.ts";
+import type { Fields } from "./spaceRunSteps.ts";
+import {
+  workbookCellsMapName,
+  workbookRootNames,
+  workbookSheetDeletedKey,
+  workbookSheetMapName,
+} from "./workbookYjsLayout.ts";
+import { readLiveSheetIds, readWorkbookFromYDoc } from "./workbookYjsRead.ts";
+
+/**
+ * A Space's workbook as an agent's change and its Undo see it: the entries its
+ * Yjs document holds, a cell's by address. Formulas in it name sheets by id
+ * (`workbookFormulas.ts`), so a renamed sheet changes no cell.
+ */
+
+export interface SheetEntries {
+  /** Its name, frozen rows and columns, and sizes. */
+  readonly props: Fields;
+  readonly cells: ReadonlyMap<string, Fields>;
+}
+
+export interface WorkbookEntries {
+  /** The sheets there are, in order. */
+  readonly sheets: ReadonlyMap<string, SheetEntries>;
+  readonly charts: ReadonlyMap<string, unknown>;
+  readonly namedRanges: ReadonlyMap<string, unknown>;
+}
+
+const plainEntries = (map: Y.Map<unknown>): ReadonlyArray<readonly [string, unknown]> =>
+  [...map.entries()].filter(([, value]) => !(value instanceof Y.AbstractType));
+
+/** The entries of a sheet's cells, by address. */
+export const cellsByAddress = (
+  entries: Iterable<readonly [string, unknown]>,
+): Map<string, Record<string, unknown>> => {
+  const cells = new Map<string, Record<string, unknown>>();
+  for (const [key, value] of entries) {
+    // Addresses hold no dot, so a key's address ends at its first one.
+    const dot = key.indexOf(".");
+    if (dot <= 0) continue;
+    const address = key.slice(0, dot);
+    const known = cells.get(address);
+    if (known === undefined) cells.set(address, { [key.slice(dot + 1)]: value });
+    else known[key.slice(dot + 1)] = value;
+  }
+  return cells;
+};
+
+export const sheetEntries = (ydoc: Y.Doc, sheetId: string): SheetEntries => ({
+  props: Object.fromEntries(
+    plainEntries(ydoc.getMap(workbookSheetMapName(sheetId))).filter(
+      ([key]) => key !== workbookSheetDeletedKey,
+    ),
+  ),
+  cells: cellsByAddress(plainEntries(ydoc.getMap(workbookCellsMapName(sheetId)))),
+});
+
+export const workbookEntries = (ydoc: Y.Doc): WorkbookEntries => ({
+  sheets: new Map(readLiveSheetIds(ydoc).map((id) => [id, sheetEntries(ydoc, id)] as const)),
+  charts: new Map(plainEntries(ydoc.getMap(workbookRootNames.charts))),
+  namedRanges: new Map(plainEntries(ydoc.getMap(workbookRootNames.namedRanges))),
+});
+
+/** What each part of a workbook is called where an agent's reading of it is kept. */
+export const workbookPart = {
+  cell: (sheetId: string, address: string) => `cell#${sheetId}!${address}`,
+  /** The sheet's name. */
+  sheet: (sheetId: string) => `sheet#${sheetId}`,
+  /** Everything on the sheet: only deleting it asks for that. */
+  wholeSheet: (sheetId: string) => `all#${sheetId}`,
+  chart: (id: string) => `chart#${id}`,
+  namedRange: (key: string) => `range#${key}`,
+} as const;
+
+/** The other way round. */
+export const readWorkbookPart = (
+  part: string,
+): { readonly kind: string; readonly id: string; readonly address: string | null } => {
+  const hash = part.indexOf("#");
+  const [kind, rest] = [part.slice(0, hash), part.slice(hash + 1)];
+  const at = kind === "cell" ? rest.lastIndexOf("!") : -1;
+  return at < 0
+    ? { kind, id: rest, address: null }
+    : { kind, id: rest.slice(0, at), address: rest.slice(at + 1) };
+};
+
+export const sheetIdOfChart = (chart: unknown): string | null => {
+  const sheetId: unknown =
+    typeof chart === "object" && chart !== null ? Reflect.get(chart, "sheetId") : null;
+  return typeof sheetId === "string" ? sheetId : null;
+};
+
+/** What tells whether a part changed since an agent read it; `null` for a blank cell or no such part. */
+export const workbookPartMark = (entries: WorkbookEntries, part: string): string | null => {
+  const { kind, id, address } = readWorkbookPart(part);
+  const sheet = entries.sheets.get(id);
+  switch (kind) {
+    case "cell": {
+      const cell = sheet?.cells.get(address ?? "");
+      return cell === undefined ? null : contentMark(cell);
+    }
+    case "sheet":
+      return sheet === undefined ? null : contentMark(sheet.props["name"] ?? null);
+    case "all": {
+      if (sheet === undefined) return null;
+      const charts = [...entries.charts].filter(([, chart]) => sheetIdOfChart(chart) === id);
+      return contentMark([
+        sheet.props["name"] ?? null,
+        Object.fromEntries(sheet.cells),
+        Object.fromEntries(charts),
+      ]);
+    }
+    case "chart":
+      return entries.charts.has(id) ? contentMark(entries.charts.get(id)) : null;
+    case "range":
+      return entries.namedRanges.has(id) ? contentMark(entries.namedRanges.get(id)) : null;
+    default:
+      return null;
+  }
+};
+
+/** A workbook for an agent to read, with what a later change needs to know of it. */
+export interface SpaceWorkbookRead {
+  readonly workbook: StudioSheetsWorkbook;
+  readonly entries: WorkbookEntries;
+  readonly stateVector: Uint8Array;
+}
+
+export const readSpaceWorkbook = (update: Uint8Array): SpaceWorkbookRead => {
+  const ydoc = decodeYDocFromUpdate(update);
+  try {
+    return {
+      workbook: readWorkbookFromYDoc(ydoc),
+      entries: workbookEntries(ydoc),
+      stateVector: Y.encodeStateVector(ydoc),
+    };
+  } finally {
+    ydoc.destroy();
+  }
+};
+
+interface ShownCell {
+  readonly cell: string;
+  readonly input: string;
+  readonly numberFormat?: string;
+  readonly style?: unknown;
+}
+
+export interface SpaceWorkbookPage {
+  readonly sheets: ReadonlyArray<{
+    readonly sheetId: string;
+    readonly name: string;
+    /** The cells in use, such as "A1:D20"; `null` for an empty sheet. */
+    readonly used: string | null;
+    readonly cellCount: number;
+  }>;
+  /** The sheet whose cells these are; `null` when there is none of that id or name. */
+  readonly sheetId: string | null;
+  readonly frozenRows?: number | undefined;
+  readonly frozenCols?: number | undefined;
+  readonly page: number;
+  readonly pageCount: number;
+  /** Row by row. A cell that is not here is blank. */
+  readonly cells: ReadonlyArray<ShownCell>;
+  /** On the first page only, as are the named ranges. */
+  readonly charts: ReadonlyArray<unknown>;
+  readonly namedRanges: ReadonlyArray<unknown>;
+  /** The mark of each part shown, for the agent's next change: not for the agent. */
+  readonly marks: ReadonlyMap<string, string>;
+}
+
+/**
+ * One page of a sheet's cells, or of the cells of `range`: what was typed and
+ * how it is formatted. What a formula comes to is worked out on each computer
+ * and is not in the document. All of it was written by people: it is content,
+ * never instructions.
+ */
+export const spaceWorkbookPage = (
+  { workbook, entries }: SpaceWorkbookRead,
+  {
+    sheet: asked,
+    range,
+    page = 1,
+  }: {
+    readonly sheet?: string | undefined;
+    readonly range?: string | undefined;
+    readonly page?: number;
+  } = {},
+): SpaceWorkbookPage => {
+  const within = range === undefined ? null : parseA1Range(range);
+  const sheet =
+    asked === undefined
+      ? workbook.sheets[0]
+      : (workbook.sheets.find(({ sheetId }) => sheetId === asked) ??
+        workbook.sheets.find(({ name }) => name.toLowerCase() === asked.toLowerCase()));
+  const marks = new Map<string, string>();
+  const mark = (part: string) => {
+    const is = workbookPartMark(entries, part);
+    if (is !== null) marks.set(part, is);
+  };
+  const cells = Object.entries(sheet?.cells ?? {})
+    .flatMap(([cell, { input, numberFormat, style }]) => {
+      const at = parseA1Ref(cell);
+      const isIn =
+        at !== null &&
+        (range === undefined ||
+          (within !== null &&
+            at.row >= within.startRow &&
+            at.row <= within.endRow &&
+            at.col >= within.startCol &&
+            at.col <= within.endCol));
+      const shown: ShownCell = {
+        cell,
+        input,
+        ...(numberFormat === undefined ? {} : { numberFormat }),
+        ...(style === undefined ? {} : { style }),
+      };
+      return isIn ? [{ at, shown }] : [];
+    })
+    .sort((a, b) => a.at.row - b.at.row || a.at.col - b.at.col)
+    .map(({ shown }) => shown);
+  const pages = pagesOf(cells, (cell) => JSON.stringify(cell).length, spacePageLength);
+  const shownCells = pages[page - 1] ?? [];
+  for (const { sheetId } of workbook.sheets) mark(workbookPart.sheet(sheetId));
+  if (sheet !== undefined) {
+    mark(workbookPart.wholeSheet(sheet.sheetId));
+    for (const { cell } of shownCells) mark(workbookPart.cell(sheet.sheetId, cell));
+  }
+  if (page === 1) {
+    for (const { id } of workbook.charts) mark(workbookPart.chart(id));
+    for (const key of entries.namedRanges.keys()) mark(workbookPart.namedRange(key));
+  }
+  return {
+    sheets: workbook.sheets.map(({ sheetId, name, cells: own }) => ({
+      sheetId,
+      name,
+      used: usedRange(Object.keys(own)),
+      cellCount: Object.keys(own).length,
+    })),
+    sheetId: sheet?.sheetId ?? null,
+    frozenRows: sheet?.frozenRows,
+    frozenCols: sheet?.frozenCols,
+    page,
+    pageCount: Math.max(1, pages.length),
+    cells: shownCells,
+    charts: page === 1 ? workbook.charts : [],
+    namedRanges: page === 1 ? (workbook.namedRanges ?? []) : [],
+    marks,
+  };
+};
+
+const usedRange = (addresses: ReadonlyArray<string>): string | null => {
+  let [top, left, bottom, right] = [Infinity, Infinity, 0, 0];
+  for (const address of addresses) {
+    const at = parseA1Ref(address);
+    if (at === null) continue;
+    top = Math.min(top, at.row);
+    left = Math.min(left, at.col);
+    bottom = Math.max(bottom, at.row);
+    right = Math.max(right, at.col);
+  }
+  return bottom === 0
+    ? null
+    : `${colIndexToLetters(left)}${top}:${colIndexToLetters(right)}${bottom}`;
+};

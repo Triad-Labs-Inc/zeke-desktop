@@ -5226,7 +5226,7 @@ export const docVersions = pgTable(
 );
 
 /**
- * An agent's run on a Space's prose doc or whiteboard (`docAgentRuns.ts`):
+ * An agent's run on a Space's doc of any kind (`docAgentRuns.ts`):
  * whose agent it was, what it changed all in all, and what an Undo made of
  * it. `run_key` is the person's app's own key of the run; their calls with
  * one key are one run, until it is undone. `summary` stays null until the
