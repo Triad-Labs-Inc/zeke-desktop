@@ -986,7 +986,8 @@ const makeStudio = Effect.gen(function* () {
                 return needsAttention();
               }
               scopeNotices.delete(sKey);
-              yield* startRecovery(scope, true);
+              // The object that stands for this opening: `scope` is a new one with each call.
+              yield* startRecovery(knownOpenScopes.get(sKey) ?? scope, true);
             }
             return { waitFor: scope };
           }),

@@ -100,6 +100,8 @@ export class StudioRunScheduler {
   private readonly queuedOrder: Array<QueuedRun> = [];
   private maxRunning = defaultStudioSettings.maxRunningThreads;
   private readonly limits: StudioProviderLimits | undefined;
+  /** Tools none of whose runs may start now, once for each action that asked. */
+  private readonly keptBack: Array<StudioProvider> = [];
 
   constructor(limits?: StudioProviderLimits) {
     this.limits = limits;
@@ -113,6 +115,16 @@ export class StudioRunScheduler {
   /** The same, but only if it is lower than the limit now. */
   lowerMaxRunning(maxRunning: number): void {
     this.maxRunning = Math.min(this.maxRunning, maxRunning);
+  }
+
+  /** Keeps a tool's queued runs in the queue until as many `letGo`. Those at work go on. */
+  keepBack(provider: StudioProvider): void {
+    this.keptBack.push(provider);
+  }
+
+  letGo(provider: StudioProvider): void {
+    const index = this.keptBack.indexOf(provider);
+    if (index !== -1) this.keptBack.splice(index, 1);
   }
 
   enqueue(entry: QueuedRunEntry): void {
@@ -189,7 +201,9 @@ export class StudioRunScheduler {
   popNextDispatchable(): QueuedRunEntry | undefined {
     const waitReason = this.waitReasonOf();
     const next = chooseNextRun(
-      this.nextOfIdleChats().filter(({ entry }) => waitReason(entry) === null),
+      this.nextOfIdleChats().filter(
+        ({ entry }) => !this.keptBack.includes(entry.target.provider) && waitReason(entry) === null,
+      ),
       this.queuedOrder,
     );
     return next === undefined ? undefined : this.removeQueued(next.entry.runId);

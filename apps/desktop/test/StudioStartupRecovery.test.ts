@@ -350,7 +350,18 @@ describe("Studio while it recovers a workspace's files", () => {
         assert.isTrue(!refused.ok && refused.error === "storage_recovery_required");
         assert.isTrue(existsSync(left.orphan));
 
+        const store = yield* StudioStore;
+        yield* store.appendUserMessage(scopeA, { chatId: left.chatId, content: "lighthouse" });
         assert.isTrue((yield* studio.createChat({ title: "Works" })).ok);
+        // By itself, and not only once someone searches.
+        yield* waitForEffect(() =>
+          store.isThreadSearchBehind(scopeA).pipe(Effect.map((isBehind) => !isBehind)),
+        );
+        const search = yield* store.searchThreads(scopeA, "lighthouse", { limit: 5 });
+        assert.deepStrictEqual(
+          search?.hits.map(({ chatId }) => chatId),
+          [left.chatId],
+        );
         assert.isFalse(yield* isNoticeShown());
         yield* assertRecovered(left);
       }).pipe(Effect.provide(makeStudioHarness({ ...roots, wrapStore: held.wrapStore }).layer));

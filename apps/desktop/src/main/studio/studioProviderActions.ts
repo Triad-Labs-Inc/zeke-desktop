@@ -485,7 +485,8 @@ const runProviderAction = (deps: {
 
     const withLock =
       request.action === "disconnect" || request.action === "sign_out"
-        ? withWaitingRunsQueued
+        ? <A>(work: Effect.Effect<A>) =>
+            dispatcher.keepingBack(request.provider, withWaitingRunsQueued(work))
         : scopeSyncMutex.withPermits(1);
     const phase: ActionPhase = yield* withLock(
       Effect.gen(function* () {
