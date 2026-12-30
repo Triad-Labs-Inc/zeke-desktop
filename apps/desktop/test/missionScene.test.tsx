@@ -133,7 +133,7 @@ describe("the scene in Mission Control", () => {
     expect(scene).toEqual({
       kind: "waiting",
       headline: ["Claude Code needs", "a yes."],
-      detail: "Honk has the ring",
+      detail: "Echo has the ring",
       providers: ["claude-code"],
     });
   });
@@ -180,7 +180,7 @@ describe("the scene in Mission Control", () => {
       sceneOf({ threads: threadsOf(thread(120), thread(1438), thread(9000, false)) }),
     ).toMatchObject({
       kind: "replies",
-      headline: ["1,438 replies.", "Honk is in there."],
+      headline: ["1,438 replies.", "Echo is in there."],
       detail: null,
     });
     expect(sceneOf({ threads: threadsOf(thread(longThreadReplies)) })?.kind).toBe("replies");
