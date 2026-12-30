@@ -358,8 +358,19 @@ function ComposerBox({
   const composing = useRef(false);
   const problemId = useId();
   const [picker] = useState(createTriggerMenuController);
-  // The `@` and `:` triggers, and the emoji `:` and two letters offer.
-  const composerTriggers = useComposerTriggers({ textarea, picker, mentions });
+  // Picked from the picker, whose name is about to be written at `at`: in
+  // its place among the picks, so two people of one name each keep theirs.
+  const pick = (candidate: MentionCandidate, at: number) => {
+    drafts.setPicked(
+      draftKey,
+      withPickAt(drafts.draftOf(draftKey), at, drafts.pickedOf(draftKey), {
+        userId: candidate.userId,
+        name: writtenName(candidate.name),
+      }),
+    );
+  };
+  // The `@` and `:` triggers, and the people and emoji they offer.
+  const composerTriggers = useComposerTriggers({ textarea, picker, mentions, onPick: pick });
   // The bordered box, which the picker opens above; state, as the picker
   // reads it while rendering.
   const [box, setBox] = useState<HTMLDivElement | null>(null);
@@ -518,18 +529,6 @@ function ComposerBox({
         : new Set<never>(),
     [choices.formattingShown, shown, selectionStart, selectionEnd],
   );
-
-  // Picked from the picker, whose name is about to be written at `at`: in
-  // its place among the picks, so two people of one name each keep theirs.
-  const pick = (candidate: MentionCandidate, at: number) => {
-    drafts.setPicked(
-      draftKey,
-      withPickAt(drafts.draftOf(draftKey), at, drafts.pickedOf(draftKey), {
-        userId: candidate.userId,
-        name: writtenName(candidate.name),
-      }),
-    );
-  };
 
   // What would be sent, the picked names as tokens: its length is the
   // one the server counts.
@@ -816,6 +815,7 @@ function ComposerBox({
         triggers={composerTriggers.triggers}
         onOpenChange={composerTriggers.onOpenChange}
         onQueryChange={composerTriggers.onQueryChange}
+        onSelect={composerTriggers.onSelect}
       >
         <div
           ref={setBox}
@@ -970,11 +970,11 @@ function ComposerBox({
         </div>
         <MentionPickerContent
           mentions={mentions}
+          choices={composerTriggers.mentionChoices}
           emoji={composerTriggers.emojiChoices}
           anchor={box}
           label={composerTriggers.label}
           picturePlace={{ accountId: entry.accountId, workspaceId: entry.workspace.id }}
-          onPick={pick}
         />
       </TriggerMenu>
       <FormattingShortcuts textarea={textarea} onFormat={format} onLink={openLinkBox} />

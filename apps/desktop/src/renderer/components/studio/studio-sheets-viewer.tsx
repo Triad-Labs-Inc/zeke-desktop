@@ -35,6 +35,7 @@ import {
   singleCellSelection,
   type SheetColumnFilter,
   type SheetSelectionRange,
+  type VisibleDataRowsModel,
 } from "../../lib/studioSheetsGridModel.ts";
 import { saveBeforeWorkspaceSwitch, waitForClosingSave } from "../../lib/studioWorkspaceSwitch.ts";
 import { useSheetColumnResize } from "../../lib/useSheetColumnResize.ts";
@@ -67,6 +68,9 @@ interface ActiveCellEdit {
   readonly source: "cell" | "formula-bar";
   readonly baseVersionId: string | null;
   readonly baseVersionNumber: number | null;
+  /** The filter the edit began under, and the rows it showed then. */
+  readonly filter: SheetColumnFilter;
+  readonly filteredRows: VisibleDataRowsModel;
 }
 
 interface SheetsViewerOwnProps {
@@ -232,9 +236,20 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
   const activeFilter: SheetColumnFilter | null =
     columnFilter.query.trim().length > 0 ? columnFilter : null;
 
+  // A filter goes by calculated values. One that arrives during an edit could hide the
+  // edited row, and its text box with it, so the rows stay as they were until it ends.
+  const keptRows =
+    editing !== null &&
+    editing.filteredRows.filtered &&
+    editing.filter === columnFilter &&
+    editing.sheetId === activeSheet?.sheetId &&
+    editing.filteredRows.frozenRows === frozenRows
+      ? editing.filteredRows
+      : null;
   const visibleDataRows = useMemo(
     () =>
-      activeSheet !== undefined
+      keptRows ??
+      (activeSheet !== undefined
         ? computeVisibleDataRows(
             activeSheet,
             dimensions.rowCount,
@@ -242,8 +257,15 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
             dimensions.maxPopulatedRow,
             activeFilter,
           )
-        : emptyVisibleDataRows,
-    [activeSheet, dimensions.rowCount, dimensions.maxPopulatedRow, frozenRows, activeFilter],
+        : emptyVisibleDataRows),
+    [
+      keptRows,
+      activeSheet,
+      dimensions.rowCount,
+      dimensions.maxPopulatedRow,
+      frozenRows,
+      activeFilter,
+    ],
   );
 
   const { visibleRowOrder, visibleRowSet } = useMemo(
@@ -515,9 +537,20 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
         source,
         baseVersionId: snap.versionId,
         baseVersionNumber: snap.versionNumber,
+        filter: columnFilter,
+        filteredRows: visibleDataRows,
       });
     },
-    [activeSheet, mutations, readOnly, scrollCellIntoView, setEditingSync, visibleRowSet],
+    [
+      activeSheet,
+      columnFilter,
+      mutations,
+      readOnly,
+      scrollCellIntoView,
+      setEditingSync,
+      visibleDataRows,
+      visibleRowSet,
+    ],
   );
 
   const handleGridCopy = useCallback(
@@ -874,6 +907,8 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
                   source: "formula-bar",
                   baseVersionId: snap.versionId,
                   baseVersionNumber: snap.versionNumber,
+                  filter: columnFilter,
+                  filteredRows: visibleDataRows,
                 },
           );
         }}

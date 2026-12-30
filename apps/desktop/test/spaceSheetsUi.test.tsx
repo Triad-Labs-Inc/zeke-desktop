@@ -481,17 +481,68 @@ describe("A Space workbook's grid", () => {
     }
     expect(asked).toHaveLength(1);
 
-    // The first answer is for inputs since replaced: it is not shown, and
-    // the newest inputs calculate next, the edit between them never.
+    // The newest inputs calculate next, the edit between them never. The
+    // first answer is for inputs since replaced: it shows on the formula,
+    // whose own input is as calculated, and not on the cell typed in since.
     asked[0]!.answer();
     await waitFor(() => expect(asked).toHaveLength(2));
     expect(asked[1]!.workbook.sheets[0]?.cells["B1"]?.input).toBe("950");
-    expect(cell("B2").textContent).not.toBe("1482");
+    await waitFor(() => expect(cell("B2").textContent).toBe("1482"));
+    expect(cell("B1").textContent).toBe("950");
 
     asked[1]!.answer();
     await waitFor(() => expect(cell("B2").textContent).toBe("1900"));
     await pausePasses();
     expect(asked).toHaveLength(2);
+  }, 20_000);
+
+  it("keeps a filtered row that is typed in until the edit ends, whatever is calculated", async () => {
+    const answers: Array<() => void> = [];
+    launch({
+      calculateWorkbook: (workbook) =>
+        new Promise((resolve) => {
+          answers.push(() => resolve(calculate(workbook)));
+        }),
+    });
+    const user = userEvent.setup();
+    await openDocsPlace(user);
+    const home = await openSpace(user, "Q1 planning");
+    await user.click(within(home).getByRole("button", { name: /^FY27 revenue model/ }));
+    const main = await sheetOpen("FY27 revenue model");
+    await waitFor(() => expect(answers).toHaveLength(1));
+    answers[0]!();
+    await waitFor(() => expect(cell("B2").textContent).toBe("1482"));
+
+    // B2 is to change from 1482 to 1900, but its calculation has not come yet.
+    const grid = within(main).getByRole("grid", { name: "Spreadsheet Model" });
+    fireEvent.pointerDown(cell("B1"), { button: 0 });
+    fireEvent.keyDown(grid, { key: "9" });
+    fireEvent.change(screen.getByTestId("sheet-cell-editor"), { target: { value: "950" } });
+    fireEvent.keyDown(screen.getByTestId("sheet-cell-editor"), { key: "Enter" });
+    await waitFor(() => expect(answers).toHaveLength(2));
+    fireEvent.click(screen.getByRole("button", { name: "Filter column" }));
+    fireEvent.change(screen.getByRole("combobox", { name: "Filter column selector" }), {
+      target: { value: "2" },
+    });
+    fireEvent.change(screen.getByRole("textbox", { name: "Filter column values" }), {
+      target: { value: "1482" },
+    });
+    expect(document.querySelector('td[data-cell-ref="B1"]')).toBeNull();
+
+    fireEvent.doubleClick(cell("C2"));
+    const editor = screen.getByTestId("sheet-cell-editor");
+    fireEvent.change(editor, { target: { value: "half ty" } });
+    answers[1]!();
+    await waitFor(() => expect(cell("B2").textContent).toBe("1900"));
+    expect(screen.getByTestId("sheet-cell-editor")).toBe(editor);
+    expect(document.activeElement).toBe(editor);
+
+    // Once it ends the filter goes by the new value, and the typed text is kept.
+    fireEvent.change(editor, { target: { value: "half typed" } });
+    fireEvent.keyDown(editor, { key: "Enter" });
+    await waitFor(() => expect(document.querySelector('td[data-cell-ref="C2"]')).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Clear filter" }));
+    await waitFor(() => expect(cell("C2").textContent).toBe("half typed"));
   }, 20_000);
 
   it("lets an editor add a sheet to a workbook left with none, which opens in the grid", async () => {

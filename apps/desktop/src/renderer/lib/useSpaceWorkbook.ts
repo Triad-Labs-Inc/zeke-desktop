@@ -54,7 +54,7 @@ export function sheetPageViewOf(input: {
   return "failed";
 }
 
-/** How long edits pause before the page calculates them. */
+/** How long after its first edit the page calculates a burst of them. */
 export const calcPauseMs = 30;
 
 /** What `useWorkbookValues` gives the page. */
@@ -97,9 +97,9 @@ export function useSpaceWorkbook(ydoc: Y.Doc | null): SpaceWorkbook | null {
  * `workbook`'s inputs with its values worked out by main's IronCalc
  * (`calculateWorkbook`) each time its inputs change, whoever changed them.
  * A burst of changes calculates once, after a short pause, one calculation
- * at a time, and only the answer for the latest inputs is kept
- * ({@link makeWorkbookCalcQueue}); until it comes the grid shows the last
- * values over the new inputs. Values are kept per workbook: a new one
+ * at a time ({@link makeWorkbookCalcQueue}); the grid shows the last answer
+ * over the new inputs, so steady edits keep showing results that are at
+ * most one calculation behind. Values are kept per workbook: a new one
  * never shows the old one's.
  */
 export function useWorkbookValues(workbook: SpaceWorkbook): SpaceWorkbookView {
@@ -127,15 +127,16 @@ export function useWorkbookValues(workbook: SpaceWorkbook): SpaceWorkbookView {
     let requested: StudioSheetsWorkbook | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const requestLatest = () => {
+      timer = undefined;
       const latest = workbook.inputs();
       if (latest === requested || latest.sheets.length === 0) return;
       requested = latest;
       queue.request(latest);
     };
     // A short pause lets a burst of edits (typing, a remote paste) calculate once.
+    // Later edits do not start it again, or edits without a gap would never calculate.
     const pauseThenRequest = () => {
-      clearTimeout(timer);
-      timer = setTimeout(requestLatest, calcPauseMs);
+      timer ??= setTimeout(requestLatest, calcPauseMs);
     };
     pauseThenRequest();
     const unsubscribe = workbook.subscribe(pauseThenRequest);

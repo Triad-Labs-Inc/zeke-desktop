@@ -5,8 +5,7 @@ import { type WorkbookCalcAnswer, workbookNotCalculated } from "../src/workbookI
 
 /**
  * A Space workbook page's calculations (`workbookCalcQueue.ts`): one at a
- * time, only the newest waiting inputs next, and only answers nothing
- * newer waits behind.
+ * time, only the newest waiting inputs next, and every answer shown.
  */
 
 const inputs = (b1: string): StudioSheetsWorkbook => ({
@@ -51,7 +50,7 @@ describe("A workbook page's calculations", () => {
     expect(answers).toEqual([done(first)]);
   });
 
-  it("calculate only the newest of the inputs that waited, and drop the stale answer", async () => {
+  it("calculate only the newest of the inputs that waited, and show each answer", async () => {
     const { asked, answers, queue } = controlled();
     const [first, second, third] = [inputs("1"), inputs("2"), inputs("3")];
     queue.request(first);
@@ -60,12 +59,23 @@ describe("A workbook page's calculations", () => {
     expect(asked).toHaveLength(1);
     asked[0]!.resolve(done(first));
     await flush();
-    expect(answers).toEqual([]);
+    expect(answers).toEqual([done(first)]);
     expect(asked.map((call) => call.inputs)).toEqual([first, third]);
     asked[1]!.resolve(done(third));
     await flush();
-    expect(answers).toEqual([done(third)]);
+    expect(answers).toEqual([done(first), done(third)]);
     expect(asked).toHaveLength(2);
+  });
+
+  it("keep answering while newer inputs always wait", async () => {
+    const { asked, answers, queue } = controlled();
+    queue.request(inputs("0"));
+    for (let edit = 1; edit <= 20; edit += 1) {
+      queue.request(inputs(String(edit)));
+      asked.at(-1)!.resolve(done(asked.at(-1)!.inputs));
+      await flush();
+    }
+    expect(answers).toHaveLength(20);
   });
 
   it("do not calculate again the inputs already calculating", async () => {

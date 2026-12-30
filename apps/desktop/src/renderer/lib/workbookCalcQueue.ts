@@ -12,9 +12,12 @@ export interface WorkbookCalcQueue {
  * one at a time: while one is calculating, newer inputs wait in a single
  * slot, each replacing the one before, so a burst of edits never queues
  * stale work in main's worker (whose queue is bounded, and whose timeout
- * fails every waiting request). An answer goes to `answered` only when no
- * newer inputs wait for their turn; a failed or throwing call answers an
- * error.
+ * fails every waiting request). Every answer goes to `answered`, in the
+ * order asked, even while newer inputs wait: someone editing faster than
+ * the workbook calculates would otherwise see no result until they stop.
+ * Such an answer is of earlier inputs, so whoever shows it lays it only
+ * over cells that have not changed since (`withCalculatedValues`). A failed
+ * or throwing call answers an error.
  */
 export function makeWorkbookCalcQueue(
   calculate: (inputs: StudioSheetsWorkbook) => Promise<WorkbookCalcAnswer>,
@@ -42,11 +45,8 @@ export function makeWorkbookCalcQueue(
         if (!live) return;
         const next = waiting;
         waiting = null;
-        if (next === null) {
-          answered(answer);
-        } else {
-          run(next);
-        }
+        if (next !== null) run(next);
+        answered(answer);
       });
   };
   return {
