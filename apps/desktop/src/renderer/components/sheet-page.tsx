@@ -7,6 +7,12 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import {
+  type DocAgentChangedSheets,
+  docAgentChangedSheets,
+  docAgentSheetPlaceToShow,
+} from "@zeke/shared/docAgentPlaces";
+import { parseA1Ref } from "@zeke/shared/studioSheets";
 import { LockIcon } from "lucide-react";
 import * as Y from "yjs";
 import type { DocEncoded } from "../../docsIpc.ts";
@@ -57,6 +63,8 @@ import { SpaceTile } from "./space-tile.tsx";
 import { StudioSheetsRoleBar } from "./studio/studio-sheets-role-bar.tsx";
 import type { SheetsToolbarSlot } from "./studio/studio-sheets-toolbar.tsx";
 import { StudioSheetsViewer } from "./studio/studio-sheets-viewer.tsx";
+import type { SheetRevealTarget } from "./studio/studio-sheets-comments.tsx";
+import { useEditorAgentBar } from "./document-agent-bar.tsx";
 import { Button } from "./ui/button.tsx";
 import { cn } from "../lib/utils.ts";
 
@@ -138,6 +146,7 @@ function OpenSheetPage({
   // The grid's open sheet, for the header's CSV export.
   const [activeSheetId, setActiveSheetId] = useState<string | undefined>(undefined);
   const exporting = useSheetExport(frame.title, workbook, activeSheetId);
+  const agents = useSheetAgents({ entry, docId, frame, workbook, activeSheetId });
   const privateCopy = useSheetPrivateCopy(entry, frame, docId, ydoc, workbook);
   const connection = useDocSessionValue(
     store,
@@ -230,6 +239,7 @@ function OpenSheetPage({
             />
           )}
           <div hidden={history.preview !== null} className="flex min-h-0 flex-1 flex-col">
+            {agents.bar}
             {workbook === null ? (
               <SheetLoading title={title} />
             ) : (
@@ -245,6 +255,8 @@ function OpenSheetPage({
                 activeSheetId={activeSheetId}
                 onActiveSheetChange={setActiveSheetId}
                 comments={comments}
+                changes={agents.changes}
+                changeTarget={agents.target}
                 people={shareSources.people}
                 userId={entry.accountId}
               />
@@ -391,6 +403,65 @@ function useSheetExport(
 }
 
 const noSubscribe = () => () => {};
+
+/** Of two things that each move the grid, the one that changed last. */
+function useLatestOf<A>(one: A, other: A): A {
+  const [last, setLast] = useState({ one, other, latest: one });
+  if (last.one === one && last.other === other) return last.latest;
+  const next = { one, other, latest: last.other === other ? one : other };
+  setLast(next);
+  return next.latest;
+}
+
+const focusGrid = () => document.querySelector<HTMLElement>('[role="grid"]')?.focus();
+
+/** What agents changed in a Space's workbook: the bar under its header, what it marks, and where that is. */
+function useSheetAgents({
+  entry,
+  docId,
+  frame,
+  workbook,
+  activeSheetId,
+}: {
+  entry: AccountWorkspace;
+  docId: string;
+  frame: DocumentFrameState;
+  workbook: SpaceWorkbook | null;
+  activeSheetId: string | undefined;
+}) {
+  const [target, setTarget] = useState<SheetRevealTarget | null>(null);
+  const now = useRef({ changes: docAgentChangedSheets([]), workbook, activeSheetId });
+  const goToChange = useCallback(() => {
+    const { changes, workbook: shown, activeSheetId: sheetId } = now.current;
+    const order = shown?.inputs().sheets.map((sheet) => sheet.sheetId) ?? [];
+    const place = docAgentSheetPlaceToShow(changes, order, sheetId);
+    const at = place === null ? null : parseA1Ref(place.cell ?? "A1");
+    if (place === null || at === null) return;
+    setTarget((last) => ({
+      sheetId: place.sheetId,
+      startRow: at.row,
+      startCol: at.col,
+      endRow: at.row,
+      endCol: at.col,
+      withCharts: place.isChart,
+      // The comments count theirs from 1, and a card's is -1.
+      request: (last?.request ?? -1) - 1,
+    }));
+  }, []);
+  const { bar, marks } = useEditorAgentBar({
+    accountId: entry.accountId,
+    workspaceId: entry.workspace.id,
+    docId,
+    frame,
+    onShow: goToChange,
+    onLeave: focusGrid,
+  });
+  const changes = useMemo(() => docAgentChangedSheets(marks), [marks]);
+  useEffect(() => {
+    now.current = { changes, workbook, activeSheetId };
+  });
+  return { bar, changes, target };
+}
 
 /**
  * "Take a private copy" (#439, E30), for everyone who can open the sheet,
@@ -594,6 +665,8 @@ function SheetWorkbook({
   activeSheetId,
   onActiveSheetChange,
   comments,
+  changes,
+  changeTarget,
   people,
   userId,
 }: {
@@ -606,6 +679,9 @@ function SheetWorkbook({
   activeSheetId: string | undefined;
   onActiveSheetChange: (sheetId: string) => void;
   comments: SheetComments;
+  /** What an agent changed, while someone looks at it, and where to go to see it. */
+  changes: DocAgentChangedSheets;
+  changeTarget: SheetRevealTarget | null;
   people: ReadonlyArray<SharePerson>;
   userId: string;
 }) {
@@ -620,6 +696,7 @@ function SheetWorkbook({
   });
   // The cells of the whiteboard's card that opened it, taken once.
   const [cardCells] = useState(() => takeSheetPlace(docId));
+  const revealTarget = useLatestOf(gridComments.revealTarget ?? cardCells, changeTarget);
   const store = frame.store;
   const useSheetsSession = useMemo(
     () => makeUseSpaceSheetsSession(workbook, () => store.get().state?.canEdit === true),
@@ -703,7 +780,8 @@ function SheetWorkbook({
         onActiveSheetChange={onActiveSheetChange}
         renderToolbar={renderToolbar}
         comments={gridComments.grid}
-        revealTarget={gridComments.revealTarget ?? cardCells}
+        revealTarget={revealTarget}
+        changes={changes}
       />
     </SheetCommentsBeside>
   );

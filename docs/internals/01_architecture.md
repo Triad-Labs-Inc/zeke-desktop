@@ -72,6 +72,10 @@ A sheet an agent deleted comes back under its own id: formulas, charts, comments
 other runs name it by that id. Only this and a person's own undo take a tombstone away; a sheet a
 person deleted stays deleted, whichever run is undone.
 
+What someone is typing is not in the doc yet: a slide's text box, a cell and an input method each
+hold it until they end. So whatever offers to undo a run ends the typing first and waits until the
+room has it, or the Undo takes back a part someone is writing in.
+
 A doc can be prose, a deck, a workbook or a whiteboard (`docs.kind`), and every kind syncs as plain Yjs updates:
 there is no command protocol. The room stores the kind the Worker read from Postgres at the first
 connect and refuses any connect of another kind, so a client can never open one kind's bytes as

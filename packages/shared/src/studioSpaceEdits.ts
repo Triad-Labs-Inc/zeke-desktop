@@ -1,8 +1,9 @@
 import { docEditorNames } from "./docAgentRunWords.ts";
+import type { DocKind } from "./docRules.ts";
 
 /**
- * A change a Studio agent makes to a doc or whiteboard in one of the person's Spaces: made at once, or first
- * shown to them to allow or decline. Effect-free, for the window and main alike. What decides
+ * A change a Studio agent makes to a doc of any kind in one of the person's Spaces: made at once, or
+ * first shown to them to allow or decline. Effect-free, for the window and main alike. What decides
  * which is main's alone (`studioSpaceEditing.ts`); what it changed is the server's to say
  * (`DocAgentRuns.ts`).
  */
@@ -23,8 +24,8 @@ export type StudioSpaceEditStatus =
   | "refused"
   | "failed";
 
-/** What agents can change in a Space so far. */
-export type StudioSpaceEditKind = "doc" | "whiteboard";
+/** What agents can change in a Space. */
+export type StudioSpaceEditKind = DocKind;
 
 export interface StudioSpaceEdit {
   /** Also the id of the question that shows it to the person, when it waited for them. */
@@ -67,12 +68,19 @@ export const isStudioSpaceEditQuestion = (question: { readonly payload?: unknown
 export const studioSpaceEditQuestion = ({ title }: Pick<StudioSpaceEdit, "title">): string =>
   `Edit ${title}?`;
 
+const placeWords: Readonly<Record<StudioSpaceEditKind, string>> = {
+  doc: "Doc",
+  slides: "Slides",
+  sheets: "Sheet",
+  whiteboard: "Whiteboard",
+};
+
 /** Where it is, for the corner of the card. */
 export const studioSpaceEditPlace = ({
   docKind,
   spaceName,
 }: Pick<StudioSpaceEdit, "docKind" | "spaceName">): string =>
-  `${docKind === "whiteboard" ? "Whiteboard" : "Doc"} in ${spaceName}`;
+  `${placeWords[docKind]} in ${spaceName}`;
 
 /** Why they are asked, and what happens if they allow it. */
 export const studioSpaceEditReason = ({ spaceName }: Pick<StudioSpaceEdit, "spaceName">): string =>

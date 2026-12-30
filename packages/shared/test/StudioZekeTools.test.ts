@@ -6,12 +6,8 @@ import {
   RunnerToMainEnvelope,
   studioDocumentToolSchemas,
   zekeCurrentThreadTool,
-  zekeEditSpaceSheetsTool,
-  zekeEditSpaceSlidesTool,
   zekeMaxToolMessageLength,
   zekeMaxToolNameLength,
-  zekeReadSpaceSheetsTool,
-  zekeReadSpaceSlidesTool,
   zekeToolArgumentOptions,
   zekeToolDefinitions,
   zekeTools,
@@ -104,24 +100,8 @@ describe("the Zeke tools", () => {
     );
   });
 
-  /** Offered once Studio answers them. */
-  const notOffered = [
-    zekeReadSpaceSlidesTool,
-    zekeEditSpaceSlidesTool,
-    zekeReadSpaceSheetsTool,
-    zekeEditSpaceSheetsTool,
-  ];
-
-  it("are not offered before the app can do what they say", () => {
-    const names = new Set<string>(zekeTools.map(({ name }) => name));
-    assert.deepStrictEqual(
-      notOffered.filter(({ name }) => names.has(name)),
-      [],
-    );
-  });
-
   it("say what they do in no more words than every harness takes", () => {
-    for (const { name, description, inputSchema } of [...zekeTools, ...notOffered]) {
+    for (const { name, description, inputSchema } of zekeTools) {
       assert.isAtMost(description.length, 1_024, name);
       // Each run pays for these; the long guide has a tool of its own.
       assert.isAtMost(JSON.stringify(inputSchema).length, 2_500, name);

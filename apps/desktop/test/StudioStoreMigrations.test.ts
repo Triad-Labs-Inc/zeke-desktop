@@ -314,7 +314,7 @@ describe("StudioStore schema v1, validation & non-destructive preflight", () => 
 const legacyAt = "2026-01-01T00:00:00.000Z";
 
 /** Writes a database exactly as an older Zeke left it: migrations up to `version` only. */
-const writeLegacyDatabase = (dbPath: string, version: 1 | 2 | 3 | 12 | 20): void => {
+const writeLegacyDatabase = (dbPath: string, version: 1 | 2 | 3 | 12 | 20 | 21): void => {
   mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
   const legacy = new DatabaseSync(dbPath);
   for (let index = 0; index < version; index += 1) {
@@ -377,8 +377,8 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
 
           const inspect = new DatabaseSync(dbPath, { readOnly: true });
           try {
-            assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 21);
-            assert.strictEqual(studioSchemaVersion, 21);
+            assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 22);
+            assert.strictEqual(studioSchemaVersion, 22);
             // v5: a native session remembers the folder it was bound in.
             assert.include(
               inspect
@@ -973,8 +973,96 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
 
       const inspect = new DatabaseSync(dbPath, { readOnly: true });
       try {
-        assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 21);
+        assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 22);
         assert.lengthOf(inspect.prepare("PRAGMA foreign_key_check").all(), 0);
+      } finally {
+        inspect.close();
+      }
+    }),
+  );
+
+  it.effect("keeps every change in a Space when its table is made anew for slides and sheets", () =>
+    Effect.gen(function* () {
+      const root = makeTempRoot();
+      const scope = { accountId: "acct-v21", workspaceId: "ws-v21" };
+      const dbPath = studioDbPath(root, scope);
+      writeLegacyDatabase(dbPath, 21);
+      const legacy = new DatabaseSync(dbPath);
+      // Made in one moment, so only their place in the table tells which came first.
+      legacy.exec(`
+        INSERT INTO messages (message_id, chat_id, seq, run_id, role, content, created_at, updated_at)
+        VALUES ('m1', 'legacy-chat', 0, 'r1', 'user', 'Hello', '${legacyAt}', '${legacyAt}');
+        INSERT INTO runs (run_id, chat_id, user_message_id, client_request_id, request_hash,
+                          target_json, origin, status, created_at)
+        VALUES ('r1', 'legacy-chat', 'm1', 'req-1', 'hash',
+                '${JSON.stringify(defaultTarget)}', 'studio', 'completed', '${legacyAt}');
+        INSERT INTO space_edits (id, chat_id, run_id, status, is_asked, is_unsure, call_id, agent,
+                                 doc_id, doc_kind, title, space_id, space_name, changed_by_json,
+                                 failure, created_at, settled_at, work_json)
+        VALUES ('z-board', 'legacy-chat', 'r1', 'changed_first', 0, 0, 'call-1', 'Claude Code',
+                'doc-1', 'whiteboard', 'Ideas', 'space-1', 'Launch', '["Jonah Reyes"]', NULL,
+                '${legacyAt}', '${legacyAt}', NULL),
+               ('a-doc', 'legacy-chat', 'r1', 'editing', 0, 1, 'call-2', 'Codex',
+                'doc-2', 'doc', 'Launch plan', 'space-1', 'Launch', NULL, NULL,
+                '${legacyAt}', NULL, '{"ops":[],"seen":{"title":null,"blocks":[]}}'),
+               ('m-lost', 'legacy-chat', 'r1', 'view_only', 0, 0, 'call-3', 'Codex',
+                NULL, 'doc', '', 'space-2', '', NULL, 'You can only view this Space',
+                '${legacyAt}', '${legacyAt}', NULL);
+      `);
+      const before = legacy.prepare("SELECT rowid, * FROM space_edits ORDER BY rowid").all();
+      legacy.close();
+
+      yield* withStudioStore(root, (studio) =>
+        Effect.gen(function* () {
+          yield* studio.openScope(scope);
+          const edits = yield* studio.listSpaceEdits(scope, "legacy-chat");
+          assert.deepStrictEqual(
+            edits.map(({ id, docKind }) => [id, docKind]),
+            [
+              ["z-board", "whiteboard"],
+              ["a-doc", "doc"],
+              ["m-lost", "doc"],
+            ],
+          );
+          const deck = {
+            id: "new-deck",
+            chatId: "legacy-chat",
+            runId: "r1",
+            agent: "Codex",
+            docId: "doc-3",
+            docKind: "slides",
+            title: "December update",
+            spaceId: "space-1",
+            spaceName: "Launch",
+          } as const;
+          yield* studio.noteSpaceEdit(scope, deck, { status: "changed_first", changedBy: [] });
+          yield* studio.noteSpaceEdit(
+            scope,
+            { ...deck, id: "new-book", docKind: "sheets" },
+            { status: "changed_first", changedBy: [] },
+          );
+          assert.strictEqual((yield* studio.getSpaceEdit(scope, "new-deck"))?.docKind, "slides");
+          assert.strictEqual((yield* studio.getSpaceEdit(scope, "new-book"))?.docKind, "sheets");
+        }),
+      );
+
+      const inspect = new DatabaseSync(dbPath, { readOnly: true });
+      try {
+        assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 22);
+        assert.lengthOf(inspect.prepare("PRAGMA foreign_key_check").all(), 0);
+        const after = inspect.prepare("SELECT rowid, * FROM space_edits ORDER BY rowid").all();
+        // Opening the scope may settle what a crash left on its way; nothing else is another.
+        assert.deepStrictEqual(
+          after.slice(0, 3).map((row) => ({ ...row })),
+          before.map((row) => ({ ...row })),
+        );
+        const indexes = inspect
+          .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'space_edits'",
+          )
+          .all()
+          .map((row) => String(row.name));
+        assert.includeMembers(indexes, ["space_edits_chat_idx", "space_edits_run_idx"]);
       } finally {
         inspect.close();
       }

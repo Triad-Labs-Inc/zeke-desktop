@@ -14,11 +14,12 @@ import {
   type StudioSheetsWorkbook,
 } from "@zeke/shared/studioSheets";
 import { PencilIcon, PlusIcon, Trash2Icon, XIcon } from "lucide-react";
-import { type KeyboardEvent, memo, useMemo, useState } from "react";
+import { type KeyboardEvent, memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   inferChartBindingFromSelection,
   type SheetSelectionRange,
 } from "../../lib/studioSheetsGridModel.ts";
+import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
 import { Input } from "../ui/input.tsx";
 import { StudioChartSvg } from "./studio-chart-svg.tsx";
@@ -61,6 +62,8 @@ export interface StudioSheetsChartsPanelProps {
   readonly selection: SheetSelectionRange;
   readonly envelopeCharts: ReadonlyArray<StudioChartSpec>;
   readonly readOnly: boolean;
+  /** The charts an agent added or changed, while someone looks at what it did. */
+  readonly changedChartIds?: ReadonlySet<string> | undefined;
   readonly onUpsertChart: (binding: StudioSheetChartBinding) => Promise<boolean>;
   readonly onRemoveChart: (chartId: string) => void;
   readonly onClose: () => void;
@@ -110,6 +113,7 @@ export const StudioSheetsChartsPanel = memo(function StudioSheetsChartsPanel({
   selection,
   envelopeCharts,
   readOnly,
+  changedChartIds,
   onUpsertChart,
   onRemoveChart,
   onClose,
@@ -133,6 +137,11 @@ export const StudioSheetsChartsPanel = memo(function StudioSheetsChartsPanel({
       return { binding, spec: liveSpec, sheetName };
     });
   }, [workbook, envelopeCharts]);
+
+  const changedCard = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    changedCard.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [changedChartIds]);
 
   const startNewChart = () => {
     const inferred = inferChartBindingFromSelection(activeSheet, selection, workbook.charts);
@@ -436,7 +445,12 @@ export const StudioSheetsChartsPanel = memo(function StudioSheetsChartsPanel({
             <div
               key={binding.id}
               data-testid={`sheet-chart-card-${binding.id}`}
-              className="flex shrink-0 flex-col gap-1.5 rounded-md border border-border bg-card p-2"
+              ref={changedChartIds?.has(binding.id) === true ? changedCard : undefined}
+              className={cn(
+                "relative flex shrink-0 flex-col gap-1.5 rounded-md border border-border bg-card p-2",
+                changedChartIds?.has(binding.id) === true &&
+                  "ring-2 ring-control-border ring-inset",
+              )}
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="min-w-0">

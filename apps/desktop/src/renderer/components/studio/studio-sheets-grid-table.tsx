@@ -38,6 +38,7 @@ import {
   SheetCellPresence,
   SheetCellTyping,
 } from "./studio-sheets-presence.tsx";
+import { SheetCellChangeFrame, SheetCellWithEarlier } from "./studio-sheets-changes.tsx";
 import { SheetCellCommentMarks } from "./studio-sheets-comments.tsx";
 
 const overscanRows = 10;
@@ -203,6 +204,8 @@ export interface StudioSheetsGridTableProps {
   /** A Space workbook's comments (board D26): corners and the open thread's cells. */
   readonly commentMarks?: SheetGridCommentMarks | null | undefined;
   readonly onSelectComment?: ((commentId: string) => void) | undefined;
+  /** The cells an agent changed on this sheet, by address, with what was typed there before (`docAgentPlaces.ts`). */
+  readonly changedCells?: ReadonlyMap<string, string | null> | undefined;
   /** A cell's right-click menu; the platform's own when left out. */
   readonly onCellContextMenu?:
     ((event: MouseEvent<HTMLTableCellElement>, sheetRow: number, col: number) => void) | undefined;
@@ -246,6 +249,7 @@ export const StudioSheetsGridTable = memo(function StudioSheetsGridTable({
   collaborators = noCollaborators,
   commentMarks,
   onSelectComment,
+  changedCells,
   onCellContextMenu,
 }: StudioSheetsGridTableProps) {
   const visibleDataAreaHeight = Math.max(
@@ -307,6 +311,7 @@ export const StudioSheetsGridTable = memo(function StudioSheetsGridTable({
     const marks = cellPresenceOf(collaborators, sheetRow, col);
     const typing = marks.find((mark) => mark.typing !== null)?.typing ?? null;
     const tagged = marks.some((mark) => mark.tag);
+    const was = changedCells?.get(ref);
 
     return (
       <td
@@ -379,9 +384,17 @@ export const StudioSheetsGridTable = memo(function StudioSheetsGridTable({
           />
         ) : typing !== null ? (
           <SheetCellTyping value={typing} />
+        ) : typeof was === "string" && was !== "" ? (
+          <SheetCellWithEarlier
+            was={was}
+            display={display}
+            align={align}
+            isPlain={cell?.style?.bgColor === undefined && cell?.style?.textColor === undefined}
+          />
         ) : (
           <span className="block truncate">{display}</span>
         )}
+        {was === undefined ? null : <SheetCellChangeFrame />}
         {marks.length > 0 ? <SheetCellPresence marks={marks} /> : null}
         {commentMarks === null ||
         commentMarks === undefined ||

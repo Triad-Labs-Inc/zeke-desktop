@@ -441,7 +441,7 @@ const takeBackParts = <Changes extends AgentChanges, Mark>(
       restored,
       removed,
       edited: kept + gone,
-      gone,
+      gone: gone + (back.unshown ?? 0),
       tied: 0,
       onlyCopy: 0,
       stillThere: 0,

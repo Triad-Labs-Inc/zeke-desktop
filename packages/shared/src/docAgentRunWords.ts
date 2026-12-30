@@ -76,7 +76,7 @@ export interface DocAgentUndoCounts {
   readonly removed: number;
   /** Changes that stay because someone edited or deleted the block or item since. */
   readonly edited: number;
-  /** Of `edited` but in a prose doc, those someone deleted: there is nothing left to show. */
+  /** Of `edited` but in a prose doc, those with nothing to show: someone deleted them, or they are a named range. */
   readonly gone?: number;
   /** Changes that stay because of others that stay (`StudioDocKeptReason` in `@zeke/doc-format`). */
   readonly tied: number;

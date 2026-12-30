@@ -106,6 +106,8 @@ export interface SpaceTakenBack<Mark> {
   readonly marks: ReadonlyArray<Mark>;
   /** How many the run had changed someone deleted. */
   readonly gone: number;
+  /** Of those kept, how many `marks` has no place for, as a workbook's named range. */
+  readonly unshown?: number;
   /** Whether the document would hold more than one may. */
   readonly isTooLarge: boolean;
 }

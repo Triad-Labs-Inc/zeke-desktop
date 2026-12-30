@@ -270,7 +270,7 @@ export const DocAgentRunUndone = Schema.Struct({
   tied: Count,
   onlyCopy: Count,
   stillThere: Count,
-  /** Of a whiteboard's, a deck's or a workbook's `edited`, those someone deleted. */
+  /** Of a whiteboard's, a deck's or a workbook's `edited`, those with nothing to show for them. */
   gone: Schema.optionalKey(Count),
   /** Of a prose doc's blocks. */
   noun: Schema.optionalKey(Schema.Literals(studioDocBlockNouns)),

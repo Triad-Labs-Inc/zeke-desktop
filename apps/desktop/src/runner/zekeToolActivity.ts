@@ -86,6 +86,12 @@ const titles: Readonly<Record<ZekeToolName, ToolTitle>> = {
   },
   zeke_read_space_doc: (_args, data) => `Read ${textAt(data, "doc", "title") ?? "a doc"}`,
   zeke_edit_space_doc: (_args, data) => editedTitle(data, textAt(data, "doc", "title") ?? "a doc"),
+  zeke_read_space_slides: (_args, data) => `Read ${textAt(data, "deck", "title") ?? "slides"}`,
+  zeke_edit_space_slides: (_args, data) =>
+    editedTitle(data, textAt(data, "deck", "title") ?? "slides"),
+  zeke_read_space_sheets: (_args, data) => `Read ${textAt(data, "workbook", "title") ?? "a sheet"}`,
+  zeke_edit_space_sheets: (_args, data) =>
+    editedTitle(data, textAt(data, "workbook", "title") ?? "a sheet"),
   zeke_read_space_whiteboard: (_args, data) =>
     `Read ${textAt(data, "whiteboard", "title") ?? "a whiteboard"}`,
   zeke_edit_space_whiteboard: (_args, data) =>
@@ -151,6 +157,10 @@ const failedTitles: Partial<Readonly<Record<ZekeToolName, string>>> = {
   zeke_list_space_items: "Tried to list items in Spaces",
   zeke_read_space_doc: "Tried to read a doc",
   zeke_edit_space_doc: "Tried to edit a doc",
+  zeke_read_space_slides: "Tried to read slides",
+  zeke_edit_space_slides: "Tried to edit slides",
+  zeke_read_space_sheets: "Tried to read a sheet",
+  zeke_edit_space_sheets: "Tried to edit a sheet",
   zeke_read_space_whiteboard: "Tried to read a whiteboard",
   zeke_edit_space_whiteboard: "Tried to edit a whiteboard",
 };

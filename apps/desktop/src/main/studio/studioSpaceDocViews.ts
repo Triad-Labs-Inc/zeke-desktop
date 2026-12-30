@@ -2,21 +2,21 @@ import { encodeStateVectorFromUpdate } from "yjs";
 import { type AgentViewOf, makeAgentViews, type StudioDocumentAgent } from "./studioAgentViews.ts";
 
 /**
- * What each chat last saw of each doc and whiteboard in a Space, for as long as the app runs. An agent changes
- * only what is still as it read it there, or wrote it itself: its room compares the marks.
+ * What each chat last saw of each doc of any kind in a Space, for as long as the app runs. An agent
+ * changes only what is still as it read it there, or wrote it itself: its room compares the marks.
  */
 
 export interface SpaceDocView {
   /** The Space it was in, which still names it once the person can't open it any more. */
   readonly spaceId: string;
   readonly title: string;
-  /** The `mark` of each block, or of each item of a whiteboard, by its id; the latest read last. */
+  /** The `mark` of each block, item, slide, cell and so on, by its id; the latest read last. */
   readonly marks: ReadonlyMap<string, string>;
   /** The Yjs state vector of the doc as it was read last, in base64: it tells who wrote since. */
   readonly stateVector: string;
 }
 
-/** One block or item; without a mark it was not shown in full. */
+/** One of those; without a mark it was not shown in full. */
 interface Marked {
   readonly id: string;
   readonly mark: string | null;
@@ -62,17 +62,25 @@ export const makeSpaceDocViews = () => {
         title,
         update,
         parts,
+        isGone = () => false,
       }: Pick<SpaceDocView, "spaceId" | "title"> & {
         readonly update: Uint8Array;
         readonly parts: ReadonlyArray<Marked>;
+        /**
+         * Whether a part read before is there no more. A cell someone emptied is not among the
+         * parts shown, so its old mark would have the agent read it again for ever.
+         */
+        readonly isGone?: (id: string) => boolean;
       },
-    ): void =>
+    ): void => {
+      const before = views.get(agent, docId)?.marks;
       views.remember(agent, docId, {
         spaceId,
         title,
-        marks: marksWith(views.get(agent, docId)?.marks, parts),
+        marks: marksWith(before, parts, [...(before?.keys() ?? [])].filter(isGone)),
         stateVector: Buffer.from(encodeStateVectorFromUpdate(update)).toString("base64"),
-      }),
+      });
+    },
 
     wrote: (
       agent: StudioDocumentAgent,

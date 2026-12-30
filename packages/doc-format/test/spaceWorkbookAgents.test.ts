@@ -84,6 +84,7 @@ const bookDoc = (title = "Plan") => {
 
 const type = (sheetId: string, cell: string, input: string) =>
   ({ op: "set_cell", sheetId, cell, input }) as const;
+const total = (formula: string) => ({ op: "set_named_range", name: "Total", formula }) as const;
 const clients = (editors: ReadonlyArray<ReadonlySet<number> | null>) =>
   editors.map((each) => [...(each ?? [])]);
 
@@ -299,6 +300,15 @@ describe("undoing a run in a workbook", () => {
     expect(book.cell("budget", "A2")?.input).toBe("Rent");
     expect(book.cell("budget", "B2")?.input).toBe("6");
     expect(book.cell("costs", "A1")?.input).toBe("10");
+  });
+
+  it("says how much of what stays has no place on a sheet", () => {
+    const book = bookDoc();
+    const run = book.run();
+    run.agent([type("budget", "B2", "5"), total("=Costs!$A$1")]);
+    book.edit(total("=Costs!$A$2"));
+    const back = run.takeBack().put();
+    expect(back).toMatchObject({ restored: 1, kept: 1, gone: 0, unshown: 1, marks: [] });
   });
 
   it("reverts what the agent typed in a cell someone colored since", () => {

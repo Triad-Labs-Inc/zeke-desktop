@@ -1,3 +1,4 @@
+import type { DocAgentChangedSheets } from "@zeke/shared/docAgentPlaces";
 import type { StudioChartSpec } from "@zeke/shared/studioCharts";
 import type { SheetsSessionSource } from "../../lib/sheetsSession.ts";
 import {
@@ -91,6 +92,8 @@ interface SheetsViewerOwnProps {
   readonly comments?: StudioSheetsCommentProps | null | undefined;
   /** Cells to move to and select, once per `request` (a thread picked in the Comments panel). */
   readonly revealTarget?: SheetRevealTarget | null | undefined;
+  /** What an agent changed in a Space's workbook, while someone looks at it. */
+  readonly changes?: DocAgentChangedSheets | undefined;
 }
 
 /** Studio's saving, or what the grid edits through (`sheetsSession.ts`). */
@@ -116,6 +119,7 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
   renderToolbar,
   comments,
   revealTarget,
+  changes,
 }: StudioSheetsViewerProps) {
   const [activeSheetId, setActiveSheetId] = useState<string>(
     () => workbook.sheets[0]?.sheetId ?? "",
@@ -125,6 +129,11 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
   const [filterOpen, setFilterOpen] = useState(false);
   const [columnFilter, setColumnFilter] = useState<SheetColumnFilter>({ col: 1, query: "" });
   const [chartsOpen, setChartsOpen] = useState<boolean>(() => workbook.charts.length > 0);
+  const [chartsRequest, setChartsRequest] = useState<number | null>(null);
+  if (revealTarget?.withCharts === true && revealTarget.request !== chartsRequest) {
+    setChartsRequest(revealTarget.request);
+    setChartsOpen(true);
+  }
   const [scrollTop, setScrollTop] = useState(0);
   const [scrollLeft, setScrollLeft] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(480);
@@ -962,6 +971,7 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
           selection={selection}
           envelopeCharts={charts}
           readOnly={readOnly}
+          changedChartIds={changes?.get(activeSheet.sheetId)?.chartIds}
           onUpsertChart={mutations.handleUpsertChart}
           onRemoveChart={mutations.handleRemoveChart}
           onClose={() => setChartsOpen(false)}
@@ -1053,6 +1063,7 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
         collaborators={others.onSheet}
         commentMarks={sheetComments.marks}
         onSelectComment={sheetComments.onSelectComment}
+        changedCells={changes?.get(activeSheet.sheetId)?.cells}
         onCellContextMenu={sheetComments.onCellContextMenu}
         onCellEditorKeyDown={handleCellEditorKeyDown}
         onCellEditorBlur={() => {
@@ -1075,6 +1086,7 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
         onRenameSheet={mutations.handleRenameSheet}
         onDeleteSheet={mutations.handleDeleteSheet}
         presence={others.bySheet}
+        changes={changes}
         selectionStats={selectionStats}
       />
       {sheetComments.menuElement}

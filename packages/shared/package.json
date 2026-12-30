@@ -20,6 +20,7 @@
     "./desktopInvites": "./src/desktopInvites.ts",
     "./desktopSignIn": "./src/desktopSignIn.ts",
     "./desktopSlackLinks": "./src/desktopSlackLinks.ts",
+    "./docAgentPlaces": "./src/docAgentPlaces.ts",
     "./docAgentRunsView": "./src/docAgentRunsView.ts",
     "./docAgentRunWords": "./src/docAgentRunWords.ts",
     "./docImageRules": "./src/docImageRules.ts",

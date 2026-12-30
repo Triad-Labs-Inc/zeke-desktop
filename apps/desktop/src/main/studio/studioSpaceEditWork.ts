@@ -1,12 +1,21 @@
+import { applySpaceDeckOps, isEmptySpaceDeckChange } from "@zeke/doc-format/spaceDeckAgents";
+import {
+  applySpaceWorkbookOps,
+  isEmptySpaceWorkbookChange,
+  maxCellsWritten,
+  workbookPartsOf,
+} from "@zeke/doc-format/spaceWorkbookAgents";
 import { applySpaceBoardOps, isEmptySpaceBoardChange } from "@zeke/doc-format/studioBoardAgents";
 import { applyStudioDocOps } from "@zeke/doc-format/studioDocAgents";
 import type {
   BoardAgentEdited,
+  DeckAgentEdited,
   DocAgentEdited,
   DocAgentEditRefused,
   DocAgentOp,
   EditDocWithAgentRequest,
   StudioScope,
+  WorkbookAgentEdited,
   ZekeToolResponse,
 } from "@zeke/shared";
 import { docEditorNames } from "@zeke/shared/docAgentRunWords";
@@ -15,8 +24,10 @@ import type { StudioSpaceEditKind } from "@zeke/shared/studioSpaceEdits";
 import { Effect } from "effect";
 import type {
   SpaceBoardEditWork,
+  SpaceDeckEditWork,
   SpaceDocEditWork,
   SpaceEditWork,
+  SpaceWorkbookEditWork,
 } from "./store/studioSpaceEditOps.ts";
 import { cleanAgentText } from "./studioAgentText.ts";
 import type { SpaceDocView, SpaceDocWritten } from "./studioSpaceDocViews.ts";
@@ -24,9 +35,9 @@ import type { SpaceWriteFailed, StudioSpaceWriting } from "./StudioSpaceWriting.
 import { cleanThreadLabel } from "./studioThreadReading.ts";
 
 /**
- * What is its own about changing a doc and a whiteboard in a Space: what an agent has to have
- * read, how the change is sent, and what the server's answer means. Who may change one, and
- * whether the person is asked, is the same for both (`studioSpaceEditing.ts`).
+ * What is its own about changing a doc of each kind in a Space: what an agent has to have read,
+ * how the change is sent, and what the server's answer means. Who may change one, and whether the
+ * person is asked, is the same for all (`studioSpaceEditing.ts`).
  */
 
 type Failure = Extract<ZekeToolResponse, { readonly ok: false }>;
@@ -39,6 +50,8 @@ export const refuse = (error: Failure["error"], message: string): Failure => ({
 
 export const readToolOf = {
   doc: "zeke_read_space_doc",
+  slides: "zeke_read_space_slides",
+  sheets: "zeke_read_space_sheets",
   whiteboard: "zeke_read_space_whiteboard",
 } as const satisfies Record<StudioSpaceEditKind, string>;
 
@@ -75,8 +88,9 @@ type CallOf = Pick<EditDocWithAgentRequest, "callId" | "runKey" | "agent" | "spa
 /** What a request has room for beside the operations, in bytes. */
 const maxSeenBytes = 480 * 1024;
 const maxSeenMarks = 20_000;
+const maxPartIdLength = 300;
 const maxStateVectorLength = 256 * 1024;
-/** How many blocks or items an answer names. */
+/** How many blocks, items or slides an answer names. */
 const maxNamed = 200;
 const maxReadAgain = 20;
 const maxProblems = 5;
@@ -89,8 +103,10 @@ const seenMarks = (view: SpaceDocView, named: ReadonlyArray<string>) => {
   for (const id of ids) {
     const mark = view.marks.get(id);
     if (mark === undefined) continue;
-    // Both are plain letters and digits; the rest is what JSON writes around them.
-    left -= id.length + mark.length + 20;
+    // One no request can hold is one no operation can name.
+    if (id.length > maxPartIdLength || !id.isWellFormed()) continue;
+    // The mark is plain letters and digits; the rest is what JSON writes around them.
+    left -= Buffer.byteLength(JSON.stringify(id)) + mark.length + 20;
     if (left < 0 || marks.length >= maxSeenMarks) break;
     marks.push({ id, mark });
   }
@@ -115,21 +131,37 @@ export const docWorkOf = (view: SpaceDocView, ops: SpaceDocEditWork["ops"]): Spa
   },
 });
 
+/** An operation names items under several keys, and what else it says in words is no item's id. */
+const wordsIn = (ops: ReadonlyArray<Readonly<Record<string, unknown>>>): ReadonlyArray<string> =>
+  ops.flatMap((op) => Object.values(op).flat()).filter((value) => typeof value === "string");
+
 export const boardWorkOf = (
   view: SpaceDocView,
   { boardOps, title }: Omit<SpaceBoardEditWork, "seen">,
 ): SpaceBoardEditWork => ({
   boardOps,
   ...(title === undefined ? {} : { title }),
+  seen: { title: view.title, items: seenMarks(view, wordsIn(boardOps)), ...vectorOf(view) },
+});
+
+export const deckWorkOf = (
+  view: SpaceDocView,
+  { slideOps, title }: Omit<SpaceDeckEditWork, "seen">,
+): SpaceDeckEditWork => ({
+  slideOps,
+  ...(title === undefined ? {} : { title }),
+  seen: { title: view.title, parts: seenMarks(view, wordsIn(slideOps)), ...vectorOf(view) },
+});
+
+export const workbookWorkOf = (
+  view: SpaceDocView,
+  { sheetOps, title }: Omit<SpaceWorkbookEditWork, "seen">,
+): SpaceWorkbookEditWork => ({
+  sheetOps,
+  ...(title === undefined ? {} : { title }),
   seen: {
     title: view.title,
-    // An operation names items under several keys, and what else it says in words is no item's id.
-    items: seenMarks(
-      view,
-      boardOps
-        .flatMap((op) => Object.values(op).flat())
-        .filter((value) => typeof value === "string"),
-    ),
+    parts: seenMarks(view, workbookPartsOf(sheetOps).named),
     ...vectorOf(view),
   },
 });
@@ -167,8 +199,8 @@ const isDocChangedFirst = (
   });
 };
 
-/** The same of a whiteboard, whose title is no operation. */
-const isBoardChangedFirst = ({ problems }: Refused): boolean =>
+/** The same of the other kinds, whose title is no operation. */
+const isPartChangedFirst = ({ problems }: Refused): boolean =>
   problems.some(
     ({ index, code, changedIds = [] }) =>
       code === "version_conflict" && (index === null || changedIds.length > 0),
@@ -177,7 +209,10 @@ const isBoardChangedFirst = ({ problems }: Refused): boolean =>
 const whyRefused = (
   { problems }: Refused,
   changedBy: Names | null,
-  { opsKey, readAgain }: { readonly opsKey: "ops" | "boardOps"; readonly readAgain: string },
+  {
+    opsKey,
+    readAgain,
+  }: { readonly opsKey: "ops" | "boardOps" | "slideOps" | "sheetOps"; readonly readAgain: string },
 ): WorkRefused => ({
   changedBy,
   agent: refuse(
@@ -217,14 +252,32 @@ const docRefused = (refused: Refused, work: SpaceDocEditWork, viewerId: string):
   );
 };
 
-const boardRefused = (refused: Refused, viewerId: string): WorkRefused =>
-  whyRefused(refused, isBoardChangedFirst(refused) ? namesOf(refused.changedBy, viewerId) : null, {
-    opsKey: "boardOps",
-    readAgain: "Read what you change with zeke_read_space_whiteboard and `itemIds`.",
-  });
+const partsRefused =
+  (how: Parameters<typeof whyRefused>[2]) =>
+  (refused: Refused, viewerId: string): WorkRefused =>
+    whyRefused(
+      refused,
+      isPartChangedFirst(refused) ? namesOf(refused.changedBy, viewerId) : null,
+      how,
+    );
+
+const boardRefused = partsRefused({
+  opsKey: "boardOps",
+  readAgain: "Read what you change with zeke_read_space_whiteboard and `itemIds`.",
+});
+const deckRefused = partsRefused({
+  opsKey: "slideOps",
+  readAgain: "Read the slides you change with zeke_read_space_slides and `slides`.",
+});
+const workbookRefused = partsRefused({
+  opsKey: "sheetOps",
+  readAgain: "Read the cells you change with zeke_read_space_sheets, `sheet` and `range`.",
+});
 
 export const sameAsBefore = {
   doc: "The doc read like this already, so nothing was changed.",
+  slides: "The deck looked like this already, so nothing was changed.",
+  sheets: "The workbook held this already, so nothing was changed.",
   whiteboard: "The whiteboard looked like this already, so nothing was changed.",
 } as const satisfies Record<StudioSpaceEditKind, string>;
 
@@ -295,6 +348,79 @@ const boardDone = (
   },
 });
 
+const deckDone = (
+  { runId, title, ids, written }: DeckAgentEdited,
+  { slideOps, title: asked }: SpaceDeckEditWork,
+): WorkDone => ({
+  title,
+  isSame: runId === null,
+  told: {
+    changed: written.slice(0, maxNamed).map(({ id }) => cleanAgentText(id)),
+    // The names are the agent's own.
+    ...(Object.keys(ids).length === 0 ? {} : { ids }),
+    ...withNotes([
+      ...(runId === null ? [sameAsBefore.slides] : []),
+      ...(written.length > maxNamed
+        ? [`${written.length} slides and objects changed; these are the first ${maxNamed}.`]
+        : []),
+    ]),
+  },
+  learnt: {
+    title: asked === undefined ? null : title,
+    written,
+    goneIds: slideOps
+      .flatMap((op): ReadonlyArray<unknown> =>
+        op["op"] === "delete_slide"
+          ? [op["slide"]]
+          : op["op"] === "delete_element"
+            ? [op["element"]]
+            : [],
+      )
+      .filter((id) => typeof id === "string"),
+  },
+});
+
+const workbookDone = (
+  { runId, title, ids, written }: WorkbookAgentEdited,
+  { sheetOps, title: asked }: SpaceWorkbookEditWork,
+): WorkDone => {
+  const { named, emptied } = workbookPartsOf(sheetOps);
+  // Of more cells than this the server does not say what became of each.
+  const isCut = written.length >= maxCellsWritten;
+  return {
+    title,
+    isSame: runId === null,
+    told: {
+      ...(Object.keys(ids).length === 0 ? {} : { ids }),
+      ...withNotes([
+        ...(runId === null ? [sameAsBefore.sheets] : []),
+        ...(isCut ? ["That was a lot of cells: read those you change again first."] : []),
+      ]),
+    },
+    learnt: {
+      title: asked === undefined ? null : title,
+      written,
+      goneIds: isCut ? [...named, ...emptied] : emptied,
+    },
+  };
+};
+
+type Told<Edited> = Edited | DocAgentEditRefused;
+
+/** What an answer of the server means. */
+const answered = <Edited extends { readonly runId: string | null }>(
+  answer: Effect.Effect<Told<Edited>, SpaceWriteFailed>,
+  done: (edited: Edited) => WorkDone,
+  refused: (refused: DocAgentEditRefused) => WorkRefused,
+): Effect.Effect<WorkAnswer, SpaceWriteFailed> =>
+  answer.pipe(
+    Effect.map((told) =>
+      "problems" in told
+        ? { kind: "refused", ...refused(told) }
+        : { kind: "edited", ...done(told) },
+    ),
+  );
+
 /** Hands `work` to the server, which does a call once however often it is sent. */
 export const sendWork = (
   writing: StudioSpaceWriting["Service"],
@@ -302,26 +428,35 @@ export const sendWork = (
   docId: string,
   call: CallOf,
   work: SpaceEditWork,
-): Effect.Effect<WorkAnswer, SpaceWriteFailed> =>
-  "boardOps" in work
-    ? writing
-        .editBoard(scope, docId, { ...call, ...work })
-        .pipe(
-          Effect.map((answer) =>
-            "problems" in answer
-              ? { kind: "refused", ...boardRefused(answer, scope.accountId) }
-              : { kind: "edited", ...boardDone(answer, work) },
-          ),
-        )
-    : writing
-        .edit(scope, docId, { ...call, ...work })
-        .pipe(
-          Effect.map((answer) =>
-            "problems" in answer
-              ? { kind: "refused", ...docRefused(answer, work, scope.accountId) }
-              : { kind: "edited", ...docDone(answer, work) },
-          ),
-        );
+): Effect.Effect<WorkAnswer, SpaceWriteFailed> => {
+  const { accountId } = scope;
+  if ("slideOps" in work) {
+    return answered(
+      writing.editDeck(scope, docId, { ...call, ...work }),
+      (edited) => deckDone(edited, work),
+      (refused) => deckRefused(refused, accountId),
+    );
+  }
+  if ("sheetOps" in work) {
+    return answered(
+      writing.editWorkbook(scope, docId, { ...call, ...work }),
+      (edited) => workbookDone(edited, work),
+      (refused) => workbookRefused(refused, accountId),
+    );
+  }
+  if ("boardOps" in work) {
+    return answered(
+      writing.editBoard(scope, docId, { ...call, ...work }),
+      (edited) => boardDone(edited, work),
+      (refused) => boardRefused(refused, accountId),
+    );
+  }
+  return answered(
+    writing.edit(scope, docId, { ...call, ...work }),
+    (edited) => docDone(edited, work),
+    (refused) => docRefused(refused, work, accountId),
+  );
+};
 
 /**
  * What the server would say of `work` on `doc` as it is: a refusal, `"same"` when it changes
@@ -332,6 +467,21 @@ export const tryWork = (
   work: SpaceEditWork,
   viewerId: string,
 ): WorkRefused | "same" | null => {
+  if ("slideOps" in work || "sheetOps" in work) {
+    const seen = { title: work.seen.title, parts: byId(work.seen.parts) };
+    const isDeck = "slideOps" in work;
+    const tried = isDeck
+      ? applySpaceDeckOps(doc, work, seen)
+      : applySpaceWorkbookOps(doc, work, seen);
+    if (!tried.ok) {
+      const refused = { problems: tried.problems, blocks: [], changedBy: [] };
+      return isDeck ? deckRefused(refused, viewerId) : workbookRefused(refused, viewerId);
+    }
+    const { changes } = tried;
+    const isSame =
+      "deck" in changes ? isEmptySpaceDeckChange(changes) : isEmptySpaceWorkbookChange(changes);
+    return isSame ? "same" : null;
+  }
   if ("boardOps" in work) {
     const answer = applySpaceBoardOps(doc, work, {
       title: work.seen.title,
@@ -359,6 +509,6 @@ export const tryWork = (
   return blocks.length === 0 && title === null ? "same" : null;
 };
 
-/** Whether this version of Zeke knows the format of a doc or whiteboard. */
+/** Whether this version of Zeke knows the format of a doc of a kind. */
 export const isKnownFormat = (kind: StudioSpaceEditKind, formatVersion: number): boolean =>
   formatVersion <= newestDocFormatVersionOf(kind);

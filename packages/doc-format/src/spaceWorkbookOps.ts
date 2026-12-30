@@ -76,6 +76,40 @@ const partsWritten = (op: Op): ReadonlyArray<string> => {
   }
 };
 
+const isEmpty = (cell: unknown) =>
+  !isPlainSheetRecord(cell) || cell["input"] === undefined || cell["input"] === "";
+
+/**
+ * What operations an agent sent are of, by the ids it sent: the parts they write over, and of
+ * those the ones that may be there no more after it.
+ */
+export const workbookPartsOf = (
+  ops: ReadonlyArray<Op>,
+): { readonly named: ReadonlyArray<string>; readonly emptied: ReadonlyArray<string> } => {
+  const emptied = ops.flatMap((op) => {
+    switch (op["op"]) {
+      case "set_cell":
+        return isEmpty(op) ? partsWritten(op) : [];
+      case "set_cells": {
+        const cells = isPlainSheetRecord(op["cells"]) ? op["cells"] : {};
+        const empty = Object.entries(cells).filter(([, cell]) => isEmpty(cell));
+        return partsWritten({ ...op, cells: Object.fromEntries(empty) });
+      }
+      case "delete_sheet":
+        return [
+          ...partsWritten(op),
+          ...(typeof op["sheetId"] === "string" ? [workbookPart.sheet(op["sheetId"])] : []),
+        ];
+      case "remove_named_range":
+      case "remove_sheet_chart":
+        return partsWritten(op);
+      default:
+        return [];
+    }
+  });
+  return { named: ops.flatMap(partsWritten), emptied };
+};
+
 /** `ops` with a random id for each sheet and chart they add, and `ids` from those the agent made up. */
 const withOwnIds = (
   ops: ReadonlyArray<unknown>,

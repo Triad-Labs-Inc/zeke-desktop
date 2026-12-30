@@ -312,7 +312,7 @@ describe("the line over a Space's whiteboard an agent changed", () => {
     for (let time = 0; time < 2; time += 1) {
       const { unmount } = render(
         <DocAgentBar
-          overBoard
+          place="board"
           viewerId={adaAccount.id}
           view={{ ...noDocAgentRuns, runs: [maya().run] }}
           runs={runs}

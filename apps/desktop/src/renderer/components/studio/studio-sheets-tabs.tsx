@@ -1,3 +1,4 @@
+import type { DocAgentChangedSheets } from "@zeke/shared/docAgentPlaces";
 import {
   isValidSheetName,
   studioMaxSheetNameLength,
@@ -9,6 +10,7 @@ import type { SheetPresencePerson } from "../../lib/sheetsPresence.ts";
 import type { SheetSelectionStats } from "../../lib/studioSheetsGridModel.ts";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
+import { SheetTabChange } from "./studio-sheets-changes.tsx";
 import { SheetTabPresenceDots } from "./studio-sheets-presence.tsx";
 import { StudioSheetsSelectionSum } from "./studio-sheets-status.tsx";
 
@@ -22,6 +24,8 @@ export interface StudioSheetsTabsProps {
   readonly onDeleteSheet: (sheetId: string) => void;
   /** Who else is on each sheet, by sheet id (board D23): dots on its tab. */
   readonly presence?: ReadonlyMap<string, ReadonlyArray<SheetPresencePerson>> | undefined;
+  /** What an agent changed, by sheet id, while someone looks at it. */
+  readonly changes?: DocAgentChangedSheets | undefined;
   /** The selection's numbers, for the status bar's Sum at the right of the tabs. */
   readonly selectionStats?: SheetSelectionStats | undefined;
 }
@@ -35,6 +39,7 @@ export const StudioSheetsTabs = memo(function StudioSheetsTabs({
   onRenameSheet,
   onDeleteSheet,
   presence,
+  changes,
   selectionStats,
 }: StudioSheetsTabsProps) {
   const [renamingSheetId, setRenamingSheetId] = useState<string | null>(null);
@@ -155,7 +160,7 @@ export const StudioSheetsTabs = memo(function StudioSheetsTabs({
               <div
                 key={sheet.sheetId}
                 className={cn(
-                  "group inline-flex shrink-0 items-center gap-0.5 rounded-md transition-colors",
+                  "group relative inline-flex shrink-0 items-center gap-0.5 rounded-md transition-colors",
                   active
                     ? "bg-muted text-foreground"
                     : "text-muted-foreground hover:bg-muted/50 hover:text-foreground",
@@ -170,6 +175,7 @@ export const StudioSheetsTabs = memo(function StudioSheetsTabs({
                   className="px-2.5 py-1 text-xs font-medium focus-visible:outline-2 focus-visible:outline-ring"
                 >
                   {sheet.name}
+                  <SheetTabChange change={changes?.get(sheet.sheetId)} />
                 </button>
                 <SheetTabPresenceDots people={presence?.get(sheet.sheetId)} />
                 {!readOnly && active ? (

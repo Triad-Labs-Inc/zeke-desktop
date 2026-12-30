@@ -4,12 +4,19 @@ import {
   readDeckFromYDoc,
 } from "@zeke/doc-format/deckEditing";
 import {
+  type DocAgentChangedSlide,
+  docAgentChangedSlides,
+  docAgentSlideToShow,
+} from "@zeke/shared/docAgentPlaces";
+import {
   renderStudioSlideSvg,
   type StudioSlide,
   type StudioSlideResolvedAsset,
   type StudioSlidesDeck,
+  studioSlideWidth,
 } from "@zeke/shared/studioSlides";
 import { studioSlidesInlineCharts } from "@zeke/shared/studioSlidesCharts";
+import { elementBox } from "@zeke/shared/studioSlidesGeometry";
 import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import {
   FlatList,
@@ -57,7 +64,12 @@ import { SheetActions } from "../ui/SheetActions.tsx";
 import { DocCommentsSheet } from "./DocCommentsSheet.tsx";
 import type { DocCommentFocus } from "./DocEditorView.tsx";
 import { DocGoneView } from "./DocGoneView.tsx";
-import { askToRename, StudioDocHeader, useStudioDocLink } from "./StudioDocChrome.tsx";
+import {
+  askToRename,
+  StudioDocHeader,
+  useStudioDocLink,
+  useStudioDocScreen,
+} from "./StudioDocChrome.tsx";
 
 /** What the quick edit sheet is changing: the slide's notes, or one of its text boxes. */
 type EditTarget =
@@ -92,7 +104,10 @@ export function SlidesEditorView({
 }) {
   const { colors, spacing, radii } = useTheme();
   const insets = useSafeAreaInsets();
-  const { link, view, commentsView, people, docs } = useStudioDocLink(docId, "slides");
+  const { link, view, commentsView, people, docs, agentRunsStrip, changes } = useStudioDocLink(
+    docId,
+    "slides",
+  );
   /** The slide shown: by id, so it stays the same one as others add or remove slides before it. */
   const [shown, setShown] = useState<{ readonly id: string | null; readonly index: number }>({
     id: null,
@@ -129,6 +144,17 @@ export function SlidesEditorView({
     const at = clampSlideIndex(next, count);
     setShown({ id: deck.slides[at]?.id ?? null, index: at });
   };
+
+  const changedSlides = useMemo(() => docAgentChangedSlides(changes), [changes]);
+  useStudioDocScreen(link, {
+    // Text and notes are typed in a sheet over the screen, so nothing is being typed at an Undo.
+    commitTyped: () => undefined,
+    showChanges: (marks) => {
+      const order = deck.slides.map((each) => each.id);
+      const slideId = docAgentSlideToShow(docAgentChangedSlides(marks), order, slide?.id);
+      if (slideId !== null) setShown({ id: slideId, index: order.indexOf(slideId) });
+    },
+  });
 
   useEffect(() => {
     if (slide !== undefined) {
@@ -290,6 +316,16 @@ export function SlidesEditorView({
   const pins =
     slide === undefined || !commentsView.enabled ? [] : slideCommentPins(slide, anchors, openIds);
   const title = view.title;
+  const change = slide === undefined ? undefined : changedSlides.get(slide.id);
+  const wordsBefore = new Map(
+    (change?.objects ?? []).flatMap(({ id, was }) =>
+      was === null || was === "" ? [] : [[id, was] as const],
+    ),
+  );
+  /** Of a shape, a table or a chart, which the list of text boxes below leaves out. */
+  const otherWordsBefore = [...wordsBefore].filter(
+    ([id]) => !textBoxes.some(({ elementId }) => elementId === id),
+  );
 
   return (
     <SafeAreaView edges={["top"]} style={[styles.fill, { backgroundColor: colors.surfacePaper }]}>
@@ -329,6 +365,7 @@ export function SlidesEditorView({
           <Ellipsis size={18} color={colors.onSurface} strokeWidth={iconStroke.strong} />
         </RoundIconButton>
       </StudioDocHeader>
+      {agentRunsStrip}
 
       {problem === null ? null : (
         <View style={{ paddingHorizontal: spacing.lg, paddingTop: spacing.sm }}>
@@ -421,6 +458,9 @@ export function SlidesEditorView({
                     width={stageSize.width}
                     height={stageSize.height}
                   />
+                  {at === current && change !== undefined ? (
+                    <ChangedObjects slide={item} change={change} width={stageSize.width} />
+                  ) : null}
                   {at === current
                     ? pins.map((pin) => (
                         <Pressable
@@ -469,14 +509,14 @@ export function SlidesEditorView({
                 {slide.notes?.trim() ? slide.notes : view.canEdit ? "Add notes" : "No notes"}
               </AppText>
             </Panel>
-            {textBoxes.length === 0 ? null : (
+            {textBoxes.length === 0 && otherWordsBefore.length === 0 ? null : (
               <Panel label="Text on this slide">
                 <View style={{ gap: spacing.xs }}>
                   {textBoxes.map((box) => (
                     <Pressable
                       key={box.elementId}
                       accessibilityRole={view.canEdit ? "button" : "text"}
-                      accessibilityLabel={box.text.trim() === "" ? "Empty text box" : box.text}
+                      accessibilityLabel={`${box.text.trim() === "" ? "Empty text box" : box.text}${beforeWords(wordsBefore.get(box.elementId))}`}
                       {...(view.canEdit ? { accessibilityHint: "Edits this text" } : {})}
                       disabled={!view.canEdit}
                       onPress={() =>
@@ -496,9 +536,21 @@ export function SlidesEditorView({
                         },
                       ]}
                     >
-                      <AppText numberOfLines={2} style={styles.fill}>
-                        {box.text.trim() === "" ? "Empty text box" : box.text}
-                      </AppText>
+                      <View style={styles.fill}>
+                        {wordsBefore.has(box.elementId) ? (
+                          <AppText
+                            variant="footnote"
+                            color="secondary"
+                            numberOfLines={2}
+                            style={styles.earlier}
+                          >
+                            {wordsBefore.get(box.elementId)}
+                          </AppText>
+                        ) : null}
+                        <AppText numberOfLines={2}>
+                          {box.text.trim() === "" ? "Empty text box" : box.text}
+                        </AppText>
+                      </View>
                       {view.canEdit ? (
                         <Pencil
                           size={14}
@@ -507,6 +559,18 @@ export function SlidesEditorView({
                         />
                       ) : null}
                     </Pressable>
+                  ))}
+                  {otherWordsBefore.map(([id, was]) => (
+                    <View key={id} accessible accessibilityLabel={`Before: ${was}`}>
+                      <AppText
+                        variant="footnote"
+                        color="secondary"
+                        numberOfLines={2}
+                        style={[styles.earlier, styles.earlierAlone]}
+                      >
+                        {was}
+                      </AppText>
+                    </View>
                   ))}
                 </View>
               </Panel>
@@ -540,11 +604,14 @@ export function SlidesEditorView({
             renderItem={({ item, index: at }) => (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={`Slide ${at + 1}`}
+                accessibilityLabel={`Slide ${at + 1}${slideChangeWords(changedSlides.get(item.id))}`}
                 accessibilityState={{ selected: at === current }}
                 onPress={() => goTo(at)}
                 style={styles.thumbWrap}
               >
+                {changedSlides.has(item.id) ? (
+                  <View style={[styles.thumbChanged, { backgroundColor: colors.controlBorder }]} />
+                ) : null}
                 <View
                   style={[
                     styles.thumb,
@@ -699,6 +766,53 @@ export function SlidesEditorView({
 
       <DocCommentsSheet comments={link.comments} view={commentsView} people={people} />
     </SafeAreaView>
+  );
+}
+
+/** ", before: …", after the words of a text box an agent changed. */
+const beforeWords = (was: string | undefined): string =>
+  was === undefined ? "" : `, before: ${was}`;
+
+/** ", changed", after the number of a slide an agent changed. */
+const slideChangeWords = (change: DocAgentChangedSlide | undefined): string =>
+  change === undefined ? "" : `, ${change.kind}`;
+
+/** An outline round each object an agent changed; what it said before is under the slide, where it can be read. */
+function ChangedObjects({
+  slide,
+  change,
+  width,
+}: {
+  readonly slide: StudioSlide;
+  readonly change: DocAgentChangedSlide;
+  readonly width: number;
+}) {
+  const { colors } = useTheme();
+  const scale = width / studioSlideWidth;
+  const changed = new Set(change.objects.map(({ id }) => id));
+  return (
+    <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+      {slide.elements.flatMap((element) => {
+        if (!changed.has(element.id)) return [];
+        const box = elementBox(element);
+        return [
+          <View
+            key={element.id}
+            style={[
+              styles.changedObject,
+              {
+                left: box.x * scale - 3,
+                top: box.y * scale - 3,
+                width: box.width * scale + 6,
+                height: box.height * scale + 6,
+                borderColor: colors.controlBorder,
+                transform: [{ rotate: `${box.rotation}deg` }],
+              },
+            ]}
+          />,
+        ];
+      })}
+    </View>
   );
 }
 
@@ -895,6 +1009,17 @@ const styles = StyleSheet.create({
   },
   filmstrip: { borderTopWidth: StyleSheet.hairlineWidth },
   thumbWrap: { gap: 4 },
+  thumbChanged: {
+    position: "absolute",
+    left: -6,
+    top: 2,
+    width: 2,
+    height: thumbHeight - 4,
+    borderRadius: 1,
+  },
+  changedObject: { position: "absolute", borderWidth: 2, borderRadius: 2 },
+  earlier: { textDecorationLine: "line-through" },
+  earlierAlone: { paddingHorizontal: 12 },
   thumb: { width: thumbWidth, height: thumbHeight, borderRadius: 6, overflow: "hidden" },
   editor: {
     minHeight: 140,

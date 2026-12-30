@@ -4,7 +4,7 @@ import {
   type Doc,
   DocActionNotAllowed,
   docAgentCallPath,
-  type DocAgentRunDetail,
+  DocAgentRunDetail,
   DocAgentRunNotFound,
   docAgentRunPath,
   docAgentRunsPath,
@@ -15,6 +15,7 @@ import {
   WorkbookAgentEditAnswer,
 } from "@zeke/shared";
 import { docAgentRunWords, docAgentUndoWords } from "@zeke/shared/docAgentRunWords";
+import { docAgentShowWords } from "@zeke/shared/docAgentRunsView";
 import { Effect, Schema } from "effect";
 import { deleteUser, type TestSession } from "./testBetterAuth.ts";
 import {
@@ -154,6 +155,8 @@ interface Fixture extends AgentTeam {
   ) => Effect.Effect<typeof PartsAnswer.Type, unknown>;
   readonly edit: (ops: ReadonlyArray<Op>, options?: Options) => Effect.Effect<Edited, unknown>;
 }
+
+const rate = (formula: string) => ({ op: "set_named_range", name: "Rate", formula });
 
 const personOf = ({ user }: TestSession) => ({ userId: user.id, name: user.name });
 
@@ -367,6 +370,23 @@ describe.each(kinds)("a Space's $kind", (each) => {
             assert.deepStrictEqual(undone.marks, []);
           }
           assert.deepStrictEqual(read().texts, { one: "one", two: "two", three: "three" });
+        }),
+      ),
+    timeout,
+  );
+
+  it.live.runIf(kind === "sheets")(
+    "has nothing to show when only a named range stays",
+    () =>
+      withParts(["one"], ({ team, people, doc, edit }) =>
+        Effect.gen(function* () {
+          const first = yield* edit([say("one", "ONE"), rate("=1")]);
+          yield* edit([rate("=2")], { runKey: "turn-2" });
+          const undone = yield* undo(team, people.creator, doc.id, first.runId);
+          assert.deepInclude(undone.run.undone, { restored: 1, edited: 1, gone: 1 });
+          assert.deepStrictEqual(undone.marks, []);
+          const { run } = Schema.encodeSync(DocAgentRunDetail)(undone);
+          assert.isNull(docAgentShowWords(run, false));
         }),
       ),
     timeout,

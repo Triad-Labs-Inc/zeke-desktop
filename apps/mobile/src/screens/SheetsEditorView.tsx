@@ -3,8 +3,14 @@ import {
   readWorkbookCommentAnchors,
   readWorkbookFromYDoc,
 } from "@zeke/doc-format/workbookEditing";
+import {
+  docAgentChangedSheets,
+  type DocAgentChangedSheet,
+  type DocAgentSheetPlace,
+  docAgentSheetPlaceToShow,
+} from "@zeke/shared/docAgentPlaces";
 import { docPresenceColorOf } from "@zeke/shared/docPresence";
-import type { StudioSheetPatchOp } from "@zeke/shared/studioSheets";
+import { parseA1Ref, type StudioSheetPatchOp } from "@zeke/shared/studioSheets";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   FlatList,
@@ -48,11 +54,17 @@ import { SheetActions } from "../ui/SheetActions.tsx";
 import { DocCommentsSheet } from "./DocCommentsSheet.tsx";
 import type { DocCommentFocus } from "./DocEditorView.tsx";
 import { DocGoneView } from "./DocGoneView.tsx";
-import { askToRename, StudioDocHeader, useStudioDocLink } from "./StudioDocChrome.tsx";
+import {
+  askToRename,
+  StudioDocHeader,
+  useStudioDocLink,
+  useStudioDocScreen,
+} from "./StudioDocChrome.tsx";
 
 const rowHeight = 32;
 const rowHeaderWidth = 44;
 const headerHeight = 26;
+const noChangedCells: ReadonlyMap<string, string | null> = new Map();
 
 /** The selected cell, 1-based. */
 interface Selection {
@@ -81,7 +93,10 @@ export function SheetsEditorView({
 }) {
   const { colors, spacing, radii } = useTheme();
   const insets = useSafeAreaInsets();
-  const { link, view, commentsView, people } = useStudioDocLink(docId, "sheets");
+  const { link, view, commentsView, people, agentRunsStrip, changes } = useStudioDocLink(
+    docId,
+    "sheets",
+  );
   const [sheetId, setSheetId] = useState<string | null>(null);
   const [selection, setSelection] = useState<Selection>({ row: 1, col: 1 });
   const [draft, setDraft] = useState<string | null>(null);
@@ -91,6 +106,10 @@ export function SheetsEditorView({
   const formulaInput = useRef<TextInputInstance>(null);
   const header = useRef<ScrollViewInstance>(null);
   const numbers = useRef<FlatList<number>>(null);
+  const grid = useRef<FlatList<number>>(null);
+  const across = useRef<ScrollViewInstance>(null);
+  /** The cell to scroll to, once its sheet is drawn. */
+  const [scrollsTo, setScrollsTo] = useState<Selection | null>(null);
 
   const { copy } = view;
   const workbook = useMemo(() => readWorkbookFromYDoc(copy.ydoc), [copy]);
@@ -138,6 +157,10 @@ export function SheetsEditorView({
     [view.cursors, activeId],
   );
 
+  const changedSheets = useMemo(() => docAgentChangedSheets(changes), [changes]);
+  const changed =
+    (activeId === null ? undefined : changedSheets.get(activeId)?.cells) ?? noChangedCells;
+
   const address = cellAddress(selection.row, selection.col);
   const cell = sheet?.cells[address];
   const value = activeId === null ? undefined : valueAt(values, activeId, address);
@@ -165,22 +188,6 @@ export function SheetsEditorView({
     if (commentFocus !== undefined) link.comments.focusComment(commentFocus.commentId);
   }, [link, commentFocus]);
 
-  if (view.gone !== null) {
-    return (
-      <DocGoneView
-        gone={view.gone}
-        kind="sheets"
-        rescue={view.rescue}
-        onSave={() => {
-          void link.saveCopy();
-        }}
-        onClose={() => {
-          void link.closeGone();
-        }}
-      />
-    );
-  }
-
   /** Writes one operation into the copy; says why when it could not. */
   const apply = (op: StudioSheetPatchOp) => {
     const result = link.edit((ydoc) => applyWorkbookPatchOpsToYDoc(ydoc, [op]));
@@ -199,6 +206,58 @@ export function SheetsEditorView({
     setDraft(null);
     if (typed !== formulaBarText(cell)) apply(setCellOp(activeId, address, typed));
   };
+
+  const goToPlace = ({ sheetId: next, cell: at }: DocAgentSheetPlace) => {
+    const place = at === null ? null : parseA1Ref(at);
+    const cellThere = { row: place?.row ?? 1, col: place?.col ?? 1 };
+    setSheetId(next);
+    setSelection(cellThere);
+    setScrollsTo(cellThere);
+  };
+  useStudioDocScreen(link, {
+    commitTyped: commit,
+    showChanges: (marks) => {
+      commit();
+      const place = docAgentSheetPlaceToShow(
+        docAgentChangedSheets(marks),
+        workbook.sheets.map((each) => each.sheetId),
+        activeId ?? undefined,
+      );
+      if (place !== null) goToPlace(place);
+    },
+  });
+  useEffect(() => {
+    if (scrollsTo === null) return undefined;
+    // The grid of another sheet has its size only once it is laid out.
+    const frame = requestAnimationFrame(() => {
+      const above = columns.filter(({ col }) => col < scrollsTo.col - 1);
+      across.current?.scrollTo({
+        x: above.reduce((sum, { width }) => sum + width, 0),
+        animated: false,
+      });
+      // Two rows above it stay in view.
+      const at = Math.max(0, rows.indexOf(scrollsTo.row) - 2);
+      grid.current?.scrollToOffset({ offset: at * rowHeight, animated: false });
+      setScrollsTo(null);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [scrollsTo, columns, rows]);
+
+  if (view.gone !== null) {
+    return (
+      <DocGoneView
+        gone={view.gone}
+        kind="sheets"
+        rescue={view.rescue}
+        onSave={() => {
+          void link.saveCopy();
+        }}
+        onClose={() => {
+          void link.closeGone();
+        }}
+      />
+    );
+  }
 
   const select = (row: number, col: number) => {
     if (draft !== null) commit();
@@ -255,6 +314,7 @@ export function SheetsEditorView({
           <Ellipsis size={18} color={colors.onSurface} strokeWidth={iconStroke.strong} />
         </RoundIconButton>
       </StudioDocHeader>
+      {agentRunsStrip}
 
       {problem === null ? null : (
         <View style={{ paddingHorizontal: spacing.lg, paddingTop: spacing.sm }}>
@@ -402,6 +462,7 @@ export function SheetsEditorView({
                     frozen
                     selectedCol={selection.row === 1 ? selection.col : null}
                     commented={commented}
+                    changed={changed}
                     remote={remote}
                     onSelect={select}
                   />
@@ -422,6 +483,7 @@ export function SheetsEditorView({
               renderItem={({ item }) => <RowNumber row={item} selected={selection.row === item} />}
             />
             <ScrollView
+              ref={across}
               horizontal
               bounces={false}
               scrollEventThrottle={16}
@@ -431,6 +493,7 @@ export function SheetsEditorView({
               keyboardShouldPersistTaps="handled"
             >
               <FlatList
+                ref={grid}
                 data={rows}
                 keyExtractor={(row) => String(row)}
                 style={{ width: gridWidth }}
@@ -461,6 +524,7 @@ export function SheetsEditorView({
                     frozen={false}
                     selectedCol={selection.row === row ? selection.col : null}
                     commented={commented}
+                    changed={changed}
                     remote={remote}
                     onSelect={select}
                   />
@@ -497,7 +561,7 @@ export function SheetsEditorView({
                 <Pressable
                   key={each.sheetId}
                   accessibilityRole="tab"
-                  accessibilityLabel={each.name}
+                  accessibilityLabel={`${each.name}${changeWords(changedSheets.get(each.sheetId))}`}
                   accessibilityState={{ selected: active }}
                   hitSlop={6}
                   onPress={() => {
@@ -520,6 +584,9 @@ export function SheetsEditorView({
                   >
                     {each.name}
                   </AppText>
+                  {changedSheets.has(each.sheetId) ? (
+                    <View style={[styles.tabChanged, { backgroundColor: colors.controlBorder }]} />
+                  ) : null}
                 </Pressable>
               );
             })}
@@ -586,6 +653,10 @@ export function SheetsEditorView({
   );
 }
 
+/** ", changed", after the name of a sheet an agent changed. */
+const changeWords = (change: DocAgentChangedSheet | undefined): string =>
+  change === undefined ? "" : `, ${change.kind ?? "changed"}`;
+
 /** A row's number at the left, kept in view as the grid scrolls sideways. */
 const RowNumber = memo(function RowNumber({
   row,
@@ -620,6 +691,7 @@ const GridRow = memo(function GridRow({
   frozen,
   selectedCol,
   commented,
+  changed,
   remote,
   onSelect,
 }: {
@@ -629,6 +701,8 @@ const GridRow = memo(function GridRow({
   readonly frozen: boolean;
   readonly selectedCol: number | null;
   readonly commented: ReadonlyMap<string, ReadonlyArray<string>>;
+  /** The cells an agent changed, with what was typed there before, for one who may edit. */
+  readonly changed: ReadonlyMap<string, string | null>;
   readonly remote: ReadonlyMap<string, RemoteCell>;
   readonly onSelect: (row: number, col: number) => void;
 }) {
@@ -641,11 +715,14 @@ const GridRow = memo(function GridRow({
         const other = remote.get(address);
         const otherColor = other === undefined ? null : docPresenceColorOf(other.userId).strong;
         const selected = selectedCol === col;
+        const isChanged = changed.has(address);
+        const was = changed.get(address) ?? "";
+        const isPlain = (look?.fill ?? null) === null && (look?.textColor ?? null) === null;
         return (
           <Pressable
             key={col}
             accessibilityRole="button"
-            accessibilityLabel={`${address}${look === undefined || look.text === "" ? ", empty" : `, ${look.text}`}`}
+            accessibilityLabel={`${address}${look === undefined || look.text === "" ? ", empty" : `, ${look.text}`}${isChanged ? ", changed" : ""}${was === "" ? "" : `, before: ${was}`}`}
             accessibilityState={{ selected }}
             onPress={() => onSelect(row, col)}
             style={[
@@ -657,22 +734,55 @@ const GridRow = memo(function GridRow({
               },
             ]}
           >
-            <AppText
-              variant="footnote"
-              numberOfLines={1}
+            <View
               style={[
-                look?.numeric === true ? styles.mono : null,
-                {
-                  textAlign: look?.align ?? "left",
-                  fontWeight: look?.bold === true || frozen ? "600" : "400",
-                  fontStyle: look?.italic === true ? "italic" : "normal",
-                  color:
-                    look?.error === true ? colors.problem : (look?.textColor ?? colors.onSurface),
-                },
+                styles.values,
+                was !== "" && look?.align === "right" ? styles.valuesRight : null,
+                was !== "" && look?.align === "center" ? styles.valuesCenter : null,
               ]}
             >
-              {look?.text ?? ""}
-            </AppText>
+              {was === "" ? null : (
+                // A narrow column takes from the earlier value first.
+                <AppText
+                  variant="footnote"
+                  color={isPlain ? "secondary" : "onSurface"}
+                  numberOfLines={1}
+                  style={[
+                    styles.earlier,
+                    isPlain ? null : { color: look?.textColor ?? colors.onSurface, opacity: 0.7 },
+                  ]}
+                >
+                  {was}
+                </AppText>
+              )}
+              <AppText
+                variant="footnote"
+                numberOfLines={1}
+                style={[
+                  was === "" ? styles.value : styles.valueAfter,
+                  look?.numeric === true ? styles.mono : null,
+                  {
+                    textAlign: look?.align ?? "left",
+                    fontWeight: look?.bold === true || frozen ? "600" : "400",
+                    fontStyle: look?.italic === true ? "italic" : "normal",
+                    color:
+                      look?.error === true ? colors.problem : (look?.textColor ?? colors.onSurface),
+                  },
+                ]}
+              >
+                {look?.text ?? ""}
+              </AppText>
+            </View>
+            {isChanged ? (
+              <View
+                pointerEvents="none"
+                style={[
+                  StyleSheet.absoluteFill,
+                  styles.outline,
+                  { borderColor: colors.controlBorder },
+                ]}
+              />
+            ) : null}
             {commented.has(address) ? (
               <View style={[styles.commentCorner, { borderTopColor: colors.action }]} />
             ) : null}
@@ -750,6 +860,20 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   outline: { borderWidth: 2 },
+  values: { flexDirection: "row", gap: 8 },
+  valuesRight: { justifyContent: "flex-end" },
+  valuesCenter: { justifyContent: "center" },
+  value: { flex: 1 },
+  valueAfter: { flexShrink: 1 },
+  earlier: { flexShrink: 4, textDecorationLine: "line-through" },
+  tabChanged: {
+    position: "absolute",
+    bottom: 0,
+    left: 10,
+    right: 10,
+    height: 2,
+    borderRadius: 1,
+  },
   commentCorner: {
     position: "absolute",
     top: 0,

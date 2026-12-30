@@ -928,8 +928,8 @@ describe("what is refused in every permission mode", () => {
         assert.deepStrictEqual(yield* change(docIds.mine), unknown);
         for (const [other, says] of [
           [docIds.board, "zeke_edit_space_whiteboard changes a whiteboard"],
-          [docIds.deck, "can't change slides in a Space yet"],
-          [docIds.budget, "can't change sheets in a Space yet"],
+          [docIds.deck, "zeke_edit_space_slides changes a deck"],
+          [docIds.budget, "zeke_edit_space_sheets changes a workbook"],
         ] as const) {
           const refused = yield* change(other);
           assert.strictEqual(stateOf(refused), "not_allowed");

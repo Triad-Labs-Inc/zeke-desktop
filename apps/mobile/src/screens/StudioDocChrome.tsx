@@ -11,7 +11,11 @@ import {
   useWorkspaceMembers,
 } from "../state/AppSessionProvider.tsx";
 import type { DocScreenLink } from "../state/docScreenLink.ts";
-import { createStudioDocLink, type StudioDocLink } from "../state/docStudioLink.ts";
+import {
+  createStudioDocLink,
+  type StudioDocLink,
+  type StudioDocScreen,
+} from "../state/docStudioLink.ts";
 import { useTheme } from "../theme/ThemeProvider.tsx";
 import { iconStroke } from "../theme/tokens.ts";
 import { askForText } from "../ui/actionMenu.ts";
@@ -20,6 +24,7 @@ import { Banner } from "../ui/Banner.tsx";
 import { ChevronLeft, Eye, MessageSquare, WifiOff } from "../ui/icons.ts";
 import { RoundIconButton } from "../ui/RoundIconButton.tsx";
 import { useMinuteClock } from "../ui/useMinuteClock.ts";
+import { DocAgentRunsStrip } from "./DocAgentRunsStrip.tsx";
 import { DocNoticeStrip } from "./DocNoticeStrip.tsx";
 import { DocPresenceFaces } from "./DocPresenceFaces.tsx";
 
@@ -27,7 +32,8 @@ import { DocPresenceFaces } from "./DocPresenceFaces.tsx";
  * What a deck's and a workbook's screens share: the link to the doc's sync
  * (`docStudioLink.ts`), made once per screen and started while it shows,
  * where the screen goes when the doc is gone or a rescue copy opens, the
- * people comments can mention, and the calm centered header.
+ * people comments can mention, the lines of what agents changed, and the
+ * calm centered header.
  */
 export const useStudioDocLink = (docId: string, kind: DocKind) => {
   const docs = useDocServices();
@@ -39,7 +45,26 @@ export const useStudioDocLink = (docId: string, kind: DocKind) => {
   const viewerId = docs.viewerId();
   const people = useMemo(() => sharePeopleOf(members, viewerId, now), [members, viewerId, now]);
   useOpenDocLink(link);
-  return { link, view, commentsView, people, docs };
+  const agentRunsView = useSyncExternalStore(link.agentRuns.subscribe, link.agentRuns.view);
+  const agentRunsStrip =
+    viewerId === null ? null : (
+      <DocAgentRunsStrip
+        view={agentRunsView}
+        agentRuns={link.agentRuns}
+        viewerId={viewerId}
+        canUndo={view.canEdit}
+        now={now}
+      />
+    );
+  return { link, view, commentsView, people, docs, agentRunsStrip, changes: agentRunsView.marks };
+};
+
+/** Tells the link what `screen` does for it now: whatever is typed or shown by then. */
+export const useStudioDocScreen = (link: StudioDocLink, screen: StudioDocScreen) => {
+  useEffect(() => {
+    link.setScreen(screen);
+  });
+  useEffect(() => () => link.setScreen(null), [link]);
 };
 
 /** Opens a document's link while its screen shows, and goes where the link sends the person. */

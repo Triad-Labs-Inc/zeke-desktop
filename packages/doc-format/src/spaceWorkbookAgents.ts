@@ -119,7 +119,7 @@ export interface SpaceWorkbookChanges {
 }
 
 /** The marks of its own cells one call hands back: an agent that goes on with more reads them again. */
-const maxCellsWritten = 2_000;
+export const maxCellsWritten = 2_000;
 /** The most changes one run shows. */
 const maxMarks = 5_000;
 
@@ -891,6 +891,13 @@ export const takeBackSpaceWorkbookRun = (
       next.removed.size + next.restored.size + next.props.size + next.cells.size === 0 &&
       next.charts.size + next.namedRanges.size === 0 &&
       sameValue(order, listed);
+    const partOf = ({ sheetId, cell, chartId }: (typeof marks)[number]) =>
+      cell !== null
+        ? cellPartKey(sheetId, cell)
+        : chartId !== null
+          ? workbookPart.chart(chartId)
+          : workbookPart.sheet(sheetId);
+    const heldMarks = marks.filter((mark) => held.has(partOf(mark)));
     return {
       change:
         isTooLarge || isSame
@@ -902,18 +909,9 @@ export const takeBackSpaceWorkbookRun = (
       removed,
       kept,
       editors,
-      marks: marks
-        .filter(({ sheetId, cell, chartId }) =>
-          held.has(
-            cell !== null
-              ? cellPartKey(sheetId, cell)
-              : chartId !== null
-                ? workbookPart.chart(chartId)
-                : workbookPart.sheet(sheetId),
-          ),
-        )
-        .slice(0, maxMarks),
+      marks: heldMarks.slice(0, maxMarks),
       gone,
+      unshown: held.size - new Set(heldMarks.map(partOf)).size,
       isTooLarge,
     };
   } finally {
@@ -957,10 +955,12 @@ export const readSpaceWorkbookEditors = (
   }
 };
 
+export { workbookPartsOf } from "./spaceWorkbookOps.ts";
 export {
   readSpaceWorkbook,
   type SpaceWorkbookPage,
   spaceWorkbookPage,
   type SpaceWorkbookRead,
   workbookPart,
+  workbookPartMark,
 } from "./spaceWorkbookState.ts";

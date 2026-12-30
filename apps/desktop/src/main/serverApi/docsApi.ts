@@ -16,6 +16,10 @@ import {
   docAgentCallPath,
   type BoardAgentEditAnswer,
   BoardAgentEditAnswer as BoardAgentEditAnswerSchema,
+  type DeckAgentEditAnswer,
+  DeckAgentEditAnswer as DeckAgentEditAnswerSchema,
+  type WorkbookAgentEditAnswer,
+  WorkbookAgentEditAnswer as WorkbookAgentEditAnswerSchema,
   type DocAgentEditAnswer,
   DocAgentEditAnswer as DocAgentEditAnswerSchema,
   DocAgentRunDetail,
@@ -33,6 +37,8 @@ import {
   DocList,
   DocLiveChecked,
   EditBoardWithAgentRequest,
+  EditDeckWithAgentRequest,
+  EditWorkbookWithAgentRequest,
   EditDocWithAgentRequest,
   docLiveCheckPath,
   docPath,
@@ -114,8 +120,12 @@ const decodeAgentRunDetail = Schema.decodeUnknownEffect(DocAgentRunDetail);
 const decodeAgentCallCheck = Schema.decodeUnknownEffect(DocAgentCallCheck);
 const decodeAgentEditAnswer = Schema.decodeUnknownEffect(DocAgentEditAnswerSchema);
 const decodeBoardAgentEditAnswer = Schema.decodeUnknownEffect(BoardAgentEditAnswerSchema);
+const decodeDeckAgentEditAnswer = Schema.decodeUnknownEffect(DeckAgentEditAnswerSchema);
+const decodeWorkbookAgentEditAnswer = Schema.decodeUnknownEffect(WorkbookAgentEditAnswerSchema);
 const encodeAgentEdit = Schema.encodeEffect(EditDocWithAgentRequest);
 const encodeBoardAgentEdit = Schema.encodeEffect(EditBoardWithAgentRequest);
+const encodeDeckAgentEdit = Schema.encodeEffect(EditDeckWithAgentRequest);
+const encodeWorkbookAgentEdit = Schema.encodeEffect(EditWorkbookWithAgentRequest);
 const decodePublicLinks = Schema.decodeUnknownEffect(WorkspacePublicDocLinks);
 const encodeSetPublicLinks = Schema.encodeEffect(SetWorkspacePublicDocLinksRequest);
 
@@ -314,6 +324,20 @@ export interface DocsApi {
     docId: string,
     request: EditBoardWithAgentRequest,
   ): Effect.Effect<BoardAgentEditAnswer, DocsCallFailure>;
+  /** The same for a deck. */
+  editDeckWithAgent(
+    token: string,
+    workspaceId: string,
+    docId: string,
+    request: EditDeckWithAgentRequest,
+  ): Effect.Effect<DeckAgentEditAnswer, DocsCallFailure>;
+  /** The same for a workbook. */
+  editWorkbookWithAgent(
+    token: string,
+    workspaceId: string,
+    docId: string,
+    request: EditWorkbookWithAgentRequest,
+  ): Effect.Effect<WorkbookAgentEditAnswer, DocsCallFailure>;
   /** What became of such a call of the person's, when its answer never came. */
   checkDocAgentCall(
     token: string,
@@ -609,6 +633,28 @@ export const makeDocsApi = ({ sendReadingRefusals }: ServerApiTransport): DocsAp
         { ...jsonRequest("POST", body, bearer(token)), timeout: wholeDocumentTimeout },
         [...docRefusals, docPlaceChanged, docAgentChangeTooLarge],
         decodeBoardAgentEditAnswer,
+      );
+    }),
+
+  editDeckWithAgent: (token, workspaceId, docId, request) =>
+    Effect.gen(function* () {
+      const body = yield* encodeBody(encodeDeckAgentEdit(request));
+      return yield* sendReadingRefusals(
+        docAgentRunsPath(workspaceId, docId),
+        { ...jsonRequest("POST", body, bearer(token)), timeout: wholeDocumentTimeout },
+        [...docRefusals, docPlaceChanged, docAgentChangeTooLarge],
+        decodeDeckAgentEditAnswer,
+      );
+    }),
+
+  editWorkbookWithAgent: (token, workspaceId, docId, request) =>
+    Effect.gen(function* () {
+      const body = yield* encodeBody(encodeWorkbookAgentEdit(request));
+      return yield* sendReadingRefusals(
+        docAgentRunsPath(workspaceId, docId),
+        { ...jsonRequest("POST", body, bearer(token)), timeout: wholeDocumentTimeout },
+        [...docRefusals, docPlaceChanged, docAgentChangeTooLarge],
+        decodeWorkbookAgentEditAnswer,
       );
     }),
 

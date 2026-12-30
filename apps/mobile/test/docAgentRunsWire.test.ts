@@ -80,6 +80,47 @@ describe("what agents changed, off the wire", () => {
     }
   });
 
+  it.each([
+    {
+      summary: { kind: "slides", added: 1, changed: 2, moved: 0, removed: 1, renamed: true },
+      mark: { blockId: "s1", elementId: "e1", before: { text: "Ship on Monday" } },
+      bad: { added: -1 },
+      badMark: { elementId: 7 },
+    },
+    {
+      summary: {
+        kind: "sheets",
+        cells: 2,
+        added: 0,
+        changed: 1,
+        moved: 0,
+        removed: 0,
+        charts: 1,
+        namedRanges: 1,
+        renamed: false,
+      },
+      mark: { blockId: "s1", cell: "B4", chartId: "c1", before: { input: "To do" } },
+      bad: { cells: "two" },
+      badMark: { cell: null },
+    },
+  ])("reads what an agent changed in one of kind $summary.kind", (given) => {
+    const detail = wireDetail();
+    const mark = { ...runMark, wasKind: null, ...given.mark };
+    const body = { ...detail, run: { ...detail.run, summary: given.summary }, marks: [mark] };
+    expect(isDetail(body)).toBe(true);
+    const read = readDocAgentRunDetail(body);
+    expect(read?.run.summary).toEqual(given.summary);
+    expect(read?.marks).toEqual([{ ...runMark, ...given.mark }]);
+    for (const bad of [
+      { ...body, run: { ...body.run, summary: { ...given.summary, ...given.bad } } },
+      { ...body, run: { ...body.run, summary: { ...given.summary, kind: "song" } } },
+      { ...body, marks: [{ ...mark, ...given.badMark }] },
+    ]) {
+      expect(isDetail(bad)).toBe(false);
+      expect(readDocAgentRunDetail(bad)).toBeUndefined();
+    }
+  });
+
   it("takes nothing the server's schema would not", () => {
     const detail = wireDetail();
     const [mark] = detail.marks;

@@ -1,3 +1,4 @@
+import { docAgentChangedSlides, docAgentSlideToShow } from "@zeke/shared/docAgentPlaces";
 import { docImageUrl } from "@zeke/shared/docImageRules";
 import {
   collectReferencedSlideAssetIds,
@@ -70,6 +71,7 @@ import { DocHistoryPanel } from "./doc-history-panel.tsx";
 import { EditorPresence, type PresencePick } from "./doc-presence.tsx";
 import { PrivateCopyNotice } from "./private-copy-notice.tsx";
 import { DocsSidebarToggle } from "./docs-sidebar-toggle.tsx";
+import { useEditorAgentBar } from "./document-agent-bar.tsx";
 import {
   DocumentFailed,
   DocumentSyncWord,
@@ -704,6 +706,7 @@ function DeckEditor({
     [collaborators, goToSlide],
   );
   const editorComments = useDeckEditorComments({ comments, deck, people, userId, goToSlide });
+  const agents = useDeckAgents({ place, frame, spaceDeck, slideShown, goToSlide });
   return (
     <StudioSlidesEditor
       session={session}
@@ -738,6 +741,7 @@ function DeckEditor({
       }
       belowHeader={
         <>
+          {history.cover === undefined ? agents.bar : null}
           {notices === null ? null : <div className="px-4 pt-2 empty:hidden">{notices}</div>}
           <DeckBanners frame={frame} docs={docs} docId={docId} spaceDeck={spaceDeck} />
         </>
@@ -746,6 +750,7 @@ function DeckEditor({
       {...(targetSlideId === undefined ? {} : { targetSlideId })}
       {...(jumpToSlide === undefined ? {} : { jumpToSlide })}
       followSlideById
+      changes={agents.changes}
       presence={presence}
       selectable={role !== "view"}
       // The History takes the Format panel's place while it is open (B15).
@@ -757,6 +762,42 @@ function DeckEditor({
       {...(editorComments === undefined ? {} : { comments: editorComments })}
     />
   );
+}
+
+const focusSlideCanvas = () =>
+  document.querySelector<HTMLElement>('[aria-roledescription="slide canvas"]')?.focus();
+
+/** What agents changed in a Space's deck: the bar under its header, and what it marks. */
+function useDeckAgents({
+  place,
+  frame,
+  spaceDeck,
+  slideShown,
+  goToSlide,
+}: {
+  place: { readonly accountId: string; readonly workspaceId: string; readonly docId: string };
+  frame: DocumentFrameState;
+  spaceDeck: SpaceDeck;
+  slideShown: LatestValue<string | undefined>;
+  goToSlide: (slideId: string) => void;
+}) {
+  const shown = useRef(docAgentChangedSlides([]));
+  const goToChange = useCallback(() => {
+    const order = spaceDeck.deck().slides.map(({ id }) => id);
+    const slideId = docAgentSlideToShow(shown.current, order, slideShown.get());
+    if (slideId !== null) goToSlide(slideId);
+  }, [spaceDeck, slideShown, goToSlide]);
+  const { bar, marks } = useEditorAgentBar({
+    ...place,
+    frame,
+    onShow: goToChange,
+    onLeave: focusSlideCanvas,
+  });
+  const changes = useMemo(() => docAgentChangedSlides(marks), [marks]);
+  useEffect(() => {
+    shown.current = changes;
+  });
+  return { bar, changes };
 }
 
 /** A Space deck's comments in its page (`useDeckComments`), for the editor and its header. */

@@ -1,3 +1,4 @@
+import type { DocAgentChangedSlide } from "@zeke/shared/docAgentPlaces";
 import type { StudioChartSpec } from "@zeke/shared/studioCharts";
 import {
   parseSlideClipboard,
@@ -91,6 +92,7 @@ import type { DeckCollaborator } from "../../lib/deckPresence.ts";
 import { cn } from "../../lib/utils.ts";
 import type { SlideTextFormatState } from "../../lib/slideText.ts";
 import { SlidesPresenceOverlay } from "./studio-slides-presence.tsx";
+import { SlideChangesLayer } from "./studio-slides-changes.tsx";
 import { type SlideCommentMarks, SlideCommentPinsLayer } from "./studio-slides-comment-pins.tsx";
 import { type SlideCommentDraft, SlideCommentDraftLayer } from "./studio-slides-comment-draft.tsx";
 import { studioSlideTableHasCell, studioSlideTableCellAt } from "@zeke/shared/studioSlidesTables";
@@ -179,6 +181,8 @@ export interface StudioSlidesStageProps {
   readonly onTextCaret?: (objectId: string, anchor: number, head: number) => void;
   /** A Space deck's comment pins and underlines on this slide; none in Studio or for a viewer. */
   readonly comments?: SlideCommentMarks;
+  /** What an agent changed on this slide, while someone looks at it. */
+  readonly changes?: DocAgentChangedSlide | undefined;
   /**
    * A commenter's text boxes, to select text in (double-click or Enter);
    * none for an editor or a viewer. With it, the selection is a thin
@@ -267,6 +271,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
   presence,
   onTextCaret,
   comments,
+  changes,
   textReading,
   onTextRange,
   commentDraft,
@@ -1006,6 +1011,9 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
           />
         </div>
       ) : null}
+      {changes === undefined || changes.objects.length === 0 ? null : (
+        <SlideChangesLayer objects={changes.objects} slide={slide} theme={theme} scale={scale} />
+      )}
       {comments === undefined ? null : (
         // Under the selection's frame, so a pin on an object's corner never hides its handle.
         <SlideCommentPinsLayer

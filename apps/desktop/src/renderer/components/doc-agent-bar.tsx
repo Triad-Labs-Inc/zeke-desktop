@@ -12,8 +12,18 @@ import { useNow } from "../lib/useNow.ts";
 import { cn } from "../lib/utils.ts";
 import { Announcer, useFocusAfterUndo } from "./studio/studio-doc-agent-bar.tsx";
 
+/** Where the bar is: over a prose doc, in the editor of a deck or workbook, or on a whiteboard. */
+type BarPlace = "doc" | "editor" | "board";
+
+const barClass: Record<BarPlace, string> = {
+  doc: "shrink-0 border-b",
+  editor: "shrink-0 border-b",
+  board: "absolute inset-x-3 top-3 z-10 rounded-lg border",
+};
+const lineClass: Record<BarPlace, string> = { doc: "px-6", editor: "px-4", board: "px-3.5" };
+
 /**
- * What agents changed in the open doc or whiteboard of a Space, under its header, a line for each
+ * What agents changed in the open doc of any kind in a Space, under its header, a line for each
  * of their turns: whose agent it was and when, with Show changes, Undo for those who may edit,
  * and a Close that is this person's alone. The page under it keeps its place as lines come and go.
  */
@@ -22,7 +32,7 @@ export function DocAgentBar({
   view,
   runs,
   canUndo,
-  overBoard = false,
+  place = "doc",
   beforeUndo,
   onResize,
   onScrollToChange,
@@ -34,9 +44,10 @@ export function DocAgentBar({
   readonly canUndo: boolean;
   /**
    * On a whiteboard it lies over the board, whose items stay under the pointer as lines come and
-   * go, and what it shows is always brought into view: it may be anywhere.
+   * go. Anywhere but in a prose doc, what it shows is always brought into view: it may be on
+   * another slide or sheet, or anywhere on the board.
    */
-  readonly overBoard?: boolean;
+  readonly place?: BarPlace;
   /** Puts in the doc what the person is still writing: an Undo keeps only the edits it knows of. */
   readonly beforeUndo?: () => void;
   /** The bar takes `by` pixels more of the page below it, or fewer. Keep the three stable. */
@@ -66,8 +77,9 @@ export function DocAgentBar({
   const jumpsTo =
     view.marks.length === 0
       ? null
-      : (view.runs.find(({ id, undone }) => id === view.openRunId && (overBoard || undone !== null))
-          ?.id ?? null);
+      : (view.runs.find(
+          ({ id, undone }) => id === view.openRunId && (place !== "doc" || undone !== null),
+        )?.id ?? null);
   useEffect(() => {
     if (jumpsTo === null) return undefined;
     // Once the earlier wording is drawn.
@@ -85,7 +97,7 @@ export function DocAgentBar({
           aria-label="Agents’ changes"
           className={cn(
             "max-h-[122px] overflow-y-auto border-border bg-background text-detail",
-            overBoard ? "absolute inset-x-3 top-3 z-10 rounded-lg border" : "shrink-0 border-b",
+            barClass[place],
           )}
         >
           {view.runs.map((run) => (
@@ -96,7 +108,7 @@ export function DocAgentBar({
               isOpen={run.id === view.openRunId}
               isBusy={view.busyRunId !== null}
               canUndo={canUndo}
-              className={overBoard ? "px-3.5" : "px-6"}
+              className={lineClass[place]}
               problem={view.problem?.runId === run.id ? view.problem.message : null}
               onOpen={(isOpen) => void runs.open(isOpen ? run.id : null)}
               onUndo={() => {

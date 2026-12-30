@@ -488,6 +488,11 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
               composition.end(endedView);
               return false;
             },
+            blur: (leftView) => {
+              // Undoing an agent's run takes the focus first, and keeps only what the deck has.
+              composition.flush(leftView);
+              return false;
+            },
           },
       transformPasted: (slice) => (pasteIsOurs ? slice : withoutFormatting(slice)),
       clipboardSerializer: slideTextClipboardSerializer,

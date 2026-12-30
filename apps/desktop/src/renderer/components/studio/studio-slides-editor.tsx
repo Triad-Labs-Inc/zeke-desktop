@@ -1,3 +1,4 @@
+import type { DocAgentChangedSlides } from "@zeke/shared/docAgentPlaces";
 import type { StudioChartSpec } from "@zeke/shared/studioCharts";
 import type { StudioSlidesCommand } from "@zeke/shared/studioSlidesCommands";
 import type { DocSlidesCursor } from "@zeke/shared/docSyncProtocol";
@@ -243,6 +244,8 @@ export interface StudioSlidesEditorProps {
    * panel (a commenter) the comments are the whole right panel.
    */
   readonly comments?: StudioSlidesComments;
+  /** What an agent changed in a Space's deck, while someone looks at it: marked in the list and on the slide. */
+  readonly changes?: DocAgentChangedSlides | undefined;
 }
 
 /** A Space deck's comments in the editor (`comments`): its tab or panel, and its pins. */
@@ -393,6 +396,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   formatPanel: formatPanelOffered = true,
   renderToolbar,
   comments,
+  changes,
 }: StudioSlidesEditorProps) {
   const {
     deck,
@@ -1283,6 +1287,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                     canEdit={canEdit}
                     compact={compact}
                     {...(slidePresence === undefined ? {} : { slidePresence })}
+                    changes={changes}
                     onSelect={goToSlide}
                     onAddAfter={addSlideAfter}
                     onChangeLayout={changeLayout}
@@ -1341,6 +1346,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                         {...(onSlide === undefined ? {} : { presence: onSlide })}
                         {...(onTextCaret === undefined ? {} : { onTextCaret })}
                         {...(comments === undefined ? {} : { comments: comments.marks })}
+                        changes={changes?.get(currentSlide.id)}
                         {...(textReading === undefined ? {} : { textReading })}
                         {...(commentsOn ? { onTextRange } : {})}
                         commentDraft={commentDraft}
@@ -1402,6 +1408,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                       currentIndex={safeIndex}
                       canEdit={canEdit}
                       {...(slidePresence === undefined ? {} : { slidePresence })}
+                      changes={changes}
                       onSelect={goToSlide}
                       onAddAfter={addSlideAfter}
                       onChangeLayout={changeLayout}

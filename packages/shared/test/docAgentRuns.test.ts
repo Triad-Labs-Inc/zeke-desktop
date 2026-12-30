@@ -225,7 +225,9 @@ describe("The contracts of an agent's edit", () => {
 
   it("offers agents the same operations, each kind with a tool of its own", () => {
     expect(zekeEditSpaceDocTool.inputSchema).toMatchObject({ required: ["doc", "ops"] });
-    expect(zekeEditSpaceDocTool.description).toContain("zeke_edit_space_whiteboard");
+    expect(zekeEditSpaceDocTool.description).toContain(
+      "slides, sheets and whiteboards have tools of their own",
+    );
   });
 
   it("reads a list of Spaces from a server that does not know agents' edits", () => {
