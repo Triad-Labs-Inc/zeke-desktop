@@ -1,7 +1,16 @@
-import { assert, describe, it } from "@effect/vitest";
-import { type ChannelsView, livePing, type LiveView } from "@zeke/shared";
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
+import { StatementSync } from "node:sqlite";
+import { assert, describe, it, vi } from "@effect/vitest";
+import {
+  type ChannelsView,
+  type ConversationView,
+  type LiveNotice,
+  livePing,
+  type LiveView,
+} from "@zeke/shared";
 import { reconnectDelayMillis } from "@zeke/shared/reconnectTimings";
-import { Clock, Effect, Logger, Random } from "effect";
+import { Clock, Effect, type Layer, Logger, Random } from "effect";
 import { TestClock } from "effect/testing";
 // The room's own rules: pure, and nothing of the Worker comes with them.
 import {
@@ -14,6 +23,8 @@ import {
 } from "../../server/src/live/roomRouting.ts";
 import { CustomEmoji } from "../src/main/customEmoji/CustomEmoji.ts";
 import { Accounts } from "../src/main/accounts/Accounts.ts";
+import { Cache } from "../src/main/cache/Cache.ts";
+import { openCacheDatabase } from "../src/main/cache/cacheDatabase.ts";
 import { Channels, notices as channelNotices } from "../src/main/channels/Channels.ts";
 import { Live } from "../src/main/live/Live.ts";
 import { networkReturnPongMillis, networkReturnReadMillis } from "../src/main/live/liveLists.ts";
@@ -26,6 +37,7 @@ import {
   contentsOf,
   grace,
   holdRequests,
+  requestUrl,
   makeWorld,
   sealForTest,
   settle,
@@ -33,7 +45,13 @@ import {
   type TestWorld,
   waitForView,
 } from "./accountsFakes.ts";
-import { installChannelRoutes, makeChannelsWorld, waitForChannels } from "./channelsFakes.ts";
+import { makeCacheFolder } from "./cacheFakes.ts";
+import {
+  type FakeChannel,
+  installChannelRoutes,
+  makeChannelsWorld,
+  waitForChannels,
+} from "./channelsFakes.ts";
 import {
   clientMessagesOn,
   type LiveWorld,
@@ -69,8 +87,8 @@ const signedIn = (world: TestWorld, users: ReadonlyArray<TestUser>) => {
  * #lounge, public, with Grace only, and #plans, private, with both.
  * With `users`, those are signed in here instead (Grace's token second).
  */
-const adaWorld = (users: ReadonlyArray<TestUser> = [ada]) => {
-  const world = makeWorld();
+const adaWorld = (users: ReadonlyArray<TestUser> = [ada], cache?: Layer.Layer<Cache>) => {
+  const world = makeWorld(cache === undefined ? {} : { cache });
   installMemberRoutes(world.server);
   const routes = installChannelRoutes(world.server);
   const messageRoutes = installMessageRoutes(world.server, routes);
@@ -155,6 +173,32 @@ const advance = (millis: number) =>
     yield* TestClock.adjust(millis);
     for (let index = 0; index < 5; index += 1) yield* settle;
   });
+
+/** The live notice of a message `sequence` in the main list of `channelId`. */
+const newMessage = (channelId: string, sequence: number) =>
+  ({ _tag: "ChannelMessage", channelId, sequence, inMainList: true }) as const;
+
+/** Waits until conversation `channelId` of the list shows `text` as its preview. */
+const waitForChannelsText = (channelId: string, text: string) =>
+  waitForChannels(
+    (view) =>
+      view.workspace?.channels.find((channel) => channel.id === channelId)?.conversation
+        ?.lastEntryPreview?.text === text,
+  );
+
+/** Counts the rows SQLite statements write, in every open database, until `stop`. */
+const watchRowsWritten = () => {
+  const writes = vi.spyOn(StatementSync.prototype, "run");
+  return {
+    count: () =>
+      writes.mock.results.reduce(
+        (written, { type, value }) => written + (type === "return" ? Number(value.changes) : 0),
+        0,
+      ),
+    reset: () => writes.mockClear(),
+    stop: () => writes.mockRestore(),
+  };
+};
 
 /** Lets background work run, without moving the clock. */
 const settleALot = Effect.gen(function* () {
@@ -1338,6 +1382,109 @@ describe("Checking and refusals", () => {
   );
 });
 
+/**
+ * Ada's list with a conversation with Grace ("Hello Ada"). `use` gets what
+ * each message cost: whole lists loaded, messages read in Grace's, and
+ * views told to the window.
+ */
+const withGraceListed = <A, E>(
+  use: (
+    setup: ReturnType<typeof adaWorld> & {
+      readonly withGrace: FakeChannel;
+      readonly notify: (notice: LiveNotice) => void;
+      readonly costs: () => { lists: number; reads: number; views: number };
+      readonly graces: Effect.Effect<ConversationView | null | undefined, never, Channels>;
+    },
+  ) => Effect.Effect<A, E, Services>,
+  cache?: Layer.Layer<Cache>,
+) =>
+  Effect.gen(function* () {
+    const setup = adaWorld([ada], cache);
+    const { world, liveWorld, room, engine, routes, messageRoutes } = setup;
+    const withGrace = routes.addConversation(engine, [grace, ada], grace).conversation;
+    messageRoutes.post(withGrace, grace, "Hello Ada");
+    const count = (route: string) =>
+      world.server.requests.filter(
+        (request) => request.method === "GET" && request.path.split("?")[0] === route,
+      ).length;
+    return yield* run(world, liveWorld, () =>
+      Effect.gen(function* () {
+        const channels = yield* Channels;
+        yield* settleALot;
+        let views = 0;
+        yield* channels.follow(
+          Effect.sync(() => {
+            views += 1;
+          }),
+        );
+        const taken = { lists: 0, reads: 0, views: 0 };
+        const costs = () => {
+          const now = {
+            lists: count(`/api/workspaces/${engine}/channels`),
+            reads: count(`/api/workspaces/${engine}/channels/${withGrace.id}/messages`),
+            views,
+          };
+          const since = {
+            lists: now.lists - taken.lists,
+            reads: now.reads - taken.reads,
+            views: now.views - taken.views,
+          };
+          Object.assign(taken, now);
+          return since;
+        };
+        costs();
+        return yield* use({
+          ...setup,
+          withGrace,
+          notify: (notice) => room.openSockets(engine)[0]?.notify(notice),
+          costs,
+          graces: Effect.map(
+            channels.view,
+            (view) =>
+              view.workspace?.channels.find((channel) => channel.id === withGrace.id)?.conversation,
+          ),
+        });
+      }),
+    );
+  });
+
+/**
+ * Grace edits her "Hello Ada" to "Edited", and the list load that brings
+ * the new words is held, to fail. Then she answers in the thread: a plain
+ * reply, read alone, that says nothing of the edit.
+ */
+const editWithListHeld = ({
+  world,
+  engine,
+  messageRoutes,
+  withGrace,
+  notify,
+}: Pick<ReturnType<typeof adaWorld>, "world" | "engine" | "messageRoutes"> & {
+  readonly withGrace: FakeChannel;
+  readonly notify: (notice: LiveNotice) => void;
+}) =>
+  Effect.gen(function* () {
+    const hello = messageRoutes.messages.find((message) => message.channelId === withGrace.id);
+    if (hello === undefined) throw new Error("No message");
+    const held = holdRequests(world, `/api/workspaces/${engine}/channels`, { count: 1 });
+    messageRoutes.edit(hello, "Edited");
+    notify({
+      _tag: "MessagesChanged",
+      channelId: withGrace.id,
+      change: messageRoutes.latestChangeOf(withGrace.id),
+    });
+    yield* waitUntil("the list's load is out", () => held.held() === 1);
+    const reply = () => {
+      const { sequence } = messageRoutes.reply(hello, grace, "An aside");
+      notify({
+        ...newMessage(withGrace.id, sequence),
+        authorUserId: grace.id,
+        inMainList: false,
+      });
+    };
+    return { fail: () => held.release("fail"), reply };
+  });
+
 describe("What the room says", () => {
   it.effect(
     "keeps presence from Hello and each change, and drops it when the connection drops",
@@ -1887,7 +2034,7 @@ describe("What the room says", () => {
   );
 
   it.effect(
-    "brings a conversation someone else started into the list at its first message, then moves it up at once and loads the list once for its preview",
+    "brings a conversation someone else started into the list at its first message, then moves it up with each message, read alone",
     () =>
       Effect.gen(function* () {
         const { world, liveWorld, room, engine, general, messageRoutes, routes } = adaWorld();
@@ -1922,10 +2069,10 @@ describe("What the room says", () => {
                   ?.conversation;
               const entryBefore = conversationOf(listed)?.lastEntryAt;
               // A message in a conversation of the list moves it to the
-              // top here at once, and one load brings its words.
+              // top with its words, and loads no list.
               const listedLoads = loads();
               messageRoutes.post(started, grace, "Again");
-              socket?.notify({ _tag: "ChannelMessage", channelId: started.id, sequence: 2 });
+              socket?.notify({ ...newMessage(started.id, 2), authorUserId: grace.id });
               const bumped = yield* waitForChannels(
                 (current) => conversationOf(current)?.lastEntryPreview?.text === "Again",
               );
@@ -1942,7 +2089,7 @@ describe("What the room says", () => {
           );
         assert.isNotNull(view.workspace);
         assert.strictEqual(afterChannelMessage, 0);
-        assert.strictEqual(afterConversationMessage, 1);
+        assert.strictEqual(afterConversationMessage, 0);
         assert.notDeepEqual(after, before);
         assert.deepStrictEqual(preview, {
           kind: "message",
@@ -1951,6 +2098,226 @@ describe("What the room says", () => {
           isSelf: false,
         });
       }),
+  );
+
+  it.effect(
+    "shows a conversation's new message from one read, shared with its notification, one view and one cached row, and keeps it for a start offline",
+    () =>
+      Effect.gen(function* () {
+        const folder = makeCacheFolder();
+        const rows = watchRowsWritten();
+        yield* withGraceListed(
+          ({ liveWorld, messageRoutes, withGrace, notify, costs, graces }) =>
+            Effect.gen(function* () {
+              const { createdAt } = messageRoutes.post(withGrace, grace, "Lunch, <@user_ada>?");
+              rows.reset();
+              notify({ ...newMessage(withGrace.id, 2), authorUserId: grace.id });
+              yield* settleALot;
+              assert.deepStrictEqual(costs(), { lists: 0, reads: 1, views: 1 });
+              assert.strictEqual(rows.count(), 1);
+              assert.lengthOf(liveWorld.notifier.shown, 1);
+              const shown = yield* graces;
+              assert.strictEqual(shown?.lastEntryPreview?.isSelf, false);
+              assert.strictEqual(shown?.lastEntryPreview?.authorName, grace.name);
+              assert.strictEqual(shown?.lastEntryAt?.epochMilliseconds, Date.parse(createdAt));
+              // The room says it again: nothing more.
+              notify({ ...newMessage(withGrace.id, 2), authorUserId: grace.id });
+              yield* settleALot;
+              assert.deepStrictEqual(costs(), { lists: 0, reads: 0, views: 0 });
+            }),
+          Cache.layer({ folder }),
+        ).pipe(Effect.ensuring(Effect.sync(rows.stop)));
+        const file = readdirSync(folder).find((name) => name.endsWith(".sqlite")) ?? "";
+        const kept = openCacheDatabase(join(folder, file));
+        const words = kept
+          .workspaces()
+          .flatMap(({ id }) => kept.channels(id))
+          .map((channel) => channel.conversation?.lastEntryPreview?.text);
+        kept.close();
+        assert.isTrue(words.some((text) => text?.startsWith("Lunch, ") === true));
+      }),
+  );
+
+  it.effect("takes the message the channel on screen just read, with no read of its own", () =>
+    withGraceListed(({ engine, messageRoutes, withGrace, notify, costs, graces }) =>
+      Effect.gen(function* () {
+        yield* (yield* Channels).select(ada.id, engine, withGrace.id);
+        yield* waitForMessages((view) => view.channel?.messages.length === 1);
+        yield* settleALot;
+        costs();
+        const { position } = messageRoutes.post(withGrace, grace, "On screen");
+        // An own message, from another computer: it notifies nobody.
+        notify({ ...newMessage(withGrace.id, 2), position, authorUserId: ada.id });
+        yield* settleALot;
+        const { lists, reads } = costs();
+        assert.deepStrictEqual({ lists, reads }, { lists: 0, reads: 1 });
+        assert.strictEqual((yield* graces)?.lastEntryPreview?.text, "On screen");
+      }),
+    ),
+  );
+
+  it.effect("moves a conversation for a plain reply, and keeps its preview", () =>
+    withGraceListed(({ messageRoutes, withGrace, notify, costs, graces }) =>
+      Effect.gen(function* () {
+        const parent = messageRoutes.post(withGrace, grace, "Parent");
+        notify({ ...newMessage(withGrace.id, 2), authorUserId: grace.id });
+        yield* settleALot;
+        const reply = messageRoutes.reply(parent, grace, "An aside");
+        notify({
+          ...newMessage(withGrace.id, reply.sequence),
+          authorUserId: grace.id,
+          inMainList: false,
+        });
+        yield* settleALot;
+        assert.strictEqual(costs().lists, 0);
+        const shown = yield* graces;
+        assert.strictEqual(shown?.lastEntryPreview?.text, "Parent");
+        assert.strictEqual(shown?.lastEntryAt?.epochMilliseconds, Date.parse(reply.createdAt));
+      }),
+    ),
+  );
+
+  const listStatus = Effect.flatMap(Channels, (channels) =>
+    Effect.map(channels.view, (view) => view.workspace?.status),
+  );
+
+  it.effect("repairs a list whose load failed at the next message, though it was read", () =>
+    withGraceListed((setup) =>
+      Effect.gen(function* () {
+        const { fail, reply } = yield* editWithListHeld(setup);
+        fail();
+        yield* settleALot;
+        assert.strictEqual(yield* listStatus, "unreachable");
+        assert.strictEqual((yield* setup.graces)?.lastEntryPreview?.text, "Hello Ada");
+        setup.costs();
+        reply();
+        yield* settleALot;
+        assert.strictEqual((yield* setup.graces)?.lastEntryPreview?.text, "Edited");
+        assert.strictEqual(yield* listStatus, "loaded");
+        assert.strictEqual(setup.costs().lists, 1);
+        // Repaired: the next message loads no list.
+        reply();
+        yield* settleALot;
+        assert.strictEqual(setup.costs().lists, 0);
+      }),
+    ),
+  );
+
+  it.effect("loads the list once more when its load fails after a message came meanwhile", () =>
+    withGraceListed((setup) =>
+      Effect.gen(function* () {
+        const { fail, reply } = yield* editWithListHeld(setup);
+        reply();
+        yield* settleALot;
+        setup.costs();
+        fail();
+        yield* settleALot;
+        assert.strictEqual((yield* setup.graces)?.lastEntryPreview?.text, "Edited");
+        assert.strictEqual(yield* listStatus, "loaded");
+        assert.strictEqual(setup.costs().lists, 1);
+      }),
+    ),
+  );
+
+  it.effect("asks a server whose list keeps failing once per message, and never by itself", () =>
+    withGraceListed((setup) =>
+      Effect.gen(function* () {
+        const { world, engine } = setup;
+        const { fail, reply } = yield* editWithListHeld(setup);
+        const listPath = `/api/workspaces/${engine}/channels`;
+        fail();
+        yield* settleALot;
+        const answering = world.server.answer;
+        let asked = 0;
+        world.server.answer = async (input, init) => {
+          if (requestUrl(input).pathname !== listPath) return answering(input, init);
+          asked += 1;
+          throw new TypeError("fetch failed");
+        };
+        for (const expected of [1, 2, 3]) {
+          reply();
+          yield* settleALot;
+          assert.strictEqual(asked, expected);
+        }
+        world.server.answer = answering;
+        // Three messages while one load is out: that load, and one after it.
+        const out = holdRequests(world, listPath, { count: 1 });
+        reply();
+        yield* waitUntil("the list's load is out", () => out.held() === 1);
+        const failing = holdRequests(world, listPath);
+        failing.release("fail");
+        reply();
+        reply();
+        yield* settleALot;
+        out.release("fail");
+        yield* settleALot;
+        assert.strictEqual(out.held() + failing.held(), 2);
+        assert.strictEqual(yield* listStatus, "unreachable");
+      }),
+    ),
+  );
+
+  it.effect(
+    "loads the whole list when the message cannot be read, is gone, or the notice says nothing of it",
+    () =>
+      withGraceListed(({ world, engine, messageRoutes, withGrace, notify, costs, graces }) =>
+        Effect.gen(function* () {
+          const textNow = Effect.map(graces, (shown) => shown?.lastEntryPreview?.text);
+          const messagesPath = `/api/workspaces/${engine}/channels/${withGrace.id}/messages`;
+          // The connection drops between the notice and the read.
+          const dropped = holdRequests(world, messagesPath, { count: 1 });
+          messageRoutes.post(withGrace, grace, "Dropped");
+          notify({ ...newMessage(withGrace.id, 2), authorUserId: grace.id });
+          yield* waitUntil("the read is out", () => dropped.held() === 1);
+          assert.strictEqual(costs().lists, 0);
+          dropped.release("fail");
+          yield* waitForChannelsText(withGrace.id, "Dropped");
+          yield* settleALot;
+          assert.strictEqual(costs().lists, 1);
+
+          // No answer for three seconds: the list, once, and the late answer changes nothing.
+          const slow = holdRequests(world, messagesPath, { count: 1 });
+          messageRoutes.post(withGrace, grace, "Slow");
+          notify({ ...newMessage(withGrace.id, 3), authorUserId: grace.id });
+          yield* waitUntil("the read is out", () => slow.held() === 1);
+          yield* advance(3_000);
+          yield* waitForChannelsText(withGrace.id, "Slow");
+          yield* settleALot;
+          assert.strictEqual(costs().lists, 1);
+          slow.release();
+          yield* settleALot;
+          assert.strictEqual(costs().lists, 0);
+
+          // The read fails after a plain reply behind it was placed.
+          const behind = holdRequests(world, messagesPath, { count: 1 });
+          const parent = messageRoutes.post(withGrace, grace, "Behind a reply");
+          notify({ ...newMessage(withGrace.id, 4), authorUserId: grace.id });
+          yield* waitUntil("the read is out", () => behind.held() === 1);
+          messageRoutes.reply(parent, grace, "An aside");
+          notify({ ...newMessage(withGrace.id, 5), authorUserId: grace.id, inMainList: false });
+          yield* settleALot;
+          assert.strictEqual(costs().lists, 0);
+          assert.strictEqual(yield* textNow, "Slow");
+          behind.release("fail");
+          yield* waitForChannelsText(withGrace.id, "Behind a reply");
+          yield* settleALot;
+          assert.strictEqual(costs().lists, 1);
+
+          // Deleted before it was read.
+          messageRoutes.remove(messageRoutes.post(withGrace, grace, "Gone"));
+          notify({ ...newMessage(withGrace.id, 6), authorUserId: grace.id });
+          yield* settleALot;
+          assert.strictEqual(costs().lists, 1);
+
+          // An older server, or a history line: no `inMainList`, and no read.
+          messageRoutes.post(withGrace, grace, "Said nothing of");
+          notify({ _tag: "ChannelMessage", channelId: withGrace.id, sequence: 7 });
+          yield* settleALot;
+          const { lists, reads } = costs();
+          assert.deepStrictEqual({ lists, reads }, { lists: 1, reads: 0 });
+          assert.strictEqual(yield* textNow, "Said nothing of");
+        }),
+      ),
   );
 
   it.effect(
