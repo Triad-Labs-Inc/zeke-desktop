@@ -1135,6 +1135,8 @@ const api: ZekeApi = {
   // Read once, here, like the title bar.
   sidebarWidth: sidebarWidthFromArguments(process.argv),
   setSidebarWidth: (width) => ipcRenderer.invoke(IpcChannel.setSidebarWidth, { width }),
+  contactSupport: (topicTitle) =>
+    ipcRenderer.invoke(IpcChannel.contactSupport, topicTitle === undefined ? {} : { topicTitle }),
   isFullScreen: () => ipcRenderer.invoke(IpcChannel.getFullScreen),
   getZoom: () => ipcRenderer.invoke(IpcChannel.getZoom),
   changeZoom: (step) => ipcRenderer.invoke(IpcChannel.changeZoom, step),

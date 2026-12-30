@@ -343,6 +343,8 @@ export const IpcChannel = {
   missionControlChanged: "window:mission-control-changed",
   /** The sidebar's new width, dragged by the person; remembered on this computer. */
   setSidebarWidth: "window:set-sidebar-width",
+  /** Opens a prefilled Help & support email in the system mail app. */
+  contactSupport: "support:contact",
   /** Main to window: open Settings at the section named, from the menu's Settings…. */
   openSettings: "settings:open",
   ...ThreadsIpcChannel,
@@ -664,6 +666,11 @@ export type ComposerChoicesChannel = (typeof composerChoicesChannels)[number];
 export const windowLayoutChannels = [IpcChannel.setSidebarWidth] as const;
 
 export type WindowLayoutChannel = (typeof windowLayoutChannels)[number];
+
+/** The channels the window invokes for Help & support. */
+export const supportChannels = [IpcChannel.contactSupport] as const;
+
+export type SupportChannel = (typeof supportChannels)[number];
 
 /**
  * The channels the window invokes for the files attached in the message
@@ -2066,6 +2073,13 @@ export interface ZekeApi
   readonly sidebarWidth: number;
   /** Remembers the sidebar's width on this computer, once a drag or a key changed it. */
   setSidebarWidth(width: number): Promise<void>;
+  /**
+   * Opens a prefilled Help & support email to `founders@triadlabs.ai` in the
+   * system mail app. The main process owns the recipient and build details;
+   * `topicTitle`, if passed, only refines the subject line. Returns whether
+   * the mail app opened.
+   */
+  contactSupport(topicTitle?: string): Promise<boolean>;
   /** Whether the window is full screen, where macOS hides the traffic lights. */
   isFullScreen(): Promise<boolean>;
   /** The window's zoom, which the View menu changes too; see `windowZoom.ts`. */

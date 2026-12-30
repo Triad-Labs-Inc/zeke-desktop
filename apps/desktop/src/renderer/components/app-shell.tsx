@@ -24,7 +24,7 @@ import { useMessages } from "../lib/useMessages.ts";
 import { useMissionControl } from "../lib/useMissionControl.ts";
 import { notificationNoticeOf, useNotificationSettings } from "../lib/useNotificationSettings.ts";
 import { useReleaseNotes } from "../lib/useReleaseNotes.ts";
-import { useSettings } from "../lib/useSettings.ts";
+import { useWindowOverlay } from "../lib/useWindowOverlay.ts";
 import { screenPathFor, useAnalyticsReports } from "../lib/useAnalyticsReports.ts";
 import { OpenSettingsContext } from "../lib/openSettings.ts";
 import { useSignedOutCommentDrafts } from "../lib/useSignedOutCommentDrafts.ts";
@@ -36,6 +36,7 @@ import { useSidebarCollapsed } from "../lib/useSidebarCollapsed.ts";
 import { useSidebarWidth } from "../lib/useSidebarWidth.ts";
 import { useNarrowSidebar } from "../lib/useNarrowWindow.ts";
 import { cn } from "../lib/utils.ts";
+import { buildNameOf } from "../lib/updates.ts";
 import { useUpdates } from "../lib/useUpdates.ts";
 import { useWorkspacePage } from "../lib/useWorkspacePage.ts";
 import { SlackInviteContext } from "./slack-profile.tsx";
@@ -43,6 +44,8 @@ import { canInvitePeople } from "@zeke/shared/workspacePermissions";
 import { useWorkspaces } from "../lib/useWorkspaces.ts";
 import { findSelectedEntry } from "../lib/workspaces.ts";
 import { onboardingScreen, useFreshSignIn, useWorkspaceSetup } from "../lib/onboarding.ts";
+import { HelpPage } from "./help-page.tsx";
+import { HelpSidebar } from "./help-sidebar.tsx";
 import { JoinDialog } from "./join.tsx";
 import { AccountMenu } from "./accounts.tsx";
 import { AttachmentsProvider } from "./attachments-provider.tsx";
@@ -87,6 +90,8 @@ import { DocsSidebarOverlayContext, useDocsSidebarOverlay } from "./docs-sidebar
  * and no sidebar. Settings, opened from the app's menu, still shows the
  * usual frame.
  */
+const emailSupport = (topicTitle?: string) => window.zeke.contactSupport(topicTitle);
+
 export function AppShell() {
   const accounts = useAccounts();
   const workspaces = useWorkspaces();
@@ -114,10 +119,12 @@ export function AppShell() {
   const customEmoji = useCustomEmoji(selectedEntry?.workspace.name);
   const workspaceSidebar = useRef<HTMLElement>(null);
   const settingsSidebar = useRef<HTMLElement>(null);
-  const settings = useSettings(workspaces, workspaceSidebar);
+  const helpSidebar = useRef<HTMLElement>(null);
+  const overlay = useWindowOverlay(workspaces, workspaceSidebar);
+  const { settings, help } = overlay;
   const docs = useDocs(selectedEntry);
-  // Every move in the workspace closes Settings, which covers its pages.
-  const pages = useWorkspacePage(selectedEntry, channels, settings.close);
+  // Every move in the workspace closes Settings or Help, which cover its pages.
+  const pages = useWorkspacePage(selectedEntry, channels, overlay.close);
   // "Invite to Zeke" on someone only in Slack: the Invite page, where
   // invite links are made, for someone who may make one.
   const canInvite = selectedEntry !== undefined && canInvitePeople(selectedEntry.workspace.role);
@@ -138,6 +145,9 @@ export function AppShell() {
   // Narrowed through `settingsOpen` below, so the open section has its type.
   const settingsSection = settings.section;
   const settingsOpen = settingsSection !== undefined;
+  const helpOpen = help.isOpen;
+  const overlayOpen = overlay.isOpen;
+  const supportBuildLabel = updates.view === undefined ? null : buildNameOf(updates.view);
   const studioScope = useMemo(
     () =>
       selectedEntry !== undefined
@@ -145,7 +155,7 @@ export function AppShell() {
         : null,
     [selectedEntry],
   );
-  useStudioSync(studioScope, pages.page === "studio" && !settingsOpen);
+  useStudioSync(studioScope, pages.page === "studio" && !overlayOpen);
   // After the sync above, which empties Studio for another workspace.
   useOpenedPlace(selectedEntry, (place) => {
     if (place.kind === "doc") {
@@ -161,21 +171,20 @@ export function AppShell() {
   const [sidebarCollapsed, setSidebarCollapsed] = useSidebarCollapsed();
   // In DMs and Inbox the directory manages its own horizontal padding, while
   // keeping the exact same user-resizable `sidebarWidth` across every place
-  // (Home Chats & Threads, DMs, Inbox, and Settings) so nothing jumps.
-  const directoryColumn = !settingsOpen && usesDirectoryColumn(pages.directory);
+  // (Home Chats & Threads, DMs, Inbox, Settings, and Help) so nothing jumps.
+  const directoryColumn = !overlayOpen && usesDirectoryColumn(pages.directory);
   // Under 1,100 px the Docs sidebar leaves its column for the page bar's
   // toggle and opens over the page (F31b).
   const docsFolded =
-    useNarrowSidebar() && !settingsOpen && pages.directory === "docs" && pages.page === "docs";
+    useNarrowSidebar() && !overlayOpen && pages.directory === "docs" && pages.page === "docs";
   const docsOverlay = useDocsSidebarOverlay(
     docsFolded,
     `${docs.openDocId} ${JSON.stringify(docs.spacesPage)} ${docs.openRequest}`,
     workspaceSidebar,
   );
-  // Settings' sidebar is its only way around, so it always shows.
-  const sidebarHidden =
-    docsOverlay === null ? sidebarCollapsed && !settingsOpen : !docsOverlay.open;
-  const toggleSidebar = settingsOpen
+  // Settings' and Help's sidebars are their only way around, so they always show.
+  const sidebarHidden = docsOverlay === null ? sidebarCollapsed && !overlayOpen : !docsOverlay.open;
+  const toggleSidebar = overlayOpen
     ? null
     : (docsOverlay?.toggle ?? (() => setSidebarCollapsed(!sidebarCollapsed)));
   const pasteInvite = () => setPastingInvite(true);
@@ -186,8 +195,8 @@ export function AppShell() {
     setPastingInvite(false);
   }
   // Creating a workspace from the canvas keeps the canvas over it until
-  // its Slack step is done or skipped; Settings opening or joining an invite ends it.
-  const workspaceSetup = useWorkspaceSetup(accounts.view, workspaces.view, settingsOpen, invite);
+  // its Slack step is done or skipped; Settings/Help opening or joining an invite ends it.
+  const workspaceSetup = useWorkspaceSetup(accounts.view, workspaces.view, overlayOpen, invite);
   // The Slack step reloads the connection on focus, as Settings › Slack
   // does, so coming back from the browser shows it connected.
   const slack = useSlack(settingsSection === "slack" || workspaceSetup.setup?.stage === "slack");
@@ -201,21 +210,21 @@ export function AppShell() {
     fresh: freshSignIn.state,
     setup: workspaceSetup.setup,
   });
-  // Remember whether Settings was opened from an active onboarding invite so
-  // we don't pop modal JoinDialog over Settings (whose dismissal would discard
-  // the invite), while still showing a newly arriving invite link over Settings.
-  const [prevSettingsOpen, setPrevSettingsOpen] = useState(false);
-  const [inviteBehindSettings, setInviteBehindSettings] = useState(false);
-  let hideJoinOverSettings = inviteBehindSettings;
-  if (settingsOpen !== prevSettingsOpen) {
-    hideJoinOverSettings = settingsOpen && canvasScreen !== null && invite !== null;
-    setPrevSettingsOpen(settingsOpen);
-    setInviteBehindSettings(hideJoinOverSettings);
-  } else if (hideJoinOverSettings && invite === null) {
-    hideJoinOverSettings = false;
-    setInviteBehindSettings(false);
+  // Remember whether Settings or Help was opened from an active onboarding invite
+  // so we don't pop modal JoinDialog over it (whose dismissal would discard the
+  // invite), while still showing a newly arriving invite link over the overlay.
+  const [prevOverlayOpen, setPrevOverlayOpen] = useState(false);
+  const [inviteBehindOverlay, setInviteBehindOverlay] = useState(false);
+  let hideJoinOverOverlay = inviteBehindOverlay;
+  if (overlayOpen !== prevOverlayOpen) {
+    hideJoinOverOverlay = overlayOpen && canvasScreen !== null && invite !== null;
+    setPrevOverlayOpen(overlayOpen);
+    setInviteBehindOverlay(hideJoinOverOverlay);
+  } else if (hideJoinOverOverlay && invite === null) {
+    hideJoinOverOverlay = false;
+    setInviteBehindOverlay(false);
   }
-  const onboarding = settingsOpen ? null : canvasScreen;
+  const onboarding = overlayOpen ? null : canvasScreen;
   useAnalyticsReports({
     accounts: accounts.view,
     workspaces: workspaces.view,
@@ -224,6 +233,7 @@ export function AppShell() {
     workspaceRole: selectedEntry?.workspace.role,
     screen: screenPathFor({
       settingsSection,
+      helpTopic: helpOpen ? help.topic : undefined,
       onboarding: onboarding !== null,
       page: pages.page,
       place: pages.place,
@@ -281,6 +291,7 @@ export function AppShell() {
             workspaces={workspaces}
             messages={messages}
             settings={settings}
+            help={help}
             updates={updates}
             appearance={appearance}
             notificationSettings={notificationSettings}
@@ -306,7 +317,7 @@ export function AppShell() {
               unread={unread}
               pages={pages}
               docs={docs}
-              closeSettings={settingsOpen ? settings.close : null}
+              closeSettings={overlayOpen ? overlay.close : null}
               onSearchWorkspace={pages.openSearch}
               sidebarShown={!sidebarHidden}
               onToggleSidebar={toggleSidebar}
@@ -316,7 +327,7 @@ export function AppShell() {
               entry={selectedEntry}
               docs={docs}
               live={live}
-              takesFiles={pages.page === "docs" && !settingsOpen}
+              takesFiles={pages.page === "docs" && !overlayOpen}
             >
               <div className="relative flex min-h-0 flex-1">
                 <Rail
@@ -325,6 +336,7 @@ export function AppShell() {
                   messages={messages}
                   pages={pages}
                   settings={settings}
+                  help={help}
                   updates={updates}
                   appearance={appearance}
                   notificationSettings={notificationSettings}
@@ -332,7 +344,7 @@ export function AppShell() {
                   inboxUnread={inboxOf(inbox.view, selectedEntry)?.unreadCount ?? 0}
                   onJoinWithCode={() => {
                     if (canvasScreen !== null) {
-                      settings.close();
+                      overlay.close();
                     }
                     pasteInvite();
                   }}
@@ -359,7 +371,7 @@ export function AppShell() {
                 >
                   <Sidebar
                     ref={workspaceSidebar}
-                    hidden={settingsOpen}
+                    hidden={overlayOpen}
                     workspaces={workspaces}
                     channels={channels}
                     pages={pages}
@@ -383,9 +395,17 @@ export function AppShell() {
                       updates={updates}
                     />
                   ) : null}
+                  {helpOpen ? (
+                    <HelpSidebar
+                      ref={helpSidebar}
+                      help={help}
+                      workspaces={workspaces}
+                      onEmailSupport={emailSupport}
+                    />
+                  ) : null}
                   <SidebarFoot
                     // Directory columns (DMs and Inbox) have no side padding of
-                    // their own; Home's and Settings' do, which the foot's hairline runs through.
+                    // their own; Home's, Settings' and Help's do, which the foot's hairline runs through.
                     className={directoryColumn ? "px-2" : "-mx-2 px-2"}
                     entry={selectedEntry}
                     live={live}
@@ -396,13 +416,13 @@ export function AppShell() {
                     focusWhenGone={() =>
                       workspaceSidebar.current?.hidden === false
                         ? workspaceSidebar.current
-                        : settingsSidebar.current
+                        : (settingsSidebar.current ?? helpSidebar.current)
                     }
                   />
                   {docsOverlay === null ? <SidebarResizer sidebar={sidebarWidth} /> : null}
                 </div>
                 <div
-                  hidden={settingsOpen}
+                  hidden={overlayOpen}
                   // Out of the tab order behind the open Docs sidebar, where it can't be seen.
                   inert={docsOverlay?.open === true}
                   className="flex min-w-0 flex-1"
@@ -428,7 +448,7 @@ export function AppShell() {
                                 docs={docs}
                                 pages={pages}
                                 slack={slack}
-                                coveredBySettings={settingsOpen}
+                                coveredBySettings={overlayOpen}
                                 openSlackSettings={openSlackSettings}
                                 openNotificationSettings={openNotificationSettings}
                                 notices={notices}
@@ -462,15 +482,22 @@ export function AppShell() {
                     notices={outlivedNotices}
                   />
                 ) : null}
+                {helpOpen ? (
+                  <HelpPage
+                    help={help}
+                    buildLabel={supportBuildLabel}
+                    onEmailSupport={emailSupport}
+                  />
+                ) : null}
               </div>
             </ArrangingProvider>
             {/*
-             * Suppress JoinDialog only when Settings was opened over an existing
+             * Suppress JoinDialog only when Settings or Help was opened over an existing
              * onboarding invite or paste card (so Back returns to it untouched).
-             * A new invite link arriving while Settings is open still opens here.
+             * A new invite link arriving while Settings/Help is open still opens here.
              */}
-            {settingsOpen &&
-            (hideJoinOverSettings || (canvasScreen !== null && invite === null)) ? null : (
+            {overlayOpen &&
+            (hideJoinOverOverlay || (canvasScreen !== null && invite === null)) ? null : (
               <JoinDialog
                 accounts={accounts}
                 workspaces={workspaces}

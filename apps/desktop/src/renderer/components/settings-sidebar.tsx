@@ -1,5 +1,6 @@
 import { ChevronLeftIcon } from "lucide-react";
-import { type KeyboardEvent, type RefObject, useId } from "react";
+import { type RefObject, useId } from "react";
+import { moveBetweenSidebarRows } from "../lib/sidebarNav.ts";
 import {
   isWorkspaceSectionListed,
   type SettingsSection,
@@ -69,7 +70,7 @@ export function SettingsSidebar({
       <nav
         aria-label="Settings sections"
         className="flex min-h-0 flex-col overflow-y-auto [scrollbar-gutter:stable]"
-        onKeyDown={moveBetweenRows}
+        onKeyDown={(event) => moveBetweenSidebarRows(event, "[data-section-row]")}
       >
         <h3 id={appGroupId} className={cn(sectionHeadingClass, "px-2 pb-1.5")}>
           App
@@ -155,36 +156,4 @@ function SectionRow({
       </button>
     </li>
   );
-}
-
-/** The row `key` moves the focus to, from row `current` of `count`; `undefined` for any other key. */
-function rowAfterKey(key: string, current: number, count: number): number | undefined {
-  switch (key) {
-    case "ArrowDown":
-      return Math.min(current + 1, count - 1);
-    case "ArrowUp":
-      return Math.max(current - 1, 0);
-    case "Home":
-      return 0;
-    case "End":
-      return count - 1;
-    default:
-      return undefined;
-  }
-}
-
-/**
- * ArrowUp and ArrowDown move the focus to the section row above or below;
- * Home and End to the ends. The workspace card between the groups is
- * reached with Tab, not these keys.
- */
-function moveBetweenRows(event: KeyboardEvent<HTMLElement>) {
-  const rows = [...event.currentTarget.querySelectorAll<HTMLElement>("[data-section-row]")];
-  const current = rows.findIndex((row) => row === document.activeElement);
-  const next = current === -1 ? undefined : rowAfterKey(event.key, current, rows.length);
-  if (next === undefined) {
-    return;
-  }
-  event.preventDefault();
-  rows[next]?.focus();
 }

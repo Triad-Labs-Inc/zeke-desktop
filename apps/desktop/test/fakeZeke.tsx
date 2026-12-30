@@ -678,6 +678,8 @@ export function stubZeke(
       titleBar?: TitleBar;
       /** The sidebar's width when the window opened; 300 by default. */
       sidebarWidth?: number;
+      /** What `contactSupport` answers; opened (`true`) by default. */
+      contactSupportAnswer?: boolean;
       /** Answers the ask whether the window is full screen; defaults to not. */
       isFullScreen?: ZekeApi["isFullScreen"];
     } = {},
@@ -883,6 +885,7 @@ export function stubZeke(
   };
   const composerChoiceListeners = new Set<(view: ComposerChoicesViewEncoded) => void>();
   const sidebarWidthCalls: Array<number> = [];
+  const supportCalls: Array<{ readonly topicTitle: string | undefined }> = [];
   let zoomLevel = 0;
   const composerChoiceCalls: Array<
     { name: "setFormattingShown"; shown: boolean } | { name: "rememberEmoji"; emoji: string }
@@ -1671,6 +1674,10 @@ export function stubZeke(
       sidebarWidthCalls.push(width);
       return Promise.resolve();
     },
+    contactSupport: (topicTitle) => {
+      supportCalls.push({ topicTitle });
+      return Promise.resolve(options.contactSupportAnswer ?? true);
+    },
     isFullScreen: options.isFullScreen ?? (() => Promise.resolve(false)),
     getZoom: () => Promise.resolve(zoomViewOf(zoomLevel)),
     changeZoom: (step) => {
@@ -1845,6 +1852,7 @@ export function stubZeke(
     },
     composerChoiceCalls,
     sidebarWidthCalls,
+    supportCalls,
     pushComposerChoices(view: ComposerChoicesViewEncoded) {
       currentComposerChoices = view;
       for (const listener of composerChoiceListeners) listener(view);

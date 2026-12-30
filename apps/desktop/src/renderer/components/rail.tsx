@@ -2,6 +2,7 @@ import type { UnreadViewEncoded } from "@zeke/shared";
 import { unreadCountLabel, unreadCountWords } from "@zeke/shared/unreadCounts";
 import { canBrowseChannels, canInvitePeople } from "@zeke/shared/workspacePermissions";
 import {
+  CircleHelpIcon,
   HouseIcon,
   InboxIcon,
   type LucideIcon,
@@ -23,6 +24,7 @@ import {
   settingsShortcutKeys,
   settingsShortcutLabel,
 } from "../lib/useSettings.ts";
+import type { HelpController } from "../lib/useWindowOverlay.ts";
 import type { UpdatesController } from "../lib/useUpdates.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
@@ -50,6 +52,7 @@ export function Rail({
   messages,
   pages,
   settings,
+  help,
   updates,
   appearance,
   notificationSettings,
@@ -66,6 +69,8 @@ export function Rail({
   pages: WorkspacePageController;
   /** Settings, which the menus open and a place closes. */
   settings: SettingsController;
+  /** In-app Help Center & Knowledge Base. */
+  help: HelpController;
   /** Whether an update is ready or available, which the account menu shows and can restart into. */
   updates: UpdatesController;
   /** The theme and font choices, which the account menu's Theme and Font change. */
@@ -136,7 +141,7 @@ export function Rail({
                 label="Spaces"
                 active={pages.place === "docs"}
                 onClick={() => {
-                  if (pages.page === "docs" && settings.section === undefined) {
+                  if (pages.page === "docs" && settings.section === undefined && !help.isOpen) {
                     onDocsAgain();
                   }
                   pages.go("docs");
@@ -186,12 +191,14 @@ export function Rail({
               : undefined
           }
         />
+        <RailHelpButton help={help} />
         <RailSettingsButton settings={settings} />
         <AccountMenu
           accounts={accounts}
           workspaces={workspaces}
           messages={messages}
           settings={settings}
+          help={help}
           updates={updates}
           appearance={appearance}
           notificationSettings={notificationSettings}
@@ -268,6 +275,32 @@ function RailPlace({
         ) : null}
       </button>
     </li>
+  );
+}
+
+function RailHelpButton({ help }: { help: HelpController }) {
+  const open = help.isOpen;
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <button
+            type="button"
+            aria-current={open ? "page" : undefined}
+            onClick={() => {
+              if (!open) {
+                help.open();
+              }
+            }}
+            className={railPlaceClass(open)}
+          />
+        }
+      >
+        <CircleHelpIcon aria-hidden="true" className="size-[17px]" strokeWidth={1.75} />
+        Help
+      </TooltipTrigger>
+      <TooltipContent side="right">Help &amp; support</TooltipContent>
+    </Tooltip>
   );
 }
 

@@ -36,6 +36,7 @@ import {
   notificationSettingsChannels,
   releaseNotesChannels,
   slackChannels,
+  supportChannels,
   studioChannels,
   studioPublishChannels,
   studioPrivateCopyChannels,
@@ -122,6 +123,7 @@ import { makeStudioRunAnalytics } from "./telemetry/studioRunEvents.ts";
 import { quitFlushTimeout, Telemetry } from "./telemetry/Telemetry.ts";
 import { closeActionFor, quitsWhenLastWindowCloses } from "./macOptions/windowClosing.ts";
 import { startSlidesPresenter } from "./slidesPresenter/electronServices.ts";
+import { makeSupportIpcHandlers, supportBuildLabel } from "./support/supportIpc.ts";
 import { allowSlowConnections } from "./slowConnections.ts";
 import { electronJoinListener } from "./invites/electronServices.ts";
 import { Join } from "./invites/Join.ts";
@@ -938,6 +940,13 @@ const runApp = (
     // computer.
     const windowLayout = yield* startWindowLayout(path.join(userData, "window.json"));
     answerWindowCalls(windowLayoutChannels, Promise.resolve(windowLayout.handlers));
+
+    // Help & support email opens the system mail app with the running build's
+    // info; ready before sign-in so Help works on the welcome screen too.
+    const supportHandlers = yield* makeSupportIpcHandlers(
+      supportBuildLabel(app.getVersion(), process.platform, process.arch),
+    ).pipe(Effect.provide(electronSystemBrowser));
+    answerWindowCalls(supportChannels, Promise.resolve(supportHandlers));
 
     // A window that hid has not closed, so this runs only after a real
     // close. Registered before the first window opens: without a listener
