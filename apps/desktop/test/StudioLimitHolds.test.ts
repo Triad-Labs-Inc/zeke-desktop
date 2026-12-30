@@ -1593,9 +1593,14 @@ describe("Usage limits across a restart", () => {
     },
   );
 
-  it.live.each(["disconnect", "sign_out"] as const)(
-    "answers a %s that waits as soon as the person goes to another workspace",
-    (action) => {
+  it.live.each([
+    { action: "disconnect", request: { expectedScope: scopeA } },
+    { action: "sign_out", request: { expectedScope: scopeA } },
+    { action: "disconnect", request: {} },
+    { action: "sign_out", request: {} },
+  ] as const)(
+    "answers a $action that waits as soon as the person goes to another workspace ($request)",
+    ({ action, request }) => {
       const dirs = makeDirs();
       const before = makeAgents();
       const after = makeAgents();
@@ -1604,7 +1609,7 @@ describe("Usage limits across a restart", () => {
         yield* asLimitEndsMeanwhile(
           after,
           dirs,
-          { provider: "claude-code", action, expectedScope: scopeA },
+          { provider: "claude-code", action, ...request },
           ({ acting, release, harness }) =>
             Effect.gen(function* () {
               yield* release(scopeB);

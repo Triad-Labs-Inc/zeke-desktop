@@ -503,18 +503,22 @@ const runProviderAction = (deps: {
         message: "Active workspace changed. Please try again.",
       },
     };
+    const waitsForRecovery = request.action === "disconnect" || request.action === "sign_out";
+    // One that names no workspace is for the one open now, not one chosen while it waits.
+    const meantFor =
+      request.expectedScope ??
+      (enabled && waitsForRecovery ? yield* resolveActiveScope : undefined);
     const isMeantFor = (scope: StudioScope): boolean =>
-      request.expectedScope === undefined || sameStudioScope(scope, request.expectedScope);
+      meantFor === undefined || (meantFor !== null && sameStudioScope(scope, meantFor));
     const refuse = (activeScope: StudioScope | null) =>
       activeScope === null ? notSignedIn : isMeantFor(activeScope) ? null : scopeChanged;
     /** A tool is disconnected in one workspace, and signed out of in all of them. */
     const isToEnd = ({ target, scope }: QueuedRunEntry): boolean =>
       target.provider === request.provider && (request.action === "sign_out" || isMeantFor(scope));
-    const withLock =
-      request.action === "disconnect" || request.action === "sign_out"
-        ? (work: Effect.Effect<ActionPhase>) =>
-            dispatcher.keepingBack(isToEnd, withWaitingRunsQueued<ActionPhase>(refuse, work))
-        : scopeSyncMutex.withPermits(1);
+    const withLock = waitsForRecovery
+      ? (work: Effect.Effect<ActionPhase>) =>
+          dispatcher.keepingBack(isToEnd, withWaitingRunsQueued<ActionPhase>(refuse, work))
+      : scopeSyncMutex.withPermits(1);
     const phase: ActionPhase = yield* withLock(
       Effect.gen(function* () {
         if (!enabled) {
