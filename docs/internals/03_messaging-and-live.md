@@ -16,6 +16,9 @@ Channels and direct messages share the `channels` table (`kind = 'channel' | 'co
     to copy history or start fresh); the original conversation is never mutated.
   - Hiding sets `hidden_after_sequence` to the latest sequence so the next message un-hides it with
     no extra write in the send path.
+  - A conversation's row (`lastEntryAt`, `lastEntryPreview`) is said by `conversationRowsQuery`. The
+    phone works the same row out from one new message (`apps/mobile/src/lib/conversationEntry.ts`),
+    so a change to the server's rule must be made there too, or the row changes at the next reload.
 
 ## Ordering: `sequence` vs `position`
 
