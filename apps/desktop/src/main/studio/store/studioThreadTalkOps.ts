@@ -829,9 +829,11 @@ export const makeThreadTalkOps = (args: {
         AND NOT (r.started_at IS NULL AND r.error_code IS '${studioUserStopErrorCode}')
       ORDER BY m.seq DESC`,
   );
+  // Only the person's: a turn that messages woke, or a limit's end, can go on from one whose
+  // agent never got the words, and nobody asked for those again.
   const listTurnsStmt = db.prepare(
     `SELECT run_id, recovery_of_run_id, started_at IS NOT NULL AS has_begun
-       FROM runs WHERE chat_id = ? ORDER BY rowid ASC`,
+       FROM runs WHERE chat_id = ? AND origin = 'studio' ORDER BY rowid ASC`,
   );
   // What the thread that sent it still shows. Other kinds go with the thread they were for.
   const keepSentStmt = db.prepare(
@@ -1215,8 +1217,8 @@ export const makeThreadTalkOps = (args: {
 
       /**
        * Everything the person typed in a thread, the newest first, what still waits for its turn
-       * too. `runs` are the turns each was for: its own, and those Continue or Retry made of it.
-       * One has begun once its agent was given the words, and not when that failed.
+       * too. `runs` are the turns each was for: its own, and those the person's Continue or Retry
+       * made of it. One has begun once its agent was given the words, and not when that failed.
        */
       listTypedMessages: (
         chatId: string,

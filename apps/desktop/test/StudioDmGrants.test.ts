@@ -120,6 +120,30 @@ const queue = (chatId: string, prompt: string) =>
     return queued.ok ? queued.data.run.runId : "";
   });
 
+/** A message whose turn was cut off before any agent got it, as when the app closes while it waits. */
+const cutOff = (chatId: string, prompt: string) =>
+  Effect.gen(function* () {
+    const store = yield* StudioStore;
+    const { run } = yield* store.startRun(scopeA, {
+      chatId,
+      clientRequestId: `cut off ${prompt}`,
+      prompt,
+      target: makeBaseTarget(),
+    });
+    yield* store.finishRun(scopeA, { runId: run.runId, status: "interrupted" });
+    return run.runId;
+  });
+const recover = (chatId: string, runId: string, mode: "retry" | "continue") =>
+  Effect.gen(function* () {
+    const again = yield* (yield* Studio).recoverRun({
+      chatId,
+      runId,
+      clientRequestId: `${mode} ${runId}`,
+      mode,
+    });
+    assert.isTrue(again.ok);
+  });
+
 describe("a direct message the person opened", () => {
   it.live("opens with the turn of the message that tags it, not while that waits", () => {
     const agent = makeAgent();
@@ -182,33 +206,48 @@ describe("a direct message the person opened", () => {
     );
   });
 
-  it.live("opens when they press Retry on a message no agent got, and stays open", () => {
+  for (const mode of ["retry", "continue"] as const) {
+    it.live(`opens when they press ${mode} on a message no agent got, and stays open`, () => {
+      const agent = makeAgent();
+      return withApp(
+        agent,
+        Effect.gen(function* () {
+          const main = yield* makeChat("Launch");
+          yield* recover(main, yield* cutOff(main, tagged), mode);
+          yield* turns(agent, 1);
+          assert.strictEqual(yield* reading(agent, 0), "read");
+          yield* finish(agent, 0);
+          yield* say(agent, main, "Go on", 2);
+          assert.strictEqual(yield* reading(agent, 1), "read");
+        }),
+      );
+    });
+  }
+
+  it.live("is not opened by a turn that goes on from a message no agent got unasked", () => {
     const agent = makeAgent();
     return withApp(
       agent,
       Effect.gen(function* () {
-        const store = yield* StudioStore;
         const main = yield* makeChat("Launch");
-        // As one that waited when the app closed.
-        const { run } = yield* store.startRun(scopeA, {
-          chatId: main,
-          clientRequestId: "before",
-          prompt: tagged,
-          target: makeBaseTarget(),
-        });
-        yield* store.finishRun(scopeA, { runId: run.runId, status: "interrupted" });
-        const again = yield* (yield* Studio).recoverRun({
-          chatId: main,
-          runId: run.runId,
-          clientRequestId: "again",
-          mode: "retry",
-        });
-        assert.isTrue(again.ok);
-        yield* turns(agent, 1);
-        assert.strictEqual(yield* reading(agent, 0), "read");
+        yield* say(agent, main, "Look around", 1);
+        const questionId = yield* ask(agent, 0);
         yield* finish(agent, 0);
-        yield* say(agent, main, "Go on", 2);
-        assert.strictEqual(yield* reading(agent, 1), "read");
+        const runId = yield* cutOff(main, tagged);
+        // Their answer is to the turn before, and says nothing of the message.
+        yield* personAnswers(questionId);
+        yield* turns(agent, 2);
+        const woken = (yield* (yield* StudioStore).listRuns(scopeA, main)).at(-1);
+        assert.strictEqual(woken?.origin, "delegation");
+        assert.strictEqual(woken?.recoveryOfRunId, runId);
+        assert.strictEqual(yield* reading(agent, 1), "not_allowed");
+        yield* finish(agent, 1);
+        yield* say(agent, main, "Go on", 3);
+        assert.strictEqual(yield* reading(agent, 2), "not_allowed");
+        yield* finish(agent, 2);
+        yield* recover(main, runId, "retry");
+        yield* turns(agent, 4);
+        assert.strictEqual(yield* reading(agent, 3), "read");
       }),
     );
   });
