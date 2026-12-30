@@ -182,6 +182,10 @@ export const makeSpaceWorld = () => {
         const role = spaceOf(docs.get(docId))?.role;
         if (role === undefined) return yield* new SpaceWriteFailed({ reason: "not_found" });
         if (role !== "edit") return yield* new SpaceWriteFailed({ reason: "view_only" });
+        // What the server does first of all, for a call it has not done.
+        if (!answered.has(request.callId) && docs.get(docId)?.spaceId !== request.spaceId) {
+          return yield* new SpaceWriteFailed({ reason: "place_changed" });
+        }
         const answer = answered.get(request.callId) ?? apply(docId, request);
         answered.set(request.callId, answer);
         if (next === "lost") return yield* new SpaceWriteFailed({ reason: "unknown" });
@@ -214,6 +218,9 @@ export const makeSpaceWorld = () => {
     tries,
     shown,
     textOf,
+    moveTo: (docId: string, spaceId: string) => {
+      docs.set(docId, { ...docs.get(docId)!, spaceId });
+    },
     /** Jonah writes `markdown` in place of the block that starts with `start`. */
     jonahEdits: (docId: string, start: string, markdown: string) => {
       const doc = docs.get(docId)!;

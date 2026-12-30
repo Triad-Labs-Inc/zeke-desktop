@@ -529,6 +529,52 @@ describe("editing in the other permission modes", () => {
     ),
   );
 
+  it.live("changes nothing in the Space a doc was moved to while the change was on its way", () =>
+    inApp(({ agent, world }) =>
+      Effect.gen(function* () {
+        const prompt = `Fix ${tag("space", spaceIds.launch)}`;
+        const { chatId, index } = yield* begin(agent, "supervised", prompt);
+        const block = yield* read(agent, index, docIds.plan, "Ship on");
+        const { promise, resolve } = Promise.withResolvers<void>();
+        world.state.hold = promise;
+        const editing = yield* Effect.forkChild(edit(agent, index, block, "Ship on Friday."));
+        yield* waitForEffect(() => Effect.sync(() => world.tries.length === 1));
+        world.moveTo(docIds.plan, spaceIds.research);
+        resolve();
+        const refused = yield* Fiber.join(editing);
+        assert.strictEqual(stateOf(refused), "not_allowed");
+        assert.include(wordsOf(refused), "moved to another Space");
+        assert.strictEqual(world.tries[0]?.request.spaceId, spaceIds.launch);
+        assert.strictEqual(world.textOf(docIds.plan), before);
+        assert.deepInclude(yield* onlyEdit(chatId), {
+          status: "failed",
+          failure: "It is in another Space now",
+        });
+
+        // Sent again, it is a question about the Space the doc is in now.
+        assert.strictEqual(stateOf(yield* edit(agent, index, block, "Ship on Friday.")), "waiting");
+        assert.deepInclude(yield* onlyEdit(chatId), { status: "waiting", spaceName: "Research" });
+        assert.strictEqual(world.textOf(docIds.plan), before);
+      }),
+    ),
+  );
+
+  it.live("says a change was made when the doc was moved after it", () =>
+    inApp(({ agent, world }) =>
+      Effect.gen(function* () {
+        const prompt = `Fix ${tag("space", spaceIds.launch)}`;
+        const { chatId, index } = yield* begin(agent, "supervised", prompt);
+        const block = yield* read(agent, index, docIds.plan, "Ship on");
+        world.state.next.push("lost");
+        yield* edit(agent, index, block, "Ship on Friday.");
+        world.moveTo(docIds.plan, spaceIds.research);
+        world.state.next.push(failed("place_changed"));
+        assert.strictEqual(stateOf(yield* edit(agent, index, block, "Ship on Friday.")), "edited");
+        assert.strictEqual((yield* onlyEdit(chatId)).status, "edited");
+      }),
+    ),
+  );
+
   it.live("counts only what the person typed there, in a message that began a turn", () =>
     inApp(({ agent, world }) =>
       Effect.gen(function* () {
@@ -668,6 +714,34 @@ describe("checking again when the person presses Allow", () => {
         assert.deepStrictEqual(world.tries, []);
         assert.deepInclude(yield* onlyEdit(chatId), { status: "waiting", spaceName: "Research" });
         assert.isTrue((yield* press(id, "allow")).ok);
+        assert.strictEqual(world.textOf(docIds.plan), after);
+      }),
+    ),
+  );
+
+  it.live("asks once more when it moves just as they press Allow", () =>
+    inApp(({ agent, world }) =>
+      Effect.gen(function* () {
+        const { chatId, id } = yield* asked(agent);
+        const { promise, resolve } = Promise.withResolvers<void>();
+        world.state.hold = promise;
+        const pressing = yield* Effect.forkChild(press(id, "allow"));
+        yield* waitForEffect(() => Effect.sync(() => world.tries.length === 1));
+        world.moveTo(docIds.plan, spaceIds.research);
+        resolve();
+        const moved = yield* Fiber.join(pressing);
+        assert.include(moved.ok ? "" : moved.message, "in Research now");
+        assert.strictEqual(world.textOf(docIds.plan), before);
+        assert.deepInclude(yield* onlyEdit(chatId), {
+          status: "waiting",
+          spaceName: "Research",
+          isUnsure: false,
+        });
+        assert.isTrue((yield* press(id, "allow")).ok);
+        assert.deepStrictEqual(
+          world.tries.map(({ request }) => request.spaceId),
+          [spaceIds.launch, spaceIds.research],
+        );
         assert.strictEqual(world.textOf(docIds.plan), after);
       }),
     ),

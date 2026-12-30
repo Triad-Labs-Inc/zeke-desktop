@@ -16,6 +16,8 @@ const reasonOf = (failure: DocsCallFailure): SpaceWriteFailed["reason"] => {
     case "DocActionNotAllowed":
     case "WorkspaceActionNotAllowed":
       return "view_only";
+    case "DocPlaceChanged":
+      return "place_changed";
     case "DocAgentChangeTooLarge":
       return "too_large";
     case "NotSignedIn":

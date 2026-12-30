@@ -76,6 +76,8 @@ import type { ZekeToolCall } from "./studioZekeTools.ts";
  * - Without asking only in a Space the person tagged in this thread (`studioDmGrants.ts`), or an
  *   item of which they tagged while it was in there, and with Full access once they agreed that it
  *   edits their Spaces (`fullAccessMayEditSpaces`): a thread may have it from before it did.
+ * - Only in the Space that was looked at for this: the server is told which, and refuses the
+ *   change once the doc is in another.
  * - Else the person allows each change by itself. Allowing one opens nothing for the next.
  * - It is written down before it leaves, with the id the server knows it by, so a call or a press
  *   that is tried again never changes the doc twice.
@@ -200,6 +202,13 @@ const failures: Readonly<
   view_only: {
     person: "You can’t edit it any more",
     agent: refuse("not_allowed", "The person can't edit that doc any more. Tell them."),
+  },
+  place_changed: {
+    person: "It is in another Space now",
+    agent: refuse(
+      "not_allowed",
+      "The doc was moved to another Space, so nothing was changed. If your change still makes sense there, send the same call again: the person may be asked first.",
+    ),
   },
   invalid: { person: "Zeke could not read this doc", agent: cannotRead },
   too_large: {
@@ -514,6 +523,7 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
         callId: edit.callId,
         runKey: runKeyOf(edit),
         agent: edit.agent,
+        spaceId: edit.spaceId,
         ...work,
       })
       .pipe(
@@ -835,6 +845,7 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
     "Zeke can’t tell yet whether your earlier try changed the doc. Try again in a moment.",
   );
   const unreachable = fail("invalid_state", "Zeke could not reach the workspace. Try again.");
+  const beingMoved = fail("invalid_state", "This doc is being moved. Try again in a moment.");
   const signedOut = fail("not_signed_in", "Sign in to this account again.");
 
   /** Records `outcome`, unless a press before this one, which got no answer, did arrive. */
@@ -863,6 +874,8 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
   const allow = (
     scope: StudioScope,
     edit: SavedSpaceEdit,
+    /** The server just said that the doc is in another Space. */
+    wasMoved = false,
   ): Effect.Effect<Answer, StudioStoreError> =>
     Effect.gen(function* () {
       const cannot = (before: SavedSpaceEdit, failure: string, status: "view_only" | "failed") =>
@@ -931,7 +944,7 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
         );
       }
       const { reason } = answer.failure;
-      if (reason !== "unknown" && reason !== "signed_out") {
+      if (reason !== "unknown" && reason !== "signed_out" && reason !== "place_changed") {
         return yield* cannot(
           before,
           failures[reason].person,
@@ -944,6 +957,10 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
           .updateSpaceEdit(scope, { ...sent, isUnsure: reason === "unknown" || before.isUnsure })
           .pipe(Effect.flatMap((kept) => deps.changed(scope, kept))),
       ).pipe(Effect.catchIf(isOver, () => Effect.void));
+      if (reason === "place_changed") {
+        // Moved since it was looked for above: looked for anew, it asks for the Space it is in.
+        return wasMoved ? beingMoved : yield* allow(scope, edit, true);
+      }
       return reason === "signed_out" ? signedOut : unreachable;
     }).pipe(
       Effect.catchTag("WorkspaceReadFailed", ({ reason }) =>

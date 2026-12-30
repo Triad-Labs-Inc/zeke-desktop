@@ -16,6 +16,7 @@ import {
   docAgentRunUndoPath,
   DocNotFound,
   docPath,
+  DocPlaceChanged,
   InvalidWorkspaceRequest,
   WorkspacesUnavailable,
 } from "@zeke/shared";
@@ -32,7 +33,14 @@ import { makeRecordingDocRooms } from "./testDocRooms.ts";
 import { makeSql } from "./testDocRoomSql.ts";
 import { createDoc, detailsOf, get, remove, send } from "./testDocRoutes.ts";
 import { expectJson, onDatabase, type Team, timeout } from "./testRoutes.ts";
-import { createSpaceDoc, memberSet, removeMember, withSpace } from "./testSpaceRoutes.ts";
+import {
+  createSpace,
+  createSpaceDoc,
+  memberSet,
+  movedToSpace,
+  removeMember,
+  withSpace,
+} from "./testSpaceRoutes.ts";
 
 /**
  * What agents change in a Space's prose doc: the routes against the real
@@ -111,6 +119,7 @@ interface Fixture {
       readonly callId?: string;
       readonly runKey?: string;
       readonly read?: ReturnType<typeof readAs>;
+      readonly spaceId?: string;
     },
   ) => object;
   readonly edit: (
@@ -170,6 +179,7 @@ const withAgentDoc = <A, E>(
           callId: options.callId ?? crypto.randomUUID(),
           runKey: options.runKey ?? "turn-1",
           agent: "Claude Code",
+          spaceId: options.spaceId ?? spaceId,
           ops,
           seen: { title, blocks, stateVector: Buffer.from(stateVector).toString("base64") },
         };
@@ -767,6 +777,51 @@ describe("asking what became of a call", () => {
 
 describe("who may, and where", () => {
   it.live(
+    "changes nothing once the doc is in another Space than the change is meant for",
+    () =>
+      withAgentDoc(["one"], ({ team, people, spaceId, doc, rooms, body, read }) =>
+        Effect.gen(function* () {
+          const { transport } = rooms;
+          const other = yield* createSpace(team, team.linus, "Everyone");
+          yield* memberSet(team, team.linus, other.id, people.maya.user.id, "edit");
+          const path = docAgentRunsPath(team.workspaceId, doc.id);
+          const request = body([replace(read().ids[0], "ONE")]);
+          const refused = (at: Team) =>
+            Effect.flatMap(send(at, people.maya, "POST", path, request), (answer) =>
+              expectJson(answer, 409, DocPlaceChanged),
+            );
+
+          // Moved after Postgres was asked: the room heard of it, and has Postgres asked again.
+          const raced = teamWith(team, {
+            ...transport,
+            applyAgentCall: (input) =>
+              Effect.gen(function* () {
+                if ((yield* detailsOf(team, people.maya, doc.id)).spaceId === spaceId) {
+                  yield* movedToSpace(team, team.linus, doc.id, other.id);
+                  for (const { changes } of team.recordedDocRooms.accessChanges) {
+                    rooms.roomOf(doc.id).core.accessChanged(changes, Date.now());
+                  }
+                }
+                return yield* transport.applyAgentCall(input);
+              }).pipe(Effect.orDie),
+          });
+          yield* refused(raced);
+          yield* refused(team);
+          assert.deepStrictEqual(read().texts, ["one"]);
+
+          const there = body([replace(read().ids[0], "ONE")], { spaceId: other.id });
+          yield* expectJson(
+            yield* send(team, people.maya, "POST", path, there),
+            200,
+            DocAgentEditAnswer,
+          );
+          assert.deepStrictEqual(read().texts, ["ONE"]);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
     "refuses everyone without the right, and every doc that is not a Space's prose doc",
     () =>
       withAgentDoc(["one"], ({ team, people, spaceId, doc, body, edit, read }) =>
@@ -865,6 +920,8 @@ describe("who may, and where", () => {
             { ...good, agent: "Claude\nCode" },
             { ...good, agent: "a".repeat(200) },
             { ...good, runKey: "" },
+            { ...good, spaceId: undefined },
+            { ...good, spaceId: "engineering" },
             { ...good, runKey: "turn\u0000" },
             { ...good, ops: [] },
             { ...good, ops: Array.from({ length: 201 }, () => ops[0]) },

@@ -443,7 +443,8 @@
   message began its turn (moving the item later opens nothing), by the same rules as a tagged direct
   message, and with Full access once they agreed to that: this consent
   is apart from the one for sending, as a thread may have Full access from before either. Allow is for
-  that one change, opens nothing for the next, and makes it a run of its own to undo; the unasked
+  that one change in the Space it was shown with (the server refuses it once the doc is in another),
+  opens nothing for the next, and makes it a run of its own to undo; the unasked
   changes of a turn are one run together. What a chat has seen of a doc is kept in memory only, so
   after a restart its agent reads the doc again before it can change it. Each change is written down
   before it leaves, as a message is, and one the person must allow is first tried on a copy here, so

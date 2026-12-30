@@ -605,6 +605,7 @@ export class Docs extends Context.Service<
       DocAgentCallOpened,
       | DocAgentChangeTooLarge
       | InvalidWorkspaceRequest
+      | DocPlaceChanged
       | DocActionNotAllowed
       | DocNotFound
       | Unavailable
@@ -965,6 +966,7 @@ export class Docs extends Context.Service<
             ...memberFailures,
             ...noDocAccess,
             ...roleNotAllowed,
+            ...placeChanged,
             DocAgentRunFull: () => Effect.fail(agentRunFull),
             DocAgentCallIdTaken: () => Effect.fail(agentCallIdTaken),
           }),

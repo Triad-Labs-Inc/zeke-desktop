@@ -55,7 +55,8 @@ import { tellDocsChanged } from "./tellRooms.ts";
  * of `@zeke/shared`):
  *
  * - `GET agent-runs`: the runs, the latest first, to everyone who has the doc.
- * - `POST agent-runs`: an agent's operations, for a person who may edit it.
+ * - `POST agent-runs`: an agent's operations, for a person who may edit it, and
+ *   only in the Space they are meant for.
  * - `GET agent-runs/calls/<callId>`: what became of a call of the person's own
  *   whose answer never came.
  * - `GET agent-runs/<runId>`: one run with where its changes are. What a
@@ -78,7 +79,7 @@ const encodeRunDetail = HttpServerResponse.schemaJson(DocAgentRunDetail);
 
 const invalidEdit = new InvalidWorkspaceRequest({
   message:
-    "An agent's change needs a call id, a run, the agent's name, operations and what it read.",
+    "An agent's change needs a call id, a run, the agent's name, the doc's Space, operations and what it read.",
 });
 
 const unreadableDoc = new InvalidWorkspaceRequest({
@@ -218,6 +219,7 @@ const tryEdit = (
       callId,
       runKey: request.runKey,
       agent: request.agent,
+      spaceId: request.spaceId,
     });
     if (opened.settledChanges !== null) {
       const changes = changesOf(opened.settledChanges);

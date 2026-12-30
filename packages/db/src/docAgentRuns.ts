@@ -11,6 +11,7 @@ import {
 } from "./Database.ts";
 import { type DocAccess, DocRoleNotAllowed, lockDocForEdit, NoDocAccess } from "./docs.ts";
 import { readAudience } from "./docReads.ts";
+import { DocPlaceChanged } from "./placeOrder.ts";
 import { docAgentRunCalls, docAgentRuns, docs, users } from "./schema.ts";
 import type { NotAWorkspaceMember } from "./workspaces.ts";
 import { uuidShape } from "./workspaces.ts";
@@ -158,8 +159,8 @@ const titleOf = (tx: Transaction, access: DocAccess) =>
 
 const readLockedDoc = (tx: Transaction, access: DocAccess) =>
   Effect.gen(function* () {
-    const { formatVersion, readAtMicros } = yield* lockSpaceDocForEdit(tx, access);
-    return { title: yield* titleOf(tx, access), formatVersion, readAtMicros };
+    const { formatVersion, readAtMicros, spaceId } = yield* lockSpaceDocForEdit(tx, access);
+    return { read: { title: yield* titleOf(tx, access), formatVersion, readAtMicros }, spaceId };
   });
 
 /** Deletes the runs that leave no more than `runs` of the doc's; one with a call on its way stays. */
@@ -197,15 +198,23 @@ export interface DocAgentCallOpened extends DocAgentDocRead {
 /**
  * Writes down that the person's agent is about to change the doc, and answers
  * the run the call is of. A call sent again finds its run; one whose run was
- * undone before the room did it goes to a new run.
+ * undone before the room did it goes to a new run. `spaceId` is the Space the
+ * change is meant for: `DocPlaceChanged` once the doc is in another, whoever
+ * may edit there, unless the call was settled before and changes nothing now.
  */
 export const openDocAgentCall = (
   access: DocAccess,
-  input: { readonly callId: string; readonly runKey: string; readonly agent: string },
+  input: {
+    readonly callId: string;
+    readonly runKey: string;
+    readonly agent: string;
+    readonly spaceId: string;
+  },
 ): Effect.Effect<
   DocAgentCallOpened,
   | DocAgentRunFull
   | DocAgentCallIdTaken
+  | DocPlaceChanged
   | DocRoleNotAllowed
   | NoDocAccess
   | NotAWorkspaceMember
@@ -216,7 +225,7 @@ export const openDocAgentCall = (
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
-        const doc = yield* readLockedDoc(tx, access);
+        const { read: doc, spaceId } = yield* readLockedDoc(tx, access);
         const [known] = yield* tx
           .select({
             runId: docAgentRunCalls.runId,
@@ -231,8 +240,14 @@ export const openDocAgentCall = (
         if (known !== undefined && known.userId !== access.userId) {
           return yield* new DocAgentCallIdTaken();
         }
-        if (known !== undefined && (known.changes !== null || known.undoneAt === null)) {
+        if (known !== undefined && known.changes !== null) {
           return { ...doc, runId: known.runId, settledChanges: known.changes };
+        }
+        if (spaceId !== input.spaceId.toLowerCase()) {
+          return yield* new DocPlaceChanged();
+        }
+        if (known !== undefined && known.undoneAt === null) {
+          return { ...doc, runId: known.runId, settledChanges: null };
         }
 
         const [open] = yield* tx
@@ -766,7 +781,7 @@ export const readDocAgentUndo = (
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
-        const doc = yield* readLockedDoc(tx, access);
+        const { read: doc } = yield* readLockedDoc(tx, access);
         const runs = yield* tx
           .select({ id: docAgentRuns.id, undoneAt: docAgentRuns.undoneAt })
           .from(docAgentRuns)

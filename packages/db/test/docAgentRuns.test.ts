@@ -18,11 +18,13 @@ import {
   DocAgentRunFull,
   DocAgentRunNotFound,
   type DocAgentUndoDone,
+  DocPlaceChanged,
   DocRoleNotAllowed,
   dropDocAgentCalls,
   findDocAccess,
   getDocAgentRun,
   listDocAgentRuns,
+  moveDocToSpace,
   NoDocAccess,
   openDocAgentCall,
   readDocAgentCall,
@@ -71,8 +73,13 @@ const makeAgentDoc = (name = "Fernhill") =>
     };
   });
 
-const open = (access: DocAccess, runKey = "turn-1", callId: string = crypto.randomUUID()) =>
-  Effect.map(openDocAgentCall(access, { callId, runKey, agent: "Codex" }), (opened) => ({
+const open = (
+  access: DocAccess,
+  runKey = "turn-1",
+  callId: string = crypto.randomUUID(),
+  spaceId = access.spaceId ?? "",
+) =>
+  Effect.map(openDocAgentCall(access, { callId, runKey, agent: "Codex", spaceId }), (opened) => ({
     ...opened,
     callId,
   }));
@@ -243,6 +250,41 @@ describe("an agent's calls", () => {
           });
           yield* dropDocAgentCalls(team.mayas, [done.callId]);
           assert.deepStrictEqual(yield* countOf(team.docId), { runs: 1, calls: 1 });
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("a doc that is in another Space than an agent's change is meant for", () => {
+  it.live(
+    "takes none, though the person may edit there too, but for what is settled already",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeAgentDoc();
+          const meant = team.mayas.spaceId ?? "";
+          const done = yield* open(team.mayas);
+          yield* settle(team.mayas, [callDone(done, 1)]);
+          const onItsWay = yield* open(team.mayas);
+          const { space } = yield* createSpace(yield* team.memberOf(team.maya), { name: "Open" });
+          yield* moveDocToSpace(team.mayas, yield* team.spaceOf(team.maya, space.id));
+
+          // Whether the access was read before the move or after it.
+          for (const access of [team.mayas, yield* team.docOf(team.maya, team.docId)]) {
+            for (const callId of [crypto.randomUUID(), onItsWay.callId]) {
+              assert.instanceOf(
+                yield* Effect.flip(open(access, "turn-1", callId, meant)),
+                DocPlaceChanged,
+              );
+            }
+            assert.strictEqual(
+              (yield* open(access, "turn-1", done.callId, meant)).settledChanges,
+              "change 1",
+            );
+          }
+          assert.deepStrictEqual(yield* countOf(team.docId), { runs: 1, calls: 2 });
+          yield* open(team.mayas, "turn-1", crypto.randomUUID(), space.id.toUpperCase());
         }),
       ),
     timeout,

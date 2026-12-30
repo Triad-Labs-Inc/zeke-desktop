@@ -20,6 +20,7 @@ export class SpaceWriteFailed extends Schema.TaggedError<
   reason: Schema.Literals([
     "not_found",
     "view_only",
+    "place_changed",
     "invalid",
     "too_large",
     "signed_out",
@@ -30,7 +31,7 @@ export class SpaceWriteFailed extends Schema.TaggedError<
 export class StudioSpaceWriting extends Context.Service<
   StudioSpaceWriting,
   {
-    /** Done once for one `callId`, however often it is sent. */
+    /** Done once for one `callId`, however often it is sent, and only in the Space it names. */
     readonly edit: (
       scope: StudioScope,
       docId: string,

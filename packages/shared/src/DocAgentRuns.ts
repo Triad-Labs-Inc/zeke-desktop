@@ -84,6 +84,11 @@ export const EditDocWithAgentRequest = Schema.Struct({
   runKey: RunKey,
   /** The agent, by a name to show. */
   agent: SentByAgent,
+  /**
+   * The Space the person let the agent change the doc in. Who reads a doc goes by its Space, so
+   * once it is in another this is refused with `DocPlaceChanged`.
+   */
+  spaceId: Schema.String.check(Schema.isUUID()),
   ops: Schema.Array(DocAgentOp).check(Schema.isMinLength(1), Schema.isMaxLength(docAgentMaxOps)),
   /** What the agent last read: an operation on something that is no longer so is refused. */
   seen: Schema.Struct({

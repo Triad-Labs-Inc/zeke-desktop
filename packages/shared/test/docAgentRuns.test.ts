@@ -78,6 +78,7 @@ describe("The contracts of an agent's edit", () => {
     callId: "3b0c1f8e-6d0a-4c1e-9f57-0d7a2f1c9b10",
     runKey: "run-1",
     agent: "Claude Code",
+    spaceId: "5d2e3f9a-8f2c-4e3a-8a79-2f9c4b3e1d21",
     ops: [{ op: "insert_blocks", after: null, markdown: "Hello" }],
     seen: { title: null, blocks: [{ id: "a.1", mark: "x" }] },
   };
@@ -95,6 +96,8 @@ describe("The contracts of an agent's edit", () => {
       { runKey: "r".repeat(201) },
       { agent: "Claude\nCode" },
       { agent: " " },
+      { spaceId: undefined },
+      { spaceId: "engineering" },
       { ops: [] },
       { ops: Array.from({ length: 201 }, () => request.ops[0]) },
       { ops: [{ op: "replace_body", body: {} }] },

@@ -584,7 +584,7 @@ export const makeDocsApi = ({ sendReadingRefusals }: ServerApiTransport): DocsAp
       return yield* sendReadingRefusals(
         docAgentRunsPath(workspaceId, docId),
         { ...jsonRequest("POST", body, bearer(token)), timeout: wholeDocumentTimeout },
-        [...docRefusals, docAgentChangeTooLarge],
+        [...docRefusals, docPlaceChanged, docAgentChangeTooLarge],
         decodeAgentEditAnswer,
       );
     }),
