@@ -33,7 +33,9 @@ import {
   atLocalDatabase,
   analyzePlanDatabase,
   atPlanDatabase,
+  decodeExplained,
   insertUser,
+  planNodes,
   planTestTimeout,
   timeout,
 } from "./testDatabase.ts";
@@ -313,6 +315,50 @@ describe("the unread count", () => {
             (entry) => entry.channelId === team.generalId,
           );
           assert.strictEqual(general?.unreadCount, 1);
+        }),
+      ),
+    planTestTimeout,
+  );
+
+  it.live(
+    "never reads workspace search's word index, however large the workspace",
+    () =>
+      atPlanDatabase(
+        Effect.gen(function* () {
+          // Eight unread channels in a workspace far larger than Postgres
+          // expects of an average one. Search's index starts with the
+          // workspace, which the count filters by too: an index this count
+          // can match is then read whole, once per channel.
+          const team = yield* makeTeam;
+          for (let n = 1; n <= 8; n += 1) {
+            yield* insertMessagesForTests({
+              workspaceId: team.workspaceId,
+              channelId: yield* team.channel(team.member, `room-${n}`),
+              authorUserId: team.owner,
+              count: 1_000,
+            });
+          }
+          for (let n = 1; n <= 20; n += 1) {
+            const other = yield* makeTeam;
+            yield* insertMessagesForTests({
+              workspaceId: other.workspaceId,
+              channelId: other.generalId,
+              authorUserId: other.owner,
+              count: 500,
+            });
+          }
+          yield* analyzePlanDatabase;
+          const drizzle = drizzleOf(yield* Database);
+          const member = yield* team.memberOf(team.member);
+          // The planner's own choice: no setting steers it.
+          const result = yield* drizzle.execute(
+            sql`explain (analyze, format json) ${channelSequencesQuery(drizzle, member).getSQL()}`,
+          );
+          const indexes = planNodes(decodeExplained(result.rows)[0]["QUERY PLAN"][0].Plan).map(
+            (node) => node["Index Name"],
+          );
+          assert.include(indexes, "messages_unread_idx");
+          assert.notInclude(indexes, "messages_workspace_search_idx");
         }),
       ),
     planTestTimeout,

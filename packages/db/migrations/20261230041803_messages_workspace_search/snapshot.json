@@ -1,0 +1,64 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "a820e61c-04ba-4c84-a3cb-e5d35a215ac7",
+  "prevIds": [
+    "d30daf93-fb25-4304-aebe-e9d9863b18e6"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "messages",
+        "messages_workspace_search_idx"
+      ],
+      "writes": [
+        "s|idx|public.messages_workspace_search_idx",
+        "n|idx|public.messages_workspace_search_idx",
+        "e|idx|public.messages_workspace_search_idx",
+        "n|rel|public.messages_workspace_search_idx"
+      ],
+      "reads": [
+        "n|tbl|public.messages",
+        "n|sch|public",
+        "n|col|public.messages.workspace_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "messages",
+        "name": "messages_workspace_search_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "to_tsvector('simple'::regconfig, regexp_replace(\"text\", '[!-/:-@[-`{-~]+'::text, ' '::text, 'g'::text))",
+            "isExpression": true,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"deleted_at\" is null and \"kind\" = 'text' and \"text\" is not null",
+        "with": "",
+        "method": "gin",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    }
+  ]
+}

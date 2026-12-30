@@ -333,7 +333,13 @@ describe("Desktop notifications", () => {
           tell(setup, engine, message);
           yield* settleALot;
           assert.lengthOf(notifier.shown, 1);
-          assert.lengthOf(messageReads(world, direct), 1, "Ada's own was never read");
+          // For the DMs list, which shows her own words too: hers once, and
+          // the other once per notice, as none had its answer yet.
+          assert.lengthOf(messageReads(world, direct), 4);
+          tell(setup, engine, message);
+          yield* settleALot;
+          assert.lengthOf(messageReads(world, direct), 4, "the list has it by now");
+          assert.lengthOf(notifier.shown, 1);
         }),
       );
     }),

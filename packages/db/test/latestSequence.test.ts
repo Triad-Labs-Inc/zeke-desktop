@@ -21,7 +21,7 @@ import { insertMessagesForTests, setMessagePositionForTests } from "../src/testi
 import {
   analyzePlanDatabase,
   atLocalDatabase,
-  atPlanDatabase,
+  atDisposablePlanDatabase,
   decodeExplained,
   insertUser,
   planNodes,
@@ -133,7 +133,7 @@ describe("the latest sequence, change and position", () => {
   it.live(
     "read one row each under the planner's normal settings, however long the channel",
     () =>
-      atPlanDatabase(
+      atDisposablePlanDatabase(
         Effect.gen(function* () {
           // More workspaces than an average channel has messages: Postgres, which
           // takes a workspace and a channel as independent, then expects one row
@@ -174,6 +174,8 @@ describe("the latest sequence, change and position", () => {
           // In the order of their random ids, so channels are mixed on disk as in
           // real use. Written channel by channel, whether the old plan showed
           // depended on how the channels' random ids happened to sort.
+          // `cluster` outlives a truncate and changes other tests' plans, so this
+          // test has a database of its own.
           yield* drizzle.execute(sql`cluster messages using messages_pkey`);
           yield* markChannelRead(team.access, 6_000);
           yield* analyzePlanDatabase;

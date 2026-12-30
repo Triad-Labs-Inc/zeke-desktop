@@ -1,0 +1,37 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "8486330c-4545-4e9a-a771-00f09a15a127",
+  "prevIds": [
+    "a820e61c-04ba-4c84-a3cb-e5d35a215ac7"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "messages",
+        "messages_search_idx"
+      ],
+      "writes": [
+        "s|idx|public.messages_search_idx",
+        "n|idx|public.messages_search_idx",
+        "e|idx|public.messages_search_idx",
+        "n|rel|public.messages_search_idx"
+      ],
+      "reads": [
+        "e|tbl|public.messages",
+        "n|sch|public"
+      ],
+      "sharedWrites": []
+    }
+  ],
+  "deltas": [
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"messages_search_idx\"]"
+    }
+  ]
+}

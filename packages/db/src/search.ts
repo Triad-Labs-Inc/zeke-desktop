@@ -85,7 +85,7 @@ import { activeMember, uuidShape, type WorkspaceMember } from "./workspaces.ts";
  * workspace, finds nothing, as one that does not exist.
  *
  * Free text matches through `searchVectorOf`, the expression of the GIN
- * indexes `messages_search_idx` and `message_files_search_idx`: every
+ * indexes `messages_workspace_search_idx` and `message_files_search_idx`: every
  * word by its start (`'word':*`, read by Postgres' own parser), and each
  * quoted phrase in order (`phraseto_tsquery`). Messages and files with no
  * free text, no channel, no author and (messages) not `pinned` find

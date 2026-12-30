@@ -10,11 +10,13 @@ import {
   type ConversationCandidate,
   type ConversationLastEntryPreview,
   conversationTitleOf,
-  type Message,
   rememberedConversationName,
   type WorkspaceChannelsView,
 } from "@zeke/shared";
-import { conversationPreviewOf } from "@zeke/shared/conversationPreviews";
+import {
+  conversationPreviewOf,
+  conversationPreviewSourceLength,
+} from "@zeke/shared/conversationPreviews";
 import type { ChannelKey } from "../channelKey.ts";
 import {
   freshViewedChannel,
@@ -176,6 +178,13 @@ export interface ChannelsState {
    */
   readonly conversationSequences: ReadonlyMap<string, number>;
   /**
+   * Of those, the sequence of the message each preview was made from here
+   * ({@link enterMessage}): behind `conversationSequences` when the newest
+   * entry has no words of its own for the DMs list (a plain reply). Emptied
+   * with it.
+   */
+  readonly previewSequences: ReadonlyMap<string, number>;
+  /**
    * Whether a conversation moved ({@link bumpConversation}) while the
    * channel list's load was out: that load's answer can be older than the
    * move and put the old order back, so one more load follows it
@@ -231,6 +240,7 @@ export const noChannels = (remembered: ReadonlyArray<RememberedChannel>): Channe
   hiddenConversations: [],
   unlistedIds: [],
   conversationSequences: new Map(),
+  previewSequences: new Map(),
   bumpedDuringLoad: false,
   hidesOut: new Map(),
   needsReloadAfterHide: false,
@@ -436,7 +446,7 @@ export type ChannelsLoadOutcome<Loaded> =
  * Records the answer of the channel list's load number `load`, if it is
  * still the latest. A list put in place forgets the sequences heard and
  * the hides out (see {@link ChannelsState}); `bumpedDuringLoad` stays for
- * {@link loadAgainAfterBump}, and a failure clears it.
+ * {@link loadAgainAfterBump}, after a failure too.
  */
 export const finishLoad = (
   state: ChannelsState,
@@ -469,19 +479,22 @@ export const finishLoad = (
                 ),
               },
         conversationSequences: new Map(),
+        previewSequences: new Map(),
         hidesOut: new Map(),
         needsReloadAfterHide: false,
         listVersion: state.listVersion + 1,
         channelVersions: new Map(),
         load: undefined,
       }
-    : { ...state, status: "unreachable", load: undefined, bumpedDuringLoad: false };
+    : { ...state, status: "unreachable", load: undefined };
 };
 
 /**
- * After a channel list's answer was put in place: when a conversation
- * moved while that load was out, starts one more load, so the server's
- * order wins shortly after the move. Returns the load to start, if any.
+ * After a channel list's load answered or failed: when a conversation
+ * moved while it was out, starts one more load, so the server's order wins
+ * shortly after the move. That load follows no other unless a conversation
+ * moves again, so a server that stays down is not asked over and over.
+ * Returns the load to start, if any.
  */
 export const loadAgainAfterBump = (state: ChannelsState) =>
   state.bumpedDuringLoad && state.load === undefined
@@ -677,6 +690,7 @@ export const setChannels = (
   hiddenConversations,
   unlistedIds,
   conversationSequences: new Map(),
+  previewSequences: new Map(),
   hidesOut: new Map(),
   needsReloadAfterHide: false,
   listVersion: state.listVersion + 1,
@@ -802,11 +816,11 @@ export const replaceChannel = (state: ChannelsState, channel: ChannelView): Chan
  * that load's answer ({@link loadAgainAfterBump}), and a move cancels a
  * hide still out (`startHide` / `rollbackHide`).
  *
- * `preview` is the entry's preview when it is known here (the person's own
- * send saved, {@link savedEntryPreview}). A live notice carries no words:
- * its caller loads the list after a move for the server's preview
- * (`loadFollows`), so that load, sent after the move, takes the place of
- * {@link loadAgainAfterBump}'s.
+ * `preview` is the entry's preview when it is known here
+ * ({@link enterMessage}). A live notice whose message could not be read
+ * has none: its caller loads the list after a move for the server's
+ * preview (`loadFollows`), so that load, sent after the move, takes the
+ * place of {@link loadAgainAfterBump}'s.
  */
 export const bumpConversation = (
   state: ChannelsState,
@@ -848,23 +862,44 @@ export const bumpConversation = (
   };
 };
 
+/** What a conversation's preview is made from: a `Message` is one. */
+export interface EntryWords {
+  readonly text: string;
+  readonly author: { readonly userId: string; readonly name: string } | null;
+  readonly slackAuthor?: { readonly name: string } | null | undefined;
+  readonly files?: ReadonlyArray<unknown> | undefined;
+  readonly event: object | null;
+  readonly docShared?: object | undefined;
+  readonly deletedAt?: DateTime.Utc | null | undefined;
+  readonly reply: { readonly alsoInChannel: boolean } | null;
+}
+
+/** An entry of a conversation, with its place: a `Message` is one. */
+export interface EntryMessage extends EntryWords {
+  readonly sequence: number;
+  readonly createdAt: DateTime.Utc;
+}
+
 /**
- * The preview of `message`, the person's own message just saved in
- * conversation `channelId`, made as the server makes it (mentions named
- * from the conversation's people, see `conversationPreviews.ts`), so the
- * DMs list shows its words at once; `undefined` when the lists do not know
- * the conversation.
+ * The preview of `message`, just saved in or read from conversation
+ * `channelId`, made as the server makes it (`conversationRowsQuery` and
+ * `selectConversations` in `@zeke/db`: mentions named from the
+ * conversation's people, see `conversationPreviews.ts`); `undefined` when
+ * the lists do not know the conversation, or the server would keep the
+ * preview before it: for a plain reply, a history line, a doc card, or a
+ * message deleted since.
  */
 export const savedEntryPreview = (
   state: ChannelsState,
   channelId: string,
-  message: Pick<Message, "text" | "author" | "files"> & {
-    readonly reply: { readonly alsoInChannel: boolean } | null;
-  },
+  message: EntryWords,
 ): ConversationLastEntryPreview | undefined => {
-  // Thread-only replies never appear in a channel's main list, so they never
-  // replace the directory's main-list preview (matching the server's query).
-  if (message.reply !== null && !message.reply.alsoInChannel) {
+  if (
+    (message.reply !== null && !message.reply.alsoInChannel) ||
+    message.event !== null ||
+    message.docShared !== undefined ||
+    (message.deletedAt !== undefined && message.deletedAt !== null)
+  ) {
     return undefined;
   }
   const conversation = channelOf(state, channelId)?.conversation;
@@ -873,15 +908,83 @@ export const savedEntryPreview = (
   }
   return {
     ...conversationPreviewOf({
-      text: message.text,
+      // The server reads only the start of a long text, in code points.
+      text:
+        message.text.length <= conversationPreviewSourceLength
+          ? message.text
+          : Array.from(message.text).slice(0, conversationPreviewSourceLength).join(""),
       deleted: false,
       fileCount: message.files?.length ?? 0,
       nameOf: (mentioned) =>
         conversation.people.find((person) => person.userId === mentioned)?.name ??
         conversation.slackPeople?.find((person) => person.id === mentioned)?.name,
     }),
-    authorName: message.author?.name ?? null,
-    isSelf: true,
+    authorName: message.author?.name ?? message.slackAuthor?.name ?? null,
+    isSelf: message.author !== null && message.author.userId === state.target?.accountId,
+  };
+};
+
+/**
+ * Whether message `sequence` of conversation `channelId` may still change
+ * its place or preview: neither the lists nor a message newer than it said
+ * so already.
+ */
+export const lacksEntry = (state: ChannelsState, channelId: string, sequence: number) =>
+  isConversation(state, channelId) &&
+  sequence !== state.conversationSequences.get(channelId) &&
+  sequence > (state.previewSequences.get(channelId) ?? 0);
+
+/**
+ * Puts `message`, saved in or read from conversation `channelId`, in the
+ * list as the server's own list would show it: the conversation moves up
+ * for it ({@link bumpConversation}), with its time and, when it has one,
+ * its preview.
+ *
+ * Messages read at once can answer in any order, and a list can land while
+ * one is read. So `isUnsure` answers that `message` cannot be placed for
+ * certain, with the state unchanged, and the caller loads the list: it is
+ * behind a newer entry that left the preview alone, or older than the
+ * newest entry of a list put in place since.
+ */
+export const enterMessage = (
+  state: ChannelsState,
+  channelId: string,
+  message: EntryMessage,
+): { readonly state: ChannelsState; readonly isUnsure: boolean } => {
+  const { sequence, createdAt } = message;
+  if (!lacksEntry(state, channelId, sequence)) {
+    return { state, isUnsure: false };
+  }
+  const preview = savedEntryPreview(state, channelId, message);
+  const heard = state.conversationSequences.get(channelId);
+  if (heard !== undefined && sequence < heard) {
+    return { state, isUnsure: preview !== undefined };
+  }
+  const listedAt = channelOf(state, channelId)?.conversation?.lastEntryAt;
+  if (heard === undefined && listedAt !== null && listedAt !== undefined) {
+    const behind = listedAt.epochMilliseconds - createdAt.epochMilliseconds;
+    if (behind >= 0) {
+      // At the same time it is the entry the list shows already, maybe
+      // with the words of an edit since.
+      return { state, isUnsure: behind > 0 };
+    }
+  }
+  const moved = bumpConversation(
+    state,
+    channelId,
+    sequence,
+    createdAt,
+    preview === undefined ? {} : { preview },
+  );
+  return {
+    state:
+      preview === undefined || moved === state
+        ? moved
+        : {
+            ...moved,
+            previewSequences: new Map(moved.previewSequences).set(channelId, sequence),
+          },
+    isUnsure: false,
   };
 };
 

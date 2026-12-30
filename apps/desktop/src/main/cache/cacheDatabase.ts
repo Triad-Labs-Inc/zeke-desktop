@@ -194,6 +194,26 @@ const previewsOf = (views: ReadonlyArray<ChannelView>) => {
   return previews;
 };
 
+/** Where a view stands in {@link inEntryOrder}: higher first. */
+const entryRankOf = ({ conversation }: ChannelView) =>
+  conversation === null || conversation.isNotes
+    ? Number.POSITIVE_INFINITY
+    : (conversation.lastEntryAt?.epochMilliseconds ?? Number.MAX_VALUE);
+
+/**
+ * `views`, a list in its saved order, with its conversations by newest
+ * entry again, as the server orders them: `saveConversation` moves one on
+ * without writing the places of the others. The notes stay first, one with
+ * no entry counts as the newest (as in the window), and ties keep the
+ * saved order.
+ */
+const inEntryOrder = (views: ReadonlyArray<ChannelView>): ReadonlyArray<ChannelView> => {
+  return views.toSorted((left, right) => {
+    const [ofLeft, ofRight] = [entryRankOf(left), entryRankOf(right)];
+    return ofLeft === ofRight ? 0 : ofRight - ofLeft;
+  });
+};
+
 /**
  * Turns "Keep messages" into the position below which a cached message's
  * text must be gone (`retentionPositionBelow`; `undefined`: forever).
@@ -962,12 +982,12 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
 
     /**
      * The channels the person is in, and their conversations, in the
-     * server's order; empty when none are cached. With `positionBelow`
-     * (see `dropRunsPastRetention`), a conversation's preview past what it
-     * keeps is left out, though the disk may hold it until that drop runs.
+     * server's order ({@link inEntryOrder}); empty when none are cached.
+     * With `positionBelow` (see `dropRunsPastRetention`), a conversation's
+     * preview past what it keeps is left out, though the disk may hold it until that drop runs.
      */
     channels: (workspaceId: string, positionBelow?: RetentionPositionBelow) =>
-      withoutExpiredPreviews(workspaceId, readChannels(workspaceId), positionBelow),
+      withoutExpiredPreviews(workspaceId, inEntryOrder(readChannels(workspaceId)), positionBelow),
 
     /**
      * The conversations the person hid that the DMs list shows, as last
@@ -1069,6 +1089,24 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
         }
         return removed;
       }),
+
+    /**
+     * Puts `conversation` in place on the cached row of conversation
+     * `channelId`, whose last entry moved on: nothing when there is no such
+     * row. Its place in the list follows its last entry ({@link inEntryOrder}),
+     * so no other row is written.
+     */
+    saveConversation: (
+      workspaceId: string,
+      channelId: string,
+      conversation: ConversationView,
+    ): void => {
+      statements.setConversation.run(
+        JSON.stringify(encodeConversation(conversation)),
+        channelId,
+        workspaceId,
+      );
+    },
 
     /**
      * Takes away the workspace's cached channels that `channelIds` does
