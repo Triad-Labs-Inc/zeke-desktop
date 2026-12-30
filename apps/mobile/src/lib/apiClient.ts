@@ -471,6 +471,12 @@ export const apiPaths = {
       ["afterPosition", "afterPosition" in page ? page.afterPosition : undefined],
       ["limit", page.limit],
     ]),
+  /** `messagesAfterPath` in `Messages.ts`. */
+  messagesAfter: (workspaceId: string, channelId: string, after: number, limit: number) =>
+    withQuery(messagesPath(workspaceId, channelId), [
+      ["after", after],
+      ["limit", limit],
+    ]),
   /** `messagesChangedAfterPath` in `Messages.ts`, with `positions`. */
   messagesChangedAfter: (workspaceId: string, channelId: string, changedAfter: number) =>
     withQuery(messagesPath(workspaceId, channelId), [
@@ -2204,6 +2210,24 @@ export const createApiClient = (options: ApiClientOptions) => {
     ): Promise<ApiResult<MessagePage>> =>
       call(
         { method: "GET", path: apiPaths.messagesByPosition(workspaceId, channelId, page), token },
+        messageRefusals,
+        readMessagePage,
+      ),
+
+    /** A channel's first `limit` messages after sequence `after`, thread replies included. */
+    listMessagesAfter: (
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      after: number,
+      limit: number,
+    ): Promise<ApiResult<MessagePage>> =>
+      call(
+        {
+          method: "GET",
+          path: apiPaths.messagesAfter(workspaceId, channelId, after, limit),
+          token,
+        },
         messageRefusals,
         readMessagePage,
       ),

@@ -1,12 +1,13 @@
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { createApiClient } from "../src/lib/apiClient.ts";
-import { type CacheDb, openCacheDb } from "../src/lib/cacheDb.ts";
+import { type CacheDb, openCacheDb, type SqliteDriver } from "../src/lib/cacheDb.ts";
 import { isRecord } from "../src/lib/wire.ts";
 import {
   createWorkspaceController,
   type WorkspaceBinding,
 } from "../src/state/workspaceController.ts";
+import { type MessageBody, messageBody, uuidOf } from "./chatSamples.ts";
 import {
   acmeWorkspace,
   ada,
@@ -48,6 +49,8 @@ const fakeServer = () => {
   >();
   const sequences = new Map<string, Array<Body>>();
   const members = new Map<string, Array<Body>>();
+  /** Each channel's messages, oldest first. */
+  const messages = new Map<string, Array<MessageBody>>();
   const tokens = new Map<string, string>([
     ["ada-token", ada.id],
     ["bram-token", bram.id],
@@ -97,6 +100,17 @@ const fakeServer = () => {
           created: true,
         });
       default: {
+        const page = /^\/channels\/([^/]+)\/messages\?after=(\d+)&limit=(\d+)$/.exec(tail);
+        if (method === "GET" && page !== null) {
+          const all = messages.get(page[1] ?? "") ?? [];
+          const after = all.filter(({ sequence }) => sequence > Number(page[2]));
+          return json(200, {
+            _tag: "MessagePage",
+            messages: after.slice(0, Number(page[3])),
+            latestSequence: all.at(-1)?.sequence ?? 0,
+            hasMore: after.length > Number(page[3]),
+          });
+        }
         const hide = /^\/conversations\/([^/]+)\/hide$/.exec(tail);
         if (method === "POST" && hide !== null) {
           const moved = list.conversations.find(({ id }) => id === hide[1]);
@@ -149,6 +163,7 @@ const fakeServer = () => {
     lists,
     sequences,
     members,
+    messages,
     tokens,
     setOffline: (value: boolean) => {
       offline = value;
@@ -244,7 +259,7 @@ const setup = async (
     }
     return last;
   };
-  return { server, cache, controller, requests, clock, sockets, socket, events };
+  return { server, cache, controller, requests, clock, sockets, socket, events, activity };
 };
 
 const adaInAcme: WorkspaceBinding = {
@@ -1027,5 +1042,413 @@ describe("workspace controller: pins", () => {
       offline.controller.getSnapshot().channels.find(({ id }) => id === generalChannel.id)
         ?.pinnedCount,
     ).toBe(2);
+  });
+});
+
+/** A driver over `database` that counts the statements it runs and can refuse some. */
+const countingDriver = (database = new DatabaseSync(":memory:")) => {
+  const driver = nodeSqliteDriver(database);
+  const statements: Array<string> = [];
+  let refused: string | null = null;
+  const counted: SqliteDriver = {
+    ...driver,
+    run: async (sql, params) => {
+      statements.push(sql.trim());
+      if (refused !== null && sql.includes(refused)) {
+        throw new Error("The disk is full.");
+      }
+      return driver.run(sql, params);
+    },
+  };
+  return {
+    driver: counted,
+    statements,
+    refuse: (part: string | null) => {
+      refused = part;
+    },
+  };
+};
+
+const readStatesUpdate = "mention_count = ?, notify = ?";
+
+describe("workspace controller: read states saved", () => {
+  const manyChannels = Array.from({ length: 300 }, (_, index) => ({
+    ...designChannel,
+    id: uuidOf(index + 1, 5),
+    name: `project-${index}`,
+  }));
+  /** Asks for the counts alone: loading the lists would save every row again. */
+  const countAgain = {
+    _tag: "MessagesChanged",
+    channelId: uuidOf(1, 5),
+    change: 1,
+    mentionsRemoved: true,
+  };
+  const setupMany = async () => {
+    const counting = countingDriver();
+    const parts = await setup({ cache: await openCacheDb(counting.driver) });
+    parts.server.lists.set(acmeWorkspace.id, {
+      channels: manyChannels,
+      conversations: [bramDm],
+      hidden: [],
+    });
+    const sequences = [...manyChannels, bramDm].map(({ id }) => ({
+      channelId: id,
+      latestSequence: 4,
+      lastReadSequence: 4,
+      unreadCount: 0,
+      mentionCount: 0,
+      notifySetting: "usual",
+    }));
+    parts.server.sequences.set(acmeWorkspace.id, sequences);
+    const updates = () =>
+      counting.statements.filter((sql) => sql.includes(readStatesUpdate)).length;
+    return { ...parts, counting, sequences, updates };
+  };
+
+  it("writes only the channels whose read state changed", async () => {
+    const { controller, cache, counting, sequences, server, updates } = await setupMany();
+    controller.bind(adaInAcme);
+    await settle();
+    counting.statements.length = 0;
+    await controller.refresh();
+    expect(updates()).toBe(0);
+
+    sequences[7] = { ...sequences[7]!, latestSequence: 6, unreadCount: 2 };
+    server.sequences.set(acmeWorkspace.id, sequences);
+    await controller.refresh();
+    expect(updates()).toBe(1);
+    const rows = await cache.listChannels(ada.id, acmeWorkspace.id);
+    expect(rows[7]).toMatchObject({ latestSequence: 6, unreadCount: 2 });
+  });
+
+  it("writes a read state again after its save failed", async () => {
+    const { controller, cache, counting, sequences, server, socket } = await setupMany();
+    controller.bind(adaInAcme);
+    await settle();
+    sequences[7] = { ...sequences[7]!, latestSequence: 6, unreadCount: 2 };
+    server.sequences.set(acmeWorkspace.id, sequences);
+    socket().open();
+    await settle();
+    sequences[7] = { ...sequences[7]!, latestSequence: 9, unreadCount: 5 };
+    counting.refuse(readStatesUpdate);
+    socket().receive(countAgain);
+    await settle();
+    expect((await cache.listChannels(ada.id, acmeWorkspace.id))[7]?.latestSequence).toBe(6);
+    counting.refuse(null);
+    socket().receive(countAgain);
+    await settle();
+    expect((await cache.listChannels(ada.id, acmeWorkspace.id))[7]).toMatchObject({
+      latestSequence: 9,
+      unreadCount: 5,
+    });
+  });
+
+  it("writes a count back that a live notice had saved over", async () => {
+    const { controller, cache, sequences, server, socket } = await setupMany();
+    const target = manyChannels[7]!.id;
+    sequences[7] = { ...sequences[7]!, lastReadSequence: 3, unreadCount: 1 };
+    controller.bind(adaInAcme);
+    await settle();
+    socket().open();
+    await settle();
+    controller.noteChannelRead(target, 4);
+    await settle();
+    expect((await cache.listChannels(ada.id, acmeWorkspace.id))[7]?.unreadCount).toBe(0);
+    // Marked unread elsewhere: the counts are again what the last whole save held.
+    server.sequences.set(acmeWorkspace.id, sequences);
+    socket().receive(countAgain);
+    await settle();
+    expect((await cache.listChannels(ada.id, acmeWorkspace.id))[7]).toMatchObject({
+      lastReadSequence: 3,
+      unreadCount: 1,
+    });
+  });
+
+  it("never compares with what was saved for another account", async () => {
+    const { controller, cache, server, socket } = await setupMany();
+    const target = manyChannels[7]!.id;
+    controller.bind(adaInAcme);
+    await settle();
+    // Bram's own copy, from an earlier day, is behind.
+    const rows = await cache.listChannels(ada.id, acmeWorkspace.id);
+    await cache.replaceChannels(
+      bram.id,
+      acmeWorkspace.id,
+      rows.map((row) => ({ ...row, latestSequence: 1, lastReadSequence: 1 })),
+    );
+    server.refuse(`GET /api/workspaces/${acmeWorkspace.id}/channels`, json(500, {}));
+    controller.bind({ accountId: bram.id, workspaceId: acmeWorkspace.id, token: "bram-token" });
+    await settle();
+    socket().open();
+    await settle();
+    socket().receive(countAgain);
+    await settle();
+    expect(
+      (await cache.listChannels(bram.id, acmeWorkspace.id)).find(({ id }) => id === target),
+    ).toMatchObject({ latestSequence: 4, lastReadSequence: 4 });
+  });
+});
+
+describe("workspace controller: a conversation's new message", () => {
+  const listsUrl = `/${acmeWorkspace.id}/channels`;
+  const isEntryRead = (url: string) => url.includes("/messages?after=");
+  const at = (minute: number) => new Date(Date.UTC(2026, 11, 30, 10, minute)).toISOString();
+  const written = (channelId: string, sequence: number, change: Record<string, unknown> = {}) =>
+    messageBody(sequence, { channelId, createdAt: at(sequence), ...change });
+  const notice = (channelId: string, sequence: number, change: Record<string, unknown> = {}) => ({
+    _tag: "ChannelMessage",
+    channelId,
+    sequence,
+    authorUserId: bram.id,
+    inMainList: true,
+    mentions: { userIds: [], channel: false, here: false },
+    ...change,
+  });
+
+  const connected = async (options: Parameters<typeof setup>[0] = {}) => {
+    const parts = await setup(options);
+    parts.server.sequences.set(
+      acmeWorkspace.id,
+      [generalChannel, bramDm, groupConversation, slackDm].map(({ id }) => ({
+        channelId: id,
+        latestSequence: 2,
+        lastReadSequence: 2,
+        unreadCount: 0,
+        mentionCount: 0,
+      })),
+    );
+    parts.controller.bind(adaInAcme);
+    await settle();
+    parts.socket().open();
+    await settle();
+    parts.requests.length = 0;
+    const post = (channelId: string, message: MessageBody) => {
+      parts.server.messages.set(channelId, [
+        ...(parts.server.messages.get(channelId) ?? []),
+        message,
+      ]);
+    };
+    return {
+      ...parts,
+      post,
+      listLoads: () => parts.requests.filter(({ url }) => url.endsWith(listsUrl)).length,
+      reads: () => parts.requests.filter(({ url }) => isEntryRead(url)).length,
+      shown: (channelId: string) =>
+        parts.controller.getSnapshot().conversations.find(({ id }) => id === channelId),
+    };
+  };
+
+  it("reads that message alone, writes its one row, and opens offline with it", async () => {
+    const counting = countingDriver();
+    const cache = await openCacheDb(counting.driver);
+    const parts = await connected({ cache });
+    const { controller, post, socket, requests, shown } = parts;
+    counting.statements.length = 0;
+    post(bramDm.id, written(bramDm.id, 3, { text: `*Hello* <@${ada.id}>` }));
+    socket().receive(notice(bramDm.id, 3));
+    await settle();
+
+    expect(requests.map(({ url }) => url)).toEqual([
+      expect.stringContaining(`/channels/${bramDm.id}/messages?after=2&limit=`),
+    ]);
+    expect(counting.statements).toHaveLength(2);
+    expect(shown(bramDm.id)).toEqual({
+      ...bramDm,
+      lastEntryAt: at(3),
+      lastEntryPreview: {
+        kind: "message",
+        text: "Hello @Ada",
+        authorName: "Bram",
+        isSelf: false,
+      },
+    });
+    const order = [notesConversation.id, bramDm.id, groupConversation.id];
+    expect(names(controller).conversations).toEqual(order);
+    expect(controller.getSnapshot().readState.get(bramDm.id)?.unreadCount).toBe(1);
+
+    parts.server.setOffline(true);
+    const restarted = await setup({ server: parts.server, cache });
+    restarted.controller.bind(adaInAcme);
+    await settle();
+    expect(names(restarted.controller).conversations).toEqual(order);
+    expect(
+      restarted.controller.getSnapshot().conversations.find(({ id }) => id === bramDm.id),
+    ).toEqual(shown(bramDm.id));
+  });
+
+  it("covers a burst with one read at a time, whatever order its notices come in", async () => {
+    const { post, socket, reads, listLoads, shown, server } = await connected();
+    const first = `GET /api/workspaces/${acmeWorkspace.id}/channels/${bramDm.id}/messages?after=2&limit=20`;
+    server.hold(first);
+    for (let sequence = 3; sequence <= 22; sequence += 1) {
+      post(bramDm.id, written(bramDm.id, sequence));
+    }
+    socket().receive(notice(bramDm.id, 3));
+    await settle();
+    socket().receive(notice(bramDm.id, 5));
+    socket().receive(notice(bramDm.id, 4));
+    for (let sequence = 6; sequence <= 22; sequence += 1) {
+      socket().receive(notice(bramDm.id, sequence));
+    }
+    await settle();
+    expect(reads()).toBe(1);
+    server.release(first);
+    await settle();
+    expect(reads()).toBe(1);
+    expect(listLoads()).toBe(0);
+    expect(shown(bramDm.id)?.lastEntryPreview?.text).toBe("Message 22");
+  });
+
+  it("moves a conversation for a thread reply but keeps its preview, unless also sent to the channel", async () => {
+    const { controller, post, socket, listLoads, shown } = await connected();
+    const reply = (alsoInChannel: boolean) => ({
+      parentMessageId: uuidOf(1, 1),
+      parentSequence: 1,
+      parentExcerpt: "Message 1",
+      parentExcerptCut: false,
+      alsoInChannel,
+      thread: { replyCount: 1, lastReplyAt: at(3), lastReplySequence: 3 },
+    });
+    post(bramDm.id, written(bramDm.id, 3, { text: "in the thread", reply: reply(false) }));
+    socket().receive(notice(bramDm.id, 3, { inMainList: false, isReply: true }));
+    await settle();
+    expect(shown(bramDm.id)).toEqual({ ...bramDm, lastEntryAt: at(3) });
+    expect(names(controller).conversations[1]).toBe(bramDm.id);
+
+    post(bramDm.id, written(bramDm.id, 4, { text: "for everyone", reply: reply(true) }));
+    socket().receive(notice(bramDm.id, 4, { isReply: true }));
+    await settle();
+    expect(shown(bramDm.id)?.lastEntryPreview?.text).toBe("for everyone");
+    expect(listLoads()).toBe(0);
+  });
+
+  it("loads the lists when the message is gone, the read fails, or the conversation is not listed", async () => {
+    const { post, socket, reads, listLoads, server } = await connected();
+    // Deleted before it was read: the page no longer holds it.
+    post(bramDm.id, written(bramDm.id, 4));
+    socket().receive(notice(bramDm.id, 3));
+    await settle();
+    expect([reads(), listLoads()]).toEqual([1, 1]);
+
+    server.refuse(
+      `GET /api/workspaces/${acmeWorkspace.id}/channels/${groupConversation.id}/messages?after=2&limit=20`,
+      json(500, {}),
+    );
+    socket().receive(notice(groupConversation.id, 3));
+    await settle();
+    expect([reads(), listLoads()]).toEqual([2, 2]);
+
+    socket().receive(notice(slackDm.id, 3));
+    await settle();
+    expect([reads(), listLoads()]).toEqual([2, 3]);
+
+    // A history line's notice names nobody.
+    socket().receive({ _tag: "ChannelMessage", channelId: bramDm.id, sequence: 5 });
+    await settle();
+    expect([reads(), listLoads()]).toEqual([2, 4]);
+  });
+
+  it("loads the lists once when many conversations have a message at the same time", async () => {
+    const many = Array.from({ length: 50 }, (_, index) => ({
+      ...bramDm,
+      id: uuidOf(index + 1, 6),
+    }));
+    const { controller, server, socket, reads, listLoads, requests } = await connected();
+    server.lists.set(acmeWorkspace.id, { channels: [], conversations: many, hidden: [] });
+    await controller.refresh();
+    requests.length = 0;
+    for (const { id } of many) {
+      server.messages.set(id, [written(id, 1)]);
+      socket().receive(notice(id, 1));
+    }
+    await settle();
+    expect(reads()).toBeLessThanOrEqual(5);
+    expect(listLoads()).toBeLessThanOrEqual(2);
+  });
+
+  it("lets the newer of a read and a list win, whichever answers last", async () => {
+    const { controller, post, socket, server, shown, cache } = await connected();
+    const lists = `GET /api/workspaces/${acmeWorkspace.id}/channels`;
+    const read = (after: number) =>
+      `GET /api/workspaces/${acmeWorkspace.id}/channels/${bramDm.id}/messages?after=${after}&limit=20`;
+
+    // Lists asked for before the message, and answered after it was read.
+    server.hold(lists);
+    const refreshing = controller.refresh();
+    await settle();
+    post(bramDm.id, written(bramDm.id, 3));
+    socket().receive(notice(bramDm.id, 3));
+    await settle();
+    expect(shown(bramDm.id)?.lastEntryPreview?.text).toBe("Message 3");
+    server.release(lists);
+    await refreshing;
+    expect(shown(bramDm.id)?.lastEntryPreview?.text).toBe("Message 3");
+    expect(names(controller).conversations[1]).toBe(bramDm.id);
+    const rows = await cache.listChannels(ada.id, acmeWorkspace.id);
+    expect(rows.find(({ id }) => id === bramDm.id)?.payload).toContain("Message 3");
+
+    // A read sent before a delete, and answered after the lists the delete asked for.
+    post(bramDm.id, written(bramDm.id, 4));
+    server.hold(read(3));
+    socket().receive(notice(bramDm.id, 4));
+    await settle();
+    socket().receive({
+      _tag: "MessagesChanged",
+      channelId: bramDm.id,
+      change: 2,
+      deletedSequence: 4,
+    });
+    await settle();
+    expect(shown(bramDm.id)).toEqual(bramDm);
+    server.release(read(3));
+    await settle();
+    expect(shown(bramDm.id)).toEqual(bramDm);
+  });
+
+  it("catches up after the connection dropped, or the app went away, during the read", async () => {
+    const { activity, post, socket, server, listLoads, shown, clock } = await connected();
+    server.setOffline(true);
+    post(bramDm.id, written(bramDm.id, 3));
+    socket().receive(notice(bramDm.id, 3));
+    activity.set("background");
+    await settle();
+    expect(shown(bramDm.id)).toEqual(bramDm);
+    const before = listLoads();
+    const conversations = [
+      notesConversation,
+      {
+        ...bramDm,
+        lastEntryAt: at(3),
+        lastEntryPreview: { ...bramDm.lastEntryPreview, text: "3" },
+      },
+      groupConversation,
+    ];
+    server.lists.set(acmeWorkspace.id, { channels: [], conversations, hidden: [] });
+    server.setOffline(false);
+    activity.set("active");
+    await clock.advance(5_000);
+    socket().open();
+    await settle();
+    expect(listLoads()).toBeGreaterThan(before);
+    expect(shown(bramDm.id)?.lastEntryPreview?.text).toBe("3");
+  });
+
+  it("drops a read's answer for a workspace or account it no longer shows", async () => {
+    const { controller, post, socket, server, requests, cache } = await connected();
+    const read = `GET /api/workspaces/${acmeWorkspace.id}/channels/${bramDm.id}/messages?after=2&limit=20`;
+    server.hold(read);
+    post(bramDm.id, written(bramDm.id, 3));
+    socket().receive(notice(bramDm.id, 3));
+    await settle();
+    controller.bind({ accountId: bram.id, workspaceId: designWorkspace.id, token: "bram-token" });
+    await settle();
+    requests.length = 0;
+    server.release(read);
+    await settle();
+    expect(controller.getSnapshot().conversations).toEqual([]);
+    expect(requests).toEqual([]);
+    const rows = await cache.listChannels(ada.id, acmeWorkspace.id);
+    expect(rows.find(({ id }) => id === bramDm.id)?.payload).not.toContain("Message 3");
   });
 });

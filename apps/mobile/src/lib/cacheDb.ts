@@ -334,6 +334,12 @@ export interface CachedChannel {
   readonly pinnedCount?: number;
 }
 
+/** A channel's read counts and notification setting, as its row keeps them. */
+export type CachedReadState = Pick<
+  CachedChannel,
+  "latestSequence" | "lastReadSequence" | "unreadCount" | "mentionCount" | "notify"
+> & { readonly channelId: string };
+
 export interface CachedMember {
   readonly userId: string;
   /** The server's `Member` as JSON text. */
@@ -873,6 +879,25 @@ export const openCacheDb = async (driver: SqliteDriver) => {
         ],
       ),
 
+    /**
+     * Saves a conversation whose newest entry changed at `entryAt`
+     * (milliseconds since 1970) and moves it before the others. The place is
+     * the time below zero: newer is first, and before every place
+     * `replaceChannels` gave, so no other row is written.
+     */
+    updateConversationEntry: (
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+      payload: string,
+      entryAt: number,
+    ) =>
+      write(
+        `UPDATE channels SET payload = ?, position = ?
+         WHERE account_id = ? AND workspace_id = ? AND channel_id = ?`,
+        [payload, -entryAt, accountId, workspaceId, channelId],
+      ),
+
     /** Updates one channel's cached count of shown pins in place, as `PinsChanged` says it. */
     updateChannelPinnedCount: (
       accountId: string,
@@ -903,14 +928,7 @@ export const openCacheDb = async (driver: SqliteDriver) => {
     updateChannelReadStates: (
       accountId: string,
       workspaceId: string,
-      entries: ReadonlyArray<{
-        readonly channelId: string;
-        readonly latestSequence: number;
-        readonly lastReadSequence: number | null;
-        readonly unreadCount: number;
-        readonly mentionCount: number;
-        readonly notify: string | null;
-      }>,
+      entries: ReadonlyArray<CachedReadState>,
     ) =>
       entries.length === 0
         ? Promise.resolve()

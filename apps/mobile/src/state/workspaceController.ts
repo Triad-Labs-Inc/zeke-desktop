@@ -1,7 +1,8 @@
 import { type ChannelNotify, isMutedSetting } from "@zeke/shared/notifySettings";
 import { unreadCountCap } from "@zeke/shared/unreadCounts";
 import type { ApiClient, ApiFailure } from "../lib/apiClient.ts";
-import type { CacheDb, CachedChannel } from "../lib/cacheDb.ts";
+import type { CacheDb, CachedChannel, CachedReadState } from "../lib/cacheDb.ts";
+import { conversationEntryOf, placeConversation } from "../lib/conversationEntry.ts";
 import { failureSentence } from "../lib/failureCopy.ts";
 import {
   type LiveClientMessage,
@@ -30,6 +31,7 @@ import {
   readMemberList,
 } from "../lib/wire.ts";
 import { coalesced } from "./coalesced.ts";
+import { createEntryReads } from "./entryReads.ts";
 
 /**
  * The workspace the person is in: its channels, conversations, read state,
@@ -125,6 +127,12 @@ export const switchedProblem = "You switched workspace or account before this fi
 /** The gap between two `Viewing` messages: the room's interval and a margin for the network. */
 const viewingGapMillis = liveStateChangeIntervalSeconds * 1000 + 500;
 
+/**
+ * The most messages one read of a conversation's new ones asks for: enough
+ * for a burst during a slow read, and past it the lists are loaded.
+ */
+const entryPageLimit = 20;
+
 export const sameBinding = (a: WorkspaceBinding | null, b: WorkspaceBinding | null) =>
   a === b ||
   (a !== null &&
@@ -141,6 +149,14 @@ const readStateOf = (sequence: ChannelSequence, activityAt: number | null): Read
   activityAt,
 });
 
+const sameReadState = (saved: CachedReadState | undefined, entry: CachedReadState) =>
+  saved !== undefined &&
+  saved.latestSequence === entry.latestSequence &&
+  saved.lastReadSequence === entry.lastReadSequence &&
+  saved.unreadCount === entry.unreadCount &&
+  saved.mentionCount === entry.mentionCount &&
+  saved.notify === entry.notify;
+
 const withoutId = <A extends { readonly id: string }>(items: ReadonlyArray<A>, id: string) =>
   items.filter((item) => item.id !== id);
 
@@ -152,9 +168,22 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
   /** Monotonic counter + per-channel versions so older sequences answers never clobber newer live counts. */
   let readStateVersion = 0;
   const readStateVersions = new Map<string, number>();
-  /** Monotonic counter + per-channel versions so older list/find answers never undo newer stars. */
+  /**
+   * Monotonic counter + per-channel versions so older list/find answers never
+   * undo newer stars, nor a conversation's entry read after they were asked
+   * for: a read of new messages takes a version when it is sent.
+   */
   let favoriteVersion = 0;
   const favoriteVersions = new Map<string, number>();
+  const entryVersions = new Map<string, number>();
+  /** The version when the newest lists shown were asked for: they know more than any read sent before. */
+  let listsVersion = 0;
+  /**
+   * What the cache holds of each channel's read state, or will once the
+   * writes under way are done, so a sync writes only what changed. A channel
+   * left out is unknown and written: after a failed write, or a new binding.
+   */
+  let savedReadStates = new Map<string, CachedReadState>();
   /**
    * Monotonic counter + per-channel versions so an older `channel-sequences`
    * answer never undoes a notification setting changed here or heard live.
@@ -216,6 +245,23 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
     return item;
   };
 
+  /** `item` with its newest entry as shown now, when that was read after `item` was asked for. */
+  const withEntry = <A extends Channel | Conversation>(item: A, askedAt: number): A => {
+    const known =
+      (entryVersions.get(item.id) ?? 0) > askedAt
+        ? snapshot.conversations.find(({ id }) => id === item.id)
+        : undefined;
+    return known === undefined
+      ? item
+      : {
+          ...item,
+          lastEntryAt: known.lastEntryAt,
+          ...(known.lastEntryPreview === undefined
+            ? {}
+            : { lastEntryPreview: known.lastEntryPreview }),
+        };
+  };
+
   /** Applies the server's lists, keeping what the person changed and the server has not yet answered. */
   const applyLists = (
     channels: ReadonlyArray<Channel>,
@@ -225,9 +271,27 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
   ) => {
     const keep = <A extends Channel | Conversation>(item: A): A => withFavorite(item, favBefore);
     const pendingHidden = listed.filter(({ id }) => pendingHides.has(id));
+    let conversations: ReadonlyArray<Conversation> = listed
+      .filter(({ id }) => !pendingHides.has(id))
+      .map(keep);
+    if (favBefore !== undefined) {
+      listsVersion = Math.max(listsVersion, favBefore);
+      for (const [channelId, version] of entryVersions) {
+        if (version <= favBefore) {
+          continue;
+        }
+        const item = conversations.find(({ id }) => id === channelId);
+        if (item !== undefined) {
+          conversations = placeConversation(conversations, withEntry(item, favBefore));
+        } else if (hidden.some(({ id }) => id === channelId)) {
+          // Hidden when these lists were read, and brought back by the message since.
+          void refreshChannels();
+        }
+      }
+    }
     update({
       channels: channels.map(keep),
-      conversations: listed.filter(({ id }) => !pendingHides.has(id)).map(keep),
+      conversations,
       hiddenConversations: [
         ...pendingHidden,
         ...hidden.filter(({ id }) => !pendingHides.has(id)),
@@ -277,15 +341,46 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
     ];
   };
 
+  /**
+   * Notes `entries` as saved by `write`, which the cache runs after every
+   * write asked for before it. When it fails they are unknown again, also
+   * what a later write noted: at worst a row is written once more.
+   */
+  const savingReadStates = async (
+    write: Promise<unknown>,
+    entries: ReadonlyArray<CachedReadState>,
+  ) => {
+    const saved = savedReadStates;
+    for (const entry of entries) {
+      saved.set(entry.channelId, entry);
+    }
+    try {
+      await write;
+    } catch {
+      for (const { channelId } of entries) {
+        saved.delete(channelId);
+      }
+    }
+  };
+
   const saveLists = async (started: number) => {
     const bound = current(started);
     const cache = services.cache();
     if (bound === null || cache === null) {
       return;
     }
-    await cache
-      .replaceChannels(bound.accountId, bound.workspaceId, cachedRows())
-      .catch(() => undefined);
+    const rows = cachedRows();
+    await savingReadStates(
+      cache.replaceChannels(bound.accountId, bound.workspaceId, rows),
+      rows.map((row) => ({
+        channelId: row.id,
+        latestSequence: row.latestSequence,
+        lastReadSequence: row.lastReadSequence,
+        unreadCount: row.unreadCount,
+        mentionCount: row.mentionCount,
+        notify: row.notify,
+      })),
+    );
   };
 
   const saveMembers = async (started: number, members: ReadonlyArray<Member>) => {
@@ -358,6 +453,8 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
         members: memberRows.map(({ payload }) => parseJson(payload)),
       })?.members ?? [];
     update({ status: "ready", readState, notify, members });
+    // A conversation moved by a new message was saved before the notes, which stay first.
+    listed.sort((left, right) => Number(right.isNotes) - Number(left.isNotes));
     applyLists(channels, listed, hidden);
   };
 
@@ -426,20 +523,23 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
         for (const conversation of snapshot.conversations) ids.add(conversation.id);
         for (const conversation of snapshot.hiddenConversations) ids.add(conversation.id);
         for (const channelId of readState.keys()) ids.add(channelId);
-        const entries = [...ids].map((channelId) => {
-          const state = readState.get(channelId);
-          return {
-            channelId,
-            latestSequence: state?.latestSequence ?? 0,
-            lastReadSequence: state?.lastReadSequence ?? null,
-            unreadCount: state?.unreadCount ?? 0,
-            mentionCount: state?.mentionCount ?? 0,
-            notify: notify.get(channelId) ?? null,
-          };
-        });
-        await cache
-          .updateChannelReadStates(bound.accountId, bound.workspaceId, entries)
-          .catch(() => undefined);
+        const entries = [...ids]
+          .map((channelId): CachedReadState => {
+            const state = readState.get(channelId);
+            return {
+              channelId,
+              latestSequence: state?.latestSequence ?? 0,
+              lastReadSequence: state?.lastReadSequence ?? null,
+              unreadCount: state?.unreadCount ?? 0,
+              mentionCount: state?.mentionCount ?? 0,
+              notify: notify.get(channelId) ?? null,
+            };
+          })
+          .filter((entry) => !sameReadState(savedReadStates.get(entry.channelId), entry));
+        await savingReadStates(
+          cache.updateChannelReadStates(bound.accountId, bound.workspaceId, entries),
+          entries,
+        );
       }
     }
   };
@@ -496,6 +596,64 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
     await saveMembers(started, result.value.members);
   };
 
+  /**
+   * Reads the new messages of a listed conversation, from sequence `from`,
+   * and shows its preview, place and time as the server's list would.
+   * Answers the latest sequence covered, or `null` when only the lists can say.
+   */
+  const readEntry = async (started: number, channelId: string, from: number, sequence: number) => {
+    const bound = current(started);
+    if (bound === null) {
+      return sequence;
+    }
+    favoriteVersion += 1;
+    const version = favoriteVersion;
+    const result = await api.listMessagesAfter(
+      bound.token,
+      bound.workspaceId,
+      channelId,
+      from - 1,
+      entryPageLimit,
+    );
+    if (current(started) === null || listsVersion >= version) {
+      // Lists asked for after this read already say it, and any change since.
+      return sequence;
+    }
+    const known = snapshot.conversations.find(({ id }) => id === channelId);
+    const entry =
+      result.ok && known !== undefined
+        ? conversationEntryOf(known, result.value, sequence, bound.accountId)
+        : null;
+    if (!result.ok || known === undefined || entry === null) {
+      return null;
+    }
+    const conversation = { ...known, ...entry };
+    entryVersions.set(channelId, version);
+    update({ conversations: placeConversation(snapshot.conversations, conversation) });
+    void services
+      .cache()
+      ?.updateConversationEntry(
+        bound.accountId,
+        bound.workspaceId,
+        channelId,
+        JSON.stringify(conversation),
+        Date.parse(entry.lastEntryAt),
+      )
+      .catch(() => undefined);
+    return result.value.latestSequence;
+  };
+
+  const newEntryReads = (started: number) =>
+    createEntryReads({
+      read: (channelId, from, sequence) => readEntry(started, channelId, from, sequence),
+      loadLists: () => {
+        if (current(started) !== null) {
+          void refreshChannels();
+        }
+      },
+    });
+  let entryReads = newEntryReads(generation);
+
   let scheduleSaveLists = coalesced(() => saveLists(generation));
   let refreshChannels = coalesced(loadChannels);
   let refreshMembers = coalesced(loadMembers);
@@ -506,6 +664,7 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
     refreshSequences = coalesced(loadSequences);
     refreshChannels = coalesced(loadChannels);
     refreshMembers = coalesced(loadMembers);
+    entryReads = newEntryReads(boundGen);
   };
 
   const refresh = async () => {
@@ -528,10 +687,17 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
     update({ readState });
     const bound = binding;
     if (snapshot.status === "ready" && bound !== null) {
-      void services
-        .cache()
-        ?.updateChannelReadState(bound.accountId, bound.workspaceId, channelId, next)
-        .catch(() => undefined);
+      const cache = services.cache();
+      const saved = savedReadStates.get(channelId);
+      if (cache !== null) {
+        const { latestSequence, lastReadSequence, unreadCount, mentionCount } = next;
+        void savingReadStates(
+          cache.updateChannelReadState(bound.accountId, bound.workspaceId, channelId, next),
+          saved === undefined
+            ? []
+            : [{ ...saved, latestSequence, lastReadSequence, unreadCount, mentionCount }],
+        );
+      }
     }
   };
 
@@ -543,10 +709,14 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
     update({ notify });
     const bound = binding;
     if (snapshot.status === "ready" && bound !== null) {
-      void services
-        .cache()
-        ?.updateChannelNotify(bound.accountId, bound.workspaceId, channelId, setting)
-        .catch(() => undefined);
+      const cache = services.cache();
+      const saved = savedReadStates.get(channelId);
+      if (cache !== null) {
+        void savingReadStates(
+          cache.updateChannelNotify(bound.accountId, bound.workspaceId, channelId, setting),
+          saved === undefined ? [] : [{ ...saved, notify: setting }],
+        );
+      }
     }
   };
 
@@ -599,10 +769,25 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
     ) {
       void refreshSequences();
     }
-    const isConversation = !snapshot.channels.some(({ id }) => id === notice.channelId);
-    if (isConversation) {
-      // A new or hidden conversation comes back to Home with its message,
-      // and a listed one has a new preview and place.
+    if (snapshot.channels.some(({ id }) => id === notice.channelId)) {
+      return;
+    }
+    if (
+      hasAuthor &&
+      notice.inMainList !== undefined &&
+      snapshot.problem === null &&
+      snapshot.conversations.some(({ id }) => id === notice.channelId)
+    ) {
+      // A listed one has a new preview and place, which its message says.
+      entryReads.heard({
+        channelId: notice.channelId,
+        sequence: notice.sequence,
+        inMainList: notice.inMainList,
+        previousSequence,
+      });
+    } else {
+      // A new or hidden conversation comes back to Home with its message;
+      // a line of the history has no author, and the lists clear a problem.
       void refreshChannels();
     }
   };
@@ -883,6 +1068,8 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
       resetRunners();
       readStateVersions.clear();
       favoriteVersions.clear();
+      entryVersions.clear();
+      savedReadStates = new Map();
       notifyVersions.clear();
       for (const queue of notifyQueues.values()) {
         for (const resolve of queue.waiters) {
@@ -1252,7 +1439,10 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
         return { ok: false, problem: switchedProblem };
       }
       if (found.ok && found.value.conversation !== null) {
-        const conversation = withFavorite(found.value.conversation, favBefore);
+        const conversation = withEntry(
+          withFavorite(found.value.conversation, favBefore),
+          favBefore,
+        );
         // Keep the found conversation in local state so ChannelScreen can render
         // it immediately even if lists were stale, without changing hidden status.
         if (snapshot.conversations.some(({ id }) => id === conversation.id)) {
