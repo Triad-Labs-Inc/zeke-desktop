@@ -35,6 +35,7 @@ import {
   type WorkspaceController,
   type WorkspaceSnapshot,
 } from "./workspaceController.ts";
+import { createPartKeeper } from "../lib/keepUnchanged.ts";
 import type { WorkspaceSettingsServices } from "./workspaceSettingsController.ts";
 
 const SessionContext = createContext<SessionController | null>(null);
@@ -88,6 +89,22 @@ export const useWorkspace = (): {
   const snapshot = useSyncExternalStore(workspace.subscribe, workspace.getSnapshot);
   return { workspace: snapshot, actions: workspace };
 };
+
+/**
+ * The part of the workspace `select` names (`workspaceParts.ts`), re-rendered
+ * only when one of its fields changes: for a screen that stays mounted under
+ * others, where `useWorkspace` would draw it again on every notice.
+ */
+export const useWorkspacePart = <Part extends object>(
+  select: (snapshot: WorkspaceSnapshot) => Part,
+): Part => {
+  const { workspace } = useController();
+  const [keep] = useState(() => createPartKeeper<Part>());
+  return useSyncExternalStore(workspace.subscribe, () => keep(select(workspace.getSnapshot())));
+};
+
+/** The workspace's actions alone, for what does not show the workspace. */
+export const useWorkspaceActions = (): WorkspaceController => useController().workspace;
 
 /**
  * The workspace's member list alone: re-renders only when the member list
@@ -183,6 +200,9 @@ export const useThreadsList = (): {
   const snapshot = useSyncExternalStore(threads.subscribe, threads.getSnapshot);
   return { threads: snapshot, actions: threads };
 };
+
+/** The threads' actions alone, for a screen that reads them again without showing them. */
+export const useThreadsListActions = (): ThreadsController => useController().threads;
 
 /**
  * The person's saved messages in the workspace they are in, re-rendered on

@@ -2,9 +2,14 @@ import { useMemo, useState } from "react";
 import { FlatList, RefreshControl, StyleSheet, View } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { othersOffline } from "../../src/lib/liveRoom.ts";
-import { dmRows, relativeTimeLabel } from "../../src/lib/sidebarModel.ts";
+import { createDmRows, relativeTimeLabel } from "../../src/lib/sidebarModel.ts";
 import { useRowActions } from "../../src/screens/useRowActions.ts";
-import { useWorkspace, useWorkspaceRole } from "../../src/state/AppSessionProvider.tsx";
+import {
+  useWorkspaceActions,
+  useWorkspacePart,
+  useWorkspaceRole,
+} from "../../src/state/AppSessionProvider.tsx";
+import { dmsPart } from "../../src/state/workspaceParts.ts";
 import { useTheme } from "../../src/theme/ThemeProvider.tsx";
 import { iconStroke } from "../../src/theme/tokens.ts";
 import { AppText } from "../../src/ui/AppText.tsx";
@@ -21,32 +26,35 @@ import { YouAvatarButton } from "../../src/ui/YouAvatarButton.tsx";
  * The filter keeps only those with news; Compose above Search starts one.
  */
 export default function DirectMessages() {
-  const { workspace, actions } = useWorkspace();
+  const workspace = useWorkspacePart(dmsPart);
+  const actions = useWorkspaceActions();
   const { colors, spacing } = useTheme();
   const insets = useSafeAreaInsets();
   const rows = useRowActions();
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const role = useWorkspaceRole();
-  const missingAreOffline = othersOffline(workspace.live, role);
+  const missingAreOffline = othersOffline(workspace, role);
+  const [rowsOf] = useState(createDmRows);
   const conversations = useMemo(
     () =>
-      dmRows(
+      rowsOf(
         {
           viewerId: workspace.accountId ?? "",
           readState: workspace.readState,
-          presence: workspace.live.presence,
+          presence: workspace.presence,
           othersOffline: missingAreOffline,
           notify: workspace.notify,
         },
         [...workspace.conversations, ...workspace.hiddenConversations],
       ),
     [
+      rowsOf,
       workspace.accountId,
       workspace.conversations,
       workspace.hiddenConversations,
       workspace.readState,
-      workspace.live.presence,
+      workspace.presence,
       missingAreOffline,
       workspace.notify,
     ],
@@ -125,11 +133,10 @@ export default function DirectMessages() {
             row={item}
             variant="dm"
             timeLabel={item.activityAt === null ? null : relativeTimeLabel(item.activityAt, now)}
-            onPress={() => rows.open(item.id)}
-            onToggleFavorite={() => rows.toggleFavorite(item.id)}
-            {...(item.kind === "notes" || hiddenIds.has(item.id)
-              ? {}
-              : { onHide: () => rows.hide(item.id) })}
+            canHide={item.kind !== "notes" && !hiddenIds.has(item.id)}
+            onOpen={rows.open}
+            onHide={rows.hide}
+            onToggleFavorite={rows.toggleFavorite}
           />
         )}
       />

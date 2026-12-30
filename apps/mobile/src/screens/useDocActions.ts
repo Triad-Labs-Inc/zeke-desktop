@@ -15,10 +15,11 @@ import type { Doc, SpaceSummary } from "../lib/wire.ts";
 import {
   useDocsList,
   useSpaces,
-  useWorkspace,
+  useWorkspacePart,
   useWorkspaceRole,
 } from "../state/AppSessionProvider.tsx";
 import type { ActionResult } from "../state/workspaceController.ts";
+import { viewerPart } from "../state/workspaceParts.ts";
 import {
   askForText,
   confirmAction,
@@ -43,7 +44,7 @@ export const useDocActions = () => {
   const router = useRouter();
   const { docsList, actions } = useDocsList();
   const { spaces, actions: spaceActions } = useSpaces();
-  const { workspace } = useWorkspace();
+  const { accountId } = useWorkspacePart(viewerPart);
   const role = useWorkspaceRole();
   const [problem, setProblem] = useState<string | null>(null);
   /** The doc Move to folder is open for, or `null`. */
@@ -143,7 +144,7 @@ export const useDocActions = () => {
   const menuOf = (doc: Doc): ReadonlyArray<MenuItem> => {
     const allowed = docActionsOf(
       doc,
-      { id: workspace.accountId ?? "", role },
+      { id: accountId ?? "", role },
       spaceForActions(doc, spaces.spaces, (id) => spaces.homes[id]?.details ?? null),
     );
     const targets = spacesToMoveTo(doc, spaces.spaces);

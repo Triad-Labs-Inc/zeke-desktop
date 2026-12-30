@@ -3,6 +3,7 @@ import { conversationCompanyOf, conversationTitleOf } from "@zeke/shared/convers
 import { firstNameOf } from "@zeke/shared/docPlaces";
 import { type ChannelNotify, isMutedSetting } from "@zeke/shared/notifySettings";
 import { unreadCountWords } from "@zeke/shared/unreadCounts";
+import { createRowKeeper } from "./keepUnchanged.ts";
 import type { LivePresence } from "./liveNotices.ts";
 import type { Channel, Conversation, ConversationLastEntryPreview } from "./wire.ts";
 
@@ -405,6 +406,31 @@ export const dmRows = (
   uniqueById(conversations.map((conversation) => conversationRow(conversation, input))).sort(
     byRecent,
   );
+
+/**
+ * {@link homeSections} for a Home on screen: a row that says what it said
+ * last time is the same object, so its view is not drawn again. A notice
+ * changes a row or two, and Home may hold a thousand.
+ */
+export const createHomeSections = () => {
+  const startOver = createRowKeeper<SidebarRow>();
+  return (...args: Parameters<typeof homeSections>): ReadonlyArray<SidebarSection> => {
+    const keep = startOver();
+    return homeSections(...args).map((section) => ({
+      ...section,
+      rows: section.rows.map((row) => keep(row)),
+    }));
+  };
+};
+
+/** {@link dmRows} for a DMs tab on screen, its rows kept as {@link createHomeSections} keeps Home's. */
+export const createDmRows = () => {
+  const startOver = createRowKeeper<SidebarRow>();
+  return (...args: Parameters<typeof dmRows>): ReadonlyArray<SidebarRow> => {
+    const keep = startOver();
+    return dmRows(...args).map((row) => keep(row));
+  };
+};
 
 export interface TabBadges {
   /** Channels: Home's own tab. */
