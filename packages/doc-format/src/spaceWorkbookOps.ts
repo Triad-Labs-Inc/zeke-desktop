@@ -38,7 +38,14 @@ const said = (part: string): string => {
   const { kind, id, address } = readWorkbookPart(part);
   if (address !== null) return `${address} of sheet ${shown(id)}`;
   if (kind === "range") return `the named range ${shown(id.slice(id.indexOf(":") + 1))}`;
-  return `${kind === "chart" ? "chart" : "sheet"} ${shown(id)}`;
+  if (kind === "order") return "the order of the sheets";
+  const what = {
+    chart: "chart",
+    freeze: "the frozen rows and columns of sheet",
+    widths: "the column widths of sheet",
+    heights: "the row heights of sheet",
+  }[kind];
+  return `${what ?? "sheet"} ${shown(id)}`;
 };
 
 const rangeKeyOf = (op: Op): string =>
@@ -47,6 +54,8 @@ const rangeKeyOf = (op: Op): string =>
 /** What of the workbook as it was an operation writes over or deletes. */
 const partsWritten = (op: Op): ReadonlyArray<string> => {
   const { sheetId, chartId, chart } = op;
+  const ofSheet = (partOf: (id: string) => string) =>
+    typeof sheetId === "string" ? [partOf(sheetId)] : [];
   const cell = (address: unknown) => {
     const at = typeof address === "string" ? parseA1Ref(address) : null;
     return at === null || typeof sheetId !== "string"
@@ -59,9 +68,17 @@ const partsWritten = (op: Op): ReadonlyArray<string> => {
     case "set_cells":
       return isPlainSheetRecord(op["cells"]) ? Object.keys(op["cells"]).flatMap(cell) : [];
     case "rename_sheet":
-      return typeof sheetId === "string" ? [workbookPart.sheet(sheetId)] : [];
+      return ofSheet(workbookPart.sheet);
     case "delete_sheet":
-      return typeof sheetId === "string" ? [workbookPart.wholeSheet(sheetId)] : [];
+      return ofSheet(workbookPart.wholeSheet);
+    case "set_freeze":
+      return ofSheet(workbookPart.freeze);
+    case "set_column_width":
+      return ofSheet(workbookPart.widths);
+    case "set_row_height":
+      return ofSheet(workbookPart.heights);
+    case "reorder_sheets":
+      return [workbookPart.order()];
     case "set_named_range":
     case "remove_named_range":
       return [workbookPart.namedRange(rangeKeyOf(op))];
@@ -76,8 +93,15 @@ const partsWritten = (op: Op): ReadonlyArray<string> => {
   }
 };
 
-const isEmpty = (cell: unknown) =>
-  !isPlainSheetRecord(cell) || cell["input"] === undefined || cell["input"] === "";
+/** Whether a cell may be blank after it, by the rules of `applySingleCellPatch`. */
+const isEmpty = (cell: unknown) => !isPlainSheetRecord(cell) || (cell["input"] ?? "") === "";
+
+const partsOfSheet = (sheetId: string): ReadonlyArray<string> => [
+  workbookPart.sheet(sheetId),
+  workbookPart.freeze(sheetId),
+  workbookPart.widths(sheetId),
+  workbookPart.heights(sheetId),
+];
 
 /**
  * What operations an agent sent are of, by the ids it sent: the parts they write over, and of
@@ -98,7 +122,7 @@ export const workbookPartsOf = (
       case "delete_sheet":
         return [
           ...partsWritten(op),
-          ...(typeof op["sheetId"] === "string" ? [workbookPart.sheet(op["sheetId"])] : []),
+          ...(typeof op["sheetId"] === "string" ? partsOfSheet(op["sheetId"]) : []),
         ];
       case "remove_named_range":
       case "remove_sheet_chart":

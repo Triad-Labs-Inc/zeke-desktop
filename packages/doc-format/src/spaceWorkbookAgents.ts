@@ -42,9 +42,12 @@ import {
   wroteMap,
   wrotePlace,
 } from "./spaceRunSteps.ts";
-import { applyWorkbookOps, type WorkbookOpsAnswer } from "./spaceWorkbookOps.ts";
+import { applyWorkbookOps, type WorkbookOpsAnswer, workbookPartsOf } from "./spaceWorkbookOps.ts";
 import {
   cellsByAddress,
+  formulaOf,
+  isScopedTo,
+  namedRangesWith,
   readWorkbookPart,
   sheetEntries,
   type SheetEntries,
@@ -58,6 +61,9 @@ import { idRefsToSheetNames, refersToSheet } from "./workbookFormulas.ts";
 import {
   cellKey,
   cellProperties,
+  heightPrefix,
+  isWorkbookSheetMapName,
+  widthPrefix,
   workbookCellsMapName,
   workbookRootNames,
   workbookSheetDeletedKey,
@@ -245,15 +251,26 @@ const changesBetween = (
   };
 };
 
-/** The parts a call's changes are of, but whole sheets it only changed something on. */
+/** The parts of a sheet's own entries a step changed. */
+const layoutChanged = ({ id, step }: SheetStep): ReadonlyArray<string> => {
+  const names = Object.keys({ ...step.before, ...step.after });
+  const has = (isOne: (name: string) => boolean) => step.kind === "added" || names.some(isOne);
+  return [
+    ...(has((name) => name.startsWith("frozen")) ? [workbookPart.freeze(id)] : []),
+    ...(has((name) => name.startsWith(widthPrefix)) ? [workbookPart.widths(id)] : []),
+    ...(has((name) => name.startsWith(heightPrefix)) ? [workbookPart.heights(id)] : []),
+  ];
+};
+
+/** The parts a call's changes are of. Of a sheet it only changed, the agent must read all again. */
 const partsChanged = ({
   sheets,
-  cells,
   charts,
   namedRanges,
 }: SpaceWorkbookChanges["workbook"]): ReadonlyArray<string> => [
   ...sheets.map(({ id }) => workbookPart.sheet(id)),
-  ...[...sheets.map(({ id }) => id), ...Object.keys(cells)].map(workbookPart.wholeSheet),
+  ...sheets.flatMap(layoutChanged),
+  ...sheets.flatMap(({ id, step }) => (step.kind === "added" ? [workbookPart.wholeSheet(id)] : [])),
   ...charts.map(({ id }) => workbookPart.chart(id)),
   ...namedRanges.map(({ id }) => workbookPart.namedRange(id)),
 ];
@@ -294,7 +311,13 @@ export const applySpaceWorkbookOps = (
 
     const after = workbookEntries(ydoc);
     const workbook = changesBetween(before, after, wrote, answer.ops);
-    const cellParts = [
+    const order = workbookPart.order();
+    const isInOrder = workbookPartMark(before, order) === workbookPartMark(after, order);
+    const cellParts = new Set([
+      // One it left as it was may still be there, which the agent can't tell from the operation.
+      ...workbookPartsOf(answer.ops.filter(isPlainSheetRecord)).emptied.filter(
+        (part) => readWorkbookPart(part).kind === "cell",
+      ),
       ...Object.entries(workbook.cells).flatMap(([id, cells]) =>
         cells.map(([address]) => workbookPart.cell(id, address)),
       ),
@@ -303,7 +326,7 @@ export const applySpaceWorkbookOps = (
           ? [...(after.sheets.get(id)?.cells.keys() ?? [])].map((at) => workbookPart.cell(id, at))
           : [],
       ),
-    ];
+    ]);
     return {
       ok: true,
       changes: {
@@ -317,14 +340,17 @@ export const applySpaceWorkbookOps = (
           ),
         ),
         ids: answer.ids,
-        written: [...partsChanged(workbook), ...cellParts.slice(0, maxCellsWritten)].flatMap(
-          (part) => {
-            const mark = workbookPartMark(after, part);
-            const was = workbookPartMark(before, part);
-            const isKnown = was === null || seen.parts.get(part) === was;
-            return mark !== null && isKnown ? [{ id: part, mark }] : [];
-          },
-        ),
+        written: [
+          ...partsChanged(workbook),
+          ...(isInOrder ? [] : [order]),
+          ...[...cellParts].slice(0, maxCellsWritten),
+        ].flatMap((part) => {
+          const mark = workbookPartMark(after, part);
+          const was = workbookPartMark(before, part);
+          // Never one the agent had not read as it was, or it would not learn what others did.
+          const isKnown = was === null || seen.parts.get(part) === was;
+          return mark !== null && isKnown ? [{ id: part, mark }] : [];
+        }),
       },
       change,
       stateVector: Y.encodeStateVector(ydoc),
@@ -513,12 +539,6 @@ const setFields = (
 const clear = (map: Y.Map<unknown>) => {
   // Deleting inside a transaction keeps the entry Yjs iterates over.
   for (const key of map.keys()) map.delete(key);
-};
-
-const isScopedTo = (key: string, sheetId: string) => key.startsWith(`${sheetId}:`);
-const formulaOf = (range: unknown): string => {
-  const formula: unknown = isPlainSheetRecord(range) ? range["formula"] : null;
-  return typeof formula === "string" ? formula : "";
 };
 
 const cellCount = (sheets: Iterable<SheetEntries>) =>
@@ -948,6 +968,30 @@ export const readSpaceWorkbookEditors = (
   try {
     const maps = mapsOf(ydoc);
     const editorsSince = editorsSinceCalls([since], { own: new Set(), undone: new Set() });
+    const wroteProps = (sheetId: string, isOne: (key: string) => boolean): Wrote => {
+      const props = maps.props(sheetId);
+      return [...props.keys()].filter(isOne).flatMap((key) => wroteEntry(props, key));
+    };
+    /** Who put each sheet where it is, and who deleted any. */
+    const wroteOrder = (): Wrote => {
+      const order = ydoc.getArray<unknown>(workbookRootNames.sheetOrder);
+      const deleted = [...ydoc.share.keys()].filter(isWorkbookSheetMapName);
+      return [
+        ...listedIds(order).flatMap((id) => wrotePlace(order, id)),
+        ...deleted.flatMap((name) => wroteEntry(ydoc.getMap(name), workbookSheetDeletedKey)),
+      ];
+    };
+    const wroteWithSheet = (sheetId: string): Wrote => {
+      const props = Object.fromEntries(maps.props(sheetId));
+      return [
+        ...[...maps.charts]
+          .filter(([, chart]) => sheetIdOfChart(chart) === sheetId)
+          .flatMap(([id]) => wroteEntry(maps.charts, id)),
+        ...namedRangesWith(maps.namedRanges, sheetId, props).flatMap(([key]) =>
+          wroteEntry(maps.namedRanges, key),
+        ),
+      ];
+    };
     const wroteOf = (part: string): Wrote => {
       const { kind, id, address } = readWorkbookPart(part);
       switch (kind) {
@@ -957,8 +1001,16 @@ export const readSpaceWorkbookEditors = (
           );
         case "sheet":
           return wroteEntry(maps.props(id), "name");
+        case "freeze":
+          return wroteProps(id, (key) => key === "frozenRows" || key === "frozenCols");
+        case "widths":
+          return wroteProps(id, (key) => key.startsWith(widthPrefix));
+        case "heights":
+          return wroteProps(id, (key) => key.startsWith(heightPrefix));
+        case "order":
+          return wroteOrder();
         case "all":
-          return wroteSheet(maps, id);
+          return [...wroteSheet(maps, id), ...wroteWithSheet(id)];
         case "chart":
           return wroteEntry(maps.charts, id);
         case "range":

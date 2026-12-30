@@ -271,7 +271,8 @@ const deckRefused = partsRefused({
 });
 const workbookRefused = partsRefused({
   opsKey: "sheetOps",
-  readAgain: "Read the cells you change with zeke_read_space_sheets, `sheet` and `range`.",
+  readAgain:
+    "Read what you change with zeke_read_space_sheets and `sheet`, and for a few cells `range`.",
 });
 
 export const sameAsBefore = {
@@ -400,7 +401,8 @@ const workbookDone = (
     learnt: {
       title: asked === undefined ? null : title,
       written,
-      goneIds: isCut ? [...named, ...emptied] : emptied,
+      // One that changed nothing emptied nothing.
+      goneIds: runId === null ? [] : isCut ? [...named, ...emptied] : emptied,
     },
   };
 };

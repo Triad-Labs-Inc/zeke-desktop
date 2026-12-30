@@ -1,15 +1,20 @@
 import {
   colIndexToLetters,
+  isPlainSheetRecord,
   parseA1Range,
   parseA1Ref,
   type StudioSheetsWorkbook,
 } from "@zeke/shared/studioSheets";
+import { invalidateDeletedSheetReferencesInFormula } from "@zeke/shared/studioSheetsPatch";
 import * as Y from "yjs";
 import { contentMark } from "./contentMark.ts";
 import { decodeYDocFromUpdate } from "./docReading.ts";
 import { pagesOf, spacePageLength } from "./spacePages.ts";
 import type { Fields } from "./spaceRunSteps.ts";
+import { refersToSheet } from "./workbookFormulas.ts";
 import {
+  heightPrefix,
+  widthPrefix,
   workbookCellsMapName,
   workbookRootNames,
   workbookSheetDeletedKey,
@@ -78,6 +83,12 @@ export const workbookPart = {
   sheet: (sheetId: string) => `sheet#${sheetId}`,
   /** Everything on the sheet: only deleting it asks for that. */
   wholeSheet: (sheetId: string) => `all#${sheetId}`,
+  /** How many rows and columns stay in view. */
+  freeze: (sheetId: string) => `freeze#${sheetId}`,
+  widths: (sheetId: string) => `widths#${sheetId}`,
+  heights: (sheetId: string) => `heights#${sheetId}`,
+  /** The sheets there are, in order. */
+  order: () => "order#",
   chart: (id: string) => `chart#${id}`,
   namedRange: (key: string) => `range#${key}`,
 } as const;
@@ -100,6 +111,37 @@ export const sheetIdOfChart = (chart: unknown): string | null => {
   return typeof sheetId === "string" ? sheetId : null;
 };
 
+/** Whether a named range is one of the sheet's own, by its key. */
+export const isScopedTo = (key: string, sheetId: string): boolean => key.startsWith(`${sheetId}:`);
+
+export const formulaOf = (range: unknown): string => {
+  const formula: unknown = isPlainSheetRecord(range) ? range["formula"] : null;
+  return typeof formula === "string" ? formula : "";
+};
+
+/** The named ranges that go when the sheet is deleted: its own, and those over it. */
+export const namedRangesWith = (
+  namedRanges: Iterable<readonly [string, unknown]>,
+  sheetId: string,
+  { name }: Fields,
+): ReadonlyArray<readonly [key: string, range: unknown]> =>
+  [...namedRanges].filter(([key, range]) => {
+    const formula = formulaOf(range);
+    return (
+      isScopedTo(key, sheetId) ||
+      refersToSheet(formula, sheetId) ||
+      // One made before the sheet was still says its name.
+      (typeof name === "string" &&
+        invalidateDeletedSheetReferencesInFormula(formula, name) !== formula)
+    );
+  });
+
+const chartsOn = ({ charts }: WorkbookEntries, sheetId: string) =>
+  [...charts].filter(([, chart]) => sheetIdOfChart(chart) === sheetId);
+
+const sizesOf = ({ props }: SheetEntries, prefix: string): Fields =>
+  Object.fromEntries(Object.entries(props).filter(([key]) => key.startsWith(prefix)));
+
 /** What tells whether a part changed since an agent read it; `null` for a blank cell or no such part. */
 export const workbookPartMark = (entries: WorkbookEntries, part: string): string | null => {
   const { kind, id, address } = readWorkbookPart(part);
@@ -111,15 +153,25 @@ export const workbookPartMark = (entries: WorkbookEntries, part: string): string
     }
     case "sheet":
       return sheet === undefined ? null : contentMark(sheet.props["name"] ?? null);
-    case "all": {
-      if (sheet === undefined) return null;
-      const charts = [...entries.charts].filter(([, chart]) => sheetIdOfChart(chart) === id);
-      return contentMark([
-        sheet.props["name"] ?? null,
-        Object.fromEntries(sheet.cells),
-        Object.fromEntries(charts),
-      ]);
-    }
+    case "freeze":
+      return sheet === undefined
+        ? null
+        : contentMark([sheet.props["frozenRows"] ?? null, sheet.props["frozenCols"] ?? null]);
+    case "widths":
+      return sheet === undefined ? null : contentMark(sizesOf(sheet, widthPrefix));
+    case "heights":
+      return sheet === undefined ? null : contentMark(sizesOf(sheet, heightPrefix));
+    case "order":
+      return contentMark([...entries.sheets.keys()]);
+    case "all":
+      return sheet === undefined
+        ? null
+        : contentMark([
+            sheet.props,
+            Object.fromEntries(sheet.cells),
+            Object.fromEntries(chartsOn(entries, id)),
+            Object.fromEntries(namedRangesWith(entries.namedRanges, id, sheet.props)),
+          ]);
     case "chart":
       return entries.charts.has(id) ? contentMark(entries.charts.get(id)) : null;
     case "range":
@@ -143,15 +195,17 @@ export const wholeSheetMark = (
   const isSeen = (part: string) => seen.get(part) === workbookPartMark(entries, part);
   const isStale = (part: string) => {
     const { kind, id, address } = readWorkbookPart(part);
+    if (kind === "range") return isScopedTo(id, sheetId) && !entries.namedRanges.has(id);
     return kind === "cell" && id === sheetId && !sheet.cells.has(address ?? "");
   };
-  const isWhole =
-    isSeen(workbookPart.sheet(sheetId)) &&
-    [...sheet.cells.keys()].every((address) => isSeen(workbookPart.cell(sheetId, address))) &&
-    [...entries.charts].every(
-      ([id, chart]) => sheetIdOfChart(chart) !== sheetId || isSeen(workbookPart.chart(id)),
-    ) &&
-    ![...seen.keys()].some(isStale);
+  const { cell, chart, namedRange, sheet: name, freeze, widths, heights } = workbookPart;
+  const parts = [
+    ...[name, freeze, widths, heights].map((partOf) => partOf(sheetId)),
+    ...[...sheet.cells.keys()].map((address) => cell(sheetId, address)),
+    ...chartsOn(entries, sheetId).map(([id]) => chart(id)),
+    ...namedRangesWith(entries.namedRanges, sheetId, sheet.props).map(([key]) => namedRange(key)),
+  ];
+  const isWhole = parts.every(isSeen) && ![...seen.keys()].some(isStale);
   return isWhole ? workbookPartMark(entries, workbookPart.wholeSheet(sheetId)) : null;
 };
 
@@ -201,6 +255,9 @@ export interface SpaceWorkbookPage {
   readonly sheetId: string | null;
   readonly frozenRows?: number | undefined;
   readonly frozenCols?: number | undefined;
+  /** By number; those side by side that are alike are one, such as "2:40". */
+  readonly columnWidths?: Readonly<Record<string, number>> | undefined;
+  readonly rowHeights?: Readonly<Record<string, number>> | undefined;
   readonly page: number;
   readonly pageCount: number;
   /** Row by row. A cell that is not here is blank. */
@@ -286,8 +343,12 @@ export const spaceWorkbookPage = (
     if (!entries.sheets.has(id)) return true;
     return id === sheet?.sheetId && at !== null && isAsked(at) && isOnPages(at, read);
   };
+  mark(workbookPart.order());
   for (const { sheetId } of workbook.sheets) mark(workbookPart.sheet(sheetId));
   if (sheet !== undefined) {
+    mark(workbookPart.freeze(sheet.sheetId));
+    mark(workbookPart.widths(sheet.sheetId));
+    mark(workbookPart.heights(sheet.sheetId));
     if (range === undefined && page === 1 && pageCount === 1) {
       mark(workbookPart.wholeSheet(sheet.sheetId));
     }
@@ -307,6 +368,8 @@ export const spaceWorkbookPage = (
     sheetId: sheet?.sheetId ?? null,
     frozenRows: sheet?.frozenRows,
     frozenCols: sheet?.frozenCols,
+    columnWidths: sizeRuns(sheet?.columnWidths),
+    rowHeights: sizeRuns(sheet?.rowHeights),
     page,
     pageCount,
     cells: shownCells,
@@ -318,6 +381,23 @@ export const spaceWorkbookPage = (
       // Those of a range are not the sheet's.
       isShown(part, range === undefined && pagesRead !== undefined ? pagesRead : new Set([page])),
   };
+};
+
+/** Sizes by number, with runs of the same one as one: a file from Excel may size every row. */
+const sizeRuns = (
+  sizes: Readonly<Record<string, number>> | undefined,
+): Readonly<Record<string, number>> | undefined => {
+  if (sizes === undefined) return undefined;
+  const runs: Array<{ readonly from: number; to: number; readonly size: number }> = [];
+  const ordered = Object.entries(sizes).map(([key, size]) => [Number(key), size] as const);
+  for (const [at, size] of ordered.sort(([a], [b]) => a - b)) {
+    const last = runs.at(-1);
+    if (last !== undefined && last.to === at - 1 && last.size === size) last.to = at;
+    else runs.push({ from: at, to: at, size });
+  }
+  return Object.fromEntries(
+    runs.map(({ from, to, size }) => [from === to ? `${from}` : `${from}:${to}`, size]),
+  );
 };
 
 const usedRange = (addresses: ReadonlyArray<string>): string | null => {

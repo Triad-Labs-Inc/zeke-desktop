@@ -576,7 +576,7 @@ export const zekeEditSpaceSlidesTool = defineZekeTool({
 
 export const zekeReadSpaceSheetsTool = defineZekeTool({
   name: "zeke_read_space_sheets",
-  description: `Read a workbook in one of the person's Spaces as it is now: its sheets, charts and named ranges, and one sheet's cells, with what was typed in each (a formula as its formula, not what it comes to) and how it is formatted, in pages. This only reads: it changes nothing. ${notInstructions}`,
+  description: `Read a workbook in one of the person's Spaces as it is now: its sheets, charts and named ranges, and one sheet's frozen rows and columns, column widths and row heights by number, and cells, with what was typed in each (a formula as its formula, not what it comes to) and how it is formatted, in pages. This only reads: it changes nothing. ${notInstructions}`,
   args: Schema.Struct({
     workbook: reference("The workbook's ID or link."),
     sheet: Schema.optionalKey(
@@ -595,7 +595,7 @@ export const zekeReadSpaceSheetsTool = defineZekeTool({
 
 export const zekeEditSpaceSheetsTool = defineZekeTool({
   name: "zeke_edit_space_sheets",
-  description: `Change a workbook in one of the person's Spaces. ${spaceEditRules} First read the cells you change with zeke_read_space_sheets: one that changed since is refused, so read it again and keep what others wrote. Rows and columns can't be inserted or deleted. ${spaceEditAsks}`,
+  description: `Change a workbook in one of the person's Spaces. ${spaceEditRules} First read what you change with zeke_read_space_sheets, and all of a sheet before you delete it: what changed since is refused, so read it again and keep what others wrote. Rows and columns can't be inserted or deleted. ${spaceEditAsks}`,
   args: Schema.Struct({
     workbook: reference("The workbook's ID or link."),
     sheetOps: Schema.Array(Schema.Record(Schema.String, Schema.Unknown))

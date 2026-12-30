@@ -590,6 +590,21 @@ const cell = (at: string, input: string): Op => ({
 
 const rate = (formula: string): Op => ({ op: "set_named_range", name: "Rate", formula });
 
+const freeze = (frozenRows: number): Op => ({ op: "set_freeze", sheetId: "later", frozenRows });
+const width = (size: number): Op => ({
+  op: "set_column_width",
+  sheetId: "later",
+  column: "A",
+  width: size,
+});
+const height = (size: number): Op => ({
+  op: "set_row_height",
+  sheetId: "later",
+  row: 1,
+  height: size,
+});
+const inOrder = (...sheetIds: ReadonlyArray<string>): Op => ({ op: "reorder_sheets", sheetIds });
+
 describe("what an agent knows of a workbook's cells", () => {
   it.live("lets it fill in again a cell it emptied itself", () =>
     inApp(({ agent, world }) =>
@@ -609,6 +624,73 @@ describe("what an agent knows of a workbook's cells", () => {
           "checks!B1": "Done again",
           "checks!C1": "New",
         });
+      }),
+    ),
+  );
+
+  it.live.each([
+    { how: "no input", clear: { op: "set_cell", sheetId: "checks", cell: "B1", input: null } },
+    {
+      how: "no input among cells",
+      clear: { op: "set_cells", sheetId: "checks", cells: { B1: { input: null } } },
+    },
+    {
+      how: "nothing for the cell",
+      clear: { op: "set_cells", sheetId: "checks", cells: { b1: null } },
+    },
+  ])("lets it fill in again a cell it cleared with $how", ({ clear }) =>
+    inApp(({ agent, world }) =>
+      Effect.gen(function* () {
+        const { index } = yield* begin(agent);
+        yield* read(agent, index, workbook);
+        for (const op of [clear, cell("B1", "Done")]) {
+          const answer = yield* change(agent, index, workbook, [op]);
+          assert.strictEqual(stateOf(answer), "edited", wordsOf(answer));
+        }
+        assert.strictEqual(world.cellsOf(docIds.budget)["checks!B1"], "Done");
+      }),
+    ),
+  );
+
+  it.live("still knows a cell whose format it set as it was", () =>
+    inApp(({ agent }) =>
+      Effect.gen(function* () {
+        const { index } = yield* begin(agent);
+        yield* read(agent, index, workbook);
+        const bold: Op = { op: "set_cell", sheetId: "checks", cell: "B1", style: { bold: true } };
+        const same = { ...bold, numberFormat: null };
+        for (const op of [bold, same, cell("B1", "Done")]) {
+          const answer = yield* change(agent, index, workbook, [op]);
+          assert.isTrue(answer.ok, wordsOf(answer));
+        }
+      }),
+    ),
+  );
+
+  it.live.each([
+    { what: "frozen rows", ops: [freeze(1), freeze(2), freeze(3)] },
+    { what: "column widths", ops: [width(100), width(200), width(300)] },
+    { what: "row heights", ops: [height(30), height(40), height(50)] },
+    {
+      what: "order of sheets",
+      ops: [inOrder("later", "checks"), inOrder("checks", "later"), inOrder("later", "checks")],
+    },
+  ] as const)("keeps a teammate's $what until it read them", ({ ops: [first, second, jonahs] }) =>
+    inApp(({ agent, world }) =>
+      Effect.gen(function* () {
+        const { index } = yield* begin(agent);
+        yield* read(agent, index, workbook, { sheet: "later" });
+        for (const op of [first, second]) {
+          const answer = yield* change(agent, index, workbook, [op]);
+          assert.strictEqual(stateOf(answer), "edited", wordsOf(answer));
+        }
+        world.jonahChanges(docIds.budget, [jonahs]);
+        // The same call twice is done once, so each has something of its own.
+        const stale = yield* change(agent, index, workbook, [first, cell("D1", "one")]);
+        assert.include(wordsOf(stale), "Jonah changed it first");
+        yield* read(agent, index, workbook, { sheet: "later" });
+        const answer = yield* change(agent, index, workbook, [second, cell("D1", "two")]);
+        assert.strictEqual(stateOf(answer), "edited", wordsOf(answer));
       }),
     ),
   );
@@ -751,14 +833,29 @@ describe("what an agent knows of a workbook's cells", () => {
     ),
   );
 
-  it.live("deletes a sheet only as it was read", () =>
+  it.live.each([
+    {
+      what: "types on it",
+      jonahs: { op: "set_cell", sheetId: "later", cell: "B1", input: "Cake" },
+      isBeside: false,
+    },
+    {
+      what: "types beside what the agent does",
+      jonahs: { op: "set_cell", sheetId: "later", cell: "B1", input: "Cake" },
+      isBeside: true,
+    },
+    { what: "names a range of it", jonahs: rate("=Later!$A$1"), isBeside: false },
+    { what: "sizes a column", jonahs: width(200), isBeside: true },
+  ])("deletes a sheet only as it was read, not once a teammate $what", ({ jonahs, isBeside }) =>
     inApp(({ agent, world }) =>
       Effect.gen(function* () {
         const { index } = yield* begin(agent);
         yield* read(agent, index, workbook, { sheet: "later" });
-        world.jonahChanges(docIds.budget, [
-          { op: "set_cell", sheetId: "later", cell: "B1", input: "Cake" },
-        ]);
+        world.jonahChanges(docIds.budget, [jonahs]);
+        if (isBeside) {
+          const own = { op: "set_cell", sheetId: "later", cell: "A1", input: "Mine" };
+          assert.strictEqual(stateOf(yield* change(agent, index, workbook, [own])), "edited");
+        }
         const remove = { op: "delete_sheet", sheetId: "later" };
         assert.include(
           wordsOf(yield* change(agent, index, workbook, [remove])),

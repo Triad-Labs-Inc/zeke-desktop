@@ -11,6 +11,7 @@ import {
   takeBackSpaceWorkbookRun,
   wholeSheetMark,
   workbookPart,
+  workbookPartMark,
 } from "../src/spaceWorkbookAgents.ts";
 import { applyWorkbookPatchOpsToYDoc, workbookToYjsUpdate } from "../src/workbookYjs.ts";
 import { isDeletedSheet } from "../src/workbookYjsLayout.ts";
@@ -71,7 +72,15 @@ const bookDoc = (title = "Plan") => {
         applySpaceWorkbookOps(state, { sheetOps, title: next }, seen),
       marks: (update) => {
         const read = readSpaceWorkbook(update);
-        return new Map(read.workbook.sheets.flatMap(({ sheetId }) => [...allOf(read, sheetId)]));
+        // Each part's mark at once: page by page, a large workbook takes longer than its edits.
+        const markOf = (part: string) => [part, workbookPartMark(read.entries, part)!] as const;
+        return new Map(
+          read.workbook.sheets.flatMap(({ sheetId, cells }) => [
+            ...spaceWorkbookPage(read, { sheet: sheetId }).marks,
+            ...Object.keys(cells).map((at) => markOf(workbookPart.cell(sheetId, at))),
+            markOf(workbookPart.wholeSheet(sheetId)),
+          ]),
+        );
       },
       takeBack: takeBackSpaceWorkbookRun,
     },
@@ -113,6 +122,18 @@ const cellMark = (sheetId: string, cell: string, before: unknown) => ({
   kind: "changed",
   before,
 });
+
+const freeze = (frozenRows: number) =>
+  ({ op: "set_freeze", sheetId: "costs", frozenRows }) as const;
+const width = (column: string, size: number | null) =>
+  ({ op: "set_column_width", sheetId: "costs", column, width: size }) as const;
+const height = (row: number, size: number) =>
+  ({ op: "set_row_height", sheetId: "costs", row, height: size }) as const;
+const inOrder = (...sheetIds: ReadonlyArray<string>) =>
+  ({ op: "reorder_sheets", sheetIds }) as const;
+
+const scoped = (formula: string) =>
+  ({ op: "set_named_range", name: "Own", scopeSheetId: "costs", formula }) as const;
 
 describe("an agent's operations on a Space's workbook", () => {
   it("merge with what others do at once, and give new sheets and charts random ids", () => {
@@ -223,6 +244,133 @@ describe("an agent's operations on a Space's workbook", () => {
     });
   });
 
+  const layouts = [
+    { part: "freeze#costs", mine: freeze(2), next: freeze(3), jonahs: freeze(1) },
+    { part: "widths#costs", mine: width("A", 90), next: width("A", 80), jonahs: width("A", 200) },
+    { part: "heights#costs", mine: height(1, 30), next: height(2, 40), jonahs: height(1, 50) },
+    {
+      part: "order#",
+      mine: inOrder("notes", "budget", "costs"),
+      next: inOrder("costs", "notes", "budget"),
+      jonahs: inOrder("budget", "notes", "costs"),
+    },
+  ];
+
+  it.each(layouts)("never write over $part as someone else set it since", (each) => {
+    const { part, mine, next, jonahs } = each;
+    const book = bookDoc();
+    const read = readSpaceWorkbook(book.now().update);
+    const seen = new Map(spaceWorkbookPage(read, { sheet: "costs", range: "A1:A1" }).marks);
+    const ask = (op: unknown, parts: ReadonlyMap<string, string> = seen) =>
+      applySpaceWorkbookOps(book.now(), { sheetOps: [op] }, { title: "Plan", parts });
+    // As it was read, and on from there.
+    const first = ask(mine);
+    if (!first.ok) throw new Error(JSON.stringify(first.problems));
+    const known = new Map([
+      ...seen,
+      ...first.changes.written.map(({ id, mark }) => [id, mark] as const),
+    ]);
+    const mineToo = applySpaceWorkbookOps(
+      { title: "Plan", update: Y.mergeUpdates([book.now().update, first.change!]) },
+      { sheetOps: [next] },
+      { title: "Plan", parts: known },
+    );
+    expect(mineToo.ok).toBe(true);
+
+    const jonah = book.edit(jonahs);
+    expect(ask(mine)).toMatchObject({
+      ok: false,
+      problems: [{ index: 0, code: "version_conflict", changedIds: [part] }],
+    });
+    const since = Y.decodeStateVector(read.stateVector);
+    expect(clients(readSpaceWorkbookEditors(book.now().update, [part], since))).toEqual([[jonah]]);
+    // Nor what the agent never read, which nobody changed first.
+    const unread = ask(mine, new Map());
+    expect(unread).toMatchObject({ ok: false, problems: [{ code: "version_conflict" }] });
+    expect(JSON.stringify(unread)).not.toContain("changedIds");
+    const again = readSpaceWorkbook(book.now().update);
+    expect(ask(mine, spaceWorkbookPage(again, { sheet: "costs" }).marks).ok).toBe(true);
+  });
+
+  it("know the layout of a sheet they added, and no sheet someone else did", () => {
+    const book = bookDoc();
+    const seen = spaceWorkbookPage(readSpaceWorkbook(book.now().update)).marks;
+    const add = () => {
+      const answer = applySpaceWorkbookOps(
+        book.now(),
+        { sheetOps: [{ op: "add_sheet", sheetId: "n", name: "Extra" }] },
+        { title: "Plan", parts: seen },
+      );
+      if (!answer.ok) throw new Error(JSON.stringify(answer.problems));
+      const { ids, written } = answer.changes;
+      return { id: ids["n"]!, written: written.map((each) => each.id) };
+    };
+    const alone = add();
+    expect(alone.written).toEqual(
+      expect.arrayContaining([
+        "order#",
+        ...["sheet", "all", "freeze", "widths", "heights"].map((kind) => `${kind}#${alone.id}`),
+      ]),
+    );
+    book.edit({ op: "add_sheet", sheetId: "jonahs", name: "Jonah's" });
+    expect(add().written).not.toContain("order#");
+    const since = Y.decodeStateVector(readSpaceWorkbook(book.now().update).stateVector);
+    const jonah = book.edit({ op: "delete_sheet", sheetId: "jonahs" });
+    expect(clients(readSpaceWorkbookEditors(book.now().update, ["order#"], since))).toEqual([
+      [jonah],
+    ]);
+  });
+
+  it.each([
+    { what: "adds a named range of the sheet", jonahs: scoped("=1") },
+    { what: "edits a named range of the sheet", first: scoped("=1"), jonahs: scoped("=2") },
+    { what: "adds a named range over the sheet", first: total("=1"), jonahs: total("=Costs!$A$1") },
+    { what: "edits a named range over the sheet", jonahs: total("=Costs!$A$2") },
+    { what: "freezes rows", jonahs: freeze(1) },
+    { what: "sizes a column", jonahs: width("A", 200) },
+    { what: "sizes a row", jonahs: height(1, 50) },
+    { what: "types in another cell than the agent", jonahs: type("costs", "A2", "Jonah's") },
+  ])("never delete a sheet once someone $what", ({ first, jonahs }) => {
+    const book = bookDoc();
+    if (first !== undefined) book.edit(first);
+    const read = readSpaceWorkbook(book.now().update);
+    const parts = new Map(spaceWorkbookPage(read, { sheet: "costs" }).marks);
+    const ask = (op: unknown) =>
+      applySpaceWorkbookOps(book.now(), { sheetOps: [op] }, { title: "Plan", parts });
+    const remove = { op: "delete_sheet", sheetId: "costs" };
+    expect(ask(remove).ok).toBe(true);
+    const jonah = book.edit(jonahs);
+    const isRefused = () => {
+      expect(ask(remove)).toMatchObject({
+        ok: false,
+        problems: [{ index: 0, code: "version_conflict", changedIds: ["all#costs"] }],
+      });
+    };
+    isRefused();
+    const since = Y.decodeStateVector(read.stateVector);
+    expect(clients(readSpaceWorkbookEditors(book.now().update, ["all#costs"], since))).toEqual([
+      [jonah],
+    ]);
+    // Also after an edit of its own beside it, which tells it nothing of Jonah's.
+    const own = ask(type("costs", "A1", "mine"));
+    if (!own.ok) throw new Error(JSON.stringify(own.problems));
+    const ydoc = book.open();
+    Y.applyUpdate(ydoc, own.change!);
+    book.sync(ydoc);
+    for (const { id, mark } of own.changes.written) parts.set(id, mark);
+    isRefused();
+    const now = readSpaceWorkbook(book.now().update);
+    for (const [id, mark] of spaceWorkbookPage(now, { sheet: "costs" }).marks) parts.set(id, mark);
+    expect(ask(remove).ok).toBe(true);
+  });
+
+  it("answer with the mark of a cell they left as it was", () => {
+    const book = bookDoc();
+    const bold = { op: "set_cell", sheetId: "budget", cell: "A1", style: { bold: true } };
+    const { written } = book.run().agent([bold, type("budget", "A2", "")]);
+    expect(written.map(({ id }) => id)).toEqual(["cell#budget!A1"]);
+  });
+
   it("leave a workbook without a title be", () => {
     expect(
       bookDoc("")
@@ -264,6 +412,26 @@ describe("reading a Space's workbook", () => {
     expect(all).toHaveLength(2_000);
   });
 
+  it("tells the sizes of a sheet, those in a row that are alike as one", () => {
+    const book = bookDoc();
+    book.edit(
+      ...[1, 2, 3, 5, 6].map((row) => {
+        const size = row === 6 ? 40 : 30;
+        return { op: "set_row_height", sheetId: "budget", row, height: size } as const;
+      }),
+    );
+    const read = readSpaceWorkbook(book.now().update);
+    expect(spaceWorkbookPage(read, { sheet: "budget", range: "A1:A1" })).toMatchObject({
+      frozenRows: 1,
+      columnWidths: { "1": 180 },
+      rowHeights: { "1:3": 30, "5": 30, "6": 40 },
+    });
+    expect(spaceWorkbookPage(read, { sheet: "costs" })).toMatchObject({
+      columnWidths: undefined,
+      rowHeights: undefined,
+    });
+  });
+
   it("counts a sheet as read whole only once all of it was", () => {
     const book = bookDoc();
     const whole = "all#budget";
@@ -290,8 +458,24 @@ describe("reading a Space's workbook", () => {
     expect(
       wholeSheetMark(long.entries, "costs", new Map([...seen, ["cell#costs!B9", "x"]])),
     ).toBeNull();
-    seen.delete("chart#chart-1");
-    expect(wholeSheetMark(long.entries, "costs", seen)).toBeNull();
+    // Nor its layout or a named range over it, or has one of its own that is no more.
+    for (const part of [
+      "chart#chart-1",
+      "range#*:total",
+      "freeze#costs",
+      "widths#costs",
+      "heights#costs",
+    ]) {
+      const less = new Map([...seen].filter(([id]) => id !== part));
+      expect(wholeSheetMark(long.entries, "costs", less)).toBeNull();
+    }
+    for (const [part, isWhole] of [
+      ["range#costs:gone", false],
+      ["range#budget:gone", true],
+    ] as const) {
+      const more = new Map([...seen, [part, "x"]]);
+      expect(wholeSheetMark(long.entries, "costs", more) !== null).toBe(isWhole);
+    }
   });
 
   it("says a part is gone only where it shows that", () => {
@@ -307,7 +491,11 @@ describe("reading a Space's workbook", () => {
       false,
     ]);
     // All of a sheet that is no more is gone, whatever is read.
-    expect(isGoneOn({ sheet: "costs", range: "A1:A1", page: 2 })("cell#gone!A1")).toEqual([true]);
+    const ofGone = ["cell#gone!A1", "all#gone", "freeze#gone", "widths#gone", "heights#gone"];
+    expect(isGoneOn({ sheet: "costs", range: "A1:A1", page: 2 })(...ofGone, "order#")).toEqual([
+      ...ofGone.map(() => true),
+      false,
+    ]);
     expect(isGoneOn({ sheet: "costs" })(...parts)).toEqual([false, true, true, true]);
     expect(isGoneOn({ sheet: "budget", range: "A1:B9" })(...parts)).toEqual([
       false,
