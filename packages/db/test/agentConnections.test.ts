@@ -8,6 +8,7 @@ import {
   toDatabaseError,
   type Transaction,
 } from "../src/Database.ts";
+import { agentConnectionsQuery } from "../src/agentConnections.ts";
 import {
   AgentWorkspaceNotAllowed,
   ConnectedAgentsTurnedOff,
@@ -24,11 +25,14 @@ import {
   findChannelAccess,
   findWorkspaceMember,
   leaveWorkspace,
+  listAgentConnections,
   listOpenAgentConversations,
   listWorkspacesForAgent,
   noteAgentConnectionUsed,
+  readConnectedAgentsSetting,
   saveAgentConnection,
   setAgentConnectionAccess,
+  setAgentConnectionWorkspaces,
   setAgentConversationOpen,
   setConnectedAgentsEnabled,
   setGuestAccessEnd,
@@ -41,7 +45,16 @@ import {
   ageOAuthClientForTests,
   endGuestAccessForTests,
 } from "../src/testing.ts";
-import { atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
+import {
+  analyzePlanDatabase,
+  atLocalDatabase,
+  atPlanDatabase,
+  decodeExplained,
+  insertUser,
+  planNodes,
+  planTestTimeout,
+  timeout,
+} from "./testDatabase.ts";
 
 const makeApp = Effect.gen(function* () {
   const clientId = `app-${crypto.randomUUID()}`;
@@ -500,6 +513,270 @@ describe("turning connected agents off", () => {
           // Now that they see it, choosing everything allows it.
           yield* connect(guest, clientId, "all");
           assert.strictEqual(yield* reach(all, fernhill), "works");
+        }),
+      ),
+    timeout,
+  );
+});
+
+/** Each of the person's workspaces by name, as Settings shows it for the connection. */
+const shown = (connection: AgentConnection) =>
+  listWorkspacesForAgent({ userId: connection.userId, connection }).pipe(
+    Effect.map((all) =>
+      Object.fromEntries(
+        all.map((one) => [
+          one.name,
+          one.turnedOff ? "off" : one.allowed ? "works" : one.mustAllowAgain ? "again" : "no",
+        ]),
+      ),
+    ),
+  );
+
+describe("changing where a connection works", () => {
+  it.effect(
+    "saves the choice, and refuses none, another's workspace and one turned off",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const { ada, bob, fernhill, marlow, clientId } = yield* makeTeam;
+          const carols = (yield* createWorkspace({
+            name: "Carol's",
+            userId: yield* insertUser("Carol"),
+          })).id;
+          const connection = yield* connect(bob, clientId, [fernhill], { canSend: true });
+          const change = (workspaces: "all" | ReadonlyArray<string>) =>
+            setAgentConnectionWorkspaces(connection, { workspaces, allowAgain: [] });
+
+          const inFernhill = yield* findAgentWorkspace(connection, fernhill);
+          const { conversation } = yield* startConversation(inFernhill.member, [ada]);
+          const dm = yield* findChannelAccess(inFernhill.member, conversation.id);
+          yield* setAgentConversationOpen(inFernhill, dm, true);
+
+          yield* change([fernhill, marlow]);
+          assert.deepStrictEqual(yield* shown(connection), {
+            "Fernhill Labs": "works",
+            "Marlow Studio": "works",
+          });
+          assert.deepStrictEqual(yield* listOpenAgentConversations(inFernhill), [dm.channelId]);
+          yield* change("all");
+          const saved = yield* findAgentConnection({ userId: bob, connectionId: connection.id });
+          assert.isTrue(saved.allWorkspaces && saved.canSend && saved.canEdit);
+          yield* change([marlow]);
+          assert.deepStrictEqual(yield* shown(connection), {
+            "Fernhill Labs": "no",
+            "Marlow Studio": "works",
+          });
+          assert.deepStrictEqual(yield* listOpenAgentConversations(inFernhill), []);
+
+          yield* setConnectedAgentsEnabled(yield* adminOf(fernhill, ada), false);
+          for (const picked of [[], [carols], [marlow, carols], [marlow, fernhill], ["x"]]) {
+            assert.instanceOf(yield* change(picked).pipe(Effect.flip), AgentWorkspaceNotAllowed);
+          }
+          assert.strictEqual(yield* reach(connection, marlow), "works");
+        }),
+      ),
+    timeout,
+  );
+
+  it.effect(
+    "allows a workspace again only when the person said so",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const { ada, bob, fernhill, marlow, clientId } = yield* makeTeam;
+          const all = yield* connect(bob, clientId, "all");
+          const picked = yield* connect(bob, yield* makeApp, [fernhill, marlow]);
+          const never = yield* connect(bob, yield* makeApp, [marlow]);
+          const admin = yield* adminOf(fernhill, ada);
+          yield* setConnectedAgentsEnabled(admin, false);
+          const early = yield* setAgentConnectionWorkspaces(all, { allowAgain: [fernhill] }).pipe(
+            Effect.flip,
+          );
+          assert.instanceOf(early, AgentWorkspaceNotAllowed);
+          yield* setConnectedAgentsEnabled(admin, true);
+
+          const again = { "Fernhill Labs": "again", "Marlow Studio": "works" };
+          assert.deepStrictEqual(yield* shown(all), again);
+          assert.deepStrictEqual(yield* shown(picked), again);
+          assert.deepStrictEqual(yield* shown(never), {
+            "Fernhill Labs": "no",
+            "Marlow Studio": "works",
+          });
+
+          // Other changes, and a choice made from a page that is out of date.
+          yield* setAgentConnectionAccess(all, { canSend: true });
+          yield* setAgentConnectionWorkspaces(all, { workspaces: "all", allowAgain: [] });
+          assert.deepStrictEqual(yield* shown(all), again);
+          yield* setAgentConnectionWorkspaces(picked, { workspaces: [marlow], allowAgain: [] });
+          assert.deepStrictEqual(yield* shown(picked), again);
+          const outOfDate = yield* setAgentConnectionWorkspaces(picked, {
+            workspaces: [fernhill, marlow],
+            allowAgain: [],
+          }).pipe(Effect.flip);
+          assert.instanceOf(outOfDate, AgentWorkspaceNotAllowed);
+          assert.deepStrictEqual(yield* shown(picked), again);
+          // Naming one that was never allowed allows nothing.
+          yield* setAgentConnectionWorkspaces(never, { allowAgain: [fernhill] });
+          assert.strictEqual(yield* reach(never, fernhill), "not allowed");
+
+          yield* setAgentConnectionWorkspaces(all, { allowAgain: [fernhill] });
+          yield* setAgentConnectionWorkspaces(picked, {
+            workspaces: [fernhill, marlow],
+            allowAgain: [fernhill],
+          });
+          for (const connection of [all, picked]) {
+            assert.strictEqual(yield* reach(connection, fernhill), "works");
+            assert.strictEqual(yield* reach(connection, marlow), "works");
+          }
+        }),
+      ),
+    timeout,
+  );
+
+  it.effect(
+    "never makes a connection that ended meanwhile, nor changes another person's",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const { ada, bob, fernhill, marlow, clientId } = yield* makeTeam;
+          const connection = yield* connect(bob, clientId, [fernhill]);
+          const adas = yield* connect(ada, clientId, [fernhill]);
+          const ended = yield* whileBlocked(
+            (tx) => tx.execute(sql`delete from agent_connections where id = ${connection.id}`),
+            setAgentConnectionWorkspaces(connection, {
+              workspaces: [fernhill, marlow],
+              allowAgain: [],
+            }).pipe(Effect.flip),
+          );
+          assert.instanceOf(ended, NoAgentConnection);
+          assert.deepStrictEqual(yield* listAgentConnections(bob), []);
+          assert.strictEqual(yield* reach(adas, marlow), "not allowed");
+        }),
+      ),
+    timeout,
+  );
+
+  it.effect(
+    "waits for an admin's switch, and then has to be allowed again",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const { bob, fernhill, marlow, clientId } = yield* makeTeam;
+          const connection = yield* connect(bob, clientId, [fernhill]);
+          const refused = yield* whileBlocked(
+            (tx) =>
+              tx.execute(sql`select 1 from workspace_members
+                where workspace_id = ${fernhill}::uuid order by user_id for update`),
+            setAgentConnectionWorkspaces(connection, {
+              workspaces: [fernhill, marlow],
+              allowAgain: [],
+            }).pipe(Effect.flip),
+            (tx) =>
+              tx.execute(sql`update agent_connection_workspaces set allowed = false
+                where workspace_id = ${fernhill}::uuid`),
+          );
+          assert.instanceOf(refused, AgentWorkspaceNotAllowed);
+          assert.deepStrictEqual(yield* shown(connection), {
+            "Fernhill Labs": "again",
+            "Marlow Studio": "no",
+          });
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("the lists Settings shows", () => {
+  it.effect(
+    "have the person's own connections, last used first",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const { ada, bob, fernhill, marlow, clientId } = yield* makeTeam;
+          const first = yield* connect(bob, clientId, [fernhill]);
+          const second = yield* connect(bob, yield* makeApp, "all");
+          yield* connect(ada, clientId, "all");
+          yield* noteAgentConnectionUsed(first);
+          const listed = yield* listAgentConnections(bob);
+          assert.deepStrictEqual(
+            listed.map((one) => one.connection.id),
+            [first.id, second.id],
+          );
+          for (const { connection, workspaces } of listed) {
+            assert.deepStrictEqual(
+              workspaces,
+              yield* listWorkspacesForAgent({ userId: bob, connection }),
+            );
+            assert.deepStrictEqual(
+              workspaces.map((one) => one.id),
+              [fernhill, marlow],
+            );
+          }
+        }),
+      ),
+    timeout,
+  );
+
+  it.effect(
+    "find a person's connections through an index",
+    () =>
+      atPlanDatabase(
+        Effect.gen(function* () {
+          const bob = yield* insertUser("Bob");
+          const drizzle = drizzleOf(yield* Database);
+          for (let index = 0; index < 3; index++) {
+            yield* connect(bob, yield* makeApp, "all");
+          }
+          const crowded = yield* makeApp;
+          yield* drizzle.execute(sql`
+            with people as (
+              insert into users (id, name, email)
+              select 'plan-' || n, 'Someone', 'plan-' || n || '@example.com'
+              from generate_series(1, 3000) as n returning id
+            )
+            insert into agent_connections (user_id, client_id, can_send, can_edit, all_workspaces)
+            select id, ${crowded}, false, true, true from people`);
+          yield* analyzePlanDatabase;
+          const result = yield* drizzle.execute(
+            sql`explain (analyze, format json) ${agentConnectionsQuery(drizzle, bob).getSQL()}`,
+          );
+          const [
+            {
+              "QUERY PLAN": [explained],
+            },
+          ] = decodeExplained(result.rows);
+          const scans = planNodes(explained.Plan).filter(
+            (node) => node["Relation Name"] === "agent_connections",
+          );
+          assert.isNotEmpty(scans);
+          for (const scan of scans) {
+            assert.notStrictEqual(scan["Node Type"], "Seq Scan");
+            assert.isAtMost(Number(scan["Actual Rows"]), 3);
+          }
+        }),
+      ),
+    planTestTimeout,
+  );
+
+  it.effect(
+    "tell owners and admins only how many people have an agent at work",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const { ada, bob, fernhill, marlow, clientId } = yield* makeTeam;
+          const admin = yield* adminOf(fernhill, ada);
+          const setting = readConnectedAgentsSetting(admin);
+          assert.deepStrictEqual(yield* setting, { enabled: true, people: 0 });
+          yield* connect(bob, clientId, "all");
+          yield* connect(bob, yield* makeApp, [fernhill]);
+          yield* connect(ada, clientId, [marlow]);
+          assert.deepStrictEqual(yield* setting, { enabled: true, people: 1 });
+          yield* setConnectedAgentsEnabled(admin, false);
+          assert.deepStrictEqual(yield* setting, { enabled: false, people: 0 });
+          const refused = yield* readConnectedAgentsSetting(yield* adminOf(fernhill, bob)).pipe(
+            Effect.flip,
+          );
+          assert.instanceOf(refused, WorkspaceRoleNotAllowed);
         }),
       ),
     timeout,
