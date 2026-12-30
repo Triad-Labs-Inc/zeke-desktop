@@ -195,6 +195,15 @@ describe("the app badge's query", () => {
               count: 3_000,
             });
           }
+          // A history copied from Slack is never unread: with it, only
+          // `messages_unread_idx` holds just the messages that may be.
+          yield* insertMessagesForTests({
+            workspaceId: acme.id,
+            channelId: dm,
+            authorUserId: bram,
+            count: 3_000,
+            copiedFromSlack: true,
+          });
           yield* acme.send(bram, acme.generalId, `${personToken(ada)} look`);
           yield* analyzePlanDatabase;
           assert.strictEqual(yield* badgeOf(ada), unreadCountCap + 1);
