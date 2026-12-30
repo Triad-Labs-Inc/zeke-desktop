@@ -16,6 +16,7 @@ import {
   settingsShortcutKeys,
   settingsShortcutLabel,
 } from "../lib/useSettings.ts";
+import type { HelpController } from "../lib/useWindowOverlay.ts";
 import type { UpdatesController } from "../lib/useUpdates.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { afterStudioSaves, signOutAfterStudioSaves } from "../lib/studioWorkspaceSwitch.ts";
@@ -74,6 +75,7 @@ export function AccountMenu({
   workspaces,
   messages,
   settings,
+  help,
   updates,
   appearance,
   notificationSettings,
@@ -82,6 +84,7 @@ export function AccountMenu({
   workspaces: WorkspacesController;
   messages: MessagesController;
   settings: SettingsController;
+  help: HelpController;
   updates: UpdatesController;
   appearance: AppearanceController;
   /** The accounts' notification settings, for Pause notifications and the moon. */
@@ -138,6 +141,7 @@ export function AccountMenu({
   const signOutConfirm = useSignOutConfirm(messages, signOutFromMenu, list);
 
   const openSettings = (section: SettingsSection) => () => settings.open(section);
+  const openHelp = () => help.open();
   const switchAccount = (accountId: string) => () => {
     settings.close();
     void workspaces.act(() => afterStudioSaves(() => window.zeke.selectAccount(accountId)));
@@ -299,6 +303,9 @@ export function AccountMenu({
           >
             Settings
             <DropdownMenuShortcut>{settingsShortcutLabel()}</DropdownMenuShortcut>
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => afterMenu.afterClose(openHelp)}>
+            Help &amp; support
           </DropdownMenuItem>
           {canCheckForUpdates ? (
             <DropdownMenuItem onSelect={() => afterMenu.afterClose(checkForUpdates)}>

@@ -16,12 +16,17 @@ import type { WorkspacePage } from "./workspacePage.ts";
 export const screenPathFor = (screen: {
   /** The Settings section on show (`SettingsSection`), or `undefined` while Settings is closed. */
   readonly settingsSection: string | undefined;
+  /** The Help view on show (`HelpViewId`), or `undefined` while Help is closed. */
+  readonly helpTopic?: string | undefined;
   readonly onboarding: boolean;
   readonly page: WorkspacePage;
   readonly place: Place;
 }): string => {
   if (screen.settingsSection !== undefined) {
     return `/settings/${screen.settingsSection}`;
+  }
+  if (screen.helpTopic !== undefined) {
+    return screen.helpTopic === "overview" ? "/help" : `/help/${screen.helpTopic}`;
   }
   if (screen.onboarding) {
     return "/onboarding";
