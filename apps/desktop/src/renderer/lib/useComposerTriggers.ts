@@ -1,4 +1,6 @@
-import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
+import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useStore } from "zustand";
+import { createStore } from "zustand/vanilla";
 import type { ComposerMentions } from "../components/mention-picker.tsx";
 import type { TriggerDefinition, TriggerMenuController } from "../components/ui/trigger-menu.tsx";
 import { useCustomEmojiSet } from "./customEmoji.ts";
@@ -10,13 +12,21 @@ import {
   emojiFilterFor,
   emojiTrigger,
 } from "./emojiSuggestions.ts";
-import { writtenName } from "./mentions.ts";
+import {
+  type MentionChoices,
+  mentionChoicesOf,
+  mentionTriggersOf,
+  offeredMentions,
+} from "./mentionOffers.ts";
+import type { MentionCandidate } from "./mentions.ts";
 
 /** Debounce before firing a server search for Slack-only mention candidates beyond the initial cap. */
 const mentionSearchDebounceMillis = 150;
 
 /** What a message box's trigger menu takes from {@link useComposerTriggers}. */
 export interface ComposerTriggers {
+  /** The people and broadcasts `@` may offer, for the list to draw. */
+  readonly mentionChoices: MentionChoices;
   /** The emoji `:` and two letters may offer, for the list to draw. */
   readonly emojiChoices: EmojiChoices;
   /** The menu's `triggers`. */
@@ -28,6 +38,11 @@ export interface ComposerTriggers {
   ) => void;
   /** The menu's `onQueryChange`, triggering scoped Slack search when more people exist on the server. */
   readonly onQueryChange: (query: string, details: { readonly trigger: string }) => void;
+  /** The menu's `onSelect`: hands a person picked after `@` to `onPick`, before their name is written. */
+  readonly onSelect: (
+    value: unknown,
+    details: { readonly trigger: string; readonly match: { readonly start: number } },
+  ) => void;
   /** The text box's `onFocus`: loads the standard emoji's names once. */
   readonly onFocus: () => void;
   /** The list's name: "Emoji" while it offers emoji, else "Mention". */
@@ -36,7 +51,8 @@ export interface ComposerTriggers {
 
 /**
  * A message box's two triggers for its one trigger menu: `@` for the
- * mention picker, and `:` for the emoji it offers (`emojiSuggestions.ts`):
+ * people the mention picker offers (`mentionOffers.ts`), and `:` for the
+ * emoji it offers (`emojiSuggestions.ts`):
  * every choice as the menu's data, narrowed by `emojiFilterFor`, which
  * reads the menu's own match (`picker`) and, for code, the box's text
  * (`textarea`), when asked; picking one writes its text and a space. The
@@ -48,13 +64,17 @@ export function useComposerTriggers({
   textarea,
   picker,
   mentions,
+  onPick,
 }: {
   textarea: RefObject<HTMLTextAreaElement | null>;
   picker: TriggerMenuController;
   mentions: ComposerMentions;
+  /** `at`: where in the text the name is about to be written (its `@`). */
+  onPick: (candidate: MentionCandidate, at: number) => void;
 }): ComposerTriggers {
   const {
-    candidates: mentionCandidates,
+    candidates,
+    inChannel,
     onPickerOpen: onMentionPickerOpen,
     onSearchSlackPeople,
   } = mentions;
@@ -76,6 +96,20 @@ export function useComposerTriggers({
     [],
   );
 
+  // In a store the triggers read (`mentionTriggersOf`) and the list is drawn
+  // from, so what shows and what Enter takes are always the same people.
+  const newestChoices = useMemo(
+    () => mentionChoicesOf(candidates, inChannel),
+    [candidates, inChannel],
+  );
+  const [choicesStore] = useState(() => createStore<MentionChoices>(() => newestChoices));
+  useLayoutEffect(() => {
+    if (choicesStore.getState() !== newestChoices) {
+      choicesStore.setState(newestChoices, true);
+    }
+  }, [choicesStore, newestChoices]);
+  const mentionChoices = useStore(choicesStore);
+
   // If typing `@query` temporarily closed the popup before a server search
   // brought matching Slack-only teammates, reopen once those candidates mount.
   useEffect(() => {
@@ -87,17 +121,11 @@ export function useComposerTriggers({
       pendingReopen.current = false;
       return;
     }
-    const query = match.query.trim().toLowerCase();
-    const hasMatch =
-      query === "" ||
-      mentionCandidates.some((candidate) =>
-        writtenName(candidate.name).toLowerCase().includes(query),
-      );
-    if (hasMatch) {
+    if (offeredMentions(mentionChoices, match.query).length > 0) {
       pendingReopen.current = false;
       picker.setOpen(true);
     }
-  }, [mentionCandidates, picker]);
+  }, [mentionChoices, picker]);
 
   const clearPendingTimer = () => {
     if (searchTimer.current !== null) {
@@ -120,7 +148,7 @@ export function useComposerTriggers({
   );
   const triggers = useMemo(
     (): Array<TriggerDefinition<unknown>> => [
-      { char: "@", spaces: 3, maxLength: 64 },
+      ...mentionTriggersOf(choicesStore.getState),
       {
         ...emojiTrigger,
         items: emojiChoices.list.map((choice) => ({
@@ -135,9 +163,10 @@ export function useComposerTriggers({
         insert: (item) => `${choiceOf(emojiChoices, item.value)?.text ?? item.label} `,
       },
     ],
-    [emojiChoices, picker, textarea],
+    [choicesStore, emojiChoices, picker, textarea],
   );
   return {
+    mentionChoices,
     emojiChoices,
     triggers,
     onOpenChange: (open, details) => {
@@ -155,7 +184,14 @@ export function useComposerTriggers({
       }
     },
     onQueryChange: (query, details) => {
-      if (details.trigger !== "@" || onSearchSlackPeople === undefined) {
+      if (details.trigger !== "@") {
+        return;
+      }
+      // Nobody to offer, so the picker will not open, which would load them.
+      if (!picker.isOpen() && offeredMentions(mentionChoices, query).length === 0) {
+        onMentionPickerOpen?.();
+      }
+      if (onSearchSlackPeople === undefined) {
         return;
       }
       if (lastSearchHandler.current !== onSearchSlackPeople) {
@@ -183,6 +219,15 @@ export function useComposerTriggers({
         pendingReopen.current = true;
         void handler(trimmed);
       }, mentionSearchDebounceMillis);
+    },
+    onSelect: (value, { trigger, match }) => {
+      const person =
+        trigger === "@" && typeof value === "string"
+          ? choicesStore.getState().byId.get(value)
+          : undefined;
+      if (person !== undefined) {
+        onPick(person, match.start);
+      }
     },
     onFocus: () => {
       loadEmojiNames().catch((error: unknown) => console.error("Could not load the emoji", error));
