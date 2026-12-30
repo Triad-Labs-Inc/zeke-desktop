@@ -446,7 +446,7 @@ export type ChannelsLoadOutcome<Loaded> =
  * Records the answer of the channel list's load number `load`, if it is
  * still the latest. A list put in place forgets the sequences heard and
  * the hides out (see {@link ChannelsState}); `bumpedDuringLoad` stays for
- * {@link loadAgainAfterBump}, and a failure clears it.
+ * {@link loadAgainAfterBump}, after a failure too.
  */
 export const finishLoad = (
   state: ChannelsState,
@@ -486,13 +486,15 @@ export const finishLoad = (
         channelVersions: new Map(),
         load: undefined,
       }
-    : { ...state, status: "unreachable", load: undefined, bumpedDuringLoad: false };
+    : { ...state, status: "unreachable", load: undefined };
 };
 
 /**
- * After a channel list's answer was put in place: when a conversation
- * moved while that load was out, starts one more load, so the server's
- * order wins shortly after the move. Returns the load to start, if any.
+ * After a channel list's load answered or failed: when a conversation
+ * moved while it was out, starts one more load, so the server's order wins
+ * shortly after the move. That load follows no other unless a conversation
+ * moves again, so a server that stays down is not asked over and over.
+ * Returns the load to start, if any.
  */
 export const loadAgainAfterBump = (state: ChannelsState) =>
   state.bumpedDuringLoad && state.load === undefined

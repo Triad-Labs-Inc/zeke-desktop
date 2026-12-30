@@ -419,8 +419,8 @@ const makeChannels = Effect.gen(function* () {
 
   /**
    * Runs one load: sends `call`, then records its answer with `finish`
-   * while it is still the latest load of its list. Returns the applied state
-   * when `finish` recorded a loaded answer, or `undefined` if failed or stale.
+   * while it is still the latest load of its list. Returns the state once
+   * `finish` recorded it, loaded or failed, or `undefined` if stale.
    */
   const runAnyLoad = <Loaded>(
     what: string,
@@ -447,7 +447,7 @@ const makeChannels = Effect.gen(function* () {
         return [next === current ? undefined : next, next] as const;
       });
       yield* loadFailed(load, answer.failure, finished, channelId);
-      return undefined;
+      return finished;
     });
 
   /**
@@ -466,7 +466,7 @@ const makeChannels = Effect.gen(function* () {
 
   const runLoad = (load: StartedChannelsLoad): Effect.Effect<void> =>
     Effect.gen(function* () {
-      const applied = yield* runAnyLoad(
+      const finished = yield* runAnyLoad(
         "channels",
         load,
         server
@@ -474,16 +474,19 @@ const makeChannels = Effect.gen(function* () {
           .pipe(Effect.map((answer) => fromChannelList(answer, load.accountId))),
         finishLoad,
       );
-      // Only persist and follow up when this load actually landed; a stale load
-      // dropped by an optimistic action must never write unconfirmed optimistic
-      // state to the SQLite cache or re-fire a bump reload mid-flight.
-      if (applied === undefined) {
+      // Only persist and follow up when this load was still the latest; a stale
+      // load dropped by an optimistic action must never write unconfirmed
+      // optimistic state to the SQLite cache or re-fire a bump reload mid-flight.
+      if (finished === undefined) {
         return;
       }
-      yield* saveStateToCache(applied);
-      yield* adoptViewed;
+      if (finished.status === "loaded") {
+        yield* saveStateToCache(finished);
+        yield* adoptViewed;
+      }
       // A conversation moved while this load was out: one more load, so
-      // the server's order wins over an answer older than the move.
+      // the server's order wins over an answer older than the move, or the
+      // list a failure left as it was is brought up to date.
       const again = yield* modifyState(loadAgainAfterBump);
       if (again !== undefined) {
         yield* runLoad(again);
@@ -1750,9 +1753,9 @@ const makeChannels = Effect.gen(function* () {
       Effect.gen(function* () {
         const now = yield* DateTime.now;
         // Told to the window only when it moved.
-        const { bumped, isUnsure, viewedHidden } = yield* Ref.modify(state, (current) => {
+        const { bumped, needsList, viewedHidden } = yield* Ref.modify(state, (current) => {
           if (!isOnScreen(current, key.accountId, key.workspaceId)) {
-            return [{ bumped: false, isUnsure: false, viewedHidden: false }, current] as const;
+            return [{ bumped: false, needsList: false, viewedHidden: false }, current] as const;
           }
           const entered =
             message === undefined
@@ -1766,7 +1769,11 @@ const makeChannels = Effect.gen(function* () {
           return [
             {
               bumped: entered.state !== current,
-              isUnsure: entered.isUnsure,
+              // After a failed load the list may be wrong in other rows too;
+              // the load that follows one still out repairs it by itself.
+              needsList:
+                entered.isUnsure ||
+                (current.status !== "loaded" && !entered.state.bumpedDuringLoad),
               viewedHidden: isViewingHiddenConversation(current, key.channelId),
             },
             entered.state,
@@ -1784,7 +1791,7 @@ const makeChannels = Effect.gen(function* () {
         if (viewedHidden) {
           yield* Effect.forkIn(reload, scope);
         }
-        return isUnsure;
+        return needsList;
       }),
     lacksEntry: (key, sequence) =>
       Ref.get(state).pipe(
@@ -1921,8 +1928,9 @@ export class Channels extends Context.Service<
      * `message` is that entry, the person's own just saved or anyone's just
      * read: its preview shows with the move, and the cache keeps both.
      * Answers whether the caller must load the list: when `message` cannot
-     * be placed for certain (`enterMessage` in `channelLists.ts`), or when
-     * it is missing and the lists lack it (`lacksEntry` there); that load
+     * be placed for certain (`enterMessage` in `channelLists.ts`), when it
+     * is missing and the lists lack it (`lacksEntry` there), or when the
+     * last load failed, so the next message repairs the list; that load
      * stands in for the one a move during a load asks for (`loadFollows`).
      */
     bumpConversation(

@@ -20,6 +20,7 @@ import {
   contentsOf,
   grace,
   holdRequests,
+  requestUrl,
   makeWorld,
   sealForTest,
   settle,
@@ -927,6 +928,43 @@ const withGraceListed = <A, E>(
     );
   });
 
+/**
+ * Grace edits her "Hello Ada" to "Edited", and the list load that brings
+ * the new words is held, to fail. Then she answers in the thread: a plain
+ * reply, read alone, that says nothing of the edit.
+ */
+const editWithListHeld = ({
+  world,
+  engine,
+  messageRoutes,
+  withGrace,
+  notify,
+}: Pick<ReturnType<typeof adaWorld>, "world" | "engine" | "messageRoutes"> & {
+  readonly withGrace: FakeChannel;
+  readonly notify: (notice: LiveNotice) => void;
+}) =>
+  Effect.gen(function* () {
+    const hello = messageRoutes.messages.find((message) => message.channelId === withGrace.id);
+    if (hello === undefined) throw new Error("No message");
+    const held = holdRequests(world, `/api/workspaces/${engine}/channels`, { count: 1 });
+    messageRoutes.edit(hello, "Edited");
+    notify({
+      _tag: "MessagesChanged",
+      channelId: withGrace.id,
+      change: messageRoutes.latestChangeOf(withGrace.id),
+    });
+    yield* waitUntil("the list's load is out", () => held.held() === 1);
+    const reply = () => {
+      const { sequence } = messageRoutes.reply(hello, grace, "An aside");
+      notify({
+        ...newMessage(withGrace.id, sequence),
+        authorUserId: grace.id,
+        inMainList: false,
+      });
+    };
+    return { fail: () => held.release("fail"), reply };
+  });
+
 describe("What the room says", () => {
   it.effect(
     "keeps presence from Hello and each change, and drops it when the connection drops",
@@ -1615,6 +1653,86 @@ describe("What the room says", () => {
         const shown = yield* graces;
         assert.strictEqual(shown?.lastEntryPreview?.text, "Parent");
         assert.strictEqual(shown?.lastEntryAt?.epochMilliseconds, Date.parse(reply.createdAt));
+      }),
+    ),
+  );
+
+  const listStatus = Effect.flatMap(Channels, (channels) =>
+    Effect.map(channels.view, (view) => view.workspace?.status),
+  );
+
+  it.effect("repairs a list whose load failed at the next message, though it was read", () =>
+    withGraceListed((setup) =>
+      Effect.gen(function* () {
+        const { fail, reply } = yield* editWithListHeld(setup);
+        fail();
+        yield* settleALot;
+        assert.strictEqual(yield* listStatus, "unreachable");
+        assert.strictEqual((yield* setup.graces)?.lastEntryPreview?.text, "Hello Ada");
+        setup.costs();
+        reply();
+        yield* settleALot;
+        assert.strictEqual((yield* setup.graces)?.lastEntryPreview?.text, "Edited");
+        assert.strictEqual(yield* listStatus, "loaded");
+        assert.strictEqual(setup.costs().lists, 1);
+        // Repaired: the next message loads no list.
+        reply();
+        yield* settleALot;
+        assert.strictEqual(setup.costs().lists, 0);
+      }),
+    ),
+  );
+
+  it.effect("loads the list once more when its load fails after a message came meanwhile", () =>
+    withGraceListed((setup) =>
+      Effect.gen(function* () {
+        const { fail, reply } = yield* editWithListHeld(setup);
+        reply();
+        yield* settleALot;
+        setup.costs();
+        fail();
+        yield* settleALot;
+        assert.strictEqual((yield* setup.graces)?.lastEntryPreview?.text, "Edited");
+        assert.strictEqual(yield* listStatus, "loaded");
+        assert.strictEqual(setup.costs().lists, 1);
+      }),
+    ),
+  );
+
+  it.effect("asks a server whose list keeps failing once per message, and never by itself", () =>
+    withGraceListed((setup) =>
+      Effect.gen(function* () {
+        const { world, engine } = setup;
+        const { fail, reply } = yield* editWithListHeld(setup);
+        const listPath = `/api/workspaces/${engine}/channels`;
+        fail();
+        yield* settleALot;
+        const answering = world.server.answer;
+        let asked = 0;
+        world.server.answer = async (input, init) => {
+          if (requestUrl(input).pathname !== listPath) return answering(input, init);
+          asked += 1;
+          throw new TypeError("fetch failed");
+        };
+        for (const expected of [1, 2, 3]) {
+          reply();
+          yield* settleALot;
+          assert.strictEqual(asked, expected);
+        }
+        world.server.answer = answering;
+        // Three messages while one load is out: that load, and one after it.
+        const out = holdRequests(world, listPath, { count: 1 });
+        reply();
+        yield* waitUntil("the list's load is out", () => out.held() === 1);
+        const failing = holdRequests(world, listPath);
+        failing.release("fail");
+        reply();
+        reply();
+        yield* settleALot;
+        out.release("fail");
+        yield* settleALot;
+        assert.strictEqual(out.held() + failing.held(), 2);
+        assert.strictEqual(yield* listStatus, "unreachable");
       }),
     ),
   );

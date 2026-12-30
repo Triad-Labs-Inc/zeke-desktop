@@ -896,9 +896,14 @@ describe("conversations in the list", () => {
       hiddenConversations: [],
     });
     expect(loadAgainAfterBump(settled)[0]).toBeUndefined();
-    // A failed load clears it: nothing to correct.
+    // A failed load is followed by one more too: the move asked for no load
+    // of its own, and the failed one may have been to repair other rows.
     const failed = finishLoad(moved, number, { kind: "failed" });
-    expect(loadAgainAfterBump(failed)[0]).toBeUndefined();
+    const [retry, retrying] = loadAgainAfterBump(failed);
+    expect(retry?.load).toBeGreaterThan(number);
+    // Once: a server that stays down is not asked again.
+    const failedAgain = finishLoad(retrying, retry?.load ?? 0, { kind: "failed" });
+    expect(loadAgainAfterBump(failedAgain)[0]).toBeUndefined();
   });
 
   it("moves a conversation up for a newer entry only, and leaves channels and unknown ones alone", () => {
