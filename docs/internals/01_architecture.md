@@ -57,16 +57,11 @@ only the comment's id as a Yjs mark over the commented text (never over code, wh
 That gives the commenter no edit rights over the WebSocket and never rewrites the doc: the room only
 formats existing text runs.
 
-An agent's edit of a Space's prose doc is sent as operations, never as a Yjs update, and undoing one
-is asked for by name: the room does both, for a person the Worker just found may edit the doc.
-Only there is a change checked against the doc as it is, done once, and recorded in the same write,
-so nothing of an agent goes live that nobody can undo. Postgres notes a call before the room is
-asked and settles what the room did after, so either answer can be lost: the room keeps its work
-until Postgres has it, and the same call, the next list or the next Undo settles it
-([docAgentRunRoutes.ts](../../apps/server/src/docAgentRunRoutes.ts)). Settling asks for no edit
-right again: the doc already changed. A Yjs update carries no name, so the room remembers which
-person first sent each copy's changes, only to say who edited a block. It must never decide what
-someone may do.
+An agent's edit of a Space's prose doc, and undoing one, happen in the doc room and never as a Yjs
+update from a client: only there are an edit and the record to undo it one write. Which person the
+room keeps for each Yjs client id is only for showing who edited a block, and must never decide what
+someone may do ([docAgentRunRoutes.ts](../../apps/server/src/docAgentRunRoutes.ts),
+[docRoomAgentRuns.ts](../../apps/server/src/docs/docRoomAgentRuns.ts)).
 
 A doc can be prose, a deck, a workbook or a whiteboard (`docs.kind`), and every kind syncs as plain Yjs updates:
 there is no command protocol. The room stores the kind the Worker read from Postgres at the first

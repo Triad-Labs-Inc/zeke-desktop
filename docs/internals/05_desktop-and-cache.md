@@ -436,19 +436,11 @@
   with the same id, so whatever closes questions closes it, and only Send and Decline settle it. Its
   text never counts as the person's own words, though they let it go out in their name. The agent's
   call must not wait for the scope's lock: deleting its thread holds that lock until the call is over.
-- **An agent edits a Space's prose doc live, under rules main keeps in every permission mode**
-  ([studioSpaceEditing.ts](../../apps/desktop/src/main/studio/studioSpaceEditing.ts)): only a turn
-  that could send can edit, and only where the person may, asked of the server again when they press
-  Allow. It goes unasked in a Space the person tagged, or the one an item they tagged was in as that
-  message began its turn (moving the item later opens nothing), by the same rules as a tagged direct
-  message, and with Full access once they agreed to that: this consent
-  is apart from the one for sending, as a thread may have Full access from before either. Allow is for
-  that one change in the Space it was shown with (the server refuses it once the doc is in another),
-  opens nothing for the next, and makes it a run of its own to undo; the unasked
-  changes of a turn are one run together. What a chat has seen of a doc is kept in memory only, so
-  after a restart its agent reads the doc again before it can change it. Each change is written down
-  before it leaves, as a message is, and one the person must allow is first tried on a copy here, so
-  they are never asked for a change that can't be made.
+- **Main keeps the rules for an agent's edit of a Space's doc, in every permission mode**
+  ([studioSpaceEditing.ts](../../apps/desktop/src/main/studio/studioSpaceEditing.ts)). Consent to
+  edit with Full access is apart from the one for sending, or a thread that had Full access before
+  would skip it. A tagged item opens the Space it was in as its turn began, and each edit names the
+  Space it is meant for, so moving a doc never widens what an agent may change.
 - **The search over threads is a disposable file of its own**, `<database>.search.sqlite`
   ([studioThreadSearchIndex.ts](../../apps/desktop/src/main/studio/store/studioThreadSearchIndex.ts)):
   the database only logs what changed, so a damaged or missing index never stops anyone from opening
