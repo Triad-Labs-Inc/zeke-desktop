@@ -5,6 +5,7 @@ import {
 } from "@zeke/shared/studioMentions";
 import {
   changedStretch,
+  type ChipLook,
   type ComposerChip,
   draftMentionsOf,
   type NamedPerson,
@@ -13,14 +14,13 @@ import {
   placesOf,
 } from "./mentions.ts";
 import { studioMentionKey, studioMentionTargetOf } from "./studioMentionChoices.ts";
-import { studioReferenceTitle } from "./studioReferences.ts";
-import { studioStore } from "./studioStore.ts";
+import { studioReferenceTitleNow } from "./studioReferences.ts";
 
 /**
  * Studio's draft as its message box shows it. A draft is kept, and sent, with a
  * link for each mention (`studioMentions.ts`), while the box shows `@Title` as a
  * chip. The picks and chips are the team message box's own (`mentions.ts`), with
- * a thread's or project's key where that one has a person's ID.
+ * the key of what is named where that one has a person's ID.
  */
 
 export interface StudioMentionBox {
@@ -49,6 +49,13 @@ export const studioBoxChips = (
 ): ReadonlyArray<ComposerChip> => {
   const chips = allChips(text, picked);
   return picked.some(isTyped) ? chips.filter((chip) => !isTyped(chip)) : chips;
+};
+
+/** How a chip is drawn: a thread's or project's in a link's colour, the workspace's own in ink. */
+export const studioChipLook = ({ userId }: Pick<ComposerChip, "userId">): ChipLook => {
+  const kind = studioMentionTargetOf(userId)?.kind;
+  if (kind === "channel") return { look: "other", isChannel: true };
+  return { look: kind === "thread" || kind === "project" ? "thread" : "other" };
 };
 
 /** `picked` with these for `name`, one for each place it is written at, in order. */
@@ -133,10 +140,9 @@ interface ShownMention extends NamedPerson {
 const mentionsToShow = (draft: string): ReadonlyArray<ShownMention> => {
   // A text box writes no other line break than "\n", and chips are placed by those.
   if (draft.includes("\r")) return [];
-  const state = studioStore.getState();
   return studioMentionsIn(draft).flatMap(({ target, name, start, end }) => {
     if (studioMentionText(target, name) !== draft.slice(start, end)) return [];
-    const title = studioReferenceTitle(state, target);
+    const title = studioReferenceTitleNow(target);
     const written = (title === undefined ? "" : studioMentionName(title)) || name;
     return [{ userId: studioMentionKey(target), name: written, start, end }];
   });

@@ -1,10 +1,19 @@
 import { desktopLinkScheme } from "./desktopSignIn.ts";
-import { readStudioLink, studioLinkOf, type StudioLinkTarget } from "./studioLinks.ts";
+import { isTokenUserId } from "./mentionTokens.ts";
+import {
+  readStudioLink,
+  studioLinkKinds,
+  studioLinkOf,
+  studioLinkPaths,
+  studioLinkSource,
+  type StudioLinkTarget,
+} from "./studioLinks.ts";
 import { uuidPattern } from "./uuids.ts";
 
 /**
- * A Studio thread or project the person named with `@`, as their message holds
- * it: `[@Website refresh](zeke-desktop://studio/threads/<id>)`.
+ * A thread, project, Space, document, channel, direct message or person someone
+ * named with `@`, as their message holds it:
+ * `[@Website refresh](zeke-desktop://studio/threads/<id>)`.
  *
  * An agent names one the same way without the `@`, and a person can paste that.
  *
@@ -74,11 +83,9 @@ export const studioMarkdownLink = (
 export const studioMentionText = (target: StudioLinkTarget, title: string): string | undefined =>
   studioMarkdownLink(target, title, "@");
 
-const schemes = Object.values(desktopLinkScheme).join("|");
-const uuid = uuidPattern.source.slice(1, -1);
 /** An agent may write a title with brackets of its own, one inside the other at most. */
 const mentionPattern = new RegExp(
-  `\\[((?:[^\\[\\]\\n]|\\[[^\\[\\]\\n]{0,200}\\]){1,200})\\]\\(((?:${schemes})://studio/(?:threads|projects)/${uuid})\\)`,
+  `\\[((?:[^\\[\\]\\n]|\\[[^\\[\\]\\n]{0,200}\\]){1,200})\\]\\((${studioLinkSource})\\)`,
   "giu",
 );
 
@@ -118,18 +125,18 @@ export const replaceStudioMentions = (
 };
 
 const linkStarts = Object.values(desktopLinkScheme).flatMap((scheme) =>
-  ["threads", "projects"].map((path) => `${scheme}://studio/${path}/`),
+  studioLinkKinds.map((kind) => ({ kind, start: `${scheme}://studio/${studioLinkPaths[kind]}/` })),
 );
 const someId = "00000000-0000-4000-8000-000000000000";
-const wholeId = new RegExp(`^${uuid}$`, "i");
 
 /** Whether `target` may yet become a Studio link: the start of one, also of none of its letters. */
 const startsStudioLink = (target: string): boolean => {
   const given = target.toLowerCase();
-  return linkStarts.some((start) => {
+  return linkStarts.some(({ kind, start }) => {
     if (!given.startsWith(start)) return start.startsWith(given);
     const id = given.slice(start.length);
-    return id.length <= someId.length && wholeId.test(id + someId.slice(id.length));
+    if (kind === "person") return id === "" || isTokenUserId(id);
+    return id.length <= someId.length && uuidPattern.test(id + someId.slice(id.length));
   });
 };
 
@@ -137,7 +144,7 @@ const startsStudioLink = (target: string): boolean => {
 const maxLabelLength = 400;
 
 /**
- * The link to a thread or project that `text` breaks off in, as it does while an agent
+ * The Studio link that `text` breaks off in, as it does while an agent
  * writes one and for good when it is stopped there: its words, and where it starts.
  */
 const cutOffStudioLink = (

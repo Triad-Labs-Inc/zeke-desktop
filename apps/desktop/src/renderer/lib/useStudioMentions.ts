@@ -26,6 +26,7 @@ import {
   studioMentionChoiceOf,
   studioMentionChoicesOf,
 } from "./studioMentionChoices.ts";
+import { studioPlaces } from "./studioPlaces.ts";
 import { studioStore } from "./studioStore.ts";
 import { type ComposerChipsControls, useComposerChips } from "./useComposerChips.ts";
 import type { DraftStore } from "./useMessageEditing.ts";
@@ -52,6 +53,11 @@ export interface StudioMentions {
   ) => void;
 }
 
+const choicesNow = () => {
+  const { chats, settledChats, projects } = studioStore.getState();
+  return { chats, settledChats, projects, places: studioPlaces.getState().places };
+};
+
 const offeredNow = (query: string): ReadonlyArray<StudioMentionChoice> => {
   const state = studioStore.getState();
   const openId = state.activeView === "chats" ? state.selectedChatId : null;
@@ -60,7 +66,7 @@ const offeredNow = (query: string): ReadonlyArray<StudioMentionChoice> => {
       ? undefined
       : (state.chats.find(({ chat }) => chat.chatId === openId)?.chat ??
         state.chatPages[openId]?.chat);
-  return offeredStudioMentions(studioMentionChoicesOf(state), query, open ?? null);
+  return offeredStudioMentions(studioMentionChoicesOf(choicesNow()), query, open ?? null);
 };
 
 const rows = Array.from({ length: maxStudioMentionsOffered }, (_, row) => String(row));
@@ -70,7 +76,7 @@ export const studioMentionIn = (
   held: ReadonlyArray<StudioMentionChoice>,
   value: unknown,
 ): StudioMentionChoice | undefined =>
-  held[rows.indexOf(String(value))] ?? studioMentionChoiceOf(studioStore.getState(), value);
+  held[rows.indexOf(String(value))] ?? studioMentionChoiceOf(choicesNow(), value);
 
 /**
  * What the menu is given: rows, and at each key what each of them holds. So an open
@@ -144,7 +150,7 @@ const useMentionList = (
   );
 
 /**
- * `@` in Studio's message box: which threads and projects it offers, and the
+ * `@` in Studio's message box: what it offers, and the
  * draft with what was picked in it. The list, its keys, the chips, undo and the
  * clipboard are those of the team's message box; only what is offered and how a
  * draft is saved are Studio's (`studioMentionChoices.ts`, `studioMentionBox.ts`).
@@ -217,7 +223,7 @@ export function useStudioMentions({
     chips,
     // Only a paste asks for them, and there may be thousands.
     get candidates() {
-      return studioMentionChoicesOf(studioStore.getState()).map(({ key, name }) => ({
+      return studioMentionChoicesOf(choicesNow()).map(({ key, name }) => ({
         userId: key,
         name,
       }));

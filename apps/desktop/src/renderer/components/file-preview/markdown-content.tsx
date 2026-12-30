@@ -1,6 +1,6 @@
 import { safeLinkUrl } from "@zeke/shared/messageLinks";
 import { isWordCharacter } from "@zeke/shared/messageMarkdown";
-import { readStudioLink } from "@zeke/shared/studioLinks";
+import { readStudioLink, studioLinkSource } from "@zeke/shared/studioLinks";
 import { withoutCutOffStudioLink } from "@zeke/shared/studioMentions";
 import { Fragment, memo, type ReactNode, useMemo } from "react";
 import { useCopyFeedback } from "../../lib/useCopyFeedback.ts";
@@ -270,8 +270,8 @@ const renderWebLink = (
   );
 
 /**
- * A link to a Studio thread or project, in a conversation. It shows today's title,
- * not the text's own words, and only opens what the window lists; anywhere else,
+ * A link to what a Studio message can name (`studioLinks.ts`), in a conversation. It shows today's
+ * title, not the text's own words, and only opens what the window lists; anywhere else,
  * and for one that is gone, those words stay plain (`studio-reference.tsx`).
  */
 const renderStudioLink = (
@@ -290,8 +290,7 @@ const renderStudioLink = (
 };
 
 /** Starts a bare Studio link; `readStudioLink` says whether it is one. */
-const bareStudioLink =
-  /zeke-desktop(?:-dev)?:\/\/studio\/(?:threads|projects)\/[0-9a-f-]{36}(?![0-9a-z/?#-])/iy;
+const bareStudioLink = new RegExp(`${studioLinkSource}(?![0-9a-z_/?#-])`, "iy");
 
 /** How far back a link's label is looked for, so that no text takes long. */
 const maxLabelLength = 400;
@@ -698,7 +697,7 @@ const renderInlineTokens = (
       continue;
     }
 
-    // Bare links to a Studio thread or project.
+    // Bare links to what a Studio message can name.
     if (allowLinks && (ch === "z" || ch === "Z") && !isWordCharAt(text, i - 1)) {
       bareStudioLink.lastIndex = i;
       const link = bareStudioLink.exec(text)?.[0];

@@ -15,6 +15,7 @@ import { buildRunTarget, supportedPermissionModesFor } from "../../lib/studioMod
 import { isStudioTalkPaused } from "../../lib/studioSentMail.ts";
 import { draftKeyOf, useStudioStore } from "../../lib/studioStore.ts";
 import { studioRunsInTurn } from "../../lib/studioThreadStop.ts";
+import { studioChipLook } from "../../lib/studioMentionBox.ts";
 import { useStudioMentions } from "../../lib/useStudioMentions.ts";
 import { cn } from "../../lib/utils.ts";
 import { chipTextAreaClass, ComposerChips } from "../composer-chips.tsx";
@@ -380,7 +381,7 @@ export const StudioComposer = memo(function StudioComposer() {
                   selected={controls.selectedChip}
                   readerId=""
                   slackPeople={noSlackPeople}
-                  look="thread"
+                  lookOf={studioChipLook}
                   textClass={draftTextClass}
                   textarea={textareaRef}
                 />
