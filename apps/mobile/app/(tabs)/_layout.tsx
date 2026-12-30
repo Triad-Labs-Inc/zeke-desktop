@@ -8,8 +8,9 @@ import {
   useCurrentWorkspace,
   useInbox,
   useThreadsList,
-  useWorkspace,
+  useWorkspacePart,
 } from "../../src/state/AppSessionProvider.tsx";
+import { tabsPart } from "../../src/state/workspaceParts.ts";
 import { FloatingDock } from "../../src/ui/FloatingDock.tsx";
 
 const emptyPresence = new Map<string, never>();
@@ -20,7 +21,7 @@ const emptyPresence = new Map<string, never>();
  * (`app/you.tsx`), opened from the avatar at the top right.
  */
 export default function WorkspaceTabs() {
-  const { workspace } = useWorkspace();
+  const workspace = useWorkspacePart(tabsPart);
   const { inbox } = useInbox();
   const { threads } = useThreadsList();
   const current = useCurrentWorkspace();

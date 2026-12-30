@@ -3,7 +3,7 @@ import { useRef, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
 import { roleLabel } from "../lib/roleNames.ts";
 import type { ConversationCandidate } from "../lib/wire.ts";
-import { useWorkspace } from "../state/AppSessionProvider.tsx";
+import { useWorkspaceActions } from "../state/AppSessionProvider.tsx";
 import { useTheme } from "../theme/ThemeProvider.tsx";
 import { iconStroke } from "../theme/tokens.ts";
 import { AppText } from "../ui/AppText.tsx";
@@ -43,7 +43,7 @@ export function NewMessageSheet({
   readonly onClose: () => void;
   readonly onOpened: (channelId: string) => void;
 }) {
-  const { actions } = useWorkspace();
+  const actions = useWorkspaceActions();
   const { colors, spacing } = useTheme();
   const [candidates, setCandidates] = useState<Candidates>({ status: "loading" });
   const [query, setQuery] = useState("");

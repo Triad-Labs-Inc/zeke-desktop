@@ -1,6 +1,7 @@
 import type { AccountsView, WorkspacesView } from "@zeke/shared";
 import { Effect, Layer } from "effect";
 import { rmSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { Accounts, type SignedInSession, SystemBrowser } from "../src/main/accounts/Accounts.ts";
 import { Clipboard } from "../src/main/members/Members.ts";
@@ -489,6 +490,29 @@ export const makeStudioHarness = (options?: {
     layer: studioLayer,
   };
 };
+
+/** Runs `work` and answers how often it called a function of Node's file modules. */
+export const countCalls = <A, E, R>(module: object, name: string, work: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const real: unknown = Reflect.get(module, name);
+    if (typeof real !== "function") throw new Error(`There is no function ${name}.`);
+    let count = 0;
+    Reflect.set(module, name, (...args: Array<unknown>) => {
+      count += 1;
+      const answer: unknown = Reflect.apply(real, undefined, args);
+      return answer;
+    });
+    syncBuiltinESMExports();
+    yield* work.pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          Reflect.set(module, name, real);
+          syncBuiltinESMExports();
+        }),
+      ),
+    );
+    return count;
+  });
 
 export const manyTokensAdapter = (): HarnessAdapter => ({
   ...makeFakeAdapter({ provider: "claude-code" }),

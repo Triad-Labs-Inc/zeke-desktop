@@ -1,5 +1,33 @@
-import { type AnyColumn, sql } from "drizzle-orm";
+import { type AnyColumn, type SQL, sql } from "drizzle-orm";
 import { isChangedRow, messages } from "./schema.ts";
+
+/**
+ * The largest `column` of one channel's messages, null for none: one row
+ * from the end of the `(channel_id, column)` index. `condition` repeats a
+ * partial index's condition word for word.
+ *
+ * The workspace is checked on the row found, outside the one-row read, and
+ * must stay there. Beside the channel's condition (as `max` had it, or an
+ * `order by ... limit 1`) Postgres takes the two as independent, expects
+ * about one row, sees no gain in stopping at the first, and reads the
+ * channel's whole history. The check loses no row: `messages_channel_fkey`
+ * holds every message to its channel's workspace.
+ */
+const largestInChannel = (
+  column: AnyColumn,
+  workspaceId: AnyColumn | string,
+  channelId: AnyColumn | string,
+  condition?: SQL,
+) =>
+  sql`(
+    select latest.value from (
+      select ${messages.workspaceId} as workspace_id, ${column} as value from ${messages}
+      where ${messages.channelId} = ${channelId}${condition === undefined ? sql`` : sql` and ${condition}`}
+      order by ${column} desc
+      limit 1
+    ) as latest
+    where latest.workspace_id = ${workspaceId}
+  )`;
 
 /**
  * The latest sequence of one channel: 0 when it has no entry yet. Its
@@ -13,11 +41,9 @@ import { isChangedRow, messages } from "./schema.ts";
  * and `messages.ts`, and `readPositions.ts` all use it.
  */
 export const latestSequenceOf = (workspaceId: AnyColumn | string, channelId: AnyColumn | string) =>
-  sql<number>`coalesce((
-    select max(${messages.sequence}) from ${messages}
-    where ${messages.workspaceId} = ${workspaceId}
-      and ${messages.channelId} = ${channelId}
-  ), 0)`.mapWith(Number);
+  sql<number>`coalesce(${largestInChannel(messages.sequence, workspaceId, channelId)}, 0)`.mapWith(
+    Number,
+  );
 
 /**
  * The latest change to an existing message of one channel (see `change` on
@@ -27,12 +53,9 @@ export const latestSequenceOf = (workspaceId: AnyColumn | string, channelId: Any
  * repeated word for word (`isChangedRow`) so the index serves it.
  */
 export const latestChangeOf = (workspaceId: AnyColumn | string, channelId: AnyColumn | string) =>
-  sql<number>`coalesce((
-    select max(${messages.change}) from ${messages}
-    where ${messages.workspaceId} = ${workspaceId}
-      and ${messages.channelId} = ${channelId}
-      and ${isChangedRow}
-  ), 0)`.mapWith(Number);
+  sql<number>`coalesce(${largestInChannel(messages.change, workspaceId, channelId, isChangedRow)}, 0)`.mapWith(
+    Number,
+  );
 
 /**
  * The largest position of one channel's messages (`messagePositions.ts`):
@@ -43,13 +66,8 @@ export const latestChangeOf = (workspaceId: AnyColumn | string, channelId: AnyCo
  * below it later (its notice says so, `copied`).
  *
  * Answered as text, so the caller checks it is one JavaScript holds
- * exactly (`checkedPosition`) before it becomes a number. The writers'
- * probe is the same one (`largestPositionStatement` in
- * `messagePositions.ts`), as a statement of its own.
+ * exactly (`checkedPosition`) before it becomes a number. The writers in
+ * `messagePositions.ts` read it too.
  */
 export const latestPositionOf = (workspaceId: AnyColumn | string, channelId: AnyColumn | string) =>
-  sql<string>`coalesce((
-    select max(${messages.position}) from ${messages}
-    where ${messages.workspaceId} = ${workspaceId}
-      and ${messages.channelId} = ${channelId}
-  ), 0)::text`;
+  sql<string>`coalesce(${largestInChannel(messages.position, workspaceId, channelId)}, 0)::text`;
