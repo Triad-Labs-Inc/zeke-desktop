@@ -37,8 +37,9 @@ export const sweepStepMillis = 10_000;
  */
 export const sweepStoreCalls = 800;
 
-/** When the sweep runs: every hour, at 23 minutes past (a Workers Cron Trigger). */
-export const sweepSchedule = "23 * * * *";
+import { sweepSchedule } from "../cronSchedules.ts";
+
+export { sweepSchedule };
 
 /** Every key a file can have makes one removal hold this many files at most. */
 const filesPerRemove = Math.floor(storeMaxKeysPerRemove / fileKeys("w", "f").all.length);

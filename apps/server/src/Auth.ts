@@ -1,4 +1,4 @@
-import { type CurrentUser, NotSignedIn, SignInUnavailable } from "@zeke/shared";
+import { type CurrentUser, NotSignedIn, SignInUnavailable } from "@zeke/shared/Server";
 import { Context, Effect, type Scope } from "effect";
 import type { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";

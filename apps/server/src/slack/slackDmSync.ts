@@ -20,7 +20,7 @@ import {
   type WorkspaceActionNotAllowed,
   type WorkspaceNotFound,
   type WorkspacesUnavailable,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { type Cause, Effect } from "effect";
 import { databaseFailures, workspaceNotFound, writeFailures } from "../Workspaces.ts";
 import { notConnected } from "./slackRefusals.ts";

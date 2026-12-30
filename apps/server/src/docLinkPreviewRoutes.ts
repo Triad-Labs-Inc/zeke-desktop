@@ -3,7 +3,7 @@ import {
   DocLinkPreviewResolved,
   InvalidWorkspaceRequest,
   ResolveDocLinkPreviewRequest,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { canEditWithDocRole, docKindListsLinkPreviews } from "@zeke/shared/docRules";
 import { linkPreviewPictures } from "@zeke/shared/linkPreviewPictures";
 import { type LinkPreviewPicture, linkPreviewUrlOf } from "@zeke/shared/linkPreviewRules";

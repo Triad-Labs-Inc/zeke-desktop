@@ -1,4 +1,4 @@
-import { Workspace } from "@zeke/shared";
+import { Workspace } from "@zeke/shared/Server";
 import { workspaceIconContentTypeOf, workspaceIconMaxBytes } from "@zeke/shared/workspaceIcons";
 import { canChangeWorkspaceIcon } from "@zeke/shared/workspacePermissions";
 import { Effect, Option } from "effect";

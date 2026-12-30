@@ -5,7 +5,7 @@ import {
   InvalidWorkspaceRequest,
   PublishToSpaceRequest,
   SpacePublishImageResult,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { docImageMaxBytes } from "@zeke/shared/docImageRules";
 import { canEditWithDocRole, isDocKind, normalizeDocTitle } from "@zeke/shared/docRules";
 import { uuidPattern } from "@zeke/shared/uuids";

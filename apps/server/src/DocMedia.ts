@@ -41,7 +41,7 @@ import {
   StoragePoolFull,
   type WorkspaceNotFound,
   WorkspacesUnavailable,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import type { LinkPreviewPicture } from "@zeke/shared/linkPreviewRules";
 import {
   docImageContentTypeOf,

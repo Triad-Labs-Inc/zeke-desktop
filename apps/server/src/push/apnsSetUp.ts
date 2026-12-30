@@ -1,4 +1,5 @@
-import { mobileBundleId, mobileBundleIds, pushBundleIdMaxLength } from "@zeke/shared";
+import { mobileBundleId, mobileBundleIds } from "@zeke/shared/desktopSignIn";
+import { pushBundleIdMaxLength } from "@zeke/shared/PushDevices";
 import { Config, Effect, Option, Redacted } from "effect";
 
 /**

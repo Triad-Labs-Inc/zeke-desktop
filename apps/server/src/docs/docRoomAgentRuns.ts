@@ -1,5 +1,5 @@
 import { docUpdateClientIds, type StudioDocBlock } from "@zeke/doc-format/studioDocAgents";
-import type { DocAgentEditRefused } from "@zeke/shared";
+import type { DocAgentEditRefused } from "@zeke/shared/Server";
 import { type DocKind, newestDocFormatVersionOf } from "@zeke/shared/docRules";
 import {
   type AgentApplied,

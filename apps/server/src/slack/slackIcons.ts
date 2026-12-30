@@ -1,5 +1,5 @@
 import { findSlackIconPicture } from "@zeke/db";
-import type { WorkspacesUnavailable } from "@zeke/shared";
+import type { WorkspacesUnavailable } from "@zeke/shared/Server";
 import {
   isMemberPictureAddress,
   slackIconKinds,

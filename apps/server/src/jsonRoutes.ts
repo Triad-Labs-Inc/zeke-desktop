@@ -89,7 +89,7 @@ import {
   SpaceLastEditor,
   SpaceMemberNotAddable,
   SpaceNotFound,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { ByteSize, Effect, Schema } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";

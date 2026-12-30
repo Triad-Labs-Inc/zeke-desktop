@@ -1,4 +1,4 @@
-import { appLinkScheme, desktopSlackLink, slackOAuthCallbackPath } from "@zeke/shared";
+import { appLinkScheme, desktopSlackLink, slackOAuthCallbackPath } from "@zeke/shared/Server";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { escapeHtml, pageDocument, pageFileResponse, pageLogo } from "../pages.ts";
 import type { SlackCallbackOutcome } from "./slackTypes.ts";

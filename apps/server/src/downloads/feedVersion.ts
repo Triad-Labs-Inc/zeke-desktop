@@ -1,4 +1,4 @@
-import { isReleaseVersion } from "@zeke/shared";
+import { isReleaseVersion } from "@zeke/shared/Server";
 
 /** The feed's top-level `version:` line, its value optionally quoted. */
 const feedVersionLine = /^version: *(["']?)([^"'\s]+)\1 *$/m;

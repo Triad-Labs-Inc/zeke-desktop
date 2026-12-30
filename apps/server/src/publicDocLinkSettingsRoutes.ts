@@ -3,7 +3,7 @@ import {
   InvalidWorkspaceRequest,
   SetWorkspacePublicDocLinksRequest,
   WorkspacePublicDocLinks,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { DateTime, Effect } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Docs } from "./Docs.ts";

@@ -10,7 +10,7 @@ import {
   InvalidWorkspaceRequest,
   SetThreadFollowRequest,
   ThreadFollowState,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { uuidPattern } from "@zeke/shared/uuids";
 import { DateTime, Effect } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";

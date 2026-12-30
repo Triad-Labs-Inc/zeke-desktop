@@ -23,8 +23,9 @@ import { tellSavedItemsChanged } from "./tellOwnRooms.ts";
  * counts only, never an id.
  */
 
-/** The cron of the reminders: every minute. */
-export const savedReminderSchedule = "* * * * *";
+import { savedReminderSchedule } from "./cronSchedules.ts";
+
+export { savedReminderSchedule };
 
 /** How many reminders one run claims at most. */
 export const savedRemindersPerRun = 50;

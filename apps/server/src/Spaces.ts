@@ -69,7 +69,7 @@ import {
   SpaceNotFound,
   type WorkspaceNotFound,
   WorkspacesUnavailable,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import {
   docTitleMaxLength,
   spaceDescriptionMaxLength,

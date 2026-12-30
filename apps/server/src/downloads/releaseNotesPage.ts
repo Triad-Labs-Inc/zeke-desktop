@@ -1,4 +1,4 @@
-import { downloadPagePath, type PublishedRelease } from "@zeke/shared";
+import { downloadPagePath, type PublishedRelease } from "@zeke/shared/Server";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { escapeHtml, pageDocument, pageFileResponse, pageLogo } from "../pages.ts";
 
@@ -16,15 +16,20 @@ import { escapeHtml, pageDocument, pageFileResponse, pageLogo } from "../pages.t
 /** The page of every release. */
 export const releaseNotesPagePath = `${downloadPagePath}/release-notes`;
 
-const dayFormat = new Intl.DateTimeFormat("en-GB", {
-  day: "numeric",
-  month: "short",
-  year: "numeric",
-  timeZone: "UTC",
-});
+let cachedDayFormat: Intl.DateTimeFormat | undefined;
+
+const dayFormat = () => {
+  cachedDayFormat ??= new Intl.DateTimeFormat("en-GB", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+  return cachedDayFormat;
+};
 
 /** "29 Nov 2026", for a release's day, `YYYY-MM-DD`. */
-const formatDay = (day: string) => dayFormat.format(new Date(`${day}T00:00:00Z`));
+const formatDay = (day: string) => dayFormat().format(new Date(`${day}T00:00:00Z`));
 
 const listOf = (items: ReadonlyArray<string>) =>
   `<ul class="release-list">${items.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>`;

@@ -17,7 +17,7 @@ import {
   type LinkSlackChannelRequest,
   SlackLinkNotFound,
   type WorkspacesUnavailable,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { canManageSlack } from "@zeke/shared/workspacePermissions";
 import { Effect, Option } from "effect";
 import { databaseFailures, workspaceActionNotAllowed, writeFailures } from "../Workspaces.ts";

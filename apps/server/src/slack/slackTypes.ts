@@ -1,6 +1,6 @@
 import type { PushWork } from "../push/pushJobs.ts";
 import type { Database } from "@zeke/db";
-import type { AppBuild } from "@zeke/shared";
+import type { AppBuild } from "@zeke/shared/Server";
 import { Duration, type Effect, type Redacted } from "effect";
 import type { TimeoutError } from "effect/Cause";
 import type { FileStore } from "../FileStore.ts";

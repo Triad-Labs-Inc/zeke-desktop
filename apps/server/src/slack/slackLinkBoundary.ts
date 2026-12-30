@@ -12,7 +12,7 @@ import {
   type SlackReadToken,
   type WorkspaceMember,
 } from "@zeke/db";
-import type { SlackChannel, WorkspacesUnavailable } from "@zeke/shared";
+import type { SlackChannel, WorkspacesUnavailable } from "@zeke/shared/Server";
 import { DateTime, Effect, Option, type Redacted, Result } from "effect";
 import { databaseFailures } from "../Workspaces.ts";
 import {

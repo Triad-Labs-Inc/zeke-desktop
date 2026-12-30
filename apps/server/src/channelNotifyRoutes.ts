@@ -1,4 +1,8 @@
-import { ChannelNotifySaved, InvalidWorkspaceRequest, SetChannelNotifyRequest } from "@zeke/shared";
+import {
+  ChannelNotifySaved,
+  InvalidWorkspaceRequest,
+  SetChannelNotifyRequest,
+} from "@zeke/shared/Server";
 import { Effect } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { answerFailures, decodeJsonBody, privateResponse } from "./jsonRoutes.ts";

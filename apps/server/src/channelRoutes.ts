@@ -20,7 +20,7 @@ import {
   SetChannelDescriptionRequest,
   SetChannelFavoriteRequest,
   slackPeopleQueryMaxLength,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { companiesSharing } from "@zeke/shared/externalCompanies";
 import { canSeeSlackPeople } from "@zeke/shared/workspacePermissions";
 import { DateTime, Effect } from "effect";

@@ -1,5 +1,5 @@
 import { isSearchCursorOf, type SearchHitDetails, type WorkspaceSearchQuery } from "@zeke/db";
-import { InvalidWorkspaceRequest, SearchResults } from "@zeke/shared";
+import { InvalidWorkspaceRequest, SearchResults } from "@zeke/shared/Server";
 import {
   isSearchFileType,
   isSearchSort,

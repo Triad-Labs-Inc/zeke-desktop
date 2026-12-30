@@ -6,7 +6,7 @@ import {
   slackPauseLeft,
   type WorkspaceMember,
 } from "@zeke/db";
-import type { WorkspaceActionNotAllowed, WorkspacesUnavailable } from "@zeke/shared";
+import type { WorkspaceActionNotAllowed, WorkspacesUnavailable } from "@zeke/shared/Server";
 import { Effect, Option, type Redacted } from "effect";
 import { moderatorDeleteRefusals } from "../Messages.ts";
 import type { SlackApi, SlackCallFailure } from "./slackApi.ts";

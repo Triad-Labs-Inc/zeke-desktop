@@ -5,7 +5,7 @@ import {
   registerPushDevice,
   unregisterPushDevice,
 } from "@zeke/db";
-import type { PushEnvironment, PushPlatform, WorkspacesUnavailable } from "@zeke/shared";
+import type { PushEnvironment, PushPlatform, WorkspacesUnavailable } from "@zeke/shared/Server";
 import type { DocKind } from "@zeke/shared/docRules";
 import { Context, Effect } from "effect";
 import { databaseFailures, runOn, workspacesUnavailable } from "./Workspaces.ts";

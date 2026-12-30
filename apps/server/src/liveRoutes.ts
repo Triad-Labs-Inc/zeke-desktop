@@ -1,4 +1,4 @@
-import { LiveChecked } from "@zeke/shared";
+import { LiveChecked } from "@zeke/shared/Server";
 import { Effect } from "effect";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";

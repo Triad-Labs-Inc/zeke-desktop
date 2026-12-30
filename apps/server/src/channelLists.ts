@@ -9,7 +9,7 @@ import {
   ChannelList,
   type Conversation,
   type ConversationSlackPerson,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { DateTime, Effect } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Channels } from "./Channels.ts";

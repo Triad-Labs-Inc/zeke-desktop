@@ -9,7 +9,7 @@ import {
   PushDeviceUnregistered,
   RegisterPushDeviceRequest,
   UnregisterPushDeviceRequest,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { Effect } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Auth } from "../Auth.ts";

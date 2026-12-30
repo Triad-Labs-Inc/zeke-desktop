@@ -4,7 +4,7 @@ import {
   MessageLinkPreviewsChanged,
   RemoveLinkPreviewRequest,
   ShowLinkPreviewsRequest,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import {
   linkPreviewUrlsOf,
   type LinkPreviewPicture,

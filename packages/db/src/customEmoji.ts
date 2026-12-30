@@ -1,6 +1,6 @@
 import { maxCustomEmoji } from "@zeke/shared/customEmojiNames";
 import type { FileKind } from "@zeke/shared/messageFileRules";
-import type { WorkspaceRole } from "@zeke/shared";
+import type { WorkspaceRole } from "@zeke/shared/Server";
 import { canAddCustomEmoji, canRemoveCustomEmoji } from "@zeke/shared/workspacePermissions";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";

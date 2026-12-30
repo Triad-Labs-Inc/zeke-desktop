@@ -104,7 +104,7 @@ import {
   type WorkspaceActionNotAllowed,
   type WorkspaceNotFound,
   type WorkspacesUnavailable,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import {
   docCommentBodyMaxLength,
   docCommentQuoteMaxLength,

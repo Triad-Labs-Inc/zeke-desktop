@@ -1,5 +1,5 @@
 import { type Database, findSlackBotReader, markSlackBotNotInChannel } from "@zeke/db";
-import { WorkspacesUnavailable } from "@zeke/shared";
+import { WorkspacesUnavailable } from "@zeke/shared/Server";
 import { Clock, Effect, Option, Predicate, type Redacted, Result } from "effect";
 import type { TimeoutError } from "effect/Cause";
 import { SlackTokenRevoked } from "./slackApi.ts";

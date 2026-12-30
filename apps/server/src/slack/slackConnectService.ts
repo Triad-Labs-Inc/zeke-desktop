@@ -27,7 +27,7 @@ import {
   SlackTooManyAttempts,
   type StartSlackConnectRequest,
   WorkspaceActionNotAllowed,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { grantsBotInvites } from "@zeke/shared/slackBot";
 import type { SlackReadMarkState } from "@zeke/shared/slackReadMarks";
 import { canImportSlackEmoji, canManageSlack } from "@zeke/shared/workspacePermissions";

@@ -27,7 +27,7 @@ import {
   piecesOf,
   StartFileUploadRequest,
   WorkspacesUnavailable,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import type { FileKind, MediaKind } from "@zeke/shared/messageFileRules";
 import { Effect, Option } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";

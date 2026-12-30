@@ -1,5 +1,5 @@
 import type { SlackChannelsCursor } from "@zeke/db";
-import { InvalidWorkspaceRequest, slackChannelsCursorMaxLength } from "@zeke/shared";
+import { InvalidWorkspaceRequest, slackChannelsCursorMaxLength } from "@zeke/shared/Server";
 import { Effect, Option } from "effect";
 import { decodePageCursor, encodePageCursor } from "./pageCursor.ts";
 

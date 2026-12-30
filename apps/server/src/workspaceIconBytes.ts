@@ -1,4 +1,4 @@
-import { WorkspaceIconRefused, WorkspacesUnavailable } from "@zeke/shared";
+import { WorkspaceIconRefused, WorkspacesUnavailable } from "@zeke/shared/Server";
 import {
   type WorkspaceIconKind,
   type WorkspaceIconProblem,

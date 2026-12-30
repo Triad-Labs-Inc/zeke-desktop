@@ -7,7 +7,7 @@ import {
   SlackNotConnected,
   SlackNotSetUp,
   WorkspaceActionNotAllowed,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 
 /**
  * The Slack routes' refusals that both the Slack service (`Slack.ts`) and

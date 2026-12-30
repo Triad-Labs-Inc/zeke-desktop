@@ -110,12 +110,17 @@ const newerFormatMessage = "This document uses a newer format and cannot be show
 /** A 15px eye, drawn with attributes only (the policy forbids inline styles). */
 const eyeIcon = `<svg class="strip-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M2.5 12c2.2-4.3 5.5-6.5 9.5-6.5s7.3 2.2 9.5 6.5c-2.2 4.3-5.5 6.5-9.5 6.5S4.7 16.3 2.5 12Z" /><circle cx="12" cy="12" r="3" /></svg>`;
 
-const dayFormat = new Intl.DateTimeFormat("en-US", {
-  year: "numeric",
-  month: "short",
-  day: "numeric",
-  timeZone: "UTC",
-});
+let cachedDayFormat: Intl.DateTimeFormat | undefined;
+
+const dayFormat = () => {
+  cachedDayFormat ??= new Intl.DateTimeFormat("en-US", {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  });
+  return cachedDayFormat;
+};
 
 /** When the doc was last updated, as the strip says it: relative within a day, else its date. */
 const updatedLabel = (updatedAt: Date, now: Date): string => {
@@ -130,7 +135,7 @@ const updatedLabel = (updatedAt: Date, now: Date): string => {
     const hours = Math.floor(seconds / 3600);
     return `${hours} ${hours === 1 ? "hour" : "hours"} ago`;
   }
-  return dayFormat.format(updatedAt);
+  return dayFormat().format(updatedAt);
 };
 
 /** The whole page around `bodyHtml`, which is safe HTML already. */

@@ -5,7 +5,7 @@ import {
   macDownloadsPath,
   macReleaseFiles,
   type PublishedRelease,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { escapeHtml, pageDocument, pageFileResponse, pageLogo } from "../pages.ts";
 import { whatsNewBlock } from "./releaseNotesPage.ts";

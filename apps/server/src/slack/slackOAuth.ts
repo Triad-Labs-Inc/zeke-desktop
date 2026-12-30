@@ -1,4 +1,4 @@
-import { slackAuthorizeAddress, slackOAuthCallbackPath } from "@zeke/shared";
+import { slackAuthorizeAddress, slackOAuthCallbackPath } from "@zeke/shared/Server";
 import { slackBotInviteScopes } from "@zeke/shared/slackBot";
 import { grantedScopeSet, slackDmReadScopes, slackDmWriteScopes } from "@zeke/shared/slackDms";
 import { grantsReadMarks, slackReadMarkScopes } from "@zeke/shared/slackReadMarks";

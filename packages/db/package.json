@@ -6,6 +6,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./localDatabase": "./src/localDatabase.ts",
     "./testing": "./src/testing.ts"
   },
   "scripts": {

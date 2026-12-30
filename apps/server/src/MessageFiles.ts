@@ -41,7 +41,7 @@ import {
   TooManyUploads,
   WorkspaceActionNotAllowed,
   type WorkspacesUnavailable,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import type { FileKind, MediaKind, PreviewKind } from "@zeke/shared/messageFileRules";
 import { storagePoolFullSentence } from "@zeke/shared/storagePool";
 import { Context, Effect } from "effect";

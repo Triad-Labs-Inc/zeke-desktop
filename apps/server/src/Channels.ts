@@ -37,7 +37,7 @@ import {
   WorkspaceActionNotAllowed,
   type WorkspaceNotFound,
   type WorkspacesUnavailable,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import type { RetentionChoice } from "@zeke/shared/messageRetention";
 import { Context, Effect } from "effect";
 import type { SignedInUser } from "./Auth.ts";

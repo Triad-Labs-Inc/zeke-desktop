@@ -1,4 +1,4 @@
-import { WorkspacesUnavailable } from "@zeke/shared";
+import { WorkspacesUnavailable } from "@zeke/shared/Server";
 import { Context, Duration, Effect, Option } from "effect";
 import type { LinkPreviewFetch } from "./live/windowLimits.ts";
 import * as Headers from "effect/http/Headers";

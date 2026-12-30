@@ -6,7 +6,7 @@ import {
   saveNotificationSettings,
   setChannelNotify,
 } from "@zeke/db";
-import { WorkspaceActionNotAllowed, type WorkspacesUnavailable } from "@zeke/shared";
+import { WorkspaceActionNotAllowed, type WorkspacesUnavailable } from "@zeke/shared/Server";
 import type { ChannelNotify, NotificationSettingsValues } from "@zeke/shared/notifySettings";
 import { Context, Effect } from "effect";
 import { databaseFailures, runOn, workspacesUnavailable } from "./Workspaces.ts";

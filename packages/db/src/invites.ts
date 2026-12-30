@@ -1,6 +1,6 @@
 import { emailInvitesPerUserWindow, emailInviteWindowSeconds } from "@zeke/shared/inviteEmails";
 import { retentionForever } from "@zeke/shared/messageRetention";
-import type { GrantableRole } from "@zeke/shared";
+import type { GrantableRole } from "@zeke/shared/Server";
 import {
   canCreateInvite,
   canManageInvites,

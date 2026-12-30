@@ -1,4 +1,4 @@
-import { invitePagePath } from "@zeke/shared";
+import { invitePagePath } from "@zeke/shared/Server";
 import { pageDocument, pageFileResponse, pageLogo } from "../pages.ts";
 import { inviteScript } from "./inviteScript.ts";
 

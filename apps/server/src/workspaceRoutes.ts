@@ -8,7 +8,7 @@ import {
   WorkspaceStorage,
   workspaceNameMaxLength,
   workspacesPath,
-} from "@zeke/shared";
+} from "@zeke/shared/Server";
 import { Effect } from "effect";
 import { Analytics } from "./analytics/Analytics.ts";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
