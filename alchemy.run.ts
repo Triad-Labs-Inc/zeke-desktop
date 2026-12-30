@@ -51,7 +51,10 @@ export default Alchemy.Stack(
     // in `apps/server/src/push/fcmSetUp.ts`, the four optional Slack secrets and
     // `SLACK_READ_MARKS`, the optional switch of read marks' scopes, and
     // `SLACK_BOT`, the switch of the Zeke Sync bot (`off` unless `on`),
-    // neither a secret (all in `apps/server/src/slack/slackSetUp.ts`). The
+    // neither a secret (all in `apps/server/src/slack/slackSetUp.ts`), and
+    // `CONNECTED_AGENTS`, the switch of apps signing in through OAuth, no
+    // secret either (`off` in production and `on` elsewhere unless set, in
+    // `apps/server/src/connectedAgents/connectedAgentsSwitch.ts`). The
     // switches are read through `Config`, like `ZEKE_PUBLIC_URL`, so a value
     // in the shell that runs `alchemy dev` or a deploy counts as much as
     // Infisical's and flips it, and a value other than `on` or `off` stops

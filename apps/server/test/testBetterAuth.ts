@@ -21,6 +21,10 @@ import { AppleAppSiteAssociation } from "../src/appleAppSiteAssociation.ts";
 import { Auth, notSignedIn } from "../src/Auth.ts";
 import { authFromBetterAuth, type BetterAuthServer, makeBetterAuth } from "../src/betterAuth.ts";
 import { Channels } from "../src/Channels.ts";
+import {
+  ConnectedAgents,
+  type ConnectedAgentsService,
+} from "../src/connectedAgents/ConnectedAgents.ts";
 import { Conversations } from "../src/Conversations.ts";
 import { DatabaseHealth } from "../src/DatabaseHealth.ts";
 import { DocMedia } from "../src/DocMedia.ts";
@@ -130,6 +134,7 @@ export interface TestServices {
   readonly linkPreviews?: LinkPreviews["Service"];
   readonly appleAppSiteAssociation?: AppleAppSiteAssociation["Service"];
   readonly androidAssetLinks?: AndroidAssetLinks["Service"];
+  readonly connectedAgents?: ConnectedAgentsService;
 }
 
 /**
@@ -182,6 +187,7 @@ export const makeTestHandler = (
             AnalyticsPreferences,
             services.analyticsPreferences ?? AnalyticsPreferences.unavailable,
           ),
+          Context.add(ConnectedAgents, services.connectedAgents ?? ConnectedAgents.none),
           Context.add(Analytics, services.analytics ?? Analytics.disabled),
           Context.add(PushDevices, services.pushDevices ?? PushDevices.unavailable),
           Context.add(Push, services.push ?? Push.none),
@@ -241,6 +247,7 @@ export const makeRecordingPushWork = () => {
 let sharedPools: {
   readonly scope: Scope.Closeable;
   readonly ready: Promise<{
+    readonly authDatabase: Effect.Success<ReturnType<typeof makeScopedAuthDatabaseForTests>>;
     readonly betterAuth: BetterAuthServer;
     readonly database: Effect.Success<ReturnType<typeof makeScopedDatabaseForTests>>;
   }>;
@@ -252,13 +259,10 @@ const getSharedTestPools = () =>
       const scope = Scope.makeUnsafe();
       const ready = Effect.runPromise(
         Effect.gen(function* () {
-          const betterAuth = yield* makeBetterAuth(
-            yield* makeScopedAuthDatabaseForTests(testDatabaseUrl),
-            testSecrets,
-            localServerOrigin,
-          );
+          const authDatabase = yield* makeScopedAuthDatabaseForTests(testDatabaseUrl);
+          const betterAuth = yield* makeBetterAuth(authDatabase, testSecrets, localServerOrigin);
           const database = yield* makeScopedDatabaseForTests(testDatabaseUrl);
-          return { betterAuth, database };
+          return { authDatabase, betterAuth, database };
         }).pipe(Scope.provide(scope)),
       ).catch((error) => {
         if (sharedPools?.scope === scope) {
@@ -292,7 +296,7 @@ export const closeSharedTestPools = async () => {
 export const makeSignInServer = Effect.gen(function* () {
   // Share one pair of pools per test file (closed in `setup.ts` `afterAll`)
   // instead of opening and tearing down ~1,600 pools across route tests.
-  const { betterAuth, database } = yield* getSharedTestPools();
+  const { authDatabase, betterAuth, database } = yield* getSharedTestPools();
   const auth = authFromBetterAuth(betterAuth, {
     database,
     secret: testSecrets.betterAuthSecret,
@@ -335,6 +339,7 @@ export const makeSignInServer = Effect.gen(function* () {
   };
   const handler = makeTestHandler(auth, services);
   return {
+    authDatabase,
     betterAuth,
     auth,
     database,
