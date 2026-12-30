@@ -142,6 +142,19 @@ const plainText = (text: string): string => {
     .toLowerCase();
 };
 
+/** A `..` that leads out of a folder, which the one in `main..topic` or `./...` does not. */
+const leadsUp = /(?:^|[^\w.])\.\.(?![\w.])/u;
+
+/** Whether `rest`, a command from a private folder's name on, names only one of the run's own in it. */
+const staysInOwnFolder = (rest: string, ownFolders: ReadonlyArray<string>): boolean =>
+  ownFolders.some((folder) => {
+    if (!rest.startsWith(folder)) return false;
+    const after = rest.slice(folder.length);
+    // `…/chat-2` is another folder than `…/chat`. Any later `..` counts, as `cd …/chat && cat
+    // ../x` leaves it too, and quotes are gone by now, so where a path ends is not certain.
+    return /^(?:$|[/\s;|&<>():])/u.test(after) && !leadsUp.test(after);
+  });
+
 /**
  * Whether a command names Zeke's app data, or runs in it. Reads the text only, so it stops an
  * agent that goes for the files, not one that hides that it does.
@@ -156,12 +169,13 @@ export const doesCommandNamePrivateFolder = (
   if (isPrivateStudioPath(input, cwd)) return true;
   const text = plainText(command);
   return roots.some(({ spellings, ownFolders }) => {
-    const rest = ownFolders.reduce((left, folder) => left.replaceAll(plainText(folder), ""), text);
+    const own = ownFolders.map(plainText);
     return spellings.some((spelling) => {
       const root = plainText(spelling);
-      for (let at = rest.indexOf(root); at !== -1; at = rest.indexOf(root, at + 1)) {
+      for (let at = text.indexOf(root); at !== -1; at = text.indexOf(root, at + 1)) {
+        const rest = text.slice(at);
         // `…/Zeke-notes` is another folder than `…/Zeke`.
-        if (!/^[\w.-]/u.test(rest.slice(at + root.length))) return true;
+        if (!/^[\w.-]/u.test(rest.slice(root.length)) && !staysInOwnFolder(rest, own)) return true;
       }
       return false;
     });

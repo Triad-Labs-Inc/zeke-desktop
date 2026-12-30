@@ -23,6 +23,7 @@ import {
 } from "../../studio/fileWritePolicy.ts";
 import {
   doesCommandNamePrivateFolder,
+  doesSearchReachPrivateFolder,
   folderOfGlob,
   isPrivateStudioPath,
 } from "../../studio/privateFolders.ts";
@@ -1021,8 +1022,14 @@ export const evaluateOpenCodePermissionRequest = async (options: {
   const primaryPath = targetPaths[0] ?? null;
 
   const isCommand = lowerPerm === "bash" || lowerPerm === "shell" || lowerPerm === "powershell";
+  const isSearch = lowerPerm === "glob" || lowerPerm === "grep" || lowerPerm === "list";
+  const folders = targetPaths.map(folderOfGlob);
+  // Without a path, a search starts in the thread's folder.
+  if (isSearch && pathReadings(request.metadata.path).length === 0) folders.push(".");
   if (
-    targetPaths.some((candidate) => isPrivateStudioPath(input, folderOfGlob(candidate))) ||
+    folders.some((folder) =>
+      isSearch ? doesSearchReachPrivateFolder(input, folder) : isPrivateStudioPath(input, folder),
+    ) ||
     (isCommand &&
       [extractShellCommandText({ rawInput: request.metadata }), ...request.patterns].some(
         (command) => doesCommandNamePrivateFolder(input, command),

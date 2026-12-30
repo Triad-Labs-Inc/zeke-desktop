@@ -99,7 +99,28 @@ describe("Zeke's own app data", () => {
     assert.isTrue(isPrivateStudioPath(input, "../../cache/cache-1.sqlite"));
     assert.isTrue(isPrivateStudioPath(input, path.join(desk.appData, "worktrees", "other")));
     assert.isFalse(doesCommandNamePrivateFolder(input, `ls "${workDir}/src"`));
-    assert.isTrue(doesCommandNamePrivateFolder(input, `cat "${desk.cacheFile}"`));
+    for (const command of [
+      `cat ${workDir}/notes.md ${workDir}/a..b`,
+      `cd ${workDir} && go test ./... && git log main..topic`,
+      `cp "${inputsDir}/photo.png" "${workDir}"`,
+    ]) {
+      assert.isFalse(doesCommandNamePrivateFolder(input, command), command);
+    }
+    for (const command of [
+      `cat "${desk.cacheFile}"`,
+      `cp "${workDir}/a" "${desk.cacheFile}"`,
+      // Out of the run's own folder again, or beside it.
+      `cat "${workDir}/../../cache/cache-1.sqlite"`,
+      `cat "${workDir}/a b/../../../cache/cache-1.sqlite"`,
+      `cat ${workDir}/{a,../../../cache/cache-1.sqlite}`,
+      `cd "${workDir}" && cat ../../cache/cache-1.sqlite`,
+      `ls "${workDir}/.."`,
+      `cat "${workDir}-other/secret"`,
+      `cat "${workDir}.old/secret"`,
+      `cat "${workDir}"*/secret`,
+    ]) {
+      assert.isTrue(doesCommandNamePrivateFolder(input, command), command);
+    }
     assert.deepStrictEqual(closedPrivateRoots(input), []);
     // A folder that holds the app data is not in it, so it opens nothing.
     assert.isTrue(isPrivateStudioPath({ ...desk, workDir: desk.home }, desk.cacheFile));
@@ -174,6 +195,10 @@ describe("What keeps each harness out of it, also in Full access", () => {
       ["Glob", { pattern: "*.sqlite", path: cache }],
       ["Grep", { pattern: "secret", path: desk.appData }],
       ["Grep", { pattern: "secret" }, cache],
+      ["Grep", { pattern: "secret", path: "" }, cache],
+      ["Glob", { pattern: "*.sqlite", path: " " }, cache],
+      ["LS", { path: "" }, cache],
+      ["Grep", { pattern: "secret", glob: `${desk.appData}/**/*.sqlite` }],
       ["Bash", { command: `sqlite3 "${desk.cacheFile}" .dump` }],
     ];
     for (const [tool, input, cwd] of refused) {
@@ -185,6 +210,7 @@ describe("What keeps each harness out of it, also in Full access", () => {
       ["Write", { file_path: "new.md", content: "" }],
       ["Glob", { pattern: "**/*.md" }],
       ["Grep", { pattern: desk.appData }],
+      ["Grep", { pattern: "notes", path: "", glob: "**/*.md" }],
       ["Bash", { command: "git status" }],
     ];
     for (const [tool, input] of allowed) {
@@ -246,6 +272,32 @@ describe("What keeps each harness out of it, also in Full access", () => {
     );
     assert.strictEqual(await ask("edit", [desk.cacheFile]), "reject");
     assert.strictEqual(await ask("bash", [`cat "${desk.cacheFile}"`]), "reject");
+    for (const [permission, pattern] of [
+      ["glob", "**/*.sqlite"],
+      ["grep", "secret"],
+      ["list", desk.home],
+    ] as const) {
+      // From above it, a search walks into it.
+      for (const from of [desk.home, path.dirname(desk.appData), desk.appData]) {
+        assert.strictEqual(await ask(permission, [pattern], { path: from }), "reject", permission);
+      }
+      assert.strictEqual(
+        await ask(permission, permission === "list" ? ["."] : [pattern], { path: desk.workDir }),
+        "once",
+      );
+    }
+    assert.strictEqual(await ask("glob", [`${desk.home}/**/*.sqlite`]), "reject");
+    assert.strictEqual(await ask("grep", ["notes"]), "once");
+    // Without a path it starts in the thread's folder, which may be above it too.
+    assert.strictEqual(
+      await evaluateOpenCodePermissionRequest({
+        input: { ...input, workDir: desk.home },
+        signal,
+        request: { id: "a", sessionID: "s", permission: "grep", patterns: ["x"], metadata: {} },
+        studioMcpActive: false,
+      }),
+      "reject",
+    );
     assert.strictEqual(await ask("external_directory", [`${desk.home}/other/*`]), "once");
     assert.strictEqual(await ask("bash", ["git status"]), "once");
     assert.strictEqual(await ask("edit", ["notes.md"]), "once");
