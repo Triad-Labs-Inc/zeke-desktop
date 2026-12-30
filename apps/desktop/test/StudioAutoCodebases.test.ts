@@ -177,7 +177,7 @@ describe("studioProjectDetect: smart project vs helper script classification", (
 });
 
 describe("studioWorkScan: build dirs and .gitignore filtering", () => {
-  it("skips build/cache directories, preserves regular files with build-dir names, and handles adversarial .gitignore patterns without ReDoS", () => {
+  it("skips build/cache directories, preserves regular files with build-dir names, and handles adversarial .gitignore patterns without ReDoS", async () => {
     const workDir = realpathSync.native(makeTempDir("zeke-workscan-"));
     const externalGitignore = path.join(makeTempDir("zeke-ext-gi-"), "secret.gitignore");
     writeFileSync(externalGitignore, "*.md\n");
@@ -225,7 +225,7 @@ describe("studioWorkScan: build dirs and .gitignore filtering", () => {
     writeFileSync(path.join(workDir, "sym", "kept.md"), "kept");
 
     const startedAt = Date.now();
-    const result = collectWorkFiles(workDir);
+    const result = await collectWorkFiles(workDir);
     assert.isBelow(Date.now() - startedAt, 1_000);
     assert.deepStrictEqual(result.files.map((file) => file.relativePath).toSorted(), [
       ".gitignore",

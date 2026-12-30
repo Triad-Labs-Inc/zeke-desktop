@@ -7,13 +7,27 @@ import {
   fstatSync,
   lstatSync,
   openSync,
-  readdirSync,
+  type Dirent,
   type Stats,
   unlinkSync,
 } from "node:fs";
-import { copyFile, type FileHandle, link, mkdir, open, rename, rm } from "node:fs/promises";
+import {
+  copyFile,
+  type FileHandle,
+  link,
+  mkdir,
+  open,
+  readdir,
+  rename,
+  rm,
+} from "node:fs/promises";
 import path from "node:path";
-import { assertContainedPath, StudioPathContainmentError } from "./pathContainment.ts";
+import {
+  assertContainedPath,
+  type ContainmentRoot,
+  StudioPathContainmentError,
+  verifyContainmentRoot,
+} from "./pathContainment.ts";
 
 /**
  * Shared low-level symlink-safe filesystem and handle-bound async copy
@@ -108,7 +122,7 @@ const regularFileOpenFlags =
  * points to the exact same `(dev, ino)` inode as the already-open descriptor.
  */
 const verifyOpenedFileContainment = (
-  containmentRoot: string,
+  containmentRoot: ContainmentRoot,
   filePath: string,
   openedStat: Stats,
 ): void => {
@@ -129,7 +143,7 @@ const verifyOpenedFileContainment = (
 };
 
 export interface OpenFileNoFollowOptions {
-  readonly containmentRoot?: string;
+  readonly containmentRoot?: ContainmentRoot;
   readonly expectedIdentity?: ExpectedFileIdentity;
 }
 
@@ -714,6 +728,18 @@ export const copyFileUniqueAsync = async (
   }
 };
 
+/** Lets a long pass give the main thread back between its steps, once it held it for `sliceMillis`. */
+export const makeBreather = (sliceMillis = 8): (() => Promise<void>) => {
+  let since = performance.now();
+  return async () => {
+    if (performance.now() - since < sliceMillis) {
+      return;
+    }
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    since = performance.now();
+  };
+};
+
 /**
  * The names Studio gives the copies it is still writing, and gave them in every
  * release so far. A person's own file of the very same name can't be told apart.
@@ -722,85 +748,71 @@ const staleTempFileName =
   /^\.tmp-(?:staged-)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /**
- * Removes the temp files a crash left inside `rootDir`, at most `maxDepth` folders below it,
- * without ever following symlinks or deleting `.preserve-*` recovery backups.
- * When `boundaryRoot` is supplied, verifies every ancestor between `boundaryRoot`
- * and each deleted file is symlink-free and unlinks only the verified regular file.
+ * Removes the temp files a crash left inside `rootDir` and at most `maxDepth`
+ * folders below it, without ever following symlinks. When `boundaryRoot` is
+ * supplied, verifies every ancestor between `boundaryRoot` and each deleted file
+ * is symlink-free and unlinks only the verified regular file.
+ * Once `signal` aborts it removes nothing more, so it can't take the files of
+ * work that begins after it was stopped.
  */
-export const cleanupStaleTempFiles = (
+export const cleanupStaleTempFiles = async (
   rootDir: string,
-  maxDepth: number,
-  boundaryRoot?: string,
-): number => {
-  const containmentRoot = boundaryRoot ?? rootDir;
-  let verifiedRoot: string;
-  try {
-    verifiedRoot = assertContainedPath(containmentRoot, rootDir, { rejectSymlinks: true });
-  } catch {
-    return 0;
-  }
-
+  options: {
+    readonly maxDepth: number;
+    readonly boundaryRoot?: ContainmentRoot;
+    readonly signal?: AbortSignal;
+  },
+): Promise<number> => {
+  const { maxDepth, signal } = options;
+  const containmentRoot = options.boundaryRoot ?? verifyContainmentRoot(rootDir);
+  const breathe = makeBreather();
   let removed = 0;
-  const walk = (dir: string, depth: number): void => {
-    if (depth > maxDepth) {
-      return;
+
+  const removeStale = (filePath: string): void => {
+    try {
+      const stat = lstatIfExists(filePath);
+      if (stat === undefined || stat.isSymbolicLink() || !stat.isFile()) {
+        return;
+      }
+      const verifiedFile = assertContainedPath(containmentRoot, filePath, { rejectSymlinks: true });
+      if (matchesIdentity(lstatIfExists(verifiedFile), stat)) {
+        unlinkSync(verifiedFile);
+        removed += 1;
+      }
+    } catch {
+      // Best-effort sweep.
     }
+  };
+
+  const walk = async (dir: string, depth: number): Promise<void> => {
     let verifiedDir: string;
+    let entries: ReadonlyArray<Dirent>;
     try {
       verifiedDir = assertContainedPath(containmentRoot, dir, { rejectSymlinks: true });
-    } catch {
-      return;
-    }
-    const dirStat = lstatIfExists(verifiedDir);
-    if (dirStat === undefined || dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
-      return;
-    }
-    let entries: ReadonlyArray<string>;
-    try {
-      entries = readdirSync(verifiedDir);
+      entries = await readdir(verifiedDir, { withFileTypes: true });
     } catch {
       return;
     }
     // A checkout is a person's, wherever it is, and so is all that is in it.
-    if (depth > 0 && entries.includes(".git")) {
+    if (depth > 0 && entries.some(({ name }) => name === ".git")) {
       return;
     }
-    for (const name of entries) {
-      const fullPath = path.join(verifiedDir, name);
-      let stat: Stats | undefined;
-      try {
-        stat = lstatIfExists(fullPath);
-      } catch {
-        continue;
+    for (const entry of entries) {
+      await breathe();
+      if (signal?.aborted === true) {
+        return;
       }
-      if (stat === undefined || stat.isSymbolicLink()) {
-        continue;
-      }
-      if (stat.isDirectory()) {
-        walk(fullPath, depth + 1);
-      } else if (stat.isFile() && staleTempFileName.test(name)) {
-        try {
-          const verifiedFile = assertContainedPath(containmentRoot, fullPath, {
-            rejectSymlinks: true,
-          });
-          const beforeUnlink = lstatIfExists(verifiedFile);
-          if (
-            beforeUnlink !== undefined &&
-            !beforeUnlink.isSymbolicLink() &&
-            beforeUnlink.isFile() &&
-            beforeUnlink.dev === stat.dev &&
-            beforeUnlink.ino === stat.ino
-          ) {
-            unlinkSync(verifiedFile);
-            removed += 1;
-          }
-        } catch {
-          // Best-effort sweep.
+      const fullPath = path.join(verifiedDir, entry.name);
+      if (entry.isDirectory()) {
+        if (depth < maxDepth) {
+          await walk(fullPath, depth + 1);
         }
+      } else if (entry.isFile() && staleTempFileName.test(entry.name)) {
+        removeStale(fullPath);
       }
     }
   };
-  walk(verifiedRoot, 0);
+  await walk(rootDir, 0);
   return removed;
 };
 

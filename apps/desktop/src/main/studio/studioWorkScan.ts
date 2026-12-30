@@ -5,10 +5,15 @@ import { readdir } from "node:fs/promises";
 import path from "node:path";
 import {
   lstatIfExists,
+  makeBreather,
   sha256FileNoFollowAsync,
   studioMaxFileBytes,
 } from "../../studio/fsHelpers.ts";
-import { assertContainedPath } from "../../studio/pathContainment.ts";
+import {
+  assertContainedPath,
+  type ContainmentRoot,
+  verifyContainmentRoot,
+} from "../../studio/pathContainment.ts";
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
 import { sanitizeAttachmentName, type StudioDirectoriesService } from "./StudioDirectories.ts";
 import { isClonedGitRepository, studioIgnoredProjectDirs } from "./studioProjectDetect.ts";
@@ -380,11 +385,11 @@ export interface WalkWorkFilesResult {
   readonly retryableWalkErrors: number;
 }
 
-export const collectWorkFiles = (
+export const collectWorkFiles = async (
   workDir: string,
   excludeRelativePaths?: ReadonlySet<string>,
-  studioRoot?: string,
-): WalkWorkFilesResult => {
+  studioRoot?: ContainmentRoot,
+): Promise<WalkWorkFilesResult> => {
   const rootStat = lstatIfExists(workDir);
   if (rootStat === undefined || rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
     return {
@@ -396,11 +401,13 @@ export const collectWorkFiles = (
     };
   }
   let workReal: string;
+  let verifiedWorkRoot: ContainmentRoot;
   try {
     if (studioRoot !== undefined) {
       assertContainedPath(studioRoot, workDir, { rejectSymlinks: true });
     }
     workReal = realpathSync.native(workDir);
+    verifiedWorkRoot = verifyContainmentRoot(workReal);
   } catch {
     return {
       workReal: workDir,
@@ -415,13 +422,14 @@ export const collectWorkFiles = (
   let truncated = false;
   let skippedRegularFiles = 0;
   let retryableWalkErrors = 0;
+  const breathe = makeBreather();
 
-  const walk = (
+  const walk = async (
     dir: string,
     relPrefix: string,
     depth: number,
     inheritedRules: ReadonlyArray<GitignoreRule>,
-  ): void => {
+  ): Promise<void> => {
     if (truncated) {
       return;
     }
@@ -445,6 +453,7 @@ export const collectWorkFiles = (
     const localRules = names.includes(".gitignore") ? loadGitignoreRules(dir, relPrefix) : [];
     const activeRules = localRules.length > 0 ? [...inheritedRules, ...localRules] : inheritedRules;
     for (const name of names) {
+      await breathe();
       if (alwaysIgnoredEntryNames.has(name) || isIgnoredFileName(name)) {
         continue;
       }
@@ -465,7 +474,7 @@ export const collectWorkFiles = (
         if (ignoredDirNames.has(name) || isIgnoredByGitignore(rel, name, true, activeRules)) {
           continue;
         }
-        walk(fullPath, rel, depth + 1, activeRules);
+        await walk(fullPath, rel, depth + 1, activeRules);
         if (truncated) {
           return;
         }
@@ -482,7 +491,9 @@ export const collectWorkFiles = (
         continue;
       }
       try {
-        const verified = assertContainedPath(workReal, fullPath, { rejectSymlinks: true });
+        const verified = assertContainedPath(verifiedWorkRoot, fullPath, {
+          rejectSymlinks: true,
+        });
         if (studioRoot !== undefined) {
           assertContainedPath(studioRoot, verified, { rejectSymlinks: true });
         }
@@ -512,7 +523,7 @@ export const collectWorkFiles = (
     }
   };
 
-  walk(workReal, "", 0, []);
+  await walk(workReal, "", 0, []);
   return { workReal, files: discovered, truncated, skippedRegularFiles, retryableWalkErrors };
 };
 

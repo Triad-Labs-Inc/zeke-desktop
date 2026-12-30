@@ -20,6 +20,7 @@ import {
 import {
   assertContainedPath,
   type ContainedPathOptions,
+  type ContainmentRoot,
   StudioPathContainmentError,
 } from "../../studio/pathContainment.ts";
 import type { StudioStoreService } from "./store/StudioStore.ts";
@@ -50,7 +51,7 @@ export const safeLstatEffect = (
   });
 
 export const safeAssertContainedEffect = (
-  rootDir: string,
+  rootDir: ContainmentRoot,
   candidatePath: string,
   options?: ContainedPathOptions,
 ): Effect.Effect<string, StudioPromotionError> =>
@@ -135,13 +136,12 @@ export const isPreservedBackupFileName = (name: string): boolean =>
  * strictly contained inside both `studioRoot` and `currentDir`.
  */
 export const listPreservedBackupsInCurrentDir = (
-  studioRoot: string,
+  studioRoot: ContainmentRoot,
   currentDir: string,
 ): ReadonlyArray<string> => {
   let verifiedDir: string;
   try {
-    assertContainedPath(studioRoot, currentDir, { rejectSymlinks: true });
-    verifiedDir = assertContainedPath(currentDir, currentDir, { rejectSymlinks: true });
+    verifiedDir = assertContainedPath(studioRoot, currentDir, { rejectSymlinks: true });
   } catch {
     return [];
   }
@@ -319,7 +319,7 @@ export const publishCurrentGuardedAsync = async (args: {
 };
 
 export const hasVerifiedCommittedCopyOnDiskAsync = async (args: {
-  readonly studioRoot: string;
+  readonly studioRoot: ContainmentRoot;
   readonly scopeDir: string;
   readonly versions: ReadonlyArray<StudioLibraryFileVersion>;
   readonly expectedSha256: string;
@@ -381,9 +381,12 @@ export const repairCurrentFromCommittedSnapshot = (args: {
   readonly latestVersion: StudioLibraryFileVersion;
   readonly committedVersions?: ReadonlyArray<StudioLibraryFileVersion>;
   readonly fallbackSourceAbsPath?: string;
+  /** `directories.studioRoot`, verified once by a pass over many files. */
+  readonly verifiedRoot?: ContainmentRoot;
 }): Effect.Effect<RepairCurrentResult, StudioPromotionError> =>
   Effect.gen(function* () {
     const { store, directories, scope, file, latestVersion } = args;
+    const studioRoot = args.verifiedRoot ?? directories.studioRoot;
     const snapAbs = yield* directories
       .validateAttachmentRelativePath(scope, latestVersion.snapshotPath)
       .pipe(Effect.orElseSucceed(() => null));
@@ -420,7 +423,7 @@ export const repairCurrentFromCommittedSnapshot = (args: {
         rejectSymlinks: true,
       }).pipe(
         Effect.tap((candidate) =>
-          safeAssertContainedEffect(directories.studioRoot, candidate, {
+          safeAssertContainedEffect(studioRoot, candidate, {
             allowNonExistent: true,
             rejectSymlinks: true,
           }),
@@ -448,7 +451,7 @@ export const repairCurrentFromCommittedSnapshot = (args: {
       const liveHash = yield* Effect.tryPromise({
         try: () =>
           sha256FileNoFollowAsync(expectedCurrentAbs, studioMaxFileBytes, {
-            containmentRoot: directories.studioRoot,
+            containmentRoot: studioRoot,
           }),
         catch: () =>
           new StudioPromotionError({
@@ -477,7 +480,7 @@ export const repairCurrentFromCommittedSnapshot = (args: {
           .pipe(Effect.orElseSucceed(() => [latestVersion])));
       const matchesHistoricalCommitted = yield* Effect.promise(() =>
         hasVerifiedCommittedCopyOnDiskAsync({
-          studioRoot: directories.studioRoot,
+          studioRoot,
           scopeDir: directories.scopeDir(scope),
           versions: knownCommittedVersions,
           expectedSha256: liveHash.sha256,

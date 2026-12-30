@@ -3,9 +3,11 @@ import { Effect } from "effect";
 import path from "node:path";
 import {
   cleanupStaleTempFiles,
+  makeBreather,
   sha256FileNoFollowAsync,
   studioMaxFileBytes,
 } from "../../studio/fsHelpers.ts";
+import { type ContainmentRoot, verifyContainmentRoot } from "../../studio/pathContainment.ts";
 import { StudioStoreIOError, type StudioStoreService } from "./store/StudioStore.ts";
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
 import {
@@ -59,10 +61,20 @@ const foldersWithTempFiles: ReadonlyArray<readonly [folder: string, maxDepth: nu
   ["worktrees", 1],
 ];
 
+/** Recovery can be stopped between two files, never while it moves the copies of one. */
+const lockWholeFile = (
+  fileLock: StudioLibraryFileLock | undefined,
+): StudioLibraryFileLock | undefined =>
+  fileLock === undefined
+    ? undefined
+    : (scope, fileId, effect) => fileLock(scope, fileId, Effect.uninterruptible(effect));
+
 const repairCommittedCurrentCopies = (
   store: StudioStoreService,
   directories: StudioDirectoriesService,
   scope: StudioScope,
+  verifiedRoot: ContainmentRoot,
+  breathe: () => Promise<void>,
   fileLock?: StudioLibraryFileLock,
 ): Effect.Effect<ReadonlyArray<string>> =>
   Effect.gen(function* () {
@@ -94,6 +106,7 @@ const repairCommittedCurrentCopies = (
           continue;
         }
         seenFileIds.add(file.fileId);
+        yield* Effect.promise(breathe);
         const repairOne = Effect.gen(function* () {
           let versions = yield* store
             .listLibraryFileVersions(scope, file.fileId)
@@ -114,15 +127,12 @@ const repairCommittedCurrentCopies = (
             catch: () => undefined,
           }).pipe(Effect.orElseSucceed(() => null));
           if (libPaths !== null) {
-            const backups = listPreservedBackupsInCurrentDir(
-              directories.studioRoot,
-              libPaths.currentDir,
-            );
+            const backups = listPreservedBackupsInCurrentDir(verifiedRoot, libPaths.currentDir);
             for (const backupAbs of backups) {
               const backupHash = yield* Effect.tryPromise({
                 try: () =>
                   sha256FileNoFollowAsync(backupAbs, studioMaxFileBytes, {
-                    containmentRoot: directories.studioRoot,
+                    containmentRoot: verifiedRoot,
                   }),
                 catch: () => undefined,
               }).pipe(Effect.orElseSucceed(() => null));
@@ -132,7 +142,7 @@ const repairCommittedCurrentCopies = (
               }
               const hasProtectedCopyOnDisk = yield* Effect.promise(() =>
                 hasVerifiedCommittedCopyOnDiskAsync({
-                  studioRoot: directories.studioRoot,
+                  studioRoot: verifiedRoot,
                   scopeDir,
                   versions,
                   expectedSha256: backupHash.sha256,
@@ -195,6 +205,7 @@ const repairCommittedCurrentCopies = (
             file,
             latestVersion,
             committedVersions: versions,
+            verifiedRoot,
           }).pipe(Effect.orElseSucceed(() => null));
           if (res?.hasUnsavedExternalEdit === true && res.liveHash !== undefined) {
             // Preserve unsaved external edits made while Zeke was closed without overwriting `current/`.
@@ -263,20 +274,28 @@ export const recoverInterruptedScopeStorage = (
 
     // Reconcile recovery-owned `.preserve-*` backups and committed `current/` copies
     // before sweeping disposable temp files.
+    const verifiedRoot = verifyContainmentRoot(directories.studioRoot);
+    const breathe = makeBreather();
+    const fileLock = lockWholeFile(options?.fileLock);
     const repairedFileIds = yield* repairCommittedCurrentCopies(
       store,
       directories,
       scope,
-      options?.fileLock,
+      verifiedRoot,
+      breathe,
+      fileLock,
     );
-    let removedTempFiles = 0;
-    for (const [folder, maxDepth] of foldersWithTempFiles) {
-      removedTempFiles += cleanupStaleTempFiles(
-        path.join(scopeDir, folder),
-        maxDepth,
-        directories.studioRoot,
-      );
-    }
+    const removedTempFiles = yield* Effect.promise(async (signal) => {
+      let removed = 0;
+      for (const [folder, maxDepth] of foldersWithTempFiles) {
+        removed += await cleanupStaleTempFiles(path.join(scopeDir, folder), {
+          maxDepth,
+          boundaryRoot: verifiedRoot,
+          signal,
+        });
+      }
+      return removed;
+    });
 
     const maxScanRetries = Math.max(0, options?.maxScanRetries ?? 2);
     const retryDelayMs = Math.max(1, options?.retryDelayMs ?? 50);
@@ -286,6 +305,7 @@ export const recoverInterruptedScopeStorage = (
       if (chat.deletedAt !== null) {
         continue;
       }
+      yield* Effect.promise(breathe);
       const scannedInSweep = new Set<string>();
       let retryAttempts = 0;
       for (let pass = 0; pass < 50; pass += 1) {
@@ -293,7 +313,8 @@ export const recoverInterruptedScopeStorage = (
           runId: null,
           excludeRelativePaths: scannedInSweep,
           ...(options?.stagedTracker !== undefined ? { stagedTracker: options.stagedTracker } : {}),
-          ...(options?.fileLock !== undefined ? { fileLock: options.fileLock } : {}),
+          verifiedRoot,
+          ...(fileLock !== undefined ? { fileLock } : {}),
           ...(options?.onBeforeFile !== undefined ? { onBeforeFile: options.onBeforeFile } : {}),
         }).pipe(
           Effect.map((summary) => ({ ok: true as const, summary })),
