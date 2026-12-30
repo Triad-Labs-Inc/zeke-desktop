@@ -31,6 +31,8 @@ ALTER TABLE "workspaces" ADD COLUMN "connected_agents_enabled" boolean DEFAULT t
 ALTER TABLE "oauth_access_tokens" ALTER COLUMN "reference_id" SET NOT NULL;--> statement-breakpoint
 ALTER TABLE "oauth_consents" ALTER COLUMN "reference_id" SET NOT NULL;--> statement-breakpoint
 ALTER TABLE "oauth_refresh_tokens" ALTER COLUMN "reference_id" SET NOT NULL;--> statement-breakpoint
+DROP INDEX "oauth_clients_created_at_idx";--> statement-breakpoint
+CREATE INDEX "oauth_clients_created_at_idx" ON "oauth_clients" ("created_at") WHERE "approved_at" is null;--> statement-breakpoint
 CREATE INDEX "agent_connection_conversations_channel_id_user_id_idx" ON "agent_connection_conversations" ("channel_id","user_id");--> statement-breakpoint
 CREATE INDEX "agent_connection_conversations_workspace_id_idx" ON "agent_connection_conversations" ("workspace_id");--> statement-breakpoint
 CREATE INDEX "agent_connection_workspaces_member_idx" ON "agent_connection_workspaces" ("workspace_id","user_id");--> statement-breakpoint
