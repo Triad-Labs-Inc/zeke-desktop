@@ -463,6 +463,7 @@ describe("@zeke/db exports", () => {
       "pruneSlackJobs",
       "queueSlackTokenRevoke",
       "raiseDocFormat",
+      "readDocAgentCall",
       "readDocAgentPeople",
       "readDocAgentUndo",
       "readDocRolesForUsers",
