@@ -862,10 +862,10 @@ export const makeStudioWorkspaceSending = (deps: StudioWorkspaceSendingDeps) => 
   ): Effect.Effect<Answer, StudioStoreError> =>
     Effect.gen(function* () {
       const { place: shown } = send;
-      const refused = (message: string) =>
+      const refused = (before: SavedWorkspaceSend, message: string) =>
         Effect.gen(function* () {
           // Refused now, which says nothing of an earlier try.
-          const arrived = yield* earlierTryOf(scope, send);
+          const arrived = yield* earlierTryOf(scope, before);
           if (arrived === "unknown") return cannotTell;
           return arrived === null
             ? yield* record(
@@ -885,7 +885,7 @@ export const makeStudioWorkspaceSending = (deps: StudioWorkspaceSendingDeps) => 
       if (!found.ok) {
         return found.agent.error === "storage_error"
           ? fail("invalid_state", found.person)
-          : yield* refused(found.person);
+          : yield* refused(send, found.person);
       }
       const problem = textProblem(text, found.isInSlack, send.agent);
       if (problem !== null) return fail("invalid_request", problem.person);
@@ -904,10 +904,10 @@ export const makeStudioWorkspaceSending = (deps: StudioWorkspaceSendingDeps) => 
           const waiting = yield* findWaiting(scope, send.id);
           if (!waiting.ok) return waiting;
           // Before it leaves, so that nobody can call it declined while it may have arrived.
-          const isUnsure = isNewToThem ? send.isUnsure : true;
+          const isUnsure = isNewToThem ? waiting.data.isUnsure : true;
           const data = yield* store.updateWorkspaceSend(scope, { id: send.id, place, isUnsure });
           if (isNewToThem) yield* deps.changed(scope, data);
-          return { ok: true as const, data };
+          return { ok: true as const, data, before: waiting.data };
         }),
       );
       if (updated === undefined) return gone;
@@ -925,14 +925,14 @@ export const makeStudioWorkspaceSending = (deps: StudioWorkspaceSendingDeps) => 
         return yield* record(scope, send.id, posted.success, wasSent(send, posted.success));
       }
       const { reason, message } = posted.failure;
-      if (reason === "refused") return yield* refused(message);
+      if (reason === "refused") return yield* refused(updated.before, message);
       yield* whileOpen(
         scope,
         store
           .updateWorkspaceSend(scope, {
             id: send.id,
             place,
-            isUnsure: reason === "unknown" || send.isUnsure,
+            isUnsure: reason === "unknown" || updated.before.isUnsure,
           })
           .pipe(Effect.flatMap((kept) => deps.changed(scope, kept))),
       ).pipe(Effect.catchIf(isOver, () => Effect.void));
@@ -943,23 +943,30 @@ export const makeStudioWorkspaceSending = (deps: StudioWorkspaceSendingDeps) => 
       ),
     );
 
-  /** What the person pressed, on one {@link findWaiting} found. It holds no lock while it is sent. */
+  /**
+   * What the person pressed. One press at a time, and it reads the message only once it is that
+   * one, or it would not know of a try before it. It holds no lock while it is sent.
+   */
   const answerAsPerson = (
     scope: StudioScope,
-    send: SavedWorkspaceSend,
-    { action }: Pick<StudioAnswerSendRequest, "action">,
+    { sendId, action }: Pick<StudioAnswerSendRequest, "sendId" | "action">,
   ): Effect.Effect<Answer, StudioStoreError> =>
     Effect.suspend(() => {
-      const key = keyOf(scope, send.id);
+      const key = keyOf(scope, sendId);
       if (beingAnswered.has(key)) return Effect.succeed(beingSent);
       beingAnswered.add(key);
-      return (
-        action.kind === "decline" ? decline(scope, send) : sendForPerson(scope, send, action.text)
-      ).pipe(Effect.ensuring(Effect.sync(() => beingAnswered.delete(key))));
+      return Effect.gen(function* () {
+        const waiting = yield* whileOpen(scope, findWaiting(scope, sendId));
+        if (waiting === undefined) return gone;
+        if (!waiting.ok) return waiting;
+        return action.kind === "decline"
+          ? yield* decline(scope, waiting.data)
+          : yield* sendForPerson(scope, waiting.data, action.text);
+      }).pipe(Effect.ensuring(Effect.sync(() => beingAnswered.delete(key))));
     });
   const beingAnswered = new Set<string>();
 
-  return { sendChannelMessage, findWaiting, answerAsPerson };
+  return { sendChannelMessage, answerAsPerson };
 };
 
 export type StudioWorkspaceSending = ReturnType<typeof makeStudioWorkspaceSending>;

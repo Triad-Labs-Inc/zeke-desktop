@@ -19,6 +19,7 @@ import {
   listChannelSlackPeople,
   listConversationsOf,
   listMessagesBefore,
+  NoChannelAccess,
   sendMessage,
   spendSlackConnectState,
   startSlackConnectAttempt,
@@ -632,6 +633,12 @@ describe("Zeke sends and edits mentioning Slack-only people", () => {
             people: [],
             hasMore: false,
           });
+          assert.deepStrictEqual(yield* listChannelCompanies(dmAccess), {
+            companies: [],
+            hasUnnamed: false,
+            invites: [],
+            sharedChangedAt: null,
+          });
 
           const sent = yield* sendMessage(dmAccess, {
             clientMessageId: crypto.randomUUID(),
@@ -1045,6 +1052,10 @@ describe("the companies that share a channel through Slack", () => {
             "pending",
           ]);
           assert.deepStrictEqual(invited.sharedChangedAt, at);
+
+          // A guest who is not in it gets no access to read it with.
+          const guest = yield* team.add("Guest", "guest");
+          assert.instanceOf(yield* Effect.flip(read(guest)), NoChannelAccess);
         }),
       ),
     timeout,

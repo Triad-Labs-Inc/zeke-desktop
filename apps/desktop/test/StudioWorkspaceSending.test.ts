@@ -78,8 +78,14 @@ const agree = Effect.gen(function* () {
 });
 
 const cannotPost = new WorkspaceSendFailed({ reason: "refused", message: "You can’t post there." });
+const needsPerson = new WorkspaceSendFailed({ reason: "needs_person", message: "Connect Slack." });
 /** Of a try that never arrived, which the app can't tell from one that did. */
 const noAnswer = new WorkspaceSendFailed({ reason: "unknown", message: "No answer." });
+const shareLaunch = ({ state }: SendingWorld) => {
+  state.channels = state.channels.map((each) =>
+    each.id === ids.launch ? { ...each, slack: { channelName: "launch", shared: true } } : each,
+  );
+};
 const archiveLaunch = ({ state }: SendingWorld) => {
   state.channels = state.channels.map((each) =>
     each.id === ids.launch ? { ...each, archivedAt: "2026-01-01T00:00:00.000Z" } : each,
@@ -692,11 +698,7 @@ describe("checking again when the person presses Send", () => {
         const { chatId, index } = yield* begin(agent, "supervised");
         yield* send(agent, index);
         const { id } = yield* onlySend(chatId);
-        world.state.channels = world.state.channels.map((each) =>
-          each.id === ids.launch
-            ? { ...each, slack: { channelName: "launch", shared: true } }
-            : each,
-        );
+        shareLaunch(world);
         assert.isFalse((yield* pressSend(id)).ok);
         assert.deepStrictEqual(world.tries, []);
         assert.isTrue((yield* onlySend(chatId)).place.isExternal);
@@ -898,6 +900,38 @@ describe("checking again when the person presses Send", () => {
       ),
     );
   }
+
+  it.live("never forgets that a try may have arrived, whatever a later press comes to", () =>
+    inApp(({ agent, world }) =>
+      Effect.gen(function* () {
+        const store = yield* StudioStore;
+        const outcomes: ReadonlyArray<() => void> = [
+          () => void world.state.next.push(needsPerson),
+          () => {
+            world.state.next.push(cannotPost);
+            world.state.readsFail = "unknown";
+          },
+          () => shareLaunch(world),
+        ];
+        for (const arrange of outcomes) {
+          const { chatId, index } = yield* begin(agent, "supervised");
+          yield* send(agent, index);
+          const { id, place } = yield* onlySend(chatId);
+          arrange();
+          // Saved after the press read the message, and before it writes it.
+          world.state.onList = Effect.suspend(() => {
+            world.state.onList = undefined;
+            return store
+              .updateWorkspaceSend(scopeA, { id, place, isUnsure: true })
+              .pipe(Effect.orDie, Effect.asVoid);
+          });
+          assert.isFalse((yield* pressSend(id)).ok);
+          assert.deepInclude(yield* onlySend(chatId), { status: "waiting", isUnsure: true });
+          world.state.readsFail = undefined;
+        }
+      }),
+    ),
+  );
 
   it.live("takes one press at a time", () =>
     inApp(({ agent, world }) =>

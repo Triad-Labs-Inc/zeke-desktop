@@ -1882,21 +1882,13 @@ const makeStudio = Effect.gen(function* () {
     // Sending waits for the server, which must not hold up everything else in Studio.
     answerSend: ({ sendId, action, expectedScope }) =>
       Effect.gen(function* () {
-        const found = yield* withActiveScope(expectedScope, (scope) =>
-          runStoreAnswer(scope, workspaceSending.findWaiting(scope, sendId)).pipe(
-            Effect.map((answer) => {
-              if (!answer.ok) return answer;
-              return answer.data.ok
-                ? { ok: true as const, data: { scope, send: answer.data.data } }
-                : answer.data;
-            }),
-          ),
+        const active = yield* withActiveScope(expectedScope, (scope) =>
+          Effect.succeed({ ok: true as const, data: scope }),
         );
-        if (!found.ok) return found;
-        const { scope, send } = found.data;
+        if (!active.ok) return active;
         const answer = yield* runStoreAnswer(
-          scope,
-          workspaceSending.answerAsPerson(scope, send, { action }),
+          active.data,
+          workspaceSending.answerAsPerson(active.data, { sendId, action }),
         );
         return answer.ok ? answer.data : answer;
       }),

@@ -2,6 +2,8 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   ChannelCompanies,
   channelCompaniesPath,
+  channelMembersPath,
+  ChannelNotFound,
   ChannelList,
   ChannelNameTaken,
   PublicChannelList,
@@ -18,6 +20,7 @@ import {
   SlackSharedChannelsScopesMissing,
   SlackSharedChannelTryLater,
   WorkspaceActionNotAllowed,
+  WorkspaceNotFound,
   WorkspacesUnavailable,
   workspaceChannelsPath,
   workspaceSlackConnectPath,
@@ -115,6 +118,15 @@ const getChannels = (team: SlackTeam, session: TestSession) =>
   team
     .fetchSlack(workspaceChannelsPath(team.workspaceId), { headers: bearer(session.token) })
     .pipe(Effect.flatMap((response) => expectJson(response, 200, ChannelList)));
+
+const readCompanies = (team: SlackTeam, session: TestSession, channelId: string) =>
+  team.fetchSlack(channelCompaniesPath(team.workspaceId, channelId), {
+    headers: bearer(session.token),
+  });
+const companiesOf = (team: SlackTeam, session: TestSession, channelId: string) =>
+  readCompanies(team, session, channelId).pipe(
+    Effect.flatMap((response) => expectJson(response, 200, ChannelCompanies)),
+  );
 
 const hasLinksChangedNotice = (team: SlackTeam) =>
   slackChangedFor(team).some(
@@ -319,6 +331,65 @@ describe("Slack Connect shared channels routes & events", () => {
               listed?.slack?.sharedInvite?.recipientEmail,
               "alice@partner.example.invalid",
             );
+          }),
+        botOn,
+      ),
+    timeout,
+  );
+
+  it.effect(
+    "names an invited company only to people of the channel who are no guests, and answers 404 to whoever can't see it",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            yield* connectFull(team, team.ada, team.slack.people.ada, {
+              sharedChannels: true,
+              bot: { scopes: fakeSharedBotScopes },
+            });
+            const share = (name: string, visibility: "public" | "private") =>
+              team
+                .fetchSlack(
+                  workspaceSlackSharedChannelsPath(team.workspaceId),
+                  jsonRequest("POST", team.ada.token, {
+                    name,
+                    visibility,
+                    recipientEmail: "alice@partner.example.com",
+                  }),
+                )
+                .pipe(
+                  Effect.flatMap((response) =>
+                    expectJson(response, 200, SlackSharedChannelCreated),
+                  ),
+                  Effect.map(({ channel }) => channel.id),
+                );
+            const open = yield* share("partner-open", "public");
+            const closed = yield* share("partner-closed", "private");
+            const named = { companies: ["partner.example.com"], hasUnnamed: false };
+            const unnamed = { companies: [], hasUnnamed: true };
+
+            assert.deepInclude(yield* companiesOf(team, team.ada, open), named);
+            // Linus only views it, as anyone in the workspace but a guest can.
+            assert.deepInclude(yield* companiesOf(team, team.linus, open), unnamed);
+
+            for (const [session, id] of [
+              [team.linus, closed],
+              [team.mary, closed],
+              [team.mary, open],
+            ] as const) {
+              yield* expectJson(yield* readCompanies(team, session, id), 404, ChannelNotFound);
+            }
+            yield* expectJson(yield* readCompanies(team, team.eve, open), 404, WorkspaceNotFound);
+
+            for (const { user } of [team.linus, team.mary]) {
+              const added = yield* team.fetchSlack(
+                channelMembersPath(team.workspaceId, closed),
+                jsonRequest("POST", team.ada.token, { userId: user.id }),
+              );
+              assert.strictEqual(added.status, 200);
+            }
+            assert.deepInclude(yield* companiesOf(team, team.linus, closed), named);
+            assert.deepInclude(yield* companiesOf(team, team.mary, closed), unnamed);
           }),
         botOn,
       ),
@@ -617,14 +688,8 @@ describe("Slack Connect shared channels routes & events", () => {
               (c) => c.id === first.channel.id,
             );
             assert.strictEqual(afterAccept?.slack?.sharedInvite?.status, "accepted");
-            const companiesOf = (session: TestSession, channelId: string) =>
-              team
-                .fetchSlack(channelCompaniesPath(team.workspaceId, channelId), {
-                  headers: bearer(session.token),
-                })
-                .pipe(Effect.flatMap((response) => expectJson(response, 200, ChannelCompanies)));
             // A reserved domain names no company, so nobody can say who joined.
-            const joined = yield* companiesOf(team.ada, first.channel.id);
+            const joined = yield* companiesOf(team, team.ada, first.channel.id);
             assert.deepInclude(joined, { companies: [], hasUnnamed: true });
             assert.isNotNull(joined.sharedChangedAt);
             assert.isNotNull(afterAccept?.slack?.sharedInvite?.resolvedAt);
@@ -679,7 +744,7 @@ describe("Slack Connect shared channels routes & events", () => {
               (c) => c.id === second.channel.id,
             );
             assert.strictEqual(afterDecline?.slack?.sharedInvite?.status, "declined");
-            const declined = yield* companiesOf(team.ada, second.channel.id);
+            const declined = yield* companiesOf(team, team.ada, second.channel.id);
             assert.deepInclude(declined, { companies: [], hasUnnamed: false });
             assert.isNotNull(afterDecline?.slack?.sharedInvite?.resolvedAt);
 
@@ -708,7 +773,7 @@ describe("Slack Connect shared channels routes & events", () => {
             );
             assert.strictEqual(afterShared?.slack?.sharedInvite?.status, "accepted");
             // Someone joined, though nobody there wrote a word yet.
-            const shared = yield* companiesOf(team.ada, second.channel.id);
+            const shared = yield* companiesOf(team, team.ada, second.channel.id);
             assert.notDeepEqual(shared.sharedChangedAt, declined.sharedChangedAt);
           }),
         botOn,
