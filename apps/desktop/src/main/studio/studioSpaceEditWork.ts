@@ -18,6 +18,7 @@ import type {
   WorkbookAgentEdited,
   ZekeToolResponse,
 } from "@zeke/shared";
+import { cleanAgentText, cleanThreadLabel } from "@zeke/shared/agentText";
 import { docEditorNames } from "@zeke/shared/docAgentRunWords";
 import { newestDocFormatVersionOf } from "@zeke/shared/docRules";
 import type { StudioSpaceEditKind } from "@zeke/shared/studioSpaceEdits";
@@ -29,10 +30,8 @@ import type {
   SpaceEditWork,
   SpaceWorkbookEditWork,
 } from "./store/studioSpaceEditOps.ts";
-import { cleanAgentText } from "./studioAgentText.ts";
 import type { SpaceDocView, SpaceDocWritten } from "./studioSpaceDocViews.ts";
 import type { SpaceWriteFailed, StudioSpaceWriting } from "./StudioSpaceWriting.ts";
-import { cleanThreadLabel } from "./studioThreadReading.ts";
 
 /**
  * What is its own about changing a doc of each kind in a Space: what an agent has to have read,

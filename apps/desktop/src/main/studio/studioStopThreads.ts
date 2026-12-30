@@ -1,4 +1,5 @@
 import type { StudioScope, zekeStopThreadTool, ZekeToolResponse } from "@zeke/shared";
+import { cleanThreadLabel } from "@zeke/shared/agentText";
 import { readStudioReference } from "@zeke/shared/studioLinks";
 import { Effect } from "effect";
 import {
@@ -10,7 +11,6 @@ import {
 import type { StudioDispatcher } from "./studioDispatch.ts";
 import type { StudioMailboxService } from "./studioMailbox.ts";
 import type { StudioProjection } from "./studioProjection.ts";
-import { cleanThreadLabel } from "./studioThreadReading.ts";
 import type { ZekeToolCall } from "./studioZekeTools.ts";
 
 /**

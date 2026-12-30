@@ -9,6 +9,7 @@ import {
   type ZekeToolResponse,
   zekeToolTimeoutMillis,
 } from "@zeke/shared";
+import { conversationsIn } from "@zeke/shared/agentWorkspaceReading";
 import { conversationTitleOf } from "@zeke/shared/conversationTitles";
 import { mentionClaimsOf, plainMessageText } from "@zeke/shared/mentionClaims";
 import { maxMentionedPeople } from "@zeke/shared/mentionTokens";
@@ -48,7 +49,6 @@ import {
 import type { StudioQuestionFeed } from "./studioQuestionFeed.ts";
 import { type StudioNotices, type StudioSending, WorkspaceSendFailed } from "./StudioSending.ts";
 import type { StudioWorkspaceService } from "./StudioWorkspace.ts";
-import { conversationsIn } from "./studioWorkspaceReading.ts";
 import type { ZekeToolCall } from "./studioZekeTools.ts";
 
 /**

@@ -4,11 +4,11 @@ import type {
   StudioScope,
   ZekeToolResponse,
 } from "@zeke/shared";
+import { cleanThreadLabel } from "@zeke/shared/agentText";
 import { isManagedStudioCodebaseOrigin } from "@zeke/shared/studioState";
 import { Effect } from "effect";
 import path from "node:path";
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
-import { cleanThreadLabel } from "./studioThreadReading.ts";
 import type { ZekeToolCall } from "./studioZekeTools.ts";
 
 /**

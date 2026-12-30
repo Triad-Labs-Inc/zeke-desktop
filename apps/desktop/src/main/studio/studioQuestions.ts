@@ -1,4 +1,5 @@
 import type { StudioChat, StudioScope, StudioThreadMessage, ZekeToolResponse } from "@zeke/shared";
+import { cleanThreadLabel } from "@zeke/shared/agentText";
 import { withPlainStudioMentions } from "@zeke/shared/studioMentions";
 import {
   checkGeneratedUi,
@@ -55,7 +56,6 @@ import {
 } from "./studioNamedPictures.ts";
 import type { StudioQuestionFeed } from "./studioQuestionFeed.ts";
 import { readChatRepositories, repositoryName } from "./studioRepositories.ts";
-import { cleanThreadLabel } from "./studioThreadReading.ts";
 import type { ZekeToolCall } from "./studioZekeTools.ts";
 
 /**

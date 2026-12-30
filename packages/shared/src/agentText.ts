@@ -1,6 +1,6 @@
 /**
- * Cleaning for words another agent, or a person in another thread, wrote, before
- * an agent reads them (`studioMailFormat.ts`, `studioThreadReading.ts`).
+ * Cleaning for words another agent or a person wrote, before an agent reads them: in Studio, and
+ * outside agents through the server.
  */
 
 /** The tags prompts are built from; no such text may open or close one. */
@@ -34,3 +34,19 @@ export const cleanAgentText = (raw: string): string =>
     .replace(/(?<=[\x20-\x7e\n]|^)\p{Cf}+|\p{Cf}+(?=[\x20-\x7e\n]|$)/gu, "")
     .replace(promptTag, "<\u2060")
     .toWellFormed();
+
+/** In characters. */
+const maxLabelLength = 200;
+
+/** A title or name on one line, as harmless to its reader as any text ({@link cleanAgentText}). */
+export const cleanThreadLabel = (raw: string, fallback: string): string =>
+  cleanAgentText(raw).replace(/\s+/gu, " ").trim().slice(0, maxLabelLength).toWellFormed() ||
+  fallback;
+
+/** Text on several lines, cut to `length` characters. */
+export const cleanText = (raw: string, length: number): string => {
+  const letters = Array.from(cleanAgentText(raw));
+  return letters.length <= length
+    ? letters.join("")
+    : `${letters.slice(0, length).join("").trimEnd()}…`;
+};

@@ -1,7 +1,7 @@
 import type { StudioChat, StudioScope } from "@zeke/shared";
+import { cleanAgentText } from "@zeke/shared/agentText";
 import { Effect } from "effect";
 import type { StudioStoreService } from "./store/StudioStore.ts";
-import { cleanAgentText } from "./studioAgentText.ts";
 import { sanitizeInlineLabel } from "./studioHandoffFormat.ts";
 
 /**

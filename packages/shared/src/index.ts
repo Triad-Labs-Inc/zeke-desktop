@@ -495,7 +495,6 @@ export {
   zekeSendChannelMessageTool,
   zekeReadThreadTool,
   zekeReadThreadViews,
-  zekeSearchPageSize,
   zekeSearchThreadsTool,
   zekeSendMessageTool,
   zekeThreadPageSize,
@@ -512,14 +511,12 @@ export {
   zekeEditSpaceSlidesTool,
   zekeEditSpaceWhiteboardTool,
   zekeMaxSlidesRead,
-  zekeMessagePageSize,
   zekeReadChannelTool,
   zekeReadSpaceDocTool,
   zekeReadSpaceSheetsTool,
   zekeReadSpaceSlidesTool,
   zekeReadSpaceWhiteboardTool,
   zekeSearchChannelMessagesTool,
-  zekeWorkspacePageSize,
   type ZekeTool,
   zekeToolArgumentOptions,
   type ZekeToolDefinition,
@@ -531,6 +528,11 @@ export {
   zekeTools,
   zekeToolTimeoutMillis,
 } from "./StudioZekeTools.ts";
+export {
+  zekeMessagePageSize,
+  zekeSearchPageSize,
+  zekeWorkspacePageSize,
+} from "./agentWorkspaceReading.ts";
 export {
   computeStudioChartLayout,
   escapeSvgText,

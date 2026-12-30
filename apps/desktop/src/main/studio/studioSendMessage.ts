@@ -5,6 +5,7 @@ import {
   type ZekeToolFailureCode,
   type ZekeToolResponse,
 } from "@zeke/shared";
+import { cleanThreadLabel } from "@zeke/shared/agentText";
 import { readStudioReference } from "@zeke/shared/studioLinks";
 import { studioChatRootId } from "@zeke/shared/studioState";
 import {
@@ -21,7 +22,6 @@ import {
 import type { StudioMailboxService } from "./studioMailbox.ts";
 import { fitsInMail } from "./studioMailFormat.ts";
 import { findPersonsWords } from "./studioPersonsWords.ts";
-import { cleanThreadLabel } from "./studioThreadReading.ts";
 import type { ZekeToolCall } from "./studioZekeTools.ts";
 
 /**
