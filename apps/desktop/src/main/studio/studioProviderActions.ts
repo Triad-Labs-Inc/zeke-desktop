@@ -38,6 +38,7 @@ import {
 } from "./studioCliUpdates.ts";
 import { normalizeCapabilityIdentity } from "./studioCapabilitySanitize.ts";
 import { scopeKeyOf, studioDisabledAnswer } from "./studioProjection.ts";
+import type { QueuedRunEntry } from "./studioScheduler.ts";
 
 /**
  * Trusted static provider setup constants, capability merge/overlay rules, and
@@ -401,7 +402,10 @@ const runProviderAction = (deps: {
   readonly enabled: boolean;
   readonly scopeSyncMutex: Semaphore.Semaphore;
   /** Holds `scopeSyncMutex` too, with the runs that waited in every open scope in the scheduler. */
-  readonly withWaitingRunsQueued: <A>(work: Effect.Effect<A>) => Effect.Effect<A>;
+  readonly withWaitingRunsQueued: <A>(
+    refuse: (activeScope: StudioScope | null) => A | null,
+    work: Effect.Effect<A>,
+  ) => Effect.Effect<A>;
   /** Adds those of a scope whose recovery failed. Only right before they are cancelled. */
   readonly queueHeldRunsOf: (
     provider: StudioProvider,
@@ -483,10 +487,33 @@ const runProviderAction = (deps: {
         }
       | { readonly kind: "copy_update"; readonly command: string };
 
+    const notSignedIn = {
+      kind: "answer" as const,
+      answer: {
+        ok: false as const,
+        error: "not_signed_in" as const,
+        message: "Sign in and select a workspace to manage Studio tools.",
+      },
+    };
+    const scopeChanged = {
+      kind: "answer" as const,
+      answer: {
+        ok: false as const,
+        error: "scope_mismatch" as const,
+        message: "Active workspace changed. Please try again.",
+      },
+    };
+    const isMeantFor = (scope: StudioScope): boolean =>
+      request.expectedScope === undefined || sameStudioScope(scope, request.expectedScope);
+    const refuse = (activeScope: StudioScope | null) =>
+      activeScope === null ? notSignedIn : isMeantFor(activeScope) ? null : scopeChanged;
+    /** A tool is disconnected in one workspace, and signed out of in all of them. */
+    const isToEnd = ({ target, scope }: QueuedRunEntry): boolean =>
+      target.provider === request.provider && (request.action === "sign_out" || isMeantFor(scope));
     const withLock =
       request.action === "disconnect" || request.action === "sign_out"
-        ? <A>(work: Effect.Effect<A>) =>
-            dispatcher.keepingBack(request.provider, withWaitingRunsQueued(work))
+        ? (work: Effect.Effect<ActionPhase>) =>
+            dispatcher.keepingBack(isToEnd, withWaitingRunsQueued<ActionPhase>(refuse, work))
         : scopeSyncMutex.withPermits(1);
     const phase: ActionPhase = yield* withLock(
       Effect.gen(function* () {
@@ -500,29 +527,8 @@ const runProviderAction = (deps: {
           return { kind: "answer" as const, answer: { ok: true as const, data: {} } };
         }
         const activeScope = yield* resolveActiveScope;
-        if (activeScope === null) {
-          return {
-            kind: "answer" as const,
-            answer: {
-              ok: false as const,
-              error: "not_signed_in" as const,
-              message: "Sign in and select a workspace to manage Studio tools.",
-            },
-          };
-        }
-        if (
-          request.expectedScope !== undefined &&
-          !sameStudioScope(activeScope, request.expectedScope)
-        ) {
-          return {
-            kind: "answer" as const,
-            answer: {
-              ok: false as const,
-              error: "scope_mismatch" as const,
-              message: "Active workspace changed. Please try again.",
-            },
-          };
-        }
+        if (activeScope === null) return notSignedIn;
+        if (!isMeantFor(activeScope)) return scopeChanged;
         if (
           (request.action === "disconnect" ||
             request.action === "connect" ||

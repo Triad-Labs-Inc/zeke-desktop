@@ -100,8 +100,7 @@ export class StudioRunScheduler {
   private readonly queuedOrder: Array<QueuedRun> = [];
   private maxRunning = defaultStudioSettings.maxRunningThreads;
   private readonly limits: StudioProviderLimits | undefined;
-  /** Tools none of whose runs may start now, once for each action that asked. */
-  private readonly keptBack: Array<StudioProvider> = [];
+  private readonly keptBack = new Set<(entry: QueuedRunEntry) => boolean>();
 
   constructor(limits?: StudioProviderLimits) {
     this.limits = limits;
@@ -117,14 +116,17 @@ export class StudioRunScheduler {
     this.maxRunning = Math.min(this.maxRunning, maxRunning);
   }
 
-  /** Keeps a tool's queued runs in the queue until as many `letGo`. Those at work go on. */
-  keepBack(provider: StudioProvider): void {
-    this.keptBack.push(provider);
+  /** Keeps the queued runs that match in the queue until `letGo`. Those at work go on. */
+  keepBack(match: (entry: QueuedRunEntry) => boolean): void {
+    this.keptBack.add(match);
   }
 
-  letGo(provider: StudioProvider): void {
-    const index = this.keptBack.indexOf(provider);
-    if (index !== -1) this.keptBack.splice(index, 1);
+  letGo(match: (entry: QueuedRunEntry) => boolean): void {
+    this.keptBack.delete(match);
+  }
+
+  private isKeptBack(entry: QueuedRunEntry): boolean {
+    return Array.from(this.keptBack).some((match) => match(entry));
   }
 
   enqueue(entry: QueuedRunEntry): void {
@@ -202,7 +204,7 @@ export class StudioRunScheduler {
     const waitReason = this.waitReasonOf();
     const next = chooseNextRun(
       this.nextOfIdleChats().filter(
-        ({ entry }) => !this.keptBack.includes(entry.target.provider) && waitReason(entry) === null,
+        ({ entry }) => !this.isKeptBack(entry) && waitReason(entry) === null,
       ),
       this.queuedOrder,
     );

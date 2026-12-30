@@ -13,7 +13,7 @@ import {
   type StudioSettings,
 } from "@zeke/shared";
 import { resolveStudioSettings, studioUntitledChatTitle } from "@zeke/shared/studioTitles";
-import { Context, Effect, Layer, Semaphore } from "effect";
+import { Context, Deferred, Effect, Layer, Semaphore } from "effect";
 import type {
   StudioAnswer,
   StudioBoardRun,
@@ -740,6 +740,14 @@ const makeStudio = Effect.gen(function* () {
     return { accountId: selected.accountId, workspaceId: selected.workspaceId };
   });
 
+  /** Done, and replaced, whenever `resolveActiveScope` may answer something else. */
+  let activeScopeChange = Deferred.makeUnsafe<void>();
+  const activeScopeMayHaveChanged = Effect.sync(() => {
+    const change = activeScopeChange;
+    activeScopeChange = Deferred.makeUnsafe<void>();
+    Deferred.doneUnsafe(change, Effect.void);
+  });
+
   /** The workspace whose `maxRunningThreads` the scheduler goes by. */
   let runningLimitScopeKey: string | null = null;
 
@@ -1060,28 +1068,41 @@ const makeStudio = Effect.gen(function* () {
    * Runs `work` holding `scopeSyncMutex`, once the runs that waited in any open
    * scope are in the scheduler, as they are only after its recovery. For what ends
    * a tool's runs: one it can't see would start later. A scope whose recovery
-   * failed is not waited for (`queueHeldRunsOf`).
+   * failed is not waited for (`queueHeldRunsOf`). Ends at once with what `refuse`
+   * answers, also when the active scope changes meanwhile.
    */
-  const withWaitingRunsQueued = <A>(work: Effect.Effect<A>): Effect.Effect<A> =>
+  const withWaitingRunsQueued = <A>(
+    refuse: (activeScope: StudioScope | null) => A | null,
+    work: Effect.Effect<A>,
+  ): Effect.Effect<A> =>
     Effect.gen(function* () {
       while (true) {
         const attempt = yield* scopeSyncMutex.withPermits(1)(
           Effect.gen(function* () {
+            // Closing stops every recovery, so the runs that wait would never be queued.
+            if (serviceClosed) return yield* Effect.interrupt;
+            // Taken before the scope is read, so no change after that is missed.
+            const changed = activeScopeChange;
             const activeScope = config.enabled ? yield* resolveActiveScope : null;
+            const refusal = config.enabled ? refuse(activeScope) : null;
+            if (refusal !== null) return { done: refusal };
             if (activeScope !== null) yield* ensureScopeOpenLocked(activeScope);
             const scopes = Array.from(knownOpenScopes.values());
             const recovering = scopes.filter(
               (scope) => recovery.phaseOf(scopeKeyOf(scope)) === "recovering",
             );
-            if (recovering.length > 0) return { recovering };
+            if (recovering.length > 0) return { recovering, changed };
             yield* Effect.forEach(scopes, recovery.finishLocked, { discard: true });
             // It needs the lock for that, so it gets it first.
-            if (limitHolds.isQueueingPaused()) return { recovering };
+            if (limitHolds.isQueueingPaused()) return { recovering, changed };
             return { done: yield* work };
           }),
         );
         if ("done" in attempt) return attempt.done;
-        yield* Effect.forEach(attempt.recovering, recovery.awaitFiles, { discard: true });
+        yield* Effect.raceFirst(
+          Effect.forEach(attempt.recovering, recovery.awaitFiles, { discard: true }),
+          Deferred.await(attempt.changed),
+        );
         yield* Effect.yieldNow;
       }
     });
@@ -1442,13 +1463,21 @@ const makeStudio = Effect.gen(function* () {
     Effect.suspend(() => {
       signingOutAccountIds.add(session.accountId);
       signingOutTokens.set(session.accountId, session.token);
-      return scopeSyncMutex.withPermits(1)(
-        teardownAccountScopes(session.accountId, "account_signed_out"),
+      return activeScopeMayHaveChanged.pipe(
+        Effect.andThen(
+          scopeSyncMutex.withPermits(1)(
+            teardownAccountScopes(session.accountId, "account_signed_out"),
+          ),
+        ),
       );
     }),
   );
-  yield* accounts.follow(Effect.forkIn(syncActiveScope, serviceScope).pipe(Effect.asVoid));
-  yield* workspaces.follow(Effect.forkIn(syncActiveScope, serviceScope).pipe(Effect.asVoid));
+  const followScopeChange = activeScopeMayHaveChanged.pipe(
+    Effect.andThen(Effect.forkIn(syncActiveScope, serviceScope)),
+    Effect.asVoid,
+  );
+  yield* accounts.follow(followScopeChange);
+  yield* workspaces.follow(followScopeChange);
 
   // Initialize active scope once on startup.
   yield* syncActiveScope;
