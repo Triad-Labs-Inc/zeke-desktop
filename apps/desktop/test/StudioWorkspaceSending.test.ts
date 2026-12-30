@@ -8,7 +8,7 @@ import {
 } from "@zeke/shared";
 import { studioQuestionStatus } from "@zeke/shared/studioQuestions";
 import { studioMentionText } from "@zeke/shared/studioMentions";
-import { Effect } from "effect";
+import { Effect, Fiber } from "effect";
 import { afterEach } from "vitest";
 import { RunnerSupervisor } from "../src/main/studio/RunnerSupervisor.ts";
 import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
@@ -24,7 +24,13 @@ import {
   makeTempDir,
   waitForEffect,
 } from "./studioRunnerTestHelpers.ts";
-import { ids, makeSendingWorld, type SendingWorld } from "./studioSendingWorld.ts";
+import {
+  conversation,
+  ids,
+  makeSendingWorld,
+  person,
+  type SendingWorld,
+} from "./studioSendingWorld.ts";
 import { makeStudioHarness, scopeA } from "./studioServiceTestHelpers.ts";
 
 /**
@@ -39,30 +45,37 @@ type Services = Studio | StudioStore | RunnerSupervisor;
 interface App {
   readonly agent: Agent;
   readonly world: SendingWorld;
+  readonly signOut: Effect.Effect<void>;
 }
 
 const inApp = <A, E>(
   work: (app: App) => Effect.Effect<A, E, Services>,
-  options: Partial<App> &
-    Pick<NonNullable<Parameters<typeof makeStudioHarness>[0]>, "storageRoot" | "studioRoot"> = {},
+  options: Partial<Pick<App, "agent" | "world">> & {
+    /** Whether the person agreed that Full access sends messages as them. */
+    readonly hasAgreed?: boolean;
+  } & Pick<NonNullable<Parameters<typeof makeStudioHarness>[0]>, "storageRoot" | "studioRoot"> = {},
 ) => {
-  const { agent = makeAgent(), world = makeSendingWorld(), ...dirs } = options;
+  const { agent = makeAgent(), world = makeSendingWorld(), hasAgreed = true, ...dirs } = options;
+  const harness = makeStudioHarness({
+    ...dirs,
+    adapters: () => agent.adapters,
+    mailboxDelays: { wakeMillis: 40, retryMillis: [40, 40] },
+    workspace: world.workspace,
+    sending: world.sending,
+    notices: world.notices,
+  });
   return Effect.gen(function* () {
     yield* (yield* RunnerSupervisor).waitUntilReady();
-    return yield* work({ agent, world });
-  }).pipe(
-    Effect.provide(
-      makeStudioHarness({
-        ...dirs,
-        adapters: () => agent.adapters,
-        mailboxDelays: { wakeMillis: 40, retryMillis: [40, 40] },
-        workspace: world.workspace,
-        sending: world.sending,
-        notices: world.notices,
-      }).layer,
-    ),
-  );
+    if (hasAgreed) yield* agree;
+    return yield* work({ agent, world, signOut: harness.signOutAccount("acct-a") });
+  }).pipe(Effect.provide(harness.layer));
 };
+
+/** What the window tells main once the person enabled Full access. */
+const agree = Effect.gen(function* () {
+  const saved = yield* (yield* Studio).updateSettings({ fullAccessMaySend: true });
+  assert.isTrue(saved.ok && saved.data.fullAccessMaySend);
+});
 
 const inMode = (permissionMode: StudioPermissionMode) => {
   const target = makeBaseTarget();
@@ -283,6 +296,33 @@ describe("sending with Full access", () => {
     ),
   );
 
+  it.live("knows a direct message that is newer than the list for what it is", () =>
+    inApp(({ agent, world }) =>
+      Effect.gen(function* () {
+        world.state.unlistedDm = conversation(ids.newDm, person("maya", "Maya"), {
+          slack: {
+            kind: "im",
+            external: false,
+            broughtInByUserId: null,
+            broughtInByName: null,
+            linkedAt: "2026-01-01T00:00:00.000Z",
+          },
+        });
+        const { chatId, index } = yield* begin(agent);
+        const tooLong = yield* send(agent, index, { channel: "maya", text: "x".repeat(3_990) });
+        assert.strictEqual(stateOf(tooLong), "limit_exceeded");
+        const reply = yield* send(agent, index, { channel: "maya", thread: ids.inNewDm });
+        assert.strictEqual(stateOf(reply), "sent", wordsOf(reply));
+        assert.deepInclude(world.tries[0], {
+          channelId: ids.newDm,
+          parentMessageId: ids.inNewDm,
+        });
+        assert.deepStrictEqual(world.opened, []);
+        assert.strictEqual((yield* onlySend(chatId)).place.channelId, ids.newDm);
+      }),
+    ),
+  );
+
   it.live("stops at the most messages of a turn, sent and asked for together", () =>
     inApp(({ agent, world }) =>
       Effect.gen(function* () {
@@ -321,6 +361,37 @@ describe("asking before Full access sends", () => {
         assert.deepStrictEqual(yield* waitingIds, [saved.id]);
         assert.deepStrictEqual(world.tries, []);
       }),
+    ),
+  );
+
+  it.live("asks in a thread that had Full access before the person agreed that it sends", () =>
+    inApp(
+      ({ agent, world }) =>
+        Effect.gen(function* () {
+          const { chatId, index } = yield* begin(agent);
+          const asked = yield* agent.call(index, "zeke_ask_user", {
+            question: "Tell them?",
+            options: ["Yes", "No"],
+          });
+          yield* finish(agent, index, chatId);
+          // Their answer to a question from before goes on with what the thread has.
+          yield* (yield* Studio).answerQuestion({
+            questionId: String(field(asked, "questionId")),
+            reply: { kind: "answers", answers: { answer: "Yes" } },
+          });
+          yield* nextPrompt(agent, 1);
+          assert.strictEqual(
+            (yield* runsOf(chatId)).at(-1)?.target.options.permissionMode,
+            "full_access",
+          );
+          assert.strictEqual(stateOf(yield* send(agent, 1)), "waiting");
+          assert.deepStrictEqual(world.tries, []);
+          assert.deepStrictEqual((yield* onlySend(chatId)).reasons, []);
+          yield* agree;
+          assert.strictEqual(stateOf(yield* send(agent, 1, { text: "Two" })), "sent");
+          assert.lengthOf(world.sent(), 1);
+        }),
+      { hasAgreed: false },
     ),
   );
 
@@ -363,7 +434,7 @@ describe("asking before Full access sends", () => {
                 {
                   kind: "private_read",
                   place: "channel",
-                  label: "#eng-leads",
+                  label: "# eng-leads",
                   isThroughThread: false,
                 },
               ]);
@@ -432,7 +503,7 @@ describe("asking before Full access sends", () => {
         assert.strictEqual(stateOf(yield* send(agent, other.index, { text: "Two" })), "waiting");
         assert.deepInclude((yield* sendsOf(other.chatId))[1]?.reasons[0], {
           kind: "private_read",
-          label: "#eng-leads",
+          label: "# eng-leads",
           isThroughThread: true,
         });
       }),
@@ -602,6 +673,34 @@ describe("checking again when the person presses Send", () => {
     ),
   );
 
+  it.live("keeps waiting when nobody can say whether the person is still there", () =>
+    inApp(({ agent, world }) =>
+      Effect.gen(function* () {
+        const { chatId, index } = yield* begin(agent, "supervised");
+        world.state.membersFail = "unreachable";
+        const early = yield* send(agent, index, { channel: "maya" });
+        assert.strictEqual(stateOf(early), "storage_error");
+        world.state.membersFail = undefined;
+        assert.strictEqual(stateOf(yield* send(agent, index, { channel: "maya" })), "waiting");
+        const { id } = yield* onlySend(chatId);
+        for (const [reason, error] of [
+          ["unreachable", "invalid_state"],
+          ["signed_out", "not_signed_in"],
+        ] as const) {
+          world.state.membersFail = reason;
+          const answer = yield* pressSend(id);
+          assert.strictEqual(answer.ok ? "sent" : answer.error, error);
+          assert.strictEqual((yield* onlySend(chatId)).status, "waiting");
+          assert.deepStrictEqual(yield* waitingIds, [id]);
+        }
+        assert.deepStrictEqual(world.tries, []);
+        world.state.membersFail = undefined;
+        assert.isTrue((yield* pressSend(id)).ok);
+        assert.strictEqual(world.sent()[0]?.channelId, ids.newDm);
+      }),
+    ),
+  );
+
   it.live("refuses a text that can't be sent, and keeps waiting", () =>
     inApp(({ agent, world }) =>
       Effect.gen(function* () {
@@ -711,6 +810,70 @@ describe("closing one that waits", () => {
       }),
     ),
   );
+
+  it.live("is not sent when it closes while Zeke still looks where it goes", () =>
+    inApp(({ agent, world, signOut }) =>
+      Effect.gen(function* () {
+        const studio = yield* Studio;
+        const closers: ReadonlyArray<
+          (chatId: string) => Effect.Effect<unknown, unknown, Services>
+        > = [
+          (chatId) => studio.stopThread({ chatId, expectedScope: scopeA }),
+          (chatId) => say(agent, chatId, "Never mind", "supervised"),
+          (chatId) => studio.archiveChat(chatId, scopeA),
+          (chatId) => studio.deleteChat(chatId, scopeA),
+          () => signOut,
+        ];
+        const services = yield* Effect.context<Services>();
+        for (const close of closers) {
+          const { chatId, index } = yield* begin(agent, "supervised");
+          yield* send(agent, index);
+          yield* finish(agent, index, chatId);
+          const { id } = yield* onlySend(chatId);
+          let hasClosed = false;
+          world.state.onList = Effect.suspend(() => {
+            world.state.onList = undefined;
+            hasClosed = true;
+            return close(chatId).pipe(Effect.provide(services), Effect.orDie, Effect.asVoid);
+          });
+          assert.isFalse((yield* pressSend(id)).ok);
+          assert.isTrue(hasClosed);
+        }
+        assert.deepStrictEqual(world.tries, []);
+      }),
+    ),
+  );
+
+  // Deleting waits for the calls of a turn at work, and not for one that was stopped before.
+  for (const isStoppedFirst of [false, true]) {
+    const when = isStoppedFirst ? "after a Stop" : "during the turn";
+    it.live(`tells the person what was sent although its thread was deleted ${when}`, () =>
+      inApp(({ agent, world }) =>
+        Effect.gen(function* () {
+          const studio = yield* Studio;
+          const { chatId, index } = yield* begin(agent);
+          const { promise, resolve } = Promise.withResolvers<void>();
+          world.state.hold = promise;
+          yield* Effect.forkChild(Effect.exit(send(agent, index)));
+          yield* waitForEffect(() => Effect.sync(() => world.tries.length === 1));
+          if (isStoppedFirst) yield* studio.stopThread({ chatId, expectedScope: scopeA });
+          const deleting = yield* Effect.forkChild(studio.deleteChat(chatId, scopeA));
+          if (isStoppedFirst) yield* Fiber.join(deleting);
+          else yield* Effect.sleep(50);
+          assert.lengthOf(world.shown, 0);
+          resolve();
+          // Were the agent's answer to wait for what deleting holds, neither would end for long.
+          yield* Fiber.join(deleting).pipe(Effect.timeout(5_000));
+          yield* waitForEffect(() => Effect.sync(() => world.shown.length > 0));
+          assert.deepStrictEqual(
+            world.shown.map(({ title }) => title),
+            ["Claude Code sent a message as you"],
+          );
+          assert.lengthOf(world.sent(), 1);
+        }),
+      ),
+    );
+  }
 
   it.live("still says it was sent when a Stop came while it was on its way", () =>
     inApp(({ agent, world }) =>

@@ -24,6 +24,7 @@ import {
   type StudioThreadQuestion,
 } from "@zeke/shared/studioQuestions";
 import { topLevelStudioChatPlace } from "@zeke/shared/studioState";
+import { studioSendQuestionPayload } from "@zeke/shared/studioWorkspaceSends";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { StudioPage } from "../src/renderer/components/studio/studio-page.tsx";
 import {
@@ -999,6 +1000,20 @@ describe("a new question", () => {
     changed(open("q1"));
     // The one that stayed open meanwhile is no news.
     expect(voice()).toBe("Needs your answer: Who first?");
+  });
+
+  it("is not said again of a message they sent whose next turn was stopped", async () => {
+    const { chatPatch, changed } = await openWindow();
+    await screen.findByText("Reply");
+    act(() => box().focus());
+    const asked = open("s1", { payload: studioSendQuestionPayload, body: "Send this?" });
+    changed(asked);
+    expect(voice()).toBe("Needs your answer: Send this?");
+    changed(answered(asked, "Sent", { outcome: "send" }));
+    expect(voice()).toBe("");
+    // Stop took the answer away again.
+    chatPatch({ kind: "thread_question_changed", chatId: "main", question: asked });
+    expect(voice()).toBe("");
   });
 
   it("is said even as another one closes", async () => {

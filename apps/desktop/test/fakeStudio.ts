@@ -1262,6 +1262,9 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         ...(request.maxRunningThreads !== undefined
           ? { maxRunningThreads: request.maxRunningThreads }
           : {}),
+        ...(request.fullAccessMaySend !== undefined
+          ? { fullAccessMaySend: request.fullAccessMaySend }
+          : {}),
       };
       currentSnapshot = { ...currentSnapshot, settings };
       return Promise.resolve<StudioAnswer<StudioSettings>>({ ok: true, data: settings });

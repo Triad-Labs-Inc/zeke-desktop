@@ -25,6 +25,8 @@ export interface StudioSettingsValue {
   readonly copyPrivateFiles?: boolean | undefined;
   /** How many threads work at the same time; the others wait for a free slot. */
   readonly maxRunningThreads?: number | undefined;
+  /** The person agreed that agents with Full access send messages as them without asking. */
+  readonly fullAccessMaySend?: boolean | undefined;
 }
 
 export interface ResolvedStudioSettingsValue {
@@ -34,6 +36,7 @@ export interface ResolvedStudioSettingsValue {
   readonly autoManageCreatedProjects: boolean;
   readonly copyPrivateFiles: boolean;
   readonly maxRunningThreads: number;
+  readonly fullAccessMaySend: boolean;
 }
 
 /** The fewest and the most `maxRunningThreads` can be. */
@@ -46,6 +49,7 @@ export const defaultStudioSettings: ResolvedStudioSettingsValue = {
   autoManageCreatedProjects: true,
   copyPrivateFiles: false,
   maxRunningThreads: 6,
+  fullAccessMaySend: false,
 };
 
 /** Fills in defaults for any optional Studio setting field. */
@@ -60,6 +64,7 @@ export const resolveStudioSettings = (
     settings?.autoManageCreatedProjects ?? defaultStudioSettings.autoManageCreatedProjects,
   copyPrivateFiles: settings?.copyPrivateFiles ?? defaultStudioSettings.copyPrivateFiles,
   maxRunningThreads: settings?.maxRunningThreads ?? defaultStudioSettings.maxRunningThreads,
+  fullAccessMaySend: settings?.fullAccessMaySend ?? defaultStudioSettings.fullAccessMaySend,
 });
 
 export const studioUntitledChatTitle = "Untitled thread";

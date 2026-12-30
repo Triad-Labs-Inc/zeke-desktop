@@ -118,6 +118,8 @@ export interface StudioStoreSyncDeps {
   readonly getCapabilitiesVersion: () => number;
   readonly onCapabilitiesPublished: () => void;
   readonly onRequestCapabilities: () => void;
+  /** What main holds of this workspace is in the state now. */
+  readonly onSnapshotApplied: () => void;
   readonly onScopeChangedReset?: () => void;
   readonly onLibraryFilesReconciled?: (files: ReadonlyArray<StudioLibraryFile>) => void;
   readonly onLibraryFilesUpserted?: (files: ReadonlyArray<StudioLibraryFile>) => void;
@@ -134,6 +136,7 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
     getCapabilitiesVersion,
     onCapabilitiesPublished,
     onRequestCapabilities,
+    onSnapshotApplied,
     onScopeChangedReset,
     onLibraryFilesReconciled,
     onLibraryFilesUpserted,
@@ -310,6 +313,7 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
       }
       syncMainVisibility();
       if (snapshot.enabled) {
+        onSnapshotApplied();
         const hasUnverifiedDiskSeed = snapshot.capabilities.some(
           (cap) => cap.status === "ready" && cap.modelInfos !== undefined && cap.detail === null,
         );

@@ -29,9 +29,10 @@ export const ids = {
   parent: uuid(20),
   reply: uuid(21),
   elsewhere: uuid(22),
+  inNewDm: uuid(23),
 } as const;
 
-const person = (userId: string, name: string, isInWorkspace = true) => ({
+export const person = (userId: string, name: string, isInWorkspace = true) => ({
   userId,
   name,
   image: null,
@@ -50,12 +51,17 @@ const channel = (id: string, name: string, more: Readonly<Record<string, unknown
   memberCount: 6,
   ...more,
 });
-const conversation = (id: string, other: ReturnType<typeof person>) => ({
+export const conversation = (
+  id: string,
+  other: ReturnType<typeof person>,
+  more: Readonly<Record<string, unknown>> = {},
+) => ({
   _tag: "Conversation",
   id,
   people: [me, other],
   lastEntryAt: null,
   isNotes: false,
+  ...more,
 });
 
 const replyIn = (parentMessageId: string, alsoInChannel: boolean) => ({
@@ -109,6 +115,12 @@ export const makeSendingWorld = () => {
     /** What the server does with the next sends; `lost` saves one and never answers. */
     next: [] as Array<WorkspaceSendFailed | "lost">,
     hold: undefined as Promise<void> | undefined,
+    /** Runs whenever the places to send to are read, before the answer. */
+    onList: undefined as Effect.Effect<void> | undefined,
+    /** Why the people of the workspace can't be read. */
+    membersFail: undefined as "unreachable" | "signed_out" | undefined,
+    /** A direct message the server has that the list does not show. */
+    unlistedDm: undefined as ReturnType<typeof conversation> | undefined,
   };
   const messages = new Map<string, Message>();
   const tries: Array<OutgoingMessage> = [];
@@ -121,6 +133,7 @@ export const makeSendingWorld = () => {
       reply: replyIn(ids.parent, false),
     }),
     messageOf(ids.elsewhere, ids.engLeads, "The secret plan"),
+    messageOf(ids.inNewDm, ids.newDm, "Are you around?"),
   ];
 
   const list = () =>
@@ -171,24 +184,26 @@ export const makeSendingWorld = () => {
         nextCursor: null,
       }),
     members: () =>
-      Effect.succeed({
-        _tag: "MemberList" as const,
-        members: [
-          ["acct-a", "Ada"],
-          ["priya", "Priya Raman"],
-          ["maya", "Maya"],
-          ["hidden", "Not Yours"],
-        ].map(([userId = "", name = ""]) => ({
-          _tag: "Member" as const,
-          userId,
-          name,
-          email: `${userId}@test.invalid`,
-          image: null,
-          role: "member" as const,
-          accessEndsAt: null,
-          joinedAt: DateTime.makeUnsafe(0),
-        })),
-      }),
+      state.membersFail !== undefined
+        ? Effect.fail(new WorkspaceReadFailed({ reason: state.membersFail }))
+        : Effect.succeed({
+            _tag: "MemberList" as const,
+            members: [
+              ["acct-a", "Ada"],
+              ["priya", "Priya Raman"],
+              ["maya", "Maya"],
+              ["hidden", "Not Yours"],
+            ].map(([userId = "", name = ""]) => ({
+              _tag: "Member" as const,
+              userId,
+              name,
+              email: `${userId}@test.invalid`,
+              image: null,
+              role: "member" as const,
+              accessEndsAt: null,
+              joinedAt: DateTime.makeUnsafe(0),
+            })),
+          }),
   };
 
   const refused = Effect.fail(
@@ -196,10 +211,21 @@ export const makeSendingWorld = () => {
   );
   const maya = person("maya", "Maya");
   const sending: StudioSending["Service"] = {
-    channels: () => Effect.sync(list),
+    channels: () => Effect.suspend(() => state.onList ?? Effect.void).pipe(Effect.map(list)),
     findDm: (_scope: StudioScope, userId) =>
       userId === "maya"
-        ? Effect.sync(() => list().conversations.find(({ id }) => id === ids.newDm) ?? null)
+        ? Effect.sync(
+            () =>
+              (state.unlistedDm === undefined
+                ? list()
+                : decodeList({
+                    _tag: "ChannelList",
+                    channels: [],
+                    conversations: [state.unlistedDm],
+                    unlistedConversationIds: [],
+                  })
+              ).conversations.find(({ id }) => id === ids.newDm) ?? null,
+          )
         : refused,
     openDm: (_scope, userId) =>
       userId === "maya"

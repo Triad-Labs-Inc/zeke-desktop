@@ -412,6 +412,7 @@ const decodeUpdateSettings = Schema.decodeUnknownOption(
     autoManageCreatedProjects: Schema.optionalKey(Schema.Boolean),
     copyPrivateFiles: Schema.optionalKey(Schema.Boolean),
     maxRunningThreads: Schema.optionalKey(StudioMaxRunningThreads),
+    fullAccessMaySend: Schema.optionalKey(Schema.Boolean),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );

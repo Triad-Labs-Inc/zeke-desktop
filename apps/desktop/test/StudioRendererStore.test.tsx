@@ -18,6 +18,7 @@ import {
   studioChatStream,
   type StudioChatSummary,
   type StudioSnapshot,
+  type StudioZekeApi,
 } from "../src/studioIpc.ts";
 import { emptyStudioSnapshot, fakeStudioApi } from "./fakeStudio.ts";
 
@@ -1122,6 +1123,49 @@ describe("Studio Zustand store revisioning, scope isolation & draft/capability l
       expect(reloadedConfirmed.getState().fullAccessAcknowledged).toBe(true);
       expect(reloadedConfirmed.getState().defaultPermissionMode).toBe("full_access");
       expect(reloadedConfirmed.getState().selectedPermissionMode).toBe("full_access");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("tells main that the person agreed to Full access, and again when it could not be told", async () => {
+    const backing = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => backing.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        backing.set(key, value);
+      },
+    });
+    try {
+      let isBroken = true;
+      const updateStudioSettings = vi.fn<StudioZekeApi["updateStudioSettings"]>(() =>
+        isBroken
+          ? Promise.reject(new Error("Main is gone"))
+          : Promise.resolve({
+              ok: true,
+              data: { titleModel: "auto" as const, fullAccessMaySend: true },
+            }),
+      );
+      const fake = fakeStudioApi({
+        studioSnapshot: emptyStudioSnapshot(scopeA),
+        studioHandlers: { updateStudioSettings },
+      });
+      const store = createStudioStore(() => fake.api);
+      const { actions } = store.getState();
+      actions.setScope(scopeA);
+      actions.setVisible(true);
+      await vi.waitFor(() => expect(store.getState().snapshotLoaded).toBe(true));
+      expect(updateStudioSettings).not.toHaveBeenCalled();
+
+      actions.acknowledgeFullAccess();
+      expect(updateStudioSettings.mock.calls).toEqual([
+        [{ fullAccessMaySend: true, expectedScope: scopeA }],
+      ]);
+      isBroken = false;
+      await actions.loadSnapshot();
+      await vi.waitFor(() => expect(store.getState().studioSettings.fullAccessMaySend).toBe(true));
+      expect(updateStudioSettings).toHaveBeenCalledTimes(2);
+      expect(store.getState().actionError).toBeNull();
     } finally {
       vi.unstubAllGlobals();
     }

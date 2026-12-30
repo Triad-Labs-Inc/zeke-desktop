@@ -386,6 +386,9 @@ export const makeStudioOrganizeOps = (deps: {
               ...(request.maxRunningThreads !== undefined
                 ? { maxRunningThreads: request.maxRunningThreads }
                 : {}),
+              ...(request.fullAccessMaySend !== undefined
+                ? { fullAccessMaySend: request.fullAccessMaySend }
+                : {}),
             }),
           );
           if (updated.ok) {

@@ -22,7 +22,7 @@ import {
   type StudioSendReason,
   type StudioWorkspaceSend,
 } from "@zeke/shared/studioWorkspaceSends";
-import { DateTime, Deferred, Effect, type Scope } from "effect";
+import { DateTime, Deferred, Effect, Exit, type Scope } from "effect";
 import type { StudioAnswer, StudioAnswerSendRequest } from "../../studioIpc.ts";
 import { studioQuestionLimits } from "./store/studioQuestionOps.ts";
 import {
@@ -37,7 +37,7 @@ import { studioAgentNames } from "./studioContextHandoff.ts";
 import { canBeGivenDms, type DmGrantLookup } from "./studioDmGrants.ts";
 import type { StudioMailboxService } from "./studioMailbox.ts";
 import type { StudioQuestionFeed } from "./studioQuestionFeed.ts";
-import type { StudioNotices, StudioSending, WorkspaceSendFailed } from "./StudioSending.ts";
+import { type StudioNotices, type StudioSending, WorkspaceSendFailed } from "./StudioSending.ts";
 import type { StudioWorkspaceService } from "./StudioWorkspace.ts";
 import { conversationsIn } from "./studioWorkspaceReading.ts";
 import type { ZekeToolCall } from "./studioZekeTools.ts";
@@ -53,10 +53,14 @@ import type { ZekeToolCall } from "./studioZekeTools.ts";
  *   when it leaves. A place they cannot reach is as unknown as one that never was.
  * - Only to a server that keeps the agent's name with the message.
  * - Without Full access the person sends it. With Full access they still do when people of
- *   another company read it, when it notifies everyone, and when the thread holds something
- *   private from elsewhere.
+ *   another company read it, when it notifies everyone, when the thread holds something
+ *   private from elsewhere, and until they agreed that it sends (`fullAccessMaySend`): a
+ *   thread may have it from before it did.
  * - It is written down before it leaves, with the id the server knows it by, so a call or a
  *   press that is tried again never sends it twice.
+ * - The server is asked with nothing locked, so what a press or a delivery reads or writes after
+ *   that happens under the scope's lock, once the scope is known to be open and the message still
+ *   wanted. The agent's call itself never waits for that lock.
  */
 
 type SendArgs = typeof zekeSendChannelMessageTool.args.Type;
@@ -255,6 +259,12 @@ const answerOf = ({ status, isOpen, place, messageId, failure }: SavedWorkspaceS
     : refuse("not_allowed", "The person did not send this message. Do not ask again.");
 };
 
+/** Its thread was deleted, or it was settled or closed before. */
+const isOver = (
+  error: StudioStoreError,
+): error is StudioInvalidTransitionError | StudioNotFoundError =>
+  error instanceof StudioInvalidTransitionError || error instanceof StudioNotFoundError;
+
 const fail = (
   error: "not_found" | "invalid_state" | "invalid_request" | "not_signed_in",
   message: string,
@@ -291,6 +301,24 @@ export const makeStudioWorkspaceSending = (deps: StudioWorkspaceSendingDeps) => 
         companies: isExternal ? yield* sending.companiesIn(scope, channel.id) : [],
       };
     });
+
+  /** Everyone in the workspace. One that can't be read now is no reason to call anybody gone. */
+  const membersOf = (scope: StudioScope) =>
+    workspace.members(scope).pipe(
+      Effect.map(({ members }) => members),
+      Effect.catchTag("WorkspaceReadFailed", ({ reason }) =>
+        reason === "not_found" || reason === "invalid"
+          ? Effect.succeed([])
+          : Effect.fail(
+              reason === "signed_out"
+                ? new WorkspaceSendFailed({ reason, message: "Sign in to this account again." })
+                : new WorkspaceSendFailed({
+                    reason: "unknown",
+                    message: "Zeke could not reach the workspace. Try again.",
+                  }),
+            ),
+      ),
+    );
 
   /** The place `reference` names, if the person can post there at this moment. */
   const findPlace = (
@@ -331,29 +359,26 @@ export const makeStudioWorkspaceSending = (deps: StudioWorkspaceSendingDeps) => 
         const member =
           personId === undefined
             ? undefined
-            : (yield* workspace.members(scope).pipe(
-                Effect.map(({ members }) => members),
-                Effect.orElseSucceed(() => []),
-              )).find(({ userId }) => userId === personId);
+            : (yield* membersOf(scope)).find(({ userId }) => userId === personId);
         if (member === undefined) return placeNotFound;
         const known = conversations.find(
           (each) =>
             (member.userId === scope.accountId && each.isNotes) ||
             (isDm(each) && each.people.some(({ userId }) => userId === member.userId)),
         );
-        // The server says whether they may write to each other, which their list does not.
-        const mayWrite =
-          known !== undefined ||
+        // The server says whether they may write to each other, which their list does not, and
+        // which direct message they have when that is newer than the list.
+        const existing =
+          known ??
           (yield* sending.findDm(scope, member.userId).pipe(
-            Effect.as(true),
             Effect.catchIf(
               ({ reason }) => reason === "refused",
-              () => Effect.succeed(false),
+              () => Effect.succeed("refused" as const),
             ),
           ));
-        if (!mayWrite) return placeNotFound;
+        if (existing === "refused") return placeNotFound;
         place =
-          known === undefined
+          existing === null
             ? {
                 kind: "dm",
                 channelId: null,
@@ -364,8 +389,8 @@ export const makeStudioWorkspaceSending = (deps: StudioWorkspaceSendingDeps) => 
                 isExternal: false,
                 companies: [],
               }
-            : { ...dmPlace(scope, known), personId: member.userId };
-        isInSlack = (known?.slack ?? null) !== null && known?.slack?.outbound !== false;
+            : { ...dmPlace(scope, existing), personId: member.userId };
+        isInSlack = (existing?.slack ?? null) !== null && existing?.slack?.outbound !== false;
       }
       if (thread === null) {
         return {
@@ -461,7 +486,18 @@ export const makeStudioWorkspaceSending = (deps: StudioWorkspaceSendingDeps) => 
       });
     }).pipe(Effect.forkIn(deps.serviceScope), Effect.asVoid);
 
-  /** Records what became of one, if its thread is still there to say it in. */
+  /** Does `work` under the scope's lock, or nothing (`undefined`) once the scope was closed. */
+  const whileOpen = <A, E>(
+    scope: StudioScope,
+    work: Effect.Effect<A, E>,
+  ): Effect.Effect<A | undefined, E> =>
+    deps.withScopeLock(
+      Effect.suspend((): Effect.Effect<A | undefined, E> =>
+        deps.isScopeOpen(scope) ? work : Effect.undefined,
+      ),
+    );
+
+  /** Records what became of one, if its thread is still there to say it in. Holds the scope's lock. */
   const settle = (
     scope: StudioScope,
     id: string,
@@ -471,18 +507,20 @@ export const makeStudioWorkspaceSending = (deps: StudioWorkspaceSendingDeps) => 
     { readonly send: SavedWorkspaceSend; readonly answer: StudioThreadMessage | null } | undefined,
     StudioStoreError
   > =>
-    Effect.gen(function* () {
-      if (!deps.isScopeOpen(scope)) return undefined;
-      const settled = yield* store.settleWorkspaceSend(scope, {
-        id,
-        outcome,
-        ...(answer === undefined ? {} : { answer }),
-      });
-      yield* deps.changed(scope, settled.send);
-      if (settled.answer !== null) yield* deps.mailbox.saved(scope, [settled.answer]);
-      if (settled.send.isAsked) yield* deps.feed.changed(scope);
-      return settled;
-    });
+    whileOpen(
+      scope,
+      Effect.gen(function* () {
+        const settled = yield* store.settleWorkspaceSend(scope, {
+          id,
+          outcome,
+          ...(answer === undefined ? {} : { answer }),
+        });
+        yield* deps.changed(scope, settled.send);
+        if (settled.answer !== null) yield* deps.mailbox.saved(scope, [settled.answer]);
+        if (settled.send.isAsked) yield* deps.feed.changed(scope);
+        return settled;
+      }),
+    );
 
   /** Hands the message to the server; the same id each time, so it is never there twice. */
   const post = (
@@ -530,34 +568,42 @@ export const makeStudioWorkspaceSending = (deps: StudioWorkspaceSendingDeps) => 
       if (running !== undefined) return yield* Deferred.await(running);
       const done = yield* Deferred.make<Delivery, StudioStoreError>();
       onTheirWay.set(key, done);
-      yield* post(scope, send, send.text).pipe(
-        Effect.flatMap((outcome) =>
-          settle(scope, send.id, outcome).pipe(
-            Effect.map(
-              (settled) => settled?.send ?? { ...send, ...outcome, settledAt: outcome.at },
-            ),
-            Effect.tap((sent) =>
-              notify(scope, sent, `${send.agent} sent a message as you`, messageTarget(sent)),
-            ),
-            Effect.map((sent): Delivery => ({ kind: "sent", send: sent })),
+      yield* Effect.gen(function* () {
+        const posted = yield* post(scope, send, send.text).pipe(
+          Effect.map((outcome) => {
+            const sent = { ...send, ...outcome, settledAt: outcome.at };
+            return { outcome, delivery: { kind: "sent", send: sent } satisfies Delivery };
+          }),
+          Effect.catchTag("WorkspaceSendFailed", ({ reason, message }) =>
+            Effect.succeed({
+              // The server may have it, so it stays on its way until the same call is made again.
+              outcome:
+                reason === "unknown" ? null : { status: "failed" as const, failure: message },
+              delivery: { kind: "not_sent", reason, message } satisfies Delivery,
+            }),
           ),
+          // Before the lock: whoever deletes the thread holds it until this call has its answer.
+          Effect.onExit((exit) =>
+            Deferred.done(
+              done,
+              Exit.map(exit, ({ delivery }) => delivery),
+            ),
+          ),
+        );
+        if (posted.delivery.kind === "sent") {
+          // It was sent, so they are told, whatever became of its thread meanwhile.
+          const title = `${send.agent} sent a message as you`;
+          yield* notify(scope, posted.delivery.send, title, messageTarget(posted.delivery.send));
+        }
+        if (posted.outcome === null) return;
+        yield* settle(scope, send.id, posted.outcome).pipe(
+          Effect.catchIf(isOver, () => Effect.void),
+        );
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logError("Zeke could not record what became of an agent's message.", cause),
         ),
-        Effect.catchTag("WorkspaceSendFailed", ({ reason, message }) =>
-          Effect.gen(function* () {
-            // The server may have it, so it stays on its way until the same call is made again.
-            if (reason !== "unknown") {
-              yield* settle(scope, send.id, { status: "failed", failure: message });
-            }
-            return { kind: "not_sent", reason, message } satisfies Delivery;
-          }),
-        ),
-        Effect.onExit((exit) =>
-          Effect.suspend(() => {
-            onTheirWay.delete(key);
-            return Deferred.done(done, exit);
-          }),
-        ),
-        Effect.exit,
+        Effect.ensuring(Effect.sync(() => onTheirWay.delete(key))),
         Effect.forkIn(deps.serviceScope),
       );
       return yield* Deferred.await(done);
@@ -618,29 +664,38 @@ export const makeStudioWorkspaceSending = (deps: StudioWorkspaceSendingDeps) => 
       const problem = textProblem(text, found.isInSlack, agent);
       if (problem !== null) return problem.agent;
       const { place } = found;
-      const reasons = yield* reasonsToAsk(scope, chatId, place, text);
-      if (!call.canStillAct()) return tooLate;
-      const input = {
-        id: callKey,
-        chatId,
-        runId,
-        clientMessageId: uuidOfCall(callKey),
-        place,
-        text,
-        agent,
-        reasons,
-      };
-      if (run.target.options.permissionMode === "full_access" && reasons.length === 0) {
-        const begun = yield* store.beginWorkspaceSend(scope, input);
-        if (begun.kind !== "begun" && begun.kind !== "before") return refusals[begun.kind];
-        yield* deps.changed(scope, begun.send);
-        return yield* deliverFor(call, begun.send);
-      }
-      // Whole, or a call that ran out of time would leave a question no window heard about.
-      return yield* Effect.uninterruptible(
+      const permissionMode = run.target.options.permissionMode;
+      // Never under the scope's lock, which deleting or settling the thread holds until this call
+      // is over. For the same reason nothing here outlives the thread or the scope.
+      const saved = yield* Effect.uninterruptible(
+        // Whole, or a call that ran out of time would leave a question no window heard about.
         Effect.gen(function* () {
+          if (!call.canStillAct() || !deps.isScopeOpen(scope)) return tooLate;
+          const reasons = yield* reasonsToAsk(scope, chatId, place, text);
+          const input = {
+            id: callKey,
+            chatId,
+            runId,
+            clientMessageId: uuidOfCall(callKey),
+            place,
+            text,
+            agent,
+            reasons,
+          };
+          if (
+            permissionMode === "full_access" &&
+            reasons.length === 0 &&
+            (yield* store.getSettings(scope)).fullAccessMaySend === true
+          ) {
+            const begun = yield* store.beginWorkspaceSend(scope, input);
+            if (begun.kind !== "begun" && begun.kind !== "before") return refusals[begun.kind];
+            yield* deps.changed(scope, begun.send);
+            return { toDeliver: begun.send };
+          }
           const asked = yield* store.askToSend(scope, input);
-          if (asked.kind !== "asked" && asked.kind !== "asked_before") return refusals[asked.kind];
+          if (asked.kind !== "asked" && asked.kind !== "asked_before") {
+            return refusals[asked.kind];
+          }
           if (asked.question !== null) {
             // First, so that the question is never on screen without what it is about.
             yield* deps.changed(scope, asked.send);
@@ -654,6 +709,7 @@ export const makeStudioWorkspaceSending = (deps: StudioWorkspaceSendingDeps) => 
           return answerOf(asked.send);
         }),
       );
+      return "toDeliver" in saved ? yield* deliverFor(call, saved.toDeliver) : saved;
     }).pipe(
       // Only while looking where it goes: what is sent has its own answer.
       Effect.catchTag("WorkspaceSendFailed", ({ reason, message }) =>
@@ -734,21 +790,18 @@ export const makeStudioWorkspaceSending = (deps: StudioWorkspaceSendingDeps) => 
     outcome: WorkspaceSendOutcome,
     answer: string,
   ): Effect.Effect<Answer, StudioStoreError> =>
-    deps.withScopeLock(settle(scope, id, outcome, answer)).pipe(
+    settle(scope, id, outcome, answer).pipe(
       Effect.map((settled): Answer =>
         settled === undefined ? gone : { ok: true, data: { send: settled.send } },
       ),
-      Effect.catchIf(
-        (error): error is StudioInvalidTransitionError | StudioNotFoundError =>
-          error instanceof StudioInvalidTransitionError || error instanceof StudioNotFoundError,
-        (error) =>
-          Effect.succeed(
-            outcome.status === "sent"
-              ? fail("invalid_state", "It was sent, but its thread is no longer waiting for it.")
-              : error instanceof StudioNotFoundError
-                ? gone
-                : closed,
-          ),
+      Effect.catchIf(isOver, (error) =>
+        Effect.succeed(
+          outcome.status === "sent"
+            ? fail("invalid_state", "It was sent, but its thread is no longer waiting for it.")
+            : error instanceof StudioNotFoundError
+              ? gone
+              : closed,
+        ),
       ),
     );
 
@@ -806,36 +859,43 @@ export const makeStudioWorkspaceSending = (deps: StudioWorkspaceSendingDeps) => 
       const isNewToThem =
         (place.isExternal && !shown.isExternal) ||
         place.companies.some((company) => !shown.companies.includes(company));
+      const updated = yield* whileOpen(
+        scope,
+        Effect.gen(function* () {
+          // Stopped, gone on from, settled or deleted while the server was asked: it stays here.
+          const waiting = yield* findWaiting(scope, send.id);
+          if (!waiting.ok) return waiting;
+          // Before it leaves, so that nobody can call it declined while it may have arrived.
+          const isUnsure = isNewToThem ? send.isUnsure : true;
+          const data = yield* store.updateWorkspaceSend(scope, { id: send.id, place, isUnsure });
+          if (isNewToThem) yield* deps.changed(scope, data);
+          return { ok: true as const, data };
+        }),
+      );
+      if (updated === undefined) return gone;
+      if (!updated.ok) return updated;
       if (isNewToThem) {
-        const updated = yield* store.updateWorkspaceSend(scope, {
-          id: send.id,
-          place,
-          isUnsure: send.isUnsure,
-        });
-        yield* deps.changed(scope, updated);
         return fail(
           "invalid_state",
           "People of another company can read this now. Look again, then press Send.",
         );
       }
-      // Before it leaves, so that nobody can call it declined while it may have arrived.
-      const leaving = yield* store.updateWorkspaceSend(scope, {
-        id: send.id,
-        place,
-        isUnsure: true,
-      });
-      const posted = yield* post(scope, leaving, text).pipe(Effect.result);
+      const posted = yield* post(scope, updated.data, text).pipe(Effect.result);
       if (posted["_tag"] === "Success") {
         return yield* record(scope, send.id, posted.success, wasSent(send, posted.success));
       }
       const { reason, message } = posted.failure;
       if (reason === "refused") return yield* refused(message);
-      const updated = yield* store.updateWorkspaceSend(scope, {
-        id: send.id,
-        place,
-        isUnsure: reason === "unknown" || send.isUnsure,
-      });
-      yield* deps.changed(scope, updated);
+      yield* whileOpen(
+        scope,
+        store
+          .updateWorkspaceSend(scope, {
+            id: send.id,
+            place,
+            isUnsure: reason === "unknown" || send.isUnsure,
+          })
+          .pipe(Effect.flatMap((kept) => deps.changed(scope, kept))),
+      ).pipe(Effect.catchIf(isOver, () => Effect.void));
       return fail(reason === "signed_out" ? "not_signed_in" : "invalid_state", message);
     }).pipe(
       Effect.catchTag("WorkspaceSendFailed", ({ reason, message }) =>

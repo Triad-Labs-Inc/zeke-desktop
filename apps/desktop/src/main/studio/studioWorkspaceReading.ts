@@ -184,6 +184,8 @@ interface Place {
   readonly name: string;
   /** Not everyone in the workspace can read it. */
   readonly isPrivate: boolean;
+  /** What the person is told was read: "# eng-leads", "DM with Priya", or "notes" for their own. */
+  readonly readAs: string;
 }
 
 const placeRow = ({ id, kind, name }: Place) => ({
@@ -198,12 +200,14 @@ const channelPlace = (channel: Channel): Place => ({
   kind: "channel",
   name: channelLabel(channel),
   isPrivate: channel.visibility === "private",
+  readAs: `# ${cleanThreadLabel(channel.name, "channel")}`,
 });
 const dmPlace = (conversation: Conversation, viewerId: string): Place => ({
   id: conversation.id,
   kind: "dm",
   name: dmLabel(conversation, viewerId),
   isPrivate: true,
+  readAs: conversation.isNotes ? "notes" : dmLabel(conversation, viewerId),
 });
 
 const joinedChannels = (list: ChannelList): ReadonlyArray<Channel> =>
@@ -247,10 +251,10 @@ const openPlace = (
 const noteRead = (
   { store }: WorkspaceReadingDeps,
   { scope, chatId }: Caller,
-  { id, kind, name, isPrivate }: Place,
+  { id, kind, isPrivate, readAs }: Place,
 ) =>
   isPrivate
-    ? store.notePrivateRead(scope, { chatId, placeId: id, kind, label: name })
+    ? store.notePrivateRead(scope, { chatId, placeId: id, kind, label: readAs })
     : Effect.void;
 
 const authorOf = ({ author, slackAuthor }: Pick<Message, "author" | "slackAuthor">) =>

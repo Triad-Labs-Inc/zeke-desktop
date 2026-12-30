@@ -199,6 +199,7 @@ describe("the card of a message an agent wants to send", () => {
       "Edit",
       "Decline",
     ]);
+    expect(button("Decline").className).toBe(button("Edit").className);
   });
 
   it.each<[string, Partial<StudioWorkspaceSend>, ReadonlyArray<string>]>([
@@ -219,10 +220,10 @@ describe("the card of a message an agent wants to send", () => {
       "what was read in a private channel",
       {
         reasons: [
-          { kind: "private_read", place: "channel", label: "#eng-leads", isThroughThread: false },
+          { kind: "private_read", place: "channel", label: "# eng-leads", isThroughThread: false },
         ],
       },
-      ["It read #eng-leads, a private channel, in this thread."],
+      ["It read # eng-leads, a private channel, in this thread."],
     ],
     [
       "what was read in a direct message",
@@ -232,6 +233,13 @@ describe("the card of a message an agent wants to send", () => {
         ],
       },
       ["It read your DM with Priya in this thread."],
+    ],
+    [
+      "what was read in their own notes",
+      {
+        reasons: [{ kind: "private_read", place: "dm", label: "notes", isThroughThread: false }],
+      },
+      ["It read your notes in this thread."],
     ],
     [
       "a channel linked to Slack",
@@ -296,6 +304,15 @@ describe("the card of a message an agent wants to send", () => {
     );
     await user.click(button("Send"));
     expect(calls.map(({ action }) => action)).toEqual([{ kind: "send", text: "On Friday" }]);
+  });
+
+  it("still says who reads it and that it may have been sent, while the person changes it", async () => {
+    const partners = { ...launch, isExternal: true, companies: ["Northwind"] };
+    const { user } = await openCard(sendOf({ place: partners, isUnsure: true }));
+    await user.click(button("Edit"));
+    expect(screen.getByRole("textbox", { name: "Message" })).toBeTruthy();
+    expect(screen.getByText("6 members and Northwind")).toBeTruthy();
+    expect(screen.getByText(/it may have been sent/)).toBeTruthy();
   });
 
   it("goes back to the agent's own text on Cancel", async () => {

@@ -969,6 +969,7 @@ export interface StudioUpdateSettingsRequest extends StudioExpectedScopeGuard {
   readonly autoManageCreatedProjects?: boolean | undefined;
   readonly copyPrivateFiles?: boolean | undefined;
   readonly maxRunningThreads?: number | undefined;
+  readonly fullAccessMaySend?: boolean | undefined;
 }
 
 export interface StudioUpdateDraftRequest extends StudioExpectedScopeGuard {

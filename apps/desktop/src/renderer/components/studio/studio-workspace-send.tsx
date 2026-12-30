@@ -98,14 +98,29 @@ export function StudioSendRequest({
   }
   const isSaving = saving !== null;
   const question = studioSendQuestion(place);
+  const audience = (
+    <span className="min-w-0 text-xs wrap-anywhere text-muted-foreground">
+      <bdi>{studioSendAudience(place)}</bdi>
+    </span>
+  );
+  const mayHaveArrived =
+    send.isUnsure && !isSaving ? (
+      <p className="text-detail wrap-anywhere text-muted-foreground">
+        Zeke got no answer the last time, so it may have been sent. Send it again to be sure: it
+        never arrives twice.
+      </p>
+    ) : null;
 
   if (edit !== null) {
     const text = toSentText(edit.text, edit.picked, isChannel);
     return (
       <div className="flex min-w-0 flex-col gap-3 px-4.5 pt-4 pb-4.5">
-        <h3 dir="auto" className="text-heading font-semibold wrap-anywhere text-foreground">
-          {question}
-        </h3>
+        <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+          <h3 dir="auto" className="text-heading font-semibold wrap-anywhere text-foreground">
+            {question}
+          </h3>
+          {audience}
+        </div>
         <Textarea
           ref={box}
           aria-label="Message"
@@ -122,6 +137,7 @@ export function StudioSendRequest({
         <p className="text-xs text-muted-foreground">
           It will still say “Sent by <bdi>{agent}</bdi>”.
         </p>
+        {mayHaveArrived}
         <span className="flex flex-wrap items-center gap-2">
           <Button
             type="button"
@@ -151,9 +167,7 @@ export function StudioSendRequest({
     <div className="flex min-w-0 flex-col gap-3 px-4.5 pt-4 pb-4.5">
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1">
         {line}
-        <span className="min-w-0 text-xs wrap-anywhere text-muted-foreground">
-          <bdi>{studioSendAudience(place)}</bdi>
-        </span>
+        {audience}
       </div>
       <h3 dir="auto" className="text-heading font-semibold wrap-anywhere text-foreground">
         {question}
@@ -176,12 +190,7 @@ export function StudioSendRequest({
           ))}
         </ul>
       )}
-      {send.isUnsure && !isSaving ? (
-        <p className="text-detail wrap-anywhere text-muted-foreground">
-          Zeke got no answer the last time, so it may have been sent. Send it again to be sure: it
-          never arrives twice.
-        </p>
-      ) : null}
+      {mayHaveArrived}
       <span className="flex flex-wrap items-center gap-2">
         <Button
           type="button"
@@ -203,7 +212,7 @@ export function StudioSendRequest({
         </Button>
         <Button
           type="button"
-          variant="ghost"
+          variant="outline"
           size="sm"
           disabled={isSaving}
           onClick={() => onAnswer({ kind: "decline" })}

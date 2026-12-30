@@ -229,6 +229,9 @@ export const createStudioStore = (
       onRequestCapabilities: () => {
         void actions.refreshCapabilities(false);
       },
+      onSnapshotApplied: () => {
+        tellMainOfFullAccess();
+      },
       onScopeChangedReset: () => {
         previewAndSearch.resetTrackers();
         codebaseActions.resetTrackers();
@@ -304,6 +307,31 @@ export const createStudioStore = (
           set({ busyAction: false });
         }
       }
+    };
+
+    /**
+     * Main lets nothing go out unasked until it knows the person agreed. When it could not be
+     * told, agents ask, and the next snapshot tries again.
+     */
+    const tellMainOfFullAccess = () => {
+      const api = getApi();
+      const { scope, scopeGeneration, fullAccessAcknowledged, studioSettings } = get();
+      if (
+        api === undefined ||
+        scope === null ||
+        !fullAccessAcknowledged ||
+        studioSettings.fullAccessMaySend === true
+      ) {
+        return;
+      }
+      api.updateStudioSettings({ fullAccessMaySend: true, expectedScope: scope }).then(
+        (answer) => {
+          if (answer.ok && get().scopeGeneration === scopeGeneration) {
+            set({ studioSettings: answer.data });
+          }
+        },
+        () => undefined,
+      );
     };
 
     const onChatRemoved = (chatId: string) => {
@@ -806,6 +834,7 @@ export const createStudioStore = (
         }
         writeFullAccessAcknowledged(true, state.scope);
         set({ fullAccessAcknowledged: true });
+        tellMainOfFullAccess();
       },
 
       completeOnboarding: (provider) => {

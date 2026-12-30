@@ -150,9 +150,13 @@ export const StudioQuestionWatch = memo(function StudioQuestionWatch({
     if (isCovered) {
       return;
     }
+    // A message they sent or declined is over, also when no turn took their answer.
+    const isOpen = new Set(questionsForPerson.map(({ id }) => id));
     const words = [
       ...(asked ?? [])
-        .filter((entry) => studioQuestionStatus(entry) === "with_person")
+        .filter(
+          (entry) => studioQuestionStatus(entry) === "with_person" && isOpen.has(entry.question.id),
+        )
         .filter(({ question }) => isFirstHeard(question.id))
         .map(({ question }) => `Needs your answer: ${studioQuestionTitle(question)}`),
       ...inside
@@ -169,7 +173,7 @@ export const StudioQuestionWatch = memo(function StudioQuestionWatch({
       // Made anew, so the same words are said again.
       voice.current.replaceChildren(words.join(". "));
     }
-  }, [asked, inside, isCovered]);
+  }, [asked, inside, isCovered, questionsForPerson]);
 
   return <p ref={voice} role="status" data-studio-question-voice="" className="sr-only" />;
 });
