@@ -310,6 +310,48 @@ describe("undoing a run in the doc's room", () => {
     expect(room.read().texts).toEqual(["one", "two", "three"]);
   });
 
+  it("goes by the title the doc has once Postgres has the calls it lacks", () => {
+    const rename = (
+      room: ReturnType<typeof makeAgentRoom>,
+      [callId, runId]: readonly [string, string],
+      from: string,
+      to: string,
+    ) =>
+      doneCall(
+        room.call([{ op: "set_title", title: to }], {
+          callId,
+          runId,
+          doc: { ...doc, title: from },
+          seen: { ...room.read(), title: from },
+        }),
+      );
+    const undone = (answer: ReturnType<ReturnType<typeof makeAgentRoom>["undo"]>) =>
+      answer.kind === "undone" ? answer.work.undos.at(-1)?.body : answer.kind;
+
+    const own = makeAgentRoom();
+    rename(own, ["call-1", "run-1"], "Plan", "Proposal");
+    expect(undone(own.undo())).toMatchObject({
+      title: { read: "Proposal", back: "Plan" },
+      counts: { title: "restored" },
+    });
+    // And by the Undos it lacks.
+    rename(own, ["call-2", "run-2"], "Plan", "Final");
+    expect(undone(own.undo({ runId: "run-2" }))).toMatchObject({ title: null });
+
+    const both = makeAgentRoom();
+    rename(both, ["call-1", "run-1"], "Plan", "Proposal");
+    rename(both, ["call-2", "run-2"], "Proposal", "Final");
+    expect(undone(both.undo())).toMatchObject({ title: null, counts: { title: "kept" } });
+
+    // Someone gave it the agent's title themselves: the run never did.
+    const theirs = makeAgentRoom();
+    rename(theirs, ["call-1", "run-1"], "Plan", "Proposal");
+    expect(undone(theirs.undo({ doc: { ...doc, title: "Proposal" } }))).toMatchObject({
+      title: null,
+      counts: { title: null },
+    });
+  });
+
   it("keeps what someone edited since and names them, or says that it does not know", () => {
     const room = makeAgentRoom();
     const { ids } = room.read();

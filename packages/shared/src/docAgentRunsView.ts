@@ -119,6 +119,11 @@ const marksOf = ({ run, marks }: DocAgentRunDetailShown): ReadonlyArray<DocAgent
 const stampOf = ({ id, changedAt, undone }: DocAgentRunShown): string =>
   `${id} ${changedAt} ${undone?.at ?? ""}`;
 
+/** Whether `run` is as it was before `known`: more is only ever added to a run, and an Undo is for good. */
+const isOlder = (run: DocAgentRunShown, known: DocAgentRunShown): boolean =>
+  (known.undone !== null && run.undone === null) ||
+  Date.parse(run.changedAt) < Date.parse(known.changedAt);
+
 const notDone = "That didn't work. Try again in a moment.";
 
 export interface DocAgentRunsSource {
@@ -142,6 +147,8 @@ export const makeDocAgentRuns = (source: DocAgentRunsSource) => {
     null;
   /** Bumped by each Undo made here: a list asked for before it is too old. */
   let version = 0;
+  /** Bumped by whatever makes the changes being read now too old: only the last read counts. */
+  let detailRead = 0;
   /** Those that showed while something of them was in the doc. */
   const shown = new Set<string>();
   let isListing = false;
@@ -181,18 +188,21 @@ export const makeDocAgentRuns = (source: DocAgentRunsSource) => {
 
   /** Reads where the open run's changes are, unless they are here. */
   const readOpen = async (): Promise<void> => {
+    detailRead += 1;
+    const mine = detailRead;
     const open = all.find(({ id }) => id === view.openRunId);
     if (open === undefined || detail?.stamp === stampOf(open)) return;
-    const startedAt = version;
     const answer = await source
       .read(open.id)
       .catch(() => ({ status: "error" as const, message: notDone }));
-    if (isStopped || view.openRunId !== open.id || startedAt !== version) return;
-    if (answer.status === "done") {
+    if (isStopped || mine !== detailRead || view.openRunId !== open.id) return;
+    const isOld = answer.status === "done" && isOlder(answer.value.run, open);
+    if (answer.status === "done" && !isOld) {
       keep(answer.value);
       show({});
     } else if (detail?.stamp.startsWith(open.id) !== true) {
-      show({ openRunId: null, problem: { runId: open.id, message: answer.message } });
+      const message = answer.status === "error" ? answer.message : notDone;
+      show({ openRunId: null, problem: { runId: open.id, message } });
     }
   };
 
@@ -248,6 +258,7 @@ export const makeDocAgentRuns = (source: DocAgentRunsSource) => {
         .catch(() => ({ status: "error" as const, message: notDone }));
       if (isStopped) return;
       version += 1;
+      detailRead += 1;
       if (answer.status === "done") {
         keep(answer.value);
         show({ busyRunId: null, openRunId: null });
@@ -280,6 +291,7 @@ export const makeDocAgentRuns = (source: DocAgentRunsSource) => {
     /** Nothing that is still being read changes what shows. */
     stop: (): void => {
       isStopped = true;
+      detailRead += 1;
       listeners.clear();
     },
   };

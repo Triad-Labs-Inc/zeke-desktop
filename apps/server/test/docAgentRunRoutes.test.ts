@@ -775,6 +775,94 @@ describe("asking what became of a call", () => {
   );
 });
 
+describe("undoing over what someone wrote", () => {
+  it.live(
+    "keeps words and a title that are Jonah's, though the agent had written them before",
+    () =>
+      withAgentDoc(["one", "two"], ({ team, people, doc, open, edit, read }) =>
+        Effect.gen(function* () {
+          const { ids } = read();
+          const first = yield* edit([
+            replace(ids[0], "ONE"),
+            replace(ids[1], "TWO"),
+            { op: "set_title", title: "Draft" },
+          ]);
+          const seen = { ...read(), title: "Draft" };
+          yield* edit([replace(seen.ids[0], "First"), { op: "set_title", title: "Final" }], {
+            read: seen,
+          });
+          const jonah = open(people.jonah);
+          jonah.textAt(0).delete(0, "First".length);
+          jonah.textAt(0).insert(0, "ONE");
+          jonah.send();
+          const path = docPath(team.workspaceId, doc.id);
+          const renamed = yield* send(team, people.jonah, "PATCH", path, { title: "Draft" });
+          assert.strictEqual(renamed.status, 200);
+
+          const undone = yield* undo(team, people.creator, doc.id, first.runId);
+          assert.deepInclude(undone.run.undone, { restored: 1, edited: 1, title: "kept" });
+          assert.deepStrictEqual(undone.run.undone?.editors, [
+            { userId: people.jonah.user.id, name: people.jonah.user.name },
+          ]);
+          assert.deepStrictEqual(read().texts, ["ONE", "two"]);
+          assert.strictEqual((yield* detailsOf(team, people.viewer, doc.id)).title, "Draft");
+        }),
+      ),
+    timeout,
+  );
+});
+
+/** Has the agent rename the doc, and the answer lost on the way back from its room. */
+const loseRename = ({ team, people, doc, rooms, body }: Fixture, title: string) =>
+  Effect.gen(function* () {
+    const deaf = teamWith(team, {
+      ...rooms.transport,
+      applyAgentCall: (input) =>
+        rooms.transport.applyAgentCall(input).pipe(Effect.andThen(Effect.fail("lost"))),
+    });
+    const ops: ReadonlyArray<DocAgentOp> = [{ op: "set_title", title }];
+    yield* expectJson(
+      yield* send(deaf, people.maya, "POST", docAgentRunsPath(team.workspaceId, doc.id), body(ops)),
+      503,
+      WorkspacesUnavailable,
+    );
+  });
+
+describe("undoing a run whose last call is not on record yet", () => {
+  it.live(
+    "gives the doc its old title back, and never the one of the run that was undone",
+    () =>
+      withAgentDoc(["one"], (fixture) =>
+        Effect.gen(function* () {
+          const { team, people, doc, edit, read } = fixture;
+          const { runId } = yield* edit([replace(read().ids[0], "ONE")]);
+          yield* loseRename(fixture, "Proposal");
+          const undone = yield* undo(team, people.jonah, doc.id, runId);
+          assert.deepInclude(undone.run.undone, { restored: 1, title: "restored" });
+          assert.strictEqual((yield* detailsOf(team, people.viewer, doc.id)).title, "Plan");
+          assert.deepStrictEqual(read().texts, ["one"]);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "leaves the title that another run gave it since",
+    () =>
+      withAgentDoc(["one"], (fixture) =>
+        Effect.gen(function* () {
+          const { team, people, doc, edit, read } = fixture;
+          const { runId } = yield* edit([replace(read().ids[0], "ONE")]);
+          yield* loseRename(fixture, "Proposal");
+          yield* edit([{ op: "set_title", title: "Final" }], { runKey: "turn-2" });
+          yield* undo(team, people.jonah, doc.id, runId);
+          assert.strictEqual((yield* detailsOf(team, people.viewer, doc.id)).title, "Final");
+        }),
+      ),
+    timeout,
+  );
+});
+
 describe("who may, and where", () => {
   it.live(
     "changes nothing once the doc is in another Space than the change is meant for",

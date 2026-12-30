@@ -54,6 +54,8 @@ const world = (first: ReadonlyArray<DocAgentRunShown>, closed: ClosedDocAgentRun
     listed: 0,
     reads: 0,
     holdList: undefined as Promise<void> | undefined,
+    /** Holds back the answer of each read that starts while it is set. */
+    holdRead: undefined as Promise<void> | undefined,
     saved: undefined as ClosedDocAgentRuns | undefined,
   };
   const refusal = { status: "error", message: "Not now." } as const;
@@ -64,14 +66,15 @@ const world = (first: ReadonlyArray<DocAgentRunShown>, closed: ClosedDocAgentRun
       await state.holdList;
       return state.refused ? refusal : { status: "done", value: { runs: answer } };
     },
-    read: (id) => {
+    read: async (id) => {
       state.reads += 1;
       const run = state.runs.find((each) => each.id === id);
-      return Promise.resolve(
+      const answer =
         run === undefined || state.refused
           ? refusal
-          : { status: "done", value: detailOf(run, state.blockId) },
-      );
+          : ({ status: "done", value: detailOf(run, state.blockId) } as const);
+      await state.holdRead;
+      return answer;
     },
     undo: (id) => {
       if (state.refused) return Promise.resolve(refusal);
@@ -195,6 +198,35 @@ describe("what agents changed in an open doc", () => {
     await settled();
     expect(runs.get().runs[0]?.undone).not.toBeNull();
     expect(state.listed).toBe(3);
+  });
+
+  it("shows nothing read before what it knows by now, whichever answer comes first", async () => {
+    const { runs, state } = world([runOf("a")]);
+    await runs.refresh();
+    const { promise, resolve } = Promise.withResolvers<void>();
+    state.holdRead = promise;
+    const slow = runs.open("a");
+    // Meanwhile someone else undoes it, and that is read at once.
+    state.holdRead = undefined;
+    state.runs = [runOf("a", { undone: undone() })];
+    state.blockId = "1:9";
+    await runs.refresh();
+    await settled();
+    const shown = runs.get();
+    expect(shown.runs[0]?.undone).not.toBeNull();
+    expect(shown.marks[0]).toMatchObject({ blockId: "1:9", canCopy: true });
+    resolve();
+    await slow;
+    expect(runs.get()).toEqual(shown);
+  });
+
+  it("takes no answer that is older than the list, though it was asked for later", async () => {
+    const { runs, state } = world([runOf("a", { undone: undone() })]);
+    await runs.refresh();
+    state.runs = [runOf("a")];
+    await runs.open("a");
+    expect(runs.get().runs[0]?.undone).not.toBeNull();
+    expect(runs.get()).toMatchObject({ openRunId: null, problem: { runId: "a" } });
   });
 
   it("says why it did not work, beside the run, and what is shown stays", async () => {

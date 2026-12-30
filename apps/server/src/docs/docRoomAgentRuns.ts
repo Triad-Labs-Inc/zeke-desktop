@@ -423,12 +423,30 @@ export const makeDocRoomAgentRuns = (room: {
         ]),
       );
       for (const row of held) {
-        // What is settled says whether its title became the doc's; the room does not know.
+        // What is settled says whether its title became the doc's.
         if (knownCalls.has(row.callId)) continue;
         const call = heldCall(row);
         if (call !== null) calls.set(call.callId, { ...call, changes: call.body.changes });
       }
-      const ordered = [...calls.values()].toSorted((a, b) => a.seq - b.seq);
+      // Postgres settles what it lacks before this Undo. So the title to take back is the one it
+      // has then, by the rule of `settleDocAgentWork`: what a call read must be what is there.
+      let { title } = doc;
+      const ordered: Array<
+        Pick<DocAgentCallHeld, "callId" | "runId"> & {
+          readonly changes: StudioDocChanges;
+        }
+      > = [];
+      for (const call of [...calls.values()].toSorted((a, b) => a.seq - b.seq)) {
+        const named = knownCalls.has(call.callId) ? null : call.changes.title;
+        const isRenamed = named?.before === title;
+        ordered.push(
+          named === null || isRenamed
+            ? call
+            : { ...call, changes: { ...call.changes, title: null } },
+        );
+        if (named !== null && isRenamed) title = named.after;
+      }
+      for (const { body } of heldUndos) if (body.title?.read === title) title = body.title.back;
       const own = ordered.filter((call) => call.runId === runId);
       if (own.length === 0) return { kind: "noRun" };
       const others = Map.groupBy(
@@ -440,7 +458,7 @@ export const makeDocRoomAgentRuns = (room: {
       let back: ReturnType<typeof takeBackStudioDocRun>;
       try {
         back = takeBackStudioDocRun(
-          { title: doc.title, update: snapshot },
+          { title, update: snapshot },
           own.map(({ changes }) => changes),
           [...others.values()].map((run) => run.map(({ changes }) => changes)),
         );
@@ -466,7 +484,7 @@ export const makeDocRoomAgentRuns = (room: {
         },
         ...editorsOf(snapshot, back.kept, callIdOf, ownClients),
         marks: back.kept.map(({ mark }) => mark),
-        title: back.title === doc.title ? null : { read: doc.title, back: back.title },
+        title: back.title === title ? null : { read: title, back: back.title },
         renamed: [...back.renamed],
         places: [...back.places],
       };
