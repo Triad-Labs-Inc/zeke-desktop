@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "59ddfaaf-a565-4ee5-a911-ea28265013a0",
+  "id": "a820e61c-04ba-4c84-a3cb-e5d35a215ac7",
   "prevIds": [
     "d30daf93-fb25-4304-aebe-e9d9863b18e6"
   ],
@@ -53,7 +53,7 @@
           }
         ],
         "isUnique": false,
-        "where": "\"deleted_at\" is null and \"kind\" = 'text'",
+        "where": "\"deleted_at\" is null and \"kind\" = 'text' and \"text\" is not null",
         "with": "",
         "method": "gin",
         "concurrently": false,

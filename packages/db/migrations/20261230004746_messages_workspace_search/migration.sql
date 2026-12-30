@@ -1,1 +1,0 @@
-CREATE INDEX "messages_workspace_search_idx" ON "messages" USING gin ("workspace_id",to_tsvector('simple'::regconfig, regexp_replace("text", '[!-/:-@[-`{-~]+'::text, ' '::text, 'g'::text))) WHERE "deleted_at" is null and "kind" = 'text';

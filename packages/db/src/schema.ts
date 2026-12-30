@@ -1559,9 +1559,17 @@ export const messages = pgTable(
     // entries only: over the words alone, Postgres read every workspace's
     // matches again for each channel. Built without `concurrently` by its
     // migration, as the others here.
+    //
+    // `text is not null` is true of every row and keeps the index to
+    // searches: Postgres uses a partial index only for a query that implies
+    // its condition, which one matching words does and one that merely
+    // filters by workspace does not. Without it, unread counts read the
+    // whole workspace from here, once per channel.
     index("messages_workspace_search_idx")
       .using("gin", table.workspaceId, searchVectorOf(table.text))
-      .where(retentionCandidateCondition(table.deletedAt, table.kind)),
+      .where(
+        sql`${retentionCandidateCondition(table.deletedAt, table.kind)} and ${table.text} is not null`,
+      ),
     check("messages_sequence_check", sql`${table.sequence} >= 1`),
     check("messages_change_check", sql`${table.change} >= 1`),
     // The list of `messageKinds` above. `slack-linked`, the line of a link
