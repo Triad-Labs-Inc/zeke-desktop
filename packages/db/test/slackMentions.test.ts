@@ -15,9 +15,11 @@ import {
   finishSlackConnect,
   holdSlackConnectResult,
   linkSlackChannel,
+  listChannelCompanies,
   listChannelSlackPeople,
   listConversationsOf,
   listMessagesBefore,
+  NoChannelAccess,
   sendMessage,
   spendSlackConnectState,
   startSlackConnectAttempt,
@@ -33,11 +35,14 @@ import {
   slackChannelMembers,
   slackChannels,
   slackPeople,
+  slackSharedInvites,
   threadReads,
   workspaceMembers,
   type WorkspaceRole,
 } from "../src/schema.ts";
+import { listChannelCompaniesStatement } from "../src/slack/slackChannelCompanies.ts";
 import {
+  channelSlackMessageWindow,
   listChannelSlackPeopleStatement,
   mentionableChannelSlackPeopleStatement,
 } from "../src/slack/slackChannelPeople.ts";
@@ -628,6 +633,12 @@ describe("Zeke sends and edits mentioning Slack-only people", () => {
             people: [],
             hasMore: false,
           });
+          assert.deepStrictEqual(yield* listChannelCompanies(dmAccess), {
+            companies: [],
+            hasUnnamed: false,
+            invites: [],
+            sharedChangedAt: null,
+          });
 
           const sent = yield* sendMessage(dmAccess, {
             clientMessageId: crypto.randomUUID(),
@@ -914,6 +925,18 @@ describe("Zeke sends and edits mentioning Slack-only people", () => {
           assert.include(listPlan, `"Index Name":"slack_people_roster_idx"`);
           assert.include(listPlan, `"Index Name":"messages_channel_id_sequence_key"`);
 
+          const companiesPlan = yield* inTransaction(drizzle, (tx) =>
+            Effect.gen(function* () {
+              yield* tx.execute(sql`set local enable_seqscan = off`);
+              const result = yield* tx.execute(
+                sql`explain (format json) ${listChannelCompaniesStatement(access)}`,
+              );
+              return JSON.stringify(result.rows);
+            }).pipe(Effect.mapError(toDatabaseError)),
+          );
+          assert.include(companiesPlan, `"Index Name":"messages_slack_author_idx"`);
+          assert.include(companiesPlan, `"Index Name":"messages_channel_id_sequence_key"`);
+
           const writePlan = yield* inTransaction(drizzle, (tx) =>
             Effect.gen(function* () {
               yield* tx.execute(sql`set local enable_seqscan = off`);
@@ -932,5 +955,109 @@ describe("Zeke sends and edits mentioning Slack-only people", () => {
         }),
       ),
     planTestTimeout,
+  );
+});
+
+describe("the companies that share a channel through Slack", () => {
+  it.live(
+    "names those of everyone who ever wrote there, not only lately, and says when sharing last changed",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const owner = yield* team.memberOf(team.owner);
+          const channel = yield* createChannel(owner, { name: "partners", visibility: "public" });
+          const other = yield* createChannel(owner, { name: "elsewhere", visibility: "public" });
+          const read = (userId: string) =>
+            team.accessOf(userId, channel.id).pipe(Effect.flatMap(listChannelCompanies));
+          const nothing = {
+            companies: [],
+            hasUnnamed: false,
+            invites: [],
+            sharedChangedAt: null,
+          };
+          assert.deepStrictEqual(yield* read(team.owner), nothing);
+
+          const { slackTeamId, slackChannelId, linkId } = yield* linkChannelToSlack(
+            team,
+            channel.id,
+            { isShared: true },
+          );
+          yield* linkChannelToSlack(team, other.id, { isShared: true, slackTeamId });
+          assert.deepStrictEqual(yield* read(team.owner), nothing);
+
+          const outsider = (name: string, companyName: string | null) =>
+            insertSlackPerson(team.workspaceId, name, { isExternal: true, companyName });
+          const early = yield* outsider("Nadia Rivera", "Northwind");
+          const named = yield* outsider("Priya Shah", "Globex");
+          const away = yield* outsider("Someone Else", "Never Here");
+          const write = (channelId: string, sequence: number, slackAuthorId: string) =>
+            insertSlackMessage({
+              workspaceId: team.workspaceId,
+              channelId,
+              sequence,
+              text: "Hello",
+              slackAuthorId,
+              slackPeopleMentions: slackAuthorId === early ? [] : [named],
+            });
+          yield* write(channel.id, 1, early);
+          yield* write(other.id, 1, away);
+          const drizzle = drizzleOf(yield* Database);
+          yield* drizzle
+            .execute(
+              sql`insert into ${messages} (workspace_id, channel_id, sequence, position, client_message_id, text)
+                select ${team.workspaceId}::uuid, ${channel.id}::uuid, n, n, gen_random_uuid(), 'Newer'
+                from generate_series(2, ${channelSlackMessageWindow + 5}) as n`,
+            )
+            .pipe(Effect.mapError(toDatabaseError));
+          assert.deepStrictEqual((yield* read(team.ada)).companies, ["Northwind"]);
+
+          const teammate = yield* insertSlackPerson(team.workspaceId, "Jonah Park", {
+            slackTeamId,
+          });
+          yield* write(channel.id, channelSlackMessageWindow + 6, teammate);
+          assert.deepInclude(yield* read(team.ada), {
+            companies: ["Globex", "Northwind"],
+            hasUnnamed: false,
+          });
+          yield* write(
+            channel.id,
+            channelSlackMessageWindow + 7,
+            yield* outsider("Nobody Knows", null),
+          );
+          assert.isTrue((yield* read(team.ada)).hasUnnamed);
+
+          yield* drizzle
+            .insert(slackSharedInvites)
+            .values(
+              (["pending", "accepted", "declined"] as const).map((status) => ({
+                workspaceId: team.workspaceId,
+                linkId,
+                slackInviteId: `I${status}`,
+                recipientEmail: `${status}@partner.example.invalid`,
+                status,
+                resolvedAt: status === "pending" ? null : new Date(),
+              })),
+            )
+            .pipe(Effect.mapError(toDatabaseError));
+          const at = new Date("2026-01-02T10:24:00.123Z");
+          yield* drizzle
+            .update(slackChannels)
+            .set({ sharedMarkedAt: at })
+            .where(eq(slackChannels.slackChannelId, slackChannelId))
+            .pipe(Effect.mapError(toDatabaseError));
+          const invited = yield* read(team.ada);
+          assert.deepStrictEqual(invited.invites.map(({ status }) => status).toSorted(), [
+            "accepted",
+            "pending",
+          ]);
+          assert.deepStrictEqual(invited.sharedChangedAt, at);
+
+          // A guest who is not in it gets no access to read it with.
+          const guest = yield* team.add("Guest", "guest");
+          assert.instanceOf(yield* Effect.flip(read(guest)), NoChannelAccess);
+        }),
+      ),
+    timeout,
   );
 });

@@ -377,8 +377,8 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
 
           const inspect = new DatabaseSync(dbPath, { readOnly: true });
           try {
-            assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 17);
-            assert.strictEqual(studioSchemaVersion, 17);
+            assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 18);
+            assert.strictEqual(studioSchemaVersion, 18);
             // v5: a native session remembers the folder it was bound in.
             assert.include(
               inspect
@@ -691,6 +691,7 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
               autoManageCreatedProjects: false,
               copyPrivateFiles: true,
               maxRunningThreads: 9,
+              fullAccessMaySend: true,
             });
             assert.deepStrictEqual(chosen, {
               titleModel: { provider: "claude-code", model: "claude-haiku-4-5" },
@@ -699,6 +700,7 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
               autoManageCreatedProjects: false,
               copyPrivateFiles: true,
               maxRunningThreads: 9,
+              fullAccessMaySend: true,
             });
             assert.deepStrictEqual(
               (yield* studio.updateSettings(scopeA, { titleModel: "off" })).titleModel,
@@ -729,6 +731,7 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
               autoManageCreatedProjects: false,
               copyPrivateFiles: true,
               maxRunningThreads: 9,
+              fullAccessMaySend: true,
             });
           }),
         );

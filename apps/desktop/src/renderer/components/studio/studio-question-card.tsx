@@ -6,6 +6,7 @@ import {
   type StudioThreadQuestion,
 } from "@zeke/shared/studioQuestions";
 import { isThreadMessageFromPerson } from "@zeke/shared/studioState";
+import { isStudioSendQuestion, type StudioWorkspaceSend } from "@zeke/shared/studioWorkspaceSends";
 import {
   memo,
   type ReactNode,
@@ -22,6 +23,7 @@ import { GeneratedQuestion } from "../../lib/generatedUi/generated-question.tsx"
 import { usePressInPlace } from "../../lib/pressInPlace.ts";
 import {
   answerStudioQuestion,
+  answerStudioSend,
   forgetQuestionAnswering,
   questionAnsweringOf,
   useQuestionAnswering,
@@ -43,6 +45,7 @@ import { studioStore, useStudioStore } from "../../lib/studioStore.ts";
 import { cn } from "../../lib/utils.ts";
 import { studioCardClass, studioStrongCardClass } from "./studio-card.tsx";
 import { StudioRepoQuestion } from "./studio-repo-question.tsx";
+import { StudioSendOutcome, StudioSendRequest } from "./studio-workspace-send.tsx";
 
 /**
  * A question an agent asked, where its thread asked it. The words that say
@@ -75,10 +78,13 @@ export function StudioQuestionLine({
 
 function OpenQuestion({
   question,
+  send,
   card,
   onLeave,
 }: {
   readonly question: StudioThreadMessage;
+  /** The message it asks about, when it is about sending one. */
+  readonly send: StudioWorkspaceSend | undefined;
   readonly card: { readonly current: HTMLElement | null };
   /**
    * Called just before this goes from the page, while the focus is still
@@ -108,13 +114,45 @@ function OpenQuestion({
     [scope, question.id],
   );
 
-  const answer = (reply: StudioQuestionReply) => {
+  const notePressed = () => {
     const focused = document.activeElement;
     pressedRef.current =
       focused instanceof HTMLElement && card.current?.contains(focused) === true ? focused : null;
+  };
+  const answer = (reply: StudioQuestionReply) => {
+    notePressed();
     return answerStudioQuestion(question.id, reply);
   };
+  const problemLine =
+    problem === null ? null : (
+      <p role="alert" className="px-4.5 pb-4 text-detail wrap-anywhere text-destructive">
+        {problem}
+      </p>
+    );
 
+  if (send !== undefined) {
+    return (
+      <>
+        <StudioSendRequest
+          send={send}
+          line={<StudioQuestionLine>Waiting for your reply</StudioQuestionLine>}
+          saving={saving}
+          keptText={typeof keptDrafts === "string" ? keptDrafts : null}
+          onTextChange={(text) => {
+            if (scope === null) return;
+            if (text === null) forgetQuestionDraft(scope, question.id);
+            else keepQuestionDraft(scope, question.id, text);
+          }}
+          onAnswer={(action) => {
+            notePressed();
+            // Why nothing was sent shows below.
+            answerStudioSend(question.id, action).catch(analyticsException);
+          }}
+        />
+        {problemLine}
+      </>
+    );
+  }
   return (
     <>
       <div className="flex min-w-0 items-center justify-between gap-3 px-4.5 pt-4">
@@ -146,11 +184,7 @@ function OpenQuestion({
           />
         </div>
       )}
-      {problem === null ? null : (
-        <p role="alert" className="px-4.5 pb-4 text-detail wrap-anywhere text-destructive">
-          {problem}
-        </p>
-      )}
+      {problemLine}
     </>
   );
 }
@@ -189,14 +223,18 @@ function QuestionOutcome({ entry }: { readonly entry: StudioThreadQuestion }) {
     case "skipped":
       return <>You skipped this question</>;
     case "closed":
-      return closedBy === "went_on" ? (
-        <>Closed when you went on without answering</>
-      ) : (
-        <>Closed when the thread was stopped</>
-      );
+      return <ClosedWords closedBy={closedBy} />;
     default:
       return null;
   }
+}
+
+function ClosedWords({ closedBy }: Pick<StudioThreadQuestion, "closedBy">) {
+  return closedBy === "went_on" ? (
+    <>Closed when you went on without answering</>
+  ) : (
+    <>Closed when the thread was stopped</>
+  );
 }
 
 /** Drawn again only when its question changes, never while text streams in around it. */
@@ -205,10 +243,16 @@ export const StudioQuestionCard = memo(function StudioQuestionCard({
 }: {
   readonly entry: StudioThreadQuestion;
 }) {
-  const { question, answer } = entry;
+  const { question, answer, closedBy } = entry;
   const status = studioQuestionStatus(entry);
   const isSettled = useStudioStore((s) => isStudioThreadSettled(s, question.fromChatId));
-  const isOpen = status === "with_person" && !isSettled;
+  const send = useStudioStore((s) =>
+    question.fromChatId !== null && isStudioSendQuestion(question)
+      ? s.chatPages[question.fromChatId]?.workspaceSends?.find(({ id }) => id === question.id)
+      : undefined,
+  );
+  const isOpen =
+    status === "with_person" && !isSettled && (send === undefined || send.status === "waiting");
   const title = useMemo(() => studioQuestionTitle(question), [question]);
   const cardRef = useRef<HTMLElement>(null);
   usePressInPlace(cardRef, isOpen);
@@ -253,7 +297,10 @@ export const StudioQuestionCard = memo(function StudioQuestionCard({
   }, [isOpen, status, question.id]);
 
   const isPersonsAnswer =
-    status === "answered" && answer !== null && isThreadMessageFromPerson(answer);
+    send === undefined &&
+    status === "answered" &&
+    answer !== null &&
+    isThreadMessageFromPerson(answer);
   return (
     <section
       ref={cardRef}
@@ -271,7 +318,12 @@ export const StudioQuestionCard = memo(function StudioQuestionCard({
       )}
     >
       {isOpen ? (
-        <OpenQuestion question={question} card={cardRef} onLeave={noteLeave} />
+        <OpenQuestion question={question} send={send} card={cardRef} onLeave={noteLeave} />
+      ) : send !== undefined ? (
+        <StudioSendOutcome
+          send={send}
+          closed={isSettled ? "Not answered" : <ClosedWords closedBy={closedBy} />}
+        />
       ) : (
         <>
           <p dir="ltr" className="line-clamp-3 text-detail wrap-anywhere text-muted-foreground">

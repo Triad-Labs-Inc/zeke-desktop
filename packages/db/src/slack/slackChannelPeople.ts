@@ -75,7 +75,7 @@ export interface ChannelSlackPeoplePage {
  * non-deleted messages of a channel once to collect Slack-only participant ids
  * (direct Slack authors plus Slack people mentioned in `mentions.slackPeople`).
  */
-const recentChannelParticipantsCtes = (
+export const recentChannelParticipantsCtes = (
   workspaceId: string,
   channelId: string,
   gate?: SQL,

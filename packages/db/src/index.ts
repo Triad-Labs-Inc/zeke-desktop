@@ -472,6 +472,7 @@ export {
   type ChangedMessagesPage,
   type ChannelSequenceOfMember,
   ConversationPersonGone,
+  findSentMessage,
   listChannelSequences,
   listMessagesAfter,
   listMessagesBefore,
@@ -1189,6 +1190,10 @@ export {
   type ListChannelSlackPeopleOptions,
   listChannelSlackPeople,
 } from "./slack/slackChannelPeople.ts";
+export {
+  type ChannelCompaniesDetails,
+  listChannelCompanies,
+} from "./slack/slackChannelCompanies.ts";
 export type { SlackSharedInviteDetails } from "./slack/slackSharedInviteRows.ts";
 export {
   readWhiteboardCards,

@@ -632,7 +632,7 @@ export const tombstoneRows = (
           )
           update ${messages} as message
           set text = '', mentions = null, edited_at = null, edit_id = null,
-            file_count = 0, files_not_copied = 0, link_previews = null,
+            file_count = 0, files_not_copied = 0, link_previews = null, sent_by_agent = null,
             deleted_at = now(), change = base.change + numbered.step
           from base, numbered
           where message.workspace_id = ${scope.workspaceId}::uuid

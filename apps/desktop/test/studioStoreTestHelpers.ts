@@ -14,6 +14,11 @@ import {
   type StudioStoreService,
 } from "../src/main/studio/store/StudioStore.ts";
 import {
+  type StudioNotices,
+  type StudioSending,
+  WorkspaceSendFailed,
+} from "../src/main/studio/StudioSending.ts";
+import {
   type StudioWorkspaceService,
   WorkspaceReadFailed,
 } from "../src/main/studio/StudioWorkspace.ts";
@@ -124,6 +129,20 @@ export const noStudioWorkspace: StudioWorkspaceService = {
   doc: unreachable,
   docState: unreachable,
 };
+
+const unsent = () =>
+  Effect.fail(new WorkspaceSendFailed({ reason: "unknown", message: "No server in this test." }));
+
+/** For tests whose agents send nothing to the workspace. */
+export const noStudioSending: StudioSending["Service"] = {
+  channels: unsent,
+  findDm: unsent,
+  openDm: unsent,
+  companiesIn: unsent,
+  findSent: unsent,
+  send: unsent,
+};
+export const noStudioNotices: StudioNotices["Service"] = { show: () => Effect.void };
 
 /** For tests of the other Zeke tools; `StudioQuestions.test.ts` has the real ones. */
 export const noQuestionTools = {

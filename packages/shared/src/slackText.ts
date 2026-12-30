@@ -8,6 +8,7 @@ import { blocksWithSpacing, type MessageBlock, type MessageInline } from "./mess
 import { safeLinkUrl } from "./messageLinks.ts";
 import { channelToken, hereToken, maxMentionedPeople, personToken } from "./mentionTokens.ts";
 import { messageMaxLength } from "./messageText.ts";
+import { slackAgentLine } from "./sentByAgent.ts";
 import { customReactionOf } from "./customEmojiNames.ts";
 import { reactionEmojiOf } from "./reactionEmoji.ts";
 import { slackEmojiNames } from "./slackEmojiNames.ts";
@@ -758,12 +759,42 @@ const lengthStandInSlackUser = "U0000000000";
  * pasted text. The server refuses a message or an edit in a channel synced
  * with Slack past {@link slackTextMaxLength} by it, and the window's box
  * counts the same; a member with no Slack person, written by name when the
- * job runs, can still lengthen it, which the consumer checks again.
+ * job runs, can still lengthen it, which the consumer checks again. The
+ * line that names the agent that sent it (`sentByAgent`) counts too.
  */
-export const slackLengthOf = (text: string) =>
-  zekeTextToSlack(text, {
-    person: () => ({ kind: "slack", slackUserId: lengthStandInSlackUser, name: "" }),
-  }).length;
+export const slackLengthOf = (text: string, sentByAgent: string | null = null) =>
+  withAgentLineForSlack(
+    zekeTextToSlack(text, {
+      person: () => ({ kind: "slack", slackUserId: lengthStandInSlackUser, name: "" }),
+    }),
+    sentByAgent,
+  ).length;
+
+/**
+ * `slackText` (as {@link zekeTextToSlack} wrote it) with the line below it that names the agent
+ * that sent the message as its author, or as it is when they sent it themselves. The name never
+ * notifies anyone, whoever posts it: a file share's comment takes no `parse=none`.
+ */
+export const withAgentLineForSlack = (slackText: string, sentByAgent: string | null): string => {
+  if (sentByAgent === null) return slackText;
+  const line = quietSlackBroadcasts(escapeForSlack(slackAgentLine(sentByAgent)));
+  return slackText.trim() === "" ? line : `${slackText}\n${line}`;
+};
+
+/**
+ * `text`, read back from Slack ({@link slackTextToZeke}), without the line
+ * {@link withAgentLineForSlack} put below it: as that line reads after the same way there and
+ * back, or as it is written in Zeke.
+ */
+export const withoutSlackAgentLine = (text: string, agent: string): string => {
+  const end = text.trimEnd();
+  const readBack = slackTextToZeke(withAgentLineForSlack("", agent), { person: () => undefined });
+  for (const line of [readBack, slackAgentLine(agent)]) {
+    if (end === line) return "";
+    if (end.endsWith(`\n${line}`)) return end.slice(0, -line.length - 1);
+  }
+  return text;
+};
 
 /**
  * {@link zekeTextToSlack} with whether its fallback gave the result: the

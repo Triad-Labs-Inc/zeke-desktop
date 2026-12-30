@@ -1,0 +1,76 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "8dd5cbec-d54b-481b-97fd-4e7521c39b29",
+  "prevIds": [
+    "8486330c-4545-4e9a-a771-00f09a15a127"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "messages",
+        "sent_by_agent"
+      ],
+      "writes": [
+        "s|col|public.messages.sent_by_agent",
+        "n|col|public.messages.sent_by_agent",
+        "e|col|public.messages.sent_by_agent"
+      ],
+      "reads": [
+        "n|tbl|public.messages",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "messages"
+      ],
+      "writes": [
+        "s|ck|public.messages.messages_sent_by_agent_check",
+        "n|ck|public.messages.messages_sent_by_agent_check",
+        "e|ck|public.messages.messages_sent_by_agent_check",
+        "n|con|public.messages.messages_sent_by_agent_check"
+      ],
+      "reads": [
+        "n|tbl|public.messages",
+        "n|sch|public",
+        "n|col|public.messages.sent_by_agent"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "messages",
+        "name": "sent_by_agent",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "messages",
+        "name": "messages_sent_by_agent_check",
+        "value": "char_length(\"sent_by_agent\") between 1 and 64",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

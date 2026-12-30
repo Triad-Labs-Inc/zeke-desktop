@@ -1,0 +1,2 @@
+ALTER TABLE "messages" ADD COLUMN "sent_by_agent" text;--> statement-breakpoint
+ALTER TABLE "messages" ADD CONSTRAINT "messages_sent_by_agent_check" CHECK (char_length("sent_by_agent") between 1 and 64);

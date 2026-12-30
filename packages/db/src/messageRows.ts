@@ -289,6 +289,8 @@ export interface ChannelMessage {
   } | null;
   /** Whether the person reading saved it for later (`savedItems.ts`), whatever its status. */
   readonly isSaved: boolean;
+  /** The agent that sent it as its author, by name; `null` when the person did, and once deleted. */
+  readonly sentByAgent: string | null;
 }
 
 /** A Slack file of a message from Slack that is not one of its own files. */
@@ -486,6 +488,7 @@ const ownColumns = {
   slackHistory: messages.slackHistory,
   copiedFromSlack: messages.copiedFromSlack,
   linkPreviews: messages.linkPreviews,
+  sentByAgent: messages.sentByAgent,
 };
 
 /** The excerpt's length as SQL: a constant, so it is written into the statement. */
@@ -571,6 +574,7 @@ export interface MessageRow {
   /** Its pin with the pinner's name now ({@link pinOf}), unchecked; `null` when not pinned. */
   readonly pin: unknown;
   readonly isSaved: boolean;
+  readonly sentByAgent: string | null;
 }
 
 /**
@@ -955,6 +959,7 @@ export const toChannelMessages = (
                 decodePin(row.pin),
               ),
         isSaved: !deleted && row.isSaved,
+        sentByAgent: deleted ? null : row.sentByAgent,
         linkPreviewsRemoved:
           !deleted &&
           row.slackAuthorId === null &&

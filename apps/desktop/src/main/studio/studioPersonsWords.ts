@@ -234,6 +234,8 @@ const answersIn = ({ answer }: StudioThreadQuestion): ReadonlyArray<string> => {
   const read = readStudioAnswer(answer);
   // A repository's name is nobody's request, and an agent may have given it.
   if (read.outcome === "skipped" || read.outcome === "repository") return [];
+  // Nor is a message they let an agent send, which the agent wrote.
+  if (read.outcome === "send") return [];
   return read.outcome === "words"
     ? [answer.body]
     : Object.values(read.answers)

@@ -1,5 +1,6 @@
 import type { StudioChatDiffSummary, StudioChatFileDiff } from "@zeke/shared/studioDiff";
 import type { StudioChatPrStatus } from "@zeke/shared/studioPrLoop";
+import type { StudioWorkspaceSend } from "@zeke/shared/studioWorkspaceSends";
 import {
   type RunnerProviderCapability,
   type RunnerSupervisorPhase,
@@ -19,6 +20,7 @@ import type {
   StudioBoardRun,
   StudioAnswerQuestionRequest,
   StudioAnswerQuestionResult,
+  StudioAnswerSendRequest,
   StudioCancelRunRequest,
   StudioChangedEvent,
   StudioChatFolderRequest,
@@ -106,7 +108,9 @@ import { makeMoveThread } from "./studioMoveThread.ts";
 import { makeStartThread } from "./studioStartThread.ts";
 import { makeStopThreads } from "./studioStopThreads.ts";
 import { makeStudioZekeTools } from "./studioZekeTools.ts";
+import { StudioNotices, StudioSending } from "./StudioSending.ts";
 import { StudioWorkspace } from "./StudioWorkspace.ts";
+import { makeStudioWorkspaceSending } from "./studioWorkspaceSending.ts";
 import { makeStudioFileCaptureController } from "./studioFileCapture.ts";
 import { StudioStagedAttachmentTracker } from "./studioFileImport.ts";
 import {
@@ -307,6 +311,10 @@ export interface StudioService
   readonly answerQuestion: (
     request: StudioAnswerQuestionRequest,
   ) => Effect.Effect<StudioAnswer<StudioAnswerQuestionResult>>;
+  /** Sends a message an agent wants to send as the person, or declines it. */
+  readonly answerSend: (
+    request: StudioAnswerSendRequest,
+  ) => Effect.Effect<StudioAnswer<{ readonly send: StudioWorkspaceSend }>>;
   /** Lets a run that waits for its account's usage limit go now, at the person's word. */
   readonly tryHeldRunNow: (
     request: StudioCancelRunRequest,
@@ -364,6 +372,8 @@ const makeStudio = Effect.gen(function* () {
   const listener = yield* StudioListener;
   const config = yield* StudioConfig;
   const workspace = yield* StudioWorkspace;
+  const sending = yield* StudioSending;
+  const notices = yield* StudioNotices;
   const serviceScope = yield* Effect.scope;
   const mainContext = yield* Effect.context();
   const runPromise = Effect.runPromiseWith(mainContext);
@@ -671,6 +681,25 @@ const makeStudio = Effect.gen(function* () {
     }),
     directories,
     gitBinary: resolveGitBinary(),
+    isChatDeleting: (scope, chatId) =>
+      deletingChatKeys.has(chatDeleteKey(scopeKeyOf(scope), chatId)),
+  });
+
+  const workspaceSending = makeStudioWorkspaceSending({
+    store,
+    workspace,
+    sending,
+    notices,
+    mailbox,
+    feed: questionFeed,
+    isWokenByAnswerAlone: mailbox.isWokenByAnswerAlone,
+    changed: (scope, send) =>
+      projection.emitChatPatchesOrInvalidate(scope, send.chatId, [
+        { kind: "workspace_send_changed", chatId: send.chatId, send },
+      ]),
+    serviceScope,
+    withScopeLock: (work) => scopeSyncMutex.withPermits(1)(work),
+    isScopeOpen: (scope) => knownOpenScopes.has(scopeKeyOf(scope)),
     isChatDeleting: (scope, chatId) =>
       deletingChatKeys.has(chatDeleteKey(scopeKeyOf(scope), chatId)),
   });
@@ -1280,6 +1309,7 @@ const makeStudio = Effect.gen(function* () {
       isWokenByAnswerAlone: mailbox.isWokenByAnswerAlone,
       questions: questions.tools,
       sendMessage: messages.sendMessage,
+      sendChannelMessage: workspaceSending.sendChannelMessage,
       deliveryOf: messages.deliveryOf,
       isScopeOpen: (scope) => config.enabled && knownOpenScopes.has(scopeKeyOf(scope)),
       pullRequestOf: (scope, chatId) =>
@@ -2020,6 +2050,20 @@ const makeStudio = Effect.gen(function* () {
           Effect.map((answer) => (answer.ok ? answer.data : answer)),
         ),
       ),
+
+    // Sending waits for the server, which must not hold up everything else in Studio.
+    answerSend: ({ sendId, action, expectedScope }) =>
+      Effect.gen(function* () {
+        const active = yield* withActiveScope(expectedScope, (scope) =>
+          Effect.succeed({ ok: true as const, data: scope }),
+        );
+        if (!active.ok) return active;
+        const answer = yield* runStoreAnswer(
+          active.data,
+          workspaceSending.answerAsPerson(active.data, { sendId, action }),
+        );
+        return answer.ok ? answer.data : answer;
+      }),
 
     tryHeldRunNow: (request) =>
       withActiveScope(request.expectedScope, (scope) =>

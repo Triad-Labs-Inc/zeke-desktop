@@ -146,6 +146,7 @@ const atDesk = <A, E>(
         workspace,
         questions: noQuestionTools,
         sendMessage: noQuestionTools.askUser,
+        sendChannelMessage: noQuestionTools.askUser,
         isScopeOpen: () => true,
         startThread: () => Effect.die(new Error("unused")),
         stopThread: () => Effect.die(new Error("unused")),
@@ -960,6 +961,13 @@ describe("Spaces", () => {
           );
           assert.sameMembers([...pick(items, "kind")], ["doc", "slides", "sheets", "whiteboard"]);
           assert.deepInclude(items[0], { spaceId: research.id, spaceName: "Research" });
+          // The link a message can carry, which opens in Zeke.
+          for (const item of items) {
+            assert.match(
+              textAt(item, "url"),
+              new RegExp(`^https?://[^/]+/workspaces/${setup.engine}/docs/${textAt(item, "id")}$`),
+            );
+          }
           assert.notInclude(JSON.stringify(items), diary.id);
           assert.notInclude(JSON.stringify(items), outside.id);
         }

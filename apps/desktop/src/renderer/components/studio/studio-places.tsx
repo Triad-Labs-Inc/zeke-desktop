@@ -98,7 +98,12 @@ export function StudioPlacesSource({
         pagesNow.open({ place: kind === "dm" ? "dms" : "home", channelId: id });
       }
     };
-    studioPlaces.setState({ places, open, retryPeople: () => readPeople.current() });
+    studioPlaces.setState({
+      places,
+      open,
+      openMessage: (opening) => controllers.current.pages.openMessage(opening),
+      retryPeople: () => readPeople.current(),
+    });
   }, [places]);
   // A layout effect, so that it runs before another workspace's component hands over its own.
   useLayoutEffect(() => clearStudioPlaces, []);

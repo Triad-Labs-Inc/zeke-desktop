@@ -200,6 +200,10 @@ const slackNotSentOf = (message: Message) =>
 const onlyInZekeOf = (message: Message) =>
   deletedAtOf(message) === null && message.onlyInZeke === true ? 1 : 0;
 
+/** The agent that sent a message as its author, as its column holds it; none once deleted. */
+const sentByAgentOf = (message: Message) =>
+  deletedAtOf(message) === null ? (message.sentByAgent ?? null) : null;
+
 /** The `slack_not_sent` column read back as the message's fields, none when not. */
 const slackNotSentFields = (column: SQLOutputValue | undefined) => {
   const notSent = slackNotSentOfCode(column);
@@ -349,7 +353,7 @@ const messageColumns = `m.sequence, m.message_id, m.client_message_id, m.author_
   m.edited_at, m.change, m.deleted_at, m.files, m.reactions, m.files_not_copied,
   m.slack_author, m.open_in_slack, m.from_slack, m.slack_history, m.copied_from_slack,
   m.slack_not_sent, m.only_in_zeke, m.slack_files, m.position, m.link_previews, m.pinned,
-  m.is_saved`;
+  m.is_saved, m.sent_by_agent`;
 
 const fromMessages = "FROM messages m LEFT JOIN authors a ON a.user_id = m.author_id";
 
@@ -405,9 +409,9 @@ export const messageRowStatements = {
        thread_seen, mentions, mentions_reader, edited_at, change, deleted_at, files, reactions,
        files_not_copied, slack_author, open_in_slack, from_slack, slack_history,
        copied_from_slack, slack_not_sent, only_in_zeke, slack_files, position, link_previews,
-       pinned, is_saved)
+       pinned, is_saved, sent_by_agent)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?27, ?28,
-      ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40)
+      ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41)
     ON CONFLICT (run_id, sequence) DO UPDATE SET
       slack_history = max(slack_history, excluded.slack_history),
       copied_from_slack = max(copied_from_slack, excluded.copied_from_slack),
@@ -424,6 +428,8 @@ export const messageRowStatements = {
         slack_files),
       link_previews = iif(excluded.change > change, excluded.link_previews, link_previews),
       pinned = iif(excluded.change >= change, excluded.pinned, pinned),
+      -- Never changes but by a delete: at the same change, only a row an older app saved lacks it.
+      sent_by_agent = iif(excluded.change >= change, excluded.sent_by_agent, sent_by_agent),
       -- Takes no change: the newest read of the row says it, never on a tombstone.
       is_saved = iif(iif(excluded.change > change, excluded.deleted_at, deleted_at) IS NULL, excluded.is_saved, 0),
       deleted_at = iif(excluded.change > change, excluded.deleted_at, deleted_at),
@@ -444,7 +450,8 @@ export const messageRowStatements = {
         OR (excluded.change = change
           AND (mentions IS NOT excluded.mentions OR mentions_reader IS NOT excluded.mentions_reader
             OR reactions IS NOT excluded.reactions OR slack_author IS NOT excluded.slack_author
-            OR only_in_zeke IS NOT excluded.only_in_zeke OR pinned IS NOT excluded.pinned))
+            OR only_in_zeke IS NOT excluded.only_in_zeke OR pinned IS NOT excluded.pinned
+            OR sent_by_agent IS NOT excluded.sent_by_agent))
         OR is_saved IS NOT iif(iif(excluded.change > change, excluded.deleted_at, deleted_at) IS NULL, excluded.is_saved, 0)
         OR ${bringsMedia}
         OR ${bringsSlackReasons}
@@ -465,7 +472,7 @@ export const messageRowStatements = {
     SET text = ?, edited_at = ?, mentions = ?, mentions_reader = ?, change = ?, deleted_at = ?,
       author_id = ?, files = ?, reactions = ?, files_not_copied = ?, slack_author = ?,
       open_in_slack = ?, from_slack = ?, slack_not_sent = ?, only_in_zeke = ?,
-      slack_files = ?, link_previews = ?, pinned = ?, is_saved = ?
+      slack_files = ?, link_previews = ?, pinned = ?, is_saved = ?, sent_by_agent = ?
     WHERE run_id = ? AND sequence = ? AND message_id = ? AND change < ?`,
   // The person saved or unsaved a message on this computer: every run's
   // row of it says so at once (a save takes no `change`). Never marks a
@@ -551,7 +558,7 @@ export const messageRowStatements = {
   editedIn: `SELECT text, edited_at, mentions, mentions_reader, change, deleted_at, author_id,
       files, parent_message_id, reply_count, last_reply_at, last_reply_sequence, recent_repliers,
       reactions, files_not_copied, slack_author, open_in_slack, from_slack, slack_not_sent,
-      only_in_zeke, slack_files, link_previews, pinned, is_saved
+      only_in_zeke, slack_files, link_previews, pinned, is_saved, sent_by_agent
     FROM messages
     WHERE run_id = ? AND sequence = ? AND message_id = ? AND change > 0`,
   saveAuthor: `INSERT INTO authors (user_id, name) VALUES (?, ?)
@@ -662,6 +669,9 @@ const messageOfRow = (channelId: string, row: Row) => ({
   // Left out when not, as the server leaves it out.
   ...slackNotSentFields(row["slack_not_sent"]),
   ...(row["only_in_zeke"] === 1 ? { onlyInZeke: true } : {}),
+  ...(row["sent_by_agent"] === null || row["sent_by_agent"] === undefined
+    ? {}
+    : { sentByAgent: row["sent_by_agent"] }),
   // Left out with none, as the server leaves them out.
   ...(row["slack_files"] === null || row["slack_files"] === undefined
     ? {}
@@ -853,6 +863,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       linkPreviewsColumnOf(message),
       pinnedColumnOf(message),
       isSavedOf(message),
+      sentByAgentOf(message),
     );
     if (message.author !== null) {
       statements.saveAuthor.run(message.author.userId, message.author.name);
@@ -891,6 +902,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       readonly linkPreviews: string | null;
       readonly pinned: string | null;
       readonly isSaved: number;
+      readonly sentByAgent: string | null;
     },
     held?: { readonly text: string; readonly linkPreviews: string | null },
   ) => {
@@ -914,6 +926,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       columns.linkPreviews,
       columns.pinned,
       columns.isSaved,
+      columns.sentByAgent,
       runId,
       sequence,
       messageId,
@@ -1032,6 +1045,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
           linkPreviews: linkPreviewsColumnOf(message),
           pinned: pinnedColumnOf(message),
           isSaved: isSavedOf(message),
+          sentByAgent: sentByAgentOf(message),
         },
         { text: textOf(held["text"]), linkPreviews: textOrNull(held["link_previews"]) },
       );
@@ -1311,6 +1325,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
             linkPreviews: textOrNull(edited["link_previews"]),
             pinned: textOrNull(edited["pinned"]),
             isSaved: numberOf(edited["is_saved"]),
+            sentByAgent: textOrNull(edited["sent_by_agent"]),
           });
           if (summaryWhole) {
             statements.summaryOutright.run(

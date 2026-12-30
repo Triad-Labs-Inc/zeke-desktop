@@ -34,6 +34,7 @@ import {
   toLayout17,
   toLayout18,
   toLayout19,
+  toLayout31,
 } from "./cacheFakes.ts";
 
 /**
@@ -858,6 +859,7 @@ describe("edits in the cache", () => {
     raw.exec(`
       UPDATE messages SET parent_excerpt = 'Message 1' WHERE parent_message_id IS NOT NULL;
       ALTER TABLE unsent_messages DROP COLUMN draft_id;
+      ALTER TABLE messages DROP COLUMN sent_by_agent;
       ALTER TABLE messages DROP COLUMN pinned;
       ALTER TABLE messages DROP COLUMN is_saved;
       DROP TABLE space_lists;
@@ -2615,5 +2617,40 @@ describe("pins and saved messages in the cache", () => {
     } finally {
       raw.close();
     }
+  });
+});
+
+const namesOf = (database: ReturnType<typeof openCacheDatabase>) =>
+  cachedMessages(database.newestMessages(engine, generalId, 50)).map(
+    (message) => message.sentByAgent,
+  );
+
+describe("the agent that sent a message as its author, in the cache", () => {
+  it("is kept through an edit, and goes with a delete", () => {
+    const { database } = openFile();
+    const sent = { ...written(2), sentByAgent: "Claude Code" };
+    database.saveMessages(engine, generalId, pageAt([written(1), sent, written(3)], 3, 0));
+    assert.deepStrictEqual(namesOf(database), [undefined, "Claude Code", undefined]);
+    database.saveChanges(engine, generalId, [{ ...sent, text: "Edited", change: 1 }], {
+      from: 0,
+      reached: 1,
+    });
+    assert.deepStrictEqual(namesOf(database), [undefined, "Claude Code", undefined]);
+    database.saveChanges(engine, generalId, [deletedCopy(sent, 2)], { from: 1, reached: 2 });
+    assert.deepStrictEqual(namesOf(database), [undefined, undefined]);
+    database.close();
+  });
+
+  it("is taken from a copy of the same change when the row an older app saved has none", () => {
+    const { filePath, database } = openFile();
+    database.saveMessages(engine, generalId, pageAt([written(1), written(2)], 2, 0));
+    database.close();
+    toLayout31(filePath);
+    const reopened = openCacheDatabase(filePath);
+    assert.deepStrictEqual(namesOf(reopened), [undefined, undefined]);
+    const sent = { ...written(2), sentByAgent: "Codex" };
+    reopened.saveMessages(engine, generalId, pageAt([written(1), sent], 2, 0));
+    assert.deepStrictEqual(namesOf(reopened), [undefined, "Codex"]);
+    reopened.close();
   });
 });

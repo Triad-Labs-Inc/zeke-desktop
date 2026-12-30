@@ -83,6 +83,18 @@ const isoOf = (date: Date) => date.toISOString();
 
 const counts = { inProgress: 2, archived: 1, completed: 0, due: 1 };
 
+describe("a message an agent sent as its author", () => {
+  it("reads as the shared Schema does, and is kept as it was read", () => {
+    const body = messageBody(1, { sentByAgent: "Claude Code" });
+    expect(sharedDecodes(SharedMessage, body)).toBe(true);
+    const message = readMessage(body);
+    expect(message?.sentByAgent).toBe("Claude Code");
+    // The phone's cache holds the message as JSON and reads it back the same way.
+    expect(readMessage(JSON.parse(JSON.stringify(message)))).toEqual(message);
+    expect(readMessage(messageBody(2))?.sentByAgent).toBeUndefined();
+  });
+});
+
 describe("pins and saved items on the wire", () => {
   it("reads a message's pin and saved mark as the shared Schema does", () => {
     const body = messageBody(1, { pinned: pinBody, isSaved: true });

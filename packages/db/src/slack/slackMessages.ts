@@ -1,4 +1,5 @@
 import { mentionClaimsOf } from "@zeke/shared/mentionClaims";
+import { withoutSlackAgentLine } from "@zeke/shared/slackText";
 import { grantsDmSync } from "@zeke/shared/slackDms";
 import { canSeeSlackPeople } from "@zeke/shared/workspacePermissions";
 import { isReaction, maxReactionsPerMessage } from "@zeke/shared/reactionEmoji";
@@ -1147,7 +1148,6 @@ export const editSlackMessage = (
     if (!isSlackTs(input.slackTs) || !isSlackTs(input.versionTs)) {
       return { kind: "unmapped" } as const;
     }
-    const claims = mentionClaimsOf(input.text);
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
@@ -1167,17 +1167,23 @@ export const editSlackMessage = (
           .set({ versionTs: input.versionTs })
           .where(slackMessageKey(linked, input.slackTs))
           .pipe(Effect.mapError(toDatabaseError));
+        // Slack holds the line that names the agent below the text; Zeke keeps it beside the text.
+        const { sentByAgent } = found.row;
+        const text =
+          sentByAgent === null ? input.text : withoutSlackAgentLine(input.text, sentByAgent);
         // The same text is no edit: a change of Slack's unfurls alone goes
         // through `setSlackLinkPreviews`, the caller's one other path.
-        if (found.row.kind !== "text" || found.row.text === input.text) {
+        // One that leaves only the agent's line empties the message, which no edit from Slack does.
+        if (found.row.kind !== "text" || found.row.text === text || text.trim() === "") {
           return { kind: "unchanged" } as const;
         }
-        const linkPreviews = previewsAfterSlackChange(found.row, input.linkPreviews, input.text);
+        const linkPreviews = previewsAfterSlackChange(found.row, input.linkPreviews, text);
         const edited = yield* rewriteMessage(tx, scopeOf(linked), {
           row: found.row,
           kind: channel.kind,
-          claims,
-          text: input.text,
+          // Of the message's own words: an agent's name mentions nobody.
+          claims: mentionClaimsOf(text),
+          text,
           editId: null,
           authorUserId: found.row.authorUserId,
           onlineUserIds: input.onlineUserIds,

@@ -1,10 +1,12 @@
 import { assert, describe, it } from "@effect/vitest";
+import { docLinkOf } from "@zeke/shared/docPermalinks";
 import { type MessageLinkTarget, messageLinkOf } from "@zeke/shared/messagePermalinks";
-import { publicChannelsPath } from "@zeke/shared";
+import { type OpenedPlace, publicChannelsPath } from "@zeke/shared";
 import { Effect, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import { IpcChannel } from "../src/ipc.ts";
 import { Channels } from "../src/main/channels/Channels.ts";
+import { PlaceListener } from "../src/main/PlaceListener.ts";
 import { MessageLinks } from "../src/main/messageLinks/MessageLinks.ts";
 import { makeMessageLinksIpcHandlers } from "../src/main/messageLinks/messageLinksIpc.ts";
 import { ComposerChoices } from "../src/main/composer/ComposerChoices.ts";
@@ -81,10 +83,12 @@ const adaWorld = (options: { readonly graceSignedIn?: boolean } = {}) => {
   const vaulted = messageRoutes.post(vault, grace, "In the vault");
   const lobbied = messageRoutes.post(lobby, grace, "In the lobby");
   const clipboard = makeFakeClipboard();
+  const places: Array<OpenedPlace> = [];
   return {
     world,
     liveWorld,
     clipboard,
+    places,
     engine,
     compilers,
     elsewhere,
@@ -138,6 +142,14 @@ const run = <A, E>(
     Effect.provide(
       MessageLinks.layer(options).pipe(
         Layer.provide(setup.clipboard.layer),
+        Layer.provide(
+          Layer.succeed(
+            PlaceListener,
+            PlaceListener.of({
+              opened: (place) => Effect.sync(() => void setup.places.push(place)),
+            }),
+          ),
+        ),
         Layer.provideMerge(
           liveLayer(
             setup.world,
@@ -514,6 +526,59 @@ describe("Opening a message link", () => {
       );
       assert.deepStrictEqual(links, { opened: false, copied: false });
       assert.deepStrictEqual(setup.clipboard.copied, []);
+    }),
+  );
+});
+
+describe("Opening a doc's link", () => {
+  const docId = "d0c00000-0000-4000-8000-000000000001";
+
+  it.effect("shows the doc in the app, first going to its workspace, never in a browser", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, compilers, engine, places } = setup;
+      yield* run(
+        setup,
+        Effect.gen(function* () {
+          yield* clickLink(docLinkOf(serverAddress, { workspaceId: engine, docId })!);
+          yield* clickLink(docLinkOf(serverAddress, { workspaceId: compilers, docId })!);
+          assert.strictEqual((yield* (yield* Workspaces).view).selected?.workspaceId, compilers);
+          assert.isNull((yield* (yield* Messages).view).notice);
+        }),
+      );
+      const place = { kind: "doc", docId } as const;
+      assert.deepStrictEqual(places, [
+        { accountId: ada.id, workspaceId: engine, place },
+        { accountId: ada.id, workspaceId: compilers, place },
+      ]);
+      assert.deepStrictEqual(world.browser.opened, []);
+    }),
+  );
+
+  it.effect("shows nothing of a workspace Ada is not in, and leaves look-alikes alone", () =>
+    Effect.gen(function* () {
+      for (const graceSignedIn of [false, true]) {
+        const setup = adaWorld({ graceSignedIn });
+        const { world, elsewhere, compilers, engine, places } = setup;
+        const link = docLinkOf(serverAddress, { workspaceId: compilers, docId })!;
+        const lookAlike = link.replace(serverAddress, "https://zeke.example.com");
+        yield* run(
+          setup,
+          Effect.gen(function* () {
+            yield* clickLink(docLinkOf(serverAddress, { workspaceId: elsewhere, docId })!);
+            assert.strictEqual(
+              (yield* (yield* Messages).view).notice,
+              graceSignedIn ? notices.docLinkNotOpenedAccounts : notices.docLinkNotOpened,
+            );
+            assert.strictEqual((yield* (yield* Workspaces).view).selected?.workspaceId, engine);
+            assert.deepStrictEqual(world.browser.opened, []);
+            yield* clickLink(lookAlike);
+            yield* waitUntil("the look-alike opened", () => world.browser.opened.length === 1);
+          }),
+        );
+        assert.deepStrictEqual(world.browser.opened, [lookAlike]);
+        assert.deepStrictEqual(places, []);
+      }
     }),
   );
 });

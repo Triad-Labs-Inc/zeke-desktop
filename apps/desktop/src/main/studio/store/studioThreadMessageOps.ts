@@ -177,6 +177,11 @@ export const isOpenQuestionSql = (alias: string): string => `(
      WHERE answer.in_reply_to = ${alias}.id AND answer.kind = 'answer'
        AND answer.state <> 'cancelled'
   )
+  -- One about a message to send is settled with it, also when its answer was never read.
+  AND NOT EXISTS (
+    SELECT 1 FROM workspace_sends sending
+     WHERE sending.id = ${alias}.id AND sending.status <> 'waiting'
+  )
 )`;
 
 const isAtWorkSql = (runId: string): string => `EXISTS (

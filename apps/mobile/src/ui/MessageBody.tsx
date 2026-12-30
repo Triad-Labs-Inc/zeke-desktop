@@ -8,15 +8,15 @@ import {
   View,
 } from "react-native";
 import { type MentionNames, mentionLook } from "../lib/messageModel.ts";
-import { openLink } from "../platform/openLink.ts";
+import { useOpenMessageLink } from "../state/useOpenMessageLink.ts";
 import { useTheme } from "../theme/ThemeProvider.tsx";
 import { platformFontFamilies } from "../theme/fonts.ts";
 
 /**
  * A message's text, drawn from the tree `parseMessage` reads (the one
  * Markdown rule every app shares): bold, italics, strikethrough, inline
- * code, code blocks, quotes, lists, links (opened only through
- * `openLink`'s allowlist), and mention chips. Never HTML: every piece is
+ * code, code blocks, quotes, lists, links (a doc's opens here, any other
+ * only through `openLink`'s allowlist), and mention chips. Never HTML: every piece is
  * a React Native `Text`.
  */
 export function MessageBody({
@@ -33,6 +33,7 @@ export function MessageBody({
   readonly onMessageActions?: () => void;
 }) {
   const theme = useTheme();
+  const openLink = useOpenMessageLink();
   const { colors, spacing, radii, typography } = theme;
   const blocks = useMemo(() => parseMessage(text), [text]);
   const ink = muted ? colors.secondary : colors.onSurface;

@@ -1548,11 +1548,17 @@ const sendWithFiles = (
   session: TestSession,
   text: string,
   fileIds: ReadonlyArray<string>,
+  sentByAgent?: string,
 ) =>
   Effect.gen(function* () {
     const response = yield* team.fetchSlack(
       channelMessagesPath(team.workspaceId, linked.channelId),
-      jsonRequest("POST", session.token, { clientMessageId: crypto.randomUUID(), text, fileIds }),
+      jsonRequest("POST", session.token, {
+        clientMessageId: crypto.randomUUID(),
+        text,
+        fileIds,
+        sentByAgent,
+      }),
     );
     return (yield* expectJson(response, 200, MessageSent)).message;
   });
@@ -1636,6 +1642,25 @@ describe("files from Zeke to Slack", () => {
           const before = (yield* mainList(team, linked)).length;
           yield* deliver(team, messageEvent(team, { ...posted, ts: posted?.ts ?? "" }));
           assert.strictEqual((yield* mainList(team, linked)).length, before);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "an agent's name in a share's comment notifies nobody, as it takes no parse=none",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          const fileId = yield* uploadFile(team, linked, team.linus, plainBytes(90), "notes.txt");
+          yield* sendWithFiles(team, linked, team.linus, "Notes", [fileId], "Bot @channel");
+          yield* runJobs(team, 4);
+          const [share] = writesOf(team, "files.completeUploadExternal");
+          assert.strictEqual(
+            share?.form["initial_comment"],
+            "Notes\nSent by Bot \uff20channel, from Zeke",
+          );
         }),
       ),
     timeout,

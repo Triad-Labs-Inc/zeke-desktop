@@ -25,6 +25,8 @@ import {
   removeLinkPreviewPath,
   SendMessageRequest,
   sendMessagePath,
+  sentMessagePath,
+  SentMessageFound,
   showLinkPreviewsPath,
   ThreadPage,
   threadReadPath,
@@ -96,6 +98,7 @@ const decodeChannelUnreadPosition = Schema.decodeUnknownEffect(ChannelUnreadPosi
 const encodeMarkChannelUnread = Schema.encodeEffect(MarkChannelUnreadRequest);
 const decodeThreadReadPosition = Schema.decodeUnknownEffect(ThreadReadPosition);
 const encodeMarkThreadRead = Schema.encodeEffect(MarkThreadReadRequest);
+const decodeSentMessageFound = Schema.decodeUnknownEffect(SentMessageFound);
 const decodeMessageSent = Schema.decodeUnknownEffect(MessageSent);
 const decodeMessageEdited = Schema.decodeUnknownEffect(MessageEdited);
 const decodeMessageDeleted = Schema.decodeUnknownEffect(MessageDeleted);
@@ -262,6 +265,17 @@ export interface MessagesApi {
     messageId: string,
     options: { readonly before?: number; readonly limit?: number },
   ): Effect.Effect<PositionedThreadPage, ThreadCallFailure>;
+
+  /**
+   * The person's own message with `clientMessageId`, from
+   * `GET …/sent-messages/<clientMessageId>`; `null` when none was ever saved.
+   */
+  findSentMessage(
+    token: string,
+    workspaceId: string,
+    channelId: string,
+    clientMessageId: string,
+  ): Effect.Effect<SentMessageFound, ChannelsCallFailure>;
 
   /**
    * The latest sequence of each channel the token's person is in, in one
@@ -450,6 +464,14 @@ export const makeMessagesApi = ({
       { method: "GET", headers: bearer(token) },
       [noSuchWorkspace, noSuchChannel, noSuchMessage],
       decodePositionedThreadPage,
+    ),
+
+  findSentMessage: (token, workspaceId, channelId, clientMessageId) =>
+    sendReadingRefusals(
+      sentMessagePath(workspaceId, channelId, clientMessageId),
+      { method: "GET", headers: bearer(token) },
+      [noSuchWorkspace, noSuchChannel],
+      decodeSentMessageFound,
     ),
 
   listChannelSequences: (token, workspaceId, options) =>

@@ -1,7 +1,8 @@
 import { useSyncExternalStore } from "react";
-import type { StudioQuestionReply } from "../../studioIpc.ts";
+import type { StudioAnswerSendRequest, StudioQuestionReply } from "../../studioIpc.ts";
 import { forgetQuestionDraft } from "./studioQuestionDrafts.ts";
 import { studioStore } from "./studioStore.ts";
+import type { StudioQuestionOutcome } from "./studioStoreTypes.ts";
 
 /**
  * Answers on their way to main, and why one could not be saved, by question.
@@ -40,13 +41,14 @@ export const useQuestionAnswering = (questionId: string): StudioQuestionAnswerin
   useSyncExternalStore(subscribe, () => questionAnsweringOf(questionId));
 
 /** Rejects only when the answer was not saved, never when nobody can tell any more. */
-export const answerStudioQuestion = async (
+const save = async (
   questionId: string,
-  reply: StudioQuestionReply,
+  saving: "send" | "skip",
+  answer: () => Promise<StudioQuestionOutcome>,
 ): Promise<void> => {
-  change(questionId, { saving: reply.kind === "skip" ? "skip" : "send", problem: null });
-  const { scope, actions } = studioStore.getState();
-  const outcome = await actions.answerQuestion(questionId, reply);
+  change(questionId, { saving, problem: null });
+  const { scope } = studioStore.getState();
+  const outcome = await answer();
   if (outcome.kind === "saved") {
     if (scope !== null) forgetQuestionDraft(scope, questionId);
     // The card changes once main tells every window.
@@ -64,6 +66,23 @@ export const answerStudioQuestion = async (
   // Reported, so it holds none of what was asked or answered.
   throw new Error("An answer to a Studio question was not saved.");
 };
+
+export const answerStudioQuestion = (
+  questionId: string,
+  reply: StudioQuestionReply,
+): Promise<void> =>
+  save(questionId, reply.kind === "skip" ? "skip" : "send", () =>
+    studioStore.getState().actions.answerQuestion(questionId, reply),
+  );
+
+/** Sends or declines the message a question is about, which has the same ID. */
+export const answerStudioSend = (
+  questionId: string,
+  action: StudioAnswerSendRequest["action"],
+): Promise<void> =>
+  save(questionId, action.kind === "decline" ? "skip" : "send", () =>
+    studioStore.getState().actions.answerSend(questionId, action),
+  );
 
 /** Once a question is no longer open. */
 export const forgetQuestionAnswering = (questionId: string): void => {

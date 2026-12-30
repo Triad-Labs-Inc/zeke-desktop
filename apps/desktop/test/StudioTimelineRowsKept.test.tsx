@@ -14,6 +14,7 @@ import type {
 import { checkGeneratedUi, saveGeneratedUi } from "@zeke/shared/generatedUi";
 import type { StudioThreadQuestion } from "@zeke/shared/studioQuestions";
 import { topLevelStudioChatPlace } from "@zeke/shared/studioState";
+import type { StudioWorkspaceSend } from "@zeke/shared/studioWorkspaceSends";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { StudioPage } from "../src/renderer/components/studio/studio-page.tsx";
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
@@ -564,6 +565,51 @@ describe("a kept page reads as a freshly drawn one", () => {
     send({ kind: "thread_message_sent", chatId, message: { ...to, state: "cancelled" } });
     expect(part(kept, "a-r1").getByText(/^Message to/)).toBeDefined();
     expectFresh(kept);
+  });
+
+  it("when a message goes to a channel without asking, and only its own turn is drawn", async () => {
+    const kept = await openThread(withLiveTurn(3));
+    const sending: StudioWorkspaceSend = {
+      id: "send",
+      chatId,
+      runId: "r1",
+      status: "sending",
+      isAsked: false,
+      place: {
+        kind: "channel",
+        channelId: "c-launch",
+        personId: null,
+        name: "launch",
+        people: 6,
+        slackChannel: null,
+        isExternal: false,
+        companies: [],
+        replyTo: null,
+        alsoInChannel: false,
+      },
+      text: "We ship on Friday.",
+      agent: "Claude Code",
+      reasons: [],
+      isUnsure: false,
+      failure: null,
+      messageId: null,
+      createdAt: now,
+      settledAt: null,
+    };
+    const rowText = () => part(kept, "a-r1").getByRole("list", { name: "Messages sent as you" });
+    send({ kind: "workspace_send_changed", chatId, send: sending });
+    expect(takeDrawn().turns).toEqual(["r1"]);
+    expectFresh(kept);
+    send({
+      kind: "workspace_send_changed",
+      chatId,
+      send: { ...sending, status: "sent", messageId: "m1", settledAt: now },
+    });
+    expect(rowText().textContent).toMatch(/^Sent to # launch/);
+    expectFresh(kept);
+    takeDrawn();
+    send(delta(" on"));
+    expect(takeDrawn().turns).toEqual(["live"]);
   });
 
   it("when a file appears on an older turn, and a link to it starts to lead there", async () => {

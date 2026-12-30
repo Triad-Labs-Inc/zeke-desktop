@@ -18,6 +18,8 @@ export {
   ChannelNameTaken,
   ChannelNotFound,
   channelPath,
+  ChannelCompanies,
+  channelCompaniesPath,
   ChannelSlackPeopleList,
   channelSlackPeoplePath,
   ChannelSlackPerson,
@@ -272,6 +274,8 @@ export {
   messagesChangedAfterPath,
   MessageSent,
   sendMessagePath,
+  sentMessagePath,
+  SentMessageFound,
   SlackLinkedEvent,
   MessageReaction,
   linkPreviewPicturePath,
@@ -306,6 +310,7 @@ export {
   MarkThreadReadRequest,
   ReplyNotAllowed,
   SendMessageRequest,
+  SentByAgent,
   excerptOf,
   threadExcerptLength,
   ThreadPage,
@@ -663,6 +668,7 @@ export {
   ThemeChoice,
 } from "./DesktopAppearance.ts";
 export { MacOptionsView, type MacOptionsViewEncoded } from "./DesktopMacOptions.ts";
+export { OpenedPlace } from "./DesktopPlaces.ts";
 export { TelemetryView, type TelemetryViewEncoded } from "./DesktopTelemetry.ts";
 export {
   FollowedThreadsStatus,
@@ -1570,7 +1576,9 @@ export {
   zekeMaxToolArgumentsBytes,
   zekeMaxToolMessageLength,
   zekeMaxToolNameLength,
+  zekeMaxChannelMessagesPerRun,
   zekeMaxToolResultBytes,
+  zekeSendChannelMessageTool,
   zekeReadThreadTool,
   zekeReadThreadViews,
   zekeSearchPageSize,

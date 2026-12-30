@@ -1146,6 +1146,8 @@ export interface Message {
   readonly clientMessageId: string;
   readonly author: MessageAuthor | null;
   readonly text: string;
+  /** The agent that wrote and sent it as its author; missing when no agent did. */
+  readonly sentByAgent?: string;
   readonly createdAt: string;
   readonly event: MessageEvent | null;
   readonly thread: ThreadSummary | null;
@@ -1692,6 +1694,7 @@ const isPositiveOrNull = (value: unknown): value is number | null =>
 /** The optional flags and short fields of a message, checked and copied when present. */
 const messageExtras = (body: Record<string, unknown>) => {
   const checks: ReadonlyArray<readonly [string, (value: unknown) => boolean]> = [
+    ["sentByAgent", isStringValue],
     ["mentionsReader", isBoolean],
     ["editedAt", isDateTimeOrNull],
     ["change", isPositiveOrNull],

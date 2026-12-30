@@ -78,7 +78,7 @@ export class StudioInvalidTransitionError extends Schema.TaggedError<
   StudioInvalidTransitionError,
   { readonly brand: unique symbol }
 >()("StudioInvalidTransitionError", {
-  entity: Schema.Literals(["run", "approval", "message", "thread_message"]),
+  entity: Schema.Literals(["run", "approval", "message", "thread_message", "workspace_send"]),
   id: Schema.String,
   from: Schema.String,
   to: Schema.String,
@@ -99,6 +99,7 @@ export class StudioNotFoundError extends Schema.TaggedError<
     "project",
     "project_codebase",
     "thread_message",
+    "workspace_send",
   ]),
   id: Schema.String,
 }) {}

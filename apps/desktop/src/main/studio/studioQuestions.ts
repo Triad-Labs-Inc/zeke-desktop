@@ -21,6 +21,7 @@ import {
   studioRepositoryQuestionText,
   type StudioThreadQuestion,
 } from "@zeke/shared/studioQuestions";
+import { isStudioSendQuestion } from "@zeke/shared/studioWorkspaceSends";
 import { Effect } from "effect";
 import type {
   StudioAnswer,
@@ -573,6 +574,10 @@ export const makeStudioQuestions = (deps: StudioQuestionsDeps) => {
       }
       if (found.question.state === "cancelled") {
         return closedBefore;
+      }
+      // Only Send and Decline settle one (`studioWorkspaceSending.ts`).
+      if (isStudioSendQuestion(found.question)) {
+        return no("invalid_request", "Send or decline this message on its card.");
       }
       if (chat.status !== "active") {
         return no("invalid_state", "This thread is settled. Reopen it to answer.");

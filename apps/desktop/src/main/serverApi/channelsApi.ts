@@ -9,6 +9,8 @@ import {
   ChannelList,
   ChannelMemberList,
   channelMemberPath,
+  ChannelCompanies,
+  channelCompaniesPath,
   channelMembersPath,
   type ChannelNotify,
   channelNotifyPath,
@@ -54,6 +56,7 @@ const decodeChannel = Schema.decodeUnknownEffect(Channel);
 const decodeChannelList = Schema.decodeUnknownEffect(ChannelList);
 const decodePublicChannelList = Schema.decodeUnknownEffect(PublicChannelList);
 const decodeChannelMemberList = Schema.decodeUnknownEffect(ChannelMemberList);
+const decodeChannelCompanies = Schema.decodeUnknownEffect(ChannelCompanies);
 const decodeChannelSlackPeopleList = Schema.decodeUnknownEffect(ChannelSlackPeopleList);
 const encodeCreateChannel = Schema.encodeEffect(CreateChannelRequest);
 const encodeRenameChannel = Schema.encodeEffect(RenameChannelRequest);
@@ -138,6 +141,13 @@ export interface ChannelsApi {
     workspaceId: string,
     channelId: string,
   ): Effect.Effect<ChannelMemberList, ChannelsCallFailure>;
+
+  /** The other companies that share a channel through Slack, from `GET …/channels/<channelId>/companies`. */
+  listChannelCompanies(
+    token: string,
+    workspaceId: string,
+    channelId: string,
+  ): Effect.Effect<ChannelCompanies, ChannelsCallFailure>;
 
   /** Unmatched Slack-only people matching `query`, from `GET …/channels/<channelId>/slack-people`. */
   searchChannelSlackPeople(
@@ -327,6 +337,14 @@ export const makeChannelsApi = ({ sendReadingRefusals }: ServerApiTransport): Ch
       { method: "GET", headers: bearer(token) },
       [noSuchWorkspace, noSuchChannel],
       decodeChannelMemberList,
+    ),
+
+  listChannelCompanies: (token, workspaceId, channelId) =>
+    sendReadingRefusals(
+      channelCompaniesPath(workspaceId, channelId),
+      { method: "GET", headers: bearer(token) },
+      [noSuchWorkspace, noSuchChannel],
+      decodeChannelCompanies,
     ),
 
   searchChannelSlackPeople: (token, workspaceId, channelId, query) =>

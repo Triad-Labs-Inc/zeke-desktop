@@ -156,6 +156,8 @@ export interface FakeMessage {
   readonly parent: FakeMessage | null;
   /** Whether a reply shows in the main list too. */
   readonly alsoInChannel: boolean;
+  /** The agent that wrote it as its author; `undefined` for a message a person wrote. */
+  sentByAgent?: string;
   /** When it was deleted (`remove`), `null` while it is not. */
   deletedAt: string | null;
   /** Its reactions, one per person and emoji, in the order they were added. */
@@ -666,6 +668,7 @@ export const installMessageRoutes = (
         ? null
         : { _tag: "Person", userId: message.author.id, name: message.author.name, image: null },
     ...(message.slackAuthor === undefined ? {} : { slackAuthor: message.slackAuthor }),
+    ...(message.sentByAgent === undefined ? {} : { sentByAgent: message.sentByAgent }),
     ...(message.openInSlack === undefined ? {} : { openInSlack: message.openInSlack }),
     ...(readerId !== undefined && message.slackNotSentFor === readerId
       ? {
@@ -1871,6 +1874,9 @@ export const installMessageRoutes = (
       );
     if (attached !== undefined) {
       saved.files = attached;
+    }
+    if (known === undefined && request.value.sentByAgent !== undefined) {
+      saved.sentByAgent = request.value.sentByAgent;
     }
     const sentByPosition = askedByPosition(url);
     return json(200, {

@@ -6,6 +6,7 @@ import type {
 import {
   AddChannelMemberRequest,
   Channel,
+  ChannelCompanies,
   ChannelFavoriteSaved,
   ChannelMemberList,
   ChannelSlackPeopleList,
@@ -20,6 +21,8 @@ import {
   SetChannelFavoriteRequest,
   slackPeopleQueryMaxLength,
 } from "@zeke/shared";
+import { companiesSharing } from "@zeke/shared/externalCompanies";
+import { canSeeSlackPeople } from "@zeke/shared/workspacePermissions";
 import { DateTime, Effect } from "effect";
 import { captureMemberEvent } from "./analytics/Analytics.ts";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
@@ -41,6 +44,7 @@ import {
   routeChannelSequences,
   routeChannelUnread,
   routeMessages,
+  routeSentMessage,
 } from "./messageRoutes.ts";
 import { signedInAccess, signedInMember, signedInMemberAndChannel } from "./signedInRequests.ts";
 import { routeChannelPins, routeMessagePin } from "./pinRoutes.ts";
@@ -70,6 +74,8 @@ import { tellChannelDocsChanged } from "./tellDocRooms.ts";
  * - `POST channels/<channelId>/join` and `POST channels/<channelId>/leave`:
  *   answer the person's `ChannelList` after the change.
  * - `GET channels/<channelId>/members`: the people in the channel.
+ * - `GET channels/<channelId>/companies`: the other companies that share it
+ *   through Slack, as far as Zeke knows (`ChannelCompanies`).
  * - `POST channels/<channelId>/members` with `{ "userId": … }` and
  *   `DELETE channels/<channelId>/members/<userId>`: answer the
  *   `ChannelMemberList` after the change.
@@ -113,6 +119,7 @@ import { tellChannelDocsChanged } from "./tellDocRooms.ts";
 const encodeChannel = HttpServerResponse.schemaJson(Channel);
 const encodePublicChannelList = HttpServerResponse.schemaJson(PublicChannelList);
 const encodeChannelMemberList = HttpServerResponse.schemaJson(ChannelMemberList);
+const encodeChannelCompanies = HttpServerResponse.schemaJson(ChannelCompanies);
 const encodeChannelSlackPeopleList = HttpServerResponse.schemaJson(ChannelSlackPeopleList);
 const encodeChannelFavoriteSaved = HttpServerResponse.schemaJson(ChannelFavoriteSaved);
 
@@ -317,6 +324,30 @@ const searchChannelSlackPeople = (rawWorkspaceId: string, rawChannelId: string) 
     );
   });
 
+/**
+ * `GET /api/workspaces/<id>/channels/<channelId>/companies`. A guest, and someone
+ * who only views the channel, hears of an invite, which their lists leave out, only as a company
+ * without a name.
+ */
+const listChannelCompanies = (rawWorkspaceId: string, rawChannelId: string) =>
+  Effect.gen(function* () {
+    const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
+    const known = yield* (yield* Channels).listCompanies(access);
+    const seesInvites = access.isInChannel && canSeeSlackPeople(access.role);
+    const sharing = companiesSharing(known.companies, seesInvites ? known.invites : []);
+    return yield* encodeChannelCompanies(
+      {
+        _tag: "ChannelCompanies",
+        companies: sharing.companies,
+        hasUnnamed:
+          known.hasUnnamed || sharing.hasUnnamed || (!seesInvites && known.invites.length > 0),
+        sharedChangedAt:
+          known.sharedChangedAt === null ? null : DateTime.fromDateUnsafe(known.sharedChangedAt),
+      },
+      privateResponse,
+    );
+  });
+
 /** `POST /api/workspaces/<id>/channels/<channelId>/members`. */
 const addChannelMember = (rawWorkspaceId: string, rawChannelId: string) =>
   Effect.gen(function* () {
@@ -458,6 +489,14 @@ export const routeChannels = (
     }
     return method === "DELETE"
       ? answerFailures(removeChannelMember(workspaceId, channelId, decodeSegment(rawUserId)))
+      : undefined;
+  }
+  if (item === "sent-messages" && rawUserId !== undefined) {
+    return routeSentMessage(method, workspaceId, channelId, decodeSegment(rawUserId));
+  }
+  if (item === "companies" && rawUserId === undefined) {
+    return method === "GET"
+      ? answerFailures(listChannelCompanies(workspaceId, channelId))
       : undefined;
   }
   if (item === "slack-people" && rawUserId === undefined) {

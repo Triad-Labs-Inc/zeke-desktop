@@ -106,6 +106,8 @@ export interface ComposerEdit {
    * delete it.
    */
   readonly savesEmpty: boolean;
+  /** The agent that sent the message as the person: Slack's copy names it, which its limit counts. */
+  readonly sentByAgent: string | null;
   /** Where the box keeps what was typed, by message id (`MessageEditing.drafts`). */
   readonly drafts: DraftStore;
   /**
@@ -571,9 +573,10 @@ function ComposerBox({
   const synced = isSyncedWithSlack(channel);
   const maxLength = synced ? slackTextMaxLength : messageMaxLength;
   // One more read of the text, only in a synced channel and only when it changes.
+  const sentByAgent = edit?.sentByAgent ?? null;
   const counted = useMemo(
-    () => (synced ? slackLengthOf(sentText) : sentText.length),
-    [synced, sentText],
+    () => (synced ? slackLengthOf(sentText, sentByAgent) : sentText.length),
+    [synced, sentText, sentByAgent],
   );
   const tooLongBy = counted - maxLength;
   const problem =

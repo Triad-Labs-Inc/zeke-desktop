@@ -427,6 +427,8 @@ export const MessageView = Schema.Struct({
    * the row shows a muted "Only in Zeke" label. Missing otherwise.
    */
   onlyInZeke: Schema.optionalKey(Schema.Literal(true)),
+  /** The agent that sent it as its author (`Message.sentByAgent`); missing for none, or deleted. */
+  sentByAgent: Schema.optionalKey(Schema.String),
   /**
    * For a message from Slack, its Slack files that are not among `files`
    * ({@link SlackFileView}), drawn after them as cards; missing for none.

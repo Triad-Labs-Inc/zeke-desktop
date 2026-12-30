@@ -24,6 +24,7 @@ import type {
   UpdatesViewEncoded,
   WorkspacesViewEncoded,
   WorkspaceStorageViewEncoded,
+  OpenedPlace,
 } from "@zeke/shared";
 import { addedFilesHandedOver, type AddedFilesView } from "../addedFilesIpc.ts";
 import { contextBridge, type IpcRendererEvent, ipcRenderer, webUtils } from "electron";
@@ -487,6 +488,13 @@ const api: ZekeApi = {
       messageId,
     }),
   openMessageLink: (url) => ipcRenderer.invoke(IpcChannel.openMessageLink, url),
+  onPlaceOpened: (listener) => {
+    const handler = (_event: IpcRendererEvent, place: OpenedPlace) => listener(place);
+    ipcRenderer.on(IpcChannel.placeOpened, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.placeOpened, handler);
+    };
+  },
   openInSlack: (accountId, workspaceId, channelId, messageId) =>
     ipcRenderer.invoke(IpcChannel.openInSlack, {
       accountId,

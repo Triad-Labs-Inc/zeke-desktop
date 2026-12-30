@@ -111,6 +111,39 @@ describe("SendMessageRequest", () => {
     }),
   );
 
+  it.effect("takes the name of the agent that sends it: one plain line, never padded", () =>
+    Effect.gen(function* () {
+      const decode = Schema.decodeUnknownEffect(SendMessageRequest);
+      // A zero-width joiner is part of an emoji.
+      for (const sentByAgent of ["Claude Code", "x".repeat(64), "👩\u200d💻", "字"]) {
+        const body = { clientMessageId, text: "hi", sentByAgent };
+        assert.deepStrictEqual(yield* decode(body), body);
+      }
+      for (const sentByAgent of [
+        "",
+        " ",
+        " Codex",
+        "Codex ",
+        "x".repeat(65),
+        "Co\ndex",
+        "Co\u0000dex",
+        "Co\u2028dex",
+        "Co\u202edex",
+        "Co\u061cdex",
+        "\u200b",
+        "\u200c\u200d",
+        "\ufeff",
+        "\u3164",
+        "\u2800",
+        "Co\ud800dex",
+        null,
+        42,
+      ]) {
+        yield* fails(decode({ clientMessageId, text: "hi", sentByAgent }));
+      }
+    }),
+  );
+
   it.effect("takes up to ten distinct files, and then the text may be empty", () =>
     Effect.gen(function* () {
       const decode = Schema.decodeUnknownEffect(SendMessageRequest);
@@ -274,6 +307,17 @@ describe("Message, MessagePage and MessageSent", () => {
 
       const empty = { _tag: "MessagePage", messages: [], latestSequence: 0, hasMore: false };
       yield* Schema.decodeUnknownEffect(MessagePage)(empty);
+    }),
+  );
+
+  it.effect("carry the agent that sent it beside its author, who stays a person", () =>
+    Effect.gen(function* () {
+      const decode = Schema.decodeUnknownEffect(Message);
+      const sent = yield* decode({ ...encodedMessage, sentByAgent: "Claude Code" });
+      assert.strictEqual(sent.sentByAgent, "Claude Code");
+      assert.strictEqual(sent.author?.["_tag"], "Person");
+      assert.isUndefined((yield* decode(encodedMessage)).sentByAgent);
+      yield* fails(decode({ ...encodedMessage, sentByAgent: "x".repeat(65) }));
     }),
   );
 

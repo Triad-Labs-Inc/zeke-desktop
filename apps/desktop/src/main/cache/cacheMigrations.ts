@@ -694,6 +694,17 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
       ALTER TABLE unsent_messages ADD COLUMN draft_id TEXT;
     `);
   },
+  (database) => {
+    // The agent that sent a message as its author (`Message.sentByAgent`),
+    // by name; NULL when the person did.
+    //
+    // Runs and the send queue are kept: a row an app from before this saved
+    // takes the name from the next read of it (`insert` in
+    // `cacheMessages.ts`), since a name never changes with an edit.
+    database.exec(`
+      ALTER TABLE messages ADD COLUMN sent_by_agent TEXT;
+    `);
+  },
 ];
 
 /** The first layout with the doc tables (`cacheDocs.ts`), for reading a kept or reduced file. */

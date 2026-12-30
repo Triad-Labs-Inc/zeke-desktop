@@ -313,6 +313,10 @@ export const checkConversationPerson = (
  * in this transaction, so it is gone exactly when the message is there; a
  * retry ends it too. A draft of another box than the message's own is left
  * alone, and a send without one touches no draft.
+ *
+ * Agents: with `sentByAgent`, an agent sends it as the person, who stays its
+ * author in every rule above. The name is saved beside the text and goes to
+ * Slack as a line below it, which counts to Slack's length.
  */
 export const sendMessage = (
   access: ChannelAccess,
@@ -328,6 +332,8 @@ export const sendMessage = (
     readonly slackBot?: boolean;
     /** The draft it was written as, a uuid; none when left out. */
     readonly draftId?: string | undefined;
+    /** The agent that sends it as the person, by name; none when they do. */
+    readonly sentByAgent?: string | undefined;
   },
 ): Effect.Effect<
   SentMessage,
@@ -412,7 +418,9 @@ export const sendMessage = (
         if (conversationKey !== null && sync === undefined) {
           yield* checkConversationPerson(tx, access, conversationKey);
         }
-        const postAs = sync === undefined ? null : yield* checkSlackPost(sync, input.text);
+        const sentByAgent = input.sentByAgent ?? null;
+        const postAs =
+          sync === undefined ? null : yield* checkSlackPost(sync, input.text, { sentByAgent });
         const parentMessageId =
           input.reply === null
             ? null
@@ -442,6 +450,7 @@ export const sendMessage = (
           slackAuthorId: null,
           onlineUserIds: input.onlineUserIds ?? [],
           linkPreviews,
+          sentByAgent,
         });
         if (fileIds.length > 0) {
           yield* attachFiles(tx, access, { messageId: inserted.messageId, fileIds });
@@ -511,6 +520,7 @@ export const sendMessage = (
                 // A message just sent is in no one's pins or saved items yet.
                 pinned: null,
                 isSaved: false,
+                sentByAgent,
               }
             : yield* readMessage(tx, access, inserted.messageId);
         const sent: SentMessage = {
@@ -554,6 +564,8 @@ export interface MessageToInsert {
   readonly linkPreviews: ReadonlyArray<StoredLinkPreview> | null;
   /** For a doc card (`docCards.ts`): the row is `doc-shared`, not `text`. */
   readonly docShared?: DocSharedEvent;
+  /** The agent that sends it as its author, by name; none when left out. */
+  readonly sentByAgent?: string | null;
 }
 
 /**
@@ -592,6 +604,7 @@ export const insertMessage = (tx: Transaction, scope: ChannelScope, input: Messa
         slackAuthorId: input.slackAuthorId,
         position: positionSql,
         linkPreviews: input.linkPreviews,
+        sentByAgent: input.sentByAgent ?? null,
       })
       .returning({ id: messages.id, position: messages.position, createdAt: messages.createdAt })
       .pipe(Effect.mapError(toDatabaseError));
@@ -678,6 +691,27 @@ export const mainListPageFilter = (
     input.before === undefined ? undefined : lt(column, input.before),
   );
 };
+
+/**
+ * The message the person sent to the channel with `clientMessageId`, or `null`: what a retry of
+ * that send would answer, without sending. Never someone else's, though they chose the same id;
+ * one deleted since is found too. Whoever may read the channel may ask, also once it is archived
+ * or they may no longer post there. `clientMessageId` must be a uuid, which the server checks.
+ */
+export const findSentMessage = (
+  access: ChannelAccess,
+  clientMessageId: string,
+): Effect.Effect<ChannelMessage | null, NoChannelAccess | DatabaseError, Database> =>
+  Effect.gen(function* () {
+    yield* checkCanRead(access);
+    const drizzle = drizzleOf(yield* Database);
+    const [row] = yield* selectMessages(
+      drizzle,
+      access,
+      and(eq(messages.authorUserId, access.userId), eq(messages.clientMessageId, clientMessageId)),
+    ).pipe(Effect.mapError(toDatabaseError));
+    return row === undefined ? null : yield* toChannelMessage(drizzle, access, row);
+  }).pipe(Effect.withSpan("findSentMessage"));
 
 /**
  * The page of at most `limit` main-list messages just before sequence

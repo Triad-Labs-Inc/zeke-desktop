@@ -392,6 +392,7 @@ export const applyScopePatches = (
       case "thread_messages_stopped":
       case "thread_question_changed":
       case "thread_question_removed":
+      case "workspace_send_changed":
       case "thread_message_sent":
         break;
     }
@@ -707,6 +708,7 @@ export const applyChatPatches = (
   let stoppedMessagesByRun = page.stoppedMessagesByRun;
   let questions = page.questions;
   let sentThreadMessages = page.sentThreadMessages;
+  let workspaceSends = page.workspaceSends;
 
   for (const patch of patches) {
     switch (patch.kind) {
@@ -752,6 +754,14 @@ export const applyChatPatches = (
       case "thread_message_sent":
         sentThreadMessages = upsertSentMessage(sentThreadMessages ?? [], patch.message);
         break;
+      case "workspace_send_changed": {
+        const { send } = patch;
+        const isKnown = workspaceSends?.some(({ id }) => id === send.id) === true;
+        workspaceSends = isKnown
+          ? workspaceSends?.map((each) => (each.id === send.id ? send : each))
+          : [...(workspaceSends ?? []), send];
+        break;
+      }
       case "library_file_upserted":
         if (patch.file.sourceChatId === page.chatId) {
           libraryFiles = upsertLibraryFile(libraryFiles ?? [], patch.file);
@@ -798,6 +808,7 @@ export const applyChatPatches = (
     ...(stoppedMessagesByRun !== undefined ? { stoppedMessagesByRun } : {}),
     ...(questions !== undefined ? { questions } : {}),
     ...(sentThreadMessages !== undefined ? { sentThreadMessages } : {}),
+    ...(workspaceSends !== undefined ? { workspaceSends } : {}),
   };
 };
 

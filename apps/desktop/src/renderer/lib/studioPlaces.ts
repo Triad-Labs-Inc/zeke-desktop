@@ -4,6 +4,7 @@ import type { StudioLinkTarget } from "@zeke/shared/studioLinks";
 import { createStore } from "zustand/vanilla";
 import type { DocEncoded } from "../../docsIpc.ts";
 import { docTitleOf } from "./docsSidebar.ts";
+import type { SearchOpening } from "./useWorkspacePage.ts";
 import { docKindOf, kindLabel } from "./spaces.ts";
 import type { ChannelEntry } from "./useChannels.ts";
 import type { SpaceSummaryEncoded } from "./useSpaces.ts";
@@ -35,11 +36,13 @@ export interface StudioPlaces {
   readonly places: ReadonlyArray<StudioPlace>;
   /** Shows one in the window; `null` while nothing can. A person is never shown. */
   readonly open: ((target: StudioPlaceTarget) => void) | null;
+  /** Shows a message where it was written; `null` while nothing can. */
+  readonly openMessage: ((opening: SearchOpening) => void) | null;
   /** For when `@` is about to be used: asks again for people the window could not read. */
   readonly retryPeople: (() => void) | null;
 }
 
-const none: StudioPlaces = { places: [], open: null, retryPeople: null };
+const none: StudioPlaces = { places: [], open: null, openMessage: null, retryPeople: null };
 
 export const studioPlaces = createStore<StudioPlaces>(() => none);
 

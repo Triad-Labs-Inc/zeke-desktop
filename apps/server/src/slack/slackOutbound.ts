@@ -35,6 +35,7 @@ import {
   slackTextMaxLength,
   quietSlackBroadcasts,
   slackUserIdsIn,
+  withAgentLineForSlack,
   zekeTextToSlack,
 } from "@zeke/shared/slackText";
 import { Effect, Option, Predicate, type Redacted, Result } from "effect";
@@ -380,7 +381,8 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
    * plain thread reply they are plain text, as such a reply notifies
    * nobody in Zeke. In a bot post (or its edit) they are never a
    * broadcast, written with a full-width at sign (`quietSlackBroadcasts`):
-   * the bot never pings a channel for someone.
+   * the bot never pings a channel for someone. Below the text, the agent
+   * that sent it as its author, if one did.
    */
   const slackTextOf = (job: SlackJob, message: NonNullable<SlackJobFacts["message"]>) =>
     Effect.gen(function* () {
@@ -418,7 +420,10 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
       });
       // And never as plain text Slack might still expand (a file share's
       // comment takes no `parse`): a full-width at sign.
-      return job.poster === "bot" ? quietSlackBroadcasts(text) : text;
+      return withAgentLineForSlack(
+        job.poster === "bot" ? quietSlackBroadcasts(text) : text,
+        message.sentByAgent,
+      );
     });
 
   /** A Slack failure as the job's outcome (a rate limit is saved for every consumer first). */
@@ -995,7 +1000,8 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
       if (message.files.length > 0) {
         return yield* postFiles(job, linked, message.files, text, threadTs, lane);
       }
-      if (text.trim() === "") {
+      // Its files are gone: the line that names an agent is no message by itself.
+      if (message.text.trim() === "" || text.trim() === "") {
         return { kind: "skipped" } as const;
       }
       // A bot post carries its author's Zeke name, and their picture.

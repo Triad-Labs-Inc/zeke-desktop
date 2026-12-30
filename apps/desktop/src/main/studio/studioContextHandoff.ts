@@ -62,7 +62,8 @@ export {
 const maxSummaryExcerptChars = 600;
 const maxSummaryExcerptLines = 4;
 
-const handoffProviderLabels: Readonly<Record<StudioProvider, string>> = {
+/** What each agent is called to people. */
+export const studioAgentNames: Readonly<Record<StudioProvider, string>> = {
   "claude-code": "Claude Code",
   codex: "Codex",
   antigravity: "Antigravity",
@@ -446,7 +447,7 @@ export const buildStudioHandoffPackage = (
           ? "User"
           : msg.role === "assistant"
             ? run !== undefined && safeModel.length > 0
-              ? `Assistant (${handoffProviderLabels[run.target.provider]} · ${safeModel})`
+              ? `Assistant (${studioAgentNames[run.target.provider]} · ${safeModel})`
               : "Assistant"
             : "System";
 
@@ -508,7 +509,7 @@ export const buildStudioHandoffPackage = (
         emittedWorkForRun.add(msg.runId);
         const workSpeaker =
           run !== undefined && safeModel.length > 0
-            ? `Assistant (${handoffProviderLabels[run.target.provider]} · ${safeModel})`
+            ? `Assistant (${studioAgentNames[run.target.provider]} · ${safeModel})`
             : "Assistant";
         const workBody = sanitizeTranscriptText(workLines.join("\n"), maxHandoffMetadataChars);
         formattedEntries.push({

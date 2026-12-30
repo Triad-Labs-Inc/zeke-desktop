@@ -1062,6 +1062,8 @@ describe("link previews", () => {
             general,
             "https://a.example.com/reset-password?token=abc https://b.example.com/x?code=1 " +
               "https://work.zeke.so/link-preview-pictures/x zeke.so " +
+              // A doc's link, as an agent's message holds one.
+              `[plan](https://work.zeke.so/workspaces/${team.workspaceId}/docs/${crypto.randomUUID()}) ` +
               "http://dup.example.com/x https://dup.example.com/x https://dup.example.com./x",
           );
           assert.deepStrictEqual(

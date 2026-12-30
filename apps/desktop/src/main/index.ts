@@ -126,6 +126,7 @@ import { allowSlowConnections } from "./slowConnections.ts";
 import { electronJoinListener } from "./invites/electronServices.ts";
 import { Join } from "./invites/Join.ts";
 import { type JoinIpcHandlers, makeJoinIpcHandlers } from "./invites/joinIpc.ts";
+import { electronPlaceListener } from "./electronPlaceListener.ts";
 import { MessageLinks } from "./messageLinks/MessageLinks.ts";
 import {
   makeMessageLinksIpcHandlers,
@@ -543,7 +544,9 @@ const servicesLayer = (
     Layer.provide([server, LiveSocket.layer, electronLiveListener(appPageUrl())]),
   );
   const slackReads = SlackReads.layer.pipe(Layer.provide(server));
-  const messageLinks = MessageLinks.layer({ serverAddress }).pipe(Layer.provide(electronClipboard));
+  const messageLinks = MessageLinks.layer({ serverAddress }).pipe(
+    Layer.provide([electronClipboard, electronPlaceListener(appPageUrl())]),
+  );
   // On top of `Live`, whose notices keep the Threads view and the Inbox live.
   const followedThreads = FollowedThreads.layer.pipe(
     Layer.provide([server, electronFollowedThreadsListener(appPageUrl())]),

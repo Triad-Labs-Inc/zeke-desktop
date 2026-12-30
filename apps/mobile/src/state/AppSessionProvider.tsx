@@ -80,6 +80,9 @@ export const useAppSession = (): {
   return { session, actions: controller };
 };
 
+/** The session's actions alone, for what every message draws: never re-rendered. */
+export const useSessionActions = (): SessionController => useController();
+
 /** The workspace the person is in, re-rendered on every change, and its actions. */
 export const useWorkspace = (): {
   readonly workspace: WorkspaceSnapshot;

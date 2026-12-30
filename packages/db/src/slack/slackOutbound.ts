@@ -389,9 +389,15 @@ const botPostAs = (sync: SlackSync): SlackPostAs | null =>
 const posterFor = (authorKind: SlackAuthorKind, sync: SlackSync): SlackPostAs | null =>
   (authorKind === "person" ? ownPostAs(sync) : null) ?? botPostAs(sync);
 
-/** A text of at most `slackTextMaxLength` characters written as Slack's, or {@link SlackTextTooLong}. */
-export const checkSlackLength = (text: string): Effect.Effect<void, SlackTextTooLong> =>
-  text.length > slackTextMaxLength || slackLengthOf(text) > slackTextMaxLength
+/**
+ * A text of at most `slackTextMaxLength` characters written as Slack's, with the line below it
+ * that names the agent that sent it (`sentByAgent`), or {@link SlackTextTooLong}.
+ */
+export const checkSlackLength = (
+  text: string,
+  sentByAgent: string | null,
+): Effect.Effect<void, SlackTextTooLong> =>
+  text.length > slackTextMaxLength || slackLengthOf(text, sentByAgent) > slackTextMaxLength
     ? Effect.fail(new SlackTextTooLong())
     : Effect.void;
 
@@ -408,13 +414,20 @@ export const checkSlackLength = (text: string): Effect.Effect<void, SlackTextToo
 export const checkSlackPost = (
   sync: SlackSync,
   text: string,
-  authorKind: SlackAuthorKind = "person",
+  {
+    authorKind = "person",
+    sentByAgent = null,
+  }: { readonly authorKind?: SlackAuthorKind; readonly sentByAgent?: string | null } = {},
 ): Effect.Effect<SlackPostAs | null, SlackAccountNeeded | SlackTextTooLong> => {
   if (sync.isDm) {
     const own = authorKind === "person" ? ownPostAs(sync) : null;
-    return own === null ? Effect.succeed(null) : checkSlackLength(text).pipe(Effect.as(own));
+    return own === null
+      ? Effect.succeed(null)
+      : checkSlackLength(text, sentByAgent).pipe(Effect.as(own));
   }
-  return chooseSlackPoster(authorKind, sync).pipe(Effect.tap(() => checkSlackLength(text)));
+  return chooseSlackPoster(authorKind, sync).pipe(
+    Effect.tap(() => checkSlackLength(text, sentByAgent)),
+  );
 };
 
 /**
@@ -1174,6 +1187,8 @@ export interface SlackJobFacts {
     readonly deleted: boolean;
     readonly parentMessageId: string | null;
     readonly alsoInChannel: boolean;
+    /** The agent that sent it as its author, which Slack is told below the text; `null` for none. */
+    readonly sentByAgent: string | null;
     /** The Zeke users its text mentions, as saved. */
     readonly mentionedUserIds: ReadonlyArray<string>;
     /**
@@ -1223,6 +1238,7 @@ export const readSlackJobFacts = (
         readonly deleted: boolean | null;
         readonly parent_message_id: string | null;
         readonly also_in_channel: boolean | null;
+        readonly sent_by_agent: string | null;
         readonly mentions: unknown;
         readonly file_count: number | null;
         readonly slack_ts: string | null;
@@ -1233,6 +1249,7 @@ export const readSlackJobFacts = (
       }>(
         sql`select message.kind, message.text, message.deleted_at is not null as deleted,
             message.parent_message_id, message.also_in_channel, message.mentions,
+            message.sent_by_agent,
             message.file_count,
             (select mapped.slack_ts from slack_messages as mapped
               where mapped.message_id = message.id) as slack_ts,
@@ -1278,6 +1295,7 @@ export const readSlackJobFacts = (
         deleted: row.deleted === true,
         parentMessageId: row.parent_message_id,
         alsoInChannel: row.also_in_channel === true,
+        sentByAgent: row.sent_by_agent,
         mentionedUserIds: mentionedUserIdsOf(row.mentions),
         mentionedSlackPeople: mentionedSlackPeopleOf(row.mentions),
         fileCount: row.file_count ?? 0,

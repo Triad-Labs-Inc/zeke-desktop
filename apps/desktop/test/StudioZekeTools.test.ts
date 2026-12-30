@@ -275,6 +275,7 @@ describe("main's answers to the Zeke tools", () => {
         stopThread,
         questions: noQuestionTools,
         sendMessage: noQuestionTools.askUser,
+        sendChannelMessage: noQuestionTools.askUser,
         isScopeOpen: () => true,
       });
       const here = caller(chat.chatId, run.runId);
@@ -293,6 +294,7 @@ describe("main's answers to the Zeke tools", () => {
         stopThread,
         questions: noQuestionTools,
         sendMessage: noQuestionTools.askUser,
+        sendChannelMessage: noQuestionTools.askUser,
         isScopeOpen: () => false,
       });
       assert.strictEqual(errorOf(yield* closed(here, tool, {})), "not_found");
@@ -358,6 +360,7 @@ describe("main's answers to the Zeke tools", () => {
         stopThread,
         questions: noQuestionTools,
         sendMessage: noQuestionTools.askUser,
+        sendChannelMessage: noQuestionTools.askUser,
         isScopeOpen: () => true,
       });
       const answer = yield* call(caller("chat", "run"), tool, {});
@@ -504,7 +507,7 @@ describe("the way from a run to main", () => {
 
 describe("what a new session is told about the Zeke tools", () => {
   it("is a short block of its own, after the document guidance", () => {
-    assert.isBelow(zekeToolInstructions.length, 2_000);
+    assert.isBelow(zekeToolInstructions.length, 2_100);
     assert.include(zekeToolInstructions, `\`${tool}\``);
     assert.notInclude(studioDocumentWorkflowInstructions, "zeke_");
     assert.strictEqual(

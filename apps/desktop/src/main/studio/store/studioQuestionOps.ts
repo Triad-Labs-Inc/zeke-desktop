@@ -210,53 +210,53 @@ export const makeQuestionOps = (args: {
 
   const decode = (row: SqlRow): StudioThreadMessage => decodeThreadMessageRow(dbPath, row);
 
-  return {
+  const askQuestionInTx = (input: AskQuestionInput): AskQuestionResult => {
+    assertNonEmptyId("thread_message", "id", input.id);
+    assertNonEmptyId("thread_message", "fromRunId", input.fromRunId);
+    const before = selectMessageStmt.get(input.id);
+    if (before !== undefined) {
+      const question = decode(before);
+      if (question.kind !== "question" || question.fromRunId !== input.fromRunId) {
+        throw new StudioInvalidInputError({
+          entity: "thread_message",
+          field: "id",
+          reason: "id_taken",
+        });
+      }
+      return { kind: "asked_before", question };
+    }
+    const asker = readAsker(input.fromRunId);
+    if (asker.refusal !== null) {
+      return { kind: asker.refusal };
+    }
+    if (!(input.pictures ?? []).every(isInLibrary)) {
+      return { kind: "picture_gone" };
+    }
+    const above = input.onlyPerson ? null : asker.parentChatId;
+    // Threads that may not go on telling each other things ask the person instead.
+    const mayAsk =
+      above !== null &&
+      talks.talkStateInTx({ from: asker.chatId, to: above }, input.fromRunId) === "open";
+    const question = addThreadMessageInTx({
+      id: input.id,
+      fromChatId: asker.chatId,
+      fromRunId: input.fromRunId,
+      toChatId: mayAsk ? above : null,
+      kind: "question",
+      body: input.body,
+      payload: input.payload,
+    });
+    return { kind: "asked", question };
+  };
+
+  const ops = {
     /**
      * Saves a question, for the thread above or for the person. A thread has
      * its parent only from its own row, read here, so one moved meanwhile asks
      * the right one.
      */
     askQuestion: (input: AskQuestionInput): AskQuestionResult =>
-      runOp("ask_question", () => {
-        assertNonEmptyId("thread_message", "id", input.id);
-        assertNonEmptyId("thread_message", "fromRunId", input.fromRunId);
-        return inStudioTransaction(db, (): AskQuestionResult => {
-          const before = selectMessageStmt.get(input.id);
-          if (before !== undefined) {
-            const question = decode(before);
-            if (question.kind !== "question" || question.fromRunId !== input.fromRunId) {
-              throw new StudioInvalidInputError({
-                entity: "thread_message",
-                field: "id",
-                reason: "id_taken",
-              });
-            }
-            return { kind: "asked_before", question };
-          }
-          const asker = readAsker(input.fromRunId);
-          if (asker.refusal !== null) {
-            return { kind: asker.refusal };
-          }
-          if (!(input.pictures ?? []).every(isInLibrary)) {
-            return { kind: "picture_gone" };
-          }
-          const above = input.onlyPerson ? null : asker.parentChatId;
-          // Threads that may not go on telling each other things ask the person instead.
-          const mayAsk =
-            above !== null &&
-            talks.talkStateInTx({ from: asker.chatId, to: above }, input.fromRunId) === "open";
-          const question = addThreadMessageInTx({
-            id: input.id,
-            fromChatId: asker.chatId,
-            fromRunId: input.fromRunId,
-            toChatId: mayAsk ? above : null,
-            kind: "question",
-            body: input.body,
-            payload: input.payload,
-          });
-          return { kind: "asked", question };
-        });
-      }),
+      runOp("ask_question", () => inStudioTransaction(db, () => askQuestionInTx(input))),
 
     /** Whether `askQuestion` would refuse this run now, to know before its files are taken in. */
     getAskRefusal: (runId: string): AskRefusal | null =>
@@ -331,4 +331,5 @@ export const makeQuestionOps = (args: {
     listLostQuestions: (runId: string): ReadonlyArray<StudioThreadMessage> =>
       runOp("list_lost_questions", () => listLostStmt.all(runId).map(decode)),
   };
+  return { ops, helpers: { askQuestionInTx } };
 };

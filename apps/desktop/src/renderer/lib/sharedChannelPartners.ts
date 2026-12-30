@@ -1,5 +1,5 @@
 import type { SlackSharedInvite } from "@zeke/shared";
-import { externalCompanyOf } from "./externalCompany.ts";
+import { externalCompanyOf } from "@zeke/shared/externalCompanies";
 
 /**
  * Who a Slack Connect channel is shared with, for the line after its

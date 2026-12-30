@@ -421,6 +421,26 @@
   settled when the turn takes its messages, as the store forgets ones passed on or cancelled later.
   A message that waits its turn opens nothing until its own turn, or cancelling it would come too late.
   Tagging a person opens nothing.
+- **An agent sends to channels and direct messages as the person, under rules main keeps in every
+  permission mode** ([studioWorkspaceSending.ts](../../apps/desktop/src/main/studio/studioWorkspaceSending.ts)):
+  only a turn that could be given a direct message can send, and only where the person is, asked of
+  the server again when they press Send. Without Full access they send, change or decline each one.
+  With it they are still asked when another company reads it, when it notifies everyone, when the
+  thread holds something private from elsewhere, and until they agreed that it sends: main keeps that
+  itself, because a thread may have Full access from before they did. Slack says that a company
+  joined a channel but not which, so a press on Send also asks again when that last changed, and
+  sends nothing while who shares the channel can't be read. Something private is a fact about
+  the thread, not the run: what it read in a private channel or direct message is saved before the
+  agent is told a word, and passes on with every message between threads and every read of one (a
+  trigger on `thread_messages`), or an agent could send through another. So a new way for one thread
+  to learn from another must pass it on too.
+- **A message is written down before it leaves**, with the id the server knows it by, so a call or a
+  press tried again never sends it twice. A try that got no answer is called sent or not sent only
+  once the server was asked for that very id, never from a page of messages or a later refusal; while
+  nobody can say, it stays open. One that waits for the person is a question of its thread
+  with the same id, so whatever closes questions closes it, and only Send and Decline settle it. Its
+  text never counts as the person's own words, though they let it go out in their name. The agent's
+  call must not wait for the scope's lock: deleting its thread holds that lock until the call is over.
 - **The search over threads is a disposable file of its own**, `<database>.search.sqlite`
   ([studioThreadSearchIndex.ts](../../apps/desktop/src/main/studio/store/studioThreadSearchIndex.ts)):
   the database only logs what changed, so a damaged or missing index never stops anyone from opening
@@ -539,7 +559,7 @@
 - **Zeke asks for no permission of its own in Full access:** people come back to it expecting
   finished work, so a permission goes ahead unasked (`inFullAccess` in
   [adapterUtils.ts](../../apps/desktop/src/runner/adapters/adapterUtils.ts)). Only an agent's own
-  questions, Codex's managed network rules (which an organization may set), and what the person's own
+  questions, the three kinds of message above that it may not send by itself, Codex's managed network rules (which an organization may set), and what the person's own
   Claude Code settings ask about still reach the person. Direct file edits to a worktree's read-only
   main checkout are still refused when the agent asks Zeke first or triggers Claude's read-only hook.
 - **Signing in from Studio (`providerSetupStep.ts`, `codexSignIn.ts`, `claudeSignIn.ts`):** the unmodified CLI runs its

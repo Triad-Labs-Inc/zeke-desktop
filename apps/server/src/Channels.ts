@@ -14,6 +14,8 @@ import {
   leaveChannel,
   listChannelMembers,
   type ListChannelSlackPeopleOptions,
+  type ChannelCompaniesDetails,
+  listChannelCompanies,
   listChannelSlackPeople,
   listChannelsOf,
   listPublicChannels,
@@ -227,6 +229,11 @@ export class Channels extends Context.Service<
       options?: ListChannelSlackPeopleOptions,
     ) => Effect.Effect<ChannelSlackPeoplePage, WorkspacesUnavailable>;
 
+    /** The other companies that share the channel through Slack. */
+    readonly listCompanies: (
+      access: ChannelAccess,
+    ) => Effect.Effect<ChannelCompaniesDetails, ChannelNotFound | WorkspacesUnavailable>;
+
     /** Adds a member of the workspace to the channel. */
     readonly addMember: (
       access: ChannelAccess,
@@ -261,6 +268,7 @@ export class Channels extends Context.Service<
     leave: () => Effect.fail(workspacesUnavailable),
     listMembers: () => Effect.fail(workspacesUnavailable),
     listSlackPeople: () => Effect.fail(workspacesUnavailable),
+    listCompanies: () => Effect.fail(workspacesUnavailable),
     addMember: () => Effect.fail(workspacesUnavailable),
     removeMember: () => Effect.fail(workspacesUnavailable),
   });
@@ -370,6 +378,14 @@ export class Channels extends Context.Service<
 
       listSlackPeople: (access, options) =>
         run(listChannelSlackPeople(access, options)).pipe(Effect.catchTags(databaseFailures)),
+
+      listCompanies: (access) =>
+        run(listChannelCompanies(access)).pipe(
+          Effect.catchTags({
+            ...databaseFailures,
+            NoChannelAccess: () => Effect.fail(channelNotFound),
+          }),
+        ),
 
       addMember: (access, targetUserId) =>
         run(addChannelMember(access, targetUserId)).pipe(

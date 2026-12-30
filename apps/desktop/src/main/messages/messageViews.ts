@@ -288,6 +288,7 @@ export const toMessageView = (message: Message, accountId: string): MessageViewE
       ? { slackNotSentReason: message.slackNotSentReason }
       : {}),
     ...(!deleted && message.onlyInZeke === true ? { onlyInZeke: true as const } : {}),
+    ...(deleted || message.sentByAgent === undefined ? {} : { sentByAgent: message.sentByAgent }),
     // Missing for none, as the view says; a deleted message has none.
     ...(deleted || message.slackFiles === undefined || message.slackFiles.length === 0
       ? {}
@@ -478,11 +479,18 @@ export const newerMessage = (
     preferIncomingOnlyInZeke && incoming.change === known.change && !withSlackFiles.deleted
       ? withOnlyInZeke(withSlackFiles, incoming.onlyInZeke)
       : withSlackFiles;
+  // Only a copy an older app saved lacks the agent's name.
+  const named =
+    onlyInZekeTaken.sentByAgent === undefined &&
+    incoming.sentByAgent !== undefined &&
+    !onlyInZekeTaken.deleted
+      ? { ...onlyInZekeTaken, sentByAgent: incoming.sentByAgent }
+      : onlyInZekeTaken;
   // Saving takes no `change`: the newest read says it.
   const base =
-    incoming.change === known.change && !onlyInZekeTaken.deleted
-      ? withSavedFlag(onlyInZekeTaken, incoming.isSaved === true)
-      : onlyInZekeTaken;
+    incoming.change === known.change && !named.deleted
+      ? withSavedFlag(named, incoming.isSaved === true)
+      : named;
   if (!bringsSummaryWhole(known, incoming, dropped)) {
     return base;
   }

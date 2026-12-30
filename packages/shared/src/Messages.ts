@@ -17,6 +17,7 @@ import { LinkPreviews } from "./LinkPreviews.ts";
 import type { LinkPreviewPicture } from "./linkPreviewRules.ts";
 import { maxRecentRepliers } from "./threadSummaries.ts";
 import { ChannelNotify } from "./NotificationSettings.ts";
+import { agentNameMaxLength, isAgentName } from "./sentByAgent.ts";
 import { unreadCountCap } from "./unreadCounts.ts";
 import { slackMessageRefusal } from "./workspacePermissions.ts";
 import { workspacePath } from "./Workspaces.ts";
@@ -143,6 +144,13 @@ export const sendMessagePath = (
   withQuery(channelMessagesPath(workspaceId, channelId), {
     positions: options.positions === true ? 1 : undefined,
   });
+
+/**
+ * `GET` the message the signed-in person sent to the channel with this `clientMessageId`, answered
+ * with {@link SentMessageFound}: whether a send that nobody answered arrived.
+ */
+export const sentMessagePath = (workspaceId: string, channelId: string, clientMessageId: string) =>
+  `${channelPath(workspaceId, channelId)}/sent-messages/${encodeURIComponent(clientMessageId)}`;
 
 /**
  * The most changed messages one {@link MessageChanges} answer holds, and
@@ -370,6 +378,11 @@ export const emptyTextMessage = problemMessages.empty;
  */
 export const tooManyMentionsMessage = `A message mentions at most ${maxMentionedPeople} people.`;
 
+/** The agent a message is sent by, as an app names it: see `sentByAgent.ts` for the rule. */
+export const SentByAgent = Schema.String.check(
+  Schema.makeFilter((name: string) => isAgentName(name) || "an agent's name, on one line"),
+);
+
 /**
  * The JSON body of `POST /api/workspaces/<id>/channels/<channelId>/messages`.
  * With `parentMessageId` the message is a reply in that message's thread;
@@ -379,7 +392,11 @@ export const tooManyMentionsMessage = `A message mentions at most ${maxMentioned
  * `MessageFiles.ts`); with at least one, the text may be empty. `draftId`
  * names the draft it was written as: it is over once the message is saved,
  * in the same transaction (`MessageDrafts.ts`). Without one, as from an app
- * that keeps no drafts, no draft is touched. Other fields are ignored.
+ * that keeps no drafts, no draft is touched. `sentByAgent` names the agent
+ * that sends it as the person ({@link Message}). Other fields are ignored,
+ * so a server from before `sentByAgent` would save the message without it: an
+ * app sends one only to a server that says it keeps it
+ * (`ChannelList.agentSendSupported`).
  */
 export const SendMessageRequest = Schema.Struct({
   clientMessageId: ClientMessageId,
@@ -388,6 +405,7 @@ export const SendMessageRequest = Schema.Struct({
   alsoInChannel: Schema.optionalKey(Schema.Boolean),
   fileIds: Schema.optionalKey(MessageFileIds),
   draftId: Schema.optionalKey(MessageDraftId),
+  sentByAgent: Schema.optionalKey(SentByAgent),
 }).check(
   Schema.makeFilter((body) => {
     if (body.alsoInChannel === true && body.parentMessageId === undefined) {
@@ -976,6 +994,14 @@ export const Message = Schema.TaggedStruct("Message", {
    * apps hear `SavedItemsChanged` instead. Missing means not saved.
    */
   isSaved: Schema.optionalKey(Schema.Boolean),
+  /**
+   * The agent that sent it as its author, by name ("Claude Code"). The
+   * author stays the person: an app from before this refuses an author of
+   * another kind, and ignores this key. An edit keeps it. Missing means the
+   * person sent it themselves, and for a deleted message. Read by its length
+   * alone, so a name a later server allows never breaks a page.
+   */
+  sentByAgent: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(agentNameMaxLength))),
 });
 
 export type Message = typeof Message.Type;
@@ -1303,6 +1329,13 @@ export const MessageSent = Schema.TaggedStruct("MessageSent", {
 });
 
 export type MessageSent = typeof MessageSent.Type;
+
+/** The answer to {@link sentMessagePath}: also a message deleted since, and `null` for none. */
+export const SentMessageFound = Schema.TaggedStruct("SentMessageFound", {
+  message: Schema.NullOr(Message),
+});
+
+export type SentMessageFound = typeof SentMessageFound.Type;
 
 /**
  * `GET` the latest sequence of each channel the signed-in person is in, in
