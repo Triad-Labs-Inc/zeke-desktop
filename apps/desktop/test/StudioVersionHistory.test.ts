@@ -393,6 +393,7 @@ describe("Studio M1 version history, verified CoW snapshots, external watch & re
             stagedTracker,
             fileLock,
             isScopeOpen: () => true,
+            awaitRecovery: () => Effect.void,
             isChatDeleting: () => false,
             hasActiveRunForChat: () => false,
             yieldDelayMs: 5,

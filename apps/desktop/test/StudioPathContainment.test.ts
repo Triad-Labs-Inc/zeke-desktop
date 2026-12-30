@@ -688,6 +688,20 @@ describe("a containment root verified once for many files", () => {
     );
   });
 
+  it("answers as the full check does when another folder took the root's place", () => {
+    const { outer, root, outside, file } = layout();
+    const alias = path.join(outer, "alias");
+    symlinkSync(root, alias);
+    const verified = verifyContainmentRoot(alias);
+    rmSync(alias);
+    symlinkSync(outside, alias);
+    renameSync(root, path.join(outer, "old"));
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, "not what was verified");
+    expect(check(alias, file)).toBe("outside_root");
+    expect(check(verified, file)).toBe("outside_root");
+  });
+
   it("resolves a root that is reached through a symlink, and one that is missing, as before", () => {
     const { outer, root, file } = layout();
     const alias = path.join(outer, "alias");

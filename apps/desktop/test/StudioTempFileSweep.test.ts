@@ -9,7 +9,8 @@ import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
 import { StudioDirectories } from "../src/main/studio/StudioDirectories.ts";
 import { recoverInterruptedScopeStorage } from "../src/main/studio/studioScopeRecovery.ts";
-import { cleanupTempDirs } from "./studioRunnerTestHelpers.ts";
+import { cleanupStaleTempFiles } from "../src/studio/fsHelpers.ts";
+import { cleanupTempDirs, makeTempDir } from "./studioRunnerTestHelpers.ts";
 import { countCalls, makeStudioHarness, scopeA } from "./studioServiceTestHelpers.ts";
 
 afterEach(cleanupTempDirs);
@@ -104,4 +105,15 @@ describe("Studio's sweep of files a crash left half written", () => {
       assert.strictEqual(yield* countReads, few);
     }).pipe(Effect.provide(makeStudioHarness().layer)),
   );
+
+  it("removes nothing more once it is stopped", async () => {
+    const dir = makeTempDir();
+    const leftovers = [1, 2, 3].map(() => path.join(dir, `.tmp-${randomUUID()}`));
+    for (const file of leftovers) writeFileSync(file, "x");
+    const { signal } = new AbortController();
+    // Stopped as soon as one is gone.
+    Object.defineProperty(signal, "aborted", { get: () => !leftovers.every(existsSync) });
+    assert.strictEqual(await cleanupStaleTempFiles(dir, { maxDepth: 0, signal }), 1);
+    assert.lengthOf(leftovers.filter(existsSync), 2);
+  });
 });

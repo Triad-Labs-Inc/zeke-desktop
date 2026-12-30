@@ -252,6 +252,7 @@ describe("Studio M1 attachment import, file capture & restart recovery", () => {
             serviceScope,
             stagedTracker,
             isScopeOpen: () => true,
+            awaitRecovery: () => Effect.void,
             isChatDeleting: () => false,
             hasActiveRunForChat: () => false,
           });

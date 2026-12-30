@@ -655,7 +655,7 @@ export interface StudioFileCaptureControllerDeps {
   readonly fileLock?: StudioLibraryFileLock;
   readonly isScopeOpen: (scopeKey: string) => boolean;
   /** Returns once the scope's crash recovery is over, which works on the same files. */
-  readonly awaitRecovery?: (scope: StudioScope) => Effect.Effect<void>;
+  readonly awaitRecovery: (scope: StudioScope) => Effect.Effect<void>;
   readonly isChatDeleting: (scopeKey: string, chatId: string) => boolean;
   readonly hasActiveRunForChat: (scopeKey: string, chatId: string) => boolean;
   readonly maxVersions?: number;
@@ -683,10 +683,9 @@ const isRetryableCaptureError = (error: StudioStoreError | StudioCaptureError): 
 const captureChatKey = (scopeKey: string, chatId: string): string => `${scopeKey}:${chatId}`;
 
 export const makeStudioFileCaptureController = (deps: StudioFileCaptureControllerDeps) => {
-  const awaitRecovery = (scope: StudioScope) => deps.awaitRecovery?.(scope) ?? Effect.void;
   const chatFileLock = makeChatFileLock();
   const withChatFileLock: typeof chatFileLock = (scope, chatId, effect) =>
-    awaitRecovery(scope).pipe(Effect.andThen(chatFileLock(scope, chatId, effect)));
+    deps.awaitRecovery(scope).pipe(Effect.andThen(chatFileLock(scope, chatId, effect)));
   const fileLock = deps.fileLock ?? makeLibraryFileLock();
   const activeTokens = new Map<string, symbol>();
   const inflightByChat = new Map<string, Set<Promise<void>>>();
@@ -1006,7 +1005,7 @@ export const makeStudioFileCaptureController = (deps: StudioFileCaptureControlle
       : Effect.forkIn(
           trackInflight(
             captureChatKey(sKey, "old-versions"),
-            awaitRecovery(scope).pipe(Effect.andThen(freeAll)),
+            deps.awaitRecovery(scope).pipe(Effect.andThen(freeAll)),
           ),
           deps.serviceScope,
         ).pipe(Effect.asVoid);
