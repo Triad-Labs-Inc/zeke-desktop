@@ -18,10 +18,11 @@ import {
  * A deploy of the `prod` stage applies the committed migrations with
  * Alchemy's runner (`@alchemy.run/sql`), not drizzle-kit, as a temporary
  * PlanetScale role (see `apps/server/src/productionDatabase.ts`). These
- * tests run that same runner, with a plain `pg` client in place of the
- * PlanetScale role, on an empty database, and check that it builds exactly
- * the schema `drizzle-kit migrate` builds, and that the server's role,
- * which may read and write but not change the schema, can work in it.
+ * tests run that same runner, with a plain `pg` client as the database's
+ * owner, no superuser, in place of the PlanetScale role, on an empty
+ * database, and check that it builds exactly the schema `drizzle-kit
+ * migrate` builds, and that the server's role, which may read and write but
+ * not change the schema, can work in it.
  *
  * They need the local Postgres (`pnpm db:up`), and create and drop their
  * own databases and role on it, so they never touch the test database's
@@ -98,58 +99,80 @@ const committedMigrations = Effect.promise(async () =>
 
 const timeout = 60_000;
 
+/** A login role that is no superuser, for the length of `use`: a database it owns must be gone by then. */
+const withDatabaseOwner = <A, E, R>(
+  use: (role: string, password: string) => Effect.Effect<A, E, R>,
+) => {
+  const role = `zeke_owner_${crypto.randomUUID().replaceAll("-", "")}`;
+  const password = crypto.randomUUID();
+  return Effect.acquireUseRelease(
+    runAdminSql(`CREATE ROLE "${role}" LOGIN PASSWORD '${password}'`),
+    () => use(role, password),
+    () => runAdminSql(`DROP ROLE IF EXISTS "${role}"`),
+  );
+};
+
 describe("the committed migrations under Alchemy's runner", () => {
   it.live(
     "build on an empty database the schema drizzle-kit builds, idempotently, and work with the server's read-and-write role",
     () =>
-      withEmptyDatabase("zeke_migrations_", (alchemyUrl) => {
-        const role = `zeke_server_${crypto.randomUUID().replaceAll("-", "")}`;
-        const password = crypto.randomUUID();
-        const createRole = runAdminSql(
-          `CREATE ROLE "${role}" LOGIN PASSWORD '${password}' IN ROLE pg_read_all_data, pg_write_all_data`,
-        );
-        const dropRole = runAdminSql(`DROP ROLE IF EXISTS "${role}"`);
-        const asServer = localUrlWith({
-          database: new URL(alchemyUrl).pathname.slice(1),
-          user: role,
-          password,
-        });
-        return Effect.gen(function* () {
-          yield* migrateLikeAlchemy(alchemyUrl);
-
-          const built = yield* schemaOf(alchemyUrl);
-          assert.isAbove(built.length, 0);
-          // Compare against the test database migrated by drizzle-kit in globalSetup.
-          assert.deepStrictEqual(built, yield* schemaOf(testDatabaseUrl));
-
-          const committed = yield* committedMigrations;
-          assert.deepStrictEqual(yield* appliedByAlchemy(alchemyUrl), committed);
-
-          // A second deploy applies nothing and changes nothing.
-          yield* migrateLikeAlchemy(alchemyUrl);
-          assert.deepStrictEqual(yield* appliedByAlchemy(alchemyUrl), committed);
-          assert.deepStrictEqual(yield* schemaOf(alchemyUrl), built);
-
-          // The server's read-and-write role can work in the migrated schema.
-          yield* Effect.acquireUseRelease(
-            createRole,
-            () =>
-              atDatabase(
-                asServer,
-                Effect.gen(function* () {
-                  const ada = yield* insertUser("Ada");
-                  yield* createWorkspace({ name: "Analytical Engines", userId: ada });
-                  const listed = yield* listWorkspacesOf(ada);
-                  assert.deepStrictEqual(
-                    listed.map((workspace) => workspace.name),
-                    ["Analytical Engines"],
-                  );
-                }),
-              ),
-            () => dropRole,
+      withDatabaseOwner((owner, ownerPassword) =>
+        withEmptyDatabase("zeke_migrations_", (alchemyUrl) => {
+          const databaseName = new URL(alchemyUrl).pathname.slice(1);
+          const asOwner = localUrlWith({
+            database: databaseName,
+            user: owner,
+            password: ownerPassword,
+          });
+          const role = `zeke_server_${crypto.randomUUID().replaceAll("-", "")}`;
+          const password = crypto.randomUUID();
+          const createRole = runAdminSql(
+            `CREATE ROLE "${role}" LOGIN PASSWORD '${password}' IN ROLE pg_read_all_data, pg_write_all_data`,
           );
-        });
-      }),
+          const dropRole = runAdminSql(`DROP ROLE IF EXISTS "${role}"`);
+          const asServer = localUrlWith({
+            database: databaseName,
+            user: role,
+            password,
+          });
+          return Effect.gen(function* () {
+            yield* runAdminSql(`ALTER DATABASE "${databaseName}" OWNER TO "${owner}"`);
+            yield* migrateLikeAlchemy(asOwner);
+
+            const built = yield* schemaOf(alchemyUrl);
+            assert.isAbove(built.length, 0);
+            // Compare against the test database migrated by drizzle-kit in globalSetup.
+            assert.deepStrictEqual(built, yield* schemaOf(testDatabaseUrl));
+
+            const committed = yield* committedMigrations;
+            assert.deepStrictEqual(yield* appliedByAlchemy(alchemyUrl), committed);
+
+            // A second deploy applies nothing and changes nothing.
+            yield* migrateLikeAlchemy(asOwner);
+            assert.deepStrictEqual(yield* appliedByAlchemy(alchemyUrl), committed);
+            assert.deepStrictEqual(yield* schemaOf(alchemyUrl), built);
+
+            // The server's read-and-write role can work in the migrated schema.
+            yield* Effect.acquireUseRelease(
+              createRole,
+              () =>
+                atDatabase(
+                  asServer,
+                  Effect.gen(function* () {
+                    const ada = yield* insertUser("Ada");
+                    yield* createWorkspace({ name: "Analytical Engines", userId: ada });
+                    const listed = yield* listWorkspacesOf(ada);
+                    assert.deepStrictEqual(
+                      listed.map((workspace) => workspace.name),
+                      ["Analytical Engines"],
+                    );
+                  }),
+                ),
+              () => dropRole,
+            );
+          });
+        }),
+      ),
     timeout,
   );
 });

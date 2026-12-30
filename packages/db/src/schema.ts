@@ -1216,7 +1216,7 @@ const retentionCandidateCondition = (deletedAt: AnyPgColumn, kind: AnyPgColumn) 
  * their own. The class is written as ASCII ranges, never `[:punct:]`, so
  * it reads the same under any locale.
  *
- * `messages_search_idx` and `message_files_search_idx` are built over
+ * `messages_workspace_search_idx` and `message_files_search_idx` are built over
  * exactly this expression, and every search repeats it through this
  * function: Postgres uses an expression index only for the same
  * expression, with its constants inlined (never bound as parameters).
@@ -1554,10 +1554,13 @@ export const messages = pgTable(
     // Workspace search's words (`search.ts`, which repeats the expression
     // through `searchVectorOf` and the condition through
     // `isRetentionCandidateRow`): only messages someone wrote that a delete
-    // has not taken. Built without `concurrently` by its migration, as the
-    // others here.
-    index("messages_search_idx")
-      .using("gin", searchVectorOf(table.text))
+    // has not taken. The workspace comes first (a uuid in a GIN index needs
+    // the `btree_gin` extension), so a search reads its own workspace's
+    // entries only: over the words alone, Postgres read every workspace's
+    // matches again for each channel. Built without `concurrently` by its
+    // migration, as the others here.
+    index("messages_workspace_search_idx")
+      .using("gin", table.workspaceId, searchVectorOf(table.text))
       .where(retentionCandidateCondition(table.deletedAt, table.kind)),
     check("messages_sequence_check", sql`${table.sequence} >= 1`),
     check("messages_change_check", sql`${table.change} >= 1`),
@@ -5097,7 +5100,7 @@ export const docBlocks = pgTable(
       table.position,
     ),
     // The words of a doc's text, over the same expression as
-    // `messages_search_idx`, for the Docs tab of search (`searchDocs.ts`).
+    // `messages_workspace_search_idx`, for the Docs tab of search (`searchDocs.ts`).
     index("doc_blocks_search_idx").using("gin", searchVectorOf(table.text)),
     // The same list as `docBlockKinds` in `@zeke/shared/docRules`.
     check("doc_blocks_kind_check", sql`${table.kind} in ${valueList(docBlockKinds)}`),
