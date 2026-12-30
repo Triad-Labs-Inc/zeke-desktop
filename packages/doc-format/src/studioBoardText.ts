@@ -18,9 +18,13 @@ import {
 } from "./studioBoardDraft.ts";
 
 /**
- * A private whiteboard as an agent reads it: one line for each item. What
- * people wrote and what a card kept is always a JSON string, so nothing on
- * a board can pass for a line of its own or for words of ours.
+ * A whiteboard as an agent reads it: one line for each item. What people
+ * wrote and what a card kept is always a JSON string, so nothing on a board
+ * can pass for a line of its own or for words of ours.
+ *
+ * On a private board a card is a copy, and its line says what it kept. On a
+ * Space's it holds only the ids of what it shows, which some of those who
+ * read the board may not open, so its line has those and nothing more.
  */
 
 /** How long one page may get, in characters: about 6,000 tokens. */
@@ -86,6 +90,12 @@ const cardKinds: Readonly<Record<WhiteboardCard["target"]["kind"], string>> = {
   message: "a message",
 };
 
+const liveCardText = ({ target }: WhiteboardCard): string => {
+  const { kind, ...ids } = target;
+  const what = Object.entries(ids).map(([name, id]) => `${name} ${JSON.stringify(id)}`);
+  return `shows ${cardKinds[kind]}: ${what.join(", ")}`;
+};
+
 const cardText = (item: WhiteboardCard, stored: StudioBoardItem | undefined, max: number) => {
   const kept = stored?.[studioBoardFrozenKey];
   const frozen = readStudioFrozenCard(kept);
@@ -103,7 +113,11 @@ export const boardItemLine = (
   items: BoardItems,
   item: WhiteboardItem,
   stored: StudioBoardItem | undefined,
-  options: { readonly frameId?: string | undefined; readonly isWhole?: boolean } = {},
+  options: {
+    readonly frameId?: string | undefined;
+    readonly isWhole?: boolean;
+    readonly isInSpace?: boolean | undefined;
+  } = {},
 ): string => {
   const max = options.isWhole === true ? Infinity : shortText;
   const [x, y, width, height] = placeOf(items, item);
@@ -124,7 +138,7 @@ export const boardItemLine = (
       return `arrow ${item.id} ${item.color} from ${end(item.from)} to ${end(item.to)}${inFrame}`;
     }
     case "card":
-      return `card ${item.id} ${place}${inFrame} ${cardText(item, stored, max)}`;
+      return `card ${item.id} ${place}${inFrame} ${options.isInSpace === true ? liveCardText(item) : cardText(item, stored, max)}`;
     case "picture":
       return `picture ${item.id} ${place}${inFrame}`;
     default:
@@ -138,6 +152,8 @@ export interface StudioBoardTextRequest {
   readonly page?: number;
   /** Only these, each in full; a frame brings what lies in it. */
   readonly itemIds?: ReadonlyArray<string>;
+  /** Whether it is a Space's board, whose cards are not copies. */
+  readonly isInSpace?: boolean;
 }
 
 export interface StudioBoardText {
@@ -199,7 +215,7 @@ const inBoardOrder = (
 
 export const studioBoardText = (
   body: StudioBoardBody,
-  { title, page: wanted = 1, itemIds }: StudioBoardTextRequest,
+  { title, page: wanted = 1, itemIds, isInSpace }: StudioBoardTextRequest,
 ): StudioBoardText => {
   const items = readBoardItems(body);
   const stored = new Map(body.items.map((item) => [item.id, item]));
@@ -223,6 +239,7 @@ export const studioBoardText = (
     const line = boardItemLine(items, item, stored.get(item.id), {
       frameId: frames.get(item.id),
       isWhole: chosen?.has(item.id) === true,
+      isInSpace,
     });
     if (length + line.length > boardPageLength) {
       pages.push({ lines: [], ids: [] });

@@ -13,7 +13,12 @@ import {
 } from "react";
 import type * as Y from "yjs";
 import { askKey, type BoardAsk, selectedOf } from "./ask.ts";
-import { type BoardController, boardNotices, type BoardSnapshot } from "./boardController.ts";
+import {
+  type BoardChangedItem,
+  type BoardController,
+  boardNotices,
+  type BoardSnapshot,
+} from "./boardController.ts";
 import { BoardStage } from "./boardStage.ts";
 import type { BoardPart, BoardPictureOptions } from "./boardPicture.ts";
 import type { BoardThemeName } from "./boardTheme.ts";
@@ -54,6 +59,8 @@ export interface BoardEditorHandle {
   /** Brings a person's place to the middle; `false` when they are nowhere on the board. */
   readonly showPerson: (personId: string) => boolean;
   readonly showEverything: () => void;
+  /** Brings all of these items into view; `false` when none is on the board. */
+  readonly showItems: (ids: ReadonlyArray<string>) => boolean;
   readonly setLook: (look: WhiteboardLook) => void;
   readonly undo: () => void;
   readonly redo: () => void;
@@ -64,6 +71,11 @@ export interface BoardEditorHandle {
   readonly finishTyping: () => void;
   /** Ends a press or a touch whose release will not be heard: a stroke is kept, a drag given up. */
   readonly interrupt: () => void;
+  /**
+   * Ends all the person is in the middle of, as `finishTyping` and `interrupt` do, so that every
+   * edit is in the document when this returns: something is about to go by what they wrote.
+   */
+  readonly settle: () => void;
   /** Starts a comment on what is selected, or in the middle of what shows. */
   readonly startComment: () => void;
   /** Brings a comment's pin into view; `false` when it stands nowhere. */
@@ -90,6 +102,10 @@ export interface BoardEditorProps {
   readonly theme: BoardThemeName;
   /** The others on the board, this window not among them. */
   readonly people: ReadonlyArray<BoardPerson>;
+  /** Outlined for as long as they are given: what an agent changed. */
+  readonly changedItems?: ReadonlyArray<BoardChangedItem> | undefined;
+  /** How much of the top the host lays something over, in pixels: nothing brought into view goes there. */
+  readonly coveredTop?: number;
   /** This window's place, at most about twelve times a second; `null` once it is gone. */
   readonly onCursor: (cursor: DocBoardCursor | null) => void;
   /** Without it those there show as placeholders, and none can be added. */
@@ -134,6 +150,8 @@ export function BoardEditor(props: BoardEditorProps) {
 
 /** How long the view stands still before the host hears of it. */
 const viewRestMs = 250;
+
+const noChanges: ReadonlyArray<BoardChangedItem> = [];
 
 const noSubscription = () => () => undefined;
 
@@ -184,6 +202,8 @@ function Board({
   canEdit,
   theme,
   people,
+  changedItems = noChanges,
+  coveredTop = 0,
   onCursor,
   pictures,
   cards,
@@ -279,6 +299,8 @@ function Board({
   useLayoutEffect(() => stage?.controller.setCanEdit(canEdit), [stage, canEdit]);
   useLayoutEffect(() => stage?.controller.setTheme(theme), [stage, theme]);
   useLayoutEffect(() => stage?.controller.setPeople(people), [stage, people]);
+  useLayoutEffect(() => stage?.controller.setChangedItems(changedItems), [stage, changedItems]);
+  useLayoutEffect(() => stage?.controller.setCoveredTop(coveredTop), [stage, coveredTop]);
   const isPhone = phone !== undefined;
   const bottomInset = phone?.insets.bottom ?? 0;
   useLayoutEffect(() => {
@@ -347,6 +369,7 @@ function Board({
     return {
       showPerson: (id) => board()?.showPerson(id) ?? false,
       showEverything: () => board()?.showEverything(),
+      showItems: (ids) => board()?.showItems(ids) ?? false,
       setLook: (look) => board()?.setLook(look),
       undo: () => board()?.undo(),
       redo: () => board()?.redo(),
@@ -355,6 +378,7 @@ function Board({
       focus: () => holder.get()?.focus(),
       finishTyping: () => holder.get()?.finishTyping(),
       interrupt: () => holder.get()?.interrupt(),
+      settle: () => holder.get()?.settle(),
       startComment: () => board()?.startComment(),
       commentLabel: (place) => {
         const held = board();
@@ -495,7 +519,7 @@ function Board({
           {!isPhone && (
             <ZoomControls controller={controller} zoom={snapshot.zoom} onUsed={focusBoard} />
           )}
-          <Notice controller={controller} snapshot={snapshot} />
+          <Notice controller={controller} snapshot={snapshot} coveredTop={coveredTop} />
           {draft !== null && snapshot.canComment && isPhone && <NewCommentPin ref={newPin} />}
           {draft !== null && snapshot.canComment && !isPhone && (
             <>
@@ -536,13 +560,15 @@ function Board({
 function Notice({
   controller,
   snapshot,
+  coveredTop,
 }: {
   readonly controller: BoardController;
   readonly snapshot: BoardSnapshot;
+  readonly coveredTop: number;
 }) {
   const message = snapshot.isNewerFormat ? boardNotices.readOnlyFormat : snapshot.notice;
   return (
-    <div className="zeke-board-notice-place" role="status">
+    <div className="zeke-board-notice-place" role="status" style={{ top: 16 + coveredTop }}>
       {message !== null && (
         <p className="zeke-board-notice">
           {message}

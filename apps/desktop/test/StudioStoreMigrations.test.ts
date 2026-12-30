@@ -314,7 +314,7 @@ describe("StudioStore schema v1, validation & non-destructive preflight", () => 
 const legacyAt = "2026-01-01T00:00:00.000Z";
 
 /** Writes a database exactly as an older Zeke left it: migrations up to `version` only. */
-const writeLegacyDatabase = (dbPath: string, version: 1 | 2 | 3 | 12): void => {
+const writeLegacyDatabase = (dbPath: string, version: 1 | 2 | 3 | 12 | 20): void => {
   mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
   const legacy = new DatabaseSync(dbPath);
   for (let index = 0; index < version; index += 1) {
@@ -377,8 +377,8 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
 
           const inspect = new DatabaseSync(dbPath, { readOnly: true });
           try {
-            assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 20);
-            assert.strictEqual(studioSchemaVersion, 20);
+            assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 21);
+            assert.strictEqual(studioSchemaVersion, 21);
             // v5: a native session remembers the folder it was bound in.
             assert.include(
               inspect
@@ -938,6 +938,47 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
           }),
         );
       }),
+  );
+
+  it.effect("keeps an agent's change in a Space as one of a doc, from before whiteboards", () =>
+    Effect.gen(function* () {
+      const root = makeTempRoot();
+      const scope = { accountId: "acct-v20", workspaceId: "ws-v20" };
+      const dbPath = studioDbPath(root, scope);
+      writeLegacyDatabase(dbPath, 20);
+      const legacy = new DatabaseSync(dbPath);
+      legacy.exec(`
+        INSERT INTO messages (message_id, chat_id, seq, run_id, role, content, created_at, updated_at)
+        VALUES ('m1', 'legacy-chat', 0, 'r1', 'user', 'Hello', '${legacyAt}', '${legacyAt}');
+        INSERT INTO runs (run_id, chat_id, user_message_id, client_request_id, request_hash,
+                          target_json, origin, status, created_at)
+        VALUES ('r1', 'legacy-chat', 'm1', 'req-1', 'hash',
+                '${JSON.stringify(defaultTarget)}', 'studio', 'completed', '${legacyAt}');
+        INSERT INTO space_edits (id, chat_id, run_id, status, is_asked, call_id, agent, doc_id,
+                                 title, space_id, space_name, created_at, settled_at)
+        VALUES ('legacy-edit', 'legacy-chat', 'r1', 'edited', 0, 'call-1', 'Claude Code', 'doc-1',
+                'Launch plan', 'space-1', 'Launch', '${legacyAt}', '${legacyAt}');
+      `);
+      legacy.close();
+
+      yield* withStudioStore(root, (studio) =>
+        Effect.gen(function* () {
+          yield* studio.openScope(scope);
+          const edit = yield* studio.getSpaceEdit(scope, "legacy-edit");
+          assert.strictEqual(edit?.docKind, "doc");
+          assert.strictEqual(edit?.title, "Launch plan");
+          assert.strictEqual(edit?.status, "edited");
+        }),
+      );
+
+      const inspect = new DatabaseSync(dbPath, { readOnly: true });
+      try {
+        assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 21);
+        assert.lengthOf(inspect.prepare("PRAGMA foreign_key_check").all(), 0);
+      } finally {
+        inspect.close();
+      }
+    }),
   );
 
   it.effect("keeps every message between threads when their table is made anew", () =>

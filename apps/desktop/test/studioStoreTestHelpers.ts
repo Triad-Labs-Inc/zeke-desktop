@@ -149,6 +149,7 @@ export const noStudioSending: StudioSending["Service"] = {
 };
 export const noStudioSpaceWriting: StudioSpaceWriting["Service"] = {
   edit: () => Effect.fail(new SpaceWriteFailed({ reason: "unknown" })),
+  editBoard: () => Effect.fail(new SpaceWriteFailed({ reason: "unknown" })),
   callState: () => Effect.fail(new SpaceWriteFailed({ reason: "unknown" })),
 };
 
@@ -164,6 +165,10 @@ export const noQuestionTools = {
 
 /** An agent that changes no Space, and has read none of their docs. */
 export const noSpaceTools = () => ({
-  spaceEditing: { editSpaceDoc: refusedQuestion, spaceLost: () => Effect.void },
+  spaceEditing: {
+    editSpaceDoc: refusedQuestion,
+    editSpaceWhiteboard: refusedQuestion,
+    spaceLost: () => Effect.void,
+  },
   spaceDocViews: makeSpaceDocViews(),
 });

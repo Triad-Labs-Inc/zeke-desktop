@@ -10,6 +10,7 @@ import { createRef } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type { BoardAsk } from "../src/ask.ts";
 import { BoardEditor, type BoardEditorHandle, type BoardStatus } from "../src/BoardEditor.tsx";
+import { BoardController } from "../src/boardController.ts";
 import type { BoardCardHost } from "../src/cards.ts";
 import { boardClipboardType } from "../src/clipboard.ts";
 import type { BoardComments } from "../src/comments.ts";
@@ -180,6 +181,24 @@ describe("the list of items", () => {
 });
 
 describe("the host's side", () => {
+  it("outlines what it is told an agent changed, and brings it into view", () => {
+    const outline = vi.spyOn(BoardController.prototype, "setChangedItems");
+    const cover = vi.spyOn(BoardController.prototype, "setCoveredTop");
+    const changed = [{ id: "a", kind: "added" }] as const;
+    const { ref, rerender, items } = open(three);
+    expect(outline).toHaveBeenLastCalledWith([]);
+    rerender({ changedItems: changed, coveredTop: 52 });
+    expect(outline).toHaveBeenLastCalledWith(changed);
+    expect(cover).toHaveBeenLastCalledWith(52);
+    expect(document.querySelector<HTMLElement>(".zeke-board-notice-place")?.style.top).toBe("68px");
+    expect(ref.current!.showItems(["a"])).toBe(true);
+    expect(ref.current!.showItems(["gone"])).toBe(false);
+    expect(items()).toHaveLength(3);
+    rerender({});
+    expect(outline).toHaveBeenLastCalledWith([]);
+    vi.restoreAllMocks();
+  });
+
   it("hears the look, the zoom and how full the board is, and sets the look", () => {
     const { statuses, ref, unmount, onCursor } = open(three);
     expect(statuses.at(-1)).toMatchObject({

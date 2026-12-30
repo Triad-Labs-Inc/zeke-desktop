@@ -1,6 +1,10 @@
 import { fireEvent } from "@testing-library/react";
 import type { NewWhiteboardItem } from "@zeke/doc-format/whiteboardEditing";
-import { readWhiteboardFromYDoc } from "@zeke/doc-format/whiteboardEditing";
+import {
+  readWhiteboardFromYDoc,
+  whiteboardItemText,
+  writeWhiteboardText,
+} from "@zeke/doc-format/whiteboardEditing";
 import { whiteboardMaxItems } from "@zeke/shared/whiteboard";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
@@ -130,6 +134,39 @@ describe("the pointer that drags", () => {
     expect(controller.preview.stroke?.points).toHaveLength(2);
     up(200, 160);
     expect(items()).toMatchObject([{ type: "pen", box: [100, 100, 100, 60] }]);
+  });
+});
+
+describe("settling the board", () => {
+  it("writes what is being composed, though another changed the note meanwhile", () => {
+    const ydoc = boardWith(one);
+    const { stage, controller, surface, items } = open(ydoc);
+    const field = surface.querySelector("textarea")!;
+    controller.editText("a");
+    fireEvent.compositionStart(field);
+    writeWhiteboardText(whiteboardItemText(ydoc, "a")!, "Jonah ");
+    field.value += "typed";
+    fireEvent.input(field);
+    expect(items()).toMatchObject([{ text: "Jonah " }]);
+    stage.settle();
+    expect(JSON.stringify(items())).toContain("typed");
+    expect(controller.editing).toBeNull();
+  });
+
+  it("writes a move by the arrow keys at once, and keeps a stroke", () => {
+    const { stage, controller, down, move, items } = open(one);
+    controller.select(["a"]);
+    controller.nudge(1, 0, true);
+    expect(items()).toMatchObject([{ box: [100, 100, 100, 100] }]);
+    stage.settle();
+    expect(items()).not.toMatchObject([{ box: [100, 100, 100, 100] }]);
+
+    controller.setTool("pen");
+    down(300, 300);
+    move(350, 300);
+    move(400, 360);
+    stage.settle();
+    expect(items().map(({ type }) => type)).toEqual(["sticky", "pen"]);
   });
 });
 

@@ -4,12 +4,14 @@ import {
   type DocAgentUndoCounts,
   docAgentUndoWords,
 } from "./docAgentRunWords.ts";
+import { type SpaceBoardRunSummary, studioBoardItemCount } from "./studioBoardRuns.ts";
 import type { StudioDocMark, StudioDocRunSummary } from "./studioDocRuns.ts";
 
 /**
- * What the apps show over a Space's doc of what agents changed in it: a line for each turn of an
- * agent, with Show changes and Undo. The desktop window and the phone's doc screen both hold one
- * {@link makeDocAgentRuns} while a doc is open. Plain ES2022, without Effect, React or the DOM.
+ * What the apps show over a Space's doc or whiteboard of what agents changed in it: a line for
+ * each turn of an agent, with Show changes and Undo. The desktop window and the phone's screens
+ * each hold one {@link makeDocAgentRuns} while a doc is open. Plain ES2022, without Effect, React
+ * or the DOM.
  *
  * - The list is read when the doc opens and again when the server says it is another now. Where
  *   the changes are is read only once somebody asks to see them. Reads never overlap, and none
@@ -30,7 +32,7 @@ export interface DocAgentRunShown {
   readonly id: string;
   readonly agent: string;
   readonly person: Person | null;
-  readonly summary: StudioDocRunSummary;
+  readonly summary: StudioDocRunSummary | SpaceBoardRunSummary;
   readonly changedAt: string;
   readonly undone:
     | (DocAgentUndoCounts & {
@@ -44,6 +46,7 @@ export interface DocAgentRunShown {
 /** `DocAgentRunDetail`, likewise. */
 export interface DocAgentRunDetailShown {
   readonly run: DocAgentRunShown;
+  /** On a whiteboard `blockId` is an item's id; one that is not on the board shows nothing. */
   readonly marks: ReadonlyArray<StudioDocMark>;
 }
 
@@ -99,12 +102,37 @@ export const docAgentRunLine = (
       );
 
 /** The button that shows a run's changes, or what an Undo left; `null` when there are none to show. */
-export const docAgentShowWords = ({ undone }: DocAgentRunShown, isOpen: boolean): string | null => {
+export const docAgentShowWords = (
+  { summary, undone }: DocAgentRunShown,
+  isOpen: boolean,
+): string | null => {
   const verb = isOpen ? "Hide" : "Show";
-  if (undone === null) return `${verb} changes`;
-  const kept = docAgentKeptCount(undone) - (undone.title === "kept" ? 1 : 0);
+  if (undone === null) {
+    // A whiteboard has no place to show what is no longer on it.
+    const isShown =
+      !("kind" in summary) ||
+      [summary.added, summary.changed, summary.moved].some(
+        (counts) => studioBoardItemCount(counts) > 0,
+      );
+    return isShown ? `${verb} changes` : null;
+  }
+  const kept = docAgentKeptCount(undone) - (undone.title === "kept" ? 1 : 0) - (undone.gone ?? 0);
   return kept === 0 ? null : `${verb} ${kept === 1 ? "it" : "them"}`;
 };
+
+/** A whiteboard's item an agent changed, for the board to outline. */
+export interface DocAgentChangedItem {
+  readonly id: string;
+  readonly kind: "added" | "changed" | "moved";
+}
+
+/** The items of a whiteboard that `marks` are on: one that is gone has nothing to outline. */
+export const docAgentChangedItems = (
+  marks: ReadonlyArray<StudioDocMark>,
+): ReadonlyArray<DocAgentChangedItem> =>
+  marks.flatMap(({ blockId, kind }) =>
+    blockId === null || kind === "removed" ? [] : [{ id: blockId, kind }],
+  );
 
 const marksOf = ({ run, marks }: DocAgentRunDetailShown): ReadonlyArray<DocAgentChangeMark> =>
   marks.map((mark) => ({

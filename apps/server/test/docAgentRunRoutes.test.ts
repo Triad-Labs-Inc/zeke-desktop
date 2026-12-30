@@ -3,17 +3,13 @@ import { docAgentCallsForTests } from "@zeke/db/testing";
 import {
   type Doc,
   DocActionNotAllowed,
-  DocAgentCallCheck,
   docAgentCallPath,
   DocAgentEditAnswer,
   docAgentEditMaxBytes,
   type DocAgentOp,
-  DocAgentRunDetail,
-  DocAgentRunList,
   DocAgentRunNotFound,
   docAgentRunPath,
   docAgentRunsPath,
-  docAgentRunUndoPath,
   DocNotFound,
   docPath,
   DocPlaceChanged,
@@ -23,14 +19,21 @@ import {
 import { docAgentUndoWords } from "@zeke/shared/docAgentRunWords";
 import { newestDocFormatVersionOf } from "@zeke/shared/docRules";
 import { Effect } from "effect";
-import { makeDocRoomCore } from "../src/docs/docRoomCore.ts";
-import { makeDocRoomStorage } from "../src/docs/docRoomStorage.ts";
-import type { DocRoomTransport } from "../src/DocRooms.ts";
-import { makeTestHandler, type TestSession } from "./testBetterAuth.ts";
+import type { TestSession } from "./testBetterAuth.ts";
+import {
+  type AgentTeam,
+  connect,
+  listRuns,
+  pressUndo,
+  readRun,
+  rowsOf,
+  runsTold,
+  stateOf,
+  teamWith,
+  undo,
+  withAgentTeam,
+} from "./testDocAgentRoutes.ts";
 import { openCopy, readAs } from "./testDocAgents.ts";
-import { type FakeSocket, makeSocket } from "./testDocRoom.ts";
-import { makeRecordingDocRooms } from "./testDocRooms.ts";
-import { makeSql } from "./testDocRoomSql.ts";
 import { createDoc, detailsOf, get, remove, send } from "./testDocRoutes.ts";
 import { expectJson, onDatabase, type Team, timeout } from "./testRoutes.ts";
 import {
@@ -39,7 +42,6 @@ import {
   memberSet,
   movedToSpace,
   removeMember,
-  withSpace,
 } from "./testSpaceRoutes.ts";
 
 /**
@@ -48,68 +50,8 @@ import {
  * `node:sqlite` for each doc, and people's open copies of it.
  */
 
-type Transport = Pick<
-  DocRoomTransport,
-  "applyAgentCall" | "agentCallsDone" | "agentCallState" | "undoAgentRun" | "agentWorkSettled"
->;
-
-const makeOne = () => {
-  const { sql } = makeSql();
-  const storage = makeDocRoomStorage(sql);
-  const sockets: Array<FakeSocket> = [];
-  const core = makeDocRoomCore({
-    storage,
-    sockets: () => sockets.filter((socket) => socket.closedWith === undefined),
-  });
-  /** As the room does once many calls were done since. */
-  const forgetCalls = () => sql.exec("delete from agent_calls");
-  return { storage, sockets, core, forgetCalls };
-};
-
-const makeRooms = () => {
-  const rooms = new Map<string, ReturnType<typeof makeOne>>();
-  const roomOf = (docId: string) => {
-    const known = rooms.get(docId) ?? makeOne();
-    rooms.set(docId, known);
-    return known;
-  };
-  const transport: Transport = {
-    applyAgentCall: (input) =>
-      Effect.sync(() => roomOf(input.doc.docId).core.agentRuns.applyCall(input, Date.now())),
-    agentCallsDone: (docId, callIds) =>
-      Effect.sync(() => roomOf(docId).core.agentRuns.callsDone(callIds)),
-    agentCallState: (docId, callId, userId) =>
-      Effect.sync(() => roomOf(docId).core.agentRuns.callState(callId, userId)),
-    undoAgentRun: (input) =>
-      Effect.sync(() => roomOf(input.doc.docId).core.agentRuns.undoRun(input, Date.now())),
-    agentWorkSettled: (docId, work) =>
-      Effect.sync(() => roomOf(docId).core.agentRuns.settled(work, Date.now())),
-  };
-  return { roomOf, transport };
-};
-
-/** `team` with its requests served by doc rooms that `override` can make fail. */
-const teamWith = (team: Team, transport: Partial<DocRoomTransport>): Team => {
-  const recordedDocRooms = makeRecordingDocRooms(transport);
-  const { docRooms } = recordedDocRooms;
-  const handler = makeTestHandler(team.auth, { ...team, docRooms });
-  return {
-    ...team,
-    docRooms,
-    recordedDocRooms,
-    handler,
-    fetch: (path, init) => Effect.promise(() => handler(path, init)),
-  };
-};
-
-type SpacePeople = Parameters<Parameters<typeof withSpace>[0]>[1];
-
-interface Fixture {
-  readonly team: Team;
-  readonly people: SpacePeople & { readonly maya: TestSession; readonly jonah: TestSession };
-  readonly spaceId: string;
+interface Fixture extends AgentTeam {
   readonly doc: Doc;
-  readonly rooms: ReturnType<typeof makeRooms>;
   /** Someone's open copy of the doc. */
   readonly open: (session: TestSession) => ReturnType<typeof openCopy>;
   readonly read: () => ReturnType<typeof readAs>;
@@ -139,38 +81,13 @@ const withAgentDoc = <A, E>(
   texts: ReadonlyArray<string>,
   use: (fixture: Fixture) => Effect.Effect<A, E>,
 ) =>
-  withSpace((plainTeam, spacePeople, spaceId) =>
+  withAgentTeam(({ team, people, spaceId, rooms }) =>
     Effect.gen(function* () {
-      const maya = yield* plainTeam.signIn("Maya");
-      const jonah = yield* plainTeam.signIn("Jonah");
-      for (const session of [maya, jonah]) {
-        yield* plainTeam.add(session, "member");
-        yield* memberSet(plainTeam, plainTeam.linus, spaceId, session.user.id, "edit");
-      }
-      const rooms = makeRooms();
-      const team = teamWith(plainTeam, rooms.transport);
+      const { maya } = people;
       const doc = yield* createSpaceDoc(team, team.linus, spaceId, { title: "Plan" });
       const room = rooms.roomOf(doc.id);
-      const open = (session: TestSession) => {
-        const now = Date.now();
-        const request = {
-          workspaceId: team.workspaceId,
-          docId: doc.id,
-          userId: session.user.id,
-          userName: session.user.name,
-          sessionId: `s-${session.user.id}`,
-          sessionExpiresAt: now + 60 * 60_000,
-          role: "edit" as const,
-          formatVersion: 1,
-          readAtMicros: now * 1000,
-          spaceId,
-        };
-        assert.deepStrictEqual(room.core.admit(request, now), { kind: "admitted" });
-        const socket = makeSocket();
-        room.sockets.push(socket);
-        room.core.open(socket, request, now);
-        return openCopy(room.core, socket, () => Date.now());
-      };
+      const open = (session: TestSession) =>
+        openCopy(room.core, connect(room, team, doc, session), () => Date.now());
       open(team.linus).write(...texts);
       const read = () => readAs("Plan", room.storage.readSnapshot());
       const body: Fixture["body"] = (ops, options = {}) => {
@@ -199,48 +116,8 @@ const withAgentDoc = <A, E>(
           );
           return "runId" in answer ? answer : assert.fail(JSON.stringify(answer));
         });
-      return yield* use({
-        team,
-        people: { ...spacePeople, maya, jonah },
-        spaceId,
-        doc,
-        rooms,
-        open,
-        read,
-        body,
-        edit,
-      });
+      return yield* use({ team, people, spaceId, doc, rooms, open, read, body, edit });
     }),
-  );
-
-const listRuns = (team: Team, session: TestSession, docId: string) =>
-  Effect.flatMap(get(team, session, docAgentRunsPath(team.workspaceId, docId)), (answer) =>
-    expectJson(answer, 200, DocAgentRunList),
-  );
-
-const readRun = (team: Team, session: TestSession, docId: string, runId: string | null) =>
-  Effect.flatMap(
-    get(team, session, docAgentRunPath(team.workspaceId, docId, runId ?? "")),
-    (answer) => expectJson(answer, 200, DocAgentRunDetail),
-  );
-
-const pressUndo = (team: Team, session: TestSession, docId: string, runId: string | null) =>
-  send(team, session, "POST", docAgentRunUndoPath(team.workspaceId, docId, runId ?? ""), {});
-
-const undo = (team: Team, session: TestSession, docId: string, runId: string | null) =>
-  Effect.flatMap(pressUndo(team, session, docId, runId), (answer) =>
-    expectJson(answer, 200, DocAgentRunDetail),
-  );
-
-/** What `session` is told became of their call. */
-const stateOf = (team: Team, session: TestSession, docId: string, callId: string) =>
-  Effect.flatMap(get(team, session, docAgentCallPath(team.workspaceId, docId, callId)), (answer) =>
-    Effect.map(expectJson(answer, 200, DocAgentCallCheck), ({ state }) => state),
-  );
-
-const runsTold = (team: Team) =>
-  team.recordedRooms.told.flatMap(({ command }) =>
-    command.kind === "DocAgentRunsChanged" ? [command] : [],
   );
 
 describe("two people in a doc while an agent's run is undone", () => {
@@ -443,9 +320,28 @@ describe("an agent's call", () => {
   );
 });
 
-/** How many calls are on record for the doc, settled or not. */
-const rowsOf = (team: Team, docId: string) =>
-  onDatabase(team.database, docAgentCallsForTests(docId));
+describe("an agent's new title for a doc", () => {
+  it.live(
+    "is refused when it read another, without telling the one there is",
+    () =>
+      withAgentDoc(["one"], ({ team, people, doc, body, read }) =>
+        Effect.gen(function* () {
+          const ops: ReadonlyArray<DocAgentOp> = [{ op: "set_title", title: "Mine" }];
+          const request = body(ops, { read: { ...read(), title: "Old" } });
+          const path = docAgentRunsPath(team.workspaceId, doc.id);
+          const answer = yield* expectJson(
+            yield* send(team, people.maya, "POST", path, request),
+            200,
+            DocAgentEditAnswer,
+          );
+          if (!("problems" in answer)) assert.fail("It was not refused.");
+          assert.strictEqual(answer.problems[0]?.code, "version_conflict");
+          assert.notInclude(JSON.stringify(answer), "Plan");
+        }),
+      ),
+    timeout,
+  );
+});
 
 describe("when an answer is lost", () => {
   it.live(
@@ -747,12 +643,12 @@ describe("asking what became of a call", () => {
 
           const second = yield* createSpaceDoc(team, team.linus, spaceId, { title: "Second" });
           assert.strictEqual(yield* stateOf(team, people.maya, second.id, callId), "never");
-          const board = yield* createSpaceDoc(team, team.linus, spaceId, {
-            title: "Board",
-            kind: "whiteboard",
+          const deck = yield* createSpaceDoc(team, team.linus, spaceId, {
+            title: "Deck",
+            kind: "slides",
           });
           const own = yield* createDoc(team, people.maya, { title: "Mine" });
-          for (const { id } of [board, own]) {
+          for (const { id } of [deck, own]) {
             yield* expectJson(
               yield* get(team, people.maya, docAgentCallPath(team.workspaceId, id, callId)),
               404,
@@ -910,7 +806,7 @@ describe("who may, and where", () => {
   );
 
   it.live(
-    "refuses everyone without the right, and every doc that is not a Space's prose doc",
+    "refuses everyone without the right, and every doc that agents may not change",
     () =>
       withAgentDoc(["one"], ({ team, people, spaceId, doc, body, edit, read }) =>
         Effect.gen(function* () {
@@ -959,7 +855,7 @@ describe("who may, and where", () => {
 
           const own = yield* createDoc(team, team.linus, { title: "Mine" });
           const others = [own];
-          for (const kind of ["whiteboard", "slides", "sheets"] as const) {
+          for (const kind of ["slides", "sheets"] as const) {
             others.push(yield* createSpaceDoc(team, team.linus, spaceId, { title: kind, kind }));
           }
           for (const other of others) {

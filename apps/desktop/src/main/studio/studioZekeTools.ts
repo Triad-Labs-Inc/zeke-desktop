@@ -6,6 +6,7 @@ import {
   zekeToolArgumentOptions,
   zekeCurrentThreadTool,
   zekeEditSpaceDocTool,
+  zekeEditSpaceWhiteboardTool,
   zekeListChannelsTool,
   zekeListProjectsTool,
   zekeListRepositoriesTool,
@@ -17,6 +18,7 @@ import {
   zekeMaxToolResultBytes,
   zekeReadChannelTool,
   zekeReadSpaceDocTool,
+  zekeReadSpaceWhiteboardTool,
   zekeReadThreadTool,
   zekeSearchChannelMessagesTool,
   zekeSearchThreadsTool,
@@ -76,7 +78,10 @@ export interface StudioZekeToolsDeps extends StudioThreadReadingDeps {
   readonly startThread: ZekeToolHandler<StartThreadArgs>;
   readonly stopThread: ZekeToolHandler<StopThreadArgs>;
   readonly sendChannelMessage: StudioWorkspaceSending["sendChannelMessage"];
-  readonly spaceEditing: Pick<StudioSpaceEditingService, "editSpaceDoc" | "spaceLost">;
+  readonly spaceEditing: Pick<
+    StudioSpaceEditingService,
+    "editSpaceDoc" | "editSpaceWhiteboard" | "spaceLost"
+  >;
   readonly spaceDocViews: SpaceDocViews;
   /** The channels, direct messages and Spaces of the workspace the calling thread is in. */
   readonly workspace: StudioWorkspaceService;
@@ -226,6 +231,14 @@ export const makeStudioZekeTools = (deps: StudioZekeToolsDeps): ZekeToolCallHand
     zeke_list_space_items: answerWith(zekeListSpaceItemsTool, workspace.listSpaceItems),
     zeke_read_space_doc: answerWith(zekeReadSpaceDocTool, workspace.readSpaceDoc),
     zeke_edit_space_doc: answerWith(zekeEditSpaceDocTool, deps.spaceEditing.editSpaceDoc),
+    zeke_read_space_whiteboard: answerWith(
+      zekeReadSpaceWhiteboardTool,
+      workspace.readSpaceWhiteboard,
+    ),
+    zeke_edit_space_whiteboard: answerWith(
+      zekeEditSpaceWhiteboardTool,
+      deps.spaceEditing.editSpaceWhiteboard,
+    ),
   };
   return dispatchZekeTools(handlers, deps.isScopeOpen);
 };

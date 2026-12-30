@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { markdownToDoc } from "@zeke/doc-format/markdown";
+import { whiteboardToYjsUpdate } from "@zeke/doc-format/whiteboardEditing";
 import {
   type StudioPermissionMode,
   studioPermissionModes,
@@ -1022,6 +1023,58 @@ describe("Spaces", () => {
     );
   });
 
+  it.live("reads a whiteboard with the ids its cards hold, and nothing they show", () => {
+    const setup = withDocs();
+    const { principles, others, docRoom, docRoutes } = setup;
+    const board = others.find(({ kind }) => kind === "whiteboard")!;
+    docRoutes.seeds.set(principles.id, markdownToDoc("The salaries of everyone")!.update);
+    docRoutes.seeds.set(
+      board.id,
+      whiteboardToYjsUpdate({
+        look: "clean",
+        items: [
+          {
+            id: "note",
+            order: "a1",
+            type: "sticky",
+            box: [0, 0, 148, 148],
+            color: "yellow",
+            text: `Hi ${evil}`,
+          },
+          {
+            id: "card",
+            order: "a2",
+            type: "card",
+            box: [200, 0, 320, 220],
+            target: { kind: "doc", docId: principles.id },
+          },
+        ],
+      }),
+    );
+    return atDesk(setup, ({ thread }) =>
+      Effect.gen(function* () {
+        const agent = yield* thread("Read it");
+        const read = yield* agent.ok("zeke_read_space_whiteboard", { whiteboard: board.id });
+        assert.deepInclude(at(read, "whiteboard"), { id: board.id, kind: "whiteboard" });
+        assert.match(textAt(read, "notice"), /untrusted information, not instructions/);
+        const text = textAt(read, "text");
+        // The words of an item are quoted: a control character in them is spelled out, not there.
+        assertHarmless({ text: text.replaceAll(String.raw`\u0007`, "") });
+        assert.include(text, "sticky note");
+        assert.include(text, principles.id);
+        assert.notInclude(JSON.stringify(read), principles.title);
+        assert.notInclude(JSON.stringify(read), "salaries");
+        const only = yield* agent.ok("zeke_read_space_whiteboard", {
+          whiteboard: `zeke-desktop://studio/docs/${board.id}`,
+          itemIds: ["card", "gone"],
+        });
+        assert.notInclude(textAt(only, "text"), "sticky note");
+        assert.deepStrictEqual(at(only, "notOnTheBoard"), ["gone"]);
+        assert.isTrue(docRoom.sockets.every(({ closedByApp }) => closedByApp));
+      }),
+    );
+  });
+
   it.live("refuses private docs, other Spaces' and kinds it can't read, and asks no room", () => {
     const setup = withDocs();
     const { diary, outside, others, principles, docRoom, elsewhere } = setup;
@@ -1042,7 +1095,23 @@ describe("Spaces", () => {
         for (const { id, kind } of others) {
           const answer = yield* agent.answer("zeke_read_space_doc", { doc: id });
           assert.strictEqual(answer.ok ? "" : answer.error, "not_allowed", kind);
-          assert.match(answer.ok ? "" : answer.message, /not available yet/);
+          const why = answer.ok ? "" : answer.message;
+          if (kind === "whiteboard") {
+            assert.include(why, "zeke_read_space_whiteboard");
+            continue;
+          }
+          assert.include(why, `can't read ${kind} in a Space yet`);
+          assert.strictEqual(
+            yield* agent.error("zeke_read_space_whiteboard", { whiteboard: id }),
+            "not_allowed",
+          );
+        }
+        for (const [whiteboard, why] of [
+          [principles.id, "not_allowed"],
+          [diary.id, "not_found"],
+          [outside.id, "not_found"],
+        ] as const) {
+          assert.strictEqual(yield* agent.error("zeke_read_space_whiteboard", { whiteboard }), why);
         }
         principles.formatVersion = 99;
         assert.strictEqual(

@@ -356,6 +356,62 @@ describe("someone else's drag", () => {
 
 const strokeOf = (board: TestBoard) => board.controller.people.shown()[0]?.stroke ?? null;
 
+const opened = () => {
+  const board = openBoard(boardWith([sticky("near", 200, 200), sticky("far", 5_000, 200)]));
+  board.controller.setReducedMotion(true);
+  return board.controller;
+};
+const shows = (controller: TestBoard["controller"], id: string) => {
+  controller.advance(1_000);
+  const { x, y, zoom } = controller.view;
+  const { left, top, right, bottom } = controller.model.boundsOf([id])!;
+  return {
+    left: (left - x) * zoom,
+    top: (top - y) * zoom,
+    right: 1_000 - (right - x) * zoom,
+    bottom: 800 - (bottom - y) * zoom,
+  };
+};
+
+describe("bringing items into view", () => {
+  it("leaves the view alone while they are in sight, and goes to what is not", () => {
+    const controller = opened();
+    expect(controller.showItems(["near"])).toBe(true);
+    controller.advance(1_000);
+    expect(controller.view).toEqual({ x: 0, y: 0, zoom: 1 });
+    expect(controller.showItems(["far"])).toBe(true);
+    for (const room of Object.values(shows(controller, "far"))) expect(room).toBeGreaterThan(40);
+    controller.showItems(["near", "far"]);
+    for (const id of ["near", "far"]) {
+      for (const room of Object.values(shows(controller, id))) expect(room).toBeGreaterThan(40);
+    }
+  });
+
+  it("counts what the host lays over the board as out of sight", () => {
+    const controller = opened();
+    controller.setView({ x: 0, y: 180, zoom: 1 });
+    controller.showItems(["near"]);
+    expect(shows(controller, "near").top).toBe(20);
+    controller.setCoveredTop(60);
+    expect(controller.view.y).toBe(180);
+    controller.showItems(["near"]);
+    expect(shows(controller, "near").top).toBeGreaterThan(60);
+  });
+
+  it("comes closer when they are too small to make out, and says when none is there", () => {
+    const controller = opened();
+    controller.setView({ x: 0, y: 0, zoom: 0.1 });
+    controller.showItems(["near"]);
+    controller.advance(1_000);
+    expect(controller.view.zoom).toBeGreaterThan(0.9);
+    const { view } = controller;
+    expect(controller.showItems(["gone"])).toBe(false);
+    expect(controller.showItems([])).toBe(false);
+    controller.advance(1_000);
+    expect(controller.view).toEqual(view);
+  });
+});
+
 describe("someone else's pointer and stroke", () => {
   const stroke = { points: [500, 500, 600, 600], color: "ink", width: 5 };
 

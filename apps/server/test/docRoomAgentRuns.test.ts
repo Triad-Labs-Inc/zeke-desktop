@@ -9,13 +9,20 @@ import {
 import { keepSettledMs, maxClients, maxDoneRows } from "../src/docs/docRoomAgentRows.ts";
 import { makeDocRoomCore } from "../src/docs/docRoomCore.ts";
 import { makeDocRoomStorage } from "../src/docs/docRoomStorage.ts";
-import { openCopy, readAs } from "./testDocAgents.ts";
+import { openBoardCopy, openCopy, readAs, readBoardAs } from "./testDocAgents.ts";
 import { docId, makeRoom, start, workspaceId } from "./testDocRoom.ts";
 
 /** Agents' calls and Undos in a doc's room, without the Worker and Postgres around it. */
 
 const title = "Plan";
-const doc = { workspaceId, docId, formatVersion: 1, title, readAtMicros: start * 1000 };
+const doc = {
+  workspaceId,
+  docId,
+  kind: "doc" as const,
+  formatVersion: 1,
+  title,
+  readAtMicros: start * 1000,
+};
 
 const replace = (id: string | undefined, markdown: string): DocAgentOp => ({
   op: "replace_blocks",
@@ -34,7 +41,7 @@ const makeAgentRoom = (texts: ReadonlyArray<string> = ["one", "two", "three"]) =
   const read = () => readAs(title, room.storage.readSnapshot());
   const call = (
     ops: ReadonlyArray<DocAgentOp>,
-    options: Partial<DocAgentCallRequest> = {},
+    options: Partial<Extract<DocAgentCallRequest, { readonly ops: unknown }>> = {},
   ): DocAgentCallAnswer =>
     room.core.agentRuns.applyCall(
       { doc, callId: "call-1", runId: "run-1", userId: "maya", ops, seen: read(), ...options },
@@ -227,7 +234,13 @@ describe("an agent's call in the doc's room", () => {
     expect(room.undo()).toEqual({ kind: "unreadable" });
     room.core.docDeleted();
     expect(room.undo()).toEqual({ kind: "gone" });
-    for (const table of ["doc_clients", "agent_calls", "agent_undos", "refused_calls"]) {
+    for (const table of [
+      "doc_clients",
+      "agent_calls",
+      "agent_undos",
+      "undo_clients",
+      "refused_calls",
+    ]) {
       expect(room.sql.exec(`select * from ${table}`)).toEqual([]);
     }
   });
@@ -400,6 +413,119 @@ describe("undoing a run in the doc's room", () => {
     expect(room.read().texts).toEqual(["one", "TWO", "three"]);
     expect(room.undo()).toMatchObject({ kind: "undone" });
     expect(room.read().texts).toEqual(["one", "two", "three"]);
+  });
+});
+
+const say = (item: string, text: string) => ({ op: "set_text", item, text });
+
+describe("a whiteboard's room", () => {
+  const board = { ...doc, kind: "whiteboard" as const };
+  const makeBoardRoom = () => {
+    const room = makeRoom();
+    let now = start;
+    const tick = () => (now += 1);
+    const socket = room.connect("edit", { userId: "jonah", kind: "whiteboard" });
+    const jonah = openBoardCopy(room.core, socket, tick);
+    jonah.add("one", "one");
+    jonah.add("two", "two", 300);
+    jonah.send();
+    // Afresh, since a core that woke has a storage of its own.
+    const read = () => readBoardAs(title, makeDocRoomStorage(room.sql).readSnapshot());
+    const callWith = (
+      core: Pick<typeof room.core, "agentRuns">,
+      callId: string,
+      boardOps: ReadonlyArray<Readonly<Record<string, unknown>>>,
+      runId = "run-1",
+    ) =>
+      core.agentRuns.applyCall(
+        { doc: board, callId, runId, userId: "maya", boardOps, seen: read() },
+        tick(),
+      );
+    const undo = (core: Pick<typeof room.core, "agentRuns"> = room.core, runId = "run-1") =>
+      core.agentRuns.undoRun(
+        { doc: board, runId, userId: "priya", calls: [], undoneRunIds: [] },
+        tick(),
+      );
+    return { ...room, jonah, read, callWith, undo };
+  };
+  it("keeps a call, its refusal and its Undo over a sleep, and does each once", () => {
+    const room = makeBoardRoom();
+    const wake = () =>
+      makeDocRoomCore({ storage: makeDocRoomStorage(room.sql), sockets: () => [] });
+    const done = room.callWith(room.core, "call-1", [say("one", "ONE")]);
+    expect(done).toMatchObject({ kind: "done", call: { callId: "call-1" } });
+    expect(room.storage.readMeta()?.lastEditedBy).toBe("maya");
+    expect(room.core.takeProjection(start + 60 * 60_000)).toMatchObject({ docId });
+    const refused = room.callWith(room.core, "call-2", [say("gone", "x")]);
+    expect(refused).toMatchObject({ kind: "refused", problems: [{ code: "not_found" }] });
+
+    expect(room.callWith(wake(), "call-1", [say("one", "ONE")])).toEqual(done);
+    expect(room.callWith(wake(), "call-2", [say("one", "x")])).toEqual(refused);
+    const undone = room.undo(wake());
+    expect(undone).toMatchObject({ kind: "undone", work: { undos: [{ userId: "priya" }] } });
+    expect(room.undo(wake())).toEqual(undone);
+    expect(room.read().texts).toEqual({ one: "one", two: "two" });
+    // The run is undone: what its agent does next is of another one.
+    expect(room.callWith(room.core, "call-3", [say("two", "TWO")])).toMatchObject({
+      kind: "runUndone",
+    });
+  });
+
+  it("undoes one run after another, the last first, and takes no Undo for someone's edit", () => {
+    const room = makeBoardRoom();
+    const wake = () =>
+      makeDocRoomCore({ storage: makeDocRoomStorage(room.sql), sockets: () => [] });
+    room.callWith(room.core, "call-1", [say("one", "ONE"), { op: "add_sticky", text: "extra" }]);
+    const extra = Object.keys(room.read().texts).find((id) => id !== "one" && id !== "two")!;
+    room.callWith(room.core, "call-2", [say("one", "Uno"), say(extra, "más")], "run-2");
+    expect(room.undo(wake(), "run-2")).toMatchObject({ kind: "undone" });
+    expect(room.read().texts).toEqual({ one: "ONE", two: "two", [extra]: "extra" });
+    const last = room.undo(wake());
+    if (last.kind !== "undone") throw new Error(last.kind);
+    expect(last.work.undos.at(-1)?.body.counts).toMatchObject({
+      restored: 1,
+      removed: 1,
+      edited: 0,
+    });
+    expect(room.read().texts).toEqual({ one: "one", two: "two" });
+  });
+
+  it("names nobody for a copy it does not know, and refuses what is too large to undo", () => {
+    const room = makeBoardRoom();
+    room.callWith(room.core, "call-1", [say("one", "ONE")]);
+    room.jonah.receive();
+    room.jonah.say("one", "ONE by Jonah");
+    room.jonah.send();
+    room.sql.exec("delete from doc_clients");
+    const woken = makeDocRoomCore({ storage: makeDocRoomStorage(room.sql), sockets: () => [] });
+    expect(room.undo(woken)).toMatchObject({
+      work: { undos: [{ body: { counts: { edited: 1 }, editorIds: [], isEditorUnknown: true } }] },
+    });
+
+    const large = makeBoardRoom();
+    const text = "x".repeat(9_500);
+    const many = Array.from({ length: 170 }, () => ({ op: "add_sticky", text }));
+    expect(large.callWith(large.core, "call-1", many)).toMatchObject({
+      kind: "refused",
+      problems: [{ index: null, code: "limit_exceeded" }],
+    });
+    expect(large.read().texts).toEqual({ one: "one", two: "two" });
+  });
+
+  it("does nothing for an agent that takes it for a doc of another kind, or in a newer format", () => {
+    const room = makeBoardRoom();
+    const request = { doc, callId: "call-1", runId: "run-1", userId: "maya" };
+    const seen = { title, blocks: [], stateVector: null };
+    const ops = [{ op: "insert_blocks" as const, after: null, markdown: "Hi" }];
+    expect(room.core.agentRuns.applyCall({ ...request, ops, seen }, start)).toEqual({
+      kind: "gone",
+    });
+    const formatVersion = newestDocFormatVersionOf("whiteboard") + 1;
+    room.core.formatVersionChanged({ workspaceId, docId, formatVersion });
+    expect(room.callWith(room.core, "call-1", [say("one", "ONE")])).toEqual({
+      kind: "unreadable",
+    });
+    expect(room.read().texts).toEqual({ one: "one", two: "two" });
   });
 });
 

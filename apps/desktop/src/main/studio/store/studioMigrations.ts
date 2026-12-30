@@ -814,6 +814,13 @@ export const studioMigrations: ReadonlyArray<(database: DatabaseSync, dbPath: st
       ) STRICT, WITHOUT ROWID;
     `);
   },
+  // 21: Agents change Spaces' whiteboards too.
+  (database) => {
+    database.exec(`
+      ALTER TABLE space_edits ADD COLUMN doc_kind TEXT NOT NULL DEFAULT 'doc'
+        CHECK (doc_kind IN ('doc', 'whiteboard'));
+    `);
+  },
 ];
 
 export type StudioExpectedSchema = Readonly<Record<string, ReadonlyArray<string>>>;
@@ -1108,6 +1115,7 @@ export const studioExpectedSchema: StudioExpectedSchema = {
     "created_at",
     "settled_at",
     "work_json",
+    "doc_kind",
   ],
   tagged_docs: ["run_id", "doc_id", "space_id"],
 };
@@ -1163,6 +1171,7 @@ const studioColumnAddedIn: Readonly<Record<string, Readonly<Record<string, numbe
   },
   library_files: { project_id: 3, created_run_id: 8 },
   messages: { board_json: 8 },
+  space_edits: { doc_kind: 21 },
   provider_sessions: { work_dir: 5 },
   thread_messages: { to_label: 13, sent_reach: 13, state_reason: 13 },
   project_codebases: {

@@ -312,7 +312,11 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
   const agentRuns = createDocAgentRunsLink({
     docId,
     services: docs,
-    send: (message) => outbox.send(message),
+    draw: (marks) => outbox.send({ type: "changeMarks", marks }),
+    // What an Undo left may be anywhere in the doc.
+    reveal: ({ id, undone }) => {
+      if (undone !== null) outbox.send({ type: "scrollToChange", group: id });
+    },
     beforeUndo: () =>
       sync === null ? Promise.resolve(false) : sync.flushPending(docAgentUndoWaitsMillis),
   });

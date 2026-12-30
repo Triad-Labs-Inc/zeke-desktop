@@ -3,20 +3,24 @@ import { DocEditor, docPath } from "./Docs.ts";
 import { SentByAgent } from "./Messages.ts";
 import { studioDocBlockNouns } from "./studioDocRuns.ts";
 import { isWellFormedText } from "./wellFormedText.ts";
+import { isWhiteboardItemId } from "./whiteboard.ts";
 
 /**
- * The wire contracts of agents' changes to a prose doc (`kind` `doc`) in a
- * Space. A person's agent sends its operations here, and the doc's room
- * applies them to the doc as it is and records what they changed, so nothing
- * of an agent goes live that nobody can undo. A run is one turn of the agent:
- * its calls are listed, and undone, as one.
+ * The wire contracts of agents' changes to a prose doc (`kind` `doc`) or a
+ * whiteboard in a Space. A person's agent sends its operations here, and the
+ * doc's room applies them to the doc as it is and records what they changed,
+ * so nothing of an agent goes live that nobody can undo. A run is one turn of
+ * the agent: its calls are listed, and undone, as one.
  *
  * Everyone who has the doc sees its runs; whoever may edit it may undo one,
  * whoever's agent it was. A doc outside a Space, or of another kind, answers
  * `DocNotFound`.
  */
 
-/** `GET` lists the runs ({@link DocAgentRunList}); `POST` {@link EditDocWithAgentRequest} changes the doc. */
+/**
+ * `GET` lists the runs ({@link DocAgentRunList}); `POST` {@link EditDocWithAgentRequest} changes a
+ * prose doc, {@link EditBoardWithAgentRequest} a whiteboard.
+ */
 export const docAgentRunsPath = (workspaceId: string, docId: string) =>
   `${docPath(workspaceId, docId)}/agent-runs`;
 
@@ -77,7 +81,7 @@ const RunKey = Schema.String.check(
   ),
 );
 
-export const EditDocWithAgentRequest = Schema.Struct({
+const requestFields = {
   /** The same call sent again, because its answer never came, has the same id and is done once. */
   callId: Schema.String.check(Schema.isUUID()),
   /** Which of the person's runs the call is of, by a key of their app's own. */
@@ -89,6 +93,13 @@ export const EditDocWithAgentRequest = Schema.Struct({
    * once it is in another this is refused with `DocPlaceChanged`.
    */
   spaceId: Schema.String.check(Schema.isUUID()),
+};
+
+/** The Yjs state vector of the doc an agent read, in base64: names who changed something since. */
+const StateVector = Schema.String.check(Schema.isMaxLength(256 * 1024));
+
+export const EditDocWithAgentRequest = Schema.Struct({
+  ...requestFields,
   ops: Schema.Array(DocAgentOp).check(Schema.isMinLength(1), Schema.isMaxLength(docAgentMaxOps)),
   /** What the agent last read: an operation on something that is no longer so is refused. */
   seen: Schema.Struct({
@@ -100,12 +111,45 @@ export const EditDocWithAgentRequest = Schema.Struct({
         mark: Schema.String.check(Schema.isMaxLength(128)),
       }),
     ).check(Schema.isMaxLength(maxSeenBlocks)),
-    /** The Yjs state vector of the doc it read, in base64: names who changed a block since. */
-    stateVector: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256 * 1024))),
+    stateVector: Schema.optionalKey(StateVector),
   }),
 });
 
 export type EditDocWithAgentRequest = typeof EditDocWithAgentRequest.Type;
+
+const ItemId = Schema.String.check(
+  Schema.makeFilter((id: string) => isWhiteboardItemId(id) || "a whiteboard item's id"),
+);
+const ItemMark = Schema.Struct({
+  id: ItemId,
+  mark: Schema.String.check(Schema.isMaxLength(128)),
+});
+
+/** An agent's operations on a Space's whiteboard, its new title, or both. */
+export const EditBoardWithAgentRequest = Schema.Struct({
+  ...requestFields,
+  /**
+   * `studioBoardOpFields` says what each takes. The server refuses a wrong one in words an agent
+   * can act on, so only their outline is checked here.
+   */
+  boardOps: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)).check(
+    Schema.isMaxLength(docAgentMaxOps),
+  ),
+  title: Schema.optionalKey(Schema.String),
+  /** What the agent last read: an operation on something that is no longer so is refused. */
+  seen: Schema.Struct({
+    title: Schema.NullOr(Schema.String),
+    /** The `studioBoardItemMark` in `@zeke/doc-format` of each item. */
+    items: Schema.Array(ItemMark).check(Schema.isMaxLength(maxSeenBlocks)),
+    stateVector: Schema.optionalKey(StateVector),
+  }),
+}).check(
+  Schema.makeFilter(
+    ({ boardOps, title }) => boardOps.length > 0 || title !== undefined || "something to change",
+  ),
+);
+
+export type EditBoardWithAgentRequest = typeof EditBoardWithAgentRequest.Type;
 
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
@@ -119,6 +163,29 @@ export const DocAgentRunSummary = Schema.Struct({
   renamed: Schema.Boolean,
 });
 
+const ItemCounts = Schema.Struct({
+  sticky: Schema.optionalKey(Count),
+  text: Schema.optionalKey(Count),
+  shape: Schema.optionalKey(Count),
+  arrow: Schema.optionalKey(Count),
+  pen: Schema.optionalKey(Count),
+  picture: Schema.optionalKey(Count),
+  frame: Schema.optionalKey(Count),
+  card: Schema.optionalKey(Count),
+  /** Of a kind this server does not know. */
+  item: Schema.optionalKey(Count),
+});
+
+/** The same of a whiteboard: how many items of each kind (`SpaceBoardRunSummary`). */
+export const BoardAgentRunSummary = Schema.Struct({
+  kind: Schema.Literal("whiteboard"),
+  added: ItemCounts,
+  moved: ItemCounts,
+  changed: ItemCounts,
+  deleted: ItemCounts,
+  renamed: Schema.Boolean,
+});
+
 /** What an Undo did: the words for it are in `docAgentRunWords.ts`. */
 export const DocAgentRunUndone = Schema.Struct({
   restored: Count,
@@ -127,7 +194,10 @@ export const DocAgentRunUndone = Schema.Struct({
   tied: Count,
   onlyCopy: Count,
   stillThere: Count,
-  noun: Schema.Literals(studioDocBlockNouns),
+  /** Of a whiteboard's `edited`, those someone deleted. */
+  gone: Schema.optionalKey(Count),
+  /** Of a prose doc's blocks. */
+  noun: Schema.optionalKey(Schema.Literals(studioDocBlockNouns)),
   title: Schema.NullOr(Schema.Literals(["restored", "kept"])),
   /** Who edited what stays, as far as the server can tell. */
   editors: Schema.Array(DocEditor),
@@ -147,7 +217,7 @@ const runFields = {
   agent: Schema.String,
   /** Whose agent it was; `null` once their account is gone. */
   person: Schema.NullOr(DocEditor),
-  summary: DocAgentRunSummary,
+  summary: Schema.Union([DocAgentRunSummary, BoardAgentRunSummary]),
   changedAt: Schema.DateTimeUtcFromString,
   undone: Schema.NullOr(DocAgentRunUndone),
 };
@@ -163,7 +233,11 @@ export const DocAgentRunList = Schema.TaggedStruct("DocAgentRunList", {
 
 export type DocAgentRunList = typeof DocAgentRunList.Type;
 
-/** `StudioDocMark` in `studioDocRuns.ts`, as the wire carries it. */
+/**
+ * `StudioDocMark` in `studioDocRuns.ts`, as the wire carries it. On a
+ * whiteboard `blockId` is the id of an item the run left there; nothing is
+ * said of what it was before, or of one the run deleted.
+ */
 export const DocAgentRunMark = Schema.Struct({
   key: Schema.String,
   kind: Schema.Literals(["added", "changed", "moved", "removed"]),
@@ -213,6 +287,23 @@ export const DocAgentEdited = Schema.TaggedStruct("DocAgentEdited", {
 
 export type DocAgentEdited = typeof DocAgentEdited.Type;
 
+/** The agent's operations are on the whiteboard. */
+export const BoardAgentEdited = Schema.TaggedStruct("BoardAgentEdited", {
+  /** `null` as in {@link DocAgentEdited}. */
+  runId: Schema.NullOr(Schema.String),
+  /** The board's title now. */
+  title: Schema.String,
+  /** The id each item an operation named got on the board. */
+  ids: Schema.Record(Schema.String, Schema.String),
+  /**
+   * The items it made, and those it changed that the agent had read, as they were then: it may go
+   * on with these without reading them again.
+   */
+  written: Schema.Array(ItemMark),
+});
+
+export type BoardAgentEdited = typeof BoardAgentEdited.Type;
+
 /** Nothing was changed, and why, for the agent to think again. */
 export const DocAgentEditRefused = Schema.TaggedStruct("DocAgentEditRefused", {
   problems: Schema.Array(
@@ -222,9 +313,14 @@ export const DocAgentEditRefused = Schema.TaggedStruct("DocAgentEditRefused", {
       op: Schema.NullOr(Schema.String),
       code: Schema.Literals(["invalid_payload", "limit_exceeded", "not_found", "version_conflict"]),
       message: Schema.String,
+      /** The items of a whiteboard it is about that the agent had read, and are not so any more. */
+      changedIds: Schema.optionalKey(Schema.Array(Schema.String)),
     }),
   ),
-  /** The blocks the problems are about as they are now (`StudioDocBlock` in `@zeke/doc-format`). */
+  /**
+   * The blocks the problems are about as they are now (`StudioDocBlock` in `@zeke/doc-format`).
+   * Of a whiteboard none.
+   */
   blocks: Schema.Array(
     Schema.Struct({
       id: Schema.String,
@@ -242,16 +338,21 @@ export const DocAgentEditRefused = Schema.TaggedStruct("DocAgentEditRefused", {
       comments: Count,
     }),
   ),
-  /** Who changed those blocks since the agent read them; empty when it is not known. */
+  /** Who changed those blocks or items since the agent read them; empty when it is not known. */
   changedBy: Schema.Array(DocEditor),
 });
 
 export type DocAgentEditRefused = typeof DocAgentEditRefused.Type;
 
-/** The answer of a `POST` to {@link docAgentRunsPath}. */
+/** The answer to an {@link EditDocWithAgentRequest}. */
 export const DocAgentEditAnswer = Schema.Union([DocAgentEdited, DocAgentEditRefused]);
 
 export type DocAgentEditAnswer = typeof DocAgentEditAnswer.Type;
+
+/** The answer to an {@link EditBoardWithAgentRequest}. */
+export const BoardAgentEditAnswer = Schema.Union([BoardAgentEdited, DocAgentEditRefused]);
+
+export type BoardAgentEditAnswer = typeof BoardAgentEditAnswer.Type;
 
 /** What became of a call, for the {@link docAgentCallPath} it is asked at. */
 export const DocAgentCallCheck = Schema.TaggedStruct("DocAgentCallCheck", {

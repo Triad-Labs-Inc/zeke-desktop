@@ -1,4 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
+import type { DocKind } from "@zeke/shared/docRules";
 import { sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { Database, drizzleOf, toDatabaseError } from "../src/Database.ts";
@@ -432,13 +433,17 @@ describe("who reaches a doc's runs", () => {
 
           const member = yield* team.memberOf(team.maya);
           const own = yield* findDocAccess(member, (yield* createDoc(member, { title: "Own" })).id);
-          const { doc: board } = yield* createDocInSpace(team.mayaSpace, {
-            title: "Board",
-            kind: "whiteboard",
-          });
+          const docOf = (kind: DocKind) =>
+            Effect.gen(function* () {
+              const { doc } = yield* createDocInSpace(team.mayaSpace, { title: kind, kind });
+              return yield* findDocAccess(member, doc.id, { kinds: [kind] });
+            });
+          const { id: ownBoard } = yield* createDoc(member, { title: "Own", kind: "whiteboard" });
           for (const access of [
             own,
-            yield* findDocAccess(member, board.id, { kinds: ["whiteboard"] }),
+            yield* findDocAccess(member, ownBoard, { kinds: ["whiteboard"] }),
+            yield* docOf("slides"),
+            yield* docOf("sheets"),
           ]) {
             assert.instanceOf(yield* Effect.flip(open(access)), NoDocAccess);
             assert.instanceOf(yield* Effect.flip(listDocAgentRuns(access)), NoDocAccess);
@@ -451,6 +456,17 @@ describe("who reaches a doc's runs", () => {
               NoDocAccess,
             );
           }
+
+          // A Space's whiteboard takes them as its prose docs do.
+          const board = yield* docOf("whiteboard");
+          const drawn = yield* open(board);
+          yield* settle(board, [callDone(drawn, 1)]);
+          const { runs } = yield* listDocAgentRuns(board);
+          assert.deepStrictEqual(
+            runs.map(({ id, summary }) => [id, summary]),
+            [[drawn.runId, "change 1"]],
+          );
+          assert.lengthOf((yield* readDocAgentUndo(board, drawn.runId)).calls, 1);
 
           // An access from before they lost the Space says nothing now. What the
           // room did for them meanwhile is still put on record.

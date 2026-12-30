@@ -1,4 +1,5 @@
 import {
+  type EditBoardWithAgentRequest,
   type EditDocWithAgentRequest,
   type StudioThreadMessage,
   zekeMaxSpaceEditsPerRun,
@@ -27,7 +28,7 @@ import { StudioInvalidTransitionError, StudioNotFoundError } from "./studioStore
 import { type AddThreadMessageInput, isOpenQuestionSql } from "./studioThreadMessageOps.ts";
 
 /**
- * What agents change in Spaces' docs, from before it leaves until what became of it is known,
+ * What agents change in Spaces' docs and whiteboards, from before it leaves until what became of it is known,
  * and what they asked the person to allow. One that waits is a question of its thread too, with
  * the same id, as a message to send is (`studioWorkspaceSendOps.ts`).
  *
@@ -35,12 +36,15 @@ import { type AddThreadMessageInput, isOpenQuestionSql } from "./studioThreadMes
  * is the server's to keep.
  */
 
+export type SpaceDocEditWork = Pick<EditDocWithAgentRequest, "ops" | "seen">;
+export type SpaceBoardEditWork = Pick<EditBoardWithAgentRequest, "boardOps" | "title" | "seen">;
+
 /** What is sent to the server, and has to be the same for every try. */
-export type SpaceEditWork = Pick<EditDocWithAgentRequest, "ops" | "seen">;
+export type SpaceEditWork = SpaceDocEditWork | SpaceBoardEditWork;
 
 export interface SpaceEditInput extends Pick<
   StudioSpaceEdit,
-  "id" | "chatId" | "runId" | "docId" | "title" | "spaceName" | "agent"
+  "id" | "chatId" | "runId" | "docId" | "docKind" | "title" | "spaceName" | "agent"
 > {
   readonly spaceId: string;
 }
@@ -108,6 +112,7 @@ const decodeColumns = Schema.decodeUnknownSync(
     call_id: Schema.String,
     agent: Schema.String,
     doc_id: Schema.NullOr(Schema.String),
+    doc_kind: Schema.Literals(["doc", "whiteboard"]),
     title: Schema.String,
     space_id: Schema.String,
     space_name: Schema.String,
@@ -143,7 +148,7 @@ export const makeSpaceEditOps = (args: {
 
   const selectSql = `
     SELECT e.id, e.chat_id, e.run_id, e.status, e.is_asked, e.is_unsure, e.call_id, e.agent,
-           e.doc_id, e.title, e.space_id, e.space_name, e.changed_by_json, e.failure,
+           e.doc_id, e.doc_kind, e.title, e.space_id, e.space_name, e.changed_by_json, e.failure,
            e.created_at, e.settled_at,
            EXISTS (
              SELECT 1 FROM thread_messages q WHERE q.id = e.id AND ${isOpenQuestionSql("q")}
@@ -165,8 +170,8 @@ export const makeSpaceEditOps = (args: {
   const insertStmt = db.prepare(`
     INSERT INTO space_edits
       (id, chat_id, run_id, status, is_asked, call_id, agent, doc_id, title, space_id, space_name,
-       work_json, created_at, settled_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       work_json, created_at, settled_at, doc_kind)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (id) DO UPDATE SET
       status = excluded.status, is_asked = excluded.is_asked, call_id = excluded.call_id,
       title = excluded.title, space_id = excluded.space_id, space_name = excluded.space_name,
@@ -208,6 +213,7 @@ export const makeSpaceEditOps = (args: {
       callId: columns.call_id,
       agent: columns.agent,
       docId: columns.doc_id,
+      docKind: columns.doc_kind,
       title: columns.title,
       spaceId: columns.space_id,
       spaceName: columns.space_name,
@@ -257,6 +263,7 @@ export const makeSpaceEditOps = (args: {
       work === null ? null : JSON.stringify(work),
       at,
       work === null ? at : null,
+      input.docKind,
     );
   };
 

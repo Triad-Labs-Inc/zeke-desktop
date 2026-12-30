@@ -14,8 +14,8 @@ import { AppText } from "../ui/AppText.tsx";
 import { X } from "../ui/icons.ts";
 
 /**
- * What agents changed in the open doc of a Space, under its header as on the
- * desktop: a line for each of their turns, with Show changes, Undo for those
+ * What agents changed in the open doc or whiteboard of a Space, under its header
+ * as on the desktop: a line for each of their turns, with Show changes, Undo for those
  * who may edit, and a Close that is this person's alone.
  */
 export function DocAgentRunsStrip({

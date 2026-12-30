@@ -6,37 +6,46 @@ import type {
   DocAgentRunRow,
   DocAgentUndoDone,
 } from "@zeke/db";
+import { shownSpaceBoardChanges } from "@zeke/doc-format/studioBoardAgents";
+import { shownStudioDocChanges, writtenDocBlocks } from "@zeke/doc-format/studioDocAgents";
 import {
-  shownStudioDocChanges,
-  type StudioDocChanges,
-  writtenDocBlocks,
-} from "@zeke/doc-format/studioDocAgents";
-import {
+  BoardAgentEdited,
   DocAgentCallCheck,
   DocAgentChangeTooLarge,
-  DocAgentEditAnswer,
+  DocAgentEdited,
+  DocAgentEditRefused,
   docAgentEditMaxBytes,
   type DocAgentRun,
   DocAgentRunDetail,
   DocAgentRunList,
   type DocAgentRunMark,
+  EditBoardWithAgentRequest,
   EditDocWithAgentRequest,
   InvalidWorkspaceRequest,
 } from "@zeke/shared";
 import { docAgentChangeCount } from "@zeke/shared/docAgentRunWords";
 import { canEditWithDocRole } from "@zeke/shared/docRules";
+import type { SpaceBoardRunSummary } from "@zeke/shared/studioBoardRuns";
 import type { StudioDocMark, StudioDocRunSummary } from "@zeke/shared/studioDocRuns";
-import { ByteSize, DateTime, Effect, Result } from "effect";
+import { ByteSize, DateTime, Effect, Result, Schema } from "effect";
 import { Base64 } from "effect/encoding";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { DocRooms } from "./DocRooms.ts";
 import { docAgentRunNotFound, docNotFound, Docs } from "./Docs.ts";
 import {
-  type DocAgentCallHeld,
-  type DocAgentDoc,
-  type DocAgentUndoBody,
-  type DocAgentWorkHeld,
-  followDocAgentUndo,
+  type AgentAsked,
+  type AgentCallBody,
+  type AgentChanges,
+  boardMark,
+  followAgentUndo,
+  isBoardChanges,
+  isProseChanges,
+} from "./docs/docRoomAgentKinds.ts";
+import type {
+  DocAgentCallHeld,
+  DocAgentDoc,
+  DocAgentUndoBody,
+  DocAgentWorkHeld,
 } from "./docs/docRoomAgentRuns.ts";
 import {
   answerFailures,
@@ -50,7 +59,7 @@ import { signedInDocAccess } from "./signedInRequests.ts";
 import { tellDocsChanged } from "./tellRooms.ts";
 
 /**
- * The routes of what agents changed in a Space's prose doc, under
+ * The routes of what agents changed in a Space's prose doc or whiteboard, under
  * `/api/workspaces/<id>/docs/<docId>` (the paths are in `DocAgentRuns.ts`
  * of `@zeke/shared`):
  *
@@ -61,7 +70,8 @@ import { tellDocsChanged } from "./tellRooms.ts";
  *   whose answer never came.
  * - `GET agent-runs/<runId>`: one run with where its changes are. What a
  *   block said before goes only to those who may edit the doc, as its older
- *   versions do (`docVersionRoutes.ts`).
+ *   versions do (`docVersionRoutes.ts`); what a whiteboard's item was goes to
+ *   nobody.
  * - `POST agent-runs/<runId>/undo`: takes a run back, whoever's agent it
  *   was, for anyone who may edit the doc.
  *
@@ -72,7 +82,10 @@ import { tellDocsChanged } from "./tellRooms.ts";
  * the next list settles, and an Undo the next press settles.
  */
 
-const encodeEditAnswer = HttpServerResponse.schemaJson(DocAgentEditAnswer);
+const EditAnswer = Schema.Union([DocAgentEdited, BoardAgentEdited, DocAgentEditRefused]);
+type EditAnswer = typeof EditAnswer.Type;
+
+const encodeEditAnswer = HttpServerResponse.schemaJson(EditAnswer);
 const encodeCallCheck = HttpServerResponse.schemaJson(DocAgentCallCheck);
 const encodeRunList = HttpServerResponse.schemaJson(DocAgentRunList);
 const encodeRunDetail = HttpServerResponse.schemaJson(DocAgentRunDetail);
@@ -95,15 +108,26 @@ const maxAttempts = 3;
 
 // JSON this server wrote itself, kept as text in Postgres.
 /* oxlint-disable typescript/no-unsafe-type-assertion */
-const changesOf = (json: string) => JSON.parse(json) as StudioDocChanges;
+const changesOf = (json: string) => JSON.parse(json) as AgentChanges;
 const marksOf = (json: string) => JSON.parse(json) as ReadonlyArray<StudioDocMark>;
-const summaryOf = (json: string) => JSON.parse(json) as StudioDocRunSummary;
+const summaryOf = (json: string) => JSON.parse(json) as StudioDocRunSummary | SpaceBoardRunSummary;
 type Undone = DocAgentUndoBody["counts"] & Pick<DocAgentUndoBody, "isEditorUnknown">;
 const undoneOf = (json: string) => JSON.parse(json) as Undone;
 /* oxlint-enable typescript/no-unsafe-type-assertion */
 
-const summarize = (changes: ReadonlyArray<string>) =>
-  JSON.stringify(shownStudioDocChanges(changes.map(changesOf)).summary);
+/** What a run's calls changed, all in all, and where. */
+const shownChanges = (
+  access: DocAccess,
+  json: ReadonlyArray<string>,
+): {
+  readonly summary: StudioDocRunSummary | SpaceBoardRunSummary;
+  readonly marks: ReadonlyArray<StudioDocMark>;
+} => {
+  const changes = json.map(changesOf);
+  if (access.docKind !== "whiteboard") return shownStudioDocChanges(changes.filter(isProseChanges));
+  const { summary, marks } = shownSpaceBoardChanges(changes.filter(isBoardChanges));
+  return { summary, marks: marks.map(boardMark) };
+};
 
 const toCallDone = ({ callId, runId, seq, body }: DocAgentCallHeld): DocAgentCallDone => ({
   callId,
@@ -137,7 +161,7 @@ const toUndoDone = ({
     editorIds: body.editorIds,
     followChanges: (json) => {
       const changes = changesOf(json);
-      const now = followDocAgentUndo(changes, body);
+      const now = followAgentUndo(changes, body);
       return now === changes ? json : JSON.stringify(now);
     },
     followMarks: (json) =>
@@ -160,7 +184,7 @@ const settle = (access: DocAccess, work: DocAgentWorkHeld) =>
     const settled = yield* (yield* Docs).settleAgentWork(
       access,
       { calls: work.calls.map(toCallDone), undos: work.undos.map(toUndoDone) },
-      summarize,
+      (changes) => JSON.stringify(shownChanges(access, changes).summary),
     );
     const docRooms = yield* DocRooms;
     yield* docRooms.inBackground(
@@ -188,29 +212,39 @@ const settle = (access: DocAccess, work: DocAgentWorkHeld) =>
 const docFor = (access: DocAccess, read: DocAgentDocRead): DocAgentDoc => ({
   workspaceId: access.workspaceId,
   docId: access.docId,
+  kind: access.docKind === "whiteboard" ? "whiteboard" : "doc",
   title: read.title,
   formatVersion: read.formatVersion,
   readAtMicros: read.readAtMicros,
 });
 
 const edited = (
+  access: DocAccess,
   runId: string | null,
   title: string,
-  body: (Pick<DocAgentCallHeld["body"], "changes"> & Partial<DocAgentCallHeld["body"]>) | null,
-): DocAgentEditAnswer => ({
-  _tag: "DocAgentEdited",
-  runId,
-  title,
-  written: body === null ? [] : writtenDocBlocks(body.changes),
-  leftOut: body?.leftOut ?? { pictures: 0, links: false, tables: false },
-  lostComments: body?.lostComments ?? 0,
-});
+  body: AgentCallBody | null,
+): EditAnswer => {
+  const changes = body?.changes;
+  if (access.docKind === "whiteboard") {
+    const { ids, written } =
+      changes !== undefined && isBoardChanges(changes) ? changes : { ids: {}, written: [] };
+    return { _tag: "BoardAgentEdited", runId, title, ids, written };
+  }
+  return {
+    _tag: "DocAgentEdited",
+    runId,
+    title,
+    written: changes === undefined || isBoardChanges(changes) ? [] : writtenDocBlocks(changes),
+    leftOut: body?.leftOut ?? { pictures: 0, links: false, tables: false },
+    lostComments: body?.lostComments ?? 0,
+  };
+};
 
 /** One try at the call; `null` when it has to start over. */
 const tryEdit = (
   access: DocAccess,
-  request: EditDocWithAgentRequest,
-  stateVector: Uint8Array | null,
+  request: EditDocWithAgentRequest | EditBoardWithAgentRequest,
+  asked: AgentAsked,
 ) =>
   Effect.gen(function* () {
     const docs = yield* Docs;
@@ -223,15 +257,14 @@ const tryEdit = (
     });
     if (opened.settledChanges !== null) {
       const changes = changesOf(opened.settledChanges);
-      return edited(opened.runId, opened.title, { changes });
+      return edited(access, opened.runId, opened.title, { changes });
     }
     const answer = yield* (yield* DocRooms).applyAgentCall({
       doc: docFor(access, opened),
       callId,
       runId: opened.runId,
       userId: access.userId,
-      ops: request.ops,
-      seen: { title: request.seen.title, blocks: request.seen.blocks, stateVector },
+      ...asked,
     });
     switch (answer.kind) {
       case "done": {
@@ -239,11 +272,11 @@ const tryEdit = (
         const isKept = answer.call.runId === opened.runId;
         // Its run is gone from the record, so the one just opened for it holds nothing.
         if (!isKept) yield* docs.dropAgentCalls(access, [callId]);
-        return edited(isKept ? opened.runId : null, title, answer.call.body);
+        return edited(access, isKept ? opened.runId : null, title, answer.call.body);
       }
       case "doneBefore":
         yield* docs.dropAgentCalls(access, [callId]);
-        return edited(null, opened.title, null);
+        return edited(access, null, opened.title, null);
       case "runUndone":
         yield* settle(access, answer.work);
         return null;
@@ -254,14 +287,14 @@ const tryEdit = (
     }
     switch (answer.kind) {
       case "unchanged":
-        return edited(null, opened.title, null);
+        return edited(access, null, opened.title, null);
       case "gone":
         return yield* docNotFound;
       case "unreadable":
         return yield* unreadableDoc;
       default: {
         const { problems, blocks, changedBy } = answer;
-        const refused: DocAgentEditAnswer = {
+        const refused: EditAnswer = {
           _tag: "DocAgentEditRefused",
           problems,
           blocks,
@@ -276,16 +309,33 @@ const tryEdit = (
 const editWithAgent = (rawWorkspaceId: string, rawDocId: string) =>
   Effect.gen(function* () {
     const access = yield* signedInDocAccess(rawWorkspaceId, rawDocId);
-    const request = yield* decodeJsonBody(EditDocWithAgentRequest, invalidEdit, {
-      maxBodySize: ByteSize.bytes(docAgentEditMaxBytes),
-    });
+    // Before the body is read: what it should hold depends on the kind.
+    if (access.spaceId === null || (access.docKind !== "doc" && access.docKind !== "whiteboard")) {
+      return yield* docNotFound;
+    }
+    const limits = { maxBodySize: ByteSize.bytes(docAgentEditMaxBytes) };
+    const request =
+      access.docKind === "whiteboard"
+        ? yield* decodeJsonBody(EditBoardWithAgentRequest, invalidEdit, limits)
+        : yield* decodeJsonBody(EditDocWithAgentRequest, invalidEdit, limits);
     const given = request.seen.stateVector;
     const stateVector = given === undefined ? null : Result.getOrNull(Base64.decode(given));
     if (given !== undefined && stateVector === null) {
       return yield* invalidEdit;
     }
+    const asked: AgentAsked =
+      "boardOps" in request
+        ? {
+            boardOps: request.boardOps,
+            title: request.title,
+            seen: { title: request.seen.title, items: request.seen.items, stateVector },
+          }
+        : {
+            ops: request.ops,
+            seen: { title: request.seen.title, blocks: request.seen.blocks, stateVector },
+          };
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-      const answer = yield* tryEdit(access, request, stateVector);
+      const answer = yield* tryEdit(access, request, asked);
       if (answer !== null) return yield* encodeEditAnswer(answer, privateResponse);
     }
     return yield* liveUnavailable;
@@ -323,7 +373,7 @@ const kindOf = (node: unknown): string | null => {
 const toDetail = (access: DocAccess, row: DocAgentRunDetailRow): DocAgentRunDetail => {
   const marks =
     row.run.undone === null
-      ? shownStudioDocChanges(row.changes.map(changesOf)).marks
+      ? shownChanges(access, row.changes).marks
       : marksOf(row.undoneMarks ?? "[]");
   const mayReadBefore = canEditWithDocRole(access.docRole);
   return {

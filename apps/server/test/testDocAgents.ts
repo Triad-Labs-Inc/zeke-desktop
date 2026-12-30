@@ -1,5 +1,15 @@
 import { docYjsFragmentName } from "@zeke/doc-format";
+import { readSpaceBoard, studioBoardItemMark } from "@zeke/doc-format/studioBoardAgents";
 import { readStudioDocBlocks } from "@zeke/doc-format/studioDocAgents";
+import {
+  addWhiteboardItems,
+  deleteWhiteboardItems,
+  moveWhiteboardItems,
+  whiteboardItemText,
+  writeWhiteboardText,
+} from "@zeke/doc-format/whiteboardEditing";
+import { studioBoardFromYDoc } from "@zeke/doc-format/whiteboardFile";
+import type { StudioBoardBody } from "@zeke/shared/studioBoards";
 import * as Y from "yjs";
 import type { makeDocRoomCore } from "../src/docs/docRoomCore.ts";
 import { type FakeSocket, frame } from "./testDocRoom.ts";
@@ -14,22 +24,16 @@ const paragraph = (text: string) => {
   return element;
 };
 
-/** Someone's open copy of a doc on `socket`: what they do is sent when they `send`. */
-export const openCopy = (core: RoomCore, socket: FakeSocket, now: () => number) => {
+/** Someone's open copy of any doc on `socket`: what they do is sent when they `send`. */
+const openYDoc = (core: RoomCore, socket: FakeSocket, now: () => number) => {
   const doc = new Y.Doc();
-  const fragment = doc.getXmlFragment(docYjsFragmentName);
   const waiting: Array<Uint8Array> = [];
   let read = 0;
   doc.on("update", (update: Uint8Array, origin: unknown) => {
     if (origin !== "room") waiting.push(update);
   });
-  const textAt = (at: number): Y.XmlText => {
-    const block = fragment.get(at);
-    const text = block instanceof Y.XmlElement ? block.get(0) : undefined;
-    if (!(text instanceof Y.XmlText)) throw new Error(`There is no text at ${at}.`);
-    return text;
-  };
   const copy = {
+    doc,
     clientId: doc.clientID,
     /** Takes in what the room sent since the last time. */
     receive: () => {
@@ -45,20 +49,71 @@ export const openCopy = (core: RoomCore, socket: FakeSocket, now: () => number) 
         core.receive(socket, frame({ kind: "Update", clientSeq: 1, update }), now());
       }
     },
+  };
+  core.receive(socket, frame({ kind: "SyncStep1", stateVector: Y.encodeStateVector(doc) }), now());
+  copy.receive();
+  return copy;
+};
+
+/** Someone's open copy of a prose doc. */
+export const openCopy = (core: RoomCore, socket: FakeSocket, now: () => number) => {
+  const copy = openYDoc(core, socket, now);
+  const { doc } = copy;
+  const fragment = doc.getXmlFragment(docYjsFragmentName);
+  return {
+    ...copy,
     write: (...texts: ReadonlyArray<string>) => {
       doc.transact(() => fragment.insert(fragment.length, texts.map(paragraph)));
       copy.send();
     },
-    textAt,
+    textAt: (at: number): Y.XmlText => {
+      const block = fragment.get(at);
+      const text = block instanceof Y.XmlElement ? block.get(0) : undefined;
+      if (!(text instanceof Y.XmlText)) throw new Error(`There is no text at ${at}.`);
+      return text;
+    },
     texts: () =>
       fragment.toArray().map((block) => {
         const text = block instanceof Y.XmlElement ? block.get(0) : undefined;
         return text instanceof Y.XmlText ? text.toJSON() : "";
       }),
   };
-  core.receive(socket, frame({ kind: "SyncStep1", stateVector: Y.encodeStateVector(doc) }), now());
-  copy.receive();
-  return copy;
+};
+
+/** What each item of a board says, by its id. */
+const textsOf = (body: StudioBoardBody): Readonly<Record<string, unknown>> =>
+  Object.fromEntries(body.items.map((item) => [item.id, item["text"]]));
+
+/** Someone's open copy of a whiteboard. */
+export const openBoardCopy = (core: RoomCore, socket: FakeSocket, now: () => number) => {
+  const copy = openYDoc(core, socket, now);
+  const { doc } = copy;
+  return {
+    ...copy,
+    add: (id: string, text: string, x = 0) => {
+      const box = [x, 0, 148, 148] as const;
+      addWhiteboardItems(doc, [{ id, type: "sticky", text, color: "yellow", box }]);
+    },
+    say: (id: string, text: string) => {
+      const stored = whiteboardItemText(doc, id);
+      if (stored === undefined) throw new Error(`There is no text on ${id}.`);
+      writeWhiteboardText(stored, text);
+    },
+    move: (id: string, dx: number, dy: number) => moveWhiteboardItems(doc, [id], dx, dy),
+    remove: (id: string) => deleteWhiteboardItems(doc, [id]),
+    texts: () => textsOf(studioBoardFromYDoc(doc)),
+  };
+};
+
+/** What an agent read of a whiteboard, as a request says it, and what is on it. */
+export const readBoardAs = (title: string, update: Uint8Array) => {
+  const body = readSpaceBoard(update);
+  return {
+    texts: textsOf(body),
+    title,
+    items: body.items.map((item) => ({ id: item.id, mark: studioBoardItemMark(item) })),
+    stateVector: Y.encodeStateVectorFromUpdate(update),
+  };
 };
 
 /** What an agent read of the doc, as a request says it, and the ids of its blocks. */

@@ -38,7 +38,7 @@ import {
   pinPointOf,
 } from "./comments.ts";
 import { type BoardFullness, FullnessGauge } from "./fullness.ts";
-import { boundsOfBox, clampCoordinate, holdsPoint } from "./geometry.ts";
+import { type Bounds, boundsOfBox, clampCoordinate, holdsBounds, holdsPoint } from "./geometry.ts";
 import {
   addBoxItem,
   ArrowGesture,
@@ -58,7 +58,7 @@ import {
 import { fingerReach, itemAt } from "./hitTesting.ts";
 import { LocalCursor, type LocalPlace } from "./localCursor.ts";
 import { type BoardUploadedPicture, newPictureBox } from "./pictures.ts";
-import { type Placement, placementOf, type Shift } from "./placement.ts";
+import { type Placement, placementOf, type Shift, withFrameContents } from "./placement.ts";
 import { describeSelection, inReadingOrder } from "./readingOrder.ts";
 import { type BoardPerson, RemotePeople } from "./remotePeople.ts";
 import { type SelectionSummary, summaryOf } from "./selectionSummary.ts";
@@ -79,6 +79,7 @@ import {
   viewForWriting,
   viewShowing,
   visibleBounds,
+  windowFitMargin,
   zoomedTo,
 } from "./view.ts";
 
@@ -134,6 +135,30 @@ export interface PhoneRoom {
   readonly writingBar: number;
 }
 
+/** An item to outline because someone's agent changed it, and how. */
+export interface BoardChangedItem {
+  readonly id: string;
+  readonly kind: "added" | "changed" | "moved";
+}
+
+/** Those of `items` on the board, without what lies in a frame changed the same way: its outline is theirs. */
+const outlinedOf = (
+  model: BoardModel,
+  items: ReadonlyArray<BoardChangedItem>,
+): ReadonlyArray<string> => {
+  const there = items.filter(({ id }) => model.get(id) !== undefined);
+  const inFrames = new Set(
+    there.flatMap(({ id, kind }) =>
+      model.item(id)?.type === "frame"
+        ? [...withFrameContents(model, [id])]
+            .filter((inner) => inner !== id)
+            .map((inner) => `${kind} ${inner}`)
+        : [],
+    ),
+  );
+  return there.filter(({ id, kind }) => !inFrames.has(`${kind} ${id}`)).map(({ id }) => id);
+};
+
 export const boardNotices = {
   pictureElsewhere: "Pictures stay with their board. Add the picture here to use it.",
   readOnlyFormat: "This board was made with a newer version of Zeke. Update Zeke to edit it.",
@@ -153,6 +178,12 @@ const duplicateShift = 24;
 const besideGap = 16;
 /** What shows with a pin brought into view, in screen pixels: some of its item, clear of the tools. */
 const aroundPin = { left: 160, above: 60, right: 60, below: 160 } as const;
+
+/** Items brought into view stand this far from the edges, and clear of a window's tools; in screen pixels. */
+const edgeOfSight = 12;
+const toolsHeight = 84;
+/** Zoomed out further than this, an item in sight is too small to make out. */
+const readableZoom = 0.25;
 
 /** Where an item of a selection of one can be taken hold of. */
 export type Handle =
@@ -216,6 +247,10 @@ export class BoardController {
   #saysSelection = false;
   #cards: BoardCardSource | null = null;
   #comments: CommentPlaces | null = null;
+  #changedItems: ReadonlyArray<BoardChangedItem> = [];
+  /** Those of them drawn with an outline; `null` until it is known again. */
+  #outlined: ReadonlyArray<string> | null = null;
+  #coveredTop = 0;
   #nudgeTimer: ReturnType<typeof setTimeout> | undefined;
   #snapshot: BoardSnapshot | null = null;
   #readingOrder: { readonly version: number; readonly ids: ReadonlyArray<string> } | null = null;
@@ -467,6 +502,31 @@ export class BoardController {
     this.people.reducedMotion = reduced;
   }
 
+  /** Outlines `items` until told otherwise. Nobody is drawn as holding them, and any can be moved. */
+  setChangedItems(items: ReadonlyArray<BoardChangedItem>): void {
+    if (items === this.#changedItems) return;
+    this.#changedItems = items;
+    this.#outlined = null;
+    this.#onRedraw(false);
+  }
+
+  /** The changed items that have an outline of their own. */
+  get outlined(): ReadonlyArray<string> {
+    this.#outlined ??= outlinedOf(this.model, this.#changedItems);
+    return this.#outlined;
+  }
+
+  /** How much of the top the host's own things cover, in screen pixels. */
+  setCoveredTop(height: number): void {
+    if (height === this.#coveredTop) return;
+    this.#coveredTop = height;
+    this.#onRedraw(false);
+  }
+
+  get coveredTop(): number {
+    return this.#coveredTop;
+  }
+
   setPeople(people: ReadonlyArray<BoardPerson>): void {
     const carried = this.people.shifts().length > 0;
     this.people.setPeople(people, this.#now());
@@ -505,7 +565,17 @@ export class BoardController {
   }
 
   #showing(): BoardView {
-    return viewShowing(this.model.boundsOf(), this.#size, this.#phone?.around);
+    return this.#viewOf(this.model.boundsOf());
+  }
+
+  #viewOf(bounds: Bounds | null): BoardView {
+    const { across, down, lift } = this.#phone?.around ?? windowFitMargin;
+    const covered = this.#coveredTop;
+    return viewShowing(bounds, this.#size, {
+      across,
+      down: down + covered,
+      lift: lift - covered / 2,
+    });
   }
 
   /** Where the person left the view: not where it is while they type, or on its way. */
@@ -581,6 +651,26 @@ export class BoardController {
   showEverything(): void {
     this.#writing = null;
     this.#glideTo(this.#showing());
+  }
+
+  /** Shows all of `ids`, moving the view only when one is out of sight; `false` when none is on the board. */
+  showItems(ids: ReadonlyArray<string>): boolean {
+    const bounds = this.model.boundsOf(ids);
+    if (bounds === null || this.#size.width === 0) return false;
+    const pixel = 1 / this.#view.zoom;
+    const shown = visibleBounds(this.#view, this.#size);
+    const phone = this.#phone?.around;
+    const tools = phone === undefined ? toolsHeight : phone.down / 2 + phone.lift;
+    const free = {
+      left: shown.left + edgeOfSight * pixel,
+      top: shown.top + (edgeOfSight + this.#coveredTop) * pixel,
+      right: shown.right - edgeOfSight * pixel,
+      bottom: shown.bottom - tools * pixel,
+    };
+    if (this.#view.zoom < readableZoom || !holdsBounds(free, bounds)) {
+      this.#glideTo(this.#viewOf(bounds));
+    }
+    return true;
   }
 
   /** Brings someone else's place to the middle; `false` when they are nowhere on the board. */
@@ -1290,6 +1380,7 @@ export class BoardController {
   readonly #onBoardChange = (change: BoardChange) => {
     if (change.local) this.#hasMovedView = true;
     else this.people.onItemsChanged(change.items, this.#now());
+    this.#outlined = null;
     this.#dropEdits();
     const isGone = change.items.some(({ after }) => after === null);
     if (isGone) {

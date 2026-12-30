@@ -55,6 +55,31 @@ describe("what agents changed, off the wire", () => {
     expect(readDocAgentRunList(list)?.runs.map(({ id }) => id)).toEqual([runId, runId]);
   });
 
+  it("reads what an agent changed on a whiteboard, and what was deleted since", () => {
+    const summary = {
+      kind: "whiteboard",
+      added: { sticky: 1, item: 2 },
+      moved: {},
+      changed: { arrow: 1 },
+      deleted: {},
+      renamed: false,
+    };
+    const undone = { ...wireUndone, edited: 2, gone: 1 };
+    const body = { ...wireDetail(undone), run: { ...wireRun(undone), summary } };
+    expect(isDetail(body)).toBe(true);
+    const run = readDocAgentRunDetail(body)?.run;
+    expect(run?.summary).toEqual(summary);
+    expect(run?.undone).toEqual({ ...undoneButOne, edited: 2, gone: 1 });
+    for (const bad of [
+      { ...body.run, summary: { ...summary, added: { sticky: -1 } } },
+      { ...body.run, summary: { ...summary, moved: null } },
+      { ...body.run, undone: { ...undone, gone: "one" } },
+    ]) {
+      expect(isDetail({ ...body, run: bad })).toBe(false);
+      expect(readDocAgentRunDetail({ ...body, run: bad })).toBeUndefined();
+    }
+  });
+
   it("takes nothing the server's schema would not", () => {
     const detail = wireDetail();
     const [mark] = detail.marks;

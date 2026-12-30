@@ -1,16 +1,17 @@
 import {
+  type DocAgentChangeMark,
   type DocAgentRuns,
+  type DocAgentRunShown,
   type DocAgentRunsView,
   makeDocAgentRuns,
   noDocAgentRuns,
 } from "@zeke/shared/docAgentRunsView";
 import { docAgentUndoWaitsWords } from "@zeke/shared/docAgentRunWords";
-import type { NativeToEditorMessage } from "../lib/docEditorBridge.ts";
 import type { DocCommentResult, DocServices } from "./docServices.ts";
 
 /**
- * What agents changed in the open doc of a Space, for the lines under the
- * doc's header (`DocAgentRunsStrip.tsx`) and the page, which draws the
+ * What agents changed in the open doc or whiteboard of a Space, for the lines under its
+ * header (`DocAgentRunsStrip.tsx`) and the page, which draws the
  * changes of the one being looked at. What shows when is decided for the
  * desktop and the phone together, in `docAgentRunsView.ts`. Read again when
  * the doc's room says so, and when the phone is back online.
@@ -27,7 +28,7 @@ export type DocAgentRunServices = Pick<
 >;
 
 export interface DocAgentRunAccess {
-  /** A prose doc in a Space, which the person may open: no other has any. */
+  /** A prose doc or a whiteboard in a Space, which the person may open: no other has any. */
   readonly isInSpace: boolean;
   /** Only those who may edit get the earlier wording, so another role asks anew. */
   readonly canEdit: boolean;
@@ -43,13 +44,16 @@ const answerOf = <A>(result: DocCommentResult<A>) =>
 export const createDocAgentRunsLink = ({
   docId,
   services,
-  send,
+  draw,
+  reveal,
   beforeUndo,
 }: {
   readonly docId: string;
   readonly services: DocAgentRunServices;
-  /** Hands a message to the page. */
-  readonly send: (message: NativeToEditorMessage) => void;
+  /** Has the page draw these changes, and no others. */
+  readonly draw: (marks: ReadonlyArray<DocAgentChangeMark>) => void;
+  /** `run` was opened, and its changes are drawn: whether they are brought into view is the page's. */
+  readonly reveal: (run: DocAgentRunShown) => void;
   /** Whether the doc's room has every edit made here: an Undo keeps only edits it knows of. */
   readonly beforeUndo: () => Promise<boolean>;
 }) => {
@@ -69,15 +73,13 @@ export const createDocAgentRunsLink = ({
     const { marks, openRunId, runs: listed } = view();
     if (marks !== drawn) {
       drawn = marks;
-      send({ type: "changeMarks", marks });
+      draw(marks);
     }
     if (openRunId === null) scrolledTo = null;
     else if (openRunId !== scrolledTo && marks.length > 0) {
       scrolledTo = openRunId;
-      // What an Undo left may be anywhere in the doc.
-      if (listed.some(({ id, undone }) => id === openRunId && undone !== null)) {
-        send({ type: "scrollToChange", group: openRunId });
-      }
+      const run = listed.find(({ id }) => id === openRunId);
+      if (run !== undefined) reveal(run);
     }
     for (const listener of listeners) listener();
   };
@@ -145,7 +147,7 @@ export const createDocAgentRunsLink = ({
 
     /** A new page draws the changes the last one did. */
     pageEnded: () => {
-      if (drawn.length > 0) send({ type: "changeMarks", marks: drawn });
+      if (drawn.length > 0) draw(drawn);
     },
 
     /** Shows a run's changes in the doc, or no run's. */

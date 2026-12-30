@@ -355,6 +355,20 @@ describe("a call to a Zeke tool in the conversation", () => {
       "Asked you to edit Launch plan",
       "Tried to edit a doc",
     ],
+    [
+      "zeke_read_space_whiteboard",
+      { whiteboard: id },
+      { whiteboard: { title: "Onboarding ideas" } },
+      "Read Onboarding ideas",
+      "Tried to read a whiteboard",
+    ],
+    [
+      "zeke_edit_space_whiteboard",
+      { whiteboard: id, boardOps: [] },
+      { state: "waiting", whiteboard: { title: "Onboarding ideas" } },
+      "Asked you to edit Onboarding ideas",
+      "Tried to edit a whiteboard",
+    ],
   ] as const)("says what %s did in the workspace", (tool, args, data, done, tried) => {
     for (const [, harness] of harnesses) {
       const steps = stepsOf(harness, tool, args, { ok: true, data });

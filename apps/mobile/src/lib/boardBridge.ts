@@ -16,6 +16,7 @@
  * holds that edit too, and is dropped.
  */
 
+import type { DocAgentChangedItem } from "@zeke/shared/docAgentRunsView";
 import {
   type DocBoardCursor,
   docMaxCursorConnections,
@@ -30,6 +31,7 @@ import {
   type WhiteboardCardTarget,
   type WhiteboardLook,
   whiteboardLooks,
+  whiteboardMaxItems,
 } from "@zeke/shared/whiteboard";
 import { isBase64 } from "./base64.ts";
 import { type PageCardChange, readCardTargets, readPageCards } from "./boardPageCards.ts";
@@ -106,8 +108,12 @@ export type BoardCommand =
     }
   | { readonly kind: "addCard"; readonly target: WhiteboardCardTarget }
   | { readonly kind: "showComment"; readonly commentId: string }
+  /** Brings what an agent changed into view, as the last `changes` has it. */
+  | { readonly kind: "showChanges" }
   /** The app goes away: a touch in progress ends here, and a stroke is kept. */
-  | { readonly kind: "interrupt" };
+  | { readonly kind: "interrupt" }
+  /** Ends all the person is in the middle of; `flushed` answers, after every edit made until then. */
+  | { readonly kind: "flush"; readonly id: number };
 
 export type NativeToBoardMessage =
   /** Replaces the page's whole copy, opened at `place`, or showing everything. */
@@ -128,6 +134,8 @@ export type NativeToBoardMessage =
   /** What changed of the cards the page said it shows, and nothing of any other. */
   | { readonly type: "cards"; readonly cards: ReadonlyArray<PageCardChange> }
   | { readonly type: "comments"; readonly comments: BoardPageComments }
+  /** What an agent changed, outlined while the person looks at it; empty for nothing. */
+  | { readonly type: "changes"; readonly items: ReadonlyArray<DocAgentChangedItem> }
   | { readonly type: "command"; readonly command: BoardCommand };
 
 /** What the screen shows around the board, as the board itself knows it. */
@@ -165,6 +173,8 @@ export type BoardToNativeMessage =
       readonly quote: string;
       readonly label: string;
     }
+  /** The page posted every edit made before the `flush` with this `id`. */
+  | { readonly type: "flushed"; readonly id: number }
   /** Something unexpected happened: never any of the board's content. */
   | { readonly type: "error"; readonly reason: "snapshot" | "update" | "render" };
 
@@ -231,6 +241,16 @@ const readComments = (value: unknown): BoardPageComments | undefined => {
   });
   return pins !== undefined && (openId === null || isUuid(openId)) && draft !== undefined
     ? { pins, openId, draft }
+    : undefined;
+};
+
+/** As many as a board holds: an agent may have changed each. */
+const maxChanges = whiteboardMaxItems;
+
+const readChange = (field: Fields): DocAgentChangedItem | undefined => {
+  const [id, kind] = [field("id"), field("kind")];
+  return isWhiteboardItemId(id) && (kind === "added" || kind === "changed" || kind === "moved")
+    ? { id, kind }
     : undefined;
 };
 
@@ -322,7 +342,12 @@ const readCommand = (value: unknown): BoardCommand | undefined => {
       const commentId = field?.("commentId");
       return isUuid(commentId) ? { kind, commentId } : undefined;
     }
+    case "flush": {
+      const id = field?.("id");
+      return isCount(id) ? { kind, id } : undefined;
+    }
     case "showEverything":
+    case "showChanges":
     case "finishTyping":
     case "interrupt":
       return { kind };
@@ -369,6 +394,10 @@ export const readNativeToBoard = (text: string): NativeToBoardMessage | undefine
     case "comments": {
       const comments = readComments(field?.("comments"));
       return comments === undefined ? undefined : { type: "comments", comments };
+    }
+    case "changes": {
+      const items = readEachOf(field?.("items"), maxChanges, readChange);
+      return items === undefined ? undefined : { type: "changes", items };
     }
     case "command": {
       const command = readCommand(field?.("command"));
@@ -447,6 +476,10 @@ export const readBoardToNative = (text: string): BoardToNativeMessage | undefine
         ? { type: "startComment", place, quote, label }
         : undefined;
     }
+    case "flushed": {
+      const id = field?.("id");
+      return isCount(id) ? { type: "flushed", id } : undefined;
+    }
     case "error": {
       const reason = field?.("reason");
       return reason === "snapshot" || reason === "update" || reason === "render"
@@ -479,16 +512,19 @@ export const createBoardOutbox = (
   let updates: Array<NativeToBoardMessage> = [];
   let people: NativeToBoardMessage | null = null;
   let comments: NativeToBoardMessage | null = null;
+  let changes: NativeToBoardMessage | null = null;
   /** The page shows a copy, or is being sent one. */
   let hasCopy = false;
 
   const flush = () => {
     if (!isReady || snapshot === null) return;
-    const waiting = [snapshot, ...updates, ...[people, comments].flatMap((each) => each ?? [])];
+    const latest = [people, comments, changes].flatMap((each) => each ?? []);
+    const waiting = [snapshot, ...updates, ...latest];
     snapshot = null;
     updates = [];
     people = null;
     comments = null;
+    changes = null;
     hasCopy = true;
     for (const message of waiting) post(encodeBoardMessage(message));
     onCopySent();
@@ -510,6 +546,7 @@ export const createBoardOutbox = (
       if (message.type === "update") updates.push(message);
       else if (message.type === "people") people = message;
       else if (message.type === "comments") comments = message;
+      else if (message.type === "changes") changes = message;
       else if (message.type === "config" && snapshot !== null) {
         snapshot = { ...snapshot, config: message.config };
       }
@@ -528,6 +565,7 @@ export const createBoardOutbox = (
       updates = [];
       people = null;
       comments = null;
+      changes = null;
     },
   };
 };

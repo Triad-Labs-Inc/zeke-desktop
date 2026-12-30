@@ -5,7 +5,7 @@ import { ItemPainter } from "../src/itemPainter.ts";
 import { PictureStore } from "../src/pictures.ts";
 import { ScenePainter } from "../src/scenePainter.ts";
 import { recordingCanvas } from "./recordingCanvas.ts";
-import { at, boardWith, measure, openBoard, pen, press, sticky } from "./helpers.ts";
+import { arrow, at, boardWith, measure, openBoard, pen, press, sticky } from "./helpers.ts";
 
 const paintable = (
   items: ReadonlyArray<NewWhiteboardItem>,
@@ -170,6 +170,63 @@ describe("drawing the board", () => {
     controller.advance(16);
     draw();
     expect(over.texts()).toEqual(["Priya", "Priya"]);
+  });
+});
+
+const frame = (id: string, box: readonly [number, number, number, number]) =>
+  ({ id, type: "frame", box, color: "ink", text: "Ideas" }) satisfies NewWhiteboardItem;
+const rings = (over: ReturnType<typeof recordingCanvas>) =>
+  over.calls.filter(([name]) => name === "roundRect").map(([, ...rect]) => rect.slice(0, 4));
+
+describe("what an agent changed", () => {
+  it("gets a ring as thick at every zoom, for as long as it is looked at", () => {
+    const { controller, draw, over } = paintable([sticky("a", 100, 100), sticky("b", 300, 100)]);
+    controller.setChangedItems([
+      { id: "a", kind: "added" },
+      { id: "gone", kind: "changed" },
+    ]);
+    draw();
+    expect(rings(over)).toEqual([[95, 95, 110, 110]]);
+    expect(over.context.strokeStyle).toBe(boardThemes.light.changed);
+    expect(over.context.lineWidth).toBe(2);
+    controller.setView({ x: 0, y: 0, zoom: 0.5 });
+    draw();
+    expect(rings(over)).toEqual([[90, 90, 120, 120]]);
+    expect(over.context.lineWidth).toBe(4);
+    controller.setChangedItems([]);
+    draw();
+    expect(rings(over)).toEqual([]);
+  });
+
+  it("keeps its ring while someone drags it, and is not held by anyone", () => {
+    const { controller, draw, over } = paintable([sticky("a", 100, 100)]);
+    controller.setChangedItems([{ id: "a", kind: "moved" }]);
+    press(controller, [150, 150], [250, 150]);
+    draw();
+    expect(rings(over)).toContainEqual([195, 95, 110, 110]);
+    expect(over.texts()).toEqual([]);
+    expect(controller.people.shown()).toEqual([]);
+  });
+
+  it("follows an arrow, and rings a frame once for all that came with it", () => {
+    const { controller, draw, over } = paintable([
+      frame("f", [0, 0, 400, 400]),
+      sticky("in", 50, 50),
+      sticky("other", 200, 50),
+      arrow("line", [500, 100], [700, 100]),
+    ]);
+    controller.setChangedItems([
+      { id: "f", kind: "added" },
+      { id: "in", kind: "added" },
+      { id: "other", kind: "changed" },
+      { id: "line", kind: "added" },
+    ]);
+    expect(controller.outlined).toEqual(["f", "other", "line"]);
+    draw();
+    expect(rings(over)).toHaveLength(2);
+    expect(over.calls.filter(([name]) => name === "stroke")).toHaveLength(4);
+    controller.edits.delete(["other"]);
+    expect(controller.outlined).toEqual(["f", "line"]);
   });
 });
 

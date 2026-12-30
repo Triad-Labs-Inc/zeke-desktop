@@ -1,3 +1,5 @@
+import { docAgentChangedItems } from "@zeke/shared/docAgentRunsView";
+import { docAgentUndoWaitsMillis } from "@zeke/shared/docAgentRunWords";
 import type { DocBoardCursor } from "@zeke/shared/docSyncProtocol";
 import type { WhiteboardCardTarget } from "@zeke/shared/whiteboard";
 import { base64ToBytes, bytesToBase64 } from "../lib/base64.ts";
@@ -19,6 +21,7 @@ import { noCursors, type RemoteCursors } from "../lib/docPresenceModel.ts";
 import { type DocNotice, docUnsupportedNoticeOf } from "../lib/docScreenModel.ts";
 import type { SetTimer } from "../lib/liveRoom.ts";
 import { type BoardCardsLink, createBoardCardsLink } from "./boardCardsLink.ts";
+import { createDocAgentRunsLink, type DocAgentRunServices } from "./docAgentRunsLink.ts";
 import { createDocCommentsController, type DocCommentServices } from "./docCommentsController.ts";
 import { createDocImageLink, type DocImageMedia, type ImageNotice } from "./docImageLink.ts";
 import {
@@ -45,10 +48,12 @@ import type { DocSync } from "./docSyncController.ts";
  */
 
 /** What the link uses of an open doc. */
-export type BoardDocSync = ScreenDocSync & Pick<DocSync, "sendPlace" | "currentCopy">;
+export type BoardDocSync = ScreenDocSync &
+  Pick<DocSync, "sendPlace" | "currentCopy" | "flushPending">;
 
 /** What the link uses of the session's doc services. */
-export interface BoardDocServices extends ScreenDocServices<BoardDocSync>, DocCommentServices {
+export interface BoardDocServices
+  extends ScreenDocServices<BoardDocSync>, DocCommentServices, DocAgentRunServices {
   readonly boardCards: DocServices["boardCards"];
   readonly onPlaceChanged: DocServices["onPlaceChanged"];
   readonly media: DocImageMedia & {
@@ -71,6 +76,7 @@ export interface DocBoardLinkOptions {
   readonly theme: EditorTheme;
   readonly insets: BoardInsets;
   readonly setTimer?: SetTimer;
+  readonly now?: () => number;
 }
 
 /** What the board asks of its screen. */
@@ -160,6 +166,7 @@ export const createDocBoardLink = (options: DocBoardLinkOptions) => {
   const { docId, docs } = options;
   const outbox = createBoardOutbox(options.post, () => images.pageShowsDoc());
   const after = options.setTimer ?? setTimer;
+  const now = options.now ?? Date.now;
   let theme = options.theme;
   let insets = options.insets;
   let sync: BoardDocSync | null = null;
@@ -191,6 +198,39 @@ export const createDocBoardLink = (options: DocBoardLinkOptions) => {
   let active: string | null = null;
   /** The picture that did not go up, for another try. */
   let failedPicture: Uint8Array<ArrayBuffer> | null = null;
+
+  /** Those who wait for the page's edits, by the `id` of their `flush`. */
+  const flushes = new Map<number, (isFlushed: boolean) => void>();
+  let lastFlush = 0;
+
+  /** Whether every edit made on the page by now is here; not known of a page that goes or stays silent. */
+  const flushPage = (withinMillis: number): Promise<boolean> => {
+    // A page without its copy has nothing anyone made on it.
+    if (!outbox.hasCopy()) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      lastFlush += 1;
+      const id = lastFlush;
+      const finish = (isFlushed: boolean) => {
+        cancelWait();
+        flushes.delete(id);
+        resolve(isFlushed);
+      };
+      const cancelWait = after(() => finish(false), withinMillis);
+      flushes.set(id, finish);
+      command({ kind: "flush", id });
+    });
+  };
+
+  const endFlushes = () => {
+    for (const finish of flushes.values()) finish(false);
+  };
+
+  /** Whether the doc's room has every edit made here, on the page too. */
+  const flushAll = async (): Promise<boolean> => {
+    const startedAt = now();
+    if (!(await flushPage(docAgentUndoWaitsMillis)) || sync === null) return false;
+    return sync.flushPending(Math.max(0, docAgentUndoWaitsMillis - (now() - startedAt)));
+  };
 
   const comments = createDocCommentsController({
     docId,
@@ -254,6 +294,15 @@ export const createDocBoardLink = (options: DocBoardLinkOptions) => {
     changed: () => screen.changed(),
   });
 
+  const agentRuns = createDocAgentRunsLink({
+    docId,
+    services: docs,
+    draw: (marks) => outbox.send({ type: "changes", items: docAgentChangedItems(marks) }),
+    // They may be anywhere on the board.
+    reveal: () => command({ kind: "showChanges" }),
+    beforeUndo: flushAll,
+  });
+
   const readDocsList = () => {
     const { status: listStatus, fromCache, problem, docs: listed } = options.docsList.getSnapshot();
     // Only the server's own list says what the person may open.
@@ -312,6 +361,10 @@ export const createDocBoardLink = (options: DocBoardLinkOptions) => {
         offline: state?.status === "offline",
       });
       images.checkAccess();
+      agentRuns.setAccess({
+        isInSpace: view.gone === null && typeof view.doc?.spaceId === "string",
+        canEdit: view.role === "edit",
+      });
       if (view.gone !== null) cards.stop();
       const config = configOf(view.canEdit);
       if (sentConfig === null || sameConfig(sentConfig, config)) return;
@@ -320,6 +373,8 @@ export const createDocBoardLink = (options: DocBoardLinkOptions) => {
     },
     onSnapshot: (update) => {
       copy += 1;
+      // What the page still says of the copy before is dropped, so its `flushed` means nothing.
+      endFlushes();
       if (update.length > emptyUpdateBytes) hasBoard = true;
       sendCopy(update);
     },
@@ -385,6 +440,8 @@ export const createDocBoardLink = (options: DocBoardLinkOptions) => {
     command,
     comments,
     cards,
+    /** What agents changed on the board: the lines under the header. */
+    agentRuns,
 
     /** What is written of a comment and not sent is there for the next one, wherever it stands. */
     keepComment: (written: CommentText) => {
@@ -486,6 +543,9 @@ export const createDocBoardLink = (options: DocBoardLinkOptions) => {
           screen.changed();
           return;
         }
+        case "flushed":
+          flushes.get(message.id)?.(true);
+          return;
         case "error":
           pageFailed = true;
           screen.changed();
@@ -498,6 +558,7 @@ export const createDocBoardLink = (options: DocBoardLinkOptions) => {
     /** The OS ended the page's process: the screen loads a new page, which opens where this one was. */
     pageEnded: () => {
       outbox.reset();
+      endFlushes();
       setPlace(null);
       needsCopy = true;
       status = null;
@@ -507,6 +568,7 @@ export const createDocBoardLink = (options: DocBoardLinkOptions) => {
       sentComments = "";
       wanted = active;
       placeComments();
+      agentRuns.pageEnded();
       if (cursors.size > 0) sendPeople();
       screen.changed();
     },
@@ -519,10 +581,13 @@ export const createDocBoardLink = (options: DocBoardLinkOptions) => {
       images.start();
       readDocsList();
       cards.start();
+      agentRuns.start();
       const stop = screen.start();
       return () => {
         cards.stop();
         images.stop();
+        agentRuns.stop();
+        endFlushes();
         stopHearing();
         stopList();
         stopComments();

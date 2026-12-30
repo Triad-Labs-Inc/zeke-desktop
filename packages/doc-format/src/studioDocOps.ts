@@ -7,6 +7,7 @@ import {
 } from "@zeke/shared/studioDocumentContracts";
 import { isWellFormedText } from "@zeke/shared/wellFormedText";
 import * as Y from "yjs";
+import { agentTitleConflict } from "./agentTitle.ts";
 import { decodeYDocFromUpdate } from "./docReading.ts";
 import { docYjsFragmentName } from "./docSchema.ts";
 import { docBlockAddress, type MarkdownLeftOut, parseAgentMarkdown } from "./markdownParse.ts";
@@ -227,6 +228,7 @@ const planOps = (
   title: string,
   ops: ReadonlyArray<readonly [index: number, op: StudioDocOp]>,
   seen: StudioDocSeen,
+  isInSpace: boolean,
   attempt: (index: number, op: StudioDocOp, work: () => void) => void,
 ): DocPlan => {
   const { blocks, find } = model;
@@ -278,12 +280,8 @@ const planOps = (
     attempt(index, op, () => {
       if (op.op === "set_title") {
         if (plan.title !== null) throw wrong("Only one set_title at once.");
-        if (seen.title !== title && op.title !== title) {
-          throw new OpProblem(
-            "version_conflict",
-            `${seen.title === null ? "There is no record of you reading the title" : "The title changed since you read it"}. Now: ${JSON.stringify(title)}. Read the doc again, and if yours still makes sense, send it again.`,
-          );
-        }
+        const conflict = agentTitleConflict(title, op.title, seen.title, "doc", { isInSpace });
+        if (conflict !== null) throw new OpProblem("version_conflict", conflict);
         plan.title = op.title;
       } else if (op.op === "replace_blocks") {
         const places = op.blocks.map((id) => {
@@ -469,12 +467,14 @@ const planOps = (
  * Every id is of the doc as it is before the first of them. `seen` is what
  * the agent last read: an operation on a block that is no longer so is
  * refused, with the block as it is now. Text may go in after any block that
- * is still there. Throws on a doc the schema cannot read.
+ * is still there. With `isInSpace` no answer tells a title it did not read.
+ * Throws on a doc the schema cannot read.
  */
 export const applyStudioDocOps = (
   doc: StudioDocState,
   ops: unknown,
   seen: StudioDocSeen,
+  { isInSpace = false }: { readonly isInSpace?: boolean } = {},
 ): StudioDocOpsAnswer => {
   const whole = (code: StudioDocOpProblem["code"], message: string): StudioDocOpsAnswer => ({
     ok: false,
@@ -525,7 +525,7 @@ export const applyStudioDocOps = (
   const ydoc = decodeYDocFromUpdate(doc.update);
   try {
     const model = readDocModel(ydoc);
-    const plan = planOps(model, doc.title, read, seen, (index, op, work) =>
+    const plan = planOps(model, doc.title, read, seen, isInSpace, (index, op, work) =>
       attempt(index, op.op, work),
     );
     if (problems.length > 0) return refusal();

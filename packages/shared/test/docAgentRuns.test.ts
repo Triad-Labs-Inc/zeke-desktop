@@ -5,9 +5,23 @@ import {
   docAgentRunWords,
   docAgentUndoWords,
 } from "../src/docAgentRunWords.ts";
-import { EditDocWithAgentRequest, SpaceList, zekeEditSpaceDocTool } from "../src/index.ts";
+import {
+  EditBoardWithAgentRequest,
+  EditDocWithAgentRequest,
+  SpaceList,
+  zekeEditSpaceDocTool,
+} from "../src/index.ts";
+import type { SpaceBoardRunSummary } from "../src/studioBoardRuns.ts";
 
 const nothing = { added: 0, changed: 0, moved: 0, removed: 0, renamed: false };
+const noItems: SpaceBoardRunSummary = {
+  kind: "whiteboard",
+  added: {},
+  moved: {},
+  changed: {},
+  deleted: {},
+  renamed: false,
+};
 const noUndo: DocAgentUndoCounts = {
   restored: 0,
   removed: 0,
@@ -29,6 +43,26 @@ describe("What a Space's doc says of an agent's run", () => {
     expect(docAgentRunWords(null, "Codex", { ...nothing, removed: 1_200 })).toBe(
       "Someone changed 1,200 things with Codex",
     );
+  });
+
+  it.each<[string, Partial<SpaceBoardRunSummary>]>([
+    ["Maya added 1 note with Claude Code", { added: { sticky: 1 } }],
+    ["Maya added 12 notes with Claude Code", { added: { sticky: 12 } }],
+    ["Maya changed 1 text with Claude Code", { changed: { text: 1 } }],
+    ["Maya deleted 1 shape and 2 arrows with Claude Code", { deleted: { shape: 1, arrow: 2 } }],
+    ["Maya moved 1 picture and 1 drawing with Claude Code", { moved: { pen: 1, picture: 1 } }],
+    [
+      "Maya added 1 group, moved 3 notes and deleted 1 card with Claude Code",
+      { added: { frame: 1 }, moved: { sticky: 3 }, deleted: { card: 1 } },
+    ],
+    ["Maya added 4 items with Claude Code", { added: { sticky: 2, text: 1, arrow: 1 } }],
+    ["Maya renamed the board with Claude Code", { renamed: true }],
+    [
+      "Maya changed 1 note and renamed the board with Claude Code",
+      { changed: { sticky: 1 }, renamed: true },
+    ],
+  ])("says what an agent did on a whiteboard: %s", (line, summary) => {
+    expect(docAgentRunWords("Maya Chen", "Claude Code", { ...noItems, ...summary })).toBe(line);
   });
 
   it.each<[string, Partial<DocAgentUndoCounts>, ReadonlyArray<string>, boolean]>([
@@ -107,13 +141,39 @@ describe("The contracts of an agent's edit", () => {
     expect(allWrong.filter(isRequest)).toEqual([]);
   });
 
-  it("offers agents the same operations, and only for docs", () => {
+  it("takes a whiteboard's operations, its title or both, and only known marks", () => {
+    const { ops: _, ...same } = request;
+    const board = { ...same, boardOps: [], title: "Plan", seen: { title: null, items: [] } };
+    const isBoardRequest = (changed: object) =>
+      Schema.is(EditBoardWithAgentRequest)({ ...board, ...changed });
+    const item = { id: "x", mark: "x" };
+    expect(isBoardRequest({})).toBe(true);
+    expect(isBoardRequest({ boardOps: [{ op: "add_sticky" }], title: undefined })).toBe(false);
+    const { title: __, ...untitled } = board;
+    const isUntitled = (boardOps: ReadonlyArray<unknown>) =>
+      Schema.is(EditBoardWithAgentRequest)({ ...untitled, boardOps });
+    expect(isUntitled([{ op: "add_sticky", text: "Hi" }])).toBe(true);
+    expect(isUntitled([])).toBe(false);
+    const allWrong = [
+      { boardOps: ["add_sticky"] },
+      { boardOps: Array.from({ length: 201 }, () => ({ op: "tidy" })) },
+      { spaceId: "engineering" },
+      { runKey: "run\u0000" },
+      { seen: { title: null, items: [{ ...item, id: "" }] } },
+      { seen: { title: null, items: [{ ...item, mark: "m".repeat(129) }] } },
+    ];
+    expect(allWrong.filter(isBoardRequest)).toEqual([]);
+  });
+
+  it("offers agents the same operations, each kind with a tool of its own", () => {
     expect(zekeEditSpaceDocTool.inputSchema).toMatchObject({ required: ["doc", "ops"] });
-    expect(zekeEditSpaceDocTool.description).toContain("whiteboards can't be changed here");
+    expect(zekeEditSpaceDocTool.description).toContain("zeke_edit_space_whiteboard");
   });
 
   it("reads a list of Spaces from a server that does not know agents' edits", () => {
     const list = { _tag: "SpaceList", spaces: [] } as const;
-    expect(Schema.decodeUnknownSync(SpaceList)(list).agentDocEditsSupported).toBeUndefined();
+    const read = Schema.decodeUnknownSync(SpaceList)(list);
+    expect(read.agentDocEditsSupported).toBeUndefined();
+    expect(read.agentBoardEditsSupported).toBeUndefined();
   });
 });

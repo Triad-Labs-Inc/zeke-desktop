@@ -1,29 +1,36 @@
 import { assert, describe, it } from "@effect/vitest";
-import {
-  type StudioPermissionMode,
-  type StudioRun,
-  studioPermissionModes,
-  zekeMaxSpaceEditsPerRun,
-  type ZekeToolResponse,
-} from "@zeke/shared";
-import type { StudioLinkTarget } from "@zeke/shared/studioLinks";
-import { studioMentionText } from "@zeke/shared/studioMentions";
+import { studioPermissionModes, zekeMaxSpaceEditsPerRun } from "@zeke/shared";
 import { Effect, Fiber } from "effect";
 import { afterEach } from "vitest";
-import { RunnerSupervisor } from "../src/main/studio/RunnerSupervisor.ts";
 import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
 import { makeStudioIpcHandlers } from "../src/main/studio/studioIpcHandlers.ts";
-import { SpaceWriteFailed } from "../src/main/studio/StudioSpaceWriting.ts";
-import { type StudioAnswerSpaceEditRequest, StudioIpcChannel } from "../src/studioIpc.ts";
-import { type Agent, makeAgent } from "./studioQuestionTestHelpers.ts";
+import { StudioIpcChannel } from "../src/studioIpc.ts";
+import type { Agent } from "./studioQuestionTestHelpers.ts";
+import { cleanupTempDirs, makeTempDir, waitForEffect } from "./studioRunnerTestHelpers.ts";
+import { scopeA } from "./studioServiceTestHelpers.ts";
 import {
-  cleanupTempDirs,
-  makeBaseTarget,
-  makeTempDir,
-  waitForEffect,
-} from "./studioRunnerTestHelpers.ts";
-import { makeStudioHarness, scopeA } from "./studioServiceTestHelpers.ts";
+  asking,
+  begin,
+  dataOf,
+  editsOf,
+  failed,
+  field,
+  finish,
+  inApp,
+  listOf,
+  makeChat,
+  nextPrompt,
+  onlyEdit,
+  press,
+  say,
+  type Services,
+  startTurn,
+  stateOf,
+  tag,
+  waitingIds,
+  wordsOf,
+} from "./studioSpaceEditingHelpers.ts";
 import { docIds, makeSpaceWorld, spaceIds, type SpaceWorld } from "./studioSpaceWorld.ts";
 
 /**
@@ -32,105 +39,6 @@ import { docIds, makeSpaceWorld, spaceIds, type SpaceWorld } from "./studioSpace
  */
 
 afterEach(cleanupTempDirs);
-
-type Services = Studio | StudioStore | RunnerSupervisor;
-interface App {
-  readonly agent: Agent;
-  readonly world: SpaceWorld;
-  readonly signOut: Effect.Effect<void>;
-}
-
-const inApp = <A, E>(
-  work: (app: App) => Effect.Effect<A, E, Services>,
-  options: {
-    /** Whether the person agreed that Full access edits their Spaces. */
-    readonly hasAgreed?: boolean;
-    readonly world?: SpaceWorld;
-    readonly storageRoot?: string;
-    readonly studioRoot?: string;
-  } = {},
-) => {
-  const { world = makeSpaceWorld(), hasAgreed = true, ...dirs } = options;
-  const agent = makeAgent();
-  const harness = makeStudioHarness({
-    ...dirs,
-    adapters: () => agent.adapters,
-    mailboxDelays: { wakeMillis: 40, retryMillis: [40, 40] },
-    workspace: world.workspace,
-    spaceWriting: world.writing,
-    notices: world.notices,
-  });
-  return Effect.gen(function* () {
-    yield* (yield* RunnerSupervisor).waitUntilReady();
-    if (hasAgreed) {
-      const saved = yield* (yield* Studio).updateSettings({ fullAccessMayEditSpaces: true });
-      assert.isTrue(saved.ok && saved.data.fullAccessMayEditSpaces);
-    }
-    return yield* work({ agent, world, signOut: harness.signOutAccount("acct-a") });
-  }).pipe(Effect.provide(harness.layer));
-};
-
-const failed = (reason: SpaceWriteFailed["reason"]) => new SpaceWriteFailed({ reason });
-const asking = studioPermissionModes.filter((mode) => mode !== "full_access");
-
-const tag = (kind: StudioLinkTarget["kind"], id: string) => studioMentionText({ kind, id }, "It")!;
-
-const inMode = (permissionMode: StudioPermissionMode) => {
-  const target = makeBaseTarget();
-  return { ...target, options: { ...target.options, permissionMode } };
-};
-
-const makeChat = (more: { parentChatId?: string; access?: "read_only" } = {}) =>
-  Effect.gen(function* () {
-    const store = yield* StudioStore;
-    const { parentChatId, access } = more;
-    const input = { title: "Launch", lastTarget: makeBaseTarget() };
-    return parentChatId === undefined
-      ? (yield* store.createChat(scopeA, input)).chatId
-      : (yield* store.createChildChat(scopeA, {
-          ...input,
-          parentChatId,
-          ...(access === undefined ? {} : { access }),
-        })).chat.chatId;
-  });
-
-const startTurn = (chatId: string, prompt: string, mode: StudioPermissionMode) =>
-  Effect.gen(function* () {
-    const started = yield* (yield* Studio).startRun({
-      chatId,
-      clientRequestId: crypto.randomUUID(),
-      prompt,
-      target: inMode(mode),
-    });
-    assert.isTrue(started.ok, JSON.stringify(started));
-  });
-/** Starts a turn as the person, and gives its place in `agent.inputs`. */
-const say = (
-  agent: Agent,
-  chatId: string,
-  prompt: string,
-  mode: StudioPermissionMode = "full_access",
-) =>
-  Effect.gen(function* () {
-    const index = agent.inputs.length;
-    yield* startTurn(chatId, prompt, mode);
-    yield* waitForEffect(() => Effect.sync(() => agent.inputs.length > index));
-    return index;
-  });
-/** A thread of its own with a turn at work. */
-const begin = (agent: Agent, mode?: StudioPermissionMode, prompt = "Fix the plan") =>
-  Effect.gen(function* () {
-    const chatId = yield* makeChat();
-    return { chatId, index: yield* say(agent, chatId, prompt, mode) };
-  });
-
-const listOf = (value: unknown): ReadonlyArray<unknown> => (Array.isArray(value) ? value : []);
-const field = (value: unknown, key: string): unknown =>
-  typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
-const dataOf = (response: ZekeToolResponse) => (response.ok ? response.data : undefined);
-const stateOf = (response: ZekeToolResponse) =>
-  response.ok ? field(response.data, "state") : response.error;
-const wordsOf = (response: ZekeToolResponse) => (response.ok ? "" : response.message);
 
 /** Reads a doc and gives the ID of the block that starts with `start`. */
 const read = (agent: Agent, index: number, doc: string, start: string) =>
@@ -152,47 +60,6 @@ const toFriday = (agent: Agent, index: number) =>
   Effect.gen(function* () {
     const block = yield* read(agent, index, docIds.plan, "Ship on");
     return yield* edit(agent, index, block, "Ship on Friday.");
-  });
-
-const editsOf = (chatId: string) =>
-  Effect.gen(function* () {
-    const page = yield* (yield* Studio).getChatPage(chatId);
-    return page.ok ? (page.data.spaceEdits ?? []) : [];
-  });
-const onlyEdit = (chatId: string) =>
-  editsOf(chatId).pipe(
-    Effect.map((edits) => {
-      assert.lengthOf(edits, 1);
-      return edits[0]!;
-    }),
-  );
-const waitingIds = Effect.gen(function* () {
-  return ((yield* (yield* Studio).getSnapshot).questionsForPerson ?? []).map(({ id }) => id);
-});
-const press = (editId: string, action: StudioAnswerSpaceEditRequest["action"]) =>
-  Effect.gen(function* () {
-    return yield* (yield* Studio).answerSpaceEdit({ editId, action, expectedScope: scopeA });
-  });
-const finish = (agent: Agent, index: number, chatId: string) =>
-  Effect.gen(function* () {
-    const store = yield* StudioStore;
-    const { runId } = agent.inputs[index]!;
-    agent.finish(index);
-    yield* waitForEffect(() =>
-      store
-        .listRuns(scopeA, chatId)
-        .pipe(
-          Effect.map((runs: ReadonlyArray<StudioRun>) =>
-            runs.some((run) => run.runId === runId && run.status === "completed"),
-          ),
-        ),
-    );
-  });
-/** The prompt of the turn that comes next by itself. */
-const nextPrompt = (agent: Agent, index: number) =>
-  Effect.gen(function* () {
-    yield* waitForEffect(() => Effect.sync(() => agent.inputs.length > index));
-    return agent.inputs[index]!.prompt;
   });
 
 /** A thread that asked the person to allow Friday, with its turn over. */
@@ -299,6 +166,23 @@ describe("editing a Space's doc with Full access", () => {
           (yield* editsOf(chatId)).map(({ status }) => status),
           ["edited", "view_only"],
         );
+      }),
+    ),
+  );
+
+  it.live("never tells the title a teammate gave the doc since it was read", () =>
+    inApp(({ agent, world }) =>
+      Effect.gen(function* () {
+        const { index } = yield* begin(agent);
+        yield* read(agent, index, docIds.plan, "Ship on");
+        world.rename(docIds.plan, "Layoffs");
+        const refused = yield* agent.call(index, "zeke_edit_space_doc", {
+          doc: docIds.plan,
+          ops: [{ op: "set_title", title: "Launch" }],
+        });
+        assert.isFalse(refused.ok);
+        assert.include(wordsOf(refused), "The title changed since you read it");
+        assert.notInclude(JSON.stringify(refused), "Layoffs");
       }),
     ),
   );
@@ -1042,9 +926,15 @@ describe("what is refused in every permission mode", () => {
         const unknown = yield* change("00000000-0000-4000-8000-000000009999");
         assert.strictEqual(stateOf(unknown), "not_found");
         assert.deepStrictEqual(yield* change(docIds.mine), unknown);
-        const board = yield* change(docIds.board);
-        assert.strictEqual(stateOf(board), "not_allowed");
-        assert.include(wordsOf(board), "`whiteboard`");
+        for (const [other, says] of [
+          [docIds.board, "zeke_edit_space_whiteboard changes a whiteboard"],
+          [docIds.deck, "can't change slides in a Space yet"],
+          [docIds.budget, "can't change sheets in a Space yet"],
+        ] as const) {
+          const refused = yield* change(other);
+          assert.strictEqual(stateOf(refused), "not_allowed");
+          assert.include(wordsOf(refused), says);
+        }
         assert.deepStrictEqual(yield* editsOf(chatId), []);
         assert.deepStrictEqual(world.tries, []);
       }),

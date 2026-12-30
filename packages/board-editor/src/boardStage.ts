@@ -743,6 +743,15 @@ export class BoardStage {
     this.#interruptPress();
   }
 
+  /** Writes now what else would be written a little later, or once a keyboard is done composing. */
+  settle(): void {
+    this.#elements.field.blur();
+    // Closing it writes what is still being composed.
+    this.controller.stopEditing();
+    this.interrupt();
+    this.controller.settleNudge();
+  }
+
   /** Ends the gesture of a press whose release will not be heard. */
   #interruptPress() {
     if (this.#press === null) return;

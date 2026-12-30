@@ -1,31 +1,43 @@
-import type { StudioDocBlock, StudioDocWrittenBlock } from "@zeke/doc-format/studioDocAgents";
 import { encodeStateVectorFromUpdate } from "yjs";
 import { type AgentViewOf, makeAgentViews, type StudioDocumentAgent } from "./studioAgentViews.ts";
 
 /**
- * What each chat last saw of each doc in a Space, for as long as the app runs. An agent changes
- * only what is still as it read it there, or wrote it itself: the doc's room compares the marks.
+ * What each chat last saw of each doc and whiteboard in a Space, for as long as the app runs. An agent changes
+ * only what is still as it read it there, or wrote it itself: its room compares the marks.
  */
 
 export interface SpaceDocView {
   /** The Space it was in, which still names it once the person can't open it any more. */
   readonly spaceId: string;
   readonly title: string;
-  /** Each block's `mark`, by its id, the latest read last. */
-  readonly blocks: ReadonlyMap<string, string>;
+  /** The `mark` of each block, or of each item of a whiteboard, by its id; the latest read last. */
+  readonly marks: ReadonlyMap<string, string>;
   /** The Yjs state vector of the doc as it was read last, in base64: it tells who wrote since. */
   readonly stateVector: string;
 }
 
+/** One block or item; without a mark it was not shown in full. */
+interface Marked {
+  readonly id: string;
+  readonly mark: string | null;
+}
+
+/** What a change of an agent's own made of a doc. */
+export interface SpaceDocWritten {
+  /** Only when it gave it one. */
+  readonly title: string | null;
+  readonly written: ReadonlyArray<Marked & { readonly wasId?: string }>;
+  readonly goneIds: ReadonlyArray<string>;
+}
+
 const marksWith = (
   marks: ReadonlyMap<string, string> | undefined,
-  blocks: ReadonlyArray<Pick<StudioDocBlock, "id" | "mark">>,
+  parts: ReadonlyArray<Marked>,
   goneIds: ReadonlyArray<string> = [],
 ): ReadonlyMap<string, string> => {
   const next = new Map(marks);
   for (const id of goneIds) next.delete(id);
-  for (const { id, mark } of blocks) {
-    // Without a mark it was not shown in full.
+  for (const { id, mark } of parts) {
     if (mark === null) continue;
     next.delete(id);
     next.set(id, mark);
@@ -49,32 +61,23 @@ export const makeSpaceDocViews = () => {
         spaceId,
         title,
         update,
-        blocks,
+        parts,
       }: Pick<SpaceDocView, "spaceId" | "title"> & {
         readonly update: Uint8Array;
-        readonly blocks: ReadonlyArray<StudioDocBlock>;
+        readonly parts: ReadonlyArray<Marked>;
       },
     ): void =>
       views.remember(agent, docId, {
         spaceId,
         title,
-        blocks: marksWith(views.get(agent, docId)?.blocks, blocks),
+        marks: marksWith(views.get(agent, docId)?.marks, parts),
         stateVector: Buffer.from(encodeStateVectorFromUpdate(update)).toString("base64"),
       }),
 
-    /** What a change of its own made of the doc: a `title` only when it gave it one. */
     wrote: (
       agent: StudioDocumentAgent,
       docId: string,
-      {
-        title,
-        written,
-        goneIds,
-      }: {
-        readonly title: string | null;
-        readonly written: ReadonlyArray<StudioDocWrittenBlock>;
-        readonly goneIds: ReadonlyArray<string>;
-      },
+      { title, written, goneIds }: SpaceDocWritten,
     ): void => {
       const view = views.get(agent, docId);
       if (view === undefined) return;
@@ -82,7 +85,7 @@ export const makeSpaceDocViews = () => {
       views.remember(agent, docId, {
         ...view,
         title: title ?? view.title,
-        blocks: marksWith(view.blocks, written, [...goneIds, ...wasIds]),
+        marks: marksWith(view.marks, written, [...goneIds, ...wasIds]),
       });
     },
   };

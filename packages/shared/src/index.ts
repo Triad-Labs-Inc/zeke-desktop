@@ -201,6 +201,9 @@ export {
   ResolveDocLinkPreviewRequest,
 } from "./DocMedia.ts";
 export {
+  BoardAgentEditAnswer,
+  BoardAgentEdited,
+  BoardAgentRunSummary,
   DocAgentCallCheck,
   docAgentCallPath,
   DocAgentChangeTooLarge,
@@ -220,6 +223,7 @@ export {
   DocAgentRunSummary,
   DocAgentRunUndone,
   docAgentRunUndoPath,
+  EditBoardWithAgentRequest,
   EditDocWithAgentRequest,
 } from "./DocAgentRuns.ts";
 export {
@@ -1618,9 +1622,11 @@ export {
   zekeListSpaceItemsTool,
   zekeListSpacesTool,
   zekeEditSpaceDocTool,
+  zekeEditSpaceWhiteboardTool,
   zekeMessagePageSize,
   zekeReadChannelTool,
   zekeReadSpaceDocTool,
+  zekeReadSpaceWhiteboardTool,
   zekeSearchChannelMessagesTool,
   zekeWorkspacePageSize,
   type ZekeTool,

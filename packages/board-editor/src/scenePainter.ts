@@ -23,6 +23,11 @@ const dotSpacing = 24;
 const minDotSpacing = 16;
 /** The most items that get a soft shadow while carried; blurring many is slow. */
 const maxLiftedShadows = 40;
+/** The ring around what an agent changed, and how far its middle stands from the item; in screen pixels. */
+const ringWidth = 2;
+const ringRoom = 5;
+/** How wide arrows are drawn, in the board's own units. */
+const arrowWidth = 2;
 /** A larger selection is outlined without room around each item, and paler. */
 const manySelected = 400;
 
@@ -209,6 +214,7 @@ export class ScenePainter {
     const shown = visibleBounds(view, size);
     const { stroke, newBox, newArrow, marquee, target } = controller.preview;
 
+    this.#drawChanged(controller, placement, theme, shown, pixel);
     if (stroke !== undefined) {
       this.#drawStroke(stroke.points, stroke.width, theme.strokes[stroke.color]);
     }
@@ -261,6 +267,48 @@ export class ScenePainter {
   #drawStroke(points: ReadonlyArray<WhiteboardPenPoint>, width: number, color: string) {
     this.#over.fillStyle = color;
     this.#over.fill(pathOf(strokeOutline(points, width)));
+  }
+
+  /**
+   * What an agent changed: a ring with a little room around each. An arrow's follows the arrow,
+   * as a wide line with its inside rubbed out, so arrows come before anything else is drawn.
+   */
+  #drawChanged(
+    controller: BoardController,
+    placement: Placement,
+    theme: BoardTheme,
+    shown: Bounds,
+    pixel: number,
+  ) {
+    const { outlined, model } = controller;
+    if (outlined.length === 0) return;
+    const context = this.#over;
+    const boxes: Array<Bounds> = [];
+    const arrows: Array<string> = [];
+    for (const id of outlined) {
+      const entry = model.get(id);
+      if (entry === undefined) continue;
+      const bounds = placedBounds(model, placement, entry);
+      if (!intersects(bounds, grown(shown, ringRoom * pixel))) continue;
+      const { item } = entry;
+      if (item.type === "arrow") arrows.push(cleanArrow(placedCurve(model, placement, item)));
+      else boxes.push(bounds);
+    }
+    context.save();
+    context.strokeStyle = theme.changed;
+    if (arrows.length > 0) {
+      const path = pathOf(arrows.join(""));
+      const inside = arrowWidth + 2 * (ringRoom - ringWidth / 2) * pixel;
+      context.lineWidth = inside + 2 * ringWidth * pixel;
+      context.stroke(path);
+      context.globalCompositeOperation = "destination-out";
+      context.lineWidth = inside;
+      context.stroke(path);
+      context.globalCompositeOperation = "source-over";
+    }
+    context.lineWidth = ringWidth * pixel;
+    for (const bounds of boxes) strokeAround(context, bounds, ringRoom * pixel, 8 * pixel);
+    context.restore();
   }
 
   /** The items someone else holds: an outline in their colour, and their name under the first. */

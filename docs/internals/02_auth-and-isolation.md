@@ -109,9 +109,13 @@ trusted.
   grants nothing. The composite foreign key keeps a document in a folder of its own Space, and the
   `docs_leave_place` trigger takes it out, and drops its old key, when a Worker from before Space
   folders moves it.
-- Everyone who has a Space's prose doc sees what agents changed in it, and whoever may edit it may
-  undo that, whoever's agent it was. What a block said before goes only to those who may edit, as
-  the doc's older versions do: it can hold words taken out before a reader was let in.
+- Everyone who has a Space's prose doc or whiteboard sees what agents changed in it, and whoever may
+  edit it may undo that, whoever's agent it was. What a block said before goes only to those who may
+  edit, as the doc's older versions do: it can hold words taken out before a reader was let in. What
+  a whiteboard's item was before goes to nobody: readers get the ids of the items still there.
+- A card on a Space's whiteboard is only the ids of what it shows, for agents too: no operation makes
+  a card or writes on one, and what an agent reads of it never says what is behind it, since not
+  everyone with the board may open that.
 - Decks, workbooks and whiteboards outside a Space are Private to their owner: a Space is the only
   way to share them (`canHaveDocAccessList`).
 - A whiteboard's card may point at anything, whatever the board's other readers may open. Its content

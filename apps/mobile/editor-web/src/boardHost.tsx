@@ -1,4 +1,5 @@
 import {
+  type BoardChangedItem,
   type BoardCommentPlaces,
   type BoardComments,
   BoardEditor,
@@ -96,6 +97,7 @@ export const startBoardHost = ({
   let config: BoardPageConfig | null = null;
   let phone: BoardPhone = { insets: { bottom: 0, left: 0, right: 0 } };
   let people: ReadonlyArray<BoardPerson> = [];
+  let changedItems: ReadonlyArray<BoardChangedItem> = [];
   let comments: BoardComments | undefined;
   let sentComments: BoardPageComments = noComments;
   let toldPlaces: BoardCommentPlaces | null = null;
@@ -196,6 +198,7 @@ export const startBoardHost = ({
           canEdit={config.canEdit}
           theme={config.theme}
           people={people}
+          changedItems={changedItems}
           onCursor={onCursor}
           pictures={pictureHost}
           cards={cards.host}
@@ -240,8 +243,16 @@ export const startBoardHost = ({
       case "showComment":
         board?.showComment(command.commentId);
         return;
+      case "showChanges":
+        board?.showItems(changedItems.map(({ id }) => id));
+        return;
       case "interrupt":
         board?.interrupt();
+        return;
+      case "flush":
+        board?.settle();
+        sendMade();
+        send({ type: "flushed", id: command.id });
         return;
     }
   };
@@ -315,6 +326,10 @@ export const startBoardHost = ({
         case "comments":
           sentComments = message.comments;
           setComments();
+          render();
+          return;
+        case "changes":
+          changedItems = message.items;
           render();
           return;
         case "picture": {

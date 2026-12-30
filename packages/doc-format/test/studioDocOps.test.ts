@@ -343,6 +343,12 @@ describe("An agent's operations on a doc", () => {
     expect(first!.message).toContain("no record of you reading block");
     expect(second!.message).toContain("read it by its id");
     expect(third!.message).toContain('Now: "Plan"');
+    // In a Space the title was another's to give, and only a read tells it.
+    const inSpace = applyStudioDocOps(doc, [{ op: "set_title", title: "T" }], nothing, {
+      isInSpace: true,
+    });
+    expect(inSpace).toMatchObject({ ok: false, problems: [{ code: "version_conflict" }] });
+    expect(JSON.stringify(inSpace)).not.toMatch(/Plan|Now:/);
     expect(answer.blocks.map(({ mark }) => mark === null)).toEqual([false, true]);
   });
 

@@ -89,8 +89,8 @@ import { tellArranged, tellDocCardPosted, tellDocsChanged } from "./tellRooms.ts
  *   hears `InboxChanged`; turning it on also queues the owner's push. The
  *   public page itself is `publicDocPage.ts`.
  * - `docs/<docId>/comments…`: the doc's comments (`docCommentRoutes.ts`).
- * - `docs/<docId>/agent-runs…`: what agents changed in a Space's prose doc
- *   (`docAgentRunRoutes.ts`).
+ * - `docs/<docId>/agent-runs…`: what agents changed in a Space's prose
+ *   doc or whiteboard (`docAgentRunRoutes.ts`).
  * - `docs/<docId>/versions…`: the doc's kept versions (`docVersionRoutes.ts`).
  * - `docs/<docId>/images…`: the doc's images (`docImageRoutes.ts`).
  * - `docs/<docId>/link-previews…`: the doc's link previews (`docLinkPreviewRoutes.ts`).

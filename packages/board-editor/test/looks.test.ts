@@ -38,6 +38,7 @@ describe.each(["light", "dark"] as const)("the %s theme", (name) => {
   it("keeps quiet text and the selection visible", () => {
     expect(contrast(theme.mutedText, theme.board)).toBeGreaterThanOrEqual(4.5);
     expect(contrast(theme.selection, theme.board)).toBeGreaterThanOrEqual(3);
+    expect(contrast(theme.changed, theme.board)).toBeGreaterThanOrEqual(3);
   });
 });
 

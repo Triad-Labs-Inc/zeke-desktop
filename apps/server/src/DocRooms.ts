@@ -207,8 +207,8 @@ export class DocRooms extends Context.Service<
     readonly seedSnapshot: (input: DocSeedRequest) => Effect.Effect<boolean, WorkspacesUnavailable>;
 
     /**
-     * Has the room apply an agent's operations to a prose doc its person may
-     * edit. `WorkspacesUnavailable` (ten seconds) leaves open whether it did:
+     * Has the room apply an agent's operations to a prose doc or a
+     * whiteboard its person may edit. `WorkspacesUnavailable` (ten seconds) leaves open whether it did:
      * the same call sent again is done once.
      */
     readonly applyAgentCall: (

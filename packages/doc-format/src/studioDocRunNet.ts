@@ -4,6 +4,8 @@ import {
   type StudioDocMark,
   type StudioDocRunSummary,
 } from "@zeke/shared/studioDocRuns";
+import { isRenamedBy } from "./agentTitle.ts";
+import { lastIndexWhere } from "./lastIndex.ts";
 import { readDocBlockMarks, type StudioDocState } from "./studioDocBlocks.ts";
 import { agentDocSchema, docBlockMark } from "./studioDocModel.ts";
 import {
@@ -113,13 +115,11 @@ const netChangesOf = (calls: ReadonlyArray<StudioDocChanges>): NetChanges => {
       } else nets.set(key, next);
     }
   }
-  const first = calls.find(({ title }) => title !== null)?.title;
-  const last = calls.findLast(({ title }) => title !== null)?.title;
   return {
     blocks: [...nets.values()].filter(
       ({ kind, before, after }) => kind !== "changed" || saidBy(before) !== saidBy(after),
     ),
-    isRenamed: first?.before !== last?.after,
+    isRenamed: isRenamedBy(calls.map(({ title }) => title)),
     neighbours: (place, side) => {
       const ids: Array<string> = [];
       let at = place[side];
@@ -225,7 +225,7 @@ export const takeBackStudioDocRun = (
   const keptBlocks: Array<NetChange> = [];
   const kept: Array<StudioDocKeptChange> = [];
   for (const each of net.blocks) {
-    const at = each.steps.findLastIndex((step) => keptReasons.has(step));
+    const at = lastIndexWhere(each.steps, (step) => keptReasons.has(step));
     const step = each.steps[at];
     if (step === undefined) {
       undone.push(each);
