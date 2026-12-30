@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import { whiteboardToYjsUpdate } from "@zeke/doc-format/whiteboardEditing";
 import type { DocAccessRole } from "@zeke/shared/docRules";
+import { makeDocAgentRuns, noDocAgentRuns } from "@zeke/shared/docAgentRunsView";
 import type { WhiteboardItem } from "@zeke/shared/whiteboard";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DocAgentRunDetailEncoded } from "../src/docsIpc.ts";
 import { App } from "../src/renderer/App.tsx";
+import { DocAgentBar } from "../src/renderer/components/doc-agent-bar.tsx";
 import type * as WhiteboardCanvases from "../src/renderer/components/whiteboard-canvas.tsx";
 import {
   channelsView,
@@ -199,6 +201,8 @@ const open = async ({
   return { zeke, user, page, server, view, showItems };
 };
 
+const never = () => new Promise<never>(() => undefined);
+
 const bar = () => screen.findByRole("group", { name: "Agents’ changes" });
 const noBar = () => expect(screen.queryByRole("group", { name: "Agents’ changes" })).toBeNull();
 const button = (name: string) => screen.getByRole("button", { name });
@@ -276,6 +280,37 @@ describe("the line over a Space's whiteboard an agent changed", () => {
       docId: null,
     });
     expect(lists(zeke)).toHaveLength(1);
+  });
+
+  it("gives back its place whenever it goes, also with a line in it", () => {
+    let covered = 0;
+    const onResize = (by: number) => {
+      covered += by;
+    };
+    const runs = makeDocAgentRuns({
+      list: never,
+      read: never,
+      undo: never,
+      closed: {},
+      saveClosed: () => undefined,
+    });
+    for (let time = 0; time < 2; time += 1) {
+      const { unmount } = render(
+        <DocAgentBar
+          overBoard
+          viewerId={adaAccount.id}
+          view={{ ...noDocAgentRuns, runs: [maya().run] }}
+          runs={runs}
+          canUndo
+          onResize={onResize}
+          onScrollToChange={() => undefined}
+          onLeave={() => undefined}
+        />,
+      );
+      expect(covered).toBe(40);
+      unmount();
+      expect(covered).toBe(0);
+    }
   });
 
   it("asks nothing for a whiteboard of the person's own", async () => {

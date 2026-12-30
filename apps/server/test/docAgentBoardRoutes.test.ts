@@ -233,6 +233,36 @@ describe("two people on a whiteboard while an agent's run is undone", () => {
   );
 
   it.live(
+    "brings back Jonah's words on a note the agent deleted, and names Jonah for one it added",
+    () =>
+      withBoard(["one"], ({ team, people, board, open, edit, read }) =>
+        Effect.gen(function* () {
+          const { runId, ids } = yield* edit([
+            say("one", "ONE"),
+            { op: "add_sticky", id: "n", text: "extra" },
+          ]);
+          const extra = ids["n"] ?? "";
+          const jonah = open(people.jonah);
+          jonah.say("one", "one by Jonah");
+          jonah.say(extra, "extra by Jonah");
+          jonah.send();
+          yield* edit([{ op: "delete", items: ["one"] }, say(extra, "extra again")]);
+
+          const undone = yield* undo(team, people.creator, board.id, runId);
+          assert.deepInclude(undone.run.undone, { restored: 1, removed: 0, edited: 1, gone: 0 });
+          assert.deepStrictEqual(undone.run.undone?.editors, [personOf(people.jonah)]);
+          assert.strictEqual(undoLine(undone), "1 change undone. 1 kept, because Jonah edited it.");
+          assert.deepStrictEqual(
+            undone.marks.map(({ blockId, kind }) => [blockId, kind]),
+            [[extra, "added"]],
+          );
+          assert.deepStrictEqual(read().texts, { one: "one by Jonah", [extra]: "extra again" });
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
     "names nobody once the account of who edited is deleted, or when an item was deleted",
     () =>
       withBoard(["one", "two"], ({ team, people, board, open, edit }) =>
@@ -356,6 +386,41 @@ describe("an agent's call on a whiteboard", () => {
           assert.deepStrictEqual(read().texts, { one: "one by Jonah", two: "two" });
           assert.strictEqual(yield* rowsOf(team, board.id), 0);
           assert.strictEqual(yield* stateOf(team, people.maya, board.id, callId), "never");
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "is refused when the title is another, without telling it, and needs none to change the rest",
+    () =>
+      withBoard(["one"], ({ team, people, spaceId, board, body, read }) =>
+        Effect.gen(function* () {
+          const path = docAgentRunsPath(team.workspaceId, board.id);
+          const request = body([say("one", "ONE")], { title: "Mine", read: read("Old") });
+          const refused = yield* expectJson(
+            yield* send(team, people.maya, "POST", path, request),
+            200,
+            BoardAgentEditAnswer,
+          );
+          if (!("problems" in refused)) assert.fail("It was not refused.");
+          assert.strictEqual(refused.problems[0]?.code, "version_conflict");
+          assert.notInclude(JSON.stringify(refused), "Plan");
+
+          const untitled = yield* createSpaceDoc(team, team.linus, spaceId, { kind: "whiteboard" });
+          const ops = [{ op: "add_sticky", text: "first" }];
+          const answer = yield* expectJson(
+            yield* send(
+              team,
+              people.maya,
+              "POST",
+              docAgentRunsPath(team.workspaceId, untitled.id),
+              { ...body(ops), seen: { title: null, items: [] } },
+            ),
+            200,
+            BoardAgentEditAnswer,
+          );
+          assert.deepInclude(answer, { _tag: "BoardAgentEdited", title: "" });
         }),
       ),
     timeout,
@@ -497,11 +562,12 @@ describe("who may, and where, on a whiteboard", () => {
             ops: [{ op: "insert_blocks", after: null, markdown: "MINE" }],
             seen: { title: null, blocks: [] },
           };
-          for (const { id, kind } of others) {
+          for (const { id } of others) {
             const at = docAgentRunsPath(team.workspaceId, id);
             for (const answer of [
               yield* get(team, team.linus, at),
-              yield* send(team, team.linus, "POST", at, kind === "whiteboard" ? request : asDoc),
+              yield* send(team, team.linus, "POST", at, request),
+              yield* send(team, team.linus, "POST", at, asDoc),
               yield* pressUndo(team, team.linus, id, runId),
             ]) {
               yield* expectJson(answer, 404, DocNotFound);

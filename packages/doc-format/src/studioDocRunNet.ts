@@ -5,6 +5,7 @@ import {
   type StudioDocRunSummary,
 } from "@zeke/shared/studioDocRuns";
 import { isRenamedBy } from "./agentTitle.ts";
+import { lastIndexWhere } from "./lastIndex.ts";
 import { readDocBlockMarks, type StudioDocState } from "./studioDocBlocks.ts";
 import { agentDocSchema, docBlockMark } from "./studioDocModel.ts";
 import {
@@ -224,7 +225,7 @@ export const takeBackStudioDocRun = (
   const keptBlocks: Array<NetChange> = [];
   const kept: Array<StudioDocKeptChange> = [];
   for (const each of net.blocks) {
-    const at = each.steps.findLastIndex((step) => keptReasons.has(step));
+    const at = lastIndexWhere(each.steps, (step) => keptReasons.has(step));
     const step = each.steps[at];
     if (step === undefined) {
       undone.push(each);

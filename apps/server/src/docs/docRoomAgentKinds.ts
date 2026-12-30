@@ -107,7 +107,12 @@ const marksById = (marks: ReadonlyArray<{ readonly id: string; readonly mark: st
   new Map(marks.map(({ id, mark }) => [id, mark]));
 
 const applyToProse = (doc: DocNow, { ops, seen }: ProseAsked): AgentApplied => {
-  const answer = applyStudioDocOps(doc, ops, { title: seen.title, blocks: marksById(seen.blocks) });
+  const answer = applyStudioDocOps(
+    doc,
+    ops,
+    { title: seen.title, blocks: marksById(seen.blocks) },
+    { isInSpace: true },
+  );
   if (!answer.ok) {
     const { problems, blocks } = answer;
     const since = vectorOf(seen.stateVector);

@@ -309,6 +309,10 @@ const tryEdit = (
 const editWithAgent = (rawWorkspaceId: string, rawDocId: string) =>
   Effect.gen(function* () {
     const access = yield* signedInDocAccess(rawWorkspaceId, rawDocId);
+    // Before the body is read: what it should hold depends on the kind.
+    if (access.spaceId === null || (access.docKind !== "doc" && access.docKind !== "whiteboard")) {
+      return yield* docNotFound;
+    }
     const limits = { maxBodySize: ByteSize.bytes(docAgentEditMaxBytes) };
     const request =
       access.docKind === "whiteboard"

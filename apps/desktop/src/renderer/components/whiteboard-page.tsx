@@ -348,7 +348,7 @@ function useBoardAgents({
   const leave = useCallback(() => board.current?.focus(), [board]);
   return {
     changedItems,
-    coveredTop: runs === null || height === 0 ? 0 : height + barInset,
+    coveredTop: height === 0 ? 0 : height + barInset,
     bar:
       runs === null ? null : (
         <DocAgentBar

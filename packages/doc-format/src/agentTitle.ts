@@ -1,3 +1,5 @@
+import { lastIndexWhere } from "./lastIndex.ts";
+
 /** What agents do to the title of a prose doc or a whiteboard, which is no part of its Yjs document. */
 
 /** What one call made of the title. */
@@ -8,21 +10,29 @@ export interface AgentTitleChange {
 
 /**
  * Why an agent may not give the title `next`, or `null`. `seen` is the title
- * it last read, and `null` when it read none.
+ * it last read, and `null` when it read none. In a Space the answer leaves
+ * out the title as it is: what others wrote comes only from a read.
  */
 export const agentTitleConflict = (
   title: string,
   next: string,
   seen: string | null,
   what: string,
-): string | null =>
-  seen === title || next === title
-    ? null
-    : `${seen === null ? "There is no record of you reading the title" : "The title changed since you read it"}. Now: ${JSON.stringify(title)}. Read the ${what} again, and if yours still makes sense, send it again.`;
+  { isInSpace = false }: { readonly isInSpace?: boolean } = {},
+): string | null => {
+  if (seen === title || next === title) return null;
+  const why =
+    seen === null
+      ? "There is no record of you reading the title"
+      : "The title changed since you read it";
+  const now = isInSpace ? "" : ` Now: ${JSON.stringify(title)}.`;
+  return `${why}.${now} Read the ${what} again, and if yours still makes sense, send it again.`;
+};
 
 /** Whether a run's calls, oldest first, gave another title than there was before them. */
 export const isRenamedBy = (titles: ReadonlyArray<AgentTitleChange | null>): boolean =>
-  titles.find((each) => each !== null)?.before !== titles.findLast((each) => each !== null)?.after;
+  titles.find((each) => each !== null)?.before !==
+  titles[lastIndexWhere(titles, (each) => each !== null)]?.after;
 
 /**
  * `title` without what a run's calls made of it. Under a title someone gave
@@ -34,7 +44,7 @@ export const takeBackTitle = (
   titles: ReadonlyArray<AgentTitleChange | null>,
 ): { readonly title: string; readonly keeps: boolean } => {
   let now = title;
-  for (const each of titles.toReversed()) {
+  for (const each of [...titles].reverse()) {
     if (each === null) continue;
     if (now !== each.after) return { title: now, keeps: true };
     now = each.before;

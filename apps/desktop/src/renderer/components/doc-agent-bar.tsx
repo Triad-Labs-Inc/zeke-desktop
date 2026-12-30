@@ -50,6 +50,14 @@ export function DocAgentBar({
     height.current = next;
     if (by !== 0) onResize(by);
   });
+  // The page below outlives the bar, and is to have its place back.
+  useLayoutEffect(
+    () => () => {
+      if (height.current !== 0) onResize(-height.current);
+      height.current = 0;
+    },
+    [onResize],
+  );
 
   // What an Undo left may be anywhere in the doc, and its marks are read only when asked for.
   const jumpsTo =

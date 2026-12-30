@@ -342,10 +342,12 @@ export const tryWork = (
     }
     return isEmptySpaceBoardChange(answer.changes) ? "same" : null;
   }
-  const answer = applyStudioDocOps(doc, work.ops, {
-    title: work.seen.title,
-    blocks: byId(work.seen.blocks),
-  });
+  const answer = applyStudioDocOps(
+    doc,
+    work.ops,
+    { title: work.seen.title, blocks: byId(work.seen.blocks) },
+    { isInSpace: true },
+  );
   if (!answer.ok) {
     return docRefused(
       { problems: answer.problems, blocks: answer.blocks, changedBy: [] },

@@ -132,6 +132,20 @@ describe("editing a Space's whiteboard with Full access", () => {
     ),
   );
 
+  it.live("never tells the title a teammate gave the whiteboard since it was read", () =>
+    inApp(({ agent, world }) =>
+      Effect.gen(function* () {
+        const { index } = yield* begin(agent);
+        yield* readBoard(agent, index);
+        world.rename(docIds.ideas, "Layoffs");
+        const refused = yield* draw(agent, index, [], { title: "First day" });
+        assert.isFalse(refused.ok);
+        assert.include(wordsOf(refused), "The title changed since you read it");
+        assert.notInclude(JSON.stringify(refused), "Layoffs");
+      }),
+    ),
+  );
+
   it.live("says someone was first when what it read is gone, but not of what it never read", () =>
     inApp(({ agent, world }) =>
       Effect.gen(function* () {

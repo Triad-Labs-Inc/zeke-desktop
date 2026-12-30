@@ -196,10 +196,15 @@ export const makeSpaceWorld = () => {
 
   const apply = (docId: string, request: EditDocWithAgentRequest): DocAgentEditAnswer => {
     const doc = docs.get(docId)!;
-    const answer = applyStudioDocOps({ title: doc.title, update: doc.update }, request.ops, {
-      title: request.seen.title,
-      blocks: new Map(request.seen.blocks.map(({ id, mark }) => [id, mark])),
-    });
+    const answer = applyStudioDocOps(
+      { title: doc.title, update: doc.update },
+      request.ops,
+      {
+        title: request.seen.title,
+        blocks: new Map(request.seen.blocks.map(({ id, mark }) => [id, mark])),
+      },
+      { isInSpace: true },
+    );
     if (!answer.ok) {
       return {
         _tag: "DocAgentEditRefused",
@@ -325,6 +330,9 @@ export const makeSpaceWorld = () => {
         docId,
         applySpaceBoardOps(docs.get(docId)!, { boardOps }, { title: null, items }),
       );
+    },
+    rename: (docId: string, title: string) => {
+      docs.set(docId, { ...docs.get(docId)!, title });
     },
     moveTo: (docId: string, spaceId: string) => {
       docs.set(docId, { ...docs.get(docId)!, spaceId });

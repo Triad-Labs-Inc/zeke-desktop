@@ -3,6 +3,7 @@ import type { StudioBoardBody, StudioBoardItem } from "@zeke/shared/studioBoards
 import type { StudioDocumentAssetRef } from "@zeke/shared/studioDocumentContracts";
 import { isWhiteboardItemId, type WhiteboardItemType } from "@zeke/shared/whiteboard";
 import * as Y from "yjs";
+import { lastIndexWhere } from "./lastIndex.ts";
 import { studioBoardFromYDoc, studioBoardToYDoc } from "./whiteboardFile.ts";
 import { deleteWhiteboardItems } from "./whiteboardYjs.ts";
 import { sameValue } from "./yjsEntries.ts";
@@ -288,7 +289,7 @@ const withStep = (known: Steps, next: Step): Steps => {
     const change = changeBetween(last.before, next.after);
     return change === null ? brought : afterChange(brought, change);
   }
-  const life = known.steps.findLastIndex(({ kind }) => kind !== "changed");
+  const life = lastIndexWhere(known.steps, ({ kind }) => kind !== "changed");
   const added = known.steps[life];
   if (added?.kind === "added") {
     // Its own item, and nobody else's by now: neither happened.
@@ -328,7 +329,7 @@ export const mergeStudioBoardRunChanges = (
 
 /** `known` without a say in the field, which someone else made theirs. */
 const withoutSay = ({ steps, stays }: Steps, name: string): Steps => {
-  const life = steps.findLastIndex(({ kind }) => kind !== "changed");
+  const life = lastIndexWhere(steps, ({ kind }) => kind !== "changed");
   return {
     steps: steps.map((each, at): Step => {
       if (at > life) return leaving(each, name, each.before);
@@ -363,7 +364,7 @@ const stepsBeside = (
       : theirs === null || theirs.steps.at(-1)?.kind === by.kind;
   if (by.kind === "deleted" && !isAllTheirs) {
     // The item they brought back is gone again, and with it what the run did to that one.
-    const life = known.steps.findLastIndex(({ kind }) => kind === "deleted");
+    const life = lastIndexWhere(known.steps, ({ kind }) => kind === "deleted");
     return { ...known, steps: known.steps.slice(0, life + 1) };
   }
   // The run had deleted it too, and someone brought it back in between.
@@ -473,27 +474,36 @@ interface Undone {
   readonly stays: boolean;
   /** The fields it stayed for: they are not as the run left them. */
   readonly held: ReadonlyArray<string>;
+  /** Whether those are not as the run added the item with, whatever it wrote after. */
+  readonly isSinceAdded: boolean;
 }
 
 /**
  * An item without what the run did to it. With `isWhole`, one that has a
- * field the run changed and someone else changed since is left all as it is.
+ * field the run changed and someone else changed since is left all as it is;
+ * its place in the stack is no such field, unless the run changed only that.
  */
 const undoSteps = (now: Fields | null, known: Steps, isWhole = false): Undone => {
   let fields = now;
   let { stays } = known;
+  let isSinceAdded = false;
+  // One the run deleted comes back as it was then, with what others had made of it.
+  let isBack = false;
+  const isOnlyOrder = known.steps.every((step) => namesIn(step).every((name) => name === "order"));
   const held: Array<string> = [];
   const closed = new Set<string>();
   const undone = new Set<string>();
-  for (const step of known.steps.toReversed()) {
+  for (const step of [...known.steps].reverse()) {
     if (step.kind === "deleted") {
       if (fields !== null) break;
       fields = step.before;
+      isBack = true;
     } else if (fields === null) {
       break;
     } else if (step.kind === "added") {
       if (!isAsAdded(fields, step, closed)) {
         stays = true;
+        isSinceAdded = true;
         const { after } = step;
         held.push(
           ...namesIn({ ...step, before: fields }).filter(
@@ -509,17 +519,21 @@ const undoSteps = (now: Fields | null, known: Steps, isWhole = false): Undone =>
       ({ fields } = left);
       // One that is as before the run is no longer the run's either way.
       const theirs = closedNow.filter(
-        (name) => !undone.has(name) && !sameValue(found[name], step.before[name]),
+        (name) => !isBack && !undone.has(name) && !sameValue(found[name], step.before[name]),
       );
-      if (isWhole && theirs.some((name) => name !== "order")) {
-        return { fields: now, stays: true, held: theirs };
+      const content = theirs.filter((name) => name !== "order");
+      if (isWhole && content.length > 0) {
+        return { fields: now, stays: true, held: content, isSinceAdded };
       }
-      stays ||= theirs.length > 0;
-      held.push(...theirs);
+      const kept = isWhole && !isOnlyOrder ? content : theirs;
+      stays ||= kept.length > 0;
+      held.push(...kept);
       for (const name of namesIn(step)) undone.add(name);
     }
   }
-  return { fields, stays: stays && fields !== null, held };
+  if (isWhole && now === null) return { fields, stays: false, held: [], isSinceAdded };
+  stays &&= fields !== null;
+  return { fields: isWhole && stays ? now : fields, stays, held, isSinceAdded };
 };
 
 /** What became of one item as a run was taken back. */
@@ -532,6 +546,8 @@ export interface StudioBoardItemTakenBack {
   readonly outcome: "restored" | "removed" | "kept" | "gone" | null;
   /** Of a kept one: the fields someone changed since. */
   readonly held: ReadonlyArray<string>;
+  /** Whether that was at any time since the run added the item, also before it wrote them again. */
+  readonly isSinceAdded: boolean;
 }
 
 const outcomeOf = (
@@ -540,7 +556,8 @@ const outcomeOf = (
   { fields, stays }: Undone,
 ): StudioBoardItemTakenBack["outcome"] => {
   if (stays) return "kept";
-  if (fields !== null) return "restored";
+  // Someone may have put it back by hand.
+  if (fields !== null) return now !== null && sameValue(fields, now) ? null : "restored";
   if (now !== null) return "removed";
   return steps.some(({ kind }) => kind === "added") ? null : "gone";
 };
@@ -584,12 +601,13 @@ export const undoStudioBoardRun = (
     const item = before.get(id);
     const is = item === undefined ? null : fieldsOf(item);
     const undone = undoSteps(is, change, isWhole);
-    const { fields, held } = undone;
+    const { fields, held, isSinceAdded } = undone;
     const outcome = outcomeOf(change, is, undone);
     outcomes.push({
       id,
       outcome: outcome !== "kept" && isLoosened(change) ? null : outcome,
       held,
+      isSinceAdded,
     });
     if (fields !== null) {
       items.set(id, { ...fields, id });
@@ -693,7 +711,7 @@ export const studioBoardRunDeeds = (record: StudioBoardRunChanges): ReadonlyArra
     const last = steps.at(-1);
     if (last === undefined || isLoosened(item)) return [];
     if (last.kind !== "changed") return [{ id, type, deed: last.kind }];
-    if (steps.findLast(({ kind }) => kind !== "changed")?.kind === "added") {
+    if (steps[lastIndexWhere(steps, ({ kind }) => kind !== "changed")]?.kind === "added") {
       return [{ id, type, deed: "added" }];
     }
     const changes = steps.filter(({ kind }) => kind === "changed");

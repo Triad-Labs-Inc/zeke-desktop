@@ -170,6 +170,23 @@ describe("editing a Space's doc with Full access", () => {
     ),
   );
 
+  it.live("never tells the title a teammate gave the doc since it was read", () =>
+    inApp(({ agent, world }) =>
+      Effect.gen(function* () {
+        const { index } = yield* begin(agent);
+        yield* read(agent, index, docIds.plan, "Ship on");
+        world.rename(docIds.plan, "Layoffs");
+        const refused = yield* agent.call(index, "zeke_edit_space_doc", {
+          doc: docIds.plan,
+          ops: [{ op: "set_title", title: "Launch" }],
+        });
+        assert.isFalse(refused.ok);
+        assert.include(wordsOf(refused), "The title changed since you read it");
+        assert.notInclude(JSON.stringify(refused), "Layoffs");
+      }),
+    ),
+  );
+
   it.live("keeps a teammate's words, names them, and tries again once it read them", () =>
     inApp(({ agent, world }) =>
       Effect.gen(function* () {

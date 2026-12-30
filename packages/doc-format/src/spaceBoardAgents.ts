@@ -10,6 +10,7 @@ import {
   takeBackTitle,
 } from "./agentTitle.ts";
 import { decodeYDocFromUpdate } from "./docReading.ts";
+import { lastIndexWhere } from "./lastIndex.ts";
 import {
   applyStudioBoardOps,
   type StudioBoardOpProblem,
@@ -99,13 +100,14 @@ export const applySpaceBoardOps = (
   seen: SpaceBoardSeen,
 ): SpaceBoardOpsAnswer => {
   const problems: Array<StudioBoardOpProblem> = [];
+  // A board without a title is no reason to refuse what leaves that be.
   const next = request.title === undefined ? title : normalizeDocTitle(request.title);
   const wrongTitle = (code: StudioBoardOpProblem["code"], message: string) =>
     problems.push({ index: null, op: null, code, message });
-  if (next === null || next === "") {
+  if (request.title !== undefined && (next === null || next === "")) {
     wrongTitle("invalid_payload", "title must have 1 to 200 characters.");
-  } else if (request.title !== undefined) {
-    const conflict = agentTitleConflict(title, next, seen.title, "whiteboard");
+  } else if (request.title !== undefined && next !== null) {
+    const conflict = agentTitleConflict(title, next, seen.title, "whiteboard", { isInSpace: true });
     if (conflict !== null) wrongTitle("version_conflict", conflict);
   }
 
@@ -176,7 +178,7 @@ export const shownSpaceBoardChanges = (
   };
 };
 
-/** A field someone changed after the run's call `at`, the last that wrote it. */
+/** A field someone changed after the run's call `at`. */
 interface HeldField {
   readonly name: string;
   readonly at: number;
@@ -204,11 +206,17 @@ export interface SpaceBoardTakenBack {
 const lastCallOn = (calls: ReadonlyArray<SpaceBoardChanges>, id: string, name: string): number => {
   const stepsOf = ({ board }: SpaceBoardChanges) =>
     board.items.find((item) => item.id === id)?.steps ?? [];
-  const at = calls.findLastIndex((call) =>
+  const at = lastIndexWhere(calls, (call) =>
     stepsOf(call).some((step) => name in step.after || name in step.before),
   );
-  return at >= 0 ? at : calls.findLastIndex((call) => stepsOf(call).length > 0);
+  return at >= 0 ? at : lastIndexWhere(calls, (call) => stepsOf(call).length > 0);
 };
+
+/** The last of `calls` that added the item. */
+const callAdding = (calls: ReadonlyArray<SpaceBoardChanges>, id: string): number =>
+  lastIndexWhere(calls, ({ board }) =>
+    board.items.some((item) => item.id === id && item.steps.some(({ kind }) => kind === "added")),
+  );
 
 /**
  * Takes back what a run's `calls` changed, oldest first, wherever nobody
@@ -238,13 +246,16 @@ export const takeBackSpaceBoardRun = (
       renaming: !isRenamedBy(titles) ? null : backTitle.keeps ? "kept" : "restored",
       restored: count("restored"),
       removed: count("removed"),
-      kept: items.flatMap(({ id, outcome, held }) =>
+      kept: items.flatMap(({ id, outcome, held, isSinceAdded }) =>
         outcome === "kept"
           ? [
               {
                 id,
                 kind: kindOf.get(id) ?? "changed",
-                fields: held.map((name) => ({ name, at: lastCallOn(calls, id, name) })),
+                fields: held.map((name) => ({
+                  name,
+                  at: isSinceAdded ? callAdding(calls, id) : lastCallOn(calls, id, name),
+                })),
               },
             ]
           : [],
@@ -282,9 +293,9 @@ export interface SpaceBoardFieldAsked {
 }
 
 /**
- * The copies of the board that wrote each of the fields `asked` for as it is
- * now. Yjs does not say who took a field or an item away, so a set may be
- * empty.
+ * The copies of the board that wrote each of the fields `asked` for, also
+ * where another wrote it again after. Yjs does not say who took a field or an
+ * item away, so a set may be empty.
  */
 export const readSpaceBoardEditors = (
   update: Uint8Array,
@@ -300,8 +311,10 @@ export const readSpaceBoardEditors = (
       if (!isYMap(map)) return clients;
       // oxlint-disable-next-line eslint/no-underscore-dangle -- as above
       for (const [key, item] of map._map) {
-        if (!item.deleted && (name === null ? key !== "order" : key === name)) {
-          writersSince(item, since, clients);
+        if (item.deleted || (name === null ? key === "order" : key !== name)) continue;
+        // To its left are the values it replaced, which someone else may have written.
+        for (let each: Y.Item | null = item; each !== null; each = each.left) {
+          writersSince(each, since, clients);
         }
       }
       return clients;

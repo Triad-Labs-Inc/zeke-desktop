@@ -320,6 +320,29 @@ describe("an agent's call", () => {
   );
 });
 
+describe("an agent's new title for a doc", () => {
+  it.live(
+    "is refused when it read another, without telling the one there is",
+    () =>
+      withAgentDoc(["one"], ({ team, people, doc, body, read }) =>
+        Effect.gen(function* () {
+          const ops: ReadonlyArray<DocAgentOp> = [{ op: "set_title", title: "Mine" }];
+          const request = body(ops, { read: { ...read(), title: "Old" } });
+          const path = docAgentRunsPath(team.workspaceId, doc.id);
+          const answer = yield* expectJson(
+            yield* send(team, people.maya, "POST", path, request),
+            200,
+            DocAgentEditAnswer,
+          );
+          if (!("problems" in answer)) assert.fail("It was not refused.");
+          assert.strictEqual(answer.problems[0]?.code, "version_conflict");
+          assert.notInclude(JSON.stringify(answer), "Plan");
+        }),
+      ),
+    timeout,
+  );
+});
+
 describe("when an answer is lost", () => {
   it.live(
     "the room's work is found again by the same call, the next list, and the next Undo",
