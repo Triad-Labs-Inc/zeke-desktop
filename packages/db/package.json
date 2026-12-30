@@ -18,11 +18,11 @@
   "dependencies": {
     "@alchemy.run/better-auth": "2.0.0-beta.88",
     "@alchemy.run/drizzle": "2.0.0-beta.88",
-    "@better-auth/drizzle-adapter": "1.7.28",
+    "@better-auth/drizzle-adapter": "1.7.32",
     "@effect/sql-pg": "^4.1.5",
     "@zeke/shared": "workspace:*",
     "alchemy": "2.0.0-beta.88",
-    "better-auth": "1.7.28",
+    "better-auth": "1.7.32",
     "drizzle-orm": "1.0.0-rc.5",
     "effect": "^4.1.5",
     "pg": "^8.23.1"
