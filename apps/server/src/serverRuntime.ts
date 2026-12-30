@@ -16,7 +16,9 @@ import { DatabaseHealth } from "./DatabaseHealth.ts";
 import { DocMedia } from "./DocMedia.ts";
 import { DocRooms } from "./DocRooms.ts";
 import { Docs } from "./Docs.ts";
-import type { DocProjectionOutcome } from "./docs/docProjectionQueue.ts";
+import { docRoomsFromNamespace } from "./docs/cloudflareDocRooms.ts";
+import type DocRoom from "./docs/DocRoom.ts";
+import type { DocProjectionOutcome, SendDocProjection } from "./docs/docProjectionQueue.ts";
 import { Downloads } from "./Downloads.ts";
 import { Email } from "./email/Email.ts";
 import type { PostHogEmailSetUp } from "./email/emailSetUp.ts";
@@ -28,6 +30,8 @@ import { Inbox } from "./Inbox.ts";
 import { Invites } from "./Invites.ts";
 import { LinkPreviews } from "./LinkPreviews.ts";
 import { dnsOverHttpsResolver } from "./linkPreviews/dnsOverHttps.ts";
+import { roomsFromNamespace } from "./live/cloudflareRooms.ts";
+import type Room from "./live/Room.ts";
 import { Members } from "./Members.ts";
 import { MessageDrafts } from "./MessageDrafts.ts";
 import { MessageFiles } from "./MessageFiles.ts";
@@ -290,11 +294,12 @@ const servicesWithoutDatabase = {
 export const makeServerRuntime = (input: {
   readonly serverDatabase: ConnectedServerDatabase | { readonly kind: "none" };
   readonly setUps: DatabaseSetUps | undefined;
-  readonly rooms: Rooms["Service"];
+  readonly roomNamespace: Room["Service"];
+  readonly docRoomNamespace: DocRoom["Service"];
+  readonly sendDocJob: SendDocProjection;
   readonly slackWork: SlackWork;
   readonly fileStore: FileStore["Service"];
   readonly pushWork: PushWork;
-  readonly docRooms: DocRooms["Service"];
   readonly downloads: Downloads["Service"];
   readonly ingestRateLimit: IngestRateLimiter | undefined;
 }) =>
@@ -302,14 +307,25 @@ export const makeServerRuntime = (input: {
     const {
       serverDatabase,
       setUps,
-      rooms,
+      roomNamespace,
+      docRoomNamespace,
+      sendDocJob,
       slackWork,
       fileStore,
       pushWork,
-      docRooms,
       downloads,
       ingestRateLimit,
     } = input;
+    const rooms = roomsFromNamespace(roomNamespace);
+    const docRooms = docRoomsFromNamespace(docRoomNamespace, (docId) =>
+      sendDocJob({ kind: "delete", docId }).pipe(
+        Effect.provide(RuntimeContext.phantom),
+        // A fixed sentence, never the cause: it could hold an id.
+        Effect.catchCause(() =>
+          Effect.logWarning("A deleted doc's room could not be queued for wiping."),
+        ),
+      ),
+    );
     const services =
       serverDatabase.kind === "none" || setUps === undefined
         ? servicesWithoutDatabase

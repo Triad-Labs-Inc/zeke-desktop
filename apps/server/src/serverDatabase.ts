@@ -6,7 +6,6 @@ import {
   type ConnectionProps,
   connectionStringFromBinding,
   connectWith,
-  loadLocalConnection,
 } from "./DatabaseHyperdrive.ts";
 
 /**
@@ -202,7 +201,8 @@ export const connectServerDatabase = Effect.gen(function* () {
     });
     connection = production.connection;
   } else {
-    connection = yield* loadLocalConnection;
+    const { localConnection } = yield* Effect.promise(() => import("./localDatabaseConnection.ts"));
+    connection = localConnection;
   }
   return { kind, connectionString: yield* connectWith(connection) };
 });

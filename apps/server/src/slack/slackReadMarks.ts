@@ -29,7 +29,10 @@ import {
 import { Clock, Effect, Predicate, type Redacted, Result } from "effect";
 import type { TimeoutError } from "effect/Cause";
 import type { SlackApi, SlackCallFailure } from "./slackApi.ts";
+import { readMarkKeyString } from "./slackReadMarkKeys.ts";
 import type { SlackWork } from "./slackWork.ts";
+
+export { readMarkKeyString };
 
 /**
  * Read marks, Zeke to Slack, as the live queue's consumer runs them
@@ -138,10 +141,6 @@ export interface ReadsFromSlack {
 
 /** The most lost marks one hourly sweep sends again. */
 const sweepReadMarks = 200;
-
-/** The key's own string, for coalescing one batch's messages. */
-export const readMarkKeyString = (key: SlackReadMarkKey) =>
-  `${key.workspaceId}:${key.channelId}:${key.userId}`;
 
 export const makeSlackReadMarks = (deps: SlackReadMarksDeps) => {
   const { run, slackApi } = deps;

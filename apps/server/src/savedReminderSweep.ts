@@ -1,4 +1,5 @@
 import { Effect } from "effect";
+import { savedReminderSchedule } from "./cronSchedules.ts";
 import { Push } from "./Push.ts";
 import type { Rooms } from "./Rooms.ts";
 import type { SavedItems } from "./SavedItems.ts";
@@ -22,8 +23,6 @@ import { tellSavedItemsChanged } from "./tellOwnRooms.ts";
  * goes on: the claim is the only write, so nothing is half done. It logs
  * counts only, never an id.
  */
-
-import { savedReminderSchedule } from "./cronSchedules.ts";
 
 export { savedReminderSchedule };
 

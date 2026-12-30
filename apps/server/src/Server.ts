@@ -1,10 +1,8 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
-import { RuntimeContext } from "alchemy";
 import { Config, Effect } from "effect";
 import { readAnalyticsSetUp } from "./analytics/analyticsSetUp.ts";
 import { readAndroidAssetLinks } from "./androidAssetLinks.ts";
 import { readAppleAppSiteAssociation } from "./appleAppSiteAssociation.ts";
-import { docRoomsFromNamespace } from "./docs/cloudflareDocRooms.ts";
 import DocRoom from "./docs/DocRoom.ts";
 import {
   connectDocProjectionQueue,
@@ -17,7 +15,6 @@ import { readEmailSetUp } from "./email/emailSetUp.ts";
 import { savedReminderSchedule, sweepSchedule } from "./cronSchedules.ts";
 import { connectMessageFiles } from "./files/messageFilesBucket.ts";
 import { FileStore } from "./FileStore.ts";
-import { roomsFromNamespace } from "./live/cloudflareRooms.ts";
 import Room from "./live/Room.ts";
 import { readPublicOrigin } from "./publicOrigin.ts";
 import { readApnsSetUp } from "./push/apnsSetUp.ts";
@@ -107,7 +104,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
     // The workspaces' rooms, which hold the live connections: a Durable
     // Object namespace, declared on every stage. Without a database nothing
     // reaches them, since every live route asks `Auth` first.
-    const rooms = roomsFromNamespace(yield* Room);
+    const roomNamespace = yield* Room;
     const docRoomNamespace = yield* DocRoom;
 
     // Which database this Worker has: local under `alchemy dev`,
@@ -141,15 +138,6 @@ export default class Server extends Cloudflare.Worker<Server>()(
     // delete that cannot reach its doc's room at once leaves a `delete` job
     // on the projection queue, so the room is still wiped.
     const sendDocJob = yield* connectDocProjectionWriter;
-    const docRooms = docRoomsFromNamespace(docRoomNamespace, (docId) =>
-      sendDocJob({ kind: "delete", docId }).pipe(
-        Effect.provide(RuntimeContext.phantom),
-        // A fixed sentence, never the cause: it could hold an id.
-        Effect.catchCause(() =>
-          Effect.logWarning("A deleted doc's room could not be queued for wiping."),
-        ),
-      ),
-    );
     const slackWork: SlackWork =
       slackLive === undefined || slackHistory === undefined
         ? noSlackWork
@@ -196,11 +184,12 @@ export default class Server extends Cloudflare.Worker<Server>()(
     const runtime = yield* makeServerRuntime({
       serverDatabase,
       setUps,
-      rooms,
+      roomNamespace,
+      docRoomNamespace,
+      sendDocJob,
       slackWork,
       fileStore,
       pushWork,
-      docRooms,
       downloads,
       ingestRateLimit,
     });

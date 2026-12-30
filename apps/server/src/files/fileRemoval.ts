@@ -1,5 +1,6 @@
 import type { FileObjects, SweepScope } from "@zeke/db";
 import { Clock, Effect } from "effect";
+import { sweepSchedule } from "../cronSchedules.ts";
 import { fileKeys, FileStore, storeMaxKeysPerRemove } from "../FileStore.ts";
 import { MessageFiles } from "../MessageFiles.ts";
 import { Rooms } from "../Rooms.ts";
@@ -36,8 +37,6 @@ export const sweepStepMillis = 10_000;
  * fits: one abort per row and its removal calls.
  */
 export const sweepStoreCalls = 800;
-
-import { sweepSchedule } from "../cronSchedules.ts";
 
 export { sweepSchedule };
 

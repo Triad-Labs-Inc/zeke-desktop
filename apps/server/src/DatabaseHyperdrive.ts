@@ -15,31 +15,6 @@ const databaseBindingName = "Database";
 export type ConnectionProps = PropsInput<Cloudflare.Hyperdrive.Props>;
 
 /**
- * The local Worker's connection, to the Postgres in `docker-compose.yml`.
- * Under `alchemy dev`, Alchemy creates no Hyperdrive configuration in
- * Cloudflare: the local Worker connects straight to the `dev` origin. Only
- * a local Worker declares this connection, so `origin`, which the type
- * requires, never reaches Cloudflare. Loaded dynamically so the Worker's
- * entry bundle never pulls in `@zeke/db`.
- */
-export const loadLocalConnection: Effect.Effect<ConnectionProps> = Effect.promise(async () => {
-  const { localDatabase } = await import("@zeke/db/localDatabase");
-  const localOrigin = {
-    scheme: "postgres",
-    host: localDatabase.host,
-    port: localDatabase.port,
-    database: localDatabase.database,
-    user: localDatabase.user,
-    password: Redacted.make(localDatabase.password),
-  } as const;
-  return {
-    origin: localOrigin,
-    // The local container has no TLS.
-    dev: { ...localOrigin, sslmode: "disable" },
-  };
-});
-
-/**
  * While Alchemy plans the Stack only: declares the Hyperdrive connection,
  * binds it to the Worker, and returns its connection string.
  */
