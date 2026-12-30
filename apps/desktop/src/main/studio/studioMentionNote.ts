@@ -3,7 +3,7 @@ import type { StudioLinkKind, StudioLinkTarget } from "@zeke/shared/studioLinks"
 import { studioMentionsIn } from "@zeke/shared/studioMentions";
 import { Effect } from "effect";
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
-import { dmsOpenTo } from "./studioDmGrants.ts";
+import { type DmGrantLookup, dmsOpenTo } from "./studioDmGrants.ts";
 import { quoteSlashCommands } from "./studioHandoffFormat.ts";
 import { cleanThreadLabel } from "./studioThreadReading.ts";
 import type { StudioWorkspaceService, WorkspaceReadFailed } from "./StudioWorkspace.ts";
@@ -56,11 +56,9 @@ const rulesOf: Readonly<Record<StudioLinkKind, ReadonlyArray<string>>> = {
   ],
 };
 
-export interface MentionLookup {
-  readonly store: Pick<
-    StudioStoreService,
-    "getThreadOverview" | "getProject" | "getChat" | "getRun" | "listTypedMessages"
-  >;
+export interface MentionLookup extends DmGrantLookup {
+  readonly store: DmGrantLookup["store"] &
+    Pick<StudioStoreService, "getThreadOverview" | "getProject">;
   readonly workspace: StudioWorkspaceService;
 }
 
@@ -115,8 +113,9 @@ const inStudio = (
   });
 
 /** Looks up what is the workspace's own, asking the server for each list once at most. */
-const makeInWorkspace = ({ store, workspace }: MentionLookup, { scope, ...run }: NamedIn) =>
+const makeInWorkspace = (lookup: MentionLookup, { scope, ...run }: NamedIn) =>
   Effect.gen(function* () {
+    const { workspace } = lookup;
     const channels = yield* Effect.cached(workspace.channels(scope));
     const members = yield* Effect.cached(workspace.members(scope));
     const spaces = yield* Effect.cached(workspace.spaces(scope));
@@ -158,12 +157,11 @@ const makeInWorkspace = ({ store, workspace }: MentionLookup, { scope, ...run }:
           case "dm": {
             const conversation = conversationsIn(yield* channels).find((each) => each.id === id);
             if (conversation === undefined) return undefined;
-            const isOpen = (yield* dmsOpenTo(store, scope, run)).has(id);
-            return `${lineOf(target, { id, name: dmLabel(conversation, scope.accountId) })}: ${
-              isOpen
-                ? "the person opened it to you, in this thread only."
-                : "you can't read it here. Only the person can open one, by tagging it themselves in a thread that is not a sub-thread and may do more than read."
-            }`;
+            const isOpen = (yield* dmsOpenTo(lookup, scope, run)).has(id);
+            // Who is in one that is not open is not for the agent to know either.
+            return isOpen
+              ? `${lineOf(target, { id, name: dmLabel(conversation, scope.accountId) })}: the person opened it to you, in this thread only.`
+              : `${lineOf(target, { id })}: you can't read it here. Only the person can open one, by tagging it themselves in a thread that is not a sub-thread and may do more than read.`;
           }
           case "person": {
             const person = (yield* members).members.find((each) => each.userId === id);

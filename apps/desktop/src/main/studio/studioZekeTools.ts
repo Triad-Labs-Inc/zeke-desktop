@@ -38,6 +38,7 @@ import { makeListRepositories } from "./studioRepositories.ts";
 import { makeStudioThreadReading, type StudioThreadReadingDeps } from "./studioThreadReading.ts";
 import type { StartThreadArgs } from "./studioStartThread.ts";
 import type { StopThreadArgs } from "./studioStopThreads.ts";
+import type { DmGrantLookup } from "./studioDmGrants.ts";
 import type { StudioWorkspaceService } from "./StudioWorkspace.ts";
 import { makeStudioWorkspaceReading } from "./studioWorkspaceReading.ts";
 
@@ -71,6 +72,7 @@ export interface StudioZekeToolsDeps extends StudioThreadReadingDeps {
   readonly stopThread: ZekeToolHandler<StopThreadArgs>;
   /** The channels, direct messages and Spaces of the workspace the calling thread is in. */
   readonly workspace: StudioWorkspaceService;
+  readonly isWokenByAnswerAlone?: DmGrantLookup["isWokenByAnswerAlone"];
 }
 
 /** What a handler knows of the call it answers. */

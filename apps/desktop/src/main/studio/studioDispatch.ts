@@ -700,7 +700,15 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       }
 
       const { board } = entry;
-      const words = yield* withStudioMentionNote(deps, entry, entry.prompt);
+      const words = yield* withStudioMentionNote(
+        {
+          store,
+          workspace: deps.workspace,
+          isWokenByAnswerAlone: deps.mailbox?.isWokenByAnswerAlone,
+        },
+        entry,
+        entry.prompt,
+      );
       const asked =
         board === undefined || deps.boardAsks === undefined
           ? { ok: true as const, prompt: words }

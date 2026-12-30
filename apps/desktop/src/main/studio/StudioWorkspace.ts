@@ -23,12 +23,15 @@ import { Context, type Effect, Schema } from "effect";
  * `studioWorkspaceLayer.ts`), so no agent's code can reach a call that changes something.
  */
 
-/** Why there is no answer. `not_found` never says whether it is gone, someone else's, or never was. */
+/**
+ * Why there is no answer. `not_found` never says whether it is gone, someone else's, or never
+ * was; `invalid` is a request the server will not take however often it is sent.
+ */
 export class WorkspaceReadFailed extends Schema.TaggedError<
   WorkspaceReadFailed,
   { readonly brand: unique symbol }
 >()("WorkspaceReadFailed", {
-  reason: Schema.Literals(["not_found", "signed_out", "unreachable"]),
+  reason: Schema.Literals(["not_found", "invalid", "signed_out", "unreachable"]),
 }) {}
 
 type Read<A> = Effect.Effect<A, WorkspaceReadFailed>;

@@ -93,6 +93,11 @@ export type StudioMailForRun =
 export interface StudioMailboxRunHooks {
   /** Gives a queued run what waits for its thread; call it only once the run is about to start. */
   readonly takeFor: (entry: QueuedRunEntry) => Effect.Effect<StudioMailForRun>;
+  /**
+   * Whether all a woken run was given is the person's own answers, and no other thread's words.
+   * Settled as it takes them: a message can be passed on or cancelled later, but was read.
+   */
+  readonly isWokenByAnswerAlone: (runId: string) => boolean;
   /** The runner has the run's prompt, so its agent may read it from here on. */
   readonly handedOver: (runId: string) => void;
   /** A run ended. */
@@ -250,6 +255,8 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
   const { store, scheduler, projection, supervisor, delays = defaultDelays } = deps;
   const waiting = new Map<string, WaitingChat>();
   const claims = new Map<string, Claim>();
+  /** Runs at work that {@link StudioMailboxRunHooks.isWokenByAnswerAlone} is true of. */
+  const wokenByAnswer = new Set<string>();
   /** Threads the person wrote in since the app started; kept nowhere else on purpose. */
   const spokenIn = new Set<string>();
   /** Threads whose messages wait for the person (`mayWake`), with how many, by scope. */
@@ -879,6 +886,7 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
     { run, returnedThreadMessages: returned, reopenedQuestions, reports }: EndedRun,
   ): Effect.Effect<void> =>
     Effect.gen(function* () {
+      wokenByAnswer.delete(run.runId);
       if (!deps.isScopeOpen(scopeKeyOf(scope))) return;
       yield* projection.emitChangedThreadMail(scope);
       claims.delete(run.runId);
@@ -1007,6 +1015,14 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
           yield* projection.emitChangedThreadMail(scope);
           yield* deps.talks.changed(scope, taken);
         }
+        const given = [...before, ...taken];
+        if (
+          entry.origin === "delegation" &&
+          given.length > 0 &&
+          answersFromPerson(given).length === given.length
+        ) {
+          wokenByAnswer.add(runId);
+        }
         // From here on nothing may fail: the run holds the messages.
         const left =
           (yield* logged("count messages", store.listPendingThreadMessages(scope, chatId))) ?? [];
@@ -1076,6 +1092,8 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
           ),
         ),
       ),
+
+    isWokenByAnswerAlone: (runId) => wokenByAnswer.has(runId),
 
     handedOver: (runId) => {
       claims.delete(runId);
@@ -1298,6 +1316,7 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
             continue;
           }
           claims.delete(runId);
+          wokenByAnswer.delete(runId);
           yield* finalizeRunInStore(store, scope, {
             runId,
             status: "interrupted",

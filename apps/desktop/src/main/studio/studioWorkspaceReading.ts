@@ -28,9 +28,9 @@ import { studioMaxDocBlockLength } from "@zeke/shared/studioDocumentContracts";
 import { readStudioReference, type StudioLinkKind } from "@zeke/shared/studioLinks";
 import { studioMarkdownLink } from "@zeke/shared/studioMentions";
 import { DateTime, Effect, Schema } from "effect";
-import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
+import type { StudioStoreError } from "./store/StudioStore.ts";
 import { cleanAgentText } from "./studioAgentText.ts";
-import { dmsOpenTo } from "./studioDmGrants.ts";
+import { type DmGrantLookup, dmsOpenTo } from "./studioDmGrants.ts";
 import { cleanThreadLabel } from "./studioThreadReading.ts";
 import type { StudioWorkspaceService, WorkspaceReadFailed } from "./StudioWorkspace.ts";
 
@@ -98,9 +98,8 @@ const limits = {
 /** Of the time an agent waits, what is left for handing it the answer. */
 const answerMarginMillis = 1_000;
 
-export interface WorkspaceReadingDeps {
+export interface WorkspaceReadingDeps extends DmGrantLookup {
   readonly workspace: StudioWorkspaceService;
-  readonly store: Pick<StudioStoreService, "getChat" | "getRun" | "listTypedMessages">;
 }
 
 /** Who asks; `ZekeToolCall` has more. */
@@ -203,7 +202,7 @@ const joinedChannels = (list: ChannelList): ReadonlyArray<Channel> =>
  * the person is in it at this moment and, for a direct message, opened it to this thread.
  */
 const openPlace = (
-  { workspace, store }: WorkspaceReadingDeps,
+  deps: WorkspaceReadingDeps,
   { scope, chatId, runId }: Caller,
   reference: string,
 ): Effect.Effect<
@@ -215,7 +214,7 @@ const openPlace = (
     const named = referredTo(reference, ["channel", "dm"]);
     if (named === undefined) return { ok: false, refusal: placeNotFound };
     const id = named.toLowerCase();
-    const list = yield* workspace.channels(scope);
+    const list = yield* deps.workspace.channels(scope);
     const joined = joinedChannels(list);
     const channel =
       joined.find((each) => each.id === id) ??
@@ -223,7 +222,7 @@ const openPlace = (
     if (channel !== undefined) return { ok: true, place: channelPlace(channel) };
     const conversation = conversationsIn(list).find((each) => each.id === id);
     if (conversation === undefined) return { ok: false, refusal: placeNotFound };
-    const opened = yield* dmsOpenTo(store, scope, { chatId, runId });
+    const opened = yield* dmsOpenTo(deps, scope, { chatId, runId });
     return opened.has(conversation.id)
       ? { ok: true, place: dmPlace(conversation, scope.accountId) }
       : { ok: false, refusal: refuse("not_allowed", dmNotOpened) };
@@ -371,12 +370,17 @@ const answering =
         Effect.succeed(
           reason === "not_found"
             ? notFound
-            : reason === "signed_out"
+            : reason === "invalid"
               ? refuse(
-                  "storage_error",
-                  "Zeke could not read the workspace: the person has to sign in to this account again. Tell them.",
+                  "invalid_payload",
+                  "The workspace did not take this request. Change its arguments: the same ones will be refused again.",
                 )
-              : refuse("storage_error", "Zeke could not reach the workspace. Try again."),
+              : reason === "signed_out"
+                ? refuse(
+                    "storage_error",
+                    "Zeke could not read the workspace: the person has to sign in to this account again. Tell them.",
+                  )
+                : refuse("storage_error", "Zeke could not reach the workspace. Try again."),
         ),
       ),
       Effect.timeoutOrElse({
@@ -391,7 +395,7 @@ const answering =
     );
 
 export const makeStudioWorkspaceReading = (deps: WorkspaceReadingDeps) => {
-  const { workspace, store } = deps;
+  const { workspace } = deps;
 
   const listChannels = (
     { scope, chatId, runId }: Caller,
@@ -399,7 +403,7 @@ export const makeStudioWorkspaceReading = (deps: WorkspaceReadingDeps) => {
   ): Answer<Failure> =>
     Effect.gen(function* () {
       const list = yield* workspace.channels(scope);
-      const opened = yield* dmsOpenTo(store, scope, { chatId, runId });
+      const opened = yield* dmsOpenTo(deps, scope, { chatId, runId });
       const page = pageOf(
         [
           ...joinedChannels(list).map((channel) => ({

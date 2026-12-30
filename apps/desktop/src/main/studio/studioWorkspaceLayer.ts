@@ -29,9 +29,11 @@ const notThere: ReadonlySet<string> = new Set([
 const reasonOf = (failure: { readonly name: string }): WorkspaceReadFailed["reason"] =>
   notThere.has(failure.name)
     ? "not_found"
-    : failure.name === "NotSignedIn"
-      ? "signed_out"
-      : "unreachable";
+    : failure.name === "InvalidWorkspaceRequest"
+      ? "invalid"
+      : failure.name === "NotSignedIn"
+        ? "signed_out"
+        : "unreachable";
 
 export const studioWorkspaceLayer = (options: { readonly serverAddress: string | undefined }) =>
   Layer.effect(

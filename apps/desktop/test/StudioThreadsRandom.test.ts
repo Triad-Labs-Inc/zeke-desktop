@@ -428,6 +428,7 @@ const makeApp = (
       },
       mailbox: {
         takeFor: (entry) => mailbox.takeFor(entry),
+        isWokenByAnswerAlone: (runId) => mailbox.isWokenByAnswerAlone(runId),
         handedOver: (runId) => mailbox.handedOver(runId),
         runEnded: (scope, ended) => mailbox.runEnded(scope, ended),
         threadStopped: (scope, chatId, runId) => mailbox.threadStopped(scope, chatId, runId),

@@ -483,6 +483,34 @@ describe("listing and searching channels", () => {
     );
   });
 
+  it.live("tells a request the server will not take from a server it can't reach", () => {
+    const setup = makeSetup();
+    const { launch, scope } = setup;
+    const server = setup.world.server;
+    const real = server.answer;
+    const refusal = { status: 400, tag: "InvalidWorkspaceRequest" };
+    server.answer = async (input, init) => {
+      const url = new URL(String(input instanceof Request ? input.url : input));
+      return url.pathname === `/api/workspaces/${scope.workspaceId}/search`
+        ? Response.json({ _tag: refusal.tag, message: "No." }, { status: refusal.status })
+        : real(input, init);
+    };
+    return atDesk(setup, ({ thread }) =>
+      Effect.gen(function* () {
+        const agent = yield* thread("Find the date");
+        const args = { channel: launch.id, query: "launch date" };
+        const refused = yield* agent.answer("zeke_search_channel_messages", args);
+        assert.strictEqual(refused.ok ? "" : refused.error, "invalid_payload");
+        assert.notInclude(refused.ok ? "" : refused.message, "Try again");
+        Object.assign(refusal, { status: 503, tag: "WorkspacesUnavailable" });
+        assert.strictEqual(
+          yield* agent.error("zeke_search_channel_messages", args),
+          "storage_error",
+        );
+      }),
+    );
+  });
+
   it.live("searches the one place that was checked, and shows nothing of another", () => {
     const setup = makeSetup();
     const { launch, notJoined, scope } = setup;
@@ -779,7 +807,11 @@ describe("what a message names, as an agent is told", () => {
         const reader = yield* thread(words, { parentChatId: main.chatId, access: "read_only" });
         const other = yield* thread("Nothing named");
         for (const agent of [inside, reader, other]) {
-          assert.include(yield* note(agent), "you can't read it here");
+          const told = yield* note(agent);
+          assert.include(told, "you can't read it here");
+          assert.include(told, setup.dm.id);
+          // Nor who is in it, beyond what the message itself calls it.
+          assert.notInclude(told, "Grace");
         }
       }),
     );

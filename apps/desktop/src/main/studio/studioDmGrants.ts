@@ -14,13 +14,19 @@ import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.t
  * - A thread another thread started, and one that only reads, get none. Neither has
  *   the person's own words in it when it starts, and what was opened to the thread
  *   above was opened to that thread alone.
+ * - Nor does a run something else than the person started, such as another thread's report. Their
+ *   answer to a question of the thread is them going on in it, when nothing else came along.
  * - Tagging a person names them, and opens nothing.
  *
  * It says what was opened, not that the person is still in the conversation:
  * whoever reads one checks that with the server first.
  */
 
-type Lookup = Pick<StudioStoreService, "getChat" | "getRun" | "listTypedMessages">;
+export interface DmGrantLookup {
+  readonly store: Pick<StudioStoreService, "getChat" | "getRun" | "listTypedMessages">;
+  /** `StudioMailboxRunHooks`; without it, no run counts as woken so. */
+  readonly isWokenByAnswerAlone?: ((runId: string) => boolean) | undefined;
+}
 
 const isQuoted = (line: string): boolean => /^\s*>/u.test(line);
 
@@ -40,7 +46,7 @@ export const dmsTaggedIn = (words: string): ReadonlySet<string> =>
 
 /** Whether a direct message can be opened to this run at all. */
 export const canBeGivenDms = (
-  store: Pick<Lookup, "getChat" | "getRun">,
+  { store, isWokenByAnswerAlone }: DmGrantLookup,
   scope: StudioScope,
   { chatId, runId }: { readonly chatId: string; readonly runId: string },
 ): Effect.Effect<boolean, StudioStoreError> =>
@@ -53,7 +59,7 @@ export const canBeGivenDms = (
       run.chatId === chatId &&
       chat.parentChatId === null &&
       chat.access !== "read_only" &&
-      run.origin !== "delegation"
+      (run.origin !== "delegation" || isWokenByAnswerAlone?.(runId) === true)
     );
   });
 
@@ -61,12 +67,12 @@ const none: ReadonlySet<string> = new Set();
 
 /** The IDs of the direct messages opened to this run's thread. */
 export const dmsOpenTo = (
-  store: Lookup,
+  lookup: DmGrantLookup,
   scope: StudioScope,
   caller: { readonly chatId: string; readonly runId: string },
 ): Effect.Effect<ReadonlySet<string>, StudioStoreError> =>
   Effect.gen(function* () {
-    if (!(yield* canBeGivenDms(store, scope, caller))) return none;
-    const typed = yield* store.listTypedMessages(scope, caller.chatId);
+    if (!(yield* canBeGivenDms(lookup, scope, caller))) return none;
+    const typed = yield* lookup.store.listTypedMessages(scope, caller.chatId);
     return new Set(typed.flatMap(({ text }) => [...dmsTaggedIn(text)]));
   });

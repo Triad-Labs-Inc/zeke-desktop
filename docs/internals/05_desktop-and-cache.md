@@ -411,7 +411,10 @@
 - **A direct message opens only where the person tags it themselves**
   ([studioDmGrants.ts](../../apps/desktop/src/main/studio/studioDmGrants.ts)): in that one thread, in
   words they wrote, and in no permission mode otherwise. A thread another agent started, or one that
-  may only read, opens none, or an agent could pass the opening on. Tagging a person opens nothing.
+  may only read, opens none, or an agent could pass the opening on. Nor does a turn another thread's
+  message woke; one woken by nothing but the person's own answer keeps what they opened. That is
+  settled when the turn takes its messages, as the store forgets ones passed on or cancelled later.
+  Tagging a person opens nothing.
 - **The search over threads is a disposable file of its own**, `<database>.search.sqlite`
   ([studioThreadSearchIndex.ts](../../apps/desktop/src/main/studio/store/studioThreadSearchIndex.ts)):
   the database only logs what changed, so a damaged or missing index never stops anyone from opening

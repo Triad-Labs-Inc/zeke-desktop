@@ -545,6 +545,7 @@ const makeStudio = Effect.gen(function* () {
     },
     mailbox: {
       takeFor: (entry) => mailbox.takeFor(entry),
+      isWokenByAnswerAlone: (runId) => mailbox.isWokenByAnswerAlone(runId),
       handedOver: (runId) => mailbox.handedOver(runId),
       runEnded: (scope, ended) => mailbox.runEnded(scope, ended),
       threadStopped: (scope, chatId, runId) => mailbox.threadStopped(scope, chatId, runId),
@@ -1098,6 +1099,7 @@ const makeStudio = Effect.gen(function* () {
     makeStudioZekeTools({
       store,
       workspace,
+      isWokenByAnswerAlone: mailbox.isWokenByAnswerAlone,
       questions: questions.tools,
       sendMessage: messages.sendMessage,
       deliveryOf: messages.deliveryOf,
