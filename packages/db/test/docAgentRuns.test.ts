@@ -25,6 +25,7 @@ import {
   listDocAgentRuns,
   NoDocAccess,
   openDocAgentCall,
+  readDocAgentCall,
   readDocAgentPeople,
   readDocAgentUndo,
   removeSpaceMember,
@@ -232,11 +233,67 @@ describe("an agent's calls", () => {
           assert.deepInclude(yield* countOf(team.docId), { calls: opened.length });
           yield* query(sql`delete from doc_agent_runs where doc_id = ${team.docId}`);
 
-          // A settled call is no longer anyone's to forget.
+          // A settled call is no longer anyone's to forget, and says so when it is opened again.
           const done = yield* open(team.mayas);
+          assert.isNull(done.settledChanges);
           yield* settle(team.mayas, [callDone(done, 1)]);
+          assert.deepInclude(yield* open(team.mayas, "turn-1", done.callId), {
+            runId: done.runId,
+            settledChanges: "change 1",
+          });
           yield* dropDocAgentCalls(team.mayas, [done.callId]);
           assert.deepStrictEqual(yield* countOf(team.docId), { runs: 1, calls: 1 });
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("what is on record of a call", () => {
+  it.live(
+    "is told to the person whose it is alone",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeAgentDoc();
+          const none = { kind: "none" } as const;
+          const mine = yield* open(team.mayas);
+          assert.deepStrictEqual(yield* readDocAgentCall(team.mayas, mine.callId), {
+            kind: "unsettled",
+            isInFlight: true,
+          });
+          yield* query(
+            sql`update doc_agent_run_calls set created_at = now() - interval '2 minutes' where doc_id = ${team.docId}`,
+          );
+          assert.deepStrictEqual(yield* readDocAgentCall(team.mayas, mine.callId), {
+            kind: "unsettled",
+            isInFlight: false,
+          });
+          yield* settle(team.mayas, [callDone(mine, 1)]);
+          assert.deepStrictEqual(yield* readDocAgentCall(team.mayas, mine.callId), {
+            kind: "settled",
+          });
+          // Undone, it was done all the same.
+          yield* settle(team.jonahs, [], [undoDone(mine.runId, team.jonah)]);
+          assert.deepStrictEqual(yield* readDocAgentCall(team.mayas, mine.callId), {
+            kind: "settled",
+          });
+
+          const { doc: second } = yield* createDocInSpace(team.mayaSpace, { title: "Second" });
+          const elsewhere = yield* makeAgentDoc("Elsewhere");
+          for (const access of [
+            team.jonahs,
+            team.viewers,
+            yield* team.docOf(team.maya, second.id),
+            elsewhere.mayas,
+          ]) {
+            assert.deepStrictEqual(yield* readDocAgentCall(access, mine.callId), none);
+          }
+          assert.deepStrictEqual(yield* readDocAgentCall(team.mayas, crypto.randomUUID()), none);
+          assert.deepStrictEqual(yield* readDocAgentCall(team.mayas, "not-an-id"), none);
+          const member = yield* team.memberOf(team.maya);
+          const own = yield* findDocAccess(member, (yield* createDoc(member, { title: "Own" })).id);
+          assert.instanceOf(yield* Effect.flip(readDocAgentCall(own, mine.callId)), NoDocAccess);
         }),
       ),
     timeout,
@@ -278,6 +335,7 @@ describe("undoing a run", () => {
             result: "undone",
             by: { userId: team.jonah, name: "Jonah" },
             editors: [{ userId: team.viewer, name: "Vic" }],
+            hasMissingEditor: true,
           });
           assert.strictEqual(detail.undoneMarks, `marks of ${first.runId}`);
           assert.deepStrictEqual((yield* getDocAgentRun(team.viewers, other.runId)).changes, [
@@ -378,13 +436,16 @@ describe("who reaches a doc's runs", () => {
           yield* settle(
             team.jonahs,
             [],
-            [undoDone(run.runId, team.jonah, { editorIds: [team.jonah] })],
+            [undoDone(run.runId, team.jonah, { editorIds: [team.jonah, team.maya] })],
           );
+          const [before] = (yield* listDocAgentRuns(team.mayas)).runs;
+          assert.isFalse(before?.undone?.hasMissingEditor);
           yield* query(sql`delete from users where id = ${team.jonah}`);
           const [kept] = (yield* listDocAgentRuns(team.mayas)).runs;
           assert.isNull(kept?.person);
           assert.isNull(kept?.undone?.by);
-          assert.deepStrictEqual(kept?.undone?.editors, []);
+          assert.deepStrictEqual(kept?.undone?.editors, [{ userId: team.maya, name: "Maya" }]);
+          assert.isTrue(kept?.undone?.hasMissingEditor);
           yield* deleteDoc(yield* team.memberOf(team.maya), team.docId);
           assert.deepStrictEqual(yield* countOf(team.docId), { runs: 0, calls: 0 });
           assert.instanceOf(

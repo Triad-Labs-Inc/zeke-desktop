@@ -36,7 +36,10 @@ const writtenSince = (
     if (type instanceof Y.XmlElement || type instanceof Y.XmlText) writtenSince(type, since, into);
   };
   /* oxlint-disable eslint/no-underscore-dangle -- Yjs has no public way to the items of a type */
-  for (const item of parent._map.values()) read(item);
+  for (const [key, item] of parent._map) {
+    // Given to a block that has none by whichever copy sees it first: nobody's words.
+    if (key !== "blockId") read(item);
+  }
   for (let item = parent._start; item !== null; item = item.right) read(item);
   /* oxlint-enable eslint/no-underscore-dangle */
 };

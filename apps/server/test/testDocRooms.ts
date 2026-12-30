@@ -92,6 +92,7 @@ export const makeRecordingDocRooms = (
         }),
       applyAgentCall: () => Effect.fail("no room"),
       agentCallsDone: () => Effect.fail("no room"),
+      agentCallState: () => Effect.fail("no room"),
       undoAgentRun: () => Effect.fail("no room"),
       agentWorkSettled: () => Effect.void,
       readSnapshot: (docId) =>

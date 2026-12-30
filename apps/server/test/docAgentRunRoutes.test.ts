@@ -3,6 +3,8 @@ import { docAgentCallsForTests } from "@zeke/db/testing";
 import {
   type Doc,
   DocActionNotAllowed,
+  DocAgentCallCheck,
+  docAgentCallPath,
   DocAgentEditAnswer,
   docAgentEditMaxBytes,
   type DocAgentOp,
@@ -40,17 +42,20 @@ import { createSpaceDoc, memberSet, removeMember, withSpace } from "./testSpaceR
 
 type Transport = Pick<
   DocRoomTransport,
-  "applyAgentCall" | "agentCallsDone" | "undoAgentRun" | "agentWorkSettled"
+  "applyAgentCall" | "agentCallsDone" | "agentCallState" | "undoAgentRun" | "agentWorkSettled"
 >;
 
 const makeOne = () => {
-  const storage = makeDocRoomStorage(makeSql().sql);
+  const { sql } = makeSql();
+  const storage = makeDocRoomStorage(sql);
   const sockets: Array<FakeSocket> = [];
   const core = makeDocRoomCore({
     storage,
     sockets: () => sockets.filter((socket) => socket.closedWith === undefined),
   });
-  return { storage, sockets, core };
+  /** As the room does once many calls were done since. */
+  const forgetCalls = () => sql.exec("delete from agent_calls");
+  return { storage, sockets, core, forgetCalls };
 };
 
 const makeRooms = () => {
@@ -65,6 +70,8 @@ const makeRooms = () => {
       Effect.sync(() => roomOf(input.doc.docId).core.agentRuns.applyCall(input, Date.now())),
     agentCallsDone: (docId, callIds) =>
       Effect.sync(() => roomOf(docId).core.agentRuns.callsDone(callIds)),
+    agentCallState: (docId, callId, userId) =>
+      Effect.sync(() => roomOf(docId).core.agentRuns.callState(callId, userId)),
     undoAgentRun: (input) =>
       Effect.sync(() => roomOf(input.doc.docId).core.agentRuns.undoRun(input, Date.now())),
     agentWorkSettled: (docId, work) =>
@@ -213,6 +220,12 @@ const pressUndo = (team: Team, session: TestSession, docId: string, runId: strin
 const undo = (team: Team, session: TestSession, docId: string, runId: string | null) =>
   Effect.flatMap(pressUndo(team, session, docId, runId), (answer) =>
     expectJson(answer, 200, DocAgentRunDetail),
+  );
+
+/** What `session` is told became of their call. */
+const stateOf = (team: Team, session: TestSession, docId: string, callId: string) =>
+  Effect.flatMap(get(team, session, docAgentCallPath(team.workspaceId, docId, callId)), (answer) =>
+    Effect.map(expectJson(answer, 200, DocAgentCallCheck), ({ state }) => state),
   );
 
 const runsTold = (team: Team) =>
@@ -490,6 +503,268 @@ describe("when an answer is lost", () => {
   );
 });
 
+describe("a call the server settled", () => {
+  it.live(
+    "is answered from the record when it is sent again, once its room forgot it, and once undone",
+    () =>
+      withAgentDoc(["one"], ({ team, people, doc, rooms, edit, body, read }) =>
+        Effect.gen(function* () {
+          const callId = crypto.randomUUID();
+          const ops: ReadonlyArray<DocAgentOp> = [
+            { op: "insert_blocks", after: null, markdown: "extra" },
+          ];
+          const first = yield* edit(ops, { callId });
+          assert.deepStrictEqual(read().texts, ["extra", "one"]);
+
+          rooms.roomOf(doc.id).forgetCalls();
+          assert.deepStrictEqual(yield* edit(ops, { callId }), first);
+          assert.deepStrictEqual(read().texts, ["extra", "one"]);
+
+          const noRoom = teamWith(team, {});
+          const answer = yield* expectJson(
+            yield* send(
+              noRoom,
+              people.maya,
+              "POST",
+              docAgentRunsPath(team.workspaceId, doc.id),
+              body(ops, { callId }),
+            ),
+            200,
+            DocAgentEditAnswer,
+          );
+          assert.deepStrictEqual(answer, first);
+
+          yield* undo(team, people.jonah, doc.id, first.runId);
+          rooms.roomOf(doc.id).forgetCalls();
+          assert.strictEqual((yield* edit(ops, { callId })).runId, first.runId);
+          assert.deepStrictEqual(read().texts, ["one"]);
+          assert.strictEqual(yield* rowsOf(team, doc.id), 1);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "gives back no title that was someone else's",
+    () =>
+      withAgentDoc(["one"], ({ team, people, doc, rooms, body, read }) =>
+        Effect.gen(function* () {
+          const { transport } = rooms;
+          // Jonah gives the doc the very title, before the agent's is on record.
+          const raced = teamWith(team, {
+            ...transport,
+            applyAgentCall: (input) =>
+              Effect.gen(function* () {
+                const answer = yield* transport.applyAgentCall(input);
+                const renamed = yield* send(
+                  team,
+                  people.jonah,
+                  "PATCH",
+                  docPath(team.workspaceId, doc.id),
+                  { title: "Plan B" },
+                );
+                assert.strictEqual(renamed.status, 200);
+                return answer;
+              }),
+          });
+          const answer = yield* expectJson(
+            yield* send(
+              raced,
+              people.maya,
+              "POST",
+              docAgentRunsPath(team.workspaceId, doc.id),
+              body([replace(read().ids[0], "ONE"), { op: "set_title", title: "Plan B" }]),
+            ),
+            200,
+            DocAgentEditAnswer,
+          );
+          const runId = "runId" in answer ? answer.runId : null;
+          const undone = yield* undo(team, people.jonah, doc.id, runId);
+          assert.deepInclude(undone.run.undone, { restored: 1, title: null });
+          assert.strictEqual((yield* detailsOf(team, people.viewer, doc.id)).title, "Plan B");
+          assert.deepStrictEqual(read().texts, ["one"]);
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("a call whose run is gone from the record", () => {
+  it.live(
+    "leaves nothing behind that could never be settled",
+    () =>
+      withAgentDoc(["one", "two"], ({ team, people, doc, rooms, body, read }) =>
+        Effect.gen(function* () {
+          const { transport } = rooms;
+          const path = docAgentRunsPath(team.workspaceId, doc.id);
+          const ofGoneRun = teamWith(team, {
+            ...transport,
+            applyAgentCall: (input) =>
+              transport.applyAgentCall({ ...input, runId: crypto.randomUUID() }),
+          });
+          const longDone = teamWith(team, {
+            ...transport,
+            applyAgentCall: () => Effect.succeed({ kind: "doneBefore" as const }),
+          });
+          for (const [at, each] of [ofGoneRun, longDone].entries()) {
+            const answer = yield* expectJson(
+              yield* send(
+                each,
+                people.maya,
+                "POST",
+                path,
+                body([replace(read().ids[at], `new ${at}`)]),
+              ),
+              200,
+              DocAgentEditAnswer,
+            );
+            assert.deepInclude(answer, { _tag: "DocAgentEdited", runId: null });
+            assert.strictEqual(yield* rowsOf(team, doc.id), 0);
+          }
+
+          // The same, with the answer lost: the list forgets it, once it can't be on its way.
+          const lost = teamWith(team, {
+            ...transport,
+            applyAgentCall: (input) =>
+              transport
+                .applyAgentCall({ ...input, runId: crypto.randomUUID() })
+                .pipe(Effect.andThen(Effect.fail("lost"))),
+          });
+          yield* expectJson(
+            yield* send(lost, people.maya, "POST", path, body([replace(read().ids[1], "TWO")])),
+            503,
+            WorkspacesUnavailable,
+          );
+          for (const [agedSeconds, left] of [
+            [10, 1],
+            [120, 0],
+          ] as const) {
+            yield* onDatabase(team.database, docAgentCallsForTests(doc.id, { agedSeconds }));
+            yield* listRuns(team, people.maya, doc.id);
+            assert.strictEqual(yield* rowsOf(team, doc.id), left);
+          }
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("asking what became of a call", () => {
+  it.live(
+    "finds one that was done at once, and never denies one it can't be sure of",
+    () =>
+      withAgentDoc(["one", "two", "three"], ({ team, people, doc, rooms, body, read }) =>
+        Effect.gen(function* () {
+          const { transport } = rooms;
+          const { ids } = read();
+          const path = docAgentRunsPath(team.workspaceId, doc.id);
+          const state = (at: Team, callId: string) => stateOf(at, people.maya, doc.id, callId);
+          const lose = (at: Team, callId: string, op: DocAgentOp) =>
+            Effect.flatMap(send(at, people.maya, "POST", path, body([op], { callId })), (answer) =>
+              expectJson(answer, 503, WorkspacesUnavailable),
+            );
+          const deaf = teamWith(team, {
+            ...transport,
+            applyAgentCall: (input) =>
+              transport.applyAgentCall(input).pipe(Effect.andThen(Effect.fail("lost"))),
+          });
+          const roomDown = teamWith(team, {
+            ...transport,
+            applyAgentCall: () => Effect.fail("down"),
+            agentCallState: () => Effect.fail("down"),
+          });
+
+          const lost = crypto.randomUUID();
+          yield* lose(deaf, lost, replace(ids[0], "ONE"));
+          assert.strictEqual(yield* state(roomDown, lost), "unknown");
+          assert.strictEqual(yield* state(team, lost), "applied");
+
+          // It may still be on its way to the room.
+          const early = crypto.randomUUID();
+          yield* lose(roomDown, early, replace(ids[1], "TWO"));
+          assert.strictEqual(yield* state(team, early), "unknown");
+          yield* onDatabase(team.database, docAgentCallsForTests(doc.id, { agedSeconds: 120 }));
+          assert.strictEqual(yield* state(team, early), "never");
+
+          const refused = crypto.randomUUID();
+          const answer = yield* send(
+            team,
+            people.maya,
+            "POST",
+            path,
+            body([replace("gone.1", "X")], { callId: refused }),
+          );
+          yield* expectJson(answer, 200, DocAgentEditAnswer);
+          assert.strictEqual(yield* state(team, refused), "never");
+          assert.strictEqual(yield* state(team, crypto.randomUUID()), "never");
+
+          // The room forgot calls since: this one may have been among them.
+          rooms.roomOf(doc.id).forgetCalls();
+          yield* lose(deaf, crypto.randomUUID(), replace(ids[2], "THREE"));
+          assert.strictEqual(yield* state(team, lost), "unknown");
+          assert.strictEqual(yield* state(team, early), "unknown");
+          assert.strictEqual(yield* state(team, refused), "never");
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "answers only the person whose call it is, on the doc it is of",
+    () =>
+      withAgentDoc(["one"], ({ team, people, spaceId, doc, edit, read }) =>
+        Effect.gen(function* () {
+          const callId = crypto.randomUUID();
+          yield* edit([replace(read().ids[0], "ONE")], { callId });
+          const state = (session: TestSession) => stateOf(team, session, doc.id, callId);
+          assert.strictEqual(yield* state(people.maya), "applied");
+          assert.strictEqual(
+            yield* stateOf(team, people.maya, doc.id, callId.toUpperCase()),
+            "applied",
+          );
+          // As one that never was.
+          for (const other of [people.jonah, people.viewer, team.linus]) {
+            assert.strictEqual(yield* state(other), "never");
+          }
+          for (const stranger of [team.eve, people.outsider, team.ada]) {
+            const answer = yield* get(
+              team,
+              stranger,
+              docAgentCallPath(team.workspaceId, doc.id, callId),
+            );
+            assert.strictEqual(answer.status, 404);
+          }
+
+          const second = yield* createSpaceDoc(team, team.linus, spaceId, { title: "Second" });
+          assert.strictEqual(yield* stateOf(team, people.maya, second.id, callId), "never");
+          const board = yield* createSpaceDoc(team, team.linus, spaceId, {
+            title: "Board",
+            kind: "whiteboard",
+          });
+          const own = yield* createDoc(team, people.maya, { title: "Mine" });
+          for (const { id } of [board, own]) {
+            yield* expectJson(
+              yield* get(team, people.maya, docAgentCallPath(team.workspaceId, id, callId)),
+              404,
+              DocNotFound,
+            );
+          }
+
+          // Who may only view it now still hears of what they did.
+          yield* memberSet(team, team.linus, spaceId, people.maya.user.id, "view");
+          assert.strictEqual(yield* state(people.maya), "applied");
+          yield* removeMember(team, team.linus, spaceId, people.maya.user.id);
+          yield* expectJson(
+            yield* get(team, people.maya, docAgentCallPath(team.workspaceId, doc.id, callId)),
+            404,
+            DocNotFound,
+          );
+        }),
+      ),
+    timeout,
+  );
+});
+
 describe("who may, and where", () => {
   it.live(
     "refuses everyone without the right, and every doc that is not a Space's prose doc",
@@ -590,6 +865,7 @@ describe("who may, and where", () => {
             { ...good, agent: "Claude\nCode" },
             { ...good, agent: "a".repeat(200) },
             { ...good, runKey: "" },
+            { ...good, runKey: "turn\u0000" },
             { ...good, ops: [] },
             { ...good, ops: Array.from({ length: 201 }, () => ops[0]) },
             { ...good, ops: [{ op: "drop_doc" }] },

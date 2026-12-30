@@ -143,10 +143,11 @@ export interface DocAgentWorkSettledNotice {
   readonly runIds: ReadonlyArray<string>;
 }
 
-export interface DocAgentCallsDone {
-  readonly done: ReadonlyArray<DocAgentCallHeld>;
-  readonly never: ReadonlyArray<string>;
-}
+/**
+ * What the room knows of one call of a person: `refused` was turned down and stays so, `absent`
+ * never came yet, and `unknown` may be one of those it forgot.
+ */
+export type DocAgentCallState = "applied" | "refused" | "absent" | "unknown";
 
 /** Most of one row's text in the room's SQLite, which takes 2 MB. */
 const maxBodyBytes = 1_500_000;
@@ -182,14 +183,18 @@ const undoJson = (body: DocAgentUndoBody): string => {
 /* oxlint-disable typescript/no-unsafe-type-assertion */
 const callBodyOf = (json: string) => JSON.parse(json) as DocAgentCallBody;
 const undoBodyOf = (json: string) => JSON.parse(json) as DocAgentUndoBody;
+const answerOf = (json: string) => JSON.parse(json) as DocAgentCallAnswer;
 const changesOf = (json: string) => JSON.parse(json) as StudioDocChanges;
 /* oxlint-enable typescript/no-unsafe-type-assertion */
 
 const heldCall = ({ callId, runId, seq, body }: AgentCallRow): DocAgentCallHeld | null =>
   body === null ? null : { callId, runId, seq, body: callBodyOf(body) };
 
-/** How many calls that changed nothing are remembered, for one sent again. */
-const maxRefusedCalls = 20;
+/** An answer to remember, without the doc's words where they are too many for a row. */
+const answerJson = (answer: DocAgentCallAnswer): string => {
+  const json = JSON.stringify(answer);
+  return isTooLong(json) ? JSON.stringify({ ...answer, blocks: [] }) : json;
+};
 
 export const makeDocRoomAgentRuns = (room: {
   readonly storage: DocRoomStorage;
@@ -206,13 +211,6 @@ export const makeDocRoomAgentRuns = (room: {
 }) => {
   const { storage } = room;
   const rows = storage.agentRows;
-  /**
-   * Calls that changed nothing. One sent again must stay so: the first
-   * answer may have taken it off Postgres's record already, and a change
-   * with no record could never be undone.
-   */
-  const refusedCalls = new Map<string, DocAgentCallAnswer>();
-
   const notThere = (doc: DocAgentDoc, userId: string, now: number): NotThere | null => {
     if (!room.admit(doc, now)) return { kind: "gone" };
     if (room.isStale(userId, doc.readAtMicros, now)) return { kind: "checkAgain" };
@@ -283,14 +281,9 @@ export const makeDocRoomAgentRuns = (room: {
     return { editorIds: [...users], isEditorUnknown: isUnknown };
   };
 
-  /** `applyCall`, for a call the room may do and has not refused. */
+  /** `applyCall`, for a call the room may do and has neither done nor refused. */
   const apply = (request: DocAgentCallRequest, now: number): DocAgentCallAnswer => {
     const { doc, callId, runId, userId } = request;
-    const known = rows.call(callId);
-    if (known !== undefined) {
-      const call = heldCall(known);
-      return call === null ? { kind: "doneBefore" } : { kind: "done", call };
-    }
     if (rows.undo(runId) !== undefined) {
       return { kind: "runUndone", work: heldWork(new Set(), new Set()) };
     }
@@ -356,31 +349,45 @@ export const makeDocRoomAgentRuns = (room: {
     /** Applies an agent's operations to the doc as it is: all of them, or none and why. */
     applyCall: (request: DocAgentCallRequest, now: number): DocAgentCallAnswer => {
       const missing = notThere(request.doc, request.userId, now);
-      if (missing !== null) return missing;
-      const refused = refusedCalls.get(request.callId);
-      if (refused !== undefined) return refused;
-      const answer = apply(request, now);
-      if (answer.kind === "refused" || answer.kind === "unchanged") {
-        refusedCalls.set(request.callId, answer);
-        for (const callId of refusedCalls.keys()) {
-          if (refusedCalls.size <= maxRefusedCalls) break;
-          refusedCalls.delete(callId);
-        }
+      if (missing !== null && missing.kind !== "unreadable") return missing;
+      const { callId, userId } = request;
+      const known = rows.call(callId);
+      if (known !== undefined) {
+        const call = heldCall(known);
+        return call === null ? { kind: "doneBefore" } : { kind: "done", call };
+      }
+      const refused = rows.refusedCall(callId);
+      if (refused !== undefined) return answerOf(refused.answer);
+      const answer = missing ?? apply(request, now);
+      if (
+        answer.kind === "refused" ||
+        answer.kind === "unchanged" ||
+        answer.kind === "unreadable"
+      ) {
+        // One sent again must stay so, also once the room slept: the first answer may have
+        // taken it off Postgres's record, and a change with no record could never be undone.
+        rows.addRefusedCall(callId, userId, answerJson(answer));
       }
       return answer;
     },
 
-    /** What became of calls whose answer was lost: those it did, and those it never got. */
-    callsDone: (callIds: ReadonlyArray<string>): DocAgentCallsDone => {
-      if (storage.readMeta() === undefined) return { done: [], never: callIds };
-      const held: Array<AgentCallRow> = [];
-      const never: Array<string> = [];
-      for (const callId of callIds) {
-        const row = rows.call(callId);
-        if (row === undefined) never.push(callId);
-        else held.push(row);
-      }
-      return { done: held.flatMap((row) => heldCall(row) ?? []), never };
+    /** Of calls whose answer was lost, those Postgres can still be told of, oldest first. */
+    callsDone: (callIds: ReadonlyArray<string>): ReadonlyArray<DocAgentCallHeld> =>
+      storage.readMeta() === undefined
+        ? []
+        : callIds
+            .flatMap((callId) => {
+              const row = rows.call(callId);
+              return row === undefined ? [] : (heldCall(row) ?? []);
+            })
+            .toSorted((a, b) => a.seq - b.seq),
+
+    /** What became of one call of `userId`; anyone else's is as unknown here as one that never came. */
+    callState: (callId: string, userId: string): DocAgentCallState => {
+      if (storage.readMeta() === undefined) return "absent";
+      if (rows.call(callId)?.userId === userId) return "applied";
+      if (rows.refusedCall(callId)?.userId === userId) return "refused";
+      return rows.hasForgottenCalls() ? "unknown" : "absent";
     },
 
     /** Takes back what a run changed, as far as nobody edited it since; once only. */
@@ -416,6 +423,8 @@ export const makeDocRoomAgentRuns = (room: {
         ]),
       );
       for (const row of held) {
+        // What is settled says whether its title became the doc's; the room does not know.
+        if (knownCalls.has(row.callId)) continue;
         const call = heldCall(row);
         if (call !== null) calls.set(call.callId, { ...call, changes: call.body.changes });
       }

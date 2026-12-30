@@ -13,6 +13,7 @@ import type { DocSql, DocSqlValue } from "./docRoomStorage.ts";
  *   happen one after another, so its rows decide whether a call or an Undo
  *   was done already. `body` holds what Postgres is to be told, until it
  *   was told ({@link keepSettledMs} longer, for requests on their way).
+ * - `refused_calls`: the last calls that changed nothing, with their answer.
  */
 
 export const maxClients = 5_000;
@@ -21,7 +22,9 @@ const clientsAtOnce = 500;
 /** Longer than any request to the room takes from its read of Postgres. */
 export const keepSettledMs = 10 * 60_000;
 /** Rows that only say something was done, kept to answer it sent again. */
-const maxDoneRows = 500;
+export const maxDoneRows = 500;
+/** How many calls that changed nothing are remembered, for one sent again. */
+const maxRefusedCalls = 50;
 
 export interface AgentCallRow {
   readonly seq: number;
@@ -96,6 +99,15 @@ export const makeDocRoomAgentRows = (sql: DocSql) => {
     )`,
   );
 
+  sql.exec(
+    `create table if not exists refused_calls (
+      seq integer primary key autoincrement,
+      call_id text not null unique,
+      user_id text not null,
+      answer text not null
+    )`,
+  );
+
   // Read from SQLite at the first update of a wake.
   let clients: Map<number, string> | undefined;
 
@@ -150,6 +162,36 @@ export const makeDocRoomAgentRows = (sql: DocSql) => {
         call.body,
         call.stateVector,
         call.clientIds.join(","),
+      );
+    },
+
+    /** Whether calls were done that no row tells of any more. */
+    hasForgottenCalls: (): boolean => {
+      const [row] = sql.exec("select count(*) as kept, max(seq) as last from agent_calls");
+      return Number(row?.["last"] ?? 0) > Number(row?.["kept"] ?? 0);
+    },
+
+    /** The answer, as JSON, of a call that changed nothing. */
+    refusedCall: (
+      callId: string,
+    ): { readonly userId: string; readonly answer: string } | undefined => {
+      const [row] = sql.exec("select user_id, answer from refused_calls where call_id = ?", callId);
+      return row === undefined
+        ? undefined
+        : { userId: textOf(row["user_id"]), answer: textOf(row["answer"]) };
+    },
+
+    addRefusedCall: (callId: string, userId: string, answer: string) => {
+      sql.exec(
+        "insert or ignore into refused_calls (call_id, user_id, answer) values (?, ?, ?)",
+        callId,
+        userId,
+        answer,
+      );
+      sql.exec(
+        `delete from refused_calls where seq <=
+           (select seq from refused_calls order by seq desc limit 1 offset ?)`,
+        maxRefusedCalls,
       );
     },
 
@@ -209,6 +251,7 @@ export const makeDocRoomAgentRows = (sql: DocSql) => {
       sql.exec("delete from doc_clients");
       sql.exec("delete from agent_calls");
       sql.exec("delete from agent_undos");
+      sql.exec("delete from refused_calls");
       clients = undefined;
     },
   };

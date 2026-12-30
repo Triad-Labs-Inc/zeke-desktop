@@ -9,6 +9,7 @@ import {
   type DeletedDoc,
   type DocAccess,
   type DocAgentCallOpened,
+  type DocAgentCallRecord,
   type DocAgentPerson,
   type DocAgentRunDetailRow,
   type DocAgentRunRow,
@@ -58,6 +59,7 @@ import {
   openDocAgentCall,
   postDocCard,
   raiseDocFormat,
+  readDocAgentCall,
   readDocAgentPeople,
   readDocAgentUndo,
   readDocRolesForUsers,
@@ -612,6 +614,11 @@ export class Docs extends Context.Service<
       callIds: ReadonlyArray<string>,
       options?: Parameters<typeof dropDocAgentCalls>[2],
     ) => Effect.Effect<void, WorkspacesUnavailable>;
+    /** What is on record of the person's own call. */
+    readonly readAgentCall: (
+      access: DocAccess,
+      callId: string,
+    ) => Effect.Effect<DocAgentCallRecord, DocNotFound | WorkspacesUnavailable>;
     readonly settleAgentWork: (
       access: DocAccess,
       done: Parameters<typeof settleDocAgentWork>[1],
@@ -688,6 +695,7 @@ export class Docs extends Context.Service<
     getVersion: () => Effect.fail(workspacesUnavailable),
     openAgentCall: () => Effect.fail(workspacesUnavailable),
     dropAgentCalls: () => Effect.fail(workspacesUnavailable),
+    readAgentCall: () => Effect.fail(workspacesUnavailable),
     settleAgentWork: () => Effect.fail(workspacesUnavailable),
     agentPeople: () => Effect.fail(workspacesUnavailable),
     listAgentRuns: () => Effect.fail(workspacesUnavailable),
@@ -964,6 +972,11 @@ export class Docs extends Context.Service<
 
       dropAgentCalls: (access, callIds, options) =>
         run(dropDocAgentCalls(access, callIds, options)).pipe(Effect.catchTags(databaseFailures)),
+
+      readAgentCall: (access, callId) =>
+        run(readDocAgentCall(access, callId)).pipe(
+          Effect.catchTags({ ...databaseFailures, ...noDocAccess }),
+        ),
 
       settleAgentWork: (access, done, summarize) =>
         run(settleDocAgentWork(access, done, summarize)).pipe(

@@ -19,7 +19,8 @@ import type {
 import type {
   DocAgentCallAnswer,
   DocAgentCallRequest,
-  DocAgentCallsDone,
+  DocAgentCallHeld,
+  DocAgentCallState,
   DocAgentUndoAnswer,
   DocAgentUndoRequest,
   DocAgentWorkSettledNotice,
@@ -81,7 +82,12 @@ export interface DocRoomTransport {
   readonly agentCallsDone: (
     docId: string,
     callIds: ReadonlyArray<string>,
-  ) => Effect.Effect<DocAgentCallsDone, unknown>;
+  ) => Effect.Effect<ReadonlyArray<DocAgentCallHeld>, unknown>;
+  readonly agentCallState: (
+    docId: string,
+    callId: string,
+    userId: string,
+  ) => Effect.Effect<DocAgentCallState, unknown>;
   readonly undoAgentRun: (input: DocAgentUndoRequest) => Effect.Effect<DocAgentUndoAnswer, unknown>;
   readonly agentWorkSettled: (
     docId: string,
@@ -209,11 +215,18 @@ export class DocRooms extends Context.Service<
       input: DocAgentCallRequest,
     ) => Effect.Effect<DocAgentCallAnswer, WorkspacesUnavailable>;
 
-    /** Asks the room what became of agents' calls whose answer was lost. */
+    /** Asks the room which of agents' calls whose answer was lost it did, oldest first. */
     readonly agentCallsDone: (
       docId: string,
       callIds: ReadonlyArray<string>,
-    ) => Effect.Effect<DocAgentCallsDone, WorkspacesUnavailable>;
+    ) => Effect.Effect<ReadonlyArray<DocAgentCallHeld>, WorkspacesUnavailable>;
+
+    /** Asks the room what became of one agent's call of `userId`. */
+    readonly agentCallState: (
+      docId: string,
+      callId: string,
+      userId: string,
+    ) => Effect.Effect<DocAgentCallState, WorkspacesUnavailable>;
 
     /** Has the room take back an agent's run; a repeat is answered as {@link applyAgentCall}'s is. */
     readonly undoAgentRun: (
@@ -271,6 +284,7 @@ export class DocRooms extends Context.Service<
     seedSnapshot: () => Effect.fail(liveUnavailable),
     applyAgentCall: () => Effect.fail(liveUnavailable),
     agentCallsDone: () => Effect.fail(liveUnavailable),
+    agentCallState: () => Effect.fail(liveUnavailable),
     undoAgentRun: () => Effect.fail(liveUnavailable),
     agentWorkSettled: () => Effect.void,
     wipeDeletedDoc: () => Effect.fail(liveUnavailable),
@@ -352,6 +366,13 @@ export class DocRooms extends Context.Service<
           transport.agentCallsDone(docId, callIds),
           tellTimeout,
           "Asking a doc's room for agents' changes failed.",
+        ),
+
+      agentCallState: (docId, callId, userId) =>
+        reach(
+          transport.agentCallState(docId, callId, userId),
+          tellTimeout,
+          "Asking a doc's room for an agent's change failed.",
         ),
 
       undoAgentRun: (input) =>

@@ -2,6 +2,7 @@ import { Schema } from "effect";
 import { DocEditor, docPath } from "./Docs.ts";
 import { SentByAgent } from "./Messages.ts";
 import { studioDocBlockNouns } from "./studioDocRuns.ts";
+import { isWellFormedText } from "./wellFormedText.ts";
 
 /**
  * The wire contracts of agents' changes to a prose doc (`kind` `doc`) in a
@@ -26,6 +27,13 @@ export const docAgentRunPath = (workspaceId: string, docId: string, runId: strin
 /** `POST` with `{}` takes back what nobody edited since; answers the {@link DocAgentRunDetail}. */
 export const docAgentRunUndoPath = (workspaceId: string, docId: string, runId: string) =>
   `${docAgentRunPath(workspaceId, docId, runId)}/undo`;
+
+/**
+ * `GET` says what became of a call of the person's own whose answer never came
+ * ({@link DocAgentCallCheck}); somebody else's reads like one that never was.
+ */
+export const docAgentCallPath = (workspaceId: string, docId: string, callId: string) =>
+  `${docAgentRunsPath(workspaceId, docId)}/calls/${encodeURIComponent(callId)}`;
 
 /** Most operations in one call: `maxDocOps` in `@zeke/doc-format`. */
 export const docAgentMaxOps = 200;
@@ -60,11 +68,20 @@ export const DocAgentOp = Schema.Union([
 
 export type DocAgentOp = typeof DocAgentOp.Type;
 
+/** Kept as text in Postgres, which takes no NUL. */
+const RunKey = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(200),
+  Schema.makeFilter(
+    (key: string) => (isWellFormedText(key) && !/\p{Cc}/u.test(key)) || "text on one line",
+  ),
+);
+
 export const EditDocWithAgentRequest = Schema.Struct({
   /** The same call sent again, because its answer never came, has the same id and is done once. */
   callId: Schema.String.check(Schema.isUUID()),
   /** Which of the person's runs the call is of, by a key of their app's own. */
-  runKey: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  runKey: RunKey,
   /** The agent, by a name to show. */
   agent: SentByAgent,
   ops: Schema.Array(DocAgentOp).check(Schema.isMinLength(1), Schema.isMaxLength(docAgentMaxOps)),
@@ -170,7 +187,7 @@ export type DocAgentRunDetail = typeof DocAgentRunDetail.Type;
 
 /** The agent's operations are in the doc. */
 export const DocAgentEdited = Schema.TaggedStruct("DocAgentEdited", {
-  /** `null` when the doc read like this already, so nothing changed. */
+  /** `null` when the doc read like this already, or it was done so long ago that its run is gone. */
   runId: Schema.NullOr(Schema.String),
   /** The doc's title now. */
   title: Schema.String,
@@ -230,6 +247,17 @@ export type DocAgentEditRefused = typeof DocAgentEditRefused.Type;
 export const DocAgentEditAnswer = Schema.Union([DocAgentEdited, DocAgentEditRefused]);
 
 export type DocAgentEditAnswer = typeof DocAgentEditAnswer.Type;
+
+/** What became of a call, for the {@link docAgentCallPath} it is asked at. */
+export const DocAgentCallCheck = Schema.TaggedStruct("DocAgentCallCheck", {
+  /**
+   * `applied`: it was done, also if it was undone since. `never`: it was not, and nothing of it
+   * is on its way. `unknown`: neither can be said now.
+   */
+  state: Schema.Literals(["applied", "never", "unknown"]),
+});
+
+export type DocAgentCallCheck = typeof DocAgentCallCheck.Type;
 
 /** The run is not on this doc, or no longer kept: one answer for every case. */
 export class DocAgentRunNotFound extends Schema.TaggedError<

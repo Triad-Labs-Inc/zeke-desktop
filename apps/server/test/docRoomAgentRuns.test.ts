@@ -6,7 +6,7 @@ import {
   type DocAgentCallRequest,
   type DocAgentUndoRequest,
 } from "../src/docs/docRoomAgentRuns.ts";
-import { keepSettledMs, maxClients } from "../src/docs/docRoomAgentRows.ts";
+import { keepSettledMs, maxClients, maxDoneRows } from "../src/docs/docRoomAgentRows.ts";
 import { makeDocRoomCore } from "../src/docs/docRoomCore.ts";
 import { makeDocRoomStorage } from "../src/docs/docRoomStorage.ts";
 import { openCopy, readAs } from "./testDocAgents.ts";
@@ -88,10 +88,48 @@ describe("an agent's call in the doc's room", () => {
     expect(woken.agentRuns.applyCall(request, room.tick())).toEqual(first);
     woken.agentRuns.settled({ callIds: [], runIds: [] }, settledAt + keepSettledMs);
     expect(woken.agentRuns.applyCall(request, room.tick())).toEqual({ kind: "doneBefore" });
-    expect(woken.agentRuns.callsDone(["call-1", "call-2"])).toEqual({
-      done: [],
-      never: ["call-2"],
-    });
+    // Done, though nothing of it is left to tell Postgres.
+    expect(woken.agentRuns.callsDone(["call-1", "call-2"])).toEqual([]);
+    expect(woken.agentRuns.callState("call-1", "maya")).toBe("applied");
+    expect(woken.agentRuns.callState("call-1", "jonah")).toBe("absent");
+    expect(woken.agentRuns.callState("call-2", "maya")).toBe("absent");
+  });
+
+  it("tells of lost calls in the order it did them", () => {
+    const room = makeAgentRoom();
+    const { ids } = room.read();
+    for (const [at, id] of ids.entries()) {
+      room.call([replace(id, `new ${at}`)], { callId: `call-${at}` });
+    }
+    const done = room.core.agentRuns.callsDone(["call-2", "call-0", "call-9", "call-1"]);
+    expect(done.map(({ callId }) => callId)).toEqual(["call-0", "call-1", "call-2"]);
+  });
+
+  it("no longer says that a call never came once it forgot some", () => {
+    const room = makeAgentRoom();
+    const { agentRows } = room.storage;
+    for (let at = 0; at <= maxDoneRows; at += 1) {
+      agentRows.addCall({
+        callId: `old-${at}`,
+        runId: "run-0",
+        userId: "maya",
+        body: "{}",
+        stateVector: new Uint8Array(),
+        clientIds: [],
+      });
+    }
+    const all = Array.from({ length: maxDoneRows + 1 }, (_, at) => `old-${at}`);
+    agentRows.settled(all, [], start);
+    expect(room.core.agentRuns.callState("call-1", "maya")).toBe("absent");
+    agentRows.settled([], [], start + keepSettledMs);
+    expect(agentRows.call("old-0")).toBeUndefined();
+    expect(room.core.agentRuns.callState("old-0", "maya")).toBe("unknown");
+    expect(room.core.agentRuns.callState("call-1", "maya")).toBe("unknown");
+    expect(room.core.agentRuns.callState("old-9", "maya")).toBe("applied");
+    // One it refused it still knows of.
+    room.call([replace("gone.1", "X")], { callId: "call-2" });
+    expect(room.core.agentRuns.callState("call-2", "maya")).toBe("refused");
+    expect(room.core.agentRuns.callState("call-2", "jonah")).toBe("unknown");
   });
 
   it("refuses all of it when a block changed since, and says who changed it", () => {
@@ -109,12 +147,38 @@ describe("an agent's call in the doc's room", () => {
       changedBy: ["jonah"],
     });
     expect(room.read().texts).toEqual(["one", "two more", "three"]);
-    expect(room.core.agentRuns.callsDone(["call-1"]).never).toEqual(["call-1"]);
+    expect(room.core.agentRuns.callState("call-1", "maya")).toBe("refused");
 
     // The same call sent twice at once is refused twice, though it would do now.
     room.jonah.textAt(1).delete(3, 5);
     room.jonah.send();
     expect(room.call([replace(room.read().ids[1], "TWO")])).toEqual(answer);
+    expect(room.read().texts).toEqual(["one", "two", "three"]);
+
+    // And after the room slept in between.
+    const woken = makeDocRoomCore({ storage: makeDocRoomStorage(room.sql), sockets: () => [] });
+    const request = { doc, runId: "run-1", userId: "maya", seen: room.read() };
+    expect(
+      woken.agentRuns.applyCall(
+        { ...request, callId: "call-1", ops: [replace(room.read().ids[1], "TWO")] },
+        room.tick(),
+      ),
+    ).toEqual(answer);
+    expect(room.read().texts).toEqual(["one", "two", "three"]);
+  });
+
+  it("does not do a call later that it could not read the doc for", () => {
+    const room = makeAgentRoom();
+    const ops = [replace(room.read().ids[0], "ONE")];
+    const formatVersion = newestDocFormatVersionOf("doc");
+    room.core.formatVersionChanged({ workspaceId, docId, formatVersion: formatVersion + 1 });
+    expect(room.call(ops)).toEqual({ kind: "unreadable" });
+    room.sql.exec("update doc_meta set format_version = ?", formatVersion);
+    const woken = makeDocRoomCore({ storage: makeDocRoomStorage(room.sql), sockets: () => [] });
+    const request = { doc, callId: "call-1", runId: "run-1", userId: "maya", ops };
+    expect(woken.agentRuns.applyCall({ ...request, seen: room.read() }, room.tick())).toEqual({
+      kind: "unreadable",
+    });
     expect(room.read().texts).toEqual(["one", "two", "three"]);
   });
 
@@ -163,7 +227,7 @@ describe("an agent's call in the doc's room", () => {
     expect(room.undo()).toEqual({ kind: "unreadable" });
     room.core.docDeleted();
     expect(room.undo()).toEqual({ kind: "gone" });
-    for (const table of ["doc_clients", "agent_calls", "agent_undos"]) {
+    for (const table of ["doc_clients", "agent_calls", "agent_undos", "refused_calls"]) {
       expect(room.sql.exec(`select * from ${table}`)).toEqual([]);
     }
   });
@@ -226,6 +290,24 @@ describe("undoing a run in the doc's room", () => {
       work: { undos: [] },
     });
     expect(room.undo({ runId: "run-2" })).toEqual({ kind: "noRun" });
+  });
+
+  it("goes by what Postgres settled of a title, not by its own copy of the call", () => {
+    const room = makeAgentRoom();
+    const { ids } = room.read();
+    const { seq, body } = doneCall(
+      room.call([replace(ids[0], "ONE"), { op: "set_title", title: "Agent's" }]),
+    );
+    expect(body.changes.title).toEqual({ before: title, after: "Agent's" });
+    // Jonah renamed the doc first, so the agent's title was never the doc's.
+    const calls = [
+      { callId: "call-1", runId: "run-1", seq, changes: { ...body.changes, title: null } },
+    ].map((call) => ({ ...call, changes: JSON.stringify(call.changes) }));
+    expect(room.undo({ doc: { ...doc, title: "Jonah's" }, calls })).toMatchObject({
+      kind: "undone",
+      work: { undos: [{ body: { title: null, counts: { restored: 1, title: null } } }] },
+    });
+    expect(room.read().texts).toEqual(["one", "two", "three"]);
   });
 
   it("keeps what someone edited since and names them, or says that it does not know", () => {

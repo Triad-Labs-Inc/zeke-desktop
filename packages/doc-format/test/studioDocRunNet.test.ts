@@ -77,6 +77,22 @@ describe("Who wrote in a block", () => {
     expect(editors.has("gone.1")).toBe(false);
   });
 
+  it("does not count a copy that only gave a block its id", () => {
+    const doc = docOf([words("one")]);
+    const [id = ""] = idsOf(doc);
+    const since = readDocStateVector(Y.encodeStateVectorFromUpdate(doc.update))!;
+    const ana = editedBy(doc, (fragment) => {
+      const block = fragment.get(0);
+      if (block instanceof Y.XmlElement) block.setAttribute("blockId", "given");
+    });
+    const ben = editedBy(ana.doc, (fragment) => textAt(fragment, 0).insert(0, "So "));
+    const editorsOf = (each: StudioDocState) => [
+      ...readDocBlockEditors(each.update, new Map([[id, since]])).get(id)!,
+    ];
+    expect(editorsOf(ana.doc)).toEqual([]);
+    expect(editorsOf(ben.doc)).toEqual([ben.clientId]);
+  });
+
   it("does not count what was there already, nor bytes that are no state vector", () => {
     const doc = docOf([words("one")]);
     const ana = editedBy(doc, (fragment) => textAt(fragment, 0).insert(0, "So "));

@@ -12,6 +12,7 @@ import {
   writtenDocBlocks,
 } from "@zeke/doc-format/studioDocAgents";
 import {
+  DocAgentCallCheck,
   DocAgentChangeTooLarge,
   DocAgentEditAnswer,
   docAgentEditMaxBytes,
@@ -55,6 +56,8 @@ import { tellDocsChanged } from "./tellRooms.ts";
  *
  * - `GET agent-runs`: the runs, the latest first, to everyone who has the doc.
  * - `POST agent-runs`: an agent's operations, for a person who may edit it.
+ * - `GET agent-runs/calls/<callId>`: what became of a call of the person's own
+ *   whose answer never came.
  * - `GET agent-runs/<runId>`: one run with where its changes are. What a
  *   block said before goes only to those who may edit the doc, as its older
  *   versions do (`docVersionRoutes.ts`).
@@ -69,6 +72,7 @@ import { tellDocsChanged } from "./tellRooms.ts";
  */
 
 const encodeEditAnswer = HttpServerResponse.schemaJson(DocAgentEditAnswer);
+const encodeCallCheck = HttpServerResponse.schemaJson(DocAgentCallCheck);
 const encodeRunList = HttpServerResponse.schemaJson(DocAgentRunList);
 const encodeRunDetail = HttpServerResponse.schemaJson(DocAgentRunDetail);
 
@@ -191,7 +195,7 @@ const docFor = (access: DocAccess, read: DocAgentDocRead): DocAgentDoc => ({
 const edited = (
   runId: string | null,
   title: string,
-  body: DocAgentCallHeld["body"] | null,
+  body: (Pick<DocAgentCallHeld["body"], "changes"> & Partial<DocAgentCallHeld["body"]>) | null,
 ): DocAgentEditAnswer => ({
   _tag: "DocAgentEdited",
   runId,
@@ -215,6 +219,10 @@ const tryEdit = (
       runKey: request.runKey,
       agent: request.agent,
     });
+    if (opened.settledChanges !== null) {
+      const changes = changesOf(opened.settledChanges);
+      return edited(opened.runId, opened.title, { changes });
+    }
     const answer = yield* (yield* DocRooms).applyAgentCall({
       doc: docFor(access, opened),
       callId,
@@ -226,10 +234,14 @@ const tryEdit = (
     switch (answer.kind) {
       case "done": {
         const { title } = yield* settle(access, { calls: [answer.call], undos: [] });
-        return edited(answer.call.runId, title, answer.call.body);
+        const isKept = answer.call.runId === opened.runId;
+        // Its run is gone from the record, so the one just opened for it holds nothing.
+        if (!isKept) yield* docs.dropAgentCalls(access, [callId]);
+        return edited(isKept ? opened.runId : null, title, answer.call.body);
       }
       case "doneBefore":
-        return edited(opened.runId, opened.title, null);
+        yield* docs.dropAgentCalls(access, [callId]);
+        return edited(null, opened.title, null);
       case "runUndone":
         yield* settle(access, answer.work);
         return null;
@@ -293,6 +305,7 @@ const toRun = (access: DocAccess, row: DocAgentRunRow): DocAgentRun => {
         : {
             ...undoneOf(undone.result),
             editors: undone.editors,
+            isEditorUnknown: undoneOf(undone.result).isEditorUnknown || undone.hasMissingEditor,
             by: undone.by,
             at: DateTime.fromDateUnsafe(undone.at),
           },
@@ -323,15 +336,16 @@ const toDetail = (access: DocAccess, row: DocAgentRunDetailRow): DocAgentRunDeta
 };
 
 /**
- * Settles calls whose answer was lost on the way back from the room, and
- * forgets those that never reached it. What goes wrong here is tried again
- * at the next list.
+ * Settles calls whose answer was lost on the way back from the room. An old
+ * one that is still not settled then has nothing left to settle it: it never
+ * reached the room, or the run it was of is gone. What goes wrong here is
+ * tried again at the next list.
  */
 const settleLate = (access: DocAccess, callIds: ReadonlyArray<string>) =>
   Effect.gen(function* () {
-    const { done, never } = yield* (yield* DocRooms).agentCallsDone(access.docId, callIds);
-    yield* (yield* Docs).dropAgentCalls(access, never, { onlyOld: true });
+    const done = yield* (yield* DocRooms).agentCallsDone(access.docId, callIds);
     if (done.length > 0) yield* settle(access, { calls: done, undos: [] });
+    yield* (yield* Docs).dropAgentCalls(access, callIds, { onlyOld: true });
     return done.length > 0;
   }).pipe(Effect.catch(() => Effect.succeed(false)));
 
@@ -354,6 +368,33 @@ const listRuns = (rawWorkspaceId: string, rawDocId: string) =>
       },
       privateResponse,
     );
+  });
+
+/** What became of the person's own call, as far as it can be proven now. */
+const callStateOf = (access: DocAccess, callId: string) =>
+  Effect.gen(function* () {
+    const docs = yield* Docs;
+    if ((yield* docs.readAgentCall(access, callId)).kind === "settled") return "applied" as const;
+    const inRoom = yield* (yield* DocRooms)
+      .agentCallState(access.docId, callId, access.userId)
+      .pipe(Effect.orElseSucceed(() => "unknown" as const));
+    if (inRoom === "refused") return "never" as const;
+    if (inRoom !== "absent") return inRoom;
+    // Read again after the room: a call that came in between is on record by now, and one on
+    // record may still be on its way there.
+    const record = yield* docs.readAgentCall(access, callId);
+    if (record.kind === "settled") return "applied" as const;
+    return record.kind === "unsettled" && record.isInFlight
+      ? ("unknown" as const)
+      : ("never" as const);
+  });
+
+/** `GET /api/workspaces/<id>/docs/<docId>/agent-runs/calls/<callId>`. */
+const checkCall = (rawWorkspaceId: string, rawDocId: string, rawCallId: string) =>
+  Effect.gen(function* () {
+    const access = yield* signedInDocAccess(rawWorkspaceId, rawDocId);
+    const state = yield* callStateOf(access, rawCallId.toLowerCase());
+    return yield* encodeCallCheck({ _tag: "DocAgentCallCheck", state }, privateResponse);
   });
 
 const answerRun = (access: DocAccess, runId: string) =>
@@ -419,6 +460,11 @@ export const routeDocAgentRuns = (
   if (rawRunId === undefined) {
     if (method === "GET") return answerFailures(listRuns(workspaceId, docId));
     return method === "POST" ? answerFailures(editWithAgent(workspaceId, docId)) : undefined;
+  }
+  if (rawRunId === "calls") {
+    return method === "GET" && action !== undefined && more.length === 0
+      ? answerFailures(checkCall(workspaceId, docId, decodeSegment(action)))
+      : undefined;
   }
   const runId = decodeSegment(rawRunId);
   if (action === undefined) {

@@ -296,6 +296,13 @@ const makeRealDocRooms = () => {
           .agentCallsDone(callIds)
           .pipe(Effect.provide(RuntimeContext.phantom));
       }),
+    agentCallState: (docId, callId, userId) =>
+      Effect.gen(function* () {
+        const entry = yield* roomOf(docId);
+        return yield* entry.room
+          .agentCallState(callId, userId)
+          .pipe(Effect.provide(RuntimeContext.phantom));
+      }),
     undoAgentRun: (input) =>
       Effect.gen(function* () {
         const entry = yield* roomOf(input.doc.docId);

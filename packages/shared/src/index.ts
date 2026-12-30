@@ -201,6 +201,8 @@ export {
   ResolveDocLinkPreviewRequest,
 } from "./DocMedia.ts";
 export {
+  DocAgentCallCheck,
+  docAgentCallPath,
   DocAgentChangeTooLarge,
   DocAgentEditAnswer,
   DocAgentEdited,

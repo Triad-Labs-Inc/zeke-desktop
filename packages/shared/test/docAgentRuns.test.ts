@@ -89,6 +89,10 @@ describe("The contracts of an agent's edit", () => {
     const allWrong = [
       { callId: "1" },
       { runKey: "" },
+      { runKey: "run\u0000" },
+      { runKey: "run\n1" },
+      { runKey: "run\uD800" },
+      { runKey: "r".repeat(201) },
       { agent: "Claude\nCode" },
       { agent: " " },
       { ops: [] },

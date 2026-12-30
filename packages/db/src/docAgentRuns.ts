@@ -77,6 +77,8 @@ export interface DocAgentRunRow {
     readonly at: Date;
     readonly by: DocAgentPerson | null;
     readonly editors: ReadonlyArray<DocAgentPerson>;
+    /** Whether someone who had edited what stays has no account any more. */
+    readonly hasMissingEditor: boolean;
   } | null;
 }
 
@@ -185,6 +187,11 @@ export interface DocAgentDocRead {
 
 export interface DocAgentCallOpened extends DocAgentDocRead {
   readonly runId: string;
+  /**
+   * What the call changed, once it is settled. The room must not be asked for
+   * it again: it forgets old calls, and would do it anew with no record of it.
+   */
+  readonly settledChanges: string | null;
 }
 
 /**
@@ -213,7 +220,7 @@ export const openDocAgentCall = (
         const [known] = yield* tx
           .select({
             runId: docAgentRunCalls.runId,
-            seq: docAgentRunCalls.seq,
+            changes: docAgentRunCalls.changes,
             userId: docAgentRuns.userId,
             undoneAt: docAgentRuns.undoneAt,
           })
@@ -224,8 +231,8 @@ export const openDocAgentCall = (
         if (known !== undefined && known.userId !== access.userId) {
           return yield* new DocAgentCallIdTaken();
         }
-        if (known !== undefined && (known.seq !== null || known.undoneAt === null)) {
-          return { ...doc, runId: known.runId };
+        if (known !== undefined && (known.changes !== null || known.undoneAt === null)) {
+          return { ...doc, runId: known.runId, settledChanges: known.changes };
         }
 
         const [open] = yield* tx
@@ -287,7 +294,7 @@ export const openDocAgentCall = (
             set: { runId, createdAt: sql`now()` },
           })
           .pipe(Effect.mapError(toDatabaseError));
-        return { ...doc, runId };
+        return { ...doc, runId, settledChanges: null };
       }),
     );
   }).pipe(Effect.withSpan("openDocAgentCall"));
@@ -339,6 +346,41 @@ export const dropDocAgentCalls = (
       }),
     );
   }).pipe(Effect.withSpan("dropDocAgentCalls"));
+
+/** What is on record of a call: `unsettled` while it is not known here what the room did. */
+export type DocAgentCallRecord =
+  | { readonly kind: "settled" }
+  | { readonly kind: "unsettled"; readonly isInFlight: boolean }
+  | { readonly kind: "none" };
+
+/** What is on record of the person's own call; somebody else's is `none`, as one that never was. */
+export const readDocAgentCall = (
+  access: DocAccess,
+  callId: string,
+): Effect.Effect<DocAgentCallRecord, NoDocAccess | DatabaseError, Database> =>
+  Effect.gen(function* () {
+    yield* requireSpaceDoc(access);
+    if (!uuidShape.test(callId)) return { kind: "none" } as const;
+    const [call] = yield* drizzleOf(yield* Database)
+      .select({
+        seq: docAgentRunCalls.seq,
+        isInFlight: sql<boolean>`${docAgentRunCalls.createdAt} >= now() - ${callInFlight}`,
+      })
+      .from(docAgentRunCalls)
+      .innerJoin(docAgentRuns, eq(docAgentRuns.id, docAgentRunCalls.runId))
+      .where(
+        and(
+          isCallOf(access),
+          eq(docAgentRunCalls.callId, callId),
+          eq(docAgentRuns.userId, access.userId),
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    if (call === undefined) return { kind: "none" } as const;
+    return call.seq === null
+      ? ({ kind: "unsettled", isInFlight: call.isInFlight } as const)
+      : ({ kind: "settled" } as const);
+  }).pipe(Effect.withSpan("readDocAgentCall"));
 
 export interface DocAgentWorkSettled {
   readonly title: string;
@@ -565,23 +607,27 @@ const readRuns = (db: RunsDb, access: DocAccess, runId?: string) =>
     );
     const personOf = (userId: string | null) =>
       userId === null ? null : (people.get(userId) ?? null);
-    return rows.map((row): DocAgentRunRow => ({
-      id: row.id,
-      runKey: row.runKey,
-      agent: row.agent,
-      person: personOf(row.userId),
-      summary: row.summary ?? "",
-      changedAt: row.changedAt,
-      undone:
-        row.undone === null || row.undoneAt === null
-          ? null
-          : {
-              result: row.undone,
-              at: row.undoneAt,
-              by: personOf(row.undoneByUserId),
-              editors: row.undoneEditorIds.flatMap((id) => personOf(id) ?? []),
-            },
-    }));
+    return rows.map((row): DocAgentRunRow => {
+      const editors = row.undoneEditorIds.flatMap((id) => personOf(id) ?? []);
+      return {
+        id: row.id,
+        runKey: row.runKey,
+        agent: row.agent,
+        person: personOf(row.userId),
+        summary: row.summary ?? "",
+        changedAt: row.changedAt,
+        undone:
+          row.undone === null || row.undoneAt === null
+            ? null
+            : {
+                result: row.undone,
+                at: row.undoneAt,
+                by: personOf(row.undoneByUserId),
+                editors,
+                hasMissingEditor: editors.length < row.undoneEditorIds.length,
+              },
+      };
+    });
   });
 
 const readPeople = (db: RunsDb, userIds: ReadonlyArray<string | null>) =>

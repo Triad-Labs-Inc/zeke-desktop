@@ -45,7 +45,7 @@ import { type DocSql, makeDocRoomStorage } from "./docRoomStorage.ts";
  * Only the Worker reaches it: the upgrade it forwards with the checked
  * `DocRoomConnectRequest`, the `check`, `accessChanged`, `formatVersionChanged`,
  * `addCommentMark`, `seedSnapshot`, agents' (`applyAgentCall`,
- * `agentCallsDone`, `undoAgentRun`, `agentWorkSettled`) and `docDeleted` RPC methods, and the projection consumer's read-only `readSnapshot`.
+ * `agentCallsDone`, `agentCallState`, `undoAgentRun`, `agentWorkSettled`) and `docDeleted` RPC methods, and the projection consumer's read-only `readSnapshot`.
  * For a doc in a Space it tells the workspace's room (`live/Room.ts`,
  * through its `tell`) how many people have it open (`docRoomSpaceCount.ts`).
  * After edits it sends a job to the doc projection queue
@@ -367,9 +367,13 @@ export const makeDocRoom = ({
       applyAgentCall: (input: DocAgentCallRequest) =>
         withSockets((now) => core.agentRuns.applyCall(input, now)),
 
-      /** What became of agents' calls whose answer was lost; changes nothing. */
+      /** Which of agents' calls whose answer was lost were done; changes nothing. */
       agentCallsDone: (callIds: ReadonlyArray<string>) =>
         Effect.sync(() => core.agentRuns.callsDone(callIds)),
+
+      /** What became of one agent's call of `userId`; changes nothing. */
+      agentCallState: (callId: string, userId: string) =>
+        Effect.sync(() => core.agentRuns.callState(callId, userId)),
 
       /** Takes back what an agent's run changed, for a person who may edit the doc. */
       undoAgentRun: (input: DocAgentUndoRequest) =>
