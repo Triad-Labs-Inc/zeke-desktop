@@ -521,13 +521,15 @@ export const takeBackSpaceDeckRun = (
       slidesMade.get(id)?.some(({ step }) => step.kind === "added") === true;
     const isRunsElement = (slideId: string, id: string) =>
       elementsMade.get(elementKey(slideId, id))?.some(({ step }) => step.kind === "added") === true;
-    /** What someone else put on a slide the run added, which the run deleted there: it comes back. */
+    /**
+     * What the run deleted on a slide it had added though someone else had put it there or worked on
+     * it: it comes back. Nothing is left of what only the run made.
+     */
     const othersDeletedOn = (slideId: string): ReadonlyArray<string> => {
       const slide = slidesNow.get(slideId);
       return [...(touched.get(slideId) ?? [])].filter(
         (id) =>
           slide?.elements.every((element) => element.id !== id) === true &&
-          !isRunsElement(slideId, id) &&
           (elementsBack.get(elementKey(slideId, id))?.fields ?? null) !== null,
       );
     };
@@ -664,7 +666,7 @@ export const takeBackSpaceDeckRun = (
           const wentWithIt = last?.at === slidesMade.get(slideId)?.at(-1)?.at;
           if (now === undefined && wentWithIt && last?.step.kind === "deleted") {
             elements.set(id, elementOf(id, last.step.before));
-          } else if (part.fields !== null && !elements.has(id) && !isRunsElement(slideId, id)) {
+          } else if (part.fields !== null && !elements.has(id)) {
             elements.set(id, elementOf(id, part.fields));
             isPutBack = true;
           }

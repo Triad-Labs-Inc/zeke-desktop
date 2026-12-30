@@ -14,8 +14,16 @@ export interface SpaceDocView {
   readonly marks: ReadonlyMap<string, string>;
   /** The slide each object of a deck was on. */
   readonly slideOf: ReadonlyMap<string, string>;
+  /** Of each sheet of a workbook, the pages read since it was last changed. */
+  readonly pagesRead: ReadonlyMap<string, PagesRead>;
   /** The Yjs state vector of the doc as it was read last, in base64: it tells who wrote since. */
   readonly stateVector: string;
+}
+
+interface PagesRead {
+  /** Of the whole sheet as those pages showed it: once it is another, none of them count. */
+  readonly mark: string;
+  readonly pages: ReadonlySet<number>;
 }
 
 /** One of those; without a mark it was not shown in full. */
@@ -69,24 +77,43 @@ export const makeSpaceDocViews = () => {
         title,
         update,
         parts,
+        sheetPage,
         isGone = () => false,
         alsoSeen = () => [],
       }: Pick<SpaceDocView, "spaceId" | "title"> & {
         readonly update: Uint8Array;
         readonly parts: ReadonlyArray<MarkedOnSlide>;
+        /** Which page of all of a sheet it was, and the whole sheet's mark. */
+        readonly sheetPage?:
+          { readonly sheetId: string; readonly mark: string; readonly page: number } | undefined;
         /**
          * Whether the read showed that a part read before is there no more. A cell someone emptied
          * is not among the parts shown, so its old mark would have the agent read it again for
          * ever. One the read says nothing of must stay, or the agent writes over what became of it.
          */
-        readonly isGone?: (id: string, slideId: string | undefined) => boolean;
+        readonly isGone?: (
+          id: string,
+          known: {
+            readonly slideId: string | undefined;
+            /** The pages read of the sheet that `sheetPage` names, with that one. */
+            readonly pages: ReadonlySet<number> | undefined;
+          },
+        ) => boolean;
         /** What the agent has seen by now that no single read showed. */
         readonly alsoSeen?: (marks: ReadonlyMap<string, string>) => ReadonlyArray<Marked>;
       },
     ): void => {
       const before = views.get(agent, docId);
+      const pagesRead = new Map(before?.pagesRead);
+      if (sheetPage !== undefined) {
+        const { sheetId, mark, page } = sheetPage;
+        const known = pagesRead.get(sheetId);
+        const pages = new Set(known?.mark === mark ? known.pages : []).add(page);
+        pagesRead.set(sheetId, { mark, pages });
+      }
+      const pages = sheetPage && pagesRead.get(sheetPage.sheetId)?.pages;
       const goneIds = [...(before?.marks.keys() ?? [])].filter((id) =>
-        isGone(id, before?.slideOf.get(id)),
+        isGone(id, { slideId: before?.slideOf.get(id), pages }),
       );
       const marks = marksWith(before?.marks, parts, goneIds);
       const slideOf = new Map(before?.slideOf);
@@ -97,6 +124,7 @@ export const makeSpaceDocViews = () => {
         title,
         marks: marksWith(marks, alsoSeen(marks)),
         slideOf,
+        pagesRead,
         stateVector: Buffer.from(encodeStateVectorFromUpdate(update)).toString("base64"),
       });
     },

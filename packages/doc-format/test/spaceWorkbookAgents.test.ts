@@ -217,6 +217,10 @@ describe("an agent's operations on a Space's workbook", () => {
       ok: false,
       problems: [{ index: 0, op: "insert_rows", code: "invalid_payload" }],
     });
+    expect(book.ask([type("nope", "A1", "x")])).toMatchObject({
+      ok: false,
+      problems: [{ index: 0, op: "set_cell", code: "not_found" }],
+    });
   });
 
   it("leave a workbook without a title be", () => {
@@ -294,7 +298,7 @@ describe("reading a Space's workbook", () => {
     const book = bookDoc();
     const isGoneOn = (asked: Parameters<typeof spaceWorkbookPage>[1]) => {
       const { isGone } = spaceWorkbookPage(readSpaceWorkbook(book.now().update), asked);
-      return (...parts: ReadonlyArray<string>) => parts.map(isGone);
+      return (...parts: ReadonlyArray<string>) => parts.map((part) => isGone(part));
     };
     const parts = ["cell#budget!C2", "chart#gone", "range#*:gone", "sheet#gone"];
     expect(isGoneOn({ sheet: "budget" })(...parts)).toEqual([true, true, true, true]);
@@ -302,6 +306,8 @@ describe("reading a Space's workbook", () => {
       false,
       false,
     ]);
+    // All of a sheet that is no more is gone, whatever is read.
+    expect(isGoneOn({ sheet: "costs", range: "A1:A1", page: 2 })("cell#gone!A1")).toEqual([true]);
     expect(isGoneOn({ sheet: "costs" })(...parts)).toEqual([false, true, true, true]);
     expect(isGoneOn({ sheet: "budget", range: "A1:B9" })(...parts)).toEqual([
       false,
@@ -338,6 +344,15 @@ describe("reading a Space's workbook", () => {
       false,
     ]);
     expect(isGoneOn({ sheet: "notes", page: pageCount })(...long).at(-1)).toBe(true);
+    const notes = readSpaceWorkbook(book.now().update);
+    const between = `cell#notes!C${lastOnFirst}`;
+    const isBetweenGone = (page: number, ...read: ReadonlyArray<number>) =>
+      spaceWorkbookPage(notes, { sheet: "notes", page }).isGone(between, new Set(read));
+    expect([isBetweenGone(2, 2), isBetweenGone(3, 2, 3), isBetweenGone(2, 1, 2)]).toEqual([
+      false,
+      false,
+      true,
+    ]);
     // The pages of a range are no more than its own.
     const ranged = isGoneOn({ sheet: "notes", range: "A1:C2000", page: 2 });
     expect(ranged("cell#notes!A1", `cell#notes!C${lastOnFirst + 1}`)).toEqual([false, true]);

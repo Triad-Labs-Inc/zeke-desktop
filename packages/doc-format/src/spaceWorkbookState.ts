@@ -210,8 +210,12 @@ export interface SpaceWorkbookPage {
   readonly namedRanges: ReadonlyArray<unknown>;
   /** The mark of each part shown, for the agent's next change: not for the agent. */
   readonly marks: ReadonlyMap<string, string>;
-  /** Whether this page shows that a part read before is gone. One it says nothing of is not. */
-  readonly isGone: (part: string) => boolean;
+  /**
+   * Whether this page shows that a part read before is gone. One it says nothing of is not.
+   * `pagesRead` are the sheet's pages, with this one, that the agent read as the sheet is now: a
+   * cell between two pages is known to be blank only once both were read.
+   */
+  readonly isGone: (part: string, pagesRead?: ReadonlySet<number>) => boolean;
 }
 
 /**
@@ -266,21 +270,21 @@ export const spaceWorkbookPage = (
   const pageCount = Math.max(1, pages.length);
   const onPage = pages[page - 1] ?? [];
   const shownCells = onPage.map(({ shown }) => shown);
-  /** Whether a cell would be on this page. One between two pages is on neither. */
-  const isOnPage = (at: Place) => {
-    const [first, last] = [onPage[0], onPage.at(-1)];
-    if (first === undefined || last === undefined) return page === 1;
-    return (
-      (page === 1 || byPlace(first.at, at) <= 0) &&
-      (page === pageCount || byPlace(at, last.at) <= 0)
-    );
+  /** Whether `read` shows what is at a place: the page it is on, or both of those it is between. */
+  const isOnPages = (at: Place, read: ReadonlySet<number>) => {
+    const started = pages.filter(([first]) => first !== undefined && byPlace(first.at, at) <= 0);
+    const last = started.at(-1)?.at(-1);
+    const from = Math.max(1, started.length);
+    const isPast = last !== undefined && byPlace(last.at, at) < 0;
+    return read.has(from) && (!isPast || from === pageCount || read.has(from + 1));
   };
-  const isShownHere = (part: string): boolean => {
+  const isShown = (part: string, read: ReadonlySet<number>): boolean => {
     const { kind, id, address } = readWorkbookPart(part);
     if (kind === "chart" || kind === "range") return page === 1;
     if (kind !== "cell") return true;
     const at = parseA1Ref(address ?? "");
-    return id === sheet?.sheetId && at !== null && isAsked(at) && isOnPage(at);
+    if (!entries.sheets.has(id)) return true;
+    return id === sheet?.sheetId && at !== null && isAsked(at) && isOnPages(at, read);
   };
   for (const { sheetId } of workbook.sheets) mark(workbookPart.sheet(sheetId));
   if (sheet !== undefined) {
@@ -309,7 +313,10 @@ export const spaceWorkbookPage = (
     charts: page === 1 ? workbook.charts : [],
     namedRanges: page === 1 ? (workbook.namedRanges ?? []) : [],
     marks,
-    isGone: (part) => workbookPartMark(entries, part) === null && isShownHere(part),
+    isGone: (part, pagesRead) =>
+      workbookPartMark(entries, part) === null &&
+      // Those of a range are not the sheet's.
+      isShown(part, range === undefined && pagesRead !== undefined ? pagesRead : new Set([page])),
   };
 };
 

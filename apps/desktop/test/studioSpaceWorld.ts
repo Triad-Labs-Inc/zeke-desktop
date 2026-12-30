@@ -496,9 +496,12 @@ export const makeSpaceWorld = () => {
       }
       const read = readSpaceWorkbook(doc.update);
       const parts = new Map(
-        read.workbook.sheets.flatMap(({ sheetId }) => [
-          ...spaceWorkbookPage(read, { sheet: sheetId }).marks,
-        ]),
+        read.workbook.sheets.flatMap(({ sheetId: sheet }) => {
+          const { pageCount } = spaceWorkbookPage(read, { sheet });
+          return Array.from({ length: pageCount }, (_, at) => [
+            ...spaceWorkbookPage(read, { sheet, page: at + 1 }).marks,
+          ]).flat();
+        }),
       );
       change(docId, applySpaceWorkbookOps(doc, { sheetOps: ops }, { title: null, parts }));
     },

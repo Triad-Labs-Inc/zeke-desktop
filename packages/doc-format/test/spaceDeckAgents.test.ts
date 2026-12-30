@@ -601,6 +601,38 @@ describe("undoing a run in a deck", () => {
     }
   });
 
+  it.each([
+    ["on a slide that is still there", false],
+    ["with its slide", true],
+  ])(
+    "brings back what someone worked on that it added and deleted again, %s",
+    (_where, isSlideDeleted) => {
+      for (const isForgotten of [false, true]) {
+        const deck = deckDoc();
+        const run = deck.run();
+        const { ids } = run.agent([
+          { op: "add_slide", id: "n", elements: [text("t", "one"), text("u", "two", 500)] },
+        ]);
+        const jonah = deck.edit(withWords(ids["t"]!, "one, by Jonah"));
+        run.agent([
+          { op: "delete_element", element: ids["t"] },
+          { op: "delete_element", element: ids["u"] },
+        ]);
+        if (isSlideDeleted) run.agent([{ op: "delete_slide", slide: ids["n"] }]);
+        const back = run.takeBack(isForgotten ? forgotten(run.calls) : run.calls).put();
+        expect(back).toMatchObject({ restored: 1, removed: 0, kept: isSlideDeleted ? 0 : 1 });
+        const named = isForgotten ? null : [jonah];
+        expect(back.editors.map((each) => each && [...each])).toEqual(
+          isSlideDeleted ? [] : [named],
+        );
+        expect(deck.ids()).toContain(ids["n"]);
+        expect(deck.words(ids["t"]!)).toBe("one, by Jonah");
+        // Nobody else had touched that one.
+        expect(deck.words(ids["u"]!)).toBeUndefined();
+      }
+    },
+  );
+
   it("undoes two runs one after the other, whichever goes first", () => {
     for (const isLastFirst of [true, false]) {
       const deck = deckDoc();

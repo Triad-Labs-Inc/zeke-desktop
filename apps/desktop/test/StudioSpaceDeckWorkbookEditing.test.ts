@@ -681,6 +681,76 @@ describe("what an agent knows of a workbook's cells", () => {
     ),
   );
 
+  it.live("deletes a long sheet also where a teammate emptied a cell between two pages", () =>
+    inApp(({ agent, world }) =>
+      Effect.gen(function* () {
+        const { index } = yield* begin(agent);
+        const cells = Object.fromEntries(
+          Array.from({ length: 900 }, (_, at) => [`A${at + 1}`, { input: `row ${at}` }] as const),
+        );
+        world.jonahChanges(docIds.budget, [{ op: "set_cells", sheetId: "later", cells }]);
+        const readPage = (page: number) => read(agent, index, workbook, { sheet: "later", page });
+        const remove = () =>
+          change(agent, index, workbook, [{ op: "delete_sheet", sheetId: "later" }]);
+        const lastOf = (answer: Effect.Success<ReturnType<typeof readPage>>) => {
+          const shown = field(dataOf(answer), "cells");
+          return String(field(Array.isArray(shown) ? shown.at(-1) : null, "cell"));
+        };
+        const first = yield* readPage(1);
+        const pages = Number(field(dataOf(first), "pages"));
+        assert.isAbove(pages, 1);
+        for (let page = 2; page <= pages; page += 1) yield* readPage(page);
+
+        // The row after the first page's last takes its place there, unless that is too long.
+        const last = lastOf(first);
+        const next = `A${Number(last.slice(1)) + 1}`;
+        world.jonahChanges(docIds.budget, [
+          { op: "set_cell", sheetId: "later", cell: next, input: "x".repeat(3_000) },
+          { op: "set_cell", sheetId: "later", cell: last, input: "" },
+        ]);
+        const refused = [yield* remove()];
+        // Neither page alone shows that nothing is between them.
+        const before = lastOf(yield* readPage(1));
+        assert.strictEqual(before, `A${Number(last.slice(1)) - 1}`);
+        refused.push(yield* remove());
+        // What it read of the sheet as it was before counts for nothing.
+        world.jonahChanges(docIds.budget, [
+          { op: "set_cell", sheetId: "later", cell: "A900", input: "last" },
+        ]);
+        for (let page = 2; page <= pages; page += 1) yield* readPage(page);
+        refused.push(yield* remove());
+        refused.push(
+          yield* change(agent, index, workbook, [
+            { op: "set_cell", sheetId: "later", cell: last, input: "Mine" },
+          ]),
+        );
+        for (const answer of refused) assert.include(wordsOf(answer), "Jonah changed it first");
+        yield* readPage(1);
+        const answer = yield* remove();
+        assert.strictEqual(stateOf(answer), "edited", wordsOf(answer));
+      }),
+    ),
+  );
+
+  it.live("forgets the cells of a sheet a teammate deleted, once it read that", () =>
+    inApp(({ agent, world }) =>
+      Effect.gen(function* () {
+        const { index } = yield* begin(agent);
+        yield* read(agent, index, workbook, { sheet: "later" });
+        world.jonahChanges(docIds.budget, [{ op: "delete_sheet", sheetId: "later" }]);
+        const onLater = () =>
+          change(agent, index, workbook, [
+            { op: "set_cell", sheetId: "later", cell: "A1", input: "Cake" },
+          ]);
+        assert.include(wordsOf(yield* onLater()), "Jonah changed it first");
+        yield* read(agent, index, workbook);
+        const answer = yield* onLater();
+        assert.strictEqual(stateOf(answer), "not_found", wordsOf(answer));
+        assert.notInclude(wordsOf(answer), "Jonah");
+      }),
+    ),
+  );
+
   it.live("deletes a sheet only as it was read", () =>
     inApp(({ agent, world }) =>
       Effect.gen(function* () {

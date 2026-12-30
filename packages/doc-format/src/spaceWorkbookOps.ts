@@ -244,6 +244,7 @@ export const applyWorkbookOps = (
 ): WorkbookOpsAnswer => {
   const own = withOwnIds(ops, entries, seen);
   const problems = [...own.problems];
+  const added = new Set(own.ids.values());
   for (const [index, op] of own.ops.entries()) {
     if (problems.length >= maxProblems) break;
     if (!isPlainSheetRecord(op)) continue;
@@ -260,7 +261,17 @@ export const applyWorkbookOps = (
       continue;
     }
     const conflict = conflictOf(op, entries, seen);
-    if (conflict !== null) problems.push({ index, op: name, ...conflict });
+    if (conflict !== null) {
+      problems.push({ index, op: name, ...conflict });
+    } else if (
+      typeof sheetId === "string" &&
+      name !== "add_sheet" &&
+      !entries.sheets.has(sheetId) &&
+      !added.has(sheetId)
+    ) {
+      const message = `There is no sheet ${shown(sheetId)}. Use a sheetId from the workbook as you read it, or the one an add_sheet of this call made up.`;
+      problems.push({ index, op: name, code: "not_found", message });
+    }
   }
   if (problems.length > 0) return { ok: false, problems };
   if (own.ops.length > 0) {

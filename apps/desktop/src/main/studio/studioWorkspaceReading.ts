@@ -4,6 +4,7 @@ import {
   spaceWorkbookPage,
   wholeSheetMark,
   workbookPart,
+  workbookPartMark,
 } from "@zeke/doc-format/spaceWorkbookAgents";
 import {
   readSpaceBoard,
@@ -944,7 +945,7 @@ export const makeStudioWorkspaceReading = (deps: WorkspaceReadingDeps) => {
         title,
         update,
         parts: partsOf(marks).map((part) => ({ ...part, slideId: slideOf.get(part.id) })),
-        isGone,
+        isGone: (id, { slideId }) => isGone(id, slideId),
       });
       return answer({
         deck: row,
@@ -981,12 +982,18 @@ export const makeStudioWorkspaceReading = (deps: WorkspaceReadingDeps) => {
           "There is no sheet with that ID or name in the workbook. Read it without `sheet` for what there is.",
         );
       }
+      const wholeMark =
+        sheetId === null ? null : workbookPartMark(entries, workbookPart.wholeSheet(sheetId));
       deps.views.read(caller, doc.id, {
         spaceId,
         title,
         update,
         parts: partsOf(marks),
-        isGone,
+        sheetPage:
+          sheetId === null || wholeMark === null || asked.range !== undefined
+            ? undefined
+            : { sheetId, mark: wholeMark, page },
+        isGone: (part, { pages }) => isGone(part, pages),
         alsoSeen: (seen) =>
           sheetId === null
             ? []
