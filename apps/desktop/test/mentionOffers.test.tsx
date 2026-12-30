@@ -12,7 +12,10 @@ import {
 import {
   createTriggerMenuController,
   TriggerMenu,
+  TriggerMenuContent,
   TriggerMenuInput,
+  TriggerMenuItem,
+  TriggerMenuList,
 } from "../src/renderer/components/ui/trigger-menu.tsx";
 import {
   mentionChoicesOf,
@@ -31,7 +34,10 @@ import { installDialogShims } from "./fakeZeke.tsx";
 
 installDialogShims();
 
-afterEach(cleanup);
+afterEach(() => {
+  vi.useRealTimers();
+  cleanup();
+});
 
 const person = (userId: string, name: string, inChannel = true): MentionCandidate => ({
   userId,
@@ -248,10 +254,19 @@ describe("People who arrive while someone types", () => {
     const search = vi.fn<(query: string) => Promise<void>>(() => Promise.resolve());
     const extra = { onSearchSlackPeople: search };
     const update = show(channelOf(crowd(200), extra));
-    await type("@zoe");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let typed = false;
+    const typing = type("@zoe").then(() => (typed = true));
+    while (!typed) {
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    await typing;
     expect(screen.queryByRole("listbox")).toBeNull();
+    act(() => void vi.advanceTimersByTime(149));
     expect(search).not.toHaveBeenCalled();
-    await waitFor(() => expect(search).toHaveBeenCalledExactlyOnceWith("zoe"));
+    act(() => void vi.advanceTimersByTime(1));
+    expect(search).toHaveBeenCalledExactlyOnceWith("zoe");
+    vi.useRealTimers();
     await act(async () => update(channelOf([...crowd(200), found], extra)));
     expect(await values()).toEqual(["ZZoé PartnerExample Partner· Slack"]);
     await type("", "Enter");
@@ -329,4 +344,138 @@ describe("People who arrive while someone types", () => {
     await act(async () => update(channelOf(people, { presenceOf: () => "online" })));
     expect((await values())[0]).toContain("online");
   });
+});
+
+/** P 000, P 001 and so on, from `from`. */
+const numbered = (from: number, to: number) =>
+  Array.from({ length: to - from }, (_, at) => {
+    const number = `${from + at}`.padStart(3, "0");
+    return person(`u-${number}`, `P ${number}`);
+  });
+const downs = (count: number) => Array.from({ length: count }, () => "ArrowDown");
+const highlightedRow = async () =>
+  (await list()).querySelector("[data-highlighted]")?.getAttribute("data-mention-id");
+
+describe.each(["@", "@p"])("The arrow keys' place after %s, when people arrive", (typed) => {
+  it("stays on a person whom others push past the limit", async () => {
+    const all = numbered(0, 120);
+    const update = show(channelOf(all));
+    await type(typed);
+    await type("", "ArrowDown", "ArrowDown");
+    await act(async () => update(channelOf([...all.slice(60), ...all.slice(0, 60)])));
+    expect(await highlightedRow()).toBe("u-002");
+    expect(await options()).toHaveLength(mentionPeopleLimit + 1 + (typed === "@" ? 2 : 0));
+    await type("", "Enter");
+    expect(onPick).toHaveBeenCalledExactlyOnceWith(all[2], 0);
+  });
+
+  it("stays on the last person when one who sorts first arrives, and the list stays short", async () => {
+    let people = numbered(0, 80);
+    const update = show(channelOf(people, { inChannel: false }));
+    await type(typed);
+    await type("", "ArrowUp");
+    for (let wave = 0; wave < 4; wave += 1) {
+      people = [person(`u-new-${wave}`, `P new ${wave}`), ...people];
+      await act(async () => update(channelOf(people, { inChannel: false })));
+      expect(await options()).toHaveLength(mentionPeopleLimit + 1);
+    }
+    expect(await highlightedRow()).toBe("u-049");
+    await type("", "Enter");
+    expect(onPick).toHaveBeenCalledExactlyOnceWith(person("u-049", "P 049"), 0);
+  });
+
+  it("goes to the first row when its person is gone", async () => {
+    const all = numbered(0, 120);
+    const update = show(channelOf(all));
+    await type(typed);
+    await type("", "ArrowDown", "ArrowDown");
+    await act(async () => update(channelOf([...all.slice(60), ...all.slice(0, 60)])));
+    await act(async () => update(channelOf([...all.slice(60), ...all.slice(3, 60)])));
+    expect(await highlightedRow()).toBe("u-060");
+    expect((await values()).join()).not.toContain("P 002");
+    await type("", "Enter");
+    expect(onPick).toHaveBeenCalledExactlyOnceWith(all[60], 0);
+  });
+
+  it("is forgotten when the list closes or the text changes", async () => {
+    const all = numbered(0, 120);
+    const update = show(channelOf(all, { inChannel: false }));
+    await type(typed);
+    await type("", "ArrowDown", "ArrowDown");
+    await act(async () =>
+      update(channelOf([...all.slice(60), ...all.slice(0, 60)], { inChannel: false })),
+    );
+    expect(await options()).toHaveLength(mentionPeopleLimit + 1);
+    await type("", "Escape");
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+    await type(` ${typed}`);
+    expect(await options()).toHaveLength(mentionPeopleLimit);
+    await type(typed === "@" ? "p" : " ");
+    expect(await options()).toHaveLength(mentionPeopleLimit);
+  });
+});
+
+/** The picker as it was before the limit: everyone drawn, and the menu's own matching. */
+function UncappedBox({ mentions }: { mentions: ComposerMentions }) {
+  return (
+    <TriggerMenu triggers={[{ char: "@", spaces: 3, maxLength: 64 }]}>
+      <TriggerMenuInput render={<textarea aria-label="Message" />} />
+      <TriggerMenuContent>
+        <TriggerMenuList>
+          {mentions.candidates.map((candidate) => (
+            <TriggerMenuItem
+              key={candidate.userId}
+              value={candidate.userId}
+              label={candidate.name}
+              onSelect={(_, details) => onPick(candidate, details.match.start)}
+            >
+              {candidate.name}
+            </TriggerMenuItem>
+          ))}
+        </TriggerMenuList>
+      </TriggerMenuContent>
+    </TriggerMenu>
+  );
+}
+
+describe("Who Enter picks", () => {
+  it.each(Array.from({ length: 8 }, (_, seed) => seed + 1))(
+    "is who the uncapped picker picked, whoever comes and goes (seed %i)",
+    async (seed) => {
+      let state = seed;
+      const random = (below: number) => {
+        state = (state * 48_271) % 2_147_483_647;
+        return state % below;
+      };
+      const everyone = numbered(0, 80);
+      const views = [everyone.filter(() => random(4) > 0)];
+      for (let wave = 1 + random(3); wave > 0; wave -= 1) {
+        // Some come, some leave, and a group of them goes first.
+        const some = everyone.filter(() => random(8) > 0);
+        const cut = random(some.length);
+        views.push([...some.slice(cut), ...some.slice(0, cut)]);
+      }
+      const text = ["@", "@p", "@p 0", "@1"][random(4)] ?? "@";
+      // Within the limit: past it the two lists differ on purpose.
+      const steps = downs(random(8));
+      const more = random(3) === 0 ? "0" : "";
+      const pickedIn = async (Shown: typeof Box) => {
+        onPick.mockClear();
+        const at = (view: number) => channelOf(views[view] ?? [], { inChannel: false });
+        const shown = render(<Shown mentions={at(0)} />);
+        await type(text);
+        await type("", ...steps);
+        for (let view = 1; view < views.length; view += 1) {
+          await act(async () => shown.rerender(<Shown mentions={at(view)} />));
+        }
+        await type(more, "Enter");
+        const picked = onPick.mock.calls.map(([candidate]) => candidate.userId);
+        cleanup();
+        return picked;
+      };
+      const before = await pickedIn(UncappedBox);
+      expect(before).toHaveLength(1);
+      expect(await pickedIn(Box)).toEqual(before);
+    },
+  );
 });

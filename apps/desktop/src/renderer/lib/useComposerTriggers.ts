@@ -50,6 +50,17 @@ export interface ComposerTriggers {
 }
 
 /**
+ * The person the arrow keys are on in the open picker, if any: what the menu
+ * tells a screen reader, still that of the list on screen when it is asked
+ * before the list draws again. The first row, highlighted until an arrow key
+ * is pressed, is nobody's choice yet.
+ */
+const highlightedPersonIn = (textarea: HTMLTextAreaElement | null): string | undefined => {
+  const row = textarea?.getAttribute("aria-activedescendant");
+  return row == null ? undefined : document.getElementById(row)?.dataset["mentionId"];
+};
+
+/**
  * A message box's two triggers for its one trigger menu: `@` for the
  * people the mention picker offers (`mentionOffers.ts`), and `:` for the
  * emoji it offers (`emojiSuggestions.ts`):
@@ -105,10 +116,21 @@ export function useComposerTriggers({
   const [choicesStore] = useState(() => createStore<MentionChoices>(() => newestChoices));
   useLayoutEffect(() => {
     if (choicesStore.getState() !== newestChoices) {
-      choicesStore.setState(newestChoices, true);
+      const highlighted = highlightedPersonIn(textarea.current);
+      choicesStore.setState(
+        highlighted === undefined ? newestChoices : { ...newestChoices, highlighted },
+        true,
+      );
     }
-  }, [choicesStore, newestChoices]);
+  }, [choicesStore, newestChoices, textarea]);
   const mentionChoices = useStore(choicesStore);
+  // Typing and closing take the arrow keys off whoever they were on.
+  const forgetHighlighted = () => {
+    const { highlighted, ...choices } = choicesStore.getState();
+    if (highlighted !== undefined) {
+      choicesStore.setState(choices, true);
+    }
+  };
 
   // If typing `@query` temporarily closed the popup before a server search
   // brought matching Slack-only teammates, reopen once those candidates mount.
@@ -171,6 +193,9 @@ export function useComposerTriggers({
     triggers,
     onOpenChange: (open, details) => {
       setOpenFor(open ? details.trigger : null);
+      if (!open) {
+        forgetHighlighted();
+      }
       if (open && details.trigger === "@") {
         if (picker.getMatch()?.query === "") {
           searchedQueries.current.clear();
@@ -184,6 +209,7 @@ export function useComposerTriggers({
       }
     },
     onQueryChange: (query, details) => {
+      forgetHighlighted();
       if (details.trigger !== "@") {
         return;
       }

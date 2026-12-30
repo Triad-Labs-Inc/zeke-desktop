@@ -155,6 +155,7 @@ function MentionItems({
           <TriggerMenuItem
             key={candidate.userId}
             value={candidate.userId}
+            data-mention-id={candidate.userId}
             label={writtenName(candidate.name)}
           >
             <InitialAvatar

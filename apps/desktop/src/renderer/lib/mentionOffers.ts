@@ -9,7 +9,10 @@ import { type MentionCandidate, writtenName } from "./mentions.ts";
  * workspace of thousands.
  */
 
-/** At most this many people are offered at once; typing more of a name finds the others. */
+/**
+ * At most this many people are offered at once, and one more while the arrow
+ * keys are on them (`highlighted`); typing more of a name finds the others.
+ */
 export const mentionPeopleLimit = 50;
 
 /** The menu's values for the two broadcasts; every other value is a person's id. */
@@ -26,6 +29,12 @@ export interface MentionChoices {
   readonly people: ReadonlyArray<MentionItem>;
   readonly broadcasts: ReadonlyArray<MentionItem>;
   readonly byId: ReadonlyMap<string, MentionCandidate>;
+  /**
+   * Who the arrow keys were on when these people came. They stay offered past
+   * the limit, or the menu would move to its first row and Enter would mention
+   * someone else. Only one person, so the list never grows with each arrival.
+   */
+  readonly highlighted?: string;
 }
 
 /** Built when the people change, never per key. */
@@ -46,10 +55,11 @@ export function offeredMentions(
   const matches = ({ label }: MentionItem) => typed === "" || matchesTyped(label, typed);
   const offered: Array<MentionItem> = [];
   for (const person of choices.people) {
-    if (offered.length === mentionPeopleLimit) {
+    const isFull = offered.length >= mentionPeopleLimit;
+    if (isFull && choices.highlighted === undefined) {
       break;
     }
-    if (matches(person)) {
+    if ((!isFull || person.value === choices.highlighted) && matches(person)) {
       offered.push(person);
     }
   }
@@ -86,11 +96,12 @@ const dataOf = (read: () => ReadonlyArray<MentionItem>) => [
  * narrows it.
  *
  * People arrive while the menu is open (a Slack search, a channel's
- * people), but it keeps the data it opened with, and takes new triggers only
- * after its list has drawn. So these never change, and read `choicesNow`: a
- * new `filter` for new choices makes the menu narrow its data again. The
- * list must draw again when the choices change. People keep their ids as
- * values, so the arrow keys' place stays on its person.
+ * people), but it reads a trigger's data only when it goes to that trigger,
+ * and takes new triggers only after its list has drawn. So these read
+ * `choicesNow` each time: a new `filter` for new choices makes the menu
+ * narrow its data again, once the list draws again. People's ids are the
+ * values, so the arrow keys' place stays on its person while they are
+ * offered ({@link MentionChoices.highlighted}).
  */
 export function mentionTriggersOf(
   choicesNow: () => MentionChoices,
