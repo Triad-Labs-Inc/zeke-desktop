@@ -126,6 +126,24 @@ const document =
       ...more,
     });
 
+/** A site whose connection is lost in the middle of its document. */
+const breaksOff: Site = () => {
+  let sent = false;
+  return new Response(
+    new ReadableStream({
+      pull: (controller) => {
+        if (sent) {
+          controller.error(new Error("The connection was lost."));
+          return;
+        }
+        sent = true;
+        controller.enqueue(new TextEncoder().encode("{"));
+      },
+    }),
+    { headers: { "content-type": "application/json" } },
+  );
+};
+
 const answering =
   (status: number): Site =>
   () =>
@@ -388,6 +406,7 @@ describe("an app with a published identity", () => {
         assert.strictEqual(yield* statusAt(address, answering(status)), 503, String(status));
       }
       assert.strictEqual(yield* statusAt(address), 503);
+      assert.strictEqual(yield* statusAt(address, breaksOff), 503);
       const documents = makeClientDocuments({
         fetch: () => Promise.reject(new Error("Not reached.")),
         resolve: unresolved,

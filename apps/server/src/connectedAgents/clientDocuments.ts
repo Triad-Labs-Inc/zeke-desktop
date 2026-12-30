@@ -70,6 +70,7 @@ const parseJson = (bytes: Uint8Array): unknown => {
 const fetchDocument = (deps: PublicFetchDeps, clientId: string) => {
   // `isPublicAddress` answers a name that did not resolve like a private one.
   let unresolved = false;
+  let brokeOff = false;
   const isAllowed = isPublicAddress({
     ownHost: deps.ownHost,
     resolve: (host) =>
@@ -91,8 +92,13 @@ const fetchDocument = (deps: PublicFetchDeps, clientId: string) => {
         ? Effect.promise(() => response.body?.cancel() ?? Promise.resolve()).pipe(
             Effect.as(refused()),
           )
-        : readAtMost(response.body, documentMaxBytes).pipe(
+        : readAtMost(response.body, documentMaxBytes, () => {
+            brokeOff = true;
+          }).pipe(
             Effect.map((read) => {
+              if (brokeOff) {
+                return unavailable();
+              }
               const said = Option.isSome(read) ? parseJson(read.value) : undefined;
               const metadata = readClientMetadata(said);
               // The document must name its own address, or anyone's could be passed off as it.
