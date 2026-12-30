@@ -2,6 +2,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { Clock, Effect } from "effect";
 import { type DatabaseError, type Transaction, toDatabaseError } from "./Database.ts";
 import { tsMicros } from "./historyBand.ts";
+import { latestPositionOf } from "./latestSequence.ts";
 import { messages } from "./schema.ts";
 
 /**
@@ -90,24 +91,19 @@ const firstLive = (largest: bigint, now: bigint) => {
 };
 
 /**
- * The channel's largest position as text, `null` for none: one row from
- * the end of the `(channel_id, position)` unique index. Exported for the
- * plan test. The reads' own (`latestPositionOf` in `latestSequence.ts`) is
- * the same probe as a correlated subquery, 0 for none.
+ * The channel's largest position as text, 0 for none (`latestPositionOf`).
+ * Exported for the plan test.
  */
 export const largestPositionStatement = (scope: {
   readonly workspaceId: string;
   readonly channelId: string;
-}) =>
-  sql`select max(${messages.position})::text as largest from ${messages}
-    where ${messages.workspaceId} = ${scope.workspaceId}::uuid
-      and ${messages.channelId} = ${scope.channelId}::uuid`;
+}) => sql`select ${latestPositionOf(scope.workspaceId, scope.channelId)} as largest`;
 
 const largestPositionOf = (
   tx: Transaction,
   scope: { readonly workspaceId: string; readonly channelId: string },
 ) =>
-  tx.execute<{ readonly largest: string | null }>(largestPositionStatement(scope), "objects").pipe(
+  tx.execute<{ readonly largest: string }>(largestPositionStatement(scope), "objects").pipe(
     Effect.mapError(toDatabaseError),
     Effect.map(([row]) => BigInt(row?.largest ?? "0")),
   );
@@ -161,9 +157,7 @@ export const livePositionSql = (
   now: bigint,
 ) =>
   sql`(select greatest(${(2n * now + 1n).toString()}::bigint, latest.m + 2 - mod(latest.m + 1, 2))
-    from (select coalesce(max(${messages.position}), 0) as m from ${messages}
-      where ${messages.workspaceId} = ${scope.workspaceId}::uuid
-        and ${messages.channelId} = ${scope.channelId}::uuid) as latest)`;
+    from (select ${latestPositionOf(scope.workspaceId, scope.channelId)}::bigint as m) as latest)`;
 
 /** {@link livePositionSql} at the clock's now. */
 export const livePositionNow = (scope: {
