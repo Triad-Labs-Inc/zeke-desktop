@@ -20,7 +20,10 @@ import type { MembersController } from "../src/renderer/lib/useMembers.ts";
 import type { WorkspacePageController } from "../src/renderer/lib/useWorkspacePage.ts";
 import type { AccountWorkspace } from "../src/renderer/lib/workspaces.ts";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 const uuidOf = (index: number) => `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
 const viewerId = "ada";
@@ -172,7 +175,15 @@ describe("where Studio has it from", () => {
           },
         }),
         members: partOf<MembersController>({
-          view: { workspace: { ...about, members: [{ userId: "grace", name: "Grace" }] } },
+          view: {
+            workspace: {
+              ...about,
+              members: [
+                { userId: "grace", name: "Grace", accessEnded: false },
+                { userId: "gone", name: "A guest until May", accessEnded: true },
+              ],
+            },
+          },
         }),
         docs: partOf<DocsController>({
           workspace: { docs: [] },
@@ -184,6 +195,13 @@ describe("where Studio has it from", () => {
       },
     };
   };
+
+  /** A new view each time, as Main's are, that has not read whom a guest may message. */
+  const withNobody = () =>
+    partOf<ChannelsController>({
+      act: (work: () => Promise<unknown>) => work(),
+      view: { workspace: { ...about, channels: [], candidates: null } },
+    });
 
   it("is the lists the window holds, for as long as Studio is open", () => {
     const { props } = controllers();
@@ -201,6 +219,38 @@ describe("where Studio has it from", () => {
   it("gives a guest only the people they share a channel with", () => {
     render(<StudioPlacesSource entry={entryAs("guest")} {...controllers().props} />);
     expect(titles()).toEqual(["Design", "launch", "Shares a channel"]);
+  });
+
+  it("keeps the next workspace's when the window goes from one to another", () => {
+    const { props } = controllers();
+    const { rerender } = render(
+      <StudioPlacesSource key="places x" entry={entryAs("member", "x")} {...props} />,
+    );
+    expect(titles()).toEqual(["Design"]);
+    rerender(<StudioPlacesSource key="places w" entry={entryAs("member")} {...props} />);
+    expect(titles()).toEqual(["Design", "launch", "Grace"]);
+    expect(studioPlaces.getState().open).not.toBeNull();
+  });
+
+  it("asks once for the people a guest shares a channel with, when the window has none", () => {
+    const load = vi.fn<(accountId: string, workspaceId: string) => Promise<void>>(() =>
+      Promise.resolve(),
+    );
+    vi.stubGlobal("zeke", { loadConversationCandidates: load });
+    const { props } = controllers();
+    const show = (role: WorkspaceRole, channels: ChannelsController, id = "w") => (
+      <StudioPlacesSource entry={entryAs(role, id)} {...props} channels={channels} />
+    );
+    const { rerender } = render(show("member", withNobody()));
+    // Nor while the channels on hand are still another workspace's.
+    rerender(show("guest", withNobody(), "x"));
+    expect(load).not.toHaveBeenCalled();
+    rerender(show("guest", withNobody()));
+    rerender(show("guest", withNobody()));
+    expect(load.mock.calls).toEqual([[viewerId, "w"]]);
+    rerender(show("guest", props.channels));
+    expect(titles()).toEqual(["Design", "launch", "Shares a channel"]);
+    expect(load).toHaveBeenCalledTimes(1);
   });
 
   it("opens each where it lives, and no person", () => {

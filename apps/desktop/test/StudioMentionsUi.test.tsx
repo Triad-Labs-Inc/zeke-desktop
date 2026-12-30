@@ -770,6 +770,24 @@ describe("the workspace in Studio's messages", () => {
     }
   });
 
+  it("opens from the @ button beside Attach files, and reads the settled threads", async () => {
+    const zeke = await open();
+    showPlaces();
+    const button = screen.getByRole("button", { name: "Mention something" });
+    expect(screen.getByRole("button", { name: "Attach files" }).nextElementSibling).toBe(button);
+    await userEvent.click(button);
+    await waitFor(() => expect(offeredTitles()).toContain("Design"));
+    expect(offeredTitles()).toContain("Pricing ideas");
+    expect(box().value).toBe("@");
+    expect(document.activeElement).toBe(box());
+    expect(callsOf(zeke, "listArchivedStudioChats")).toHaveLength(1);
+    act(() => studioStore.setState({ sending: true }));
+    expect(screen.getByRole("button", { name: "Mention something" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+  });
+
   it("offers a person and the direct message with them as two things", async () => {
     await open();
     showPlaces();

@@ -10,6 +10,7 @@ import {
   type ChannelsController,
   channelsOf,
   knownChannelsOf,
+  loadCandidates,
 } from "../../lib/useChannels.ts";
 import type { DocsController } from "../../lib/useDocs.ts";
 import { type MembersController, membersOf } from "../../lib/useMembers.ts";
@@ -38,10 +39,13 @@ export function StudioPlacesSource({
   const viewerId = entry.accountId;
   const shownChannels = channelsOf(channels, entry);
   // A guest knows only the people they share a channel with, as when they start a message.
-  const people =
-    entry.workspace.role === "guest"
-      ? candidatesOf(channels, entry)?.people
-      : membersOf(members, entry)?.members;
+  const isGuest = entry.workspace.role === "guest";
+  const candidates = candidatesOf(channels, entry);
+  const memberList = membersOf(members, entry)?.members;
+  const people = useMemo(
+    () => (isGuest ? candidates?.people : memberList?.filter(({ accessEnded }) => !accessEnded)),
+    [isGuest, candidates, memberList],
+  );
   const spaceList = docs.spaces.workspace?.spaces;
   const docList = docs.workspace?.docs;
   const places = useMemo(
@@ -57,9 +61,15 @@ export function StudioPlacesSource({
   );
 
   const controllers = useRef({ docs, pages });
+  const loadPeople = useRef(() => {});
   useLayoutEffect(() => {
     controllers.current = { docs, pages };
+    loadPeople.current = () => void loadCandidates(channels, entry);
   });
+  const lacksPeople = isGuest && shownChannels !== undefined && candidates === null;
+  useEffect(() => {
+    if (lacksPeople) loadPeople.current();
+  }, [lacksPeople]);
   useLayoutEffect(() => {
     const open = ({ kind, id }: StudioPlaceTarget) => {
       const { docs: docsNow, pages: pagesNow } = controllers.current;
@@ -75,6 +85,7 @@ export function StudioPlacesSource({
     };
     studioPlaces.setState({ places, open });
   }, [places]);
-  useEffect(() => clearStudioPlaces, []);
+  // A layout effect, so that it runs before another workspace's component hands over its own.
+  useLayoutEffect(() => clearStudioPlaces, []);
   return null;
 }

@@ -19,6 +19,7 @@ import { studioChipLook } from "../../lib/studioMentionBox.ts";
 import { useStudioMentions } from "../../lib/useStudioMentions.ts";
 import { cn } from "../../lib/utils.ts";
 import { chipTextAreaClass, ComposerChips } from "../composer-chips.tsx";
+import { MentionButton } from "../mention-picker.tsx";
 import { Button } from "../ui/button.tsx";
 import { Textarea } from "../ui/textarea.tsx";
 import { TriggerMenu, TriggerMenuInput } from "../ui/trigger-menu.tsx";
@@ -443,6 +444,13 @@ export const StudioComposer = memo(function StudioComposer() {
             >
               <PlusIcon aria-hidden="true" />
             </Button>
+            {/* Beside a task at work too, as the next message can be written meanwhile. */}
+            <MentionButton
+              textarea={textareaRef}
+              picker={mentions.menu}
+              disabled={sending}
+              label="Mention something"
+            />
             <StudioPermissionControl
               mode={selectedPermissionMode}
               provider={selectedProvider}
