@@ -1,6 +1,7 @@
 import {
   type Channel,
   type Conversation,
+  type Message,
   type StudioScope,
   type StudioThreadMessage,
   zekeMaxChannelMessagesPerRun,
@@ -17,6 +18,7 @@ import { slackTextMaxLength } from "@zeke/shared/slackChannelLimits";
 import { slackLengthOf } from "@zeke/shared/slackText";
 import { readStudioReference, studioLinkSource } from "@zeke/shared/studioLinks";
 import {
+  anotherCompany,
   type StudioSendPlace,
   studioSendPlaceName,
   type StudioSendReason,
@@ -57,7 +59,8 @@ import type { ZekeToolCall } from "./studioZekeTools.ts";
  *   private from elsewhere, and until they agreed that it sends (`fullAccessMaySend`): a
  *   thread may have it from before it did.
  * - It is written down before it leaves, with the id the server knows it by, so a call or a
- *   press that is tried again never sends it twice.
+ *   press that is tried again never sends it twice. A try without an answer is called sent or
+ *   not sent only once the server was asked for that id (`findArrived`).
  * - The server is asked with nothing locked, so what a press or a delivery reads or writes after
  *   that happens under the scope's lock, once the scope is known to be open and the message still
  *   wanted. The agent's call itself never waits for that lock.
@@ -205,6 +208,11 @@ type Delivery =
 const isDm = ({ people, slackPeople = [], isNotes }: Conversation): boolean =>
   !isNotes && people.length === 2 && slackPeople.length === 0;
 
+/** Companies as the person reads them, each once: one without a name shows beside the others. */
+const companyNames = (companies: ReadonlyArray<string | null>): ReadonlyArray<string> => [
+  ...new Set(companies.map((company) => plainName(company ?? "", anotherCompany))),
+];
+
 const dmPlace = (scope: StudioScope, conversation: Conversation) => {
   const { people, slackPeople = [], slack = null } = conversation;
   const strangers = slackPeople.filter(({ external }) => external);
@@ -216,16 +224,13 @@ const dmPlace = (scope: StudioScope, conversation: Conversation) => {
     people: people.length + slackPeople.length > 2 ? people.length + slackPeople.length : null,
     slackChannel: null,
     isExternal: slack?.external === true || strangers.length > 0,
-    companies: [
-      ...new Set(
-        strangers.flatMap(({ company }) => {
-          const name = plainName(company ?? "", "");
-          return name === "" ? [] : [name];
-        }),
-      ),
-    ],
+    companies: companyNames(strangers.map(({ company }) => company)),
   };
 };
+
+/** What a message said: its own words, or `sent` once it was deleted, which leaves it none. */
+const wordsOf = ({ text, deletedAt = null }: Message, sent: string): string =>
+  deletedAt === null ? text : sent;
 
 /** Everyone else in it left the workspace, so the server takes nothing for it. */
 const isDeserted = ({ people, slackPeople = [], isNotes }: Conversation, viewerId: string) =>
@@ -290,6 +295,8 @@ export const makeStudioWorkspaceSending = (deps: StudioWorkspaceSendingDeps) => 
     Effect.gen(function* () {
       const slack = channel.slack ?? null;
       const isExternal = slack?.shared === true;
+      // Nobody is told, or trusted, that no new company reads it when that can't be read.
+      const sharing = isExternal ? yield* sending.companiesIn(scope, channel.id) : null;
       return {
         kind: "channel" as const,
         channelId: channel.id,
@@ -298,7 +305,8 @@ export const makeStudioWorkspaceSending = (deps: StudioWorkspaceSendingDeps) => 
         people: channel.memberCount,
         slackChannel: slack === null ? null : plainName(slack.channelName, "channel"),
         isExternal,
-        companies: isExternal ? yield* sending.companiesIn(scope, channel.id) : [],
+        companies: companyNames(sharing?.companies ?? []),
+        sharedChangedAt: sharing?.changedAt ?? null,
       };
     });
 
@@ -548,10 +556,38 @@ export const makeStudioWorkspaceSending = (deps: StudioWorkspaceSendingDeps) => 
         status: "sent",
         place: { ...place, channelId },
         // An earlier try that arrived was saved with the words it had then.
-        text: message.text,
+        text: wordsOf(message, text),
         messageId: message.id,
         at: DateTime.formatIso(message.createdAt),
       };
+    });
+
+  /**
+   * An earlier try the server never answered, when it did arrive; `null` when it did not. Fails
+   * while nobody can say: the message must then be called neither sent nor not sent.
+   */
+  const findArrived = (
+    scope: StudioScope,
+    send: SavedWorkspaceSend,
+  ): Effect.Effect<Extract<WorkspaceSendOutcome, { status: "sent" }> | null, WorkspaceSendFailed> =>
+    Effect.gen(function* () {
+      const { place } = send;
+      const channelId =
+        place.channelId ??
+        (place.personId === null
+          ? null
+          : ((yield* sending.findDm(scope, place.personId))?.id ?? null));
+      if (channelId === null) return null;
+      const message = yield* sending.findSent(scope, channelId, send.clientMessageId);
+      return message === null
+        ? null
+        : {
+            status: "sent",
+            place: { ...place, channelId },
+            text: wordsOf(message, send.text),
+            messageId: message.id,
+            at: DateTime.formatIso(message.createdAt),
+          };
     });
 
   /** What is on its way now, by thread's account and id: a second try waits for the first. */
@@ -561,6 +597,8 @@ export const makeStudioWorkspaceSending = (deps: StudioWorkspaceSendingDeps) => 
   const deliver = (
     scope: StudioScope,
     send: SavedWorkspaceSend,
+    /** Whether an earlier try may have arrived. */
+    isAgain: boolean,
   ): Effect.Effect<Delivery, StudioStoreError> =>
     Effect.gen(function* () {
       const key = keyOf(scope, send.id);
@@ -570,6 +608,19 @@ export const makeStudioWorkspaceSending = (deps: StudioWorkspaceSendingDeps) => 
       onTheirWay.set(key, done);
       yield* Effect.gen(function* () {
         const posted = yield* post(scope, send, send.text).pipe(
+          Effect.catchIf(
+            ({ reason }) => isAgain && reason !== "unknown",
+            // Refused now, which says nothing of the earlier try.
+            (failure) =>
+              findArrived(scope, send).pipe(
+                Effect.mapError(
+                  ({ message }) => new WorkspaceSendFailed({ reason: "unknown", message }),
+                ),
+                Effect.flatMap((arrived) =>
+                  arrived === null ? Effect.fail(failure) : Effect.succeed(arrived),
+                ),
+              ),
+          ),
           Effect.map((outcome) => {
             const sent = { ...send, ...outcome, settledAt: outcome.at };
             return { outcome, delivery: { kind: "sent", send: sent } satisfies Delivery };
@@ -612,8 +663,9 @@ export const makeStudioWorkspaceSending = (deps: StudioWorkspaceSendingDeps) => 
   const deliverFor = (
     call: ZekeToolCall,
     send: SavedWorkspaceSend,
+    isAgain: boolean,
   ): Effect.Effect<ZekeToolResponse, StudioStoreError> =>
-    deliver(call.scope, send).pipe(
+    deliver(call.scope, send, isAgain).pipe(
       Effect.map((delivery): ZekeToolResponse => {
         if (delivery.kind === "sent") return answerOf(delivery.send);
         return delivery.reason === "unknown"
@@ -643,7 +695,7 @@ export const makeStudioWorkspaceSending = (deps: StudioWorkspaceSendingDeps) => 
       const before = yield* store.getWorkspaceSend(scope, callKey);
       if (before !== undefined && (before.isAsked || before.status !== "failed")) {
         if (before.status !== "sending") return answerOf(before);
-        return call.canStillAct() ? yield* deliverFor(call, before) : tooLate;
+        return call.canStillAct() ? yield* deliverFor(call, before, true) : tooLate;
       }
       if (alsoInChannel && thread === undefined) {
         return refuse("invalid_payload", "`alsoInChannel` is only for a reply: give `thread` too.");
@@ -690,7 +742,7 @@ export const makeStudioWorkspaceSending = (deps: StudioWorkspaceSendingDeps) => 
             const begun = yield* store.beginWorkspaceSend(scope, input);
             if (begun.kind !== "begun" && begun.kind !== "before") return refusals[begun.kind];
             yield* deps.changed(scope, begun.send);
-            return { toDeliver: begun.send };
+            return { toDeliver: begun.send, isAgain: begun.kind === "before" };
           }
           const asked = yield* store.askToSend(scope, input);
           if (asked.kind !== "asked" && asked.kind !== "asked_before") {
@@ -709,7 +761,7 @@ export const makeStudioWorkspaceSending = (deps: StudioWorkspaceSendingDeps) => 
           return answerOf(asked.send);
         }),
       );
-      return "toDeliver" in saved ? yield* deliverFor(call, saved.toDeliver) : saved;
+      return "toDeliver" in saved ? yield* deliverFor(call, saved.toDeliver, saved.isAgain) : saved;
     }).pipe(
       // Only while looking where it goes: what is sent has its own answer.
       Effect.catchTag("WorkspaceSendFailed", ({ reason, message }) =>
@@ -755,32 +807,6 @@ export const makeStudioWorkspaceSending = (deps: StudioWorkspaceSendingDeps) => 
       return { ok: true as const, data: send };
     });
 
-  /** The message of an earlier press the server never answered, when it did arrive. */
-  const findArrived = (scope: StudioScope, send: SavedWorkspaceSend) =>
-    Effect.gen(function* () {
-      const { place } = send;
-      const channelId =
-        place.channelId ??
-        (place.personId === null
-          ? null
-          : ((yield* sending.findDm(scope, place.personId))?.id ?? null));
-      if (channelId === null) return null;
-      const messages =
-        place.replyTo === null
-          ? (yield* workspace.messages(scope, channelId, {})).messages
-          : (yield* workspace.replies(scope, channelId, place.replyTo.messageId, {})).replies;
-      const message = messages.find((each) => each.clientMessageId === send.clientMessageId);
-      return message === undefined
-        ? null
-        : {
-            status: "sent" as const,
-            place: { ...place, channelId },
-            text: message.text,
-            messageId: message.id,
-            at: DateTime.formatIso(message.createdAt),
-          };
-    });
-
   type Answer = StudioAnswer<{ readonly send: StudioWorkspaceSend }>;
 
   /** Records the person's word on one, and wakes its thread with it. */
@@ -805,6 +831,16 @@ export const makeStudioWorkspaceSending = (deps: StudioWorkspaceSendingDeps) => 
       ),
     );
 
+  const cannotTell = fail(
+    "invalid_state",
+    "Zeke can’t tell yet whether your earlier try was sent. Try again in a moment.",
+  );
+  /** What became of a press that got no answer; `null` when there was none, or it never arrived. */
+  const earlierTryOf = (scope: StudioScope, send: SavedWorkspaceSend) =>
+    send.isUnsure
+      ? findArrived(scope, send).pipe(Effect.catch(() => Effect.succeed("unknown" as const)))
+      : Effect.succeed(null);
+
   const declined = "The person declined to send this message.";
 
   const decline = (
@@ -812,17 +848,8 @@ export const makeStudioWorkspaceSending = (deps: StudioWorkspaceSendingDeps) => 
     send: SavedWorkspaceSend,
   ): Effect.Effect<Answer, StudioStoreError> =>
     Effect.gen(function* () {
-      const arrived = send.isUnsure
-        ? yield* findArrived(scope, send).pipe(
-            Effect.catch(() => Effect.succeed("unknown" as const)),
-          )
-        : null;
-      if (arrived === "unknown") {
-        return fail(
-          "invalid_state",
-          "Zeke could not check whether it was sent before. Try again in a moment.",
-        );
-      }
+      const arrived = yield* earlierTryOf(scope, send);
+      if (arrived === "unknown") return cannotTell;
       return arrived === null
         ? yield* record(scope, send.id, { status: "declined" }, declined)
         : yield* record(scope, send.id, arrived, wasSent(send, arrived));
@@ -836,12 +863,19 @@ export const makeStudioWorkspaceSending = (deps: StudioWorkspaceSendingDeps) => 
     Effect.gen(function* () {
       const { place: shown } = send;
       const refused = (message: string) =>
-        record(
-          scope,
-          send.id,
-          { status: "failed", failure: message },
-          `The person pressed Send, but the message was not sent to ${studioSendPlaceName(shown)}: they can’t post there now.`,
-        );
+        Effect.gen(function* () {
+          // Refused now, which says nothing of an earlier try.
+          const arrived = yield* earlierTryOf(scope, send);
+          if (arrived === "unknown") return cannotTell;
+          return arrived === null
+            ? yield* record(
+                scope,
+                send.id,
+                { status: "failed", failure: message },
+                `The person pressed Send, but the message was not sent to ${studioSendPlaceName(shown)}: they can’t post there now.`,
+              )
+            : yield* record(scope, send.id, arrived, wasSent(send, arrived));
+        });
       // As of now: what was true when it was asked may not be any more.
       const found = yield* findPlace(scope, shown.channelId ?? shown.personId ?? "", {
         thread: shown.replyTo?.messageId ?? null,
@@ -856,9 +890,13 @@ export const makeStudioWorkspaceSending = (deps: StudioWorkspaceSendingDeps) => 
       const problem = textProblem(text, found.isInSlack, send.agent);
       if (problem !== null) return fail("invalid_request", problem.person);
       const { place } = found;
-      const isNewToThem =
+      const isNamedNow =
         (place.isExternal && !shown.isExternal) ||
         place.companies.some((company) => !shown.companies.includes(company));
+      // Slack says that a company came or went, not which: a new one may have no name yet.
+      const isNewToThem =
+        isNamedNow ||
+        (place.isExternal && (place.sharedChangedAt ?? null) !== (shown.sharedChangedAt ?? null));
       const updated = yield* whileOpen(
         scope,
         Effect.gen(function* () {
@@ -877,7 +915,9 @@ export const makeStudioWorkspaceSending = (deps: StudioWorkspaceSendingDeps) => 
       if (isNewToThem) {
         return fail(
           "invalid_state",
-          "People of another company can read this now. Look again, then press Send.",
+          isNamedNow
+            ? "People of another company can read this now. Look again, then press Send."
+            : "The companies this channel is shared with changed. Look again, then press Send.",
         );
       }
       const posted = yield* post(scope, updated.data, text).pipe(Effect.result);

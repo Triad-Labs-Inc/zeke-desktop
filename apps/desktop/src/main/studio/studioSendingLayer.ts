@@ -1,7 +1,6 @@
 import type { StudioScope } from "@zeke/shared";
 import { isNotificationsPaused } from "@zeke/shared/notifySettings";
-import { plainName } from "@zeke/shared/notificationRules";
-import { Clock, Effect, Layer } from "effect";
+import { Clock, DateTime, Effect, Layer } from "effect";
 import { Accounts } from "../accounts/Accounts.ts";
 import { describeFailure, findSession } from "../accounts/accountSessions.ts";
 import { classifySendFailure } from "../messages/sendQueue.ts";
@@ -92,17 +91,16 @@ export const studioSendingLayer = Layer.effect(
           Effect.map(({ conversation }) => conversation),
         ),
       companiesIn: (scope, channelId) =>
-        call(scope, (token, id) => server.listChannelMembers(token, id, channelId)).pipe(
-          Effect.map(({ slackPeople = [] }) => [
-            ...new Set(
-              slackPeople.flatMap(({ external, inChannel, company }) => {
-                const name = external && inChannel ? plainName(company ?? "", "") : "";
-                return name === "" ? [] : [name];
-              }),
-            ),
-          ]),
-          Effect.orElseSucceed(() => []),
+        call(scope, (token, id) => server.listChannelCompanies(token, id, channelId)).pipe(
+          Effect.map(({ companies, hasUnnamed, sharedChangedAt }) => ({
+            companies: hasUnnamed ? [...companies, null] : companies,
+            changedAt: sharedChangedAt === null ? null : DateTime.formatIso(sharedChangedAt),
+          })),
         ),
+      findSent: (scope, channelId, clientMessageId) =>
+        call(scope, (token, id) =>
+          server.findSentMessage(token, id, channelId, clientMessageId),
+        ).pipe(Effect.map(({ message }) => message)),
       send: (scope, { channelId, clientMessageId, text, parentMessageId, ...message }) =>
         call(scope, (token, id) =>
           server.sendMessage(token, id, channelId, {

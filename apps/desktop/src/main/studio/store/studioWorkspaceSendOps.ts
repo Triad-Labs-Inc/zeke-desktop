@@ -92,6 +92,7 @@ const decodePlace = Schema.decodeUnknownSync(
     slackChannel: Schema.NullOr(Schema.String),
     isExternal: Schema.Boolean,
     companies: Schema.Array(Schema.String),
+    sharedChangedAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
   }),
 );
 const decodeReasons = Schema.decodeUnknownSync(

@@ -77,6 +77,15 @@ const agree = Effect.gen(function* () {
   assert.isTrue(saved.ok && saved.data.fullAccessMaySend);
 });
 
+const cannotPost = new WorkspaceSendFailed({ reason: "refused", message: "You can’t post there." });
+/** Of a try that never arrived, which the app can't tell from one that did. */
+const noAnswer = new WorkspaceSendFailed({ reason: "unknown", message: "No answer." });
+const archiveLaunch = ({ state }: SendingWorld) => {
+  state.channels = state.channels.map((each) =>
+    each.id === ids.launch ? { ...each, archivedAt: "2026-01-01T00:00:00.000Z" } : each,
+  );
+};
+
 const inMode = (permissionMode: StudioPermissionMode) => {
   const target = makeBaseTarget();
   return { ...target, options: { ...target.options, permissionMode } };
@@ -250,6 +259,30 @@ describe("sending with Full access", () => {
         assert.strictEqual(world.tries[0]?.clientMessageId, world.tries[1]?.clientMessageId);
         assert.lengthOf(world.sent(), 1);
         assert.strictEqual((yield* onlySend(chatId)).status, "sent");
+      }),
+    ),
+  );
+
+  it.live("asks what became of the first try when the server refuses the second", () =>
+    inApp(({ agent, world }) =>
+      Effect.gen(function* () {
+        const { chatId, index } = yield* begin(agent);
+        world.state.next.push("lost");
+        yield* send(agent, index);
+        world.state.next.push(cannotPost);
+        world.state.readsFail = "unknown";
+        assert.strictEqual(stateOf(yield* send(agent, index)), "outcome_unknown");
+        world.state.readsFail = undefined;
+        world.state.next.push(cannotPost);
+        assert.strictEqual(stateOf(yield* send(agent, index)), "sent");
+        yield* waitForEffect(() =>
+          onlySend(chatId).pipe(Effect.map(({ status }) => status === "sent")),
+        );
+
+        world.state.next.push(noAnswer, cannotPost);
+        assert.strictEqual(stateOf(yield* send(agent, index, { text: "Two" })), "outcome_unknown");
+        assert.strictEqual(stateOf(yield* send(agent, index, { text: "Two" })), "not_allowed");
+        assert.lengthOf(world.sent(), 1);
       }),
     ),
   );
@@ -673,6 +706,54 @@ describe("checking again when the person presses Send", () => {
     ),
   );
 
+  it.live("asks once more when a company joined that nobody can name yet", () =>
+    inApp(({ agent, world }) =>
+      Effect.gen(function* () {
+        const { chatId, index } = yield* begin(agent);
+        world.state.sharedChangedAt = "2026-01-01T00:00:00.000Z";
+        yield* send(agent, index, { channel: ids.partners });
+        const { id } = yield* onlySend(chatId);
+        world.state.sharedChangedAt = "2026-01-02T00:00:00.000Z";
+        const changed = yield* pressSend(id);
+        assert.include(changed.ok ? "" : changed.message, "changed. Look again");
+        world.state.companies = ["Northwind", null];
+        const unnamed = yield* pressSend(id);
+        assert.include(unnamed.ok ? "" : unnamed.message, "Look again");
+        assert.deepStrictEqual((yield* onlySend(chatId)).place.companies, [
+          "Northwind",
+          "another company",
+        ]);
+        assert.deepStrictEqual(world.tries, []);
+        assert.isTrue((yield* pressSend(id)).ok);
+      }),
+    ),
+  );
+
+  it.live("sends nothing while nobody can say who shares the channel", () =>
+    inApp(({ agent, world }) =>
+      Effect.gen(function* () {
+        const { chatId, index } = yield* begin(agent);
+        world.state.readsFail = "unknown";
+        assert.strictEqual(
+          stateOf(yield* send(agent, index, { channel: ids.partners })),
+          "storage_error",
+        );
+        world.state.readsFail = undefined;
+        yield* send(agent, index, { channel: ids.partners });
+        const { id } = yield* onlySend(chatId);
+        for (const reason of ["unknown", "signed_out", "refused"] as const) {
+          world.state.readsFail = reason;
+          assert.isFalse((yield* pressSend(id)).ok);
+          assert.strictEqual((yield* onlySend(chatId)).status, "waiting");
+          assert.deepStrictEqual(yield* waitingIds, [id]);
+        }
+        assert.deepStrictEqual(world.tries, []);
+        world.state.readsFail = undefined;
+        assert.isTrue((yield* pressSend(id)).ok);
+      }),
+    ),
+  );
+
   it.live("keeps waiting when nobody can say whether the person is still there", () =>
     inApp(({ agent, world }) =>
       Effect.gen(function* () {
@@ -745,11 +826,78 @@ describe("checking again when the person presses Send", () => {
         const { id } = yield* onlySend(chatId);
         world.state.next.push("lost");
         yield* pressSend(id);
+        world.state.isBuried = true;
+        // Nobody can say yet: it is called neither sent nor declined.
+        for (const reason of ["unknown", "signed_out", "refused"] as const) {
+          world.state.readsFail = reason;
+          assert.isFalse((yield* press(id, { kind: "decline" })).ok);
+          assert.deepInclude(yield* onlySend(chatId), { status: "waiting", isUnsure: true });
+        }
+        world.state.readsFail = undefined;
         const answer = yield* press(id, { kind: "decline" });
         assert.strictEqual(answer.ok && answer.data.send.status, "sent");
       }),
     ),
   );
+
+  it.live("says it was declined when an earlier press never arrived", () =>
+    inApp(({ agent, world }) =>
+      Effect.gen(function* () {
+        const { chatId, index } = yield* begin(agent, "supervised");
+        yield* send(agent, index);
+        const { id } = yield* onlySend(chatId);
+        world.state.next.push(noAnswer);
+        yield* pressSend(id);
+        assert.isTrue((yield* onlySend(chatId)).isUnsure);
+        const answer = yield* press(id, { kind: "decline" });
+        assert.strictEqual(answer.ok && answer.data.send.status, "declined");
+      }),
+    ),
+  );
+
+  for (const [how, refuse] of [
+    ["the channel was archived", archiveLaunch],
+    ["the server refuses it", (world: SendingWorld) => void world.state.next.push(cannotPost)],
+  ] as const) {
+    it.live(`asks what became of an earlier press once ${how}`, () =>
+      inApp(({ agent, world }) =>
+        Effect.gen(function* () {
+          const pressed = (first: "lost" | WorkspaceSendFailed) =>
+            Effect.gen(function* () {
+              const { chatId, index } = yield* begin(agent, "supervised");
+              yield* send(agent, index);
+              yield* finish(agent, index, chatId);
+              const { id } = yield* onlySend(chatId);
+              world.state.next.push(first);
+              assert.isFalse((yield* pressSend(id)).ok);
+              return { chatId, id };
+            });
+          const arrived = yield* pressed("lost");
+          const never = yield* pressed(noAnswer);
+          refuse(world);
+          world.state.readsFail = "refused";
+          assert.isFalse((yield* pressSend(arrived.id)).ok);
+          assert.deepInclude(yield* onlySend(arrived.chatId), {
+            status: "waiting",
+            isUnsure: true,
+          });
+
+          world.state.readsFail = undefined;
+          refuse(world);
+          const sent = yield* pressSend(arrived.id, "Changed since");
+          assert.strictEqual(sent.ok && sent.data.send.status, "sent");
+          assert.strictEqual(sent.ok && sent.data.send.text, "We ship on Friday.");
+          assert.include(yield* nextPrompt(agent, 2), "The person sent your message to # launch");
+
+          refuse(world);
+          const failed = yield* pressSend(never.id);
+          assert.strictEqual(failed.ok && failed.data.send.status, "failed");
+          assert.include(yield* nextPrompt(agent, 3), "the message was not sent to # launch");
+          assert.lengthOf(world.sent(), 1);
+        }),
+      ),
+    );
+  }
 
   it.live("takes one press at a time", () =>
     inApp(({ agent, world }) =>

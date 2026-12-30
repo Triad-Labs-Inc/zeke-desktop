@@ -69,6 +69,10 @@ export const channelMembersPath = (workspaceId: string, channelId: string) =>
 export const channelSlackPeoplePath = (workspaceId: string, channelId: string, query: string) =>
   `${channelPath(workspaceId, channelId)}/slack-people?query=${encodeURIComponent(query)}`;
 
+/** The companies that share the channel through Slack: `GET` returns {@link ChannelCompanies}. */
+export const channelCompaniesPath = (workspaceId: string, channelId: string) =>
+  `${channelPath(workspaceId, channelId)}/companies`;
+
 /** One person in a channel: `DELETE` removes them from it. */
 export const channelMemberPath = (workspaceId: string, channelId: string, userId: string) =>
   `${channelMembersPath(workspaceId, channelId)}/${encodeURIComponent(userId)}`;
@@ -488,6 +492,21 @@ export const ChannelSlackPeopleList = Schema.TaggedStruct("ChannelSlackPeopleLis
 });
 
 export type ChannelSlackPeopleList = typeof ChannelSlackPeopleList.Type;
+
+/**
+ * `GET /api/workspaces/<id>/channels/<channelId>/companies`: which other companies read a channel
+ * shared through Slack (Slack Connect), as far as Zeke knows. Slack does not say who joined until
+ * someone from there is seen, so the names are never proof that nobody else reads it.
+ */
+export const ChannelCompanies = Schema.TaggedStruct("ChannelCompanies", {
+  companies: Schema.Array(Schema.String),
+  /** Whether there is another one that nothing names. */
+  hasUnnamed: Schema.Boolean,
+  /** When Slack last said that a company joined or left; `null` when it never did. */
+  sharedChangedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+});
+
+export type ChannelCompanies = typeof ChannelCompanies.Type;
 
 /** The JSON body of `POST /api/workspaces/<id>/channels`. */
 export const CreateChannelRequest = Schema.Struct({

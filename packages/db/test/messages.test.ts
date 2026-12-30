@@ -8,8 +8,10 @@ import {
   createWorkspace,
   Database,
   DatabaseError,
+  deleteMessage,
   editMessage,
   findChannelAccess,
+  findSentMessage,
   findWorkspaceMember,
   joinChannel,
   leaveChannel,
@@ -24,6 +26,7 @@ import {
   removeChannelMember,
   removeWorkspaceMember,
   sendMessage,
+  setChannelArchived,
   WorkspaceRoleNotAllowed,
 } from "../src/index.ts";
 import { messages, users, type WorkspaceRole, workspaceMembers } from "../src/schema.ts";
@@ -308,6 +311,53 @@ describe("sendMessage", () => {
             sequencesOf(yield* team.readAll(team.owner, team.generalId)),
             [1, 2],
           );
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("finding what a send saved", () => {
+  it.live(
+    "finds the person's own message by its client id, under any number of newer ones, archived or deleted",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const channelId = yield* team.channel(team.member, "launch", "private");
+          const id = crypto.randomUUID();
+          const find = (userId: string, clientMessageId = id) =>
+            team
+              .accessOf(userId, channelId)
+              .pipe(Effect.flatMap((access) => findSentMessage(access, clientMessageId)));
+          assert.isNull(yield* find(team.member));
+
+          const sent = yield* team.send(team.member, channelId, "The plan is ready", id);
+          yield* addChannelMember(yield* team.accessOf(team.member, channelId), team.otherMember);
+          yield* Effect.forEach(Array.from({ length: 60 }), (_, nth) =>
+            team.send(team.otherMember, channelId, `Newer ${nth}`),
+          );
+          assert.strictEqual((yield* find(team.member))?.id, sent.message.id);
+          assert.isNull(yield* find(team.member, crypto.randomUUID()));
+
+          // Someone else's message with the same id is theirs alone.
+          assert.isNull(yield* find(team.otherMember));
+          yield* team.send(team.otherMember, channelId, "Mine", id);
+          assert.strictEqual((yield* find(team.member))?.text, "The plan is ready");
+          assert.strictEqual((yield* find(team.otherMember))?.text, "Mine");
+
+          yield* deleteMessage(yield* team.accessOf(team.member, channelId), {
+            messageId: sent.message.id,
+          });
+          const deleted = yield* find(team.member);
+          assert.strictEqual(deleted?.id, sent.message.id);
+          assert.isNotNull(deleted?.deletedAt);
+
+          yield* setChannelArchived(yield* team.accessOf(team.member, channelId), true);
+          assert.strictEqual((yield* find(team.member))?.id, sent.message.id);
+
+          const outsider = yield* Effect.flip(find(team.admin));
+          assert.instanceOf(outsider, NoChannelAccess);
         }),
       ),
     timeout,

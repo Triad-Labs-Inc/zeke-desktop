@@ -1,5 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
+  ChannelCompanies,
+  channelCompaniesPath,
   ChannelList,
   ChannelNameTaken,
   PublicChannelList,
@@ -615,6 +617,16 @@ describe("Slack Connect shared channels routes & events", () => {
               (c) => c.id === first.channel.id,
             );
             assert.strictEqual(afterAccept?.slack?.sharedInvite?.status, "accepted");
+            const companiesOf = (session: TestSession, channelId: string) =>
+              team
+                .fetchSlack(channelCompaniesPath(team.workspaceId, channelId), {
+                  headers: bearer(session.token),
+                })
+                .pipe(Effect.flatMap((response) => expectJson(response, 200, ChannelCompanies)));
+            // A reserved domain names no company, so nobody can say who joined.
+            const joined = yield* companiesOf(team.ada, first.channel.id);
+            assert.deepInclude(joined, { companies: [], hasUnnamed: true });
+            assert.isNotNull(joined.sharedChangedAt);
             assert.isNotNull(afterAccept?.slack?.sharedInvite?.resolvedAt);
 
             // Channel 2: `approval_required: true` keeps invite pending, then
@@ -667,6 +679,8 @@ describe("Slack Connect shared channels routes & events", () => {
               (c) => c.id === second.channel.id,
             );
             assert.strictEqual(afterDecline?.slack?.sharedInvite?.status, "declined");
+            const declined = yield* companiesOf(team.ada, second.channel.id);
+            assert.deepInclude(declined, { companies: [], hasUnnamed: false });
             assert.isNotNull(afterDecline?.slack?.sharedInvite?.resolvedAt);
 
             // Later `channel_shared` confirms the channel is now shared and clears declined -> accepted.
@@ -693,6 +707,9 @@ describe("Slack Connect shared channels routes & events", () => {
               (c) => c.id === second.channel.id,
             );
             assert.strictEqual(afterShared?.slack?.sharedInvite?.status, "accepted");
+            // Someone joined, though nobody there wrote a word yet.
+            const shared = yield* companiesOf(team.ada, second.channel.id);
+            assert.notDeepEqual(shared.sharedChangedAt, declined.sharedChangedAt);
           }),
         botOn,
       ),

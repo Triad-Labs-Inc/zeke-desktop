@@ -138,7 +138,8 @@ export const noStudioSending: StudioSending["Service"] = {
   channels: unsent,
   findDm: unsent,
   openDm: unsent,
-  companiesIn: () => Effect.succeed([]),
+  companiesIn: unsent,
+  findSent: unsent,
   send: unsent,
 };
 export const noStudioNotices: StudioNotices["Service"] = { show: () => Effect.void };

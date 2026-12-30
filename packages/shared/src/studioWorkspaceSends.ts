@@ -23,6 +23,8 @@ export interface StudioSendPlace {
   /** Whether people of another company read it, and the companies known by name. */
   readonly isExternal: boolean;
   readonly companies: ReadonlyArray<string>;
+  /** When a company last joined or left the Slack channel it reaches, as far as Slack said. */
+  readonly sharedChangedAt?: string | null;
 }
 
 /** Why Full access does not send it by itself. */
@@ -84,6 +86,9 @@ export const isStudioSendQuestion = (question: { readonly payload?: unknown }): 
 export const studioSendPlaceName = ({ kind, name }: StudioSendPlace): string =>
   kind === "channel" ? `# ${name}` : name;
 
+/** One that nobody can name, also beside others that have a name. */
+export const anotherCompany = "another company";
+
 /** What the person is asked. */
 export const studioSendQuestion = (place: StudioSendPlace): string => {
   const name = studioSendPlaceName(place);
@@ -112,7 +117,7 @@ export const studioSendAudience = (place: StudioSendPlace): string => {
       : `${place.people} ${place.kind === "channel" ? "member" : "people"}${
           place.kind === "channel" && place.people !== 1 ? "s" : ""
         }`;
-  if (place.isExternal) return `${people} and ${studioSendCompanies(place) ?? "another company"}`;
+  if (place.isExternal) return `${people} and ${studioSendCompanies(place) ?? anotherCompany}`;
   return place.slackChannel === null ? people : `${people}, and # ${place.slackChannel} in Slack`;
 };
 
@@ -120,7 +125,7 @@ export const studioSendAudience = (place: StudioSendPlace): string => {
 export const studioSendReasonText = (reason: StudioSendReason, place: StudioSendPlace): string => {
   switch (reason.kind) {
     case "external":
-      return `People at ${studioSendCompanies(place) ?? "another company"} will see this.`;
+      return `People at ${studioSendCompanies(place) ?? anotherCompany} will see this.`;
     case "everyone":
       return "This notifies everyone in the channel.";
     default: {

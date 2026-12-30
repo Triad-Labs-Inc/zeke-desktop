@@ -1,6 +1,7 @@
 import {
   type ChangedMessagesPage,
   type ChannelAccess,
+  type ChannelMessage,
   type ChannelMessagePage,
   type ChannelSequenceOfMember,
   type Database,
@@ -10,6 +11,7 @@ import {
   type FollowedThreadsQuery,
   type PageBy,
   editMessage,
+  findSentMessage,
   listFollowedThreads,
   listChannelSequences,
   listMessagesAfter,
@@ -445,6 +447,12 @@ export class Messages extends Context.Service<
       ChannelNotFound | MessageNotFound | WorkspacesUnavailable
     >;
 
+    /** The person's own message in the channel with `clientMessageId`, or `null` for none. */
+    readonly findSent: (
+      access: ChannelAccess,
+      clientMessageId: string,
+    ) => Effect.Effect<ChannelMessage | null, ChannelNotFound | WorkspacesUnavailable>;
+
     /**
      * The latest sequence of each channel the member is in and each
      * conversation in their list; by position, with each one's largest
@@ -544,6 +552,7 @@ export class Messages extends Context.Service<
     listBefore: () => Effect.fail(workspacesUnavailable),
     listAfter: () => Effect.fail(workspacesUnavailable),
     listThread: () => Effect.fail(workspacesUnavailable),
+    findSent: () => Effect.fail(workspacesUnavailable),
     listSequences: () => Effect.fail(workspacesUnavailable),
     markRead: () => Effect.fail(workspacesUnavailable),
     markUnread: () => Effect.fail(workspacesUnavailable),
@@ -678,6 +687,9 @@ export class Messages extends Context.Service<
             ParentMessageNotFound: () => Effect.fail(messageNotFound),
           }),
         ),
+
+      findSent: (access, clientMessageId) =>
+        run(findSentMessage(access, clientMessageId)).pipe(Effect.catchTags(readFailures)),
 
       listSequences: (member, options) =>
         run(listChannelSequences(member, options)).pipe(Effect.catchTags(databaseFailures)),

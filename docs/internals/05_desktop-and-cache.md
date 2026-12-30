@@ -422,13 +422,17 @@
   the server again when they press Send. Without Full access they send, change or decline each one.
   With it they are still asked when another company reads it, when it notifies everyone, when the
   thread holds something private from elsewhere, and until they agreed that it sends: main keeps that
-  itself, because a thread may have Full access from before they did. Something private is a fact about
+  itself, because a thread may have Full access from before they did. Slack says that a company
+  joined a channel but not which, so a press on Send also asks again when that last changed, and
+  sends nothing while who shares the channel can't be read. Something private is a fact about
   the thread, not the run: what it read in a private channel or direct message is saved before the
   agent is told a word, and passes on with every message between threads and every read of one (a
   trigger on `thread_messages`), or an agent could send through another. So a new way for one thread
   to learn from another must pass it on too.
 - **A message is written down before it leaves**, with the id the server knows it by, so a call or a
-  press tried again never sends it twice. One that waits for the person is a question of its thread
+  press tried again never sends it twice. A try that got no answer is called sent or not sent only
+  once the server was asked for that very id, never from a page of messages or a later refusal; while
+  nobody can say, it stays open. One that waits for the person is a question of its thread
   with the same id, so whatever closes questions closes it, and only Send and Decline settle it. Its
   text never counts as the person's own words, though they let it go out in their name. The agent's
   call must not wait for the scope's lock: deleting its thread holds that lock until the call is over.

@@ -119,6 +119,13 @@ export const makeSendingWorld = () => {
     onList: undefined as Effect.Effect<void> | undefined,
     /** Why the people of the workspace can't be read. */
     membersFail: undefined as "unreachable" | "signed_out" | undefined,
+    /** Why the server says neither what arrived nor who shares a channel. */
+    readsFail: undefined as "unknown" | "signed_out" | "refused" | undefined,
+    /** The companies that share a channel, and when that last changed. */
+    companies: ["Northwind"] as ReadonlyArray<string | null>,
+    sharedChangedAt: null as string | null,
+    /** Whether so many others wrote since that a page holds none of the person's messages. */
+    isBuried: false,
     /** A direct message the server has that the list does not show. */
     unlistedDm: undefined as ReturnType<typeof conversation> | undefined,
   };
@@ -146,7 +153,7 @@ export const makeSendingWorld = () => {
     });
   const notFound = Effect.fail(new WorkspaceReadFailed({ reason: "not_found" }));
   const sentIn = (channelId: string, parentId: string | null) =>
-    [...messages.values()]
+    (state.isBuried ? [] : [...messages.values()])
       .filter(
         (each) =>
           each.channelId === channelId && (each.reply?.parentMessageId ?? null) === parentId,
@@ -209,6 +216,12 @@ export const makeSendingWorld = () => {
   const refused = Effect.fail(
     new WorkspaceSendFailed({ reason: "refused", message: "You can’t post there." }),
   );
+  const readable = <A>(read: () => A) =>
+    Effect.suspend(() =>
+      state.readsFail === undefined
+        ? Effect.succeed(read())
+        : Effect.fail(new WorkspaceSendFailed({ reason: state.readsFail, message: "No answer." })),
+    );
   const maya = person("maya", "Maya");
   const sending: StudioSending["Service"] = {
     channels: () => Effect.suspend(() => state.onList ?? Effect.void).pipe(Effect.map(list)),
@@ -237,8 +250,13 @@ export const makeSendingWorld = () => {
             return list().conversations.find(({ id }) => id === ids.newDm)!;
           })
         : refused,
-    companiesIn: (_scope, channelId) =>
-      Effect.succeed(channelId === ids.partners ? ["Northwind"] : []),
+    companiesIn: () =>
+      readable(() => ({ companies: state.companies, changedAt: state.sharedChangedAt })),
+    findSent: (_scope, channelId, clientMessageId) =>
+      readable(() => {
+        const found = messages.get(clientMessageId);
+        return found?.channelId === channelId ? found : null;
+      }),
     send: (_scope, message) =>
       Effect.gen(function* () {
         tries.push(message);

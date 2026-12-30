@@ -23,6 +23,8 @@ import {
   MessageSent,
   NotSignedIn,
   ReplyNotAllowed,
+  SentMessageFound,
+  sentMessagePath,
   SignInUnavailable,
   threadRepliesPath,
   Workspace,
@@ -349,6 +351,48 @@ describe("a message an agent sends as a person", () => {
           assert.deepStrictEqual(
             page.messages.map((message) => message.sentByAgent),
             ["Claude Code"],
+          );
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("finding what a send saved", () => {
+  it.live(
+    "answers the person's own message, null for none, and the one 404 to whoever can't see the channel",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          const clientMessageId = crypto.randomUUID();
+          const find = (session: TestSession, id: string = clientMessageId) =>
+            read(team, session, sentMessagePath(team.workspaceId, generalId, id));
+          const found = (session: TestSession) =>
+            find(session).pipe(
+              Effect.flatMap((response) => expectJson(response, 200, SentMessageFound)),
+            );
+          assert.isNull((yield* found(team.linus)).message);
+          const sent = yield* expectJson(
+            yield* team.fetch(
+              channelMessagesPath(team.workspaceId, generalId),
+              jsonRequest("POST", team.linus.token, { clientMessageId, text: "The plan is ready" }),
+            ),
+            200,
+            MessageSent,
+          );
+          assert.strictEqual((yield* found(team.linus)).message?.id, sent.message.id);
+          assert.isNull((yield* found(team.grace)).message);
+          yield* expectJson(yield* find(team.linus, "nope"), 400, InvalidWorkspaceRequest);
+          yield* expectJson(yield* find(team.eve), 404, WorkspaceNotFound);
+          yield* expectJson(
+            yield* read(
+              team,
+              team.linus,
+              sentMessagePath(team.workspaceId, crypto.randomUUID(), clientMessageId),
+            ),
+            404,
+            ChannelNotFound,
           );
         }),
       ),

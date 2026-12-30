@@ -1,5 +1,5 @@
 import type { WorkspaceRole } from "@zeke/shared";
-import { externalCompanyOf } from "./externalCompany.ts";
+import { externalCompanyOf } from "@zeke/shared/externalCompanies";
 import { roleName } from "./roles.ts";
 
 /**

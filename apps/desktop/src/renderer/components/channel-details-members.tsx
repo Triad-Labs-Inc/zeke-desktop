@@ -2,7 +2,7 @@ import type { LiveViewEncoded } from "@zeke/shared";
 import { canAddToChannel, canRemoveFromChannel } from "@zeke/shared/workspacePermissions";
 import { useId, useMemo, useRef, useState } from "react";
 import { isArchivedChannel } from "../lib/channelDirectory.ts";
-import { externalCompanyOf } from "../lib/externalCompany.ts";
+import { externalCompanyOf } from "@zeke/shared/externalCompanies";
 import { directoryPeople } from "../lib/membersDirectory.ts";
 import { roleName } from "../lib/roles.ts";
 import {

@@ -22,13 +22,15 @@ import {
   messagePageSize,
   MessageSent,
   SendMessageRequest,
+  SentMessageFound,
   SlackSyncRetried,
   ThreadPage,
   ThreadReadPosition,
+  ClientMessageId,
 } from "@zeke/shared";
 import { mentionClaimsOf } from "@zeke/shared/mentionClaims";
 import { maxReactionEmojiLength, reactionOf } from "@zeke/shared/reactionEmoji";
-import { ByteSize, Effect } from "effect";
+import { ByteSize, Effect, Schema } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Conversations } from "./Conversations.ts";
@@ -161,6 +163,11 @@ import { routeSlackFiles } from "./slackFileRoutes.ts";
  * - `GET messages/<messageId>/slack-files/<position>/download`: a Slack
  *   file left in Slack, streamed from Slack and stored nowhere
  *   (`slackFileRoutes.ts`).
+ * - `GET sent-messages/<clientMessageId>` (beside `messages`): the person's
+ *   own message with that id, `null` for none, as `SentMessageFound`. An app
+ *   whose send got no answer learns here whether it arrived. Whoever can
+ *   read the channel may ask, archived or not. An id that is not a uuid is
+ *   a 400.
  * - `GET messages/<messageId>/replies`, with an optional `before` and
  *   `limit` (no `after`): answers a `ThreadPage`, built by
  *   `threadRepliesPath`. A message id that is not a uuid, not a message of
@@ -222,6 +229,7 @@ import { routeSlackFiles } from "./slackFileRoutes.ts";
 const encodeMessagePage = HttpServerResponse.schemaJson(MessagePage);
 const encodeChannelSequences = HttpServerResponse.schemaJson(ChannelSequences);
 const encodeMessageSent = HttpServerResponse.schemaJson(MessageSent);
+const encodeSentMessageFound = HttpServerResponse.schemaJson(SentMessageFound);
 const encodeThreadPage = HttpServerResponse.schemaJson(ThreadPage);
 const encodeChannelReadPosition = HttpServerResponse.schemaJson(ChannelReadPosition);
 const encodeChannelUnreadPosition = HttpServerResponse.schemaJson(ChannelUnreadPosition);
@@ -717,6 +725,34 @@ const listThreadReplies = (rawWorkspaceId: string, rawChannelId: string, rawMess
       privateResponse,
     );
   });
+
+const isClientMessageId = Schema.is(ClientMessageId);
+const invalidSentMessageRequest = new InvalidWorkspaceRequest({
+  message: "Ask with the clientMessageId of a message you sent, a uuid.",
+});
+
+/** `GET /api/workspaces/<id>/channels/<channelId>/sent-messages/<clientMessageId>`. */
+const findSentMessage = (rawWorkspaceId: string, rawChannelId: string, clientMessageId: string) =>
+  Effect.gen(function* () {
+    const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
+    if (!isClientMessageId(clientMessageId)) return yield* invalidSentMessageRequest;
+    const message = yield* (yield* Messages).findSent(access, clientMessageId);
+    return yield* encodeSentMessageFound(
+      { _tag: "SentMessageFound", message: message === null ? null : toMessage(message, false) },
+      privateResponse,
+    );
+  });
+
+/** The route for `method` on `…/channels/<channelId>/sent-messages/<clientMessageId>`, or `undefined`. */
+export const routeSentMessage = (
+  method: string,
+  rawWorkspaceId: string,
+  rawChannelId: string,
+  clientMessageId: string,
+) =>
+  method === "GET"
+    ? answerFailures(findSentMessage(rawWorkspaceId, rawChannelId, clientMessageId))
+    : undefined;
 
 const invalidMarkReadRequest = new InvalidWorkspaceRequest({
   message: 'Send JSON like { "sequence": <a whole number of 0 or more> }.',

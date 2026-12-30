@@ -30,6 +30,7 @@
     "./docSyncProtocol": "./src/docSyncProtocol.ts",
     "./docUrls": "./src/docUrls.ts",
     "./draftKeys": "./src/draftKeys.ts",
+    "./externalCompanies": "./src/externalCompanies.ts",
     "./fileSizes": "./src/fileSizes.ts",
     "./generatedUi": "./src/generatedUi.ts",
     "./generatedUiAnswers": "./src/generatedUiAnswers.ts",

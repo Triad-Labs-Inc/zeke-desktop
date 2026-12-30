@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createdDateWords } from "../src/renderer/lib/channelDetails.ts";
-import { externalCompanyOf } from "../src/renderer/lib/externalCompany.ts";
+import { externalCompanyOf } from "@zeke/shared/externalCompanies";
 
 describe("A guest's company", () => {
   it.each([

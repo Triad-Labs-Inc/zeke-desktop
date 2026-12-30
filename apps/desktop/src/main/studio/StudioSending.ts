@@ -32,6 +32,13 @@ export interface OutgoingMessage {
   readonly sentByAgent: string;
 }
 
+export interface SharingCompanies {
+  /** By name, with `null` for one that has none. Slack does not say that these are all. */
+  readonly companies: ReadonlyArray<string | null>;
+  /** When one last joined or left, so that a new one is noticed before it has a name. */
+  readonly changedAt: string | null;
+}
+
 export class StudioSending extends Context.Service<
   StudioSending,
   {
@@ -40,11 +47,14 @@ export class StudioSending extends Context.Service<
     readonly findDm: (scope: StudioScope, userId: string) => Sending<Conversation | null>;
     /** The same, opened when there is none. */
     readonly openDm: (scope: StudioScope, userId: string) => Sending<Conversation>;
-    /** The companies people of a channel shared through Slack are from; empty when nobody can say. */
-    readonly companiesIn: (
+    /** The companies a channel is shared with through Slack; fails when they can't be read. */
+    readonly companiesIn: (scope: StudioScope, channelId: string) => Sending<SharingCompanies>;
+    /** The person's own message with this `clientMessageId`, `null` when it never arrived. */
+    readonly findSent: (
       scope: StudioScope,
       channelId: string,
-    ) => Effect.Effect<ReadonlyArray<string>>;
+      clientMessageId: string,
+    ) => Sending<Message | null>;
     readonly send: (scope: StudioScope, message: OutgoingMessage) => Sending<Message>;
   }
 >()("@zeke/desktop/StudioSending") {}

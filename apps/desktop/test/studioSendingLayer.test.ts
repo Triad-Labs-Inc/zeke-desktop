@@ -1,7 +1,13 @@
 import { assert, describe, it } from "@effect/vitest";
-import type { OpenedPlace, StudioScope } from "@zeke/shared";
+import {
+  channelCompaniesPath,
+  Message,
+  type OpenedPlace,
+  sentMessagePath,
+  type StudioScope,
+} from "@zeke/shared";
 import { defaultNotificationSettings } from "@zeke/shared/notifySettings";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Schema } from "effect";
 import { Notifications } from "../src/main/notifications/Notifications.ts";
 import { NotificationSettings } from "../src/main/notificationSettings/NotificationSettings.ts";
 import { PlaceListener } from "../src/main/PlaceListener.ts";
@@ -66,6 +72,16 @@ const outgoing = (channelId: string, clientMessageId: string) => ({
   sentByAgent: "Claude Code",
 });
 
+/** Answers `path` with what `answer` holds then, unless the server is down. */
+const answerAt = ({ world: { server } }: Setup, path: string, answer: () => unknown) => {
+  const answering = server.answer;
+  server.answer = (input, init) =>
+    new URL(input instanceof Request ? input.url : input).pathname === path &&
+    server.mode !== "down"
+      ? Promise.resolve(Response.json(answer()))
+      : answering(input, init);
+};
+
 describe("sending for an agent", () => {
   it.live("saves one message with the agent's name, however often it is tried", () => {
     const setup = makeSetup();
@@ -100,6 +116,51 @@ describe("sending for an agent", () => {
           assert.strictEqual(refusal.reason, "refused");
           assert.strictEqual(refusal.message, "You can’t post there.");
         }
+      }),
+    );
+  });
+
+  it.live("finds a message that arrived, and fails when nobody can say", () => {
+    const setup = makeSetup();
+    const { launch, scope } = setup;
+    const asked = outgoing(launch.id, crypto.randomUUID());
+    let message: unknown = null;
+    answerAt(setup, sentMessagePath(scope.workspaceId, launch.id, asked.clientMessageId), () => ({
+      _tag: "SentMessageFound",
+      message,
+    }));
+    return withSending(setup, (sending) =>
+      Effect.gen(function* () {
+        const find = sending.findSent(scope, launch.id, asked.clientMessageId);
+        assert.isNull(yield* find);
+        const sent = yield* sending.send(scope, asked);
+        message = Schema.encodeSync(Message)(sent);
+        assert.strictEqual((yield* find)?.id, sent.id);
+        setup.world.server.mode = "down";
+        assert.strictEqual((yield* Effect.flip(find)).reason, "unknown");
+      }),
+    );
+  });
+
+  it.live("never calls companies nobody could read none", () => {
+    const setup = makeSetup();
+    const { launch, scope } = setup;
+    answerAt(setup, channelCompaniesPath(scope.workspaceId, launch.id), () => ({
+      _tag: "ChannelCompanies",
+      companies: ["Northwind"],
+      hasUnnamed: true,
+      sharedChangedAt: "2026-01-02T10:24:00.000Z",
+    }));
+    return withSending(setup, (sending) =>
+      Effect.gen(function* () {
+        const companies = sending.companiesIn(scope, launch.id);
+        setup.world.server.mode = "down";
+        assert.strictEqual((yield* Effect.flip(companies)).reason, "unknown");
+        setup.world.server.mode = "up";
+        assert.deepStrictEqual(yield* companies, {
+          companies: ["Northwind", null],
+          changedAt: "2026-01-02T10:24:00.000Z",
+        });
       }),
     );
   });

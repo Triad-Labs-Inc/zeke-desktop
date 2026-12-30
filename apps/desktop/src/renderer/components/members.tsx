@@ -9,7 +9,7 @@ import {
 } from "@zeke/shared/workspacePermissions";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { formatDay } from "../lib/days.ts";
-import { externalCompanyOf } from "../lib/externalCompany.ts";
+import { externalCompanyOf } from "@zeke/shared/externalCompanies";
 import {
   directoryPeople,
   type RoleFilter,

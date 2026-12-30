@@ -693,6 +693,27 @@ export const mainListPageFilter = (
 };
 
 /**
+ * The message the person sent to the channel with `clientMessageId`, or `null`: what a retry of
+ * that send would answer, without sending. Never someone else's, though they chose the same id;
+ * one deleted since is found too. Whoever may read the channel may ask, also once it is archived
+ * or they may no longer post there. `clientMessageId` must be a uuid, which the server checks.
+ */
+export const findSentMessage = (
+  access: ChannelAccess,
+  clientMessageId: string,
+): Effect.Effect<ChannelMessage | null, NoChannelAccess | DatabaseError, Database> =>
+  Effect.gen(function* () {
+    yield* checkCanRead(access);
+    const drizzle = drizzleOf(yield* Database);
+    const [row] = yield* selectMessages(
+      drizzle,
+      access,
+      and(eq(messages.authorUserId, access.userId), eq(messages.clientMessageId, clientMessageId)),
+    ).pipe(Effect.mapError(toDatabaseError));
+    return row === undefined ? null : yield* toChannelMessage(drizzle, access, row);
+  }).pipe(Effect.withSpan("findSentMessage"));
+
+/**
  * The page of at most `limit` main-list messages just before sequence
  * `before`, or the newest page when `before` is `undefined`, in ascending
  * order. Plain replies are left out, so the sequences can have gaps, and a

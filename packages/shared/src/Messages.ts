@@ -146,6 +146,13 @@ export const sendMessagePath = (
   });
 
 /**
+ * `GET` the message the signed-in person sent to the channel with this `clientMessageId`, answered
+ * with {@link SentMessageFound}: whether a send that nobody answered arrived.
+ */
+export const sentMessagePath = (workspaceId: string, channelId: string, clientMessageId: string) =>
+  `${channelPath(workspaceId, channelId)}/sent-messages/${encodeURIComponent(clientMessageId)}`;
+
+/**
  * The most changed messages one {@link MessageChanges} answer holds, and
  * its `limit` when the request names none. A larger `limit` is refused.
  */
@@ -1322,6 +1329,13 @@ export const MessageSent = Schema.TaggedStruct("MessageSent", {
 });
 
 export type MessageSent = typeof MessageSent.Type;
+
+/** The answer to {@link sentMessagePath}: also a message deleted since, and `null` for none. */
+export const SentMessageFound = Schema.TaggedStruct("SentMessageFound", {
+  message: Schema.NullOr(Message),
+});
+
+export type SentMessageFound = typeof SentMessageFound.Type;
 
 /**
  * `GET` the latest sequence of each channel the signed-in person is in, in
