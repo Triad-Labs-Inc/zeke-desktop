@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render } from "@testing-library/react";
+import { act, cleanup, render } from "@testing-library/react";
 import type { WorkspaceRole } from "@zeke/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { StudioPlacesSource } from "../src/renderer/components/studio/studio-places.tsx";
@@ -148,6 +148,7 @@ describe("what @ offers of it", () => {
 /** A controller with only what the component reads. */
 // oxlint-disable-next-line typescript/no-unsafe-type-assertion, typescript/no-unnecessary-type-parameters -- reading anything else fails the test
 const partOf = <Whole,>(part: unknown): Whole => part as Whole;
+const retry = () => act(() => studioPlaces.getState().retryPeople?.());
 const titles = () => studioPlaces.getState().places.map(({ title }) => title);
 
 describe("where Studio has it from", () => {
@@ -170,7 +171,10 @@ describe("where Studio has it from", () => {
             workspace: {
               ...about,
               channels: [channel(uuidOf(20), "launch")],
-              candidates: { people: [{ userId: "shared", name: "Shares a channel" }] },
+              candidates: {
+                status: "loaded",
+                people: [{ userId: "shared", name: "Shares a channel" }],
+              },
             },
           },
         }),
@@ -213,7 +217,7 @@ describe("where Studio has it from", () => {
     rerender(<StudioPlacesSource entry={entryAs("member", "x")} {...props} />);
     expect(titles()).toEqual(["Design"]);
     unmount();
-    expect(studioPlaces.getState()).toEqual({ places: [], open: null });
+    expect(studioPlaces.getState()).toEqual({ places: [], open: null, retryPeople: null });
   });
 
   it("gives a guest only the people they share a channel with", () => {
@@ -251,6 +255,59 @@ describe("where Studio has it from", () => {
     rerender(show("guest", props.channels));
     expect(titles()).toEqual(["Design", "launch", "Shares a channel"]);
     expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks again for a guest's people when Studio or its message box is next used, and not by itself", async () => {
+    const answers: Array<() => void> = [];
+    const load = vi.fn<() => Promise<void>>(
+      () => new Promise((resolve) => void answers.push(resolve)),
+    );
+    vi.stubGlobal("zeke", { loadConversationCandidates: load });
+    const { props } = controllers();
+    const show = (status: "loading" | "unreachable" | null) => (
+      <StudioPlacesSource
+        entry={entryAs("guest")}
+        {...props}
+        channels={partOf<ChannelsController>({
+          act: (work: () => Promise<unknown>) => work(),
+          view: {
+            workspace: {
+              ...about,
+              channels: [],
+              candidates: status === null ? null : { status, people: [] },
+            },
+          },
+        })}
+      />
+    );
+    const settle = () => act(async () => answers.pop()?.());
+
+    const first = render(show(null));
+    first.rerender(show("loading"));
+    retry();
+    expect(load).toHaveBeenCalledTimes(1);
+    first.rerender(show("unreachable"));
+    await settle();
+    first.rerender(show("unreachable"));
+    expect(load).toHaveBeenCalledTimes(1);
+
+    // The box is used. The list says "unreachable" while it is asked for again.
+    retry();
+    retry();
+    expect(load).toHaveBeenCalledTimes(2);
+    await settle();
+    first.rerender(show("unreachable"));
+    expect(load).toHaveBeenCalledTimes(2);
+
+    // Studio is opened again.
+    first.unmount();
+    const second = render(show("unreachable"));
+    expect(load).toHaveBeenCalledTimes(3);
+    await settle();
+    second.rerender(<StudioPlacesSource entry={entryAs("guest")} {...props} />);
+    expect(titles()).toContain("Shares a channel");
+    retry();
+    expect(load).toHaveBeenCalledTimes(3);
   });
 
   it("opens each where it lives, and no person", () => {

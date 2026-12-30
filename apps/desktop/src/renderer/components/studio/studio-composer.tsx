@@ -373,6 +373,7 @@ export const StudioComposer = memo(function StudioComposer() {
             controller={mentions.menu}
             triggers={mentions.triggers}
             onSelect={mentions.onSelect}
+            onOpenChange={mentions.onOpenChange}
           >
             <div className="relative -mx-1">
               {chips.length === 0 ? null : (
@@ -407,7 +408,7 @@ export const StudioComposer = memo(function StudioComposer() {
                     onCompositionEnd={() => {
                       composingRef.current = false;
                     }}
-                    onFocus={mentions.readSettled}
+                    onFocus={mentions.readMissing}
                     onKeyDown={handleKeyDown}
                     onCopy={controls.onCopy}
                     onCut={controls.onCut}

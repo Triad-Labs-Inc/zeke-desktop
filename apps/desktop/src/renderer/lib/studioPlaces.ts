@@ -35,9 +35,11 @@ export interface StudioPlaces {
   readonly places: ReadonlyArray<StudioPlace>;
   /** Shows one in the window; `null` while nothing can. A person is never shown. */
   readonly open: ((target: StudioPlaceTarget) => void) | null;
+  /** For when `@` is about to be used: asks again for people the window could not read. */
+  readonly retryPeople: (() => void) | null;
 }
 
-const none: StudioPlaces = { places: [], open: null };
+const none: StudioPlaces = { places: [], open: null, retryPeople: null };
 
 export const studioPlaces = createStore<StudioPlaces>(() => none);
 

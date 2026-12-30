@@ -788,6 +788,28 @@ describe("the workspace in Studio's messages", () => {
     );
   });
 
+  it("asks again for people it could not read once the box is used, or @ is typed in it", async () => {
+    await open();
+    showPlaces();
+    const { places } = studioPlaces.getState();
+    const retryPeople = vi.fn<() => void>();
+    act(() => {
+      box().blur();
+      studioPlaces.setState({
+        places: places.filter(({ target }) => target.kind !== "person"),
+        retryPeople,
+      });
+    });
+    act(() => box().focus());
+    expect(retryPeople).toHaveBeenCalledTimes(1);
+    await type("Ask ");
+    expect(retryPeople).toHaveBeenCalledTimes(1);
+    // This time the server answers.
+    retryPeople.mockImplementation(() => studioPlaces.setState({ places }));
+    await type("@priya");
+    await waitFor(() => expect(offeredTitles()).toContain("Priya Raman"));
+  });
+
   it("offers a person and the direct message with them as two things", async () => {
     await open();
     showPlaces();

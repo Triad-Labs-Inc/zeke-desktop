@@ -44,8 +44,13 @@ export interface StudioMentions {
   readonly triggers: Array<TriggerDefinition<unknown>>;
   /** What the list's rows hold. A store, so the list is drawn again whenever they do. */
   readonly held: StoreApi<ReadonlyArray<StudioMentionChoice>>;
-  /** For the box's focus: reads the settled threads, which the window doesn't hold until then. */
-  readonly readSettled: () => void;
+  /**
+   * For the box's focus: reads what `@` offers and the window doesn't hold yet, which are the
+   * settled threads, and people it could not read before.
+   */
+  readonly readMissing: () => void;
+  /** For the menu's `onOpenChange`: `@` can be typed long after the box got the focus. */
+  readonly onOpenChange: (open: boolean) => void;
   /** For the menu's `onSelect`, which comes before the name is written over the `@`. */
   readonly onSelect: (
     value: unknown,
@@ -270,7 +275,13 @@ export function useStudioMentions({
     menu,
     triggers,
     held,
-    readSettled,
+    readMissing: () => {
+      readSettled();
+      studioPlaces.getState().retryPeople?.();
+    },
+    onOpenChange: (isOpen) => {
+      if (isOpen) studioPlaces.getState().retryPeople?.();
+    },
     onSelect: (value, { match }) => {
       const choice = studioMentionIn(held.getState(), value);
       if (choice === undefined) return;

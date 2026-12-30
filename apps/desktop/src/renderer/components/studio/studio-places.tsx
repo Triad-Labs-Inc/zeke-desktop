@@ -41,6 +41,8 @@ export function StudioPlacesSource({
   // A guest knows only the people they share a channel with, as when they start a message.
   const isGuest = entry.workspace.role === "guest";
   const candidates = candidatesOf(channels, entry);
+  const needsCandidates = isGuest && shownChannels !== undefined;
+  const hasNone = candidates === null;
   const memberList = membersOf(members, entry)?.members;
   const people = useMemo(
     () => (isGuest ? candidates?.people : memberList?.filter(({ accessEnded }) => !accessEnded)),
@@ -61,15 +63,28 @@ export function StudioPlacesSource({
   );
 
   const controllers = useRef({ docs, pages });
-  const loadPeople = useRef(() => {});
+  const readPeople = useRef(() => {});
+  const isReadingPeople = useRef(false);
   useLayoutEffect(() => {
     controllers.current = { docs, pages };
-    loadPeople.current = () => void loadCandidates(channels, entry);
+    readPeople.current = () => {
+      const isMissing = candidates === null || candidates.status === "unreachable";
+      // The list says "unreachable" all through another try, too.
+      if (!needsCandidates || !isMissing || isReadingPeople.current) return;
+      isReadingPeople.current = true;
+      void loadCandidates(channels, entry).finally(() => {
+        isReadingPeople.current = false;
+      });
+    };
   });
-  const lacksPeople = isGuest && shownChannels !== undefined && candidates === null;
+  // Never when a try fails, or it would go on for as long as the person is offline: after that,
+  // opening Studio or using its message box tries again (`retryPeople`).
   useEffect(() => {
-    if (lacksPeople) loadPeople.current();
-  }, [lacksPeople]);
+    if (needsCandidates) readPeople.current();
+  }, [needsCandidates]);
+  useEffect(() => {
+    if (needsCandidates && hasNone) readPeople.current();
+  }, [needsCandidates, hasNone]);
   useLayoutEffect(() => {
     const open = ({ kind, id }: StudioPlaceTarget) => {
       const { docs: docsNow, pages: pagesNow } = controllers.current;
@@ -83,7 +98,7 @@ export function StudioPlacesSource({
         pagesNow.open({ place: kind === "dm" ? "dms" : "home", channelId: id });
       }
     };
-    studioPlaces.setState({ places, open });
+    studioPlaces.setState({ places, open, retryPeople: () => readPeople.current() });
   }, [places]);
   // A layout effect, so that it runs before another workspace's component hands over its own.
   useLayoutEffect(() => clearStudioPlaces, []);
