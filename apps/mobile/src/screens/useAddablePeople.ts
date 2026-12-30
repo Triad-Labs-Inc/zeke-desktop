@@ -2,7 +2,12 @@ import { peopleAddableToSpace } from "@zeke/shared/docPlaces";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type SharePerson, sharePeopleOf } from "../lib/docShareModel.ts";
 import type { ConversationCandidate } from "../lib/wire.ts";
-import { useWorkspace, useWorkspaceRole } from "../state/AppSessionProvider.tsx";
+import {
+  useWorkspaceActions,
+  useWorkspacePart,
+  useWorkspaceRole,
+} from "../state/AppSessionProvider.tsx";
+import { peoplePart } from "../state/workspaceParts.ts";
 
 /** Who may be added to a Space: `loading` and `failed` only for a guest, whose people are asked for. */
 export interface AddablePeople {
@@ -17,7 +22,8 @@ export interface AddablePeople {
  * the picker's sheet opens (`open`), the last answer standing until then.
  */
 export const useAddablePeople = (open: boolean, now: number): AddablePeople => {
-  const { workspace, actions } = useWorkspace();
+  const workspace = useWorkspacePart(peoplePart);
+  const actions = useWorkspaceActions();
   const role = useWorkspaceRole();
   const [answer, setAnswer] = useState<
     | { readonly status: "loading" | "failed" }

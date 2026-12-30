@@ -48,13 +48,21 @@ export interface ConnectionTarget {
 
 /** How `Live` hears about one connection, and acts for it. */
 export interface ConnectionHooks {
+  /**
+   * How many tries in a row ended before they were stable, which decides
+   * the next pause. `Live` starts it, and lowers it when the network returns.
+   */
+  readonly failures: Ref.Ref<number>;
   /** The connection is not open, and stands at `status`. */
   readonly down: (status: Exclude<ConnectionStatus, "open">) => Effect.Effect<void>;
   /**
    * The socket opened. It runs in the try's scope: what it acquires is
-   * released when the socket ends.
+   * released when the socket ends. `heard` holds when anything last arrived.
    */
-  readonly opened: (socket: LiveSocketConnection) => Effect.Effect<void, never, Scope.Scope>;
+  readonly opened: (
+    socket: LiveSocketConnection,
+    heard: Ref.Ref<number>,
+  ) => Effect.Effect<void, never, Scope.Scope>;
   /** The room sent `notice`. It must not wait for long: the socket is not read meanwhile. */
   readonly heard: (notice: LiveNotice) => Effect.Effect<void>;
   /** A regular check passed: the room keeps the connection for another deadline. */
@@ -175,8 +183,8 @@ export const makeConnectionRunner = (options: {
           return { kind: "not-opened" } as const;
         }
         const openedAt = yield* Clock.currentTimeMillis;
-        yield* hooks.opened(socket);
         const heard = yield* Ref.make(openedAt);
+        yield* hooks.opened(socket, heard);
         const end = yield* Effect.raceAll([
           readSocket(socket, heard, hooks),
           // The room counts its silence from the last ping
@@ -217,8 +225,6 @@ export const makeConnectionRunner = (options: {
   /** The connection's life: tries, and decides after each how long to wait. */
   const runConnection = (target: ConnectionTarget, hooks: ConnectionHooks): Effect.Effect<void> =>
     Effect.gen(function* () {
-      // Failed tries in a row, for the pause.
-      let attempt = 0;
       for (;;) {
         yield* hooks.down("opening");
         const outcome = yield* tryOnce(target, hooks);
@@ -227,7 +233,7 @@ export const makeConnectionRunner = (options: {
           reaction = yield* whyNotOpened(target);
         } else {
           if (outcome.upMillis >= stableAfterMillis) {
-            attempt = 0;
+            yield* Ref.set(hooks.failures, 0);
           }
           reaction = reactionToEnd(outcome.end);
         }
@@ -251,10 +257,9 @@ export const makeConnectionRunner = (options: {
         }
         const pause = pauseBeforeReconnect(
           reaction === "reconnect-now",
-          attempt,
+          yield* Ref.getAndUpdate(hooks.failures, (failures) => failures + 1),
           yield* Random.next,
         );
-        attempt += 1;
         yield* hooks.down("waiting");
         yield* Effect.sleep(pause);
       }

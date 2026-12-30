@@ -1,6 +1,7 @@
 import type { StudioActivityItem } from "@zeke/shared";
 import { ChevronDownIcon, ChevronRightIcon } from "lucide-react";
 import { Fragment, memo, type ReactNode, useId, useMemo, useState } from "react";
+import { areSameProps } from "../../lib/sameProps.ts";
 import { type StudioReadThread, studioReadThreadsOf } from "../../lib/studioReadThreads.ts";
 import { studioThreadCountWords } from "../../lib/studioThreadTree.ts";
 import { StudioReferenceLink } from "./studio-reference.tsx";
@@ -146,4 +147,4 @@ export const StudioReadThreadsLines = memo(function StudioReadThreadsLines({
       {foundNone ? <p className={lineClass}>Looked for other threads and found none</p> : null}
     </div>
   );
-});
+}, areSameProps);

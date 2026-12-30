@@ -715,14 +715,21 @@ export const copyFileUniqueAsync = async (
 };
 
 /**
- * Removes orphaned `.tmp-*` and `.stage-*` regular files inside `rootDir`
+ * The names Studio gives the copies it is still writing, and gave them in every
+ * release so far. A person's own file of the very same name can't be told apart.
+ */
+const staleTempFileName =
+  /^\.tmp-(?:staged-)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * Removes the temp files a crash left inside `rootDir`, at most `maxDepth` folders below it,
  * without ever following symlinks or deleting `.preserve-*` recovery backups.
  * When `boundaryRoot` is supplied, verifies every ancestor between `boundaryRoot`
  * and each deleted file is symlink-free and unlinks only the verified regular file.
  */
 export const cleanupStaleTempFiles = (
   rootDir: string,
-  maxDepth = 8,
+  maxDepth: number,
   boundaryRoot?: string,
 ): number => {
   const containmentRoot = boundaryRoot ?? rootDir;
@@ -754,6 +761,10 @@ export const cleanupStaleTempFiles = (
     } catch {
       return;
     }
+    // A checkout is a person's, wherever it is, and so is all that is in it.
+    if (depth > 0 && entries.includes(".git")) {
+      return;
+    }
     for (const name of entries) {
       const fullPath = path.join(verifiedDir, name);
       let stat: Stats | undefined;
@@ -767,7 +778,7 @@ export const cleanupStaleTempFiles = (
       }
       if (stat.isDirectory()) {
         walk(fullPath, depth + 1);
-      } else if (stat.isFile() && (name.startsWith(".tmp-") || name.startsWith(".stage-"))) {
+      } else if (stat.isFile() && staleTempFileName.test(name)) {
         try {
           const verifiedFile = assertContainedPath(containmentRoot, fullPath, {
             rejectSymlinks: true,

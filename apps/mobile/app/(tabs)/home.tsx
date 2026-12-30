@@ -13,7 +13,7 @@ import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context"
 import { othersOffline } from "../../src/lib/liveRoom.ts";
 import {
   defaultViewOptions,
-  homeSections,
+  createHomeSections,
   relativeTimeLabel,
   rollupAccessibilityLabel,
   type SectionKey,
@@ -30,9 +30,11 @@ import {
   useDraftsCount,
   useSavedInProgressCount,
   useSavedItemsActions,
-  useThreadsList,
-  useWorkspace,
+  useThreadsListActions,
+  useWorkspaceActions,
+  useWorkspacePart,
 } from "../../src/state/AppSessionProvider.tsx";
+import { homePart } from "../../src/state/workspaceParts.ts";
 import { useTheme } from "../../src/theme/ThemeProvider.tsx";
 import { iconStroke } from "../../src/theme/tokens.ts";
 import { AppText } from "../../src/ui/AppText.tsx";
@@ -64,10 +66,11 @@ import { YouAvatarButton } from "../../src/ui/YouAvatarButton.tsx";
 export default function Home() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { workspace, actions } = useWorkspace();
+  const workspace = useWorkspacePart(homePart);
+  const actions = useWorkspaceActions();
   const { colors, spacing } = useTheme();
   const rows = useRowActions();
-  const { actions: threadsActions } = useThreadsList();
+  const threadsActions = useThreadsListActions();
   const savedCount = useSavedInProgressCount();
   const savedActions = useSavedItemsActions();
   const draftsCount = useDraftsCount();
@@ -75,6 +78,7 @@ export default function Home() {
   const [switching, setSwitching] = useState(false);
   const [choosingView, setChoosingView] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [sectionsOf] = useState(createHomeSections);
   const now = useMinuteClock();
 
   const current = useCurrentWorkspace();
@@ -82,17 +86,17 @@ export default function Home() {
   const mayCreate = current !== undefined && canCreateChannels(current.role);
   // Guests cannot open Browse channels, so their archived channels stay listed on Home.
   const includeArchived = current !== undefined && !mayBrowse;
-  const missingAreOffline = othersOffline(workspace.live, current?.role ?? null);
+  const missingAreOffline = othersOffline(workspace, current?.role ?? null);
   const sections = useMemo(
     () =>
-      homeSections(
+      sectionsOf(
         {
           viewerId: workspace.accountId ?? "",
           channels: workspace.channels,
           conversations: workspace.conversations,
           hiddenConversations: workspace.hiddenConversations,
           readState: workspace.readState,
-          presence: workspace.live.presence,
+          presence: workspace.presence,
           othersOffline: missingAreOffline,
           notify: workspace.notify,
         },
@@ -100,12 +104,13 @@ export default function Home() {
         includeArchived,
       ),
     [
+      sectionsOf,
       workspace.accountId,
       workspace.channels,
       workspace.conversations,
       workspace.hiddenConversations,
       workspace.readState,
-      workspace.live.presence,
+      workspace.presence,
       missingAreOffline,
       workspace.notify,
       view,
@@ -164,7 +169,7 @@ export default function Home() {
 
       <View style={{ paddingHorizontal: spacing.gutter, gap: spacing.sm }}>
         <LiveBanner
-          status={workspace.live.status}
+          status={workspace.liveStatus}
           problem={workspace.problem}
           onRetry={actions.reconnect}
         />
@@ -235,11 +240,10 @@ export default function Home() {
                   timeLabel={
                     row.activityAt === null ? null : relativeTimeLabel(row.activityAt, now)
                   }
-                  onPress={() => rows.open(row.id)}
-                  onToggleFavorite={() => rows.toggleFavorite(row.id)}
-                  {...((row.kind === "dm" || row.kind === "group") && !hiddenIds.has(row.id)
-                    ? { onHide: () => rows.hide(row.id) }
-                    : {})}
+                  canHide={(row.kind === "dm" || row.kind === "group") && !hiddenIds.has(row.id)}
+                  onOpen={rows.open}
+                  onHide={rows.hide}
+                  onToggleFavorite={rows.toggleFavorite}
                 />
               ))}
             </View>

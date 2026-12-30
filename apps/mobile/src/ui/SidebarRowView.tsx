@@ -1,5 +1,5 @@
 import { unreadCountWords } from "@zeke/shared/unreadCounts";
-import { useRef } from "react";
+import { memo, type NamedExoticComponent, useRef } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import ReanimatedSwipeable, {
   type SwipeableMethods,
@@ -33,29 +33,38 @@ const paddingVertical: Readonly<Record<SidebarRowVariant, number>> = {
   dm: 12,
 };
 
+interface SidebarRowProps {
+  readonly row: SidebarRow;
+  readonly variant?: SidebarRowVariant;
+  /** The time of the newest activity, for the `unread` and `dm` rows. */
+  readonly timeLabel?: string | null;
+  /** Whether the row can be hidden (a listed conversation that is not notes). */
+  readonly canHide: boolean;
+  /** Each action takes the row's id. */
+  readonly onOpen: (id: string) => void;
+  readonly onHide: (id: string) => void;
+  readonly onToggleFavorite: (id: string) => void;
+}
+
 /**
  * One channel or conversation in Home or the DMs tab. A conversation
  * swipes left to Hide; a long press offers the same, and the star, for
  * anyone who does not swipe. That a row syncs with Slack, or that someone is
  * away or offline, is only spoken: the chat's header shows Slack.
+ *
+ * Memoized, as Home may hold a thousand: give it a kept row
+ * (`createHomeSections`) and actions that stay the same (`useRowActions`),
+ * never a function made while drawing. Its type makes taking `memo` away an error.
  */
-export function SidebarRowView({
+export const SidebarRowView: NamedExoticComponent<SidebarRowProps> = memo(function SidebarRowView({
   row,
   variant = "compact",
   timeLabel,
-  onPress,
+  canHide,
+  onOpen,
   onHide,
   onToggleFavorite,
-}: {
-  readonly row: SidebarRow;
-  readonly variant?: SidebarRowVariant;
-  /** The time of the newest activity, for the `unread` and `dm` rows. */
-  readonly timeLabel?: string | null;
-  readonly onPress: () => void;
-  /** Present only where the row can be hidden (a conversation that is not notes). */
-  readonly onHide?: () => void;
-  readonly onToggleFavorite: () => void;
-}) {
+}: SidebarRowProps) {
   const { colors, spacing } = useTheme();
   const swipeable = useRef<SwipeableMethods>(null);
   const emphasized = row.unread || row.mentionCount > 0;
@@ -66,11 +75,11 @@ export function SidebarRowView({
     showActionMenu(row.title, [
       {
         label: row.isFavorite ? "Remove from Favorites" : "Add to Favorites",
-        onPress: onToggleFavorite,
+        onPress: () => onToggleFavorite(row.id),
       },
-      ...(onHide === undefined
-        ? []
-        : [{ label: "Hide conversation", destructive: true, onPress: onHide }]),
+      ...(canHide
+        ? [{ label: "Hide conversation", destructive: true, onPress: () => onHide(row.id) }]
+        : []),
     ]);
   };
 
@@ -123,7 +132,7 @@ export function SidebarRowView({
       accessibilityRole="button"
       accessibilityLabel={rowAccessibilityLabel(row)}
       accessibilityHint="Long press for more"
-      onPress={onPress}
+      onPress={() => onOpen(row.id)}
       onLongPress={showActions}
       style={({ pressed }) => [
         styles.row,
@@ -209,7 +218,7 @@ export function SidebarRowView({
     </Pressable>
   );
 
-  if (onHide === undefined) {
+  if (!canHide) {
     return content;
   }
   return (
@@ -223,7 +232,7 @@ export function SidebarRowView({
           accessibilityLabel={`Hide ${row.title}`}
           onPress={() => {
             swipeable.current?.close();
-            onHide();
+            onHide(row.id);
           }}
           style={[
             styles.hide,
@@ -239,7 +248,7 @@ export function SidebarRowView({
       {content}
     </ReanimatedSwipeable>
   );
-}
+});
 
 const styles = StyleSheet.create({
   row: { flexDirection: "row", minHeight: 48 },

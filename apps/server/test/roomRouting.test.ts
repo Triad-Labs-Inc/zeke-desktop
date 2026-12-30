@@ -25,6 +25,7 @@ import {
   type RoomMember,
   type RoomOutcome,
   type RoomState,
+  silentAtLimitMilliseconds,
   silentConnections,
   stateWrites,
   sweepIntervalMilliseconds,
@@ -2368,6 +2369,82 @@ describe("connections per person", () => {
       [`ada-${maxConnectionsPerPerson}`],
     );
     assert.isTrue(outcome.state.connections.has("ada-1"));
+  });
+
+  describe("some of which stopped pinging", () => {
+    const opensAt = now + 100_000;
+    /** `count` connections of Ada's, checked in the order of their number, all heard from at `opensAt`. */
+    const adaWith = (count: number) => {
+      let state = fullRoom();
+      for (let index = 2; index <= count; index += 1) {
+        const connection = connectionOf("ada", {
+          connectionId: `ada-${index}`,
+          checkedAt: now + index,
+        });
+        state = connect(state, { connection, member: members.ada! }, now + index).state;
+      }
+      const pings = new Map([...state.connections.keys()].map((id) => [id, opensAt] as const));
+      return { state, pings };
+    };
+    const open = (state: RoomState, pings: ReadonlyMap<string, number>) =>
+      connect(
+        state,
+        {
+          connection: connectionOf("ada", { connectionId: "ada-new", checkedAt: opensAt }),
+          member: members.ada!,
+        },
+        opensAt,
+        pings,
+      );
+
+    it("closes the one silent longest instead of a live idle one, and lets it come back", () => {
+      const { state, pings } = adaWith(maxConnectionsPerPerson);
+      pings.set("ada-4", opensAt - silentAtLimitMilliseconds - 1);
+      pings.set("ada-7", opensAt - silentAtLimitMilliseconds - 2);
+      const outcome = open(state, pings);
+      assert.deepStrictEqual(outcome.closings, [
+        { connectionId: "ada-7", code: liveCloseCodes.checkAgain, reason: "no heartbeat" },
+      ]);
+      // Ada's idle computer, checked longest ago, stays.
+      assert.isTrue(outcome.state.connections.has("ada-1"));
+    });
+
+    it("counts one that has not pinged yet from when it opened", () => {
+      const { state, pings } = adaWith(maxConnectionsPerPerson);
+      pings.delete("ada-5");
+      assert.deepStrictEqual(
+        open(state, pings).closings.map((closing) => closing.connectionId),
+        ["ada-5"],
+      );
+    });
+
+    it("keeps the order by check while every silence is still normal", () => {
+      const { state, pings } = adaWith(maxConnectionsPerPerson);
+      pings.set("ada-7", opensAt - silentAtLimitMilliseconds);
+      assert.deepStrictEqual(open(state, pings).closings, [
+        {
+          connectionId: "ada-1",
+          code: liveCloseCodes.tooManyConnections,
+          reason: "too many connections",
+        },
+      ]);
+    });
+
+    it("closes nothing below the limit", () => {
+      const { state, pings } = adaWith(maxConnectionsPerPerson - 1);
+      pings.set("ada-7", now);
+      assert.deepStrictEqual(open(state, pings).closings, []);
+    });
+
+    it("never closes another person's", () => {
+      const { state, pings } = adaWith(maxConnectionsPerPerson);
+      for (const id of ["grace-1", "linus-1", "mary-1", "quinn-1"]) pings.set(id, now);
+      pings.set("ada-7", opensAt - silentAtLimitMilliseconds - 1);
+      assert.deepStrictEqual(
+        open(state, pings).closings.map((closing) => closing.connectionId),
+        ["ada-7"],
+      );
+    });
   });
 
   it("tells the others only about the person who changed", () => {

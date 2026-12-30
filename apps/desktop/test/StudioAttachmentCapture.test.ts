@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Data, Effect, Exit, Fiber } from "effect";
+import { randomUUID } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -414,6 +415,7 @@ describe("Studio M1 attachment import, file capture & restart recovery", () => {
           studioRoot: sharedStudioRoot,
         });
 
+        const orphan = `.tmp-${randomUUID()}`;
         let savedChatId = "";
         let workDirPath = "";
 
@@ -463,9 +465,9 @@ describe("Studio M1 attachment import, file capture & restart recovery", () => {
           writeFileSync(path.join(workDirPath, "out-1.md"), "Output one verified");
           writeFileSync(path.join(workDirPath, "out-2.md"), "Output two survives crash");
           writeFileSync(path.join(workDirPath, "out-3.md"), "Output three survives crash");
-          // Plant orphaned .tmp-* and .stage-* files simulating a hard kill mid-copy.
-          writeFileSync(path.join(dirs.libraryRootDir(scopeA), ".tmp-orphan-crash"), "junk");
-          writeFileSync(path.join(workDirPath, ".stage-orphan-crash"), "junk");
+          // Plant orphaned temp files simulating a hard kill mid-copy.
+          writeFileSync(path.join(dirs.libraryRootDir(scopeA), orphan), "junk");
+          writeFileSync(path.join(workDirPath, orphan), "junk");
 
           const interruptedCapture = yield* Effect.exit(
             captureChatWorkFiles(store, dirs, scopeA, savedChatId, {
@@ -492,11 +494,11 @@ describe("Studio M1 attachment import, file capture & restart recovery", () => {
           const store = yield* StudioStore;
           const dirs = yield* StudioDirectories;
 
-          // Opening scope triggers startup recovery: sweeps orphaned .tmp/.stage files and captures out-2.md + out-3.md without duplicating out-1.md!
+          // Opening scope triggers startup recovery: sweeps orphaned temp files and captures out-2.md + out-3.md without duplicating out-1.md!
           const snapshot = yield* studio.getSnapshot;
           assert.isTrue(snapshot.enabled);
-          assert.isFalse(existsSync(path.join(dirs.libraryRootDir(scopeA), ".tmp-orphan-crash")));
-          assert.isFalse(existsSync(path.join(workDirPath, ".stage-orphan-crash")));
+          assert.isFalse(existsSync(path.join(dirs.libraryRootDir(scopeA), orphan)));
+          assert.isFalse(existsSync(path.join(workDirPath, orphan)));
 
           const filesAfterRestart = yield* store.listLibraryFiles(scopeA);
           const names = filesAfterRestart.map((f) => f.displayName).toSorted();

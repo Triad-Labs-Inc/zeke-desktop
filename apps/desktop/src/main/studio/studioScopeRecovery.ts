@@ -1,5 +1,6 @@
 import type { StudioScope } from "@zeke/shared";
 import { Effect } from "effect";
+import path from "node:path";
 import {
   cleanupStaleTempFiles,
   sha256FileNoFollowAsync,
@@ -27,7 +28,7 @@ import { hasVerifiedCommittedCopyOnDiskAsync } from "./studioLibraryPublish.ts";
 
 /**
  * Startup crash/restart recovery for one `(accountId, workspaceId)` Studio scope:
- * 1. Sweeps orphaned `.tmp-*` / `.stage-*` temp files left by crashes or
+ * 1. Sweeps orphaned temp files left by crashes or
  *    interrupted imports/captures.
  * 2. Repairs any active library file whose `current/` copy is missing or stale
  *    relative to its committed latest version snapshot.
@@ -40,6 +41,23 @@ export interface ScopeRecoveryReport {
   readonly repairedFileIds: ReadonlyArray<string>;
   readonly recoveredOutputFileIds: ReadonlyArray<string>;
 }
+
+/**
+ * Where Studio writes files under a temp name first, and how many folders below
+ * that. It must never reach into a person's own files, which `worktrees/`,
+ * `codebases/`, `snapshots/` and a thread's `work/` hold any number of.
+ */
+const foldersWithTempFiles: ReadonlyArray<readonly [folder: string, maxDepth: number]> = [
+  // library/<fileId>/{current,original,versions}
+  ["library", 2],
+  ["imports", 1],
+  // chats/<chatId>/ for its manifest, and work/ itself for attachments
+  ["chats", 2],
+  ["previews", 0],
+  // Beside the checkout, for private files on their way into it: worktrees/<chatId>/<codebaseId>,
+  // or worktrees/<chatId> for older threads.
+  ["worktrees", 1],
+];
 
 const repairCommittedCurrentCopies = (
   store: StudioStoreService,
@@ -244,14 +262,21 @@ export const recoverInterruptedScopeStorage = (
     }
 
     // Reconcile recovery-owned `.preserve-*` backups and committed `current/` copies
-    // before sweeping disposable `.tmp-*`/`.stage-*` files under `directories.studioRoot`.
+    // before sweeping disposable temp files.
     const repairedFileIds = yield* repairCommittedCurrentCopies(
       store,
       directories,
       scope,
       options?.fileLock,
     );
-    const removedTempFiles = cleanupStaleTempFiles(scopeDir, 8, directories.studioRoot);
+    let removedTempFiles = 0;
+    for (const [folder, maxDepth] of foldersWithTempFiles) {
+      removedTempFiles += cleanupStaleTempFiles(
+        path.join(scopeDir, folder),
+        maxDepth,
+        directories.studioRoot,
+      );
+    }
 
     const maxScanRetries = Math.max(0, options?.maxScanRetries ?? 2);
     const retryDelayMs = Math.max(1, options?.retryDelayMs ?? 50);

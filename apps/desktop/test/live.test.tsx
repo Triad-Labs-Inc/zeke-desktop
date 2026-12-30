@@ -420,7 +420,7 @@ describe("The connection", () => {
     expect(zeke.messageCalls.filter((call) => call.name === "refreshMessages")).toEqual([]);
   });
 
-  it("reports use at most every 30 seconds, and reconnects when the window gets focus", async () => {
+  it("reports use at most every 30 seconds, and tells of the focus and of the network coming back", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-11-25T12:00:00.000Z"));
     const zeke = stubZeke({
@@ -442,6 +442,10 @@ describe("The connection", () => {
     fireEvent.pointerDown(document.body);
     expect(uses()).toBe(2);
     fireEvent.focus(window);
-    expect(zeke.liveCalls.filter((call) => call.name === "refreshLive")).toHaveLength(1);
+    fireEvent(window, new Event("online"));
+    expect(zeke.liveCalls.filter((call) => call.name === "refreshLive")).toEqual([
+      { name: "refreshLive", arguments: ["focus"] },
+      { name: "refreshLive", arguments: ["network-returned"] },
+    ]);
   });
 });
