@@ -59,7 +59,6 @@ import {
   liveStateChangeIntervalSeconds as sharedLiveStateChangeIntervalSeconds,
   liveTypingRepeatSeconds as sharedLiveTypingRepeatSeconds,
   readLiveClientMessage,
-  messagesAfterPath,
   messagesByPositionPath,
   messagesChangedAfterPath,
   sendMessagePath,
@@ -983,9 +982,6 @@ describe("message and thread wire contracts", () => {
         messagesByPositionPath(workspaceId, channelId, page),
       );
     }
-    expect(apiPaths.messagesAfter(workspaceId, channelId, 7, 20)).toBe(
-      messagesAfterPath(workspaceId, channelId, { after: 7, limit: 20 }),
-    );
     expect(apiPaths.messagesChangedAfter(workspaceId, channelId, 7)).toBe(
       messagesChangedAfterPath(workspaceId, channelId, { changedAfter: 7, positions: true }),
     );

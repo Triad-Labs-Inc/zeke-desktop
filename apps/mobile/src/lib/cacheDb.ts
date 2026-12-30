@@ -880,22 +880,20 @@ export const openCacheDb = async (driver: SqliteDriver) => {
       ),
 
     /**
-     * Saves a conversation whose newest entry changed at `entryAt`
-     * (milliseconds since 1970) and moves it before the others. The place is
-     * the time below zero: newer is first, and before every place
-     * `replaceChannels` gave, so no other row is written.
+     * Saves a conversation whose newest entry changed. Its place stays the
+     * one the last whole save gave: whoever reads the rows orders
+     * conversations by that entry's time.
      */
-    updateConversationEntry: (
+    updateConversationPayload: (
       accountId: string,
       workspaceId: string,
       channelId: string,
       payload: string,
-      entryAt: number,
     ) =>
       write(
-        `UPDATE channels SET payload = ?, position = ?
+        `UPDATE channels SET payload = ?
          WHERE account_id = ? AND workspace_id = ? AND channel_id = ?`,
-        [payload, -entryAt, accountId, workspaceId, channelId],
+        [payload, accountId, workspaceId, channelId],
       ),
 
     /** Updates one channel's cached count of shown pins in place, as `PinsChanged` says it. */

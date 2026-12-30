@@ -22,22 +22,19 @@ export interface ConversationEntry {
 
 /**
  * The last entry `page` says, or `null` when only the server's list can:
- * the message of the notice (`sequence`) is gone, the page does not reach
- * the newest entry, or it holds a deleted message, a history line or a doc
- * card, which the list has rules of its own for.
+ * the page (by position) does not end with the newest entry, as when that
+ * is deleted, or it holds a deleted message, a history line or a doc card,
+ * which the list has rules of its own for.
  */
 export const conversationEntryOf = (
   conversation: Conversation,
   page: MessagePage,
-  sequence: number,
   viewerId: string,
 ): ConversationEntry | null => {
   const newest = page.messages.at(-1);
   if (
     newest === undefined ||
-    page.hasMore ||
     newest.sequence !== page.latestSequence ||
-    !page.messages.some((message) => message.sequence === sequence) ||
     page.messages.some(
       ({ deletedAt, event, docShared }) =>
         (deletedAt ?? null) !== null || event !== null || docShared !== undefined,
@@ -67,28 +64,24 @@ export const conversationEntryOf = (
   };
 };
 
-const timeOf = (conversation: Conversation) =>
-  conversation.lastEntryAt === null
-    ? Number.NEGATIVE_INFINITY
-    : Date.parse(conversation.lastEntryAt);
+/** Notes first, then by newest entry; an empty conversation after the others. */
+const byEntry = (left: Conversation, right: Conversation) =>
+  Number(right.isNotes) - Number(left.isNotes) ||
+  Date.parse(right.lastEntryAt ?? "1970-01-01") - Date.parse(left.lastEntryAt ?? "1970-01-01") ||
+  (left.id < right.id ? -1 : 1);
 
-/**
- * `conversations` with `conversation` in place of the one with its id, where
- * the server lists it: the person's notes first, then by newest entry.
- */
+/** `conversations` in the order the server lists them. */
+export const orderConversations = (
+  conversations: ReadonlyArray<Conversation>,
+): ReadonlyArray<Conversation> => [...conversations].sort(byEntry);
+
+/** `conversations` with `conversation` in place of the one with its id, where the server lists it. */
 export const placeConversation = (
   conversations: ReadonlyArray<Conversation>,
   conversation: Conversation,
 ): ReadonlyArray<Conversation> => {
   const others = conversations.filter(({ id }) => id !== conversation.id);
-  const time = timeOf(conversation);
-  const below = others.findIndex(
-    (other) =>
-      !other.isNotes &&
-      (conversation.isNotes ||
-        timeOf(other) < time ||
-        (timeOf(other) === time && other.id > conversation.id)),
-  );
+  const below = others.findIndex((other) => byEntry(conversation, other) < 0);
   const index = below === -1 ? others.length : below;
   return [...others.slice(0, index), conversation, ...others.slice(index)];
 };

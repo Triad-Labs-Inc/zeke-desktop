@@ -75,6 +75,8 @@ export type LiveNotice =
       readonly _tag: "ChannelMessage";
       readonly channelId: string;
       readonly sequence: number;
+      /** The channel's largest position as the message left it: the message's own. */
+      readonly position?: number;
       readonly authorUserId?: string | null;
       readonly inMainList?: boolean;
       readonly isReply?: boolean;
@@ -235,6 +237,7 @@ const readChannelMessage = (body: Record<string, unknown>): LiveNotice | undefin
     _tag: "ChannelMessage",
     channelId,
     sequence,
+    ...(position === undefined ? {} : { position }),
     ...(authorUserId === undefined ? {} : { authorUserId }),
     ...(inMainList === undefined ? {} : { inMainList }),
     ...(isReply === undefined ? {} : { isReply }),

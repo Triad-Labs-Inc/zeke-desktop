@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { conversationEntryOf, placeConversation } from "../src/lib/conversationEntry.ts";
+import {
+  conversationEntryOf,
+  orderConversations,
+  placeConversation,
+} from "../src/lib/conversationEntry.ts";
 import { type Conversation, readConversation, readMessagePage } from "../src/lib/wire.ts";
 import { adaAuthor, messageBody, uuidOf } from "./chatSamples.ts";
 import { ada, bram } from "./fakes.ts";
@@ -13,8 +17,8 @@ const conversationOf = (body: unknown): Conversation => {
   return conversation;
 };
 
-const pageOf = (messages: ReadonlyArray<unknown>, latestSequence: number, hasMore = false) => {
-  const page = readMessagePage({ _tag: "MessagePage", messages, latestSequence, hasMore });
+const pageOf = (messages: ReadonlyArray<unknown>, latestSequence: number) => {
+  const page = readMessagePage({ _tag: "MessagePage", messages, latestSequence, hasMore: false });
   if (page === undefined) {
     throw new Error("The sample page should read.");
   }
@@ -24,11 +28,11 @@ const pageOf = (messages: ReadonlyArray<unknown>, latestSequence: number, hasMor
 const pair = conversationOf(bramDm);
 
 const previewOf = (overrides: Record<string, unknown>, conversation = pair) =>
-  conversationEntryOf(conversation, pageOf([messageBody(3, overrides)], 3), 3, ada.id)
+  conversationEntryOf(conversation, pageOf([messageBody(3, overrides)], 3), ada.id)
     ?.lastEntryPreview;
 
-const entryAfter3 = (messages: ReadonlyArray<unknown>, latest: number, hasMore = false) =>
-  conversationEntryOf(pair, pageOf(messages, latest, hasMore), 3, ada.id);
+const entryOf = (messages: ReadonlyArray<unknown>, latest: number) =>
+  conversationEntryOf(pair, pageOf(messages, latest), ada.id);
 
 describe("conversationEntryOf", () => {
   it("says a message's words as the server's list does", () => {
@@ -41,6 +45,8 @@ describe("conversationEntryOf", () => {
       },
     );
     expect(previewOf({ text: "word ".repeat(400) })?.text).toHaveLength(160);
+    // Only its first 1,000 characters are looked at, an emoji counted as one.
+    expect(previewOf({ text: "\n".repeat(990) + "😀".repeat(12) })?.text).toBe("😀".repeat(10));
     expect(previewOf({ text: "Hi", author: null })?.authorName).toBeNull();
   });
 
@@ -81,14 +87,11 @@ describe("conversationEntryOf", () => {
   });
 
   it("answers null for what only the server's list can say", () => {
-    expect(entryAfter3([], 3)).toBeNull();
-    // The message of the notice is gone.
-    expect(entryAfter3([messageBody(4)], 4)).toBeNull();
-    // A newer entry the page leaves out, or has no room for.
-    expect(entryAfter3([messageBody(3)], 4)).toBeNull();
-    expect(entryAfter3([messageBody(3)], 3, true)).toBeNull();
+    expect(entryOf([], 3)).toBeNull();
+    // A newer entry the page leaves out.
+    expect(entryOf([messageBody(3)], 4)).toBeNull();
     expect(
-      entryAfter3([messageBody(3, { text: "", deletedAt: "2026-12-30T10:00:00.000Z" })], 3),
+      entryOf([messageBody(3, { text: "", deletedAt: "2026-12-30T10:00:00.000Z" })], 3),
     ).toBeNull();
   });
 });
@@ -104,6 +107,7 @@ describe("placeConversation", () => {
       slackDm.id,
     ]);
     expect(ids(pair)).toEqual(list.map(({ id }) => id));
+    expect(orderConversations(list.toReversed())).toEqual(list);
     expect(
       ids({ ...conversationOf(notesConversation), lastEntryAt: "2020-01-01T00:00:00.000Z" }),
     ).toEqual(list.map(({ id }) => id));
