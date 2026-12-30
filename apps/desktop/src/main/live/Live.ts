@@ -1,4 +1,5 @@
 import {
+  livePing,
   type LiveChannelMessage,
   type LiveMessageReacted,
   type LiveMessagesChanged,
@@ -22,11 +23,12 @@ import {
   Layer,
   Option,
   Predicate,
+  Random,
   Ref,
   Semaphore,
 } from "effect";
 import { Accounts } from "../accounts/Accounts.ts";
-import type { ChannelKey } from "../channelKey.ts";
+import { type ChannelKey, isSameChannel } from "../channelKey.ts";
 import { Channels } from "../channels/Channels.ts";
 import { makeFollowers } from "../followers.ts";
 import { CustomEmoji } from "../customEmoji/CustomEmoji.ts";
@@ -34,7 +36,7 @@ import { Members } from "../members/Members.ts";
 import { Slack } from "../slack/Slack.ts";
 import { Messages } from "../messages/Messages.ts";
 import { NotificationSettings } from "../notificationSettings/NotificationSettings.ts";
-import { Notifications } from "../notifications/Notifications.ts";
+import { type MessageRead, Notifications } from "../notifications/Notifications.ts";
 import { ServerApi } from "../ServerApi.ts";
 import { Unread } from "../unread/Unread.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
@@ -42,13 +44,19 @@ import { asPosition } from "../cache/messageRuns.ts";
 import { makeCoalesced } from "../coalesced.ts";
 import { type ConnectionHooks, makeConnectionRunner } from "./liveConnection.ts";
 import {
+  afterNetworkReturn,
   connectionDown,
   connectionKey,
   type ConnectionStatus,
   type LiveConnection,
   liveForView,
+  networkReturnDelayMillis,
+  networkReturnLimit,
+  networkReturnPongMillis,
+  networkReturnReadMillis,
   newConnection,
   presenceFromHello,
+  recentOpens,
   reconnectingAfterMillis,
   startTyping,
   stopTyping,
@@ -59,7 +67,7 @@ import {
   withoutTypersWhoPosted,
   withPresence,
 } from "./liveLists.ts";
-import { LiveSocket } from "./LiveSocket.ts";
+import { LiveSocket, type LiveSocketConnection } from "./LiveSocket.ts";
 import type { HeardNotice } from "./noticeFollowers.ts";
 import { makeOwnSignals } from "./ownSignals.ts";
 
@@ -87,8 +95,10 @@ import { makeOwnSignals } from "./ownSignals.ts";
  *   `Channels.refresh` when the person's list lacks the channel
  *   (`Channels.listChangedBy`): a conversation reaches the list, or comes
  *   back to it after being hidden, only so. A conversation of the list
- *   moves to its top at once (`Channels.bumpConversation`), and the list
- *   loads again (coalesced) for its preview, which no notice carries.
+ *   moves to its top with that message's preview
+ *   (`Channels.bumpConversation`), read alone since no notice carries it
+ *   (`conversationMoved`); the list loads again (coalesced) only when that
+ *   read cannot say.
  *   The catch-up after an open or a passed check reloads the list for a
  *   channel the server listed that the list lacks. The notice goes to
  *   `Unread.channelMessage` too, which counts it as unread in any
@@ -191,6 +201,13 @@ export interface LiveSettings {
 /** A connection as `Live` keeps it, with the number of the fiber that runs it. */
 interface RunningConnection extends LiveConnection {
   readonly generation: number;
+  /** When its last try began, by the clock's milliseconds. */
+  readonly triedAt: number;
+  /** When its sockets opened lately, those of the fibers before included. */
+  readonly opens: ReadonlyArray<number>;
+  readonly failures: Ref.Ref<number>;
+  /** The last socket that opened, and when anything last arrived on it. */
+  readonly socket?: { readonly raw: LiveSocketConnection; readonly heard: Ref.Ref<number> };
 }
 
 interface LiveState {
@@ -200,6 +217,12 @@ interface LiveState {
   /** Tokens the server refused, not used again until the window's refresh. */
   readonly refusedTokens: ReadonlySet<string>;
 }
+
+/**
+ * How long a conversation's move in the list waits for its message, before
+ * it moves without it and the list loads again for its preview.
+ */
+const entryReadTimeout = "3 seconds";
 
 /** `channelId` in `connection`'s workspace, through its account. */
 const channelOf = (connection: WantedConnection, channelId: string): ChannelKey => ({
@@ -429,7 +452,11 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
      */
     const markDown = (running: RunningConnection, status: Exclude<ConnectionStatus, "open">) =>
       Effect.gen(function* () {
-        yield* updateConnection(running, (connection) => connectionDown(connection, status));
+        const now = yield* Clock.currentTimeMillis;
+        yield* updateConnection(running, (connection) => ({
+          ...connectionDown(connection, status),
+          triedAt: status === "opening" ? now : connection.triedAt,
+        }));
         if (status === "stopped") {
           yield* FiberMap.remove(downTimers, running.key);
           return;
@@ -529,6 +556,59 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
         );
       });
 
+    /**
+     * A conversation of the list got the entry `notice` names: moves it up
+     * with that entry's preview, from the message itself, and loads the
+     * whole list (coalesced) only when that cannot be told for certain. The
+     * message is the one `caughtUp` brought to the channel on screen, else
+     * `page`, the read `Notifications` shares.
+     *
+     * A notice that says nothing of its message (`inMainList` missing) is an
+     * older server's, or a line that is no message: people added, whom only
+     * the list names, a doc card or a Slack link. It loads the list.
+     */
+    const conversationMoved = (
+      running: RunningConnection,
+      key: ChannelKey,
+      notice: LiveChannelMessage,
+      caughtUp: Effect.Effect<void>,
+      page: MessageRead,
+    ) =>
+      Effect.gen(function* () {
+        if (!(yield* channels.lacksEntry(key, notice.sequence))) {
+          return;
+        }
+        const read = Effect.gen(function* () {
+          const onScreen = yield* channels.onScreen;
+          if (onScreen !== undefined && isSameChannel(onScreen, key)) {
+            yield* caughtUp;
+            const held = yield* messages.heldMessage(key, notice.sequence);
+            if (held !== undefined) {
+              return held;
+            }
+          }
+          const { messages: found } = yield* page;
+          return found.find((message) => message.sequence === notice.sequence);
+        });
+        const message =
+          notice.inMainList === undefined
+            ? undefined
+            : yield* read.pipe(
+                Effect.timeout(entryReadTimeout),
+                Effect.orElseSucceed(() => undefined),
+              );
+        // Hidden while it was read: only the list says whether it comes back.
+        if (yield* reloadChannelsIfChangedBy(running, [key.channelId])) {
+          return;
+        }
+        // Deleted since, its preview is an earlier entry's, which only the list knows.
+        const isThere =
+          message !== undefined && (message.deletedAt === undefined || message.deletedAt === null);
+        if (yield* channels.bumpConversation(key, notice.sequence, isThere ? message : undefined)) {
+          yield* reloadChannels;
+        }
+      });
+
     const channelMessage = (running: RunningConnection, notice: LiveChannelMessage) => {
       const key = channelOf(running, notice.channelId);
       // In the background, so the socket keeps being read meanwhile.
@@ -536,27 +616,36 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
       // the one on screen. A message in a channel the list lacks (a
       // conversation someone else just started, or one the person hid)
       // loads the list again: that is the only notice of it. One in a
-      // conversation of the list moves it to the top here at once
-      // (`Channels.bumpConversation`), and a coalesced load brings its
-      // preview and the server's order.
-      return Effect.forkIn(
-        Effect.all(
+      // conversation of the list moves it to the top (`conversationMoved`).
+      const work = Effect.gen(function* () {
+        // In a fiber of its own, started by whoever needs the message first,
+        // so one that stops waiting does not take it from the other.
+        const reading = yield* Effect.cached(
+          Effect.forkIn(
+            server.listMessagesAfter(running.token, key.workspaceId, key.channelId, {
+              after: notice.sequence - 1,
+              limit: 1,
+            }),
+            scope,
+          ),
+        );
+        const page = Effect.flatMap(reading, Fiber.join);
+        const catchingUp = yield* Effect.forkIn(
+          messages.channelAdvanced(
+            key,
+            notice.position === undefined ? undefined : asPosition(notice.position),
+          ),
+          scope,
+        );
+        const caughtUp = Fiber.join(catchingUp);
+        yield* Effect.all(
           [
             unread.channelMessage(key, notice),
-            notifications.channelMessage(key, notice),
-            messages
-              .channelAdvanced(
-                key,
-                notice.position === undefined ? undefined : asPosition(notice.position),
-              )
-              .pipe(Effect.andThen(endTypingOfPosters(running, notice.channelId))),
+            notifications.channelMessage(key, notice, page),
+            caughtUp.pipe(Effect.andThen(endTypingOfPosters(running, notice.channelId))),
             reloadChannelsIfChangedBy(running, [notice.channelId]).pipe(
               Effect.flatMap((reloaded) =>
-                reloaded
-                  ? Effect.void
-                  : channels
-                      .bumpConversation(key, notice.sequence)
-                      .pipe(Effect.flatMap((moved) => (moved ? reloadChannels : Effect.void))),
+                reloaded ? Effect.void : conversationMoved(running, key, notice, caughtUp, page),
               ),
             ),
             // A live message from someone only in Slack (`authorUserId === null`)
@@ -568,9 +657,9 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
               : Effect.void,
           ],
           { concurrency: "unbounded", discard: true },
-        ),
-        scope,
-      ).pipe(Effect.asVoid);
+        );
+      });
+      return Effect.forkIn(work, scope).pipe(Effect.asVoid);
     };
 
     /** Messages of a channel changed (an edit, a delete): in the background, as above. */
@@ -587,8 +676,9 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
               notice.reactionOnly === true,
               notice.copied === true,
             ),
-            // An edit or a delete may be a conversation's last entry: the
-            // DMs list must not keep its old words. A reaction changes none.
+            // An edit or a delete may be a conversation's last entry (the
+            // notice does not say which message an edit changed): the DMs
+            // list must not keep its old words. A reaction changes none.
             notice.reactionOnly === true
               ? Effect.void
               : channels
@@ -804,15 +894,19 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
 
     /** How `running`'s fiber reports to this file. */
     const hooksFor = (running: RunningConnection): ConnectionHooks => ({
+      failures: running.failures,
       down: (status) => markDown(running, status),
-      opened: (socket) =>
+      opened: (socket, heard) =>
         Effect.gen(function* () {
           yield* ownSignals.opened(running.key, socket);
           yield* FiberMap.remove(downTimers, running.key);
+          const now = yield* Clock.currentTimeMillis;
           yield* updateConnection(running, (connection) => ({
             ...connection,
             status: "open",
             downForLong: false,
+            opens: [...recentOpens(connection.opens, now), now],
+            socket: { raw: socket, heard },
           }));
           // Every open, the first one included: a notice sent before this
           // socket opened was never heard, and the screen's first loads
@@ -831,21 +925,28 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
     /**
      * Starts the fiber of `wanted` as a new generation, in place of any
      * fiber of the same key (`FiberMap.run` interrupts that one);
-     * `previous` keeps the window's "Reconnecting…" as it was.
+     * `previous` keeps the window's "Reconnecting…" as it was. The pauses
+     * start as after `failedTries` tries.
      */
     const startConnection = (
       { key, accountId, workspaceId, token }: WantedConnection,
       address: string,
-      previous: LiveConnection | undefined,
+      previous: RunningConnection | undefined,
+      failedTries = 0,
     ) =>
       Effect.gen(function* () {
         const wanted = { key, accountId, workspaceId, token };
+        const triedAt = yield* Clock.currentTimeMillis;
+        const failures = yield* Ref.make(failedTries);
         const running = yield* Ref.modify(state, (current) => {
           const generation = current.lastGeneration + 1;
           const connection: RunningConnection = {
             ...newConnection(wanted),
             downForLong: previous?.downForLong ?? false,
             generation,
+            triedAt,
+            opens: previous?.opens ?? [],
+            failures,
           };
           return [
             connection,
@@ -930,6 +1031,106 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
       yield* reconcile;
     });
 
+    /**
+     * Pings `connection`'s open socket and starts the connection again if
+     * nothing arrives in time, unless it closed or was replaced meanwhile.
+     * A return reported later starts the wait again (`pings`): after a wake
+     * the first ping goes out before there is a network.
+     */
+    const restartUnlessAnswers = (connection: RunningConnection, address: string) =>
+      Effect.gen(function* () {
+        const { socket } = connection;
+        if (socket === undefined) {
+          return;
+        }
+        const pingedAt = yield* Clock.currentTimeMillis;
+        yield* socket.raw.sendText(livePing);
+        yield* Effect.sleep(networkReturnPongMillis);
+        yield* Effect.sleep(networkReturnReadMillis);
+        if ((yield* Ref.get(socket.heard)) >= pingedAt) {
+          return;
+        }
+        yield* Effect.gen(function* () {
+          const current = (yield* Ref.get(state)).connections.get(connection.key);
+          if (current?.status === "open" && current.socket === socket) {
+            const now = yield* Clock.currentTimeMillis;
+            yield* startConnection(
+              current,
+              address,
+              current,
+              recentOpens(current.opens, now).length,
+            );
+          }
+        }).pipe(Semaphore.withPermit(reconcileLock));
+      });
+
+    const pings = yield* FiberMap.make<string>();
+
+    const actOnNetworkReturn = (reportedAt: number) =>
+      Effect.gen(function* () {
+        yield* Effect.forkIn(accounts.checkUnreachableAccounts, scope);
+        if (serverAddress === undefined) {
+          return;
+        }
+        const now = yield* Clock.currentTimeMillis;
+        for (const connection of (yield* Ref.get(state)).connections.values()) {
+          const next = afterNetworkReturn(connection, reportedAt, now);
+          // Tries that failed for want of a network no longer count; sockets that opened do.
+          const opened = recentOpens(connection.opens, now).length;
+          if (next === "restart") {
+            yield* startConnection(connection, serverAddress, connection, opened);
+          } else if (next === "keep-trying") {
+            yield* Ref.update(connection.failures, (failures) => Math.min(failures, opened));
+          } else if (next === "ping") {
+            yield* FiberMap.run(
+              pings,
+              connection.key,
+              restartUnlessAnswers(connection, serverAddress),
+            );
+          }
+        }
+      }).pipe(Semaphore.withPermit(reconcileLock));
+
+    // When the app last acted on the network's return, oldest first, and
+    // whether it is about to: a return reported meanwhile is that one, and
+    // `reportedAt` the last of them.
+    const networkReturns = yield* Ref.make<{
+      readonly acted: ReadonlyArray<number>;
+      readonly pending: boolean;
+      readonly reportedAt: number;
+    }>({ acted: [], pending: false, reportedAt: 0 });
+
+    const networkReturned = Effect.gen(function* () {
+      const random = yield* Random.next;
+      const now = yield* Clock.currentTimeMillis;
+      const delay = yield* Ref.modify(networkReturns, (current) =>
+        current.pending
+          ? ([undefined, { ...current, reportedAt: now }] as const)
+          : ([
+              networkReturnDelayMillis(current.acted, now, random),
+              { ...current, pending: true, reportedAt: now },
+            ] as const),
+      );
+      if (delay === undefined) {
+        return;
+      }
+      yield* Effect.sleep(delay).pipe(
+        Effect.andThen(Clock.currentTimeMillis),
+        Effect.flatMap((actedAt) =>
+          Ref.modify(networkReturns, ({ acted, reportedAt }) => [
+            reportedAt,
+            {
+              acted: [...acted, actedAt].slice(-networkReturnLimit),
+              pending: false,
+              reportedAt,
+            },
+          ]),
+        ),
+        Effect.flatMap(actOnNetworkReturn),
+        Effect.forkIn(scope),
+      );
+    });
+
     /** Follows the channel on screen: the view, and the person's signals about it. */
     const channelsChanged = Effect.gen(function* () {
       yield* publish;
@@ -944,6 +1145,7 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
     return Live.of({
       view,
       refresh,
+      networkReturned,
       reportUse: ownSignals.reportUse,
       reportTyping: (accountId, workspaceId, channelId, parentMessageId, typing) =>
         ownSignals.reportTyping({ accountId, workspaceId, channelId }, parentMessageId, typing),
@@ -962,6 +1164,14 @@ export class Live extends Context.Service<
      * and the connections are brought in line with the workspaces.
      */
     readonly refresh: Effect.Effect<void>;
+    /**
+     * The network came back, or the computer woke: within a moment,
+     * connections waiting or stuck before opening try again with the
+     * shortest pauses, open ones are asked whether they still answer
+     * (`afterNetworkReturn`), and unreachable accounts are checked again.
+     * It answers at once; reports that come together count as one.
+     */
+    readonly networkReturned: Effect.Effect<void>;
     /**
      * The person used the app (a click or a key press): `Active` if they
      * were away, and `Away` again after `liveAwayAfterSeconds` without use.

@@ -873,6 +873,23 @@ export const openCacheDb = async (driver: SqliteDriver) => {
         ],
       ),
 
+    /**
+     * Saves a conversation whose newest entry changed. Its place stays the
+     * one the last whole save gave: whoever reads the rows orders
+     * conversations by that entry's time.
+     */
+    updateConversationPayload: (
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+      payload: string,
+    ) =>
+      write(
+        `UPDATE channels SET payload = ?
+         WHERE account_id = ? AND workspace_id = ? AND channel_id = ?`,
+        [payload, accountId, workspaceId, channelId],
+      ),
+
     /** Updates one channel's cached count of shown pins in place, as `PinsChanged` says it. */
     updateChannelPinnedCount: (
       accountId: string,

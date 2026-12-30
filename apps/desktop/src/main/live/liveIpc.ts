@@ -50,7 +50,9 @@ export const makeLiveIpcHandlers = Effect.gen(function* () {
 
   const handlers: LiveIpcHandlers = {
     [IpcChannel.getLive]: () => answer(Effect.void),
-    [IpcChannel.refreshLive]: () => answer(live.refresh),
+    // Anything but the network's return reads as the window's focus.
+    [IpcChannel.refreshLive]: (input) =>
+      answer(input === "network-returned" ? live.networkReturned : live.refresh),
     [IpcChannel.reportLiveUse]: () => live.reportUse,
     [IpcChannel.reportTyping]: (input) => {
       const request = decodeTyping(input);

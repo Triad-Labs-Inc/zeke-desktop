@@ -1400,7 +1400,7 @@ export function stubZeke(
       return () => messageListeners.delete(listener);
     },
     getLive: () => Promise.resolve(currentLive),
-    refreshLive: () => respondLive("refreshLive"),
+    refreshLive: (reason) => respondLive("refreshLive", reason),
     reportLiveUse: () => respondLive("reportLiveUse").then(() => undefined),
     reportTyping: (accountId, workspaceId, channelId, typing, parentMessageId) =>
       respondLive(

@@ -4,6 +4,11 @@ import {
   evaluateStudioFileWritePolicy,
   writeRootsOf,
 } from "../../studio/fileWritePolicy.ts";
+import {
+  doesCommandNamePrivateFolder,
+  doesSearchReachPrivateFolder,
+  isPrivateStudioPath,
+} from "../../studio/privateFolders.ts";
 import type { AdapterRunInput } from "../HarnessAdapter.ts";
 import {
   clampActivityDetail,
@@ -209,6 +214,20 @@ const handleCommandApproval = async (
     return { decision: "decline" };
   }
   const command = readCodexCommandText(params.command);
+  const cwd = typeof params.cwd === "string" ? params.cwd : turn.input.workDir;
+  // What Codex makes of the command, such as the file it reads.
+  const actions = Array.isArray(params.commandActions) ? params.commandActions : [];
+  if (
+    doesCommandNamePrivateFolder(turn.input, command, cwd) ||
+    actions.some(
+      (action) =>
+        isRecord(action) &&
+        typeof action.path === "string" &&
+        isPrivateStudioPath(turn.input, action.path, cwd),
+    )
+  ) {
+    return { decision: "decline" };
+  }
   const reason =
     typeof params.reason === "string" && params.reason.trim().length > 0
       ? params.reason.trim()
@@ -315,11 +334,12 @@ const handleFileChangeApproval = async (
   if (
     typeof params.grantRoot === "string" &&
     params.grantRoot.trim().length > 0 &&
-    doesGrantEncloseReadOnlyRoot(
-      params.grantRoot,
-      turn.input.workDir,
-      turn.input.readOnlyRoots ?? [],
-    )
+    (doesSearchReachPrivateFolder(turn.input, params.grantRoot) ||
+      doesGrantEncloseReadOnlyRoot(
+        params.grantRoot,
+        turn.input.workDir,
+        turn.input.readOnlyRoots ?? [],
+      ))
   ) {
     return { decision: "decline" };
   }

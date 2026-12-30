@@ -1,11 +1,33 @@
-import { assert, describe, it } from "@effect/vitest";
-import type { ChannelsView, LiveView } from "@zeke/shared";
-import { Effect, Logger, Random } from "effect";
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
+import { StatementSync } from "node:sqlite";
+import { assert, describe, it, vi } from "@effect/vitest";
+import {
+  type ChannelsView,
+  type ConversationView,
+  type LiveNotice,
+  livePing,
+  type LiveView,
+} from "@zeke/shared";
+import { reconnectDelayMillis } from "@zeke/shared/reconnectTimings";
+import { Clock, Effect, type Layer, Logger, Random } from "effect";
 import { TestClock } from "effect/testing";
+// The room's own rules: pure, and nothing of the Worker comes with them.
+import {
+  connect,
+  emptyRoom,
+  expire,
+  heartbeatSilenceMilliseconds,
+  type RoomConnection,
+  type RoomMember,
+} from "../../server/src/live/roomRouting.ts";
 import { CustomEmoji } from "../src/main/customEmoji/CustomEmoji.ts";
 import { Accounts } from "../src/main/accounts/Accounts.ts";
+import { Cache } from "../src/main/cache/Cache.ts";
+import { openCacheDatabase } from "../src/main/cache/cacheDatabase.ts";
 import { Channels, notices as channelNotices } from "../src/main/channels/Channels.ts";
 import { Live } from "../src/main/live/Live.ts";
+import { networkReturnPongMillis, networkReturnReadMillis } from "../src/main/live/liveLists.ts";
 import { stateChangeGapMillis } from "../src/main/live/ownSignals.ts";
 import type { Members } from "../src/main/members/Members.ts";
 import { Messages } from "../src/main/messages/Messages.ts";
@@ -15,6 +37,7 @@ import {
   contentsOf,
   grace,
   holdRequests,
+  requestUrl,
   makeWorld,
   sealForTest,
   settle,
@@ -22,7 +45,13 @@ import {
   type TestWorld,
   waitForView,
 } from "./accountsFakes.ts";
-import { installChannelRoutes, makeChannelsWorld, waitForChannels } from "./channelsFakes.ts";
+import { makeCacheFolder } from "./cacheFakes.ts";
+import {
+  type FakeChannel,
+  installChannelRoutes,
+  makeChannelsWorld,
+  waitForChannels,
+} from "./channelsFakes.ts";
 import {
   clientMessagesOn,
   type LiveWorld,
@@ -58,8 +87,8 @@ const signedIn = (world: TestWorld, users: ReadonlyArray<TestUser>) => {
  * #lounge, public, with Grace only, and #plans, private, with both.
  * With `users`, those are signed in here instead (Grace's token second).
  */
-const adaWorld = (users: ReadonlyArray<TestUser> = [ada]) => {
-  const world = makeWorld();
+const adaWorld = (users: ReadonlyArray<TestUser> = [ada], cache?: Layer.Layer<Cache>) => {
+  const world = makeWorld(cache === undefined ? {} : { cache });
   installMemberRoutes(world.server);
   const routes = installChannelRoutes(world.server);
   const messageRoutes = installMessageRoutes(world.server, routes);
@@ -144,6 +173,32 @@ const advance = (millis: number) =>
     yield* TestClock.adjust(millis);
     for (let index = 0; index < 5; index += 1) yield* settle;
   });
+
+/** The live notice of a message `sequence` in the main list of `channelId`. */
+const newMessage = (channelId: string, sequence: number) =>
+  ({ _tag: "ChannelMessage", channelId, sequence, inMainList: true }) as const;
+
+/** Waits until conversation `channelId` of the list shows `text` as its preview. */
+const waitForChannelsText = (channelId: string, text: string) =>
+  waitForChannels(
+    (view) =>
+      view.workspace?.channels.find((channel) => channel.id === channelId)?.conversation
+        ?.lastEntryPreview?.text === text,
+  );
+
+/** Counts the rows SQLite statements write, in every open database, until `stop`. */
+const watchRowsWritten = () => {
+  const writes = vi.spyOn(StatementSync.prototype, "run");
+  return {
+    count: () =>
+      writes.mock.results.reduce(
+        (written, { type, value }) => written + (type === "return" ? Number(value.changes) : 0),
+        0,
+      ),
+    reset: () => writes.mockClear(),
+    stop: () => writes.mockRestore(),
+  };
+};
 
 /** Lets background work run, without moving the clock. */
 const settleALot = Effect.gen(function* () {
@@ -555,6 +610,509 @@ describe("Losing the connection", () => {
   );
 });
 
+/** Every connection drops, and each try fails at once for `outageMillis`. */
+const loseNetwork = (at: ReturnType<typeof adaWorld>, outageMillis: number) =>
+  Effect.gen(function* () {
+    at.world.server.mode = "down";
+    for (const socket of at.room.openSockets()) socket.close(1006);
+    yield* settleALot;
+    yield* advance(outageMillis);
+    assert.lengthOf(at.room.openSockets(), 0);
+  });
+const triesFor = (room: LiveWorld["room"], workspaceId: string) =>
+  room.sockets.filter((socket) => socket.url.includes(workspaceId)).length;
+const pingsOn = (socket: LiveWorld["room"]["sockets"][number] | undefined) =>
+  socket?.sent.filter((text) => text === livePing).length;
+
+/** The most of the times in `opened` that fall within the 90 seconds a room holds a silent socket. */
+const mostInRoomSilence = (opened: ReadonlyArray<number>) =>
+  Math.max(
+    0,
+    ...opened.map(
+      (at) =>
+        opened.filter((other) => other >= at && other < at + heartbeatSilenceMilliseconds).length,
+    ),
+  );
+
+/**
+ * How often the pauses alone let an app open in that time, on the worst
+ * network: one that always works for the try and drops it at once.
+ */
+const opensByPausesAlone = (() => {
+  let [opens, at] = [0, 0];
+  for (; at < heartbeatSilenceMilliseconds; opens += 1) at += reconnectDelayMillis(opens, 0.5);
+  return opens;
+})();
+
+/** One of Ada's connections as a room holds it, opened and checked at `now`. */
+const roomConnectionAt = (connectionId: string, now: number): RoomConnection => ({
+  connectionId,
+  userId: ada.id,
+  sessionId: connectionId,
+  sessionExpiresAt: now + 86_400_000,
+  connectedAt: now,
+  checkedAt: now,
+  viewing: null,
+  presence: "online",
+  client: "desktop",
+});
+
+describe("The network comes back", () => {
+  it.effect("reconnects within half a second, whatever the pause had grown to", () =>
+    Effect.gen(function* () {
+      const at = adaWorld();
+      const { world, liveWorld, room, engine, compilers } = at;
+      yield* run(world, liveWorld, (live) =>
+        Effect.gen(function* () {
+          // Tries at 1, 3, 7, 15, 31 and 61 seconds: the next is at 91.
+          yield* loseNetwork(at, 62_000);
+          const before = [triesFor(room, engine), triesFor(room, compilers)];
+          world.server.mode = "up";
+          yield* live.networkReturned;
+          yield* advance(249);
+          assert.lengthOf(room.openSockets(), 0);
+          yield* advance(1);
+          assert.lengthOf(room.openSockets(), 2);
+          assert.deepStrictEqual(
+            [triesFor(room, engine), triesFor(room, compilers)],
+            before.map((tries) => tries + 1),
+          );
+          yield* waitForLive((view) => view.workspace?.connection === "connected");
+        }),
+      );
+    }),
+  );
+
+  it.effect("starts again a try that hangs, begun before the network came back", () =>
+    Effect.gen(function* () {
+      const { world, liveWorld, room, engine } = adaWorld();
+      yield* run(world, liveWorld, (live) =>
+        Effect.gen(function* () {
+          room.hang = true;
+          room.openSockets(engine)[0]?.close(1006);
+          yield* settleALot;
+          // The try begins after one second, and would hang for fifteen.
+          yield* advance(1300);
+          const hung = room.sockets.at(-1);
+          room.hang = false;
+          yield* live.networkReturned;
+          yield* advance(250);
+          assert.isTrue(hung?.closedByApp);
+          assert.lengthOf(room.openSockets(engine), 1);
+          assert.strictEqual(triesFor(room, engine), 3);
+        }),
+      );
+    }),
+  );
+
+  it.effect("only pings a healthy connection: nothing reconnects or loads again", () =>
+    Effect.gen(function* () {
+      const { world, liveWorld, room, engine } = adaWorld();
+      yield* run(world, liveWorld, (live) =>
+        Effect.gen(function* () {
+          yield* advance(1000);
+          const socket = room.openSockets(engine)[0];
+          const requests = world.server.requests.length;
+          // Three windows say so.
+          yield* live.networkReturned;
+          yield* live.networkReturned;
+          yield* live.networkReturned;
+          yield* advance(250);
+          assert.strictEqual(pingsOn(socket), 1);
+          yield* advance(networkReturnPongMillis + networkReturnReadMillis);
+          assert.lengthOf(room.sockets, 2);
+          assert.lengthOf(room.openSockets(), 2);
+          assert.strictEqual(world.server.requests.length, requests);
+          // The heartbeat keeps its own rhythm, half a minute after the opening.
+          yield* advance(30_000 - 1000 - 250 - networkReturnPongMillis - networkReturnReadMillis);
+          assert.strictEqual(pingsOn(socket), 2);
+        }),
+      );
+    }),
+  );
+
+  it.effect("replaces an open connection that no longer answers", () =>
+    Effect.gen(function* () {
+      const { world, liveWorld, room, engine } = adaWorld();
+      yield* run(world, liveWorld, (live) =>
+        Effect.gen(function* () {
+          yield* advance(1000);
+          const dead = room.openSockets(engine)[0];
+          room.silent = true;
+          yield* live.networkReturned;
+          yield* advance(networkReturnPongMillis + 299);
+          assert.isFalse(dead?.closedByApp);
+          yield* advance(1);
+          assert.isTrue(dead?.closedByApp);
+          assert.lengthOf(room.openSockets(engine), 1);
+          assert.strictEqual(triesFor(room, engine), 2);
+        }),
+      );
+    }),
+  );
+
+  it.effect("leaves alone a connection that closed and came back while its ping was out", () =>
+    Effect.gen(function* () {
+      const { world, liveWorld, room, engine } = adaWorld();
+      yield* run(world, liveWorld, (live) =>
+        Effect.gen(function* () {
+          room.silent = true;
+          yield* live.networkReturned;
+          yield* advance(250);
+          room.openSockets(engine)[0]?.close(1006);
+          yield* settleALot;
+          yield* advance(1000);
+          assert.strictEqual(triesFor(room, engine), 2);
+          yield* advance(networkReturnPongMillis + networkReturnReadMillis);
+          assert.strictEqual(triesFor(room, engine), 2);
+        }),
+      );
+    }),
+  );
+
+  it.effect("leaves a connection stopped when the room closed it to make room for another", () =>
+    Effect.gen(function* () {
+      const { world, liveWorld, room, engine } = adaWorld();
+      yield* run(world, liveWorld, (live) =>
+        Effect.gen(function* () {
+          yield* advance(10_000);
+          room.openSockets(engine)[0]?.close(4004);
+          yield* settleALot;
+          yield* live.networkReturned;
+          yield* advance(120_000);
+          assert.strictEqual(triesFor(room, engine), 1);
+        }),
+      );
+    }),
+  );
+
+  it.effect("does not use a refused token again, nor ask about a signed-out account", () =>
+    Effect.gen(function* () {
+      const { world, liveWorld, room, engine, adaToken } = adaWorld();
+      yield* run(world, liveWorld, (live) =>
+        Effect.gen(function* () {
+          yield* advance(10_000);
+          room.openSockets(engine)[0]?.close(4003);
+          yield* settleALot;
+          yield* waitForView((view) =>
+            view.accounts.every((account) => account.status === "signed-in"),
+          );
+          yield* live.networkReturned;
+          yield* advance(60_000);
+          assert.strictEqual(triesFor(room, engine), 1);
+          // Now the server ends the session: the account needs a new sign-in.
+          world.server.sessions.delete(adaToken);
+          yield* (yield* Accounts).checkAccounts;
+          yield* waitForView((view) =>
+            view.accounts.every((account) => account.status === "signed-out"),
+          );
+          yield* settleALot;
+          const [requests, sockets] = [world.server.requests.length, room.sockets.length];
+          yield* live.networkReturned;
+          yield* advance(120_000);
+          assert.strictEqual(world.server.requests.length, requests);
+          assert.strictEqual(room.sockets.length, sockets);
+        }),
+      );
+    }),
+  );
+
+  it.effect("tries with the shortest pauses while the network does not work yet", () =>
+    Effect.gen(function* () {
+      const at = adaWorld();
+      const { world, liveWorld, room, engine } = at;
+      yield* run(world, liveWorld, (live) =>
+        Effect.gen(function* () {
+          yield* loseNetwork(at, 100_000);
+          const before = triesFor(room, engine);
+          yield* live.networkReturned;
+          // Tries at 0.25 and 1.25 seconds fail; the network works from 2.
+          yield* advance(250);
+          yield* advance(1000);
+          assert.strictEqual(triesFor(room, engine), before + 2);
+          yield* advance(750);
+          world.server.mode = "up";
+          yield* advance(1250);
+          assert.strictEqual(triesFor(room, engine), before + 3);
+          assert.lengthOf(room.openSockets(engine), 1);
+        }),
+      );
+    }),
+  );
+
+  it.effect("makes one attempt of several windows, the computer waking and the focus", () =>
+    Effect.gen(function* () {
+      const at = adaWorld();
+      const { world, liveWorld, room, engine } = at;
+      yield* run(world, liveWorld, (live) =>
+        Effect.gen(function* () {
+          yield* loseNetwork(at, 62_000);
+          world.server.mode = "up";
+          const before = triesFor(room, engine);
+          yield* live.networkReturned;
+          yield* live.networkReturned;
+          yield* live.refresh;
+          yield* live.networkReturned;
+          yield* live.refresh;
+          yield* advance(1000);
+          yield* advance(10_000);
+          assert.strictEqual(triesFor(room, engine), before + 1);
+          assert.lengthOf(room.openSockets(engine), 1);
+
+          // Again with the focus' own try still on its way.
+          yield* loseNetwork(at, 62_000);
+          world.server.mode = "up";
+          room.hang = true;
+          const again = triesFor(room, engine);
+          yield* live.refresh;
+          yield* live.networkReturned;
+          yield* advance(1000);
+          assert.strictEqual(triesFor(room, engine), again + 1);
+        }),
+      );
+    }),
+  );
+
+  it.effect("cuts the pauses short at most twice in half a minute, however it flaps", () =>
+    Effect.gen(function* () {
+      const at = adaWorld();
+      const { world, liveWorld, room, engine } = at;
+      // For a minute the network says every `everySeconds` that it is back, and never works.
+      const triesWhileFlapping = (live: Live["Service"], everySeconds: number) =>
+        Effect.gen(function* () {
+          yield* loseNetwork(at, 100_000);
+          const before = triesFor(room, engine);
+          for (let second = 0; second < 60; second += 1) {
+            if (second % everySeconds === 0) yield* live.networkReturned;
+            yield* advance(1000);
+          }
+          return triesFor(room, engine) - before;
+        });
+      yield* run(world, liveWorld, (live) =>
+        Effect.gen(function* () {
+          // Ten flaps: four are acted on. Between them fit three tries (at
+          // 0, 1 and 3 seconds), or five while the limit holds the next back.
+          assert.strictEqual(yield* triesWhileFlapping(live, 6), 2 * (3 + 5));
+          // The last return is not dropped: once it works, the app is back.
+          world.server.mode = "up";
+          yield* advance(30_500);
+          assert.lengthOf(room.openSockets(engine), 1);
+          // Sixty flaps cost no more than ten.
+          assert.isAtMost(yield* triesWhileFlapping(live, 1), 16);
+        }),
+      );
+    }),
+  );
+
+  for (const drops of [10, 60]) {
+    it.effect(`keeps the person's idle computer connected through ${drops} drops a minute`, () =>
+      Effect.gen(function* () {
+        const { world, liveWorld, room, engine } = adaWorld();
+        const minutes = 3;
+        const half = 30_000 / drops;
+        /** When a socket reached the room, while the network drops and comes back for three minutes. */
+        const flap = (returned: Effect.Effect<void>) =>
+          Effect.gen(function* () {
+            yield* advance(200_000);
+            const opened: Array<number> = [];
+            for (let drop = 0; drop < drops * minutes; drop += 1) {
+              world.server.mode = "down";
+              for (const socket of room.openSockets()) socket.close(1006);
+              yield* advance(half);
+              world.server.mode = "up";
+              yield* returned;
+              const before = triesFor(room, engine);
+              yield* advance(half);
+              const now = yield* Clock.currentTimeMillis;
+              const reached = room.sockets
+                .filter((socket) => socket.url.includes(engine))
+                .slice(before)
+                .filter((socket) => socket.accepted).length;
+              for (let index = 0; index < reached; index += 1) opened.push(now);
+            }
+            return opened;
+          });
+        const opened = yield* run(world, liveWorld, (live) => flap(live.networkReturned));
+        assert.isAtLeast(opened.length, 3);
+        assert.isAtMost(mostInRoomSilence(opened), opensByPausesAlone);
+
+        // The room hears of none of the drops: only silence tells it.
+        const start = opened[0] ?? 0;
+        const member: RoomMember = {
+          userId: ada.id,
+          role: "owner",
+          accessEndsAt: null,
+          channelIds: [],
+          conversationIds: [],
+          spaceIds: [],
+          readAtMicros: 1,
+        };
+        let state = connect(
+          emptyRoom,
+          { connection: roomConnectionAt("idle", start - 60_000), member },
+          start - 60_000,
+        ).state;
+        for (const [index, now] of [start - 1000, ...opened].entries()) {
+          const swept = expire(state, new Map([["idle", now]]), now);
+          const next = connect(
+            swept.state,
+            { connection: roomConnectionAt(`flapping ${index}`, now), member },
+            now,
+          );
+          assert.deepStrictEqual(next.closings, []);
+          state = next.state;
+        }
+        assert.isTrue(state.connections.has("idle"));
+      }),
+    );
+  }
+
+  it.effect("reads an answer that arrived while the main thread was blocked", () =>
+    Effect.gen(function* () {
+      const { world, liveWorld, room, engine } = adaWorld();
+      yield* run(world, liveWorld, (live) =>
+        Effect.gen(function* () {
+          room.silent = true;
+          yield* live.networkReturned;
+          yield* advance(250);
+          yield* advance(networkReturnPongMillis);
+          // The timer ran first; the answer is read right after it.
+          room.openSockets(engine)[0]?.notify({
+            _tag: "Presence",
+            userId: grace.id,
+            presence: "online",
+          });
+          yield* advance(networkReturnReadMillis);
+          assert.strictEqual(triesFor(room, engine), 1);
+        }),
+      );
+    }),
+  );
+
+  it.effect("gives an open connection its whole wait again when the network returns later", () =>
+    Effect.gen(function* () {
+      const { world, liveWorld, room, engine } = adaWorld();
+      yield* run(world, liveWorld, (live) =>
+        Effect.gen(function* () {
+          // The computer wakes, its Wi-Fi is back four seconds later, and
+          // the answer comes after six: too late for the first ping alone.
+          room.silent = true;
+          yield* live.networkReturned;
+          yield* advance(4000);
+          yield* live.networkReturned;
+          yield* advance(250);
+          yield* advance(1750);
+          room.silent = false;
+          room.openSockets(engine)[0]?.notify({
+            _tag: "Presence",
+            userId: grace.id,
+            presence: "online",
+          });
+          yield* advance(10_000);
+          assert.strictEqual(triesFor(room, engine), 1);
+        }),
+      );
+    }),
+  );
+
+  it.effect("lets a try go on that began after the network came back, with short pauses", () =>
+    Effect.gen(function* () {
+      const at = adaWorld();
+      const { world, liveWorld, room, engine } = at;
+      yield* run(world, liveWorld, (live) =>
+        Effect.gen(function* () {
+          // The next try comes at 121 seconds by itself, and hangs.
+          yield* loseNetwork(at, 120_900);
+          room.hang = true;
+          const before = triesFor(room, engine);
+          yield* live.networkReturned;
+          yield* advance(250);
+          assert.strictEqual(triesFor(room, engine), before + 1);
+          assert.isFalse(room.sockets.at(-1)?.closedByApp);
+          // It gives up after 15 seconds; the next follows after one.
+          yield* advance(14_850);
+          yield* advance(1000);
+          assert.strictEqual(triesFor(room, engine), before + 2);
+        }),
+      );
+    }),
+  );
+
+  it.effect("checks an unreachable account again, then connects", () =>
+    Effect.gen(function* () {
+      const { world, liveWorld, room } = adaWorld();
+      world.server.mode = "down";
+      yield* run(
+        world,
+        liveWorld,
+        (live) =>
+          Effect.gen(function* () {
+            yield* waitForView((view) => view.accounts[0]?.status === "unreachable");
+            world.server.mode = "up";
+            yield* live.networkReturned;
+            yield* advance(250);
+            yield* waitUntil("connected", () => room.openSockets().length === 2);
+          }),
+        { ready: false },
+      );
+    }),
+  );
+
+  it.effect("still waits before reconnecting when the server closes, right after a return", () =>
+    Effect.gen(function* () {
+      const { world, liveWorld, room, engine } = adaWorld();
+      yield* run(world, liveWorld, (live) =>
+        Effect.gen(function* () {
+          yield* live.networkReturned;
+          yield* advance(250);
+          room.openSockets(engine)[0]?.close(1012);
+          yield* settleALot;
+          yield* advance(999);
+          assert.strictEqual(triesFor(room, engine), 1);
+          yield* advance(1);
+          assert.strictEqual(triesFor(room, engine), 2);
+        }),
+      );
+    }),
+  );
+
+  it.effect("sends what was written offline once, and catches up what was missed", () =>
+    Effect.gen(function* () {
+      const at = adaWorld();
+      const { world, liveWorld, engine, general, messageRoutes } = at;
+      const posts = () =>
+        world.server.requests.filter(
+          (request) =>
+            request.method === "POST" && request.path.split("?")[0]?.endsWith("/messages"),
+        );
+      const shown = yield* run(world, liveWorld, (live) =>
+        Effect.gen(function* () {
+          const messages = yield* Messages;
+          yield* loseNetwork(at, 62_000);
+          yield* messages.send(ada.id, engine, general.id, "First, offline", null);
+          yield* messages.send(ada.id, engine, general.id, "Second, offline", null);
+          yield* settleALot;
+          messageRoutes.post(general, grace, "Missed by Ada");
+          const failed = posts().length;
+          world.server.mode = "up";
+          yield* live.networkReturned;
+          yield* live.refresh;
+          yield* live.networkReturned;
+          yield* advance(250);
+          const view = yield* waitForMessages((next) => next.channel?.messages.length === 5);
+          yield* advance(120_000);
+          assert.strictEqual(posts().length, failed + 2);
+          return view;
+        }),
+      );
+      assert.deepStrictEqual(
+        shown.channel?.messages.slice(-3).map((message) => message.text),
+        ["Missed by Ada", "First, offline", "Second, offline"],
+      );
+    }),
+  );
+});
+
 describe("Checking and refusals", () => {
   it.effect("calls the check route regularly, with JSON and the token", () =>
     Effect.gen(function* () {
@@ -823,6 +1381,109 @@ describe("Checking and refusals", () => {
     }),
   );
 });
+
+/**
+ * Ada's list with a conversation with Grace ("Hello Ada"). `use` gets what
+ * each message cost: whole lists loaded, messages read in Grace's, and
+ * views told to the window.
+ */
+const withGraceListed = <A, E>(
+  use: (
+    setup: ReturnType<typeof adaWorld> & {
+      readonly withGrace: FakeChannel;
+      readonly notify: (notice: LiveNotice) => void;
+      readonly costs: () => { lists: number; reads: number; views: number };
+      readonly graces: Effect.Effect<ConversationView | null | undefined, never, Channels>;
+    },
+  ) => Effect.Effect<A, E, Services>,
+  cache?: Layer.Layer<Cache>,
+) =>
+  Effect.gen(function* () {
+    const setup = adaWorld([ada], cache);
+    const { world, liveWorld, room, engine, routes, messageRoutes } = setup;
+    const withGrace = routes.addConversation(engine, [grace, ada], grace).conversation;
+    messageRoutes.post(withGrace, grace, "Hello Ada");
+    const count = (route: string) =>
+      world.server.requests.filter(
+        (request) => request.method === "GET" && request.path.split("?")[0] === route,
+      ).length;
+    return yield* run(world, liveWorld, () =>
+      Effect.gen(function* () {
+        const channels = yield* Channels;
+        yield* settleALot;
+        let views = 0;
+        yield* channels.follow(
+          Effect.sync(() => {
+            views += 1;
+          }),
+        );
+        const taken = { lists: 0, reads: 0, views: 0 };
+        const costs = () => {
+          const now = {
+            lists: count(`/api/workspaces/${engine}/channels`),
+            reads: count(`/api/workspaces/${engine}/channels/${withGrace.id}/messages`),
+            views,
+          };
+          const since = {
+            lists: now.lists - taken.lists,
+            reads: now.reads - taken.reads,
+            views: now.views - taken.views,
+          };
+          Object.assign(taken, now);
+          return since;
+        };
+        costs();
+        return yield* use({
+          ...setup,
+          withGrace,
+          notify: (notice) => room.openSockets(engine)[0]?.notify(notice),
+          costs,
+          graces: Effect.map(
+            channels.view,
+            (view) =>
+              view.workspace?.channels.find((channel) => channel.id === withGrace.id)?.conversation,
+          ),
+        });
+      }),
+    );
+  });
+
+/**
+ * Grace edits her "Hello Ada" to "Edited", and the list load that brings
+ * the new words is held, to fail. Then she answers in the thread: a plain
+ * reply, read alone, that says nothing of the edit.
+ */
+const editWithListHeld = ({
+  world,
+  engine,
+  messageRoutes,
+  withGrace,
+  notify,
+}: Pick<ReturnType<typeof adaWorld>, "world" | "engine" | "messageRoutes"> & {
+  readonly withGrace: FakeChannel;
+  readonly notify: (notice: LiveNotice) => void;
+}) =>
+  Effect.gen(function* () {
+    const hello = messageRoutes.messages.find((message) => message.channelId === withGrace.id);
+    if (hello === undefined) throw new Error("No message");
+    const held = holdRequests(world, `/api/workspaces/${engine}/channels`, { count: 1 });
+    messageRoutes.edit(hello, "Edited");
+    notify({
+      _tag: "MessagesChanged",
+      channelId: withGrace.id,
+      change: messageRoutes.latestChangeOf(withGrace.id),
+    });
+    yield* waitUntil("the list's load is out", () => held.held() === 1);
+    const reply = () => {
+      const { sequence } = messageRoutes.reply(hello, grace, "An aside");
+      notify({
+        ...newMessage(withGrace.id, sequence),
+        authorUserId: grace.id,
+        inMainList: false,
+      });
+    };
+    return { fail: () => held.release("fail"), reply };
+  });
 
 describe("What the room says", () => {
   it.effect(
@@ -1373,7 +2034,7 @@ describe("What the room says", () => {
   );
 
   it.effect(
-    "brings a conversation someone else started into the list at its first message, then moves it up at once and loads the list once for its preview",
+    "brings a conversation someone else started into the list at its first message, then moves it up with each message, read alone",
     () =>
       Effect.gen(function* () {
         const { world, liveWorld, room, engine, general, messageRoutes, routes } = adaWorld();
@@ -1408,10 +2069,10 @@ describe("What the room says", () => {
                   ?.conversation;
               const entryBefore = conversationOf(listed)?.lastEntryAt;
               // A message in a conversation of the list moves it to the
-              // top here at once, and one load brings its words.
+              // top with its words, and loads no list.
               const listedLoads = loads();
               messageRoutes.post(started, grace, "Again");
-              socket?.notify({ _tag: "ChannelMessage", channelId: started.id, sequence: 2 });
+              socket?.notify({ ...newMessage(started.id, 2), authorUserId: grace.id });
               const bumped = yield* waitForChannels(
                 (current) => conversationOf(current)?.lastEntryPreview?.text === "Again",
               );
@@ -1428,7 +2089,7 @@ describe("What the room says", () => {
           );
         assert.isNotNull(view.workspace);
         assert.strictEqual(afterChannelMessage, 0);
-        assert.strictEqual(afterConversationMessage, 1);
+        assert.strictEqual(afterConversationMessage, 0);
         assert.notDeepEqual(after, before);
         assert.deepStrictEqual(preview, {
           kind: "message",
@@ -1437,6 +2098,226 @@ describe("What the room says", () => {
           isSelf: false,
         });
       }),
+  );
+
+  it.effect(
+    "shows a conversation's new message from one read, shared with its notification, one view and one cached row, and keeps it for a start offline",
+    () =>
+      Effect.gen(function* () {
+        const folder = makeCacheFolder();
+        const rows = watchRowsWritten();
+        yield* withGraceListed(
+          ({ liveWorld, messageRoutes, withGrace, notify, costs, graces }) =>
+            Effect.gen(function* () {
+              const { createdAt } = messageRoutes.post(withGrace, grace, "Lunch, <@user_ada>?");
+              rows.reset();
+              notify({ ...newMessage(withGrace.id, 2), authorUserId: grace.id });
+              yield* settleALot;
+              assert.deepStrictEqual(costs(), { lists: 0, reads: 1, views: 1 });
+              assert.strictEqual(rows.count(), 1);
+              assert.lengthOf(liveWorld.notifier.shown, 1);
+              const shown = yield* graces;
+              assert.strictEqual(shown?.lastEntryPreview?.isSelf, false);
+              assert.strictEqual(shown?.lastEntryPreview?.authorName, grace.name);
+              assert.strictEqual(shown?.lastEntryAt?.epochMilliseconds, Date.parse(createdAt));
+              // The room says it again: nothing more.
+              notify({ ...newMessage(withGrace.id, 2), authorUserId: grace.id });
+              yield* settleALot;
+              assert.deepStrictEqual(costs(), { lists: 0, reads: 0, views: 0 });
+            }),
+          Cache.layer({ folder }),
+        ).pipe(Effect.ensuring(Effect.sync(rows.stop)));
+        const file = readdirSync(folder).find((name) => name.endsWith(".sqlite")) ?? "";
+        const kept = openCacheDatabase(join(folder, file));
+        const words = kept
+          .workspaces()
+          .flatMap(({ id }) => kept.channels(id))
+          .map((channel) => channel.conversation?.lastEntryPreview?.text);
+        kept.close();
+        assert.isTrue(words.some((text) => text?.startsWith("Lunch, ") === true));
+      }),
+  );
+
+  it.effect("takes the message the channel on screen just read, with no read of its own", () =>
+    withGraceListed(({ engine, messageRoutes, withGrace, notify, costs, graces }) =>
+      Effect.gen(function* () {
+        yield* (yield* Channels).select(ada.id, engine, withGrace.id);
+        yield* waitForMessages((view) => view.channel?.messages.length === 1);
+        yield* settleALot;
+        costs();
+        const { position } = messageRoutes.post(withGrace, grace, "On screen");
+        // An own message, from another computer: it notifies nobody.
+        notify({ ...newMessage(withGrace.id, 2), position, authorUserId: ada.id });
+        yield* settleALot;
+        const { lists, reads } = costs();
+        assert.deepStrictEqual({ lists, reads }, { lists: 0, reads: 1 });
+        assert.strictEqual((yield* graces)?.lastEntryPreview?.text, "On screen");
+      }),
+    ),
+  );
+
+  it.effect("moves a conversation for a plain reply, and keeps its preview", () =>
+    withGraceListed(({ messageRoutes, withGrace, notify, costs, graces }) =>
+      Effect.gen(function* () {
+        const parent = messageRoutes.post(withGrace, grace, "Parent");
+        notify({ ...newMessage(withGrace.id, 2), authorUserId: grace.id });
+        yield* settleALot;
+        const reply = messageRoutes.reply(parent, grace, "An aside");
+        notify({
+          ...newMessage(withGrace.id, reply.sequence),
+          authorUserId: grace.id,
+          inMainList: false,
+        });
+        yield* settleALot;
+        assert.strictEqual(costs().lists, 0);
+        const shown = yield* graces;
+        assert.strictEqual(shown?.lastEntryPreview?.text, "Parent");
+        assert.strictEqual(shown?.lastEntryAt?.epochMilliseconds, Date.parse(reply.createdAt));
+      }),
+    ),
+  );
+
+  const listStatus = Effect.flatMap(Channels, (channels) =>
+    Effect.map(channels.view, (view) => view.workspace?.status),
+  );
+
+  it.effect("repairs a list whose load failed at the next message, though it was read", () =>
+    withGraceListed((setup) =>
+      Effect.gen(function* () {
+        const { fail, reply } = yield* editWithListHeld(setup);
+        fail();
+        yield* settleALot;
+        assert.strictEqual(yield* listStatus, "unreachable");
+        assert.strictEqual((yield* setup.graces)?.lastEntryPreview?.text, "Hello Ada");
+        setup.costs();
+        reply();
+        yield* settleALot;
+        assert.strictEqual((yield* setup.graces)?.lastEntryPreview?.text, "Edited");
+        assert.strictEqual(yield* listStatus, "loaded");
+        assert.strictEqual(setup.costs().lists, 1);
+        // Repaired: the next message loads no list.
+        reply();
+        yield* settleALot;
+        assert.strictEqual(setup.costs().lists, 0);
+      }),
+    ),
+  );
+
+  it.effect("loads the list once more when its load fails after a message came meanwhile", () =>
+    withGraceListed((setup) =>
+      Effect.gen(function* () {
+        const { fail, reply } = yield* editWithListHeld(setup);
+        reply();
+        yield* settleALot;
+        setup.costs();
+        fail();
+        yield* settleALot;
+        assert.strictEqual((yield* setup.graces)?.lastEntryPreview?.text, "Edited");
+        assert.strictEqual(yield* listStatus, "loaded");
+        assert.strictEqual(setup.costs().lists, 1);
+      }),
+    ),
+  );
+
+  it.effect("asks a server whose list keeps failing once per message, and never by itself", () =>
+    withGraceListed((setup) =>
+      Effect.gen(function* () {
+        const { world, engine } = setup;
+        const { fail, reply } = yield* editWithListHeld(setup);
+        const listPath = `/api/workspaces/${engine}/channels`;
+        fail();
+        yield* settleALot;
+        const answering = world.server.answer;
+        let asked = 0;
+        world.server.answer = async (input, init) => {
+          if (requestUrl(input).pathname !== listPath) return answering(input, init);
+          asked += 1;
+          throw new TypeError("fetch failed");
+        };
+        for (const expected of [1, 2, 3]) {
+          reply();
+          yield* settleALot;
+          assert.strictEqual(asked, expected);
+        }
+        world.server.answer = answering;
+        // Three messages while one load is out: that load, and one after it.
+        const out = holdRequests(world, listPath, { count: 1 });
+        reply();
+        yield* waitUntil("the list's load is out", () => out.held() === 1);
+        const failing = holdRequests(world, listPath);
+        failing.release("fail");
+        reply();
+        reply();
+        yield* settleALot;
+        out.release("fail");
+        yield* settleALot;
+        assert.strictEqual(out.held() + failing.held(), 2);
+        assert.strictEqual(yield* listStatus, "unreachable");
+      }),
+    ),
+  );
+
+  it.effect(
+    "loads the whole list when the message cannot be read, is gone, or the notice says nothing of it",
+    () =>
+      withGraceListed(({ world, engine, messageRoutes, withGrace, notify, costs, graces }) =>
+        Effect.gen(function* () {
+          const textNow = Effect.map(graces, (shown) => shown?.lastEntryPreview?.text);
+          const messagesPath = `/api/workspaces/${engine}/channels/${withGrace.id}/messages`;
+          // The connection drops between the notice and the read.
+          const dropped = holdRequests(world, messagesPath, { count: 1 });
+          messageRoutes.post(withGrace, grace, "Dropped");
+          notify({ ...newMessage(withGrace.id, 2), authorUserId: grace.id });
+          yield* waitUntil("the read is out", () => dropped.held() === 1);
+          assert.strictEqual(costs().lists, 0);
+          dropped.release("fail");
+          yield* waitForChannelsText(withGrace.id, "Dropped");
+          yield* settleALot;
+          assert.strictEqual(costs().lists, 1);
+
+          // No answer for three seconds: the list, once, and the late answer changes nothing.
+          const slow = holdRequests(world, messagesPath, { count: 1 });
+          messageRoutes.post(withGrace, grace, "Slow");
+          notify({ ...newMessage(withGrace.id, 3), authorUserId: grace.id });
+          yield* waitUntil("the read is out", () => slow.held() === 1);
+          yield* advance(3_000);
+          yield* waitForChannelsText(withGrace.id, "Slow");
+          yield* settleALot;
+          assert.strictEqual(costs().lists, 1);
+          slow.release();
+          yield* settleALot;
+          assert.strictEqual(costs().lists, 0);
+
+          // The read fails after a plain reply behind it was placed.
+          const behind = holdRequests(world, messagesPath, { count: 1 });
+          const parent = messageRoutes.post(withGrace, grace, "Behind a reply");
+          notify({ ...newMessage(withGrace.id, 4), authorUserId: grace.id });
+          yield* waitUntil("the read is out", () => behind.held() === 1);
+          messageRoutes.reply(parent, grace, "An aside");
+          notify({ ...newMessage(withGrace.id, 5), authorUserId: grace.id, inMainList: false });
+          yield* settleALot;
+          assert.strictEqual(costs().lists, 0);
+          assert.strictEqual(yield* textNow, "Slow");
+          behind.release("fail");
+          yield* waitForChannelsText(withGrace.id, "Behind a reply");
+          yield* settleALot;
+          assert.strictEqual(costs().lists, 1);
+
+          // Deleted before it was read.
+          messageRoutes.remove(messageRoutes.post(withGrace, grace, "Gone"));
+          notify({ ...newMessage(withGrace.id, 6), authorUserId: grace.id });
+          yield* settleALot;
+          assert.strictEqual(costs().lists, 1);
+
+          // An older server, or a history line: no `inMainList`, and no read.
+          messageRoutes.post(withGrace, grace, "Said nothing of");
+          notify({ _tag: "ChannelMessage", channelId: withGrace.id, sequence: 7 });
+          yield* settleALot;
+          const { lists, reads } = costs();
+          assert.deepStrictEqual({ lists, reads }, { lists: 1, reads: 0 });
+          assert.strictEqual(yield* textNow, "Said nothing of");
+        }),
+      ),
   );
 
   it.effect(

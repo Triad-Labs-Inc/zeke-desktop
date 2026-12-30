@@ -68,48 +68,24 @@ export interface StudioQuestionGroup {
   readonly entries: ReadonlyArray<StudioThreadQuestion>;
 }
 
-export interface StudioQuestionPlaces {
-  /** By the last message of the run that asked, under which it goes. */
-  readonly afterMessage: ReadonlyMap<string, StudioQuestionGroup>;
-  /** Asked by a run the conversation shows nothing of. */
-  readonly unplaced: ReadonlyArray<StudioQuestionGroup>;
-  readonly askingRunIds: ReadonlySet<string>;
+export interface StudioQuestionGroups {
+  /** By the run that asked; `""` for a question that names none. */
+  readonly groups: ReadonlyMap<string, StudioQuestionGroup>;
   /** The person's answers, which show at their questions. */
   readonly answerIds: ReadonlySet<string>;
   /** Whether an answer of the person's has not reached the agent yet. */
   readonly isAnswerWaiting: boolean;
 }
 
-/** Where a thread's questions and their answers belong in its conversation. */
-export const placeStudioQuestions = (
+/** A thread's questions by the run that asked them. Apart from their places, as words that stream in change nothing here. */
+export const groupStudioQuestions = (
   questions: ReadonlyArray<StudioThreadQuestion> | undefined,
-  messages: ReadonlyArray<Pick<StudioMessage, "messageId" | "runId">>,
   threadMessagesByRun: StudioChatPage["threadMessagesByRun"],
-): StudioQuestionPlaces => {
-  const byRun = new Map<string, Array<StudioThreadQuestion>>();
+): StudioQuestionGroups => {
+  const byRun = Map.groupBy(questions ?? [], ({ question }) => question.fromRunId ?? "");
   const answerIds = new Set<string>();
-  for (const entry of questions ?? []) {
-    const runId = entry.question.fromRunId ?? "";
-    const others = byRun.get(runId);
-    if (others === undefined) byRun.set(runId, [entry]);
-    else others.push(entry);
-    if (entry.answer !== null && isThreadMessageFromPerson(entry.answer)) {
-      answerIds.add(entry.answer.id);
-    }
-  }
-  const lastMessages = new Map<string, string>();
-  if (byRun.size > 0) {
-    for (const { messageId, runId } of messages) {
-      if (runId !== null) lastMessages.set(runId, messageId);
-    }
-  }
-  const afterMessage = new Map<string, StudioQuestionGroup>();
-  const unplaced: Array<StudioQuestionGroup> = [];
-  for (const [runId, entries] of byRun) {
-    const group = { key: `questions ${runId}`, entries };
-    const messageId = lastMessages.get(runId);
-    if (messageId === undefined) unplaced.push(group);
-    else afterMessage.set(messageId, group);
+  for (const { answer } of questions ?? []) {
+    if (answer !== null && isThreadMessageFromPerson(answer)) answerIds.add(answer.id);
   }
   const waiting = new Set(answerIds);
   if (waiting.size > 0) {
@@ -118,10 +94,38 @@ export const placeStudioQuestions = (
     }
   }
   return {
-    afterMessage,
-    unplaced,
-    askingRunIds: new Set(byRun.keys()),
+    groups: new Map(
+      [...byRun].map(([runId, entries]) => [runId, { key: `questions ${runId}`, entries }]),
+    ),
     answerIds,
     isAnswerWaiting: waiting.size > 0,
   };
+};
+
+export interface StudioQuestionPlaces {
+  /** By the last message of the run that asked, under which it goes. */
+  readonly afterMessage: ReadonlyMap<string, StudioQuestionGroup>;
+  /** Asked by a run the conversation shows nothing of. */
+  readonly unplaced: ReadonlyArray<StudioQuestionGroup>;
+}
+
+/** Where a thread's questions and their answers belong in its conversation. */
+export const placeStudioQuestions = (
+  groups: StudioQuestionGroups["groups"],
+  messages: ReadonlyArray<Pick<StudioMessage, "messageId" | "runId">>,
+): StudioQuestionPlaces => {
+  const lastMessages = new Map<string, string>();
+  if (groups.size > 0) {
+    for (const { messageId, runId } of messages) {
+      if (runId !== null) lastMessages.set(runId, messageId);
+    }
+  }
+  const afterMessage = new Map<string, StudioQuestionGroup>();
+  const unplaced: Array<StudioQuestionGroup> = [];
+  for (const [runId, group] of groups) {
+    const messageId = lastMessages.get(runId);
+    if (messageId === undefined) unplaced.push(group);
+    else afterMessage.set(messageId, group);
+  }
+  return { afterMessage, unplaced };
 };

@@ -20,7 +20,9 @@ export const reportUseIntervalMillis = 30_000;
  *   key press anywhere, at most every `reportUseIntervalMillis`), for the
  *   online and away dots others see;
  * - when the window gets focus, it asks the main process to reconnect at
- *   once anything waiting before its next try.
+ *   once anything waiting before its next try;
+ * - when the network comes back, it says so, also from a hidden window
+ *   (Electron's main process has no event for it, only `net.isOnline()`).
  */
 export function useLive(): LiveViewEncoded | undefined {
   const [view, setView] = useState<LiveViewEncoded>();
@@ -57,19 +59,23 @@ export function useLive(): LiveViewEncoded | undefined {
         .reportLiveUse()
         .catch((error: unknown) => console.error("Could not report the person's use", error));
     };
-    const refresh = () => {
+    const refresh = (reason: "focus" | "network-returned") => {
       window.zeke
-        .refreshLive()
+        .refreshLive(reason)
         .catch((error: unknown) => console.error("Could not refresh the live view", error));
     };
+    const focused = () => refresh("focus");
+    const networkReturned = () => refresh("network-returned");
     // Capture, so a handler that stops the event still counts as use.
     document.addEventListener("pointerdown", used, true);
     document.addEventListener("keydown", used, true);
-    window.addEventListener("focus", refresh);
+    window.addEventListener("focus", focused);
+    window.addEventListener("online", networkReturned);
     return () => {
       document.removeEventListener("pointerdown", used, true);
       document.removeEventListener("keydown", used, true);
-      window.removeEventListener("focus", refresh);
+      window.removeEventListener("focus", focused);
+      window.removeEventListener("online", networkReturned);
     };
   }, []);
 

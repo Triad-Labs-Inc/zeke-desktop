@@ -250,6 +250,11 @@ export interface AdapterRunInput {
    */
   readonly readOnlyRoots?: ReadonlyArray<string>;
   /**
+   * Zeke's own app data, which this run may not open in any mode. `privateFolders.ts` says how
+   * far each harness lets Studio hold it to that.
+   */
+  readonly privateRoots?: ReadonlyArray<string>;
+  /**
    * The run may change nothing. The runner denies every approval it asks for, so an
    * adapter only has to see that its harness asks before anything that isn't a read.
    */

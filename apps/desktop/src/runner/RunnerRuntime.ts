@@ -603,6 +603,7 @@ const startAdapterRun = (args: {
         workDir: command.workDir,
         extraWritableRoots: command.extraWritableRoots ?? [],
         readOnlyRoots: command.readOnlyRoots ?? [],
+        privateRoots: command.privateRoots ?? [],
         readOnly: isReadOnly,
         withoutOwnSetup: command.withoutOwnSetup === true,
         inputsDir: command.inputsDir ?? null,

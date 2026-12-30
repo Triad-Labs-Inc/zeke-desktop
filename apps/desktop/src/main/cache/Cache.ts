@@ -1,5 +1,5 @@
 import { noParentText, type ParentText, parentTextOf } from "@zeke/shared/mentionClaims";
-import type { ChannelView, Message, WorkspaceView } from "@zeke/shared";
+import type { ChannelView, ConversationView, Message, WorkspaceView } from "@zeke/shared";
 import { filePreviewMaxSize, type PreviewKind } from "@zeke/shared/messageFileRules";
 import { Clock, Context, Effect, Layer } from "effect";
 import { readFile } from "node:fs/promises";
@@ -1410,6 +1410,11 @@ const makeCache = ({ folder, maxPageCount, busyTimeoutMillis, previewsMaxBytes }
             withChannelList(queue, workspaceId, kept, new Set(unlistedIds)),
           );
         }),
+      saveConversation: ({ accountId, workspaceId, channelId }, conversation) =>
+        write(accountId, false, (database) => {
+          database.saveConversation(workspaceId, channelId, conversation);
+          return false;
+        }),
       channelSaves: (accountId, workspaceId) =>
         Effect.sync(() => channelSaves.get(channelSavesKey(accountId, workspaceId)) ?? 0),
       keepOnlyChannels: (accountId, workspaceId, channelIds, unlistedIds, savesBefore) =>
@@ -1978,7 +1983,8 @@ export class Cache extends Context.Service<
       ): Effect.Effect<void>;
       /**
        * The person's channels in the workspace as last saved, their
-       * conversations among them, in the server's order.
+       * conversations among them, in the server's order (those by newest
+       * entry, `saveConversation`'s included).
        */
       channels(accountId: string, workspaceId: string): Effect.Effect<ReadonlyArray<ChannelView>>;
       /**
@@ -2006,6 +2012,12 @@ export class Cache extends Context.Service<
         unlistedIds: ReadonlyArray<string>,
         hiddenConversations: ReadonlyArray<ChannelView>,
       ): Effect.Effect<void>;
+      /**
+       * Saves `conversation` on the row of `key`, a listed conversation
+       * whose last entry moved on since its list was saved, and nothing
+       * else; nothing for a conversation the cache does not hold.
+       */
+      saveConversation(key: ChannelKey, conversation: ConversationView): Effect.Effect<void>;
       /**
        * How many times the workspace's channel list was saved this run: read
        * it before a request whose answer is passed to `keepOnlyChannels`.
@@ -2394,6 +2406,7 @@ export class Cache extends Context.Service<
           change(accountId, (queue) =>
             withChannelList(queue, workspaceId, idsOf(channels), new Set(unlistedIds)),
           ),
+        saveConversation: () => Effect.void,
         channelSaves: () => Effect.succeed(0),
         keepOnlyChannels: (accountId, workspaceId, channelIds, unlistedIds) =>
           change(accountId, (queue) =>

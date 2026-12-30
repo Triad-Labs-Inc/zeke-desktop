@@ -1,6 +1,7 @@
 import { useRouter } from "expo-router";
 import { Pressable, StyleSheet, View } from "react-native";
-import { useAppSession, useWorkspace } from "../state/AppSessionProvider.tsx";
+import { useAppSession, useWorkspacePart } from "../state/AppSessionProvider.tsx";
+import { liveStatusPart } from "../state/workspaceParts.ts";
 import { useTheme } from "../theme/ThemeProvider.tsx";
 import { Avatar } from "./Avatar.tsx";
 
@@ -15,9 +16,9 @@ export function YouAvatarButton() {
   const router = useRouter();
   const { colors } = useTheme();
   const { session } = useAppSession();
-  const { workspace } = useWorkspace();
+  const { liveStatus } = useWorkspacePart(liveStatusPart);
   const account = session.account;
-  const online = workspace.live.status === "connected";
+  const online = liveStatus === "connected";
   return (
     <Pressable
       accessibilityRole="button"

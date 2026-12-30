@@ -6,7 +6,7 @@ import {
   useLayoutEffect,
   useRef,
 } from "react";
-import type { ComposerChip, MentionChip } from "../lib/mentions.ts";
+import type { ChipLook, ComposerChip, MentionChip } from "../lib/mentions.ts";
 import { cn } from "../lib/utils.ts";
 import { mentionChipClass } from "./mention-chip.tsx";
 import { SlackMark } from "./slack-mark.tsx";
@@ -36,7 +36,7 @@ export function ComposerChips({
   selected,
   readerId,
   slackPeople,
-  look: onlyLook,
+  lookOf,
   textClass = composerTextClass,
   textarea,
 }: {
@@ -53,8 +53,8 @@ export function ComposerChips({
    * width of its own.
    */
   slackPeople: ReadonlySet<string>;
-  /** The one look of every chip, in a box that names no people (Studio's). */
-  look?: MentionChip;
+  /** The look of each chip, in a box whose chips are not only people (Studio's). */
+  lookOf?: (chip: ComposerChip) => ChipLook;
   /** The text area's own padding and type, when they are not a message's. */
   textClass?: string;
   textarea: RefObject<HTMLTextAreaElement | null>;
@@ -91,8 +91,9 @@ export function ComposerChips({
   let from = 0;
   for (const chip of chips) {
     pieces.push(text.slice(from, chip.start));
+    const own = lookOf?.(chip);
     const look =
-      chip === selected ? "selected" : (onlyLook ?? chipLook(chip, readerId, slackPeople));
+      chip === selected ? "selected" : (own?.look ?? chipLook(chip, readerId, slackPeople));
     const words = text.slice(chip.start, chip.end);
     const inSlack = slackPeople.has(chip.userId) && words.startsWith("@");
     pieces.push(
@@ -100,6 +101,11 @@ export function ComposerChips({
         {inSlack ? (
           <>
             <BoxSlackMark />
+            {words.slice(1)}
+          </>
+        ) : own?.isChannel === true && words.startsWith("@") ? (
+          <>
+            <BoxChannelMark />
             {words.slice(1)}
           </>
         ) : (
@@ -143,6 +149,16 @@ function BoxSlackMark() {
     <span data-chip-slack-mark="" className="relative">
       <span className="text-transparent">@</span>
       <SlackMark className="absolute inset-0 m-auto size-[0.7em]" />
+    </span>
+  );
+}
+
+/** The `#` of a channel's chip, over its `@` as the Slack mark is: the text area keeps the `@`. */
+function BoxChannelMark() {
+  return (
+    <span data-chip-channel-mark="" className="relative">
+      <span className="text-transparent">@</span>
+      <span className="absolute inset-0 text-center text-muted-foreground">#</span>
     </span>
   );
 }

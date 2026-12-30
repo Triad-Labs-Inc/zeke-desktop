@@ -22,8 +22,10 @@ import {
   useInbox,
   usePush,
   useSavedItems,
-  useWorkspace,
+  useWorkspaceActions,
+  useWorkspacePart,
 } from "../../src/state/AppSessionProvider.tsx";
+import { inboxPart } from "../../src/state/workspaceParts.ts";
 import { useTheme } from "../../src/theme/ThemeProvider.tsx";
 import { iconStroke } from "../../src/theme/tokens.ts";
 import { AppText } from "../../src/ui/AppText.tsx";
@@ -52,7 +54,8 @@ export default function Inbox() {
   const router = useRouter();
   const { colors, spacing, radii } = useTheme();
   const insets = useSafeAreaInsets();
-  const { workspace, actions: workspaceActions } = useWorkspace();
+  const workspace = useWorkspacePart(inboxPart);
+  const workspaceActions = useWorkspaceActions();
   const { inbox, actions } = useInbox();
   const { saved, actions: savedActions } = useSavedItems();
   const { push, actions: pushActions } = usePush();
@@ -126,7 +129,7 @@ export default function Inbox() {
         }}
       >
         <LiveBanner
-          status={workspace.live.status}
+          status={workspace.liveStatus}
           problem={null}
           onRetry={workspaceActions.reconnect}
         />

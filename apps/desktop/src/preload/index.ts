@@ -517,7 +517,7 @@ const api: ZekeApi = {
     };
   },
   getLive: () => ipcRenderer.invoke(IpcChannel.getLive),
-  refreshLive: () => ipcRenderer.invoke(IpcChannel.refreshLive),
+  refreshLive: (reason) => ipcRenderer.invoke(IpcChannel.refreshLive, reason),
   reportLiveUse: () => ipcRenderer.invoke(IpcChannel.reportLiveUse),
   reportTyping: (accountId, workspaceId, channelId, typing, parentMessageId) =>
     ipcRenderer.invoke(IpcChannel.reportTyping, {

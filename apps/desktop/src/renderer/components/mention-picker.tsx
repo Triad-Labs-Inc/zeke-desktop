@@ -281,10 +281,12 @@ export function MentionButton({
   textarea,
   picker,
   disabled,
+  label = "Mention someone",
 }: {
   textarea: RefObject<HTMLTextAreaElement | null>;
   picker: TriggerMenuController;
   disabled: boolean;
+  label?: string;
 }) {
   return (
     <Tooltip>
@@ -294,7 +296,7 @@ export function MentionButton({
             variant="ghost"
             size="icon-row"
             className="w-7 text-muted-foreground"
-            aria-label="Mention someone"
+            aria-label={label}
             disabled={disabled}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => {
@@ -306,7 +308,7 @@ export function MentionButton({
       >
         <AtSignIcon aria-hidden="true" />
       </TooltipTrigger>
-      <TooltipContent side="top">Mention someone</TooltipContent>
+      <TooltipContent side="top">{label}</TooltipContent>
     </Tooltip>
   );
 }

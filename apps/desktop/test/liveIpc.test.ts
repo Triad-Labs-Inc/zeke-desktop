@@ -3,7 +3,7 @@ import { LiveView } from "@zeke/shared";
 import { Effect, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { IpcChannel } from "../src/ipc.ts";
-import { makeLiveIpcHandlers } from "../src/main/live/liveIpc.ts";
+import { type LiveIpcHandlers, makeLiveIpcHandlers } from "../src/main/live/liveIpc.ts";
 import { stateChangeGapMillis } from "../src/main/live/ownSignals.ts";
 import { ada, grace, makeWorld, sealForTest, settle, waitForView } from "./accountsFakes.ts";
 import { installChannelRoutes, makeChannelsWorld, waitForChannels } from "./channelsFakes.ts";
@@ -63,6 +63,14 @@ const withHandlers = <A, E>(
       ),
     ),
   );
+
+/** Asks for a refresh as the window does, and gives it a second to act. */
+const refreshWith = (handlers: LiveIpcHandlers, input: unknown) =>
+  Effect.gen(function* () {
+    yield* handlers[IpcChannel.refreshLive](input);
+    yield* TestClock.adjust("1 second");
+    for (let index = 0; index < 10; index += 1) yield* settle;
+  });
 
 describe("Live IPC handlers", () => {
   it.effect("answer with a LiveView the shared Schema decodes, holding no token", () =>
@@ -151,6 +159,32 @@ describe("Live IPC handlers", () => {
         { _tag: "Away" },
         { _tag: "Active" },
       ]);
+    }),
+  );
+
+  it.effect("tell the network's return from the window's focus, whatever else is sent", () =>
+    Effect.gen(function* () {
+      const { world, liveWorld } = adaWorld();
+      yield* withHandlers(world, liveWorld, (handlers) =>
+        Effect.gen(function* () {
+          const { room } = liveWorld;
+          yield* settle;
+          const tries = room.sockets.length;
+          const stop = Effect.gen(function* () {
+            room.openSockets()[0]?.close(4004);
+            for (let index = 0; index < 10; index += 1) yield* settle;
+          });
+          // Only the focus starts a stopped connection again.
+          yield* stop;
+          yield* refreshWith(handlers, "network-returned");
+          assert.strictEqual(room.sockets.length, tries);
+          yield* refreshWith(handlers, { reason: "network-returned" });
+          assert.strictEqual(room.sockets.length, tries + 1);
+          yield* stop;
+          yield* refreshWith(handlers, "focus");
+          assert.strictEqual(room.sockets.length, tries + 2);
+        }),
+      );
     }),
   );
 });

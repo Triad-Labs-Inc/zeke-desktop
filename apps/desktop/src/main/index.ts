@@ -131,7 +131,7 @@ import {
   makeMessageLinksIpcHandlers,
   type MessageLinksIpcHandlers,
 } from "./messageLinks/messageLinksIpc.ts";
-import { electronLiveListener } from "./live/electronServices.ts";
+import { electronLiveListener, followResume } from "./live/electronServices.ts";
 import { Live } from "./live/Live.ts";
 import { type LiveIpcHandlers, makeLiveIpcHandlers } from "./live/liveIpc.ts";
 import { Docs } from "./docs/Docs.ts";
@@ -607,10 +607,11 @@ const servicesLayer = (
     build,
     storageFolder,
     storageRoot: storage,
+    serverAddress,
     appPageUrl: appPageUrl(),
     boardPreviewPageUrl: pageUrlBesideApp(boardPreviewPageName),
     bootstrap: studioBootstrap,
-  });
+  }).pipe(Layer.provide(server));
   // Publishing a Studio document into a Space: Studio's file and store, the
   // account's session, and the docs and Spaces lists it refreshes.
   const studioPublish = StudioPublish.layer.pipe(
@@ -1070,7 +1071,7 @@ const runApp = (
       studioMachineLoadHandlers.resolve(yield* makeStudioMachineLoadIpcHandlers);
       // Electron calls these outside this Effect; they run with its services.
       const services = yield* Effect.context<
-        Accounts | Join | Unread | SlackReads | Attachments | Slack | DocSync
+        Accounts | Join | Unread | SlackReads | Attachments | Slack | DocSync | Live
       >();
       const runFork = Effect.runForkWith(services);
       const runPromise = Effect.runPromiseWith(services);
@@ -1124,6 +1125,8 @@ const runApp = (
         runFork(unread.windowFocusChanged(focused));
         runFork(slackReads.windowFocusChanged(focused));
       });
+      const live = yield* Live;
+      followResume(() => runFork(live.networkReturned));
       // Links that arrived earlier wait in `appLinks` until now.
       appLinks.deliverTo({
         signIn: (code) => runFork(accounts.completeSignIn(code)),

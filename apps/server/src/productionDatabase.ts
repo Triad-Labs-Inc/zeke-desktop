@@ -70,7 +70,8 @@ export const newestMigrationOf = (hashes: Readonly<Record<string, string>>): str
  * - The server's role can read and write every table and sequence
  *   (`pg_read_all_data`, `pg_write_all_data`), not change the schema: that
  *   is the migrations' job. The migrations create only tables, indexes and
- *   constraints, which those two roles cover.
+ *   constraints, which those two roles cover, and the `btree_gin` extension,
+ *   which every role may use.
  * - Hyperdrive caching is off: Postgres is the source of truth for every
  *   permission check, and a read right after a write must see it.
  */

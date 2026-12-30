@@ -272,6 +272,16 @@ export const maxConnectionsPerPerson = 10;
 export const heartbeatSilenceMilliseconds = 3 * liveHeartbeatSeconds * 1000;
 
 /**
+ * How long one of a person's connections must have been silent to make
+ * room for a new one of theirs at {@link maxConnectionsPerPerson}, before
+ * any that still pings. Every app pings each heartbeat (30 seconds), so a
+ * live one is only this late when its pings are held up for half a
+ * heartbeat more. Should that happen, it is told `checkAgain` and comes
+ * back by itself, unlike one closed with `tooManyConnections`.
+ */
+export const silentAtLimitMilliseconds = 1.5 * liveHeartbeatSeconds * 1000;
+
+/**
  * The longest the room goes without looking for silent connections while
  * it holds any. It is the time after which a live app that is not used
  * shows as away, so an app that died never shows as online much longer
@@ -319,11 +329,18 @@ export const closingDue = (
   now: number,
 ): Closing | undefined => closingFor(state.members.get(connection.userId), connection, now);
 
+/** When `connection` last pinged; one that has not pinged yet counts from when it opened. */
+const heardAtOf = (connection: RoomConnection, lastPingAt: ReadonlyMap<string, number>) =>
+  Math.max(
+    connection.connectedAt,
+    lastPingAt.get(connection.connectionId) ?? Number.NEGATIVE_INFINITY,
+  );
+
 /**
  * The connections whose app has not pinged for longer than
  * {@link heartbeatSilenceMilliseconds} at `now`, to close with
  * `checkAgain`. `lastPingAt` holds when each connection last pinged, by
- * connection id; one that has not pinged yet counts from when it opened.
+ * connection id.
  */
 export const silentConnections = (
   state: RoomState,
@@ -331,13 +348,7 @@ export const silentConnections = (
   now: number,
 ): Array<Closing> =>
   [...state.connections.values()]
-    .filter((connection) => {
-      const heardAt = Math.max(
-        connection.connectedAt,
-        lastPingAt.get(connection.connectionId) ?? Number.NEGATIVE_INFINITY,
-      );
-      return now - heardAt > heartbeatSilenceMilliseconds;
-    })
+    .filter((connection) => now - heardAtOf(connection, lastPingAt) > heartbeatSilenceMilliseconds)
     .map((connection) => ({
       connectionId: connection.connectionId,
       code: liveCloseCodes.checkAgain,
@@ -753,18 +764,23 @@ const sessionClosings = (state: RoomState, sessionId: string): Array<Closing> =>
  * nothing, not even `Hello`, which names people and their presence.
  *
  * Past {@link maxConnectionsPerPerson}, one of the person's other
- * connections is closed with `tooManyConnections`, which the app does not
- * reconnect by itself: one past its deadline first, else the one checked
- * longest ago. `Room.ts` closes silent connections ({@link expire}) just
- * before, so an app that went to sleep makes room first. Closing an old
- * one rather than refusing the new one: an app that lost its network
+ * connections is closed: one past its deadline first; else, with
+ * `checkAgain`, the one silent longest, if it has been for
+ * {@link silentAtLimitMilliseconds} (`lastPingAt`, which `Room.ts` reads
+ * only for a person at the limit); else the one checked longest ago. All
+ * but the silent one get `tooManyConnections`, which the app does not
+ * reconnect by itself. `Room.ts` closes silent connections ({@link expire})
+ * just before, so an app that went to sleep makes room first. Closing an
+ * old one rather than refusing the new one: an app that lost its network
  * leaves its old socket open on this side for a while, and its reconnect
- * must win over that dead socket.
+ * must win over that dead socket. Computers on a network that drops leave
+ * several, which must not cost the person an idle computer that is live.
  */
 export const connect = (
   state: RoomState,
   input: { readonly connection: RoomConnection; readonly member: RoomMember },
   now: number,
+  lastPingAt?: ReadonlyMap<string, number>,
 ): RoomOutcome => {
   const { connection } = input;
   if (state.endedSessions.has(connection.sessionId)) {
@@ -800,19 +816,34 @@ export const connect = (
     return { state, deliveries: [], closings: [alreadyDue] };
   }
   const isDue = (other: RoomConnection) => closingDue(state, other, now) !== undefined;
+  /** How long `other` has been silent, or `0` while that is still normal. */
+  const silence = (other: RoomConnection) => {
+    const silentFor = lastPingAt === undefined ? 0 : now - heardAtOf(other, lastPingAt);
+    return silentFor > silentAtLimitMilliseconds ? silentFor : 0;
+  };
   const theirs = [...state.connections.values()]
     .filter((other) => other.userId === connection.userId)
     .toSorted(
       (first, second) =>
-        Number(isDue(second)) - Number(isDue(first)) || first.checkedAt - second.checkedAt,
+        Number(isDue(second)) - Number(isDue(first)) ||
+        silence(second) - silence(first) ||
+        first.checkedAt - second.checkedAt,
     );
   const evicted: Array<Closing> = theirs
     .slice(0, Math.max(0, theirs.length + 1 - maxConnectionsPerPerson))
-    .map((other) => ({
-      connectionId: other.connectionId,
-      code: liveCloseCodes.tooManyConnections,
-      reason: closeReasons.tooManyConnections,
-    }));
+    .map((other) =>
+      !isDue(other) && silence(other) > 0
+        ? {
+            connectionId: other.connectionId,
+            code: liveCloseCodes.checkAgain,
+            reason: closeReasons.noHeartbeat,
+          }
+        : {
+            connectionId: other.connectionId,
+            code: liveCloseCodes.tooManyConnections,
+            reason: closeReasons.tooManyConnections,
+          },
+    );
   const withRoom = withoutConnections(state, evicted, now);
   const after: RoomState = {
     ...state,

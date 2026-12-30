@@ -44,7 +44,7 @@ import {
   waitForEffect,
   withReadySupervisor,
 } from "./studioRunnerTestHelpers.ts";
-import { noQuestionTools } from "./studioStoreTestHelpers.ts";
+import { noQuestionTools, noStudioWorkspace } from "./studioStoreTestHelpers.ts";
 import { makeStudioHarness } from "./studioServiceTestHelpers.ts";
 
 afterEach(cleanupTempDirs);
@@ -269,6 +269,7 @@ describe("main's answers to the Zeke tools", () => {
         target: makeBaseTarget(),
       });
       const call = makeStudioZekeTools({
+        workspace: noStudioWorkspace,
         store,
         startThread,
         stopThread,
@@ -286,6 +287,7 @@ describe("main's answers to the Zeke tools", () => {
       const elsewhere = { ...here, scope: { ...scope, workspaceId: "another" } };
       assert.strictEqual(errorOf(yield* call(elsewhere, tool, {})), "not_found");
       const closed = makeStudioZekeTools({
+        workspace: noStudioWorkspace,
         store,
         startThread,
         stopThread,
@@ -350,6 +352,7 @@ describe("main's answers to the Zeke tools", () => {
     return Effect.gen(function* () {
       const store = yield* StudioStore;
       const call = makeStudioZekeTools({
+        workspace: noStudioWorkspace,
         store,
         startThread,
         stopThread,
@@ -501,7 +504,7 @@ describe("the way from a run to main", () => {
 
 describe("what a new session is told about the Zeke tools", () => {
   it("is a short block of its own, after the document guidance", () => {
-    assert.isBelow(zekeToolInstructions.length, 1_500);
+    assert.isBelow(zekeToolInstructions.length, 2_000);
     assert.include(zekeToolInstructions, `\`${tool}\``);
     assert.notInclude(studioDocumentWorkflowInstructions, "zeke_");
     assert.strictEqual(

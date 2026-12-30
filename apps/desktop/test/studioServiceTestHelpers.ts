@@ -1,6 +1,7 @@
 import type { AccountsView, WorkspacesView } from "@zeke/shared";
 import { Effect, Layer } from "effect";
 import { rmSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { Accounts, type SignedInSession, SystemBrowser } from "../src/main/accounts/Accounts.ts";
 import { Clipboard } from "../src/main/members/Members.ts";
@@ -22,11 +23,16 @@ import {
   type StudioDirectoryError,
   StudioFileShell,
 } from "../src/main/studio/StudioDirectories.ts";
+import {
+  StudioWorkspace,
+  type StudioWorkspaceService,
+} from "../src/main/studio/StudioWorkspace.ts";
 import { Workspaces } from "../src/main/workspaces/Workspaces.ts";
 import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
 import type { HarnessAdapter } from "../src/runner/HarnessAdapter.ts";
 import type { StudioChangedEvent, StudioInvalidatedEvent } from "../src/studioIpc.ts";
 import { makePairedRunnerFactory, makeTempDir } from "./studioRunnerTestHelpers.ts";
+import { noStudioWorkspace } from "./studioStoreTestHelpers.ts";
 
 export const wsAId = "00000000-0000-4000-8000-000000000001";
 export const wsBId = "00000000-0000-4000-8000-000000000002";
@@ -97,6 +103,8 @@ export const makeStudioHarness = (options?: {
   readonly downloadsFolder?: string;
   readonly storageRoot?: string;
   readonly studioRoot?: string;
+  /** The channels and Spaces agents read; missing, their server can't be reached. */
+  readonly workspace?: StudioWorkspaceService;
 }): StudioServiceHarness => {
   const storageRoot = options?.storageRoot ?? makeTempDir("zeke-studio-svc-db-");
   const studioRoot = options?.studioRoot ?? makeTempDir("zeke-studio-svc-root-");
@@ -374,6 +382,7 @@ export const makeStudioHarness = (options?: {
         supervisorLayer,
         directoriesLayer,
         listenerLayer,
+        Layer.succeed(StudioWorkspace, options?.workspace ?? noStudioWorkspace),
         Layer.succeed(
           StudioConfig,
           StudioConfig.of({
@@ -489,6 +498,29 @@ export const makeStudioHarness = (options?: {
     layer: studioLayer,
   };
 };
+
+/** Runs `work` and answers how often it called a function of Node's file modules. */
+export const countCalls = <A, E, R>(module: object, name: string, work: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const real: unknown = Reflect.get(module, name);
+    if (typeof real !== "function") throw new Error(`There is no function ${name}.`);
+    let count = 0;
+    Reflect.set(module, name, (...args: Array<unknown>) => {
+      count += 1;
+      const answer: unknown = Reflect.apply(real, undefined, args);
+      return answer;
+    });
+    syncBuiltinESMExports();
+    yield* work.pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          Reflect.set(module, name, real);
+          syncBuiltinESMExports();
+        }),
+      ),
+    );
+    return count;
+  });
 
 export const manyTokensAdapter = (): HarnessAdapter => ({
   ...makeFakeAdapter({ provider: "claude-code" }),

@@ -1,6 +1,6 @@
 import type { StudioThreadMessage } from "@zeke/shared";
 import { readStudioAskedFor, type StudioPausedTalk } from "@zeke/shared/studioThreadTalks";
-import { Fragment, memo, useMemo, useRef } from "react";
+import { Fragment, memo, useRef } from "react";
 import { usePressInPlace } from "../../lib/pressInPlace.ts";
 import { studioThreadTitle } from "../../lib/studioProjects.ts";
 import { isStudioTalkPaused, studioSentWords } from "../../lib/studioSentMail.ts";
@@ -99,24 +99,18 @@ function StudioSentCard({
 
 /** What a run sent to other threads, under its reply. */
 export const StudioSentMail = memo(function StudioSentMail({
-  runId,
   messages,
   onOpenLink,
   resolveLocalLink,
 }: {
-  readonly runId: string;
-  /** Everything its thread sent. */
+  /** Only that run's own. */
   readonly messages: ReadonlyArray<StudioThreadMessage> | undefined;
   readonly onOpenLink: (url: string) => void;
   readonly resolveLocalLink: (filePath: string) => MarkdownLocalLinkResolution | null;
 }) {
-  const sent = useMemo(
-    () => (messages ?? []).filter(({ fromRunId }) => fromRunId === runId),
-    [messages, runId],
-  );
-  return sent.length === 0 ? null : (
+  return messages === undefined ? null : (
     <ul aria-label="Messages to other threads" className="flex min-w-0 flex-col gap-2">
-      {sent.map((message) => (
+      {messages.map((message) => (
         <StudioSentCard
           key={message.id}
           message={message}
