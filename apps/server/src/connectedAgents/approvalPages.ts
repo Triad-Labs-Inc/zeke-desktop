@@ -155,10 +155,19 @@ export interface ApprovalView {
 export const approvePage = ({ app, workspaces, connected }: ApprovalView) => {
   const title = `Let ${inSentence(app)} use Zeke as you?`;
   const open = workspaces.filter((workspace) => !workspace.turnedOff);
+  // An admin's off and on takes a workspace out of a connection to all of
+  // them, and only the person may put it back: never by just pressing Connect.
+  const mustAllowAgain = (workspace: WorkspaceForAgent) =>
+    connected?.allWorkspaces === true && !workspace.turnedOff && !workspace.allowed;
+  const all = connected?.allWorkspaces === true && !workspaces.some(mustAllowAgain);
   const intro = `${provenance(app)}${
     connected === undefined
       ? ""
-      : `\n          ${note(`Connected already. These are its settings now.`)}`
+      : `\n          ${note(
+          workspaces.some(mustAllowAgain)
+            ? "Connected already, but not in every workspace now."
+            : "Connected already. These are its settings now.",
+        )}`
   }`;
   if (workspaces.length === 0) {
     return page(
@@ -172,7 +181,6 @@ export const approvePage = ({ app, workspaces, connected }: ApprovalView) => {
       ${finished("", "Nothing was connected.", app)}`,
     );
   }
-  const all = connected?.allWorkspaces === true;
   return page(
     title,
     `${heading(title, intro)}
@@ -191,7 +199,11 @@ export const approvePage = ({ app, workspaces, connected }: ApprovalView) => {
                   disabled: workspace.turnedOff,
                   ...(workspace.turnedOff
                     ? { note: "An admin turned off connected agents here." }
-                    : {}),
+                    : mustAllowAgain(workspace)
+                      ? {
+                          note: "Agents were turned off and on again here. Tick it to allow it again.",
+                        }
+                      : {}),
                   on:
                     !workspace.turnedOff &&
                     (connected === undefined

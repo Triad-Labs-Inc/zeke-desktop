@@ -637,6 +637,7 @@ describe("@zeke/db exports", () => {
       "sweepSlackConnectAttempts",
       "sweepSpacesWithoutEditor",
       "sweepUnapprovedOAuthClients",
+      "undoNewAgentConnection",
       "undoSlackAutoSync",
       "unlinkSlackChannel",
       "unpinMessage",

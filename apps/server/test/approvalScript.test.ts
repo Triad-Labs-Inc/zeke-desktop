@@ -239,6 +239,9 @@ describe("the approval pages' script", () => {
   );
 });
 
+const checked = (html: string) =>
+  [...html.matchAll(/value="([^"]+)" checked/g)].map((match) => match[1]);
+
 describe("the approval pages", () => {
   it("escape whatever an app or a person named", () => {
     const nasty = `<img src=x onerror="a">&'`;
@@ -258,6 +261,35 @@ describe("the approval pages", () => {
       assert.notInclude(html, `onerror="`);
       assert.include(html, "&lt;img");
     }
+  });
+
+  it("start a connection to everything from the workspaces it works in, when one must be allowed again", () => {
+    const connected = { canSend: false, canEdit: true, allWorkspaces: true };
+    const allowed = workspace("w1", "Fernhill", { allowed: true });
+    const off = workspace("w3", "Triage", { turnedOff: true });
+    const again = "Agents were turned off and on again here. Tick it to allow it again.";
+
+    const html = approvePage({
+      app,
+      workspaces: [allowed, workspace("w2", "Marlow"), off],
+      connected,
+    });
+    assert.deepStrictEqual(checked(html), ["picked", "w1", "read", "edit"]);
+    assert.strictEqual(html.split(again).length, 2);
+    assert.include(html, "Connected already, but not in every workspace now.");
+    // One that is off now is no choice to make here.
+    const works = approvePage({ app, workspaces: [allowed, off], connected });
+    assert.deepStrictEqual(checked(works), ["w1", "all", "read", "edit"]);
+    assert.notInclude(works, again);
+    // Not picked is not turned off.
+    assert.notInclude(
+      approvePage({
+        app,
+        workspaces: [allowed, workspace("w2", "Marlow")],
+        connected: { ...connected, allWorkspaces: false },
+      }),
+      again,
+    );
   });
 
   it("show an unproven app's whole return address, a lookalike host in its real letters", () => {

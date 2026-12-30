@@ -171,9 +171,11 @@ export {
   NoAgentConnection,
   noteAgentConnectionUsed,
   saveAgentConnection,
+  type SavedAgentConnection,
   setAgentConnectionAccess,
   setAgentConversationOpen,
   setConnectedAgentsEnabled,
+  undoNewAgentConnection,
   type WorkspaceForAgent,
 } from "./agentConnections.ts";
 export {

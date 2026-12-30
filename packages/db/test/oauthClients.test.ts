@@ -40,9 +40,12 @@ describe("sweepUnapprovedOAuthClients", () => {
             yield* ageOAuthClientForTests(clientId, 24 * 90);
           }
           yield* saveAgentConnection({ userId: ada, clientId: approved, choice: everywhere });
-          yield* endAgentConnection(
-            yield* saveAgentConnection({ userId: ada, clientId: ended, choice: everywhere }),
-          );
+          const saved = yield* saveAgentConnection({
+            userId: ada,
+            clientId: ended,
+            choice: everywhere,
+          });
+          yield* endAgentConnection(saved.connection);
 
           assert.isAtLeast(yield* sweepUnapprovedOAuthClients, 1);
 
@@ -96,7 +99,11 @@ describe("sweepOAuthTokens", () => {
           const userId = yield* insertUser("Ada");
           const clientId = id("app");
           yield* ageOAuthClientForTests(clientId, 1);
-          const connection = yield* saveAgentConnection({ userId, clientId, choice: everywhere });
+          const { connection } = yield* saveAgentConnection({
+            userId,
+            clientId,
+            choice: everywhere,
+          });
           const add = (kind: "access" | "refresh" | "renewed", hours: number) =>
             addSpentOAuthTokenForTests({
               connectionId: connection.id,

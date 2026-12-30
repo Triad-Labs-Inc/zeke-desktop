@@ -1,5 +1,13 @@
 import { assert, describe, it } from "@effect/vitest";
-import { Effect } from "effect";
+import { sql } from "drizzle-orm";
+import { Deferred, Effect, Fiber } from "effect";
+import {
+  Database,
+  drizzleOf,
+  inTransaction,
+  toDatabaseError,
+  type Transaction,
+} from "../src/Database.ts";
 import {
   AgentWorkspaceNotAllowed,
   ConnectedAgentsTurnedOff,
@@ -23,7 +31,9 @@ import {
   setAgentConnectionAccess,
   setAgentConversationOpen,
   setConnectedAgentsEnabled,
+  setGuestAccessEnd,
   startConversation,
+  undoNewAgentConnection,
 } from "../src/index.ts";
 import {
   addSpentOAuthTokenForTests,
@@ -61,7 +71,7 @@ const connect = (
     userId,
     clientId,
     choice: { workspaces, canSend: false, canEdit: true, ...access },
-  });
+  }).pipe(Effect.map((saved) => saved.connection));
 
 /** What a call naming the workspace is told: `works`, or the refusal's tag. */
 const reach = (connection: AgentConnection, workspaceId: string) =>
@@ -94,6 +104,52 @@ const idOf = (tokenHash: string, resource = "https://zeke.test/mcp") =>
     Effect.map((found) => found.connection.id),
     Effect.catchTag("NoAgentConnection", () => Effect.undefined),
   );
+
+/**
+ * Runs `write` in a transaction of its own, starts `other`, waits until that
+ * one is blocked by it, then runs `then` in the first and commits.
+ */
+const whileBlocked = <A, E>(
+  write: (tx: Transaction) => Effect.Effect<unknown, unknown>,
+  other: Effect.Effect<A, E, Database>,
+  then: (tx: Transaction) => Effect.Effect<unknown, unknown> = () => Effect.void,
+) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const holding = yield* Deferred.make<number>();
+    const goOn = yield* Deferred.make<void>();
+    const holder = yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        yield* write(tx);
+        const { rows } = yield* tx.execute<{ readonly pid: number }>(
+          sql`select pg_backend_pid()::int as pid`,
+        );
+        yield* Deferred.succeed(holding, rows[0]?.pid ?? 0);
+        yield* Deferred.await(goOn);
+        yield* then(tx);
+      }).pipe(Effect.orDie),
+    ).pipe(Effect.forkChild);
+    const pid = yield* Deferred.await(holding);
+    const waiting = yield* other.pipe(Effect.exit, Effect.forkChild);
+    const isBlocked = drizzle
+      .execute(
+        sql`select 1 from pg_stat_activity
+          where datname = current_database() and ${pid}::int = any(pg_blocking_pids(pid))`,
+      )
+      .pipe(
+        Effect.map((result) => result.rows.length > 0),
+        Effect.mapError(toDatabaseError),
+      );
+    let blocked = yield* isBlocked;
+    for (let tries = 0; !blocked && tries < 300; tries += 1) {
+      yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 10)));
+      blocked = yield* isBlocked;
+    }
+    assert.isTrue(blocked);
+    yield* Deferred.succeed(goOn, undefined);
+    yield* Fiber.join(holder);
+    return yield* yield* Fiber.join(waiting);
+  });
 
 describe("a connection", () => {
   it.effect(
@@ -350,7 +406,139 @@ describe("where a connection works", () => {
   );
 });
 
+describe("a new connection that could not be finished", () => {
+  it.effect(
+    "is taken back, but not once another approval finished on it",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const { ada, fernhill, clientId } = yield* makeTeam;
+          const save = saveAgentConnection({
+            userId: ada,
+            clientId,
+            choice: { workspaces: [fernhill], canSend: false, canEdit: false },
+          });
+          const alone = yield* save;
+          assert.isTrue(alone.isNew);
+          yield* undoNewAgentConnection(alone.connection);
+          assert.strictEqual(yield* reach(alone.connection, fernhill), "ended");
+
+          const { connection, isNew } = yield* save;
+          assert.isTrue(isNew);
+          assert.isFalse((yield* save).isNew);
+          // The other approval's consent is written, not committed yet, when the undo starts.
+          yield* whileBlocked(
+            (tx) =>
+              tx.execute(sql`insert into oauth_consents
+                (id, client_id, user_id, reference_id, scopes, created_at, updated_at)
+                values (${crypto.randomUUID()}, ${clientId}, ${ada}, ${connection.id},
+                  array['read'], now(), now())`),
+            undoNewAgentConnection(connection),
+          );
+          assert.strictEqual(yield* reach(connection, fernhill), "works");
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("turning connected agents off", () => {
+  it.effect(
+    "waits for a member's own write that goes on to the workspace, without deadlock",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const { ada, bob, fernhill, clientId } = yield* makeTeam;
+          const connection = yield* connect(bob, clientId, "all");
+          // As turning on a doc's public link does: the own member row, then the workspace.
+          const { changed } = yield* whileBlocked(
+            (tx) =>
+              tx.execute(sql`select 1 from workspace_members
+                where workspace_id = ${fernhill}::uuid and user_id = ${bob} for update`),
+            setConnectedAgentsEnabled(yield* adminOf(fernhill, ada), false),
+            (tx) =>
+              tx.execute(sql`select 1 from workspaces where id = ${fernhill}::uuid for share`),
+          );
+          assert.isTrue(changed);
+          assert.strictEqual(yield* reach(connection, fernhill), "turned off");
+        }),
+      ),
+    timeout,
+  );
+
+  it.effect(
+    "is not forgotten by an approval made while a guest's access has ended",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const { ada, fernhill, marlow, clientId } = yield* makeTeam;
+          const guest = yield* insertUser("Gus");
+          const own = (yield* createWorkspace({ name: "Gus's", userId: guest })).id;
+          for (const workspaceId of [fernhill, marlow]) {
+            yield* addWorkspaceMemberForTests({ workspaceId, userId: guest, role: "guest" });
+          }
+          const all = yield* connect(guest, clientId, "all");
+          const pickedId = yield* makeApp;
+          const picked = yield* connect(guest, pickedId, [own, fernhill, marlow]);
+          const admin = yield* adminOf(fernhill, ada);
+          yield* setConnectedAgentsEnabled(admin, false);
+          yield* setConnectedAgentsEnabled(admin, true);
+          for (const workspaceId of [fernhill, marlow]) {
+            yield* endGuestAccessForTests({ workspaceId, userId: guest });
+          }
+          yield* connect(guest, pickedId, [own]);
+          yield* connect(guest, pickedId, "all");
+          yield* connect(guest, clientId, "all");
+
+          const later = new Date(Date.now() + 86_400_000);
+          yield* setGuestAccessEnd(admin, guest, later);
+          yield* setGuestAccessEnd(yield* adminOf(marlow, ada), guest, later);
+          for (const connection of [all, picked]) {
+            assert.strictEqual(yield* reach(connection, fernhill), "not allowed");
+            assert.strictEqual(yield* reach(connection, marlow), "works");
+          }
+          // Now that they see it, choosing everything allows it.
+          yield* connect(guest, clientId, "all");
+          assert.strictEqual(yield* reach(all, fernhill), "works");
+        }),
+      ),
+    timeout,
+  );
+});
+
 describe("opened DMs", () => {
+  it.effect(
+    "are refused in the words of what went away meanwhile",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const { ada, bob, fernhill, clientId } = yield* makeTeam;
+          const connection = yield* connect(bob, clientId, "all");
+          const workspace = yield* findAgentWorkspace(connection, fernhill);
+          const { conversation } = yield* startConversation(workspace.member, [ada]);
+          const access = yield* findChannelAccess(workspace.member, conversation.id);
+          const open = setAgentConversationOpen(workspace, access, true).pipe(Effect.flip);
+          const ended = yield* whileBlocked(
+            (tx) => tx.execute(sql`delete from agent_connections where id = ${connection.id}`),
+            open,
+          );
+          assert.instanceOf(ended, NoAgentConnection);
+
+          yield* connect(bob, clientId, "all");
+          const again = yield* findAgentConnectionToApp({ userId: bob, clientId });
+          assert.isDefined(again);
+          const gone = yield* whileBlocked(
+            (tx) => tx.execute(sql`delete from channels where id = ${conversation.id}::uuid`),
+            setAgentConversationOpen(yield* findAgentWorkspace(again, fernhill), access, true).pipe(
+              Effect.flip,
+            ),
+          );
+          assert.instanceOf(gone, NoChannelAccess);
+        }),
+      ),
+    timeout,
+  );
+
   it.effect(
     "are only the person's own, one by one, and close with the workspace",
     () =>

@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "9bdb8640-695c-456b-b5d8-3aa9c9f579f8",
+  "id": "0d16506b-80b8-464d-9e02-f7f0826f649e",
   "prevIds": [
     "315fe1ee-ff56-4308-84ab-b7e13095cf81"
   ],
@@ -154,6 +154,28 @@
         "n|col|public.oauth_refresh_tokens.reference_id"
       ],
       "sqlHash": "238be95e9d943785"
+    },
+    {
+      "statementType": "recreate_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "oauth_clients",
+        "oauth_clients_created_at_idx"
+      ],
+      "writes": [
+        "s|idx|public.oauth_clients_created_at_idx",
+        "n|idx|public.oauth_clients_created_at_idx",
+        "e|idx|public.oauth_clients_created_at_idx",
+        "n|rel|public.oauth_clients_created_at_idx"
+      ],
+      "reads": [
+        "n|tbl|public.oauth_clients",
+        "n|sch|public",
+        "n|col|public.oauth_clients.created_at"
+      ],
+      "sharedWrites": [],
+      "sqlHash": "cea3e628a487cacf"
     },
     {
       "statementType": "create_index",
@@ -1517,6 +1539,13 @@
       "key": "columns\u0000[\"public\",\"oauth_refresh_tokens\",\"reference_id\"]",
       "set": {
         "notNull": true
+      }
+    },
+    {
+      "op": "alter",
+      "key": "indexes\u0000[\"public\",\"oauth_clients_created_at_idx\"]",
+      "set": {
+        "where": "\"approved_at\" is null"
       }
     }
   ]

@@ -7,14 +7,17 @@ import {
   setConnectedAgentsEnabled,
 } from "@zeke/db";
 import {
+  addSpentOAuthTokenForTests,
   addWorkspaceMemberForTests,
   endGuestAccessForTests,
   readOAuthTokenHashesForTests,
 } from "@zeke/db/testing";
 import { localServerOrigin } from "@zeke/shared";
 import { makeSignature } from "better-auth/crypto";
-import { Effect, Redacted } from "effect";
+import { Deferred, Effect, Redacted } from "effect";
+import { fromWeb, HttpServerRequest } from "effect/http/HttpServerRequest";
 import { afterEach, vi } from "vitest";
+import { makeApprovals } from "../src/connectedAgents/approvals.ts";
 import { makeAda } from "./testAgentSignIn.ts";
 import { createSignedInUser, deleteUser, testSecrets } from "./testBetterAuth.ts";
 import {
@@ -377,6 +380,88 @@ describe("an approval", () => {
         const only = (yield* t.db(createWorkspace({ name: "Only", userId: bob.user.id }))).id;
         assert.isTrue(ticked(yield* text(yield* t.show(bobAsks, bob.cookie)), only));
         yield* deleteUser(t.betterAuth, bob.user.id);
+        yield* t.cleanUp;
+      }),
+    timeout,
+  );
+});
+
+describe("two first approvals at once", () => {
+  it.live(
+    "are one connection, which the failure of one does not end for the other",
+    () =>
+      Effect.gen(function* () {
+        const t = yield* makeAda;
+        const clientId = yield* t.register;
+        const userId = t.ada.user.id;
+        const finished = yield* Deferred.make<void>();
+        let answers = 0;
+        const approvals = makeApprovals({
+          database: t.database,
+          secret: testSecrets.betterAuthSecret,
+          currentSession: Effect.succeed({
+            sessionId: t.ada.sessionId,
+            user: t.ada.user,
+            expiresAt: new Date(Date.now() + 60_000),
+          }),
+          startAgainAt: () => undefined,
+          answer: ({ approved }) =>
+            Effect.gen(function* () {
+              answers += 1;
+              if (answers > 1 || approved === undefined) {
+                yield* Deferred.await(finished);
+                return undefined;
+              }
+              yield* t
+                .db(
+                  addSpentOAuthTokenForTests({
+                    connectionId: approved.connectionId,
+                    userId,
+                    clientId,
+                    kind: "access",
+                    hours: -1,
+                  }),
+                )
+                .pipe(Effect.orDie);
+              yield* Deferred.succeed(finished, undefined);
+              return callback;
+            }),
+        });
+        const { search } = yield* t.ask(clientId);
+        const decide = approvals
+          .decide({
+            kind: "connect",
+            request: search.slice(1),
+            workspaces: [t.fernhill],
+            ...readOnly,
+          })
+          .pipe(
+            Effect.provideService(HttpServerRequest, fromWeb(new Request(localServerOrigin))),
+            Effect.scoped,
+          );
+        const said = yield* Effect.all([decide, decide], { concurrency: 2 });
+        assert.sameMembers(
+          said.map(({ status }) => status),
+          [200, 503],
+        );
+        assert.isDefined(yield* t.connectionTo(clientId));
+        assert.strictEqual((yield* t.db(readOAuthTokenHashesForTests(clientId))).length, 1);
+
+        // Alone, a first approval that fails leaves nothing.
+        const other = yield* t.ask(yield* t.register);
+        const failed = yield* approvals
+          .decide({
+            kind: "connect",
+            request: other.search.slice(1),
+            workspaces: [t.fernhill],
+            ...readOnly,
+          })
+          .pipe(
+            Effect.provideService(HttpServerRequest, fromWeb(new Request(localServerOrigin))),
+            Effect.scoped,
+          );
+        assert.strictEqual(failed.status, 503);
+        assert.isUndefined(yield* t.connectionTo(other.clientId));
         yield* t.cleanUp;
       }),
     timeout,

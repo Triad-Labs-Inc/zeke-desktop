@@ -442,8 +442,10 @@ export const oauthClients = pgTable(
   },
   (table) => [
     index("oauth_clients_user_id_idx").on(table.userId),
-    // The sweep's: the oldest registrations.
-    index("oauth_clients_created_at_idx").on(table.createdAt),
+    // The sweep's: the oldest registrations nobody approved.
+    index("oauth_clients_created_at_idx")
+      .on(table.createdAt)
+      .where(sql`${table.approvedAt} is null`),
   ],
 );
 

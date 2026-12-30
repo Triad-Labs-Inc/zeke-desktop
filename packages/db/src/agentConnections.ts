@@ -1,5 +1,5 @@
 import { canManageConnectedAgents } from "@zeke/shared/workspacePermissions";
-import { and, asc, eq, inArray, notInArray, type SQL, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, notInArray, or, type SQL, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect, Schema } from "effect";
 import { type ChannelAccess, NoChannelAccess } from "./channels.ts";
@@ -18,13 +18,15 @@ import {
   agentConnectionWorkspaces,
   oauthAccessTokens,
   oauthClients,
+  oauthConsents,
+  oauthRefreshTokens,
   verifications,
   workspaceMembers,
   workspaces,
 } from "./schema.ts";
 import {
   activeMember,
-  lockActor,
+  lockEveryMemberRow,
   makeWorkspaceMember,
   NotAWorkspaceMember,
   uuidShape,
@@ -45,10 +47,10 @@ import {
  *
  * Locks: a write here takes the person's own `workspace_members` rows
  * `FOR KEY SHARE`, then the `workspaces` rows `FOR SHARE`, both in workspace
- * id order, then the connection's rows. The workspace's switch takes the
- * actor's member row `FOR UPDATE`, then the `workspaces` row
- * `FOR NO KEY UPDATE`, so it waits for the approvals before it, marks what
- * they wrote, and holds up those after it.
+ * id order, then the connection's rows. The workspace's switch takes all its
+ * member rows `FOR UPDATE`, then the `workspaces` row `FOR NO KEY UPDATE`,
+ * so it waits for the approvals before it, marks what they wrote, and holds
+ * up those after it.
  */
 
 /** The connection has ended, or was never this person's. */
@@ -424,6 +426,13 @@ const lockWorkspacesForAgents = (tx: Transaction, userId: string) =>
     return new Set(rows.filter((row) => row.enabled).map((row) => row.id));
   });
 
+/** What {@link saveAgentConnection} did. */
+export interface SavedAgentConnection {
+  readonly connection: AgentConnection;
+  /** Whether this very call made the connection, for {@link undoNewAgentConnection}. */
+  readonly isNew: boolean;
+}
+
 /**
  * Saves what the person approved: a new connection, or, while the app is
  * connected already, that one's new settings. Two approvals at once end in
@@ -433,14 +442,16 @@ const lockWorkspacesForAgents = (tx: Transaction, userId: string) =>
  * workspace was picked, or one of them is not the person's or has connected
  * agents turned off by now. Choosing `all` allows again each workspace
  * where they are on. Where they are off nothing needs marking: turning them
- * on does ({@link setConnectedAgentsEnabled}). DMs stay open only in
- * workspaces still chosen.
+ * on does ({@link setConnectedAgentsEnabled}). A workspace to be allowed
+ * again that the person cannot open now, as a guest whose access ended,
+ * stays so: they were not asked about it. DMs stay open only in workspaces
+ * still chosen.
  */
 export const saveAgentConnection = (input: {
   readonly userId: string;
   readonly clientId: string;
   readonly choice: AgentChoice;
-}): Effect.Effect<AgentConnection, AgentWorkspaceNotAllowed | DatabaseError, Database> =>
+}): Effect.Effect<SavedAgentConnection, AgentWorkspaceNotAllowed | DatabaseError, Database> =>
   Effect.gen(function* () {
     const { userId, clientId, choice } = input;
     const drizzle = drizzleOf(yield* Database);
@@ -465,21 +476,32 @@ export const saveAgentConnection = (input: {
           canEdit: choice.canEdit,
           allWorkspaces: picked === undefined,
         };
-        const [saved] = yield* tx
-          .insert(agentConnections)
-          .values({ userId, clientId, ...settings })
-          .onConflictDoUpdate({
-            target: [agentConnections.userId, agentConnections.clientId],
-            set: settings,
-          })
-          .returning({ id: agentConnections.id })
-          .pipe(Effect.mapError(toDatabaseError));
+        const [saved] = yield* (
+          tx
+            .insert(agentConnections)
+            .values({ userId, clientId, ...settings })
+            .onConflictDoUpdate({
+              target: [agentConnections.userId, agentConnections.clientId],
+              set: settings,
+            })
+            // Postgres sets `xmax` on a row it updated instead of inserting.
+            .returning({ id: agentConnections.id, isNew: sql<boolean>`xmax = 0` })
+            .pipe(Effect.mapError(toDatabaseError))
+        );
         if (saved === undefined) {
           return yield* Effect.die(new Error("Saving a connection returned no row."));
         }
         yield* tx
           .delete(agentConnectionWorkspaces)
-          .where(eq(agentConnectionWorkspaces.connectionId, saved.id))
+          .where(
+            and(
+              eq(agentConnectionWorkspaces.connectionId, saved.id),
+              or(
+                agentConnectionWorkspaces.allowed,
+                inArray(agentConnectionWorkspaces.workspaceId, [...enabled]),
+              ),
+            ),
+          )
           .pipe(Effect.mapError(toDatabaseError));
         if (picked !== undefined) {
           yield* tx
@@ -504,7 +526,10 @@ export const saveAgentConnection = (input: {
             .pipe(Effect.mapError(toDatabaseError));
         }
         const connection = yield* readConnection(tx, eq(agentConnections.id, saved.id));
-        return connection ?? (yield* Effect.die(new Error("A saved connection has no app.")));
+        if (connection === undefined) {
+          return yield* Effect.die(new Error("A saved connection has no app."));
+        }
+        return { connection, isNew: saved.isNew };
       }),
     );
   }).pipe(Effect.withSpan("saveAgentConnection"));
@@ -530,6 +555,60 @@ export const setAgentConnectionAccess = (
     return (yield* readConnection(drizzle, theirs)) ?? (yield* new NoAgentConnection());
   }).pipe(Effect.withSpan("setAgentConnectionAccess"));
 
+/** Better Auth keeps an unused code's connection only inside its JSON. */
+const isCodeOf = (connection: AgentConnection) =>
+  sql`strpos(${verifications.value}, ${connection.id}) > 0`;
+
+const deleteConnection = (tx: Transaction, connection: AgentConnection) =>
+  Effect.gen(function* () {
+    yield* tx
+      .delete(agentConnections)
+      .where(
+        and(eq(agentConnections.id, connection.id), eq(agentConnections.userId, connection.userId)),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    // One that slips past still gets no token: the tokens' foreign key refuses it.
+    yield* tx
+      .delete(verifications)
+      .where(isCodeOf(connection))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
+ * Takes back a connection whose approval could not be finished: for the call
+ * whose {@link saveAgentConnection} made it. Another approval of the same
+ * app may have finished on it meanwhile, so it stays once anything was
+ * consented to or issued for it. Its row is locked first: writing any of
+ * those takes a share lock on it, so they are seen, or fail after.
+ */
+export const undoNewAgentConnection = (
+  connection: AgentConnection,
+): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        yield* tx
+          .select({ id: agentConnections.id })
+          .from(agentConnections)
+          .where(eq(agentConnections.id, connection.id))
+          .for("update")
+          .pipe(Effect.mapError(toDatabaseError));
+        const { rows } = yield* tx
+          .execute<{ readonly is_used: boolean }>(
+            sql`select exists (select 1 from ${oauthConsents} where ${oauthConsents.referenceId} = ${connection.id})
+              or exists (select 1 from ${oauthRefreshTokens} where ${oauthRefreshTokens.referenceId} = ${connection.id})
+              or exists (select 1 from ${oauthAccessTokens} where ${oauthAccessTokens.referenceId} = ${connection.id})
+              or exists (select 1 from ${verifications} where ${isCodeOf(connection)}) as is_used`,
+          )
+          .pipe(Effect.mapError(toDatabaseError));
+        if (rows[0]?.is_used === false) {
+          yield* deleteConnection(tx, connection);
+        }
+      }),
+    );
+  }).pipe(Effect.withSpan("undoNewAgentConnection"));
+
 /**
  * Disconnects the app. Its tokens, consents, workspaces and opened DMs go
  * with the row (foreign keys), and a code it has not used yet with them.
@@ -540,31 +619,13 @@ export const endAgentConnection = (
 ): Effect.Effect<void, DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
-    yield* inTransaction(drizzle, (tx) =>
-      Effect.gen(function* () {
-        yield* tx
-          .delete(agentConnections)
-          .where(
-            and(
-              eq(agentConnections.id, connection.id),
-              eq(agentConnections.userId, connection.userId),
-            ),
-          )
-          .pipe(Effect.mapError(toDatabaseError));
-        // Better Auth keeps a code's connection only inside its JSON. One
-        // that slips past still gets no token: the tokens' foreign key refuses it.
-        yield* tx
-          .delete(verifications)
-          .where(sql`strpos(${verifications.value}, ${connection.id}) > 0`)
-          .pipe(Effect.mapError(toDatabaseError));
-      }),
-    );
+    yield* inTransaction(drizzle, (tx) => deleteConnection(tx, connection));
   }).pipe(Effect.withSpan("endAgentConnection"));
 
 /**
  * Turns connected agents on or off for the member's workspace: owners and
- * admins (`canManageConnectedAgents`, asked of the actor's row locked and
- * read again). Either way each member's connections must be allowed there
+ * admins (`canManageConnectedAgents`, asked of the actor's row as it is
+ * once locked). Either way each member's connections must be allowed there
  * again, those to all their workspaces too, and the DMs opened there are
  * closed. Marking them when turning on as well covers who joined or
  * connected while it was off. Setting what is set already changes nothing.
@@ -582,7 +643,12 @@ export const setConnectedAgentsEnabled = (
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
-        const actor = yield* lockActor(tx, member);
+        // Everyone's, before the workspace: the rows written below lock them too.
+        const members = yield* lockEveryMemberRow(tx, workspaceId);
+        const actor = members.find((row) => row.userId === member.userId);
+        if (actor === undefined || !actor.isActive) {
+          return yield* new NotAWorkspaceMember();
+        }
         if (!canManageConnectedAgents(actor.role)) {
           return yield* new WorkspaceRoleNotAllowed();
         }
@@ -604,8 +670,13 @@ export const setConnectedAgentsEnabled = (
               from ${workspaceMembers} as person
               join ${agentConnections} as connection on connection.user_id = person.user_id
               where person.workspace_id = ${workspaceId}::uuid
+                -- Not someone who joined since: their row is not locked.
+                and ${inArray(
+                  sql`person.user_id`,
+                  members.map((row) => row.userId),
+                )}
               order by person.user_id, connection.id
-              for key share of person, connection
+              for key share of connection
               on conflict (connection_id, workspace_id) do update set allowed = false`,
           )
           .pipe(Effect.mapError(toDatabaseError));
@@ -673,10 +744,15 @@ export const setAgentConversationOpen = (
           .pipe(
             Effect.mapError(toDatabaseError),
             Effect.mapError((error) =>
-              // They left it since `access` was read.
-              isForeignKeyViolation(error, "agent_connection_conversations_channel_member_fkey")
-                ? new NoChannelAccess()
-                : error,
+              // What was read above went away before the insert.
+              isForeignKeyViolation(error, "agent_connection_conversations_connection_fkey")
+                ? new NoAgentConnection()
+                : isForeignKeyViolation(
+                      error,
+                      "agent_connection_conversations_channel_member_fkey",
+                    ) || isForeignKeyViolation(error, "agent_connection_conversations_channel_fkey")
+                  ? new NoChannelAccess()
+                  : error,
             ),
           );
       }),

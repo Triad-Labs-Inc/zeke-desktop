@@ -55,7 +55,7 @@ const makeTeam = Effect.gen(function* () {
   const connect = Effect.gen(function* () {
     const clientId = `app-${crypto.randomUUID()}`;
     yield* ageOAuthClientForTests(clientId, 0);
-    const connection = yield* saveAgentConnection({
+    const { connection } = yield* saveAgentConnection({
       userId: ada,
       clientId,
       choice: { workspaces: [workspaceId], canSend: false, canEdit: false },
