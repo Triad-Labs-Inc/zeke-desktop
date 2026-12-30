@@ -26,6 +26,7 @@ import {
   studioMentionChoiceOf,
   studioMentionChoicesOf,
 } from "./studioMentionChoices.ts";
+import { studioPlaces } from "./studioPlaces.ts";
 import { studioStore } from "./studioStore.ts";
 import { type ComposerChipsControls, useComposerChips } from "./useComposerChips.ts";
 import type { DraftStore } from "./useMessageEditing.ts";
@@ -43,14 +44,24 @@ export interface StudioMentions {
   readonly triggers: Array<TriggerDefinition<unknown>>;
   /** What the list's rows hold. A store, so the list is drawn again whenever they do. */
   readonly held: StoreApi<ReadonlyArray<StudioMentionChoice>>;
-  /** For the box's focus: reads the settled threads, which the window doesn't hold until then. */
-  readonly readSettled: () => void;
+  /**
+   * For the box's focus: reads what `@` offers and the window doesn't hold yet, which are the
+   * settled threads, and people it could not read before.
+   */
+  readonly readMissing: () => void;
+  /** For the menu's `onOpenChange`: `@` can be typed long after the box got the focus. */
+  readonly onOpenChange: (open: boolean) => void;
   /** For the menu's `onSelect`, which comes before the name is written over the `@`. */
   readonly onSelect: (
     value: unknown,
     details: { readonly match: { readonly start: number } },
   ) => void;
 }
+
+const choicesNow = () => {
+  const { chats, settledChats, projects } = studioStore.getState();
+  return { chats, settledChats, projects, places: studioPlaces.getState().places };
+};
 
 const offeredNow = (query: string): ReadonlyArray<StudioMentionChoice> => {
   const state = studioStore.getState();
@@ -60,7 +71,7 @@ const offeredNow = (query: string): ReadonlyArray<StudioMentionChoice> => {
       ? undefined
       : (state.chats.find(({ chat }) => chat.chatId === openId)?.chat ??
         state.chatPages[openId]?.chat);
-  return offeredStudioMentions(studioMentionChoicesOf(state), query, open ?? null);
+  return offeredStudioMentions(studioMentionChoicesOf(choicesNow()), query, open ?? null);
 };
 
 const rows = Array.from({ length: maxStudioMentionsOffered }, (_, row) => String(row));
@@ -70,7 +81,7 @@ export const studioMentionIn = (
   held: ReadonlyArray<StudioMentionChoice>,
   value: unknown,
 ): StudioMentionChoice | undefined =>
-  held[rows.indexOf(String(value))] ?? studioMentionChoiceOf(studioStore.getState(), value);
+  held[rows.indexOf(String(value))] ?? studioMentionChoiceOf(choicesNow(), value);
 
 /**
  * What the menu is given: rows, and at each key what each of them holds. So an open
@@ -144,7 +155,7 @@ const useMentionList = (
   );
 
 /**
- * `@` in Studio's message box: which threads and projects it offers, and the
+ * `@` in Studio's message box: what it offers, and the
  * draft with what was picked in it. The list, its keys, the chips, undo and the
  * clipboard are those of the team's message box; only what is offered and how a
  * draft is saved are Studio's (`studioMentionChoices.ts`, `studioMentionBox.ts`).
@@ -217,7 +228,7 @@ export function useStudioMentions({
     chips,
     // Only a paste asks for them, and there may be thousands.
     get candidates() {
-      return studioMentionChoicesOf(studioStore.getState()).map(({ key, name }) => ({
+      return studioMentionChoicesOf(choicesNow()).map(({ key, name }) => ({
         userId: key,
         name,
       }));
@@ -264,7 +275,13 @@ export function useStudioMentions({
     menu,
     triggers,
     held,
-    readSettled,
+    readMissing: () => {
+      readSettled();
+      studioPlaces.getState().retryPeople?.();
+    },
+    onOpenChange: (isOpen) => {
+      if (isOpen) studioPlaces.getState().retryPeople?.();
+    },
     onSelect: (value, { match }) => {
       const choice = studioMentionIn(held.getState(), value);
       if (choice === undefined) return;

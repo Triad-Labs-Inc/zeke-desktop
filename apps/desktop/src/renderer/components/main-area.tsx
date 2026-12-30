@@ -52,6 +52,7 @@ import { SearchResultsPage } from "./search-results-page.tsx";
 import { OpenStudioFileContext } from "../lib/studioPrivateCopy.ts";
 import { studioStore, useStudioStore } from "../lib/studioStore.ts";
 import { StudioPage } from "./studio/studio-page.tsx";
+import { StudioPlacesSource } from "./studio/studio-places.tsx";
 
 /**
  * The main column: the selected workspace's Invite page, its Inbox,
@@ -411,6 +412,14 @@ export function MainArea({
         return studioEnabled ? (
           // Its published copies open in Docs.
           <OpenDocContext value={openDoc}>
+            <StudioPlacesSource
+              key={`places ${accountId} ${workspaceId}`}
+              entry={selected}
+              channels={channels}
+              members={members}
+              docs={docs}
+              pages={pages}
+            />
             <StudioPage
               key={`${accountId} ${workspaceId}`}
               notices={notices}

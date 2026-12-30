@@ -607,10 +607,11 @@ const servicesLayer = (
     build,
     storageFolder,
     storageRoot: storage,
+    serverAddress,
     appPageUrl: appPageUrl(),
     boardPreviewPageUrl: pageUrlBesideApp(boardPreviewPageName),
     bootstrap: studioBootstrap,
-  });
+  }).pipe(Layer.provide(server));
   // Publishing a Studio document into a Space: Studio's file and store, the
   // account's session, and the docs and Spaces lists it refreshes.
   const studioPublish = StudioPublish.layer.pipe(

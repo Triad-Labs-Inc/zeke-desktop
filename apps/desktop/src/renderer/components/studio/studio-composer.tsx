@@ -15,9 +15,11 @@ import { buildRunTarget, supportedPermissionModesFor } from "../../lib/studioMod
 import { isStudioTalkPaused } from "../../lib/studioSentMail.ts";
 import { draftKeyOf, useStudioStore } from "../../lib/studioStore.ts";
 import { studioRunsInTurn } from "../../lib/studioThreadStop.ts";
+import { studioChipLook } from "../../lib/studioMentionBox.ts";
 import { useStudioMentions } from "../../lib/useStudioMentions.ts";
 import { cn } from "../../lib/utils.ts";
 import { chipTextAreaClass, ComposerChips } from "../composer-chips.tsx";
+import { MentionButton } from "../mention-picker.tsx";
 import { Button } from "../ui/button.tsx";
 import { Textarea } from "../ui/textarea.tsx";
 import { TriggerMenu, TriggerMenuInput } from "../ui/trigger-menu.tsx";
@@ -371,6 +373,7 @@ export const StudioComposer = memo(function StudioComposer() {
             controller={mentions.menu}
             triggers={mentions.triggers}
             onSelect={mentions.onSelect}
+            onOpenChange={mentions.onOpenChange}
           >
             <div className="relative -mx-1">
               {chips.length === 0 ? null : (
@@ -380,7 +383,7 @@ export const StudioComposer = memo(function StudioComposer() {
                   selected={controls.selectedChip}
                   readerId=""
                   slackPeople={noSlackPeople}
-                  look="thread"
+                  lookOf={studioChipLook}
                   textClass={draftTextClass}
                   textarea={textareaRef}
                 />
@@ -405,7 +408,7 @@ export const StudioComposer = memo(function StudioComposer() {
                     onCompositionEnd={() => {
                       composingRef.current = false;
                     }}
-                    onFocus={mentions.readSettled}
+                    onFocus={mentions.readMissing}
                     onKeyDown={handleKeyDown}
                     onCopy={controls.onCopy}
                     onCut={controls.onCut}
@@ -442,6 +445,13 @@ export const StudioComposer = memo(function StudioComposer() {
             >
               <PlusIcon aria-hidden="true" />
             </Button>
+            {/* Beside a task at work too, as the next message can be written meanwhile. */}
+            <MentionButton
+              textarea={textareaRef}
+              picker={mentions.menu}
+              disabled={sending}
+              label="Mention something"
+            />
             <StudioPermissionControl
               mode={selectedPermissionMode}
               provider={selectedProvider}

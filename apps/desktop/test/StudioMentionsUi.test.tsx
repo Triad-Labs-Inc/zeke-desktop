@@ -14,6 +14,12 @@ import {
   offeredStudioMentions,
   studioMentionChoicesOf,
 } from "../src/renderer/lib/studioMentionChoices.ts";
+import {
+  clearStudioPlaces,
+  type StudioPlaceTarget,
+  studioPlaces,
+  studioPlacesOf,
+} from "../src/renderer/lib/studioPlaces.ts";
 import { resetStudioStartedThreadsForTests } from "../src/renderer/lib/studioStartedThreads.ts";
 import { resetStudioThreadOpenForTests } from "../src/renderer/lib/studioThreadOpen.ts";
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
@@ -23,7 +29,7 @@ import { adaAccount, installDialogShims, stubZeke } from "./fakeZeke.tsx";
 import { makeBaseTarget } from "./studioRunnerTestHelpers.ts";
 
 /**
- * Threads and projects by name in a conversation, as the person sees them: `@` in
+ * Threads, projects and the workspace by name in a conversation, as the person sees them: `@` in
  * the message box, mentions and links in messages, and what an agent read.
  */
 
@@ -31,6 +37,7 @@ installDialogShims();
 afterEach(() => {
   cleanup();
   studioStore.getState().actions.resetForTests();
+  clearStudioPlaces();
   resetStudioStartedThreadsForTests();
   resetStudioThreadOpenForTests();
   window.localStorage.clear();
@@ -677,6 +684,240 @@ const step = (
   ...(otherThreads === undefined ? {} : { otherThreads }),
 });
 const seen = (chat: StudioChat, title = chat.title) => ({ chatId: chat.chatId, title });
+
+/** What the workspace has, as the window hands it to Studio. */
+const productSpace = uuidOf(500);
+const designSpace = uuidOf(501);
+const principles = uuidOf(510);
+const metrics = uuidOf(511);
+const feedback = uuidOf(520);
+const leads = uuidOf(521);
+const withPriya = uuidOf(530);
+const priya = "priyaUserId000000000000000000000P";
+const channelEntry = (id: string, name: string, visibility: "public" | "private") => ({
+  id,
+  name,
+  visibility,
+  isGeneral: false,
+  isInChannel: true,
+  isCreator: false,
+  memberCount: 2,
+  conversation: null,
+});
+const showPlaces = () => {
+  const opened = vi.fn<(target: StudioPlaceTarget) => void>();
+  const places = studioPlacesOf({
+    viewerId: adaAccount.id,
+    spaces: [
+      { id: productSpace, name: "Product" },
+      { id: designSpace, name: "Design" },
+    ],
+    docs: [
+      { id: principles, title: "Product principles", kind: "doc", spaceId: designSpace },
+      { id: metrics, title: "Product metrics", kind: "sheets", spaceId: productSpace },
+      { id: uuidOf(512), title: "Product diary", kind: "doc", spaceId: null },
+    ],
+    channels: [
+      channelEntry(feedback, "product-feedback", "public"),
+      channelEntry(leads, "leads", "private"),
+      { ...channelEntry(uuidOf(522), "product-not-joined", "public"), isInChannel: false },
+      {
+        ...channelEntry(withPriya, "", "private"),
+        conversation: {
+          people: [
+            { userId: adaAccount.id, name: "Ada", isYou: true, isInWorkspace: true },
+            { userId: priya, name: "Priya Raman", isYou: false, isInWorkspace: true },
+          ],
+          isNotes: false,
+          lastEntryAt: null,
+        },
+      },
+    ],
+    people: [{ userId: priya, name: "Priya Raman" }],
+  });
+  act(() => studioPlaces.setState({ places, open: opened }));
+  return opened;
+};
+const placeLink = (path: string, id: string) => `zeke-desktop://studio/${path}/${id}`;
+
+describe("the workspace in Studio's messages", () => {
+  it("offers Spaces, their documents, channels and threads, each with what and where it is", async () => {
+    await open({ chats: [summaryOf(plan), summaryOf(chatOf(6, "Product page copy"))] });
+    showPlaces();
+    await type("Read @prod");
+    await waitFor(() =>
+      expect(offeredTitles()).toEqual([
+        "Product",
+        "Product principles",
+        "Product metrics",
+        "product-feedback",
+        "Product page copy",
+      ]),
+    );
+    const details = screen
+      .getAllByRole("option")
+      .map((option) => option.querySelectorAll("bdi")[1]?.textContent);
+    expect(details.slice(0, 4)).toEqual([
+      "Space · 1 item",
+      "Doc in Design",
+      "Sheet in Product",
+      "Channel",
+    ]);
+    expect(details[4]).toMatch(/^Thread · /);
+    // The names are read out by themselves: the marks beside them are decoration.
+    for (const mark of document.querySelectorAll("[role=option] > :first-child")) {
+      expect(mark.getAttribute("aria-hidden")).toBe("true");
+    }
+  });
+
+  it("opens from the @ button beside Attach files, and reads the settled threads", async () => {
+    const zeke = await open();
+    showPlaces();
+    const button = screen.getByRole("button", { name: "Mention something" });
+    expect(screen.getByRole("button", { name: "Attach files" }).nextElementSibling).toBe(button);
+    await userEvent.click(button);
+    await waitFor(() => expect(offeredTitles()).toContain("Design"));
+    expect(offeredTitles()).toContain("Pricing ideas");
+    expect(box().value).toBe("@");
+    expect(document.activeElement).toBe(box());
+    expect(callsOf(zeke, "listArchivedStudioChats")).toHaveLength(1);
+    act(() => studioStore.setState({ sending: true }));
+    expect(screen.getByRole("button", { name: "Mention something" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+  });
+
+  it("asks again for people it could not read once the box is used, or @ is typed in it", async () => {
+    await open();
+    showPlaces();
+    const { places } = studioPlaces.getState();
+    const retryPeople = vi.fn<() => void>();
+    act(() => {
+      box().blur();
+      studioPlaces.setState({
+        places: places.filter(({ target }) => target.kind !== "person"),
+        retryPeople,
+      });
+    });
+    act(() => box().focus());
+    expect(retryPeople).toHaveBeenCalledTimes(1);
+    await type("Ask ");
+    expect(retryPeople).toHaveBeenCalledTimes(1);
+    // This time the server answers.
+    retryPeople.mockImplementation(() => studioPlaces.setState({ places }));
+    await type("@priya");
+    await waitFor(() => expect(offeredTitles()).toContain("Priya Raman"));
+  });
+
+  it("offers a person and the direct message with them as two things", async () => {
+    await open();
+    showPlaces();
+    await type("Ask @priya");
+    await waitFor(async () => expect(await options()).toHaveLength(2));
+    expect(await options()).toEqual([
+      "Priya RamanPerson",
+      "DM with Priya RamanLets the agent read this DM",
+    ]);
+    await press("Enter");
+    const named = `[@Priya Raman](${placeLink("people", priya)})`;
+    expect(draft()).toBe(`Ask ${named} `);
+    await type("about @dm with pri");
+    await waitFor(async () => expect(await options()).toHaveLength(1));
+    await press("Enter");
+    expect(draft()).toBe(
+      `Ask ${named} about [@DM with Priya Raman](${placeLink("dms", withPriya)}) `,
+    );
+    expect(chips()).toEqual(["@Priya Raman", "@DM with Priya Raman"]);
+  });
+
+  it("keeps a channel's chip over the text area's own words, with # drawn on its @", async () => {
+    await open();
+    showPlaces();
+    await type("Read @product-f");
+    await waitFor(async () => expect(await options()).toHaveLength(1));
+    await press("Enter");
+    expect(box().value).toBe("Read @product-feedback ");
+    const saved = `Read [@product-feedback](${placeLink("channels", feedback)}) `;
+    expect(draft()).toBe(saved);
+    const chip = document.querySelector("[data-chip]")!;
+    expect(chip.getAttribute("data-chip")).toBe("other");
+    const mark = chip.querySelector("[data-chip-channel-mark]")!;
+    // The @ keeps its width, and the # takes none.
+    expect(mark.firstElementChild?.textContent).toBe("@");
+    expect(mark.firstElementChild?.className).toContain("text-transparent");
+    expect(mark.lastElementChild?.textContent).toBe("#");
+    expect(mark.lastElementChild?.className).toContain("absolute");
+
+    // It goes whole, and comes back with its draft.
+    const user = userEvent.setup();
+    await user.keyboard("{Backspace}{Backspace}{Backspace}");
+    expect(draft()).toBe("Read ");
+    write(saved);
+    expect(box().value).toBe("Read @product-feedback ");
+    expect(chips()).toHaveLength(1);
+  });
+
+  it("copies and pastes as the same channel", async () => {
+    await open();
+    showPlaces();
+    write(`[@product-feedback](${placeLink("channels", feedback)}) `);
+    const clipboardData = clipboard();
+    box().setSelectionRange(0, "@product-feedback".length);
+    fireEvent.copy(box(), { clipboardData });
+    await userEvent.setup().clear(box());
+    fireEvent.paste(box(), { clipboardData });
+    expect(draft()).toBe(`[@product-feedback](${placeLink("channels", feedback)})`);
+  });
+
+  it("opens a Space, document, channel or direct message, and only names a person", async () => {
+    await open({
+      page: pageOf(plan, {
+        person: [
+          `Read [@old-name](${placeLink("channels", feedback)})`,
+          `for [@Priya](${placeLink("people", priya)})`,
+          `and [@Gone](${placeLink("channels", uuidOf(599))})`,
+        ].join(" "),
+        agent: [
+          `[Principles](${placeLink("docs", principles)})`,
+          placeLink("spaces", productSpace),
+          `[#product-feedback](${placeLink("channels", feedback)})`,
+          `[DM](${placeLink("dms", withPriya)})`,
+        ].join(", "),
+      }),
+    });
+    const opened = showPlaces();
+    expect(conversation().textContent).toContain(
+      "Read #product-feedback for @Priya Raman and @Gone",
+    );
+    expect(screen.queryByRole("link", { name: "@Priya Raman" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "@Gone" })).toBeNull();
+    const user = userEvent.setup();
+    for (const name of ["Product principles", "Product", "DM with Priya Raman"]) {
+      await user.click(await link(name));
+    }
+    for (const channel of screen.getAllByRole("link", { name: "#product-feedback" })) {
+      await user.click(channel);
+    }
+    const target = { kind: "channel", id: feedback };
+    expect(opened.mock.calls.map(([each]) => each)).toEqual([
+      { kind: "doc", id: principles },
+      { kind: "space", id: productSpace },
+      { kind: "dm", id: withPriya },
+      target,
+      target,
+    ]);
+  });
+
+  it("shows nothing of it once the window has another workspace", async () => {
+    await open({ page: pageOf(plan, { agent: `See [there](${placeLink("docs", principles)})` }) });
+    showPlaces();
+    expect(await link("Product principles")).toBeTruthy();
+    act(clearStudioPlaces);
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(conversation().textContent).toContain("See there");
+  });
+});
 
 describe("what an agent did in other threads", () => {
   it("is said in the open, linked, and without what was said there", async () => {

@@ -10,9 +10,9 @@ import { stripDeckCommentAnchorsFromYjsUpdate } from "@zeke/doc-format/deckEditi
 import { stripWhiteboardCommentAnchorsFromYjsUpdate } from "@zeke/doc-format/whiteboardEditing";
 import { stripWorkbookCommentAnchorsFromYjsUpdate } from "@zeke/doc-format/workbookEditing";
 import type { DocKind } from "@zeke/shared/docRules";
-import { decodeDocSyncFrame } from "@zeke/shared/docSyncProtocol";
+import { decodeDocSyncFrame, encodeDocSyncFrame } from "@zeke/shared/docSyncProtocol";
 import { desktopDocLiveSocketUrl } from "../serverApi/docKindsRoutes.ts";
-import { Effect, Exit, Queue, Result } from "effect";
+import { type Duration, Effect, Exit, Queue, Result } from "effect";
 import type { DocsAnswer, SavedDocCopy } from "../../docsIpc.ts";
 import { describeFailure } from "../accounts/accountSessions.ts";
 import type { ServerApi } from "../ServerApi.ts";
@@ -68,6 +68,7 @@ const talkToRoom = <Answer>(
   address: string,
   target: DocRoomTarget,
   receive: (bytes: Uint8Array) => RoomStep<Answer>,
+  within: Duration.Input = docUploadWithinMillis,
 ): Effect.Effect<Answer | undefined> =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -92,7 +93,7 @@ const talkToRoom = <Answer>(
         }
       }
     }),
-  ).pipe(Effect.timeoutOrElse({ duration: docUploadWithinMillis, orElse: () => Effect.undefined }));
+  ).pipe(Effect.timeoutOrElse({ duration: within, orElse: () => Effect.undefined }));
 
 /**
  * Whether the room stored `update` with what the doc holds already. The caller checks `isRescueCopyTooLarge` first.
@@ -124,6 +125,39 @@ export const readRoomStateVector = (
       ? { kind: "answer", answer: frame.stateVector }
       : { kind: "wait" };
   });
+
+/** A state vector that holds nothing, so the room's answer is all it has. */
+const emptyStateVector = Uint8Array.of(0);
+
+/**
+ * The doc's whole state as its room has it now, as one Yjs update, which
+ * changes nothing there; `undefined` when the room was not reached in time.
+ * It asks only once the room's own `SyncStep1` says that it is ready.
+ */
+export const readRoomDocState = (
+  docSocket: DocSocket["Service"],
+  address: string,
+  target: DocRoomTarget,
+  within: Duration.Input,
+): Effect.Effect<Uint8Array | undefined> =>
+  talkToRoom(
+    docSocket,
+    address,
+    target,
+    (bytes): RoomStep<Uint8Array> => {
+      const frame = decodeDocSyncFrame(bytes);
+      if (frame?.kind === "SyncStep1") {
+        return {
+          kind: "send",
+          frame: encodeDocSyncFrame({ kind: "SyncStep1", stateVector: emptyStateVector }),
+        };
+      }
+      return frame?.kind === "SyncStep2"
+        ? { kind: "answer", answer: frame.update }
+        : { kind: "wait" };
+    },
+    within,
+  );
 
 /**
  * Creates a new private doc titled "`title` (copy)" in the workspace and

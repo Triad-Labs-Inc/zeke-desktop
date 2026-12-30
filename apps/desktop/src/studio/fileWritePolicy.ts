@@ -309,6 +309,7 @@ export const isReadableStudioPath = (
     readonly workDir: string;
     readonly inputsDir: string | null;
     readonly readOnlyRoots?: ReadonlyArray<string>;
+    readonly privateRoots?: ReadonlyArray<string>;
     readonly extraWritableRoots?: ReadonlyArray<string>;
   },
   candidate: string,
@@ -331,14 +332,18 @@ export const isReadableStudioPath = (
   return roots.some((root) => isPathWithinRoot(root, candidate, baseCwd));
 };
 
-/** A run's roots in the shape every write check takes, with missing lists as empty ones. */
+/**
+ * A run's roots in the shape every write check takes, with missing lists as empty ones. What a
+ * run may not even read (`privateFolders.ts`) it may not write either.
+ */
 export const writeRootsOf = (input: {
   readonly readOnlyRoots?: ReadonlyArray<string>;
+  readonly privateRoots?: ReadonlyArray<string>;
   readonly extraWritableRoots?: ReadonlyArray<string>;
 }): {
   readonly readOnlyRoots: ReadonlyArray<string>;
   readonly extraWritableRoots: ReadonlyArray<string>;
 } => ({
-  readOnlyRoots: input.readOnlyRoots ?? [],
+  readOnlyRoots: [...(input.readOnlyRoots ?? []), ...(input.privateRoots ?? [])],
   extraWritableRoots: input.extraWritableRoots ?? [],
 });

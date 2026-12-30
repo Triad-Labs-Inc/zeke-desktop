@@ -1,13 +1,15 @@
 import { type StudioLinkTarget, studioLinkOf } from "@zeke/shared/studioLinks";
 import type { ReactNode } from "react";
 import { openStudioReference, useStudioReference } from "../../lib/studioReferences.ts";
+import { isStudioPlaceTarget } from "../../lib/studioPlaces.ts";
 import { cn } from "../../lib/utils.ts";
 import { mentionChipClass } from "../mention-chip.tsx";
 
 const lowerFirst = (words: string): string => words.charAt(0).toLowerCase() + words.slice(1);
 
 /**
- * A thread or project named in a conversation, by today's title, which opens it.
+ * A thread, a project or a place of the workspace named in a conversation, by today's title,
+ * which opens it. A person's name is only that: there is nothing of theirs to open.
  * One the window doesn't list, such as a deleted one, stays `children`: words.
  * It is a link, not a button, so a long title wraps with the line around it.
  */
@@ -28,6 +30,17 @@ export function StudioReferenceLink({
   if (reference === null) return children;
   const { title, project, state } = reference;
   const isMention = look === "mention";
+  const isPlace = isStudioPlaceTarget(target);
+  const mark = target.kind === "channel" ? "#" : isMention ? "@" : null;
+  const chipClass = mentionChipClass(isPlace ? "other" : "thread", false);
+  if (target.kind === "person") {
+    return (
+      <span className={isMention ? chipClass : "font-medium"}>
+        {mark}
+        <bdi>{title}</bdi>
+      </span>
+    );
+  }
   const beside = look === "state" ? state : look === "project" ? project : null;
   return (
     <>
@@ -37,7 +50,7 @@ export function StudioReferenceLink({
         data-studio-leads-to={target.id}
         className={cn(
           "cursor-pointer hover:underline hover:underline-offset-2 focus-visible:rounded-xs focus-visible:outline-2 focus-visible:outline-ring",
-          isMention ? mentionChipClass("thread", false) : "font-medium text-link",
+          isMention ? chipClass : "font-medium text-link",
         )}
         onClick={(event) => {
           event.preventDefault();
@@ -45,7 +58,7 @@ export function StudioReferenceLink({
         }}
         onAuxClick={(event) => event.preventDefault()}
       >
-        {isMention ? "@" : null}
+        {mark}
         <bdi>{title}</bdi>
       </a>
       {beside === null ? null : (

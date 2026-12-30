@@ -402,6 +402,20 @@
   or searches the text as words must take the link out (`withPlainStudioMentions`). Naming a thread is
   no permission to write to it: an agent may have written its title, so the quote check never counts
   a title as the person's wording.
+  Spaces, their docs, channels, direct messages and people are named the same way.
+- **Agents read channels, direct messages and Spaces only as the person can at that moment**
+  ([studioWorkspaceReading.ts](../../apps/desktop/src/main/studio/studioWorkspaceReading.ts)): each
+  call asks the server again, never the message cache, and the server alone is not enough, since it
+  also lets a member read public channels they have not joined. So the tools check membership first,
+  and answer alike for anything the person is not in. Private docs are never read.
+- **A direct message opens only where the person tags it themselves**
+  ([studioDmGrants.ts](../../apps/desktop/src/main/studio/studioDmGrants.ts)): in that one thread, in
+  words they wrote, and in no permission mode otherwise. A thread another agent started, or one that
+  may only read, opens none, or an agent could pass the opening on. Nor does a turn another thread's
+  message woke; one woken by nothing but the person's own answer keeps what they opened. That is
+  settled when the turn takes its messages, as the store forgets ones passed on or cancelled later.
+  A message that waits its turn opens nothing until its own turn, or cancelling it would come too late.
+  Tagging a person opens nothing.
 - **The search over threads is a disposable file of its own**, `<database>.search.sqlite`
   ([studioThreadSearchIndex.ts](../../apps/desktop/src/main/studio/store/studioThreadSearchIndex.ts)):
   the database only logs what changed, so a damaged or missing index never stops anyone from opening
@@ -442,11 +456,16 @@
   Auto, direct edits approved by Codex's own `auto_review` reviewer in Auto, and `agy` 1.6.4's
   unprompted file edits. Outside-folder edits below Full access ask the person instead of being
   refused. In Full access, shell commands and edits can reach the rest of the computer, including
-  Zeke's own folders: each agent runs only on the asker's own machine and subscription, so what it
-  reads there is already theirs, and daily verified Studio database backups (`studioBackups.ts`)
+  Studio's own folders, and daily verified Studio database backups (`studioBackups.ts`)
   cover the accidental-loss risk for threads (library files, thread folders, and worktrees are not
   backed up). A native session is resumed only in the folder it was bound in
   (`provider_sessions.work_dir`).
+- **Zeke's app data is closed to agents in every mode** (`userData`: the message cache, drafts,
+  sign-ins, Studio's store), or a saved file would give away the direct messages the tools refuse.
+  It holds only where a harness asks Zeke first;
+  [privateFolders.ts](../../apps/desktop/src/studio/privateFolders.ts) says how far that is for each.
+  A shell command that doesn't name the folder gets through, and Codex reads files without asking, so
+  this stops an agent that goes looking, not one set on getting in.
 - **Git's own folder asks below Full access:** Git runs hooks and settings from it by itself, so the
   shared write policy never lets an edit there through unasked, whatever the folder is called
   ([gitFolders.ts](../../apps/desktop/src/studio/gitFolders.ts)). In Allow edits and Auto, Codex
