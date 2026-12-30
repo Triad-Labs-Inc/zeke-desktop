@@ -32,8 +32,6 @@ import type { SlackApi, SlackCallFailure } from "./slackApi.ts";
 import { readMarkKeyString } from "./slackReadMarkKeys.ts";
 import type { SlackWork } from "./slackWork.ts";
 
-export { readMarkKeyString };
-
 /**
  * Read marks, Zeke to Slack, as the live queue's consumer runs them
  * (`slackReadMarks.ts` in `@zeke/db` says the rules): when a person reads

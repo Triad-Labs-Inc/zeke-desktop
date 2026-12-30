@@ -4,27 +4,57 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-const serverSrcDir = fileURLToPath(new URL("../src", import.meta.url));
+const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
+const serverSrcDir = path.join(repoRoot, "apps/server/src");
 const serverEntry = path.join(serverSrcDir, "Server.ts");
 
-const staticModulePattern = /^\s*(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']\s*;/gm;
+/**
+ * Matches top-level static ESM `import` / `export ... from` statements without
+ * crossing `;` statement boundaries:
+ * - side-effect imports: `import "pkg";`
+ * - value imports/re-exports: `import ... from "pkg";`, `export ... from "pkg";`
+ * - optional import attributes: `... with { type: "json" };`
+ */
+const staticModulePattern =
+  /^\s*(?:import\s+["']([^"']+)["']|(?:import|export)\s+[^;"']*\s+from\s+["']([^"']+)["'])(?:\s+(?:with|assert)\s*\{[^}]*\})?\s*;?/gm;
 
 /**
  * Returns every static runtime module specifier imported or re-exported by
- * `filePath`. `stripTypeScriptTypes` erases `import type` and type-only named
- * imports/exports, while dynamic `import(...)` does not match top-level static
- * statements.
+ * `source`. `stripTypeScriptTypes` erases `import type` and type-only named
+ * imports/exports, while dynamic `import(...)` never matches static statements.
  */
-const runtimeSpecifiersOf = (filePath: string): ReadonlyArray<string> => {
-  const stripped = stripTypeScriptTypes(readFileSync(filePath, "utf8"));
+const runtimeSpecifiersInSource = (source: string): ReadonlyArray<string> => {
+  const stripped = stripTypeScriptTypes(source);
   const specifiers: Array<string> = [];
   for (const match of stripped.matchAll(staticModulePattern)) {
-    const specifier = match[1];
+    const specifier = match[1] ?? match[2];
     if (specifier !== undefined) {
       specifiers.push(specifier);
     }
   }
   return specifiers;
+};
+
+const loadWorkspaceExports = (pkgDir: string): Readonly<Record<string, string>> => {
+  const raw = JSON.parse(readFileSync(path.join(pkgDir, "package.json"), "utf8")) as {
+    readonly exports?: Record<string, string>;
+  };
+  return raw.exports ?? {};
+};
+
+const sharedDir = path.join(repoRoot, "packages/shared");
+const sharedExports = loadWorkspaceExports(sharedDir);
+
+const resolveWorkspaceSubpath = (specifier: string): string | undefined => {
+  if (!specifier.startsWith("@zeke/shared/")) {
+    return undefined;
+  }
+  const subpath = `./${specifier.slice("@zeke/shared/".length)}`;
+  const target = sharedExports[subpath];
+  if (target === undefined) {
+    throw new Error(`Unknown @zeke/shared subpath in startup graph: ${specifier}`);
+  }
+  return path.resolve(sharedDir, target);
 };
 
 const walkStartupGraph = (entry: string) => {
@@ -37,17 +67,28 @@ const walkStartupGraph = (entry: string) => {
       continue;
     }
     visitedFiles.add(current);
-    for (const specifier of runtimeSpecifiersOf(current)) {
+    for (const specifier of runtimeSpecifiersInSource(readFileSync(current, "utf8"))) {
       if (specifier.startsWith(".")) {
         const resolved = path.resolve(path.dirname(current), specifier);
-        if (existsSync(resolved)) {
-          queue.push(resolved);
+        if (!existsSync(resolved)) {
+          throw new Error(
+            `Unresolved relative import "${specifier}" in ${path.relative(repoRoot, current)}`,
+          );
         }
+        queue.push(resolved);
         continue;
       }
       const list = externalImports.get(specifier) ?? [];
-      list.push(path.relative(serverSrcDir, current));
+      list.push(path.relative(repoRoot, current));
       externalImports.set(specifier, list);
+
+      const workspaceTarget = resolveWorkspaceSubpath(specifier);
+      if (workspaceTarget !== undefined) {
+        if (!existsSync(workspaceTarget)) {
+          throw new Error(`Missing workspace target ${workspaceTarget} for ${specifier}`);
+        }
+        queue.push(workspaceTarget);
+      }
     }
   }
   return {
@@ -57,10 +98,28 @@ const walkStartupGraph = (entry: string) => {
 };
 
 describe("Worker static startup graph", () => {
+  it("parses side-effect imports, import attributes, and strips type-only imports", () => {
+    const sample = `
+      import type { Database } from "@zeke/db";
+      import "yjs";
+      import { Effect, type Option } from "effect";
+      import data from "./config.json" with { type: "json" };
+      export { readMarkKeyString } from "./slackReadMarkKeys.ts";
+      export type { Foo } from "@zeke/shared";
+      const lazy = () => import("./serverRuntime.ts");
+    `;
+    expect(runtimeSpecifiersInSource(sample)).toEqual([
+      "yjs",
+      "effect",
+      "./config.json",
+      "./slackReadMarkKeys.ts",
+    ]);
+  });
+
   it("never statically imports heavy DB, auth, editor, or runtime modules from Server.ts", () => {
     const { internalFiles, externalImports } = walkStartupGraph(serverEntry);
 
-    // Sanity check: the walker actually traverses Server.ts and its binding modules.
+    // Sanity check: the walker traverses Server.ts and its binding modules.
     expect(internalFiles.has("Server.ts")).toBe(true);
     expect(internalFiles.has("serverDatabase.ts")).toBe(true);
     expect(internalFiles.has("docs/DocRoom.ts")).toBe(true);

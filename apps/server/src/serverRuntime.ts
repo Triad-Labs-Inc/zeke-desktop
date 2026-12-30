@@ -1,3 +1,4 @@
+import type * as Cloudflare from "@alchemy.run/cloudflare";
 import { makeAuthDatabase, makeDatabase } from "@zeke/db";
 import { RuntimeContext } from "alchemy";
 import { Context, Effect, type Redacted } from "effect";
@@ -294,8 +295,8 @@ const servicesWithoutDatabase = {
 export const makeServerRuntime = (input: {
   readonly serverDatabase: ConnectedServerDatabase | { readonly kind: "none" };
   readonly setUps: DatabaseSetUps | undefined;
-  readonly roomNamespace: Room["Service"];
-  readonly docRoomNamespace: DocRoom["Service"];
+  readonly roomNamespace: Cloudflare.DurableObject<Room>;
+  readonly docRoomNamespace: Cloudflare.DurableObject<DocRoom>;
   readonly sendDocJob: SendDocProjection;
   readonly slackWork: SlackWork;
   readonly fileStore: FileStore["Service"];
