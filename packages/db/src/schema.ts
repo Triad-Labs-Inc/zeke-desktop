@@ -1555,16 +1555,18 @@ export const messages = pgTable(
     // through `searchVectorOf` and the condition through
     // `isRetentionCandidateRow`): only messages someone wrote that a delete
     // has not taken. The workspace comes first (a uuid in a GIN index needs
-    // the `btree_gin` extension), so a search reads its own workspace's
-    // entries only: over the words alone, Postgres read every workspace's
-    // matches again for each channel. Built without `concurrently` by its
-    // migration, as the others here.
+    // the `btree_gin` extension), so one scan finds just its messages. That
+    // scan still reads every workspace's matches of the words, once: GIN
+    // keeps each column's entries apart. Over the words alone, Postgres
+    // could read them all again for each channel. Built without
+    // `concurrently` by its migration, as the others here.
     //
     // `text is not null` is true of every row and keeps the index to
     // searches: Postgres uses a partial index only for a query that implies
     // its condition, which one matching words does and one that merely
     // filters by workspace does not. Without it, unread counts read the
-    // whole workspace from here, once per channel.
+    // whole workspace from here, once per channel. Any other comparison of
+    // `text` (`like`, `=`, `length(text)`) implies it too.
     index("messages_workspace_search_idx")
       .using("gin", table.workspaceId, searchVectorOf(table.text))
       .where(

@@ -785,7 +785,7 @@ describe("workspace search's plans", () => {
   );
 
   it.live(
-    "reads only the searching workspace's entries of the word index, whatever the other workspaces hold",
+    "scans the word index once and gets only the searching workspace's messages from it",
     () =>
       atPlanDatabase(
         Effect.gen(function* () {
@@ -838,10 +838,10 @@ describe("workspace search's plans", () => {
               (node) => node["Index Name"] === "messages_workspace_search_idx",
             );
             assert.lengthOf(wordScans, 1);
-            // Entries read over every loop: over the words alone this was
-            // every workspace's 17,000, up to once per channel.
-            const entriesRead = wordScans.reduce((total, node) => total + rowsVisited(node), 0);
-            assert.strictEqual(entriesRead, channels * perChannel);
+            // Rows the index returned over every loop: over the words alone
+            // these were every workspace's 17,000, up to once per channel.
+            const rowsReturned = wordScans.reduce((total, node) => total + rowsVisited(node), 0);
+            assert.strictEqual(rowsReturned, channels * perChannel);
           }
           return undefined;
         }),
