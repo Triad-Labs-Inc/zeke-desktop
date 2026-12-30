@@ -22,11 +22,16 @@ import {
   type StudioDirectoryError,
   StudioFileShell,
 } from "../src/main/studio/StudioDirectories.ts";
+import {
+  StudioWorkspace,
+  type StudioWorkspaceService,
+} from "../src/main/studio/StudioWorkspace.ts";
 import { Workspaces } from "../src/main/workspaces/Workspaces.ts";
 import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
 import type { HarnessAdapter } from "../src/runner/HarnessAdapter.ts";
 import type { StudioChangedEvent, StudioInvalidatedEvent } from "../src/studioIpc.ts";
 import { makePairedRunnerFactory, makeTempDir } from "./studioRunnerTestHelpers.ts";
+import { noStudioWorkspace } from "./studioStoreTestHelpers.ts";
 
 export const wsAId = "00000000-0000-4000-8000-000000000001";
 export const wsBId = "00000000-0000-4000-8000-000000000002";
@@ -97,6 +102,8 @@ export const makeStudioHarness = (options?: {
   readonly downloadsFolder?: string;
   readonly storageRoot?: string;
   readonly studioRoot?: string;
+  /** The channels and Spaces agents read; missing, their server can't be reached. */
+  readonly workspace?: StudioWorkspaceService;
 }): StudioServiceHarness => {
   const storageRoot = options?.storageRoot ?? makeTempDir("zeke-studio-svc-db-");
   const studioRoot = options?.studioRoot ?? makeTempDir("zeke-studio-svc-root-");
@@ -374,6 +381,7 @@ export const makeStudioHarness = (options?: {
         supervisorLayer,
         directoriesLayer,
         listenerLayer,
+        Layer.succeed(StudioWorkspace, options?.workspace ?? noStudioWorkspace),
         Layer.succeed(
           StudioConfig,
           StudioConfig.of({

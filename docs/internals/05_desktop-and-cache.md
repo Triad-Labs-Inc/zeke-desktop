@@ -402,6 +402,16 @@
   or searches the text as words must take the link out (`withPlainStudioMentions`). Naming a thread is
   no permission to write to it: an agent may have written its title, so the quote check never counts
   a title as the person's wording.
+  Spaces, their docs, channels, direct messages and people are named the same way.
+- **Agents read channels, direct messages and Spaces only as the person can at that moment**
+  ([studioWorkspaceReading.ts](../../apps/desktop/src/main/studio/studioWorkspaceReading.ts)): each
+  call asks the server again, never the message cache, and the server alone is not enough, since it
+  also lets a member read public channels they have not joined. So the tools check membership first,
+  and answer alike for anything the person is not in. Private docs are never read.
+- **A direct message opens only where the person tags it themselves**
+  ([studioDmGrants.ts](../../apps/desktop/src/main/studio/studioDmGrants.ts)): in that one thread, in
+  words they wrote, and in no permission mode otherwise. A thread another agent started, or one that
+  may only read, opens none, or an agent could pass the opening on. Tagging a person opens nothing.
 - **The search over threads is a disposable file of its own**, `<database>.search.sqlite`
   ([studioThreadSearchIndex.ts](../../apps/desktop/src/main/studio/store/studioThreadSearchIndex.ts)):
   the database only logs what changed, so a damaged or missing index never stops anyone from opening

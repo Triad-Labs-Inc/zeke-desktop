@@ -33,6 +33,7 @@ import { makeProcessHost } from "../src/runner/ProcessHost.ts";
 import { cleanupTempDirs, makeBaseTarget, makeTempDir } from "./studioRunnerTestHelpers.ts";
 import {
   noQuestionTools,
+  noStudioWorkspace,
   scopeA,
   startTestRun,
   withStudioStore,
@@ -255,6 +256,7 @@ describe("what another thread learns of a command or a file", () => {
       yield* withStudioStore(makeTempDir(), (store) =>
         Effect.gen(function* () {
           const tools = makeStudioZekeTools({
+            workspace: noStudioWorkspace,
             store,
             questions: noQuestionTools,
             sendMessage: noQuestionTools.askUser,

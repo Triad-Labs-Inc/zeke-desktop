@@ -5,13 +5,19 @@ import {
   zekeAskUserTool,
   zekeToolArgumentOptions,
   zekeCurrentThreadTool,
+  zekeListChannelsTool,
   zekeListProjectsTool,
   zekeListRepositoriesTool,
+  zekeListSpaceItemsTool,
+  zekeListSpacesTool,
   zekeListThreadsTool,
   zekeMaxToolArgumentsBytes,
   zekeMaxToolMessageLength,
   zekeMaxToolResultBytes,
+  zekeReadChannelTool,
+  zekeReadSpaceDocTool,
   zekeReadThreadTool,
+  zekeSearchChannelMessagesTool,
   zekeSearchThreadsTool,
   zekeSendMessageTool,
   zekePassQuestionTool,
@@ -32,6 +38,8 @@ import { makeListRepositories } from "./studioRepositories.ts";
 import { makeStudioThreadReading, type StudioThreadReadingDeps } from "./studioThreadReading.ts";
 import type { StartThreadArgs } from "./studioStartThread.ts";
 import type { StopThreadArgs } from "./studioStopThreads.ts";
+import type { StudioWorkspaceService } from "./StudioWorkspace.ts";
+import { makeStudioWorkspaceReading } from "./studioWorkspaceReading.ts";
 
 /**
  * Main's answers to the Zeke tools (`zekeTools` in `@zeke/shared`).
@@ -61,6 +69,8 @@ export interface StudioZekeToolsDeps extends StudioThreadReadingDeps {
   readonly isScopeOpen: (scope: StudioScope) => boolean;
   readonly startThread: ZekeToolHandler<StartThreadArgs>;
   readonly stopThread: ZekeToolHandler<StopThreadArgs>;
+  /** The channels, direct messages and Spaces of the workspace the calling thread is in. */
+  readonly workspace: StudioWorkspaceService;
 }
 
 /** What a handler knows of the call it answers. */
@@ -176,6 +186,7 @@ export const dispatchZekeTools = (
 /** Answers a tool call from a run; the one handler `RunnerSupervisor` dispatches them to. */
 export const makeStudioZekeTools = (deps: StudioZekeToolsDeps): ZekeToolCallHandler => {
   const threads = makeStudioThreadReading(deps);
+  const workspace = makeStudioWorkspaceReading(deps);
   const handlers: Readonly<Record<ZekeToolName, CheckedZekeTool>> = {
     zeke_current_thread: answerWith(zekeCurrentThreadTool, currentThread(deps)),
     zeke_list_projects: answerWith(zekeListProjectsTool, threads.listProjects),
@@ -190,6 +201,15 @@ export const makeStudioZekeTools = (deps: StudioZekeToolsDeps): ZekeToolCallHand
     zeke_list_repositories: answerWith(zekeListRepositoriesTool, makeListRepositories(deps.store)),
     zeke_start_thread: answerWith(zekeStartThreadTool, deps.startThread),
     zeke_stop_thread: answerWith(zekeStopThreadTool, deps.stopThread),
+    zeke_list_channels: answerWith(zekeListChannelsTool, workspace.listChannels),
+    zeke_read_channel: answerWith(zekeReadChannelTool, workspace.readChannel),
+    zeke_search_channel_messages: answerWith(
+      zekeSearchChannelMessagesTool,
+      workspace.searchMessages,
+    ),
+    zeke_list_spaces: answerWith(zekeListSpacesTool, workspace.listSpaces),
+    zeke_list_space_items: answerWith(zekeListSpaceItemsTool, workspace.listSpaceItems),
+    zeke_read_space_doc: answerWith(zekeReadSpaceDocTool, workspace.readSpaceDoc),
   };
   return dispatchZekeTools(handlers, deps.isScopeOpen);
 };

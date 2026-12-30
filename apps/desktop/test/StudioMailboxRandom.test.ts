@@ -26,6 +26,7 @@ import { makeStudioProjection, scopeKeyOf } from "../src/main/studio/studioProje
 import { StudioRunScheduler } from "../src/main/studio/studioScheduler.ts";
 import { tellingRunOf } from "../src/main/studio/studioWakeRules.ts";
 import { cleanupTempDirs, makeBaseTarget } from "./studioRunnerTestHelpers.ts";
+import { noStudioWorkspace } from "./studioStoreTestHelpers.ts";
 import { makeStudioHarness, scopeA } from "./studioServiceTestHelpers.ts";
 
 afterEach(cleanupTempDirs);
@@ -191,6 +192,7 @@ const makeApp = (store: StudioStoreService, world: World) =>
     });
     const dispatcher = makeStudioDispatcher({
       store,
+      workspace: noStudioWorkspace,
       directories,
       scheduler,
       projection,

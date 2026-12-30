@@ -4,6 +4,8 @@ import { Context, Effect, Layer } from "effect";
 import { homedir } from "node:os";
 import path from "node:path";
 import { electronSystemBrowser } from "../accounts/electronServices.ts";
+import { DocSocket } from "../docs/DocSocket.ts";
+import { openNetWebSocket } from "../docs/netWebSocket.ts";
 import { electronClipboard } from "../members/electronServices.ts";
 import {
   confirmActiveStudioRuns,
@@ -27,6 +29,7 @@ import {
   StudioDirectoriesConfig,
   studioRootForBuild,
 } from "./StudioDirectories.ts";
+import { studioWorkspaceLayer } from "./studioWorkspaceLayer.ts";
 
 /**
  * Electron main-process bootstrap for Agentic Studio:
@@ -154,6 +157,8 @@ export const studioServiceLayer = (options: {
   readonly build: DesktopBuild;
   readonly storageFolder: string;
   readonly storageRoot: string;
+  /** Where Studio's agents read channels and Spaces (`studioWorkspaceLayer.ts`). */
+  readonly serverAddress: string | undefined;
   readonly appPageUrl: string;
   /** `board-preview.html` beside the app's page. */
   readonly boardPreviewPageUrl: string;
@@ -198,6 +203,9 @@ export const studioServiceLayer = (options: {
       electronSystemBrowser,
       electronClipboard,
       studioDirectories,
+      studioWorkspaceLayer({ serverAddress: options.serverAddress }).pipe(
+        Layer.provide(DocSocket.layerWith(openNetWebSocket)),
+      ),
     ]),
   );
   return StudioMachineLoad.layer.pipe(

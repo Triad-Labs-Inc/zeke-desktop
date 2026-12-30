@@ -13,6 +13,10 @@ import {
   studioDbPath,
   type StudioStoreService,
 } from "../src/main/studio/store/StudioStore.ts";
+import {
+  type StudioWorkspaceService,
+  WorkspaceReadFailed,
+} from "../src/main/studio/StudioWorkspace.ts";
 
 export const defaultTarget: RunTarget = {
   providerInstanceId: "claude-code:default",
@@ -104,6 +108,23 @@ export const assertInvalidInput = <A>(
 
 const refusedQuestion = () =>
   Effect.succeed({ ok: false, error: "not_found", message: "" } as const);
+
+const unreachable = () => Effect.fail(new WorkspaceReadFailed({ reason: "unreachable" }));
+
+/** A workspace whose server can't be reached, for tests that read nothing of it. */
+export const noStudioWorkspace: StudioWorkspaceService = {
+  origin: undefined,
+  channels: unreachable,
+  messages: unreachable,
+  replies: unreachable,
+  search: unreachable,
+  members: unreachable,
+  spaces: unreachable,
+  docs: unreachable,
+  doc: unreachable,
+  docState: unreachable,
+};
+
 /** For tests of the other Zeke tools; `StudioQuestions.test.ts` has the real ones. */
 export const noQuestionTools = {
   askUser: refusedQuestion,

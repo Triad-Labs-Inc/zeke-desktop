@@ -49,7 +49,7 @@ import { growStudioThreadForest } from "../src/renderer/lib/studioThreadTree.ts"
 import { listAsAgent } from "./studioListAsAgent.ts";
 import { cleanupTempDirs, makeBaseTarget } from "./studioRunnerTestHelpers.ts";
 import { makeStudioHarness, scopeA } from "./studioServiceTestHelpers.ts";
-import { runStudioSqlForTests } from "./studioStoreTestHelpers.ts";
+import { noStudioWorkspace, runStudioSqlForTests } from "./studioStoreTestHelpers.ts";
 
 afterEach(cleanupTempDirs);
 
@@ -393,6 +393,7 @@ const makeApp = (
     const stopping: Array<string> = [];
     const dispatcher = makeStudioDispatcher({
       store,
+      workspace: noStudioWorkspace,
       directories,
       scheduler,
       projection,

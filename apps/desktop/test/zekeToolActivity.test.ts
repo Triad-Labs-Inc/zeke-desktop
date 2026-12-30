@@ -288,6 +288,65 @@ describe("a call to a Zeke tool in the conversation", () => {
     });
   });
 
+  it.each([
+    ["zeke_list_channels", {}, {}, "Listed channels", "Tried to list channels"],
+    [
+      "zeke_read_channel",
+      { channel: id },
+      { channel: { name: "#launch" } },
+      "Read #launch",
+      "Tried to read a channel",
+    ],
+    [
+      "zeke_read_channel",
+      { channel: id },
+      { channel: { name: "DM with Grace" } },
+      "Read DM with Grace",
+      "Tried to read a channel",
+    ],
+    [
+      "zeke_search_channel_messages",
+      { channel: id, query: "walnut" },
+      { channel: { name: "#launch" } },
+      "Searched #launch for “walnut”",
+      "Tried to search a channel",
+    ],
+    ["zeke_list_spaces", {}, {}, "Listed Spaces", "Tried to list Spaces"],
+    [
+      "zeke_list_space_items",
+      { space: id },
+      { space: { name: "Product" } },
+      "Listed items in Product",
+      "Tried to list items in Spaces",
+    ],
+    ["zeke_list_space_items", {}, {}, "Listed items in Spaces", "Tried to list items in Spaces"],
+    [
+      "zeke_read_space_doc",
+      { doc: id },
+      { doc: { title: "Product principles" } },
+      "Read Product principles",
+      "Tried to read a doc",
+    ],
+  ] as const)("says what %s did in the workspace", (tool, args, data, done, tried) => {
+    for (const [, harness] of harnesses) {
+      const steps = stepsOf(harness, tool, args, { ok: true, data });
+      expect(steps.at(-1)).toMatchObject({ title: done, status: "completed" });
+      for (const { title, detail } of steps) {
+        expect(`${title} ${detail ?? ""}`).not.toMatch(/zeke_|0b9f1c1e/);
+      }
+      const refused = stepsOf(harness, tool, args, {
+        ok: false,
+        error: "not_allowed",
+        message: "The person has not opened it.",
+      });
+      expect(refused.at(-1)).toMatchObject({
+        title: tried,
+        status: "failed",
+        detail: "The person has not opened it.",
+      });
+    }
+  });
+
   it.each(harnesses)("names the thread it started, from %s", (_name, harness) => {
     const args = { title: "Landing page", brief: "Build it." };
     const started = stepsOf(harness, "zeke_start_thread", args, {

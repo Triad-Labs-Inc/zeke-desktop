@@ -106,6 +106,7 @@ import { makeMoveThread } from "./studioMoveThread.ts";
 import { makeStartThread } from "./studioStartThread.ts";
 import { makeStopThreads } from "./studioStopThreads.ts";
 import { makeStudioZekeTools } from "./studioZekeTools.ts";
+import { StudioWorkspace } from "./StudioWorkspace.ts";
 import { makeStudioFileCaptureController } from "./studioFileCapture.ts";
 import { StudioStagedAttachmentTracker } from "./studioFileImport.ts";
 import {
@@ -357,6 +358,7 @@ const makeStudio = Effect.gen(function* () {
   const supervisor = yield* RunnerSupervisor;
   const listener = yield* StudioListener;
   const config = yield* StudioConfig;
+  const workspace = yield* StudioWorkspace;
   const serviceScope = yield* Effect.scope;
   const mainContext = yield* Effect.context();
   const runPromise = Effect.runPromiseWith(mainContext);
@@ -510,6 +512,7 @@ const makeStudio = Effect.gen(function* () {
       turnSnapshots.discardOpenTurn(runId);
     },
     store,
+    workspace,
     directories,
     supervisor,
     scheduler,
@@ -1094,6 +1097,7 @@ const makeStudio = Effect.gen(function* () {
   supervisor.setZekeToolHandler?.(
     makeStudioZekeTools({
       store,
+      workspace,
       questions: questions.tools,
       sendMessage: messages.sendMessage,
       deliveryOf: messages.deliveryOf,
