@@ -27,6 +27,9 @@ const previewOf = (overrides: Record<string, unknown>, conversation = pair) =>
   conversationEntryOf(conversation, pageOf([messageBody(3, overrides)], 3), 3, ada.id)
     ?.lastEntryPreview;
 
+const entryAfter3 = (messages: ReadonlyArray<unknown>, latest: number, hasMore = false) =>
+  conversationEntryOf(pair, pageOf(messages, latest, hasMore), 3, ada.id);
+
 describe("conversationEntryOf", () => {
   it("says a message's words as the server's list does", () => {
     expect(previewOf({ text: `**Hi**\n\n<@${bram.id}> and <@nobody>`, author: adaAuthor })).toEqual(
@@ -78,16 +81,14 @@ describe("conversationEntryOf", () => {
   });
 
   it("answers null for what only the server's list can say", () => {
-    const entry = (messages: ReadonlyArray<unknown>, latest: number, hasMore = false) =>
-      conversationEntryOf(pair, pageOf(messages, latest, hasMore), 3, ada.id);
-    expect(entry([], 3)).toBeNull();
+    expect(entryAfter3([], 3)).toBeNull();
     // The message of the notice is gone.
-    expect(entry([messageBody(4)], 4)).toBeNull();
+    expect(entryAfter3([messageBody(4)], 4)).toBeNull();
     // A newer entry the page leaves out, or has no room for.
-    expect(entry([messageBody(3)], 4)).toBeNull();
-    expect(entry([messageBody(3)], 3, true)).toBeNull();
+    expect(entryAfter3([messageBody(3)], 4)).toBeNull();
+    expect(entryAfter3([messageBody(3)], 3, true)).toBeNull();
     expect(
-      entry([messageBody(3, { text: "", deletedAt: "2026-12-30T10:00:00.000Z" })], 3),
+      entryAfter3([messageBody(3, { text: "", deletedAt: "2026-12-30T10:00:00.000Z" })], 3),
     ).toBeNull();
   });
 });

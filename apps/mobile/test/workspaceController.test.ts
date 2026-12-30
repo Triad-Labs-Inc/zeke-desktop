@@ -1071,6 +1071,17 @@ const countingDriver = (database = new DatabaseSync(":memory:")) => {
 
 const readStatesUpdate = "mention_count = ?, notify = ?";
 
+/** A channel's counts as `channel-sequences` answers them: all read, unless `change` says otherwise. */
+const stateOf = (channelId: string, change: Record<string, unknown> = {}) => ({
+  channelId,
+  latestSequence: 4,
+  lastReadSequence: 4,
+  unreadCount: 0,
+  mentionCount: 0,
+  notifySetting: "usual",
+  ...change,
+});
+
 describe("workspace controller: read states saved", () => {
   const manyChannels = Array.from({ length: 300 }, (_, index) => ({
     ...designChannel,
@@ -1079,15 +1090,6 @@ describe("workspace controller: read states saved", () => {
   }));
   /** The channel at index 7. */
   const target = uuidOf(8, 5);
-  const stateOf = (channelId: string, change: Record<string, unknown> = {}) => ({
-    channelId,
-    latestSequence: 4,
-    lastReadSequence: 4,
-    unreadCount: 0,
-    mentionCount: 0,
-    notifySetting: "usual",
-    ...change,
-  });
   /** Asks for the counts alone: loading the lists would save every row again. */
   const countAgain = {
     _tag: "MessagesChanged",
@@ -1192,21 +1194,25 @@ describe("workspace controller: read states saved", () => {
   });
 });
 
+const isEntryRead = (url: string) => url.includes("/messages?after=");
+const at = (minute: number) => new Date(Date.UTC(2026, 11, 30, 10, minute)).toISOString();
+const written = (channelId: string, sequence: number, change: Record<string, unknown> = {}) =>
+  messageBody(sequence, { channelId, createdAt: at(sequence), ...change });
+const notice = (channelId: string, sequence: number, change: Record<string, unknown> = {}) => ({
+  _tag: "ChannelMessage",
+  channelId,
+  sequence,
+  authorUserId: bram.id,
+  inMainList: true,
+  mentions: { userIds: [], channel: false, here: false },
+  ...change,
+});
+
+const bramDmRead = (after: number) =>
+  `GET /api/workspaces/${acmeWorkspace.id}/channels/${bramDm.id}/messages?after=${after}&limit=20`;
+
 describe("workspace controller: a conversation's new message", () => {
   const listsUrl = `/${acmeWorkspace.id}/channels`;
-  const isEntryRead = (url: string) => url.includes("/messages?after=");
-  const at = (minute: number) => new Date(Date.UTC(2026, 11, 30, 10, minute)).toISOString();
-  const written = (channelId: string, sequence: number, change: Record<string, unknown> = {}) =>
-    messageBody(sequence, { channelId, createdAt: at(sequence), ...change });
-  const notice = (channelId: string, sequence: number, change: Record<string, unknown> = {}) => ({
-    _tag: "ChannelMessage",
-    channelId,
-    sequence,
-    authorUserId: bram.id,
-    inMainList: true,
-    mentions: { userIds: [], channel: false, here: false },
-    ...change,
-  });
 
   const connected = async (options: Parameters<typeof setup>[0] = {}) => {
     const parts = await setup(options);
@@ -1372,8 +1378,6 @@ describe("workspace controller: a conversation's new message", () => {
   it("lets the newer of a read and a list win, whichever answers last", async () => {
     const { controller, post, socket, server, shown, cache } = await connected();
     const lists = `GET /api/workspaces/${acmeWorkspace.id}/channels`;
-    const read = (after: number) =>
-      `GET /api/workspaces/${acmeWorkspace.id}/channels/${bramDm.id}/messages?after=${after}&limit=20`;
 
     // Lists asked for before the message, and answered after it was read.
     server.hold(lists);
@@ -1392,7 +1396,7 @@ describe("workspace controller: a conversation's new message", () => {
 
     // A read sent before a delete, and answered after the lists the delete asked for.
     post(bramDm.id, written(bramDm.id, 4));
-    server.hold(read(3));
+    server.hold(bramDmRead(3));
     socket().receive(notice(bramDm.id, 4));
     await settle();
     socket().receive({
@@ -1403,7 +1407,7 @@ describe("workspace controller: a conversation's new message", () => {
     });
     await settle();
     expect(shown(bramDm.id)).toEqual(bramDm);
-    server.release(read(3));
+    server.release(bramDmRead(3));
     await settle();
     expect(shown(bramDm.id)).toEqual(bramDm);
   });
