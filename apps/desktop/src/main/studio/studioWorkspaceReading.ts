@@ -1,24 +1,14 @@
-import { readSpaceDeck, spaceDeckPage } from "@zeke/doc-format/spaceDeckAgents";
 import {
-  readSpaceWorkbook,
-  spaceWorkbookPage,
-  wholeSheetMark,
-  workbookPart,
-  workbookPartMark,
-} from "@zeke/doc-format/spaceWorkbookAgents";
-import {
-  readSpaceBoard,
-  studioBoardItemMark,
-  studioBoardText,
-} from "@zeke/doc-format/studioBoardAgents";
-import { readStudioDocBlocks, type StudioDocBlock } from "@zeke/doc-format/studioDocAgents";
+  readSpaceDocPage,
+  readSpaceSheetsPage,
+  readSpaceSlidesPage,
+  readSpaceWhiteboardPage,
+} from "@zeke/doc-format/spaceReading";
 import {
   type Channel,
   type Conversation,
-  type Doc,
   type Message,
   messagePageMaxLimit,
-  type SpaceSummary,
   type StudioScope,
   type zekeListChannelsTool,
   type zekeListSpaceItemsTool,
@@ -34,14 +24,21 @@ import {
   type ZekeToolResponse,
   zekeToolTimeoutMillis,
 } from "@zeke/shared";
-import { cleanAgentText, cleanThreadLabel } from "@zeke/shared/agentText";
+import {
+  spaceDocIdOf,
+  spaceDocsIn,
+  spaceItemRow,
+  spaceLabel,
+  spaceNounOf,
+  spaceRow,
+} from "@zeke/shared/agentSpaceReading";
+import { cleanThreadLabel } from "@zeke/shared/agentText";
 import {
   type AgentPlace,
   channelLabel,
   channelRow,
   conversationsIn,
   decodeSearchCursor,
-  describedAs,
   dmLabel,
   hitsMention,
   joinedChannels,
@@ -55,10 +52,7 @@ import {
   referredTo,
   workspaceTextNotice,
 } from "@zeke/shared/agentWorkspaceReading";
-import { docLinkOf, readDocLink } from "@zeke/shared/docPermalinks";
 import { type DocKind, newestDocFormatVersionOf } from "@zeke/shared/docRules";
-import { studioMaxDocBlockLength } from "@zeke/shared/studioDocumentContracts";
-import { studioMarkdownLink } from "@zeke/shared/studioMentions";
 import { parseA1Range } from "@zeke/shared/studioSheets";
 import { DateTime, Effect } from "effect";
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
@@ -84,14 +78,6 @@ import type { StudioWorkspaceService, WorkspaceReadFailed } from "./StudioWorksp
  * - What people wrote only goes into string fields, cleaned (`cleanAgentText`),
  *   under a notice that it is information.
  */
-
-/** What agents, unlike the window, are told each kind is: one of it, not what it holds. */
-export const spaceNounOf = {
-  doc: "doc",
-  slides: "deck",
-  sheets: "workbook",
-  whiteboard: "whiteboard",
-} as const satisfies Record<DocKind, string>;
 
 const no = (refusal: ZekeToolResponse) => ({ ok: false, refusal }) as const;
 
@@ -246,109 +232,6 @@ const readWith: Readonly<Record<DocKind, string>> = {
   slides: "zeke_read_space_slides reads a deck",
   sheets: "zeke_read_space_sheets reads a workbook",
 };
-
-/** `value` as an answer holds it, with every word in it cleaned: the keys are ours, but for a table's. */
-const cleanStrings = <A>(value: A): A => {
-  const clean = (each: unknown): unknown => {
-    if (typeof each === "string") return cleanAgentText(each);
-    if (Array.isArray(each)) return each.map(clean);
-    if (typeof each !== "object" || each === null) return each;
-    return Object.fromEntries(
-      Object.entries(each).map(([key, inside]) => [cleanAgentText(key), clean(inside)]),
-    );
-  };
-  // Each string stays a string, so it is what it was.
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- as above
-  return clean(value) as A;
-};
-
-const partsOf = (marks: ReadonlyMap<string, string>) =>
-  Array.from(marks, ([id, mark]) => ({ id, mark }));
-
-export type SpaceDoc = Doc & { readonly spaceId: string };
-
-/** The docs that are in one of `spaces`. A doc of no Space is somebody's private one. */
-export const spaceDocsIn = (
-  docs: ReadonlyArray<Doc>,
-  spaces: ReadonlyArray<SpaceSummary>,
-): ReadonlyArray<SpaceDoc> => {
-  const ids = new Set(spaces.map(({ id }) => id));
-  return docs.flatMap((doc) =>
-    doc.spaceId !== null && ids.has(doc.spaceId) ? [{ ...doc, spaceId: doc.spaceId }] : [],
-  );
-};
-
-/** The ID `reference` names a doc of the workspace by: its link, copied or an agent's, or the ID. */
-export const spaceDocIdOf = (
-  origin: string | undefined,
-  scope: StudioScope,
-  reference: string,
-): string | undefined => {
-  const copied = origin === undefined ? undefined : readDocLink(reference.trim(), origin);
-  if (copied !== undefined) {
-    return copied.workspaceId === scope.workspaceId.toLowerCase() ? copied.docId : undefined;
-  }
-  return referredTo(reference, ["doc"])?.toLowerCase();
-};
-
-export const spaceLabel = ({ name }: Pick<SpaceSummary, "name">): string =>
-  cleanThreadLabel(name, "Untitled Space");
-export const docLabel = ({ title }: Pick<Doc, "title">): string =>
-  cleanThreadLabel(title, "Untitled");
-
-/** `url` is what a message can link it by: it opens in Zeke, for those who may see the doc. */
-const itemRow = (
-  doc: SpaceDoc,
-  spaces: ReadonlyArray<SpaceSummary>,
-  workspaceId: string,
-  origin: string | undefined,
-) => {
-  const url = origin === undefined ? undefined : docLinkOf(origin, { workspaceId, docId: doc.id });
-  const space = spaces.find(({ id }) => id === doc.spaceId);
-  const folder = space?.folders?.find(({ id }) => id === doc.spaceFolderId);
-  return {
-    id: doc.id,
-    title: docLabel(doc),
-    kind: doc.kind,
-    spaceId: doc.spaceId,
-    spaceName: space === undefined ? null : spaceLabel(space),
-    folderId: folder?.id ?? null,
-    folderName: folder === undefined ? null : cleanThreadLabel(folder.name, "Untitled folder"),
-    role: doc.role,
-    updatedAt: DateTime.formatIso(doc.editedAt),
-    markdownLink: studioMarkdownLink({ kind: "doc", id: doc.id }, docLabel(doc)),
-    ...(url === undefined ? {} : { url }),
-  };
-};
-
-const blockRow = ({
-  id,
-  markdown,
-  parts,
-  comments,
-  fullLength,
-}: StudioDocBlock): Readonly<Record<string, unknown>> => ({
-  id: cleanAgentText(id),
-  markdown: cleanAgentText(markdown),
-  ...(parts.length === 0
-    ? {}
-    : {
-        standsFor: parts.map((part) => ({
-          id: cleanAgentText(part.id),
-          kind: part.kind,
-          text: cleanAgentText(part.text),
-        })),
-      }),
-  ...(comments === 0 ? {} : { comments }),
-  ...(fullLength === undefined
-    ? {}
-    : {
-        cutOff:
-          fullLength > studioMaxDocBlockLength
-            ? `This is only its start: with ${fullLength} characters it is too large to read in full.`
-            : `This is only its start, of ${fullLength} characters: read it whole by giving its id in \`blocks\`.`,
-      }),
-});
 
 /** Answers for a failed read, and in time: past that the agent has stopped waiting. */
 const answering =
@@ -539,18 +422,7 @@ export const makeStudioWorkspaceReading = (deps: WorkspaceReadingDeps) => {
       if (page === undefined) return badCursor;
       const counts = Map.groupBy(docs, ({ spaceId }) => spaceId);
       return answer({
-        spaces: page.shown.map((space) => ({
-          id: space.id,
-          name: spaceLabel(space),
-          ...describedAs(space.description),
-          role: space.role,
-          items: counts.get(space.id)?.length ?? 0,
-          folders: (space.folders ?? []).map(({ id, name }) => ({
-            id,
-            name: cleanThreadLabel(name, "Untitled folder"),
-          })),
-          markdownLink: studioMarkdownLink({ kind: "space", id: space.id }, spaceLabel(space)),
-        })),
+        spaces: page.shown.map((space) => spaceRow(space, counts.get(space.id)?.length ?? 0)),
         ...page.next,
       });
     });
@@ -582,7 +454,9 @@ export const makeStudioWorkspaceReading = (deps: WorkspaceReadingDeps) => {
       if (page === undefined) return badCursor;
       return answer({
         ...(space === undefined ? {} : { space: { id: space.id, name: spaceLabel(space) } }),
-        items: page.shown.map((doc) => itemRow(doc, spaces, scope.workspaceId, workspace.origin)),
+        items: page.shown.map((doc) =>
+          spaceItemRow(doc, spaces, scope.workspaceId, workspace.origin),
+        ),
         ...page.next,
       });
     });
@@ -636,123 +510,61 @@ export const makeStudioWorkspaceReading = (deps: WorkspaceReadingDeps) => {
       }
       if (!caller.canStillAct()) return no(stopped);
       const update = yield* workspace.docState(scope, docId);
-      const row = itemRow(doc, spaces, scope.workspaceId, workspace.origin);
+      const row = spaceItemRow(doc, spaces, scope.workspaceId, workspace.origin);
       return { ok: true, doc, update, row } as const;
     });
 
   const readSpaceDoc = (
     caller: Caller,
-    { doc: reference, page, blocks: ids }: typeof zekeReadSpaceDocTool.args.Type,
+    { doc: reference, ...asked }: typeof zekeReadSpaceDocTool.args.Type,
   ): Answer<Failure> =>
     Effect.gen(function* () {
       const opened = yield* openSpaceItem(caller, "doc", reference);
       if (!opened.ok) return opened.refusal;
       const { doc, update, row } = opened;
       const { spaceId, title } = doc;
-      const read = yield* readable("doc", () =>
-        readStudioDocBlocks(
-          { title, update },
-          { ...(page === undefined ? {} : { page }), ...(ids === undefined ? {} : { ids }) },
-        ),
-      );
+      const read = yield* readable("doc", () => readSpaceDocPage({ title, update }, asked));
       if (!read.ok) return read.refusal;
       if (!caller.canStillAct()) return stopped;
-      const { blocks, missingIds, ...pages } = read.value;
-      deps.views.read(caller, doc.id, { spaceId, title, update, parts: blocks });
-      return answer({
-        doc: row,
-        page: pages.page,
-        pages: pages.pages,
-        blocks: blocks.map(blockRow),
-        ...(missingIds.length === 0
-          ? {}
-          : { notInTheDoc: missingIds.map((id) => cleanAgentText(id)) }),
-      });
+      const { data, shown } = read.value;
+      deps.views.read(caller, doc.id, { spaceId, title, update, ...shown });
+      return answer({ doc: row, ...data });
     });
 
   const readSpaceWhiteboard = (
     caller: Caller,
-    { whiteboard: reference, page, itemIds }: typeof zekeReadSpaceWhiteboardTool.args.Type,
+    { whiteboard: reference, ...asked }: typeof zekeReadSpaceWhiteboardTool.args.Type,
   ): Answer<Failure> =>
     Effect.gen(function* () {
       const opened = yield* openSpaceItem(caller, "whiteboard", reference);
       if (!opened.ok) return opened.refusal;
       const { doc, update, row } = opened;
       const { spaceId, title } = doc;
-      const read = yield* readable("whiteboard", () => {
-        const board = readSpaceBoard(update);
-        const text = studioBoardText(board, {
-          title,
-          // Not everyone who reads a board may open what its cards show.
-          isInSpace: true,
-          ...(page === undefined ? {} : { page }),
-          ...(itemIds === undefined ? {} : { itemIds }),
-        });
-        const shown = new Set(text.shownIds);
-        return {
-          ...text,
-          parts: board.items
-            .filter(({ id }) => shown.has(id))
-            .map((item) => ({ id: item.id, mark: studioBoardItemMark(item) })),
-        };
-      });
+      const read = yield* readable("whiteboard", () =>
+        readSpaceWhiteboardPage({ title, update }, asked),
+      );
       if (!read.ok) return read.refusal;
       if (!caller.canStillAct()) return stopped;
-      const { text, parts, missingIds, ...pages } = read.value;
-      deps.views.read(caller, doc.id, { spaceId, title, update, parts });
-      return answer({
-        whiteboard: row,
-        page: pages.page,
-        pages: pages.pages,
-        text: cleanAgentText(text),
-        ...(missingIds.length === 0
-          ? {}
-          : { notOnTheBoard: missingIds.map((id) => cleanAgentText(id)) }),
-      });
+      const { data, shown } = read.value;
+      deps.views.read(caller, doc.id, { spaceId, title, update, ...shown });
+      return answer({ whiteboard: row, ...data });
     });
 
   const readSpaceSlides = (
     caller: Caller,
-    { deck: reference, page, slides: asked }: typeof zekeReadSpaceSlidesTool.args.Type,
+    { deck: reference, ...asked }: typeof zekeReadSpaceSlidesTool.args.Type,
   ): Answer<Failure> =>
     Effect.gen(function* () {
       const opened = yield* openSpaceItem(caller, "slides", reference);
       if (!opened.ok) return opened.refusal;
       const { doc, update, row } = opened;
       const { spaceId, title } = doc;
-      const read = yield* readable("slides", () =>
-        spaceDeckPage(readSpaceDeck(update), {
-          ...(page === undefined ? {} : { page }),
-          ...(asked === undefined ? {} : { slides: asked }),
-        }),
-      );
+      const read = yield* readable("slides", () => readSpaceSlidesPage(update, asked));
       if (!read.ok) return read.refusal;
       if (!caller.canStillAct()) return stopped;
-      const {
-        marks,
-        slideOf,
-        isGone,
-        slideCount,
-        page: at,
-        pageCount,
-        slides,
-        missing,
-      } = read.value;
-      deps.views.read(caller, doc.id, {
-        spaceId,
-        title,
-        update,
-        parts: partsOf(marks).map((part) => ({ ...part, slideId: slideOf.get(part.id) })),
-        isGone: (id, { slideId }) => isGone(id, slideId),
-      });
-      return answer({
-        deck: row,
-        slideCount,
-        page: at,
-        pages: pageCount,
-        slides: cleanStrings(slides),
-        ...(missing.length === 0 ? {} : { notInTheDeck: cleanStrings(missing) }),
-      });
+      const { data, shown } = read.value;
+      deps.views.read(caller, doc.id, { spaceId, title, update, ...shown });
+      return answer({ deck: row, ...data });
     });
 
   const readSpaceSheets = (
@@ -767,49 +579,18 @@ export const makeStudioWorkspaceReading = (deps: WorkspaceReadingDeps) => {
       if (!opened.ok) return opened.refusal;
       const { doc, update, row } = opened;
       const { spaceId, title } = doc;
-      const read = yield* readable("sheets", () => {
-        const workbook = readSpaceWorkbook(update);
-        return { ...spaceWorkbookPage(workbook, asked), entries: workbook.entries };
-      });
+      const read = yield* readable("sheets", () => readSpaceSheetsPage(update, asked));
       if (!read.ok) return read.refusal;
       if (!caller.canStillAct()) return stopped;
-      const { marks, isGone, entries, sheets, sheetId, page, pageCount, ...shown } = read.value;
-      if (sheetId === null && asked.sheet !== undefined) {
+      if (read.value === null) {
         return refuse(
           "not_found",
           "There is no sheet with that ID or name in the workbook. Read it without `sheet` for what there is.",
         );
       }
-      const wholeMark =
-        sheetId === null ? null : workbookPartMark(entries, workbookPart.wholeSheet(sheetId));
-      deps.views.read(caller, doc.id, {
-        spaceId,
-        title,
-        update,
-        parts: partsOf(marks),
-        sheetPage:
-          sheetId === null || wholeMark === null || asked.range !== undefined
-            ? undefined
-            : { sheetId, mark: wholeMark, page },
-        isGone: (part, { pages }) => isGone(part, pages),
-        alsoSeen: (seen) =>
-          sheetId === null
-            ? []
-            : [
-                {
-                  id: workbookPart.wholeSheet(sheetId),
-                  mark: wholeSheetMark(entries, sheetId, seen),
-                },
-              ],
-      });
-      return answer({
-        workbook: row,
-        sheets: cleanStrings(sheets),
-        sheetId: cleanStrings(sheetId),
-        page,
-        pages: pageCount,
-        ...cleanStrings(shown),
-      });
+      const { data, shown } = read.value;
+      deps.views.read(caller, doc.id, { spaceId, title, update, ...shown });
+      return answer({ workbook: row, ...data });
     });
 
   return {

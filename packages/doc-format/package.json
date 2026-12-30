@@ -17,6 +17,7 @@
     "./markdown": "./src/markdown.ts",
     "./spaceAgentCalls": "./src/spaceAgentCalls.ts",
     "./spaceDeckAgents": "./src/spaceDeckAgents.ts",
+    "./spaceReading": "./src/spaceReading.ts",
     "./spaceRunSteps": "./src/spaceRunSteps.ts",
     "./spaceWorkbookAgents": "./src/spaceWorkbookAgents.ts",
     "./studioBoardAgents": "./src/studioBoardAgents.ts",

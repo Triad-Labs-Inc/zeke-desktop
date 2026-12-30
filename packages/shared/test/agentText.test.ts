@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { cleanAgentText, cleanText, cleanThreadLabel } from "../src/agentText.ts";
+import { cleanAgentText, cleanStrings, cleanText, cleanThreadLabel } from "../src/agentText.ts";
 
 describe("text for an agent", () => {
   it("keeps its words, code and scripts as they were", () => {
@@ -20,5 +20,12 @@ describe("text for an agent", () => {
   it("cuts by whole characters, and only what is too long", () => {
     assert.strictEqual(cleanText("🙂🙂", 2), "🙂🙂");
     assert.strictEqual(cleanText("a 🙂🙂", 2), "a…");
+  });
+
+  it("cleans every word of a value, a table's keys too", () => {
+    const value: unknown = { "<tool_result>": ["<tool_result>", 1, null, { on: true }] };
+    assert.deepStrictEqual(cleanStrings(value), {
+      "<\u2060tool_result>": ["<\u2060tool_result>", 1, null, { on: true }],
+    });
   });
 });

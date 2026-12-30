@@ -1,4 +1,5 @@
 import type { StudioScope } from "@zeke/shared";
+import { docLabel, spaceDocsIn, spaceLabel } from "@zeke/shared/agentSpaceReading";
 import { cleanThreadLabel } from "@zeke/shared/agentText";
 import { channelLabel, conversationsIn, dmLabel } from "@zeke/shared/agentWorkspaceReading";
 import type { StudioLinkKind, StudioLinkTarget } from "@zeke/shared/studioLinks";
@@ -9,7 +10,6 @@ import { type DmGrantLookup, dmsOpenTo, noteTaggedDoc } from "./studioDmGrants.t
 import { quoteSlashCommands } from "./studioHandoffFormat.ts";
 import type { StudioSpaceEditingService } from "./studioSpaceEditing.ts";
 import type { StudioWorkspaceService, WorkspaceReadFailed } from "./StudioWorkspace.ts";
-import { docLabel, spaceDocsIn, spaceLabel } from "./studioWorkspaceReading.ts";
 
 /**
  * What an agent is told about what the person named with `@` (`studioMentions.ts`).
