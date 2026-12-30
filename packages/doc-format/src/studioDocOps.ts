@@ -7,6 +7,7 @@ import {
 } from "@zeke/shared/studioDocumentContracts";
 import { isWellFormedText } from "@zeke/shared/wellFormedText";
 import * as Y from "yjs";
+import { agentTitleConflict } from "./agentTitle.ts";
 import { decodeYDocFromUpdate } from "./docReading.ts";
 import { docYjsFragmentName } from "./docSchema.ts";
 import { docBlockAddress, type MarkdownLeftOut, parseAgentMarkdown } from "./markdownParse.ts";
@@ -278,12 +279,8 @@ const planOps = (
     attempt(index, op, () => {
       if (op.op === "set_title") {
         if (plan.title !== null) throw wrong("Only one set_title at once.");
-        if (seen.title !== title && op.title !== title) {
-          throw new OpProblem(
-            "version_conflict",
-            `${seen.title === null ? "There is no record of you reading the title" : "The title changed since you read it"}. Now: ${JSON.stringify(title)}. Read the doc again, and if yours still makes sense, send it again.`,
-          );
-        }
+        const conflict = agentTitleConflict(title, op.title, seen.title, "doc");
+        if (conflict !== null) throw new OpProblem("version_conflict", conflict);
         plan.title = op.title;
       } else if (op.op === "replace_blocks") {
         const places = op.blocks.map((id) => {

@@ -49,7 +49,7 @@ import {
 } from "./whiteboardYjs.ts";
 
 /**
- * An agent's edits of a private whiteboard: a list of plain operations
+ * An agent's edits of a whiteboard: a list of plain operations
  * applied to the board as it is now, all of them or none. Each names only
  * what it is about, so an agent never writes an item's fields itself: what
  * a card points at and kept, a picture's file and what a newer app wrote
@@ -83,6 +83,8 @@ export interface StudioBoardOpProblem {
   readonly op: string | null;
   readonly code: "invalid_payload" | "limit_exceeded" | "not_found" | "version_conflict";
   readonly message: string;
+  /** The items it is about that are not as the agent read them, but still there. */
+  readonly changedIds?: ReadonlyArray<string>;
 }
 
 export type StudioBoardOpsAnswer =
@@ -103,9 +105,15 @@ export const studioBoardItemMark = ({ order: _order, ...item }: StudioBoardItem)
 
 class OpProblem extends Error {
   readonly code: StudioBoardOpProblem["code"];
-  constructor(code: StudioBoardOpProblem["code"], message: string) {
+  readonly changedIds: ReadonlyArray<string>;
+  constructor(
+    code: StudioBoardOpProblem["code"],
+    message: string,
+    changedIds: ReadonlyArray<string> = [],
+  ) {
     super(message);
     this.code = code;
+    this.changedIds = changedIds;
   }
 }
 
@@ -289,6 +297,7 @@ class BoardPatch {
   /** How each item was when the agent saw it. */
   readonly #seen: ReadonlyMap<string, string>;
   readonly #before: ReadonlyMap<string, StudioBoardItem>;
+  readonly #isInSpace: boolean;
   /** Items made in this patch by the name an operation gave them. */
   readonly names = new Map<string, string>();
   readonly #made = new Set<string>();
@@ -299,7 +308,8 @@ class BoardPatch {
   /** Frames this patch made larger or moved aside, as they were: a later operation may still reckon with that. */
   readonly #spread = new Map<string, WhiteboardBox>();
 
-  constructor(body: StudioBoardBody, seen: ReadonlyMap<string, string>) {
+  constructor(body: StudioBoardBody, seen: ReadonlyMap<string, string>, isInSpace: boolean) {
+    this.#isInSpace = isInSpace;
     this.#draft = new StudioBoardDraft(body);
     this.#before = new Map(body.items.map((item) => [item.id, item]));
     this.#seen = seen;
@@ -316,6 +326,7 @@ class BoardPatch {
   /** What stands in the way of changing the items an operation names, told for all of them at once. */
   requireUnchanged(refs: Iterable<string>): void {
     const lines: Array<string> = [];
+    const changedIds: Array<string> = [];
     let isShown = false;
     let others = 0;
     for (const ref of refs) {
@@ -336,6 +347,7 @@ class BoardPatch {
         this.#fresh.add(id);
         continue;
       }
+      if (seen !== undefined) changedIds.push(id);
       if (lines.length >= maxLines) {
         others += 1;
         continue;
@@ -343,7 +355,9 @@ class BoardPatch {
       isShown = true;
       const item = this.#draft.items.get(id);
       const now =
-        item === undefined ? "" : ` Now: ${boardItemLine(this.#draft.items, item, stored)}`;
+        item === undefined
+          ? ""
+          : ` Now: ${boardItemLine(this.#draft.items, item, stored, { isInSpace: this.#isInSpace })}`;
       lines.push(
         seen === undefined
           ? `you have not read ${id} yet.${now}`
@@ -354,6 +368,7 @@ class BoardPatch {
     throw new OpProblem(
       "version_conflict",
       `${lines.join(" ")}${others === 0 ? "" : ` ${others} more are not as you read them either: read the board again.`}${isShown ? " Being told this does not count as reading: read what you change with itemIds, and if the operation still makes sense, send it again." : ""}`,
+      changedIds,
     );
   }
 
@@ -374,7 +389,7 @@ class BoardPatch {
     }
     throw new OpProblem(
       "not_found",
-      `There is no item ${shown(ref)}. Use an id from studio_document_read, or the id an earlier operation of this patch gave an item it added.`,
+      `There is no item ${shown(ref)}. Use an id from ${this.#isInSpace ? "the board as you read it" : "studio_document_read"}, or the id an earlier operation of this patch gave an item it added.`,
     );
   }
 
@@ -1059,6 +1074,7 @@ export const applyStudioBoardOps = (
   body: StudioBoardBody,
   ops: unknown,
   seen: ReadonlyMap<string, string>,
+  { isInSpace = false }: { readonly isInSpace?: boolean } = {},
 ): StudioBoardOpsAnswer => {
   const refuse = (problems: ReadonlyArray<StudioBoardOpProblem>) =>
     ({ ok: false, problems }) as const;
@@ -1073,7 +1089,7 @@ export const applyStudioBoardOps = (
       `A patch takes at most ${maxBoardOps} board operations; send the rest in another.`,
     );
   }
-  const patch = new BoardPatch(body, seen);
+  const patch = new BoardPatch(body, seen, isInSpace);
   const problems: Array<StudioBoardOpProblem> = [];
   const attempt = (index: number, raw: unknown, work: () => void): boolean => {
     try {
@@ -1083,7 +1099,14 @@ export const applyStudioBoardOps = (
       if (!(error instanceof OpProblem)) throw error;
       const name =
         isPlainRecord(raw) && typeof raw["op"] === "string" ? raw["op"].slice(0, 40) : null;
-      problems.push({ index, op: name, code: error.code, message: error.message });
+      const { code, message, changedIds } = error;
+      problems.push({
+        index,
+        op: name,
+        code,
+        message,
+        ...(changedIds.length === 0 ? {} : { changedIds }),
+      });
       return false;
     }
   };

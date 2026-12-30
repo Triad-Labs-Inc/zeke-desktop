@@ -1,6 +1,7 @@
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { canonicalJsonStringify } from "@zeke/shared/studioState";
 import * as Y from "yjs";
+import { type AgentTitleChange, takeBackTitle } from "./agentTitle.ts";
 import { blockIdOf, carriesBlockId } from "./blockIds.ts";
 import { decodeYDocFromUpdate } from "./docReading.ts";
 import { docYjsFragmentName } from "./docSchema.ts";
@@ -53,7 +54,7 @@ export type StudioDocBlockChange =
 /** What one call of `applyStudioDocOps` did, its blocks in the order of the doc. */
 export interface StudioDocChanges {
   readonly version: 1;
-  readonly title: { readonly before: string; readonly after: string } | null;
+  readonly title: AgentTitleChange | null;
   readonly blocks: ReadonlyArray<StudioDocBlockChange>;
 }
 
@@ -241,9 +242,11 @@ export const takeBackStudioDocChanges = (
       rows.splice(at, 1);
     };
 
-    let { title } = doc;
     let restored = 0;
-    let keepsTitle = false;
+    const { title, keeps: keepsTitle } = takeBackTitle(
+      doc.title,
+      calls.map((call) => call.title),
+    );
     const kept: Array<StudioDocBlockChange> = [];
     const keptReasons = new Map<StudioDocBlockChange, StudioDocKeptReason>();
 
@@ -385,13 +388,7 @@ export const takeBackStudioDocChanges = (
     };
 
     ydoc.transact(() => {
-      for (const call of [...calls].reverse()) {
-        takeBack(call);
-        if (call.title === null) continue;
-        // As with a block: under a title that stays, no older one is taken back.
-        if (!keepsTitle && title === call.title.after) title = call.title.before;
-        else keepsTitle = true;
-      }
+      for (const call of [...calls].reverse()) takeBack(call);
       if (rows.length === 0 && model.blocks.length > 0) {
         writer.insert(fragment, 0, agentDocSchema().node("paragraph", { blockId: randomUuid() }));
       }

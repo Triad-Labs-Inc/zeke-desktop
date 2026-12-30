@@ -1,28 +1,24 @@
-import {
-  applyStudioDocOps,
-  docUpdateClientIds,
-  readDocBlockEditors,
-  readDocStateVector,
-  renameStudioDocChanges,
-  type StudioDocBlock,
-  type StudioDocChanges,
-  type StudioDocKeptChange,
-  type StudioDocOpProblem,
-  type StudioDocOpsAnswer,
-  type StudioDocPlace,
-  takeBackStudioDocRun,
-} from "@zeke/doc-format/studioDocAgents";
-import type { DocAgentOp } from "@zeke/shared";
-import type { DocAgentUndoCounts } from "@zeke/shared/docAgentRunWords";
+import { docUpdateClientIds, type StudioDocBlock } from "@zeke/doc-format/studioDocAgents";
+import type { DocAgentEditRefused } from "@zeke/shared";
 import { newestDocFormatVersionOf } from "@zeke/shared/docRules";
-import type { StudioDocBlockNoun, StudioDocMark } from "@zeke/shared/studioDocRuns";
-import * as Y from "yjs";
+import {
+  type AgentApplied,
+  type AgentAsked,
+  type AgentCallBody,
+  type AgentChanges,
+  type AgentDocKind,
+  type AgentTakenBack,
+  applyAgentOps,
+  followAgentUndo,
+  takeBackAgentRun,
+} from "./docRoomAgentKinds.ts";
 import type { AgentCallRow } from "./docRoomAgentRows.ts";
 import type { AppendResult, DocRoomStorage } from "./docRoomStorage.ts";
 
 /**
- * Agents' changes to a prose doc, and undoing them, in the doc's room: the
- * one place where a doc's changes happen one after another. The Worker says
+ * Agents' changes to a prose doc or a whiteboard, and undoing them, in the
+ * doc's room: the one place where a doc's changes happen one after another.
+ * What they are for each kind is in `docRoomAgentKinds.ts`. The Worker says
  * who may (`docAgentRunRoutes.ts`), and tells Postgres what came of it. If
  * it cannot, the room still has it (`docRoomAgentRows.ts`) and answers the
  * same to the same call or Undo sent again, so neither is ever done twice.
@@ -32,48 +28,35 @@ import type { AppendResult, DocRoomStorage } from "./docRoomStorage.ts";
 export interface DocAgentDoc {
   readonly workspaceId: string;
   readonly docId: string;
+  readonly kind: AgentDocKind;
   readonly formatVersion: number;
   readonly title: string;
   /** When Postgres read that the person may edit it (`DocAccess.readAtMicros`). */
   readonly readAtMicros: number;
 }
 
-export interface DocAgentCallRequest {
+export type DocAgentCallRequest = AgentAsked & {
   readonly doc: DocAgentDoc;
   readonly callId: string;
   readonly runId: string;
   readonly userId: string;
-  readonly ops: ReadonlyArray<DocAgentOp>;
-  readonly seen: {
-    readonly title: string | null;
-    readonly blocks: ReadonlyArray<{ readonly id: string; readonly mark: string }>;
-    readonly stateVector: Uint8Array | null;
-  };
-}
-
-/** What a call made of the doc: JSON, kept until Postgres has it. */
-export interface DocAgentCallBody {
-  readonly changes: StudioDocChanges;
-  readonly leftOut: Extract<StudioDocOpsAnswer, { ok: true }>["leftOut"];
-  readonly lostComments: number;
-}
+};
 
 export interface DocAgentCallHeld {
   readonly callId: string;
   readonly runId: string;
   readonly seq: number;
-  readonly body: DocAgentCallBody;
+  readonly body: AgentCallBody;
 }
 
 /** What an Undo made of the doc. */
-export interface DocAgentUndoBody {
-  readonly counts: DocAgentUndoCounts & { readonly noun: StudioDocBlockNoun };
+export interface DocAgentUndoBody extends Pick<
+  AgentTakenBack,
+  "counts" | "marks" | "renamed" | "places"
+> {
   readonly isEditorUnknown: boolean;
   readonly editorIds: ReadonlyArray<string>;
-  readonly marks: ReadonlyArray<StudioDocMark>;
   readonly title: { readonly read: string; readonly back: string } | null;
-  readonly renamed: ReadonlyArray<readonly [string, string]>;
-  readonly places: ReadonlyArray<readonly [string, StudioDocPlace]>;
 }
 
 export interface DocAgentUndoHeld {
@@ -107,9 +90,9 @@ export type DocAgentCallAnswer =
   | { readonly kind: "runUndone"; readonly work: DocAgentWorkHeld }
   | {
       readonly kind: "refused";
-      readonly problems: ReadonlyArray<StudioDocOpProblem>;
+      readonly problems: DocAgentEditRefused["problems"];
       readonly blocks: ReadonlyArray<StudioDocBlock>;
-      /** Who changed those blocks since the agent read them. */
+      /** Who changed what the problems are about since the agent read it. */
       readonly changedBy: ReadonlyArray<string>;
     };
 
@@ -163,13 +146,6 @@ const wholeProblem = (message: string): DocAgentCallAnswer => ({
   changedBy: [],
 });
 
-/** `calls` on record as they read after an Undo that made blocks anew. */
-export const followDocAgentUndo = (
-  changes: StudioDocChanges,
-  { renamed, places }: Pick<DocAgentUndoBody, "renamed" | "places">,
-): StudioDocChanges =>
-  renameStudioDocChanges([changes], new Map(renamed), new Map(places))[0] ?? changes;
-
 /** What an Undo keeps for Postgres, without the older words where they are too many for a row. */
 const undoJson = (body: DocAgentUndoBody): string => {
   const json = JSON.stringify(body);
@@ -181,10 +157,10 @@ const undoJson = (body: DocAgentUndoBody): string => {
 
 // What the room wrote itself, so it reads as it was written.
 /* oxlint-disable typescript/no-unsafe-type-assertion */
-const callBodyOf = (json: string) => JSON.parse(json) as DocAgentCallBody;
+const callBodyOf = (json: string) => JSON.parse(json) as AgentCallBody;
 const undoBodyOf = (json: string) => JSON.parse(json) as DocAgentUndoBody;
 const answerOf = (json: string) => JSON.parse(json) as DocAgentCallAnswer;
-const changesOf = (json: string) => JSON.parse(json) as StudioDocChanges;
+const changesOf = (json: string) => JSON.parse(json) as AgentChanges;
 /* oxlint-enable typescript/no-unsafe-type-assertion */
 
 const heldCall = ({ callId, runId, seq, body }: AgentCallRow): DocAgentCallHeld | null =>
@@ -215,7 +191,7 @@ export const makeDocRoomAgentRuns = (room: {
     if (!room.admit(doc, now)) return { kind: "gone" };
     if (room.isStale(userId, doc.readAtMicros, now)) return { kind: "checkAgain" };
     const formatVersion = storage.readMeta()?.formatVersion ?? doc.formatVersion;
-    return formatVersion > newestDocFormatVersionOf("doc") ? { kind: "unreadable" } : null;
+    return formatVersion > newestDocFormatVersionOf(doc.kind) ? { kind: "unreadable" } : null;
   };
 
   const heldWork = (
@@ -243,42 +219,16 @@ export const makeDocRoomAgentRuns = (room: {
     return { users, isUnknown };
   };
 
-  const changedBy = (
-    snapshot: Uint8Array,
-    blocks: ReadonlyArray<StudioDocBlock>,
-    stateVector: Uint8Array | null,
-  ): ReadonlyArray<string> => {
-    const since = stateVector === null ? null : readDocStateVector(stateVector);
-    if (since === null || blocks.length === 0) return [];
-    const editors = readDocBlockEditors(snapshot, new Map(blocks.map(({ id }) => [id, since])));
-    return [...usersOf([...editors.values()].flatMap((clientIds) => [...clientIds])).users];
-  };
-
-  /** Who edited the blocks of `kept` after the call that last changed them. */
-  const editorsOf = (
-    snapshot: Uint8Array,
-    kept: ReadonlyArray<StudioDocKeptChange>,
-    callIdOf: ReadonlyMap<unknown, string>,
-    own: ReadonlySet<number>,
-  ) => {
-    const edited = kept.filter(({ reason }) => reason === "edited");
-    const sinceOf = new Map<string, ReadonlyMap<number, number>>();
-    let isUnknown = false;
-    for (const { step, blockId } of edited) {
-      const call = rows.call(callIdOf.get(step) ?? "");
-      const since = call === undefined ? null : readDocStateVector(call.stateVector);
-      if (blockId === null || since === null) isUnknown = true;
-      else sinceOf.set(blockId, since);
-    }
-    const editors = readDocBlockEditors(snapshot, sinceOf);
+  /** Whose the copies in `editors` were that are not the run's own, and whether anyone stays unnamed. */
+  const editorsOf = (editors: AgentTakenBack["editors"], own: ReadonlySet<number>) => {
     const users = new Set<string>();
-    for (const blockId of sinceOf.keys()) {
-      const wrote = [...(editors.get(blockId) ?? [])].filter((clientId) => !own.has(clientId));
-      const found = usersOf(wrote);
-      isUnknown ||= found.isUnknown || found.users.size === 0;
+    let isEditorUnknown = false;
+    for (const copies of editors) {
+      const found = usersOf([...(copies ?? [])].filter((clientId) => !own.has(clientId)));
+      isEditorUnknown ||= found.isUnknown || found.users.size === 0;
       for (const userId of found.users) users.add(userId);
     }
-    return { editorIds: [...users], isEditorUnknown: isUnknown };
+    return { editorIds: [...users], isEditorUnknown };
   };
 
   /** `applyCall`, for a call the room may do and has neither done nor refused. */
@@ -288,50 +238,27 @@ export const makeDocRoomAgentRuns = (room: {
       return { kind: "runUndone", work: heldWork(new Set(), new Set()) };
     }
 
-    const snapshot = storage.readSnapshot();
-    let answer: StudioDocOpsAnswer;
+    let applied: AgentApplied;
     try {
-      answer = applyStudioDocOps({ title: doc.title, update: snapshot }, request.ops, {
-        title: request.seen.title,
-        blocks: new Map(request.seen.blocks.map(({ id, mark }) => [id, mark])),
-      });
+      applied = applyAgentOps({ title: doc.title, update: storage.readSnapshot() }, request);
     } catch {
       return { kind: "unreadable" };
     }
-    if (!answer.ok) {
-      return {
-        kind: "refused",
-        problems: answer.problems,
-        blocks: answer.blocks,
-        changedBy: answer.problems.some(({ code }) => code === "version_conflict")
-          ? changedBy(snapshot, answer.blocks, request.seen.stateVector)
-          : [],
-      };
+    if (applied.kind === "unchanged") return applied;
+    if (applied.kind === "refused") {
+      return { ...applied, changedBy: [...usersOf(applied.changedBy).users] };
     }
-    const { changes, change } = answer;
-    if (changes.blocks.length === 0 && changes.title === null) return { kind: "unchanged" };
-    const body: DocAgentCallBody = {
-      changes,
-      leftOut: answer.leftOut,
-      lostComments: answer.lostCommentIds.length,
-    };
-    const json = JSON.stringify(body);
+    const { change, stateVector } = applied;
+    const json = JSON.stringify(applied.body);
     if (isTooLong(json)) {
       return wholeProblem(
         "This changes more at once than can be undone. Nothing was changed: send it in parts.",
       );
     }
-    const clientIds = docUpdateClientIds(change);
+    const clientIds = change === null ? [] : docUpdateClientIds(change);
     const addCall = () =>
-      rows.addCall({
-        callId,
-        runId,
-        userId,
-        body: json,
-        stateVector: Y.encodeStateVectorFromUpdate(answer.doc.update),
-        clientIds,
-      });
-    if (changes.blocks.length === 0) {
+      rows.addCall({ callId, runId, userId, body: json, stateVector, clientIds });
+    if (change === null) {
       storage.transaction(addCall);
     } else {
       const stored = room.store(change, now, { editedBy: userId, alongside: addCall });
@@ -416,7 +343,7 @@ export const makeDocRoomAgentRuns = (room: {
             runId: of,
             seq,
             changes: heldUndos.reduce(
-              (now_, { body }) => followDocAgentUndo(now_, body),
+              (now_, { body }) => followAgentUndo(now_, body),
               changesOf(changes),
             ),
           },
@@ -433,7 +360,7 @@ export const makeDocRoomAgentRuns = (room: {
       let { title } = doc;
       const ordered: Array<
         Pick<DocAgentCallHeld, "callId" | "runId"> & {
-          readonly changes: StudioDocChanges;
+          readonly changes: AgentChanges;
         }
       > = [];
       for (const call of [...calls.values()].toSorted((a, b) => a.seq - b.seq)) {
@@ -454,58 +381,49 @@ export const makeDocRoomAgentRuns = (room: {
         (call) => call.runId,
       );
 
-      const snapshot = storage.readSnapshot();
-      let back: ReturnType<typeof takeBackStudioDocRun>;
+      let back: AgentTakenBack | null;
       try {
-        back = takeBackStudioDocRun(
-          { title, update: snapshot },
-          own.map(({ changes }) => changes),
+        back = takeBackAgentRun(
+          doc.kind,
+          { title, update: storage.readSnapshot() },
+          own.map(({ callId, changes }) => ({
+            changes,
+            stateVector: rows.call(callId)?.stateVector ?? null,
+          })),
           [...others.values()].map((run) => run.map(({ changes }) => changes)),
         );
       } catch {
         return { kind: "unreadable" };
       }
-      const callIdOf = new Map<unknown, string>(
-        own.flatMap(({ callId, changes }) => changes.blocks.map((step) => [step, callId] as const)),
-      );
+      if (back === null) return { kind: "tooLarge" };
+      const { change, counts, marks, renamed, places } = back;
       const ownClients = new Set(own.flatMap(({ callId }) => rows.call(callId)?.clientIds ?? []));
-      const count = (reason: StudioDocKeptChange["reason"]) =>
-        back.kept.filter((each) => each.reason === reason).length;
       const body: DocAgentUndoBody = {
-        counts: {
-          restored: back.restored,
-          removed: back.removed,
-          edited: count("edited"),
-          tied: count("tied"),
-          onlyCopy: count("onlyCopy"),
-          stillThere: count("stillThere"),
-          noun: back.noun,
-          title: back.renaming,
-        },
-        ...editorsOf(snapshot, back.kept, callIdOf, ownClients),
-        marks: back.kept.map(({ mark }) => mark),
+        counts,
+        ...editorsOf(back.editors, ownClients),
+        marks,
         title: back.title === title ? null : { read: title, back: back.title },
-        renamed: [...back.renamed],
-        places: [...back.places],
+        renamed,
+        places,
       };
       const alongside = () => {
         rows.addUndo({ runId, userId, body: undoJson(body) });
         for (const row of held) {
           const call = row.runId === runId ? null : heldCall(row);
           if (call === null) continue;
-          const changes = followDocAgentUndo(call.body.changes, body);
+          const changes = followAgentUndo(call.body.changes, body);
           if (changes !== call.body.changes) {
             rows.rewriteCall(row.callId, JSON.stringify({ ...call.body, changes }));
           }
         }
       };
-      if (back.restored + back.removed === 0 && isEmptyUpdate(back.change)) {
+      if (change === null) {
         storage.transaction(alongside);
       } else {
-        const stored = room.store(back.change, now, { editedBy: userId, alongside });
+        const stored = room.store(change, now, { editedBy: userId, alongside });
         if (stored === "invalid") return { kind: "unreadable" };
         if (stored === "too_large") return { kind: "tooLarge" };
-        rows.noteClients(docUpdateClientIds(back.change), userId, now);
+        rows.noteClients(docUpdateClientIds(change), userId, now);
       }
       return { kind: "undone", work: heldWork(knownCalls, knownUndos) };
     },
@@ -516,9 +434,4 @@ export const makeDocRoomAgentRuns = (room: {
       storage.transaction(() => rows.settled(work.callIds, work.runIds, now));
     },
   };
-};
-
-const isEmptyUpdate = (update: Uint8Array): boolean => {
-  const { structs, ds } = Y.decodeUpdate(update);
-  return structs.length === 0 && ds.clients.size === 0;
 };

@@ -1,43 +1,62 @@
 import { firstNameOf } from "./docPlaces.ts";
+import {
+  type SpaceBoardRunSummary,
+  spaceBoardRunWords,
+  studioBoardItemCount,
+} from "./studioBoardRuns.ts";
 import type { StudioDocRunSummary } from "./studioDocRuns.ts";
 
 /**
- * What the apps say of an agent's changes to a Space's doc, and of undoing
- * them. Everyone in the Space reads these lines, so they name people.
+ * What the apps say of an agent's changes to a Space's doc or whiteboard, and
+ * of undoing them. Everyone in the Space reads these lines, so they name
+ * people.
  */
 
 const changes = (count: number) =>
   `${count.toLocaleString("en")} ${count === 1 ? "change" : "changes"}`;
 
-/** How many things a run changed: its blocks, and the doc's name as one more. */
-export const docAgentChangeCount = ({
-  added,
-  changed,
-  moved,
-  removed,
-  renamed,
-}: Pick<StudioDocRunSummary, "added" | "changed" | "moved" | "removed" | "renamed">): number =>
-  added + changed + moved + removed + (renamed ? 1 : 0);
+/** What a run changed: on a whiteboard by the kind of item, in a prose doc only how much. */
+export type DocAgentRunCounts =
+  | Pick<StudioDocRunSummary, "added" | "changed" | "moved" | "removed" | "renamed">
+  | SpaceBoardRunSummary;
 
-/** "Maya changed 3 things with Claude Code"; `person` is `null` once their account is gone. */
+/** How many things a run changed: its blocks or items, and the doc's name as one more. */
+export const docAgentChangeCount = (summary: DocAgentRunCounts): number => {
+  const name = summary.renamed ? 1 : 0;
+  if (!("kind" in summary)) {
+    return summary.added + summary.changed + summary.moved + summary.removed + name;
+  }
+  return [summary.added, summary.changed, summary.moved, summary.deleted].reduce(
+    (sum, counts) => sum + studioBoardItemCount(counts),
+    name,
+  );
+};
+
+/**
+ * "Maya changed 3 things with Claude Code", or on a whiteboard "Maya added 1
+ * note with Claude Code"; `person` is `null` once their account is gone.
+ */
 export const docAgentRunWords = (
   person: string | null,
   agent: string,
-  summary: Parameters<typeof docAgentChangeCount>[0],
+  summary: DocAgentRunCounts,
 ): string => {
   const count = docAgentChangeCount(summary);
   const who = person === null ? "Someone" : firstNameOf(person);
+  if ("kind" in summary && count > 0) return `${who} ${spaceBoardRunWords(summary)} with ${agent}`;
   return `${who} changed ${count.toLocaleString("en")} ${count === 1 ? "thing" : "things"} with ${agent}`;
 };
 
 /** What an Undo did, as far as the line about it says. */
 export interface DocAgentUndoCounts {
-  /** Blocks that are as they were before the run. */
+  /** Blocks, or a whiteboard's items, that are as they were before the run. */
   readonly restored: number;
-  /** Blocks the run had added that are gone again. */
+  /** Those the run had added that are gone again. */
   readonly removed: number;
-  /** Changes that stay because someone edited or deleted the block since. */
+  /** Changes that stay because someone edited or deleted the block or item since. */
   readonly edited: number;
+  /** Of `edited` on a whiteboard, those someone deleted: there is nothing left to show. */
+  readonly gone?: number;
   /** Changes that stay because of others that stay (`StudioDocKeptReason` in `@zeke/doc-format`). */
   readonly tied: number;
   readonly onlyCopy: number;

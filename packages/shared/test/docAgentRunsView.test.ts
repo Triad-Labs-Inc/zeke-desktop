@@ -113,6 +113,27 @@ describe("what agents changed in an open doc", () => {
     expect(docAgentShowWords({ ...run, undone: named }, false)).toBeNull();
   });
 
+  it("offers to show no more of a whiteboard than is on it", () => {
+    const summary = {
+      kind: "whiteboard",
+      added: { sticky: 1 },
+      moved: {},
+      changed: {},
+      deleted: { text: 2 },
+      renamed: true,
+    } as const;
+    const run = runOf("a", { summary });
+    expect(docAgentRunLine(run, "ada")).toBe(
+      "Maya added 1 note, deleted 2 texts and renamed the board with Claude Code",
+    );
+    expect(docAgentShowWords(run, false)).toBe("Show changes");
+    const onlyGone = { ...run, summary: { ...summary, added: {} } };
+    expect(docAgentShowWords(onlyGone, false)).toBeNull();
+    const kept = (gone: number) => ({ ...run, undone: undone({ edited: 2, gone }) });
+    expect(docAgentShowWords(kept(1), false)).toBe("Show it");
+    expect(docAgentShowWords(kept(2), false)).toBeNull();
+  });
+
   it("lists those of the last week that nobody closed and are not wholly undone", async () => {
     const { runs, lines } = world(
       [

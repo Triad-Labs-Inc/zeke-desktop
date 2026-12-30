@@ -1,8 +1,8 @@
 import type { WhiteboardItemType } from "./whiteboard.ts";
 
 /**
- * What one agent run changed on a private whiteboard, as the window shows
- * it: `studioBoardRunChanges.ts` in `@zeke/doc-format` keeps the record and
+ * What one agent run changed on a whiteboard, as the apps show it:
+ * `studioBoardRunChanges.ts` in `@zeke/doc-format` keeps the record and
  * takes it back. Pure and Effect-free.
  */
 
@@ -16,12 +16,19 @@ export interface StudioBoardRunSummary {
   readonly renamed: boolean;
 }
 
+/** The same of a Space's whiteboard, told from a prose doc's by its `kind`. */
+export interface SpaceBoardRunSummary extends StudioBoardRunSummary {
+  readonly kind: "whiteboard";
+}
+
 /** The most items a board outlines for one agent at once. */
 export const studioBoardRunShownItems = 60;
 
-const itemWords: Readonly<
+type ItemWords = Readonly<
   Record<WhiteboardItemType | "item", readonly [one: string, many: string]>
-> = {
+>;
+
+const itemWords: ItemWords = {
   frame: ["group", "groups"],
   sticky: ["sticky", "stickies"],
   text: ["text", "texts"],
@@ -33,7 +40,10 @@ const itemWords: Readonly<
   item: ["item", "items"],
 };
 
-type ItemKind = keyof typeof itemWords;
+/** On a Space's board, where everyone reads the line. */
+const spaceItemWords: ItemWords = { ...itemWords, sticky: ["note", "notes"] };
+
+type ItemKind = keyof ItemWords;
 // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a constant's own keys
 const itemOrder = Object.keys(itemWords) as ReadonlyArray<ItemKind>;
 
@@ -45,26 +55,35 @@ const listed = (parts: ReadonlyArray<string>): string =>
 /** The most kinds of item one part of the sentence names; more are counted together. */
 const maxKindsNamed = 2;
 
-const words = (kind: ItemKind, count: number) =>
-  `${count.toLocaleString("en")} ${itemWords[kind][count === 1 ? 0 : 1]}`;
+/** How many items `counts` holds, of every kind. */
+export const studioBoardItemCount = (counts: StudioBoardItemCounts): number =>
+  itemOrder.reduce((sum, kind) => sum + (counts[kind] ?? 0), 0);
 
-/** "10 stickies", or "2 groups and 3 stickies"; empty for none. */
-export const studioBoardItemWords = (counts: StudioBoardItemCounts): string => {
+const itemsIn = (counts: StudioBoardItemCounts, words: ItemWords): string => {
+  const said = (kind: ItemKind, count: number) =>
+    `${count.toLocaleString("en")} ${words[kind][count === 1 ? 0 : 1]}`;
   const kinds = itemOrder.filter((kind) => (counts[kind] ?? 0) > 0);
-  if (kinds.length <= maxKindsNamed) {
-    return listed(kinds.map((kind) => words(kind, counts[kind] ?? 0)));
-  }
-  return words(
-    "item",
-    kinds.reduce((sum, kind) => sum + (counts[kind] ?? 0), 0),
-  );
+  return kinds.length <= maxKindsNamed
+    ? listed(kinds.map((kind) => said(kind, counts[kind] ?? 0)))
+    : said("item", studioBoardItemCount(counts));
 };
 
-/** "added 3 groups and moved 10 stickies"; empty when nothing of it is left. */
-export const studioBoardRunWords = (summary: StudioBoardRunSummary): string => {
+const runWords = (summary: StudioBoardRunSummary, words: ItemWords): string => {
   const parts = (["added", "moved", "changed", "deleted"] as const).flatMap((verb) => {
-    const what = studioBoardItemWords(summary[verb]);
+    const what = itemsIn(summary[verb], words);
     return what === "" ? [] : [`${verb} ${what}`];
   });
   return listed(summary.renamed ? [...parts, "renamed the board"] : parts);
 };
+
+/** "10 stickies", or "2 groups and 3 stickies"; empty for none. */
+export const studioBoardItemWords = (counts: StudioBoardItemCounts): string =>
+  itemsIn(counts, itemWords);
+
+/** "added 3 groups and moved 10 stickies"; empty when nothing of it is left. */
+export const studioBoardRunWords = (summary: StudioBoardRunSummary): string =>
+  runWords(summary, itemWords);
+
+/** The same of a Space's whiteboard, where a sticky is a note: "added 1 note". */
+export const spaceBoardRunWords = (summary: StudioBoardRunSummary): string =>
+  runWords(summary, spaceItemWords);

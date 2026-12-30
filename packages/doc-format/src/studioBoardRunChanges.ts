@@ -8,17 +8,18 @@ import { deleteWhiteboardItems } from "./whiteboardYjs.ts";
 import { sameValue } from "./yjsEntries.ts";
 
 /**
- * What one agent run changed on a private whiteboard, and taking just that
- * back. A run's changes of an item are kept as steps, in order: each holds
- * the fields as the run found them and as it left them. A new change goes
- * into an earlier step where it found what that step left, and is a step of
- * its own where someone else changed the item in between. Taking back walks
- * the steps from last to first and stops, for a field or the whole item,
- * where the board does not hold what the step left.
+ * What one agent run changed on a whiteboard, and taking just that back. A
+ * run's changes of an item are kept as steps, in order: each holds the
+ * fields as the run found them and as it left them. A new change goes into
+ * an earlier step where it found what that step left, and is a step of its
+ * own where someone else changed the item in between. Taking back walks the
+ * steps from last to first and stops, for a field or the whole item, where
+ * the board does not hold what the step left.
  *
  * Whoever else writes the same value the run had left makes it theirs, so
- * the records of all other runs hear of every change of the board
- * ({@link studioBoardRunChangesBeside}).
+ * the records of all other runs hear of every change of a private board
+ * ({@link studioBoardRunChangesBeside}). A Space's board has a record for
+ * each call instead (`spaceBoardAgents.ts`).
  */
 
 type Fields = Readonly<Record<string, unknown>>;
@@ -465,13 +466,23 @@ const undoChange = (
   return { fields: left, closedNow };
 };
 
-/** An item without what the run did to it, `null` for no item, and whether something of that stayed. */
-const undoSteps = (
-  now: Fields | null,
-  known: Steps,
-): { readonly fields: Fields | null; readonly stays: boolean } => {
+interface Undone {
+  /** The item without what the run did to it; `null` for no item. */
+  readonly fields: Fields | null;
+  /** Whether something of that stayed. */
+  readonly stays: boolean;
+  /** The fields it stayed for: they are not as the run left them. */
+  readonly held: ReadonlyArray<string>;
+}
+
+/**
+ * An item without what the run did to it. With `isWhole`, one that has a
+ * field the run changed and someone else changed since is left all as it is.
+ */
+const undoSteps = (now: Fields | null, known: Steps, isWhole = false): Undone => {
   let fields = now;
   let { stays } = known;
+  const held: Array<string> = [];
   const closed = new Set<string>();
   const undone = new Set<string>();
   for (const step of known.steps.toReversed()) {
@@ -483,6 +494,12 @@ const undoSteps = (
     } else if (step.kind === "added") {
       if (!isAsAdded(fields, step, closed)) {
         stays = true;
+        const { after } = step;
+        held.push(
+          ...namesIn({ ...step, before: fields }).filter(
+            (name) => name !== "order" && !sameValue(fields?.[name], after[name]),
+          ),
+        );
         break;
       }
       fields = null;
@@ -491,13 +508,41 @@ const undoSteps = (
       const { closedNow, ...left } = undoChange(found, step, closed);
       ({ fields } = left);
       // One that is as before the run is no longer the run's either way.
-      stays ||= closedNow.some(
+      const theirs = closedNow.filter(
         (name) => !undone.has(name) && !sameValue(found[name], step.before[name]),
       );
+      if (isWhole && theirs.some((name) => name !== "order")) {
+        return { fields: now, stays: true, held: theirs };
+      }
+      stays ||= theirs.length > 0;
+      held.push(...theirs);
       for (const name of namesIn(step)) undone.add(name);
     }
   }
-  return { fields, stays: stays && fields !== null };
+  return { fields, stays: stays && fields !== null, held };
+};
+
+/** What became of one item as a run was taken back. */
+export interface StudioBoardItemTakenBack {
+  readonly id: string;
+  /**
+   * As it was before the run, gone again, still there as someone changed it,
+   * or deleted by someone; `null` when there is nothing to say of it.
+   */
+  readonly outcome: "restored" | "removed" | "kept" | "gone" | null;
+  /** Of a kept one: the fields someone changed since. */
+  readonly held: ReadonlyArray<string>;
+}
+
+const outcomeOf = (
+  { steps }: Steps,
+  now: Fields | null,
+  { fields, stays }: Undone,
+): StudioBoardItemTakenBack["outcome"] => {
+  if (stays) return "kept";
+  if (fields !== null) return "restored";
+  if (now !== null) return "removed";
+  return steps.some(({ kind }) => kind === "added") ? null : "gone";
 };
 
 /**
@@ -509,16 +554,43 @@ export const takeBackStudioBoardRunChanges = (
   now: StudioBoardState,
   changes: StudioBoardRunChanges,
 ): { readonly state: StudioBoardState; readonly kept: number } => {
+  const { state, items, keepsTitle } = undoStudioBoardRun(now, changes);
+  const kept = items.filter(({ outcome }) => outcome === "kept").length;
+  return { state, kept: kept + (keepsTitle ? 1 : 0) };
+};
+
+/**
+ * {@link takeBackStudioBoardRunChanges}, with what became of each item. With
+ * `isWhole` an item someone changed where the run had is not taken apart: it
+ * stays as it is, with all the run did to it.
+ */
+export const undoStudioBoardRun = (
+  now: StudioBoardState,
+  changes: StudioBoardRunChanges,
+  { isWhole = false }: { readonly isWhole?: boolean } = {},
+): {
+  readonly state: StudioBoardState;
+  readonly items: ReadonlyArray<StudioBoardItemTakenBack>;
+  readonly keepsTitle: boolean;
+} => {
   const before = new Map(now.body.items.map((item) => [item.id, item]));
   const items = new Map(before);
   const added = new Set<string>();
   const written: Array<string> = [];
-  let kept = 0;
+  const outcomes: Array<StudioBoardItemTakenBack> = [];
+  const isLoosened = loosenedArrowsOf(changes);
   for (const change of changes.items) {
     const { id } = change;
     const item = before.get(id);
-    const { fields, stays } = undoSteps(item === undefined ? null : fieldsOf(item), change);
-    if (stays) kept += 1;
+    const is = item === undefined ? null : fieldsOf(item);
+    const undone = undoSteps(is, change, isWhole);
+    const { fields, held } = undone;
+    const outcome = outcomeOf(change, is, undone);
+    outcomes.push({
+      id,
+      outcome: outcome !== "kept" && isLoosened(change) ? null : outcome,
+      held,
+    });
     if (fields !== null) {
       items.set(id, { ...fields, id });
       written.push(id);
@@ -551,13 +623,14 @@ export const takeBackStudioBoardRunChanges = (
     ydoc.destroy();
   }
   let { title } = now;
+  let keepsTitle = false;
   if (changes.title !== null) {
     const { fields, stays } = undoSteps({ title }, changes.title);
-    if (stays) kept += 1;
+    keepsTitle = stays;
     if (typeof fields?.["title"] === "string") title = fields["title"];
   }
   const assets = new Map([...changes.assets, ...now.assets].map((asset) => [asset.assetId, asset]));
-  return { state: { title, body, assets: [...assets.values()] }, kept };
+  return { state: { title, body, assets: [...assets.values()] }, items: outcomes, keepsTitle };
 };
 
 const countedTypes: ReadonlySet<string> = new Set([
@@ -572,42 +645,75 @@ const countedTypes: ReadonlySet<string> = new Set([
 ] satisfies ReadonlyArray<WhiteboardItemType>);
 const isCountedType = (type: string): type is WhiteboardItemType => countedTypes.has(type);
 
+/**
+ * Whether the run did no more to an arrow than let go of an item it deleted:
+ * that is part of the delete, and nothing to tell of the arrow.
+ */
+const loosenedArrowsOf = ({ items }: StudioBoardRunChanges) => {
+  const deleted = new Set(
+    items.flatMap(({ id, steps }) => (steps.at(-1)?.kind === "deleted" ? [id] : [])),
+  );
+  return ({ type, steps }: ItemChanges): boolean =>
+    type === "arrow" &&
+    steps.length > 0 &&
+    steps.every(
+      (step) =>
+        step.kind === "changed" &&
+        namesIn(step).every(
+          (name) =>
+            isEnd(name) &&
+            targetOf(step.after[name]) === null &&
+            deleted.has(targetOf(step.before[name]) ?? ""),
+        ),
+    );
+};
+
 const sizeOf = ({ box }: Fields) => (Array.isArray(box) ? (box as unknown[]).slice(2) : null);
 
 /** Whether a change only put an item elsewhere, the same size and otherwise as it was. */
 const isOnlyMoved = (step: Step): boolean =>
-  namesIn(step).every((name) => name === "box" || name === "order") &&
-  sameValue(sizeOf(step.before), sizeOf(step.after));
+  namesIn(step).every(
+    (name) =>
+      name === "box" ||
+      name === "order" ||
+      (isEnd(name) && targetOf(step.before[name]) === targetOf(step.after[name])),
+  ) && sameValue(sizeOf(step.before), sizeOf(step.after));
 
-export const summarizeStudioBoardRunChanges = ({
-  items,
-  title,
-}: StudioBoardRunChanges): StudioBoardRunSummary => {
+/** An item a run changed, with what it did to it all in all. */
+interface Deed {
+  readonly id: string;
+  readonly type: string;
+  readonly deed: "added" | "moved" | "changed" | "deleted";
+}
+
+export const studioBoardRunDeeds = (record: StudioBoardRunChanges): ReadonlyArray<Deed> => {
+  const isLoosened = loosenedArrowsOf(record);
+  return record.items.flatMap((item): ReadonlyArray<Deed> => {
+    const { id, type, steps } = item;
+    const last = steps.at(-1);
+    if (last === undefined || isLoosened(item)) return [];
+    if (last.kind !== "changed") return [{ id, type, deed: last.kind }];
+    if (steps.findLast(({ kind }) => kind !== "changed")?.kind === "added") {
+      return [{ id, type, deed: "added" }];
+    }
+    const changes = steps.filter(({ kind }) => kind === "changed");
+    return [{ id, type, deed: changes.every(isOnlyMoved) ? "moved" : "changed" }];
+  });
+};
+
+export const summarizeStudioBoardRunChanges = (
+  record: StudioBoardRunChanges,
+): StudioBoardRunSummary => {
   const summary = { added: {}, moved: {}, changed: {}, deleted: {} } as {
     readonly [Verb in "added" | "moved" | "changed" | "deleted"]: {
       -readonly [Kind in keyof StudioBoardItemCounts]: StudioBoardItemCounts[Kind];
     };
   };
-  for (const { type, steps } of items) {
-    const last = steps.at(-1);
-    if (last === undefined) continue;
-    const start = steps.findLast((step) => step.kind !== "changed");
-    const kind =
-      last.kind !== "changed" ? last.kind : start?.kind === "added" ? "added" : "changed";
-    const changes = steps.filter((step) => step.kind === "changed");
-    // An arrow's end that came loose is part of the delete it came from.
-    if (
-      kind === "changed" &&
-      type === "arrow" &&
-      !changes.some((step) => hasField(step, "color"))
-    ) {
-      continue;
-    }
-    const verb = kind === "changed" && changes.every(isOnlyMoved) ? "moved" : kind;
+  for (const { type, deed } of studioBoardRunDeeds(record)) {
     const counted = isCountedType(type) ? type : "item";
-    summary[verb][counted] = (summary[verb][counted] ?? 0) + 1;
+    summary[deed][counted] = (summary[deed][counted] ?? 0) + 1;
   }
-  return { ...summary, renamed: (title?.steps.length ?? 0) > 0 };
+  return { ...summary, renamed: (record.title?.steps.length ?? 0) > 0 };
 };
 
 /** A stored record, or `null` when it does not read as one: from a newer app, or broken. */

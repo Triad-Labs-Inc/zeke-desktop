@@ -594,9 +594,10 @@ export class Docs extends Context.Service<
     >;
 
     /**
-     * An agent's changes to a Space's prose doc (`docAgentRuns.ts` in
-     * `@zeke/db`); every other doc is `DocNotFound`. `openAgentCall` and
-     * `readAgentUndo` read again that the person may edit it.
+     * An agent's changes to a Space's prose doc or whiteboard
+     * (`docAgentRuns.ts` in `@zeke/db`); every other doc is `DocNotFound`.
+     * `openAgentCall` and `readAgentUndo` read again that the person may
+     * edit it.
      */
     readonly openAgentCall: (
       access: DocAccess,

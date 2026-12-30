@@ -57,10 +57,10 @@ only the comment's id as a Yjs mark over the commented text (never over code, wh
 That gives the commenter no edit rights over the WebSocket and never rewrites the doc: the room only
 formats existing text runs.
 
-An agent's edit of a Space's prose doc, and undoing one, happen in the doc room and never as a Yjs
-update from a client: only there are an edit and the record to undo it one write. Which person the
-room keeps for each Yjs client id is only for showing who edited a block, and must never decide what
-someone may do ([docAgentRunRoutes.ts](../../apps/server/src/docAgentRunRoutes.ts),
+An agent's edit of a Space's prose doc or whiteboard, and undoing one, happen in the doc room and
+never as a Yjs update from a client: only there are an edit and the record to undo it one write.
+Which person the room keeps for each Yjs client id is only for showing who edited a block or an
+item, and must never decide what someone may do ([docAgentRunRoutes.ts](../../apps/server/src/docAgentRunRoutes.ts),
 [docRoomAgentRuns.ts](../../apps/server/src/docs/docRoomAgentRuns.ts)).
 
 A doc can be prose, a deck, a workbook or a whiteboard (`docs.kind`), and every kind syncs as plain Yjs updates:

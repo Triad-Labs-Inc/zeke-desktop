@@ -6,8 +6,10 @@ import {
   RunnerToMainEnvelope,
   studioDocumentToolSchemas,
   zekeCurrentThreadTool,
+  zekeEditSpaceWhiteboardTool,
   zekeMaxToolMessageLength,
   zekeMaxToolNameLength,
+  zekeReadSpaceWhiteboardTool,
   zekeToolArgumentOptions,
   zekeToolDefinitions,
   zekeTools,
@@ -100,8 +102,13 @@ describe("the Zeke tools", () => {
     );
   });
 
+  it("leave out those of a Space's whiteboards while the app has no such tools", () => {
+    assert.notInclude(zekeToolDefinitions.map(({ name }) => name).join(" "), "whiteboard");
+  });
+
   it("say what they do in no more words than every harness takes", () => {
-    for (const { name, description, inputSchema } of zekeTools) {
+    const all = [...zekeTools, zekeReadSpaceWhiteboardTool, zekeEditSpaceWhiteboardTool];
+    for (const { name, description, inputSchema } of all) {
       assert.isAtMost(description.length, 1_024, name);
       // Each run pays for these; the long guide has a tool of its own.
       assert.isAtMost(JSON.stringify(inputSchema).length, 2_500, name);

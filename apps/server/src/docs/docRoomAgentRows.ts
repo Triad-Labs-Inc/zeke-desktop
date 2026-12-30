@@ -1,7 +1,7 @@
 import type { DocSql, DocSqlValue } from "./docRoomStorage.ts";
 
 /**
- * What a prose doc's room keeps for undoing agents' changes, in tables of
+ * What a prose doc's or a whiteboard's room keeps for undoing agents' changes, in tables of
  * its own beside the doc's updates:
  *
  * - `doc_clients`: which person each open copy of the doc was, by the id Yjs
