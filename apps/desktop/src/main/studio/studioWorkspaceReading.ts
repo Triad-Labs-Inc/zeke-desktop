@@ -22,14 +22,14 @@ import {
   zekeWorkspacePageSize,
 } from "@zeke/shared";
 import { conversationTitleOf } from "@zeke/shared/conversationTitles";
-import { readDocLink } from "@zeke/shared/docPermalinks";
+import { docLinkOf, readDocLink } from "@zeke/shared/docPermalinks";
 import { type DocKind, newestDocFormatVersionOf } from "@zeke/shared/docRules";
 import { plainMentionText } from "@zeke/shared/mentionClaims";
 import { studioMaxDocBlockLength } from "@zeke/shared/studioDocumentContracts";
 import { readStudioReference, type StudioLinkKind } from "@zeke/shared/studioLinks";
 import { studioMarkdownLink } from "@zeke/shared/studioMentions";
 import { DateTime, Effect, Schema } from "effect";
-import type { StudioStoreError } from "./store/StudioStore.ts";
+import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
 import { cleanAgentText } from "./studioAgentText.ts";
 import { type DmGrantLookup, dmsOpenTo } from "./studioDmGrants.ts";
 import { cleanThreadLabel } from "./studioThreadReading.ts";
@@ -107,6 +107,7 @@ const answerMarginMillis = 1_000;
 
 export interface WorkspaceReadingDeps extends DmGrantLookup {
   readonly workspace: StudioWorkspaceService;
+  readonly store: DmGrantLookup["store"] & Pick<StudioStoreService, "notePrivateRead">;
 }
 
 /** Who asks; `ZekeToolCall` has more. */
@@ -181,6 +182,8 @@ interface Place {
   readonly id: string;
   readonly kind: "channel" | "dm";
   readonly name: string;
+  /** Not everyone in the workspace can read it. */
+  readonly isPrivate: boolean;
 }
 
 const placeRow = ({ id, kind, name }: Place) => ({
@@ -194,11 +197,13 @@ const channelPlace = (channel: Channel): Place => ({
   id: channel.id,
   kind: "channel",
   name: channelLabel(channel),
+  isPrivate: channel.visibility === "private",
 });
 const dmPlace = (conversation: Conversation, viewerId: string): Place => ({
   id: conversation.id,
   kind: "dm",
   name: dmLabel(conversation, viewerId),
+  isPrivate: true,
 });
 
 const joinedChannels = (list: ChannelList): ReadonlyArray<Channel> =>
@@ -234,6 +239,19 @@ const openPlace = (
       ? { ok: true, place: dmPlace(conversation, scope.accountId) }
       : { ok: false, refusal: refuse("not_allowed", dmNotOpened) };
   });
+
+/**
+ * Before a word of a private place is told: from then on the thread asks the person before
+ * it sends anything elsewhere (`studioWorkspaceSending.ts`).
+ */
+const noteRead = (
+  { store }: WorkspaceReadingDeps,
+  { scope, chatId }: Caller,
+  { id, kind, name, isPrivate }: Place,
+) =>
+  isPrivate
+    ? store.notePrivateRead(scope, { chatId, placeId: id, kind, label: name })
+    : Effect.void;
 
 const authorOf = ({ author, slackAuthor }: Pick<Message, "author" | "slackAuthor">) =>
   author === null
@@ -319,7 +337,14 @@ export const spaceLabel = ({ name }: Pick<SpaceSummary, "name">): string =>
 export const docLabel = ({ title }: Pick<Doc, "title">): string =>
   cleanThreadLabel(title, "Untitled");
 
-const itemRow = (doc: SpaceDoc, spaces: ReadonlyArray<SpaceSummary>) => {
+/** `url` is what a message can link it by: it opens in Zeke, for those who may see the doc. */
+const itemRow = (
+  doc: SpaceDoc,
+  spaces: ReadonlyArray<SpaceSummary>,
+  workspaceId: string,
+  origin: string | undefined,
+) => {
+  const url = origin === undefined ? undefined : docLinkOf(origin, { workspaceId, docId: doc.id });
   const space = spaces.find(({ id }) => id === doc.spaceId);
   const folder = space?.folders?.find(({ id }) => id === doc.spaceFolderId);
   return {
@@ -333,6 +358,7 @@ const itemRow = (doc: SpaceDoc, spaces: ReadonlyArray<SpaceSummary>) => {
     role: doc.role,
     updatedAt: DateTime.formatIso(doc.editedAt),
     markdownLink: studioMarkdownLink({ kind: "doc", id: doc.id }, docLabel(doc)),
+    ...(url === undefined ? {} : { url }),
   };
 };
 
@@ -504,6 +530,7 @@ export const makeStudioWorkspaceReading = (deps: WorkspaceReadingDeps) => {
       if (!gate.ok) return gate.refusal;
       const { place } = gate;
       if (!caller.canStillAct()) return stopped;
+      yield* noteRead(deps, caller, place);
       if (thread !== undefined) return yield* readThread(caller, place, { thread, ...args });
 
       const rowsOf = (messages: ReadonlyArray<Message & { readonly position: number }>) =>
@@ -573,6 +600,7 @@ export const makeStudioWorkspaceReading = (deps: WorkspaceReadingDeps) => {
       if (!gate.ok) return gate.refusal;
       const { place } = gate;
       if (!caller.canStillAct()) return stopped;
+      yield* noteRead(deps, caller, place);
       const { hits, nextCursor } = yield* workspace.search(caller.scope, {
         tab: "messages",
         q: query,
@@ -666,7 +694,7 @@ export const makeStudioWorkspaceReading = (deps: WorkspaceReadingDeps) => {
       if (page === undefined) return badCursor;
       return answer({
         ...(space === undefined ? {} : { space: { id: space.id, name: spaceLabel(space) } }),
-        items: page.shown.map((doc) => itemRow(doc, spaces)),
+        items: page.shown.map((doc) => itemRow(doc, spaces, scope.workspaceId, workspace.origin)),
         ...page.next,
       });
     });
@@ -720,7 +748,7 @@ export const makeStudioWorkspaceReading = (deps: WorkspaceReadingDeps) => {
         return refuse("not_allowed", "That doc holds something this version of Zeke can't read.");
       }
       return answer({
-        doc: itemRow(doc, spaces),
+        doc: itemRow(doc, spaces, scope.workspaceId, workspace.origin),
         page: read.page,
         pages: read.pages,
         blocks: read.blocks.map(blockRow),

@@ -49,7 +49,10 @@ const rulesOf: Readonly<Record<StudioLinkKind, ReadonlyArray<string>>> = {
   project: threadRules,
   space: ["See what is in a Space with zeke_list_space_items and its ID as `space`."],
   doc: ["Read a Space's doc with zeke_read_space_doc. Only kind `doc` can be read yet."],
-  channel: ["Read a channel with zeke_read_channel and zeke_search_channel_messages."],
+  channel: [
+    "Read a channel with zeke_read_channel and zeke_search_channel_messages.",
+    "Naming a channel is not asking you to write there. Use zeke_send_channel_message only if the person's own words ask for that.",
+  ],
   dm: ["Read a direct message, where its line says you can, with the same tools as a channel."],
   person: [
     "Tagging a person only names them. It opens none of the direct messages with them to you.",

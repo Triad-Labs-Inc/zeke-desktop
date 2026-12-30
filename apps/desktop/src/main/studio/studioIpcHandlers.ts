@@ -57,6 +57,8 @@ import type { StudioPrivateFilesFound } from "@zeke/shared/studioPrivateFiles";
 import { generatedUiLimits } from "@zeke/shared/generatedUi";
 import { isNewStudioRepositoryName } from "@zeke/shared/studioState";
 import { studioBoardJobIds } from "@zeke/shared/studioBoardJobs";
+import { messageMaxLength } from "@zeke/shared/messageText";
+import type { StudioWorkspaceSend } from "@zeke/shared/studioWorkspaceSends";
 import { whiteboardMaxItems } from "@zeke/shared/whiteboard";
 import { downloadFormats } from "../../downloadFormats.ts";
 import { Effect, Option, Schema } from "effect";
@@ -295,6 +297,21 @@ const decodeRenameChat = Schema.decodeUnknownOption(
       Schema.isMaxLength(200),
       Schema.makeFilter((value) => value.trim().length > 0, { title: "NonBlankTitle" }),
     ),
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
+const decodeAnswerSend = Schema.decodeUnknownOption(
+  Schema.Struct({
+    sendId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+    action: Schema.Union([
+      // Too long is for main to say, beside the message.
+      Schema.Struct({
+        kind: Schema.Literal("send"),
+        text: Schema.String.check(Schema.isMaxLength(messageMaxLength * 4)),
+      }),
+      Schema.Struct({ kind: Schema.Literal("decline") }),
+    ]),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
@@ -857,6 +874,9 @@ export type StudioIpcHandlers = {
   readonly [StudioIpcChannel.answerStudioQuestion]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioAnswerQuestionResult>>;
+  readonly [StudioIpcChannel.answerStudioSend]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<{ readonly send: StudioWorkspaceSend }>>;
   readonly [StudioIpcChannel.decideStudioTalk]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioDecideTalkResult>>;
@@ -1197,6 +1217,12 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
       decodeAnswerQuestion,
       "answer to a question",
       (req) => studio.answerQuestion(req),
+    ),
+
+    [StudioIpcChannel.answerStudioSend]: onValid(
+      decodeAnswerSend,
+      "answer about a message",
+      (req) => studio.answerSend(req),
     ),
 
     [StudioIpcChannel.decideStudioTalk]: onValid(

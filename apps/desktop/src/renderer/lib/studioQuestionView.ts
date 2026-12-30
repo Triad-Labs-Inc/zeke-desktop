@@ -6,14 +6,23 @@ import {
   studioRepositoryQuestionText,
   type StudioThreadQuestion,
 } from "@zeke/shared/studioQuestions";
+import { isStudioSendQuestion } from "@zeke/shared/studioWorkspaceSends";
 import { isThreadMessageFromPerson } from "@zeke/shared/studioState";
 import type { StudioChatPage, StudioChatSummary } from "../../studioIpc.ts";
 import { studioThreadTitle } from "./studioProjects.ts";
 
 /** What the window works out about agents' questions. Pure. */
 
-/** A question's title, or its first words when it has none. The agent's own text, but for the question about a repo. */
-export const studioQuestionTitle = (question: Pick<StudioThreadMessage, "payload">): string => {
+/**
+ * A question's title, or its first words when it has none. The agent's own text, but for the
+ * questions about a repo and about sending a message.
+ */
+export const studioQuestionTitle = (
+  question: Pick<StudioThreadMessage, "payload"> & Partial<Pick<StudioThreadMessage, "body">>,
+): string => {
+  if (isStudioSendQuestion(question)) {
+    return question.body?.split("\n")[0] ?? "";
+  }
   if (isStudioRepositoryQuestion(question)) {
     return studioRepositoryQuestionText;
   }

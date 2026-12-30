@@ -260,6 +260,7 @@ describe("what another thread learns of a command or a file", () => {
             store,
             questions: noQuestionTools,
             sendMessage: noQuestionTools.askUser,
+            sendChannelMessage: noQuestionTools.askUser,
             isScopeOpen: () => true,
             startThread: () => Effect.die(new Error("unused")),
             stopThread: () => Effect.die(new Error("unused")),

@@ -88,6 +88,7 @@ import {
 import { MessageText } from "./message-text.tsx";
 import { SlackHistoryLine, slackLinkedWords } from "./slack-history.tsx";
 import { SlackMark } from "./slack-mark.tsx";
+import { SentByAgentLine } from "./sent-by-agent-line.tsx";
 import { FileTileList } from "./file-tile.tsx";
 import {
   filePlaceOf,
@@ -407,6 +408,7 @@ export function MessageRows({
         onOpenInSlack={onOpenInSlack}
         slackLineKey={slackLineKeyOf(message, retryingSet, sentSet)}
         onlyInZeke={message.onlyInZeke === true}
+        sentByAgent={message.sentByAgent ?? null}
         onOpenSlackFile={onOpenSlackFile}
         onRetrySlack={onRetrySlack}
         onOpenThread={onOpenThread}
@@ -700,6 +702,7 @@ const MessageRow = memo(function MessageRow({
   onOpenInSlack,
   slackLineKey,
   onlyInZeke,
+  sentByAgent,
   onOpenSlackFile,
   onRetrySlack,
   onOpenThread,
@@ -798,6 +801,8 @@ const MessageRow = memo(function MessageRow({
   slackLineKey: string | null;
   /** Whether the message was written in Zeke inside a synced Slack DM without going to Slack. */
   onlyInZeke: boolean;
+  /** The agent that sent it as its author, by name; `null` when they wrote it themselves. */
+  sentByAgent: string | null;
   onOpenSlackFile: (messageId: string, position: number) => void;
   onRetrySlack: (messageId: string) => Promise<unknown>;
   onOpenThread: (parentMessageId: string) => Promise<unknown>;
@@ -1030,6 +1035,7 @@ const MessageRow = memo(function MessageRow({
                 readerId={readerId}
                 isPlainReply={isPlainReply}
                 savesEmpty={savesEmpty}
+                sentByAgent={sentByAgent}
               />
             ) : pendingText === null ? (
               showsText ? (
@@ -1049,6 +1055,7 @@ const MessageRow = memo(function MessageRow({
                 onOpenLink={onOpenLink}
               />
             )}
+            {sentByAgent === null ? null : <SentByAgentLine agent={sentByAgent} />}
             <MessageFiles
               filesKey={filesKey}
               slackFilesKey={slackFilesKey}

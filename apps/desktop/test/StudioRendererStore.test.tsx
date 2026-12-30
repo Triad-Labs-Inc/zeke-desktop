@@ -1127,7 +1127,7 @@ describe("Studio Zustand store revisioning, scope isolation & draft/capability l
     }
   });
 
-  it("downgrades legacy v1 Full access defaults to supervised until the v2 unsandboxed disclosure is acknowledged", () => {
+  it("downgrades legacy v1 Full access defaults to supervised until the current disclosure is acknowledged", () => {
     const scopeKey = `${scopeA.accountId}:${scopeA.workspaceId}`;
     const backing = new Map<string, string>([
       [`zeke.studio.defaultPermissionMode.v1:${scopeKey}`, JSON.stringify("full_access")],
@@ -1148,7 +1148,7 @@ describe("Studio Zustand store revisioning, scope isolation & draft/capability l
       expect(store.getState().defaultPermissionMode).toBe("supervised");
       expect(store.getState().selectedPermissionMode).toBe("supervised");
 
-      // Confirming Full access for ONE thread in the composer writes `.v2` acknowledgment
+      // Confirming Full access for ONE thread in the composer writes the acknowledgment
       // ONLY — it must NEVER resurrect the legacy `.v1` `"full_access"` default on reload!
       store.getState().actions.acknowledgeFullAccess();
       store.getState().actions.setPermissionMode("full_access");
@@ -1161,7 +1161,7 @@ describe("Studio Zustand store revisioning, scope isolation & draft/capability l
       expect(afterThreadOnlyReload.getState().defaultPermissionMode).toBe("supervised");
       expect(afterThreadOnlyReload.getState().selectedPermissionMode).toBe("supervised");
 
-      // Non-Full-access legacy defaults (`allow_edits`) still restore without requiring `.v3` consent.
+      // Non-Full-access legacy defaults (`allow_edits`) still restore without a fresh consent.
       backing.set(
         `zeke.studio.defaultPermissionMode.v1:${scopeKey}`,
         JSON.stringify("allow_edits"),
@@ -1175,71 +1175,74 @@ describe("Studio Zustand store revisioning, scope isolation & draft/capability l
     }
   });
 
-  it("downgrades prior v2 Full access defaults and saved Full access threads to supervised until v3 is acknowledged", async () => {
-    const scopeKey = `${scopeA.accountId}:${scopeA.workspaceId}`;
-    const backing = new Map<string, string>([
-      [`zeke.studio.defaultPermissionMode.v2:${scopeKey}`, JSON.stringify("full_access")],
-      [`zeke.studio.fullAccessAcknowledged.v2:${scopeKey}`, JSON.stringify(true)],
-    ]);
-    vi.stubGlobal("localStorage", {
-      getItem: (key: string) => backing.get(key) ?? null,
-      setItem: (key: string, value: string) => {
-        backing.set(key, value);
-      },
-    });
-    try {
-      const priorFullAccessChat = makeChat("chat-prior-full", "Pre-upgrade Full access chat", {
-        lastTarget: {
-          providerInstanceId: "codex:default",
-          provider: "codex",
-          model: "gpt-5.4",
-          options: { permissionMode: "full_access" },
+  it.each(["v2", "v3"])(
+    "downgrades %s Full access defaults and saved Full access threads to supervised until what it allows now is acknowledged",
+    async (prior) => {
+      const scopeKey = `${scopeA.accountId}:${scopeA.workspaceId}`;
+      const backing = new Map<string, string>([
+        [`zeke.studio.defaultPermissionMode.${prior}:${scopeKey}`, JSON.stringify("full_access")],
+        [`zeke.studio.fullAccessAcknowledged.${prior}:${scopeKey}`, JSON.stringify(true)],
+      ]);
+      vi.stubGlobal("localStorage", {
+        getItem: (key: string) => backing.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          backing.set(key, value);
         },
       });
-      const fake = fakeStudioApi({
-        studioSnapshot: {
-          ...emptyStudioSnapshot(scopeA),
-          chats: [makeSummary(priorFullAccessChat)],
-        },
-        studioHandlers: {
-          getStudioChatPage: async () => ({
-            ok: true as const,
-            data: makeChatPage(priorFullAccessChat, 1),
-          }),
-        },
-      });
-      const store = createStudioStore(() => fake.api);
-      store.getState().actions.setScope(scopeA);
+      try {
+        const priorFullAccessChat = makeChat("chat-prior-full", "Pre-upgrade Full access chat", {
+          lastTarget: {
+            providerInstanceId: "codex:default",
+            provider: "codex",
+            model: "gpt-5.4",
+            options: { permissionMode: "full_access" },
+          },
+        });
+        const fake = fakeStudioApi({
+          studioSnapshot: {
+            ...emptyStudioSnapshot(scopeA),
+            chats: [makeSummary(priorFullAccessChat)],
+          },
+          studioHandlers: {
+            getStudioChatPage: async () => ({
+              ok: true as const,
+              data: makeChatPage(priorFullAccessChat, 1),
+            }),
+          },
+        });
+        const store = createStudioStore(() => fake.api);
+        store.getState().actions.setScope(scopeA);
 
-      expect(store.getState().fullAccessAcknowledged).toBe(false);
-      expect(store.getState().defaultPermissionMode).toBe("supervised");
-      expect(store.getState().selectedPermissionMode).toBe("supervised");
+        expect(store.getState().fullAccessAcknowledged).toBe(false);
+        expect(store.getState().defaultPermissionMode).toBe("supervised");
+        expect(store.getState().selectedPermissionMode).toBe("supervised");
 
-      await store.getState().actions.selectChat(priorFullAccessChat.chatId);
-      expect(store.getState().selectedPermissionMode).toBe("supervised");
+        await store.getState().actions.selectChat(priorFullAccessChat.chatId);
+        expect(store.getState().selectedPermissionMode).toBe("supervised");
 
-      // Thread-only confirmation writes `.v3` acknowledgment without resurrecting `.v2` default.
-      store.getState().actions.acknowledgeFullAccess();
-      store.getState().actions.setPermissionMode("full_access");
-      const afterThreadOnlyReload = createStudioStore(() => fake.api);
-      afterThreadOnlyReload.getState().actions.setScope(scopeA);
-      expect(afterThreadOnlyReload.getState().fullAccessAcknowledged).toBe(true);
-      expect(afterThreadOnlyReload.getState().defaultPermissionMode).toBe("supervised");
-      expect(afterThreadOnlyReload.getState().selectedPermissionMode).toBe("supervised");
+        // Thread-only confirmation writes the acknowledgment without resurrecting the older default.
+        store.getState().actions.acknowledgeFullAccess();
+        store.getState().actions.setPermissionMode("full_access");
+        const afterThreadOnlyReload = createStudioStore(() => fake.api);
+        afterThreadOnlyReload.getState().actions.setScope(scopeA);
+        expect(afterThreadOnlyReload.getState().fullAccessAcknowledged).toBe(true);
+        expect(afterThreadOnlyReload.getState().defaultPermissionMode).toBe("supervised");
+        expect(afterThreadOnlyReload.getState().selectedPermissionMode).toBe("supervised");
 
-      // Non-Full-access `.v2` defaults (`allow_edits`) still carry forward cleanly.
-      backing.set(
-        `zeke.studio.defaultPermissionMode.v2:${scopeKey}`,
-        JSON.stringify("allow_edits"),
-      );
-      const storeAllowEdits = createStudioStore(() => fake.api);
-      storeAllowEdits.getState().actions.setScope(scopeA);
-      expect(storeAllowEdits.getState().defaultPermissionMode).toBe("allow_edits");
-      expect(storeAllowEdits.getState().selectedPermissionMode).toBe("allow_edits");
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
+        // Older defaults that are not Full access (`allow_edits`) still carry forward cleanly.
+        backing.set(
+          `zeke.studio.defaultPermissionMode.${prior}:${scopeKey}`,
+          JSON.stringify("allow_edits"),
+        );
+        const storeAllowEdits = createStudioStore(() => fake.api);
+        storeAllowEdits.getState().actions.setScope(scopeA);
+        expect(storeAllowEdits.getState().defaultPermissionMode).toBe("allow_edits");
+        expect(storeAllowEdits.getState().selectedPermissionMode).toBe("allow_edits");
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
 });
 
 const project = (projectId: string, name: string, archivedAt: string | null = null) => ({

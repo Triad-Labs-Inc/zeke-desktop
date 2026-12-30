@@ -49,13 +49,15 @@ export type StudioAnswerPayload =
   | { readonly outcome: "words" }
   /** The linked repository the person chose; its name is the message's `body`. */
   | { readonly outcome: "repository"; readonly codebaseId: string }
+  /** What became of a message the agent wanted to send as the person (`studioWorkspaceSends.ts`). */
+  | { readonly outcome: "send" }
   | { readonly outcome: "skipped" };
 
 export const readStudioAnswer = (
   answer: Pick<StudioThreadMessage, "payload">,
 ): StudioAnswerPayload => {
   const outcome = fieldOf(answer.payload, "outcome");
-  if (outcome === "skipped") {
+  if (outcome === "skipped" || outcome === "send") {
     return { outcome };
   }
   const codebaseId = fieldOf(answer.payload, "codebaseId");

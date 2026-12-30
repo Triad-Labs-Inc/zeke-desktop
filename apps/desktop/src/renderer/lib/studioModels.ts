@@ -755,14 +755,18 @@ const stickyEffortStoragePrefix = "zeke.studio.stickyEfforts.v1";
 const stickyModelOptionsStoragePrefix = "zeke.studio.stickyModelOptions.v1";
 const lastModelsStoragePrefix = "zeke.studio.lastModels.v1";
 const maxStickyModelOptionEntries = 256;
-// Versioned separately from `.v1` / `.v2` so saved `full_access` defaults from before
-// Studio removed its managed-folder guard are not carried over without a fresh choice.
-const legacyDefaultPermissionModeStoragePrefix = "zeke.studio.defaultPermissionMode.v1";
-const previousDefaultPermissionModeStoragePrefix = "zeke.studio.defaultPermissionMode.v2";
-const defaultPermissionModeStoragePrefix = "zeke.studio.defaultPermissionMode.v3";
-// Versioned separately from `.v1` / `.v2` so workspaces that acknowledged Full access
-// before agents could edit Zeke's own folders must re-confirm once.
-const fullAccessAcknowledgedStoragePrefix = "zeke.studio.fullAccessAcknowledged.v3";
+// A new version each time Full access comes to allow more, so a `full_access` default saved
+// before is not carried over without a fresh choice: `.v3` when Studio removed its
+// managed-folder guard, `.v4` when agents could send messages as the person.
+const defaultPermissionModeStoragePrefix = "zeke.studio.defaultPermissionMode.v4";
+/** The newest first. */
+const olderDefaultPermissionModeStoragePrefixes = [
+  "zeke.studio.defaultPermissionMode.v3",
+  "zeke.studio.defaultPermissionMode.v2",
+  "zeke.studio.defaultPermissionMode.v1",
+];
+// The same versions, so whoever agreed to Full access when it allowed less confirms it once more.
+const fullAccessAcknowledgedStoragePrefix = "zeke.studio.fullAccessAcknowledged.v4";
 const onboardingCompletedStoragePrefix = "zeke.studio.onboardingCompleted.v1";
 
 const scopedStorageKey = (prefix: string, scope: StudioScope | null): string =>
@@ -1009,14 +1013,15 @@ export const readDefaultPermissionMode = (
     return "supervised";
   }
   try {
-    const rawV3 = storage.getItem(scopedStorageKey(defaultPermissionModeStoragePrefix, scope));
-    if (rawV3 !== null) {
-      const parsedV3: unknown = JSON.parse(rawV3);
-      return isStudioPermissionMode(parsedV3) ? parsedV3 : "supervised";
+    const raw = storage.getItem(scopedStorageKey(defaultPermissionModeStoragePrefix, scope));
+    if (raw !== null) {
+      const parsed: unknown = JSON.parse(raw);
+      return isStudioPermissionMode(parsed) ? parsed : "supervised";
     }
     const rawPrior =
-      storage.getItem(scopedStorageKey(previousDefaultPermissionModeStoragePrefix, scope)) ??
-      storage.getItem(scopedStorageKey(legacyDefaultPermissionModeStoragePrefix, scope));
+      olderDefaultPermissionModeStoragePrefixes
+        .map((prefix) => storage.getItem(scopedStorageKey(prefix, scope)))
+        .find((older) => older !== null) ?? null;
     if (rawPrior === null) {
       return "supervised";
     }
@@ -1024,9 +1029,7 @@ export const readDefaultPermissionMode = (
     if (!isStudioPermissionMode(parsedPrior)) {
       return "supervised";
     }
-    // Never restore a `.v1` or `.v2` Full access default written before Zeke removed its
-    // managed-folder guard. Non-full-access defaults carry forward; Full access requires a
-    // fresh Settings › Studio selection written to `.v3`.
+    // Every other default carries forward; Full access takes a fresh choice in Settings › Studio.
     return parsedPrior === "full_access" ? "supervised" : parsedPrior;
   } catch {
     return "supervised";

@@ -19,6 +19,7 @@ import {
   zekeReadThreadTool,
   zekeSearchChannelMessagesTool,
   zekeSearchThreadsTool,
+  zekeSendChannelMessageTool,
   zekeSendMessageTool,
   zekePassQuestionTool,
   zekeQuestionGuideTool,
@@ -41,6 +42,7 @@ import type { StopThreadArgs } from "./studioStopThreads.ts";
 import type { DmGrantLookup } from "./studioDmGrants.ts";
 import type { StudioWorkspaceService } from "./StudioWorkspace.ts";
 import { makeStudioWorkspaceReading } from "./studioWorkspaceReading.ts";
+import type { StudioWorkspaceSending } from "./studioWorkspaceSending.ts";
 
 /**
  * Main's answers to the Zeke tools (`zekeTools` in `@zeke/shared`).
@@ -70,6 +72,7 @@ export interface StudioZekeToolsDeps extends StudioThreadReadingDeps {
   readonly isScopeOpen: (scope: StudioScope) => boolean;
   readonly startThread: ZekeToolHandler<StartThreadArgs>;
   readonly stopThread: ZekeToolHandler<StopThreadArgs>;
+  readonly sendChannelMessage: StudioWorkspaceSending["sendChannelMessage"];
   /** The channels, direct messages and Spaces of the workspace the calling thread is in. */
   readonly workspace: StudioWorkspaceService;
   readonly isWokenByAnswerAlone?: DmGrantLookup["isWokenByAnswerAlone"];
@@ -209,6 +212,7 @@ export const makeStudioZekeTools = (deps: StudioZekeToolsDeps): ZekeToolCallHand
       zekeSearchChannelMessagesTool,
       workspace.searchMessages,
     ),
+    zeke_send_channel_message: answerWith(zekeSendChannelMessageTool, deps.sendChannelMessage),
     zeke_list_spaces: answerWith(zekeListSpacesTool, workspace.listSpaces),
     zeke_list_space_items: answerWith(zekeListSpaceItemsTool, workspace.listSpaceItems),
     zeke_read_space_doc: answerWith(zekeReadSpaceDocTool, workspace.readSpaceDoc),

@@ -35,6 +35,7 @@ import type { PinsChange } from "../pinsIpc.ts";
 import { sidebarWidthFromArguments } from "../sidebarWidth.ts";
 import { titleBarFromArguments } from "../titleBar.ts";
 import { handedFilesOf } from "./handedFiles.ts";
+import type { OpenedPlace } from "../openedPlace.ts";
 import { createSlidesPresenterPreloadApi } from "./slidesPresenterBridge.ts";
 import {
   createStudioPreloadApi,
@@ -487,6 +488,13 @@ const api: ZekeApi = {
       messageId,
     }),
   openMessageLink: (url) => ipcRenderer.invoke(IpcChannel.openMessageLink, url),
+  onPlaceOpened: (listener) => {
+    const handler = (_event: IpcRendererEvent, place: OpenedPlace) => listener(place);
+    ipcRenderer.on(IpcChannel.placeOpened, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.placeOpened, handler);
+    };
+  },
   openInSlack: (accountId, workspaceId, channelId, messageId) =>
     ipcRenderer.invoke(IpcChannel.openInSlack, {
       accountId,

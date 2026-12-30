@@ -130,10 +130,27 @@ export const migrateKeepingRuns = (filePath: string) => {
 };
 
 /**
+ * Takes the cache file at `filePath` back to layout 31, as an app before
+ * messages named the agent that sent them (`sent_by_agent`) left it.
+ */
+export const toLayout31 = (filePath: string) => {
+  const database = new DatabaseSync(filePath);
+  try {
+    database.exec(`
+      ALTER TABLE messages DROP COLUMN sent_by_agent;
+      PRAGMA user_version = 31;
+    `);
+  } finally {
+    database.close();
+  }
+};
+
+/**
  * Takes the cache file at `filePath` back to layout 30, as an app before
  * drafts were kept (`draft_id` on queued messages) left it.
  */
 export const toLayout30 = (filePath: string) => {
+  toLayout31(filePath);
   const database = new DatabaseSync(filePath);
   try {
     database.exec(`

@@ -1,3 +1,4 @@
+import type { DocLinkTarget } from "@zeke/shared/docPermalinks";
 import { isRetentionChoice } from "@zeke/shared/messageRetention";
 import type { ApiClient } from "../lib/apiClient.ts";
 import type { AppConfig } from "../lib/appConfig.ts";
@@ -1155,6 +1156,24 @@ export const createSessionController = (services: SessionServices) => {
 
     /** This phone's pushes: permission, registration, banners and the badge. */
     push,
+
+    /**
+     * Opens the doc a link in a message names, first entering its workspace, as a
+     * push's tap does; the doc's screen then asks the server whether this person
+     * may. Answers `false`, opening nothing, when the active account is not in
+     * that workspace.
+     */
+    openDocLink: ({ workspaceId, docId }: DocLinkTarget): boolean => {
+      if (
+        snapshot.workspaces.status !== "loaded" ||
+        !snapshot.workspaces.workspaces.some(({ id }) => id === workspaceId)
+      ) {
+        return false;
+      }
+      queuedPush = { kind: "doc", workspaceId, docId, commentId: null };
+      update({});
+      return true;
+    },
 
     /** The screens opened the push's tap `id`: it is done. */
     pushNavigated: (id: number) => {

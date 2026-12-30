@@ -72,6 +72,7 @@ import type {
   StudioStopThreadRequest,
   StudioStopThreadResult,
   StudioZekeApi,
+  StudioAnswerSendRequest,
   StudioQuestionReply,
 } from "../../studioIpc.ts";
 import type { DownloadFormat } from "../../downloadFormats.ts";
@@ -421,6 +422,11 @@ export interface StudioStoreActions {
   readonly answerQuestion: (
     questionId: string,
     reply: StudioQuestionReply,
+  ) => Promise<StudioQuestionOutcome>;
+  /** The same for a message an agent wants to send as the person. */
+  readonly answerSend: (
+    sendId: string,
+    action: StudioAnswerSendRequest["action"],
   ) => Promise<StudioQuestionOutcome>;
   readonly recoverRun: (chatId: string, runId: string, mode: StudioRecoverMode) => Promise<void>;
   readonly archiveChat: (chatId: string) => Promise<void>;

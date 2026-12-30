@@ -50,7 +50,20 @@ describe("StudioPermissionControl UI", () => {
       await user.click(fullAccessItem);
 
       expect(screen.getByText("Enable Full access?")).toBeTruthy();
-      expect(screen.getByText(/outside the sandbox, with your user permissions/i)).toBeTruthy();
+      const dialog = screen.getByRole("alertdialog");
+      expect(
+        within(dialog)
+          .getAllByRole("paragraph")
+          .slice(0, 3)
+          .map((p) => p.textContent),
+      ).toEqual([
+        "Agents can edit or delete any file you can and run commands, without asking first.",
+        "They can also send messages as you. They still ask before messaging another company, notifying everyone, or posting somewhere else after reading something private.",
+        "They can read Zeke’s files on this computer, including saved messages and DMs you didn’t tag.",
+      ]);
+      // What agents can't do yet is not promised.
+      expect(dialog.textContent).not.toMatch(/Spaces?\b/);
+      expect(within(dialog).getByRole("button", { name: "Keep Supervised" })).toBeTruthy();
       expect(screen.getByText(/applies to this thread only/i)).toBeTruthy();
       expect(onSelect).not.toHaveBeenCalled();
 
@@ -112,9 +125,9 @@ describe("StudioPermissionControl UI", () => {
     await user.click(within(menu).getByRole("menuitem", { name: /Full access/i }));
 
     expect(
-      screen.getByText(/sets Full access as the default for new Studio threads/i),
+      screen.getByText(/New threads start in Full access until you change this/i),
     ).toBeTruthy();
-    expect(screen.getByText(/outside the sandbox, with your user permissions/i)).toBeTruthy();
+    expect(screen.getByText(/They can also send messages as you/i)).toBeTruthy();
   });
 
   it("renders concise descriptions, disables unsupported tiers per provider, skips confirmation once acknowledged, and shows a cue for Full access", async () => {

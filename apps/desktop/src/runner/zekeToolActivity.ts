@@ -70,6 +70,12 @@ const titles: Readonly<Record<ZekeToolName, ToolTitle>> = {
     const searched = `Searched ${textAt(data, "channel", "name") ?? "a channel"}`;
     return query === undefined ? searched : `${searched} for “${query}”`;
   },
+  zeke_send_channel_message: (_args, data) => {
+    const place = textAt(data, "to", "name");
+    return textAt(data, "state") === "waiting"
+      ? `Asked you to send a message${place === undefined ? "" : ` to ${place}`}`
+      : `Sent a message${place === undefined ? "" : ` to ${place}`}`;
+  },
   zeke_list_spaces: () => "Listed Spaces",
   zeke_list_space_items: (_args, data) => {
     const space = textAt(data, "space", "name");
@@ -132,6 +138,7 @@ const failedTitles: Partial<Readonly<Record<ZekeToolName, string>>> = {
   zeke_list_channels: "Tried to list channels",
   zeke_read_channel: "Tried to read a channel",
   zeke_search_channel_messages: "Tried to search a channel",
+  zeke_send_channel_message: "Tried to send a message",
   zeke_list_spaces: "Tried to list Spaces",
   zeke_list_space_items: "Tried to list items in Spaces",
   zeke_read_space_doc: "Tried to read a doc",

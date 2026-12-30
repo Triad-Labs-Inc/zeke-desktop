@@ -111,6 +111,7 @@ export function MessageEditBox({
   readerId,
   isPlainReply,
   savesEmpty,
+  sentByAgent,
 }: {
   messageId: string;
   savedText: string;
@@ -119,6 +120,7 @@ export function MessageEditBox({
   readerId: string;
   isPlainReply: boolean;
   savesEmpty: boolean;
+  sentByAgent: string | null;
 }) {
   const place = useContext(EditBoxContext);
   const { people } = useMentionPeople();
@@ -200,6 +202,7 @@ export function MessageEditBox({
           slackPeople: texts.slackPeople,
           isPlainReply,
           savesEmpty,
+          sentByAgent,
           drafts: place.editing.drafts,
           onSave: (sentText, typed) => place.save(messageId, sentText, savedText, typed),
           onCancel: place.editing.close,

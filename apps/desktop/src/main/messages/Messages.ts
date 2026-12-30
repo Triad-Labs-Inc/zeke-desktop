@@ -124,6 +124,9 @@ export const notices = {
     "Zeke could not open that message. It may be in a workspace you are not in.",
   messageLinkNotOpenedAccounts:
     "Zeke could not open that message. It may be in a workspace you are not in, or under another account.",
+  docLinkNotOpened: "Zeke could not open that doc. It may be in a workspace you are not in.",
+  docLinkNotOpenedAccounts:
+    "Zeke could not open that doc. It may be in a workspace you are not in, or under another account.",
   slackRetryNotSent: "Zeke could not send it to Slack again. Try again in a moment.",
   editedMessageGone: "That message is no longer there, so your edit was not saved.",
 } as const;

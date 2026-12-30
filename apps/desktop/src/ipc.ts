@@ -98,6 +98,7 @@ export {
 } from "./studioMachineLoadIpc.ts";
 export { threadsChannels, type ThreadsChannel } from "./threadsIpc.ts";
 export { workbookChannels, type WorkbookChannel } from "./workbookIpc.ts";
+import type { OpenedPlace } from "./openedPlace.ts";
 import type { TitleBar } from "./titleBar.ts";
 import type { ZoomStep, ZoomView } from "./windowZoom.ts";
 
@@ -248,6 +249,8 @@ export const IpcChannel = {
   retryLinkPreviewChange: "messages:retry-link-preview-change",
   dismissLinkPreviewFailure: "messages:dismiss-link-preview-failure",
   openMessageLink: "messages:open-link",
+  /** Main to window: show a doc or a Studio thread ({@link OpenedPlace}). */
+  placeOpened: "places:opened",
   openInSlack: "messages:open-in-slack",
   openSlackFile: "messages:open-slack-file",
   retrySlackSync: "messages:retry-slack-sync",
@@ -1575,11 +1578,13 @@ export interface ZekeApi
     messageId: string,
   ): Promise<MessagesViewEncoded>;
   /**
-   * Opens a link from a message in the system browser, after the main
-   * process checks it again with `safeLinkUrl`. The window never navigates
-   * itself.
+   * Opens a link from a message: a message or a doc of this server in the
+   * app, anything else in the system browser, after the main process checks
+   * it again with `safeLinkUrl`. The window never navigates itself.
    */
   openMessageLink(url: string): Promise<MessagesViewEncoded>;
+  /** Calls `listener` with each place to show; returns a function that stops it. */
+  onPlaceOpened(listener: (place: OpenedPlace) => void): () => void;
   /**
    * "Open in Slack" on `messageId` of the channel on screen: the main
    * process opens the Slack address it holds for that message, and only a

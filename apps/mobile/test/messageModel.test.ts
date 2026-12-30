@@ -15,6 +15,7 @@ import {
   writtenName,
 } from "../src/lib/mentionPicker.ts";
 import {
+  agentLineOf,
   authorTintKeyOf,
   copiedText,
   dayLabel,
@@ -74,6 +75,18 @@ const queued = (clientMessageId: string, change: Partial<QueuedMessage> = {}): Q
   draftId: null,
   files: [],
   ...change,
+});
+
+describe("the line under a message an agent sent", () => {
+  it("names the agent, and never on a deleted message or for a name that is no name", () => {
+    expect(agentLineOf({ sentByAgent: "Claude Code" })).toBe("Sent by Claude Code");
+    expect(agentLineOf({})).toBeUndefined();
+    expect(agentLineOf({ sentByAgent: "" })).toBeUndefined();
+    expect(agentLineOf({ sentByAgent: "Codex\u202e" })).toBeUndefined();
+    expect(
+      agentLineOf({ sentByAgent: "Codex", deletedAt: "2026-11-09T10:00:00.000Z" }),
+    ).toBeUndefined();
+  });
 });
 
 describe("message lists", () => {

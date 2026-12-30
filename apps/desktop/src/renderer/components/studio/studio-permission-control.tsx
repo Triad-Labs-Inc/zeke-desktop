@@ -217,16 +217,24 @@ export function StudioPermissionControl({
               Shown once only
             </Badge>
             <AlertDialogTitle>Enable Full access?</AlertDialogTitle>
-            <AlertDialogDescription>
-              In Full access, Studio agents can edit or delete any file you can — including Zeke’s
-              own files — and run commands outside the sandbox, with your user permissions, without
-              asking for confirmation first.
+            <AlertDialogDescription render={<div />} className="flex flex-col gap-2">
+              <p>
+                Agents can edit or delete any file you can and run commands, without asking first.
+              </p>
+              <p>
+                They can also send messages as you. They still ask before messaging another company,
+                notifying everyone, or posting somewhere else after reading something private.
+              </p>
+              <p>
+                They can read Zeke’s files on this computer, including saved messages and DMs you
+                didn’t tag.
+              </p>
             </AlertDialogDescription>
           </AlertDialogHeader>
           <p className="rounded-md border border-border bg-muted/50 px-3 py-2 text-detail text-muted-foreground">
             {scope === "default"
-              ? "This sets Full access as the default for new Studio threads until you switch tiers. You won’t be asked again."
-              : "Full access applies to this thread only. New threads still start in your default tier, which you can change in Settings › Studio. You won’t be asked again."}
+              ? "New threads start in Full access until you change this. You won’t be asked again."
+              : "This applies to this thread only. You can change the default in Settings › Studio. You won’t be asked again."}
           </p>
           <AlertDialogFooter>
             <AlertDialogCancel>Keep {activeLabel}</AlertDialogCancel>

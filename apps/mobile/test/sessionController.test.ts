@@ -1647,6 +1647,27 @@ describe("session controller and pushes", () => {
     expect(relaunch.controller.getSnapshot().pendingPush).toBeNull();
   });
 
+  it("opens a doc link in its workspace, and nothing for a workspace the person is not in", async () => {
+    const server = fakeServer();
+    server.workspacesOf.set(ada.id, [acmeWorkspace, designWorkspace]);
+    const run = await setup({ server });
+    await run.controller.signInWithGoogle();
+    await run.controller.enterWorkspace(acmeWorkspace.id);
+    const docId = uuidOf(5, 9);
+
+    expect(run.controller.openDocLink({ workspaceId: uuidOf(7, 7), docId })).toBe(false);
+    expect(run.controller.getSnapshot()).toMatchObject({
+      enteredWorkspaceId: acmeWorkspace.id,
+      pendingPush: null,
+    });
+
+    expect(run.controller.openDocLink({ workspaceId: designWorkspace.id, docId })).toBe(true);
+    expect(run.controller.getSnapshot()).toMatchObject({
+      enteredWorkspaceId: designWorkspace.id,
+      pendingPush: { workspaceId: designWorkspace.id, path: `/doc/${docId}` },
+    });
+  });
+
   it("opens a tap while creating a workspace, after going into the tap's workspace", async () => {
     const server = fakeServer();
     server.workspacesOf.set(ada.id, [acmeWorkspace]);

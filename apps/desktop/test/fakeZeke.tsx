@@ -43,6 +43,7 @@ import type { UserEvent } from "@testing-library/user-event";
 import { vi } from "vitest";
 import type { EditCommand } from "../src/editMenuIpc.ts";
 import type { SlackInviteInput, ZekeApi } from "../src/ipc.ts";
+import type { OpenedPlace } from "../src/openedPlace.ts";
 import type { TitleBar } from "../src/titleBar.ts";
 import { zoomLevelAfter, zoomViewOf } from "../src/windowZoom.ts";
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
@@ -683,6 +684,7 @@ export function stubZeke(
 ) {
   let current = options.view ?? emptyView;
   const listeners = new Set<(view: AccountsViewEncoded) => void>();
+  const placeListeners = new Set<(place: OpenedPlace) => void>();
   const calls: Array<{ name: AccountsCall; argument?: string }> = [];
   let currentWorkspaces = options.workspaces ?? emptyWorkspaces;
   const workspaceListeners = new Set<(view: WorkspacesViewEncoded) => void>();
@@ -1389,6 +1391,10 @@ export function stubZeke(
     dismissLinkPreviewFailure: (accountId, workspaceId, channelId, messageId) =>
       respondMessages("dismissLinkPreviewFailure", accountId, workspaceId, channelId, messageId),
     openMessageLink: (url) => respondMessages("openMessageLink", url),
+    onPlaceOpened: (listener) => {
+      placeListeners.add(listener);
+      return () => placeListeners.delete(listener);
+    },
     openInSlack: (accountId, workspaceId, channelId, messageId) =>
       respondMessages("openInSlack", accountId, workspaceId, channelId, messageId),
     openSlackFile: (accountId, workspaceId, channelId, messageId, position) =>
@@ -1704,6 +1710,9 @@ export function stubZeke(
     push(view: AccountsViewEncoded) {
       current = view;
       for (const listener of listeners) listener(view);
+    },
+    pushPlaceOpened(place: OpenedPlace) {
+      for (const listener of placeListeners) listener(place);
     },
     workspaceCalls,
     pushWorkspaces(view: WorkspacesViewEncoded) {

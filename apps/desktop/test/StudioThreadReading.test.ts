@@ -58,6 +58,7 @@ const agentIn = (
     store,
     questions: noQuestionTools,
     sendMessage: noQuestionTools.askUser,
+    sendChannelMessage: noQuestionTools.askUser,
     isScopeOpen: () => true,
     startThread: () => Effect.die(new Error("unused")),
     stopThread: () => Effect.die(new Error("unused")),

@@ -57,6 +57,7 @@ import type { StudioDocBody } from "@zeke/shared/studioDocs";
 import type { StudioPrivateFilesFound } from "@zeke/shared/studioPrivateFiles";
 import type { GeneratedUiAnswers } from "@zeke/shared/generatedUi";
 import type { StudioThreadQuestion } from "@zeke/shared/studioQuestions";
+import type { StudioWorkspaceSend } from "@zeke/shared/studioWorkspaceSends";
 import type { StudioPausedTalk, StudioTalkDecision } from "@zeke/shared/studioThreadTalks";
 import type { RunnerSupervisorPhase } from "@zeke/shared/studioState";
 
@@ -86,6 +87,7 @@ export const StudioIpcChannel = {
   recoverStudioRun: "studio:recover-run",
   continueStudioChatWithMail: "studio:continue-with-mail",
   answerStudioQuestion: "studio:answer-question",
+  answerStudioSend: "studio:answer-send",
   decideStudioTalk: "studio:decide-talk",
   getStudioCapabilities: "studio:get-capabilities",
   triggerStudioProviderAction: "studio:trigger-provider-action",
@@ -186,6 +188,7 @@ export const studioChannels = [
   StudioIpcChannel.recoverStudioRun,
   StudioIpcChannel.continueStudioChatWithMail,
   StudioIpcChannel.answerStudioQuestion,
+  StudioIpcChannel.answerStudioSend,
   StudioIpcChannel.decideStudioTalk,
   StudioIpcChannel.getStudioCapabilities,
   StudioIpcChannel.triggerStudioProviderAction,
@@ -376,6 +379,19 @@ export type StudioQuestionReply =
   | { readonly kind: "repository"; readonly codebaseId: string }
   | { readonly kind: "skip" };
 
+/** The person's word on a message an agent wants to send as them. */
+export interface StudioAnswerSendRequest {
+  readonly sendId: string;
+  readonly action:
+    | {
+        readonly kind: "send";
+        /** The message as they saw it, or as they changed it. */
+        readonly text: string;
+      }
+    | { readonly kind: "decline" };
+  readonly expectedScope?: StudioScope;
+}
+
 export interface StudioAnswerQuestionRequest {
   readonly questionId: string;
   readonly reply: StudioQuestionReply;
@@ -467,6 +483,11 @@ export interface StudioChatPage {
   readonly brief?: StudioThreadMessage;
   /** Everything this thread asked, open or not, oldest first; `question.fromRunId` is the run that did. */
   readonly questions?: ReadonlyArray<StudioThreadQuestion>;
+  /**
+   * What its agent sent to channels and direct messages, or asked the person to, oldest first.
+   * One it asked for is about the question with the same id.
+   */
+  readonly workspaceSends?: ReadonlyArray<StudioWorkspaceSend>;
   /** What its agent sent to other threads, oldest first; `fromRunId` is the run that did. */
   readonly sentThreadMessages?: ReadonlyArray<StudioThreadMessage>;
   /** The settled threads each run started, oldest first: the list of threads has none of them. */
@@ -544,6 +565,12 @@ export type StudioPatch =
       readonly kind: "thread_message_sent";
       readonly chatId: string;
       readonly message: StudioThreadMessage;
+    }
+  | {
+      /** A message to a channel or direct message was asked for, sent, declined or refused. */
+      readonly kind: "workspace_send_changed";
+      readonly chatId: string;
+      readonly send: StudioWorkspaceSend;
     }
   | {
       /** All the threads that wait for the person's word now; it replaces what was known. */
@@ -1511,6 +1538,9 @@ export interface StudioZekeApi {
   readonly answerStudioQuestion: (
     request: StudioAnswerQuestionRequest,
   ) => Promise<StudioAnswer<StudioAnswerQuestionResult>>;
+  readonly answerStudioSend: (
+    request: StudioAnswerSendRequest,
+  ) => Promise<StudioAnswer<{ readonly send: StudioWorkspaceSend }>>;
   readonly decideStudioTalk: (
     request: StudioDecideTalkRequest,
   ) => Promise<StudioAnswer<StudioDecideTalkResult>>;

@@ -726,6 +726,54 @@ export const studioMigrations: ReadonlyArray<(database: DatabaseSync, dbPath: st
       CREATE INDEX doc_call_traces_file_idx ON doc_call_traces (file_id, seq);
     `);
   },
+  // 18: What agents send to the workspace as the person, or ask them to (`studioWorkspaceSendOps.ts`),
+  // and the private places whose words a thread holds, which outlive a restart and the thread
+  // they came from.
+  (database) => {
+    database.exec(`
+      CREATE TABLE workspace_sends (
+        id TEXT PRIMARY KEY,
+        chat_id TEXT NOT NULL REFERENCES chats (chat_id) ON DELETE CASCADE,
+        run_id TEXT NOT NULL REFERENCES runs (run_id) ON DELETE CASCADE,
+        status TEXT NOT NULL
+          CHECK (status IN ('sending', 'waiting', 'sent', 'declined', 'failed')),
+        is_asked INTEGER NOT NULL CHECK (is_asked IN (0, 1)),
+        is_unsure INTEGER NOT NULL DEFAULT 0 CHECK (is_unsure IN (0, 1)),
+        client_message_id TEXT NOT NULL UNIQUE,
+        agent TEXT NOT NULL,
+        place_json TEXT NOT NULL,
+        reasons_json TEXT NOT NULL,
+        body TEXT NOT NULL,
+        failure TEXT,
+        message_id TEXT,
+        created_at TEXT NOT NULL,
+        settled_at TEXT
+      ) STRICT;
+      CREATE INDEX workspace_sends_chat_idx ON workspace_sends (chat_id, created_at);
+      CREATE INDEX workspace_sends_run_idx ON workspace_sends (run_id);
+
+      CREATE TABLE private_reads (
+        chat_id TEXT NOT NULL REFERENCES chats (chat_id) ON DELETE CASCADE,
+        place_id TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('channel', 'dm')),
+        label TEXT NOT NULL,
+        is_through_thread INTEGER NOT NULL CHECK (is_through_thread IN (0, 1)),
+        read_at TEXT NOT NULL,
+        PRIMARY KEY (chat_id, place_id)
+      ) STRICT, WITHOUT ROWID;
+      -- Whatever a thread tells another one may hold what it read.
+      CREATE TRIGGER private_reads_passed_on AFTER INSERT ON thread_messages
+      WHEN new.from_chat_id IS NOT NULL AND new.to_chat_id IS NOT NULL BEGIN
+        INSERT INTO private_reads (chat_id, place_id, kind, label, is_through_thread, read_at)
+          SELECT new.to_chat_id, r.place_id, r.kind, r.label, 1, r.read_at
+            FROM private_reads r
+           WHERE r.chat_id = new.from_chat_id AND NOT EXISTS (
+             SELECT 1 FROM private_reads known
+              WHERE known.chat_id = new.to_chat_id AND known.place_id = r.place_id
+           );
+      END;
+    `);
+  },
 ];
 
 export type StudioExpectedSchema = Readonly<Record<string, ReadonlyArray<string>>>;
@@ -984,6 +1032,24 @@ export const studioExpectedSchema: StudioExpectedSchema = {
     "tries",
   ],
   edited_files: ["edit_id", "file_id", "chat_id", "doc_file_id"],
+  workspace_sends: [
+    "id",
+    "chat_id",
+    "run_id",
+    "status",
+    "is_asked",
+    "is_unsure",
+    "client_message_id",
+    "agent",
+    "place_json",
+    "reasons_json",
+    "body",
+    "failure",
+    "message_id",
+    "created_at",
+    "settled_at",
+  ],
+  private_reads: ["chat_id", "place_id", "kind", "label", "is_through_thread", "read_at"],
 };
 
 export const studioExpectedTables: ReadonlyArray<string> = Object.keys(studioExpectedSchema);
@@ -1009,6 +1075,8 @@ const studioTableAddedIn: Readonly<Record<string, number>> = {
   edited_files: 16,
   doc_run_changes: 17,
   doc_call_traces: 17,
+  workspace_sends: 18,
+  private_reads: 18,
 };
 
 /**

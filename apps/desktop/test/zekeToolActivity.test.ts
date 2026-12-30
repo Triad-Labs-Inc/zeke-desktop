@@ -311,6 +311,20 @@ describe("a call to a Zeke tool in the conversation", () => {
       "Searched #launch for “walnut”",
       "Tried to search a channel",
     ],
+    [
+      "zeke_send_channel_message",
+      { channel: id, text: "Hello" },
+      { state: "sent", to: { kind: "channel", name: "# launch" } },
+      "Sent a message to # launch",
+      "Tried to send a message",
+    ],
+    [
+      "zeke_send_channel_message",
+      { channel: id, text: "Hello" },
+      { state: "waiting", to: { kind: "dm", name: "Priya Raman" } },
+      "Asked you to send a message to Priya Raman",
+      "Tried to send a message",
+    ],
     ["zeke_list_spaces", {}, {}, "Listed Spaces", "Tried to list Spaces"],
     [
       "zeke_list_space_items",

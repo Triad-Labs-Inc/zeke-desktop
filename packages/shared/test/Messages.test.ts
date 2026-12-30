@@ -308,7 +308,7 @@ describe("Message, MessagePage and MessageSent", () => {
       const decode = Schema.decodeUnknownEffect(Message);
       const sent = yield* decode({ ...encodedMessage, sentByAgent: "Claude Code" });
       assert.strictEqual(sent.sentByAgent, "Claude Code");
-      assert.strictEqual(sent.author?._tag, "Person");
+      assert.strictEqual(sent.author?.["_tag"], "Person");
       assert.isUndefined((yield* decode(encodedMessage)).sentByAgent);
       yield* fails(decode({ ...encodedMessage, sentByAgent: "x".repeat(65) }));
     }),

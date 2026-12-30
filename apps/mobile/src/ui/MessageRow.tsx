@@ -15,6 +15,7 @@ import {
   timeLabel,
   unsentLabel,
   visibleLinkPreviewsOf,
+  agentLineOf,
 } from "../lib/messageModel.ts";
 import { pinnedLine } from "../lib/pinsModel.ts";
 import { relativeTimeLabel } from "../lib/sidebarModel.ts";
@@ -177,6 +178,7 @@ export const MessageRow = memo(function MessageRow({
     createdTime,
     ...(pinLine === null ? [] : [pinLine]),
   ].join(", ");
+  const agentLine = agentLineOf(message);
   return (
     <Pressable
       accessible={false}
@@ -278,6 +280,11 @@ export const MessageRow = memo(function MessageRow({
             (edited)
           </AppText>
         ) : null}
+        {agentLine === undefined ? null : (
+          <AppText variant="caption" color="secondary">
+            {agentLine}
+          </AppText>
+        )}
         {deleted ? null : (
           <MessageFiles
             channelId={message.channelId}

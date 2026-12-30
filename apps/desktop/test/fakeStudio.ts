@@ -324,6 +324,17 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         message: "This question is no longer in Studio.",
       });
     },
+    answerStudioSend: (request) => {
+      record("answerStudioSend", request);
+      return (
+        options.studioHandlers?.answerStudioSend?.(request) ??
+        Promise.resolve({
+          ok: false,
+          error: "not_found",
+          message: "This message is no longer in Studio.",
+        })
+      );
+    },
     decideStudioTalk: (request) => {
       record("decideStudioTalk", request);
       return (

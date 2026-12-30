@@ -117,6 +117,7 @@
     "./studioState": "./src/studioState.ts",
     "./studioThreadProgress": "./src/studioThreadProgress.ts",
     "./studioThreadTalks": "./src/studioThreadTalks.ts",
+    "./studioWorkspaceSends": "./src/studioWorkspaceSends.ts",
     "./studioTitles": "./src/studioTitles.ts",
     "./threadSummaries": "./src/threadSummaries.ts",
     "./unreadCounts": "./src/unreadCounts.ts",

@@ -509,6 +509,11 @@ export const makeStudioThreadReading = ({
         );
       }
       const { hits: page, next, isIncomplete, hasCutMessages } = found;
+      yield* store.inheritPrivateReads(
+        scope,
+        tells,
+        page.map(({ chatId }) => chatId),
+      );
       const situations = yield* store.describeThreads(
         scope,
         page.map(({ chatId }) => chatId),
@@ -774,6 +779,8 @@ export const makeStudioThreadReading = ({
           ? threadNotFound
           : answer({ message: { id: args.message, delivery } });
       }
+      // What it may hold of a private place is as private in the thread that reads it here.
+      yield* store.inheritPrivateReads(scope, caller.chatId, [thread.chatId]);
       if (args.message !== undefined) {
         return yield* readBetween(caller, thread, args.message, args.offset ?? 0);
       }

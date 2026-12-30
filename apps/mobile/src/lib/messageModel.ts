@@ -1,6 +1,7 @@
 import { conversationTitleOf } from "@zeke/shared/conversationTitles";
 import { plainMentionText } from "@zeke/shared/mentionClaims";
 import type { MentionToken } from "@zeke/shared/mentionTokens";
+import { isAgentName, sentByAgentLine } from "@zeke/shared/sentByAgent";
 import { slackReplierPersonId } from "@zeke/shared/threadSummaries";
 import { canDeleteMessage, deleteAsOf } from "@zeke/shared/workspacePermissions";
 import type { QueuedMessage } from "./cacheDb.ts";
@@ -51,6 +52,14 @@ export const visibleLinkPreviewsOf = (
   showLinkPreviews: boolean,
 ): ReadonlyArray<LinkPreview> =>
   showLinkPreviews && !isDeleted(message) ? (message.linkPreviews ?? []) : [];
+
+/** The line under a message an agent sent as its author; none once it is deleted. */
+export const agentLineOf = (
+  message: Pick<Message, "sentByAgent" | "deletedAt">,
+): string | undefined =>
+  message.sentByAgent !== undefined && !isDeleted(message) && isAgentName(message.sentByAgent)
+    ? sentByAgentLine(message.sentByAgent)
+    : undefined;
 
 /**
  * Whether a list drops `message` rather than show it: a deleted message

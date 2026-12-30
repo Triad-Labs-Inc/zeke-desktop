@@ -203,7 +203,7 @@ export const parseJsonColumn = (dbPath: string, value: SQLOutputValue | undefine
   }
 };
 
-const decodeSafe = <A>(
+export const decodeSafe = <A>(
   dbPath: string,
   reason: string,
   decode: (u: unknown) => A,

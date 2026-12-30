@@ -10,6 +10,8 @@ import { useCustomEmoji } from "../lib/useCustomEmoji.ts";
 import { useFollowedThreads } from "../lib/useFollowedThreads.ts";
 import { useDocs } from "../lib/useDocs.ts";
 import { useStudioSync } from "../lib/studioStore.ts";
+import { stepIntoStudioThread } from "../lib/studioThreadOpen.ts";
+import { useOpenedPlace } from "../lib/useOpenedPlace.ts";
 import { inboxOf, useInbox } from "../lib/useInbox.ts";
 import { useSavedItems } from "../lib/useSavedItems.ts";
 import { useAppearance } from "../lib/useAppearance.ts";
@@ -144,6 +146,16 @@ export function AppShell() {
     [selectedEntry],
   );
   useStudioSync(studioScope, pages.page === "studio" && !settingsOpen);
+  // After the sync above, which empties Studio for another workspace.
+  useOpenedPlace(selectedEntry, (place) => {
+    if (place.kind === "doc") {
+      docs.open(place.docId);
+      pages.go("docs");
+    } else {
+      stepIntoStudioThread(place.chatId);
+      pages.go("studio");
+    }
+  });
   const [pastingInvite, setPastingInvite] = useState(false);
   const sidebarWidth = useSidebarWidth();
   const [sidebarCollapsed, setSidebarCollapsed] = useSidebarCollapsed();

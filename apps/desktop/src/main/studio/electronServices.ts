@@ -6,7 +6,9 @@ import path from "node:path";
 import { electronSystemBrowser } from "../accounts/electronServices.ts";
 import { DocSocket } from "../docs/DocSocket.ts";
 import { openNetWebSocket } from "../docs/netWebSocket.ts";
+import { electronPlaceListener } from "../electronPlaceListener.ts";
 import { electronClipboard } from "../members/electronServices.ts";
+import { electronNotifier } from "../notifications/electronServices.ts";
 import {
   confirmActiveStudioRuns,
   electronStudioListener,
@@ -29,6 +31,7 @@ import {
   StudioDirectoriesConfig,
   studioRootForBuild,
 } from "./StudioDirectories.ts";
+import { studioNoticesLayer, studioSendingLayer } from "./studioSendingLayer.ts";
 import { studioWorkspaceLayer } from "./studioWorkspaceLayer.ts";
 
 /**
@@ -205,6 +208,13 @@ export const studioServiceLayer = (options: {
       studioDirectories,
       studioWorkspaceLayer({ serverAddress: options.serverAddress }).pipe(
         Layer.provide(DocSocket.layerWith(openNetWebSocket)),
+      ),
+      studioSendingLayer,
+      studioNoticesLayer.pipe(
+        Layer.provide([
+          electronNotifier(options.appPageUrl),
+          electronPlaceListener(options.appPageUrl),
+        ]),
       ),
     ]),
   );

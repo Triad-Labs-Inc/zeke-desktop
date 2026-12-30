@@ -16,6 +16,7 @@ import { studioBoardJobWords } from "@zeke/shared/studioBoardJobs";
 import { isStudioBoardPath } from "@zeke/shared/studioBoards";
 import { isTerminalRunStatus } from "@zeke/shared/studioState";
 import { tellingRunOf } from "@zeke/shared/studioThreadProgress";
+import type { StudioWorkspaceSend } from "@zeke/shared/studioWorkspaceSends";
 import { ArrowDownIcon, Loader2Icon } from "lucide-react";
 import {
   Fragment,
@@ -74,6 +75,7 @@ import { isSpentStudioWake, StudioStoppedMail, StudioThreadMail } from "./studio
 import { isStudioRunCutOff } from "./studio-limit-wait.tsx";
 import { StudioReadThreadsLines } from "./studio-read-threads.tsx";
 import { StudioSentMail } from "./studio-sent-mail.tsx";
+import { StudioSentToWorkspace } from "./studio-workspace-send.tsx";
 import { StudioCopyWords } from "./studio-copy-words.tsx";
 import { StudioReplyProse } from "./studio-reply-prose.tsx";
 import { StudioFoldedText } from "./studio-folded-text.tsx";
@@ -434,6 +436,7 @@ const StudioTimelineMessage = memo(function StudioTimelineMessage({
   files,
   mail,
   sentMail,
+  sends,
   stoppedCount,
   answersShown,
   isAnswerWaiting,
@@ -469,6 +472,8 @@ const StudioTimelineMessage = memo(function StudioTimelineMessage({
   readonly mail: ReadonlyArray<StudioThreadMessage> | undefined;
   /** What the run sent to other threads. */
   readonly sentMail: ReadonlyArray<StudioThreadMessage> | undefined;
+  /** What the run sent to channels and direct messages without asking. */
+  readonly sends: ReadonlyArray<StudioWorkspaceSend> | undefined;
   readonly stoppedCount: number;
   readonly answersShown: ReadonlySet<string>;
   readonly isAnswerWaiting: boolean;
@@ -495,7 +500,8 @@ const StudioTimelineMessage = memo(function StudioTimelineMessage({
       !hasAsked &&
       activities.length === 0 &&
       isSpentStudioWake(run, mail, stoppedCount) &&
-      sentMail === undefined
+      sentMail === undefined &&
+      sends === undefined
     ) {
       return null;
     }
@@ -598,6 +604,7 @@ const StudioTimelineMessage = memo(function StudioTimelineMessage({
               onOpenLink={openStudioLink}
               resolveLocalLink={resolveLocalLink}
             />
+            <StudioSentToWorkspace run={run} sends={sends} />
             <StudioRunArtifacts
               runId={run.runId}
               files={files}
@@ -637,6 +644,7 @@ const StudioTimelineMessage = memo(function StudioTimelineMessage({
             onOpenLink={openStudioLink}
             resolveLocalLink={resolveLocalLink}
           />
+          <StudioSentToWorkspace run={run} sends={sends} />
           <StudioRunArtifacts
             runId={run.runId}
             files={files}
@@ -675,6 +683,7 @@ function StudioMessageTimeline({
   stoppedMessagesByRun,
   questions,
   sentThreadMessages,
+  workspaceSends,
   brief,
   capabilities,
   composerTarget,
@@ -696,6 +705,7 @@ function StudioMessageTimeline({
   readonly stoppedMessagesByRun: StudioChatPage["stoppedMessagesByRun"];
   readonly questions: StudioChatPage["questions"];
   readonly sentThreadMessages: StudioChatPage["sentThreadMessages"];
+  readonly workspaceSends: StudioChatPage["workspaceSends"];
   readonly brief: StudioChatPage["brief"];
   readonly capabilities: ReadonlyArray<RunnerProviderCapability>;
   readonly composerTarget: RunTarget;
@@ -728,6 +738,15 @@ function StudioMessageTimeline({
   const sentMailByRun = useMemo(
     () => Map.groupBy(sentThreadMessages ?? [], ({ fromRunId }) => fromRunId),
     [sentThreadMessages],
+  );
+  // One the person was asked about shows at its question.
+  const sendsByRun = useMemo(
+    () =>
+      Map.groupBy(
+        (workspaceSends ?? []).filter(({ isAsked }) => !isAsked),
+        ({ runId }) => runId,
+      ),
+    [workspaceSends],
   );
 
   const assistantMessageRunIds = useMemo(() => {
@@ -815,6 +834,7 @@ function StudioMessageTimeline({
         files={filesByRun?.[runId]}
         mail={threadMessagesByRun?.[runId]}
         sentMail={sentMailByRun.get(runId)}
+        sends={sendsByRun.get(runId)}
         stoppedCount={stoppedMessagesByRun?.[runId] ?? 0}
         answersShown={asked.answerIds}
         isAnswerWaiting={asked.isAnswerWaiting}
@@ -1096,6 +1116,7 @@ function StudioChatViewportInner({
                 stoppedMessagesByRun={page.stoppedMessagesByRun}
                 questions={page.questions}
                 sentThreadMessages={page.sentThreadMessages}
+                workspaceSends={page.workspaceSends}
                 brief={page.brief}
                 capabilities={capabilities}
                 composerTarget={composerTarget}

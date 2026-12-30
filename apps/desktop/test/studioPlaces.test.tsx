@@ -217,7 +217,12 @@ describe("where Studio has it from", () => {
     rerender(<StudioPlacesSource entry={entryAs("member", "x")} {...props} />);
     expect(titles()).toEqual(["Design"]);
     unmount();
-    expect(studioPlaces.getState()).toEqual({ places: [], open: null, retryPeople: null });
+    expect(studioPlaces.getState()).toEqual({
+      places: [],
+      open: null,
+      openMessage: null,
+      retryPeople: null,
+    });
   });
 
   it("gives a guest only the people they share a channel with", () => {
