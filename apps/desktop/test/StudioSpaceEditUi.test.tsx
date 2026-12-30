@@ -8,6 +8,7 @@ import {
   studioSpaceEditQuestion,
   studioSpaceEditQuestionPayload,
 } from "@zeke/shared/studioSpaceEdits";
+import { docKinds } from "@zeke/shared/docRules";
 import { topLevelStudioChatPlace } from "@zeke/shared/studioState";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { StudioQuestionCard } from "../src/renderer/components/studio/studio-question-card.tsx";
@@ -173,9 +174,13 @@ describe("the card of a change an agent wants to make in a Space", () => {
     expect(container.innerHTML).not.toMatch(/border-l-/);
   });
 
-  it("says that it is a whiteboard", async () => {
-    await openCard(editOf({ docKind: "whiteboard", title: "Onboarding ideas" }));
-    expect(screen.getByText("Whiteboard in Fernhill")).toBeTruthy();
+  it.each([
+    ["whiteboard", "Whiteboard in Fernhill"],
+    ["slides", "Slides in Fernhill"],
+    ["sheets", "Sheet in Fernhill"],
+  ] as const)("says that it is one of kind %s", async (docKind, place) => {
+    await openCard(editOf({ docKind, title: "Onboarding ideas" }));
+    expect(screen.getByText(place)).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Edit Onboarding ideas?" })).toBeTruthy();
     expect(screen.queryByText(/^Doc in/)).toBeNull();
   });
@@ -245,10 +250,10 @@ const rows = () =>
     .map(({ textContent }) => textContent);
 
 describe("what became of a change", () => {
-  it("opens the doc that was edited", async () => {
+  it.each(docKinds)("opens what was edited: %s", async (docKind) => {
     const open = vi.fn<(target: unknown) => void>();
     studioPlaces.setState({ open });
-    render(<StudioSpaceEditOutcome edit={editOf({ status: "edited", settledAt: now })} />);
+    render(<StudioSpaceEditOutcome edit={editOf({ docKind, status: "edited", settledAt: now })} />);
     expect(screen.getByText(/^Edited/).textContent).toBe("Edited Launch plan");
     await userEvent.setup().click(button("Open Launch plan"));
     expect(open).toHaveBeenCalledWith({ kind: "doc", id: "d-plan" });

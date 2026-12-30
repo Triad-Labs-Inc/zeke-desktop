@@ -1,8 +1,31 @@
+import type {
+  SpaceCallMade,
+  SpaceDocState,
+  SpaceOpsAnswer,
+  SpaceTakenBack,
+} from "@zeke/doc-format/spaceAgentCalls";
+import {
+  applySpaceDeckOps,
+  isEmptySpaceDeckChange,
+  readSpaceDeckEditors,
+  type SpaceDeckChanges,
+  type SpaceDeckMark,
+  takeBackSpaceDeckRun,
+} from "@zeke/doc-format/spaceDeckAgents";
+import type { SpaceAgentCopies } from "@zeke/doc-format/spaceRunSteps";
+import {
+  applySpaceWorkbookOps,
+  isEmptySpaceWorkbookChange,
+  readSpaceWorkbookEditors,
+  type SpaceWorkbookChanges,
+  type SpaceWorkbookMark,
+  takeBackSpaceWorkbookRun,
+  workbookPart,
+} from "@zeke/doc-format/spaceWorkbookAgents";
 import {
   applySpaceBoardOps,
   isEmptySpaceBoardChange,
   readSpaceBoardEditors,
-  type SpaceBoardAgentCopies,
   type SpaceBoardChanges,
   type SpaceBoardMark,
   takeBackSpaceBoardRun,
@@ -21,6 +44,7 @@ import {
 } from "@zeke/doc-format/studioDocAgents";
 import type { DocAgentEditRefused, DocAgentOp } from "@zeke/shared";
 import type { DocAgentUndoCounts } from "@zeke/shared/docAgentRunWords";
+import type { DocKind } from "@zeke/shared/docRules";
 import type { StudioDocBlockNoun, StudioDocMark } from "@zeke/shared/studioDocRuns";
 import * as Y from "yjs";
 
@@ -30,9 +54,6 @@ import * as Y from "yjs";
  * the room's (`docRoomAgentRuns.ts`). A function here throws on a state
  * that does not read as its kind.
  */
-
-/** The kinds of docs agents may change in a Space. */
-export type AgentDocKind = "doc" | "whiteboard";
 
 interface Seen {
   readonly title: string | null;
@@ -56,15 +77,33 @@ interface BoardAsked {
   };
 }
 
-export type AgentAsked = ProseAsked | BoardAsked;
+interface PartsAsked {
+  readonly title?: string | undefined;
+  readonly seen: Seen & {
+    readonly parts: ReadonlyArray<{ readonly id: string; readonly mark: string }>;
+  };
+}
 
-/** What one call changed, as Postgres keeps it: a prose doc's or a whiteboard's. */
-export type AgentChanges = StudioDocChanges | SpaceBoardChanges;
+type PlainOps = ReadonlyArray<Readonly<Record<string, unknown>>>;
+
+/** An agent's operations on a deck, its new title, or both; and the same of a workbook. */
+type DeckAsked = PartsAsked & { readonly slideOps: PlainOps };
+type WorkbookAsked = PartsAsked & { readonly sheetOps: PlainOps };
+
+export type AgentAsked = ProseAsked | BoardAsked | DeckAsked | WorkbookAsked;
+
+/** What one call changed, as Postgres keeps it: a prose doc's, a whiteboard's, and so on. */
+export type AgentChanges =
+  StudioDocChanges | SpaceBoardChanges | SpaceDeckChanges | SpaceWorkbookChanges;
 
 export const isBoardChanges = (changes: AgentChanges): changes is SpaceBoardChanges =>
   "board" in changes;
+export const isDeckChanges = (changes: AgentChanges): changes is SpaceDeckChanges =>
+  "deck" in changes;
+export const isWorkbookChanges = (changes: AgentChanges): changes is SpaceWorkbookChanges =>
+  "workbook" in changes;
 export const isProseChanges = (changes: AgentChanges): changes is StudioDocChanges =>
-  !isBoardChanges(changes);
+  "blocks" in changes;
 
 /** What a call made of the doc: JSON, kept until Postgres has it. */
 export interface AgentCallBody {
@@ -167,9 +206,46 @@ const applyToBoard = (doc: DocNow, { boardOps, title, seen }: BoardAsked): Agent
   return { kind: "applied", body: { changes }, change, stateVector };
 };
 
+/** What applying operations to a deck or a workbook made of it. */
+const appliedToParts = <Changes extends AgentChanges>(
+  doc: DocNow,
+  { seen }: PartsAsked,
+  answer: SpaceOpsAnswer<Changes>,
+  isEmpty: (changes: Changes) => boolean,
+  readEditors: typeof readSpaceDeckEditors,
+): AgentApplied => {
+  if (answer.ok) {
+    const { changes, change, stateVector } = answer;
+    if (isEmpty(changes)) return { kind: "unchanged" };
+    return { kind: "applied", body: { changes }, change, stateVector };
+  }
+  const { problems } = answer;
+  const since = vectorOf(seen.stateVector);
+  const changedIds = new Set(problems.flatMap((problem) => problem.changedIds ?? []));
+  const editors = since === null ? [] : readEditors(doc.update, [...changedIds], since);
+  return {
+    kind: "refused",
+    problems,
+    blocks: [],
+    changedBy: editors.flatMap((copies) => [...copies]),
+  };
+};
+
+const partsSeen = ({ seen }: PartsAsked) => ({ title: seen.title, parts: marksById(seen.parts) });
+
 /** Applies an agent's operations to the doc as it is: all of them, or none and why. */
-export const applyAgentOps = (doc: DocNow, asked: AgentAsked): AgentApplied =>
-  "boardOps" in asked ? applyToBoard(doc, asked) : applyToProse(doc, asked);
+export const applyAgentOps = (doc: DocNow, asked: AgentAsked): AgentApplied => {
+  if ("boardOps" in asked) return applyToBoard(doc, asked);
+  if ("slideOps" in asked) {
+    const answer = applySpaceDeckOps(doc, asked, partsSeen(asked));
+    return appliedToParts(doc, asked, answer, isEmptySpaceDeckChange, readSpaceDeckEditors);
+  }
+  if ("sheetOps" in asked) {
+    const answer = applySpaceWorkbookOps(doc, asked, partsSeen(asked));
+    return appliedToParts(doc, asked, answer, isEmptySpaceWorkbookChange, readSpaceWorkbookEditors);
+  }
+  return applyToProse(doc, asked);
+};
 
 /** One call of a run. */
 export interface AgentCallMade {
@@ -184,7 +260,7 @@ export interface AgentTakenBack {
   readonly title: string;
   /** `noun` is of a prose doc's blocks. */
   readonly counts: DocAgentUndoCounts & { readonly noun?: StudioDocBlockNoun };
-  /** Where what stays is, with what a prose doc said there before. */
+  /** Where what stays is, with what was there before, but for a whiteboard's. */
   readonly marks: ReadonlyArray<StudioDocMark>;
   /** Who changed each thing that stays; `null` where that cannot be known. */
   readonly editors: ReadonlyArray<Copies | null>;
@@ -273,7 +349,7 @@ export const boardMark = ({ id, kind }: SpaceBoardMark): StudioDocMark => ({
 const takeBackBoard = (
   doc: DocNow,
   own: ReadonlyArray<AgentCallMade>,
-  copies: SpaceBoardAgentCopies,
+  copies: SpaceAgentCopies,
 ): AgentTakenBack | null => {
   const back = takeBackSpaceBoardRun(
     doc,
@@ -307,26 +383,116 @@ const takeBackBoard = (
   };
 };
 
+export const deckMark = ({ slideId, elementId, kind, before }: SpaceDeckMark): StudioDocMark => ({
+  key: elementId === null ? slideId : `${slideId}#${elementId}`,
+  kind,
+  blockId: slideId,
+  ...(elementId === null ? {} : { elementId }),
+  before,
+  above: [],
+  below: [],
+});
+
+const workbookMarkKey = ({ sheetId, cell, chartId }: SpaceWorkbookMark): string => {
+  if (chartId !== null) return workbookPart.chart(chartId);
+  return cell === null ? workbookPart.sheet(sheetId) : workbookPart.cell(sheetId, cell);
+};
+
+export const workbookMark = (mark: SpaceWorkbookMark): StudioDocMark => ({
+  key: workbookMarkKey(mark),
+  kind: mark.kind,
+  blockId: mark.sheetId,
+  ...(mark.cell === null ? {} : { cell: mark.cell }),
+  ...(mark.chartId === null ? {} : { chartId: mark.chartId }),
+  before: mark.before,
+  above: [],
+  below: [],
+});
+
+/** `null` when the deck or workbook would hold more than one may. */
+const takeBackParts = <Changes extends AgentChanges, Mark>(
+  doc: DocNow,
+  own: ReadonlyArray<AgentCallMade>,
+  copies: SpaceAgentCopies,
+  {
+    isOfKind,
+    takeBack,
+    toMark,
+  }: {
+    readonly isOfKind: (changes: AgentChanges) => changes is Changes;
+    readonly takeBack: (
+      state: SpaceDocState,
+      calls: ReadonlyArray<SpaceCallMade<Changes>>,
+      copies: SpaceAgentCopies,
+    ) => SpaceTakenBack<Mark>;
+    readonly toMark: (mark: Mark) => StudioDocMark;
+  },
+): AgentTakenBack | null => {
+  const calls = own.flatMap(({ changes, stateVector }) =>
+    isOfKind(changes) ? [{ changes, stateVector: vectorOf(stateVector) }] : [],
+  );
+  const back = takeBack(doc, calls, copies);
+  if (back.isTooLarge) return null;
+  const { restored, removed, kept, gone } = back;
+  return {
+    change: back.change,
+    title: back.title,
+    counts: {
+      restored,
+      removed,
+      edited: kept + gone,
+      gone: gone + (back.unshown ?? 0),
+      tied: 0,
+      onlyCopy: 0,
+      stillThere: 0,
+      title: back.renaming,
+    },
+    marks: back.marks.map(toMark),
+    editors: [...back.editors, ...Array.from({ length: gone }, () => null)],
+    renamed: [],
+    places: [],
+  };
+};
+
 /**
  * Takes back what the calls of a run (`own`) changed, as far as nobody
  * changed it since; `null` when the doc has no room for what was there.
- * `others` are the other runs on record, whose blocks may stand beside, and
- * `copies` those that agents and Undos wrote a board as.
+ * `others` are the other runs on record, whose blocks may stand beside in a
+ * prose doc, and `copies` those that agents and Undos wrote any other kind as.
  */
 export const takeBackAgentRun = (
-  kind: AgentDocKind,
+  kind: DocKind,
   doc: DocNow,
   own: ReadonlyArray<AgentCallMade>,
   others: ReadonlyArray<ReadonlyArray<AgentChanges>>,
-  copies: SpaceBoardAgentCopies,
-): AgentTakenBack | null =>
-  kind === "whiteboard" ? takeBackBoard(doc, own, copies) : takeBackProse(doc, own, others);
+  copies: SpaceAgentCopies,
+): AgentTakenBack | null => {
+  switch (kind) {
+    case "doc":
+      return takeBackProse(doc, own, others);
+    case "whiteboard":
+      return takeBackBoard(doc, own, copies);
+    case "slides":
+      return takeBackParts(doc, own, copies, {
+        isOfKind: isDeckChanges,
+        takeBack: takeBackSpaceDeckRun,
+        toMark: deckMark,
+      });
+    case "sheets":
+      return takeBackParts(doc, own, copies, {
+        isOfKind: isWorkbookChanges,
+        takeBack: takeBackSpaceWorkbookRun,
+        toMark: workbookMark,
+      });
+  }
+  return kind satisfies never;
+};
 
-/** A call on record as it reads after an Undo that made blocks anew. An item keeps its id. */
+/** A call on record as it reads after an Undo that made blocks anew. Anything else keeps its id. */
 export const followAgentUndo = (
   changes: AgentChanges,
   { renamed, places }: Pick<AgentTakenBack, "renamed" | "places">,
 ): AgentChanges =>
-  isBoardChanges(changes)
-    ? changes
-    : (renameStudioDocChanges([changes], new Map(renamed), new Map(places))[0] ?? changes);
+  isProseChanges(changes)
+    ? (renameStudioDocChanges([changes], new Map(renamed), new Map(places))[0] ?? changes)
+    : changes;

@@ -30,13 +30,12 @@ import { documentPageViewOf } from "../lib/documentPageView.ts";
 import { type BoardCardSources, useBoardCards } from "../lib/useBoardCards.ts";
 import { useBoardPictures } from "../lib/useBoardPictures.ts";
 import { useBoardPrivateCopy } from "../lib/useBoardPrivateCopy.ts";
-import { docCapabilitiesOf } from "../lib/docCapabilities.ts";
-import { useDocAgentRuns } from "../lib/useDocAgentRuns.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import { type DocSessionStore, shallowEqual, useDocSessionValue } from "../lib/useDocSession.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { SavedCopyNotice } from "./deck-banners.tsx";
 import { DocAgentBar } from "./doc-agent-bar.tsx";
+import { useDocumentAgentRuns } from "./document-agent-bar.tsx";
 import { EditorPresence, type PresencePick } from "./doc-presence.tsx";
 import { DocsSidebarToggle } from "./docs-sidebar-toggle.tsx";
 import {
@@ -305,7 +304,7 @@ const barInset = 12;
 function useBoardAgents({
   entry,
   docId,
-  frame: { store, doc, gone },
+  frame,
   board,
 }: {
   entry: AccountWorkspace;
@@ -317,21 +316,11 @@ function useBoardAgents({
   readonly changedItems: ReadonlyArray<BoardChangedItem>;
   readonly coveredTop: number;
 } {
-  const canUndo = useDocSessionValue(
-    store,
-    (snapshot) => docCapabilitiesOf(snapshot.state, undefined).bodyMode === "edit",
-  );
-  const canSeeHistory = useDocSessionValue(
-    store,
-    (snapshot) => docCapabilitiesOf(snapshot.state, doc?.role).canSeeHistory,
-  );
-  const { runs, view } = useDocAgentRuns({
+  const { canUndo, runs, view } = useDocumentAgentRuns({
     accountId: entry.accountId,
     workspaceId: entry.workspace.id,
     docId,
-    isInSpace: gone === null && typeof doc?.spaceId === "string",
-    // By the listed role until the session says, as on a doc's page.
-    canEdit: canSeeHistory,
+    frame,
   });
   const [height, setHeight] = useState(0);
   const onResize = useCallback((by: number) => setHeight((before) => before + by), []);
@@ -353,7 +342,7 @@ function useBoardAgents({
     bar:
       runs === null ? null : (
         <DocAgentBar
-          overBoard
+          place="board"
           viewerId={entry.accountId}
           view={view}
           runs={runs}

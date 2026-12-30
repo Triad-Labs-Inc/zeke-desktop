@@ -56,8 +56,8 @@ import type { AppendResult, DocRoomStorage } from "./docRoomStorage.ts";
  *   kind's anchor (`commentAnchors.apply`: a prose doc's formatting of the
  *   commented text, a deck's entry of where the comment stands), never a
  *   rewrite of the doc, so the commenter still gets no edit rights.
- * - An agent's operations on a prose doc or a whiteboard, and undoing them,
- *   are the other changes the room makes itself (`docRoomAgentRuns.ts`), for a person the
+ * - An agent's operations on a Space's doc, and undoing them, are the other
+ *   changes the room makes itself (`docRoomAgentRuns.ts`), for a person the
  *   Worker found may edit it just now. They go the way of any edit.
  * - A connection closes `checkAgain` once its last check is older than
  *   `docCheckDeadlineSeconds`, its session expires, or its heartbeat stops;
@@ -398,10 +398,7 @@ export const makeDocRoomCore = (input: {
         refuse(open.socket, stored === "too_large" ? "doc_too_large" : "invalid_frame", clientSeq);
         return;
       }
-      const kind = roomKind();
-      if (kind === "doc" || kind === "whiteboard") {
-        storage.agentRows.noteClients(docUpdateClientIds(update), userId, now);
-      }
+      storage.agentRows.noteClients(docUpdateClientIds(update), userId, now);
     }
     if (clientSeq > 0) {
       send(open.socket, { kind: "Ack", clientSeq });
@@ -532,7 +529,7 @@ export const makeDocRoomCore = (input: {
   return {
     admit: (request: DocRoomConnectRequest, now: number) => admit(request, now),
 
-    /** Agents' changes and undoing them; in the room of a prose doc or a whiteboard only. */
+    /** Agents' changes and undoing them. */
     agentRuns,
 
     /**

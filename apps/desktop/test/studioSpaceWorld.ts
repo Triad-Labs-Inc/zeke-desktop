@@ -1,6 +1,22 @@
 import { whiteboardToYjsUpdate } from "@zeke/doc-format/whiteboardEditing";
+import { deckToYjsUpdate } from "@zeke/doc-format/deckEditing";
 import { renderDocMarkdownFromUpdate } from "@zeke/doc-format/docMarkdown";
 import { markdownToDoc } from "@zeke/doc-format/markdown";
+import type { SpaceOpsAnswer } from "@zeke/doc-format/spaceAgentCalls";
+import {
+  applySpaceDeckOps,
+  isEmptySpaceDeckChange,
+  readSpaceDeck,
+  type SpaceDeckChanges,
+  spaceDeckPage,
+} from "@zeke/doc-format/spaceDeckAgents";
+import {
+  applySpaceWorkbookOps,
+  isEmptySpaceWorkbookChange,
+  readSpaceWorkbook,
+  type SpaceWorkbookChanges,
+  spaceWorkbookPage,
+} from "@zeke/doc-format/spaceWorkbookAgents";
 import {
   applySpaceBoardOps,
   isEmptySpaceBoardChange,
@@ -13,15 +29,21 @@ import {
   readStudioDocBlocks,
   writtenDocBlocks,
 } from "@zeke/doc-format/studioDocAgents";
+import { workbookToYjsUpdate } from "@zeke/doc-format/workbookEditing";
 import {
   type BoardAgentEditAnswer,
+  type DeckAgentEditAnswer,
   type DocAgentEditAnswer,
   DocDetails,
   DocList,
   type EditBoardWithAgentRequest,
+  type EditDeckWithAgentRequest,
   type EditDocWithAgentRequest,
+  type EditWorkbookWithAgentRequest,
   SpaceList,
+  type WorkbookAgentEditAnswer,
 } from "@zeke/shared";
+import { defaultStudioSlideTheme } from "@zeke/shared/studioSlides";
 import { Effect, Schema } from "effect";
 import { mergeUpdates } from "yjs";
 import type { StudioNotices } from "../src/main/studio/StudioSending.ts";
@@ -38,7 +60,7 @@ import { fakeSpaceSummary } from "./fakeSpaces.ts";
 import { uuid } from "./studioSendingWorld.ts";
 import { noStudioWorkspace } from "./studioStoreTestHelpers.ts";
 
-/** Spaces whose docs and whiteboards agents change, in memory, with the person as `acct-a`. */
+/** Spaces whose docs of every kind agents change, in memory, with the person as `acct-a`. */
 
 export const spaceIds = { launch: uuid(31), research: uuid(32) } as const;
 export const docIds = {
@@ -51,6 +73,8 @@ export const docIds = {
   myBoard: uuid(47),
   deck: uuid(48),
   budget: uuid(49),
+  myDeck: uuid(50),
+  myBudget: uuid(51),
 } as const;
 
 const jonah = { userId: "jonah", name: "Jonah Reyes" };
@@ -93,9 +117,74 @@ const boardOf = (title: string, spaceId: string | null): WorldDoc => ({
   }),
 });
 
+const slideOf = (id: string, words: string) => ({
+  id,
+  title: words,
+  elements: [
+    {
+      id: `${id}-text`,
+      kind: "text",
+      x: 80,
+      y: 80,
+      width: 900,
+      height: 120,
+      paragraphs: [{ runs: [{ text: words }] }],
+    } as const,
+  ],
+});
+
+const deckOf = (title: string, spaceId: string | null): WorldDoc => {
+  return {
+    title,
+    kind: "slides",
+    spaceId,
+    update: deckToYjsUpdate({
+      schemaVersion: 2,
+      width: 1280,
+      height: 720,
+      theme: defaultStudioSlideTheme,
+      slides: [
+        slideOf("first", "December update"),
+        slideOf("second", "We ship when the build passes"),
+      ],
+    }),
+  };
+};
+
+const workbookOf = (title: string, spaceId: string | null): WorldDoc => ({
+  title,
+  kind: "sheets",
+  spaceId,
+  update: workbookToYjsUpdate({
+    schemaVersion: 1,
+    sheets: [
+      {
+        sheetId: "checks",
+        name: "Checks",
+        index: 0,
+        cells: { A1: { input: "Signed build" }, B1: { input: "To do" }, A2: { input: "Notes" } },
+      },
+      { sheetId: "later", name: "Later", index: 1, cells: { A1: { input: "Party" } } },
+    ],
+    charts: [],
+  }),
+});
+
+type Op = Readonly<Record<string, unknown>>;
+type AgentRequest =
+  | EditDocWithAgentRequest
+  | EditBoardWithAgentRequest
+  | EditDeckWithAgentRequest
+  | EditWorkbookWithAgentRequest;
+
 const decodeSpaces = Schema.decodeUnknownSync(SpaceList);
 const decodeDocs = Schema.decodeUnknownSync(DocList);
 const decodeDetails = Schema.decodeUnknownSync(DocDetails);
+
+const seenOf = ({ seen }: EditDeckWithAgentRequest | EditWorkbookWithAgentRequest) => ({
+  title: seen.title,
+  parts: new Map(seen.parts.map(({ id, mark }) => [id, mark])),
+});
 
 export const makeSpaceWorld = () => {
   const docs = new Map<string, WorldDoc>([
@@ -108,13 +197,17 @@ export const makeSpaceWorld = () => {
     [docIds.board, boardOf("Board", spaceIds.launch)],
     [docIds.ideas, boardOf("Onboarding ideas", spaceIds.research)],
     [docIds.myBoard, boardOf("My board", null)],
-    [docIds.deck, { ...docOf("Deck", spaceIds.launch), kind: "slides" }],
-    [docIds.budget, { ...docOf("Budget", spaceIds.launch), kind: "sheets" }],
+    [docIds.deck, deckOf("December update", spaceIds.launch)],
+    [docIds.budget, workbookOf("Release checklist", spaceIds.launch)],
+    [docIds.myDeck, deckOf("My deck", null)],
+    [docIds.myBudget, workbookOf("My budget", null)],
     [docIds.mine, docOf("Mine", null, "Private words.")],
   ]);
   const state = {
     isSupported: true,
     isBoardSupported: true,
+    isSlidesSupported: true,
+    isSheetsSupported: true,
     spaces: [
       { id: spaceIds.launch, name: "Launch", role: "edit" as Role },
       { id: spaceIds.research, name: "Research", role: "edit" as Role },
@@ -132,10 +225,12 @@ export const makeSpaceWorld = () => {
   };
   const tries: Array<{
     readonly docId: string;
-    readonly request: EditDocWithAgentRequest | EditBoardWithAgentRequest;
+    readonly request: AgentRequest;
   }> = [];
   const docAnswers = new Map<string, DocAgentEditAnswer>();
   const boardAnswers = new Map<string, BoardAgentEditAnswer>();
+  const deckAnswers = new Map<string, DeckAgentEditAnswer>();
+  const workbookAnswers = new Map<string, WorkbookAgentEditAnswer>();
   const shown: Array<Parameters<StudioNotices["Service"]["show"]>[1]> = [];
 
   const spaceOf = (doc: WorldDoc | undefined) => state.spaces.find(({ id }) => id === doc?.spaceId);
@@ -170,6 +265,8 @@ export const makeSpaceWorld = () => {
               ),
               ...(state.isSupported ? { agentDocEditsSupported: true } : {}),
               ...(state.isBoardSupported ? { agentBoardEditsSupported: true } : {}),
+              ...(state.isSlidesSupported ? { agentSlidesEditsSupported: true } : {}),
+              ...(state.isSheetsSupported ? { agentSheetsEditsSupported: true } : {}),
             }),
           ),
         ),
@@ -225,8 +322,11 @@ export const makeSpaceWorld = () => {
     };
   };
 
-  /** The board's part of a call: what it changed is merged into the board as it is then. */
-  const changeBoard = (docId: string, answer: SpaceBoardOpsAnswer) => {
+  /** What a call changed, merged into the doc as it is then. */
+  const change = (
+    docId: string,
+    answer: SpaceBoardOpsAnswer | SpaceOpsAnswer<SpaceDeckChanges | SpaceWorkbookChanges>,
+  ) => {
     if (!answer.ok) throw new Error(JSON.stringify(answer.problems));
     const doc = docs.get(docId)!;
     docs.set(docId, {
@@ -235,22 +335,51 @@ export const makeSpaceWorld = () => {
       update: answer.change === null ? doc.update : mergeUpdates([doc.update, answer.change]),
     });
   };
+  const refusedFor = (problems: Extract<SpaceBoardOpsAnswer, { ok: false }>["problems"]) => {
+    const isChanged = problems.some(({ changedIds }) => changedIds !== undefined);
+    return {
+      _tag: "DocAgentEditRefused" as const,
+      problems,
+      blocks: [],
+      changedBy: state.knowsEditors && isChanged ? [jonah] : [],
+    };
+  };
+  const applyDeck = (docId: string, request: EditDeckWithAgentRequest): DeckAgentEditAnswer => {
+    const answer = applySpaceDeckOps(docs.get(docId)!, request, seenOf(request));
+    if (!answer.ok) return refusedFor(answer.problems);
+    change(docId, answer);
+    const { ids, written } = answer.changes;
+    return {
+      _tag: "DeckAgentEdited",
+      runId: isEmptySpaceDeckChange(answer.changes) ? null : uuid(900),
+      title: docs.get(docId)!.title,
+      ids,
+      written,
+    };
+  };
+  const applyWorkbook = (
+    docId: string,
+    request: EditWorkbookWithAgentRequest,
+  ): WorkbookAgentEditAnswer => {
+    const answer = applySpaceWorkbookOps(docs.get(docId)!, request, seenOf(request));
+    if (!answer.ok) return refusedFor(answer.problems);
+    change(docId, answer);
+    const { ids, written } = answer.changes;
+    return {
+      _tag: "WorkbookAgentEdited",
+      runId: isEmptySpaceWorkbookChange(answer.changes) ? null : uuid(900),
+      title: docs.get(docId)!.title,
+      ids,
+      written,
+    };
+  };
   const applyBoard = (docId: string, request: EditBoardWithAgentRequest): BoardAgentEditAnswer => {
     const answer = applySpaceBoardOps(docs.get(docId)!, request, {
       title: request.seen.title,
       items: new Map(request.seen.items.map(({ id, mark }) => [id, mark])),
     });
-    if (!answer.ok) {
-      const { problems } = answer;
-      const isChanged = problems.some(({ changedIds }) => changedIds !== undefined);
-      return {
-        _tag: "DocAgentEditRefused",
-        problems,
-        blocks: [],
-        changedBy: state.knowsEditors && isChanged ? [jonah] : [],
-      };
-    }
-    changeBoard(docId, answer);
+    if (!answer.ok) return refusedFor(answer.problems);
+    change(docId, answer);
     const { ids, written } = answer.changes;
     return {
       _tag: "BoardAgentEdited",
@@ -265,8 +394,8 @@ export const makeSpaceWorld = () => {
   const once = <Answer>(
     answered: Map<string, Answer>,
     docId: string,
-    request: EditDocWithAgentRequest | EditBoardWithAgentRequest,
-    change: () => Answer,
+    request: AgentRequest,
+    make: () => Answer,
   ) =>
     Effect.gen(function* () {
       tries.push({ docId, request });
@@ -280,7 +409,7 @@ export const makeSpaceWorld = () => {
       if (!answered.has(request.callId) && docs.get(docId)?.spaceId !== request.spaceId) {
         return yield* new SpaceWriteFailed({ reason: "place_changed" });
       }
-      const answer = answered.get(request.callId) ?? change();
+      const answer = answered.get(request.callId) ?? make();
       answered.set(request.callId, answer);
       if (next === "lost") return yield* new SpaceWriteFailed({ reason: "unknown" });
       return answer;
@@ -289,13 +418,19 @@ export const makeSpaceWorld = () => {
     edit: (_scope, docId, request) => once(docAnswers, docId, request, () => apply(docId, request)),
     editBoard: (_scope, docId, request) =>
       once(boardAnswers, docId, request, () => applyBoard(docId, request)),
+    editDeck: (_scope, docId, request) =>
+      once(deckAnswers, docId, request, () => applyDeck(docId, request)),
+    editWorkbook: (_scope, docId, request) =>
+      once(workbookAnswers, docId, request, () => applyWorkbook(docId, request)),
     callState: (_scope, docId, callId) =>
       Effect.suspend(() => {
         if (state.checksFail) return Effect.fail(new SpaceWriteFailed({ reason: "unknown" }));
         if (spaceOf(docs.get(docId)) === undefined) {
           return Effect.fail(new SpaceWriteFailed({ reason: "not_found" }));
         }
-        const answer = docAnswers.get(callId) ?? boardAnswers.get(callId);
+        const answer = [docAnswers, boardAnswers, deckAnswers, workbookAnswers]
+          .map((answers) => answers.get(callId))
+          .find((each) => each !== undefined);
         return Effect.succeed(
           answer === undefined || "problems" in answer ? ("never" as const) : ("applied" as const),
         );
@@ -326,10 +461,49 @@ export const makeSpaceWorld = () => {
     /** Jonah, who knows the board as it is, changes it. */
     jonahDraws: (docId: string, boardOps: ReadonlyArray<Readonly<Record<string, unknown>>>) => {
       const items = new Map(itemsOf(docId).map((item) => [item.id, studioBoardItemMark(item)]));
-      changeBoard(
-        docId,
-        applySpaceBoardOps(docs.get(docId)!, { boardOps }, { title: null, items }),
+      change(docId, applySpaceBoardOps(docs.get(docId)!, { boardOps }, { title: null, items }));
+    },
+    /** The words of a deck's texts, by their ids. */
+    wordsOn: (docId: string): Readonly<Record<string, string>> =>
+      Object.fromEntries(
+        readSpaceDeck(docs.get(docId)!.update).deck.slides.flatMap(({ elements }) =>
+          elements.flatMap((each) =>
+            each.kind === "text"
+              ? [
+                  [
+                    each.id,
+                    each.paragraphs.flatMap(({ runs }) => runs.map((run) => run.text)).join("\n"),
+                  ],
+                ]
+              : [],
+          ),
+        ),
+      ),
+    /** What was typed in a workbook's cells, by sheet and address. */
+    cellsOf: (docId: string): Readonly<Record<string, string>> =>
+      Object.fromEntries(
+        readSpaceWorkbook(docs.get(docId)!.update).workbook.sheets.flatMap(({ sheetId, cells }) =>
+          Object.entries(cells).map(([at, { input }]) => [`${sheetId}!${at}`, input]),
+        ),
+      ),
+    /** Jonah, who knows the deck or the workbook as it is, changes it. */
+    jonahChanges: (docId: string, ops: ReadonlyArray<Op>) => {
+      const doc = docs.get(docId)!;
+      if (doc.kind === "slides") {
+        const parts = spaceDeckPage(readSpaceDeck(doc.update)).marks;
+        change(docId, applySpaceDeckOps(doc, { slideOps: ops }, { title: null, parts }));
+        return;
+      }
+      const read = readSpaceWorkbook(doc.update);
+      const parts = new Map(
+        read.workbook.sheets.flatMap(({ sheetId: sheet }) => {
+          const { pageCount } = spaceWorkbookPage(read, { sheet });
+          return Array.from({ length: pageCount }, (_, at) => [
+            ...spaceWorkbookPage(read, { sheet, page: at + 1 }).marks,
+          ]).flat();
+        }),
       );
+      change(docId, applySpaceWorkbookOps(doc, { sheetOps: ops }, { title: null, parts }));
     },
     rename: (docId: string, title: string) => {
       docs.set(docId, { ...docs.get(docId)!, title });

@@ -1,5 +1,7 @@
 import type { DocSessionState } from "@zeke/doc-sync";
 import { readDeckFromYDoc, writeDeckToYDoc } from "@zeke/doc-format/deckEditing";
+import { type DocAgentRunDetailShown, docAgentRunLine } from "@zeke/shared/docAgentRunsView";
+import { docAgentUndoWaitsMillis, docAgentUndoWaitsWords } from "@zeke/shared/docAgentRunWords";
 import type { DocLocalPlace } from "@zeke/shared/docSyncProtocol";
 import { createDefaultStudioSlidesDeck } from "@zeke/shared/studioSlides";
 import { describe, expect, it } from "vitest";
@@ -12,6 +14,7 @@ import {
   type StudioDocServices,
   type StudioDocSync,
 } from "../src/state/docStudioLink.ts";
+import { runId, runShown, undoneButOne } from "./docAgentRunSamples.ts";
 import { docIdOf, docOf } from "./docsSamples.ts";
 import { acmeWorkspace, ada, bram, settle } from "./fakes.ts";
 
@@ -42,14 +45,38 @@ const deckUpdate = () => {
   return { ydoc, update: Y.encodeStateAsUpdate(ydoc) };
 };
 
+/** What an agent changed on a slide, and what is left of it once undone. */
+const maya: DocAgentRunDetailShown = {
+  run: runShown({
+    changedAt: new Date(Date.now() - 60_000).toISOString(),
+    summary: { kind: "slides", added: 0, changed: 2, moved: 0, removed: 0, renamed: false },
+  }),
+  marks: [
+    { key: "s1#a", blockId: "s1", elementId: "a", before: { text: "Was" } },
+    { key: "s2", blockId: "s2", before: null },
+  ].map((mark) => ({ ...mark, kind: "changed" as const, above: [], below: [] })),
+};
+const leftOne: DocAgentRunDetailShown = {
+  run: { ...maya.run, undone: undoneButOne },
+  marks: maya.marks.slice(1),
+};
+
 const setup = (listed: Doc = docOf(1, { kind: "slides" })) => {
+  /** What was asked of the room and the server, in turn. */
+  const asked: Array<string> = [];
+  const agents = { runs: [maya], isFlushed: true, changed: () => undefined as void };
   const local: Array<Uint8Array> = [];
   const places: Array<DocLocalPlace> = [];
   const requests: Array<OpenDocOptions> = [];
   let closed = 0;
   const sync: StudioDocSync = {
     applyLocalUpdate: (update) => {
+      asked.push("edit");
       local.push(update);
+    },
+    flushPending: (millis) => {
+      asked.push(`flush ${millis}`);
+      return Promise.resolve(agents.isFlushed);
     },
     sendPlace: (place) => {
       places.push(place);
@@ -77,6 +104,29 @@ const setup = (listed: Doc = docOf(1, { kind: "slides" })) => {
     replyToDocComment: () => Promise.resolve({ ok: false, problem: "No." }),
     setDocCommentResolved: () => Promise.resolve({ ok: false, problem: "No." }),
     onDocCommentsChanged: () => () => undefined,
+    listDocAgentRuns: () => {
+      asked.push("runs");
+      return Promise.resolve({ ok: true, value: { runs: agents.runs.map(({ run }) => run) } });
+    },
+    getDocAgentRun: () =>
+      Promise.resolve(
+        agents.runs[0] === undefined
+          ? { ok: false, problem: "No." }
+          : { ok: true, value: agents.runs[0] },
+      ),
+    undoDocAgentRun: (_doc, id) => {
+      asked.push(`undo ${id}`);
+      agents.runs = [leftOne];
+      return Promise.resolve({ ok: true, value: leftOne });
+    },
+    onDocAgentRunsChanged: (listener) => {
+      agents.changed = () => listener(docId);
+      return () => {
+        agents.changed = () => undefined;
+      };
+    },
+    closedDocAgentRuns: () => Promise.resolve({}),
+    keepClosedDocAgentRuns: () => undefined,
   };
   const link = createStudioDocLink({ docId, kind: "slides", docs });
   const stop = link.start();
@@ -85,7 +135,31 @@ const setup = (listed: Doc = docOf(1, { kind: "slides" })) => {
     if (request === undefined) throw new Error("The doc was not opened.");
     return request.listener;
   };
-  return { link, stop, local, places, requests, listener, closed: () => closed };
+  return { link, stop, local, places, requests, listener, asked, agents, closed: () => closed };
+};
+
+const inSpace = (role: "edit" | "view" = "edit") =>
+  docOf(1, { kind: "slides", spaceId: "60000000-0000-4000-8000-000000000001", role });
+
+/** One of a Space open and live, with what its screen was told. */
+const openInSpace = async (role: "edit" | "view" = "edit") => {
+  const run = setup(inSpace(role));
+  await settle();
+  run.listener().snapshot(deckUpdate().update, stateOf({ role, canEdit: role === "edit" }));
+  await settle();
+  const shown: Array<ReadonlyArray<string>> = [];
+  run.link.setScreen({
+    commitTyped: () => {
+      const slideId = readDeckFromYDoc(run.link.ydoc()).slides[0]?.id ?? "";
+      run.link.edit((ydoc) =>
+        applyDeckCommands(ydoc, [{ type: "set_notes", slideId, notes: "Typed" }]),
+      );
+    },
+    showChanges: (marks) => shown.push(marks.map(({ key }) => key)),
+  });
+  const { agentRuns } = run.link;
+  const lines = () => agentRuns.view().runs.map((each) => docAgentRunLine(each, ada.id));
+  return { ...run, agentRuns, shown, lines };
 };
 
 describe("a deck's or workbook's link to its sync", () => {
@@ -184,5 +258,77 @@ describe("a deck's or workbook's link to its sync", () => {
     await settle();
     run.stop();
     expect(run.closed()).toBe(1);
+  });
+});
+
+describe("what agents changed in a Space's deck or workbook", () => {
+  it("has a line, and goes to the changes only once they are looked at", async () => {
+    const { agentRuns, lines, shown } = await openInSpace();
+    expect(lines()).toEqual(["Maya changed 2 slides with Claude Code"]);
+    expect(shown).toEqual([]);
+    agentRuns.show(runId);
+    await settle();
+    expect(shown).toEqual([["s1#a", "s2"]]);
+    expect(agentRuns.view().marks[0]).toMatchObject({ elementId: "a", before: { text: "Was" } });
+    agentRuns.show(null);
+    await settle();
+    expect(agentRuns.view().marks).toEqual([]);
+    expect(shown).toHaveLength(1);
+  });
+
+  it("writes what is typed, waits until the room has it, and only then undoes", async () => {
+    const { agentRuns, asked, lines, shown } = await openInSpace();
+    asked.length = 0;
+    agentRuns.undo(runId);
+    await settle();
+    expect(asked.slice(0, 3)).toEqual([
+      "edit",
+      `flush ${docAgentUndoWaitsMillis}`,
+      `undo ${runId}`,
+    ]);
+    expect(lines()).toEqual(["2 changes undone. 1 kept, because Jonah edited it."]);
+    agentRuns.show(runId);
+    await settle();
+    expect(shown).toEqual([["s2"]]);
+  });
+
+  it("undoes nothing while the room does not have it, and says so", async () => {
+    const { agentRuns, agents, asked } = await openInSpace();
+    agents.isFlushed = false;
+    agentRuns.undo(runId);
+    await settle();
+    expect(asked.filter((each) => each.startsWith("undo"))).toEqual([]);
+    expect(agentRuns.view().problem).toEqual({ runId, message: docAgentUndoWaitsWords });
+  });
+
+  it("follows what others undo, until the screen leaves", async () => {
+    const { agents, asked, lines, stop } = await openInSpace("view");
+    agents.runs = [leftOne];
+    agents.changed();
+    await settle();
+    expect(lines()).toEqual(["2 changes undone. 1 kept, because Jonah edited it."]);
+    stop();
+    const before = asked.length;
+    agents.changed();
+    await settle();
+    expect(asked).toHaveLength(before);
+  });
+
+  it("goes for the person who closes it, and once the deck can't be opened", async () => {
+    const first = await openInSpace();
+    first.agentRuns.dismiss(runId);
+    expect(first.lines()).toEqual([]);
+    const second = await openInSpace();
+    second.listener().state(stateOf({ status: "deleted" }));
+    await settle();
+    expect(second.lines()).toEqual([]);
+  });
+
+  it("asks nothing for one of the person's own", async () => {
+    const { asked, listener } = setup();
+    await settle();
+    listener().snapshot(deckUpdate().update, stateOf());
+    await settle();
+    expect(asked).toEqual([]);
   });
 });

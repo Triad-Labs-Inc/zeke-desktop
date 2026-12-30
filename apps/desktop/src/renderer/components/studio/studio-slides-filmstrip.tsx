@@ -4,6 +4,7 @@ import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "../ui/dropdown-menu.tsx";
 import { StudioSlideCanvas } from "./studio-slide-canvas.tsx";
+import { changedSlideWords, SlideChangedLine } from "./studio-slides-changes.tsx";
 import { SlideThumbPresence } from "./studio-slides-presence.tsx";
 import { SlideLayoutItems, slideLayoutMenuClassName } from "./studio-slides-layouts.tsx";
 import { SlideMenu, useSlideListControls } from "./studio-slides-list-controls.tsx";
@@ -37,6 +38,7 @@ export const StudioSlidesFilmstrip = memo(function StudioSlidesFilmstrip({
   onDelete,
   onMove,
   slidePresence,
+  changes,
   onCommentOnSlide,
   notesOpen,
   onNotesOpenChange,
@@ -79,12 +81,17 @@ export const StudioSlidesFilmstrip = memo(function StudioSlidesFilmstrip({
       <ol
         ref={strip}
         onKeyDown={list.onKeyDown}
-        className="flex min-w-0 items-center gap-2 overflow-x-auto py-1 pr-0.5 pl-0.5 [scrollbar-width:none]"
+        className={cn(
+          "flex min-w-0 items-center gap-2 overflow-x-auto py-1 pr-0.5 [scrollbar-width:none]",
+          // Room for the first slide's line.
+          changes === undefined || changes.size === 0 ? "pl-0.5" : "pl-2",
+        )}
       >
         {deck.slides.map((slide, index) => {
           const active = index === currentIndex;
           const label = slide.title ?? `Slide ${index + 1}`;
           const menuOpen = list.menuSlideId === slide.id;
+          const change = changes?.get(slide.id);
           return (
             <li
               key={slide.id}
@@ -92,12 +99,13 @@ export const StudioSlidesFilmstrip = memo(function StudioSlidesFilmstrip({
               className="group/slide relative flex shrink-0"
             >
               {list.dropIndex === index ? <DropLine edge="start" /> : null}
+              {change === undefined ? null : <SlideChangedLine className="-left-[6px]" />}
               <button
                 ref={list.buttonRef(slide.id)}
                 type="button"
                 tabIndex={active ? 0 : -1}
                 aria-current={active ? "true" : undefined}
-                aria-label={`Slide ${index + 1}: ${label}`}
+                aria-label={`Slide ${index + 1}: ${label}${changedSlideWords(change)}`}
                 aria-keyshortcuts={list.keyShortcuts}
                 onClick={() => onSelect(index)}
                 className={cn(

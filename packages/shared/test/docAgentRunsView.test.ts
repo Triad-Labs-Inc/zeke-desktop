@@ -134,6 +134,28 @@ describe("what agents changed in an open doc", () => {
     expect(docAgentShowWords(kept(2), false)).toBeNull();
   });
 
+  it("offers to show no more of a deck or a workbook than is in it", () => {
+    const none = { added: 0, changed: 0, moved: 0, removed: 2, renamed: true };
+    const deck = { ...none, kind: "slides" } as const;
+    const workbook = { ...none, kind: "sheets", cells: 0, charts: 0, namedRanges: 1 } as const;
+    for (const summary of [deck, workbook]) {
+      expect(docAgentShowWords(runOf("a", { summary }), false)).toBeNull();
+    }
+    for (const summary of [
+      { ...deck, moved: 1 },
+      { ...workbook, cells: 1 },
+    ]) {
+      const run = runOf("a", { summary });
+      expect(docAgentShowWords(run, false)).toBe("Show changes");
+      const kept = (gone: number) => ({ ...run, undone: undone({ edited: 3, gone }) });
+      expect(docAgentRunLine(kept(1), "ada")).toBe(
+        "2 changes undone. 3 kept, because Jonah edited them.",
+      );
+      expect(docAgentShowWords(kept(1), false)).toBe("Show them");
+      expect(docAgentShowWords(kept(3), false)).toBeNull();
+    }
+  });
+
   it("lists those of the last week that nobody closed and are not wholly undone", async () => {
     const { runs, lines } = world(
       [

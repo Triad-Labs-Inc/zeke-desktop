@@ -1,3 +1,5 @@
+import { listedWords } from "./listedWords.ts";
+
 /**
  * What one agent run changed on a prose doc, and the words the window says it
  * with for a private one (`docAgentRunWords.ts` has a Space's). The record is
@@ -58,6 +60,11 @@ export interface StudioDocMark {
   readonly kind: "added" | "changed" | "moved" | "removed";
   /** The block's id in the doc (`docElementIds.ts`); `null` for one that is gone. */
   readonly blockId: string | null;
+  /** In a deck, where `blockId` is the slide: the object on it, when it is about one. */
+  readonly elementId?: string;
+  /** In a workbook, where `blockId` is the sheet: the cell's address, or the chart's id. */
+  readonly cell?: string;
+  readonly chartId?: string;
   /** The block before the run, as ProseMirror JSON; `null` for one the run added. */
   readonly before: unknown;
   /**
@@ -85,11 +92,6 @@ export type StudioDocRunLimit =
   /** It changed more than is kept. */
   | "too-much";
 
-const listed = (parts: ReadonlyArray<string>): string =>
-  parts.length < 2
-    ? (parts[0] ?? "")
-    : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
-
 /** "changed 2 paragraphs and removed 1"; empty when nothing of it is left. */
 export const studioDocRunWords = (
   summary: StudioDocRunSummary,
@@ -105,7 +107,7 @@ export const studioDocRunWords = (
     parts.push(`${verb} ${what}`);
     isNamed = true;
   }
-  return listed(summary.renamed ? [...parts, "renamed the doc"] : parts);
+  return listedWords(summary.renamed ? [...parts, "renamed the doc"] : parts);
 };
 
 /** What Undo did with a run's changes. */
@@ -157,14 +159,16 @@ export const studioDocUndoWords = ({
   ];
   const sentences: Array<string> = [];
   if (removed === 0) {
-    if (back.length > 0) sentences.push(`Put back ${listed(back)}.`);
+    if (back.length > 0) sentences.push(`Put back ${listedWords(back)}.`);
   } else if (back.length === 0) {
     const added = nounFor(removed, noun);
     isNamed = true;
     sentences.push(`Removed ${removed.toLocaleString("en")} added ${added}.`);
   } else {
     const gone = `${count(removed)} that ${removed === 1 ? "was" : "were"} added`;
-    sentences.push(`Put back ${listed(back)}${back.length > 1 ? "," : ""} and removed ${gone}.`);
+    sentences.push(
+      `Put back ${listedWords(back)}${back.length > 1 ? "," : ""} and removed ${gone}.`,
+    );
   }
   if (edited > 0) {
     sentences.push(

@@ -38,7 +38,7 @@ const pinSizePx = 22;
 const outlinePadPx = 3;
 
 /** A turned box on screen, `pad` pixels out from its edges. */
-const boxStyle = (box: SlideBox, scale: number, pad: number): CSSProperties => ({
+export const slideBoxOnScreen = (box: SlideBox, scale: number, pad: number): CSSProperties => ({
   left: box.x * scale - pad,
   top: box.y * scale - pad,
   width: box.width * scale + pad * 2,
@@ -103,7 +103,7 @@ export function SlideCommentPinsLayer({
         <div
           data-testid="slides-comment-anchor-outline"
           className="absolute border-[1.5px] border-slide-selected-mark shadow-slide-selection"
-          style={boxStyle(elementBox(outlined), scale, outlinePadPx)}
+          style={slideBoxOnScreen(elementBox(outlined), scale, outlinePadPx)}
         />
       )}
       {pins.map((pin) => {
@@ -167,7 +167,7 @@ export function CommentUnderline({
   const { frame, rects } = underline;
   // Placed in the box's own frame, turned with it, as someone's typing is.
   return (
-    <div className="absolute" style={boxStyle(frame, scale, 0)}>
+    <div className="absolute" style={slideBoxOnScreen(frame, scale, 0)}>
       {rects.map((rect) => (
         <span
           key={`${rect.x} ${rect.y}`}

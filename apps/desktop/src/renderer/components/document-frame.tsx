@@ -125,7 +125,7 @@ export function DocumentFrame({
       className="ph-no-capture relative flex min-w-0 flex-1 flex-col bg-background"
     >
       {header}
-      {notices === null ? null : <div className="px-4 pt-2">{notices}</div>}
+      {notices === null ? null : <div className="px-4 pt-2 empty:hidden">{notices}</div>}
       {frame.gone !== null ? <DocGone status={frame.gone} docKind={frame.kind} /> : children}
     </main>
   );

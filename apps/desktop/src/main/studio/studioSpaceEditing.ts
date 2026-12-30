@@ -4,6 +4,8 @@ import {
   type StudioScope,
   type StudioThreadMessage,
   type zekeEditSpaceDocTool,
+  type zekeEditSpaceSheetsTool,
+  type zekeEditSpaceSlidesTool,
   type zekeEditSpaceWhiteboardTool,
   zekeMaxSpaceEditsPerRun,
   type ZekeToolResponse,
@@ -47,6 +49,7 @@ import type { StudioNotices } from "./StudioSending.ts";
 import type { SpaceDocView, SpaceDocViews, SpaceDocWritten } from "./studioSpaceDocViews.ts";
 import {
   boardWorkOf,
+  deckWorkOf,
   docWorkOf,
   isKnownFormat,
   readToolOf,
@@ -55,6 +58,7 @@ import {
   sendWork,
   tryWork,
   whoFirst,
+  workbookWorkOf,
   type WorkAnswer,
   type WorkRefused,
 } from "./studioSpaceEditWork.ts";
@@ -66,19 +70,20 @@ import {
   spaceDocIdOf,
   spaceDocsIn,
   spaceLabel,
+  spaceNounOf,
 } from "./studioWorkspaceReading.ts";
 import type { ZekeToolCall } from "./studioZekeTools.ts";
 
 /**
- * How an agent changes a doc or whiteboard in one of the person's Spaces.
+ * How an agent changes a doc of any kind in one of the person's Spaces.
  *
  * Studio lets the tools through in every permission mode, so all rules are here:
  *
  * - Only in a thread the person works in themselves, on their own word: never in a sub-thread,
  *   one that only reads, or a turn another thread started, whatever the mode.
- * - Only a prose doc or a whiteboard in a Space the person is in, which they may edit, as the
- *   server says at that moment, both when it is asked for and when it is done. One they cannot
- *   open is as unknown as one that never was.
+ * - Only what is in a Space the person is in, which they may edit, as the server says at that
+ *   moment, both when it is asked for and when it is done. One they cannot open is as unknown as
+ *   one that never was.
  * - Only on a server that records what agents change, so that everyone there can undo it.
  * - Only what is still as this chat read it. Whoever changed it first keeps their words.
  * - Without asking only in a Space the person tagged in this thread (`studioDmGrants.ts`), or an
@@ -98,9 +103,12 @@ const notTheirs = refuse(
   "Only a thread the person works in themselves can edit their Spaces, in a turn they started: not one another agent started, one that only reads, or a turn another thread's message started. No permission mode changes this. Put the text in your answer instead.",
 );
 
+/** What the person calls one: to them a workbook is a sheet, as everywhere in Zeke. */
+const personsNounOf = { ...spaceNounOf, sheets: "sheet" } as const;
+
 /** What an agent is told about one kind, in its own words for it. */
 const wordsFor = (kind: StudioSpaceEditKind) => {
-  const noun = kind;
+  const noun = spaceNounOf[kind];
   return {
     serverTooOld: refuse(
       "not_allowed",
@@ -124,10 +132,17 @@ const wordsFor = (kind: StudioSpaceEditKind) => {
       `The ${noun} was moved to another Space, so nothing was changed. If your change still makes sense there, send the same call again: the person may be asked first.`,
     ),
     noRoom: refuse("limit_exceeded", `The ${noun} has no room for this.`),
-    unreadableToPerson: `Zeke could not read this ${noun}`,
+    unreadableToPerson: `Zeke could not read this ${personsNounOf[kind]}`,
   } as const;
 };
-const words = { doc: wordsFor("doc"), whiteboard: wordsFor("whiteboard") } as const;
+const words = {
+  doc: wordsFor("doc"),
+  slides: wordsFor("slides"),
+  sheets: wordsFor("sheets"),
+  whiteboard: wordsFor("whiteboard"),
+} as const;
+
+const nothingToDo = refuse("invalid_payload", "Give at least one operation, or a `title`.");
 
 const waitingNext =
   "Saved for the person's approval; nothing is changed yet. End your turn now without asking again in your reply; once they allow or decline it, your next turn starts by itself.";
@@ -164,8 +179,8 @@ const refusals = {
 const otherTools: Readonly<Record<DocDetails["kind"], string>> = {
   doc: "zeke_edit_space_doc changes a doc",
   whiteboard: "zeke_edit_space_whiteboard changes a whiteboard",
-  slides: "agents can't change slides in a Space yet",
-  sheets: "agents can't change sheets in a Space yet",
+  slides: "zeke_edit_space_slides changes a deck",
+  sheets: "zeke_edit_space_sheets changes a workbook",
 };
 
 /** Of the time an agent waits, what is left for handing it the answer. */
@@ -239,7 +254,7 @@ const viewOnly = (doc: SpaceDoc) =>
 type Named = Pick<StudioSpaceEdit, "docId" | "docKind" | "title">;
 
 const docOf = ({ docId, docKind, title }: Named) => ({
-  [docKind]: { id: docId, title },
+  [spaceNounOf[docKind]]: { id: docId, title },
 });
 
 const tellEdited = (edit: SavedSpaceEdit, { title, told }: Edited): ZekeToolResponse => ({
@@ -276,7 +291,7 @@ const answerOf = (edit: SavedSpaceEdit): ZekeToolResponse => {
 const runKeyOf = ({ id, runId, isAsked }: SavedSpaceEdit) => (isAsked ? `${runId}:${id}` : runId);
 
 const wasEdited = ({ docKind, title }: Pick<StudioSpaceEdit, "docKind" | "title">) =>
-  `The person allowed your change to the ${docKind} “${title}”, and it is live. Read it again before you change more there.`;
+  `The person allowed your change to the ${spaceNounOf[docKind]} “${title}”, and it is live. Read it again before you change more there.`;
 
 /** One as it is now, with the Spaces the person is in; `doc` is `null` when it is in none of them. */
 interface FoundDoc {
@@ -288,7 +303,7 @@ interface FoundDoc {
 }
 
 const beingMoved = ({ docKind }: SavedSpaceEdit) =>
-  fail("invalid_state", `This ${docKind} is being moved. Try again in a moment.`);
+  fail("invalid_state", `This ${personsNounOf[docKind]} is being moved. Try again in a moment.`);
 
 export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
   const { store, workspace, writing, views } = deps;
@@ -323,6 +338,8 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
       return {
         isSupported: {
           doc: list.agentDocEditsSupported === true,
+          slides: list.agentSlidesEditsSupported === true,
+          sheets: list.agentSheetsEditsSupported === true,
           whiteboard: list.agentBoardEditsSupported === true,
         },
         spaces,
@@ -385,7 +402,7 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
     deps.notices
       .show(scope, {
         id: `agent-edit:${edit.id}`,
-        title: `${edit.agent} wants to edit a ${edit.docKind}`,
+        title: `${edit.agent} wants to edit a ${personsNounOf[edit.docKind]}`,
         subtitle: edit.title,
         text: studioSpaceEditPlace(edit),
         target: { kind: "thread", chatId: edit.chatId },
@@ -709,9 +726,29 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
     { whiteboard, boardOps, title }: typeof zekeEditSpaceWhiteboardTool.args.Type,
   ) =>
     boardOps.length === 0 && title === undefined
-      ? Effect.succeed(refuse("invalid_payload", "Give at least one operation, or a `title`."))
+      ? Effect.succeed(nothingToDo)
       : editSpaceItem(call, "whiteboard", whiteboard, (view) =>
           boardWorkOf(view, { boardOps, ...(title === undefined ? {} : { title }) }),
+        );
+
+  const editSpaceSlides = (
+    call: ZekeToolCall,
+    { deck, slideOps, title }: typeof zekeEditSpaceSlidesTool.args.Type,
+  ) =>
+    slideOps.length === 0 && title === undefined
+      ? Effect.succeed(nothingToDo)
+      : editSpaceItem(call, "slides", deck, (view) =>
+          deckWorkOf(view, { slideOps, ...(title === undefined ? {} : { title }) }),
+        );
+
+  const editSpaceSheets = (
+    call: ZekeToolCall,
+    { workbook, sheetOps, title }: typeof zekeEditSpaceSheetsTool.args.Type,
+  ) =>
+    sheetOps.length === 0 && title === undefined
+      ? Effect.succeed(nothingToDo)
+      : editSpaceItem(call, "sheets", workbook, (view) =>
+          workbookWorkOf(view, { sheetOps, ...(title === undefined ? {} : { title }) }),
         );
 
   type Answer = StudioAnswer<{ readonly edit: StudioSpaceEdit }>;
@@ -765,7 +802,7 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
       scope,
       edit,
       { status: "declined" },
-      `The person declined your change to the ${edit.docKind} “${edit.title}”. Do not ask for it again.`,
+      `The person declined your change to the ${spaceNounOf[edit.docKind]} “${edit.title}”. Do not ask for it again.`,
     );
 
   const allow = (
@@ -780,7 +817,7 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
           scope,
           before,
           { status, failure },
-          `The person allowed your change to the ${edit.docKind} “${edit.title}”, but nothing was changed: ${failure}.`,
+          `The person allowed your change to the ${spaceNounOf[edit.docKind]} “${edit.title}”, but nothing was changed: ${failure}.`,
         );
       const work = yield* store.getSpaceEditWork(scope, edit.id);
       if (work === null) return closed;
@@ -819,7 +856,7 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
       if (isMoved) {
         return fail(
           "invalid_state",
-          `This ${edit.docKind} is in ${spaceName} now. Look again, then press Allow.`,
+          `This ${personsNounOf[edit.docKind]} is in ${spaceName} now. Look again, then press Allow.`,
         );
       }
       const { before, data: sent } = updated;
@@ -838,7 +875,7 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
         if (told.changedBy === null) {
           return yield* cannot(
             before,
-            `The change does not fit the ${edit.docKind} any more`,
+            `The change does not fit the ${personsNounOf[edit.docKind]} any more`,
             "failed",
           );
         }
@@ -847,7 +884,7 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
           scope,
           edit.id,
           { status: "changed_first", changedBy },
-          `The person allowed your change to the ${edit.docKind} “${sent.title}”, but nothing was changed: ${whoFirst(changedBy)} Read it again. If your change still makes sense, send it anew, and keep what others did.`,
+          `The person allowed your change to the ${spaceNounOf[edit.docKind]} “${sent.title}”, but nothing was changed: ${whoFirst(changedBy)} Read it again. If your change still makes sense, send it anew, and keep what others did.`,
         );
       }
       const { reason } = answer.failure;
@@ -884,7 +921,14 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
       action === "decline" ? decline(scope, waiting) : allow(scope, waiting),
     );
 
-  return { editSpaceDoc, editSpaceWhiteboard, answerAsPerson, spaceLost };
+  return {
+    editSpaceDoc,
+    editSpaceSlides,
+    editSpaceSheets,
+    editSpaceWhiteboard,
+    answerAsPerson,
+    spaceLost,
+  };
 };
 
 export type StudioSpaceEditingService = ReturnType<typeof makeStudioSpaceEditing>;

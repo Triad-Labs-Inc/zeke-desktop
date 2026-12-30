@@ -1,3 +1,4 @@
+import { listedWords } from "./listedWords.ts";
 import type { WhiteboardItemType } from "./whiteboard.ts";
 
 /**
@@ -50,11 +51,6 @@ const itemOrder = Object.keys(itemWords) as ReadonlyArray<ItemKind>;
 /** Each kind that {@link StudioBoardItemCounts} counts. */
 export const studioBoardItemKinds: ReadonlyArray<keyof StudioBoardItemCounts> = itemOrder;
 
-const listed = (parts: ReadonlyArray<string>): string =>
-  parts.length < 2
-    ? (parts[0] ?? "")
-    : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
-
 /** The most kinds of item one part of the sentence names; more are counted together. */
 const maxKindsNamed = 2;
 
@@ -67,7 +63,7 @@ const itemsIn = (counts: StudioBoardItemCounts, words: ItemWords): string => {
     `${count.toLocaleString("en")} ${words[kind][count === 1 ? 0 : 1]}`;
   const kinds = itemOrder.filter((kind) => (counts[kind] ?? 0) > 0);
   return kinds.length <= maxKindsNamed
-    ? listed(kinds.map((kind) => said(kind, counts[kind] ?? 0)))
+    ? listedWords(kinds.map((kind) => said(kind, counts[kind] ?? 0)))
     : said("item", studioBoardItemCount(counts));
 };
 
@@ -76,7 +72,7 @@ const runWords = (summary: StudioBoardRunSummary, words: ItemWords): string => {
     const what = itemsIn(summary[verb], words);
     return what === "" ? [] : [`${verb} ${what}`];
   });
-  return listed(summary.renamed ? [...parts, "renamed the board"] : parts);
+  return listedWords(summary.renamed ? [...parts, "renamed the board"] : parts);
 };
 
 /** "10 stickies", or "2 groups and 3 stickies"; empty for none. */

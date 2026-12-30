@@ -18,7 +18,7 @@ import { Button } from "../ui/button.tsx";
 import { OutcomeRow } from "./studio-workspace-send.tsx";
 
 /**
- * A change an agent makes to a doc or a whiteboard in one of the person's Spaces: what they are
+ * A change an agent makes to a doc of any kind in one of the person's Spaces: what they are
  * asked when they didn't tag the Space, and one line for what became of it.
  */
 

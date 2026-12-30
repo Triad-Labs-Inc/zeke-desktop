@@ -2,15 +2,19 @@ import type {
   BoardAgentEditAnswer,
   DocAgentCallCheck,
   DocAgentEditAnswer,
+  DeckAgentEditAnswer,
   EditBoardWithAgentRequest,
+  EditDeckWithAgentRequest,
   EditDocWithAgentRequest,
+  EditWorkbookWithAgentRequest,
   StudioScope,
+  WorkbookAgentEditAnswer,
 } from "@zeke/shared";
 import { Context, type Effect, Schema } from "effect";
 
 /**
- * The one way a Studio agent's change reaches a doc or whiteboard in a Space, apart from what reads it
- * (`StudioWorkspace.ts`), which cannot change anything. It only carries: which doc an agent may
+ * The one way a Studio agent's change reaches a doc of any kind in a Space, apart from what reads
+ * it (`StudioWorkspace.ts`), which cannot change anything. It only carries: which doc an agent may
  * change, and whether the person is asked first, is `studioSpaceEditing.ts`'s to decide.
  */
 
@@ -45,6 +49,18 @@ export class StudioSpaceWriting extends Context.Service<
       docId: string,
       request: EditBoardWithAgentRequest,
     ) => Effect.Effect<BoardAgentEditAnswer, SpaceWriteFailed>;
+    /** The same for a deck. */
+    readonly editDeck: (
+      scope: StudioScope,
+      docId: string,
+      request: EditDeckWithAgentRequest,
+    ) => Effect.Effect<DeckAgentEditAnswer, SpaceWriteFailed>;
+    /** The same for a workbook. */
+    readonly editWorkbook: (
+      scope: StudioScope,
+      docId: string,
+      request: EditWorkbookWithAgentRequest,
+    ) => Effect.Effect<WorkbookAgentEditAnswer, SpaceWriteFailed>;
     /** What became of a call whose answer never came. */
     readonly callState: (
       scope: StudioScope,

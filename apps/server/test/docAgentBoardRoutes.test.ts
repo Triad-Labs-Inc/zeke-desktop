@@ -589,27 +589,14 @@ describe("who may, and where, on a whiteboard", () => {
             DocNotFound,
           );
 
-          const others = [
-            yield* createDoc(team, team.linus, { title: "Mine", kind: "whiteboard" }),
-          ];
-          for (const kind of ["slides", "sheets"] as const) {
-            others.push(yield* createSpaceDoc(team, team.linus, spaceId, { title: kind, kind }));
-          }
-          const asDoc = {
-            ...request,
-            ops: [{ op: "insert_blocks", after: null, markdown: "MINE" }],
-            seen: { title: null, blocks: [] },
-          };
-          for (const { id } of others) {
-            const at = docAgentRunsPath(team.workspaceId, id);
-            for (const answer of [
-              yield* get(team, team.linus, at),
-              yield* send(team, team.linus, "POST", at, request),
-              yield* send(team, team.linus, "POST", at, asDoc),
-              yield* pressUndo(team, team.linus, id, runId),
-            ]) {
-              yield* expectJson(answer, 404, DocNotFound);
-            }
+          const own = yield* createDoc(team, team.linus, { title: "Mine", kind: "whiteboard" });
+          const at = docAgentRunsPath(team.workspaceId, own.id);
+          for (const answer of [
+            yield* get(team, team.linus, at),
+            yield* send(team, team.linus, "POST", at, request),
+            yield* pressUndo(team, team.linus, own.id, runId),
+          ]) {
+            yield* expectJson(answer, 404, DocNotFound);
           }
 
           const second = yield* createSpaceDoc(team, team.linus, spaceId, { kind: "whiteboard" });
@@ -697,7 +684,7 @@ describe("who may, and where, on a whiteboard", () => {
   );
 
   it.live(
-    "says that this server takes agents' changes of whiteboards",
+    "says that this server takes agents' changes of docs of every kind",
     () =>
       withAgentTeam(({ team, people }) =>
         Effect.gen(function* () {
@@ -705,6 +692,8 @@ describe("who may, and where, on a whiteboard", () => {
           assert.deepInclude(yield* expectJson(answer, 200, SpaceList), {
             agentDocEditsSupported: true,
             agentBoardEditsSupported: true,
+            agentSlidesEditsSupported: true,
+            agentSheetsEditsSupported: true,
           });
         }),
       ),

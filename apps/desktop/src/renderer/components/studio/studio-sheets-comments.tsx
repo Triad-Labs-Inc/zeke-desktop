@@ -79,6 +79,8 @@ export interface SheetRevealTarget {
   readonly startCol: number;
   readonly endRow: number;
   readonly endCol: number;
+  /** Shows the charts too, over the grid. */
+  readonly withCharts?: boolean;
   readonly request: number;
 }
 

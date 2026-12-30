@@ -398,7 +398,7 @@ describe("undoing a run", () => {
 
 describe("who reaches a doc's runs", () => {
   it.live(
-    "nobody but its Space, only editors to change, and only a prose doc",
+    "nobody but its Space, only editors to change, and docs of every kind",
     () =>
       atLocalDatabase(
         Effect.gen(function* () {
@@ -442,8 +442,6 @@ describe("who reaches a doc's runs", () => {
           for (const access of [
             own,
             yield* findDocAccess(member, ownBoard, { kinds: ["whiteboard"] }),
-            yield* docOf("slides"),
-            yield* docOf("sheets"),
           ]) {
             assert.instanceOf(yield* Effect.flip(open(access)), NoDocAccess);
             assert.instanceOf(yield* Effect.flip(listDocAgentRuns(access)), NoDocAccess);
@@ -457,16 +455,18 @@ describe("who reaches a doc's runs", () => {
             );
           }
 
-          // A Space's whiteboard takes them as its prose docs do.
-          const board = yield* docOf("whiteboard");
-          const drawn = yield* open(board);
-          yield* settle(board, [callDone(drawn, 1)]);
-          const { runs } = yield* listDocAgentRuns(board);
-          assert.deepStrictEqual(
-            runs.map(({ id, summary }) => [id, summary]),
-            [[drawn.runId, "change 1"]],
-          );
-          assert.lengthOf((yield* readDocAgentUndo(board, drawn.runId)).calls, 1);
+          // A Space's docs of every other kind take them as its prose docs do.
+          for (const kind of ["whiteboard", "slides", "sheets"] as const) {
+            const other = yield* docOf(kind);
+            const done = yield* open(other);
+            yield* settle(other, [callDone(done, 1)]);
+            const { runs } = yield* listDocAgentRuns(other);
+            assert.deepStrictEqual(
+              runs.map(({ id, summary }) => [id, summary]),
+              [[done.runId, "change 1"]],
+            );
+            assert.lengthOf((yield* readDocAgentUndo(other, done.runId)).calls, 1);
+          }
 
           // An access from before they lost the Space says nothing now. What the
           // room did for them meanwhile is still put on record.

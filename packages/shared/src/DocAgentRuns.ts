@@ -6,20 +6,20 @@ import { isWellFormedText } from "./wellFormedText.ts";
 import { isWhiteboardItemId } from "./whiteboard.ts";
 
 /**
- * The wire contracts of agents' changes to a prose doc (`kind` `doc`) or a
- * whiteboard in a Space. A person's agent sends its operations here, and the
+ * The wire contracts of agents' changes to a doc of any kind in a Space: a
+ * prose doc, a whiteboard, a deck or a workbook. A person's agent sends its operations here, and the
  * doc's room applies them to the doc as it is and records what they changed,
  * so nothing of an agent goes live that nobody can undo. A run is one turn of
  * the agent: its calls are listed, and undone, as one.
  *
  * Everyone who has the doc sees its runs; whoever may edit it may undo one,
- * whoever's agent it was. A doc outside a Space, or of another kind, answers
- * `DocNotFound`.
+ * whoever's agent it was. A doc outside a Space answers `DocNotFound`.
  */
 
 /**
  * `GET` lists the runs ({@link DocAgentRunList}); `POST` {@link EditDocWithAgentRequest} changes a
- * prose doc, {@link EditBoardWithAgentRequest} a whiteboard.
+ * prose doc, {@link EditBoardWithAgentRequest} a whiteboard, {@link EditDeckWithAgentRequest} a
+ * deck and {@link EditWorkbookWithAgentRequest} a workbook.
  */
 export const docAgentRunsPath = (workspaceId: string, docId: string) =>
   `${docPath(workspaceId, docId)}/agent-runs`;
@@ -151,6 +151,59 @@ export const EditBoardWithAgentRequest = Schema.Struct({
 
 export type EditBoardWithAgentRequest = typeof EditBoardWithAgentRequest.Type;
 
+const PartId = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(300),
+  Schema.makeFilter((id: string) => isWellFormedText(id) || "well-formed text"),
+);
+const PartMark = Schema.Struct({
+  id: PartId,
+  mark: Schema.String.check(Schema.isMaxLength(128)),
+});
+
+/** What the agent last read of a deck or a workbook: writing over what is no longer so is refused. */
+const PartsSeen = Schema.Struct({
+  title: Schema.NullOr(Schema.String),
+  /** The `mark` of each slide, object, cell and so on, as `@zeke/doc-format`'s reader gives it. */
+  parts: Schema.Array(PartMark).check(Schema.isMaxLength(maxSeenBlocks)),
+  stateVector: Schema.optionalKey(StateVector),
+});
+
+/** Checked only in outline here, as a whiteboard's. */
+const PlainOps = Schema.Array(Schema.Record(Schema.String, Schema.Unknown)).check(
+  Schema.isMaxLength(docAgentMaxOps),
+);
+
+/** An agent's operations on a Space's deck, its new title, or both. */
+export const EditDeckWithAgentRequest = Schema.Struct({
+  ...requestFields,
+  /** `applyDeckOps` in `@zeke/doc-format` says what each takes. */
+  slideOps: PlainOps,
+  title: Schema.optionalKey(Schema.String),
+  seen: PartsSeen,
+}).check(
+  Schema.makeFilter(
+    ({ slideOps, title }) => slideOps.length > 0 || title !== undefined || "something to change",
+  ),
+);
+
+export type EditDeckWithAgentRequest = typeof EditDeckWithAgentRequest.Type;
+
+/** An agent's operations on a Space's workbook, its new title, or both. */
+export const EditWorkbookWithAgentRequest = Schema.Struct({
+  ...requestFields,
+  /** `StudioSheetPatchOp` in `studioSheetsTypes.ts`: none inserts or deletes rows or columns. */
+  sheetOps: PlainOps,
+  title: Schema.optionalKey(Schema.String),
+  seen: PartsSeen,
+}).check(
+  Schema.makeFilter(
+    ({ sheetOps, title }) => sheetOps.length > 0 || title !== undefined || "something to change",
+  ),
+);
+
+export type EditWorkbookWithAgentRequest = typeof EditWorkbookWithAgentRequest.Type;
+
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
 /** What a run changed all in all: a block written three times changed once. */
@@ -186,6 +239,29 @@ export const BoardAgentRunSummary = Schema.Struct({
   renamed: Schema.Boolean,
 });
 
+/** The same of a deck: how many slides (`SpaceDeckRunSummary`). */
+export const DeckAgentRunSummary = Schema.Struct({
+  kind: Schema.Literal("slides"),
+  added: Count,
+  changed: Count,
+  moved: Count,
+  removed: Count,
+  renamed: Schema.Boolean,
+});
+
+/** The same of a workbook (`SpaceWorkbookRunSummary`). */
+export const WorkbookAgentRunSummary = Schema.Struct({
+  kind: Schema.Literal("sheets"),
+  cells: Count,
+  added: Count,
+  changed: Count,
+  moved: Count,
+  removed: Count,
+  charts: Count,
+  namedRanges: Count,
+  renamed: Schema.Boolean,
+});
+
 /** What an Undo did: the words for it are in `docAgentRunWords.ts`. */
 export const DocAgentRunUndone = Schema.Struct({
   restored: Count,
@@ -194,7 +270,7 @@ export const DocAgentRunUndone = Schema.Struct({
   tied: Count,
   onlyCopy: Count,
   stillThere: Count,
-  /** Of a whiteboard's `edited`, those someone deleted. */
+  /** Of a whiteboard's, a deck's or a workbook's `edited`, those with nothing to show for them. */
   gone: Schema.optionalKey(Count),
   /** Of a prose doc's blocks. */
   noun: Schema.optionalKey(Schema.Literals(studioDocBlockNouns)),
@@ -217,7 +293,12 @@ const runFields = {
   agent: Schema.String,
   /** Whose agent it was; `null` once their account is gone. */
   person: Schema.NullOr(DocEditor),
-  summary: Schema.Union([DocAgentRunSummary, BoardAgentRunSummary]),
+  summary: Schema.Union([
+    DocAgentRunSummary,
+    BoardAgentRunSummary,
+    DeckAgentRunSummary,
+    WorkbookAgentRunSummary,
+  ]),
   changedAt: Schema.DateTimeUtcFromString,
   undone: Schema.NullOr(DocAgentRunUndone),
 };
@@ -236,16 +317,22 @@ export type DocAgentRunList = typeof DocAgentRunList.Type;
 /**
  * `StudioDocMark` in `studioDocRuns.ts`, as the wire carries it. On a
  * whiteboard `blockId` is the id of an item the run left there; nothing is
- * said of what it was before, or of one the run deleted.
+ * said of what it was before, or of one the run deleted. In a deck `blockId`
+ * is a slide's id and `elementId` an object's on it; in a workbook it is a
+ * sheet's, with the `cell` or `chartId` on it.
  */
 export const DocAgentRunMark = Schema.Struct({
   key: Schema.String,
   kind: Schema.Literals(["added", "changed", "moved", "removed"]),
   blockId: Schema.NullOr(Schema.String),
+  elementId: Schema.optionalKey(Schema.String),
+  cell: Schema.optionalKey(Schema.String),
+  chartId: Schema.optionalKey(Schema.String),
   /**
-   * What the block said before, as ProseMirror JSON. Always `null` for
-   * someone who may not edit the doc: like its older versions, it can hold
-   * words that were taken out before they could see them.
+   * What the block said before, as ProseMirror JSON; in a deck a
+   * `SpaceDeckBefore`, in a workbook a `SpaceWorkbookBefore`. Always `null`
+   * for someone who may not edit the doc: like its older versions, it can
+   * hold words that were taken out before they could see them.
    */
   before: Schema.Unknown,
   /** The ProseMirror kind the block was; `null` for one the run added. */
@@ -304,6 +391,26 @@ export const BoardAgentEdited = Schema.TaggedStruct("BoardAgentEdited", {
 
 export type BoardAgentEdited = typeof BoardAgentEdited.Type;
 
+const partsEdited = {
+  /** `null` as in {@link DocAgentEdited}. */
+  runId: Schema.NullOr(Schema.String),
+  title: Schema.String,
+  /** The id each thing an operation made up an id for got. */
+  ids: Schema.Record(Schema.String, Schema.String),
+  /** What it made, and what it changed that the agent had read, as they were then. */
+  written: Schema.Array(PartMark),
+};
+
+/** The agent's operations are in the deck. */
+export const DeckAgentEdited = Schema.TaggedStruct("DeckAgentEdited", partsEdited);
+
+export type DeckAgentEdited = typeof DeckAgentEdited.Type;
+
+/** The agent's operations are in the workbook. */
+export const WorkbookAgentEdited = Schema.TaggedStruct("WorkbookAgentEdited", partsEdited);
+
+export type WorkbookAgentEdited = typeof WorkbookAgentEdited.Type;
+
 /** Nothing was changed, and why, for the agent to think again. */
 export const DocAgentEditRefused = Schema.TaggedStruct("DocAgentEditRefused", {
   problems: Schema.Array(
@@ -313,13 +420,13 @@ export const DocAgentEditRefused = Schema.TaggedStruct("DocAgentEditRefused", {
       op: Schema.NullOr(Schema.String),
       code: Schema.Literals(["invalid_payload", "limit_exceeded", "not_found", "version_conflict"]),
       message: Schema.String,
-      /** The items of a whiteboard it is about that the agent had read, and are not so any more. */
+      /** The items or parts it is about that the agent had read, and are not so any more. */
       changedIds: Schema.optionalKey(Schema.Array(Schema.String)),
     }),
   ),
   /**
    * The blocks the problems are about as they are now (`StudioDocBlock` in `@zeke/doc-format`).
-   * Of a whiteboard none.
+   * Of any other kind none.
    */
   blocks: Schema.Array(
     Schema.Struct({
@@ -353,6 +460,16 @@ export type DocAgentEditAnswer = typeof DocAgentEditAnswer.Type;
 export const BoardAgentEditAnswer = Schema.Union([BoardAgentEdited, DocAgentEditRefused]);
 
 export type BoardAgentEditAnswer = typeof BoardAgentEditAnswer.Type;
+
+/** The answer to an {@link EditDeckWithAgentRequest}. */
+export const DeckAgentEditAnswer = Schema.Union([DeckAgentEdited, DocAgentEditRefused]);
+
+export type DeckAgentEditAnswer = typeof DeckAgentEditAnswer.Type;
+
+/** The answer to an {@link EditWorkbookWithAgentRequest}. */
+export const WorkbookAgentEditAnswer = Schema.Union([WorkbookAgentEdited, DocAgentEditRefused]);
+
+export type WorkbookAgentEditAnswer = typeof WorkbookAgentEditAnswer.Type;
 
 /** What became of a call, for the {@link docAgentCallPath} it is asked at. */
 export const DocAgentCallCheck = Schema.TaggedStruct("DocAgentCallCheck", {

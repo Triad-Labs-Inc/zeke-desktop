@@ -1,12 +1,11 @@
 import { docUpdateClientIds, type StudioDocBlock } from "@zeke/doc-format/studioDocAgents";
 import type { DocAgentEditRefused } from "@zeke/shared";
-import { newestDocFormatVersionOf } from "@zeke/shared/docRules";
+import { type DocKind, newestDocFormatVersionOf } from "@zeke/shared/docRules";
 import {
   type AgentApplied,
   type AgentAsked,
   type AgentCallBody,
   type AgentChanges,
-  type AgentDocKind,
   type AgentTakenBack,
   applyAgentOps,
   followAgentUndo,
@@ -16,7 +15,7 @@ import type { AgentCallRow } from "./docRoomAgentRows.ts";
 import type { AppendResult, DocRoomStorage } from "./docRoomStorage.ts";
 
 /**
- * Agents' changes to a prose doc or a whiteboard, and undoing them, in the
+ * Agents' changes to a Space's doc of any kind, and undoing them, in the
  * doc's room: the one place where a doc's changes happen one after another.
  * What they are for each kind is in `docRoomAgentKinds.ts`. The Worker says
  * who may (`docAgentRunRoutes.ts`), and tells Postgres what came of it. If
@@ -28,7 +27,7 @@ import type { AppendResult, DocRoomStorage } from "./docRoomStorage.ts";
 export interface DocAgentDoc {
   readonly workspaceId: string;
   readonly docId: string;
-  readonly kind: AgentDocKind;
+  readonly kind: DocKind;
   readonly formatVersion: number;
   readonly title: string;
   /** When Postgres read that the person may edit it (`DocAccess.readAtMicros`). */

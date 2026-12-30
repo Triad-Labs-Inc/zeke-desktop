@@ -3,12 +3,13 @@ import {
   docAgentRunWords,
   type DocAgentUndoCounts,
   docAgentUndoWords,
+  type SpaceRunSummary,
 } from "./docAgentRunWords.ts";
-import { type SpaceBoardRunSummary, studioBoardItemCount } from "./studioBoardRuns.ts";
+import { studioBoardItemCount } from "./studioBoardRuns.ts";
 import type { StudioDocMark, StudioDocRunSummary } from "./studioDocRuns.ts";
 
 /**
- * What the apps show over a Space's doc or whiteboard of what agents changed in it: a line for
+ * What the apps show over a Space's doc of any kind of what agents changed in it: a line for
  * each turn of an agent, with Show changes and Undo. The desktop window and the phone's screens
  * each hold one {@link makeDocAgentRuns} while a doc is open. Plain ES2022, without Effect, React
  * or the DOM.
@@ -32,7 +33,7 @@ export interface DocAgentRunShown {
   readonly id: string;
   readonly agent: string;
   readonly person: Person | null;
-  readonly summary: StudioDocRunSummary | SpaceBoardRunSummary;
+  readonly summary: StudioDocRunSummary | SpaceRunSummary;
   readonly changedAt: string;
   readonly undone:
     | (DocAgentUndoCounts & {
@@ -101,6 +102,22 @@ export const docAgentRunLine = (
         undone.isEditorUnknown,
       );
 
+/** Whether anything a run changed is still there to show: only a prose doc shows where something was. */
+const hasPlaceFor = (summary: DocAgentRunShown["summary"]): boolean => {
+  if (!("kind" in summary)) return true;
+  switch (summary.kind) {
+    case "whiteboard":
+      return [summary.added, summary.changed, summary.moved].some(
+        (counts) => studioBoardItemCount(counts) > 0,
+      );
+    case "slides":
+      return summary.added + summary.changed + summary.moved > 0;
+    case "sheets":
+      return summary.cells + summary.added + summary.changed + summary.moved + summary.charts > 0;
+  }
+  return summary satisfies never;
+};
+
 /** The button that shows a run's changes, or what an Undo left; `null` when there are none to show. */
 export const docAgentShowWords = (
   { summary, undone }: DocAgentRunShown,
@@ -108,13 +125,7 @@ export const docAgentShowWords = (
 ): string | null => {
   const verb = isOpen ? "Hide" : "Show";
   if (undone === null) {
-    // A whiteboard has no place to show what is no longer on it.
-    const isShown =
-      !("kind" in summary) ||
-      [summary.added, summary.changed, summary.moved].some(
-        (counts) => studioBoardItemCount(counts) > 0,
-      );
-    return isShown ? `${verb} changes` : null;
+    return hasPlaceFor(summary) ? `${verb} changes` : null;
   }
   const kept = docAgentKeptCount(undone) - (undone.title === "kept" ? 1 : 0) - (undone.gone ?? 0);
   return kept === 0 ? null : `${verb} ${kept === 1 ? "it" : "them"}`;

@@ -10,7 +10,7 @@ import { docAgentUndoWaitsWords } from "@zeke/shared/docAgentRunWords";
 import type { DocCommentResult, DocServices } from "./docServices.ts";
 
 /**
- * What agents changed in the open doc or whiteboard of a Space, for the lines under its
+ * What agents changed in the open doc of any kind in a Space, for the lines under its
  * header (`DocAgentRunsStrip.tsx`) and the page, which draws the
  * changes of the one being looked at. What shows when is decided for the
  * desktop and the phone together, in `docAgentRunsView.ts`. Read again when
@@ -28,7 +28,7 @@ export type DocAgentRunServices = Pick<
 >;
 
 export interface DocAgentRunAccess {
-  /** A prose doc or a whiteboard in a Space, which the person may open: no other has any. */
+  /** One in a Space, which the person may open: no other has any. */
   readonly isInSpace: boolean;
   /** Only those who may edit get the earlier wording, so another role asks anew. */
   readonly canEdit: boolean;

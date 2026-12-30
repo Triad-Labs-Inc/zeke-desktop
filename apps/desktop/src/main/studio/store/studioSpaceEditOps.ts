@@ -1,9 +1,12 @@
 import {
   type EditBoardWithAgentRequest,
+  type EditDeckWithAgentRequest,
   type EditDocWithAgentRequest,
+  type EditWorkbookWithAgentRequest,
   type StudioThreadMessage,
   zekeMaxSpaceEditsPerRun,
 } from "@zeke/shared";
+import { docKinds } from "@zeke/shared/docRules";
 import { isTerminalRunStatus } from "@zeke/shared/studioState";
 import {
   type StudioSpaceEdit,
@@ -28,8 +31,8 @@ import { StudioInvalidTransitionError, StudioNotFoundError } from "./studioStore
 import { type AddThreadMessageInput, isOpenQuestionSql } from "./studioThreadMessageOps.ts";
 
 /**
- * What agents change in Spaces' docs and whiteboards, from before it leaves until what became of it is known,
- * and what they asked the person to allow. One that waits is a question of its thread too, with
+ * What agents change in Spaces' docs of any kind, from before it leaves until what became of it is
+ * known, and what they asked the person to allow. One that waits is a question of its thread too, with
  * the same id, as a message to send is (`studioWorkspaceSendOps.ts`).
  *
  * The operations are kept only while they may still have to be sent: what a doc said and says
@@ -38,9 +41,15 @@ import { type AddThreadMessageInput, isOpenQuestionSql } from "./studioThreadMes
 
 export type SpaceDocEditWork = Pick<EditDocWithAgentRequest, "ops" | "seen">;
 export type SpaceBoardEditWork = Pick<EditBoardWithAgentRequest, "boardOps" | "title" | "seen">;
+export type SpaceDeckEditWork = Pick<EditDeckWithAgentRequest, "slideOps" | "title" | "seen">;
+export type SpaceWorkbookEditWork = Pick<
+  EditWorkbookWithAgentRequest,
+  "sheetOps" | "title" | "seen"
+>;
 
 /** What is sent to the server, and has to be the same for every try. */
-export type SpaceEditWork = SpaceDocEditWork | SpaceBoardEditWork;
+export type SpaceEditWork =
+  SpaceDocEditWork | SpaceBoardEditWork | SpaceDeckEditWork | SpaceWorkbookEditWork;
 
 export interface SpaceEditInput extends Pick<
   StudioSpaceEdit,
@@ -112,7 +121,7 @@ const decodeColumns = Schema.decodeUnknownSync(
     call_id: Schema.String,
     agent: Schema.String,
     doc_id: Schema.NullOr(Schema.String),
-    doc_kind: Schema.Literals(["doc", "whiteboard"]),
+    doc_kind: Schema.Literals(docKinds),
     title: Schema.String,
     space_id: Schema.String,
     space_name: Schema.String,

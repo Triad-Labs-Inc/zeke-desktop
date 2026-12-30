@@ -219,13 +219,16 @@ export type SpaceDetails = typeof SpaceDetails.Type;
  * `agentDocEditsSupported` says that this server applies and records agents'
  * changes to a Space's docs (`DocAgentRuns.ts`). An app must not let an agent
  * edit one when it is missing: there would be nothing to show or undo.
- * `agentBoardEditsSupported` says the same of whiteboards, and is missing on a
- * server that knows such changes of prose docs only.
+ * `agentBoardEditsSupported` says the same of whiteboards,
+ * `agentSlidesEditsSupported` of decks and `agentSheetsEditsSupported` of
+ * workbooks: each is missing on a server older than such changes.
  */
 export const SpaceList = Schema.TaggedStruct("SpaceList", {
   spaces: Schema.Array(SpaceSummary),
   agentDocEditsSupported: Schema.optionalKey(Schema.Boolean),
   agentBoardEditsSupported: Schema.optionalKey(Schema.Boolean),
+  agentSlidesEditsSupported: Schema.optionalKey(Schema.Boolean),
+  agentSheetsEditsSupported: Schema.optionalKey(Schema.Boolean),
 });
 
 export type SpaceList = typeof SpaceList.Type;

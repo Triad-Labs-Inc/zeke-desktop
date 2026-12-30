@@ -150,6 +150,8 @@ export const noStudioSending: StudioSending["Service"] = {
 export const noStudioSpaceWriting: StudioSpaceWriting["Service"] = {
   edit: () => Effect.fail(new SpaceWriteFailed({ reason: "unknown" })),
   editBoard: () => Effect.fail(new SpaceWriteFailed({ reason: "unknown" })),
+  editDeck: () => Effect.fail(new SpaceWriteFailed({ reason: "unknown" })),
+  editWorkbook: () => Effect.fail(new SpaceWriteFailed({ reason: "unknown" })),
   callState: () => Effect.fail(new SpaceWriteFailed({ reason: "unknown" })),
 };
 
@@ -168,6 +170,8 @@ export const noSpaceTools = () => ({
   spaceEditing: {
     editSpaceDoc: refusedQuestion,
     editSpaceWhiteboard: refusedQuestion,
+    editSpaceSlides: refusedQuestion,
+    editSpaceSheets: refusedQuestion,
     spaceLost: () => Effect.void,
   },
   spaceDocViews: makeSpaceDocViews(),

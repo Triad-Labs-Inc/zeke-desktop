@@ -1,4 +1,6 @@
 import { firstNameOf } from "./docPlaces.ts";
+import { type SpaceDeckRunSummary, spaceDeckRunWords } from "./spaceDeckRuns.ts";
+import { type SpaceWorkbookRunSummary, spaceWorkbookRunWords } from "./spaceWorkbookRuns.ts";
 import {
   type SpaceBoardRunSummary,
   spaceBoardRunWords,
@@ -7,7 +9,7 @@ import {
 import type { StudioDocRunSummary } from "./studioDocRuns.ts";
 
 /**
- * What the apps say of an agent's changes to a Space's doc or whiteboard, and
+ * What the apps say of an agent's changes to a Space's doc of any kind, and
  * of undoing them. Everyone in the Space reads these lines, so they name
  * people.
  */
@@ -15,16 +17,22 @@ import type { StudioDocRunSummary } from "./studioDocRuns.ts";
 const changes = (count: number) =>
   `${count.toLocaleString("en")} ${count === 1 ? "change" : "changes"}`;
 
-/** What a run changed: on a whiteboard by the kind of item, in a prose doc only how much. */
+/** What a run changed, of a kind whose words name what it is: only a prose doc's say no more than how much. */
+export type SpaceRunSummary = SpaceBoardRunSummary | SpaceDeckRunSummary | SpaceWorkbookRunSummary;
+
 export type DocAgentRunCounts =
   | Pick<StudioDocRunSummary, "added" | "changed" | "moved" | "removed" | "renamed">
-  | SpaceBoardRunSummary;
+  | SpaceRunSummary;
 
-/** How many things a run changed: its blocks or items, and the doc's name as one more. */
+/** How many things a run changed: its blocks, items, slides or cells, and the doc's name as one more. */
 export const docAgentChangeCount = (summary: DocAgentRunCounts): number => {
   const name = summary.renamed ? 1 : 0;
-  if (!("kind" in summary)) {
+  if (!("kind" in summary) || summary.kind === "slides") {
     return summary.added + summary.changed + summary.moved + summary.removed + name;
+  }
+  if (summary.kind === "sheets") {
+    const { cells, added, changed, moved, removed, charts, namedRanges } = summary;
+    return cells + added + changed + moved + removed + charts + namedRanges + name;
   }
   return [summary.added, summary.changed, summary.moved, summary.deleted].reduce(
     (sum, counts) => sum + studioBoardItemCount(counts),
@@ -32,9 +40,22 @@ export const docAgentChangeCount = (summary: DocAgentRunCounts): number => {
   );
 };
 
+const spaceRunWords = (summary: SpaceRunSummary): string => {
+  switch (summary.kind) {
+    case "whiteboard":
+      return spaceBoardRunWords(summary);
+    case "slides":
+      return spaceDeckRunWords(summary);
+    case "sheets":
+      return spaceWorkbookRunWords(summary);
+  }
+  return summary satisfies never;
+};
+
 /**
- * "Maya changed 3 things with Claude Code", or on a whiteboard "Maya added 1
- * note with Claude Code"; `person` is `null` once their account is gone.
+ * "Maya changed 3 things with Claude Code", or where the kind says more "Maya
+ * added 1 note with Claude Code", "Maya changed 2 cells with Claude Code";
+ * `person` is `null` once their account is gone.
  */
 export const docAgentRunWords = (
   person: string | null,
@@ -43,19 +64,19 @@ export const docAgentRunWords = (
 ): string => {
   const count = docAgentChangeCount(summary);
   const who = person === null ? "Someone" : firstNameOf(person);
-  if ("kind" in summary && count > 0) return `${who} ${spaceBoardRunWords(summary)} with ${agent}`;
+  if ("kind" in summary && count > 0) return `${who} ${spaceRunWords(summary)} with ${agent}`;
   return `${who} changed ${count.toLocaleString("en")} ${count === 1 ? "thing" : "things"} with ${agent}`;
 };
 
 /** What an Undo did, as far as the line about it says. */
 export interface DocAgentUndoCounts {
-  /** Blocks, or a whiteboard's items, that are as they were before the run. */
+  /** Blocks, a whiteboard's items, slides or cells that are as they were before the run. */
   readonly restored: number;
   /** Those the run had added that are gone again. */
   readonly removed: number;
   /** Changes that stay because someone edited or deleted the block or item since. */
   readonly edited: number;
-  /** Of `edited` on a whiteboard, those someone deleted: there is nothing left to show. */
+  /** Of `edited` but in a prose doc, those with nothing to show: someone deleted them, or they are a named range. */
   readonly gone?: number;
   /** Changes that stay because of others that stay (`StudioDocKeptReason` in `@zeke/doc-format`). */
   readonly tied: number;

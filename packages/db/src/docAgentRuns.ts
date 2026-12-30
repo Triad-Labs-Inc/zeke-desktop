@@ -17,8 +17,8 @@ import type { NotAWorkspaceMember } from "./workspaces.ts";
 import { uuidShape } from "./workspaces.ts";
 
 /**
- * What agents changed in a Space's prose docs and whiteboards, so that
- * everyone there sees it and any editor can undo it. Any other doc is
+ * What agents changed in a Space's docs, so that everyone there sees it and
+ * any editor can undo it. Any other doc is
  * `NoDocAccess` here.
  *
  * The text of a doc is changed in its room, not here, so each change is in
@@ -110,11 +110,8 @@ export interface DocAgentUndoDone {
 
 const byteLengthOf = (text: string): number => new TextEncoder().encode(text).length;
 
-const isSpaceDoc = ({ spaceId, docKind }: DocAccess) =>
-  spaceId !== null && (docKind === "doc" || docKind === "whiteboard");
-
-const requireSpaceDoc = (access: DocAccess) =>
-  isSpaceDoc(access) ? Effect.void : Effect.fail(new NoDocAccess());
+const requireSpaceDoc = ({ spaceId }: DocAccess) =>
+  spaceId !== null ? Effect.void : Effect.fail(new NoDocAccess());
 
 /** The doc's row locked and the right to edit it read again, for a doc agents may change only. */
 const lockSpaceDocForEdit = (tx: Transaction, access: DocAccess) =>

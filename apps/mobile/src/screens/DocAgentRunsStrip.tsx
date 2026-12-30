@@ -14,7 +14,7 @@ import { AppText } from "../ui/AppText.tsx";
 import { X } from "../ui/icons.ts";
 
 /**
- * What agents changed in the open doc or whiteboard of a Space, under its header
+ * What agents changed in the open doc of any kind in a Space, under its header
  * as on the desktop: a line for each of their turns, with Show changes, Undo for those
  * who may edit, and a Close that is this person's alone.
  */
@@ -35,6 +35,8 @@ export function DocAgentRunsStrip({
   if (view.runs.length === 0) return null;
   return (
     <ScrollView
+      // Undo and Show it work at the first tap, also while a cell is typed in.
+      keyboardShouldPersistTaps="handled"
       style={[
         styles.strip,
         { backgroundColor: colors.surfacePaper, borderBottomColor: colors.border },

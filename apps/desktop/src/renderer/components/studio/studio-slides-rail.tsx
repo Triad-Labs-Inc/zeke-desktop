@@ -1,3 +1,4 @@
+import type { DocAgentChangedSlides } from "@zeke/shared/docAgentPlaces";
 import type { StudioChartSpec } from "@zeke/shared/studioCharts";
 import type {
   StudioSlideLayoutId,
@@ -11,6 +12,7 @@ import { Button } from "../ui/button.tsx";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "../ui/dropdown-menu.tsx";
 import type { SlidePresencePerson } from "../../lib/deckPresence.ts";
 import { StudioSlideCanvas } from "./studio-slide-canvas.tsx";
+import { changedSlideWords, SlideChangedLine } from "./studio-slides-changes.tsx";
 import { SlideThumbPresence } from "./studio-slides-presence.tsx";
 import { SlideLayoutItems, slideLayoutMenuClassName } from "./studio-slides-layouts.tsx";
 import { SlideMenu, useSlideListControls } from "./studio-slides-list-controls.tsx";
@@ -33,6 +35,8 @@ export interface StudioSlidesRailProps {
   readonly onMove: (slideId: string, toIndex: number) => void;
   /** Who else is on each slide of a shared deck, by slide id, for its dots; none in Studio. */
   readonly slidePresence?: ReadonlyMap<string, ReadonlyArray<SlidePresencePerson>>;
+  /** What an agent changed in a Space's deck, by slide id, while someone looks at it. */
+  readonly changes?: DocAgentChangedSlides | undefined;
   /**
    * Starts a comment on the slide `slideId` (boards B11, B12), once its
    * menu has closed, where comments may be written; none in Studio or for
@@ -62,6 +66,7 @@ export const StudioSlidesRail = memo(function StudioSlidesRail({
   onDelete,
   onMove,
   slidePresence,
+  changes,
   onCommentOnSlide,
 }: StudioSlidesRailProps) {
   const list = useSlideListControls({
@@ -94,6 +99,7 @@ export const StudioSlidesRail = memo(function StudioSlidesRail({
           const active = index === currentIndex;
           const label = slide.title ?? `Slide ${index + 1}`;
           const menuOpen = list.menuSlideId === slide.id;
+          const change = changes?.get(slide.id);
           return (
             <li
               key={slide.id}
@@ -101,6 +107,9 @@ export const StudioSlidesRail = memo(function StudioSlidesRail({
               className="group/slide relative flex gap-1.5"
             >
               {list.dropIndex === index ? <DropLine edge="top" /> : null}
+              {change === undefined ? null : (
+                <SlideChangedLine className={compact ? "-left-[7px]" : "-left-1"} />
+              )}
               {!compact ? (
                 <span
                   aria-hidden="true"
@@ -117,7 +126,7 @@ export const StudioSlidesRail = memo(function StudioSlidesRail({
                 type="button"
                 tabIndex={active ? 0 : -1}
                 aria-current={active ? "true" : undefined}
-                aria-label={`Slide ${index + 1}: ${label}`}
+                aria-label={`Slide ${index + 1}: ${label}${changedSlideWords(change)}`}
                 aria-keyshortcuts={list.keyShortcuts}
                 onClick={() => onSelect(index)}
                 className={cn(

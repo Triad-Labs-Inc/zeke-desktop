@@ -1,6 +1,9 @@
+import type { DocAgentChangeMark } from "@zeke/shared/docAgentRunsView";
+import { docAgentUndoWaitsMillis } from "@zeke/shared/docAgentRunWords";
 import type { DocKind } from "@zeke/shared/docRules";
 import type { DocLocalPlace } from "@zeke/shared/docSyncProtocol";
 import * as Y from "yjs";
+import { createDocAgentRunsLink, type DocAgentRunServices } from "./docAgentRunsLink.ts";
 import { createDocCommentsController, type DocCommentServices } from "./docCommentsController.ts";
 import {
   createDocScreenLink,
@@ -29,10 +32,20 @@ import type { DocSync } from "./docSyncController.ts";
 const fromRoom = Symbol("room");
 
 /** What the link uses of an open doc. */
-export type StudioDocSync = ScreenDocSync & Pick<DocSync, "sendPlace">;
+export type StudioDocSync = ScreenDocSync & Pick<DocSync, "sendPlace" | "flushPending">;
 
 /** What the link uses of the session's doc services. */
-export type StudioDocServices = DocCommentServices & ScreenDocServices<StudioDocSync>;
+export type StudioDocServices = DocCommentServices &
+  DocAgentRunServices &
+  ScreenDocServices<StudioDocSync>;
+
+/** What the screen does for the lines of what agents changed. */
+export interface StudioDocScreen {
+  /** Writes what is still being typed into the copy. */
+  readonly commitTyped: () => void;
+  /** Goes to where `marks` are. */
+  readonly showChanges: (marks: ReadonlyArray<DocAgentChangeMark>) => void;
+}
 
 export interface StudioDocLinkOptions {
   readonly docId: string;
@@ -64,12 +77,25 @@ export const createStudioDocLink = (options: StudioDocLinkOptions) => {
   let revision = 0;
   let copy: StudioCopy = { ydoc, revision };
   let place: DocLocalPlace = null;
+  let shownOn: StudioDocScreen | null = null;
 
   const comments = createDocCommentsController({
     docId,
     services: docs,
     onHighlights: () => undefined,
     onScrollTo: () => undefined,
+  });
+
+  const agentRuns = createDocAgentRunsLink({
+    docId,
+    services: docs,
+    // The screen reads them from the link's view, and draws them itself.
+    draw: () => undefined,
+    reveal: () => shownOn?.showChanges(agentRuns.view().marks),
+    beforeUndo: () => {
+      shownOn?.commitTyped();
+      return sync?.flushPending(docAgentUndoWaitsMillis) ?? Promise.resolve(false);
+    },
   });
 
   /** Every change of the copy: the person's own goes to the sync; the screen reads it again. */
@@ -102,12 +128,17 @@ export const createStudioDocLink = (options: StudioDocLinkOptions) => {
       }
       return { ...view, revision, copy };
     },
-    onView: (view, state) =>
+    onView: (view, state) => {
       comments.setAccess({
         canComment: view.canComment,
         viewsOnly: state?.role === "view" && state.status === "live",
         offline: state?.status === "offline",
-      }),
+      });
+      agentRuns.setAccess({
+        isInSpace: view.gone === null && typeof view.doc?.spaceId === "string",
+        canEdit: view.role === "edit",
+      });
+    },
     onSnapshot: replaceCopy,
     onUpdate: (update) => Y.applyUpdate(ydoc, update, fromRoom),
     onOpened: (opened) => {
@@ -124,6 +155,13 @@ export const createStudioDocLink = (options: StudioDocLinkOptions) => {
     ydoc: (): Y.Doc => ydoc,
 
     comments,
+    /** What agents changed in it: the lines under the header. */
+    agentRuns,
+
+    /** The screen that shows it now, or `null` as it goes. */
+    setScreen: (next: StudioDocScreen | null) => {
+      shownOn = next;
+    },
 
     /**
      * Runs `write` on the copy in one transaction, as the person's edit,
@@ -150,8 +188,10 @@ export const createStudioDocLink = (options: StudioDocLinkOptions) => {
     /** Opens the doc and its comments; answers the stop, which closes them. */
     start: () => {
       const stopComments = comments.start();
+      agentRuns.start();
       const stop = screen.start();
       return () => {
+        agentRuns.stop();
         sync = null;
         stopComments();
         stop();
