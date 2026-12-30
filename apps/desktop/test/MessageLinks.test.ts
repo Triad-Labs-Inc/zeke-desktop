@@ -1,13 +1,12 @@
 import { assert, describe, it } from "@effect/vitest";
 import { docLinkOf } from "@zeke/shared/docPermalinks";
 import { type MessageLinkTarget, messageLinkOf } from "@zeke/shared/messagePermalinks";
-import { publicChannelsPath } from "@zeke/shared";
+import { type OpenedPlace, publicChannelsPath } from "@zeke/shared";
 import { Effect, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import { IpcChannel } from "../src/ipc.ts";
 import { Channels } from "../src/main/channels/Channels.ts";
 import { PlaceListener } from "../src/main/PlaceListener.ts";
-import type { OpenedPlace } from "../src/openedPlace.ts";
 import { MessageLinks } from "../src/main/messageLinks/MessageLinks.ts";
 import { makeMessageLinksIpcHandlers } from "../src/main/messageLinks/messageLinksIpc.ts";
 import { ComposerChoices } from "../src/main/composer/ComposerChoices.ts";

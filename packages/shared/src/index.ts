@@ -664,6 +664,7 @@ export {
   ThemeChoice,
 } from "./DesktopAppearance.ts";
 export { MacOptionsView, type MacOptionsViewEncoded } from "./DesktopMacOptions.ts";
+export { OpenedPlace } from "./DesktopPlaces.ts";
 export { TelemetryView, type TelemetryViewEncoded } from "./DesktopTelemetry.ts";
 export {
   FollowedThreadsStatus,

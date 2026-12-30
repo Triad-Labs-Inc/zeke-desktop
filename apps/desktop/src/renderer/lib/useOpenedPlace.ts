@@ -1,12 +1,12 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import type { OpenedPlace } from "../../openedPlace.ts";
+import type { OpenedPlace } from "@zeke/shared";
 import type { AccountWorkspace } from "./workspaces.ts";
 
 /** How long a place waits for its workspace to be the one on screen: past it, the person went on. */
 const placeWaitMillis = 10_000;
 
 /**
- * Shows the place the main process asked for (`openedPlace.ts`), once its workspace, which main
+ * Shows the place the main process asked for (`OpenedPlace`), once its workspace, which main
  * selects first, is the one on screen.
  */
 export function useOpenedPlace(

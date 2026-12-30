@@ -24,6 +24,7 @@ import type {
   UpdatesViewEncoded,
   WorkspacesViewEncoded,
   WorkspaceStorageViewEncoded,
+  OpenedPlace,
 } from "@zeke/shared";
 import { addedFilesHandedOver, type AddedFilesView } from "../addedFilesIpc.ts";
 import { contextBridge, type IpcRendererEvent, ipcRenderer, webUtils } from "electron";
@@ -35,7 +36,6 @@ import type { PinsChange } from "../pinsIpc.ts";
 import { sidebarWidthFromArguments } from "../sidebarWidth.ts";
 import { titleBarFromArguments } from "../titleBar.ts";
 import { handedFilesOf } from "./handedFiles.ts";
-import type { OpenedPlace } from "../openedPlace.ts";
 import { createSlidesPresenterPreloadApi } from "./slidesPresenterBridge.ts";
 import {
   createStudioPreloadApi,

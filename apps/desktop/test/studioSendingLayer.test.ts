@@ -1,8 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
-import type { StudioScope } from "@zeke/shared";
+import type { OpenedPlace, StudioScope } from "@zeke/shared";
 import { defaultNotificationSettings } from "@zeke/shared/notifySettings";
 import { Effect, Layer } from "effect";
-import type { OpenedPlace } from "../src/openedPlace.ts";
 import { Notifications } from "../src/main/notifications/Notifications.ts";
 import { NotificationSettings } from "../src/main/notificationSettings/NotificationSettings.ts";
 import { PlaceListener } from "../src/main/PlaceListener.ts";

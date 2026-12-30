@@ -37,13 +37,13 @@ import type {
   UnreadViewEncoded,
   UpdatesViewEncoded,
   WorkspacesViewEncoded,
+  OpenedPlace,
 } from "@zeke/shared";
 import { screen, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { vi } from "vitest";
 import type { EditCommand } from "../src/editMenuIpc.ts";
 import type { SlackInviteInput, ZekeApi } from "../src/ipc.ts";
-import type { OpenedPlace } from "../src/openedPlace.ts";
 import type { TitleBar } from "../src/titleBar.ts";
 import { zoomLevelAfter, zoomViewOf } from "../src/windowZoom.ts";
 import { studioStore } from "../src/renderer/lib/studioStore.ts";

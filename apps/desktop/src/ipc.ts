@@ -41,6 +41,7 @@ import type {
   UnreadViewEncoded,
   UpdatesViewEncoded,
   WorkspacesViewEncoded,
+  OpenedPlace,
 } from "@zeke/shared";
 import type { RetentionChoice } from "@zeke/shared/messageRetention";
 import { DeckIpcChannel, type DeckZekeApi } from "./deckIpc.ts";
@@ -98,7 +99,6 @@ export {
 } from "./studioMachineLoadIpc.ts";
 export { threadsChannels, type ThreadsChannel } from "./threadsIpc.ts";
 export { workbookChannels, type WorkbookChannel } from "./workbookIpc.ts";
-import type { OpenedPlace } from "./openedPlace.ts";
 import type { TitleBar } from "./titleBar.ts";
 import type { ZoomStep, ZoomView } from "./windowZoom.ts";
 
