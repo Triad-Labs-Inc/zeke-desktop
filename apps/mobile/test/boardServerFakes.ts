@@ -1,6 +1,7 @@
 import type { AnsweredBoardCard, BoardCardSource } from "@zeke/board-editor/cardAnswers";
 import { keyOf } from "@zeke/board-editor/cardContents";
 import type { ApiFailure, ApiResult } from "../src/lib/apiClient.ts";
+import type { DocAgentRunDetailShown } from "@zeke/shared/docAgentRunsView";
 import type { BoardCardState } from "../src/lib/boardCardWire.ts";
 import type { Doc, DocComment, SearchHit } from "../src/lib/wire.ts";
 import type { DocServicesOptions } from "../src/state/docServices.ts";
@@ -17,6 +18,8 @@ export const fakeBoardServer = () => {
   const states = new Map<string, BoardCardState>();
   let comments: ReadonlyArray<DocComment> = [];
   let hits: ReadonlyArray<SearchHit> = [];
+  let agentRuns: ReadonlyArray<DocAgentRunDetailShown> = [];
+  let undoneTo: DocAgentRunDetailShown | null = null;
   let failure: ApiFailure | null = null;
   let gate: Promise<void> | null = null;
   const asked: Array<string> = [];
@@ -43,9 +46,14 @@ export const fakeBoardServer = () => {
     unshareDoc: unused,
     setDocPublicLink: unused,
     searchDocShareSlackPeople: unused,
-    listDocAgentRuns: unused,
-    getDocAgentRun: unused,
-    undoDocAgentRun: unused,
+    listDocAgentRuns: () => answer("agentRuns", () => ({ runs: agentRuns.map(({ run }) => run) })),
+    getDocAgentRun: (_token, _workspaceId, _docId, runId) =>
+      answer(`agentRun ${runId}`, () => agentRuns.find(({ run }) => run.id === runId) ?? null),
+    undoDocAgentRun: (_token, _workspaceId, _docId, runId) =>
+      answer(`undo ${runId}`, () => {
+        if (undoneTo !== null) agentRuns = [undoneTo];
+        return undoneTo;
+      }),
     listDocVersions: unused,
     getDocVersion: unused,
     copyDocVersion: unused,
@@ -87,6 +95,14 @@ export const fakeBoardServer = () => {
     },
     setComments: (next: ReadonlyArray<DocComment>) => {
       comments = next;
+    },
+    /** What agents changed on the board, and what an Undo makes of it. */
+    setAgentRuns: (
+      next: ReadonlyArray<DocAgentRunDetailShown>,
+      afterUndo: DocAgentRunDetailShown | null = null,
+    ) => {
+      agentRuns = next;
+      undoneTo = afterUndo;
     },
     setHits: (next: ReadonlyArray<SearchHit>) => {
       hits = next;

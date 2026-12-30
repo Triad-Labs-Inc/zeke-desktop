@@ -54,6 +54,7 @@ const editOf = (more: Partial<StudioSpaceEdit> = {}): StudioSpaceEdit => ({
   status: "waiting",
   isAsked: true,
   docId: "d-plan",
+  docKind: "doc",
   title: "Launch plan",
   spaceName: "Fernhill",
   agent: "Claude Code",
@@ -170,6 +171,13 @@ describe("the card of a change an agent wants to make in a Space", () => {
       "Decline",
     ]);
     expect(container.innerHTML).not.toMatch(/border-l-/);
+  });
+
+  it("says that it is a whiteboard", async () => {
+    await openCard(editOf({ docKind: "whiteboard", title: "Onboarding ideas" }));
+    expect(screen.getByText("Whiteboard in Fernhill")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Edit Onboarding ideas?" })).toBeTruthy();
+    expect(screen.queryByText(/^Doc in/)).toBeNull();
   });
 
   it.each([

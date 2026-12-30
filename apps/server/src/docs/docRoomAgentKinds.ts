@@ -151,12 +151,7 @@ const applyToBoard = (doc: DocNow, { boardOps, title, seen }: BoardAsked): Agent
           );
     return {
       kind: "refused",
-      problems: answer.problems.map(({ index, op, code, message }) => ({
-        index,
-        op,
-        code,
-        message,
-      })),
+      problems: answer.problems,
       blocks: [],
       changedBy: editors.flatMap((copies) => [...copies]),
     };

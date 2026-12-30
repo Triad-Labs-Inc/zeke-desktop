@@ -27,7 +27,7 @@ export interface FitMargin {
 }
 
 /** For the tool bar and the selection bar. */
-const windowFitMargin: FitMargin = { across: 100, down: 190, lift: 12 };
+export const windowFitMargin: FitMargin = { across: 100, down: 190, lift: 12 };
 const maxFitZoom = 1.1;
 
 const animationMs = 320;

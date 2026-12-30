@@ -53,6 +53,15 @@ const toBoard: ReadonlyArray<NativeToBoardMessage> = [
   { type: "command", command: { kind: "addCard", target } },
   { type: "command", command: { kind: "addPicture", picture: { assetId, width: 4, height: 3 } } },
   { type: "command", command: { kind: "showComment", commentId: assetId } },
+  { type: "command", command: { kind: "showChanges" } },
+  {
+    type: "changes",
+    items: [
+      { id: "a", kind: "added" },
+      { id: "b", kind: "moved" },
+    ],
+  },
+  { type: "changes", items: [] },
   {
     type: "cards",
     cards: [
@@ -146,6 +155,9 @@ describe("the whiteboard's bridge", () => {
         ],
       },
       { v: 1, type: "comments", comments: { pins: [{ id: "a" }], openId: null, draft: null } },
+      { v: 1, type: "changes", items: [{ id: "a", kind: "removed" }] },
+      { v: 1, type: "changes", items: [{ id: "", kind: "added" }] },
+      { v: 1, type: "changes" },
     ]) {
       expect(readNativeToBoard(JSON.stringify(message))).toBeUndefined();
     }
@@ -167,6 +179,8 @@ describe("the screen's outbox", () => {
     outbox.send(update("AAED"));
     outbox.send({ type: "people", people: [person] });
     outbox.send({ type: "people", people: [] });
+    outbox.send({ type: "changes", items: [] });
+    outbox.send({ type: "changes", items: [{ id: "a", kind: "added" }] });
     outbox.send({ type: "config", config: { ...config, canEdit: false } });
     outbox.send({ type: "command", command: { kind: "showEverything" } });
     expect(sent).toEqual([]);
@@ -175,9 +189,10 @@ describe("the screen's outbox", () => {
       { ...snapshot(2), config: { ...config, canEdit: false } },
       update("AAED"),
       { type: "people", people: [] },
+      { type: "changes", items: [{ id: "a", kind: "added" }] },
     ]);
     outbox.ready();
-    expect(sent).toHaveLength(3);
+    expect(sent).toHaveLength(4);
   });
 
   it("says when the page takes commands: once it is sent its copy, not before", () => {

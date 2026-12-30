@@ -9,8 +9,9 @@ import type { StudioDocMark, StudioDocRunSummary } from "./studioDocRuns.ts";
 
 /**
  * What the apps show over a Space's doc or whiteboard of what agents changed in it: a line for
- * each turn of an agent, with Show changes and Undo. The desktop window and the phone's doc screen both hold one
- * {@link makeDocAgentRuns} while a doc is open. Plain ES2022, without Effect, React or the DOM.
+ * each turn of an agent, with Show changes and Undo. The desktop window and the phone's screens
+ * each hold one {@link makeDocAgentRuns} while a doc is open. Plain ES2022, without Effect, React
+ * or the DOM.
  *
  * - The list is read when the doc opens and again when the server says it is another now. Where
  *   the changes are is read only once somebody asks to see them. Reads never overlap, and none
@@ -118,6 +119,20 @@ export const docAgentShowWords = (
   const kept = docAgentKeptCount(undone) - (undone.title === "kept" ? 1 : 0) - (undone.gone ?? 0);
   return kept === 0 ? null : `${verb} ${kept === 1 ? "it" : "them"}`;
 };
+
+/** A whiteboard's item an agent changed, for the board to outline. */
+export interface DocAgentChangedItem {
+  readonly id: string;
+  readonly kind: "added" | "changed" | "moved";
+}
+
+/** The items of a whiteboard that `marks` are on: one that is gone has nothing to outline. */
+export const docAgentChangedItems = (
+  marks: ReadonlyArray<StudioDocMark>,
+): ReadonlyArray<DocAgentChangedItem> =>
+  marks.flatMap(({ blockId, kind }) =>
+    blockId === null || kind === "removed" ? [] : [{ id: blockId, kind }],
+  );
 
 const marksOf = ({ run, marks }: DocAgentRunDetailShown): ReadonlyArray<DocAgentChangeMark> =>
   marks.map((mark) => ({

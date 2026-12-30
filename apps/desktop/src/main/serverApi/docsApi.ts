@@ -14,6 +14,8 @@ import {
   docChannelMembersQueryName,
   DocAgentCallCheck,
   docAgentCallPath,
+  type BoardAgentEditAnswer,
+  BoardAgentEditAnswer as BoardAgentEditAnswerSchema,
   type DocAgentEditAnswer,
   DocAgentEditAnswer as DocAgentEditAnswerSchema,
   DocAgentRunDetail,
@@ -30,6 +32,7 @@ import {
   docFolderPositionPath,
   DocList,
   DocLiveChecked,
+  EditBoardWithAgentRequest,
   EditDocWithAgentRequest,
   docLiveCheckPath,
   docPath,
@@ -110,7 +113,9 @@ const decodeAgentRunList = Schema.decodeUnknownEffect(DocAgentRunList);
 const decodeAgentRunDetail = Schema.decodeUnknownEffect(DocAgentRunDetail);
 const decodeAgentCallCheck = Schema.decodeUnknownEffect(DocAgentCallCheck);
 const decodeAgentEditAnswer = Schema.decodeUnknownEffect(DocAgentEditAnswerSchema);
+const decodeBoardAgentEditAnswer = Schema.decodeUnknownEffect(BoardAgentEditAnswerSchema);
 const encodeAgentEdit = Schema.encodeEffect(EditDocWithAgentRequest);
+const encodeBoardAgentEdit = Schema.encodeEffect(EditBoardWithAgentRequest);
 const decodePublicLinks = Schema.decodeUnknownEffect(WorkspacePublicDocLinks);
 const encodeSetPublicLinks = Schema.encodeEffect(SetWorkspacePublicDocLinksRequest);
 
@@ -302,6 +307,13 @@ export interface DocsApi {
     docId: string,
     request: EditDocWithAgentRequest,
   ): Effect.Effect<DocAgentEditAnswer, DocsCallFailure>;
+  /** The same for a whiteboard. */
+  editBoardWithAgent(
+    token: string,
+    workspaceId: string,
+    docId: string,
+    request: EditBoardWithAgentRequest,
+  ): Effect.Effect<BoardAgentEditAnswer, DocsCallFailure>;
   /** What became of such a call of the person's, when its answer never came. */
   checkDocAgentCall(
     token: string,
@@ -586,6 +598,17 @@ export const makeDocsApi = ({ sendReadingRefusals }: ServerApiTransport): DocsAp
         { ...jsonRequest("POST", body, bearer(token)), timeout: wholeDocumentTimeout },
         [...docRefusals, docPlaceChanged, docAgentChangeTooLarge],
         decodeAgentEditAnswer,
+      );
+    }),
+
+  editBoardWithAgent: (token, workspaceId, docId, request) =>
+    Effect.gen(function* () {
+      const body = yield* encodeBody(encodeBoardAgentEdit(request));
+      return yield* sendReadingRefusals(
+        docAgentRunsPath(workspaceId, docId),
+        { ...jsonRequest("POST", body, bearer(token)), timeout: wholeDocumentTimeout },
+        [...docRefusals, docPlaceChanged, docAgentChangeTooLarge],
+        decodeBoardAgentEditAnswer,
       );
     }),
 

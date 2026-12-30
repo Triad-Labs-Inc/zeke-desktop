@@ -1,10 +1,15 @@
 import type { DocAgentRunDetailShown, DocAgentRunShown } from "@zeke/shared/docAgentRunsView";
-import type { StudioDocMark, StudioDocRunSummary } from "@zeke/shared/studioDocRuns";
+import {
+  type SpaceBoardRunSummary,
+  type StudioBoardItemCounts,
+  studioBoardItemKinds,
+} from "@zeke/shared/studioBoardRuns";
+import type { StudioDocMark } from "@zeke/shared/studioDocRuns";
 import { studioDocBlockNouns } from "@zeke/shared/studioDocRuns";
 import { isDateTimeText, isIntAtLeast, isRecord, isUuid, readEach } from "./wire.ts";
 
 /**
- * What agents changed in a Space's doc (`DocAgentRuns.ts` in `@zeke/shared`,
+ * What agents changed in a Space's doc or whiteboard (`DocAgentRuns.ts` in `@zeke/shared`,
  * copied because that module brings Effect), read by hand, as far as the
  * doc's screen shows it. `before` stays as it came: the editor's page draws
  * only what its own schema takes.
@@ -20,8 +25,36 @@ const readPerson = (value: unknown) => {
   return isText(userId) && isText(name) ? { userId, name } : undefined;
 };
 
-const readSummary = (value: unknown): StudioDocRunSummary | undefined => {
+const readItemCounts = (value: unknown): StudioBoardItemCounts | undefined => {
   if (!isRecord(value)) return undefined;
+  const counts: { [Kind in keyof StudioBoardItemCounts]: number } = {};
+  for (const kind of studioBoardItemKinds) {
+    const count = value[kind];
+    if (count === undefined) continue;
+    if (!isCount(count)) return undefined;
+    counts[kind] = count;
+  }
+  return counts;
+};
+
+const readBoardSummary = (value: Record<string, unknown>): SpaceBoardRunSummary | undefined => {
+  const added = readItemCounts(value["added"]);
+  const moved = readItemCounts(value["moved"]);
+  const changed = readItemCounts(value["changed"]);
+  const deleted = readItemCounts(value["deleted"]);
+  const renamed = value["renamed"];
+  return added !== undefined &&
+    moved !== undefined &&
+    changed !== undefined &&
+    deleted !== undefined &&
+    typeof renamed === "boolean"
+    ? { kind: "whiteboard", added, moved, changed, deleted, renamed }
+    : undefined;
+};
+
+const readSummary = (value: unknown): DocAgentRunShown["summary"] | undefined => {
+  if (!isRecord(value)) return undefined;
+  if (value["kind"] === "whiteboard") return readBoardSummary(value);
   const { added, changed, moved, removed, renamed } = value;
   const noun = studioDocBlockNouns.find((each) => each === value["noun"]);
   return isCount(added) &&
@@ -40,9 +73,11 @@ const readUndone = (value: unknown): DocAgentRunShown["undone"] | undefined => {
   const { restored, removed, edited, tied, onlyCopy, stillThere, title, isEditorUnknown, at } =
     value;
   const editors = readEach(value["editors"], readPerson);
+  const gone = value["gone"];
   return isCount(restored) &&
     isCount(removed) &&
     isCount(edited) &&
+    (gone === undefined || isCount(gone)) &&
     isCount(tied) &&
     isCount(onlyCopy) &&
     isCount(stillThere) &&
@@ -54,6 +89,7 @@ const readUndone = (value: unknown): DocAgentRunShown["undone"] | undefined => {
         restored,
         removed,
         edited,
+        ...(gone === undefined ? {} : { gone }),
         tied,
         onlyCopy,
         stillThere,

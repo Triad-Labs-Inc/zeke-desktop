@@ -165,9 +165,9 @@ describe("The contracts of an agent's edit", () => {
     expect(allWrong.filter(isBoardRequest)).toEqual([]);
   });
 
-  it("offers agents the same operations, and only for docs", () => {
+  it("offers agents the same operations, each kind with a tool of its own", () => {
     expect(zekeEditSpaceDocTool.inputSchema).toMatchObject({ required: ["doc", "ops"] });
-    expect(zekeEditSpaceDocTool.description).toContain("whiteboards can't be changed here");
+    expect(zekeEditSpaceDocTool.description).toContain("zeke_edit_space_whiteboard");
   });
 
   it("reads a list of Spaces from a server that does not know agents' edits", () => {

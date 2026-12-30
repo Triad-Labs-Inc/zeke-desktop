@@ -344,8 +344,13 @@ describe("an agent's call on a whiteboard", () => {
             BoardAgentEditAnswer,
           );
           if (!("problems" in answer)) assert.fail("It was not refused.");
-          assert.deepInclude(answer.problems[0], { index: 1, code: "version_conflict" });
-          assert.include(answer.problems[0]?.message, "one by Jonah");
+          assert.deepInclude(answer.problems[0], {
+            index: 1,
+            code: "version_conflict",
+            changedIds: ["one"],
+          });
+          // What it says now is only told by a read.
+          assert.notInclude(answer.problems[0]?.message, "one by Jonah");
           assert.deepStrictEqual(answer.blocks, []);
           assert.deepStrictEqual(answer.changedBy, [personOf(people.jonah)]);
           assert.deepStrictEqual(read().texts, { one: "one by Jonah", two: "two" });

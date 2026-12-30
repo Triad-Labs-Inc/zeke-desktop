@@ -313,11 +313,13 @@ export const DocAgentEditRefused = Schema.TaggedStruct("DocAgentEditRefused", {
       op: Schema.NullOr(Schema.String),
       code: Schema.Literals(["invalid_payload", "limit_exceeded", "not_found", "version_conflict"]),
       message: Schema.String,
+      /** The items of a whiteboard it is about that the agent had read, and are not so any more. */
+      changedIds: Schema.optionalKey(Schema.Array(Schema.String)),
     }),
   ),
   /**
    * The blocks the problems are about as they are now (`StudioDocBlock` in `@zeke/doc-format`).
-   * Of a whiteboard none: the messages say how its items are.
+   * Of a whiteboard none.
    */
   blocks: Schema.Array(
     Schema.Struct({

@@ -1,6 +1,7 @@
 import "@zeke/board-editor/styles.css";
 import {
   type BoardAsk,
+  type BoardChangedItem,
   BoardEditor,
   type BoardCardHost,
   type BoardCardSource,
@@ -31,6 +32,8 @@ export const WhiteboardCanvas = memo(function WhiteboardCanvas({
   ydoc,
   docId,
   canEdit,
+  changedItems,
+  coveredTop,
   pictures,
   cards,
   comments,
@@ -41,6 +44,10 @@ export const WhiteboardCanvas = memo(function WhiteboardCanvas({
   ydoc: Y.Doc;
   docId: string;
   canEdit: boolean;
+  /** What an agent changed, while the person looks at it. */
+  changedItems: ReadonlyArray<BoardChangedItem>;
+  /** The height of what lies over the top of the board. */
+  coveredTop: number;
   pictures: BoardPictureHost;
   cards: BoardCardHost;
   comments: BoardComments | undefined;
@@ -73,6 +80,8 @@ export const WhiteboardCanvas = memo(function WhiteboardCanvas({
         canEdit={canEdit}
         theme={isDark ? "dark" : "light"}
         people={people}
+        changedItems={changedItems}
+        coveredTop={coveredTop}
         onCursor={onCursor}
         pictures={pictures}
         cards={cards}

@@ -1,4 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
+import { addWhiteboardItems, readWhiteboardFromYDoc } from "@zeke/doc-format/whiteboardEditing";
 import {
   Doc,
   type DocsView,
@@ -1048,6 +1049,41 @@ describe("Docs", () => {
             message: docNotices.agentUndoWaits,
           });
           assert.deepStrictEqual(undoneOver, ["Mine"]);
+        }),
+      );
+    }),
+  );
+
+  it.effect("undoes on a whiteboard only once the room has what the person drew last", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const board = setup.routes.addDoc(setup.engine, ada, "Ideas");
+      board.kind = "whiteboard";
+      const undoneOver: Array<ReadonlyArray<string>> = [];
+      setup.routes.onAgentUndo = (docId) => {
+        const { items } = readWhiteboardFromYDoc(setup.docRoom.ydocOf(docId));
+        undoneOver.push(items.map(({ id }) => id));
+      };
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          const docs = yield* Docs;
+          const docSync = yield* DocSync;
+          const opened = yield* docSync.openDoc(ada.id, setup.engine, board.id);
+          if (opened.status !== "opened") throw new Error(opened.message);
+          yield* waitUntil("connected", () => setup.docRoom.openSockets(board.id).length === 1);
+          yield* settle;
+          const drawing = new Y.Doc();
+          addWhiteboardItems(drawing, [
+            { id: "mine", type: "sticky", box: [0, 0, 100, 100], color: "yellow", text: "Mine" },
+          ]);
+          yield* docSync.applyLocalUpdate(opened.sessionId, Y.encodeStateAsUpdate(drawing));
+          const asked = yield* Effect.forkChild(
+            docs.undoAgentRun(ada.id, setup.engine, board.id, crypto.randomUUID()),
+          );
+          yield* settle;
+          yield* TestClock.adjust("50 millis");
+          yield* Fiber.join(asked);
+          assert.deepStrictEqual(undoneOver, [["mine"]]);
         }),
       );
     }),

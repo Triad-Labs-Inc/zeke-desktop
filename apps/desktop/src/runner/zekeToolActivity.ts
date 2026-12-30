@@ -30,6 +30,9 @@ const textAt = (value: unknown, ...keys: ReadonlyArray<string>): string | undefi
 /** What a step says for `args`, and once Zeke answered, for `data` too. */
 type ToolTitle = (args: unknown, data: unknown) => string;
 
+const editedTitle = (data: unknown, title: string): string =>
+  textAt(data, "state") === "waiting" ? `Asked you to edit ${title}` : `Edited ${title}`;
+
 const titles: Readonly<Record<ZekeToolName, ToolTitle>> = {
   zeke_current_thread: () => "Checked this thread",
   zeke_list_projects: () => "Listed projects",
@@ -82,10 +85,11 @@ const titles: Readonly<Record<ZekeToolName, ToolTitle>> = {
     return space === undefined ? "Listed items in Spaces" : `Listed items in ${space}`;
   },
   zeke_read_space_doc: (_args, data) => `Read ${textAt(data, "doc", "title") ?? "a doc"}`,
-  zeke_edit_space_doc: (_args, data) => {
-    const title = textAt(data, "doc", "title") ?? "a doc";
-    return textAt(data, "state") === "waiting" ? `Asked you to edit ${title}` : `Edited ${title}`;
-  },
+  zeke_edit_space_doc: (_args, data) => editedTitle(data, textAt(data, "doc", "title") ?? "a doc"),
+  zeke_read_space_whiteboard: (_args, data) =>
+    `Read ${textAt(data, "whiteboard", "title") ?? "a whiteboard"}`,
+  zeke_edit_space_whiteboard: (_args, data) =>
+    editedTitle(data, textAt(data, "whiteboard", "title") ?? "a whiteboard"),
 };
 
 type StartedThread = NonNullable<StudioActivityItem["startedThread"]>;
@@ -147,6 +151,8 @@ const failedTitles: Partial<Readonly<Record<ZekeToolName, string>>> = {
   zeke_list_space_items: "Tried to list items in Spaces",
   zeke_read_space_doc: "Tried to read a doc",
   zeke_edit_space_doc: "Tried to edit a doc",
+  zeke_read_space_whiteboard: "Tried to read a whiteboard",
+  zeke_edit_space_whiteboard: "Tried to edit a whiteboard",
 };
 
 const names: ReadonlySet<string> = new Set(zekeTools.map(({ name }) => name));

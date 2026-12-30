@@ -45,6 +45,7 @@ import { RoundIconButton } from "../ui/RoundIconButton.tsx";
 import { SheetActions } from "../ui/SheetActions.tsx";
 import { useMinuteClock } from "../ui/useMinuteClock.ts";
 import { BoardAddSheet } from "./BoardAddSheet.tsx";
+import { DocAgentRunsStrip } from "./DocAgentRunsStrip.tsx";
 import { DocCommentsSheet } from "./DocCommentsSheet.tsx";
 import type { DocCommentFocus } from "./DocEditorView.tsx";
 import { DocGoneView } from "./DocGoneView.tsx";
@@ -102,13 +103,16 @@ export function BoardEditorView({
   });
   const view = useSyncExternalStore(link.subscribe, link.view);
   const commentsView = useSyncExternalStore(link.comments.subscribe, link.comments.view);
+  const agentRunsView = useSyncExternalStore(link.agentRuns.subscribe, link.agentRuns.view);
+  const viewerId = docs.viewerId();
+  const now = useMinuteClock();
   // Closed for good, or it would open by itself once the person may edit again. iOS shows one
   // sheet at a time, so it makes way for a comment's too.
   const hasCommentSheet = view.commentDraft !== null || commentsView.sheetOpen;
   if (hasCommentSheet || (!view.canEdit && sheet !== "options")) {
     if (sheet !== null) setSheet(null);
   }
-  const { names, people } = useBoardNames(docs.viewerId());
+  const { names, people } = useBoardNames(viewerId, now);
   useOpenDocLink(link);
   useEffect(() => link.cards.setNames(names), [link, names]);
   useEffect(
@@ -259,6 +263,15 @@ export function BoardEditorView({
           </View>
         )}
       </View>
+      {viewerId === null ? null : (
+        <DocAgentRunsStrip
+          view={agentRunsView}
+          agentRuns={link.agentRuns}
+          viewerId={viewerId}
+          canUndo={view.canEdit}
+          now={now}
+        />
+      )}
       <KeyboardAvoidingView behavior="padding" style={styles.fill}>
         <BoardPageWebView
           // A new key after the OS ended the page's process: a new WebView loads the page again.
@@ -371,9 +384,8 @@ export function BoardEditorView({
 }
 
 /** The names the board's cards and comments need, as the phone has them. */
-const useBoardNames = (viewerId: string | null) => {
+const useBoardNames = (viewerId: string | null, now: number) => {
   const { workspace } = useWorkspace();
-  const now = useMinuteClock();
   const { members, conversations, hiddenConversations } = workspace;
   const names = useMemo((): BoardCardNames => {
     const all = [...conversations, ...hiddenConversations];

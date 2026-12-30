@@ -51,8 +51,8 @@ const rulesOf: Readonly<Record<StudioLinkKind, ReadonlyArray<string>>> = {
   project: threadRules,
   space: ["See what is in a Space with zeke_list_space_items and its ID as `space`."],
   doc: [
-    "Read a Space's doc with zeke_read_space_doc. Only kind `doc` can be read, or changed, yet.",
-    "Naming a doc is not asking you to change it. Use zeke_edit_space_doc only if the person's own words ask for that.",
+    "Read a Space's doc with zeke_read_space_doc, and a whiteboard with zeke_read_space_whiteboard. Slides and sheets can't be read, or changed, yet.",
+    "Naming one is not asking you to change it. Use zeke_edit_space_doc and zeke_edit_space_whiteboard only if the person's own words ask for that.",
   ],
   channel: [
     "Read a channel with zeke_read_channel and zeke_search_channel_messages.",

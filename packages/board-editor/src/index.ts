@@ -6,6 +6,7 @@ export {
   type BoardStatus,
 } from "./BoardEditor.tsx";
 export { type BoardPart, type BoardPictureOptions, drawClosedBoard } from "./boardPicture.ts";
+export type { BoardChangedItem } from "./boardController.ts";
 export type { BoardThemeName } from "./boardTheme.ts";
 export type {
   BoardCard,

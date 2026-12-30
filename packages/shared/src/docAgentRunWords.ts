@@ -114,7 +114,7 @@ export const docAgentUndoWords = (
 
 /** Why an Undo did not start: the server would not know of the person's own last edits, and undo over them. */
 export const docAgentUndoWaitsWords =
-  "Your last edits are not in this doc yet, so nothing was undone. Try again in a moment.";
+  "Your last edits are not saved for everyone yet, so nothing was undone. Try again in a moment.";
 
 /** How long an Undo waits for the doc's room to have those edits. */
 export const docAgentUndoWaitsMillis = 5_000;

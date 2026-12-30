@@ -223,6 +223,7 @@ const overSelection = 14;
  */
 export const placeSelectionBar = (bar: HTMLElement, controller: BoardController): void => {
   const { view, size } = controller;
+  const highest = edgeRoom + controller.coveredTop;
   const bounds = controller.model.boundsOf(controller.selected);
   if (bounds === null) return;
   const half = bar.offsetWidth / 2;
@@ -232,7 +233,7 @@ export const placeSelectionBar = (bar: HTMLElement, controller: BoardController)
   const bottom = (bounds.bottom - view.y) * view.zoom;
   const lowest = size.height - height - 84;
   const above = top - overSelection - height;
-  const y = above >= edgeRoom ? above : bottom + overSelection;
+  const y = above >= highest ? above : bottom + overSelection;
   const x = Math.max(half + edgeRoom, Math.min(size.width - half - edgeRoom, middle)) - half;
-  bar.style.transform = `translate(${Math.round(x)}px, ${Math.round(Math.max(edgeRoom, Math.min(lowest, y)))}px)`;
+  bar.style.transform = `translate(${Math.round(x)}px, ${Math.round(Math.max(highest, Math.min(lowest, y)))}px)`;
 };

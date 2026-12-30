@@ -1,18 +1,29 @@
+import { whiteboardToYjsUpdate } from "@zeke/doc-format/whiteboardEditing";
 import { renderDocMarkdownFromUpdate } from "@zeke/doc-format/docMarkdown";
 import { markdownToDoc } from "@zeke/doc-format/markdown";
+import {
+  applySpaceBoardOps,
+  isEmptySpaceBoardChange,
+  readSpaceBoard,
+  type SpaceBoardOpsAnswer,
+  studioBoardItemMark,
+} from "@zeke/doc-format/studioBoardAgents";
 import {
   applyStudioDocOps,
   readStudioDocBlocks,
   writtenDocBlocks,
 } from "@zeke/doc-format/studioDocAgents";
 import {
+  type BoardAgentEditAnswer,
   type DocAgentEditAnswer,
   DocDetails,
   DocList,
+  type EditBoardWithAgentRequest,
   type EditDocWithAgentRequest,
   SpaceList,
 } from "@zeke/shared";
 import { Effect, Schema } from "effect";
+import { mergeUpdates } from "yjs";
 import type { StudioNotices } from "../src/main/studio/StudioSending.ts";
 import {
   SpaceWriteFailed,
@@ -27,7 +38,7 @@ import { fakeSpaceSummary } from "./fakeSpaces.ts";
 import { uuid } from "./studioSendingWorld.ts";
 import { noStudioWorkspace } from "./studioStoreTestHelpers.ts";
 
-/** Spaces whose docs agents change, in memory, with the person as `acct-a`. */
+/** Spaces whose docs and whiteboards agents change, in memory, with the person as `acct-a`. */
 
 export const spaceIds = { launch: uuid(31), research: uuid(32) } as const;
 export const docIds = {
@@ -36,6 +47,10 @@ export const docIds = {
   findings: uuid(43),
   board: uuid(44),
   mine: uuid(45),
+  ideas: uuid(46),
+  myBoard: uuid(47),
+  deck: uuid(48),
+  budget: uuid(49),
 } as const;
 
 const jonah = { userId: "jonah", name: "Jonah Reyes" };
@@ -55,6 +70,29 @@ const docOf = (title: string, spaceId: string | null, markdown = ""): WorldDoc =
   update: markdownToDoc(markdown)!.update,
 });
 
+const sticky = (id: string, x: number, text: string) =>
+  ({ id, order: `a${x}`, type: "sticky", box: [x, 0, 148, 148], color: "yellow", text }) as const;
+/** With two notes, and a card of the plan, whose words are not on the board. */
+const boardOf = (title: string, spaceId: string | null): WorldDoc => ({
+  title,
+  kind: "whiteboard",
+  spaceId,
+  update: whiteboardToYjsUpdate({
+    look: "clean",
+    items: [
+      sticky("hello", 1, "Say hello"),
+      sticky("tour", 201, "Show a tour"),
+      {
+        id: "card",
+        order: "a3",
+        type: "card",
+        box: [400, 0, 320, 220],
+        target: { kind: "doc", docId: docIds.plan },
+      },
+    ],
+  }),
+});
+
 const decodeSpaces = Schema.decodeUnknownSync(SpaceList);
 const decodeDocs = Schema.decodeUnknownSync(DocList);
 const decodeDetails = Schema.decodeUnknownSync(DocDetails);
@@ -67,11 +105,16 @@ export const makeSpaceWorld = () => {
     ],
     [docIds.notes, docOf("Notes", spaceIds.launch, "Nothing yet.")],
     [docIds.findings, docOf("Findings", spaceIds.research, "People like it.")],
-    [docIds.board, { ...docOf("Board", spaceIds.launch), kind: "whiteboard" }],
+    [docIds.board, boardOf("Board", spaceIds.launch)],
+    [docIds.ideas, boardOf("Onboarding ideas", spaceIds.research)],
+    [docIds.myBoard, boardOf("My board", null)],
+    [docIds.deck, { ...docOf("Deck", spaceIds.launch), kind: "slides" }],
+    [docIds.budget, { ...docOf("Budget", spaceIds.launch), kind: "sheets" }],
     [docIds.mine, docOf("Mine", null, "Private words.")],
   ]);
   const state = {
     isSupported: true,
+    isBoardSupported: true,
     spaces: [
       { id: spaceIds.launch, name: "Launch", role: "edit" as Role },
       { id: spaceIds.research, name: "Research", role: "edit" as Role },
@@ -87,8 +130,12 @@ export const makeSpaceWorld = () => {
     /** Whether the doc's room can tell who changed something. */
     knowsEditors: true,
   };
-  const tries: Array<{ readonly docId: string; readonly request: EditDocWithAgentRequest }> = [];
-  const answered = new Map<string, DocAgentEditAnswer>();
+  const tries: Array<{
+    readonly docId: string;
+    readonly request: EditDocWithAgentRequest | EditBoardWithAgentRequest;
+  }> = [];
+  const docAnswers = new Map<string, DocAgentEditAnswer>();
+  const boardAnswers = new Map<string, BoardAgentEditAnswer>();
   const shown: Array<Parameters<StudioNotices["Service"]["show"]>[1]> = [];
 
   const spaceOf = (doc: WorldDoc | undefined) => state.spaces.find(({ id }) => id === doc?.spaceId);
@@ -122,6 +169,7 @@ export const makeSpaceWorld = () => {
                 fakeSpaceSummary(id, name, { role }),
               ),
               ...(state.isSupported ? { agentDocEditsSupported: true } : {}),
+              ...(state.isBoardSupported ? { agentBoardEditsSupported: true } : {}),
             }),
           ),
         ),
@@ -172,39 +220,84 @@ export const makeSpaceWorld = () => {
     };
   };
 
+  /** The board's part of a call: what it changed is merged into the board as it is then. */
+  const changeBoard = (docId: string, answer: SpaceBoardOpsAnswer) => {
+    if (!answer.ok) throw new Error(JSON.stringify(answer.problems));
+    const doc = docs.get(docId)!;
+    docs.set(docId, {
+      ...doc,
+      title: answer.changes.title?.after ?? doc.title,
+      update: answer.change === null ? doc.update : mergeUpdates([doc.update, answer.change]),
+    });
+  };
+  const applyBoard = (docId: string, request: EditBoardWithAgentRequest): BoardAgentEditAnswer => {
+    const answer = applySpaceBoardOps(docs.get(docId)!, request, {
+      title: request.seen.title,
+      items: new Map(request.seen.items.map(({ id, mark }) => [id, mark])),
+    });
+    if (!answer.ok) {
+      const { problems } = answer;
+      const isChanged = problems.some(({ changedIds }) => changedIds !== undefined);
+      return {
+        _tag: "DocAgentEditRefused",
+        problems,
+        blocks: [],
+        changedBy: state.knowsEditors && isChanged ? [jonah] : [],
+      };
+    }
+    changeBoard(docId, answer);
+    const { ids, written } = answer.changes;
+    return {
+      _tag: "BoardAgentEdited",
+      runId: isEmptySpaceBoardChange(answer.changes) ? null : uuid(900),
+      title: docs.get(docId)!.title,
+      ids,
+      written,
+    };
+  };
+
+  /** One call to the server, which does it once, and may lose its answer. */
+  const once = <Answer>(
+    answered: Map<string, Answer>,
+    docId: string,
+    request: EditDocWithAgentRequest | EditBoardWithAgentRequest,
+    change: () => Answer,
+  ) =>
+    Effect.gen(function* () {
+      tries.push({ docId, request });
+      if (state.hold !== undefined) yield* Effect.promise(() => state.hold!);
+      const next = state.next.shift();
+      if (next instanceof SpaceWriteFailed) return yield* next;
+      const role = spaceOf(docs.get(docId))?.role;
+      if (role === undefined) return yield* new SpaceWriteFailed({ reason: "not_found" });
+      if (role !== "edit") return yield* new SpaceWriteFailed({ reason: "view_only" });
+      // What the server does first of all, for a call it has not done.
+      if (!answered.has(request.callId) && docs.get(docId)?.spaceId !== request.spaceId) {
+        return yield* new SpaceWriteFailed({ reason: "place_changed" });
+      }
+      const answer = answered.get(request.callId) ?? change();
+      answered.set(request.callId, answer);
+      if (next === "lost") return yield* new SpaceWriteFailed({ reason: "unknown" });
+      return answer;
+    });
   const writing: StudioSpaceWriting["Service"] = {
-    edit: (_scope, docId, request) =>
-      Effect.gen(function* () {
-        tries.push({ docId, request });
-        if (state.hold !== undefined) yield* Effect.promise(() => state.hold!);
-        const next = state.next.shift();
-        if (next instanceof SpaceWriteFailed) return yield* next;
-        const role = spaceOf(docs.get(docId))?.role;
-        if (role === undefined) return yield* new SpaceWriteFailed({ reason: "not_found" });
-        if (role !== "edit") return yield* new SpaceWriteFailed({ reason: "view_only" });
-        // What the server does first of all, for a call it has not done.
-        if (!answered.has(request.callId) && docs.get(docId)?.spaceId !== request.spaceId) {
-          return yield* new SpaceWriteFailed({ reason: "place_changed" });
-        }
-        const answer = answered.get(request.callId) ?? apply(docId, request);
-        answered.set(request.callId, answer);
-        if (next === "lost") return yield* new SpaceWriteFailed({ reason: "unknown" });
-        return answer;
-      }),
+    edit: (_scope, docId, request) => once(docAnswers, docId, request, () => apply(docId, request)),
+    editBoard: (_scope, docId, request) =>
+      once(boardAnswers, docId, request, () => applyBoard(docId, request)),
     callState: (_scope, docId, callId) =>
       Effect.suspend(() => {
         if (state.checksFail) return Effect.fail(new SpaceWriteFailed({ reason: "unknown" }));
         if (spaceOf(docs.get(docId)) === undefined) {
           return Effect.fail(new SpaceWriteFailed({ reason: "not_found" }));
         }
+        const answer = docAnswers.get(callId) ?? boardAnswers.get(callId);
         return Effect.succeed(
-          answered.get(callId)?.["_tag"] === "DocAgentEdited"
-            ? ("applied" as const)
-            : ("never" as const),
+          answer === undefined || "problems" in answer ? ("never" as const) : ("applied" as const),
         );
       }),
   };
 
+  const itemsOf = (docId: string) => readSpaceBoard(docs.get(docId)!.update).items;
   const textOf = (docId: string) => renderDocMarkdownFromUpdate(docs.get(docId)!.update).trim();
   return {
     state,
@@ -218,6 +311,21 @@ export const makeSpaceWorld = () => {
     tries,
     shown,
     textOf,
+    /** What the notes on a board say, by their ids. */
+    notesOn: (docId: string): Readonly<Record<string, unknown>> =>
+      Object.fromEntries(
+        itemsOf(docId).flatMap((item) =>
+          item["type"] === "sticky" ? [[item.id, item["text"]]] : [],
+        ),
+      ),
+    /** Jonah, who knows the board as it is, changes it. */
+    jonahDraws: (docId: string, boardOps: ReadonlyArray<Readonly<Record<string, unknown>>>) => {
+      const items = new Map(itemsOf(docId).map((item) => [item.id, studioBoardItemMark(item)]));
+      changeBoard(
+        docId,
+        applySpaceBoardOps(docs.get(docId)!, { boardOps }, { title: null, items }),
+      );
+    },
     moveTo: (docId: string, spaceId: string) => {
       docs.set(docId, { ...docs.get(docId)!, spaceId });
     },

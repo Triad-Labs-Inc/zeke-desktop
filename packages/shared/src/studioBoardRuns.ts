@@ -47,6 +47,9 @@ type ItemKind = keyof ItemWords;
 // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a constant's own keys
 const itemOrder = Object.keys(itemWords) as ReadonlyArray<ItemKind>;
 
+/** Each kind that {@link StudioBoardItemCounts} counts. */
+export const studioBoardItemKinds: ReadonlyArray<keyof StudioBoardItemCounts> = itemOrder;
+
 const listed = (parts: ReadonlyArray<string>): string =>
   parts.length < 2
     ? (parts[0] ?? "")

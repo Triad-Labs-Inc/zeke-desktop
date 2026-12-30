@@ -83,7 +83,7 @@ export interface StudioBoardOpProblem {
   readonly op: string | null;
   readonly code: "invalid_payload" | "limit_exceeded" | "not_found" | "version_conflict";
   readonly message: string;
-  /** The items it is about that are not as the agent read them, but still there. */
+  /** The items it is about that the agent had read, and that changed or went since. */
   readonly changedIds?: ReadonlyArray<string>;
 }
 
@@ -336,6 +336,7 @@ class BoardPatch {
       const seen = this.#seen.get(id);
       if (stored === undefined) {
         if (seen === undefined) continue;
+        changedIds.push(id);
         if (lines.length >= maxLines) {
           others += 1;
           continue;
@@ -352,12 +353,13 @@ class BoardPatch {
         others += 1;
         continue;
       }
-      isShown = true;
+      isShown = !this.#isInSpace;
       const item = this.#draft.items.get(id);
+      // In a Space others wrote it: that comes only from a read, which says so.
       const now =
-        item === undefined
+        item === undefined || this.#isInSpace
           ? ""
-          : ` Now: ${boardItemLine(this.#draft.items, item, stored, { isInSpace: this.#isInSpace })}`;
+          : ` Now: ${boardItemLine(this.#draft.items, item, stored)}`;
       lines.push(
         seen === undefined
           ? `you have not read ${id} yet.${now}`
@@ -385,6 +387,7 @@ class BoardPatch {
       throw new OpProblem(
         "version_conflict",
         `${shown(ref)} is no longer on the board: leave it out.`,
+        [id],
       );
     }
     throw new OpProblem(

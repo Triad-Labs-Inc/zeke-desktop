@@ -158,6 +158,28 @@ describe("an agent's operations on a Space's board", () => {
       [1, "version_conflict", undefined],
     ]);
     expect(refused.problems[0]?.message).toContain('Now: "Plan". Read the whiteboard again');
+    // What others wrote on it since comes only from a read.
+    expect(refused.problems[1]?.message).not.toContain("Now:");
+  });
+
+  it("say which items they had read are gone, and none they never had", () => {
+    const board = spaceBoard([sticky("a", 0)]);
+    const seen = { title: null, items: new Map([["gone", "a mark"]]) };
+    const refused = applySpaceBoardOps(
+      board.now(),
+      {
+        boardOps: [
+          { op: "delete", items: ["gone"] },
+          { op: "delete", items: ["a"] },
+        ],
+      },
+      seen,
+    );
+    if (refused.ok) throw new Error("done");
+    expect(refused.problems.map(({ code, changedIds }) => [code, changedIds])).toEqual([
+      ["version_conflict", ["gone"]],
+      ["version_conflict", undefined],
+    ]);
   });
 
   it.each(["", " ", "x".repeat(201), "a\u0000b"])("refuse the title %j", (title) => {
@@ -207,7 +229,7 @@ describe("a card on a Space's board", () => {
       { boardOps: [{ op: "move", items: ["c"], by: [9, 9] }] },
       { title: null, items: new Map([["c", "another mark"]]) },
     );
-    expect(JSON.stringify(refused)).toContain(docId);
+    expect(JSON.stringify(refused)).toContain('"c"');
     expect(JSON.stringify(refused)).not.toContain(secret);
   });
 

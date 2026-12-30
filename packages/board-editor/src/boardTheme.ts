@@ -47,6 +47,8 @@ export interface BoardTheme {
   readonly selection: string;
   readonly selectionFill: string;
   readonly handleFill: string;
+  /** Around what an agent changed, on request: the app's `--control-border`. */
+  readonly changed: string;
   readonly shadow: string;
   readonly liftedShadow: string;
   /** Around a pointer, so it shows on any colour. */
@@ -117,6 +119,7 @@ export const boardThemes: Readonly<Record<BoardThemeName, BoardTheme>> = {
     selection: "#416181",
     selectionFill: "#41618114",
     handleFill: "#FFFFFF",
+    changed: "#767A86",
     shadow: "#1F202433",
     liftedShadow: "#1F202440",
     pointerOutline: "#FFFFFF",
@@ -178,6 +181,7 @@ export const boardThemes: Readonly<Record<BoardThemeName, BoardTheme>> = {
     selection: "#9DBDDD",
     selectionFill: "#9DBDDD1F",
     handleFill: "#151619",
+    changed: "#80848F",
     shadow: "#00000066",
     liftedShadow: "#00000099",
     pointerOutline: "#151619",

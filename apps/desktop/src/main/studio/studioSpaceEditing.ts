@@ -1,23 +1,20 @@
-import { applyStudioDocOps } from "@zeke/doc-format/studioDocAgents";
 import {
-  type DocAgentEditAnswer,
-  type DocAgentOp,
   type DocDetails,
   type SpaceSummary,
   type StudioScope,
   type StudioThreadMessage,
   type zekeEditSpaceDocTool,
+  type zekeEditSpaceWhiteboardTool,
   zekeMaxSpaceEditsPerRun,
   type ZekeToolResponse,
   zekeToolTimeoutMillis,
 } from "@zeke/shared";
-import { docEditorNames } from "@zeke/shared/docAgentRunWords";
+import { canCommentWithDocRole, canEditWithDocRole } from "@zeke/shared/docRules";
 import {
-  canCommentWithDocRole,
-  canEditWithDocRole,
-  newestDocFormatVersionOf,
-} from "@zeke/shared/docRules";
-import { type StudioSpaceEdit, studioSpaceEditPlace } from "@zeke/shared/studioSpaceEdits";
+  type StudioSpaceEdit,
+  type StudioSpaceEditKind,
+  studioSpaceEditPlace,
+} from "@zeke/shared/studioSpaceEdits";
 import { Effect, type Scope } from "effect";
 import type { StudioAnswer, StudioAnswerSpaceEditRequest } from "../../studioIpc.ts";
 import { studioQuestionLimits } from "./store/studioQuestionOps.ts";
@@ -33,7 +30,6 @@ import type {
   SpaceEditOutcome,
   SpaceEditWork,
 } from "./store/studioSpaceEditOps.ts";
-import { cleanAgentText } from "./studioAgentText.ts";
 import { callKeyOf } from "./studioCallKey.ts";
 import { studioAgentNames } from "./studioContextHandoff.ts";
 import { makeStudioDeliveries } from "./studioDeliveries.ts";
@@ -48,9 +44,21 @@ import {
 } from "./studioPersonsPress.ts";
 import type { StudioQuestionFeed } from "./studioQuestionFeed.ts";
 import type { StudioNotices } from "./StudioSending.ts";
-import type { SpaceDocView, SpaceDocViews } from "./studioSpaceDocViews.ts";
+import type { SpaceDocView, SpaceDocViews, SpaceDocWritten } from "./studioSpaceDocViews.ts";
+import {
+  boardWorkOf,
+  docWorkOf,
+  isKnownFormat,
+  readToolOf,
+  refuse,
+  sameAsBefore,
+  sendWork,
+  tryWork,
+  whoFirst,
+  type WorkAnswer,
+  type WorkRefused,
+} from "./studioSpaceEditWork.ts";
 import { SpaceWriteFailed, type StudioSpaceWriting } from "./StudioSpaceWriting.ts";
-import { cleanThreadLabel } from "./studioThreadReading.ts";
 import type { StudioWorkspaceService, WorkspaceReadFailed } from "./StudioWorkspace.ts";
 import {
   docLabel,
@@ -62,15 +70,15 @@ import {
 import type { ZekeToolCall } from "./studioZekeTools.ts";
 
 /**
- * How an agent changes a doc in one of the person's Spaces.
+ * How an agent changes a doc or whiteboard in one of the person's Spaces.
  *
- * Studio lets the tool through in every permission mode, so all rules are here:
+ * Studio lets the tools through in every permission mode, so all rules are here:
  *
  * - Only in a thread the person works in themselves, on their own word: never in a sub-thread,
  *   one that only reads, or a turn another thread started, whatever the mode.
- * - Only a prose doc in a Space the person is in, which they may edit, as the server says at that
- *   moment, both when it is asked for and when it is done. A doc they cannot open is as unknown
- *   as one that never was.
+ * - Only a prose doc or a whiteboard in a Space the person is in, which they may edit, as the
+ *   server says at that moment, both when it is asked for and when it is done. One they cannot
+ *   open is as unknown as one that never was.
  * - Only on a server that records what agents change, so that everyone there can undo it.
  * - Only what is still as this chat read it. Whoever changed it first keeps their words.
  * - Without asking only in a Space the person tagged in this thread (`studioDmGrants.ts`), or an
@@ -83,42 +91,46 @@ import type { ZekeToolCall } from "./studioZekeTools.ts";
  *   that is tried again never changes the doc twice.
  */
 
-type EditArgs = typeof zekeEditSpaceDocTool.args.Type;
 type Failure = Extract<ZekeToolResponse, { readonly ok: false }>;
-type Edited = Extract<DocAgentEditAnswer, { readonly _tag: "DocAgentEdited" }>;
-type Refused = Pick<
-  Extract<DocAgentEditAnswer, { readonly _tag: "DocAgentEditRefused" }>,
-  "problems" | "blocks" | "changedBy"
->;
-
-const refuse = (error: Failure["error"], message: string): Failure => ({
-  ok: false,
-  error,
-  message: `Nothing was changed. ${message}`,
-});
 
 const notTheirs = refuse(
   "not_allowed",
   "Only a thread the person works in themselves can edit their Spaces, in a turn they started: not one another agent started, one that only reads, or a turn another thread's message started. No permission mode changes this. Put the text in your answer instead.",
 );
-const serverTooOld = refuse(
-  "not_allowed",
-  "This workspace's server can't record what agents change in Spaces yet, so agents can't edit them. Tell the person, and give them the text instead.",
-);
-const docNotFound = refuse(
-  "not_found",
-  "There is no doc with that ID in the Spaces the person is in.",
-);
-const cannotRead = refuse(
-  "not_allowed",
-  "That doc holds something this version of Zeke can't read. Tell the person to update Zeke.",
-);
-const notReadYet = refuse(
-  "invalid_payload",
-  "You have not read this doc in this thread. Read it with zeke_read_space_doc first.",
-);
+
+/** What an agent is told about one kind, in its own words for it. */
+const wordsFor = (kind: StudioSpaceEditKind) => {
+  const noun = kind;
+  return {
+    serverTooOld: refuse(
+      "not_allowed",
+      `This workspace's server can't record what agents change in Spaces' ${noun}s yet, so agents can't edit them. Tell the person, and put what you would change in your answer instead.`,
+    ),
+    notFound: refuse(
+      "not_found",
+      `There is no ${noun} with that ID in the Spaces the person is in.`,
+    ),
+    cannotRead: refuse(
+      "not_allowed",
+      `That ${noun} holds something this version of Zeke can't read. Tell the person to update Zeke.`,
+    ),
+    notReadYet: refuse(
+      "invalid_payload",
+      `You have not read this ${noun} in this thread. Read it with ${readToolOf[kind]} first.`,
+    ),
+    viewOnly: refuse("not_allowed", `The person can't edit that ${noun} any more. Tell them.`),
+    moved: refuse(
+      "not_allowed",
+      `The ${noun} was moved to another Space, so nothing was changed. If your change still makes sense there, send the same call again: the person may be asked first.`,
+    ),
+    noRoom: refuse("limit_exceeded", `The ${noun} has no room for this.`),
+    unreadableToPerson: `Zeke could not read this ${noun}`,
+  } as const;
+};
+const words = { doc: wordsFor("doc"), whiteboard: wordsFor("whiteboard") } as const;
+
 const waitingNext =
-  "Saved for the person's approval; the doc is as it was. End your turn now without asking again in your reply; once they allow or decline it, your next turn starts by itself.";
+  "Saved for the person's approval; nothing is changed yet. End your turn now without asking again in your reply; once they allow or decline it, your next turn starts by itself.";
 const tooLate = refuse("storage_error", "Zeke was too busy to do this in time.");
 const unknownOutcome: Failure = {
   ok: false,
@@ -130,7 +142,7 @@ const nobodyCanSay: Failure = {
   ok: false,
   error: "outcome_unknown",
   message:
-    "The change may have been made before, and Zeke can't look: the person can't edit that doc any more. Don't send it again. Tell the person to look there.",
+    "The change may have been made before, and Zeke can't look: the person can't edit it any more. Don't send it again. Tell the person to look there.",
 };
 
 const refusals = {
@@ -149,16 +161,12 @@ const refusals = {
   ),
 } as const;
 
-const kindNames = { doc: "doc", whiteboard: "whiteboard", slides: "slides", sheets: "sheets" };
-
-/** As much of what a chat saw as a request has room for beside the operations, in bytes. */
-const maxSeenBytes = 480 * 1024;
-const maxSeenBlocks = 20_000;
-const maxStateVectorLength = 256 * 1024;
-/** How many blocks an answer names. */
-const maxNamedBlocks = 200;
-const maxReadAgain = 20;
-const maxProblems = 5;
+const otherTools: Readonly<Record<DocDetails["kind"], string>> = {
+  doc: "zeke_edit_space_doc changes a doc",
+  whiteboard: "zeke_edit_space_whiteboard changes a whiteboard",
+  slides: "agents can't change slides in a Space yet",
+  sheets: "agents can't change sheets in a Space yet",
+};
 
 /** Of the time an agent waits, what is left for handing it the answer. */
 const answerMarginMillis = 1_000;
@@ -177,9 +185,9 @@ export interface StudioSpaceEditingDeps extends DmGrantLookup, Omit<PersonsPress
   readonly serviceScope: Scope.Scope;
 }
 
+type Edited = Extract<WorkAnswer, { readonly kind: "edited" }>;
 type Delivery =
-  | { readonly kind: "edited"; readonly answer: Edited }
-  | { readonly kind: "refused"; readonly answer: Refused; readonly changedBy: Names | null }
+  | WorkAnswer
   /** An earlier try did arrive, though this one was refused. */
   | { readonly kind: "arrived" }
   | {
@@ -189,41 +197,32 @@ type Delivery =
       readonly isLost: boolean;
     };
 
-/** Who changed something first, empty when nobody can say; `null` in its place when nobody did. */
-type Names = ReadonlyArray<string>;
-
-const failures: Readonly<
-  Record<
-    Exclude<SpaceWriteFailed["reason"], "unknown">,
-    { readonly person: string; readonly agent: Failure }
-  >
-> = {
-  not_found: { person: "It is not in your Spaces any more", agent: docNotFound },
-  view_only: {
-    person: "You can’t edit it any more",
-    agent: refuse("not_allowed", "The person can't edit that doc any more. Tell them."),
-  },
-  place_changed: {
-    person: "It is in another Space now",
-    agent: refuse(
-      "not_allowed",
-      "The doc was moved to another Space, so nothing was changed. If your change still makes sense there, send the same call again: the person may be asked first.",
-    ),
-  },
-  invalid: { person: "Zeke could not read this doc", agent: cannotRead },
-  too_large: {
-    person: "It has no room for this",
-    agent: refuse("limit_exceeded", "The doc has no room for this."),
-  },
-  signed_out: {
-    person: "Sign in to this account again",
-    agent: refuse("storage_error", "The person has to sign in to this account again. Tell them."),
-  },
+/** Why the server did not do it, for the person and for the agent. */
+const failureOf = (
+  kind: StudioSpaceEditKind,
+  reason: Exclude<SpaceWriteFailed["reason"], "unknown">,
+): { readonly person: string; readonly agent: Failure } => {
+  const { notFound, viewOnly, moved, cannotRead, unreadableToPerson, noRoom } = words[kind];
+  return {
+    not_found: { person: "It is not in your Spaces any more", agent: notFound },
+    view_only: { person: "You can’t edit it any more", agent: viewOnly },
+    place_changed: { person: "It is in another Space now", agent: moved },
+    invalid: { person: unreadableToPerson, agent: cannotRead },
+    too_large: { person: "It has no room for this", agent: noRoom },
+    signed_out: { person: "Sign in to this account again", agent: signInAgain },
+  }[reason];
 };
+const signInAgain = refuse(
+  "storage_error",
+  "The person has to sign in to this account again. Tell them.",
+);
 
-const outcomeOfFailure = (reason: keyof typeof failures): SpaceEditOutcome => ({
+const outcomeOfFailure = (
+  kind: StudioSpaceEditKind,
+  reason: Exclude<SpaceWriteFailed["reason"], "unknown">,
+): SpaceEditOutcome => ({
   status: reason === "view_only" ? "view_only" : "failed",
-  failure: failures[reason].person,
+  failure: failureOf(kind, reason).person,
 });
 
 const viewOnly = (doc: SpaceDoc) =>
@@ -237,127 +236,16 @@ const viewOnly = (doc: SpaceDoc) =>
         agent: "The person can only view that Space, not edit it.",
       };
 
-const namedIn = (op: DocAgentOp): ReadonlyArray<string> =>
-  "blocks" in op ? op.blocks : op.op === "insert_blocks" && op.after !== null ? [op.after] : [];
+type Named = Pick<StudioSpaceEdit, "docId" | "docKind" | "title">;
 
-/** What the room compares: the blocks `ops` name first, then the latest read, while there is room. */
-const seenFor = (view: SpaceDocView, ops: ReadonlyArray<DocAgentOp>): SpaceEditWork["seen"] => {
-  const ids = new Set([...ops.flatMap(namedIn), ...[...view.blocks.keys()].toReversed()]);
-  const blocks: Array<{ readonly id: string; readonly mark: string }> = [];
-  let left = maxSeenBytes;
-  for (const id of ids) {
-    const mark = view.blocks.get(id);
-    if (mark === undefined) continue;
-    // Both are plain letters and digits; the rest is what JSON writes around them.
-    left -= id.length + mark.length + 20;
-    if (left < 0 || blocks.length >= maxSeenBlocks) break;
-    blocks.push({ id, mark });
-  }
-  return {
-    title: view.title,
-    blocks,
-    ...(view.stateVector.length > maxStateVectorLength ? {} : { stateVector: view.stateVector }),
-  };
-};
-
-/**
- * Who changed what the agent had read, `null` when that is not why it was refused. The person is
- * named only when nobody else is, as `"you"`.
- */
-const changedFirstBy = (
-  { problems, blocks, changedBy }: Refused,
-  { ops, seen }: SpaceEditWork,
-  viewerId: string,
-): Names | null => {
-  const marks = new Map(seen.blocks.map(({ id, mark }) => [id, mark]));
-  const isChanged = blocks.some(({ id, mark }) => {
-    const before = marks.get(id);
-    return before !== undefined && before !== mark;
-  });
-  const isFirst = problems.some(({ index, code }) => {
-    const op = index === null ? undefined : ops[index];
-    if (op === undefined) return false;
-    if (code === "not_found") {
-      const ids = namedIn(op);
-      return ids.length > 0 && ids.every((id) => marks.has(id));
-    }
-    return code === "version_conflict" && (op.op === "set_title" || isChanged);
-  });
-  if (!isFirst) return null;
-  const others = changedBy.filter(({ userId }) => userId !== viewerId);
-  return others.length > 0
-    ? others.map(({ name }) => cleanThreadLabel(name, "Someone"))
-    : changedBy.length > 0
-      ? ["you"]
-      : [];
-};
-
-const whoFirst = (names: Names): string =>
-  names[0] === "you"
-    ? "The person changed it first."
-    : `${names.length === 0 ? "Someone" : docEditorNames(names)} changed it first.`;
-
-const whyRefused = ({ problems, blocks }: Refused, changedBy: Names | null): Failure => {
-  const again = blocks.map(({ id }) => cleanAgentText(id));
-  return refuse(
-    problems[0]?.code === "version_conflict"
-      ? "invalid_payload"
-      : (problems[0]?.code ?? "invalid_payload"),
-    [
-      ...(changedBy === null ? [] : [whoFirst(changedBy)]),
-      ...problems.slice(0, maxProblems).map(({ index, op, message }) => {
-        const where = index === null ? "" : `ops[${index}]${op === null ? "" : ` (${op})`}: `;
-        // What the server shows with it is left out here: reading it is what counts.
-        return cleanAgentText(`${where}${message.replace(/ It is shown here.*$/su, "")}`);
-      }),
-      ...(problems.length > maxProblems ? [`${problems.length - maxProblems} more.`] : []),
-      ...(changedBy === null && problems.every(({ code }) => code !== "version_conflict")
-        ? []
-        : [
-            again.length === 0
-              ? "Read the doc again with zeke_read_space_doc."
-              : `Read again with zeke_read_space_doc and \`blocks\`: ${again.slice(0, maxReadAgain).join(", ")}${again.length > maxReadAgain ? ", and all pages of the doc" : ""}.`,
-            "If your change still makes sense then, send it anew, and keep what others wrote.",
-          ]),
-    ].join(" "),
-  );
-};
-
-const notesOf = ({ leftOut, lostComments, written, runId }: Edited): ReadonlyArray<string> => [
-  ...(runId === null ? ["The doc read like this already, so nothing was changed."] : []),
-  ...(leftOut.pictures > 0
-    ? ["Pictures in the markdown were left out, but for their words: agents can't add pictures."]
-    : []),
-  ...(leftOut.links
-    ? ["Links that are not to a web page or an email address were left out, but for their words."]
-    : []),
-  ...(leftOut.tables ? ["A table too large for a doc went in as plain text."] : []),
-  ...(lostComments === 0 ? [] : [`${lostComments} comments went with the words they were on.`]),
-  ...(written.length > maxNamedBlocks
-    ? [`${written.length} blocks changed; these are the first ${maxNamedBlocks}.`]
-    : []),
-];
-
-const docOf = ({ docId, title }: Pick<StudioSpaceEdit, "docId" | "title">) => ({
-  doc: { id: docId, title },
+const docOf = ({ docId, docKind, title }: Named) => ({
+  [docKind]: { id: docId, title },
 });
 
-const tellEdited = (edit: SavedSpaceEdit, answer: Edited): ZekeToolResponse => {
-  const notes = notesOf(answer);
-  return {
-    ok: true,
-    data: {
-      state: "edited",
-      ...docOf({ docId: edit.docId, title: docLabel(answer) }),
-      changed: answer.written.slice(0, maxNamedBlocks).map(({ id, wasId, start }) => ({
-        id: cleanAgentText(id),
-        ...(wasId === undefined ? {} : { wasId: cleanAgentText(wasId) }),
-        start: cleanAgentText(start),
-      })),
-      ...(notes.length === 0 ? {} : { notes }),
-    },
-  };
-};
+const tellEdited = (edit: SavedSpaceEdit, { title, told }: Edited): ZekeToolResponse => ({
+  ok: true,
+  data: { state: "edited", ...docOf({ ...edit, title: docLabel({ title }) }), ...told },
+});
 
 /** What a call that was settled, or asked, before is told. */
 const answerOf = (edit: SavedSpaceEdit): ZekeToolResponse => {
@@ -368,7 +256,7 @@ const answerOf = (edit: SavedSpaceEdit): ZekeToolResponse => {
         state: "edited",
         ...docOf(edit),
         notes: [
-          "This same call was done before, so nothing was done again. Read the doc before you go on. To do it once more, change something in the call.",
+          "This same call was done before, so nothing was done again. Read it before you go on. To do it once more, change something in the call.",
         ],
       },
     };
@@ -377,26 +265,30 @@ const answerOf = (edit: SavedSpaceEdit): ZekeToolResponse => {
     return { ok: true, data: { state: "waiting", ...docOf(edit), next: waitingNext } };
   }
   if (edit.status === "changed_first") {
-    return refuse("not_allowed", `${whoFirst(edit.changedBy)} Read the doc again.`);
+    return refuse("not_allowed", `${whoFirst(edit.changedBy)} Read it again.`);
   }
   return edit.status === "failed" || edit.status === "view_only"
-    ? refuse("not_allowed", `${edit.failure ?? "The person can't edit that doc"}.`)
+    ? refuse("not_allowed", `${edit.failure ?? "The person can't edit it"}.`)
     : refuse("not_allowed", "The person did not allow this. Do not ask again.");
 };
 
 /** One the person allowed is a run of its own, so that they can tell, and undo, it by itself. */
 const runKeyOf = ({ id, runId, isAsked }: SavedSpaceEdit) => (isAsked ? `${runId}:${id}` : runId);
 
-const wasEdited = ({ title }: Pick<StudioSpaceEdit, "title">) =>
-  `The person allowed your change to the doc “${title}”, and it is live. Read the doc again before you change more there.`;
+const wasEdited = ({ docKind, title }: Pick<StudioSpaceEdit, "docKind" | "title">) =>
+  `The person allowed your change to the ${docKind} “${title}”, and it is live. Read it again before you change more there.`;
 
-/** A doc as it is now, with the Spaces the person is in; `doc` is `null` when it is in none of them. */
+/** One as it is now, with the Spaces the person is in; `doc` is `null` when it is in none of them. */
 interface FoundDoc {
-  readonly isSupported: boolean;
+  /** Whether the server records what agents change in each kind, so that it can be undone. */
+  readonly isSupported: Readonly<Record<StudioSpaceEditKind, boolean>>;
   readonly spaces: ReadonlyArray<SpaceSummary>;
   readonly doc: SpaceDoc | null;
   readonly spaceName: string;
 }
+
+const beingMoved = ({ docKind }: SavedSpaceEdit) =>
+  fail("invalid_state", `This ${docKind} is being moved. Try again in a moment.`);
 
 export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
   const { store, workspace, writing, views } = deps;
@@ -429,7 +321,10 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
       const doc =
         details === null ? undefined : spaceDocsIn([{ ...details, _tag: "Doc" }], spaces)[0];
       return {
-        isSupported: list.agentDocEditsSupported === true,
+        isSupported: {
+          doc: list.agentDocEditsSupported === true,
+          whiteboard: list.agentBoardEditsSupported === true,
+        },
         spaces,
         doc: doc ?? null,
         spaceName: spaceLabel(spaces.find(({ id }) => id === doc?.spaceId) ?? { name: "" }),
@@ -471,7 +366,17 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
       const agent = yield* agentNameOf(scope, runId);
       yield* note(
         scope,
-        { id, chatId, runId, agent, docId: null, title: "", spaceId, spaceName: "" },
+        {
+          id,
+          chatId,
+          runId,
+          agent,
+          docId: null,
+          docKind: "doc",
+          title: "",
+          spaceId,
+          spaceName: "",
+        },
         { status: "no_access" },
       ).pipe(Effect.uninterruptible);
     });
@@ -480,7 +385,7 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
     deps.notices
       .show(scope, {
         id: `agent-edit:${edit.id}`,
-        title: `${edit.agent} wants to edit a doc`,
+        title: `${edit.agent} wants to edit a ${edit.docKind}`,
         subtitle: edit.title,
         text: studioSpaceEditPlace(edit),
         target: { kind: "thread", chatId: edit.chatId },
@@ -517,26 +422,19 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
     scope: StudioScope,
     edit: SavedSpaceEdit,
     work: SpaceEditWork,
-  ): Effect.Effect<Extract<Delivery, { kind: "edited" | "refused" }>, SpaceWriteFailed> =>
-    writing
-      .edit(scope, edit.docId ?? "", {
+  ): Effect.Effect<WorkAnswer, SpaceWriteFailed> =>
+    sendWork(
+      writing,
+      scope,
+      edit.docId ?? "",
+      {
         callId: edit.callId,
         runKey: runKeyOf(edit),
         agent: edit.agent,
         spaceId: edit.spaceId,
-        ...work,
-      })
-      .pipe(
-        Effect.map((answer) =>
-          "problems" in answer
-            ? {
-                kind: "refused",
-                answer,
-                changedBy: changedFirstBy(answer, work, scope.accountId),
-              }
-            : { kind: "edited", answer },
-        ),
-      );
+      },
+      work,
+    );
 
   /** What became of an earlier try the server never answered. */
   const earlierTry = (scope: StudioScope, edit: SavedSpaceEdit) =>
@@ -548,16 +446,8 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
   const rememberOwn = (
     scope: StudioScope,
     { chatId, docId }: SavedSpaceEdit,
-    answer: Edited,
-    ops: ReadonlyArray<DocAgentOp>,
-  ) =>
-    Effect.sync(() =>
-      views.wrote({ scope, chatId }, docId ?? "", {
-        title: ops.some(({ op }) => op === "set_title") ? answer.title : null,
-        written: answer.written,
-        goneIds: ops.flatMap((op) => ("blocks" in op ? op.blocks : [])),
-      }),
-    );
+    learnt: SpaceDocWritten,
+  ) => Effect.sync(() => views.wrote({ scope, chatId }, docId ?? "", learnt));
 
   const deliverOnce = makeStudioDeliveries<Delivery, StudioStoreError>(deps.serviceScope);
 
@@ -573,7 +463,7 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
       keyOf(scope, edit.id),
       send(scope, edit, work).pipe(
         Effect.tap((told) =>
-          told.kind === "edited" ? rememberOwn(scope, edit, told.answer, work.ops) : Effect.void,
+          told.kind === "edited" ? rememberOwn(scope, edit, told.learnt) : Effect.void,
         ),
         Effect.catchTag("SpaceWriteFailed", ({ reason }) =>
           // Refused now, which says nothing of the earlier try.
@@ -591,14 +481,13 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
         Effect.map(
           (told): { readonly told: Delivery; readonly outcome: SpaceEditOutcome | null } => {
             if (told.kind === "edited") {
-              const { runId, title } = told.answer;
+              const { isSame, title } = told;
               return {
                 told,
                 // Of one that changed nothing the person has nothing to see.
-                outcome:
-                  runId === null
-                    ? { status: "refused" }
-                    : { status: "edited", title: docLabel({ title }) },
+                outcome: isSame
+                  ? { status: "refused" }
+                  : { status: "edited", title: docLabel({ title }) },
               };
             }
             if (told.kind === "refused") {
@@ -618,7 +507,8 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
             // The server may have it, so it stays on its way until the same call is made again.
             return {
               told,
-              outcome: told.isLost || reason === "unknown" ? null : outcomeOfFailure(reason),
+              outcome:
+                told.isLost || reason === "unknown" ? null : outcomeOfFailure(edit.docKind, reason),
             };
           },
         ),
@@ -640,12 +530,12 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
   ): Effect.Effect<ZekeToolResponse, StudioStoreError> =>
     deliver(call.scope, edit, work, isAgain).pipe(
       Effect.map((delivery): ZekeToolResponse => {
-        if (delivery.kind === "edited") return tellEdited(edit, delivery.answer);
-        if (delivery.kind === "refused") return whyRefused(delivery.answer, delivery.changedBy);
+        if (delivery.kind === "edited") return tellEdited(edit, delivery);
+        if (delivery.kind === "refused") return delivery.agent;
         if (delivery.kind === "arrived") return answerOf({ ...edit, status: "edited" });
         const { reason, isLost } = delivery;
         if (reason === "unknown") return unknownOutcome;
-        if (!isLost) return failures[reason].agent;
+        if (!isLost) return failureOf(edit.docKind, reason).agent;
         return reason === "not_found" || reason === "view_only" ? nobodyCanSay : unknownOutcome;
       }),
       Effect.timeoutOrElse({
@@ -657,36 +547,30 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
       }),
     );
 
-  /** What the doc's room would say now, so that nobody is asked for a change that can't be made. */
+  /** What the server would say now, so that nobody is asked for a change that can't be made. */
   const tryHere = (
     scope: StudioScope,
+    kind: StudioSpaceEditKind,
     doc: SpaceDoc,
-    { ops, seen }: SpaceEditWork,
-  ): Effect.Effect<Failure | Refused | "same" | null, WorkspaceReadFailed> =>
+    work: SpaceEditWork,
+  ): Effect.Effect<Failure | WorkRefused | "same" | null, WorkspaceReadFailed> =>
     Effect.gen(function* () {
-      if (doc.formatVersion > newestDocFormatVersionOf("doc")) return cannotRead;
+      if (!isKnownFormat(kind, doc.formatVersion)) return words[kind].cannotRead;
       const update = yield* workspace.docState(scope, doc.id);
       return yield* Effect.try({
-        try: () => {
-          const answer = applyStudioDocOps({ title: doc.title, update }, ops, {
-            title: seen.title,
-            blocks: new Map(seen.blocks.map(({ id, mark }) => [id, mark])),
-          });
-          if (!answer.ok) {
-            return { problems: answer.problems, blocks: answer.blocks, changedBy: [] };
-          }
-          const { blocks, title } = answer.changes;
-          return blocks.length === 0 && title === null ? "same" : null;
-        },
+        try: () => tryWork({ title: doc.title, update }, work, scope.accountId),
         catch: () => null,
-      }).pipe(Effect.orElseSucceed(() => cannotRead));
+      }).pipe(Effect.orElseSucceed(() => words[kind].cannotRead));
     });
 
-  const editSpaceDoc = (
+  const editSpaceItem = (
     call: ZekeToolCall,
-    { doc: reference, ops }: EditArgs,
+    kind: StudioSpaceEditKind,
+    reference: string,
+    workOf: (view: SpaceDocView) => SpaceEditWork,
   ): Effect.Effect<ZekeToolResponse, StudioStoreError> =>
     Effect.suspend(() => {
+      const { notFound, notReadYet, serverTooOld } = words[kind];
       // As the call arrived: an agent sends several at once, and what another reads meanwhile
       // did not go into this one.
       const seenThen = views.now();
@@ -704,20 +588,20 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
           return answerOf(before);
         }
         const docId = spaceDocIdOf(workspace.origin, scope, reference);
-        if (docId === undefined) return docNotFound;
+        if (docId === undefined) return notFound;
         const view = seenThen({ scope, chatId }, docId);
         const { isSupported, doc, spaces, spaceName } = yield* findDoc(scope, docId);
-        if (!isSupported) return serverTooOld;
+        if (!isSupported[kind]) return serverTooOld;
         if (doc === null) {
           if (view !== undefined && spaces.every(({ id }) => id !== view.spaceId)) {
             yield* spaceLost(call, { spaceId: view.spaceId, docId });
           }
-          return docNotFound;
+          return notFound;
         }
-        if (doc.kind !== "doc") {
+        if (doc.kind !== kind) {
           return refuse(
             "not_allowed",
-            `That is of kind \`${kindNames[doc.kind]}\`, and agents can't change that kind in a Space: only docs of kind \`doc\`.`,
+            `That is of kind \`${doc.kind}\`, not \`${kind}\`: ${otherTools[doc.kind]}.`,
           );
         }
         const input: SpaceEditInput = {
@@ -726,6 +610,7 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
           runId,
           agent: studioAgentNames[run.target.provider],
           docId,
+          docKind: kind,
           title: docLabel(doc),
           spaceId: doc.spaceId,
           spaceName,
@@ -741,28 +626,28 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
           return refuse("not_allowed", agent);
         }
         if (view === undefined) return notReadYet;
-        const work: SpaceEditWork = { ops, seen: seenFor(view, ops) };
+        const work = workOf(view);
         const isFull = run.target.options.permissionMode === "full_access";
         const isUnasked =
           (isFull && (yield* store.getSettings(scope)).fullAccessMayEditSpaces === true) ||
           (yield* isTagged(call, doc));
         if (!isUnasked) {
-          const problem = yield* tryHere(scope, doc, work);
+          const problem = yield* tryHere(scope, kind, doc, work);
           if (problem === "same") {
             return {
               ok: true,
               data: {
                 state: "edited",
                 ...docOf(input),
-                notes: ["The doc read like this already, so nothing was changed."],
+                notes: [sameAsBefore[kind]],
               },
             } satisfies ZekeToolResponse;
           }
           if (problem !== null && "ok" in problem) return problem;
           if (problem !== null) {
-            const changedBy = changedFirstBy(problem, work, scope.accountId);
+            const { changedBy, agent } = problem;
             if (changedBy !== null) yield* noteFor({ status: "changed_first", changedBy });
-            return whyRefused(problem, changedBy);
+            return agent;
           }
         }
         // Never under the scope's lock, which deleting or settling the thread holds until this
@@ -801,9 +686,9 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
         Effect.catchTag("WorkspaceReadFailed", ({ reason }) =>
           Effect.succeed(
             reason === "not_found"
-              ? docNotFound
+              ? notFound
               : reason === "signed_out"
-                ? failures.signed_out.agent
+                ? signInAgain
                 : reason === "invalid"
                   ? refuse("invalid_payload", "The workspace did not take this request.")
                   : refuse("storage_error", "Zeke could not reach the workspace. Try again."),
@@ -815,6 +700,19 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
         }),
       );
     });
+
+  const editSpaceDoc = (call: ZekeToolCall, { doc, ops }: typeof zekeEditSpaceDocTool.args.Type) =>
+    editSpaceItem(call, "doc", doc, (view) => docWorkOf(view, ops));
+
+  const editSpaceWhiteboard = (
+    call: ZekeToolCall,
+    { whiteboard, boardOps, title }: typeof zekeEditSpaceWhiteboardTool.args.Type,
+  ) =>
+    boardOps.length === 0 && title === undefined
+      ? Effect.succeed(refuse("invalid_payload", "Give at least one operation, or a `title`."))
+      : editSpaceItem(call, "whiteboard", whiteboard, (view) =>
+          boardWorkOf(view, { boardOps, ...(title === undefined ? {} : { title }) }),
+        );
 
   type Answer = StudioAnswer<{ readonly edit: StudioSpaceEdit }>;
 
@@ -842,10 +740,9 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
 
   const cannotTell = fail(
     "invalid_state",
-    "Zeke can’t tell yet whether your earlier try changed the doc. Try again in a moment.",
+    "Zeke can’t tell yet whether your earlier try changed it. Try again in a moment.",
   );
   const unreachable = fail("invalid_state", "Zeke could not reach the workspace. Try again.");
-  const beingMoved = fail("invalid_state", "This doc is being moved. Try again in a moment.");
   const signedOut = fail("not_signed_in", "Sign in to this account again.");
 
   /** Records `outcome`, unless a press before this one, which got no answer, did arrive. */
@@ -868,7 +765,7 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
       scope,
       edit,
       { status: "declined" },
-      `The person declined your change to the doc “${edit.title}”. Do not ask for it again.`,
+      `The person declined your change to the ${edit.docKind} “${edit.title}”. Do not ask for it again.`,
     );
 
   const allow = (
@@ -883,16 +780,17 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
           scope,
           before,
           { status, failure },
-          `The person allowed your change to the doc “${edit.title}”, but nothing was changed: ${failure}.`,
+          `The person allowed your change to the ${edit.docKind} “${edit.title}”, but nothing was changed: ${failure}.`,
         );
       const work = yield* store.getSpaceEditWork(scope, edit.id);
       if (work === null) return closed;
       // As of now: what was true when it was asked may not be any more.
       const { doc, spaceName, isSupported } = yield* findDoc(scope, edit.docId ?? "");
-      if (doc === null || doc.kind !== "doc") {
-        return yield* cannot(edit, failures.not_found.person, "failed");
+      if (doc === null || doc.kind !== edit.docKind) {
+        return yield* cannot(edit, failureOf(edit.docKind, "not_found").person, "failed");
       }
-      if (!isSupported) return fail("invalid_state", "This workspace’s server can’t do this now.");
+      if (!isSupported[edit.docKind])
+        return fail("invalid_state", "This workspace’s server can’t do this now.");
       if (!canEditWithDocRole(doc.role)) {
         return yield* cannot(edit, viewOnly(doc).failure, "view_only");
       }
@@ -921,7 +819,7 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
       if (isMoved) {
         return fail(
           "invalid_state",
-          `This doc is in ${spaceName} now. Look again, then press Allow.`,
+          `This ${edit.docKind} is in ${spaceName} now. Look again, then press Allow.`,
         );
       }
       const { before, data: sent } = updated;
@@ -929,25 +827,34 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
       if (answer["_tag"] === "Success") {
         const { success: told } = answer;
         if (told.kind === "edited") {
-          const title = docLabel(told.answer);
-          return yield* record(scope, edit.id, { status: "edited", title }, wasEdited({ title }));
+          const title = docLabel(told);
+          return yield* record(
+            scope,
+            edit.id,
+            { status: "edited", title },
+            wasEdited({ ...edit, title }),
+          );
         }
         if (told.changedBy === null) {
-          return yield* cannot(before, "The change does not fit the doc any more", "failed");
+          return yield* cannot(
+            before,
+            `The change does not fit the ${edit.docKind} any more`,
+            "failed",
+          );
         }
         const { changedBy } = told;
         return yield* record(
           scope,
           edit.id,
           { status: "changed_first", changedBy },
-          `The person allowed your change to the doc “${sent.title}”, but nothing was changed: ${whoFirst(changedBy)} Read the doc again. If your change still makes sense, send it anew, and keep what others wrote.`,
+          `The person allowed your change to the ${edit.docKind} “${sent.title}”, but nothing was changed: ${whoFirst(changedBy)} Read it again. If your change still makes sense, send it anew, and keep what others did.`,
         );
       }
       const { reason } = answer.failure;
       if (reason !== "unknown" && reason !== "signed_out" && reason !== "place_changed") {
         return yield* cannot(
           before,
-          failures[reason].person,
+          failureOf(edit.docKind, reason).person,
           reason === "view_only" ? "view_only" : "failed",
         );
       }
@@ -959,7 +866,7 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
       ).pipe(Effect.catchIf(isOver, () => Effect.void));
       if (reason === "place_changed") {
         // Moved since it was looked for above: looked for anew, it asks for the Space it is in.
-        return wasMoved ? beingMoved : yield* allow(scope, edit, true);
+        return wasMoved ? beingMoved(edit) : yield* allow(scope, edit, true);
       }
       return reason === "signed_out" ? signedOut : unreachable;
     }).pipe(
@@ -977,7 +884,7 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
       action === "decline" ? decline(scope, waiting) : allow(scope, waiting),
     );
 
-  return { editSpaceDoc, answerAsPerson, spaceLost };
+  return { editSpaceDoc, editSpaceWhiteboard, answerAsPerson, spaceLost };
 };
 
 export type StudioSpaceEditingService = ReturnType<typeof makeStudioSpaceEditing>;

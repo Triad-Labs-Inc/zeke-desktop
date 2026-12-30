@@ -1,10 +1,12 @@
 import type {
   BoardCardHost,
+  BoardChangedItem,
   BoardComments,
   BoardEditorHandle,
   BoardFullness,
   BoardStatus,
 } from "@zeke/board-editor";
+import { docAgentChangedItems } from "@zeke/shared/docAgentRunsView";
 import type { WhiteboardLook } from "@zeke/shared/whiteboard";
 import {
   type ReactNode,
@@ -28,10 +30,13 @@ import { documentPageViewOf } from "../lib/documentPageView.ts";
 import { type BoardCardSources, useBoardCards } from "../lib/useBoardCards.ts";
 import { useBoardPictures } from "../lib/useBoardPictures.ts";
 import { useBoardPrivateCopy } from "../lib/useBoardPrivateCopy.ts";
+import { docCapabilitiesOf } from "../lib/docCapabilities.ts";
+import { useDocAgentRuns } from "../lib/useDocAgentRuns.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import { type DocSessionStore, shallowEqual, useDocSessionValue } from "../lib/useDocSession.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { SavedCopyNotice } from "./deck-banners.tsx";
+import { DocAgentBar } from "./doc-agent-bar.tsx";
 import { EditorPresence, type PresencePick } from "./doc-presence.tsx";
 import { DocsSidebarToggle } from "./docs-sidebar-toggle.tsx";
 import {
@@ -164,6 +169,7 @@ function OpenWhiteboardPage({
   const [exportFormat, setExportFormat] = useState<BoardExportFormat | null>(null);
   const isShared = frame.doc !== undefined && !isOutsideSpaces(frame.doc);
   const isOpen = status !== null && frame.gone === null;
+  const agents = useBoardAgents({ entry, docId, frame, board });
   return (
     <DocumentFrame
       frame={frame}
@@ -243,7 +249,8 @@ function OpenWhiteboardPage({
       >
         <div className="flex min-w-0 flex-1 flex-col">
           {history.cover}
-          <div hidden={history.cover !== null} className="flex min-h-0 flex-1 flex-col">
+          <div hidden={history.cover !== null} className="relative flex min-h-0 flex-1 flex-col">
+            {agents.bar}
             {ydoc === null || cards === null ? (
               <WhiteboardLoading title={docTitleOf(frame.title)} />
             ) : (
@@ -253,6 +260,8 @@ function OpenWhiteboardPage({
                 ydoc={ydoc}
                 frame={frame}
                 docId={docId}
+                changedItems={agents.changedItems}
+                coveredTop={agents.coveredTop}
                 pictures={pictures}
                 cards={cards.host}
                 comments={comments.canvas}
@@ -289,10 +298,79 @@ function OpenWhiteboardPage({
   );
 }
 
+/** How far the bar of agents' changes stands from the edge of the board. */
+const barInset = 12;
+
+/** What agents changed on a Space's board: the bar over it, and what it outlines. */
+function useBoardAgents({
+  entry,
+  docId,
+  frame: { store, doc, gone },
+  board,
+}: {
+  entry: AccountWorkspace;
+  docId: string;
+  frame: DocumentFrameState;
+  board: RefObject<BoardEditorHandle | null>;
+}): {
+  readonly bar: ReactNode;
+  readonly changedItems: ReadonlyArray<BoardChangedItem>;
+  readonly coveredTop: number;
+} {
+  const canUndo = useDocSessionValue(
+    store,
+    (snapshot) => docCapabilitiesOf(snapshot.state, undefined).bodyMode === "edit",
+  );
+  const canSeeHistory = useDocSessionValue(
+    store,
+    (snapshot) => docCapabilitiesOf(snapshot.state, doc?.role).canSeeHistory,
+  );
+  const { runs, view } = useDocAgentRuns({
+    accountId: entry.accountId,
+    workspaceId: entry.workspace.id,
+    docId,
+    isInSpace: gone === null && typeof doc?.spaceId === "string",
+    // By the listed role until the session says, as on a doc's page.
+    canEdit: canSeeHistory,
+  });
+  const [height, setHeight] = useState(0);
+  const onResize = useCallback((by: number) => setHeight((before) => before + by), []);
+  const { marks } = view;
+  const changedItems = useMemo(() => docAgentChangedItems(marks), [marks]);
+  const shown = useRef(changedItems);
+  useEffect(() => {
+    shown.current = changedItems;
+  });
+  const showChanges = useCallback(
+    () => void board.current?.showItems(shown.current.map(({ id }) => id)),
+    [board],
+  );
+  const leave = useCallback(() => board.current?.focus(), [board]);
+  return {
+    changedItems,
+    coveredTop: runs === null || height === 0 ? 0 : height + barInset,
+    bar:
+      runs === null ? null : (
+        <DocAgentBar
+          overBoard
+          viewerId={entry.accountId}
+          view={view}
+          runs={runs}
+          canUndo={canUndo}
+          onResize={onResize}
+          onScrollToChange={showChanges}
+          onLeave={leave}
+        />
+      ),
+  };
+}
+
 function WhiteboardBody({
   ydoc,
   frame,
   docId,
+  changedItems,
+  coveredTop,
   pictures,
   cards,
   comments,
@@ -303,6 +381,8 @@ function WhiteboardBody({
   ydoc: Y.Doc;
   frame: DocumentFrameState;
   docId: string;
+  changedItems: ReadonlyArray<BoardChangedItem>;
+  coveredTop: number;
   pictures: ReturnType<typeof useBoardPictures>;
   cards: BoardCardHost;
   comments: BoardComments | undefined;
@@ -345,6 +425,8 @@ function WhiteboardBody({
       ydoc={ydoc}
       docId={docId}
       canEdit={state?.canEdit === true}
+      changedItems={changedItems}
+      coveredTop={coveredTop}
       pictures={pictures}
       cards={cards}
       comments={comments}

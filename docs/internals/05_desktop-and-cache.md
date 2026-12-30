@@ -177,7 +177,8 @@
   only a read and the agent's own writing count as seeing. Agents never get or send the file itself,
   so a card's target and `frozen` content stay out of their reach
   ([studioBoardAgents.ts](../../apps/desktop/src/main/studio/studioBoardAgents.ts)). A Space's board
-  takes the same operations through its room on the server.
+  takes the same operations through its room on the server. What is refused there names items by id
+  only: their words would reach an agent without the read that counts as seeing them.
 - **Keep or Discard goes by field, not by checkpoint:** `board_run_changes` holds what each run
   did to each item as steps, before and after, and Discard walks them from last to first, field by
   field, only while the board holds what the step left
