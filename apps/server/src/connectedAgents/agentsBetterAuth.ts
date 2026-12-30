@@ -33,6 +33,8 @@ export const makeAgentsBetterAuth = (
   options: ClientDiscoveryOptions & {
     readonly secret: Redacted.Redacted;
     readonly publicOrigin: string;
+    /** The connection the person approved with this very call, if any. */
+    readonly approvedConnection: () => string | undefined;
   },
 ) => {
   const resource = mcpResourceOf(options.publicOrigin);
@@ -46,6 +48,19 @@ export const makeAgentsBetterAuth = (
         resource,
         loginPage: agentsSignInPath,
         consentPage: agentsApprovePath,
+        // Never shown: configured because only this gives a code, and every
+        // token after it, the id of the connection it is for.
+        postLogin: {
+          page: agentsApprovePath,
+          shouldRedirect: () => false,
+          consentReferenceId: () => {
+            const connectionId = options.approvedConnection();
+            if (connectionId === undefined) {
+              throw new Error("An app was approved without a connection.");
+            }
+            return connectionId;
+          },
+        },
         scopes: allAgentScopes,
         advertisedMetadata: { scopes_supported: [...baseAgentScopes] },
         grantTypes: ["authorization_code", "refresh_token"],

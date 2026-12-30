@@ -1,19 +1,32 @@
 import type { Database as AuthDatabase } from "@alchemy.run/better-auth";
 import { ipv6Groups } from "@zeke/shared/linkPreviewAddresses";
 import { RuntimeContext } from "alchemy";
-import { Effect, type Layer, Option, type Redacted } from "effect";
+import { Effect, type Layer, Option, type Redacted, type Scope } from "effect";
 import { HttpServerRequest, toWeb } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { authBasePath } from "../Auth.ts";
 import { readAtMost } from "../files/fileBodies.ts";
 import type { PublicFetchDeps } from "../linkPreviews/publicFetch.ts";
+import { pageFileResponse } from "../pages.ts";
 import {
+  agentsApprovePath,
   agentsAuthPaths,
+  agentsSignInPath,
   authorizationServerDocument,
   authorizationServerDocumentPaths,
   mcpResourceOf,
   protectedResourceDocument,
   protectedResourceDocumentPaths,
 } from "./agentAddresses.ts";
+import { approvalScriptPath } from "./approvalPages.ts";
+import {
+  type ApprovalPage,
+  type ApprovalsDeps,
+  makeApprovals,
+  problemAnswer,
+} from "./approvals.ts";
+import { approvalScript } from "./approvalScript.ts";
 import { baseAgentScopes, requestedAgentScopes } from "./agentScopes.ts";
 import { newAppFromHeader } from "./clientDiscovery.ts";
 import { makeClientDocuments } from "./clientDocuments.ts";
@@ -23,7 +36,8 @@ import type { ConnectedAgentsService } from "./ConnectedAgents.ts";
 /**
  * The routes of connected agents, when they are on. Better Auth's plugins
  * do the OAuth work (`agentsBetterAuth.ts`), behind this gate: only the
- * routes here reach them, each with only what it needs. An app's own
+ * routes here reach them, each with only what it needs. The pages where a
+ * person decides are ours (`approvals.ts`). An app's own
  * requests (registering, tokens) arrive without the browser's cookies, so
  * nobody's session can ever count there, and any web page may send them.
  *
@@ -33,7 +47,10 @@ import type { ConnectedAgentsService } from "./ConnectedAgents.ts";
 /** Whether a network address may send now; it is only counted, never kept. */
 type AllowsAddress = (address: string) => Effect.Effect<boolean>;
 
-export interface ConnectedAgentsDeps extends Pick<PublicFetchDeps, "fetch" | "resolve"> {
+export interface ConnectedAgentsDeps
+  extends
+    Pick<PublicFetchDeps, "fetch" | "resolve">,
+    Pick<ApprovalsDeps, "database" | "currentSession"> {
   readonly authDatabase: Layer.Layer<AuthDatabase>;
   readonly secret: Redacted.Redacted;
   readonly publicOrigin: string;
@@ -42,6 +59,7 @@ export interface ConnectedAgentsDeps extends Pick<PublicFetchDeps, "fetch" | "re
 }
 
 const bodyMaxBytes = 16 * 1024;
+const approvalMaxBytes = 64 * 1024;
 const queryMaxLength = 8 * 1024;
 
 /** No cookie is ever read behind these, so any web page may read the answers. */
@@ -82,13 +100,14 @@ const counted = Effect.map(HttpServerRequest, (request) =>
 );
 
 /** The body when it fits, else `undefined`. */
-const readBody = Effect.gen(function* () {
-  const web = yield* toWeb(yield* HttpServerRequest).pipe(Effect.option);
-  if (Option.isNone(web) || web.value.body === null) {
-    return undefined;
-  }
-  return Option.getOrUndefined(yield* readAtMost(web.value.body, bodyMaxBytes));
-});
+const readBody = (maxBytes: number) =>
+  Effect.gen(function* () {
+    const web = yield* toWeb(yield* HttpServerRequest).pipe(Effect.option);
+    if (Option.isNone(web) || web.value.body === null) {
+      return undefined;
+    }
+    return Option.getOrUndefined(yield* readAtMost(web.value.body, maxBytes));
+  });
 
 const parseJson = (bytes: Uint8Array): unknown => {
   try {
@@ -137,6 +156,15 @@ export const authorizeQuery = (search: string, resource: string): string | undef
   return query.toString();
 };
 
+/** Better Auth's own page for a request with nowhere safe to send the app its error. */
+const errorPath = `${authBasePath}/error`;
+
+const showPage = ({ status, html }: ApprovalPage) =>
+  pageFileResponse(html, "text/html; charset=utf-8").pipe(HttpServerResponse.setStatus(status));
+
+const answerScript = (body: object, status: number) =>
+  HttpServerResponse.jsonUnsafe(body, { status, headers: notStored });
+
 export const makeConnectedAgents = (deps: ConnectedAgentsDeps): ConnectedAgentsService => {
   const { publicOrigin } = deps;
   const clientDocument = makeClientDocuments({
@@ -144,6 +172,10 @@ export const makeConnectedAgents = (deps: ConnectedAgentsDeps): ConnectedAgentsS
     resolve: deps.resolve,
     ownHost: new URL(publicOrigin).hostname,
   });
+
+  // The connection a person just approved, for the Better Auth call that
+  // makes its code: the plugin asks for it in a callback with no request.
+  const approved = new AsyncLocalStorage<string>();
 
   // Kept once made, and made again when the request making it was cut
   // short: a promise of a request that ended never settles on Workers.
@@ -153,6 +185,7 @@ export const makeConnectedAgents = (deps: ConnectedAgentsDeps): ConnectedAgentsS
         secret: deps.secret,
         publicOrigin,
         clientDocument,
+        approvedConnection: () => approved.getStore(),
         allowsNewApp: (address) => Effect.runPromise(deps.allowsRegistration(address)),
       }),
     ),
@@ -165,11 +198,12 @@ export const makeConnectedAgents = (deps: ConnectedAgentsDeps): ConnectedAgentsS
   );
 
   /** Better Auth's answer to a request built here, never the one that came. */
-  const ask = (path: string, init: RequestInit) =>
+  const ask = (path: string, init: RequestInit, connectionId?: string) =>
     Effect.gen(function* () {
       const auth = yield* (yield* betterAuth).auth;
+      const send = () => auth.handler(new Request(`${publicOrigin}${path}`, init));
       return yield* Effect.tryPromise(() =>
-        auth.handler(new Request(`${publicOrigin}${path}`, init)),
+        connectionId === undefined ? send() : approved.run(connectionId, send),
       );
     }).pipe(
       Effect.provide(RuntimeContext.phantom),
@@ -184,18 +218,12 @@ export const makeConnectedAgents = (deps: ConnectedAgentsDeps): ConnectedAgentsS
   const authorize = Effect.gen(function* () {
     const from = yield* counted;
     if (!(yield* deps.allowsRequest(from))) {
-      return HttpServerResponse.text("Too many requests. Try again in a minute.", tooMany);
+      return showPage(problemAnswer("tooMany"));
     }
     const request = yield* HttpServerRequest;
     const query = authorizeQuery(new URL(request.originalUrl).search, mcpResourceOf(publicOrigin));
     if (query === undefined) {
-      return HttpServerResponse.text(
-        "This request is not valid. Go back to the app and try again.",
-        {
-          status: 400,
-          headers: notStored,
-        },
-      );
+      return showPage(problemAnswer("broken"));
     }
     const cookie = request.headers["cookie"];
     const answer = yield* ask(`${agentsAuthPaths.authorize}?${query}`, {
@@ -205,14 +233,94 @@ export const makeConnectedAgents = (deps: ConnectedAgentsDeps): ConnectedAgentsS
         ...(cookie === undefined ? {} : { cookie }),
       },
     });
-    return HttpServerResponse.fromWeb(answer).pipe(HttpServerResponse.setHeaders(notStored));
+    if (answer.status >= 400) {
+      return showPage(
+        problemAnswer(
+          answer.status === 429 ? "tooMany" : answer.status < 500 ? "broken" : "unavailable",
+        ),
+      );
+    }
+    const to = answer.headers.get("location");
+    return to !== null && new URL(to, publicOrigin).href.startsWith(`${publicOrigin}${errorPath}?`)
+      ? showPage(problemAnswer("broken"))
+      : HttpServerResponse.fromWeb(answer).pipe(HttpServerResponse.setHeaders(notStored));
   });
+
+  const approvals = makeApprovals({
+    database: deps.database,
+    secret: deps.secret,
+    currentSession: deps.currentSession,
+    startAgainAt: (request) => {
+      const query = authorizeQuery(request.toString(), mcpResourceOf(publicOrigin));
+      // Better Auth takes no bare `*` in an address to come back to.
+      return query && `${agentsAuthPaths.authorize}?${query.replaceAll("*", "%2A")}`;
+    },
+    answer: ({ request, approved: yes }) =>
+      Effect.gen(function* () {
+        const { headers } = yield* HttpServerRequest;
+        const answer = yield* ask(
+          `${authBasePath}/oauth2/consent`,
+          {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              accept: "application/json",
+              origin: publicOrigin,
+              cookie: headers["cookie"] ?? "",
+            },
+            body: JSON.stringify({
+              accept: yes !== undefined,
+              oauth_query: request,
+              ...(yes === undefined ? {} : { scope: yes.scopes.join(" ") }),
+            }),
+          },
+          yes?.connectionId,
+        );
+        const said: unknown = yield* Effect.promise(() => answer.json().catch(() => undefined));
+        const url: unknown = Reflect.get(Object(said), "url");
+        return answer.ok && typeof url === "string" ? url : undefined;
+      }),
+  });
+
+  /** A page of the approval, for a browser that may still ask. */
+  const approvalRoute = (
+    pageOf: (search: string) => Effect.Effect<ApprovalPage, never, HttpServerRequest | Scope.Scope>,
+  ) =>
+    Effect.gen(function* () {
+      if (!(yield* deps.allowsRequest(yield* counted))) {
+        return showPage(problemAnswer("tooMany"));
+      }
+      const { originalUrl } = yield* HttpServerRequest;
+      return showPage(yield* pageOf(new URL(originalUrl, publicOrigin).search));
+    }).pipe(Effect.scoped);
+  const signInPage = approvalRoute(approvals.signInPage);
+  const approvalPage = approvalRoute(approvals.approvalPage);
+  const approvalScriptFile = Effect.succeed(
+    pageFileResponse(approvalScript, "text/javascript; charset=utf-8"),
+  );
+
+  const decide = Effect.gen(function* () {
+    if (!(yield* deps.allowsRequest(yield* counted))) {
+      return answerScript({ message: "Too many requests. Try again in a minute." }, tooMany.status);
+    }
+    // Only our own page may send a person's choice.
+    const { headers } = yield* HttpServerRequest;
+    if (
+      headers["origin"] !== publicOrigin ||
+      !/^application\/json\s*(?:;|$)/i.test(headers["content-type"] ?? "")
+    ) {
+      return answerScript({ message: "Open this page again from the app." }, 403);
+    }
+    const body = yield* readBody(approvalMaxBytes);
+    const answer = yield* approvals.decide(body === undefined ? undefined : parseJson(body));
+    return answerScript(answer.body, answer.status);
+  }).pipe(Effect.scoped);
 
   const register = Effect.gen(function* () {
     if (!(yield* deps.allowsRegistration(yield* counted))) {
       return json({ error: "temporarily_unavailable" }, tooMany.status, tooMany.headers);
     }
-    const body = yield* readBody;
+    const body = yield* readBody(bodyMaxBytes);
     const metadata = readClientMetadata(body === undefined ? undefined : parseJson(body));
     if ("error" in metadata) {
       return json(metadata, 400);
@@ -236,7 +344,7 @@ export const makeConnectedAgents = (deps: ConnectedAgentsDeps): ConnectedAgentsS
       if (!(yield* deps.allowsRequest(yield* counted))) {
         return json({ error: "temporarily_unavailable" }, tooMany.status, tooMany.headers);
       }
-      const body = yield* readBody;
+      const body = yield* readBody(bodyMaxBytes);
       if (body === undefined) {
         return json({ error: "invalid_request" }, 400);
       }
@@ -262,6 +370,13 @@ export const makeConnectedAgents = (deps: ConnectedAgentsDeps): ConnectedAgentsS
   const token = tokenRoute(agentsAuthPaths.token);
   const revoke = tokenRoute(agentsAuthPaths.revoke);
 
+  const pages = new Map([
+    [agentsAuthPaths.authorize, authorize],
+    [agentsSignInPath, signInPage],
+    [agentsApprovePath, approvalPage],
+    [approvalScriptPath, approvalScriptFile],
+  ]);
+
   return {
     route: (method, pathname) => {
       const document = authorizationServerDocumentPaths.has(pathname)
@@ -276,8 +391,12 @@ export const makeConnectedAgents = (deps: ConnectedAgentsDeps): ConnectedAgentsS
             ? Effect.succeed(preflight("GET"))
             : undefined;
       }
-      if (method === "GET" && pathname === agentsAuthPaths.authorize) {
-        return authorize;
+      const page = pages.get(pathname);
+      if (method === "GET" && page !== undefined) {
+        return page;
+      }
+      if (method === "POST" && pathname === agentsApprovePath) {
+        return decide;
       }
       const post =
         pathname === agentsAuthPaths.register
