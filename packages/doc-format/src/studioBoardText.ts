@@ -117,32 +117,35 @@ export const boardItemLine = (
     readonly frameId?: string | undefined;
     readonly isWhole?: boolean;
     readonly isInSpace?: boolean | undefined;
+    /** What the line calls the item, when not by its bare ID. */
+    readonly name?: string | undefined;
   } = {},
 ): string => {
   const max = options.isWhole === true ? Infinity : shortText;
+  const { name = item.id } = options;
   const [x, y, width, height] = placeOf(items, item);
   const place = `at ${rounded(x)},${rounded(y)} size ${rounded(width)}x${rounded(height)}`;
   const inFrame = options.frameId === undefined ? "" : ` in ${options.frameId}`;
   switch (item.type) {
     case "sticky":
-      return `sticky ${item.id} ${item.color} ${place}${inFrame} ${quoted(item.text, max)}`;
+      return `sticky ${name} ${item.color} ${place}${inFrame} ${quoted(item.text, max)}`;
     case "text":
-      return `text ${item.id} ${item.color} font ${rounded(item.fontSize)} ${place}${inFrame} ${quoted(item.text, max)}`;
+      return `text ${name} ${item.color} font ${rounded(item.fontSize)} ${place}${inFrame} ${quoted(item.text, max)}`;
     case "shape":
-      return `shape ${item.id} ${item.shape} ${item.color} ${place}${inFrame} ${quoted(item.text, max)}`;
+      return `shape ${name} ${item.shape} ${item.color} ${place}${inFrame} ${quoted(item.text, max)}`;
     case "frame":
-      return `frame ${item.id} ${item.color} ${place}${inFrame} ${quoted(item.text, max)}`;
+      return `frame ${name} ${item.color} ${place}${inFrame} ${quoted(item.text, max)}`;
     case "arrow": {
       const end = ({ itemId, at }: WhiteboardArrowEnd) =>
         itemId !== null && items.has(itemId) ? itemId : `${rounded(at[0])},${rounded(at[1])}`;
-      return `arrow ${item.id} ${item.color} from ${end(item.from)} to ${end(item.to)}${inFrame}`;
+      return `arrow ${name} ${item.color} from ${end(item.from)} to ${end(item.to)}${inFrame}`;
     }
     case "card":
-      return `card ${item.id} ${place}${inFrame} ${options.isInSpace === true ? liveCardText(item) : cardText(item, stored, max)}`;
+      return `card ${name} ${place}${inFrame} ${options.isInSpace === true ? liveCardText(item) : cardText(item, stored, max)}`;
     case "picture":
-      return `picture ${item.id} ${place}${inFrame}`;
+      return `picture ${name} ${place}${inFrame}`;
     default:
-      return `drawing ${item.id} ${item.color} ${place}${inFrame}`;
+      return `drawing ${name} ${item.color} ${place}${inFrame}`;
   }
 };
 
@@ -154,6 +157,8 @@ export interface StudioBoardTextRequest {
   readonly itemIds?: ReadonlyArray<string>;
   /** Whether it is a Space's board, whose cards are not copies. */
   readonly isInSpace?: boolean;
+  /** What to call each item, when not by its bare ID. */
+  readonly nameOf?: (stored: StudioBoardItem) => string;
 }
 
 export interface StudioBoardText {
@@ -215,7 +220,7 @@ const inBoardOrder = (
 
 export const studioBoardText = (
   body: StudioBoardBody,
-  { title, page: wanted = 1, itemIds, isInSpace }: StudioBoardTextRequest,
+  { title, page: wanted = 1, itemIds, isInSpace, nameOf }: StudioBoardTextRequest,
 ): StudioBoardText => {
   const items = readBoardItems(body);
   const stored = new Map(body.items.map((item) => [item.id, item]));
@@ -236,7 +241,9 @@ export const studioBoardText = (
   const pages: Array<{ readonly lines: Array<string>; readonly ids: Array<string> }> = [];
   let length = Infinity;
   for (const item of shown) {
-    const line = boardItemLine(items, item, stored.get(item.id), {
+    const kept = stored.get(item.id);
+    const line = boardItemLine(items, item, kept, {
+      name: kept === undefined ? undefined : nameOf?.(kept),
       frameId: frames.get(item.id),
       isWhole: chosen?.has(item.id) === true,
       isInSpace,
