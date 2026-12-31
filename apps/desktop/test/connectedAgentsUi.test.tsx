@@ -518,6 +518,44 @@ describe("The workspace's switch, turned on again", () => {
     );
   });
 
+  it("tells two waiting apps of one name apart", async () => {
+    const unverified = (id: string, host: string, canSend: boolean) =>
+      fakeAgent({
+        id,
+        name: "Unverified app",
+        verified: { kind: "published", host },
+        canSend,
+        workspaces: [place(fernhill, { mustAllowAgain: true })],
+      });
+    const { zeke, user, sections } = await openSettings({
+      listConnectedAgents: () =>
+        done(
+          fakeAgentList([
+            unverified("agent-one", "one.example.com", true),
+            unverified("agent-two", "two.example.com", false),
+          ]),
+        ),
+      readWorkspaceConnectedAgents: () => done(fakeWorkspaceSwitch(true, 0)),
+      setConnectedAgentWorkspaces: () => ({ status: "error", message: "No server." }),
+    });
+    await user.click(within(sections).getByRole("button", { name: "Workspace" }));
+    const buttons = await screen.findAllByRole("button", {
+      name: "Allow Unverified app in Fernhill Labs",
+    });
+    const described = buttons.map(
+      (button) =>
+        document.getElementById(button.getAttribute("aria-describedby") ?? "")?.textContent,
+    );
+    expect(described[0]).toContain("Reads, sends and edits");
+    expect(described[0]).toContain("one.example.com");
+    expect(described[1]).toContain("Reads and edits");
+    expect(described[1]).toContain("two.example.com");
+    await user.click(screen.getByRole("button", { description: /two\.example\.com/u }));
+    expect(
+      zeke.connectedAgentCalls.find((call) => call.name === "setConnectedAgentWorkspaces")?.args[1],
+    ).toBe("agent-two");
+  });
+
   it("says so when the agent was disconnected meanwhile", async () => {
     const { user, button } = await turnOnAgain(() => ({ status: "ended" }));
     await user.click(button);
