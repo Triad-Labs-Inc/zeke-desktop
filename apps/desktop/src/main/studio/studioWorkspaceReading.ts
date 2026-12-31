@@ -468,6 +468,14 @@ export const makeStudioWorkspaceReading = (deps: WorkspaceReadingDeps) => {
         args,
       );
       if (page === undefined) return badCursor;
+      if (!caller.canStillAct()) return stopped;
+      // A title is the person's own words too, so a page that shows one of Personal is a read of it.
+      yield* noteRead(deps, caller, {
+        id: personalPlace.id,
+        kind: "doc",
+        isPrivate: page.shown.some(isPersonalDoc),
+        readAs: "the titles of items",
+      });
       return answer({
         ...(isPersonal
           ? { space: personalPlace }

@@ -1,5 +1,12 @@
 import { markdownToDoc } from "@zeke/doc-format/markdown";
-import { ChannelList, DocDetails, Message, SpaceList, type StudioScope } from "@zeke/shared";
+import {
+  ChannelList,
+  DocDetails,
+  DocList,
+  Message,
+  SpaceList,
+  type StudioScope,
+} from "@zeke/shared";
 import { DateTime, Effect, Schema } from "effect";
 import {
   type OutgoingMessage,
@@ -12,6 +19,7 @@ import {
   WorkspaceReadFailed,
 } from "../src/main/studio/StudioWorkspace.ts";
 import { fakeDoc } from "./fakeDocs.ts";
+import { fakeSpaceSummary } from "./fakeSpaces.ts";
 import { noStudioWorkspace } from "./studioStoreTestHelpers.ts";
 
 /** A workspace that agents send messages to, in memory, with the person as `acct-a`. */
@@ -34,6 +42,9 @@ export const ids = {
   inNewDm: uuid(23),
   /** In the person's Personal. */
   diary: uuid(30),
+  /** A Space, and a doc in it. */
+  research: uuid(31),
+  principles: uuid(32),
 } as const;
 
 export const person = (userId: string, name: string, isInWorkspace = true) => ({
@@ -80,7 +91,18 @@ const replyIn = (parentMessageId: string, alsoInChannel: boolean) => ({
 const decodeList = Schema.decodeUnknownSync(ChannelList);
 const decodeMessage = Schema.decodeUnknownSync(Message);
 
-const decodeSpaces = Schema.decodeUnknownSync(SpaceList);
+const spaces = Schema.decodeUnknownSync(SpaceList)({
+  _tag: "SpaceList",
+  spaces: [fakeSpaceSummary(ids.research, "Research")],
+});
+const docs = Schema.decodeUnknownSync(DocList)({
+  _tag: "DocList",
+  docs: [
+    fakeDoc(ids.diary, "Diary", { kind: "doc", spaceId: null }),
+    fakeDoc(ids.principles, "Principles", { kind: "doc", spaceId: ids.research }),
+  ],
+  folders: [],
+});
 const diary = Schema.decodeUnknownSync(DocDetails)({
   ...fakeDoc(ids.diary, "Diary", { kind: "doc", spaceId: null }),
   _tag: "DocDetails",
@@ -203,7 +225,8 @@ export const makeSendingWorld = () => {
         hits: [],
         nextCursor: null,
       }),
-    spaces: () => Effect.succeed(decodeSpaces({ _tag: "SpaceList", spaces: [] })),
+    spaces: () => Effect.succeed(spaces),
+    docs: () => Effect.succeed(docs),
     doc: (_scope, docId) => (docId === ids.diary ? Effect.succeed(diary) : notFound),
     docState: (_scope, docId) =>
       docId === ids.diary ? Effect.succeed(markdownToDoc("Dear diary")!.update) : notFound,
