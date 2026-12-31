@@ -1,4 +1,5 @@
 import type {
+  SeenByVersions,
   SpaceCallMade,
   SpaceDocState,
   SpaceOpsAnswer,
@@ -58,6 +59,7 @@ import * as Y from "yjs";
 interface Seen {
   readonly title: string | null;
   readonly stateVector: Uint8Array | null;
+  readonly isVersioned?: SeenByVersions;
 }
 
 /** An agent's operations on a prose doc. */
@@ -151,7 +153,7 @@ const applyToProse = (doc: DocNow, { ops, seen }: ProseAsked): AgentApplied => {
     doc,
     ops,
     { title: seen.title, blocks: marksById(seen.blocks) },
-    { isInSpace: true },
+    { isInSpace: true, isVersioned: seen.isVersioned },
   );
   if (!answer.ok) {
     const { problems, blocks } = answer;
@@ -182,7 +184,7 @@ const applyToBoard = (doc: DocNow, { boardOps, title, seen }: BoardAsked): Agent
   const answer = applySpaceBoardOps(
     doc,
     { boardOps, title },
-    { title: seen.title, items: marksById(seen.items) },
+    { title: seen.title, items: marksById(seen.items), isVersioned: seen.isVersioned },
   );
   if (!answer.ok) {
     const since = vectorOf(seen.stateVector);
@@ -231,7 +233,11 @@ const appliedToParts = <Changes extends AgentChanges>(
   };
 };
 
-const partsSeen = ({ seen }: PartsAsked) => ({ title: seen.title, parts: marksById(seen.parts) });
+const partsSeen = ({ seen }: PartsAsked) => ({
+  title: seen.title,
+  parts: marksById(seen.parts),
+  isVersioned: seen.isVersioned,
+});
 
 /** Applies an agent's operations to the doc as it is: all of them, or none and why. */
 export const applyAgentOps = (doc: DocNow, asked: AgentAsked): AgentApplied => {

@@ -9,16 +9,33 @@ import {
   readSpaceSlidesPage,
   readSpaceWhiteboardPage,
 } from "../src/spaceReading.ts";
-import { plainId, readSheetVersions, readVersionedOps, versionedId } from "../src/spaceVersions.ts";
+import {
+  maxSheetRangesRead,
+  plainId,
+  readSheetVersions,
+  readVersionedOps,
+  versionedId,
+} from "../src/spaceVersions.ts";
 import { applySpaceDeckOps } from "../src/spaceDeckAgents.ts";
 import { applySpaceWorkbookOps } from "../src/spaceWorkbookAgents.ts";
-import { readDocBlockMarks } from "../src/studioDocAgents.ts";
+import { applySpaceBoardOps } from "../src/studioBoardAgents.ts";
+import { applyStudioDocOps, readDocBlockMarks } from "../src/studioDocAgents.ts";
 import { emptyStudioBoardBody, studioBoardToYDoc } from "../src/whiteboardFile.ts";
 import { workbookToYjsUpdate } from "../src/workbookYjs.ts";
-import { docOf, words } from "./studioDocFixtures.ts";
+import { docOf, markdownOf, picture, words } from "./studioDocFixtures.ts";
 
 const idsIn = (data: unknown): ReadonlyArray<string> =>
   [...JSON.stringify(data).matchAll(/"id":"([^"]+)"/gu)].map(([, id = ""]) => id);
+
+const box = (x: number, width: number) => [x, 0, width, width] as const;
+const tidy = (frame: string) => ({ op: "tidy", frame, gap: 200 });
+const docBlock = (id: string | undefined) => `zeke:${id}`;
+const asBlock = (row: unknown) => ({
+  id: String(Reflect.get(Object(row), "id")),
+  markdown: String(Reflect.get(Object(row), "markdown")),
+});
+const marksOf = (seen: ReadonlyArray<{ readonly id: string; readonly mark: string }>) =>
+  new Map(seen.map(({ id, mark }) => [id, mark]));
 
 describe("The version an ID says", () => {
   it("is of what the part holds, and is taken off again", () => {
@@ -72,22 +89,39 @@ describe("The version an ID says", () => {
     expect(readVersionedOps("doc", state, asked)).toEqual({ ops: asked, seen: [] });
   });
 
-  it("is on the line that stands for a picture too", () => {
-    const state = docOf([words("One")]);
-    const [one = ""] = idsIn(readSpaceDocPage(state, { isVersioned: true }).data);
-    const { ops, seen } = readVersionedOps("doc", state, [
-      {
-        op: "insert_blocks",
-        after: null,
-        markdown: `Before\n\n![Picture: a](zeke:${one})\n\nSee [it](zeke:${one}) there`,
-      },
+  it("is in the line that stands for a picture too, which moves the picture when copied", () => {
+    const state = docOf([words("One"), picture("map"), words("Two")]);
+    const blocks = readSpaceDocPage(state, { isVersioned: true }).data["blocks"];
+    const [one, map] = Array.isArray(blocks) ? blocks.map(asBlock) : [];
+    const line = map?.markdown ?? "";
+    expect(line).toBe(`![Picture: map](zeke:${map?.id})`);
+    expect(map?.id).toContain("~");
+    const move = (markdown: string, on = state) => {
+      const { ops, seen } = readVersionedOps("doc", on, [
+        { op: "insert_blocks", after: null, markdown },
+      ]);
+      const read = { title: null, blocks: new Map(seen.map(({ id, mark }) => [id, mark])) };
+      return applyStudioDocOps(on, ops, read, { isInSpace: true, isVersioned: true });
+    };
+    const moved = move(line);
+    const now = moved.ok ? markdownOf(moved.doc) : [];
+    expect(now).toEqual([
+      expect.stringMatching(/^!\[Picture: map\]\(zeke:[^~]+\)$/u),
+      "One",
+      "Two",
     ]);
-    expect(ops).toMatchObject([
-      {
-        markdown: `Before\n\n![Picture: a](zeke:${plainId(one)})\n\nSee [it](zeke:${one}) there`,
-      },
-    ]);
-    expect(seen.map(({ id }) => id)).toEqual([plainId(one)]);
+    // Without its version, or with one it does not have now.
+    for (const bare of [line.replace(/~\w+/u, ""), line.replace(/~\w+/u, "~0")]) {
+      expect(move(bare)).toMatchObject({ ok: false, problems: [{ code: "version_conflict" }] });
+    }
+    // The same words in code or in a link are only words.
+    const code = `\`\`\`\n${line}\n\`\`\`\n\nSee \`](${docBlock(map?.id)})\``;
+    const written = move(code);
+    expect(written.ok && markdownOf(written.doc).slice(0, 2).join("\n\n")).toBe(code);
+    expect(move(`See [it](${docBlock(one?.id)})`)).toMatchObject({
+      ok: false,
+      problems: [{ code: "invalid_payload" }],
+    });
   });
 
   it("is on slides and what is on them, and on a whiteboard's items", () => {
@@ -170,6 +204,101 @@ describe("The version an ID says", () => {
     expect(moving.seen[0]?.mark).not.toBe("changed");
   });
 
+  it("is asked for of the slide that moves and of the one it goes after", () => {
+    const slides = ["one", "two", "three"].map((id) => ({ id, title: id, elements: [] }));
+    const update = deckToYjsUpdate({
+      schemaVersion: 2,
+      width: 1280,
+      height: 720,
+      theme: defaultStudioSlideTheme,
+      slides,
+    });
+    const deck = { title: "Deck", update };
+    const [one = "", two = "", three = ""] = idsIn(
+      readSpaceSlidesPage(update, { isVersioned: true }).data,
+    );
+    const move = (slide: string, after: string | null, isVersioned = true) => {
+      const { ops, seen } = readVersionedOps("slides", deck, [{ op: "move_slide", slide, after }]);
+      const read = { title: null, parts: marksOf(seen), isVersioned };
+      const answer = applySpaceDeckOps(deck, { slideOps: ops }, read);
+      return answer.ok ? "done" : answer.problems[0]?.code;
+    };
+    expect([move(three, null), move(one, two)]).toEqual(["done", "done"]);
+    for (const [slide, after] of [
+      ["three", null],
+      ["three~0", null],
+      [one, "two"],
+      [one, "two~0"],
+    ] as const) {
+      expect(move(slide, after)).toBe("version_conflict");
+    }
+    // Studio's agents move a slide they only know of.
+    expect(move("three", null, false)).toBe("done");
+    // One the same call adds has no version.
+    const adding = readVersionedOps("slides", deck, [
+      { op: "add_slide", id: "new" },
+      { op: "move_slide", slide: "new", after: one },
+    ]);
+    expect(
+      applySpaceDeckOps(
+        deck,
+        { slideOps: adding.ops },
+        { title: null, parts: marksOf(adding.seen), isVersioned: true },
+      ).ok,
+    ).toBe(true);
+  });
+
+  it("is asked for of a frame that takes something in or grows for it", () => {
+    const sticky = (id: string, x: number) => ({
+      id,
+      type: "sticky" as const,
+      order: `b${id}`,
+      box: box(x, 148),
+      color: "yellow" as const,
+      text: id,
+    });
+    const update = Y.encodeStateAsUpdate(
+      studioBoardToYDoc({
+        ...emptyStudioBoardBody,
+        items: [
+          { id: "big", type: "frame", order: "a1", box: box(0, 900), color: "white", text: "" },
+          sticky("in", 700),
+          sticky("near", 760),
+          {
+            id: "small",
+            type: "frame",
+            order: "a2",
+            box: box(2_000, 160),
+            color: "white",
+            text: "",
+          },
+          sticky("out", 5_000),
+        ],
+      }),
+    );
+    const board = { title: "Board", update };
+    const text = String(readSpaceWhiteboardPage(board, { isVersioned: true }).data["text"]);
+    const named = (id: string) => new RegExp(`\\b${id}~\\w+`, "u").exec(text)?.[0] ?? "";
+    const attempt = (op: Readonly<Record<string, unknown>>, isVersioned = true) => {
+      const { ops, seen } = readVersionedOps("whiteboard", board, [op], [named("near")]);
+      const read = { title: null, items: marksOf(seen), isVersioned };
+      const answer = applySpaceBoardOps(board, { boardOps: ops }, read);
+      return answer.ok ? "done" : answer.problems[0]?.code;
+    };
+    // The first has room for it and the second grows.
+    for (const id of ["big", "small"]) {
+      const put = (frame: string) => ({ op: "put_in_frame", frame, items: [named("out")] });
+      expect(attempt(put(named(id)))).toBe("done");
+      expect(attempt(put(`${id}~0`))).toBe("version_conflict");
+      expect(attempt(put(id))).toBe("version_conflict");
+      // Studio keeps what its agents read: a frame someone changed since may still grow.
+      expect(attempt(put(`${id}~0`), false)).toBe("done");
+    }
+    expect(attempt(tidy(named("big")))).toBe("done");
+    expect(attempt(tidy("big~0"))).toBe("version_conflict");
+    expect(attempt(tidy("big~0"), false)).toBe("done");
+  });
+
   it("changes nothing of how a whiteboard is paged, and fits on every page", () => {
     const update = Y.encodeStateAsUpdate(
       studioBoardToYDoc({
@@ -198,7 +327,10 @@ describe("The version an ID says", () => {
   });
 });
 
-const workbookOf = (cells: Readonly<Record<string, string>>) => ({
+const workbookOf = (
+  cells: Readonly<Record<string, string>>,
+  more: { readonly width?: number; readonly charts?: ReadonlyArray<string> } = {},
+) => ({
   title: "Costs",
   update: workbookToYjsUpdate({
     schemaVersion: 1,
@@ -206,9 +338,17 @@ const workbookOf = (cells: Readonly<Record<string, string>>) => ({
       sheetId,
       name: sheetId,
       index,
+      ...(more.width === undefined ? {} : { columnWidths: { "1": more.width } }),
       cells: Object.fromEntries(Object.entries(cells).map(([cell, input]) => [cell, { input }])),
     })),
-    charts: [],
+    charts: (more.charts ?? []).map((id) => ({
+      id,
+      sheetId: "one",
+      title: id,
+      kind: "bar" as const,
+      categoriesRange: "A1:A2",
+      seriesRanges: [{ id: "s", name: "Costs", range: "B1:B2" }],
+    })),
   }),
 });
 /** A sheet with more sizes, and more cells, than a page holds. */
@@ -242,6 +382,15 @@ const versionOf = (
   String(
     readSpaceSheetsPage(update, { ...asked, pagesAll: true, isVersioned: true })?.data["version"],
   );
+/** A long column of words, but for the cells `gone`; one says the same as long. */
+const rowsOf = (gone: ReadonlyArray<string> = [], other = "") =>
+  workbookOf(
+    Object.fromEntries(
+      Array.from({ length: 1_500 }, (_, at) => `A${at + 1}`)
+        .filter((cell) => !gone.includes(cell))
+        .map((cell) => [cell, (cell === other ? "y" : "x").repeat(60)]),
+    ),
+  );
 const set = (cell: string, sheetId = "one") => ({ op: "set_cell", sheetId, cell, input: "New" });
 
 /** What becomes of `ops` on `now`, by the versions of what was read `before`. */
@@ -251,6 +400,7 @@ const tried = (
   versions: ReadonlyArray<string>,
 ) => {
   const parts = readSheetVersions(now.update, ops, versions);
+  if (parts === null) return "too many ranges";
   const answer = applySpaceWorkbookOps(
     now,
     { sheetOps: ops },
@@ -278,6 +428,81 @@ describe("The version of a page of a workbook", () => {
     const emptied = workbookOf({ B5: "2" });
     expect(tried(emptied, [set("A1")], [some])).toBe("version_conflict");
     expect(tried(workbookOf({ A1: "1", A2: "x" }), [set("A2")], [some])).toBe("version_conflict");
+  });
+
+  it("of the cells is another only when a cell is", () => {
+    const cells = { A1: "1", B5: "2" };
+    const before = workbookOf(cells, { width: 90, charts: ["pie"] });
+    const versions = [versionOf(before.update, {})];
+    const after = workbookOf(cells, { width: 200, charts: [] });
+    expect(tried(after, [set("A1")], versions)).toBe("done");
+    expect(tried(after, [set("C9")], versions)).toBe("done");
+    const width = [{ op: "set_column_width", sheetId: "one", column: "A", width: 50 }];
+    expect(tried(before, width, versions)).toBe("done");
+    expect(tried(after, width, versions)).toBe("version_conflict");
+    expect(tried(after, [{ op: "delete_sheet", sheetId: "one" }], versions)).toBe(
+      "version_conflict",
+    );
+    // A chart someone deleted is not made again by an agent that still knows it.
+    const chart = [
+      {
+        op: "upsert_sheet_chart",
+        chart: {
+          id: "pie",
+          sheetId: "one",
+          kind: "bar",
+          categoriesRange: "A1:A2",
+          seriesRanges: [{ id: "s", name: "Costs", range: "B1:B2" }],
+        },
+      },
+    ];
+    expect(tried(before, chart, versions)).toBe("done");
+    expect(tried(after, chart, versions)).toBe("version_conflict");
+  });
+
+  it("does not let a cell be written that someone emptied between two pages, or on the last", () => {
+    const before = rowsOf();
+    const read = (page: number) =>
+      readSpaceSheetsPage(before.update, { page, pagesAll: true, isVersioned: true })!.data;
+    const pages = Number(read(1)["pages"]);
+    expect(pages).toBeGreaterThan(3);
+    const all = Array.from({ length: pages }, (_, at) => read(at + 1));
+    const versions = all.map(({ version }) => String(version));
+    const cellsOn = all.map((data) =>
+      [...JSON.stringify(data["cells"]).matchAll(/"cell":"(A\d+)"/gu)].map(([, cell = ""]) => cell),
+    );
+    const edges = cellsOn.flatMap((cells) => [cells[0] ?? "", cells.at(-1) ?? ""]);
+    for (const edge of edges) {
+      expect(tried(rowsOf([edge]), [set(edge)], versions)).toBe("version_conflict");
+    }
+    // The page it was on may be there no more.
+    const last = cellsOn.at(-1) ?? [];
+    const [some = ""] = last;
+    expect(tried(rowsOf(last), [set(some)], versions)).toBe("version_conflict");
+    expect(tried(rowsOf(last), [set(some)], versions.slice(-1))).toBe("version_conflict");
+    // What was blank before still is: beside the pages' edges, and below the last cell.
+    for (const blank of [...edges.map((edge) => edge.replace("A", "B")), "A1501", "C9000"]) {
+      expect(tried(before, [set(blank)], versions)).toBe("done");
+    }
+    expect(tried(rowsOf([], "A2"), [set("A1501")], versions)).toBe("done");
+  });
+
+  it("is read only for what the operations write, and of so many ranges at once", () => {
+    const now = workbookOf({ A1: "1", B5: "2" });
+    const unreadable = new Uint8Array([9, 9, 9]);
+    const versions = [versionOf(now.update, {})];
+    expect(readSheetVersions(unreadable, [], versions)).toEqual([]);
+    expect(readSheetVersions(unreadable, [{ op: "add_sheet", name: "New" }], versions)).toEqual([]);
+    expect(readSheetVersions(unreadable, [set("A1", "two")], versions)).toEqual([]);
+    const ranges = (count: number, sheet: string) =>
+      Array.from({ length: count }, (_, at) =>
+        versionOf(now.update, { sheet, range: `A1:B${at + 1}` }),
+      );
+    expect(tried(now, [set("A1")], ranges(maxSheetRangesRead, "one"))).toBe("done");
+    expect(tried(now, [set("A1")], ranges(maxSheetRangesRead + 1, "one"))).toBe("too many ranges");
+    // The same one again, or those of another sheet, take nothing.
+    const twice = [...ranges(maxSheetRangesRead, "one"), ...ranges(maxSheetRangesRead, "one")];
+    expect(tried(now, [set("A1")], [...twice, ...ranges(9, "two")])).toBe("done");
   });
 
   it("lets a sheet go only when all of it was read", () => {

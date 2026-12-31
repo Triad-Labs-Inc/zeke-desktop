@@ -6,6 +6,9 @@ import { callIdField, editHints, editRules, opsField, renameField } from "./spac
 const operations = studioSheetOpFields.map(({ op, fields }) => `${op} ${fields}`).join("; ");
 const chart = JSON.stringify(studioSheetChartFields);
 
+/** To delete a sheet takes the version of each of its pages, and no workbook has more. */
+const maxSheetPages = 500;
+
 export const editSheets = defineAgentTool({
   name: "edit_sheets",
   title: "Edit sheets",
@@ -19,10 +22,10 @@ export const editSheets = defineAgentTool({
     ),
     versions: z
       .array(givenText(300))
-      .max(20)
+      .max(maxSheetPages)
       .optional()
       .describe(
-        "The `version` of each answer of read_sheets that showed what you write over. A cell someone changed since is refused: read it again, and keep what they wrote. Reading only the `range` you change keeps others' work elsewhere out of the way.",
+        "The `version` of each answer of read_sheets that showed what you write over. A cell someone changed since is refused: read it again, and keep what they wrote. Reading only the `range` you change keeps others' work elsewhere out of the way. They can be of at most 20 ranges.",
       ),
     rename: renameField,
     callId: callIdField,

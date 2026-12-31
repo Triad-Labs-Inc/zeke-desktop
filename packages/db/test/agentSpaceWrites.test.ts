@@ -15,15 +15,20 @@ import {
   findSpaceAccess,
   findWorkspaceMember,
   listSpaceDocs,
+  makeDocPrivate,
+  moveDocToSpace,
   openDocCallAsAgent,
   removeSpaceMember,
+  renameDoc,
   setAgentConnectionAccess,
   setConnectedAgentsEnabled,
   setSpaceMember,
+  sweepAgentCreatedDocs,
 } from "../src/index.ts";
 import { agentConnections, workspaceMembers } from "../src/schema.ts";
 import {
   addWorkspaceMemberForTests,
+  ageAgentCreatedDocsForTests,
   ageOAuthClientForTests,
   connectAgentForTests,
   docAgentCallsForTests,
@@ -238,6 +243,70 @@ describe("what a connected agent writes in Spaces", () => {
           );
           assert.strictEqual((yield* counted(team))[0], docsBefore + 1);
           yield* deleteDoc(yield* team.memberOf(team.bob), id);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "asked again for a doc it can open no more, makes and tells nothing",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const ada = yield* team.memberOf(team.ada);
+          const space = yield* team.spaceOf(team.ada);
+          const { create } = attempts(team, space);
+          const spaceWith = (people: ReadonlyArray<string>) =>
+            Effect.gen(function* () {
+              const { space: made } = yield* createSpace(ada, {
+                name: "Other",
+                members: { userIds: people, role: "edit" },
+              });
+              return yield* findSpaceAccess(ada, made.id);
+            });
+          const make = Effect.gen(function* () {
+            const id = crypto.randomUUID();
+            yield* create(id);
+            return { id, access: yield* findDocAccess(ada, id) };
+          });
+
+          // Where the agent may still read it, it is the same doc, as it is called now.
+          const moved = yield* make;
+          yield* moveDocToSpace(moved.access, yield* spaceWith([team.bob]));
+          yield* renameDoc(moved.access, { title: "Renamed" });
+          const again = yield* create(moved.id);
+          assert.deepInclude(again.doc, { id: moved.id, title: "Renamed" });
+          assert.deepStrictEqual(again.affectedUserIds, []);
+
+          const own = yield* make;
+          yield* makeDocPrivate(own.access);
+          const hidden = yield* make;
+          const vault = yield* spaceWith([team.bob]);
+          yield* moveDocToSpace(hidden.access, vault);
+          const bobs = yield* findSpaceAccess(yield* team.memberOf(team.bob), vault.spaceId);
+          yield* removeSpaceMember(bobs, { userId: team.ada });
+          const deleted = yield* make;
+          yield* deleteDoc(ada, deleted.id);
+          const before = yield* counted(team);
+          for (const { id } of [own, hidden, deleted, deleted]) {
+            assert.strictEqual(yield* tagOf(create(id)), "AgentDocMadeBefore");
+          }
+          assert.deepStrictEqual(yield* counted(team), before);
+
+          // The notes go after a month. A doc that is still there needs none.
+          const kept = yield* make;
+          yield* ageAgentCreatedDocsForTests(team.connection.id, 31);
+          const recent = yield* make;
+          yield* deleteDoc(ada, recent.id);
+          assert.isAtLeast(yield* sweepAgentCreatedDocs, 5);
+          assert.deepStrictEqual(
+            yield* Effect.forEach([own, hidden, recent, kept], ({ id }) => tagOf(create(id))),
+            ["AgentDocMadeBefore", "AgentDocMadeBefore", "AgentDocMadeBefore", "done"],
+          );
+          // They go with the connection too.
+          yield* endAgentConnection(team.connection);
+          assert.strictEqual(yield* ageAgentCreatedDocsForTests(team.connection.id, 0), 0);
         }),
       ),
     timeout,

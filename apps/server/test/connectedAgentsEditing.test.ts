@@ -6,16 +6,20 @@ import {
   endAgentConnection,
   findAgentWorkspace,
   findDocAccess,
+  makeDocPrivate,
   moveDocToSpace,
   removeSpaceMember,
+  renameDoc,
   setAgentConnectionAccess,
   setConnectedAgentsEnabled,
+  setDocPublicLink,
   setSpaceMember,
+  shareDoc,
 } from "@zeke/db";
 import { docAgentCallsForTests } from "@zeke/db/testing";
 import { DocAgentRunDetail, docAgentRunsPath, docAgentRunUndoPath } from "@zeke/shared";
 import { DocAgentRunList } from "@zeke/shared/Server";
-import { type DocKind, docKinds } from "@zeke/shared/docRules";
+import { type DocKind, docKinds, publicDocPath } from "@zeke/shared/docRules";
 import { Effect, Schema } from "effect";
 import { makeAgentReads } from "../src/connectedAgents/agentReads.ts";
 import { type AgentEdit, makeAgentSpaceWrites } from "../src/connectedAgents/agentSpaceWrites.ts";
@@ -72,7 +76,14 @@ const edit = (
   t: Harbor,
   kind: DocKind,
   docId: string,
-  { ops, ...input }: { readonly ops: ReadonlyArray<object>; readonly callId?: string },
+  {
+    ops,
+    ...input
+  }: {
+    readonly ops: ReadonlyArray<object>;
+    readonly callId?: string;
+    readonly versions?: ReadonlyArray<string>;
+  },
 ) =>
   t.call(tools[kind].edit, {
     [tools[kind].noun]: docId,
@@ -80,6 +91,10 @@ const edit = (
     ...input,
     [tools[kind].opsKey]: ops,
   });
+
+const moveFirst = (slide: string | undefined) => ({
+  ops: [{ op: "move_slide", slide, after: null }],
+});
 
 const done = (answer: Effect.Success<ReturnType<typeof edit>>) => {
   assert.isFalse(answer.refused, answer.text);
@@ -487,6 +502,90 @@ describe("an edit", () => {
   );
 
   it.live(
+    "deletes a sheet of many pages once all of them were read",
+    () =>
+      Effect.gen(function* () {
+        const t = yield* editing;
+        const long = Object.fromEntries(
+          Array.from({ length: 1_200 }, (_, at) => [`A${at + 1}`, "long ".repeat(100)]),
+        );
+        const docId = yield* t.addDoc(t.ids.launch, "sheets", "Plan", {
+          update: workbookOf({ Long: long, Kept: { A1: "Kept" } }),
+        });
+        const first = yield* read(t, "sheets", docId, { sheet: "long" });
+        const pages = Number(first.data["pages"]);
+        assert.isAbove(pages, 20);
+        const versions = yield* Effect.forEach(
+          Array.from({ length: pages }, (_, at) => at + 1),
+          (page) =>
+            Effect.map(read(t, "sheets", docId, { sheet: "long", page }), ({ data }) =>
+              String(data["version"]),
+            ),
+          { concurrency: 4 },
+        );
+        const ops = [{ op: "delete_sheet", sheetId: "long" }];
+        const most = { ops, versions: versions.slice(1) };
+        refusedOf(yield* edit(t, "sheets", docId, most));
+        done(yield* edit(t, "sheets", docId, { ops, versions }));
+        assert.deepStrictEqual(openAsBob(t, "sheets", docId).texts(), ["Kept"]);
+
+        const ranges = yield* Effect.forEach(
+          Array.from({ length: 21 }, (_, at) => `A1:B${at + 1}`),
+          (range) =>
+            Effect.map(read(t, "sheets", docId, { range }), ({ data }) => String(data["version"])),
+        );
+        const cell = [{ op: "set_cell", sheetId: "kept", cell: "A1", input: "New" }];
+        const tooMany = { ops: cell, versions: ranges };
+        assert.include(refusedOf(yield* edit(t, "sheets", docId, tooMany)), "at most 20 ranges");
+        done(yield* edit(t, "sheets", docId, { ops: cell, versions: ranges.slice(1) }));
+        yield* t.cleanUp;
+      }),
+    timeout,
+  );
+
+  it.live(
+    "of a slide's place or a frame goes by what was read, in the room too",
+    () =>
+      Effect.gen(function* () {
+        const t = yield* editing;
+        const deck = yield* t.addDoc(t.ids.launch, "slides", "Plan", {
+          update: withParts("slides", "One", "Two"),
+        });
+        const bob = openAsBob(t, "slides", deck);
+        const slides = listOf((yield* read(t, "slides", deck)).data["slides"]);
+        const [one, two] = slides.map(({ id }) => String(id));
+        refusedOf(yield* edit(t, "slides", deck, moveFirst("slide-2")));
+        refusedOf(yield* edit(t, "slides", deck, moveFirst("slide-2~0")));
+        done(yield* edit(t, "slides", deck, moveFirst(two)));
+        assert.deepStrictEqual(bob.texts().length, 2);
+        const after = listOf((yield* read(t, "slides", deck)).data["slides"]);
+        assert.deepStrictEqual(
+          after.map(({ id }) => id),
+          [two, one],
+        );
+
+        const board = yield* t.addDoc(t.ids.launch, "whiteboard", "Plan", {
+          update: withParts("whiteboard", "One"),
+        });
+        const made = done(
+          yield* edit(t, "whiteboard", board, {
+            ops: [{ op: "add_frame", id: "f", title: "Group", at: [2_000, 0], size: [900, 900] }],
+          }),
+        );
+        const frame = fieldOf(made["ids"], "f");
+        const note = /note-1~\w+/.exec((yield* read(t, "whiteboard", board)).text)?.[0];
+        const put = (into: string) => ({
+          ops: [{ op: "put_in_frame", frame: into, items: [note] }],
+        });
+        refusedOf(yield* edit(t, "whiteboard", board, put(frame.replace(/~.*/, ""))));
+        refusedOf(yield* edit(t, "whiteboard", board, put(frame.replace(/~.*/, "~0"))));
+        done(yield* edit(t, "whiteboard", board, put(frame)));
+        yield* t.cleanUp;
+      }),
+    timeout,
+  );
+
+  it.live(
     "goes on from its own answer without reading again",
     () =>
       Effect.gen(function* () {
@@ -652,6 +751,52 @@ describe("a new item", () => {
   );
 
   it.live(
+    "asked for again after the person moved or deleted it is not made again, and nothing is told of it",
+    () =>
+      Effect.gen(function* () {
+        const t = yield* editing;
+        const ada = yield* t.memberOf(t.adaId);
+        const words =
+          "That very call made it already, and it can't be opened now: it was deleted or moved since. Nothing more was made. To make another, use a new `callId`.";
+        const lose = [
+          (docId: string) =>
+            Effect.gen(function* () {
+              const access = yield* adasDoc(t, docId);
+              yield* t.db(makeDocPrivate(access));
+              yield* t.db(renameDoc(access, { title: "A secret title" }));
+            }),
+          (docId: string) =>
+            Effect.gen(function* () {
+              // Only its owner moves a doc, so she is in the other Space until it is there.
+              const other = yield* t.makeSpace("Other", [t.adaId]);
+              const access = yield* adasDoc(t, docId);
+              yield* t.db(moveDocToSpace(access, yield* t.spaceOf(t.adaId, other)));
+              const bobs = yield* t.spaceOf(t.bobId, other);
+              yield* t.db(removeSpaceMember(bobs, { userId: t.adaId }));
+            }),
+          (docId: string) => t.db(deleteDoc(ada, docId, { kinds: docKinds })),
+        ];
+        for (const [at, kind] of docKinds.entries()) {
+          for (const [how, change] of lose.entries()) {
+            const input = { space: t.ids.launch, kind, title: "Made", callId: `${kind} ${how}` };
+            const made = done(yield* t.call("create_item", input));
+            const docId = fieldOf(made[tools[kind].noun], "id");
+            yield* change(docId);
+            t.recordedRooms.told.length = 0;
+            for (const more of [input, input]) {
+              assert.strictEqual(refusedOf(yield* t.call("create_item", more)), words, `${how}`);
+            }
+            assert.deepStrictEqual(t.recordedRooms.told, []);
+          }
+          const { data } = yield* t.call("list_space_items", { space: t.ids.launch });
+          assert.notInclude(JSON.stringify(data), "Made", `${at}`);
+        }
+        yield* t.cleanUp;
+      }),
+    timeout,
+  );
+
+  it.live(
     "is not made in a folder of another Space, or without a title",
     () =>
       Effect.gen(function* () {
@@ -711,6 +856,43 @@ describe("a write", () => {
             assert.strictEqual(refusedOf(yield* edit(t, kind, docId, blind)), noSuch);
             assert.strictEqual(yield* t.db(docAgentCallsForTests(docId)), 0);
           }
+        }
+
+        // Shared with her to edit, or open to everyone by a link: no agent's all the same.
+        const bob = yield* t.memberOf(t.bobId);
+        const shared = yield* t.db(createDoc(bob, { title: "Closed", kind: "doc" }));
+        const open = yield* t.db(createDoc(bob, { title: "Closed", kind: "doc" }));
+        for (const doc of [shared, open]) t.fillRoom(doc, saying("doc", "secret of one person"));
+        const target = { kind: "user", userId: t.adaId } as const;
+        yield* t.db(shareDoc(yield* bobsDoc(t, shared.id), { target, role: "edit" }));
+        assert.strictEqual((yield* adasDoc(t, shared.id)).docRole, "edit");
+        const { doc: linked } = yield* t.db(setDocPublicLink(yield* bobsDoc(t, open.id), true));
+        const token = linked.publicLink?.token ?? assert.fail("It has a public link.");
+        for (const kind of docKinds) {
+          const blind = { ops: [], rename: { from: "Closed", to: "Taken" } };
+          const noSuch = refusedOf(yield* edit(t, kind, crypto.randomUUID(), blind));
+          for (const given of [shared.id, open.id, token, publicDocPath(token)]) {
+            assert.strictEqual(refusedOf(yield* edit(t, kind, given, blind)), noSuch, kind);
+          }
+          if (kind === "doc") continue;
+          // One of another kind outside a Space is its owner's alone.
+          const own = yield* t.db(createDoc(bob, { title: "Closed", kind }));
+          const access = yield* bobsDoc(t, own.id);
+          for (const sharing of [
+            Effect.asVoid(t.db(shareDoc(access, { target, role: "edit" }))),
+            Effect.asVoid(t.db(setDocPublicLink(access, true))),
+          ]) {
+            assert.isTrue(
+              yield* sharing.pipe(
+                Effect.as(false),
+                Effect.orElseSucceed(() => true),
+              ),
+            );
+          }
+          assert.strictEqual(refusedOf(yield* edit(t, kind, own.id, blind)), noSuch, kind);
+        }
+        for (const { id } of [shared, open]) {
+          assert.strictEqual(yield* t.db(docAgentCallsForTests(id)), 0);
         }
 
         // Who can only read or comment is told so.

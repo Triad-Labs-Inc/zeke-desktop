@@ -22,6 +22,7 @@ import {
 } from "@zeke/shared/whiteboard";
 import * as Y from "yjs";
 import { contentMark } from "./contentMark.ts";
+import type { SeenByVersions } from "./spaceAgentCalls.ts";
 import {
   type BoardItems,
   boxAround,
@@ -298,6 +299,7 @@ class BoardPatch {
   readonly #seen: ReadonlyMap<string, string>;
   readonly #before: ReadonlyMap<string, StudioBoardItem>;
   readonly #isInSpace: boolean;
+  readonly #isVersioned: boolean;
   /** Items made in this patch by the name an operation gave them. */
   readonly names = new Map<string, string>();
   readonly #made = new Set<string>();
@@ -308,8 +310,14 @@ class BoardPatch {
   /** Frames this patch made larger or moved aside, as they were: a later operation may still reckon with that. */
   readonly #spread = new Map<string, WhiteboardBox>();
 
-  constructor(body: StudioBoardBody, seen: ReadonlyMap<string, string>, isInSpace: boolean) {
+  constructor(
+    body: StudioBoardBody,
+    seen: ReadonlyMap<string, string>,
+    isInSpace: boolean,
+    isVersioned: boolean,
+  ) {
     this.#isInSpace = isInSpace;
+    this.#isVersioned = isVersioned;
     this.#draft = new StudioBoardDraft(body);
     this.#before = new Map(body.items.map((item) => [item.id, item]));
     this.#seen = seen;
@@ -509,6 +517,7 @@ class BoardPatch {
       case "put_in_frame": {
         const frame = this.#item(needed(op["frame"], "frame"), "frame");
         if (frame.type !== "frame") throw wrong(`${frame.id} is a ${frame.type}, not a frame.`);
+        if (this.#isVersioned) this.requireUnchanged([frame.id]);
         this.#putInFrame(frame.id, op);
         return;
       }
@@ -885,7 +894,7 @@ class BoardPatch {
       Math.max(height, bottom + framePadding - y),
     ];
     if (sameBox(box, frame.box)) return;
-    if (!this.#seen.has(frameId)) this.requireUnchanged([frameId]);
+    if (this.#isVersioned || !this.#seen.has(frameId)) this.requireUnchanged([frameId]);
     const before = new Map(this.#draft.items);
     this.#setBox(frameId, box);
     this.#noteSpread(frameId, frame.box);
@@ -1077,7 +1086,10 @@ export const applyStudioBoardOps = (
   body: StudioBoardBody,
   ops: unknown,
   seen: ReadonlyMap<string, string>,
-  { isInSpace = false }: { readonly isInSpace?: boolean } = {},
+  {
+    isInSpace = false,
+    isVersioned = false,
+  }: { readonly isInSpace?: boolean; readonly isVersioned?: SeenByVersions } = {},
 ): StudioBoardOpsAnswer => {
   const refuse = (problems: ReadonlyArray<StudioBoardOpProblem>) =>
     ({ ok: false, problems }) as const;
@@ -1092,7 +1104,7 @@ export const applyStudioBoardOps = (
       `A patch takes at most ${maxBoardOps} board operations; send the rest in another.`,
     );
   }
-  const patch = new BoardPatch(body, seen, isInSpace);
+  const patch = new BoardPatch(body, seen, isInSpace, isVersioned);
   const problems: Array<StudioBoardOpProblem> = [];
   const attempt = (index: number, raw: unknown, work: () => void): boolean => {
     try {

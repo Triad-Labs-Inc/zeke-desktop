@@ -200,7 +200,12 @@ export {
   listOpenDocCommentIds,
   listSpaceDocsForAgent,
 } from "./agentSpaces.ts";
-export { createDocAsAgent, openDocCallAsAgent } from "./agentSpaceWrites.ts";
+export {
+  AgentDocMadeBefore,
+  createDocAsAgent,
+  openDocCallAsAgent,
+  sweepAgentCreatedDocs,
+} from "./agentSpaceWrites.ts";
 export {
   findOAuthClient,
   type OAuthClientRow,

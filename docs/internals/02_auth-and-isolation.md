@@ -293,6 +293,9 @@ Apps such as Claude Code and ChatGPT sign in for a person through OAuth
 - **A write names its call**, and the same call again answers what the first one did. Answers get lost
   after the work is done, and agents then try again. The id it is kept by is made from the connection
   and all it was asked, so nobody else's call, and no other change, is taken for a repeat.
+  That an agent made a document is noted apart from it, for the note must outlive a deletion; and a
+  repeat answers the document only while the agent may still read it, since the person may have made
+  it private.
 - **An agent reaches less than its person.** A public channel they never joined and a DM they did not
   open to that connection are closed to it, though the person can read both, so the person's own
   access checks are not enough (`agentReach.ts` in `packages/db`). Decide it inside the SQL: filtering

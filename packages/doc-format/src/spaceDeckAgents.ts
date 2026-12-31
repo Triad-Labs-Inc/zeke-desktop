@@ -295,7 +295,13 @@ export const applySpaceDeckOps = (
     const before = readDeckFromYDoc(ydoc);
     const stored = storedIn(ydoc);
     const unread = unreadIn(stored, before);
-    const applied = applyDeckOps(before, request.slideOps, seen.parts, (id) => unread.has(id));
+    const applied = applyDeckOps(
+      before,
+      request.slideOps,
+      seen.parts,
+      (id) => unread.has(id),
+      seen.isVersioned,
+    );
     if (!applied.ok) problems.push(...applied.problems);
     if (!applied.ok || problems.length > 0) return { ok: false, problems };
 

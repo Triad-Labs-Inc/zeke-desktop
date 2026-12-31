@@ -9,6 +9,7 @@ describe("@zeke/db exports", () => {
   it("exports exactly the intended operations and nothing else", () => {
     assert.deepStrictEqual(Object.keys(publicApi).toSorted(), [
       "AgentAccessChanged",
+      "AgentDocMadeBefore",
       "AgentMayNot",
       "AgentWorkspaceNotAllowed",
       "ChannelArchived",
@@ -645,6 +646,7 @@ describe("@zeke/db exports", () => {
       "stopSlackDmSync",
       "storeSlackEvent",
       "sweepAbandonedSpacePublishes",
+      "sweepAgentCreatedDocs",
       "sweepLinkPreviewPages",
       "sweepMessageDrafts",
       "sweepOAuthTokens",
@@ -671,6 +673,7 @@ describe("@zeke/db exports", () => {
       "addOldSlackInboxRowForTests",
       "addSpentOAuthTokenForTests",
       "addWorkspaceMemberForTests",
+      "ageAgentCreatedDocsForTests",
       "ageCustomEmojiForTests",
       "ageDocImagesForTests",
       "ageEndedMessageDraftsForTests",

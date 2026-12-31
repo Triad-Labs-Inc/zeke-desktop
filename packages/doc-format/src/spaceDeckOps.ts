@@ -80,6 +80,7 @@ class DeckDraft {
   /** The marks of what the deck held as the call came. */
   readonly #marks = new Map<string, string>();
   readonly #isUnread: (id: string) => boolean;
+  readonly #isVersioned: boolean;
   readonly #assetIds: ReadonlySet<string>;
   readonly ids = new Map<string, string>();
 
@@ -87,11 +88,13 @@ class DeckDraft {
     deck: StudioSlidesDeck,
     seen: ReadonlyMap<string, string>,
     isUnread: (id: string) => boolean,
+    isVersioned: boolean,
   ) {
     this.#deck = deck;
     this.slides = [...deck.slides];
     this.#seen = seen;
     this.#isUnread = isUnread;
+    this.#isVersioned = isVersioned;
     this.#assetIds = collectReferencedSlideAssetIds(deck);
     for (const slide of deck.slides) {
       this.#marks.set(slide.id, deckSlideMark(slide));
@@ -303,7 +306,11 @@ class DeckDraft {
           );
         }
         const slide = this.slides[at]!;
-        if (op["after"] !== null && this.#slideAt(op["after"]) === at) return;
+        const after = op["after"] === null ? null : this.#slideAt(op["after"]);
+        if (this.#isVersioned) {
+          this.#checkSeen([slide.id, ...(after === null ? [] : [this.slides[after]!.id])]);
+        }
+        if (after === at) return;
         this.slides.splice(at, 1);
         this.slides.splice(this.#place(op["after"], at), 0, slide);
         return;
@@ -366,20 +373,22 @@ class DeckDraft {
 
 /**
  * Applies `ops` to `deck`: all of them, or none and why. `seen` holds the
- * marks of the slides and objects as the agent read them; `isUnread` tells
- * which of them hold something this version does not read.
+ * marks of the slides and objects as the agent read them, `isVersioned` as in
+ * `SpaceDocSeen`; `isUnread` tells which of them hold something this version
+ * does not read.
  */
 export const applyDeckOps = (
   deck: StudioSlidesDeck,
   ops: ReadonlyArray<unknown>,
   seen: ReadonlyMap<string, string>,
   isUnread: (id: string) => boolean,
+  isVersioned = false,
 ): SpaceDeckDraft => {
   if (ops.length > maxSpaceOps) {
     const message = `One call takes at most ${maxSpaceOps} operations.`;
     return { ok: false, problems: [{ index: null, op: null, code: "limit_exceeded", message }] };
   }
-  const draft = new DeckDraft(deck, seen, isUnread);
+  const draft = new DeckDraft(deck, seen, isUnread, isVersioned);
   const problems: Array<SpaceOpProblem> = [];
   for (const [index, op] of ops.entries()) {
     const name = isPlainObject(op) && typeof op["op"] === "string" ? op["op"].slice(0, 60) : null;

@@ -253,9 +253,17 @@ interface ShownCell {
   readonly style?: unknown;
 }
 
+interface CellPart {
+  readonly is: "cell";
+  readonly at: Place;
+  readonly shown: ShownCell;
+  /** How long it is on a page. */
+  readonly length: number;
+}
+
 /** What a page is made of. */
 type SheetPart =
-  | { readonly is: "cell"; readonly at: Place; readonly shown: ShownCell }
+  | CellPart
   | { readonly is: "width" | "height"; readonly run: SizeRun }
   | { readonly is: "chart"; readonly chart: StudioSheetChartBinding }
   | { readonly is: "range"; readonly range: StudioSheetNamedRange };
@@ -263,7 +271,7 @@ type SheetPart =
 const partLength = (part: SheetPart): number => {
   switch (part.is) {
     case "cell":
-      return JSON.stringify(part.shown).length;
+      return part.length;
     case "chart":
       return JSON.stringify(part.chart).length;
     case "range":
@@ -320,9 +328,9 @@ export interface SpaceWorkbookPage {
 export const spaceWorkbookPage = (
   read: SpaceWorkbookRead,
   { page = 1, ...asked }: SpaceWorkbookPagesAsked & { readonly page?: number } = {},
-): SpaceWorkbookPage => spaceWorkbookPages(read, asked)(page);
+): SpaceWorkbookPage => spaceWorkbookLayouts(read)(asked).page(page);
 
-export interface SpaceWorkbookPagesAsked {
+interface SpaceWorkbookPagesAsked {
   readonly sheet?: string | undefined;
   readonly range?: string | undefined;
   readonly pagesAll?: boolean;
@@ -330,11 +338,59 @@ export interface SpaceWorkbookPagesAsked {
   readonly marks?: boolean;
 }
 
-/** {@link spaceWorkbookPage} for who needs several: the sheet is laid out once, not for each. */
-export const spaceWorkbookPages = (
+/** The pages of a sheet, or of a range of it. */
+export interface SheetLayout {
+  readonly page: (page: number) => SpaceWorkbookPage;
+  readonly pageCount: number;
+  /**
+   * The page a cell is on, or for a blank one those that together show it is blank: with the one
+   * before when it is ahead of all cells, and the one after when it is between two. That one can be
+   * past the last. `null` for a cell these pages say nothing of.
+   */
+  readonly pagesOfCell: (address: string) => ReadonlyArray<number> | null;
+}
+
+const cellPartsOf = (sheet: StudioSheetsWorkbook["sheets"][number]): ReadonlyArray<CellPart> =>
+  Object.entries(sheet.cells)
+    .flatMap(([cell, { input, numberFormat, style }]) => {
+      const at = parseA1Ref(cell);
+      const shown: ShownCell = {
+        cell,
+        input,
+        ...(numberFormat === undefined ? {} : { numberFormat }),
+        ...(style === undefined ? {} : { style }),
+      };
+      const { length } = JSON.stringify(shown);
+      return at === null ? [] : [{ is: "cell" as const, at, shown, length }];
+    })
+    .sort((a, b) => byPlace(a.at, b.at));
+
+/**
+ * {@link spaceWorkbookPage} for who needs several: a sheet's cells are put in order once, however
+ * many of its pages and ranges are asked for.
+ */
+export const spaceWorkbookLayouts = (
+  read: SpaceWorkbookRead,
+): ((asked?: SpaceWorkbookPagesAsked) => SheetLayout) => {
+  const ordered = new Map<string, ReadonlyArray<CellPart>>();
+  const sheets = read.workbook.sheets.map(({ sheetId, name, cells }) => {
+    const addresses = Object.keys(cells);
+    return { sheetId, name, used: usedRange(addresses), cellCount: addresses.length };
+  });
+  return (asked) =>
+    layOut(read, sheets, asked, (sheet) => {
+      const known = ordered.get(sheet.sheetId) ?? cellPartsOf(sheet);
+      ordered.set(sheet.sheetId, known);
+      return known;
+    });
+};
+
+const layOut = (
   { workbook, entries }: SpaceWorkbookRead,
+  sheets: SpaceWorkbookPage["sheets"],
   { sheet: asked, range, pagesAll = false, marks: isMarked = true }: SpaceWorkbookPagesAsked = {},
-): ((page: number) => SpaceWorkbookPage) => {
+  cellsOf: (sheet: StudioSheetsWorkbook["sheets"][number]) => ReadonlyArray<CellPart>,
+): SheetLayout => {
   const within = range === undefined ? null : parseA1Range(range);
   const sheet =
     asked === undefined
@@ -348,18 +404,8 @@ export const spaceWorkbookPages = (
       row <= within.endRow &&
       col >= within.startCol &&
       col <= within.endCol);
-  const cells = Object.entries(sheet?.cells ?? {})
-    .flatMap(([cell, { input, numberFormat, style }]) => {
-      const at = parseA1Ref(cell);
-      const shown: ShownCell = {
-        cell,
-        input,
-        ...(numberFormat === undefined ? {} : { numberFormat }),
-        ...(style === undefined ? {} : { style }),
-      };
-      return at !== null && isAsked(at) ? [{ is: "cell" as const, at, shown }] : [];
-    })
-    .sort((a, b) => byPlace(a.at, b.at));
+  const ordered = sheet === undefined ? [] : cellsOf(sheet);
+  const cells = range === undefined ? ordered : ordered.filter(({ at }) => isAsked(at));
   const { namedRanges = [], charts } = workbook;
   const inRange = pagesAll && within !== null;
   const widths = sizeRuns(
@@ -400,13 +446,23 @@ export const spaceWorkbookPages = (
     const isPast = last !== undefined && byPlace(last.at, at) < 0;
     return read.has(from) && (!isPast || from === pageCount || read.has(from + 1));
   };
-  const sheets = workbook.sheets.map(({ sheetId, name, cells: own }) => ({
-    sheetId,
-    name,
-    used: usedRange(Object.keys(own)),
-    cellCount: Object.keys(own).length,
-  }));
-  return (page) => {
+  const pagesOfCell = (address: string): ReadonlyArray<number> | null => {
+    const at = parseA1Ref(address);
+    if (at === null || !isAsked(at)) return null;
+    // The last page that starts no later.
+    let [low, high] = [pagesBefore, cellPages.length];
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      const first = cellPages[middle]?.[0];
+      if (first !== undefined && byPlace(first.at, at) <= 0) low = middle + 1;
+      else high = middle;
+    }
+    const isAhead = low === pagesBefore;
+    if (isAhead) return pagesBefore === 0 ? [1] : [pagesBefore, pagesBefore + 1];
+    const last = cellPages[low - 1]?.at(-1);
+    return last !== undefined && byPlace(last.at, at) < 0 ? [low, low + 1] : [low];
+  };
+  const pageOf = (page: number): SpaceWorkbookPage => {
     const onPage = pages[page - 1] ?? [];
     const shownCells = cellsOn(onPage).map(({ shown }) => shown);
     const shownBeside = pagesAll ? onPage : page === 1 ? beside : [];
@@ -483,6 +539,7 @@ export const spaceWorkbookPages = (
         isShown(part, range === undefined && pagesRead !== undefined ? pagesRead : new Set([page])),
     };
   };
+  return { page: pageOf, pageCount, pagesOfCell };
 };
 
 /** Sizes by number, with runs of the same one as one: a file from Excel may size every row. */

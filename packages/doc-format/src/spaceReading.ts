@@ -10,6 +10,7 @@ import {
   workbookPartMark,
 } from "./spaceWorkbookAgents.ts";
 import { decodeYDocFromUpdate } from "./docReading.ts";
+import { docBlockAddress } from "./markdownParse.ts";
 import { boardText, readBoard, studioBoardItemMark } from "./studioBoardAgents.ts";
 import {
   readStudioDocBlocks,
@@ -67,12 +68,20 @@ export interface SpaceReading {
 const partsOf = (marks: ReadonlyMap<string, string>) =>
   Array.from(marks, ([id, mark]) => ({ id, mark }));
 
+const versionedLine = (line: string, id: string, mark: string | null): string => {
+  const end = `(${docBlockAddress(id)})`;
+  return line.endsWith(end)
+    ? `${line.slice(0, -end.length)}(${docBlockAddress(versionedId(id, mark))})`
+    : line;
+};
+
 const blockRow = (
-  { id, markdown, mark, parts, comments, fullLength }: StudioDocBlock,
+  { id, markdown, mark, isPart, parts, comments, fullLength }: StudioDocBlock,
   isVersioned: boolean,
 ): Readonly<Record<string, unknown>> => ({
   id: cleanAgentText(isVersioned ? versionedId(id, mark) : id),
-  markdown: cleanAgentText(markdown),
+  // Copying the line that stands for a block moves the block, so it says the version too.
+  markdown: cleanAgentText(isVersioned && isPart ? versionedLine(markdown, id, mark) : markdown),
   ...(parts.length === 0
     ? {}
     : {

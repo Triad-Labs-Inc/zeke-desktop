@@ -201,24 +201,26 @@ const mayOnlyRead = (noun: string) =>
 /** What to ask of the room: plain operations, and what the agent had read of the parts in them. */
 const askedOf = (
   kind: DocKind,
-  { ops, alsoRead, versions, rename }: AgentEdit,
+  { ops, alsoRead, versions: sheetVersions, rename }: AgentEdit,
   now: { readonly title: string; readonly update: Uint8Array },
 ) =>
   Effect.gen(function* () {
-    const [{ editAsAgent, unreadableDoc }, { readSheetVersions, readVersionedOps, versionedId }] =
-      yield* loadEditing;
+    const [{ editAsAgent, unreadableDoc }, versions] = yield* loadEditing;
+    const { maxSheetRangesRead, readSheetVersions, readVersionedOps, versionedId } = versions;
     const asked = yield* Effect.try({
-      try: (): AgentAsked => {
+      try: (): AgentAsked | null => {
         // What agents are shown of a title is cleaned, and never empty.
         const isSameTitle =
           rename !== undefined && [now.title, docLabel(now)].includes(rename.from);
         const seen = {
           title: rename === undefined ? null : isSameTitle ? now.title : rename.from,
           stateVector: null,
+          isVersioned: true,
         };
         const title = rename === undefined ? {} : { title: rename.to };
         if (kind === "sheets") {
-          const parts = readSheetVersions(now.update, ops, versions ?? []);
+          const parts = readSheetVersions(now.update, ops, sheetVersions ?? []);
+          if (parts === null) return null;
           return { sheetOps: ops, ...title, seen: { ...seen, parts } };
         }
         const read = readVersionedOps(kind, now, ops, alsoRead);
@@ -243,6 +245,11 @@ const askedOf = (
       // Never the cause: it could hold what people wrote.
       catch: () => unreadableDoc,
     });
+    if (asked === null) {
+      return yield* nothingChanged(
+        `\`versions\` can be of at most ${maxSheetRangesRead} ranges in one call. Read fewer and larger ranges, or change less at once.`,
+      );
+    }
     return { asked, editAsAgent, versionedId };
   });
 
@@ -359,6 +366,10 @@ export const makeAgentSpaceWrites = (
           SpaceFolderNotFound: () =>
             refuseCall(
               "Nothing was made. That Space has no folder with that ID. list_spaces gives the folders of each.",
+            ),
+          AgentDocMadeBefore: () =>
+            refuseCall(
+              "That very call made it already, and it can't be opened now: it was deleted or moved since. Nothing more was made. To make another, use a new `callId`.",
             ),
           DocTitleNotValid: () =>
             refuseCall("Nothing was made. Zeke does not take that title: give a shorter one."),
