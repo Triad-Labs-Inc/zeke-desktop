@@ -562,6 +562,38 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
           });
           return;
         }
+        case "connection_catalog_request":
+          ackControl();
+          // Always answered, or the agent would wait for good.
+          postToRunner(
+            {
+              _tag: "connection_catalog_response",
+              requestId: payload.requestId,
+              runId: payload.runId,
+              catalog: { tools: [], notice: null },
+            },
+            messageEpoch,
+          );
+          return;
+        case "connection_tool_request":
+          ackControl();
+          postToRunner(
+            {
+              _tag: "connection_tool_response",
+              requestId: payload.requestId,
+              runId: payload.runId,
+              response: {
+                ok: false,
+                error: "unavailable",
+                message: "Connected apps can't be used right now. Nothing was done.",
+              },
+            },
+            messageEpoch,
+          );
+          return;
+        case "connection_tool_cancelled":
+          ackControl();
+          return;
         case "RunnerError": {
           const candidate = payload.runId !== null ? activeRuns.get(payload.runId) : undefined;
           const track =

@@ -634,6 +634,16 @@
   Renewed tokens are saved before anyone uses them, wait in memory while that fails, and are never
   replaced by the old ones: a crash before the save ends signed out, since servers
   treat a refresh token that comes back as stolen. These modules log nothing at all.
+- **Tools of connected apps go through a server of their own (`zeke_gateway`,
+  [connectionGateway.ts](../../apps/desktop/src/runner/connections/connectionGateway.ts)):** calls to
+  `studio_documents` pass unasked because the answers are Zeke's, and an app's never are, so the two
+  must not share a name, an address or a token. A call may wait for the person, so nothing in the
+  runner may time it out.
+- **An app's tool is known by lookup, never by reading its name**
+  ([connectionTools.ts](../../apps/desktop/src/main/connections/connectionTools.ts)): apps choose
+  those names. Two tools that would share one both get a suffix, or the plain name would pass to
+  another account when the first is disconnected, and an old thread would go on in the wrong one.
+  Names are 45 characters at most, so that they fit providers' 64 with an agent's prefix.
 - **Isolated IronCalc WASM worker (`studioSheetsEngine.ts`):** Both Studio workbooks and Space
   workbooks evaluate formulas in a stateless worker (`utilityProcess.fork` in Electron,
   `node:worker_threads` in Node) with a 15-second hard timeout that recycles wedged workers, a

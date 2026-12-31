@@ -1,5 +1,8 @@
 import {
   ApprovalRequestedEvent,
+  type ConnectionCatalog,
+  connectionLimits,
+  type ConnectionToolResponse,
   MainToRunnerEnvelope,
   type RunnerToMainMessage,
   type StudioDocumentOpResponse,
@@ -16,6 +19,7 @@ import { Effect, Option, Schema } from "effect";
 import { randomUUID } from "node:crypto";
 import {
   type AdapterApprovalOutcome,
+  type AdapterConnectionToolsBridge,
   type AdapterDocumentOpsBridge,
   type AdapterRunEmitter,
   type AdapterZekeToolsBridge,
@@ -108,7 +112,8 @@ type PendingMainCalls<Response> = Map<
   {
     readonly resolve: (response: Response) => void;
     readonly reject: (reason: Error) => void;
-    readonly timer: ReturnType<typeof setTimeout>;
+    /** Missing while it waits for as long as it takes. */
+    readonly timer: ReturnType<typeof setTimeout> | undefined;
   }
 >;
 
@@ -124,6 +129,9 @@ interface ActiveRunEntry {
   >;
   readonly pendingDocumentOps: PendingMainCalls<StudioDocumentOpResponse>;
   readonly pendingZekeTools: PendingMainCalls<ZekeToolResponse>;
+  readonly pendingConnectionCatalogs: PendingMainCalls<ConnectionCatalog>;
+  readonly pendingConnectionTools: PendingMainCalls<ConnectionToolResponse>;
+  readonly connectionListeners: Set<() => void>;
   readonly emittedApprovalIds: Set<string>;
   readonly emitTerminalOnce: AdapterRunEmitter["emitTerminal"];
   readonly settledPromise: Promise<void>;
@@ -162,10 +170,15 @@ const rejectPendingWork = (entry: ActiveRunEntry, reason: string) => {
   entry.pendingApprovals.clear();
   rejectPendingMainCalls(entry.pendingDocumentOps, reason);
   rejectPendingMainCalls(entry.pendingZekeTools, reason);
+  rejectPendingMainCalls(entry.pendingConnectionCatalogs, reason);
+  rejectPendingMainCalls(entry.pendingConnectionTools, reason);
+  entry.connectionListeners.clear();
 };
 
-const maxPendingMainCallsPerRun = 8;
-const maxPendingMainCallsGlobal = 16;
+const mainCallLimits = { perRun: 8, global: 16 };
+/** More, as each may wait for the person, and one thread's must not hold up another's. */
+const connectionCallLimits = { perRun: 32, global: 512 };
+const noConnectionTools: ConnectionCatalog = { tools: [], notice: null };
 const studioMaxDocumentOpWireBytes = studioMaxDocumentBytes + 64 * 1024;
 
 const unexpectedDocOpResponse = (operation: string) => ({
@@ -258,6 +271,9 @@ const startAdapterRun = (args: {
     pendingApprovals: new Map(),
     pendingDocumentOps: new Map(),
     pendingZekeTools: new Map(),
+    pendingConnectionCatalogs: new Map(),
+    pendingConnectionTools: new Map(),
+    connectionListeners: new Set(),
     emittedApprovalIds: new Set(),
     emitTerminalOnce,
     settledPromise,
@@ -274,32 +290,45 @@ const startAdapterRun = (args: {
     /** What this is, for the messages an agent reads. */
     readonly noun: string;
     readonly pendingOf: (entry: ActiveRunEntry) => PendingMainCalls<Response>;
-    readonly body: Record<string, unknown>;
+    readonly body: unknown;
     readonly maxBytes: number;
     readonly frame: (requestId: string, deadlineAt: number) => RunnerToMainMessage;
-    /** The answer when Main has not replied in time, and may still be at work. */
-    readonly timedOut: Response;
+    /**
+     * The answer when Main has not replied in time, and may still be at work; `null` to
+     * wait for as long as the caller does.
+     */
+    readonly timedOut: Response | null;
+    readonly limits?: { readonly perRun: number; readonly global: number };
+    /** The adapter asks for itself, maybe before its agent has the prompt. */
+    readonly isAdapters?: boolean;
+    /** The caller's own end: Main is sent `frame`, and its answer is no longer waited for. */
+    readonly cancel?: {
+      readonly signal: AbortSignal;
+      readonly frame: (requestId: string) => RunnerToMainMessage;
+    };
     readonly refusal: (
       error: "invalid_payload" | "limit_exceeded" | "storage_error",
       message: string,
     ) => Response;
-  }): Promise<Response> =>
-    new Promise<Response>((resolve, reject) => {
-      const { noun, pendingOf, refusal } = call;
+  }): Promise<Response> => {
+    const settled = new AbortController();
+    return new Promise<Response>((resolve, reject) => {
+      const { noun, pendingOf, refusal, timedOut, cancel, limits = mainCallLimits } = call;
       const pending = pendingOf(runEntry);
       const sentenceNoun = `${noun.charAt(0).toUpperCase()}${noun.slice(1)}`;
       if (runEntry.terminalEmitted || abortController.signal.aborted || isClosed()) {
         reject(new Error("run_already_ended"));
         return;
       }
+      if (cancel?.signal.aborted === true) {
+        reject(new Error("call_cancelled"));
+        return;
+      }
       let totalPendingGlobal = 0;
       for (const entry of activeRuns.values()) {
         totalPendingGlobal += pendingOf(entry).size;
       }
-      if (
-        pending.size >= maxPendingMainCallsPerRun ||
-        totalPendingGlobal >= maxPendingMainCallsGlobal
-      ) {
+      if (pending.size >= limits.perRun || totalPendingGlobal >= limits.global) {
         resolve(refusal("limit_exceeded", `Too many concurrent ${noun}s are already in flight.`));
         return;
       }
@@ -316,15 +345,29 @@ const startAdapterRun = (args: {
         resolve(refusal("limit_exceeded", `${sentenceNoun} request exceeds maximum wire size.`));
         return;
       }
-      runEntry.promptHandedOver = true;
+      if (call.isAdapters !== true) runEntry.promptHandedOver = true;
       const requestId = randomUUID();
       const deadlineAt = Date.now() + mainCallTimeoutMillis;
-      const timer = setTimeout(() => {
-        pending.delete(requestId);
-        resolve(call.timedOut);
-      }, mainCallTimeoutMillis);
+      const timer =
+        timedOut === null
+          ? undefined
+          : setTimeout(() => {
+              pending.delete(requestId);
+              resolve(timedOut);
+            }, mainCallTimeoutMillis);
       coalescer.flush(command.runId);
       pending.set(requestId, { resolve, reject, timer });
+      cancel?.signal.addEventListener(
+        "abort",
+        () => {
+          // Settled a moment ago, by an answer or its run's end, which Main knows.
+          if (!pending.delete(requestId)) return;
+          clearTimeout(timer);
+          queue.emit(cancel.frame(requestId));
+          reject(new Error("call_cancelled"));
+        },
+        { once: true, signal: settled.signal },
+      );
       let accepted = false;
       try {
         accepted = queue.emit(call.frame(requestId, deadlineAt));
@@ -336,7 +379,8 @@ const startAdapterRun = (args: {
         pending.delete(requestId);
         resolve(refusal("storage_error", `Could not deliver ${noun} request to Main.`));
       }
-    });
+    }).finally(() => settled.abort());
+  };
 
   const executeDocumentOp = (request: Record<string, unknown>) =>
     callMain<StudioDocumentOpResponse>({
@@ -383,6 +427,58 @@ const startAdapterRun = (args: {
       }).then((response) => {
         zekeToolActivities.answered(tool, toolArgs, response, textLength);
         return response;
+      }),
+  };
+
+  const connectionTools: AdapterConnectionToolsBridge = {
+    catalog: () =>
+      callMain<ConnectionCatalog>({
+        noun: "list of tools",
+        pendingOf: (entry) => entry.pendingConnectionCatalogs,
+        body: {},
+        maxBytes: connectionLimits.maxArgumentsBytes,
+        frame: (requestId) => ({
+          _tag: "connection_catalog_request",
+          requestId,
+          runId: command.runId,
+        }),
+        timedOut: noConnectionTools,
+        limits: connectionCallLimits,
+        isAdapters: true,
+        refusal: () => noConnectionTools,
+      }).catch(() => noConnectionTools),
+    onChanged: (listener) => {
+      runEntry.connectionListeners.add(listener);
+      return () => runEntry.connectionListeners.delete(listener);
+    },
+    call: (tool, toolArgs, signal) =>
+      callMain<ConnectionToolResponse>({
+        noun: "app tool call",
+        pendingOf: (entry) => entry.pendingConnectionTools,
+        body: toolArgs,
+        maxBytes: connectionLimits.maxArgumentsBytes,
+        frame: (requestId) => ({
+          _tag: "connection_tool_request",
+          requestId,
+          runId: command.runId,
+          tool,
+          arguments: toolArgs,
+        }),
+        timedOut: null,
+        limits: connectionCallLimits,
+        cancel: {
+          signal,
+          frame: (requestId) => ({
+            _tag: "connection_tool_cancelled",
+            requestId,
+            runId: command.runId,
+          }),
+        },
+        refusal: (error, message) => ({
+          ok: false,
+          error: error === "storage_error" ? "unavailable" : error,
+          message,
+        }),
       }),
   };
 
@@ -621,6 +717,7 @@ const startAdapterRun = (args: {
           ? readOnlyDocumentTools(studioDocumentToolSchemas)
           : studioDocumentToolSchemas,
         zekeTools,
+        ...(isReadOnly ? {} : { connectionTools }),
         abortSignal: abortController.signal,
       });
     })
@@ -968,6 +1065,25 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
           payload.requestId,
           payload.response,
         );
+        return;
+      case "connection_catalog_response":
+        settlePendingMainCall(
+          activeRuns.get(payload.runId)?.pendingConnectionCatalogs,
+          payload.requestId,
+          payload.catalog,
+        );
+        return;
+      case "connection_tool_response":
+        settlePendingMainCall(
+          activeRuns.get(payload.runId)?.pendingConnectionTools,
+          payload.requestId,
+          payload.response,
+        );
+        return;
+      case "connection_catalog_changed":
+        for (const listener of activeRuns.get(payload.runId)?.connectionListeners ?? []) {
+          listener();
+        }
         return;
       case "ProbeLiveness": {
         const aliveRunIds: Array<string> = [];

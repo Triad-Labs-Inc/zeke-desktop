@@ -1,5 +1,7 @@
 import type {
   CliUpdateOffer,
+  ConnectionCatalog,
+  ConnectionToolResponse,
   ProviderSetupResult,
   RunProviderLimit,
   ProviderSetupStep,
@@ -190,6 +192,27 @@ export interface AdapterZekeToolsBridge {
   readonly execute: (tool: string, args: Record<string, unknown>) => Promise<ZekeToolResponse>;
 }
 
+/**
+ * The tools of the person's connected apps, which an adapter offers through a gateway of
+ * their own (`connections/connectionGateway.ts`), never beside Zeke's. Main has every
+ * rule and asks the person itself, so a call may take as long as they do.
+ */
+export interface AdapterConnectionToolsBridge {
+  /** What this run may see now; empty when it may use no app. Never rejects. */
+  readonly catalog: () => Promise<ConnectionCatalog>;
+  /** Hears that `catalog` may answer something else. Ends with what it returns, or the run. */
+  readonly onChanged: (listener: () => void) => () => void;
+  /**
+   * Aborting `signal` says that the agent waits no longer. Rejects then, and when the run
+   * ends first.
+   */
+  readonly call: (
+    tool: string,
+    args: unknown,
+    signal: AbortSignal,
+  ) => Promise<ConnectionToolResponse>;
+}
+
 /** A tool call as the harness reports it, by the harness's own name for the tool. */
 export interface AdapterToolCall {
   readonly name: string;
@@ -281,6 +304,8 @@ export interface AdapterRunInput {
   readonly documentOps?: AdapterDocumentOpsBridge;
   readonly documentToolSchemas?: ReadonlyArray<StudioDocumentToolSchema>;
   readonly zekeTools?: AdapterZekeToolsBridge;
+  /** Missing for a run that may only read. */
+  readonly connectionTools?: AdapterConnectionToolsBridge;
   readonly abortSignal: AbortSignal;
 }
 
