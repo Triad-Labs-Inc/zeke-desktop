@@ -235,8 +235,7 @@ export function SettingsPage({
               accounts={accounts}
               workspaces={workspaces}
               settings={settings}
-              connectedAgentsOn={connectedAgents.status === "on"}
-              onConnectedAgentsOff={connectedAgents.reload}
+              connectedAgents={connectedAgents}
               focusWhenGone={() => title.current}
             />
           ) : null}

@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import type { WorkspaceConnectedAgentsEncoded } from "../../../connectedAgentsIpc.ts";
-import { turnOffWords } from "../../lib/connectedAgentWords.ts";
+import type {
+  ConnectedAgentEncoded,
+  WorkspaceConnectedAgentsEncoded,
+} from "../../../connectedAgentsIpc.ts";
+import { turnOffWords, waitingWorkspaces } from "../../lib/connectedAgentWords.ts";
+import type { ConnectedAgentsController } from "../../lib/useConnectedAgents.ts";
+import { useMounted } from "../../lib/useMounted.ts";
 import { useShownRefresh } from "../../lib/useShownRefresh.ts";
 import { ConfirmDialog, type Confirmation } from "../confirm-dialog.tsx";
 import { Notice } from "../notice.tsx";
@@ -11,20 +16,23 @@ import { Switch } from "../ui/switch.tsx";
 /**
  * The workspace's switch for connected agents, for its owners and admins
  * (board 9). It says how many people use one, never who, which, or what
- * they read. Turning them on allows nobody's agent again: each person does.
+ * they read. Turning them on allows nobody's agent again: each person does,
+ * and the admin's own that wait for it are listed here for them alone.
  */
 export default function WorkspaceConnectedAgents({
   accountId,
   workspaceId,
   workspaceName,
-  onOff,
+  agents,
 }: {
   accountId: string;
   workspaceId: string;
   workspaceName: string;
-  /** The server does not have connected agents any more. */
-  onOff: () => unknown;
+  /** Their own agents. */
+  agents: ConnectedAgentsController;
 }) {
+  const { reload, showChanged, showEnded } = agents;
+  const mounted = useMounted();
   const titleId = useId();
   const descriptionId = useId();
   const [setting, setSetting] = useState<WorkspaceConnectedAgentsEncoded | undefined>(undefined);
@@ -44,19 +52,20 @@ export default function WorkspaceConnectedAgents({
       if (answer.status === "done") {
         setSetting(answer.value);
       } else if (answer.status === "off") {
-        onOff();
+        void reload();
       }
       setError("message" in answer ? answer.message : null);
       return answer;
     },
-    [onOff],
+    [reload],
   );
   const changing = useRef(false);
   const read = useCallback(() => {
     if (!changing.current) {
       void show(() => window.zeke.readWorkspaceConnectedAgents(accountId, workspaceId));
+      void reload();
     }
-  }, [accountId, workspaceId, show]);
+  }, [accountId, workspaceId, show, reload]);
   useEffect(() => {
     read();
     return () => {
@@ -80,6 +89,8 @@ export default function WorkspaceConnectedAgents({
         : undefined;
     changing.current = false;
     setSaving(null);
+    // Which of their own wait for them follows the switch.
+    void reload();
     if (now?.status === "done") {
       if (now.value.enabled === change.enabled) {
         return null;
@@ -98,9 +109,44 @@ export default function WorkspaceConnectedAgents({
       onConfirm: () => save({ enabled: false, people }),
     });
 
+  const heading = useRef<HTMLHeadingElement>(null);
+  const [allowing, setAllowing] = useState(false);
+  const [notAllowed, setNotAllowed] = useState<string | null>(null);
+  const waiting =
+    setting?.enabled === true && agents.accountId === accountId
+      ? (agents.list?.agents ?? []).filter((agent) =>
+          waitingWorkspaces(agent).some((workspace) => workspace.id === workspaceId),
+        )
+      : [];
+  const allow = async (agent: ConnectedAgentEncoded) => {
+    setAllowing(true);
+    setNotAllowed(null);
+    const answer = await window.zeke.setConnectedAgentWorkspaces(accountId, agent.id, {
+      allowAgain: [workspaceId],
+      seen: agent.seen,
+    });
+    if (!mounted.current) {
+      return;
+    }
+    setAllowing(false);
+    if (answer.status === "done") {
+      showChanged(answer.value);
+    } else if (answer.status === "ended") {
+      showEnded(agent.id);
+    } else {
+      void reload();
+    }
+    if ("message" in answer) {
+      setNotAllowed(answer.message);
+    } else {
+      // The row that had the focus is gone.
+      heading.current?.focus();
+    }
+  };
+
   return (
-    <SettingsGroup label="Connected agents">
-      <SettingsCard className="gap-0 py-0">
+    <SettingsGroup label="Connected agents" headingRef={heading}>
+      <SettingsCard className="gap-0 divide-y py-0">
         <SettingsRow
           titleId={titleId}
           descriptionId={descriptionId}
@@ -133,8 +179,25 @@ export default function WorkspaceConnectedAgents({
             />
           )}
         </SettingsRow>
+        {waiting.map((agent) => (
+          <SettingsRow
+            key={agent.id}
+            title={`${agent.name} is waiting for you`}
+            description="Connected agents were turned off and on again here. Allow it to let it work here as you."
+          >
+            <Button
+              aria-label={`Allow ${agent.name} in ${workspaceName}`}
+              disabled={allowing}
+              onClick={() => void allow(agent)}
+            >
+              Allow
+            </Button>
+          </SettingsRow>
+        ))}
       </SettingsCard>
-      <Notice text={confirmation === null ? error : null} />
+      <Notice
+        text={confirmation !== null ? null : waiting.length === 0 ? error : (notAllowed ?? error)}
+      />
       <ConfirmDialog confirmation={confirmation} onClose={() => setConfirmation(null)} />
     </SettingsGroup>
   );

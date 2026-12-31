@@ -64,7 +64,10 @@ export class NoAgentConnection extends Schema.TaggedError<
 export class AgentWorkspaceNotAllowed extends Schema.TaggedError<
   AgentWorkspaceNotAllowed,
   { readonly brand: unique symbol }
->()("AgentWorkspaceNotAllowed", {}) {}
+>()("AgentWorkspaceNotAllowed", {
+  /** It worked there until an owner or admin turned them off, and waits for the person since. */
+  mustAllowAgain: Schema.Boolean,
+}) {}
 
 /** The person does not let this connection do that, or not any more. */
 export class AgentMayNot extends Schema.TaggedError<
@@ -173,6 +176,7 @@ const connectionColumns = {
 
 /** What the person saved for a workspace: its own row first, else "all my workspaces". */
 const allowedHere = sql<boolean>`coalesce(${agentConnectionWorkspaces.allowed}, ${agentConnections.allWorkspaces}, false)`;
+const mustAllowAgainHere = sql<boolean>`${agentConnectionWorkspaces.allowed} is false`;
 
 const readConnection = (db: EffectPgDatabase | Transaction, which: SQL | undefined) =>
   db
@@ -294,7 +298,7 @@ const workspaceForAgentColumns = {
   name: workspaces.name,
   turnedOff: sql<boolean>`not ${workspaces.connectedAgentsEnabled}`,
   allowed: allowedHere,
-  mustAllowAgain: sql<boolean>`${agentConnectionWorkspaces.allowed} is false`,
+  mustAllowAgain: mustAllowAgainHere,
 };
 
 const readWorkspacesForAgent = (
@@ -458,6 +462,7 @@ const readAgentWorkspace = (
         name: workspaces.name,
         enabled: workspaces.connectedAgentsEnabled,
         allowed: allowedHere,
+        mustAllowAgain: mustAllowAgainHere,
       })
       .from(agentConnections)
       .innerJoin(oauthClients, eq(oauthClients.clientId, agentConnections.clientId))
@@ -484,7 +489,7 @@ const readAgentWorkspace = (
     if (row === undefined) {
       return yield* new NoAgentConnection();
     }
-    const { role, name, enabled, allowed, ...fields } = row;
+    const { role, name, enabled, allowed, mustAllowAgain, ...fields } = row;
     if (role === null || name === null) {
       return yield* new NotAWorkspaceMember();
     }
@@ -492,7 +497,7 @@ const readAgentWorkspace = (
       return yield* new ConnectedAgentsTurnedOff();
     }
     if (!allowed) {
-      return yield* new AgentWorkspaceNotAllowed();
+      return yield* new AgentWorkspaceNotAllowed({ mustAllowAgain });
     }
     return new AgentWorkspace(
       new AgentConnection(fields),
@@ -682,7 +687,7 @@ export const saveAgentConnection = (input: {
           picked !== undefined &&
           (picked.length === 0 || !picked.every((id) => enabled.has(id)))
         ) {
-          return yield* new AgentWorkspaceNotAllowed();
+          return yield* new AgentWorkspaceNotAllowed({ mustAllowAgain: false });
         }
         // First, so the sweep of unapproved apps leaves this one.
         yield* tx
@@ -873,7 +878,7 @@ export const setAgentConnectionWorkspaces = (
           picked?.length === 0 ||
           ![...(picked ?? []), ...allowAgain].every((id) => enabled.has(id))
         ) {
-          return yield* new AgentWorkspaceNotAllowed();
+          return yield* new AgentWorkspaceNotAllowed({ mustAllowAgain: false });
         }
         const rowsOf = (which: SQL | undefined) =>
           and(eq(agentConnectionWorkspaces.connectionId, connectionId), which);
@@ -909,7 +914,7 @@ export const setAgentConnectionWorkspaces = (
             .pipe(Effect.mapError(toDatabaseError))
         );
         if (added.length < picked.length) {
-          return yield* new AgentWorkspaceNotAllowed();
+          return yield* new AgentWorkspaceNotAllowed({ mustAllowAgain: false });
         }
         return yield* closeConversationsOutside(tx, connectionId, picked);
       }),

@@ -3,6 +3,7 @@ import {
   type AgentConnection,
   type AgentConversation,
   type AgentWorkspace,
+  type AgentWorkspaceNotAllowed,
   type Database,
   type DocAccess,
   findAgentChannel,
@@ -195,9 +196,11 @@ export const noWorkspace = () =>
     "There is no workspace with that ID, or the person is not in it. list_workspaces gives the ones you can use.",
   );
 const workspaceRefusals = (connection: AgentConnection) => ({
-  AgentWorkspaceNotAllowed: () =>
+  AgentWorkspaceNotAllowed: ({ mustAllowAgain }: AgentWorkspaceNotAllowed) =>
     refuse(
-      `That is not one of the workspaces picked for this agent. To add it, the person goes to ${settingsOf(connection)} in Zeke.`,
+      mustAllowAgain
+        ? `Connected agents were turned off and on again in that workspace, so the person has to allow you there again. To do that, they go to ${settingsOf(connection)} in Zeke and press Allow.`
+        : `That is not one of the workspaces picked for this agent. To add it, the person goes to ${settingsOf(connection)} in Zeke.`,
     ),
   ConnectedAgentsTurnedOff: () =>
     // Not which: the person may never have picked it for this agent.
