@@ -2,6 +2,7 @@ import {
   type AgentChannel,
   type AgentConnection,
   type AgentConversation,
+  type AgentDocPlace,
   type AgentWorkspace,
   type AgentWorkspaceNotAllowed,
   type Database,
@@ -12,9 +13,13 @@ import {
   findSpaceAccess,
   type NoAgentConnection,
   noteAgentConnectionUsed,
-  type SpaceAccess,
 } from "@zeke/db";
-import { spaceDocIdOf, spaceNounOf } from "@zeke/shared/agentSpaceReading";
+import {
+  namesPersonal,
+  personalPlace,
+  spaceDocIdOf,
+  spaceNounOf,
+} from "@zeke/shared/agentSpaceReading";
 import {
   type AgentPlace,
   channelLabel,
@@ -22,7 +27,7 @@ import {
   referredTo,
   workspaceTextNotice,
 } from "@zeke/shared/agentWorkspaceReading";
-import { type DocKind, docKinds } from "@zeke/shared/docRules";
+import { type DocKind, docKinds, isPersonalDoc } from "@zeke/shared/docRules";
 import type { WorkspacesUnavailable } from "@zeke/shared/Server";
 import { type Duration, Effect, Schema } from "effect";
 import { z } from "zod";
@@ -94,10 +99,11 @@ export interface ReachedChannel {
 /** What a tool can name besides its workspace. */
 interface Named {
   readonly channel: ReachedChannel;
-  readonly space: SpaceAccess;
+  /** A Space, or the person's Personal. */
+  readonly space: AgentDocPlace;
 }
 type Names = { readonly [Name in keyof Named]?: "required" | "optional" } & {
-  /** A doc of this kind in a Space, which a call names by what agents call that kind. */
+  /** A doc of this kind in a Space or in Personal, which a call names by what agents call that kind. */
   readonly doc?: DocKind;
 };
 type Reached<N extends Names> = {
@@ -121,7 +127,7 @@ type Doing<Need extends AgentNeed> = Need extends "send"
   : Need extends "edit"
     ? {
         /** Both are done once, however often the agent repeats this call with its `callId`. */
-        readonly create: (space: SpaceAccess, item: ItemToCreate) => ToolAnswer;
+        readonly create: (place: AgentDocPlace, item: ItemToCreate) => ToolAnswer;
         readonly edit: (doc: DocAccess, change: AgentEdit) => ToolAnswer;
       }
     : unknown;
@@ -160,7 +166,9 @@ const workspaceField = {
 const channelField = givenText(200).describe(
   "A channel's ID or name, or an opened DM's ID, from list_channels.",
 );
-const spaceField = givenText(200).describe("The Space's ID, from list_spaces.");
+const spaceField = givenText(200).describe(
+  `The Space's ID, from list_spaces, or \`${personalPlace.id}\` for the person's Personal.`,
+);
 const docField = (kind: DocKind) =>
   givenText(500).describe(`The ${spaceNounOf[kind]}'s ID or link, from list_space_items.`);
 
@@ -253,9 +261,17 @@ const findChannel = ({ database }: CallingAgent, workspace: AgentWorkspace, idOr
 };
 
 const noSuchSpace = () =>
-  refuse("The person is in no Space with that ID. list_spaces gives the ones you can read.");
+  refuse(
+    `The person is in no Space with that ID. list_spaces gives the ones you can read, and \`${personalPlace.id}\` is the person's Personal.`,
+  );
 
-const findSpace = ({ database }: CallingAgent, { member }: AgentWorkspace, reference: string) => {
+const findSpace = (
+  { database }: CallingAgent,
+  { member }: AgentWorkspace,
+  reference: string,
+): Effect.Effect<AgentDocPlace, AgentToolRefusal | WorkspacesUnavailable> => {
+  // The workspace was checked, and Personal is the person's in it.
+  if (namesPersonal(reference)) return Effect.succeed("personal");
   return runOn(database)(findSpaceAccess(member, referredTo(reference, ["space"]) ?? "")).pipe(
     Effect.catchTags({
       ...databaseFailures,
@@ -279,10 +295,10 @@ const findSpaceDoc = (
   reference: string,
 ) => {
   // The same words for one that is deleted, of another workspace or of a
-  // Space the person is not in, and for one they can open outside of Spaces.
+  // Space the person is not in, and for one somebody shared with them.
   const notFound = () =>
     refuse(
-      `There is no ${spaceNounOf[kind]} with that ID or link in the Spaces the person is in, or it can't be opened. list_space_items gives what you can read. Documents outside of Spaces are closed to you, even the person's own.`,
+      `There is no ${spaceNounOf[kind]} with that ID or link in the person's Personal or the Spaces they are in, or it can't be opened. list_space_items gives what you can read. What others shared with the person outside of Spaces is closed to you.`,
     );
   return runOn(database)(
     findDocAccess(member, spaceDocIdOf(origin, member, reference) ?? "", { kinds: docKinds }),
@@ -294,7 +310,7 @@ const findSpaceDoc = (
     }),
     Effect.flatMap((access) => {
       // In a Space, only being in it gives a role (`docReads.ts`).
-      if (access.spaceId === null) {
+      if (access.spaceId === null && !isPersonalDoc(access)) {
         return notFound();
       }
       return access.docKind === kind
@@ -316,8 +332,8 @@ const lacking = {
   send: { done: "Not sent.", can: "send messages", switchedOnBy: "Send messages" },
   edit: {
     done: "Nothing was done.",
-    can: "edit Spaces",
-    switchedOnBy: "Create and edit in Spaces",
+    can: "edit Spaces and Personal",
+    switchedOnBy: "Create and edit in Spaces and Personal",
   },
 } as const;
 
@@ -398,7 +414,7 @@ const writeFrom = (
   workspace: AgentWorkspace,
   callId: string,
 ): Doing<"edit"> => ({
-  create: (space, item) => spaceWrites.create(workspace, space, callId, item),
+  create: (place, item) => spaceWrites.create(workspace, place, callId, item),
   edit: (doc, change) => spaceWrites.edit(workspace, doc, callId, change),
 });
 

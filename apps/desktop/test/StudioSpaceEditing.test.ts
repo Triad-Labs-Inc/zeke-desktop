@@ -34,7 +34,7 @@ import {
 import { docIds, makeSpaceWorld, spaceIds, type SpaceWorld } from "./studioSpaceWorld.ts";
 
 /**
- * What agents change in Spaces' docs, and when the person is asked first: through the whole of
+ * What agents change in docs of Spaces and Personal, and when the person is asked first: through the whole of
  * Main, with a real store, `makeAgent`'s agents and docs in memory.
  */
 
@@ -427,12 +427,12 @@ describe("editing in the other permission modes", () => {
         resolve();
         const refused = yield* Fiber.join(editing);
         assert.strictEqual(stateOf(refused), "not_allowed");
-        assert.include(wordsOf(refused), "moved to another Space");
+        assert.include(wordsOf(refused), "moved to another place");
         assert.strictEqual(world.tries[0]?.request.spaceId, spaceIds.launch);
         assert.strictEqual(world.textOf(docIds.plan), before);
         assert.deepInclude(yield* onlyEdit(chatId), {
           status: "failed",
-          failure: "It is in another Space now",
+          failure: "It is in another place now",
         });
 
         // Sent again, it is a question about the Space the doc is in now.
@@ -566,9 +566,10 @@ describe("checking again when the person presses Allow", () => {
     ],
     ["left the Space", (world: SpaceWorld) => world.setRole(spaceIds.launch, null), "failed"],
     [
-      "has it in no Space",
+      "has it only as one its owner took into their own Personal and shared",
       (world: SpaceWorld) => {
-        world.docs.set(docIds.plan, { ...world.docs.get(docIds.plan)!, spaceId: null });
+        const plan = world.docs.get(docIds.plan)!;
+        world.docs.set(docIds.plan, { ...plan, spaceId: null, isJonahs: true });
       },
       "failed",
     ],
@@ -918,14 +919,14 @@ describe("what is refused in every permission mode", () => {
     ),
   );
 
-  it.live("a private doc, another kind, and one that never was", () =>
+  it.live("a doc someone else shared, another kind, and one that never was", () =>
     inApp(({ agent, world }) =>
       Effect.gen(function* () {
         const { chatId, index } = yield* begin(agent);
         const change = (doc: string) => edit(agent, index, "1:0", "Hi", doc);
         const unknown = yield* change("00000000-0000-4000-8000-000000009999");
         assert.strictEqual(stateOf(unknown), "not_found");
-        assert.deepStrictEqual(yield* change(docIds.mine), unknown);
+        assert.deepStrictEqual(yield* change(docIds.shared), unknown);
         for (const [other, says] of [
           [docIds.board, "zeke_edit_space_whiteboard changes a whiteboard"],
           [docIds.deck, "zeke_edit_space_slides changes a deck"],
@@ -937,6 +938,170 @@ describe("what is refused in every permission mode", () => {
         }
         assert.deepStrictEqual(yield* editsOf(chatId), []);
         assert.deepStrictEqual(world.tries, []);
+      }),
+    ),
+  );
+});
+
+/** Reads a doc and puts `markdown` in the place of the block that starts with `start`. */
+const rewrite = (agent: Agent, index: number, doc: string, start: string, markdown: string) =>
+  Effect.gen(function* () {
+    return yield* edit(agent, index, yield* read(agent, index, doc, start), markdown, doc);
+  });
+
+describe("editing in Personal", () => {
+  const { mine, diary, plan } = docIds;
+
+  it.live("edits at once with Full access once the person agreed to that for Personal", () =>
+    inApp(({ agent, world }) =>
+      Effect.gen(function* () {
+        const { chatId, index } = yield* begin(agent);
+        const answer = yield* rewrite(agent, index, mine, "Private", "New words.");
+        assert.strictEqual(stateOf(answer), "edited", wordsOf(answer));
+        assert.strictEqual(world.textOf(mine), "New words.");
+        assert.isNull(world.tries[0]?.request.spaceId);
+        assert.deepInclude(yield* onlyEdit(chatId), { status: "edited", spaceName: null });
+      }),
+    ),
+  );
+
+  it.live("asks with Full access that was agreed to for Spaces only, and edits once allowed", () =>
+    inApp(
+      ({ agent, world }) =>
+        Effect.gen(function* () {
+          const { chatId, index } = yield* begin(agent);
+          assert.strictEqual(stateOf(yield* toFriday(agent, index)), "edited");
+          const answer = yield* rewrite(agent, index, mine, "Private", "New words.");
+          assert.strictEqual(stateOf(answer), "waiting", wordsOf(answer));
+          assert.strictEqual(world.textOf(mine), "Private words.");
+          const id = (yield* editsOf(chatId)).find(({ status }) => status === "waiting")!.id;
+          yield* waitForEffect(() => Effect.sync(() => world.shown.length > 0));
+          assert.deepInclude(world.shown[0], { subtitle: "Mine", text: "Doc in Personal" });
+          assert.isTrue((yield* press(id, "allow")).ok);
+          assert.strictEqual(world.textOf(mine), "New words.");
+          // Allowing one opens nothing for the next.
+          assert.strictEqual(
+            stateOf(yield* rewrite(agent, index, mine, "New", "Newer words.")),
+            "waiting",
+          );
+        }),
+      { hasAgreed: "spaces only" },
+    ),
+  );
+
+  it.live("edits the item the person tagged, and asks for any other", () =>
+    inApp(({ agent, world }) =>
+      Effect.gen(function* () {
+        const { index } = yield* begin(agent, "supervised", `Fix ${tag("doc", mine)}`);
+        const tagged = yield* rewrite(agent, index, mine, "Private", "New words.");
+        assert.strictEqual(stateOf(tagged), "edited", wordsOf(tagged));
+        for (const answer of [
+          yield* rewrite(agent, index, diary, "Dear", "Hello."),
+          yield* toFriday(agent, index),
+        ]) {
+          assert.strictEqual(stateOf(answer), "waiting");
+        }
+        assert.lengthOf(world.tries, 1);
+      }),
+    ),
+  );
+
+  it.live("asks where a tagged item was moved to, into a Space or out of one", () =>
+    inApp(({ agent, world }) =>
+      Effect.gen(function* () {
+        const prompt = `Fix ${tag("doc", mine)} and ${tag("doc", plan)}`;
+        const { index } = yield* begin(agent, "supervised", prompt);
+        world.moveTo(mine, spaceIds.research);
+        world.moveTo(plan, null);
+        for (const answer of [
+          yield* rewrite(agent, index, mine, "Private", "New words."),
+          yield* toFriday(agent, index),
+        ]) {
+          assert.strictEqual(stateOf(answer), "waiting");
+        }
+        assert.deepStrictEqual(world.tries, []);
+      }),
+    ),
+  );
+
+  it.live.each([
+    ["into a Space", mine, "Private", spaceIds.launch, "Launch"],
+    ["out of one", plan, "Ship on", null, null],
+  ] as const)(
+    "changes nothing in one that goes %s while the change is on its way",
+    ([, doc, start, to, spaceName]) =>
+      inApp(({ agent, world }) =>
+        Effect.gen(function* () {
+          const { chatId, index } = yield* begin(agent, "supervised", `Fix ${tag("doc", doc)}`);
+          const block = yield* read(agent, index, doc, start);
+          const text = world.textOf(doc);
+          const { promise, resolve } = Promise.withResolvers<void>();
+          world.state.hold = promise;
+          const editing = yield* Effect.forkChild(edit(agent, index, block, "New.", doc));
+          yield* waitForEffect(() => Effect.sync(() => world.tries.length === 1));
+          world.moveTo(doc, to);
+          resolve();
+          const refused = yield* Fiber.join(editing);
+          assert.strictEqual(stateOf(refused), "not_allowed");
+          assert.include(wordsOf(refused), "moved to another place");
+          assert.strictEqual(world.textOf(doc), text);
+          assert.strictEqual(stateOf(yield* edit(agent, index, block, "New.", doc)), "waiting");
+          assert.deepInclude(yield* onlyEdit(chatId), { status: "waiting", spaceName });
+          assert.strictEqual(world.textOf(doc), text);
+        }),
+      ),
+  );
+
+  it.live.each([
+    ["into a Space", mine, "Private", spaceIds.launch, "Launch", "in Launch now"],
+    ["out of one", plan, "Ship on", null, null, "in Personal now"],
+  ] as const)(
+    "asks once more for one that went %s before they allow it, or as they do",
+    ([, doc, start, to, spaceName, words]) => {
+      const check = (isLate: boolean) =>
+        inApp(({ agent, world }) =>
+          Effect.gen(function* () {
+            const { chatId, index } = yield* begin(agent, "supervised");
+            const text = world.textOf(doc);
+            assert.strictEqual(
+              stateOf(yield* rewrite(agent, index, doc, start, "All new.")),
+              "waiting",
+            );
+            yield* finish(agent, index, chatId);
+            const { id } = yield* onlyEdit(chatId);
+            const { promise, resolve } = Promise.withResolvers<void>();
+            if (isLate) world.state.hold = promise;
+            else world.moveTo(doc, to);
+            const pressing = yield* Effect.forkChild(press(id, "allow"));
+            if (isLate) {
+              yield* waitForEffect(() => Effect.sync(() => world.tries.length === 1));
+              world.moveTo(doc, to);
+              resolve();
+            }
+            const moved = yield* Fiber.join(pressing);
+            assert.include(moved.ok ? "" : moved.message, words);
+            assert.strictEqual(world.textOf(doc), text);
+            assert.deepInclude(yield* onlyEdit(chatId), { status: "waiting", spaceName });
+            assert.isTrue((yield* press(id, "allow")).ok);
+            assert.include(world.textOf(doc), "All new.");
+            assert.strictEqual(world.tries.at(-1)?.request.spaceId, to);
+          }),
+        );
+      return Effect.andThen(check(false), check(true));
+    },
+  );
+
+  it.live("is refused in words on a server that can't undo it there, which Spaces are not", () =>
+    inApp(({ agent, world }) =>
+      Effect.gen(function* () {
+        world.state.isPersonalSupported = false;
+        const { chatId, index } = yield* begin(agent);
+        const refused = yield* rewrite(agent, index, mine, "Private", "New words.");
+        assert.strictEqual(stateOf(refused), "not_allowed");
+        assert.include(wordsOf(refused), "in Personal yet");
+        assert.deepStrictEqual(yield* editsOf(chatId), []);
+        assert.deepStrictEqual(world.tries, []);
+        assert.strictEqual(stateOf(yield* toFriday(agent, index)), "edited");
       }),
     ),
   );

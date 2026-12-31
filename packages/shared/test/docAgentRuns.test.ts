@@ -237,5 +237,6 @@ describe("The contracts of an agent's edit", () => {
     expect(read.agentBoardEditsSupported).toBeUndefined();
     expect(read.agentSlidesEditsSupported).toBeUndefined();
     expect(read.agentSheetsEditsSupported).toBeUndefined();
+    expect(read.agentPersonalEditsSupported).toBeUndefined();
   });
 });

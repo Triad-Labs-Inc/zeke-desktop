@@ -135,7 +135,7 @@ export const createStudioDocLink = (options: StudioDocLinkOptions) => {
         offline: state?.status === "offline",
       });
       agentRuns.setAccess({
-        isInSpace: view.gone === null && typeof view.doc?.spaceId === "string",
+        canOpen: view.gone === null && view.doc !== undefined,
         canEdit: view.role === "edit",
       });
     },

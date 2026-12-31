@@ -6,14 +6,15 @@ import { isWellFormedText } from "./wellFormedText.ts";
 import { isWhiteboardItemId } from "./whiteboard.ts";
 
 /**
- * The wire contracts of agents' changes to a doc of any kind in a Space: a
- * prose doc, a whiteboard, a deck or a workbook. A person's agent sends its operations here, and the
+ * The wire contracts of agents' changes to a doc of any kind, in a Space or in the person's
+ * Personal: a prose doc, a whiteboard, a deck or a workbook. A person's agent sends its operations here, and the
  * doc's room applies them to the doc as it is and records what they changed,
  * so nothing of an agent goes live that nobody can undo. A run is one turn of
  * the agent: its calls are listed, and undone, as one.
  *
  * Everyone who has the doc sees its runs; whoever may edit it may undo one,
- * whoever's agent it was. A doc outside a Space answers `DocNotFound`.
+ * whoever's agent it was. Outside a Space only the doc's owner may change it with an agent:
+ * anyone else it is shared with gets `DocNotFound` for that.
  */
 
 /**
@@ -89,10 +90,10 @@ const requestFields = {
   /** The agent, by a name to show. */
   agent: SentByAgent,
   /**
-   * The Space the person let the agent change the doc in. Who reads a doc goes by its Space, so
-   * once it is in another this is refused with `DocPlaceChanged`.
+   * The Space the person let the agent change the doc in, or `null` for their Personal. Who reads
+   * a doc goes by its place, so once it is in another this is refused with `DocPlaceChanged`.
    */
-  spaceId: Schema.String.check(Schema.isUUID()),
+  spaceId: Schema.NullOr(Schema.String.check(Schema.isUUID())),
 };
 
 /** The Yjs state vector of the doc an agent read, in base64: names who changed something since. */
@@ -125,7 +126,7 @@ const ItemMark = Schema.Struct({
   mark: Schema.String.check(Schema.isMaxLength(128)),
 });
 
-/** An agent's operations on a Space's whiteboard, its new title, or both. */
+/** An agent's operations on a whiteboard, its new title, or both. */
 export const EditBoardWithAgentRequest = Schema.Struct({
   ...requestFields,
   /**
@@ -174,7 +175,7 @@ const PlainOps = Schema.Array(Schema.Record(Schema.String, Schema.Unknown)).chec
   Schema.isMaxLength(docAgentMaxOps),
 );
 
-/** An agent's operations on a Space's deck, its new title, or both. */
+/** An agent's operations on a deck, its new title, or both. */
 export const EditDeckWithAgentRequest = Schema.Struct({
   ...requestFields,
   /** `applyDeckOps` in `@zeke/doc-format` says what each takes. */
@@ -189,7 +190,7 @@ export const EditDeckWithAgentRequest = Schema.Struct({
 
 export type EditDeckWithAgentRequest = typeof EditDeckWithAgentRequest.Type;
 
-/** An agent's operations on a Space's workbook, its new title, or both. */
+/** An agent's operations on a workbook, its new title, or both. */
 export const EditWorkbookWithAgentRequest = Schema.Struct({
   ...requestFields,
   /** `StudioSheetPatchOp` in `studioSheetsTypes.ts`: none inserts or deletes rows or columns. */

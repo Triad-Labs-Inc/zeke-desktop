@@ -1,5 +1,5 @@
 import type { StudioScope } from "@zeke/shared";
-import { docLabel, spaceDocsIn, spaceLabel } from "@zeke/shared/agentSpaceReading";
+import { docLabel, docsForAgents, personalPlace, spaceLabel } from "@zeke/shared/agentSpaceReading";
 import { cleanThreadLabel } from "@zeke/shared/agentText";
 import { channelLabel, conversationsIn, dmLabel } from "@zeke/shared/agentWorkspaceReading";
 import type { StudioLinkKind, StudioLinkTarget } from "@zeke/shared/studioLinks";
@@ -18,7 +18,7 @@ import type { StudioWorkspaceService, WorkspaceReadFailed } from "./StudioWorksp
  * up as the run's own account and workspace, and one that is not there is answered
  * alike whether it was deleted, is another workspace's, or never was.
  *
- * The note opens nothing by itself, though the Space of a tagged doc is written down here, as the
+ * The note opens nothing by itself, though the place of a tagged doc is written down here, as the
  * words begin their turn (`noteTaggedDoc`). Whether a tagged direct message may be read is
  * asked of the rule the tools go by (`studioDmGrants.ts`), so the two never differ.
  */
@@ -45,7 +45,7 @@ const rulesOf: Readonly<Record<StudioLinkKind, ReadonlyArray<string>>> = {
   project: threadRules,
   space: ["See what is in a Space with zeke_list_space_items and its ID as `space`."],
   doc: [
-    "Read a Space's doc with zeke_read_space_doc, slides with zeke_read_space_slides, sheets with zeke_read_space_sheets, and a whiteboard with zeke_read_space_whiteboard.",
+    "Read a doc with zeke_read_space_doc, slides with zeke_read_space_slides, sheets with zeke_read_space_sheets, and a whiteboard with zeke_read_space_whiteboard.",
     "Naming one is not asking you to change it. Use zeke_edit_space_doc, zeke_edit_space_slides, zeke_edit_space_sheets and zeke_edit_space_whiteboard only if the person's own words ask for that.",
   ],
   channel: [
@@ -139,10 +139,10 @@ const makeInWorkspace = (lookup: MentionLookup, { scope, ...run }: NamedIn) =>
           }
           case "doc": {
             const mine = (yield* spaces).spaces;
-            const doc = spaceDocsIn((yield* docs).docs, mine).find((each) => each.id === id);
-            const space = mine.find((each) => each.id === doc?.spaceId);
-            if (doc === undefined || space === undefined) return undefined;
-            yield* noteTaggedDoc(lookup, scope, run, { docId: id, spaceId: space.id });
+            const doc = docsForAgents((yield* docs).docs, mine).find((each) => each.id === id);
+            if (doc === undefined) return undefined;
+            const space = mine.find((each) => each.id === doc.spaceId) ?? personalPlace;
+            yield* noteTaggedDoc(lookup, scope, run, { docId: id, spaceId: doc.spaceId });
             return lineOf(target, {
               id,
               title: docLabel(doc),

@@ -45,7 +45,7 @@ import { liveUnavailable, Rooms } from "./Rooms.ts";
 import { tellDocsChanged } from "./tellRooms.ts";
 
 /**
- * An agent's change to a Space's doc, and what the room did put on record:
+ * An agent's change to a doc, and what the room did put on record:
  * for Studio's agents (`docAgentRunRoutes.ts`) and connected ones
  * (`connectedAgents/agentSpaceWrites.ts`).
  *
@@ -287,7 +287,7 @@ const tryEdit = <E, R>(
           _tag: "DocAgentEditRefused",
           problems,
           blocks,
-          changedBy: changedBy.length === 0 ? [] : yield* docs.agentPeople(access, changedBy),
+          changedBy: changedBy.length === 0 ? [] : yield* docs.agentPeople(changedBy),
         };
         return refused;
       }

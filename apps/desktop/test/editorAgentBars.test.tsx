@@ -407,11 +407,13 @@ describe("the line over a Space's workbook an agent changed", () => {
 });
 
 it.each(["slides", "sheets"] as const)(
-  "asks nothing for one of the person's own (%s)",
+  "has the bar over one in Personal just the same (%s)",
   async (kind) => {
-    const { zeke } = await open({ kind, isInSpace: false });
-    expect(zeke.docCalls.filter(({ name }) => name === "listDocAgentRuns")).toEqual([]);
-    expect(screen.queryByRole("group", { name: "Agents’ changes" })).toBeNull();
+    const { server } = await open({ kind, isInSpace: false });
+    await bar();
+    fireEvent.click(undo()!);
+    await waitFor(() => expect(server.runs).toEqual([server.after]));
+    await waitFor(async () => expect(await lineOf()).toMatch(/undone/));
   },
   20_000,
 );

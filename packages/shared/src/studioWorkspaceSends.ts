@@ -34,7 +34,8 @@ export type StudioSendReason =
   /** The agent read something private that this place may not show. */
   | {
       readonly kind: "private_read";
-      readonly place: "channel" | "dm";
+      /** `doc`: an item in the person's Personal. */
+      readonly place: "channel" | "dm" | "doc";
       readonly label: string;
       /** It came to this thread through another one. */
       readonly isThroughThread: boolean;
@@ -130,7 +131,11 @@ export const studioSendReasonText = (reason: StudioSendReason, place: StudioSend
       return "This notifies everyone in the channel.";
     default: {
       const read =
-        reason.place === "channel" ? `${reason.label}, a private channel,` : `your ${reason.label}`;
+        reason.place === "channel"
+          ? `${reason.label}, a private channel,`
+          : reason.place === "doc"
+            ? `${reason.label}, in your Personal,`
+            : `your ${reason.label}`;
       return `It read ${read} ${reason.isThroughThread ? "through another thread" : "in this thread"}.`;
     }
   }

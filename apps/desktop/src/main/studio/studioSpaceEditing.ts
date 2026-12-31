@@ -1,4 +1,5 @@
 import {
+  type Doc,
   type DocDetails,
   type SpaceSummary,
   type StudioScope,
@@ -14,9 +15,9 @@ import {
 import { sameAsBefore } from "@zeke/shared/agentSpaceEditing";
 import {
   docLabel,
-  type SpaceDoc,
+  docsForAgents,
+  personalPlace,
   spaceDocIdOf,
-  spaceDocsIn,
   spaceLabel,
   spaceNounOf,
 } from "@zeke/shared/agentSpaceReading";
@@ -75,22 +76,24 @@ import type { StudioWorkspaceService, WorkspaceReadFailed } from "./StudioWorksp
 import type { ZekeToolCall } from "./studioZekeTools.ts";
 
 /**
- * How an agent changes a doc of any kind in one of the person's Spaces.
+ * How an agent changes a doc of any kind in one of the person's Spaces or in their Personal.
  *
  * Studio lets the tools through in every permission mode, so all rules are here:
  *
  * - Only in a thread the person works in themselves, on their own word: never in a sub-thread,
  *   one that only reads, or a turn another thread started, whatever the mode.
- * - Only what is in a Space the person is in, which they may edit, as the server says at that
+ * - Only what is in their Personal, or in a Space they are in and may edit, as the server says at that
  *   moment, both when it is asked for and when it is done. One they cannot open is as unknown as
  *   one that never was.
- * - Only on a server that records what agents change, so that everyone there can undo it.
+ * - Only on a server that records what agents change there, so that it can be undone.
  * - Only what is still as this chat read it. Whoever changed it first keeps their words.
  * - Without asking only in a Space the person tagged in this thread (`studioDmGrants.ts`), or an
  *   item of which they tagged while it was in there, and with Full access once they agreed that it
  *   edits their Spaces (`fullAccessMayEditSpaces`): a thread may have it from before it did.
- * - Only in the Space that was looked at for this: the server is told which, and refuses the
- *   change once the doc is in another.
+ * - Without asking in Personal only the very item they tagged while it was there, or with Full
+ *   access once they agreed to that apart from Spaces (`fullAccessMayEditPersonal`).
+ * - Only in the place that was looked at for this, a Space or Personal: the server is told which,
+ *   and refuses the change once the doc is in another.
  * - Else the person allows each change by itself. Allowing one opens nothing for the next.
  * - It is written down before it leaves, with the id the server knows it by, so a call or a press
  *   that is tried again never changes the doc twice.
@@ -100,7 +103,7 @@ type Failure = Extract<ZekeToolResponse, { readonly ok: false }>;
 
 const notTheirs = refuse(
   "not_allowed",
-  "Only a thread the person works in themselves can edit their Spaces, in a turn they started: not one another agent started, one that only reads, or a turn another thread's message started. No permission mode changes this. Put the text in your answer instead.",
+  "Only a thread the person works in themselves can edit their Spaces and Personal, in a turn they started: not one another agent started, one that only reads, or a turn another thread's message started. No permission mode changes this. Put the text in your answer instead.",
 );
 
 /** What the person calls one: to them a workbook is a sheet, as everywhere in Zeke. */
@@ -114,9 +117,13 @@ const wordsFor = (kind: StudioSpaceEditKind) => {
       "not_allowed",
       `This workspace's server can't record what agents change in Spaces' ${noun}s yet, so agents can't edit them. Tell the person, and put what you would change in your answer instead.`,
     ),
+    serverTooOldForPersonal: refuse(
+      "not_allowed",
+      `This workspace's server can't record what agents change in Personal yet, so agents can't edit this ${noun}. Tell the person, and put what you would change in your answer instead.`,
+    ),
     notFound: refuse(
       "not_found",
-      `There is no ${noun} with that ID in the Spaces the person is in.`,
+      `There is no ${noun} with that ID in the person's Personal or the Spaces they are in.`,
     ),
     cannotRead: refuse(
       "not_allowed",
@@ -129,7 +136,7 @@ const wordsFor = (kind: StudioSpaceEditKind) => {
     viewOnly: refuse("not_allowed", `The person can't edit that ${noun} any more. Tell them.`),
     moved: refuse(
       "not_allowed",
-      `The ${noun} was moved to another Space, so nothing was changed. If your change still makes sense there, send the same call again: the person may be asked first.`,
+      `The ${noun} was moved to another place, so nothing was changed. If your change still makes sense there, send the same call again: the person may be asked first.`,
     ),
     noRoom: refuse("limit_exceeded", `The ${noun} has no room for this.`),
     unreadableToPerson: `Zeke could not read this ${personsNounOf[kind]}`,
@@ -219,9 +226,9 @@ const failureOf = (
 ): { readonly person: string; readonly agent: Failure } => {
   const { notFound, viewOnly, moved, cannotRead, unreadableToPerson, noRoom } = words[kind];
   return {
-    not_found: { person: "It is not in your Spaces any more", agent: notFound },
+    not_found: { person: "It is not in your Spaces or Personal any more", agent: notFound },
     view_only: { person: "You can’t edit it any more", agent: viewOnly },
-    place_changed: { person: "It is in another Space now", agent: moved },
+    place_changed: { person: "It is in another place now", agent: moved },
     invalid: { person: unreadableToPerson, agent: cannotRead },
     too_large: { person: "It has no room for this", agent: noRoom },
     signed_out: { person: "Sign in to this account again", agent: signInAgain },
@@ -240,7 +247,8 @@ const outcomeOfFailure = (
   failure: failureOf(kind, reason).person,
 });
 
-const viewOnly = (doc: SpaceDoc) =>
+/** Only of one in a Space: what is in Personal is the person's own. */
+const viewOnly = (doc: Doc) =>
   canCommentWithDocRole(doc.role)
     ? {
         failure: "You can only comment in this Space",
@@ -293,14 +301,23 @@ const runKeyOf = ({ id, runId, isAsked }: SavedSpaceEdit) => (isAsked ? `${runId
 const wasEdited = ({ docKind, title }: Pick<StudioSpaceEdit, "docKind" | "title">) =>
   `The person allowed your change to the ${spaceNounOf[docKind]} “${title}”, and it is live. Read it again before you change more there.`;
 
-/** One as it is now, with the Spaces the person is in; `doc` is `null` when it is in none of them. */
+/**
+ * One as it is now, with the Spaces the person is in; `doc` is `null` when it is in none of them,
+ * nor in Personal.
+ */
 interface FoundDoc {
   /** Whether the server records what agents change in each kind, so that it can be undone. */
   readonly isSupported: Readonly<Record<StudioSpaceEditKind, boolean>>;
+  /** Whether it does so in Personal too. */
+  readonly isPersonalSupported: boolean;
   readonly spaces: ReadonlyArray<SpaceSummary>;
-  readonly doc: SpaceDoc | null;
-  readonly spaceName: string;
+  readonly doc: Doc | null;
+  /** `null` in Personal. */
+  readonly spaceName: string | null;
 }
+
+const isTooOldFor = (doc: Doc, { isPersonalSupported }: FoundDoc) =>
+  doc.spaceId === null && !isPersonalSupported;
 
 const beingMoved = ({ docKind }: SavedSpaceEdit) =>
   fail("invalid_state", `This ${personsNounOf[docKind]} is being moved. Try again in a moment.`);
@@ -334,7 +351,7 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
       });
       const { spaces } = list;
       const doc =
-        details === null ? undefined : spaceDocsIn([{ ...details, _tag: "Doc" }], spaces)[0];
+        details === null ? undefined : docsForAgents([{ ...details, _tag: "Doc" }], spaces)[0];
       return {
         isSupported: {
           doc: list.agentDocEditsSupported === true,
@@ -342,17 +359,37 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
           sheets: list.agentSheetsEditsSupported === true,
           whiteboard: list.agentBoardEditsSupported === true,
         },
+        isPersonalSupported: list.agentPersonalEditsSupported === true,
         spaces,
         doc: doc ?? null,
-        spaceName: spaceLabel(spaces.find(({ id }) => id === doc?.spaceId) ?? { name: "" }),
+        spaceName:
+          doc?.spaceId === null
+            ? null
+            : spaceLabel(spaces.find(({ id }) => id === doc?.spaceId) ?? { name: "" }),
       };
     });
 
-  /** Whether the person opened the Space `doc` is in now; that they tagged the doc is not enough. */
-  const isTagged = (call: ZekeToolCall, doc: SpaceDoc) =>
+  /**
+   * Whether the person opened the Space `doc` is in now, or the doc itself in Personal. That they
+   * tagged the doc is not enough: it may have been in another place then.
+   */
+  const isTagged = (call: ZekeToolCall, { id, spaceId }: Doc) =>
     spaceTagsFor(deps, call.scope, call).pipe(
-      Effect.map(({ spaceIds }) => spaceIds.has(doc.spaceId)),
+      Effect.map(({ spaceIds, personalDocIds }) =>
+        spaceId === null ? personalDocIds.has(id) : spaceIds.has(spaceId),
+      ),
     );
+
+  /** Whether the person agreed that Full access changes what is where `doc` is now. */
+  const isAgreedTo = (scope: StudioScope, { spaceId }: Doc) =>
+    store
+      .getSettings(scope)
+      .pipe(
+        Effect.map(
+          ({ fullAccessMayEditPersonal, fullAccessMayEditSpaces }) =>
+            (spaceId === null ? fullAccessMayEditPersonal : fullAccessMayEditSpaces) === true,
+        ),
+      );
 
   const agentNameOf = (scope: StudioScope, runId: string) =>
     store
@@ -568,7 +605,7 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
   const tryHere = (
     scope: StudioScope,
     kind: StudioSpaceEditKind,
-    doc: SpaceDoc,
+    doc: Doc,
     work: SpaceEditWork,
   ): Effect.Effect<Failure | WorkRefused | "same" | null, WorkspaceReadFailed> =>
     Effect.gen(function* () {
@@ -587,7 +624,7 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
     workOf: (view: SpaceDocView) => SpaceEditWork,
   ): Effect.Effect<ZekeToolResponse, StudioStoreError> =>
     Effect.suspend(() => {
-      const { notFound, notReadYet, serverTooOld } = words[kind];
+      const { notFound, notReadYet, serverTooOld, serverTooOldForPersonal } = words[kind];
       // As the call arrived: an agent sends several at once, and what another reads meanwhile
       // did not go into this one.
       const seenThen = views.now();
@@ -607,11 +644,13 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
         const docId = spaceDocIdOf(workspace.origin, scope, reference);
         if (docId === undefined) return notFound;
         const view = seenThen({ scope, chatId }, docId);
-        const { isSupported, doc, spaces, spaceName } = yield* findDoc(scope, docId);
+        const found = yield* findDoc(scope, docId);
+        const { isSupported, doc, spaces, spaceName } = found;
         if (!isSupported[kind]) return serverTooOld;
         if (doc === null) {
-          if (view !== undefined && spaces.every(({ id }) => id !== view.spaceId)) {
-            yield* spaceLost(call, { spaceId: view.spaceId, docId });
+          const lostSpaceId = view?.spaceId ?? null;
+          if (lostSpaceId !== null && spaces.every(({ id }) => id !== lostSpaceId)) {
+            yield* spaceLost(call, { spaceId: lostSpaceId, docId });
           }
           return notFound;
         }
@@ -621,6 +660,7 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
             `That is of kind \`${doc.kind}\`, not \`${kind}\`: ${otherTools[doc.kind]}.`,
           );
         }
+        if (isTooOldFor(doc, found)) return serverTooOldForPersonal;
         const input: SpaceEditInput = {
           id: callKey,
           chatId,
@@ -646,8 +686,7 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
         const work = workOf(view);
         const isFull = run.target.options.permissionMode === "full_access";
         const isUnasked =
-          (isFull && (yield* store.getSettings(scope)).fullAccessMayEditSpaces === true) ||
-          (yield* isTagged(call, doc));
+          (isFull && (yield* isAgreedTo(scope, doc))) || (yield* isTagged(call, doc));
         if (!isUnasked) {
           const problem = yield* tryHere(scope, kind, doc, work);
           if (problem === "same") {
@@ -808,7 +847,7 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
   const allow = (
     scope: StudioScope,
     edit: SavedSpaceEdit,
-    /** The server just said that the doc is in another Space. */
+    /** The server just said that the doc is in another place. */
     wasMoved = false,
   ): Effect.Effect<Answer, StudioStoreError> =>
     Effect.gen(function* () {
@@ -822,16 +861,18 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
       const work = yield* store.getSpaceEditWork(scope, edit.id);
       if (work === null) return closed;
       // As of now: what was true when it was asked may not be any more.
-      const { doc, spaceName, isSupported } = yield* findDoc(scope, edit.docId ?? "");
+      const found = yield* findDoc(scope, edit.docId ?? "");
+      const { doc, spaceName, isSupported } = found;
       if (doc === null || doc.kind !== edit.docKind) {
         return yield* cannot(edit, failureOf(edit.docKind, "not_found").person, "failed");
       }
-      if (!isSupported[edit.docKind])
+      if (!isSupported[edit.docKind] || isTooOldFor(doc, found)) {
         return fail("invalid_state", "This workspace’s server can’t do this now.");
+      }
       if (!canEditWithDocRole(doc.role)) {
         return yield* cannot(edit, viewOnly(doc).failure, "view_only");
       }
-      // What they were shown is who reads it: another Space is another question.
+      // What they were shown is who reads it: another place is another question.
       const isMoved = doc.spaceId !== edit.spaceId;
       const updated = yield* whileOpen(
         scope,
@@ -856,7 +897,7 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
       if (isMoved) {
         return fail(
           "invalid_state",
-          `This ${personsNounOf[edit.docKind]} is in ${spaceName} now. Look again, then press Allow.`,
+          `This ${personsNounOf[edit.docKind]} is in ${spaceName ?? personalPlace.name} now. Look again, then press Allow.`,
         );
       }
       const { before, data: sent } = updated;
@@ -902,7 +943,7 @@ export const makeStudioSpaceEditing = (deps: StudioSpaceEditingDeps) => {
           .pipe(Effect.flatMap((kept) => deps.changed(scope, kept))),
       ).pipe(Effect.catchIf(isOver, () => Effect.void));
       if (reason === "place_changed") {
-        // Moved since it was looked for above: looked for anew, it asks for the Space it is in.
+        // Moved since it was looked for above: looked for anew, it asks for the place it is in.
         return wasMoved ? beingMoved(edit) : yield* allow(scope, edit, true);
       }
       return reason === "signed_out" ? signedOut : unreachable;

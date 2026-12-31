@@ -3,13 +3,16 @@ import { encodeStateVectorFromUpdate } from "yjs";
 import { type AgentViewOf, makeAgentViews, type StudioDocumentAgent } from "./studioAgentViews.ts";
 
 /**
- * What each chat last saw of each doc of any kind in a Space, for as long as the app runs. An agent
+ * What each chat last saw of each doc of any kind, for as long as the app runs. An agent
  * changes only what is still as it read it there, or wrote it itself: its room compares the marks.
  */
 
 export interface SpaceDocView {
-  /** The Space it was in, which still names it once the person can't open it any more. */
-  readonly spaceId: string;
+  /**
+   * The Space it was in, which still names it once the person can't open it any more; `null` in
+   * Personal.
+   */
+  readonly spaceId: string | null;
   readonly title: string;
   /** The `mark` of each block, item, slide, cell and so on, by its id; the latest read last. */
   readonly marks: ReadonlyMap<string, string>;

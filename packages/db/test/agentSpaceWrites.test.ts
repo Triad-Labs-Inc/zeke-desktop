@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { eq, sql } from "drizzle-orm";
 import { type Duration, Effect } from "effect";
-import { type Transaction } from "../src/Database.ts";
+import { Database, drizzleOf, type Transaction } from "../src/Database.ts";
 import {
   connectedAgentRunKey,
   docAgentMaxBytesPerDoc,
@@ -9,11 +9,13 @@ import {
 } from "../src/docAgentRuns.ts";
 import {
   type AgentWorkspace,
+  createDoc,
   createDocAsAgent,
   createDocInSpace,
   createSpace,
   createWorkspace,
   deleteDoc,
+  type AgentDocPlace,
   type DocAccess,
   dropDocAgentCalls,
   endAgentConnection,
@@ -27,14 +29,16 @@ import {
   openDocAgentCall,
   openDocCallAsAgent,
   removeSpaceMember,
+  removeWorkspaceMember,
   renameDoc,
   setAgentConnectionAccess,
   setConnectedAgentsEnabled,
   setSpaceMember,
+  shareDoc,
   settleDocAgentWork,
   sweepAgentWritesDone,
 } from "../src/index.ts";
-import { agentConnections, workspaceMembers } from "../src/schema.ts";
+import { agentConnections, docs, workspaceMembers } from "../src/schema.ts";
 import {
   addWorkspaceMemberForTests,
   ageAgentWritesDoneForTests,
@@ -45,7 +49,7 @@ import {
 import { atLocalDatabase, insertUser, timeout, turnOn, whileBlocked } from "./testDatabase.ts";
 
 /**
- * What a connected agent writes in Spaces, against the real local Postgres:
+ * What a connected agent writes in Spaces and Personal, against the real local Postgres:
  * whether it may is read again in the write itself. The tools over it are
  * tested in `apps/server/test/connectedAgentsEditing.test.ts`.
  */
@@ -114,6 +118,22 @@ const attempts = (
     }),
 });
 
+/** A call for a change that is meant for `spaceId`, or for Personal. */
+const openAs = (agent: AgentWorkspace, access: DocAccess, spaceId: string | null) =>
+  openDocCallAsAgent(agent, access, {
+    callId: crypto.randomUUID(),
+    turn: 1,
+    agent: "Notes",
+    spaceId,
+    waitAtMost: "10 seconds",
+  });
+
+const docsOwnedBy = (userId: string) =>
+  Effect.gen(function* () {
+    const own = drizzleOf(yield* Database).$count(docs, eq(docs.ownerId, userId));
+    return yield* own;
+  });
+
 /** The room did the call, which changed so many bytes. */
 const settled = (
   access: DocAccess,
@@ -135,7 +155,7 @@ const counted = (team: Team) =>
     docAgentCallsForTests(team.docId),
   ]);
 
-describe("what a connected agent writes in Spaces", () => {
+describe("what a connected agent writes", () => {
   it.live(
     "is refused, with nothing written, whatever ended since the call was checked",
     () =>
@@ -346,6 +366,7 @@ describe("what a connected agent writes in Spaces", () => {
 
           const own = yield* make;
           yield* makeDocPrivate(own.access);
+          assert.deepInclude((yield* create(own.id)).doc, { id: own.id, spaceId: null });
           const hidden = yield* make;
           const vault = yield* spaceWith([team.bob]);
           yield* moveDocToSpace(hidden.access, vault);
@@ -354,7 +375,7 @@ describe("what a connected agent writes in Spaces", () => {
           const deleted = yield* make;
           yield* deleteDoc(ada, deleted.id);
           const before = yield* counted(team);
-          for (const { id } of [own, hidden, deleted, deleted]) {
+          for (const { id } of [hidden, deleted, deleted]) {
             assert.strictEqual(yield* tagOf(create(id)), "AgentDocMadeBefore");
           }
           assert.deepStrictEqual(yield* counted(team), before);
@@ -366,12 +387,149 @@ describe("what a connected agent writes in Spaces", () => {
           yield* deleteDoc(ada, recent.id);
           assert.isAtLeast(yield* sweepAgentWritesDone, 5);
           assert.deepStrictEqual(
-            yield* Effect.forEach([own, hidden, recent, kept], ({ id }) => tagOf(create(id))),
-            ["AgentDocMadeBefore", "AgentDocMadeBefore", "AgentDocMadeBefore", "done"],
+            yield* Effect.forEach([hidden, recent, own, kept], ({ id }) => tagOf(create(id))),
+            ["AgentDocMadeBefore", "AgentDocMadeBefore", "done", "done"],
           );
           // They go with the connection too.
           yield* endAgentConnection(team.connection);
           assert.strictEqual(yield* ageAgentWritesDoneForTests(team.connection.id, 0), 0);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "goes to Personal once for one id, wherever the doc is by then",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const ada = yield* team.memberOf(team.ada);
+          const space = yield* team.spaceOf(team.ada);
+          const make = (id: string, place: AgentDocPlace = "personal", folderId?: string) =>
+            createDocAsAgent(team.agent, place, {
+              id,
+              title: "Mine",
+              kind: "slides",
+              waitAtMost: "10 seconds",
+              ...(folderId === undefined ? {} : { folderId }),
+            });
+          const id = crypto.randomUUID();
+          const made = yield* Effect.all([make(id), make(id), make(id)], {
+            concurrency: "unbounded",
+          });
+          for (const { doc } of made) {
+            assert.deepInclude(doc, { id, spaceId: null, ownerId: team.ada, kind: "slides" });
+          }
+          assert.deepStrictEqual(
+            made.flatMap(({ affectedUserIds }) => affectedUserIds),
+            [team.ada],
+          );
+          assert.strictEqual(
+            yield* tagOf(make(crypto.randomUUID(), "personal", crypto.randomUUID())),
+            "SpaceFolderNotFound",
+          );
+
+          const access = yield* findDocAccess(ada, id, { kinds: ["slides"] });
+          yield* moveDocToSpace(access, space);
+          assert.deepInclude((yield* make(id)).doc, { id, spaceId: space.spaceId });
+          yield* removeSpaceMember(team.bobs, { userId: team.ada });
+          assert.strictEqual(yield* tagOf(make(id)), "AgentDocMadeBefore");
+          const gone = crypto.randomUUID();
+          yield* make(gone);
+          yield* deleteDoc(ada, gone, { kinds: ["slides"] });
+          assert.strictEqual(yield* tagOf(make(gone)), "AgentDocMadeBefore");
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "is refused in Personal too, with nothing written, once it may not",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const cases = [
+            {
+              tags: ["AgentMayNot", "AgentMayNot"],
+              lose: (team: Team) => setAgentConnectionAccess(team.connection, { canEdit: false }),
+            },
+            {
+              tags: ["ConnectedAgentsTurnedOff", "ConnectedAgentsTurnedOff"],
+              lose: (team: Team) =>
+                Effect.flatMap(team.memberOf(team.bob), (admin) =>
+                  setConnectedAgentsEnabled(admin, false),
+                ),
+            },
+            {
+              tags: ["NotAWorkspaceMember", "NotAWorkspaceMember"],
+              lose: (team: Team) =>
+                Effect.flatMap(team.memberOf(team.bob), (admin) =>
+                  removeWorkspaceMember(admin, team.ada),
+                ),
+            },
+          ];
+          for (const { tags, lose } of cases) {
+            const team = yield* makeTeam;
+            const own = yield* createDoc(yield* team.memberOf(team.ada), { title: "Own" });
+            const access = yield* findDocAccess(yield* team.memberOf(team.ada), own.id);
+            const create = () =>
+              createDocAsAgent(team.agent, "personal", {
+                id: crypto.randomUUID(),
+                title: "New",
+                waitAtMost: "10 seconds",
+              });
+            const open = () => openAs(team.agent, access, null);
+            assert.deepStrictEqual(
+              [yield* tagOf(create()), yield* tagOf(open())],
+              ["done", "done"],
+            );
+            const ofAda = Effect.all([docsOwnedBy(team.ada), docAgentCallsForTests(own.id)]);
+            const before = yield* ofAda;
+            yield* lose(team);
+            const after = [yield* tagOf(create()), yield* tagOf(open())];
+            assert.deepStrictEqual(after, tags);
+            assert.deepStrictEqual(yield* ofAda, before);
+          }
+        }),
+      ),
+    30_000,
+  );
+
+  it.live(
+    "never lands where the doc has moved to since, or in a doc that was shared with the person",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const ada = yield* team.memberOf(team.ada);
+          const space = yield* team.spaceOf(team.ada);
+          const { id } = yield* createDoc(ada, { title: "Own" });
+          const own = yield* findDocAccess(ada, id);
+          assert.strictEqual(
+            yield* tagOf(openAs(team.agent, own, space.spaceId)),
+            "DocPlaceChanged",
+          );
+          assert.strictEqual(yield* tagOf(openAs(team.agent, own, null)), "done");
+          yield* moveDocToSpace(own, space);
+          assert.strictEqual(yield* tagOf(openAs(team.agent, own, null)), "DocPlaceChanged");
+          const inSpace = yield* findDocAccess(ada, id);
+          assert.strictEqual(yield* tagOf(openAs(team.agent, inSpace, space.spaceId)), "done");
+          yield* makeDocPrivate(inSpace);
+          assert.strictEqual(
+            yield* tagOf(openAs(team.agent, inSpace, space.spaceId)),
+            "DocPlaceChanged",
+          );
+
+          const bob = yield* team.memberOf(team.bob);
+          const bobsDoc = yield* createDoc(bob, { title: "Bob's" });
+          yield* shareDoc(yield* findDocAccess(bob, bobsDoc.id), {
+            target: { kind: "user", userId: team.ada },
+            role: "edit",
+          });
+          const shared = yield* findDocAccess(ada, bobsDoc.id);
+          assert.strictEqual(yield* tagOf(openAs(team.agent, shared, null)), "NoDocAccess");
+          assert.strictEqual(yield* docAgentCallsForTests(bobsDoc.id), 0);
         }),
       ),
     timeout,

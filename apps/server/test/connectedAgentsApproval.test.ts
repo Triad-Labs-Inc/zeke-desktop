@@ -620,7 +620,7 @@ describe("asking for more", () => {
         assert.include(html, "Let Notes send messages?");
         assert.include(html, "In Fernhill Labs, the workspace you picked.");
         const both = yield* text(yield* t.show(yield* t.ask(clientId, { scope: more })));
-        assert.include(both, "Let Notes send messages and edit Spaces?");
+        assert.include(both, "Let Notes send messages and edit Spaces and your Personal items?");
 
         // "Not now" changes nothing, and the app stays connected with what it had.
         const notNow = yield* t.decide(sendOnly, { kind: "cancel" });
@@ -658,6 +658,8 @@ describe("asking for more", () => {
         const clientId = yield* t.register;
         const html = yield* text(yield* t.show(yield* t.ask(clientId, { scope: more })));
         assert.include(html, "Let Notes use Zeke as you?");
+        // What it can read is there whatever is ticked.
+        assert.include(html, "it can still read Spaces you can open and your Personal items.");
         assert.isTrue(ticked(html, "read"));
         assert.isFalse(ticked(html, "send"));
         const tokens = yield* t.connect(

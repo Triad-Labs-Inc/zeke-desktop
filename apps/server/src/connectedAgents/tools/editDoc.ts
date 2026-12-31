@@ -12,7 +12,7 @@ import {
 export const editDoc = defineAgentTool({
   name: "edit_doc",
   title: "Edit a doc",
-  description: `Change a doc in one of the person's Spaces: write, replace or delete blocks, or give it a new title. ${editRules} First read what you change with read_doc, and ${giveIdsBack}`,
+  description: `Change a doc in one of the person's Spaces or in their Personal: write, replace or delete blocks, or give it a new title. ${editRules} First read what you change with read_doc, and ${giveIdsBack}`,
   needs: "edit",
   hints: editHints,
   names: { doc: "doc" },

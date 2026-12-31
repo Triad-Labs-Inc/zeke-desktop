@@ -498,7 +498,7 @@ describe("what is refused of a whiteboard in every permission mode", () => {
     ),
   );
 
-  it.live("a private board, another kind, and one that never was", () =>
+  it.live("a doc someone else shared, another kind, and one that never was", () =>
     inApp(({ agent, world }) =>
       Effect.gen(function* () {
         const { chatId, index } = yield* begin(agent);
@@ -506,7 +506,7 @@ describe("what is refused of a whiteboard in every permission mode", () => {
           draw(agent, index, [{ op: "add_sticky", text: "Hi" }], { whiteboard });
         const unknown = yield* change("00000000-0000-4000-8000-000000009999");
         assert.strictEqual(stateOf(unknown), "not_found");
-        assert.deepStrictEqual(yield* change(docIds.myBoard), unknown);
+        assert.deepStrictEqual(yield* change(docIds.shared), unknown);
         for (const [other, says] of [
           [docIds.plan, "zeke_edit_space_doc changes a doc"],
           [docIds.deck, "zeke_edit_space_slides changes a deck"],

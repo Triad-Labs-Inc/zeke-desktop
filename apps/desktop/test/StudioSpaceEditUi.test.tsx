@@ -174,6 +174,17 @@ describe("the card of a change an agent wants to make in a Space", () => {
     expect(container.innerHTML).not.toMatch(/border-l-/);
   });
 
+  it("says of one in Personal that it is there, and who sees the change", async () => {
+    const { container } = await openCard(editOf({ spaceName: null }));
+    expect(screen.getByText("Doc in Personal")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "You didn’t tag Launch plan. Changes show at once, also for anyone you shared it with, and you can undo them.",
+      ),
+    ).toBeTruthy();
+    expect(container.textContent).not.toContain("everyone there");
+  });
+
   it.each([
     ["whiteboard", "Whiteboard in Fernhill"],
     ["slides", "Slides in Fernhill"],
@@ -245,7 +256,7 @@ describe("the card of a change an agent wants to make in a Space", () => {
 
 /** What a turn did in Spaces, under its reply. */
 const rows = () =>
-  within(screen.getByRole("list", { name: "Changes in your Spaces" }))
+  within(screen.getByRole("list", { name: "Changes in your Spaces and Personal" }))
     .getAllByRole("listitem")
     .map(({ textContent }) => textContent);
 

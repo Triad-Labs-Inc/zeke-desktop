@@ -671,7 +671,7 @@ export const makeStudioWorkspaceSending = (deps: StudioWorkspaceSendingDeps) => 
       if (studioLink.test(text)) {
         return refuse(
           "invalid_payload",
-          "Nothing was sent. A `zeke-desktop:` link opens only on this person’s computer. For a document in a Space, link its `url` (zeke_list_space_items gives it); name anything else in words.",
+          "Nothing was sent. A `zeke-desktop:` link opens only on this person’s computer. For a document in a Space or in Personal, link its `url` (zeke_list_space_items gives it); name anything else in words.",
         );
       }
       const agent = studioAgentNames[run.target.provider];

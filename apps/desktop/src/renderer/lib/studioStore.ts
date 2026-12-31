@@ -310,8 +310,8 @@ export const createStudioStore = (
     };
 
     /**
-     * Main lets nothing go out, or change in a Space, unasked until it knows the person agreed. When it could not be
-     * told, agents ask, and the next snapshot tries again.
+     * Main lets nothing go out, or change in a Space or in Personal, unasked until it knows the
+     * person agreed. When it could not be told, agents ask, and the next snapshot tries again.
      */
     const tellMainOfFullAccess = () => {
       const api = getApi();
@@ -321,7 +321,8 @@ export const createStudioStore = (
         scope === null ||
         !fullAccessAcknowledged ||
         (studioSettings.fullAccessMaySend === true &&
-          studioSettings.fullAccessMayEditSpaces === true)
+          studioSettings.fullAccessMayEditSpaces === true &&
+          studioSettings.fullAccessMayEditPersonal === true)
       ) {
         return;
       }
@@ -329,6 +330,7 @@ export const createStudioStore = (
         .updateStudioSettings({
           fullAccessMaySend: true,
           fullAccessMayEditSpaces: true,
+          fullAccessMayEditPersonal: true,
           expectedScope: scope,
         })
         .then(

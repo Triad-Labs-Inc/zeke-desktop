@@ -1,4 +1,5 @@
 import type { DocKind } from "@zeke/shared";
+import { personalPlace } from "@zeke/shared/agentSpaceReading";
 import { conversationTitleOf } from "@zeke/shared/conversationTitles";
 import type { StudioLinkTarget } from "@zeke/shared/studioLinks";
 import { createStore } from "zustand/vanilla";
@@ -10,7 +11,8 @@ import type { ChannelEntry } from "./useChannels.ts";
 import type { SpaceSummaryEncoded } from "./useSpaces.ts";
 
 /**
- * What of the workspace a Studio message can name: its Spaces and their documents, and
+ * What of the workspace a Studio message can name: its Spaces, their documents and those in
+ * Personal, and
  * the channels, direct messages and people the person sees. Studio's own store holds only what
  * is on this computer, so the window hands these over while Studio is open
  * (`studio-places.tsx`), from the lists it holds anyway.
@@ -73,13 +75,13 @@ export const studioPlaceOf = (
 export interface StudioPlacesSource {
   readonly viewerId: string;
   readonly spaces: ReadonlyArray<Pick<SpaceSummaryEncoded, "id" | "name">>;
-  readonly docs: ReadonlyArray<Pick<DocEncoded, "id" | "title" | "kind" | "spaceId">>;
+  readonly docs: ReadonlyArray<Pick<DocEncoded, "id" | "title" | "kind" | "spaceId" | "isOwner">>;
   /** The person's channels and direct messages; one they are not in is left out. */
   readonly channels: ReadonlyArray<ChannelEntry>;
   readonly people: ReadonlyArray<{ readonly userId: string; readonly name: string }>;
 }
 
-/** All of them, each kind in the order the window lists it. A private doc is none: it has no Space. */
+/** All of them, each kind in the order the window lists it. A doc shared with the person is none. */
 export const studioPlacesOf = ({
   viewerId,
   spaces,
@@ -90,15 +92,22 @@ export const studioPlacesOf = ({
   const spaceNames = new Map(spaces.map(({ id, name }) => [id, name]));
   const counts = new Map<string, number>();
   const items = docs.flatMap((doc): ReadonlyArray<StudioPlace> => {
-    const spaceName = spaceNames.get(doc.spaceId ?? "");
-    if (doc.spaceId === undefined || doc.spaceId === null || spaceName === undefined) return [];
-    counts.set(doc.spaceId, (counts.get(doc.spaceId) ?? 0) + 1);
+    // Older servers don't say.
+    if (doc.spaceId === undefined) return [];
+    const placeName =
+      doc.spaceId !== null
+        ? spaceNames.get(doc.spaceId)
+        : doc.isOwner
+          ? personalPlace.name
+          : undefined;
+    if (placeName === undefined) return [];
+    if (doc.spaceId !== null) counts.set(doc.spaceId, (counts.get(doc.spaceId) ?? 0) + 1);
     const docKind = docKindOf(doc);
     return [
       {
         target: { kind: "doc", id: doc.id },
         title: docTitleOf(doc.title),
-        detail: `${kindLabel(docKind)} in ${spaceName}`,
+        detail: `${kindLabel(docKind)} in ${placeName}`,
         docKind,
       },
     ];

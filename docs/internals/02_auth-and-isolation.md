@@ -109,10 +109,14 @@ trusted.
   grants nothing. The composite foreign key keeps a document in a folder of its own Space, and the
   `docs_leave_place` trigger takes it out, and drops its old key, when a Worker from before Space
   folders moves it.
-- Everyone who has a Space's doc sees what agents changed in it, and whoever may edit it may undo
+- Everyone who has a doc sees what agents changed in it, and whoever may edit it may undo
   that, whoever's agent it was. What a block, a slide or a cell said before goes only to those who
   may edit, as the doc's older versions do: it can hold words taken out before a reader was let in.
   What a whiteboard's item was before goes to nobody: readers get the ids of the items still there.
+- Outside of Spaces only the owner's own agents change a doc (`isPersonalDoc`): one shared with a
+  person to edit is still someone else's Personal. Each change names the place it is meant for, a
+  Space or Personal (`null`), and is refused once the doc is anywhere else, since other people see it
+  there.
 - An agent's change to a whiteboard, a deck or a workbook that is refused because someone edited
   first never says what is there now, only which parts changed: the agent has to read them again.
 - An agent can only use pictures its deck shows already. Any other file's id is refused, or a change
@@ -296,10 +300,11 @@ Apps such as Claude Code and ChatGPT sign in for a person through OAuth
   afterwards leaves gaps that tell of what was left out. A guest's agent must not learn of people only
   a closed DM shows, by a list or by a name in a search. A message it may read names whom it
   mentions, as it does to the guest.
-- **Of documents, an agent reaches those in its person's Spaces and no others** (`agentSpaces.ts` in
-  `packages/db`), as Studio's agents do. A Space is where a team put something for everyone in it.
-  Private documents, those shared with the person or their channel, and those with a public link stay
-  closed even though the person can open them, so `findDocAccess` alone is not enough.
+- **Of documents, an agent reaches those in its person's Spaces and in their Personal, and no others**
+  (`agentSpaces.ts` in `packages/db`), as Studio's agents do. What others shared with the person or
+  their channel, and what has a public link, stays closed even though the person can open it: whoever
+  shared it chose that person, not their agents. So `findDocAccess` alone is not enough. Personal has
+  no switch of its own, so the approval page says that it can be read whatever is ticked.
 - **An agent reads a document from its room or not at all.** The copy in Postgres lags and can still
   hold words someone took out, and an agent would pass them on as what the document says. When the
   room can't answer, say so; never fall back to the copy.
@@ -318,7 +323,7 @@ Apps such as Claude Code and ChatGPT sign in for a person through OAuth
   other change, is taken for a repeat. The document's record of its runs and its room both forget, so
   whatever drops a call that was done leaves a note of it for a month, in the same transaction. That an
   agent made a document is noted there too, for the note must outlive a deletion; and a repeat answers
-  the document only while the agent may still read it, since the person may have made it private.
+  the document only while the agent may still read it, since it may be in a Space the person left.
 - **Only an app known to handle it is sent to the browser for more** (`asksForMore` in `knownApps.ts`);
   the others get words that name the setting. The token an app comes back with has every scope it asked
   for, "Not now" included: scopes allow nothing, a missing one would ask the person again on every try,

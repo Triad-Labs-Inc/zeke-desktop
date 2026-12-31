@@ -12,7 +12,7 @@ const maxSheetPages = 500;
 export const editSheets = defineAgentTool({
   name: "edit_sheets",
   title: "Edit sheets",
-  description: `Change a workbook in one of the person's Spaces: its cells, sheets, charts, named ranges, or its title. ${editRules} First read what you change with read_sheets, and all pages of a sheet before you delete it. Rows and columns can't be inserted or deleted.`,
+  description: `Change a workbook in one of the person's Spaces or in their Personal: its cells, sheets, charts, named ranges, or its title. ${editRules} First read what you change with read_sheets, and all pages of a sheet before you delete it. Rows and columns can't be inserted or deleted.`,
   needs: "edit",
   hints: editHints,
   names: { doc: "sheets" },

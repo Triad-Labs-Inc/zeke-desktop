@@ -702,7 +702,7 @@ describe("a tool that changes something", () => {
         assert.include(send.text, "Send messages");
         const edit = (yield* attempt("try_edit")).text;
         assert.include(edit, "Nothing was done.");
-        assert.include(edit, "Create and edit in Spaces");
+        assert.include(edit, "Create and edit in Spaces and Personal");
         assert.deepStrictEqual(ran, []);
         yield* t.cleanUp;
       }),

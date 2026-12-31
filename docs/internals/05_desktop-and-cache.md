@@ -409,11 +409,12 @@
   no permission to write to it: an agent may have written its title, so the quote check never counts
   a title as the person's wording.
   Spaces, their docs, channels, direct messages and people are named the same way.
-- **Agents read channels, direct messages and Spaces only as the person can at that moment**
+- **Agents read channels, direct messages, Spaces and Personal only as the person can at that moment**
   ([studioWorkspaceReading.ts](../../apps/desktop/src/main/studio/studioWorkspaceReading.ts)): each
   call asks the server again, never the message cache, and the server alone is not enough, since it
   also lets a member read public channels they have not joined. So the tools check membership first,
-  and answer alike for anything the person is not in. Private docs are never read.
+  and answer alike for anything the person is not in. Of docs outside a Space only the person's own
+  are read, never one that someone shared with them.
 - **A direct message opens only where the person tags it themselves**
   ([studioDmGrants.ts](../../apps/desktop/src/main/studio/studioDmGrants.ts)): in that one thread, in
   words they wrote, and in no permission mode otherwise. A thread another agent started, or one that
@@ -431,7 +432,7 @@
   itself, because a thread may have Full access from before they did. Slack says that a company
   joined a channel but not which, so a press on Send also asks again when that last changed, and
   sends nothing while who shares the channel can't be read. Something private is a fact about
-  the thread, not the run: what it read in a private channel or direct message is saved before the
+  the thread, not the run: what it read in a private channel, a direct message or Personal is saved before the
   agent is told a word, and passes on with every message between threads and every read of one (a
   trigger on `thread_messages`), or an agent could send through another. So a new way for one thread
   to learn from another must pass it on too.
@@ -442,11 +443,13 @@
   with the same id, so whatever closes questions closes it, and only Send and Decline settle it. Its
   text never counts as the person's own words, though they let it go out in their name. The agent's
   call must not wait for the scope's lock: deleting its thread holds that lock until the call is over.
-- **Main keeps the rules for an agent's edit of a Space's doc, in every permission mode**
+- **Main keeps the rules for an agent's edit of a doc, in every permission mode**
   ([studioSpaceEditing.ts](../../apps/desktop/src/main/studio/studioSpaceEditing.ts)). Consent to
   edit with Full access is apart from the one for sending, or a thread that had Full access before
-  would skip it. A tagged item opens the Space it was in as its turn began, and each edit names the
-  Space it is meant for, so moving a doc never widens what an agent may change.
+  would skip it; the one for Personal is apart from the one for Spaces for the same reason. A tagged
+  item opens the Space it was in as its turn began, but one in Personal opens only itself: nobody put
+  the rest there for others to work on. Each edit names the place it is meant for, so moving a doc
+  never widens what an agent may change.
 - **The search over threads is a disposable file of its own**, `<database>.search.sqlite`
   ([studioThreadSearchIndex.ts](../../apps/desktop/src/main/studio/store/studioThreadSearchIndex.ts)):
   the database only logs what changed, so a damaged or missing index never stops anyone from opening

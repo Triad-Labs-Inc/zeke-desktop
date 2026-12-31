@@ -7,7 +7,7 @@ export const listSpaces = defineAgentTool({
   name: "list_spaces",
   title: "List Spaces",
   description:
-    "List the Spaces the person is in, where the team keeps shared docs, slides, sheets and whiteboards: each one's ID, name, description, the person's role, folders and how many items it holds. list_space_items gives the items.",
+    "List the Spaces the person is in, where the team keeps shared docs, slides, sheets and whiteboards: each one's ID, name, description, the person's role, folders and how many items it holds. The first is `personal`, which is no Space: the person's own items that are in none, whether or not they shared some of them. list_space_items gives the items.",
   needs: "read",
   input: {
     limit: z

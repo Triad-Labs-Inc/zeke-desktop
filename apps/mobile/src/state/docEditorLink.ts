@@ -476,8 +476,7 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
     history.setAllowed(view.history);
     const doc = details.doc();
     agentRuns.setAccess({
-      isInSpace:
-        view.gone === null && doc !== undefined && doc.kind === "doc" && doc.spaceId !== null,
+      canOpen: view.gone === null && doc !== undefined && doc.kind === "doc",
       canEdit: docRoleOf(state, doc) === "edit",
     });
     for (const listener of listeners) {

@@ -145,7 +145,7 @@ const earlier = (page: HTMLElement) =>
 const undoCalls = (zeke: Awaited<ReturnType<typeof open>>["zeke"]) =>
   zeke.docCalls.filter(({ name }) => name === "undoDocAgentRun").map(({ args }) => args);
 
-describe("the line over a Space's doc an agent changed", () => {
+describe("the line over a doc an agent changed", () => {
   it("says whose agent changed how much, and shows it in the doc and hides it again", async () => {
     const { user, page } = await open();
     expect((await wordsOf())[0]).toMatch(/^Maya changed 3 things with Claude Code.+/);
@@ -242,9 +242,12 @@ describe("the line over a Space's doc an agent changed", () => {
     expect(lists()).toHaveLength(1);
   });
 
-  it("asks nothing for a doc of the person's own", async () => {
-    const { zeke } = await open({ isInSpace: false });
-    expect(zeke.docCalls.filter(({ name }) => name === "listDocAgentRuns")).toEqual([]);
-    expect(screen.queryByRole("group", { name: "Agents’ changes" })).toBeNull();
+  it("is over a doc in Personal just the same, and undoes there", async () => {
+    const { zeke, user, page } = await open({ isInSpace: false });
+    await bar();
+    await user.click(button("Show changes"));
+    await waitFor(() => expect(drawn(page)).toEqual(["Ship on Friday.", "Tell everyone."]));
+    await user.click(button("Undo"));
+    await waitFor(() => expect(undoCalls(zeke)).toHaveLength(1));
   });
 });

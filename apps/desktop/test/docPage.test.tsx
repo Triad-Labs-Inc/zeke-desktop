@@ -210,13 +210,15 @@ describe("An open doc", () => {
     expect(onRender).not.toHaveBeenCalled();
 
     // Main says after each edit how many are unsent: only the sync word follows it.
+    // The first status is the sync word; the line of agents' changes has one of its own.
+    const syncWord = () => within(page).getAllByRole("status")[0]?.textContent;
     act(() => zeke.pushDocSessionEvent({ kind: "state", state: stateOf({ unsentCount: 3 }) }));
-    expect(within(page).getByRole("status").textContent).toBe("Saving…");
+    expect(syncWord()).toBe("Saving…");
     // The Profiler does see renders: this one, of the sync word alone.
     expect(onRender).toHaveBeenCalled();
     expect(page.querySelector(".ProseMirror")).toBe(body);
     act(() => zeke.pushDocSessionEvent({ kind: "state", state: stateOf({ unsentCount: 0 }) }));
-    expect(within(page).getByRole("status").textContent).toBe("");
+    expect(syncWord()).toBe("");
     expect(page.querySelector(".ProseMirror")).toBe(body);
   });
 });

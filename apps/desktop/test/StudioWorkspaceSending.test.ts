@@ -531,6 +531,45 @@ describe("asking before Full access sends", () => {
     ),
   );
 
+  it.live("asks after reading an item in Personal", () =>
+    inApp(({ agent }) =>
+      Effect.gen(function* () {
+        const { chatId, index } = yield* begin(agent);
+        const read = yield* agent.call(index, "zeke_read_space_doc", { doc: ids.diary });
+        assert.isTrue(read.ok, JSON.stringify(read));
+        assert.strictEqual(stateOf(yield* send(agent, index)), "waiting");
+        assert.deepInclude((yield* onlySend(chatId)).reasons[0], {
+          kind: "private_read",
+          place: "doc",
+          label: "Diary",
+        });
+      }),
+    ),
+  );
+
+  it.live("asks after a list told it titles in Personal, and not after one of a Space", () =>
+    inApp(({ agent }) =>
+      Effect.gen(function* () {
+        const ofSpace = yield* begin(agent);
+        const listed = yield* agent.call(ofSpace.index, "zeke_list_space_items", {
+          space: ids.research,
+        });
+        assert.isTrue(listed.ok, JSON.stringify(listed));
+        assert.strictEqual(stateOf(yield* send(agent, ofSpace.index)), "sent");
+        for (const args of [{}, { space: "personal" }]) {
+          const { chatId, index } = yield* begin(agent);
+          yield* agent.call(index, "zeke_list_space_items", args);
+          assert.strictEqual(stateOf(yield* send(agent, index)), "waiting");
+          assert.deepInclude((yield* onlySend(chatId)).reasons[0], {
+            kind: "private_read",
+            place: "doc",
+            label: "the titles of items",
+          });
+        }
+      }),
+    ),
+  );
+
   it.live("asks when it read another thread that holds something private", () =>
     inApp(({ agent }) =>
       Effect.gen(function* () {

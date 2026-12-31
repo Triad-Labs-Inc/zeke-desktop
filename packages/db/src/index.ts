@@ -198,6 +198,7 @@ export {
   searchMessagesForAgent,
 } from "./agentReach.ts";
 export {
+  type AgentDocPlace,
   type AgentSpaceDoc,
   countSpaceDocsForAgent,
   getSpaceDocForAgent,

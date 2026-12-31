@@ -10,7 +10,7 @@ import { docAgentUndoWaitsWords } from "@zeke/shared/docAgentRunWords";
 import type { DocCommentResult, DocServices } from "./docServices.ts";
 
 /**
- * What agents changed in the open doc of any kind in a Space, for the lines under its
+ * What agents changed in the open doc of any kind, for the lines under its
  * header (`DocAgentRunsStrip.tsx`) and the page, which draws the
  * changes of the one being looked at. What shows when is decided for the
  * desktop and the phone together, in `docAgentRunsView.ts`. Read again when
@@ -28,8 +28,8 @@ export type DocAgentRunServices = Pick<
 >;
 
 export interface DocAgentRunAccess {
-  /** One in a Space, which the person may open: no other has any. */
-  readonly isInSpace: boolean;
+  /** The doc is known, and still the person's to open. */
+  readonly canOpen: boolean;
   /** Only those who may edit get the earlier wording, so another role asks anew. */
   readonly canEdit: boolean;
 }
@@ -58,7 +58,7 @@ export const createDocAgentRunsLink = ({
   readonly beforeUndo: () => Promise<boolean>;
 }) => {
   const listeners = new Set<() => void>();
-  let access: DocAgentRunAccess = { isInSpace: false, canEdit: false };
+  let access: DocAgentRunAccess = { canOpen: false, canEdit: false };
   let isStarted = false;
   let runs: DocAgentRuns | null = null;
   let stopHearing: () => void = noop;
@@ -128,16 +128,16 @@ export const createDocAgentRunsLink = ({
     },
 
     setAccess: (next: DocAgentRunAccess) => {
-      if (next.isInSpace === access.isInSpace && next.canEdit === access.canEdit) return;
+      if (next.canOpen === access.canOpen && next.canEdit === access.canEdit) return;
       access = next;
       if (!isStarted) return;
       close();
-      if (access.isInSpace) void open();
+      if (access.canOpen) void open();
     },
 
     start: () => {
       isStarted = true;
-      if (access.isInSpace) void open();
+      if (access.canOpen) void open();
     },
 
     stop: () => {

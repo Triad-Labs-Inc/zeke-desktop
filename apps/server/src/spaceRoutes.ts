@@ -200,6 +200,7 @@ const answerSpaceList = (member: WorkspaceMember) =>
         agentBoardEditsSupported: true,
         agentSlidesEditsSupported: true,
         agentSheetsEditsSupported: true,
+        agentPersonalEditsSupported: true,
       },
       privateResponse,
     );

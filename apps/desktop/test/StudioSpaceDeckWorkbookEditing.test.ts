@@ -43,6 +43,7 @@ interface Kind {
   readonly noun: "deck" | "workbook";
   readonly personsNoun: "deck" | "sheet";
   readonly id: string;
+  /** One in Personal that holds the same. */
   readonly privateId: string;
   readonly title: string;
   readonly place: string;
@@ -255,6 +256,30 @@ describe.each([
       ),
     );
 
+    it.live("edits one in Personal too, and asks where only Spaces were agreed to", () =>
+      Effect.gen(function* () {
+        const own = { ...kind, id: kind.privateId };
+        for (const [hasAgreed, state] of [
+          [true, "edited"],
+          ["spaces only", "waiting"],
+        ] as const) {
+          yield* inApp(
+            ({ agent, world }) =>
+              Effect.gen(function* () {
+                const { chatId, index } = yield* begin(agent);
+                assert.strictEqual(stateOf(yield* readAndRewrite(agent, index, own)), state);
+                assert.deepInclude(yield* onlyEdit(chatId), { docKind, spaceName: null });
+                assert.deepStrictEqual(
+                  world.tries.map(({ request }) => request.spaceId),
+                  hasAgreed === true ? [null] : [],
+                );
+              }),
+            { hasAgreed },
+          );
+        }
+      }),
+    );
+
     it.live("does not follow it into another Space", () =>
       inApp(({ agent, world }) =>
         Effect.gen(function* () {
@@ -262,7 +287,7 @@ describe.each([
           yield* read(agent, index, kind);
           world.state.next.push(failed("place_changed"));
           const moved = yield* change(agent, index, kind, [rewrite("Done")]);
-          assert.include(wordsOf(moved), `The ${noun} was moved to another Space`);
+          assert.include(wordsOf(moved), `The ${noun} was moved to another place`);
           assert.strictEqual((yield* onlyEdit(chatId)).status, "failed");
           assert.strictEqual(said(world), kind.before);
         }),
@@ -544,14 +569,14 @@ describe.each([
       ),
     );
 
-    it.live("for a private one, another kind, and one that never was", () =>
+    it.live("for one someone else shared, another kind, and one that never was", () =>
       inApp(({ agent, world }) =>
         Effect.gen(function* () {
           const { chatId, index } = yield* begin(agent);
           const tryOn = (id: string) => change(agent, index, { ...kind, id }, [kind.add("mine")]);
           const unknown = yield* tryOn("00000000-0000-4000-8000-000000009999");
           assert.strictEqual(stateOf(unknown), "not_found");
-          assert.deepStrictEqual(yield* tryOn(kind.privateId), unknown);
+          assert.deepStrictEqual(yield* tryOn(docIds.shared), unknown);
           for (const [other, says] of kind.otherTools) {
             const refused = yield* tryOn(other);
             assert.strictEqual(stateOf(refused), "not_allowed");

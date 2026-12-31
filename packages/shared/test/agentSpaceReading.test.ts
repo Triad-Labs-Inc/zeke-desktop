@@ -1,6 +1,13 @@
 import { assert, describe, it } from "@effect/vitest";
 import { DateTime } from "effect";
-import { spaceDocIdOf, spaceDocsIn, spaceItemRow, spaceRow } from "../src/agentSpaceReading.ts";
+import {
+  docsForAgents,
+  namesPersonal,
+  personalRow,
+  spaceDocIdOf,
+  spaceItemRow,
+  spaceRow,
+} from "../src/agentSpaceReading.ts";
 import { docLinkOf } from "../src/docPermalinks.ts";
 import type { Doc } from "../src/Docs.ts";
 import type { SpaceSummary } from "../src/Spaces.ts";
@@ -72,13 +79,39 @@ describe("Spaces as an agent gets them", () => {
     });
   });
 
-  it("leaves out docs of no Space, or of one the person is not in", () => {
-    const docs = [doc({}), doc({ spaceId: null }), doc({ spaceId: "elsewhere" })];
-    assert.deepStrictEqual(spaceDocsIn(docs, [space]), [{ ...doc({}), spaceId }]);
+  it("keeps the person's own docs of no Space, and leaves out others' and other Spaces'", () => {
+    const own = doc({ spaceId: null, isOwner: true });
+    const docs = [
+      doc({}),
+      own,
+      doc({ spaceId: null, role: "edit" }),
+      doc({ spaceId: "elsewhere", isOwner: true }),
+    ];
+    assert.deepStrictEqual(docsForAgents(docs, [space]), [doc({}), own]);
+  });
+
+  it("names Personal where a Space has its ID", () => {
+    assert.deepInclude(personalRow(2), {
+      id: "personal",
+      name: "Personal",
+      role: "edit",
+      items: 2,
+    });
+    assert.notProperty(personalRow(2), "markdownLink");
+    assert.isTrue(namesPersonal(" Personal "));
+    assert.isFalse(namesPersonal(spaceId));
+    const own = doc({ spaceId: null, spaceFolderId: null, isOwner: true, role: "edit" });
+    assert.deepInclude(spaceItemRow(own, [space], workspaceId, origin), {
+      spaceId: "personal",
+      spaceName: "Personal",
+      folderId: null,
+      folderName: null,
+      role: "edit",
+    });
   });
 
   it("says where a doc is, and how to link it", () => {
-    const row = spaceItemRow({ ...doc({}), spaceId }, [space], workspaceId, origin);
+    const row = spaceItemRow(doc({}), [space], workspaceId, origin);
     assert.deepStrictEqual(row, {
       id: docId,
       title: "Untitled",

@@ -1,4 +1,4 @@
-import { canEditWithDocRole } from "@zeke/shared/docRules";
+import { canEditWithDocRole, isPersonalDoc } from "@zeke/shared/docRules";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, type SQL, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import {
@@ -24,9 +24,9 @@ import type { NotAWorkspaceMember } from "./workspaces.ts";
 import { uuidShape } from "./workspaces.ts";
 
 /**
- * What agents changed in a Space's docs, so that everyone there sees it and
- * any editor can undo it. Any other doc is
- * `NoDocAccess` here.
+ * What agents changed in docs, so that everyone who has one sees it and any
+ * editor can undo it. A person's agent changes docs in Spaces and in their own
+ * Personal: one that somebody shared with them is `NoDocAccess` for that.
  *
  * The text of a doc is changed in its room, not here, so each change is in
  * two steps: a call is written down before the room is asked
@@ -117,18 +117,6 @@ export interface DocAgentUndoDone {
 
 const byteLengthOf = (text: string): number => new TextEncoder().encode(text).length;
 
-const requireSpaceDoc = ({ spaceId }: DocAccess) =>
-  spaceId !== null ? Effect.void : Effect.fail(new NoDocAccess());
-
-/** The doc's row locked and the right to edit it read again, for a doc agents may change only. */
-const lockSpaceDocForEdit = (tx: Transaction, access: DocAccess) =>
-  Effect.gen(function* () {
-    yield* requireSpaceDoc(access);
-    const locked = yield* lockDocForEdit(tx, access);
-    yield* requireSpaceDoc(locked);
-    return locked;
-  });
-
 const isRunOf = (access: DocAccess) =>
   and(eq(docAgentRuns.docId, access.docId), eq(docAgentRuns.workspaceId, access.workspaceId));
 
@@ -165,8 +153,19 @@ const titleOf = (tx: Transaction, access: DocAccess) =>
 
 const readLockedDoc = (tx: Transaction, access: DocAccess) =>
   Effect.gen(function* () {
-    const { formatVersion, readAtMicros, spaceId } = yield* lockSpaceDocForEdit(tx, access);
-    return { read: { title: yield* titleOf(tx, access), formatVersion, readAtMicros }, spaceId };
+    const locked = yield* lockDocForEdit(tx, access);
+    const { formatVersion, readAtMicros } = locked;
+    return { read: { title: yield* titleOf(tx, access), formatVersion, readAtMicros }, locked };
+  });
+
+/** {@link readLockedDoc} for a change by the person's agent, and the Space it is in now. */
+const readDocToChange = (tx: Transaction, access: DocAccess) =>
+  Effect.gen(function* () {
+    const { read, locked } = yield* readLockedDoc(tx, access);
+    if (locked.spaceId === null && !isPersonalDoc(locked)) {
+      return yield* new NoDocAccess();
+    }
+    return { read, spaceId: locked.spaceId };
   });
 
 const connectedRunKeyPrefix = "agent:";
@@ -268,8 +267,9 @@ export interface DocAgentCallOpened extends DocAgentDocRead {
  * Writes down that the person's agent is about to change the doc, and answers
  * the run the call is of. A call sent again finds its run; one whose run was
  * undone before the room did it goes to a new run. `spaceId` is the Space the
- * change is meant for: `DocPlaceChanged` once the doc is in another, whoever
- * may edit there, unless the call was settled before and changes nothing now.
+ * change is meant for, or `null` for the person's Personal: `DocPlaceChanged`
+ * once the doc is anywhere else, whoever may edit there, unless the call was
+ * settled before and changes nothing now.
  */
 export const openDocAgentCall = (
   access: DocAccess,
@@ -281,10 +281,11 @@ export interface DocAgentCallToOpen {
   readonly callId: string;
   readonly runKey: string;
   readonly agent: string;
-  readonly spaceId: string;
+  /** `null` for the person's Personal. */
+  readonly spaceId: string | null;
 }
 
-type DocLocking = ReturnType<typeof readLockedDoc>;
+type DocLocking = ReturnType<typeof readDocToChange>;
 
 type OpenDocAgentCallError =
   | DocAgentRunFull
@@ -309,7 +310,7 @@ export const openDocAgentCallChecked = <E>(
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
-        const { read: doc, spaceId } = yield* lock(tx, readLockedDoc(tx, access));
+        const { read: doc, spaceId } = yield* lock(tx, readDocToChange(tx, access));
         const [known] = yield* tx
           .select({
             runId: docAgentRunCalls.runId,
@@ -327,7 +328,7 @@ export const openDocAgentCallChecked = <E>(
         if (known !== undefined && known.changes !== null) {
           return { ...doc, runId: known.runId, settledChanges: known.changes };
         }
-        if (spaceId !== input.spaceId.toLowerCase()) {
+        if (spaceId !== (input.spaceId?.toLowerCase() ?? null)) {
           return yield* new DocPlaceChanged();
         }
         if (known !== undefined && known.undoneAt === null) {
@@ -459,9 +460,8 @@ export type DocAgentCallRecord =
 export const readDocAgentCall = (
   access: DocAccess,
   callId: string,
-): Effect.Effect<DocAgentCallRecord, NoDocAccess | DatabaseError, Database> =>
+): Effect.Effect<DocAgentCallRecord, DatabaseError, Database> =>
   Effect.gen(function* () {
-    yield* requireSpaceDoc(access);
     if (!uuidShape.test(callId)) return { kind: "none" } as const;
     const [call] = yield* drizzleOf(yield* Database)
       .select({
@@ -745,11 +745,9 @@ const readPeople = (db: RunsDb, userIds: ReadonlyArray<string | null>) =>
  * in the order given, without accounts that are gone.
  */
 export const readDocAgentPeople = (
-  access: DocAccess,
   userIds: ReadonlyArray<string>,
-): Effect.Effect<ReadonlyArray<DocAgentPerson>, NoDocAccess | DatabaseError, Database> =>
+): Effect.Effect<ReadonlyArray<DocAgentPerson>, DatabaseError, Database> =>
   Effect.gen(function* () {
-    yield* requireSpaceDoc(access);
     const people = yield* readPeople(drizzleOf(yield* Database), userIds);
     return userIds.flatMap((id) => people.get(id) ?? []);
   }).pipe(Effect.withSpan("readDocAgentPeople"));
@@ -759,11 +757,10 @@ export const listDocAgentRuns = (
   access: DocAccess,
 ): Effect.Effect<
   { readonly runs: ReadonlyArray<DocAgentRunRow>; readonly lateCallIds: ReadonlyArray<string> },
-  NoDocAccess | DatabaseError,
+  DatabaseError,
   Database
 > =>
   Effect.gen(function* () {
-    yield* requireSpaceDoc(access);
     const drizzle = drizzleOf(yield* Database);
     const late = yield* drizzle
       .select({ callId: docAgentRunCalls.callId })
@@ -793,13 +790,8 @@ export interface DocAgentRunDetailRow {
 export const getDocAgentRun = (
   access: DocAccess,
   runId: string,
-): Effect.Effect<
-  DocAgentRunDetailRow,
-  DocAgentRunNotFound | NoDocAccess | DatabaseError,
-  Database
-> =>
+): Effect.Effect<DocAgentRunDetailRow, DocAgentRunNotFound | DatabaseError, Database> =>
   Effect.gen(function* () {
-    yield* requireSpaceDoc(access);
     if (!uuidShape.test(runId)) {
       return yield* new DocAgentRunNotFound();
     }
@@ -854,7 +846,6 @@ export const readDocAgentUndo = (
   Database
 > =>
   Effect.gen(function* () {
-    yield* requireSpaceDoc(access);
     if (!canEditWithDocRole(access.docRole)) {
       return yield* new DocRoleNotAllowed();
     }

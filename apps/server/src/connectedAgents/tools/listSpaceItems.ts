@@ -14,9 +14,9 @@ const placeIn = (cursor: string) => {
 
 export const listSpaceItems = defineAgentTool({
   name: "list_space_items",
-  title: "List what is in Spaces",
+  title: "List what is in Spaces and Personal",
   description:
-    "List the docs, slides, sheets and whiteboards in the person's Spaces, or in one of them, the last edited first: each one's ID, title, kind, Space and folder, and its `url`, which opens it in Zeke for those who may see it. What they say is not here: read_doc, read_slides, read_sheets and read_whiteboard read one of each `kind`. The person's private documents are never listed.",
+    "List the docs, slides, sheets and whiteboards in the person's Spaces and in their Personal, or in one of these, the last edited first: each one's ID, title, kind, Space and folder, and its `url`, which opens it in Zeke for those who may see it. What they say is not here: read_doc, read_slides, read_sheets and read_whiteboard read one of each `kind`. `spaceId` is `personal` for one in Personal. What others shared with the person outside of Spaces is never listed.",
   needs: "read",
   names: { space: "optional" },
   input: {
@@ -34,7 +34,11 @@ export const listSpaceItems = defineAgentTool({
       if (after === null) {
         return yield* refuseCall("Pass `cursor` as the answer before gave it, or start without.");
       }
-      const { items, last } = yield* reads.spaceItems(workspace, { space, limit, after });
+      const { items, last } = yield* reads.spaceItems(workspace, {
+        place: space,
+        limit,
+        after,
+      });
       return {
         items,
         ...(last === undefined ? {} : { next: `${last.editedAt.getTime()}_${last.id}` }),

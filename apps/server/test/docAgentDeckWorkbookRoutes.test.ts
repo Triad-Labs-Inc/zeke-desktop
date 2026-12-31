@@ -644,14 +644,18 @@ describe.each(kinds)("a Space's $kind", (each) => {
 
           const own = yield* createDoc(team, team.linus, { title: "Mine", kind });
           const at = docAgentRunsPath(team.workspaceId, own.id);
-          for (const answer of [
-            yield* get(team, team.linus, at),
+          // Their own takes changes too, but none that is meant for a Space, and has its own runs.
+          assert.deepStrictEqual((yield* listRuns(team, team.linus, own.id)).runs, []);
+          yield* expectJson(
             yield* send(team, team.linus, "POST", at, request),
-            yield* send(team, team.linus, "POST", at, {}),
+            409,
+            DocPlaceChanged,
+          );
+          yield* expectJson(
             yield* pressUndo(team, team.linus, own.id, runId),
-          ]) {
-            yield* expectJson(answer, 404, DocNotFound);
-          }
+            404,
+            DocAgentRunNotFound,
+          );
 
           const second = yield* createSpaceDoc(team, team.linus, spaceId, { kind });
           yield* expectJson(

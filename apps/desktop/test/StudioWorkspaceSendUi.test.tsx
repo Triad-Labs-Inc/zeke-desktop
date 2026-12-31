@@ -235,6 +235,13 @@ describe("the card of a message an agent wants to send", () => {
       ["It read your DM with Priya in this thread."],
     ],
     [
+      "what was read in an item of their own",
+      {
+        reasons: [{ kind: "private_read", place: "doc", label: "Budget", isThroughThread: false }],
+      },
+      ["It read Budget, in your Personal, in this thread."],
+    ],
+    [
       "what was read in their own notes",
       {
         reasons: [{ kind: "private_read", place: "dm", label: "notes", isThroughThread: false }],

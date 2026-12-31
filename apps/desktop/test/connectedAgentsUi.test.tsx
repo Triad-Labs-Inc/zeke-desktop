@@ -250,11 +250,13 @@ describe("One connected agent", () => {
     const send = screen.getByRole("switch", { name: "Send messages" });
     await user.click(send);
     expect(send.ariaChecked).toBe("false");
-    await user.click(screen.getByRole("switch", { name: "Create and edit in Spaces" }));
-    expect((await screen.findByRole("alert")).textContent).toBe("Zeke could not save that.");
-    expect(screen.getByRole("switch", { name: "Create and edit in Spaces" }).ariaChecked).toBe(
-      "true",
+    await user.click(
+      screen.getByRole("switch", { name: "Create and edit in Spaces and Personal" }),
     );
+    expect((await screen.findByRole("alert")).textContent).toBe("Zeke could not save that.");
+    expect(
+      screen.getByRole("switch", { name: "Create and edit in Spaces and Personal" }).ariaChecked,
+    ).toBe("true");
     expect(send.ariaChecked).toBe("false");
     expect(
       zeke.connectedAgentCalls

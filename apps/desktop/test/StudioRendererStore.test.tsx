@@ -1147,6 +1147,7 @@ describe("Studio Zustand store revisioning, scope isolation & draft/capability l
                 titleModel: "auto" as const,
                 fullAccessMaySend: true,
                 fullAccessMayEditSpaces: true,
+                fullAccessMayEditPersonal: true,
               },
             }),
       );
@@ -1163,7 +1164,14 @@ describe("Studio Zustand store revisioning, scope isolation & draft/capability l
 
       actions.acknowledgeFullAccess();
       expect(updateStudioSettings.mock.calls).toEqual([
-        [{ fullAccessMaySend: true, fullAccessMayEditSpaces: true, expectedScope: scopeA }],
+        [
+          {
+            fullAccessMaySend: true,
+            fullAccessMayEditSpaces: true,
+            fullAccessMayEditPersonal: true,
+            expectedScope: scopeA,
+          },
+        ],
       ]);
       isBroken = false;
       await actions.loadSnapshot();
@@ -1223,7 +1231,7 @@ describe("Studio Zustand store revisioning, scope isolation & draft/capability l
     }
   });
 
-  it.each(["v2", "v3", "v4"])(
+  it.each(["v2", "v3", "v4", "v5"])(
     "downgrades %s Full access defaults and saved Full access threads to supervised until what it allows now is acknowledged",
     async (prior) => {
       const scopeKey = `${scopeA.accountId}:${scopeA.workspaceId}`;

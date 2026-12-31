@@ -51,7 +51,7 @@ import { bearer } from "./testRoutes.ts";
 import { withAllKinds } from "./testSpaceRoutes.ts";
 
 /**
- * What a connected agent creates and changes in its person's Spaces, over the Worker's own handler,
+ * What a connected agent creates and changes in its person's Spaces and Personal, over the Worker's own handler,
  * the real Postgres and the real code of a doc's room. That each tool is closed with its workspace
  * is in `connectedAgentsTools.test.ts`; that the write itself checks again is in `packages/db`.
  */
@@ -170,10 +170,15 @@ const withParts = (kind: DocKind, ...texts: ReadonlyArray<string>) => {
 };
 
 /** Bob has the doc open: what he sees in it, and types over what part `at` says. */
-const openAsBob = (t: Harbor, kind: DocKind, docId: string) => {
+const openAsBob = (
+  t: Harbor,
+  kind: DocKind,
+  docId: string,
+  spaceId: string | null = t.ids.launch,
+) => {
   const room = t.liveRoomOf(docId);
   const team = { workspaceId: t.ids.harbor };
-  const socket = connect(room, team, { id: docId, kind, spaceId: t.ids.launch }, t.bob);
+  const socket = connect(room, team, { id: docId, kind, spaceId }, t.bob);
   switch (kind) {
     case "doc": {
       const copy = openCopy(room.core, socket, Date.now);
@@ -828,7 +833,7 @@ describe("a new item", () => {
   );
 
   it.live(
-    "asked for again after the person moved or deleted it is not made again, and nothing is told of it",
+    "asked for again after the person can open it no more is not made again, and nothing is told of it",
     () =>
       Effect.gen(function* () {
         const t = yield* editing;
@@ -836,12 +841,6 @@ describe("a new item", () => {
         const words =
           "That very call made it already, and it can't be opened now: it was deleted or moved since. Nothing more was made. To make another, use a new `callId`.";
         const lose: ReadonlyArray<(docId: string) => Effect.Effect<unknown, unknown>> = [
-          (docId: string) =>
-            Effect.gen(function* () {
-              const access = yield* adasDoc(t, docId);
-              yield* t.db(makeDocPrivate(access));
-              yield* t.db(renameDoc(access, { title: "A secret title" }));
-            }),
           (docId: string) =>
             Effect.gen(function* () {
               // Only its owner moves a doc, so she is in the other Space until it is there.
@@ -874,6 +873,50 @@ describe("a new item", () => {
   );
 
   it.live(
+    "goes to Personal once, is the person's alone, and is answered again wherever it is by then",
+    () =>
+      Effect.gen(function* () {
+        const t = yield* editing;
+        const launch = yield* t.spaceOf(t.adaId, t.ids.launch);
+        for (const kind of docKinds) {
+          t.live.told.length = 0;
+          const input = { space: "personal", kind, title: "Mine", callId: "one" };
+          const make = Effect.map(t.call("create_item", input), done);
+          const [first, twin] = yield* Effect.all([make, make], { concurrency: "unbounded" });
+          assert.deepStrictEqual(twin, first, kind);
+          const item = first[tools[kind].noun];
+          const itemId = fieldOf(item, "id");
+          assert.deepInclude(listOf([item])[0], { title: "Mine", kind, spaceId: "personal" });
+          const told = t.live.told.flatMap(({ command }) =>
+            command.kind === "DocsChanged" ? [command.userIds] : [],
+          );
+          assert.deepStrictEqual(told, [[t.adaId]], "told once, and nobody else");
+          assert.isTrue(yield* isRefused(bobsDoc(t, itemId)));
+
+          const access = yield* adasDoc(t, itemId);
+          yield* t.db(moveDocToSpace(access, launch));
+          yield* t.db(renameDoc(yield* adasDoc(t, itemId), { title: "Moved" }));
+          const again = (yield* make)[tools[kind].noun];
+          assert.deepInclude(listOf([again])[0], {
+            id: itemId,
+            title: "Moved",
+            spaceId: t.ids.launch,
+          });
+          // The same call for another place is another call.
+          const other = done(yield* t.call("create_item", { ...input, space: t.ids.launch }));
+          assert.notStrictEqual(fieldOf(other[tools[kind].noun], "id"), itemId);
+        }
+        const folder = { folder: crypto.randomUUID(), callId: newCallId() };
+        const inFolder = { space: "personal", kind: "doc", title: "No", ...folder };
+        assert.include(refusedOf(yield* t.call("create_item", inFolder)), "folders in Personal");
+        const { data } = yield* t.call("list_space_items", { space: "personal" });
+        assert.deepStrictEqual(listOf(data["items"]), []);
+        yield* t.cleanUp;
+      }),
+    timeout,
+  );
+
+  it.live(
     "is not made in a folder of another Space, or without a title",
     () =>
       Effect.gen(function* () {
@@ -900,6 +943,95 @@ describe("a new item", () => {
   );
 });
 
+/** One of Ada's own in no Space. */
+const makeOwn = (t: Harbor, kind: DocKind) =>
+  Effect.gen(function* () {
+    const ada = yield* t.memberOf(t.adaId);
+    const doc = yield* t.db(createDoc(ada, { title: "Own", kind }));
+    t.fillRoom(doc, withParts(kind, "First", "Second"));
+    return doc.id;
+  });
+
+describe("an edit in Personal", () => {
+  it.live(
+    "is made and undone as in a Space, live for whoever the person shared it with",
+    () =>
+      Effect.gen(function* () {
+        const t = yield* editing;
+        for (const kind of docKinds) {
+          const docId = yield* makeOwn(t, kind);
+          if (kind === "doc") {
+            // The only kind that can be shared one by one.
+            const target = { kind: "user", userId: t.bobId } as const;
+            yield* t.db(shareDoc(yield* adasDoc(t, docId), { target, role: "edit" }));
+          }
+          const bob = kind === "doc" ? openAsBob(t, kind, docId, null) : undefined;
+          const say = yield* toSay(t, kind, docId);
+          const data = done(yield* edit(t, kind, docId, say("From the agent")));
+          assert.deepInclude(data[tools[kind].noun], { id: docId, title: "Own" });
+          assert.include((yield* read(t, kind, docId)).text, "From the agent");
+          const [run, ...others] = yield* runsOf(t, docId);
+          assert.deepStrictEqual(others, []);
+          assert.deepStrictEqual(
+            [run?.agent, run?.person?.userId],
+            ["Notes (not verified)", t.adaId],
+          );
+          if (bob !== undefined) {
+            assert.deepStrictEqual(bob.texts(), ["From the agent", "Second"]);
+            assert.lengthOf(yield* runsOf(t, docId, t.bob), 1);
+          }
+          yield* undo(t, docId, run?.id ?? "", bob === undefined ? t.ada : t.bob);
+          const after = (yield* read(t, kind, docId)).text;
+          assert.include(after, "First");
+          assert.notInclude(after, "From the agent");
+        }
+        yield* t.cleanUp;
+      }),
+    timeout,
+  );
+
+  it.live(
+    "never lands once the doc went into a Space, or out of one, while the call runs",
+    () =>
+      Effect.gen(function* () {
+        const t = yield* editing;
+        const workspace = yield* t.db(findAgentWorkspace(t.connection, t.ids.harbor));
+        const launch = yield* t.spaceOf(t.adaId, t.ids.launch);
+        const toSpace = (docId: string) =>
+          Effect.flatMap(adasDoc(t, docId), (access) => t.db(moveDocToSpace(access, launch)));
+        const toPersonal = (docId: string) =>
+          Effect.flatMap(adasDoc(t, docId), (access) => t.db(makeDocPrivate(access)));
+        for (const kind of docKinds) {
+          for (const [before, during] of [
+            [() => Effect.void, toSpace],
+            [toSpace, toPersonal],
+          ] as const) {
+            const docId = yield* makeOwn(t, kind);
+            yield* before(docId);
+            const say = (yield* toSay(t, kind, docId))("Over it");
+            const reads = makeAgentReads(depsOf(t));
+            const writes = makeAgentSpaceWrites(depsOf(t), {
+              ...reads,
+              // After every check but the write's own.
+              spaceDoc: (...asked) =>
+                Effect.tap(reads.spaceDoc(...asked), () => during(docId).pipe(Effect.orDie)),
+            });
+            const told = yield* writes
+              .edit(workspace, yield* adasDoc(t, docId), newCallId(), { input: say, ...say })
+              .pipe(
+                Effect.as("done"),
+                Effect.catchTag("AgentToolRefusal", ({ message }) => Effect.succeed(message)),
+              );
+            assert.include(told, "was moved to another place meanwhile", kind);
+            assert.strictEqual(yield* t.db(docAgentCallsForTests(docId)), 0);
+          }
+        }
+        yield* t.cleanUp;
+      }),
+    30_000,
+  );
+});
+
 describe("a write", () => {
   it.live(
     "reaches only what the person can edit, with the same words for all that is closed",
@@ -909,7 +1041,6 @@ describe("a write", () => {
         const { launch, elsewhere, docs } = t.ids;
         const vault = yield* t.makeSpace("Vault", []);
         const far = yield* t.makeSpace("Far", [], { workspaceId: elsewhere });
-        const ada = yield* t.memberOf(t.adaId);
         const create = (space: string) =>
           t.call("create_item", { space, kind: "doc", title: "Made", callId: newCallId() });
         const noSpace = refusedOf(yield* create(crypto.randomUUID()));
@@ -920,12 +1051,9 @@ describe("a write", () => {
           const blind = { ops: [], rename: { from: "Closed", to: "Taken" } };
           const noSuch = refusedOf(yield* edit(t, kind, crypto.randomUUID(), blind));
           assert.include(noSuch, `There is no ${tools[kind].noun} with that ID or link`);
-          const own = yield* t.db(createDoc(ada, { title: "Closed", kind }));
-          t.fillRoom(own, saying(kind, "secret of one person"));
           const gone = yield* t.addDoc(launch, kind, "Closed");
           yield* t.db(deleteDoc(yield* t.memberOf(t.bobId), gone, { kinds: docKinds }));
           for (const docId of [
-            own.id,
             gone,
             yield* t.addDoc(vault, kind, "Closed"),
             yield* t.addDoc(far, kind, "Closed"),
@@ -986,7 +1114,7 @@ describe("a write", () => {
   );
 
   it.live(
-    "of a guest's agent reaches only the Spaces the guest may edit in",
+    "of a guest's agent reaches only the Spaces the guest may edit in, and their Personal",
     () =>
       Effect.gen(function* () {
         const t = yield* makeHarbor("guest", { edit: true });
@@ -1005,6 +1133,7 @@ describe("a write", () => {
         const create = (space: string) =>
           t.call("create_item", { space, kind: "doc", title: "Made", callId: newCallId() });
         done(yield* create(t.ids.launch));
+        done(yield* create("personal"));
         refusedOf(yield* create(looking));
         refusedOf(yield* create(closed));
         yield* t.cleanUp;
@@ -1018,9 +1147,11 @@ describe("a write", () => {
       Effect.gen(function* () {
         const t = yield* makeHarbor();
         const words =
-          "Nothing was done. Notes can't edit Spaces yet. To let it, the person opens Zeke, goes to Settings › Connected agents › Notes and turns on Create and edit in Spaces.";
+          "Nothing was done. Notes can't edit Spaces and Personal yet. To let it, the person opens Zeke, goes to Settings › Connected agents › Notes and turns on Create and edit in Spaces and Personal.";
         const create = { space: t.ids.launch, kind: "doc", title: "Made", callId: newCallId() };
-        assert.strictEqual(refusedOf(yield* t.call("create_item", create)), words);
+        for (const space of [t.ids.launch, "personal"]) {
+          assert.strictEqual(refusedOf(yield* t.call("create_item", { ...create, space })), words);
+        }
         for (const kind of docKinds) {
           const docId = t.ids.docs[kind];
           const say = yield* toSay(t, kind, docId);
@@ -1047,7 +1178,7 @@ describe("a write", () => {
         }> = [
           {
             lose: (t) => t.db(setAgentConnectionAccess(t.connection, { canEdit: false })),
-            words: "Notes can't edit Spaces yet",
+            words: "Notes can't edit Spaces and Personal yet",
           },
           { lose: (t) => t.db(endAgentConnection(t.connection)), words: "ended" },
           {
@@ -1078,7 +1209,7 @@ describe("a write", () => {
                 const space = yield* t.spaceOf(t.bobId, other);
                 yield* t.db(moveDocToSpace(yield* bobsDoc(t, docId), space));
               }),
-            words: "was moved to another Space meanwhile",
+            words: "was moved to another place meanwhile",
           },
           {
             lose: (t, docId) =>
