@@ -10,6 +10,7 @@ import {
   readSpaceWhiteboardPage,
 } from "../src/spaceReading.ts";
 import { plainId, readSheetVersions, readVersionedOps, versionedId } from "../src/spaceVersions.ts";
+import { applySpaceDeckOps } from "../src/spaceDeckAgents.ts";
 import { applySpaceWorkbookOps } from "../src/spaceWorkbookAgents.ts";
 import { readDocBlockMarks } from "../src/studioDocAgents.ts";
 import { emptyStudioBoardBody, studioBoardToYDoc } from "../src/whiteboardFile.ts";
@@ -114,6 +115,18 @@ describe("The version an ID says", () => {
     expect(deleting.seen.map(({ id, mark }) => [id, mark === "changed"])).toEqual([
       ["s", false],
       ["s-text", false],
+    ]);
+    // A slide goes only with all that is on it read.
+    const problemOf = (alsoRead: ReadonlyArray<string>) => {
+      const read = readVersionedOps("slides", deck, [{ op: "add_slide", id: "last" }, { op: "delete_slide", slide }], alsoRead);
+      const parts = new Map(read.seen.map(({ id, mark }) => [id, mark]));
+      const answer = applySpaceDeckOps(deck, { slideOps: read.ops }, { title: null, parts });
+      return answer.ok ? null : answer.problems[0]?.code;
+    };
+    expect([problemOf([text]), problemOf([]), problemOf(["s-text~0"])]).toEqual([
+      null,
+      "version_conflict",
+      "version_conflict",
     ]);
     // An ID the agent makes up is its own, and what it writes is no ID.
     const adding = [{ op: "add_slide", id: "mine~1", title: slide }];
