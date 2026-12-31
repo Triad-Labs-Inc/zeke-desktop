@@ -1,18 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
-  addChannelMember,
-  createChannel,
-  createWorkspace,
   endAgentConnection,
   findAgentWorkspace,
-  findChannelAccess,
-  findWorkspaceMember,
   leaveWorkspace,
   listChannelSequences,
   listMessagesBefore,
-  removeChannelMember,
-  sendMessage,
-  setAgentConversationOpen,
   setConnectedAgentsEnabled,
   startConversation,
 } from "@zeke/db";

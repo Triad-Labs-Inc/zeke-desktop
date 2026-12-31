@@ -23,7 +23,7 @@ import { applyWorkbookPatchOpsToYDoc } from "@zeke/doc-format/workbook";
 import { localServerOrigin } from "@zeke/shared";
 import { workspaceTextNotice } from "@zeke/shared/agentWorkspaceReading";
 import { docLinkOf } from "@zeke/shared/docPermalinks";
-import { type DocKind, docKinds, publicDocPath } from "@zeke/shared/docRules";
+import { canHaveDocAccessList, type DocKind, docKinds, publicDocPath } from "@zeke/shared/docRules";
 import { Effect } from "effect";
 import * as Y from "yjs";
 import { listOf } from "./testAgentCalls.ts";
@@ -108,23 +108,19 @@ describe("a document", () => {
         const closed: Array<readonly [DocKind, string]> = [];
         for (const kind of docKinds) {
           const add = (spaceId: string) => t.addDoc(spaceId, kind, "Closed");
-          const toPerson = yield* outside(bob, kind);
-          yield* t.db(
-            shareDoc(yield* accessOf(bob, toPerson), {
-              target: { kind: "user", userId: t.adaId },
-              role: "edit",
-            }),
-          );
-          const toChannel = yield* outside(bob, kind);
-          yield* t.db(
-            shareDoc(yield* accessOf(bob, toChannel), {
-              target: { kind: "channel", channelId: plans },
-              role: "edit",
-            }),
-          );
-          // She can open both herself.
-          yield* accessOf(ada, toPerson);
-          yield* accessOf(ada, toChannel);
+          const shared: Array<string> = [];
+          for (const target of [
+            { kind: "user", userId: t.adaId },
+            { kind: "channel", channelId: plans },
+          ] as const) {
+            // Of the other kinds, one outside a Space is its owner's alone.
+            if (!canHaveDocAccessList(kind)) break;
+            const docId = yield* outside(bob, kind);
+            yield* t.db(shareDoc(yield* accessOf(bob, docId), { target, role: "edit" }));
+            // She can open it herself.
+            yield* accessOf(ada, docId);
+            shared.push(docId);
+          }
           const inFernhill = yield* t.db(
             createDocInSpace(ownSpace, { title: "Closed in Fernhill", kind }),
           );
@@ -143,8 +139,7 @@ describe("a document", () => {
           for (const docId of [
             yield* outside(ada, kind),
             yield* outside(bob, kind),
-            toPerson,
-            toChannel,
+            ...shared,
             yield* add(vault),
             yield* add(far),
             inFernhill.doc.id,
