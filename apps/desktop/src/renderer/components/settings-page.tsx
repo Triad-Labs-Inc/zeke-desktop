@@ -1,12 +1,12 @@
 import type { LiveViewEncoded, UnreadViewEncoded } from "@zeke/shared";
 import { ChevronLeftIcon } from "lucide-react";
-import { type ReactNode, useEffect, useId, useRef } from "react";
+import { lazy, type ReactNode, Suspense, useEffect, useId, useRef } from "react";
 import {
   type SettingsSection,
   settingsSectionOf,
   settingsSubpageLabels,
 } from "../lib/settingsSections.ts";
-import { type AccountsController, shownAccountOf } from "../lib/useAccounts.ts";
+import { type AccountsController, shownAccountOf, signedInAccounts } from "../lib/useAccounts.ts";
 import type { AppearanceController } from "../lib/useAppearance.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
 import {
@@ -14,6 +14,7 @@ import {
   notificationNoticeOf,
 } from "../lib/useNotificationSettings.ts";
 import type { ReleaseNotesController } from "../lib/useReleaseNotes.ts";
+import type { ConnectedAgentsController } from "../lib/useConnectedAgents.ts";
 import type { SettingsController } from "../lib/useSettings.ts";
 import type { ChannelsController } from "../lib/useChannels.ts";
 import type { MembersPageController } from "../lib/useMembers.ts";
@@ -24,6 +25,7 @@ import { readyVersionOf } from "../lib/updates.ts";
 import type { UpdatesController } from "../lib/useUpdates.ts";
 import { AccountsSettings } from "./accounts-settings.tsx";
 import { AppearanceSettings } from "./appearance-settings.tsx";
+import { ConnectedAgentsHeading } from "./connected-agents/connected-agents-heading.tsx";
 import { MembersDirectory, MembersHeading } from "./members.tsx";
 import { GeneralSettings } from "./general-settings.tsx";
 import { NotificationSettingsSection } from "./notification-settings.tsx";
@@ -40,6 +42,10 @@ import { cn } from "../lib/utils.ts";
 import { entryKey, findSelectedEntry } from "../lib/workspaces.ts";
 import { UpdatesSettings } from "./updates-settings.tsx";
 import { WorkspaceSettings } from "./workspace-settings.tsx";
+
+const ConnectedAgentsSettings = lazy(
+  () => import("./connected-agents/connected-agents-settings.tsx"),
+);
 
 /** The column of a section, by its entry's `width`. */
 const columnClass = {
@@ -76,6 +82,7 @@ export function SettingsPage({
   channels,
   customEmoji,
   docs,
+  connectedAgents,
   pages,
   live,
   notices,
@@ -97,6 +104,8 @@ export function SettingsPage({
   customEmoji: CustomEmojiController;
   /** The docs list on screen, whose public-link marks Docs follows. */
   docs: DocsController;
+  /** The agents of the account on screen, and whether the server has them at all. */
+  connectedAgents: ConnectedAgentsController;
   /** Where Members' Message and Invite people go, which closes Settings. */
   pages: WorkspacePageController;
   /** Who is online, for Members. */
@@ -118,6 +127,14 @@ export function SettingsPage({
     section === "notifications"
       ? null
       : notificationNoticeOf(notificationSettings, shownAccountOf(accounts.view, workspaces.view));
+  const agentsHeading = {
+    titleId,
+    title,
+    accountEmail:
+      signedInAccounts(accounts.view).length > 1
+        ? (shownAccountOf(accounts.view, workspaces.view)?.email ?? null)
+        : null,
+  };
   const releaseNotesButton = useRef<HTMLButtonElement>(null);
   const previousSubpage = useRef(subpage);
 
@@ -138,35 +155,37 @@ export function SettingsPage({
     <main aria-labelledby={titleId} className="flex min-w-0 flex-1 flex-col bg-background">
       <div className="min-h-0 flex-1 overflow-y-auto px-16 pt-10 pb-16 max-[760px]:px-6">
         <div className={cn("flex w-full flex-col", columnClass[width ?? "reading"])}>
-          <div className="flex flex-col gap-1">
-            {subpage === undefined ? null : (
-              <button
-                type="button"
-                aria-label={`Back to ${label}`}
-                onClick={() => settings.showSubpage(undefined)}
-                className="mb-2 flex h-6 max-w-full items-center gap-1 self-start rounded-sm text-detail text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-              >
-                <ChevronLeftIcon aria-hidden="true" className="size-4 shrink-0" />
-                {label}
-              </button>
-            )}
-            <div className="flex items-baseline gap-2.5">
-              <h1
-                ref={title}
-                id={titleId}
-                tabIndex={-1}
-                className="font-display text-2xl font-bold outline-none"
-              >
-                {subpage === undefined ? label : settingsSubpageLabels[subpage]}
-              </h1>
-              {section === "members" && selected !== undefined ? (
-                <MembersHeading entry={selected} members={members} pages={pages} />
-              ) : null}
+          {section === "connected-agents" ? null : (
+            <div className="flex flex-col gap-1">
+              {subpage === undefined ? null : (
+                <button
+                  type="button"
+                  aria-label={`Back to ${label}`}
+                  onClick={() => settings.showSubpage(undefined)}
+                  className="mb-2 flex h-6 max-w-full items-center gap-1 self-start rounded-sm text-detail text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                >
+                  <ChevronLeftIcon aria-hidden="true" className="size-4 shrink-0" />
+                  {label}
+                </button>
+              )}
+              <div className="flex items-baseline gap-2.5">
+                <h1
+                  ref={title}
+                  id={titleId}
+                  tabIndex={-1}
+                  className="font-display text-2xl font-bold outline-none"
+                >
+                  {subpage === undefined ? label : settingsSubpageLabels[subpage]}
+                </h1>
+                {section === "members" && selected !== undefined ? (
+                  <MembersHeading entry={selected} members={members} pages={pages} />
+                ) : null}
+              </div>
+              {description === undefined || subpage !== undefined ? null : (
+                <p className="text-muted-foreground">{description}</p>
+              )}
             </div>
-            {description === undefined || subpage !== undefined ? null : (
-              <p className="text-muted-foreground">{description}</p>
-            )}
-          </div>
+          )}
           {section === "members" ? notices : <Notice text={notificationNotice} />}
           {section === "general" ? <GeneralSettings /> : null}
           {section === "appearance" ? <AppearanceSettings appearance={appearance} /> : null}
@@ -181,6 +200,16 @@ export function SettingsPage({
           ) : null}
           {section === "accounts" ? (
             <AccountsSettings accounts={accounts} workspaces={workspaces} messages={messages} />
+          ) : null}
+          {section === "connected-agents" ? (
+            // It brings its own title, which an agent's page replaces.
+            <Suspense fallback={<ConnectedAgentsHeading {...agentsHeading} />}>
+              <ConnectedAgentsSettings
+                key={connectedAgents.accountId}
+                controller={connectedAgents}
+                {...agentsHeading}
+              />
+            </Suspense>
           ) : null}
           {section === "studio" ? <StudioSettings /> : null}
           {section === "updates" && subpage === undefined ? (
@@ -206,6 +235,8 @@ export function SettingsPage({
               accounts={accounts}
               workspaces={workspaces}
               settings={settings}
+              connectedAgentsOn={connectedAgents.status === "on"}
+              onConnectedAgentsOff={connectedAgents.reload}
               focusWhenGone={() => title.current}
             />
           ) : null}

@@ -3,7 +3,6 @@ import { docKinds } from "@zeke/shared/docRules";
 import { Effect } from "effect";
 import { z } from "zod";
 import { defineAgentTool, givenText } from "../agentTool.ts";
-import { callIdField } from "./spaceEdits.ts";
 
 const editToolOf = {
   doc: "edit_doc",
@@ -28,10 +27,9 @@ export const createItem = defineAgentTool({
     folder: givenText(100)
       .optional()
       .describe("The ID of a folder of the Space, from list_spaces; else it is in none."),
-    callId: callIdField,
   },
-  run: ({ workspace, spaceWrites, space }, { kind, title, folder, callId }) =>
-    spaceWrites.create(workspace, space, { callId, kind, title, folderId: folder ?? null }).pipe(
+  run: ({ create, space }, { kind, title, folder }) =>
+    create(space, { kind, title, folderId: folder ?? null }).pipe(
       Effect.map((item) => ({
         [spaceNounOf[kind]]: item,
         notes: [`It is empty: ${editToolOf[kind]} fills it, and needs no reading first.`],

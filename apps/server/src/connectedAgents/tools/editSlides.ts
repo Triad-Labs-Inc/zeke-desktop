@@ -3,7 +3,6 @@ import { studioSlideElementFields } from "@zeke/shared/studioSlideElementRules";
 import { defineAgentTool } from "../agentTool.ts";
 import {
   alsoReadField,
-  callIdField,
   editHints,
   editRules,
   giveIdsBack,
@@ -26,8 +25,6 @@ export const editSlides = defineAgentTool({
     ),
     alsoRead: alsoReadField("of the objects on a slide you delete."),
     rename: renameField,
-    callId: callIdField,
   },
-  run: ({ workspace, spaceWrites, doc }, input) =>
-    spaceWrites.edit(workspace, doc, { ...input, ops: input.slideOps, input }),
+  run: ({ edit, doc }, input) => edit(doc, { ...input, ops: input.slideOps, input }),
 });

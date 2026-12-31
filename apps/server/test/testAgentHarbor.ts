@@ -1,6 +1,7 @@
 import { assert } from "@effect/vitest";
 import {
   addChannelMember,
+  agentPlacesSeen,
   createChannel,
   createDocInSpace,
   createSpace,
@@ -9,8 +10,10 @@ import {
   findChannelAccess,
   findSpaceAccess,
   findWorkspaceMember,
+  listWorkspacesForAgent,
   removeChannelMember,
   sendMessage,
+  setAgentConnectionAccess,
   setAgentConversationOpen,
   startConversation,
 } from "@zeke/db";
@@ -119,6 +122,7 @@ export const callsOf = (
   list_members: {},
   search_messages: { query: "secret" },
   read_channel: { channel },
+  send_message: { channel, text: "The check passed" },
   list_spaces: {},
   list_space_items: { space: launch },
   read_doc: { doc: docs.doc },
@@ -154,11 +158,11 @@ export const callsOf = (
  * one with Bob and Cy. Elsewhere is Bob's alone. In each, someone said a
  * "secret". She can edit in the Space Launch, where one of each kind of doc
  * says a "secret" as well. Her agent may use Harbor and Fernhill, not Marlow,
- * and write in Spaces only with `edit`.
+ * send there, and write in Spaces only with `edit`.
  */
 export const makeHarbor = (
   role: "member" | "guest" = "member",
-  { edit = false }: { readonly edit?: boolean } = {},
+  { send = true, edit = false }: { readonly send?: boolean; readonly edit?: boolean } = {},
 ) =>
   Effect.gen(function* () {
     const t = yield* makeAda;
@@ -302,7 +306,7 @@ export const makeHarbor = (
     const clientId = yield* t.register;
     const { access: token } = yield* t.connect(clientId, {
       workspaces: [harbor, t.fernhill],
-      send: false,
+      send,
       edit,
     });
     const connection = yield* t.connectionTo(clientId);
@@ -319,6 +323,13 @@ export const makeHarbor = (
         const workspace = yield* db(findAgentWorkspace(connection, harbor));
         const access = yield* db(findChannelAccess(workspace.member, channelId));
         yield* db(setAgentConversationOpen(workspace, access, isOpen));
+      });
+    /** Turns sending or editing on from a screen that is up to date. */
+    const turnOn = (access: { readonly canSend?: true; readonly canEdit?: true }) =>
+      Effect.gen(function* () {
+        const shown = yield* db(listWorkspacesForAgent({ userId: adaId, connection }));
+        const placesSeen = agentPlacesSeen(connection, shown);
+        yield* db(setAgentConnectionAccess(connection, { ...access, placesSeen }));
       });
     return {
       ...t,
@@ -339,6 +350,7 @@ export const makeHarbor = (
       call,
       found,
       setOpen,
+      turnOn,
       spaceOf,
       makeSpace,
       fillRoom,

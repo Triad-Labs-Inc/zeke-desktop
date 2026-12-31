@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { eq, sql } from "drizzle-orm";
-import { Effect } from "effect";
+import { type Duration, Effect } from "effect";
 import { type Transaction } from "../src/Database.ts";
 import {
   type AgentWorkspace,
@@ -33,7 +33,7 @@ import {
   connectAgentForTests,
   docAgentCallsForTests,
 } from "../src/testing.ts";
-import { atLocalDatabase, insertUser, timeout, whileBlocked } from "./testDatabase.ts";
+import { atLocalDatabase, insertUser, timeout, turnOn, whileBlocked } from "./testDatabase.ts";
 
 /**
  * What a connected agent writes in Spaces, against the real local Postgres:
@@ -88,15 +88,20 @@ const tagOf = <A, E extends { readonly _tag: string }, R>(effect: Effect.Effect<
   );
 
 /** With what the call found before anything changed. */
-const attempts = (team: Team, space: Effect.Success<ReturnType<Team["spaceOf"]>>) => ({
+const attempts = (
+  team: Team,
+  space: Effect.Success<ReturnType<Team["spaceOf"]>>,
+  waitAtMost: Duration.Input = "10 seconds",
+) => ({
   create: (id: string = crypto.randomUUID()) =>
-    createDocAsAgent(team.agent, space, { id, title: "New", kind: "doc" }),
+    createDocAsAgent(team.agent, space, { id, title: "New", kind: "doc", waitAtMost }),
   open: (callId: string = crypto.randomUUID()) =>
     openDocCallAsAgent(team.agent, team.access, {
       callId,
       runKey: "agent:1",
       agent: "Notes",
       spaceId: space.spaceId,
+      waitAtMost,
     }),
 });
 
@@ -166,12 +171,11 @@ describe("what a connected agent writes in Spaces", () => {
           const theirs = eq(agentConnections.id, team.connection.id);
           const turnOff = (tx: Transaction) =>
             tx.update(agentConnections).set({ canEdit: false }).where(theirs);
-          const turnOn = team.connection;
           for (const write of [tagOf(create()), tagOf(open())]) {
-            yield* setAgentConnectionAccess(turnOn, { canEdit: true });
+            yield* turnOn(team.connection, { canEdit: true });
             assert.strictEqual(yield* whileBlocked(turnOff, write), "AgentMayNot");
           }
-          yield* setAgentConnectionAccess(turnOn, { canEdit: true });
+          yield* turnOn(team.connection, { canEdit: true });
           // The admin's switch takes every member row first.
           const admin = yield* team.memberOf(team.bob);
           const holdMembers = (tx: Transaction) =>
@@ -195,6 +199,40 @@ describe("what a connected agent writes in Spaces", () => {
   );
 
   it.live(
+    "is not written once it waited too long, or its call ended while it waited",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const space = yield* team.spaceOf(team.ada);
+          const before = yield* counted(team);
+          const holdMember = (tx: Transaction) =>
+            tx
+              .select({ id: workspaceMembers.userId })
+              .from(workspaceMembers)
+              .where(eq(workspaceMembers.userId, team.ada))
+              .for("update");
+          const patient = attempts(team, space);
+          const hasty = attempts(team, space, "200 millis");
+          for (const write of [
+            // As `apps/server` runs them: nothing but the wait can be stopped.
+            tagOf(Effect.uninterruptible(hasty.create())),
+            tagOf(Effect.uninterruptible(hasty.open())),
+            tagOf(patient.create().pipe(Effect.uninterruptible, Effect.timeout("200 millis"))),
+            tagOf(patient.open().pipe(Effect.uninterruptible, Effect.timeout("200 millis"))),
+          ]) {
+            const stopped = yield* whileBlocked(holdMember, write, () =>
+              Effect.sleep("400 millis"),
+            );
+            assert.strictEqual(stopped, "TimeoutError");
+          }
+          assert.deepStrictEqual(yield* counted(team), before);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
     "never waits in a circle with the person and the admin changing their minds",
     () =>
       atLocalDatabase(
@@ -207,7 +245,10 @@ describe("what a connected agent writes in Spaces", () => {
               [
                 tagOf(create()),
                 tagOf(open()),
-                setAgentConnectionAccess(team.connection, { canEdit: round % 2 === 0 }),
+                // What was seen may not be so any more, which is refused, and that is fine here.
+                round % 2 === 0
+                  ? tagOf(turnOn(team.connection, { canEdit: true }))
+                  : setAgentConnectionAccess(team.connection, { canEdit: false }),
                 setConnectedAgentsEnabled(admin, round % 2 === 1),
                 tagOf(create()),
               ],
@@ -326,8 +367,9 @@ describe("what a connected agent writes in Spaces", () => {
             runKey: "r",
             agent: "Notes",
             spaceId: bobs.spaceId,
-          };
-          const make = { id: crypto.randomUUID(), title: "New" };
+            waitAtMost: "1 second",
+          } as const;
+          const make = { id: crypto.randomUUID(), title: "New", waitAtMost: "1 second" } as const;
           const agent: AgentWorkspace = other.agent;
           assert.deepStrictEqual(
             [

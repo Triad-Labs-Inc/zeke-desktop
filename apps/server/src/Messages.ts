@@ -1,10 +1,15 @@
 import {
+  type AgentChannel,
+  type AgentMayNot,
+  type AgentWorkspace,
+  type AgentWorkspaceNotAllowed,
   type ChangedMessagesPage,
   type ChannelAccess,
   type ChannelMessage,
   type ChannelMessagePage,
   type ChannelSequenceOfMember,
-  type Database,
+  type ConnectedAgentsTurnedOff,
+  Database,
   deleteMessage,
   type EditedMessage,
   type FollowedThreadPage,
@@ -24,6 +29,7 @@ import {
   markThreadRead,
   type MessageDeleteOutcome,
   type ModeratorSlackDelete,
+  type NoAgentConnection,
   type LinkPreviewsSet,
   type ReactionSet,
   type ReplyTo,
@@ -34,6 +40,7 @@ import {
   type SlackJobsRetried,
   type ThreadSeen,
   sendMessage,
+  sendMessageAsAgent,
   type SentMessage,
   type ThreadPageOfChannel,
   type WorkspaceMember,
@@ -72,7 +79,7 @@ import { maxReactionsPerMessage } from "@zeke/shared/reactionEmoji";
 import { Context, Effect } from "effect";
 import { channelFailures, channelNotFound, type ChannelWriteFailure } from "./Channels.ts";
 import { fileNotFound } from "./MessageFiles.ts";
-import { databaseFailures, runOn, workspacesUnavailable } from "./Workspaces.ts";
+import { databaseFailures, queryTimeout, runOn, workspacesUnavailable } from "./Workspaces.ts";
 
 /**
  * The answer to someone who sees a public channel but is not in it, when
@@ -243,6 +250,48 @@ const cannotReply = new ReplyNotAllowed({
   message: "You cannot reply to this message.",
 });
 
+/** The answers to a send that is refused. */
+const sendFailures = {
+  ...channelFailures,
+  ChannelArchived: () => Effect.fail(channelArchived),
+  WorkspaceRoleNotAllowed: () => Effect.fail(joinChannelFirst),
+  ConversationPersonGone: () => Effect.fail(personGone),
+  ParentMessageNotFound: () => Effect.fail(messageNotFound),
+  ReplyNotAllowed: () => Effect.fail(cannotReply),
+  TooManyMentions: () => Effect.fail(tooManyMentions),
+  MessageFileNotFound: () => Effect.fail(fileNotFound),
+  MessageFileNotReady: () => Effect.fail(fileStillUploading),
+  ...slackWriteFailures,
+} as const;
+
+type SendFailure =
+  | ChannelWriteFailure
+  | ChannelArchived
+  | ConversationPersonGone
+  | MessageNotFound
+  | ReplyNotAllowed
+  | InvalidWorkspaceRequest
+  | FileNotFound
+  | FileNotReady
+  | SlackAccountNeeded
+  | SlackTextTooLong;
+
+export type AgentSendFailure =
+  | SendFailure
+  | NoAgentConnection
+  | AgentMayNot
+  | AgentWorkspaceNotAllowed
+  | ConnectedAgentsTurnedOff;
+
+/** What a connected agent sends: no files, no draft. */
+export interface AgentMessageToSend {
+  readonly clientMessageId: string;
+  readonly text: string;
+  readonly reply: ReplyTo | null;
+  readonly onlineUserIds: ReadonlyArray<string>;
+  readonly sentByAgent: string;
+}
+
 /**
  * Messages in a channel. The routes in `messageRoutes.ts` use this service
  * after `Channels.accessTo`; `Server.ts` picks the implementation, and
@@ -284,19 +333,18 @@ export class Messages extends Context.Service<
         /** The agent that sends it as the person, by name. */
         readonly sentByAgent?: string | undefined;
       },
-    ) => Effect.Effect<
-      SentMessage,
-      | ChannelWriteFailure
-      | ChannelArchived
-      | ConversationPersonGone
-      | MessageNotFound
-      | ReplyNotAllowed
-      | InvalidWorkspaceRequest
-      | FileNotFound
-      | FileNotReady
-      | SlackAccountNeeded
-      | SlackTextTooLong
-    >;
+    ) => Effect.Effect<SentMessage, SendFailure>;
+
+    /**
+     * `send` for a connected agent, as its person, with the same answers.
+     * What else it can fail with is what the agent may not do any more
+     * (`sendMessageAsAgent` in `@zeke/db`).
+     */
+    readonly sendAsAgent: (
+      workspace: AgentWorkspace,
+      channel: AgentChannel,
+      input: AgentMessageToSend,
+    ) => Effect.Effect<SentMessage, AgentSendFailure>;
 
     /**
      * Replaces the text of message `messageId`, for its author only. A
@@ -543,6 +591,7 @@ export class Messages extends Context.Service<
    */
   static readonly unavailable = Messages.of({
     send: () => Effect.fail(workspacesUnavailable),
+    sendAsAgent: () => Effect.fail(workspacesUnavailable),
     edit: () => Effect.fail(workspacesUnavailable),
     remove: () => Effect.fail(workspacesUnavailable),
     react: () => Effect.fail(workspacesUnavailable),
@@ -579,20 +628,15 @@ export class Messages extends Context.Service<
 
     return Messages.of({
       send: (access, input) =>
-        run(sendMessage(access, { ...input, slackBot })).pipe(
-          Effect.catchTags({
-            ...channelFailures,
-            ChannelArchived: () => Effect.fail(channelArchived),
-            WorkspaceRoleNotAllowed: () => Effect.fail(joinChannelFirst),
-            ConversationPersonGone: () => Effect.fail(personGone),
-            ParentMessageNotFound: () => Effect.fail(messageNotFound),
-            ReplyNotAllowed: () => Effect.fail(cannotReply),
-            TooManyMentions: () => Effect.fail(tooManyMentions),
-            MessageFileNotFound: () => Effect.fail(fileNotFound),
-            MessageFileNotReady: () => Effect.fail(fileStillUploading),
-            ...slackWriteFailures,
-          }),
-        ),
+        run(sendMessage(access, { ...input, slackBot })).pipe(Effect.catchTags(sendFailures)),
+
+      sendAsAgent: (workspace, channel, input) =>
+        // Without `run`, whose timeout would end it while the message is saved.
+        sendMessageAsAgent(workspace, channel, {
+          ...input,
+          slackBot,
+          waitAtMost: queryTimeout,
+        }).pipe(Effect.provideService(Database, database), Effect.catchTags(sendFailures)),
 
       edit: (access, input) =>
         run(editMessage(access, { ...input, slackBot })).pipe(

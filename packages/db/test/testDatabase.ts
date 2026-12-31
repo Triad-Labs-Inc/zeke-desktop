@@ -4,7 +4,14 @@ import { fileURLToPath } from "node:url";
 import { Client } from "pg";
 import { Context, Deferred, Effect, Exit, Fiber, Redacted, Schema, Scope } from "effect";
 import { drizzleOf, inTransaction, toDatabaseError, type Transaction } from "../src/Database.ts";
-import { Database, makeDatabase } from "../src/index.ts";
+import {
+  type AgentConnection,
+  agentPlacesSeen,
+  Database,
+  listWorkspacesForAgent,
+  makeDatabase,
+  setAgentConnectionAccess,
+} from "../src/index.ts";
 import { planTemplateDatabase } from "../src/prepareTestDatabase.ts";
 import { users } from "../src/schema.ts";
 import {
@@ -436,4 +443,18 @@ export const whileBlocked = <A, E>(
     yield* Deferred.succeed(goOn, undefined);
     yield* Fiber.join(holder);
     return yield* yield* Fiber.join(waiting);
+  });
+
+/** Turns sending or editing on from a screen that is up to date. */
+export const turnOn = (
+  connection: AgentConnection,
+  access: { readonly canSend?: true; readonly canEdit?: true },
+) =>
+  Effect.gen(function* () {
+    const { userId } = connection;
+    const shown = yield* listWorkspacesForAgent({ userId, connection });
+    return yield* setAgentConnectionAccess(connection, {
+      ...access,
+      placesSeen: agentPlacesSeen(connection, shown),
+    });
   });

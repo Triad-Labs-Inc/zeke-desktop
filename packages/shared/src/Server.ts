@@ -676,6 +676,27 @@ export {
 } from "./messageFileRules.ts";
 export { CurrentUser, currentUserPath, NotSignedIn, SignInUnavailable } from "./CurrentUser.ts";
 export {
+  ConnectedAgent,
+  ConnectedAgentDetails,
+  ConnectedAgentDm,
+  connectedAgentDmPath,
+  ConnectedAgentDmSaved,
+  ConnectedAgentEnded,
+  ConnectedAgentNotFound,
+  connectedAgentPath,
+  ConnectedAgents,
+  ConnectedAgentSaved,
+  connectedAgentsPath,
+  ConnectedAgentWorkspace,
+  ConnectedAgentWorkspaceChanged,
+  connectedAgentWorkspacesPath,
+  SetConnectedAgentAccessRequest,
+  SetConnectedAgentWorkspacesRequest,
+  SetWorkspaceConnectedAgentsRequest,
+  WorkspaceConnectedAgents,
+  workspaceConnectedAgentsPath,
+} from "./ConnectedAgents.ts";
+export {
   AnalyticsPreference,
   analyticsPreferencePath,
   SaveAnalyticsPreferenceRequest,

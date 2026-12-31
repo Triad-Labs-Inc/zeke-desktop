@@ -2,7 +2,6 @@ import { docMarkdownGuide, docOpsGuide } from "@zeke/shared/agentSpaceEditing";
 import { defineAgentTool } from "../agentTool.ts";
 import {
   alsoReadField,
-  callIdField,
   docOpsField,
   editHints,
   editRules,
@@ -23,8 +22,6 @@ export const editDoc = defineAgentTool({
     ),
     alsoRead: alsoReadField("of blocks this change needs beside those it names. Seldom needed."),
     rename: renameField,
-    callId: callIdField,
   },
-  run: ({ workspace, spaceWrites, doc }, input) =>
-    spaceWrites.edit(workspace, doc, { ...input, input }),
+  run: ({ edit, doc }, input) => edit(doc, { ...input, input }),
 });

@@ -314,12 +314,24 @@ Apps such as Claude Code and ChatGPT sign in for a person through OAuth
 - **`/mcp` keeps nothing between requests**, so any Worker instance can answer, and ending a
   connection takes effect on the next one. Apps in use still speak the protocol's older form: keep
   both. Work must stop with its request, or a write could land after the agent was told it failed.
+- **What an agent writes is checked in the write's own transaction**, with the rows that allow it
+  locked (`lockAgentWorkspace` in `packages/db`). "Turn off" and "Disconnect" promise that nothing
+  comes after them, and the check a moment before the write cannot keep that promise.
+- **A write whose answer was lost must be safe to repeat.** An agent tries again by itself, so its tool
+  takes an id for the call, and every answer that cannot say what happened gives that id back. Once a
+  write is saved, whoever has to hear of it does, even when the call that made it has ended.
+- **Only an app known to handle it is sent to the browser for more** (`asksForMore` in `knownApps.ts`);
+  the others get words that name the setting. The token an app comes back with has every scope it asked
+  for, "Not now" included: scopes allow nothing, a missing one would ask the person again on every try,
+  and a plain no makes Claude Code forget its sign-in altogether.
 - **An admin's switch forgets.** Turning connected agents off in a workspace takes it out of every
   member's connections there, "All my workspaces" included, and closes their opened DMs. Turning it on
   gives nothing back: each person allows the workspace again.
-- **An approval holds only for what the person saw.** It counts from the session it was asked in, and
-  only while the settings and workspaces on the page are still so. Otherwise a page left open could
-  give back what an admin or the person has taken away since (`agentAccessSeen`).
+  Admins learn how many people use one, never who, which apps, or what those read.
+- **A choice holds only for what the person saw**, on the approval page and in Settings alike. It
+  counts only while the settings and workspaces on the screen are still so, and an approval only from
+  the session it was asked in. Otherwise a screen left open could give back what an admin or the person
+  has taken away since (`agentAccessSeen`).
 - **Known apps come from our copy** (`knownApps.ts`), never from their sites. When one changes its
   return addresses, its sign-in fails until the copy is updated and deployed. They also have a reader
   of Better Auth's to themselves (`clientDiscovery.ts`): the other one refuses everyone once strangers

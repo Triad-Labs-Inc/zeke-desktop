@@ -118,7 +118,7 @@ export const createDocInSpace = (
   space: SpaceAccess,
   input: DocToCreateInSpace,
 ): Effect.Effect<DocCreatedInSpace, CreateDocInSpaceError, Database> =>
-  createDocInSpaceChecked(space, input, () => Effect.succeed(null));
+  createDocInSpaceChecked(space, input, (_, locking) => Effect.as(locking, null));
 
 /** What {@link createDocInSpace} is given. */
 export interface DocToCreateInSpace {
@@ -140,22 +140,24 @@ type CreateDocInSpaceError =
   | DatabaseError;
 
 /**
- * {@link createDocInSpace} with one more check, made once the person's member
- * row and the Space are locked: when it fails, nothing is created, and nothing
- * more is when it answers a doc. `index.ts` does not export it.
+ * {@link createDocInSpace} with a say in how it takes its locks, those of the
+ * person's member row and the Space: when `lock` fails, nothing is created, and
+ * nothing more is when it answers a doc. `index.ts` does not export it.
  */
 export const createDocInSpaceChecked = <E>(
   space: SpaceAccess,
   input: DocToCreateInSpace,
-  check: (tx: Transaction) => Effect.Effect<DocSummary | null, E>,
+  lock: (
+    tx: Transaction,
+    locking: ReturnType<typeof lockSpaceForEdit>,
+  ) => Effect.Effect<DocSummary | null, E>,
 ): Effect.Effect<DocCreatedInSpace, CreateDocInSpaceError | E, Database> =>
   Effect.gen(function* () {
     const title = yield* titleOrFail(input.title ?? "");
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
-        yield* lockSpaceForEdit(tx, space, "share");
-        const known = yield* check(tx);
+        const known = yield* lock(tx, lockSpaceForEdit(tx, space, "share"));
         if (known !== null) {
           return { doc: known, affectedUserIds: [] };
         }

@@ -12,9 +12,11 @@ type Fetches = Pick<Ada, "fetch">;
 export const depsOf = ({
   database,
   rooms,
+  sending,
   services,
-}: Pick<Ada, "database" | "rooms" | "services">) => ({
+}: Pick<Ada, "database" | "rooms" | "sending" | "services">) => ({
   database,
+  sending,
   origin: localServerOrigin,
   readSnapshot: rooms.docRooms.readSnapshot,
   services,

@@ -2,7 +2,6 @@ import { studioBoardOpFields } from "@zeke/shared/studioBoardOpRules";
 import { defineAgentTool } from "../agentTool.ts";
 import {
   alsoReadField,
-  callIdField,
   editHints,
   editRules,
   giveIdsBack,
@@ -27,8 +26,6 @@ export const editWhiteboard = defineAgentTool({
       "of items that move without being named, such as those `tidy` pushes apart.",
     ),
     rename: renameField,
-    callId: callIdField,
   },
-  run: ({ workspace, spaceWrites, doc }, input) =>
-    spaceWrites.edit(workspace, doc, { ...input, ops: input.boardOps, input }),
+  run: ({ edit, doc }, input) => edit(doc, { ...input, ops: input.boardOps, input }),
 });

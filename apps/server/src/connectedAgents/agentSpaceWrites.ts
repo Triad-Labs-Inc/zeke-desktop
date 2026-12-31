@@ -1,7 +1,7 @@
 import {
   type AgentWorkspace,
   createDocAsAgent,
-  type Database,
+  Database,
   type DocAccess,
   openDocCallAsAgent,
   type SpaceAccess,
@@ -25,9 +25,9 @@ import type { Docs } from "../Docs.ts";
 import type { AgentAsked } from "../docs/docRoomAgentKinds.ts";
 import type { Rooms } from "../Rooms.ts";
 import { tellDocsChanged } from "../tellRooms.ts";
-import { databaseFailures, runOn } from "../Workspaces.ts";
+import { databaseFailures, queryTimeout } from "../Workspaces.ts";
 import type { AgentReads } from "./agentReads.ts";
-import { readToolOf, refuseCall, writeRefusals } from "./agentTool.ts";
+import { noWorkspace, readToolOf, refuseCall, writeRefusals } from "./agentTool.ts";
 import { appIdentityOf } from "./appIdentity.ts";
 
 /**
@@ -43,8 +43,13 @@ export type AgentWriteServices = Docs | DocRooms | Rooms;
 
 type PlainOp = Readonly<Record<string, unknown>>;
 
+export interface ItemToCreate {
+  readonly kind: DocKind;
+  readonly title: string;
+  readonly folderId: string | null;
+}
+
 export interface AgentEdit {
-  readonly callId: string;
   /** All the tool was given, for a repeat to be told from another change. */
   readonly input: unknown;
   readonly ops: ReadonlyArray<PlainOp>;
@@ -176,6 +181,7 @@ const gone = (noun: string) =>
 const failuresOf = (workspace: AgentWorkspace, noun: string) => ({
   ...databaseFailures,
   ...writeRefusals(workspace.connection, "edit"),
+  NotAWorkspaceMember: noWorkspace,
   DocNotFound: () => gone(noun),
   InvalidWorkspaceRequest: () =>
     nothingChanged(`That ${noun} holds something this version of Zeke can't read.`),
@@ -262,11 +268,13 @@ export const makeAgentSpaceWrites = (
   { database, origin, services }: AgentSpaceWritesDeps & { readonly origin: string },
   reads: AgentReads,
 ) => {
-  const run = runOn(database);
+  /** Without `runOn`, whose timeout would end a write while it is committed. */
+  const run = Effect.provideService(Database, database);
+  const waitAtMost = queryTimeout;
 
   return {
     /** Changes a doc of any kind; the same call again answers what it did the first time. */
-    edit: (workspace: AgentWorkspace, access: DocAccess, edit: AgentEdit) =>
+    edit: (workspace: AgentWorkspace, access: DocAccess, callId: string, edit: AgentEdit) =>
       Effect.gen(function* () {
         const { docKind: kind, spaceId, docId } = access;
         const noun = spaceNounOf[kind];
@@ -292,18 +300,23 @@ export const makeAgentSpaceWrites = (
         }
         const { connection } = workspace;
         const { asked, editAsAgent, versionedId } = yield* askedOf(kind, edit, { title, update });
-        const callId = yield* repeatSafeId("edit", connection.id, docId, edit.callId, edit.input);
+        const id = yield* repeatSafeId("edit", connection.id, docId, callId, edit.input);
         const turn = Math.floor((yield* Clock.currentTimeMillis) / runMillis);
-        const answer = yield* editAsAgent(
-          access,
-          { callId, asked },
-          run(
-            openDocCallAsAgent(workspace, access, {
-              callId,
-              runKey: `agent:${connection.id}:${turn}`,
-              agent: appIdentityOf(connection.app).name,
-              spaceId,
-            }),
+        // Once the room may have made it, the end of the call no longer stops the rest, or the
+        // change would be in the doc with no run on record and no Undo.
+        const answer = yield* Effect.uninterruptible(
+          editAsAgent(
+            access,
+            { callId: id, asked },
+            run(
+              openDocCallAsAgent(workspace, access, {
+                callId: id,
+                runKey: `agent:${connection.id}:${turn}`,
+                agent: appIdentityOf(connection.app).name,
+                spaceId,
+                waitAtMost,
+              }),
+            ),
           ),
         );
         if ("problems" in answer) {
@@ -319,34 +332,29 @@ export const makeAgentSpaceWrites = (
       ),
 
     /** Makes an empty doc in a Space; the same call again answers the one it made. */
-    create: (
-      workspace: AgentWorkspace,
-      space: SpaceAccess,
-      asked: {
-        readonly callId: string;
-        readonly kind: DocKind;
-        readonly title: string;
-        readonly folderId: string | null;
-      },
-    ) =>
+    create: (workspace: AgentWorkspace, space: SpaceAccess, callId: string, item: ItemToCreate) =>
       Effect.gen(function* () {
         const { member, connection } = workspace;
         if (!canEditWithDocRole(space.spaceRole)) {
           return yield* refuseCall(`Nothing was made. ${mayNotAdd}`);
         }
-        const { callId, ...fields } = asked;
-        const id = yield* repeatSafeId("create", connection.id, space.spaceId, callId, fields);
-        const { doc, affectedUserIds } = yield* run(
-          createDocAsAgent(workspace, space, { ...fields, id }),
+        const id = yield* repeatSafeId("create", connection.id, space.spaceId, callId, item);
+        const { doc } = yield* Effect.uninterruptible(
+          run(createDocAsAgent(workspace, space, { ...item, id, waitAtMost })).pipe(
+            Effect.tap(({ doc: made, affectedUserIds }) =>
+              affectedUserIds.length === 0
+                ? Effect.void
+                : Effect.andThen(
+                    tellDocsChanged(member.workspaceId, affectedUserIds),
+                    captureMemberEvent(member, "doc_created", {
+                      doc_kind: made.kind,
+                      in_space: true,
+                      seeded: false,
+                    }),
+                  ),
+            ),
+          ),
         );
-        if (affectedUserIds.length > 0) {
-          yield* tellDocsChanged(member.workspaceId, affectedUserIds);
-          yield* captureMemberEvent(member, "doc_created", {
-            doc_kind: doc.kind,
-            in_space: true,
-            seeded: false,
-          });
-        }
         return {
           id: doc.id,
           kind: doc.kind,
@@ -358,6 +366,7 @@ export const makeAgentSpaceWrites = (
         Effect.catchTags({
           ...databaseFailures,
           ...writeRefusals(workspace.connection, "edit"),
+          NotAWorkspaceMember: noWorkspace,
           NoSpaceAccess: () =>
             refuseCall(
               "Nothing was made. The person is not in that Space any more, or it is deleted.",

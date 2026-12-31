@@ -285,19 +285,24 @@ export interface WorkspaceForAgent {
   readonly turnedOff: boolean;
   /** What is saved for the connection. It works there only when this holds and `turnedOff` does not. */
   readonly allowed: boolean;
+  /** It was allowed there until an owner or admin turned them off: only the person may allow it again. */
+  readonly mustAllowAgain: boolean;
 }
+
+const workspaceForAgentColumns = {
+  id: workspaces.id,
+  name: workspaces.name,
+  turnedOff: sql<boolean>`not ${workspaces.connectedAgentsEnabled}`,
+  allowed: allowedHere,
+  mustAllowAgain: sql<boolean>`${agentConnectionWorkspaces.allowed} is false`,
+};
 
 const readWorkspacesForAgent = (
   db: EffectPgDatabase | Transaction,
   input: { readonly userId: string; readonly connection: AgentConnection | undefined },
 ) =>
   db
-    .select({
-      id: workspaces.id,
-      name: workspaces.name,
-      turnedOff: sql<boolean>`not ${workspaces.connectedAgentsEnabled}`,
-      allowed: allowedHere,
-    })
+    .select(workspaceForAgentColumns)
     .from(workspaceMembers)
     .innerJoin(workspaces, eq(workspaces.id, workspaceMembers.workspaceId))
     .leftJoin(
@@ -347,8 +352,11 @@ export const listWorkspacesOfAgent = (
     return live === undefined ? yield* new NoAgentConnection() : listed;
   }).pipe(Effect.withSpan("listWorkspacesOfAgent"));
 
+const placesOf = (shown: ReadonlyArray<WorkspaceForAgent>) =>
+  shown.map((one) => `${one.id}:${one.turnedOff ? "off" : one.allowed ? "yes" : "no"}`);
+
 /**
- * What an approval page shows of a connection, in one line to compare. A
+ * What a page shows of a connection, in one line to compare. A
  * choice made on a page is saved only while this is unchanged, so a page
  * left open cannot undo an admin's off and on, or a change made elsewhere.
  */
@@ -360,8 +368,79 @@ export const agentAccessSeen = (
     connection === undefined
       ? "new"
       : `${connection.id}:${connection.canSend}:${connection.canEdit}:${connection.allWorkspaces}`,
-    ...shown.map((one) => `${one.id}:${one.turnedOff ? "off" : one.allowed ? "yes" : "no"}`),
+    ...placesOf(shown),
   ].join(" ");
+
+/**
+ * The part of {@link agentAccessSeen} that says where the connection works.
+ * Turning on sending or editing gives it in all of those places, so it is
+ * saved only while they are the ones the person was shown. The other switch
+ * is left out: two switches turned one after the other are no conflict.
+ */
+export const agentPlacesSeen = (
+  connection: AgentConnection,
+  shown: ReadonlyArray<WorkspaceForAgent>,
+) => [`${connection.allWorkspaces}`, ...placesOf(shown)].join(" ");
+
+/** The person's connections, last used first; exported for the plan test. */
+export const agentConnectionsQuery = (db: EffectPgDatabase | Transaction, userId: string) =>
+  db
+    .select(connectionColumns)
+    .from(agentConnections)
+    .innerJoin(oauthClients, eq(oauthClients.clientId, agentConnections.clientId))
+    .where(eq(agentConnections.userId, userId))
+    .orderBy(
+      sql`coalesce(${agentConnections.lastUsedAt}, ${agentConnections.createdAt}) desc`,
+      asc(agentConnections.id),
+    );
+
+/** Every app the person has connected, last used first, each with {@link listWorkspacesForAgent}. */
+export const listAgentConnections = (
+  userId: string,
+): Effect.Effect<
+  ReadonlyArray<{
+    readonly connection: AgentConnection;
+    readonly workspaces: ReadonlyArray<WorkspaceForAgent>;
+  }>,
+  DatabaseError,
+  Database
+> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const rows = yield* agentConnectionsQuery(drizzle, userId).pipe(
+      Effect.mapError(toDatabaseError),
+    );
+    if (rows.length === 0) {
+      return [];
+    }
+    const places = yield* drizzle
+      .select({ connectionId: agentConnections.id, ...workspaceForAgentColumns })
+      .from(agentConnections)
+      .innerJoin(workspaceMembers, eq(workspaceMembers.userId, agentConnections.userId))
+      .innerJoin(workspaces, eq(workspaces.id, workspaceMembers.workspaceId))
+      .leftJoin(
+        agentConnectionWorkspaces,
+        and(
+          eq(agentConnectionWorkspaces.connectionId, agentConnections.id),
+          eq(agentConnectionWorkspaces.workspaceId, workspaces.id),
+        ),
+      )
+      .where(and(eq(agentConnections.userId, userId), activeMember))
+      .orderBy(asc(workspaces.createdAt), asc(workspaces.id))
+      .pipe(Effect.mapError(toDatabaseError));
+    return rows.map((row) => ({
+      connection: new AgentConnection(row),
+      workspaces: places
+        .filter((place) => place.connectionId === row.id)
+        .map(({ id, name, turnedOff, allowed, mustAllowAgain }) => ({
+          id,
+          name,
+          turnedOff,
+          allowed,
+          mustAllowAgain,
+        })),
+    }));
+  }).pipe(Effect.withSpan("listAgentConnections"));
 
 const readAgentWorkspace = (
   db: EffectPgDatabase | Transaction,
@@ -503,18 +582,31 @@ const lockWorkspacesForAgents = (tx: Transaction, userId: string) =>
     return new Set(rows.filter((row) => row.enabled).map((row) => row.id));
   });
 
+const closeConversationsOutside = (
+  tx: Transaction,
+  connectionId: string,
+  workspaceIds: ReadonlyArray<string>,
+) =>
+  tx
+    .delete(agentConnectionConversations)
+    .where(
+      and(
+        eq(agentConnectionConversations.connectionId, connectionId),
+        notInArray(agentConnectionConversations.workspaceId, [...workspaceIds]),
+      ),
+    )
+    .pipe(Effect.mapError(toDatabaseError));
+
 /**
  * The person's connection to the app, if any, and where agents may work,
- * with the rows locked until the transaction ends. Fails with
- * {@link AgentAccessChanged} unless what they were shown
- * ({@link agentAccessSeen}) is still so.
+ * with the rows locked until the transaction ends.
  */
-const lockAccessAsSeen = (
+const lockAccess = (
   tx: Transaction,
-  input: { readonly userId: string; readonly clientId: string; readonly seen: string },
+  input: { readonly userId: string; readonly clientId: string },
 ) =>
   Effect.gen(function* () {
-    const { userId, clientId, seen } = input;
+    const { userId, clientId } = input;
     const theirs = and(
       eq(agentConnections.userId, userId),
       eq(agentConnections.clientId, clientId),
@@ -529,7 +621,20 @@ const lockAccessAsSeen = (
       .pipe(Effect.mapError(toDatabaseError));
     const connection = yield* readConnection(tx, theirs);
     const present = yield* readWorkspacesForAgent(tx, { userId, connection });
-    if (agentAccessSeen(connection, present) !== seen) {
+    return { connection, enabled, present };
+  });
+
+/**
+ * {@link lockAccess}, failing with {@link AgentAccessChanged} unless what
+ * the person was shown ({@link agentAccessSeen}) is still so.
+ */
+const lockAccessAsSeen = (
+  tx: Transaction,
+  input: { readonly userId: string; readonly clientId: string; readonly seen: string },
+) =>
+  Effect.gen(function* () {
+    const { connection, enabled, present } = yield* lockAccess(tx, input);
+    if (agentAccessSeen(connection, present) !== input.seen) {
       return yield* new AgentAccessChanged();
     }
     return { connection, enabled };
@@ -633,15 +738,7 @@ export const saveAgentConnection = (input: {
               })),
             )
             .pipe(Effect.mapError(toDatabaseError));
-          yield* tx
-            .delete(agentConnectionConversations)
-            .where(
-              and(
-                eq(agentConnectionConversations.connectionId, saved.id),
-                notInArray(agentConnectionConversations.workspaceId, picked),
-              ),
-            )
-            .pipe(Effect.mapError(toDatabaseError));
+          yield* closeConversationsOutside(tx, saved.id, picked);
         }
         const connection = yield* readConnection(tx, eq(agentConnections.id, saved.id));
         if (connection === undefined) {
@@ -682,26 +779,142 @@ export const allowAgentMore = (
     );
   }).pipe(Effect.withSpan("allowAgentMore"));
 
-/** Turns sending or editing on or off; what is left out stays. */
+/**
+ * Turns sending or editing on or off; what is left out stays. Turning one on
+ * fails with {@link AgentAccessChanged}, and changes nothing, unless the
+ * connection still works only where the person was shown
+ * (`placesSeen`, {@link agentPlacesSeen}). Turning off always goes through.
+ */
 export const setAgentConnectionAccess = (
   connection: AgentConnection,
-  access: { readonly canSend?: boolean; readonly canEdit?: boolean },
-): Effect.Effect<AgentConnection, NoAgentConnection | DatabaseError, Database> =>
+  access:
+    | { readonly canSend?: false; readonly canEdit?: false }
+    | {
+        readonly canSend?: boolean | undefined;
+        readonly canEdit?: boolean | undefined;
+        readonly placesSeen: string;
+      },
+): Effect.Effect<
+  AgentConnection,
+  AgentAccessChanged | NoAgentConnection | DatabaseError,
+  Database
+> =>
   Effect.gen(function* () {
+    const { canSend, canEdit } = access;
     const drizzle = drizzleOf(yield* Database);
     const theirs = and(
       eq(agentConnections.id, connection.id),
       eq(agentConnections.userId, connection.userId),
     );
-    if (access.canSend !== undefined || access.canEdit !== undefined) {
-      yield* drizzle
-        .update(agentConnections)
-        .set(access)
-        .where(theirs)
-        .pipe(Effect.mapError(toDatabaseError));
-    }
-    return (yield* readConnection(drizzle, theirs)) ?? (yield* new NoAgentConnection());
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        if (canSend === true || canEdit === true) {
+          const { connection: locked, present } = yield* lockAccess(tx, {
+            userId: connection.userId,
+            clientId: connection.app.clientId,
+          });
+          if (locked === undefined || locked.id !== connection.id) {
+            return yield* new NoAgentConnection();
+          }
+          const placesSeen = "placesSeen" in access ? access.placesSeen : undefined;
+          if (agentPlacesSeen(locked, present) !== placesSeen) {
+            return yield* new AgentAccessChanged();
+          }
+        }
+        if (canSend !== undefined || canEdit !== undefined) {
+          yield* tx
+            .update(agentConnections)
+            .set({
+              ...(canSend === undefined ? {} : { canSend }),
+              ...(canEdit === undefined ? {} : { canEdit }),
+            })
+            .where(theirs)
+            .pipe(Effect.mapError(toDatabaseError));
+        }
+        return (yield* readConnection(tx, theirs)) ?? (yield* new NoAgentConnection());
+      }),
+    );
   }).pipe(Effect.withSpan("setAgentConnectionAccess"));
+
+/**
+ * Changes where a connection works, and nothing else. `workspaces` left out
+ * keeps the choice. A workspace that must be allowed again is, only when
+ * `allowAgain` names it: picking it without that fails, since the person was
+ * not shown it had been taken out, and `all` leaves it out.
+ *
+ * Fails with {@link AgentAccessChanged}, and changes nothing, unless `seen`
+ * ({@link agentAccessSeen}) is still so, and with
+ * {@link AgentWorkspaceNotAllowed}, and changes nothing either, when a
+ * workspace named is not the person's or has connected agents turned off by
+ * now, or none is picked. DMs stay open only in workspaces still chosen.
+ */
+export const setAgentConnectionWorkspaces = (
+  connection: AgentConnection,
+  choice: {
+    readonly workspaces?: AgentChoice["workspaces"];
+    readonly allowAgain: ReadonlyArray<string>;
+    /** What the person was shown when they chose. */
+    readonly seen: string;
+  },
+): Effect.Effect<void, AgentAccessChanged | AgentWorkspaceNotAllowed | DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const { id: connectionId, userId } = connection;
+    const drizzle = drizzleOf(yield* Database);
+    yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        const { enabled } = yield* lockAccessAsSeen(tx, {
+          userId,
+          clientId: connection.app.clientId,
+          seen: choice.seen,
+        });
+        const { workspaces: chosen, allowAgain } = choice;
+        const picked = chosen === undefined || chosen === "all" ? undefined : [...new Set(chosen)];
+        if (
+          picked?.length === 0 ||
+          ![...(picked ?? []), ...allowAgain].every((id) => enabled.has(id))
+        ) {
+          return yield* new AgentWorkspaceNotAllowed();
+        }
+        const rowsOf = (which: SQL | undefined) =>
+          and(eq(agentConnectionWorkspaces.connectionId, connectionId), which);
+        yield* tx
+          .update(agentConnectionWorkspaces)
+          .set({ allowed: true })
+          .where(rowsOf(inArray(agentConnectionWorkspaces.workspaceId, [...allowAgain])))
+          .pipe(Effect.mapError(toDatabaseError));
+        if (chosen === undefined) {
+          return undefined;
+        }
+        yield* tx
+          .update(agentConnections)
+          .set({ allWorkspaces: picked === undefined })
+          .where(and(eq(agentConnections.id, connectionId), eq(agentConnections.userId, userId)))
+          .pipe(Effect.mapError(toDatabaseError));
+        yield* tx
+          .delete(agentConnectionWorkspaces)
+          .where(rowsOf(eq(agentConnectionWorkspaces.allowed, true)))
+          .pipe(Effect.mapError(toDatabaseError));
+        if (picked === undefined) {
+          return undefined;
+        }
+        const added = yield* (
+          tx
+            .insert(agentConnectionWorkspaces)
+            .values(
+              picked.map((workspaceId) => ({ connectionId, workspaceId, userId, allowed: true })),
+            )
+            // Only one that must be allowed again is still there.
+            .onConflictDoNothing()
+            .returning({ workspaceId: agentConnectionWorkspaces.workspaceId })
+            .pipe(Effect.mapError(toDatabaseError))
+        );
+        if (added.length < picked.length) {
+          return yield* new AgentWorkspaceNotAllowed();
+        }
+        return yield* closeConversationsOutside(tx, connectionId, picked);
+      }),
+    );
+  }).pipe(Effect.withSpan("setAgentConnectionWorkspaces"));
 
 /** Better Auth keeps an unused code's connection only inside its JSON. */
 const isCodeOf = (connection: AgentConnection) =>
@@ -789,13 +1002,18 @@ export const connectAgentForTests = (input: {
  * again, those to all their workspaces too, and the DMs opened there are
  * closed. Marking them when turning on as well covers who joined or
  * connected while it was off. Setting what is set already changes nothing.
+ *
+ * `peopleSeen` is how many people the admin was told would be stopped
+ * ({@link readConnectedAgentsSetting}): turning off fails with
+ * {@link AgentAccessChanged}, and changes nothing, once there are more.
  */
 export const setConnectedAgentsEnabled = (
   member: WorkspaceMember,
   enabled: boolean,
+  { peopleSeen }: { readonly peopleSeen?: number } = {},
 ): Effect.Effect<
   { readonly changed: boolean },
-  WorkspaceRoleNotAllowed | NotAWorkspaceMember | DatabaseError,
+  AgentAccessChanged | WorkspaceRoleNotAllowed | NotAWorkspaceMember | DatabaseError,
   Database
 > =>
   Effect.gen(function* () {
@@ -811,6 +1029,13 @@ export const setConnectedAgentsEnabled = (
         }
         if (!canManageConnectedAgents(actor.role)) {
           return yield* new WorkspaceRoleNotAllowed();
+        }
+        if (!enabled && peopleSeen !== undefined) {
+          // Nobody can start using one meanwhile: that takes their member row.
+          const present = yield* readSetting(tx, workspaceId);
+          if (present !== undefined && present.people > peopleSeen) {
+            return yield* new AgentAccessChanged();
+          }
         }
         const changed = yield* tx
           .update(workspaces)
@@ -830,6 +1055,12 @@ export const setConnectedAgentsEnabled = (
               from ${workspaceMembers} as person
               join ${agentConnections} as connection on connection.user_id = person.user_id
               where person.workspace_id = ${workspaceId}::uuid
+                -- Where it never worked there is nothing to allow again.
+                and (connection.all_workspaces or exists (
+                  select 1 from ${agentConnectionWorkspaces} as place
+                  where place.connection_id = connection.id
+                    and place.workspace_id = person.workspace_id
+                ))
                 -- Not someone who joined since: their row is not locked.
                 and ${inArray(
                   sql`person.user_id`,
@@ -848,6 +1079,49 @@ export const setConnectedAgentsEnabled = (
       }),
     );
   }).pipe(Effect.withSpan("setConnectedAgentsEnabled"));
+
+const readSetting = (db: EffectPgDatabase | Transaction, workspaceId: string) =>
+  db
+    .select({
+      enabled: workspaces.connectedAgentsEnabled,
+      people: sql<number>`(count(distinct ${agentConnections.userId}) filter (where ${workspaces.connectedAgentsEnabled} and ${allowedHere}))::int`,
+    })
+    .from(workspaces)
+    .leftJoin(workspaceMembers, and(eq(workspaceMembers.workspaceId, workspaces.id), activeMember))
+    .leftJoin(agentConnections, eq(agentConnections.userId, workspaceMembers.userId))
+    .leftJoin(
+      agentConnectionWorkspaces,
+      and(
+        eq(agentConnectionWorkspaces.connectionId, agentConnections.id),
+        eq(agentConnectionWorkspaces.workspaceId, workspaces.id),
+      ),
+    )
+    .where(eq(workspaces.id, workspaceId))
+    .groupBy(workspaces.id)
+    .pipe(
+      Effect.mapError(toDatabaseError),
+      Effect.map(([row]) => row),
+    );
+
+/**
+ * The workspace's switch, for its owners and admins, and how many people
+ * have an agent that works there: only the number, never who or which.
+ */
+export const readConnectedAgentsSetting = (
+  member: WorkspaceMember,
+): Effect.Effect<
+  { readonly enabled: boolean; readonly people: number },
+  WorkspaceRoleNotAllowed | NotAWorkspaceMember | DatabaseError,
+  Database
+> =>
+  Effect.gen(function* () {
+    if (!canManageConnectedAgents(member.role)) {
+      return yield* new WorkspaceRoleNotAllowed();
+    }
+    const drizzle = drizzleOf(yield* Database);
+    const row = yield* readSetting(drizzle, member.workspaceId);
+    return row ?? (yield* new NotAWorkspaceMember());
+  }).pipe(Effect.withSpan("readConnectedAgentsSetting"));
 
 /**
  * Opens one conversation to the connection, or closes it. Only one the

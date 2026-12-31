@@ -205,7 +205,7 @@ export const openDocAgentCall = (
   access: DocAccess,
   input: DocAgentCallToOpen,
 ): Effect.Effect<DocAgentCallOpened, OpenDocAgentCallError, Database> =>
-  openDocAgentCallChecked(access, input, () => Effect.void);
+  openDocAgentCallChecked(access, input, (_, locking) => locking);
 
 export interface DocAgentCallToOpen {
   readonly callId: string;
@@ -213,6 +213,8 @@ export interface DocAgentCallToOpen {
   readonly agent: string;
   readonly spaceId: string;
 }
+
+type DocLocking = ReturnType<typeof readLockedDoc>;
 
 type OpenDocAgentCallError =
   | DocAgentRunFull
@@ -224,21 +226,20 @@ type OpenDocAgentCallError =
   | DatabaseError;
 
 /**
- * {@link openDocAgentCall} with one more check, made once the person's member
- * row and the doc are locked: when it fails, no call is written down.
+ * {@link openDocAgentCall} with a say in how it takes its locks, those of the
+ * person's member row and the doc: when `lock` fails, no call is written down.
  * `index.ts` does not export it.
  */
 export const openDocAgentCallChecked = <E>(
   access: DocAccess,
   input: DocAgentCallToOpen,
-  check: (tx: Transaction) => Effect.Effect<void, E>,
+  lock: (tx: Transaction, locking: DocLocking) => Effect.Effect<Effect.Success<DocLocking>, E>,
 ): Effect.Effect<DocAgentCallOpened, OpenDocAgentCallError | E, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
-        const { read: doc, spaceId } = yield* readLockedDoc(tx, access);
-        yield* check(tx);
+        const { read: doc, spaceId } = yield* lock(tx, readLockedDoc(tx, access));
         const [known] = yield* tx
           .select({
             runId: docAgentRunCalls.runId,

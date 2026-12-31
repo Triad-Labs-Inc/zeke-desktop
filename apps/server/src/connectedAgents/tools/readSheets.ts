@@ -6,7 +6,7 @@ export const readSheets = defineAgentTool({
   name: "read_sheets",
   title: "Read sheets",
   description:
-    "Read a workbook in one of the person's Spaces as it is now: its sheets, charts and named ranges, and the cells of one sheet, row by row, with how they are formatted, in pages. Sizes, charts and named ranges come before the cells, so in a large workbook they can take pages of their own. A cell gives what was typed in it: a formula is there as its formula, not what it comes to. A cell that is not in the answer is blank. `version` is of this very page: edit_sheets takes it.",
+    "Read a workbook in one of the person's Spaces as it is now: its sheets, charts and named ranges, and the cells of one sheet, row by row, with how they are formatted, in pages. Sizes, charts and named ranges come before the cells, so in a large workbook they can take pages of their own. A cell gives what was typed in it: a formula is there as its formula, not what it comes to. A cell of the sheet or range you ask for is blank only when it is on none of its pages: one that is missing here may be on another page. `version` is of this very answer: edit_sheets takes it.",
   needs: "read",
   names: { doc: "sheets" },
   input: {

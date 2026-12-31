@@ -1,8 +1,8 @@
 import { eq, inArray, lt, sql } from "drizzle-orm";
-import { Effect, Schema } from "effect";
+import { type Duration, Effect, Schema } from "effect";
 import { type AgentWorkspace, lockAgentWorkspace } from "./agentConnections.ts";
 import { spaceDocsQuery } from "./agentSpaces.ts";
-import { Database, drizzleOf, toDatabaseError, type Transaction } from "./Database.ts";
+import { Database, drizzleOf, toDatabaseError } from "./Database.ts";
 import { type DocAgentCallToOpen, openDocAgentCallChecked } from "./docAgentRuns.ts";
 import { readSummary } from "./docReads.ts";
 import { type DocAccess, NoDocAccess } from "./docs.ts";
@@ -18,7 +18,17 @@ import { NoSpaceAccess, type SpaceAccess } from "./spaces.ts";
  * turned editing off, disconnected the agent or left, or after an admin turned
  * agents off. The room itself changes a doc's text only once this has
  * committed: a call let through here is done, whatever is turned off meanwhile.
+ *
+ * Each waits for its locks and checks for `waitAtMost`, and stops there when its
+ * caller stops. What comes after them has no limit: one that ran out while the
+ * write is committed would call it not done, and nobody would be told of it. A
+ * caller therefore holds off interruption, never with a timeout of its own.
  */
+
+const whileWaiting =
+  (waitAtMost: Duration.Input) =>
+  <A, E, R>(checks: Effect.Effect<A, E, R>) =>
+    Effect.interruptible(Effect.timeout(checks, waitAtMost));
 
 const sweepPerRun = 5_000;
 
@@ -31,11 +41,14 @@ const isTheirs = (
 export const openDocCallAsAgent = (
   workspace: AgentWorkspace,
   access: DocAccess,
-  input: DocAgentCallToOpen,
+  input: DocAgentCallToOpen & { readonly waitAtMost: Duration.Input },
 ) =>
   isTheirs(workspace, access)
-    ? openDocAgentCallChecked(access, input, (tx) =>
-        lockAgentWorkspace(tx, workspace, "canEdit"),
+    ? openDocAgentCallChecked(access, input, (tx, locking) =>
+        locking.pipe(
+          Effect.tap(() => lockAgentWorkspace(tx, workspace, "canEdit")),
+          whileWaiting(input.waitAtMost),
+        ),
       ).pipe(Effect.withSpan("openDocCallAsAgent"))
     : Effect.fail(new NoDocAccess());
 
@@ -57,11 +70,12 @@ export class AgentDocMadeBefore extends Schema.TaggedError<
 export const createDocAsAgent = (
   workspace: AgentWorkspace,
   space: SpaceAccess,
-  input: DocToCreateInSpace & { readonly id: string },
+  input: DocToCreateInSpace & { readonly id: string; readonly waitAtMost: Duration.Input },
 ) =>
   isTheirs(workspace, space)
-    ? createDocInSpaceChecked(space, input, (tx: Transaction) =>
+    ? createDocInSpaceChecked(space, input, (tx, locking) =>
         Effect.gen(function* () {
+          yield* locking;
           yield* lockAgentWorkspace(tx, workspace, "canEdit");
           const { workspaceId, userId } = space;
           const noted = yield* tx
@@ -83,7 +97,7 @@ export const createDocAsAgent = (
           const known =
             open === undefined ? undefined : yield* readSummary(tx, workspaceId, userId, input.id);
           return known ?? (yield* new AgentDocMadeBefore());
-        }),
+        }).pipe(whileWaiting(input.waitAtMost)),
       ).pipe(Effect.withSpan("createDocAsAgent"))
     : Effect.fail(new NoSpaceAccess());
 

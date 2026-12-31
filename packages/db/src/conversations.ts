@@ -740,9 +740,14 @@ export const listConversationsOf = (
  * answer beside the listed ones. Empty for a person whose member row is
  * no longer active (an expired guest included). This is a read, so it
  * trusts `member` from this request.
+ *
+ * `alsoIds` are conversations to answer whether or not they have an entry:
+ * the ones a connected agent may read, which the person must always be
+ * able to see and close.
  */
 export const listConversationDirectory = (
   member: WorkspaceMember,
+  alsoIds: ReadonlyArray<string> = [],
 ): Effect.Effect<ConversationDirectory, DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
@@ -750,7 +755,11 @@ export const listConversationDirectory = (
       drizzle,
       member.workspaceId,
       member.userId,
-      or(isListedFor(member.userId), isRoutedTo),
+      or(
+        isListedFor(member.userId),
+        isRoutedTo,
+        alsoIds.length === 0 ? undefined : inArray(channels.id, [...alsoIds]),
+      ),
     );
     return {
       listed: reachable.filter((conversation) => !conversation.isHidden),

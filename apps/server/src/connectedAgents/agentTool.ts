@@ -27,7 +27,13 @@ import { type Duration, Effect, Schema } from "effect";
 import { z } from "zod";
 import { databaseFailures, runOn } from "../Workspaces.ts";
 import type { AgentReads } from "./agentReads.ts";
-import type { AgentSpaceWrites } from "./agentSpaceWrites.ts";
+import {
+  type AgentSendingDeps,
+  type SentByAgent,
+  sendWith,
+  type TextToSend,
+} from "./agentSending.ts";
+import type { AgentEdit, AgentSpaceWrites, ItemToCreate } from "./agentSpaceWrites.ts";
 import { appIdentityOf } from "./appIdentity.ts";
 
 /**
@@ -60,6 +66,8 @@ const readHints: AgentToolHints = {
 /** An answer that is no result: the agent reads `message` as it is. */
 export class AgentToolRefusal extends Schema.TaggedError<AgentToolRefusal>()("AgentToolRefusal", {
   message: Schema.String,
+  /** What the person would have to turn on first. */
+  missing: Schema.optionalKey(Schema.Literals(["send", "edit"])),
 }) {}
 
 /** Who calls, and how the person finds them in Settings. */
@@ -69,6 +77,7 @@ export interface CallingAgent {
   /** Of the links to docs this server gives. */
   readonly origin: string;
   readonly reads: AgentReads;
+  readonly sending: AgentSendingDeps;
   readonly spaceWrites: AgentSpaceWrites;
   /** Another limit than ours, for tests. */
   readonly callTimeout?: Duration.Input;
@@ -95,10 +104,25 @@ type Reached<N extends Names> = {
     : Named[Name] | undefined;
 } & (N extends { readonly doc: DocKind } ? { readonly doc: DocAccess } : unknown);
 
-type ToolAnswer = Effect.Effect<
-  Readonly<Record<string, unknown>>,
-  AgentToolRefusal | WorkspacesUnavailable | NoAgentConnection
->;
+type ToolFailure = AgentToolRefusal | WorkspacesUnavailable | NoAgentConnection;
+type ToolAnswer = Effect.Effect<Readonly<Record<string, unknown>>, ToolFailure>;
+
+/** Only a tool that says it sends, or edits, is given a way to. */
+type Doing<Need extends AgentNeed> = Need extends "send"
+  ? {
+      /** Sends `message` once, however often the agent repeats this call with its `callId`. */
+      readonly send: (
+        channel: ReachedChannel,
+        message: TextToSend,
+      ) => Effect.Effect<SentByAgent, ToolFailure>;
+    }
+  : Need extends "edit"
+    ? {
+        /** Both are done once, however often the agent repeats this call with its `callId`. */
+        readonly create: (space: SpaceAccess, item: ItemToCreate) => ToolAnswer;
+        readonly edit: (doc: DocAccess, change: AgentEdit) => ToolAnswer;
+      }
+    : unknown;
 
 /** What a tool says of itself. One that only reads has no say in its hints. */
 type Declaration = {
@@ -116,6 +140,8 @@ type Declaration = {
 interface AgentToolResult {
   readonly text: string;
   readonly isError: boolean;
+  /** What the person would have to turn on for this call. */
+  readonly missing?: "send" | "edit";
 }
 
 /** Text an agent gives, never longer than its use needs. */
@@ -136,6 +162,23 @@ const spaceField = givenText(200).describe("The Space's ID, from list_spaces.");
 const docField = (kind: DocKind) =>
   givenText(500).describe(`The ${spaceNounOf[kind]}'s ID or link, from list_space_items.`);
 
+const callIdFields = {
+  read: {},
+  send: {
+    callId: givenText(100)
+      .optional()
+      .describe(
+        "A new ID of yours for this one message, such as a UUID. If you get no answer, make the same call again with the same `callId`: the message is never sent twice.",
+      ),
+  },
+  // Never left out: it is what makes `idempotentHint` true.
+  edit: {
+    callId: givenText(100).describe(
+      "A new ID of yours for this one call, such as a UUID. If you get no answer, make the very same call again with the same `callId`: it is never done twice.",
+    ),
+  },
+} as const satisfies Record<AgentNeed, z.ZodRawShape>;
+
 /** Where the person changes what this agent may do. */
 export const settingsOf = (connection: AgentConnection) =>
   `Settings › Connected agents › ${appIdentityOf(connection.app).name}`;
@@ -146,18 +189,11 @@ export const closedDmsHint = (connection: AgentConnection) =>
 
 const refuse = (message: string) => Effect.fail(new AgentToolRefusal({ message }));
 
-const switchedOnBy = { send: "Send messages", edit: "Create and edit in Spaces" } as const;
-
-const mayNotYet = (connection: AgentConnection, need: Exclude<AgentNeed, "read">) =>
+export const noWorkspace = () =>
   refuse(
-    `Nothing was done: this agent may not do that yet. To let it, the person goes to ${settingsOf(connection)} in Zeke and turns on ${switchedOnBy[need]}.`,
+    "There is no workspace with that ID, or the person is not in it. list_workspaces gives the ones you can use.",
   );
-
 const workspaceRefusals = (connection: AgentConnection) => ({
-  NotAWorkspaceMember: () =>
-    refuse(
-      "There is no workspace with that ID, or the person is not in it. list_workspaces gives the ones you can use.",
-    ),
   AgentWorkspaceNotAllowed: () =>
     refuse(
       `That is not one of the workspaces picked for this agent. To add it, the person goes to ${settingsOf(connection)} in Zeke.`,
@@ -167,27 +203,26 @@ const workspaceRefusals = (connection: AgentConnection) => ({
     refuse("An admin turned off connected agents in that workspace, so you can't use it."),
 });
 
-/** For a write that found, under its locks, that the agent may not do it any more. */
-export const writeRefusals = (connection: AgentConnection, need: Exclude<AgentNeed, "read">) => ({
-  ...workspaceRefusals(connection),
-  AgentMayNot: () => mayNotYet(connection, need),
-});
-
 const findWorkspace = ({ connection, database }: CallingAgent, workspaceId: string) =>
   runOn(database)(findAgentWorkspace(connection, workspaceId)).pipe(
     Effect.catchTags({
       ...databaseFailures,
       ...workspaceRefusals(connection),
+      NotAWorkspaceMember: noWorkspace,
     }),
   );
 
+/**
+ * The same words for a channel the person left, one of another workspace, a
+ * DM that is not open and one that never was.
+ */
+const noChannel = (connection: AgentConnection) => () =>
+  refuse(
+    `The person is in no channel with that ID or name. list_channels gives the ones you can use. ${closedDmsHint(connection)}`,
+  );
+
 const findChannel = ({ database }: CallingAgent, workspace: AgentWorkspace, idOrName: string) => {
-  // The same words for a channel the person left, one of another workspace,
-  // a DM that is not open and one that never was.
-  const notFound = () =>
-    refuse(
-      `The person is in no channel with that ID or name. list_channels gives the ones you can read. ${closedDmsHint(workspace.connection)}`,
-    );
+  const notFound = noChannel(workspace.connection);
   return runOn(database)(
     findAgentChannel(workspace, idOrName.trim().replace(/^#\s*/u, "").toLowerCase()),
   ).pipe(
@@ -273,16 +308,97 @@ const mayDo: Readonly<Record<AgentNeed, (connection: AgentConnection) => boolean
   send: ({ canSend }) => canSend,
   edit: ({ canEdit }) => canEdit,
 };
+const lacking = {
+  send: { done: "Not sent.", can: "send messages", switchedOnBy: "Send messages" },
+  edit: {
+    done: "Nothing was done.",
+    can: "edit Spaces",
+    switchedOnBy: "Create and edit in Spaces",
+  },
+} as const;
+
+const mayNot = (connection: AgentConnection, need: "send" | "edit") => {
+  const { done, can, switchedOnBy } = lacking[need];
+  return Effect.fail(
+    new AgentToolRefusal({
+      message: `${done} ${appIdentityOf(connection.app).name} can't ${can} yet. To let it, the person opens Zeke, goes to ${settingsOf(connection)} and turns on ${switchedOnBy}.`,
+      missing: need,
+    }),
+  );
+};
 
 /**
- * Before a tool of `need` does anything. The browser's own way to ask for more goes here too.
+ * Before a tool of `need` does anything.
  *
  * What this and the other checks read may change before the tool goes on. A read may then still
  * answer. A write must check the switch and the place again in its own transaction, with the
  * rows locked (`agentConnections.ts` has the order of the locks).
  */
 const checkNeed = ({ connection }: AgentWorkspace, need: AgentNeed) =>
-  need === "read" || mayDo[need](connection) ? Effect.void : mayNotYet(connection, need);
+  need === "read" || mayDo[need](connection) ? Effect.void : mayNot(connection, need);
+
+/** For a write that found, under its locks, that the agent may not do it any more. */
+export const writeRefusals = (connection: AgentConnection, need: "send" | "edit") => ({
+  ...workspaceRefusals(connection),
+  AgentMayNot: () => mayNot(connection, need),
+});
+
+const inItsWords = ({ message: reason }: { readonly message: string }) =>
+  refuse(`Not sent. ${reason}`);
+const noThread = () =>
+  refuse(
+    "Not sent. There is no message with that ID in this channel that starts a thread. For a reply, `thread` is the ID of the message its thread starts with.",
+  );
+
+const sendFrom =
+  (agent: CallingAgent, workspace: AgentWorkspace, callId: string) =>
+  (reached: ReachedChannel, message: TextToSend): Effect.Effect<SentByAgent, ToolFailure> =>
+    Effect.gen(function* () {
+      const { connection } = workspace;
+      if (!(yield* agent.sending.allowsSend(connection.id))) {
+        return yield* refuse(
+          `Not sent now: you sent too many messages in a minute. Wait a minute before you send more. If this one repeats a call, keep its callId "${callId}".`,
+        );
+      }
+      return yield* sendWith(agent.sending, workspace, reached, callId, message).pipe(
+        Effect.catchTags({
+          ...writeRefusals(connection, "send"),
+          // They left the workspace, or the channel, during the call.
+          WorkspaceNotFound: noWorkspace,
+          ChannelNotFound: noChannel(connection),
+          MessageNotFound: noThread,
+          ReplyNotAllowed: noThread,
+          ChannelArchived: inItsWords,
+          ConversationPersonGone: inItsWords,
+          InvalidWorkspaceRequest: inItsWords,
+          SlackTextTooLong: inItsWords,
+          SlackAccountNeeded: () =>
+            refuse(
+              "Not sent. This channel is also in Slack, so the person has to connect their Slack in Zeke before anything can be written in it as them.",
+            ),
+          WorkspaceActionNotAllowed: inItsWords,
+          FileNotFound: inItsWords,
+          FileNotReady: inItsWords,
+        }),
+      );
+    });
+
+const writeFrom = (
+  { spaceWrites }: CallingAgent,
+  workspace: AgentWorkspace,
+  callId: string,
+): Doing<"edit"> => ({
+  create: (space, item) => spaceWrites.create(workspace, space, callId, item),
+  edit: (doc, change) => spaceWrites.edit(workspace, doc, callId, change),
+});
+
+/** What the agent does when nobody can say whether its call was done. */
+const afterNoAnswer = (need: AgentNeed, callId: string) =>
+  need === "read"
+    ? "Try again."
+    : need === "send"
+      ? `The message may have been sent. Make the same call again with callId "${callId}": it is never sent twice.`
+      : `It may have been done. Make the very same call again with callId "${callId}": it is never done twice.`;
 
 /** Longer than any read should take, and shorter than apps wait. */
 const callTimeout = "20 seconds";
@@ -300,13 +416,7 @@ class AgentTool {
   readonly needs: AgentNeed;
   readonly hints: AgentToolHints;
   readonly input: z.ZodObject;
-  private readonly answer: (
-    agent: CallingAgent,
-    input: unknown,
-  ) => Effect.Effect<
-    Readonly<Record<string, unknown>>,
-    AgentToolRefusal | WorkspacesUnavailable | NoAgentConnection
-  >;
+  private readonly answer: (agent: CallingAgent, input: unknown, callId: string) => ToolAnswer;
 
   constructor(declaration: Declaration, input: z.ZodObject, answer: AgentTool["answer"]) {
     this.name = declaration.name;
@@ -325,16 +435,14 @@ class AgentTool {
    * connection has ended meanwhile, which is the transport's to answer.
    */
   call(agent: CallingAgent, input: unknown): Effect.Effect<AgentToolResult, NoAgentConnection> {
-    // A write may have been done before its answer was lost.
-    const tryAgain =
-      this.needs === "read" || !this.hints.idempotentHint
-        ? "Try again."
-        : "It may be done or not: send the very same call again, and it is not done twice.";
     const noted = runOn(agent.database)(noteAgentConnectionUsed(agent.connection)).pipe(
       Effect.catchTags(databaseFailures),
       Effect.ignore,
     );
-    return Effect.all([this.answer(agent, input), noted], { concurrency: 2 }).pipe(
+    const given: unknown = Reflect.get(Object(input), "callId");
+    const callId = typeof given === "string" ? given : crypto.randomUUID();
+    const next = afterNoAnswer(this.needs, callId);
+    return Effect.all([this.answer(agent, input, callId), noted], { concurrency: 2 }).pipe(
       Effect.flatMap(([data]) => {
         const text = JSON.stringify({ notice: workspaceTextNotice, ...data });
         return text.length > maxAnswerLength
@@ -343,18 +451,26 @@ class AgentTool {
       }),
       Effect.timeoutOrElse({
         duration: agent.callTimeout ?? callTimeout,
-        orElse: () => refuse(`Zeke took too long to answer. ${tryAgain}`),
+        orElse: () => refuse(`Zeke took too long to answer. ${next}`),
       }),
       Effect.catchTags({
-        AgentToolRefusal: ({ message }) => Effect.succeed({ text: message, isError: true }),
+        AgentToolRefusal: ({ message, missing }) =>
+          Effect.succeed({
+            text: message,
+            isError: true,
+            ...(missing === undefined ? {} : { missing }),
+          }),
         WorkspacesUnavailable: () =>
-          Effect.succeed({ text: `Zeke could not answer now. ${tryAgain}`, isError: true }),
+          Effect.succeed({ text: `Zeke could not answer now. ${next}`, isError: true }),
       }),
       Effect.catchDefect(() =>
         // A fixed sentence, never the cause: it could hold what people wrote.
         Effect.logWarning("A connected agent's tool failed.").pipe(
           Effect.as({
-            text: `Zeke could not answer this call.${this.needs === "read" ? "" : ` ${tryAgain}`}`,
+            text:
+              this.needs === "read"
+                ? "Zeke could not answer this call."
+                : `Zeke could not answer this call. ${next}`,
             isError: true,
           }),
         ),
@@ -366,14 +482,19 @@ class AgentTool {
 export type { AgentConversation, AgentReads, AgentTool };
 
 /** What a call names something by: no tool may take one of these for its own. */
-const reservedNames = ["workspace", "channel", "space", ...Object.values(spaceNounOf)];
+const reservedNames = ["workspace", "channel", "space", "callId", ...Object.values(spaceNounOf)];
 
 const asNamed = (field: z.ZodType<string>, how: "required" | "optional") =>
   how === "required" ? field : field.optional();
 
 /** A tool of one workspace, which every call of it must name. */
-export const defineAgentTool = <Input extends z.ZodRawShape, N extends Names = {}>(
+export const defineAgentTool = <
+  Input extends z.ZodRawShape,
+  Need extends AgentNeed,
+  N extends Names = {},
+>(
   declaration: Declaration & {
+    readonly needs: Need;
     /** What a call names besides the workspace: checked, then given to `run`. */
     readonly names?: N;
     readonly input: Input;
@@ -381,8 +502,8 @@ export const defineAgentTool = <Input extends z.ZodRawShape, N extends Names = {
       call: {
         readonly workspace: AgentWorkspace;
         readonly reads: AgentReads;
-        readonly spaceWrites: AgentSpaceWrites;
-      } & Reached<N>,
+      } & Reached<N> &
+        Doing<Need>,
       input: z.output<z.ZodObject<Input>>,
     ) => ToolAnswer;
   },
@@ -397,12 +518,16 @@ export const defineAgentTool = <Input extends z.ZodRawShape, N extends Names = {
     ...(names.doc === undefined ? {} : { [spaceNounOf[names.doc]]: docField(names.doc) }),
   };
   if (reservedNames.some((name) => Object.hasOwn(declaration.input, name))) {
-    throw new Error(`${declaration.name} takes a place or a doc by \`names\` alone.`);
+    throw new Error(`${declaration.name} takes a place, a doc or a call's id from here alone.`);
   }
   return new AgentTool(
     declaration,
-    z.strictObject({ ...declaration.input, ...naming }),
-    (agent, input) =>
+    z.strictObject({
+      ...declaration.input,
+      ...naming,
+      ...callIdFields[declaration.needs],
+    }),
+    (agent, input, callId) =>
       Effect.gen(function* () {
         const given = z.object(naming).parse(input);
         const workspace = yield* findWorkspace(agent, given["workspace"] ?? "");
@@ -410,6 +535,8 @@ export const defineAgentTool = <Input extends z.ZodRawShape, N extends Names = {
         const { channel, space } = given;
         const doc = docName === undefined ? undefined : given[docName];
         const reached = {
+          ...(declaration.needs === "send" ? { send: sendFrom(agent, workspace, callId) } : {}),
+          ...(declaration.needs === "edit" ? writeFrom(agent, workspace, callId) : {}),
           channel:
             channel === undefined ? undefined : yield* findChannel(agent, workspace, channel),
           space: space === undefined ? undefined : yield* findSpace(agent, workspace, space),
@@ -420,13 +547,8 @@ export const defineAgentTool = <Input extends z.ZodRawShape, N extends Names = {
         };
         return yield* declaration.run(
           // `naming` refuses a call without what `names` requires.
-          {
-            workspace,
-            reads: agent.reads,
-            spaceWrites: agent.spaceWrites,
-            // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- as above
-            ...(reached as unknown as Reached<N>),
-          },
+          // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- as above
+          { workspace, reads: agent.reads, ...(reached as unknown as Reached<N> & Doing<Need>) },
           own.parse(input),
         );
       }),
@@ -439,7 +561,7 @@ export const defineConnectionTool = (
     readonly run: (call: {
       readonly connection: AgentConnection;
       readonly reads: AgentReads;
-    }) => ReturnType<AgentTool["answer"]>;
+    }) => ToolAnswer;
   },
 ): AgentTool =>
   new AgentTool({ ...declaration, needs: "read" }, z.strictObject({}), (agent) =>

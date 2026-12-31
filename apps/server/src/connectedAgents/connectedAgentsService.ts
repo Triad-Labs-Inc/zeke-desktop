@@ -31,6 +31,8 @@ import {
 import { approvalScript } from "./approvalScript.ts";
 import type { AgentSpaceWritesDeps } from "./agentSpaceWrites.ts";
 import { baseAgentScopes, requestedAgentScopes } from "./agentScopes.ts";
+import type { AgentSendingDeps } from "./agentSending.ts";
+import { makeAgentSettingsRoutes } from "./agentSettingsRoutes.ts";
 import { newAppFromHeader } from "./clientDiscovery.ts";
 import { makeClientDocuments } from "./clientDocuments.ts";
 import { readClientMetadata } from "./clientMetadata.ts";
@@ -62,6 +64,8 @@ export interface ConnectedAgentsDeps
   readonly allowsRequest: AllowsAddress;
   /** Whether a connection, by its id, may call the MCP server now. */
   readonly allowsCall: (connectionId: string) => Effect.Effect<boolean>;
+  /** How an agent's message is sent, and how often. */
+  readonly sending: AgentSendingDeps;
   /** What a doc's room holds now. */
   readonly readSnapshot: DocRooms["Service"]["readSnapshot"];
   /** What a change to a doc goes through. */
@@ -390,11 +394,13 @@ export const makeConnectedAgents = (deps: ConnectedAgentsDeps): ConnectedAgentsS
   const token = tokenRoute(agentsAuthPaths.token);
   const revoke = tokenRoute(agentsAuthPaths.revoke);
 
+  const settingsRoute = makeAgentSettingsRoutes(deps);
   const mcp = makeMcpRoute({
     database: deps.database,
     publicOrigin,
     allowsRequest: deps.allowsRequest,
     allowsCall: deps.allowsCall,
+    sending: deps.sending,
     readSnapshot: deps.readSnapshot,
     services: deps.services,
     allowsLookup: deps.allowsLookup,
@@ -448,9 +454,9 @@ export const makeConnectedAgents = (deps: ConnectedAgentsDeps): ConnectedAgentsS
               : undefined;
       return post !== undefined && method === "OPTIONS"
         ? Effect.succeed(preflight("POST"))
-        : method === "POST"
+        : method === "POST" && post !== undefined
           ? post
-          : undefined;
+          : settingsRoute(method, pathname);
     },
   };
 };

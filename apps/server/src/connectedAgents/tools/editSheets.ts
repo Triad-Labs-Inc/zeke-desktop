@@ -1,7 +1,7 @@
 import { studioSheetChartFields, studioSheetOpFields } from "@zeke/shared/studioSheetOpRules";
 import { z } from "zod";
 import { defineAgentTool, givenText } from "../agentTool.ts";
-import { callIdField, editHints, editRules, opsField, renameField } from "./spaceEdits.ts";
+import { editHints, editRules, opsField, renameField } from "./spaceEdits.ts";
 
 const operations = studioSheetOpFields.map(({ op, fields }) => `${op} ${fields}`).join("; ");
 const chart = JSON.stringify(studioSheetChartFields);
@@ -28,8 +28,6 @@ export const editSheets = defineAgentTool({
         "The `version` of each answer of read_sheets that showed what you write over. A cell someone changed since is refused: read it again, and keep what they wrote. Reading only the `range` you change keeps others' work elsewhere out of the way. They can be of at most 20 ranges.",
       ),
     rename: renameField,
-    callId: callIdField,
   },
-  run: ({ workspace, spaceWrites, doc }, input) =>
-    spaceWrites.edit(workspace, doc, { ...input, ops: input.sheetOps, input }),
+  run: ({ edit, doc }, input) => edit(doc, { ...input, ops: input.sheetOps, input }),
 });

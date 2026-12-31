@@ -16,14 +16,16 @@ import {
   setSpaceMember,
   shareDoc,
 } from "@zeke/db";
-import { docAgentCallsForTests } from "@zeke/db/testing";
+import { docAgentCallsForTests, holdUserForTests } from "@zeke/db/testing";
 import { DocAgentRunDetail, docAgentRunsPath, docAgentRunUndoPath } from "@zeke/shared";
 import { DocAgentRunList } from "@zeke/shared/Server";
 import { type DocKind, docKinds, publicDocPath } from "@zeke/shared/docRules";
 import { Effect, Schema } from "effect";
+import { TestClock } from "effect/testing";
 import { makeAgentReads } from "../src/connectedAgents/agentReads.ts";
 import { type AgentEdit, makeAgentSpaceWrites } from "../src/connectedAgents/agentSpaceWrites.ts";
-import { depsOf, listOf } from "./testAgentCalls.ts";
+import { answerMcp } from "../src/connectedAgents/agentMcpServer.ts";
+import { depsOf, listOf, mcpRequest, toolCall } from "./testAgentCalls.ts";
 import {
   boardOf,
   deckOf,
@@ -270,13 +272,13 @@ describe("an edit", () => {
           const say = yield* toSay(t, kind, docId, 1);
           const bob = openAsBob(t, kind, docId);
           assert.deepStrictEqual(bob.texts(), ["First", "Second"], kind);
-          t.recordedRooms.told.length = 0;
+          t.live.told.length = 0;
           const data = done(yield* edit(t, kind, docId, say("From the agent")));
           assert.deepStrictEqual(bob.texts(), ["First", "From the agent"], kind);
           assert.deepInclude(data[tools[kind].noun], { id: docId, title: "Plan" });
           assert.include(JSON.stringify(data[tools[kind].noun]), `/docs/${docId}`);
           assert.isTrue(
-            t.recordedRooms.told.some(({ command }) => command.kind === "DocAgentRunsChanged"),
+            t.live.told.some(({ command }) => command.kind === "DocAgentRunsChanged"),
             "the people in the Space hear that there is a run",
           );
 
@@ -453,7 +455,7 @@ describe("an edit", () => {
           t.lostAnswers.current = 1;
           assert.strictEqual(
             refusedOf(yield* edit(t, kind, docId, same)),
-            "Zeke could not answer now. It may be done or not: send the very same call again, and it is not done twice.",
+            'Zeke could not answer now. It may have been done. Make the very same call again with callId "lost": it is never done twice.',
           );
           const bob = openAsBob(t, kind, docId);
           assert.deepStrictEqual(bob.texts(), ["By the agent"], kind);
@@ -711,7 +713,7 @@ describe("a new item", () => {
           whiteboard: { op: "add_sticky", text: "Hello" },
         } as const;
         for (const kind of docKinds) {
-          t.recordedRooms.told.length = 0;
+          t.live.told.length = 0;
           const input = { space: launch, kind, title: "Made", callId: "one" };
           const made = yield* Effect.all(
             [t.call("create_item", input), t.call("create_item", input)],
@@ -724,7 +726,7 @@ describe("a new item", () => {
           assert.deepInclude(listOf([item])[0], { title: "Made", kind, spaceId: launch });
           assert.include(fieldOf(item, "url"), `/docs/${itemId}`);
           assert.include(JSON.stringify(first?.["notes"]), tools[kind].edit);
-          const told = t.recordedRooms.told.flatMap(({ command }) =>
+          const told = t.live.told.flatMap(({ command }) =>
             command.kind === "DocsChanged" ? [command.userIds.toSorted()] : [],
           );
           assert.deepStrictEqual(told, [[t.adaId, t.bobId].toSorted()], "told once");
@@ -784,11 +786,11 @@ describe("a new item", () => {
             const made = done(yield* t.call("create_item", input));
             const docId = fieldOf(made[tools[kind].noun], "id");
             yield* change(docId);
-            t.recordedRooms.told.length = 0;
+            t.live.told.length = 0;
             for (const more of [input, input]) {
               assert.strictEqual(refusedOf(yield* t.call("create_item", more)), words, `${how}`);
             }
-            assert.deepStrictEqual(t.recordedRooms.told, []);
+            assert.deepStrictEqual(t.live.told, []);
           }
           const { data } = yield* t.call("list_space_items", { space: t.ids.launch });
           assert.notInclude(JSON.stringify(data), "Made", `${at}`);
@@ -943,7 +945,7 @@ describe("a write", () => {
       Effect.gen(function* () {
         const t = yield* makeHarbor();
         const words =
-          "Nothing was done: this agent may not do that yet. To let it, the person goes to Settings › Connected agents › Notes in Zeke and turns on Create and edit in Spaces.";
+          "Nothing was done. Notes can't edit Spaces yet. To let it, the person opens Zeke, goes to Settings › Connected agents › Notes and turns on Create and edit in Spaces.";
         const create = { space: t.ids.launch, kind: "doc", title: "Made", callId: newCallId() };
         assert.strictEqual(refusedOf(yield* t.call("create_item", create)), words);
         for (const kind of docKinds) {
@@ -951,7 +953,7 @@ describe("a write", () => {
           const say = yield* toSay(t, kind, docId);
           assert.strictEqual(refusedOf(yield* edit(t, kind, docId, say("No"))), words);
           // On from the next call, and off again too.
-          yield* t.db(setAgentConnectionAccess(t.connection, { canEdit: true }));
+          yield* t.turnOn({ canEdit: true });
           done(yield* edit(t, kind, docId, say("Yes")));
           yield* t.db(setAgentConnectionAccess(t.connection, { canEdit: false }));
           const next = yield* toSay(t, kind, docId);
@@ -972,7 +974,7 @@ describe("a write", () => {
         }> = [
           {
             lose: (t) => t.db(setAgentConnectionAccess(t.connection, { canEdit: false })),
-            words: "this agent may not do that yet",
+            words: "Notes can't edit Spaces yet",
           },
           { lose: (t) => t.db(endAgentConnection(t.connection)), words: "ended" },
           {
@@ -1027,8 +1029,8 @@ describe("a write", () => {
             spaceDoc: (...asked) =>
               Effect.tap(reads.spaceDoc(...asked), () => lose(t, docId).pipe(Effect.orDie)),
           });
-          const asked: AgentEdit = { callId: "late", input: say, ...say };
-          const told = yield* writes.edit(workspace, access, asked).pipe(
+          const asked: AgentEdit = { input: say, ...say };
+          const told = yield* writes.edit(workspace, access, "late", asked).pipe(
             Effect.as("done"),
             Effect.catchTags({
               AgentToolRefusal: ({ message }) => Effect.succeed(message),
@@ -1043,5 +1045,96 @@ describe("a write", () => {
         }
       }),
     60_000,
+  );
+
+  it.live(
+    "is answered and told however long it takes once it began",
+    () =>
+      Effect.gen(function* () {
+        const t = yield* editing;
+        const workspace = yield* t.db(findAgentWorkspace(t.connection, t.ids.harbor));
+        const space = yield* t.spaceOf(t.adaId, t.ids.launch);
+        const access = yield* adasDoc(t, t.ids.docs.doc);
+        const { ops } = (yield* toSay(t, "doc", t.ids.docs.doc))("By the agent");
+        const deps = depsOf(t);
+        const writes = makeAgentSpaceWrites(deps, makeAgentReads(deps));
+        /** It may, and waits for what it saves first; then more time goes by than any limit. */
+        const slowly = <A, E>(work: Effect.Effect<A, E>) =>
+          t
+            .db(
+              Effect.gen(function* () {
+                const clock = yield* TestClock.testClockWith(Effect.succeed);
+                const onceWaiting = clock.adjust("1 minute");
+                return yield* holdUserForTests({ userId: t.adaId, work, onceWaiting });
+              }),
+            )
+            .pipe(Effect.provide(TestClock.layer()));
+        t.live.told.length = 0;
+        const item = { kind: "doc", title: "Made", folderId: null } as const;
+        const made = yield* slowly(writes.create(workspace, space, "slow", item));
+        assert.strictEqual(made.title, "Made");
+        assert.deepStrictEqual(
+          t.live.told.map(({ command }) => command.kind),
+          ["DocsChanged"],
+        );
+        yield* slowly(writes.edit(workspace, access, "slow", { input: ops, ops }));
+        assert.include((yield* read(t, "doc", t.ids.docs.doc)).text, "By the agent");
+        assert.lengthOf(yield* runsOf(t, t.ids.docs.doc), 1);
+        yield* t.cleanUp;
+      }),
+    timeout,
+  );
+
+  it.live(
+    "that began is made and told though its request ends",
+    () =>
+      Effect.gen(function* () {
+        const t = yield* editing;
+        const docId = t.ids.docs.doc;
+        const { ops } = (yield* toSay(t, "doc", docId))("By the agent");
+        for (const [name, input, told] of [
+          ["create_item", { space: t.ids.launch, kind: "doc", title: "Made" }, "DocsChanged"],
+          ["edit_doc", { doc: docId, ops }, "DocAgentRunsChanged"],
+        ] as const) {
+          t.live.told.length = 0;
+          const stop = new AbortController();
+          const work = answerMcp({
+            ...depsOf(t),
+            connection: t.connection,
+            request: mcpRequest(),
+            body: toolCall(name, { workspace: t.ids.harbor, callId: newCallId(), ...input }),
+          });
+          const ended = yield* t.db(
+            holdUserForTests({
+              userId: t.adaId,
+              work: Effect.promise(() =>
+                Effect.runPromise(work, { signal: stop.signal }).then(
+                  () => "answered",
+                  () => "ended",
+                ),
+              ),
+              onceWaiting: Effect.sync(() => stop.abort()),
+            }),
+          );
+          assert.strictEqual(ended, "ended", name);
+          for (let tries = 0; t.live.told.length === 0 && tries < 200; tries += 1) {
+            yield* Effect.sleep("10 millis");
+          }
+          assert.deepStrictEqual(
+            t.live.told.map(({ command }) => command.kind),
+            [told],
+            name,
+          );
+        }
+        const { data } = yield* t.call("list_space_items", { space: t.ids.launch });
+        assert.lengthOf(
+          listOf(data["items"]).filter(({ title }) => title === "Made"),
+          1,
+        );
+        assert.include((yield* read(t, "doc", docId)).text, "By the agent");
+        assert.lengthOf(yield* runsOf(t, docId), 1);
+        yield* t.cleanUp;
+      }),
+    timeout,
   );
 });

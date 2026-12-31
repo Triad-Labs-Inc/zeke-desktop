@@ -4,10 +4,6 @@ import { givenText } from "../agentTool.ts";
 
 /** What the tools that write in Spaces share. */
 
-export const callIdField = givenText(64).describe(
-  "A name you make up, new for each call. Only when a call gave no answer, send the very same one again, with the same `callId`: it is never done twice.",
-);
-
 export const renameField = z
   .strictObject({
     from: givenText(1_000).describe("The title as you read it."),
