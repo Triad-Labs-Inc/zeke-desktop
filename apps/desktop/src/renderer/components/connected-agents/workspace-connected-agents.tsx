@@ -112,26 +112,15 @@ export default function WorkspaceConnectedAgents({
 
   const heading = useRef<HTMLHeadingElement>(null);
   const [allowing, setAllowing] = useState(false);
-  const pressed = useRef(false);
-  const waitedBefore = useRef(0);
   const waiting =
     setting?.enabled === true && agents.accountId === accountId
       ? (agents.list?.agents ?? []).filter((agent) =>
           waitingWorkspaces(agent).some((workspace) => workspace.id === workspaceId),
         )
       : [];
-  const waitingCount = waiting.length;
-  useEffect(() => {
-    const before = waitedBefore.current;
-    waitedBefore.current = waitingCount;
-    // A row is gone, and with it the button that had the focus.
-    if (waitingCount < before && pressed.current && document.activeElement === document.body) {
-      heading.current?.focus();
-    }
-    pressed.current = false;
-  }, [waitingCount]);
   const allow = async (agent: ConnectedAgentEncoded) => {
-    pressed.current = true;
+    // The button goes off now, and away with its row once this is done.
+    heading.current?.focus();
     setAllowing(true);
     setNotAllowed(null);
     const answer = await window.zeke.setConnectedAgentWorkspaces(accountId, agent.id, {
