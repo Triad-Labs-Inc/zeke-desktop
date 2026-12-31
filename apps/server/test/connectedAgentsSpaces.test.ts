@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
   createDoc,
+  createDocComment,
   createDocInSpace,
   createSpace,
   createSpaceFolder,
@@ -15,11 +16,15 @@ import {
   moveDocToSpace,
   projectDocBlocks,
   removeSpaceMember,
+  Database,
+  findAgentWorkspace,
+  setDocCommentResolved,
   setDocPublicLink,
   setSpaceMember,
   shareDoc,
 } from "@zeke/db";
-import { applyWorkbookPatchOpsToYDoc } from "@zeke/doc-format/workbook";
+import { emptyStudioBoardBody, studioBoardToYDoc } from "@zeke/doc-format/whiteboardFile";
+import { applyWorkbookPatchOpsToYDoc, workbookToYjsUpdate } from "@zeke/doc-format/workbook";
 import { localServerOrigin } from "@zeke/shared";
 import { workspaceTextNotice } from "@zeke/shared/agentWorkspaceReading";
 import { docLinkOf } from "@zeke/shared/docPermalinks";
@@ -37,6 +42,7 @@ import {
   saying,
   workbookOf,
 } from "./testAgentHarbor.ts";
+import { makeAgentReads } from "../src/connectedAgents/agentReads.ts";
 import { timeout } from "./testConnectedAgents.ts";
 
 /**
@@ -150,8 +156,14 @@ describe("a document", () => {
           ]) {
             closed.push([kind, docId], [kind, linkOf(harbor, docId)]);
           }
-          // One she may read, by a link that says it is of another workspace.
+          // One she may read, by a link that says it is of another workspace, or of another server.
           closed.push([kind, linkOf(t.fernhill, docs[kind])]);
+          for (const origin of ["https://zeke.example", `${localServerOrigin}.zeke.example`]) {
+            closed.push([
+              kind,
+              docLinkOf(origin, { workspaceId: harbor, docId: docs[kind] }) ?? assert.fail(),
+            ]);
+          }
         }
         const open = yield* outside(bob, "doc");
         const { doc } = yield* t.db(setDocPublicLink(yield* accessOf(bob, open), true));
@@ -272,6 +284,21 @@ describe("a document", () => {
           t.rooms.snapshots.delete(doc.id);
           const empty = yield* dataOf(t, kind, doc.id);
           assert.notInclude(JSON.stringify(empty), "secret");
+          // One with no text to copy: a board with only drawings, or a doc someone cleared.
+          const wordless = yield* t.addDoc(launch, kind, "Wordless");
+          t.rooms.snapshots.delete(wordless);
+          yield* t.db(
+            projectDocBlocks({
+              workspaceId: harbor,
+              docId: wordless,
+              formatVersion: 1,
+              kind,
+              blocks: [],
+              snapshot: new Uint8Array([1]),
+              editedAt: new Date(),
+            }),
+          );
+          assert.include(yield* refusalOf(t, kind, wordless), "Only an old copy of that");
           yield* t.db(
             projectDocBlocks({
               workspaceId: harbor,
@@ -303,7 +330,7 @@ describe("a document", () => {
           );
         }
         assert.notInclude(t.logLines.join("\n"), "secret");
-        assert.lengthOf(yield* titlesIn(t, { space: launch }), 4);
+        assert.lengthOf(yield* titlesIn(t, { space: launch }), 8);
         yield* t.cleanUp;
       }),
     timeout,
@@ -601,15 +628,20 @@ describe("what a read gives", () => {
   );
 
   it.live(
-    "says how many comments a block has only to those whom Zeke shows them",
+    "says how many open comments a block has only to those whom Zeke shows them",
     () =>
       Effect.gen(function* () {
         const t = yield* makeHarbor();
-        const { launch, docs } = t.ids;
-        t.fillRoom(
-          { id: docs.doc, kind: "doc" },
-          proseOf(paragraph("Agreed", crypto.randomUUID()), paragraph("Open")),
+        const { harbor, launch, docs } = t.ids;
+        const bobsAccess = yield* t.db(findDocAccess(yield* t.memberOf(t.bobId), docs.doc));
+        const comment = Effect.map(
+          t.db(createDocComment(bobsAccess, { body: "secret remark", quote: "Agreed" })),
+          (made) => made.comment.id,
         );
+        const [open, resolved] = [yield* comment, yield* comment];
+        yield* t.db(setDocCommentResolved(bobsAccess, resolved, true));
+        const update = proseOf(paragraph("Agreed", open), paragraph("Settled", resolved));
+        t.fillRoom({ id: docs.doc, kind: "doc" }, update);
         const comments = Effect.map(dataOf(t, "doc", docs.doc), (data) =>
           listOf(data["blocks"]).map((block) => block["comments"]),
         );
@@ -624,6 +656,117 @@ describe("what a read gives", () => {
           ["comment", [1, undefined]],
           ["view", [undefined, undefined]],
         ]);
+
+        // By the role she has when it is read, though she had more when the call was checked.
+        yield* t.db(setSpaceMember(bobs, { userId: t.adaId, role: "edit" }));
+        const workspace = yield* t.db(findAgentWorkspace(t.connection, harbor));
+        const access = yield* t.db(findDocAccess(workspace.member, docs.doc));
+        const reads = makeAgentReads({
+          database: yield* t.db(Database),
+          origin: localServerOrigin,
+          readSnapshot: () => Effect.succeed(null),
+        });
+        assert.deepStrictEqual(
+          [...(yield* reads.spaceDoc(workspace, access)).openComments],
+          [open],
+        );
+        yield* t.db(setSpaceMember(bobs, { userId: t.adaId, role: "view" }));
+        assert.strictEqual(access.docRole, "edit");
+        assert.strictEqual((yield* reads.spaceDoc(workspace, access)).openComments.size, 0);
+        yield* t.cleanUp;
+      }),
+    timeout,
+  );
+
+  it.live(
+    "names what a card shows by its IDs alone, and a picture or preview without a way to it",
+    () =>
+      Effect.gen(function* () {
+        const t = yield* makeHarbor();
+        const { docs, dm } = t.ids;
+        const bob = yield* t.memberOf(t.bobId);
+        const hidden = (yield* t.db(createDoc(bob, { title: "secret title" }))).id;
+        // Never stored in a Space but by a broken or hostile app.
+        const frozen = {
+          version: 1,
+          copiedAt: "2026-12-01T00:00:00.000Z",
+          title: "secret title",
+          place: "secret place",
+          body: { kind: "text", text: "secret words" },
+        };
+        const card = (id: string, target: object) => ({
+          id,
+          type: "card" as const,
+          order: `a${id}`,
+          box: [0, 0, 320, 200] as const,
+          target,
+          frozen,
+        });
+        const board = studioBoardToYDoc({
+          ...emptyStudioBoardBody,
+          items: [
+            card("c", { kind: "doc", docId: hidden }),
+            card("d", { kind: "message", channelId: dm, messageId: t.said.dm }),
+          ],
+        });
+        t.fillRoom({ id: docs.whiteboard, kind: "whiteboard" }, Y.encodeStateAsUpdate(board));
+        for (const more of [{}, { itemIds: ["c", "d"] }]) {
+          const { text, refused } = yield* read(t, "whiteboard", docs.whiteboard, more);
+          assert.isFalse(refused);
+          assert.include(text, hidden);
+          assert.include(text, t.said.dm);
+          assert.notInclude(text, "secret");
+        }
+
+        const imageId = crypto.randomUUID();
+        t.fillRoom(
+          { id: docs.doc, kind: "doc" },
+          proseOf(
+            { type: "docImage", attrs: { imageId, blockId: "picture", alt: "The harbour" } },
+            { type: "docLinkPreview", attrs: { blockId: "link", url: "https://zeke.example/a" } },
+            paragraph("The end"),
+          ),
+        );
+        const { text } = yield* read(t, "doc", docs.doc);
+        assert.include(text, "Picture: The harbour");
+        assert.include(text, "https://zeke.example/a");
+        assert.notInclude(text, imageId);
+        assert.notInclude(text, "/api/");
+        yield* t.cleanUp;
+      }),
+    timeout,
+  );
+
+  it.live(
+    "of a workbook with thousands of row heights is read page by page as well",
+    () =>
+      Effect.gen(function* () {
+        const t = yield* makeHarbor();
+        const { sheets } = t.ids.docs;
+        const update = workbookToYjsUpdate({
+          schemaVersion: 1,
+          sheets: [
+            {
+              sheetId: "costs",
+              name: "Costs",
+              index: 0,
+              rowHeights: Object.fromEntries(
+                Array.from({ length: 50_000 }, (_, at) => [`${at + 1}`, 20 + (at % 100)]),
+              ),
+              cells: { A1: { input: "First" } },
+            },
+          ],
+          charts: [],
+        });
+        t.fillRoom({ id: sheets, kind: "sheets" }, update);
+        const { pages } = yield* dataOf(t, "sheets", sheets);
+        assert.isAbove(Number(pages), 10);
+        const last = yield* read(t, "sheets", sheets, { page: pages });
+        assert.isBelow(last.text.length, 80_000);
+        assert.deepStrictEqual(listOf(last.data["cells"]), [{ cell: "A1", input: "First" }]);
+        const some = yield* dataOf(t, "sheets", sheets, { range: "A1:B2" });
+        assert.deepStrictEqual(some["rowHeights"], { "1": 20, "2": 21 });
+        assert.include(String(some["leftOut"]), "without `range`");
         yield* t.cleanUp;
       }),
     timeout,

@@ -21,6 +21,6 @@ export const readWhiteboard = defineAgentTool({
   },
   run: (call, asked) =>
     readInSpace(call, asked.page, ({ readSpaceWhiteboardPage }, state) =>
-      readSpaceWhiteboardPage(state, asked),
+      readSpaceWhiteboardPage(state, { ...asked, marks: false }),
     ),
 });

@@ -6,7 +6,7 @@ export const readDoc = defineAgentTool({
   name: "read_doc",
   title: "Read a doc",
   description:
-    "Read a doc in one of the person's Spaces as it is now: its blocks as Markdown, each with its ID, in pages. `comments` is how many comments a block has. A picture is only named, as ![Picture: …](zeke:<id>). Only for the kind `doc`: read_slides, read_sheets and read_whiteboard read the others.",
+    "Read a doc in one of the person's Spaces as it is now: its blocks as Markdown, each with its ID, in pages. `comments` is how many open comments the text of a block has. A picture is only named, as ![Picture: …](zeke:<id>). Only for the kind `doc`: read_slides, read_sheets and read_whiteboard read the others.",
   needs: "read",
   names: { doc: "doc" },
   input: {
@@ -21,8 +21,7 @@ export const readDoc = defineAgentTool({
       ),
   },
   run: (call, { page, blocks }) =>
-    readInSpace(call, page, ({ readSpaceDocPage }, state) =>
-      // Zeke shows no comments to those who can only view.
-      readSpaceDocPage(state, { page, blocks, hidesComments: call.doc.docRole === "view" }),
+    readInSpace(call, page, ({ readSpaceDocPage }, { openComments, ...state }) =>
+      readSpaceDocPage(state, { page, blocks, countedComments: openComments }),
     ),
 });

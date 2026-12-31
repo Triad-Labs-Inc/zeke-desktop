@@ -210,4 +210,15 @@ describe("Worker static startup graph", () => {
       expect([file, service.internalFiles.has(`connectedAgents/${file}`)]).toEqual([file, false]);
     }
   });
+
+  it("starts the MCP server without the document formats, which only a read of a doc needs", () => {
+    const { internalFiles, externalImports } = walkStartupGraph(
+      path.join(serverSrcDir, "connectedAgents/agentMcpServer.ts"),
+    );
+    expect(internalFiles.has("connectedAgents/tools/readDoc.ts")).toBe(true);
+    const heavy = [...externalImports.keys()].filter((specifier) =>
+      /^(@zeke\/doc-format|yjs|y-protocols|lib0|@tiptap\/)/.test(specifier),
+    );
+    expect(heavy).toEqual([]);
+  });
 });
