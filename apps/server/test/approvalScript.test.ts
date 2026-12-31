@@ -119,6 +119,7 @@ const goTo = (url: string) => () => Response.json({ url });
 
 const twoWorkspaces = approvePage({
   app,
+  email: "ada@test.invalid",
   seen: "as shown",
   workspaces: [workspace("w1", "Fernhill"), workspace("w2", "Marlow")],
 });
@@ -203,6 +204,7 @@ describe("the approval pages' script", () => {
       Effect.gen(function* () {
         const html = allowMorePage({
           app,
+          email: "ada@test.invalid",
           seen: "as shown",
           workspaces: [workspace("w1", "Fernhill", { allowed: true })],
           all: false,
@@ -255,10 +257,11 @@ describe("the approval pages", () => {
     };
     const workspaces = [workspace(nasty, nasty, { allowed: true })];
     for (const html of [
-      approvePage({ app: asking, seen: "as shown", workspaces }),
-      approvePage({ app: asking, seen: "as shown", workspaces: [] }),
+      approvePage({ app: asking, email: nasty, seen: "as shown", workspaces }),
+      approvePage({ app: asking, email: nasty, seen: "as shown", workspaces: [] }),
       allowMorePage({
         app: asking,
+        email: nasty,
         seen: "as shown",
         workspaces,
         all: false,
@@ -282,6 +285,7 @@ describe("the approval pages", () => {
 
     const html = approvePage({
       app,
+      email: "ada@test.invalid",
       seen: "as shown",
       workspaces: [allowed, workspace("w2", "Marlow"), off],
       connected,
@@ -290,13 +294,20 @@ describe("the approval pages", () => {
     assert.strictEqual(html.split(again).length, 2);
     assert.include(html, "Connected already, but not in every workspace now.");
     // One that is off now is no choice to make here.
-    const works = approvePage({ app, seen: "as shown", workspaces: [allowed, off], connected });
+    const works = approvePage({
+      app,
+      email: "ada@test.invalid",
+      seen: "as shown",
+      workspaces: [allowed, off],
+      connected,
+    });
     assert.deepStrictEqual(checked(works), ["w1", "all", "read", "edit"]);
     assert.notInclude(works, again);
     // Not picked is not turned off.
     assert.notInclude(
       approvePage({
         app,
+        email: "ada@test.invalid",
         seen: "as shown",
         workspaces: [allowed, workspace("w2", "Marlow")],
         connected: { ...connected, allWorkspaces: false },
@@ -308,6 +319,7 @@ describe("the approval pages", () => {
   it("show an unproven app's whole return address, a lookalike host in its real letters", () => {
     const html = approvePage({
       app: { ...app, returnsTo: new URL("https://cl\u0430ude.ai/callback").href },
+      email: "ada@test.invalid",
       seen: "as shown",
       workspaces: [],
     });

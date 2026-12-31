@@ -365,13 +365,19 @@ describe("Desktop notifications", () => {
           assert.deepStrictEqual(notifier.shown, []);
           // An @here that reached her, and her name.
           graceWrites(setup, engine, plans, `${hereToken} cake`, saysHere);
-          graceWrites(setup, engine, plans, `Look ${personToken(ada.id)}`, namesAda);
+          const byAgent = messageRoutes.post(plans, grace, `Look ${personToken(ada.id)}`);
+          byAgent.sentByAgent = "Claude Code";
+          tell(setup, engine, byAgent, namesAda);
           yield* waitUntil("shown", () => notifier.shown.length === 2);
           assert.deepStrictEqual(
             notifier.shown.map(({ title, subtitle, body }) => ({ title, subtitle, body })),
             [
               { title: "Grace in # plans", subtitle: "Analytical Engine", body: "@here cake" },
-              { title: "Grace in # plans", subtitle: "Analytical Engine", body: "Look @Ada" },
+              {
+                title: "Grace in # plans",
+                subtitle: "Analytical Engine",
+                body: "Look @Ada\nSent by Claude Code",
+              },
             ],
           );
         }),

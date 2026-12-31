@@ -99,7 +99,11 @@ export const send = (
   session: TestSession,
   channelId: string,
   text: string,
-  options: { readonly parentMessageId?: string; readonly clientMessageId?: string } = {},
+  options: {
+    readonly parentMessageId?: string;
+    readonly clientMessageId?: string;
+    readonly sentByAgent?: string;
+  } = {},
 ) =>
   Effect.gen(function* () {
     const response = yield* team.fetch(
@@ -107,6 +111,7 @@ export const send = (
       jsonRequest("POST", session.token, {
         clientMessageId: options.clientMessageId ?? crypto.randomUUID(),
         text,
+        ...(options.sentByAgent === undefined ? {} : { sentByAgent: options.sentByAgent }),
         ...(options.parentMessageId === undefined
           ? {}
           : { parentMessageId: options.parentMessageId }),

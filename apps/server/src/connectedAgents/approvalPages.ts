@@ -46,6 +46,9 @@ const heading = (title: string, below = "") => `<header class="approval-header">
 
 const note = (text: string) => `<p class="note">${escapeHtml(text)}</p>`;
 
+/** Whose Zeke the app would use: a browser can be signed in to another account than the app is. */
+const signedInAs = (email: string) => note(`Signed in as ${email}`);
+
 const returnPlace = (address: string) => {
   switch (returnAddressKind(address)) {
     case "computer":
@@ -143,6 +146,8 @@ export const signInToConnectPage = (input: {
 /** What the approval page starts with. */
 export interface ApprovalView {
   readonly app: AskingApp;
+  /** The email address of the account the answer is for. */
+  readonly email: string;
   readonly workspaces: ReadonlyArray<WorkspaceForAgent>;
   /** What the page shows, sent back with the choice (`agentAccessSeen`). */
   readonly seen: string;
@@ -154,7 +159,7 @@ export interface ApprovalView {
   };
 }
 
-export const approvePage = ({ app, workspaces, seen, connected }: ApprovalView) => {
+export const approvePage = ({ app, email, workspaces, seen, connected }: ApprovalView) => {
   const title = `Let ${inSentence(app)} use Zeke as you?`;
   const open = workspaces.filter((workspace) => !workspace.turnedOff);
   // An admin's off and on takes a workspace out of a connection to all of
@@ -162,15 +167,16 @@ export const approvePage = ({ app, workspaces, seen, connected }: ApprovalView) 
   const mustAllowAgain = (workspace: WorkspaceForAgent) =>
     connected?.allWorkspaces === true && !workspace.turnedOff && !workspace.allowed;
   const all = connected?.allWorkspaces === true && !workspaces.some(mustAllowAgain);
-  const intro = `${provenance(app)}${
-    connected === undefined
-      ? ""
-      : `\n          ${note(
-          workspaces.some(mustAllowAgain)
-            ? "Connected already, but not in every workspace now."
-            : "Connected already. These are its settings now.",
-        )}`
-  }`;
+  const intro = `${signedInAs(email)}
+          ${provenance(app)}${
+            connected === undefined
+              ? ""
+              : `\n          ${note(
+                  workspaces.some(mustAllowAgain)
+                    ? "Connected already, but not in every workspace now."
+                    : "Connected already. These are its settings now.",
+                )}`
+          }`;
   if (workspaces.length === 0) {
     return page(
       title,
@@ -252,6 +258,8 @@ const reachSentence = (workspaces: ReadonlyArray<WorkspaceForAgent>, all: boolea
 /** A connected app asks to do more than it may. */
 export const allowMorePage = (input: {
   readonly app: AskingApp;
+  /** As in {@link ApprovalView}. */
+  readonly email: string;
   readonly workspaces: ReadonlyArray<WorkspaceForAgent>;
   readonly all: boolean;
   /** As in {@link ApprovalView}. */
@@ -276,7 +284,11 @@ export const allowMorePage = (input: {
   ].join(" ");
   return page(
     title,
-    `${heading(title, `${note(sentences)}${app.identity.verified.kind === "known" ? "" : provenance(app)}`)}
+    `${heading(
+      title,
+      `${signedInAs(input.email)}
+          ${note(sentences)}${app.identity.verified.kind === "known" ? "" : provenance(app)}`,
+    )}
       <div data-form class="approval-form" data-seen="${escapeHtml(input.seen)}" data-send="${send}" data-edit="${edit}">
         ${noScript}
         ${actions({ kind: "more", yes: "Allow", no: "Not now" })}

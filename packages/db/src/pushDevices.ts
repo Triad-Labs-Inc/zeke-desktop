@@ -218,6 +218,8 @@ export interface PushMessage {
   readonly authorUserId: string | null;
   /** The author's name now: their account's, or their Slack name; `null` when neither is known. */
   readonly authorName: string | null;
+  /** The agent that sent it as its author; `null` for none. */
+  readonly sentByAgent: string | null;
   readonly text: string;
   /** What it mentions, with the names now, as a page reads them; `null` with none. */
   readonly mentions: NotificationMentions | null;
@@ -274,6 +276,7 @@ const readPushMessage = (
         deletedAt: messages.deletedAt,
         copiedFromSlack: messages.copiedFromSlack,
         authorUserId: messages.authorUserId,
+        sentByAgent: messages.sentByAgent,
         text: messages.text,
         parentMessageId: messages.parentMessageId,
         alsoInChannel: messages.alsoInChannel,
@@ -353,6 +356,7 @@ const readPushMessage = (
       inMainList: row.parentMessageId === null || row.alsoInChannel,
       authorUserId: row.authorUserId,
       authorName: row.authorName ?? slackAuthorNameOf(row.slackAuthorName, row.slackAuthorKind),
+      sentByAgent: row.sentByAgent,
       text: row.text,
       mentions:
         stored === null
