@@ -158,15 +158,23 @@ const readDocsIn = (
         limit,
       ).pipe(Effect.mapError(toDatabaseError));
 
-/** The doc `docId`, which was in the Space `spaceId` or in none a moment ago, if the agent reaches it. */
+/**
+ * The doc `docId`, if the agent reaches it. `spaceId` is where it was a moment ago: it is looked
+ * for there first, and in the other place only when it is not there, as it may have been moved.
+ */
 export const readDocForAgent = (
   db: Db,
   workspace: AgentWorkspace,
   { docId, spaceId }: { readonly docId: string; readonly spaceId: string | null },
-): Effect.Effect<AgentSpaceDoc | undefined, DatabaseError> =>
-  readDocsIn(db, workspace, spaceId === null ? "personal" : "spaces", eq(docs.id, docId), 1).pipe(
-    Effect.map(([doc]) => doc),
+): Effect.Effect<AgentSpaceDoc | undefined, DatabaseError> => {
+  const readIn = (place: "personal" | "spaces") =>
+    readDocsIn(db, workspace, place, eq(docs.id, docId), 1).pipe(Effect.map(([doc]) => doc));
+  return readIn(spaceId === null ? "personal" : "spaces").pipe(
+    Effect.flatMap((doc) =>
+      doc === undefined ? readIn(spaceId === null ? "spaces" : "personal") : Effect.succeed(doc),
+    ),
   );
+};
 
 /** As both queries order them: the last edited first, then by id. */
 const lastEditedFirst = (a: AgentSpaceDoc, b: AgentSpaceDoc) =>

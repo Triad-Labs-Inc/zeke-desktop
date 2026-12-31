@@ -5,6 +5,7 @@ import { personalDocsQuery, spaceDocsQuery } from "../src/agentSpaces.ts";
 import { Database, drizzleOf } from "../src/Database.ts";
 import {
   type AgentDocPlace,
+  type DocAccess,
   countSpaceDocsForAgent,
   createDoc,
   createDocComment,
@@ -181,18 +182,21 @@ describe("the documents a connected agent reaches", () => {
           const member = yield* team.memberOf(ada);
           const { space } = yield* createSpace(member, { name: "Hers" });
           const own = (yield* createDoc(member, { title: "Her own" })).id;
-          const placeOf = Effect.gen(function* () {
-            const access = yield* findDocAccess(member, own);
-            return (yield* getSpaceDocForAgent(agent, access)).spaceId;
-          });
-          assert.isNull(yield* placeOf);
+          // By access read before the move too, as a call has it when the doc is moved meanwhile.
+          const placeBy = (access: DocAccess) =>
+            Effect.map(getSpaceDocForAgent(agent, access), ({ spaceId }) => spaceId);
+          const inPersonal = yield* findDocAccess(member, own);
+          assert.isNull(yield* placeBy(inPersonal));
           yield* moveDocToSpace(
             yield* findDocAccess(member, own),
             yield* findSpaceAccess(member, space.id),
           );
-          assert.strictEqual(yield* placeOf, space.id);
-          yield* makeDocPrivate(yield* findDocAccess(member, own));
-          assert.isNull(yield* placeOf);
+          const inSpace = yield* findDocAccess(member, own);
+          assert.strictEqual(yield* placeBy(inSpace), space.id);
+          assert.strictEqual(yield* placeBy(inPersonal), space.id);
+          yield* makeDocPrivate(inSpace);
+          assert.isNull(yield* placeBy(inPersonal));
+          assert.isNull(yield* placeBy(inSpace));
         }),
       ),
     timeout,
