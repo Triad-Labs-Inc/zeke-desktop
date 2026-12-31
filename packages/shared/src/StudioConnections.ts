@@ -11,7 +11,6 @@ import {
   StudioChatId,
   StudioIsoTimestamp,
   StudioNonEmptyId,
-  StudioNonNegativeInt,
   StudioProvider,
   StudioRunId,
 } from "./DesktopStudio.ts";
@@ -120,19 +119,6 @@ export const ConnectionView = Schema.Struct({
   endsWithApp: Schema.Boolean,
 });
 export type ConnectionView = typeof ConnectionView.Type;
-
-/** An app in one thread, for the composer's picker. */
-export const ThreadConnection = Schema.Struct({
-  connectionId: ConnectionId,
-  appId: Schema.NullOr(StudioNonEmptyId),
-  name: Text(100),
-  status: ConnectionStatusSchema,
-  isOn: Schema.Boolean,
-  /** The connection is not used in this thread's project. */
-  isOutsideProject: Schema.Boolean,
-  toolCount: StudioNonNegativeInt,
-});
-export type ThreadConnection = typeof ThreadConnection.Type;
 
 /** A tool as an agent sees it. Gemini takes no name that starts with a digit or a hyphen. */
 export const GatewayTool = Schema.Struct({
