@@ -11,6 +11,7 @@ import {
   type ZekeToolResponse,
   zekeToolTimeoutMillis,
 } from "@zeke/shared";
+import { sameAsBefore } from "@zeke/shared/agentSpaceEditing";
 import {
   docLabel,
   type SpaceDoc,
@@ -62,7 +63,6 @@ import {
   isKnownFormat,
   readToolOf,
   refuse,
-  sameAsBefore,
   sendWork,
   tryWork,
   whoFirst,

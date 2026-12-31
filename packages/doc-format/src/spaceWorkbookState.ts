@@ -184,6 +184,19 @@ export const workbookPartMark = (entries: WorkbookEntries, part: string): string
   }
 };
 
+/** {@link workbookPartMark} for who asks for one part many times: each is worked out once. */
+export const workbookPartMarks = (entries: WorkbookEntries) => {
+  const known = new Map<string, string | null>();
+  return (part: string): string | null => {
+    let mark = known.get(part);
+    if (mark === undefined) {
+      mark = workbookPartMark(entries, part);
+      known.set(part, mark);
+    }
+    return mark;
+  };
+};
+
 /**
  * The mark of a whole sheet, once the parts in `seen` are all of it as it is now; else `null`. An
  * agent must have read all of a sheet to delete it, and a long one takes several pages.
@@ -192,10 +205,11 @@ export const wholeSheetMark = (
   entries: WorkbookEntries,
   sheetId: string,
   seen: ReadonlyMap<string, string>,
+  markOf = (part: string) => workbookPartMark(entries, part),
 ): string | null => {
   const sheet = entries.sheets.get(sheetId);
   if (sheet === undefined) return null;
-  const isSeen = (part: string) => seen.get(part) === workbookPartMark(entries, part);
+  const isSeen = (part: string) => seen.get(part) === markOf(part);
   const isStale = (part: string) => {
     const { kind, id, address } = readWorkbookPart(part);
     if (kind === "range") return isScopedTo(id, sheetId) && !entries.namedRanges.has(id);
@@ -209,7 +223,7 @@ export const wholeSheetMark = (
     ...namedRangesWith(entries.namedRanges, sheetId, sheet.props).map(([key]) => namedRange(key)),
   ];
   const isWhole = parts.every(isSeen) && ![...seen.keys()].some(isStale);
-  return isWhole ? workbookPartMark(entries, workbookPart.wholeSheet(sheetId)) : null;
+  return isWhole ? markOf(workbookPart.wholeSheet(sheetId)) : null;
 };
 
 /** A workbook for an agent to read, with what a later change needs to know of it. */
@@ -253,23 +267,35 @@ interface ShownCell {
   readonly style?: unknown;
 }
 
+interface CellPart {
+  readonly is: "cell";
+  readonly at: Place;
+  readonly shown: ShownCell;
+  /** How long it is on a page. */
+  readonly length: number;
+}
+
+interface SizePart {
+  readonly is: "width" | "height";
+  readonly run: SizeRun;
+  readonly length: number;
+}
+
 /** What a page is made of. */
 type SheetPart =
-  | { readonly is: "cell"; readonly at: Place; readonly shown: ShownCell }
-  | { readonly is: "width" | "height"; readonly run: SizeRun }
+  | CellPart
+  | SizePart
   | { readonly is: "chart"; readonly chart: StudioSheetChartBinding }
   | { readonly is: "range"; readonly range: StudioSheetNamedRange };
 
 const partLength = (part: SheetPart): number => {
   switch (part.is) {
-    case "cell":
-      return JSON.stringify(part.shown).length;
     case "chart":
       return JSON.stringify(part.chart).length;
     case "range":
       return JSON.stringify(part.range).length;
     default:
-      return JSON.stringify(sizesByNumber([part.run])).length;
+      return part.length;
   }
 };
 
@@ -318,42 +344,32 @@ export interface SpaceWorkbookPage {
  * the sizes in it do.
  */
 export const spaceWorkbookPage = (
-  { workbook, entries }: SpaceWorkbookRead,
-  {
-    sheet: asked,
-    range,
-    page = 1,
-    pagesAll = false,
-    marks: isMarked = true,
-  }: {
-    readonly sheet?: string | undefined;
-    readonly range?: string | undefined;
-    readonly page?: number;
-    readonly pagesAll?: boolean;
-    /** Whether to work out the marks, which takes longer than the page itself. */
-    readonly marks?: boolean;
-  } = {},
-): SpaceWorkbookPage => {
-  const within = range === undefined ? null : parseA1Range(range);
-  const sheet =
-    asked === undefined
-      ? workbook.sheets[0]
-      : (workbook.sheets.find(({ sheetId }) => sheetId === asked) ??
-        workbook.sheets.find(({ name }) => name.toLowerCase() === asked.toLowerCase()));
-  const marks = new Map<string, string>();
-  const mark = (part: string) => {
-    if (!isMarked) return;
-    const is = workbookPartMark(entries, part);
-    if (is !== null) marks.set(part, is);
-  };
-  const isAsked = ({ row, col }: Place) =>
-    range === undefined ||
-    (within !== null &&
-      row >= within.startRow &&
-      row <= within.endRow &&
-      col >= within.startCol &&
-      col <= within.endCol);
-  const cells = Object.entries(sheet?.cells ?? {})
+  read: SpaceWorkbookRead,
+  { page = 1, ...asked }: SpaceWorkbookPagesAsked & { readonly page?: number } = {},
+): SpaceWorkbookPage => spaceWorkbookLayouts(read)(asked).page(page);
+
+interface SpaceWorkbookPagesAsked {
+  readonly sheet?: string | undefined;
+  readonly range?: string | undefined;
+  readonly pagesAll?: boolean;
+  /** Whether to work out the marks, which takes longer than the page itself. */
+  readonly marks?: boolean;
+}
+
+/** The pages of a sheet, or of a range of it. */
+export interface SheetLayout {
+  readonly page: (page: number) => SpaceWorkbookPage;
+  readonly pageCount: number;
+  /**
+   * The page a cell is on, or for a blank one those that together show it is blank: with the one
+   * before when it is ahead of all cells, and the one after when it is between two. That one can be
+   * past the last. `null` for a cell these pages say nothing of.
+   */
+  readonly pagesOfCell: (address: string) => ReadonlyArray<number> | null;
+}
+
+const cellPartsOf = (sheet: StudioSheetsWorkbook["sheets"][number]): ReadonlyArray<CellPart> =>
+  Object.entries(sheet.cells)
     .flatMap(([cell, { input, numberFormat, style }]) => {
       const at = parseA1Ref(cell);
       const shown: ShownCell = {
@@ -362,22 +378,83 @@ export const spaceWorkbookPage = (
         ...(numberFormat === undefined ? {} : { numberFormat }),
         ...(style === undefined ? {} : { style }),
       };
-      return at !== null && isAsked(at) ? [{ is: "cell" as const, at, shown }] : [];
+      const { length } = JSON.stringify(shown);
+      return at === null ? [] : [{ is: "cell" as const, at, shown, length }];
     })
     .sort((a, b) => byPlace(a.at, b.at));
+
+/** All that is a sheet's own, in the order it is shown. */
+interface OrderedSheet {
+  readonly cells: ReadonlyArray<CellPart>;
+  readonly widths: ReadonlyArray<SizePart>;
+  readonly heights: ReadonlyArray<SizePart>;
+}
+
+/**
+ * {@link spaceWorkbookPage} for who needs several: a sheet is put in order once, however many of
+ * its pages and ranges are asked for. `markOf` is `workbookPartMark` over the same workbook.
+ */
+export const spaceWorkbookLayouts = (
+  read: SpaceWorkbookRead,
+  markOf = (part: string) => workbookPartMark(read.entries, part),
+): ((asked?: SpaceWorkbookPagesAsked) => SheetLayout) => {
+  const ordered = new Map<string, OrderedSheet>();
+  const sheets = read.workbook.sheets.map(({ sheetId, name, cells }) => {
+    const addresses = Object.keys(cells);
+    return { sheetId, name, used: usedRange(addresses), cellCount: addresses.length };
+  });
+  return (asked) =>
+    layOut(read, sheets, asked, markOf, (sheet) => {
+      const known = ordered.get(sheet.sheetId) ?? {
+        cells: cellPartsOf(sheet),
+        widths: sizePartsOf("width", sheet.columnWidths),
+        heights: sizePartsOf("height", sheet.rowHeights),
+      };
+      ordered.set(sheet.sheetId, known);
+      return known;
+    });
+};
+
+const layOut = (
+  { workbook, entries }: SpaceWorkbookRead,
+  sheets: SpaceWorkbookPage["sheets"],
+  { sheet: asked, range, pagesAll = false, marks: isMarked = true }: SpaceWorkbookPagesAsked = {},
+  markOf: (part: string) => string | null,
+  inOrder: (sheet: StudioSheetsWorkbook["sheets"][number]) => OrderedSheet,
+): SheetLayout => {
+  const within = range === undefined ? null : parseA1Range(range);
+  const sheet =
+    asked === undefined
+      ? workbook.sheets[0]
+      : (workbook.sheets.find(({ sheetId }) => sheetId === asked) ??
+        workbook.sheets.find(({ name }) => name.toLowerCase() === asked.toLowerCase()));
+  const isAsked = ({ row, col }: Place) =>
+    range === undefined ||
+    (within !== null &&
+      row >= within.startRow &&
+      row <= within.endRow &&
+      col >= within.startCol &&
+      col <= within.endCol);
+  const ordered: OrderedSheet =
+    sheet === undefined ? { cells: [], widths: [], heights: [] } : inOrder(sheet);
+  const cells = range === undefined ? ordered.cells : ordered.cells.filter(({ at }) => isAsked(at));
   const { namedRanges = [], charts } = workbook;
   const inRange = pagesAll && within !== null;
-  const widths = sizeRuns(
-    sheet?.columnWidths,
-    ...(inRange ? ([within.startCol, within.endCol] as const) : []),
-  );
-  const heights = sizeRuns(
-    sheet?.rowHeights,
-    ...(inRange ? ([within.startRow, within.endRow] as const) : []),
-  );
+  const widths = inRange
+    ? sizesWithin(ordered.widths, within.startCol, within.endCol)
+    : ordered.widths;
+  const heights = inRange
+    ? sizesWithin(ordered.heights, within.startRow, within.endRow)
+    : ordered.heights;
+  const leavesOut =
+    inRange &&
+    (charts.length > 0 ||
+      namedRanges.length > 0 ||
+      sizeCount(widths) < sizeCount(ordered.widths) ||
+      sizeCount(heights) < sizeCount(ordered.heights));
   const beside: ReadonlyArray<SheetPart> = [
-    ...widths.map((run) => ({ is: "width" as const, run })),
-    ...heights.map((run) => ({ is: "height" as const, run })),
+    ...widths,
+    ...heights,
     ...(inRange
       ? []
       : [
@@ -388,17 +465,13 @@ export const spaceWorkbookPage = (
   const paged: ReadonlyArray<SheetPart> = pagesAll ? [...beside, ...cells] : cells;
   const pages = pagesOf(paged, partLength, spacePageLength);
   const pageCount = Math.max(1, pages.length);
-  const onPage = pages[page - 1] ?? [];
   const cellsOn = (parts: ReadonlyArray<SheetPart>) =>
     parts.flatMap((part) => (part.is === "cell" ? [part] : []));
-  const shownCells = cellsOn(onPage).map(({ shown }) => shown);
-  const shownBeside = pagesAll ? onPage : page === 1 ? beside : [];
   /** Whether `read` shows what is at a place: the page it is on, or both of those it is between. */
   const cellPages = pages.map(cellsOn);
-  const pagesBefore = Math.max(
-    0,
-    cellPages.findIndex((onIt) => onIt.length > 0),
-  );
+  const firstWithCells = cellPages.findIndex((onIt) => onIt.length > 0);
+  // Without any, they would start on the last page or after it.
+  const pagesBefore = firstWithCells === -1 ? pages.length : firstWithCells;
   const isOnPages = (at: Place, read: ReadonlySet<number>) => {
     const started = cellPages.filter(
       ([first]) => first !== undefined && byPlace(first.at, at) <= 0,
@@ -408,98 +481,130 @@ export const spaceWorkbookPage = (
     const isPast = last !== undefined && byPlace(last.at, at) < 0;
     return read.has(from) && (!isPast || from === pageCount || read.has(from + 1));
   };
-  const isShown = (part: string, read: ReadonlySet<number>): boolean => {
-    const { kind, id, address } = readWorkbookPart(part);
-    if (kind === "chart" || kind === "range") {
-      // Where one that is gone would have been is not known.
-      return pagesAll ? !inRange && pageCount === 1 : page === 1;
+  const pagesOfCell = (address: string): ReadonlyArray<number> | null => {
+    const at = parseA1Ref(address);
+    if (at === null || !isAsked(at)) return null;
+    // The last page that starts no later.
+    let [low, high] = [pagesBefore, cellPages.length];
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      const first = cellPages[middle]?.[0];
+      if (first !== undefined && byPlace(first.at, at) <= 0) low = middle + 1;
+      else high = middle;
     }
-    if (kind !== "cell") return true;
-    const at = parseA1Ref(address ?? "");
-    if (!entries.sheets.has(id)) return true;
-    return id === sheet?.sheetId && at !== null && isAsked(at) && isOnPages(at, read);
+    const isAhead = low === pagesBefore;
+    if (isAhead) return pagesBefore === 0 ? [1] : [pagesBefore, pagesBefore + 1];
+    const last = cellPages[low - 1]?.at(-1);
+    return last !== undefined && byPlace(last.at, at) < 0 ? [low, low + 1] : [low];
   };
-  mark(workbookPart.order());
-  for (const { sheetId } of workbook.sheets) mark(workbookPart.sheet(sheetId));
-  if (sheet !== undefined) {
-    mark(workbookPart.freeze(sheet.sheetId));
-    const showsAll = (is: SheetPart["is"], runs: ReadonlyArray<SizeRun>) =>
-      !pagesAll || (!inRange && onPage.filter((part) => part.is === is).length === runs.length);
-    if (showsAll("width", widths)) mark(workbookPart.widths(sheet.sheetId));
-    if (showsAll("height", heights)) mark(workbookPart.heights(sheet.sheetId));
-    if (range === undefined && page === 1 && pageCount === 1) {
-      mark(workbookPart.wholeSheet(sheet.sheetId));
+  const pageOf = (page: number): SpaceWorkbookPage => {
+    const onPage = pages[page - 1] ?? [];
+    const shownCells = cellsOn(onPage).map(({ shown }) => shown);
+    const shownBeside = pagesAll ? onPage : page === 1 ? beside : [];
+    const marks = new Map<string, string>();
+    const mark = (part: string) => {
+      if (!isMarked) return;
+      const is = markOf(part);
+      if (is !== null) marks.set(part, is);
+    };
+    const isShown = (part: string, read: ReadonlySet<number>): boolean => {
+      const { kind, id, address } = readWorkbookPart(part);
+      if (kind === "chart" || kind === "range") {
+        // Where one that is gone would have been is not known.
+        return pagesAll ? !inRange && pageCount === 1 : page === 1;
+      }
+      if (kind !== "cell") return true;
+      const at = parseA1Ref(address ?? "");
+      if (!entries.sheets.has(id)) return true;
+      return id === sheet?.sheetId && at !== null && isAsked(at) && isOnPages(at, read);
+    };
+    mark(workbookPart.order());
+    for (const { sheetId } of workbook.sheets) mark(workbookPart.sheet(sheetId));
+    if (sheet !== undefined) {
+      mark(workbookPart.freeze(sheet.sheetId));
+      const showsAll = (is: SizePart["is"], runs: ReadonlyArray<SizePart>) =>
+        !pagesAll || (!inRange && onPage.filter((part) => part.is === is).length === runs.length);
+      if (showsAll("width", widths)) mark(workbookPart.widths(sheet.sheetId));
+      if (showsAll("height", heights)) mark(workbookPart.heights(sheet.sheetId));
+      if (range === undefined && page === 1 && pageCount === 1) {
+        mark(workbookPart.wholeSheet(sheet.sheetId));
+      }
+      for (const { cell } of shownCells) mark(workbookPart.cell(sheet.sheetId, cell));
     }
-    for (const { cell } of shownCells) mark(workbookPart.cell(sheet.sheetId, cell));
-  }
-  const shownCharts = shownBeside.flatMap((part) => (part.is === "chart" ? [part.chart] : []));
-  const shownRanges = shownBeside.flatMap((part) => (part.is === "range" ? [part.range] : []));
-  for (const { id } of shownCharts) mark(workbookPart.chart(id));
-  if (pagesAll) {
-    for (const each of shownRanges) mark(workbookPart.namedRange(namedRangeKey(each)));
-  } else if (page === 1) {
-    for (const key of entries.namedRanges.keys()) mark(workbookPart.namedRange(key));
-  }
-  const sizesShown = (
-    is: "width" | "height",
-    all: Readonly<Record<string, number>> | undefined,
-  ) => {
-    // On every page, unless they are paged.
-    const runs = (pagesAll ? onPage : beside).flatMap((part) => (part.is === is ? [part.run] : []));
-    return all === undefined || (pagesAll && runs.length === 0) ? undefined : sizesByNumber(runs);
+    const shownCharts = shownBeside.flatMap((part) => (part.is === "chart" ? [part.chart] : []));
+    const shownRanges = shownBeside.flatMap((part) => (part.is === "range" ? [part.range] : []));
+    for (const { id } of shownCharts) mark(workbookPart.chart(id));
+    if (pagesAll) {
+      for (const each of shownRanges) mark(workbookPart.namedRange(namedRangeKey(each)));
+    } else if (page === 1) {
+      for (const key of entries.namedRanges.keys()) mark(workbookPart.namedRange(key));
+    }
+    const sizesShown = (
+      is: "width" | "height",
+      all: Readonly<Record<string, number>> | undefined,
+    ) => {
+      // On every page, unless they are paged.
+      const runs = (pagesAll ? onPage : beside).flatMap((part) =>
+        part.is === is ? [part.run] : [],
+      );
+      return all === undefined || (pagesAll && runs.length === 0) ? undefined : sizesByNumber(runs);
+    };
+    return {
+      sheets,
+      sheetId: sheet?.sheetId ?? null,
+      frozenRows: sheet?.frozenRows,
+      frozenCols: sheet?.frozenCols,
+      columnWidths: sizesShown("width", sheet?.columnWidths),
+      rowHeights: sizesShown("height", sheet?.rowHeights),
+      page,
+      pageCount,
+      cells: shownCells,
+      charts: shownCharts,
+      namedRanges: shownRanges,
+      leavesOut,
+      marks,
+      isGone: (part, pagesRead) =>
+        markOf(part) === null &&
+        // Those of a range are not the sheet's.
+        isShown(part, range === undefined && pagesRead !== undefined ? pagesRead : new Set([page])),
+    };
   };
-  return {
-    sheets: workbook.sheets.map(({ sheetId, name, cells: own }) => ({
-      sheetId,
-      name,
-      used: usedRange(Object.keys(own)),
-      cellCount: Object.keys(own).length,
-    })),
-    sheetId: sheet?.sheetId ?? null,
-    frozenRows: sheet?.frozenRows,
-    frozenCols: sheet?.frozenCols,
-    columnWidths: sizesShown("width", sheet?.columnWidths),
-    rowHeights: sizesShown("height", sheet?.rowHeights),
-    page,
-    pageCount,
-    cells: shownCells,
-    charts: shownCharts,
-    namedRanges: shownRanges,
-    leavesOut:
-      inRange &&
-      (charts.length > 0 ||
-        namedRanges.length > 0 ||
-        sizeCount(widths) < Object.keys(sheet?.columnWidths ?? {}).length ||
-        sizeCount(heights) < Object.keys(sheet?.rowHeights ?? {}).length),
-    marks,
-    isGone: (part, pagesRead) =>
-      workbookPartMark(entries, part) === null &&
-      // Those of a range are not the sheet's.
-      isShown(part, range === undefined && pagesRead !== undefined ? pagesRead : new Set([page])),
-  };
+  return { page: pageOf, pageCount, pagesOfCell };
 };
 
 /** Sizes by number, with runs of the same one as one: a file from Excel may size every row. */
-const sizeRuns = (
+const sizePartsOf = (
+  is: SizePart["is"],
   sizes: Readonly<Record<string, number>> | undefined,
-  first = 1,
-  end = Infinity,
-): ReadonlyArray<SizeRun> => {
+): ReadonlyArray<SizePart> => {
   const runs: Array<SizeRun> = [];
-  const ordered = Object.entries(sizes ?? {}).flatMap(([key, size]) => {
-    const at = Number(key);
-    return at >= first && at <= end ? [[at, size] as const] : [];
-  });
+  const ordered = Object.entries(sizes ?? {}).map(([key, size]) => [Number(key), size] as const);
   for (const [at, size] of ordered.sort(([a], [b]) => a - b)) {
     const last = runs.at(-1);
     if (last !== undefined && last.to === at - 1 && last.size === size) last.to = at;
     else runs.push({ from: at, to: at, size });
   }
-  return runs;
+  return runs.map((run) => sizePart(is, run));
 };
 
-const sizeCount = (runs: ReadonlyArray<SizeRun>) =>
-  runs.reduce((sum, { from, to }) => sum + to - from + 1, 0);
+const sizePart = (is: SizePart["is"], run: SizeRun): SizePart => ({
+  is,
+  run,
+  length: JSON.stringify(sizesByNumber([run])).length,
+});
+
+/** The sizes of the columns or rows from `first` to `end`. */
+const sizesWithin = (sizes: ReadonlyArray<SizePart>, first: number, end: number) =>
+  sizes.flatMap((part) => {
+    const { from, to, size } = part.run;
+    if (to < first || from > end) return [];
+    return from >= first && to <= end
+      ? [part]
+      : [sizePart(part.is, { from: Math.max(from, first), to: Math.min(to, end), size })];
+  });
+
+const sizeCount = (sizes: ReadonlyArray<SizePart>) =>
+  sizes.reduce((sum, { run }) => sum + run.to - run.from + 1, 0);
 
 const sizesByNumber = (runs: ReadonlyArray<SizeRun>): Readonly<Record<string, number>> =>
   Object.fromEntries(

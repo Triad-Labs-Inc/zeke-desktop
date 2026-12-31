@@ -11,6 +11,7 @@ import { agentTitleConflict } from "./agentTitle.ts";
 import { decodeYDocFromUpdate } from "./docReading.ts";
 import { docYjsFragmentName } from "./docSchema.ts";
 import { docBlockAddress, type MarkdownLeftOut, parseAgentMarkdown } from "./markdownParse.ts";
+import type { SeenByVersions } from "./spaceAgentCalls.ts";
 import { applyDocPlan, type DocPlan } from "./studioDocApply.ts";
 import {
   describeDocBlock,
@@ -31,6 +32,7 @@ import {
   readDocModel,
 } from "./studioDocModel.ts";
 import type { StudioDocChanges } from "./studioDocRunChanges.ts";
+import { plainId } from "./versionedIds.ts";
 
 /**
  * An agent's edits of a private doc: a list of plain operations applied to
@@ -228,10 +230,12 @@ const planOps = (
   title: string,
   ops: ReadonlyArray<readonly [index: number, op: StudioDocOp]>,
   seen: StudioDocSeen,
-  isInSpace: boolean,
+  { isInSpace, isVersioned }: { readonly isInSpace: boolean; readonly isVersioned: boolean },
   attempt: (index: number, op: StudioDocOp, work: () => void) => void,
 ): DocPlan => {
   const { blocks, find } = model;
+  /** The block a line of Markdown says it stands for. */
+  const namedIn = (id: string) => (isVersioned ? plainId(id) : id);
   const plan: DocPlan = {
     title: null,
     runs: new Map(),
@@ -338,7 +342,8 @@ const planOps = (
       leftOut,
       misplaced,
       wideRows,
-    } = parseAgentMarkdown(markdown, agentDocSchema(), (id) => {
+    } = parseAgentMarkdown(markdown, agentDocSchema(), (given) => {
+      const id = namedIn(given);
       const node = find(id)?.node ?? null;
       if (node !== null) {
         if (named.has(node) || used.has(id)) throw wrong(`${id} is put in two places.`);
@@ -348,7 +353,7 @@ const planOps = (
     });
     const [address] = misplaced;
     if (address !== undefined) {
-      need(address.slice(docBlockAddress("").length));
+      need(namedIn(address.slice(docBlockAddress("").length)));
       throw wrong(`![](${address}) must be the whole of a line of its own.`);
     }
     const [row] = wideRows;
@@ -467,14 +472,18 @@ const planOps = (
  * Every id is of the doc as it is before the first of them. `seen` is what
  * the agent last read: an operation on a block that is no longer so is
  * refused, with the block as it is now. Text may go in after any block that
- * is still there. With `isInSpace` no answer tells a title it did not read.
+ * is still there. With `isInSpace` no answer tells a title it did not read, and
+ * with `isVersioned` the lines of Markdown may name a block with its version.
  * Throws on a doc the schema cannot read.
  */
 export const applyStudioDocOps = (
   doc: StudioDocState,
   ops: unknown,
   seen: StudioDocSeen,
-  { isInSpace = false }: { readonly isInSpace?: boolean } = {},
+  {
+    isInSpace = false,
+    isVersioned = false,
+  }: { readonly isInSpace?: boolean; readonly isVersioned?: SeenByVersions } = {},
 ): StudioDocOpsAnswer => {
   const whole = (code: StudioDocOpProblem["code"], message: string): StudioDocOpsAnswer => ({
     ok: false,
@@ -525,8 +534,13 @@ export const applyStudioDocOps = (
   const ydoc = decodeYDocFromUpdate(doc.update);
   try {
     const model = readDocModel(ydoc);
-    const plan = planOps(model, doc.title, read, seen, isInSpace, (index, op, work) =>
-      attempt(index, op.op, work),
+    const plan = planOps(
+      model,
+      doc.title,
+      read,
+      seen,
+      { isInSpace, isVersioned },
+      (index, op, work) => attempt(index, op.op, work),
     );
     if (problems.length > 0) return refusal();
 

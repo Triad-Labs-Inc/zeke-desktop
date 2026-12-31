@@ -1,13 +1,6 @@
 import { studioBoardOpFields } from "./studioBoardOpRules.ts";
 import { studioBoardVersion } from "./studioBoards.ts";
 import {
-  studioChartKinds,
-  studioChartLegendPositions,
-  studioChartMaxCategories,
-  studioChartMaxSeries,
-  studioChartValueFormats,
-} from "./studioCharts.ts";
-import {
   studioDefaultPreviewSheetCols,
   studioDefaultPreviewSheetRows,
   studioDefaultPreviewSlides,
@@ -27,6 +20,7 @@ import {
   studioSlidesPreviewHeight,
   studioSlidesPreviewWidth,
 } from "./studioDocumentContracts.ts";
+import { studioSheetChartFields, studioSheetOpFields } from "./studioSheetOpRules.ts";
 import {
   studioMaxSheetCells,
   studioMaxSheetCharts,
@@ -40,22 +34,15 @@ import {
   studioSheetsSchemaVersion,
 } from "./studioSheetsTypes.ts";
 import { studioSlideBuiltInThemes } from "./studioSlidesThemes.ts";
+import { studioSlideElementFields } from "./studioSlideElementRules.ts";
 import {
   studioMaxElementsPerSlide,
   studioMaxSlides,
   studioMaxTableCols,
   studioMaxTableRows,
-  studioSlideElementKinds,
-  studioSlideFontFamilies,
-  studioSlideFontWeights,
   studioSlideHeight,
-  studioSlideImageFits,
   studioSlideLayoutIds,
-  studioSlideShapeKinds,
   studioSlidesSchemaVersion,
-  studioSlideTableBorders,
-  studioSlideTextAligns,
-  studioSlideVerticalAligns,
   studioSlideWidth,
 } from "./studioSlidesTypes.ts";
 
@@ -116,109 +103,8 @@ const slidesGuide: StudioDocumentGuideResult = {
       notes: "Optional speaker notes string.",
       elements: "Array of positioned slide elements drawn in list order (later elements on top).",
     },
-    elementBaseFields: {
-      id: "Required unique ID across the whole deck (1-128 chars, [A-Za-z0-9_.:-]).",
-      kind: studioSlideElementKinds,
-      x: "Number >= 0 (slide pixels on 1280x720 canvas).",
-      y: "Number >= 0.",
-      width: "Positive number.",
-      height: "Positive number.",
-      rotation: "Optional degrees (-360..360).",
-      opacity: "Optional number (0..1).",
-      zIndex:
-        "Optional integer (-1000..1000); defaults to 0, drawn lowest-first (negative behind default elements, positive in front), ties broken by list order.",
-      groupId: "Optional safe ID to group sibling elements on the same slide.",
-    },
-    elementsByKind: {
-      text: {
-        required: ["id", "kind", "x", "y", "width", "height", "paragraphs"],
-        paragraphs:
-          'Array of { bullet?: true, runs: [{ text, bold?: true, italic?: true, underline?: true, color?: "#RRGGBB" }] }. Run text MUST NOT contain newline characters; use separate paragraphs instead.',
-        optional: {
-          fontSize: "Number in [8, 160] px (e.g. 42 title, 28 heading, 18-20 body, 14 caption).",
-          fontWeight: studioSlideFontWeights,
-          align: studioSlideTextAligns,
-          verticalAlign: studioSlideVerticalAligns,
-          fontFamily: studioSlideFontFamilies,
-          color: "#RRGGBB",
-          backgroundColor: "#RRGGBB",
-          borderColor: "#RRGGBB",
-          borderRadius: "Number in [0, 200]",
-          padding: "Number in [0, 120]",
-          lineHeight: "Number in [0.8, 3] (e.g. 1.25 - 1.45)",
-        },
-      },
-      shape: {
-        required: ["id", "kind", "shape", "x", "y", "width", "height"],
-        shape: studioSlideShapeKinds,
-        optional: {
-          fill: "#RRGGBB (omit for no fill)",
-          stroke: "#RRGGBB (omit for no stroke)",
-          strokeWidth: "Number in [0, 40]",
-          borderRadius: "Number in [0, 200]",
-          label:
-            '{ text: string, color?: "#RRGGBB", fontSize?: number in [8, 160], fontWeight?, align? }',
-          arrowStart: "true (lines only)",
-          arrowEnd: "true (lines only)",
-        },
-      },
-      table: {
-        required: ["id", "kind", "x", "y", "width", "height", "rows"],
-        rows: `Rectangular 2D array of strings (max ${studioMaxTableRows} rows x ${studioMaxTableCols} cols).`,
-        optional: {
-          headerRow: "boolean (default true)",
-          columnWidths: "Array of positive relative weights matching column count",
-          fontSize: "Number in [8, 64] px (default 14)",
-          borders: studioSlideTableBorders,
-          columnAligns: `Array of ${studioSlideTextAligns.join(" | ")} matching column count`,
-          headerFill: "#RRGGBB",
-          headerColor: "#RRGGBB",
-          stripeFill: "#RRGGBB",
-          borderColor: "#RRGGBB",
-          cellColor: "#RRGGBB",
-          cellFills: "2D array of '#RRGGBB' | null matching rows shape",
-        },
-      },
-      chart: {
-        required: ["id", "kind", "x", "y", "width", "height"],
-        reference:
-          "Provide either inline chart: StudioChartSpec or chartId referencing envelope charts.",
-        chartSpec: {
-          required: ["id", "kind", "categories", "series"],
-          kind: studioChartKinds,
-          categories: `Array of strings (max ${studioChartMaxCategories})`,
-          series: `Array of { id, name, values: (number | null)[], color?: "#RRGGBB" } (1..${studioChartMaxSeries} series; each values.length must equal categories.length)`,
-          optional: {
-            title: "string",
-            subtitle: "string",
-            xValues: "number[] (scatter charts)",
-            valueAxis: {
-              min: "number",
-              max: "number",
-              step: "positive number",
-              unit: "string (currency symbol prefix when format is 'currency', e.g. '$'; suffix for 'number'/'compact')",
-              format: studioChartValueFormats,
-            },
-            legendPosition: studioChartLegendPositions,
-            showDataLabels: "boolean",
-            showGridlines: "boolean",
-            stacked: "boolean",
-            palette: "Array of #RRGGBB colors",
-          },
-        },
-      },
-      image: {
-        required: ["id", "kind", "assetId", "x", "y", "width", "height"],
-        optional: {
-          fit: studioSlideImageFits,
-          crop: "{ left, top, right, bottom } fractions in [0, 0.95] with left+right <= 0.95 and top+bottom <= 0.95",
-          borderRadius: "Number in [0, 200]",
-          stroke: "#RRGGBB",
-          strokeWidth: "Number in [0, 40]",
-          alt: "string",
-        },
-      },
-    },
+    elementBaseFields: studioSlideElementFields.all,
+    elementsByKind: studioSlideElementFields.byKind,
     limits: {
       maxSlides: studioMaxSlides,
       maxElementsPerSlide: studioMaxElementsPerSlide,
@@ -446,58 +332,8 @@ const sheetsGuide: StudioDocumentGuideResult = {
       computedFieldsNote:
         "Do not hand-author value, formatted, error, evaluationSummary, or ironCalcSnapshotBase64 — IronCalc computes them automatically on create and patch.",
     },
-    sheetChartBinding: {
-      required: ["id", "sheetId", "kind", "categoriesRange", "seriesRanges"],
-      kind: studioChartKinds,
-      categoriesRange: 'A1 range on sheetId (e.g. "A2:A5").',
-      seriesRanges: 'Array of { id, name, range: "B2:B5", color?: "#RRGGBB" }.',
-      optional: {
-        title: "string",
-        subtitle: "string",
-        xValuesRange: 'A1 range for scatter charts (e.g. "B2:B5").',
-        valueAxis: {
-          min: "number",
-          max: "number",
-          step: "positive number",
-          unit: "string",
-          format: studioChartValueFormats,
-        },
-        legendPosition: studioChartLegendPositions,
-        showDataLabels: "boolean",
-        showGridlines: "boolean",
-        stacked: "boolean",
-        palette: "Array of #RRGGBB colors",
-      },
-    },
-    sheetPatchOps: [
-      {
-        op: "set_cell",
-        fields:
-          "{ sheetId, cell, input?: string | null, numberFormat?: string | null, style?: StudioSheetCellStyle | null }",
-      },
-      {
-        op: "set_cells",
-        fields:
-          "{ sheetId, cells: Record<A1Ref, { input?, numberFormat?, style? } | null> } (null deletes cell)",
-      },
-      {
-        op: "add_sheet",
-        fields: "{ name, sheetId?, index?, frozenRows?, frozenCols?, cells? }",
-      },
-      { op: "rename_sheet", fields: "{ sheetId, name }" },
-      { op: "delete_sheet", fields: "{ sheetId }" },
-      { op: "reorder_sheets", fields: "{ sheetIds: string[] }" },
-      { op: "set_freeze", fields: "{ sheetId, frozenRows?, frozenCols? }" },
-      {
-        op: "set_column_width",
-        fields: "{ sheetId, column: string | number, width: number | null }",
-      },
-      { op: "set_row_height", fields: "{ sheetId, row: number, height: number | null }" },
-      { op: "set_named_range", fields: "{ name, formula, scopeSheetId? }" },
-      { op: "remove_named_range", fields: "{ name, scopeSheetId? }" },
-      { op: "upsert_sheet_chart", fields: "{ chart: StudioSheetChartBinding }" },
-      { op: "remove_sheet_chart", fields: "{ chartId }" },
-    ],
+    sheetChartBinding: studioSheetChartFields,
+    sheetPatchOps: studioSheetOpFields,
     limits: {
       maxSheets: studioMaxSheets,
       maxCells: studioMaxSheetCells,

@@ -546,7 +546,7 @@ export const lockAgentWorkspace = (
       .for("share")
       .pipe(Effect.mapError(toDatabaseError));
     const present = yield* readAgentWorkspace(tx, connection, member.workspaceId);
-    yield* present.connection[need] ? Effect.void : Effect.fail(new AgentMayNot());
+    yield* present.connection[need] ? Effect.void : new AgentMayNot();
   });
 
 /** What a person chose on the approval page. */

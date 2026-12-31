@@ -18,6 +18,12 @@ import type {
   WorkbookAgentEdited,
   ZekeToolResponse,
 } from "@zeke/shared";
+import {
+  editNotes,
+  maxNamedInEdit,
+  refusedOpLines,
+  sameAsBefore,
+} from "@zeke/shared/agentSpaceEditing";
 import { cleanAgentText, cleanThreadLabel } from "@zeke/shared/agentText";
 import { docEditorNames } from "@zeke/shared/docAgentRunWords";
 import { newestDocFormatVersionOf } from "@zeke/shared/docRules";
@@ -89,10 +95,7 @@ const maxSeenBytes = 480 * 1024;
 const maxSeenMarks = 20_000;
 const maxPartIdLength = 300;
 const maxStateVectorLength = 256 * 1024;
-/** How many blocks, items or slides an answer names. */
-const maxNamed = 200;
 const maxReadAgain = 20;
-const maxProblems = 5;
 
 /** What the room compares: the marks of what is `named` first, then the latest read, while there is room. */
 const seenMarks = (view: SpaceDocView, named: ReadonlyArray<string>) => {
@@ -220,12 +223,7 @@ const whyRefused = (
       : (problems[0]?.code ?? "invalid_payload"),
     [
       ...(changedBy === null ? [] : [whoFirst(changedBy)]),
-      ...problems.slice(0, maxProblems).map(({ index, op, message }) => {
-        const where = index === null ? "" : `${opsKey}[${index}]${op === null ? "" : ` (${op})`}: `;
-        // What the server shows with it is left out here: reading it is what counts.
-        return cleanAgentText(`${where}${message.replace(/ It is shown here.*$/su, "")}`);
-      }),
-      ...(problems.length > maxProblems ? [`${problems.length - maxProblems} more.`] : []),
+      ...refusedOpLines(problems, opsKey),
       ...(changedBy === null && problems.every(({ code }) => code !== "version_conflict")
         ? []
         : [
@@ -274,52 +272,28 @@ const workbookRefused = partsRefused({
     "Read what you change with zeke_read_space_sheets and `sheet`, and for a few cells `range`.",
 });
 
-export const sameAsBefore = {
-  doc: "The doc read like this already, so nothing was changed.",
-  slides: "The deck looked like this already, so nothing was changed.",
-  sheets: "The workbook held this already, so nothing was changed.",
-  whiteboard: "The whiteboard looked like this already, so nothing was changed.",
-} as const satisfies Record<StudioSpaceEditKind, string>;
-
 const withNotes = (notes: ReadonlyArray<string>) => (notes.length === 0 ? {} : { notes });
 
-const docDone = (
-  { runId, title, written, leftOut, lostComments }: DocAgentEdited,
-  { ops }: SpaceDocEditWork,
-): WorkDone => ({
-  title,
-  isSame: runId === null,
-  told: {
-    changed: written.slice(0, maxNamed).map(({ id, wasId, start }) => ({
-      id: cleanAgentText(id),
-      ...(wasId === undefined ? {} : { wasId: cleanAgentText(wasId) }),
-      start: cleanAgentText(start),
-    })),
-    ...withNotes([
-      ...(runId === null ? [sameAsBefore.doc] : []),
-      ...(leftOut.pictures > 0
-        ? [
-            "Pictures in the markdown were left out, but for their words: agents can't add pictures.",
-          ]
-        : []),
-      ...(leftOut.links
-        ? [
-            "Links that are not to a web page or an email address were left out, but for their words.",
-          ]
-        : []),
-      ...(leftOut.tables ? ["A table too large for a doc went in as plain text."] : []),
-      ...(lostComments === 0 ? [] : [`${lostComments} comments went with the words they were on.`]),
-      ...(written.length > maxNamed
-        ? [`${written.length} blocks changed; these are the first ${maxNamed}.`]
-        : []),
-    ]),
-  },
-  learnt: {
-    title: ops.some(({ op }) => op === "set_title") ? title : null,
-    written,
-    goneIds: ops.flatMap((op) => ("blocks" in op ? op.blocks : [])),
-  },
-});
+const docDone = (edited: DocAgentEdited, { ops }: SpaceDocEditWork): WorkDone => {
+  const { runId, title, written } = edited;
+  return {
+    title,
+    isSame: runId === null,
+    told: {
+      changed: written.slice(0, maxNamedInEdit).map(({ id, wasId, start }) => ({
+        id: cleanAgentText(id),
+        ...(wasId === undefined ? {} : { wasId: cleanAgentText(wasId) }),
+        start: cleanAgentText(start),
+      })),
+      ...withNotes(editNotes("doc", edited)),
+    },
+    learnt: {
+      title: ops.some(({ op }) => op === "set_title") ? title : null,
+      written,
+      goneIds: ops.flatMap((op) => ("blocks" in op ? op.blocks : [])),
+    },
+  };
+};
 
 const boardDone = (
   { runId, title, ids, written }: BoardAgentEdited,
@@ -328,15 +302,10 @@ const boardDone = (
   title,
   isSame: runId === null,
   told: {
-    changed: written.slice(0, maxNamed).map(({ id }) => cleanAgentText(id)),
+    changed: written.slice(0, maxNamedInEdit).map(({ id }) => cleanAgentText(id)),
     // The names are the agent's own.
     ...(Object.keys(ids).length === 0 ? {} : { ids }),
-    ...withNotes([
-      ...(runId === null ? [sameAsBefore.whiteboard] : []),
-      ...(written.length > maxNamed
-        ? [`${written.length} items changed; these are the first ${maxNamed}.`]
-        : []),
-    ]),
+    ...withNotes(editNotes("whiteboard", { runId, written })),
   },
   learnt: {
     title: asked === undefined ? null : title,
@@ -355,15 +324,10 @@ const deckDone = (
   title,
   isSame: runId === null,
   told: {
-    changed: written.slice(0, maxNamed).map(({ id }) => cleanAgentText(id)),
+    changed: written.slice(0, maxNamedInEdit).map(({ id }) => cleanAgentText(id)),
     // The names are the agent's own.
     ...(Object.keys(ids).length === 0 ? {} : { ids }),
-    ...withNotes([
-      ...(runId === null ? [sameAsBefore.slides] : []),
-      ...(written.length > maxNamed
-        ? [`${written.length} slides and objects changed; these are the first ${maxNamed}.`]
-        : []),
-    ]),
+    ...withNotes(editNotes("slides", { runId, written })),
   },
   learnt: {
     title: asked === undefined ? null : title,

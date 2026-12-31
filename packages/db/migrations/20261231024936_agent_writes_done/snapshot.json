@@ -1,0 +1,336 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "513d2e40-0d3e-4da5-80d1-72d56d1a6880",
+  "prevIds": [
+    "0d16506b-80b8-464d-9e02-f7f0826f649e"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "agent_writes_done"
+      ],
+      "writes": [
+        "s|tbl|public.agent_writes_done",
+        "n|tbl|public.agent_writes_done",
+        "e|tbl|public.agent_writes_done",
+        "n|rel|public.agent_writes_done",
+        "n|type|public.agent_writes_done",
+        "n|rel|public.agent_writes_done_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "agent_writes_done",
+        "agent_writes_done_workspace_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.agent_writes_done_workspace_id_idx",
+        "n|idx|public.agent_writes_done_workspace_id_idx",
+        "e|idx|public.agent_writes_done_workspace_id_idx",
+        "n|rel|public.agent_writes_done_workspace_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.agent_writes_done",
+        "n|sch|public",
+        "n|col|public.agent_writes_done.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "agent_writes_done",
+        "agent_writes_done_connection_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.agent_writes_done_connection_id_idx",
+        "n|idx|public.agent_writes_done_connection_id_idx",
+        "e|idx|public.agent_writes_done_connection_id_idx",
+        "n|rel|public.agent_writes_done_connection_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.agent_writes_done",
+        "n|sch|public",
+        "n|col|public.agent_writes_done.connection_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "agent_writes_done",
+        "agent_writes_done_created_at_idx"
+      ],
+      "writes": [
+        "s|idx|public.agent_writes_done_created_at_idx",
+        "n|idx|public.agent_writes_done_created_at_idx",
+        "e|idx|public.agent_writes_done_created_at_idx",
+        "n|rel|public.agent_writes_done_created_at_idx"
+      ],
+      "reads": [
+        "n|tbl|public.agent_writes_done",
+        "n|sch|public",
+        "n|col|public.agent_writes_done.created_at"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "agent_writes_done"
+      ],
+      "writes": [
+        "s|fk|public.agent_writes_done.agent_writes_done_workspace_id_workspaces_id_fkey",
+        "n|fk|public.agent_writes_done.agent_writes_done_workspace_id_workspaces_id_fkey",
+        "e|fk|public.agent_writes_done.agent_writes_done_workspace_id_workspaces_id_fkey",
+        "n|con|public.agent_writes_done.agent_writes_done_workspace_id_workspaces_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.agent_writes_done",
+        "n|sch|public",
+        "n|tbl|public.workspaces",
+        "n|sch|public",
+        "n|col|public.agent_writes_done.workspace_id",
+        "n|col|public.workspaces.id",
+        "e|uniqueness|public.workspaces.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "agent_writes_done"
+      ],
+      "writes": [
+        "s|fk|public.agent_writes_done.agent_writes_done_connection_id_agent_connections_id_fkey",
+        "n|fk|public.agent_writes_done.agent_writes_done_connection_id_agent_connections_id_fkey",
+        "e|fk|public.agent_writes_done.agent_writes_done_connection_id_agent_connections_id_fkey",
+        "n|con|public.agent_writes_done.agent_writes_done_connection_id_agent_connections_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.agent_writes_done",
+        "n|sch|public",
+        "n|tbl|public.agent_connections",
+        "n|sch|public",
+        "n|col|public.agent_writes_done.connection_id",
+        "n|col|public.agent_connections.id",
+        "e|uniqueness|public.agent_connections.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "agent_writes_done",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_writes_done",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_writes_done",
+        "name": "workspace_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_writes_done",
+        "name": "connection_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_writes_done",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_writes_done",
+        "name": "agent_writes_done_workspace_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_writes_done",
+        "name": "agent_writes_done_connection_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "connection_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_writes_done",
+        "name": "agent_writes_done_created_at_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_writes_done",
+        "name": "agent_writes_done_workspace_id_workspaces_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspaces",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_writes_done",
+        "name": "agent_writes_done_connection_id_agent_connections_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "connection_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "agent_connections",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_writes_done",
+        "name": "agent_writes_done_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}

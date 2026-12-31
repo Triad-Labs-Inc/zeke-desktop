@@ -206,6 +206,13 @@ export {
   listSpaceDocsForAgent,
 } from "./agentSpaces.ts";
 export {
+  AgentDocMadeBefore,
+  AgentEditDoneBefore,
+  createDocAsAgent,
+  openDocCallAsAgent,
+  sweepAgentWritesDone,
+} from "./agentSpaceWrites.ts";
+export {
   findOAuthClient,
   type OAuthClientRow,
   sweepOAuthTokens,

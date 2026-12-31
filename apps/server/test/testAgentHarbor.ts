@@ -1,6 +1,7 @@
 import { assert } from "@effect/vitest";
 import {
   addChannelMember,
+  agentPlacesSeen,
   createChannel,
   createDocInSpace,
   createSpace,
@@ -9,8 +10,10 @@ import {
   findChannelAccess,
   findSpaceAccess,
   findWorkspaceMember,
+  listWorkspacesForAgent,
   removeChannelMember,
   sendMessage,
+  setAgentConnectionAccess,
   setAgentConversationOpen,
   startConversation,
 } from "@zeke/db";
@@ -107,6 +110,9 @@ const writers: Readonly<Record<DocKind, (text: string) => Uint8Array>> = {
 /** One of `kind` that says `text`. */
 export const saying = (kind: DocKind, text: string) => writers[kind](text);
 
+/** An ID for one call, as an agent makes one up. */
+export const newCallId = () => `call-${crypto.randomUUID().slice(0, 8)}`;
+
 /** A call of each tool that needs a workspace. A new tool has to be added here. */
 export const callsOf = (
   { launch, docs }: Pick<Harbor["ids"], "launch" | "docs">,
@@ -123,6 +129,27 @@ export const callsOf = (
   read_slides: { deck: docs.slides },
   read_sheets: { workbook: docs.sheets },
   read_whiteboard: { whiteboard: docs.whiteboard },
+  create_item: { space: launch, kind: "doc", title: "New", callId: newCallId() },
+  edit_doc: {
+    doc: docs.doc,
+    ops: [{ op: "insert_blocks", after: null, markdown: "New" }],
+    callId: newCallId(),
+  },
+  edit_slides: {
+    deck: docs.slides,
+    slideOps: [{ op: "add_slide", title: "New" }],
+    callId: newCallId(),
+  },
+  edit_sheets: {
+    workbook: docs.sheets,
+    sheetOps: [{ op: "add_sheet", name: "New" }],
+    callId: newCallId(),
+  },
+  edit_whiteboard: {
+    whiteboard: docs.whiteboard,
+    boardOps: [{ op: "add_sticky", text: "New" }],
+    callId: newCallId(),
+  },
 });
 
 /**
@@ -131,9 +158,12 @@ export const callsOf = (
  * one with Bob and Cy. Elsewhere is Bob's alone. In each, someone said a
  * "secret". She can edit in the Space Launch, where one of each kind of doc
  * says a "secret" as well. Her agent may use Harbor and Fernhill, not Marlow,
- * and send there.
+ * send there, and write in Spaces only with `edit`.
  */
-export const makeHarbor = (role: "member" | "guest" = "member", { send = true } = {}) =>
+export const makeHarbor = (
+  role: "member" | "guest" = "member",
+  { send = true, edit = false }: { readonly send?: boolean; readonly edit?: boolean } = {},
+) =>
   Effect.gen(function* () {
     const t = yield* makeAda;
     const { db } = t;
@@ -277,7 +307,7 @@ export const makeHarbor = (role: "member" | "guest" = "member", { send = true } 
     const { access: token } = yield* t.connect(clientId, {
       workspaces: [harbor, t.fernhill],
       send,
-      edit: false,
+      edit,
     });
     const connection = yield* t.connectionTo(clientId);
     assert.isDefined(connection);
@@ -294,11 +324,19 @@ export const makeHarbor = (role: "member" | "guest" = "member", { send = true } 
         const access = yield* db(findChannelAccess(workspace.member, channelId));
         yield* db(setAgentConversationOpen(workspace, access, isOpen));
       });
+    /** Turns sending or editing on from a screen that is up to date. */
+    const turnOn = (access: { readonly canSend?: true; readonly canEdit?: true }) =>
+      Effect.gen(function* () {
+        const shown = yield* db(listWorkspacesForAgent({ userId: adaId, connection }));
+        const placesSeen = agentPlacesSeen(connection, shown);
+        yield* db(setAgentConnectionAccess(connection, { ...access, placesSeen }));
+      });
     return {
       ...t,
       ids: { harbor, elsewhere, plans, lost, never, far, dm, group, launch, docs },
       said,
       adaId,
+      bob,
       bobId,
       cyId: cy.user.id,
       clientId,
@@ -312,6 +350,7 @@ export const makeHarbor = (role: "member" | "guest" = "member", { send = true } 
       call,
       found,
       setOpen,
+      turnOn,
       spaceOf,
       makeSpace,
       fillRoom,

@@ -13,11 +13,13 @@ export const depsOf = ({
   database,
   rooms,
   sending,
-}: Pick<Ada, "database" | "rooms" | "sending">) => ({
+  services,
+}: Pick<Ada, "database" | "rooms" | "sending" | "services">) => ({
   database,
   sending,
   origin: localServerOrigin,
   readSnapshot: rooms.docRooms.readSnapshot,
+  services,
 });
 
 export const postMcp = (

@@ -615,7 +615,7 @@ export class Docs extends Context.Service<
       access: DocAccess,
       callIds: ReadonlyArray<string>,
       options?: Parameters<typeof dropDocAgentCalls>[2],
-    ) => Effect.Effect<void, WorkspacesUnavailable>;
+    ) => Effect.Effect<boolean, WorkspacesUnavailable>;
     /** What is on record of the person's own call. */
     readonly readAgentCall: (
       access: DocAccess,

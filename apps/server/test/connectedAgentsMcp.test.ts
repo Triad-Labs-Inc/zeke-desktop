@@ -90,8 +90,9 @@ describe("the MCP server", () => {
             version,
           );
           assert.deepStrictEqual(
-            said.tools.filter(({ annotations }) => annotations?.readOnlyHint !== true),
-            said.tools.filter(({ name }) => name === "send_message"),
+            said.tools.map(({ annotations }) => annotations?.readOnlyHint),
+            agentTools.map(({ needs }) => needs === "read"),
+            version,
           );
           assert.deepStrictEqual(said.workspaces, ["Fernhill Labs"], version);
           assert.isAbove(said.types.length, 0);

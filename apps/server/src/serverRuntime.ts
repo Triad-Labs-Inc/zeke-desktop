@@ -3,6 +3,7 @@ import {
   Database,
   makeAuthDatabase,
   makeDatabase,
+  sweepAgentWritesDone,
   sweepOAuthTokens as sweepExpiredOAuthTokens,
   sweepUnapprovedOAuthClients,
 } from "@zeke/db";
@@ -206,6 +207,7 @@ const makeDatabaseServices = (
       secret: secrets.betterAuthSecret,
       publicOrigin,
     });
+    const docs = Docs.fromDatabase(database, publicOrigin);
     const linkPreviews = LinkPreviews.fromDatabase(database, {
       // Called as a plain function, never as a method of another object.
       fetch: (input, init) => fetch(input, init),
@@ -263,6 +265,10 @@ const makeDatabaseServices = (
               ),
             },
             readSnapshot: docRooms.readSnapshot,
+            services: Context.make(Docs, docs).pipe(
+              Context.add(DocRooms, docRooms),
+              Context.add(Rooms, rooms),
+            ),
             allowsLookup: allowedBy(agentsRateLimits.lookup),
           })
         : ConnectedAgents.none;
@@ -279,6 +285,10 @@ const makeDatabaseServices = (
         Effect.provideService(Database, database),
         Effect.asVoid,
       ),
+      sweepAgentWrites: sweepAgentWritesDone.pipe(
+        Effect.provideService(Database, database),
+        Effect.asVoid,
+      ),
       ingestProxy,
       appleAppSiteAssociation,
       androidAssetLinks,
@@ -291,7 +301,7 @@ const makeDatabaseServices = (
       invites: Invites.fromDatabase(database, publicOrigin, email),
       channels: Channels.fromDatabase(database, { slackBot: slackSetUp?.botOn === true }),
       conversations: Conversations.fromDatabase(database),
-      docs: Docs.fromDatabase(database, publicOrigin),
+      docs,
       spaces: Spaces.fromDatabase(database),
       docMedia: DocMedia.fromDatabase(database, fileStore),
       messages,
@@ -340,6 +350,7 @@ const servicesWithoutDatabase = {
   connectedAgents: ConnectedAgents.none,
   sweepOAuthClients: Effect.void,
   sweepOAuthTokens: Effect.void,
+  sweepAgentWrites: Effect.void,
   ingestProxy: IngestProxy.none,
   appleAppSiteAssociation: AppleAppSiteAssociation.none,
   androidAssetLinks: AndroidAssetLinks.none,
@@ -429,6 +440,7 @@ export const makeServerRuntime = (input: {
       connectedAgents,
       sweepOAuthClients,
       sweepOAuthTokens,
+      sweepAgentWrites,
       ingestProxy,
       appleAppSiteAssociation,
       androidAssetLinks,
@@ -492,6 +504,7 @@ export const makeServerRuntime = (input: {
             linkPreviews.sweep,
             sweepOAuthClients,
             sweepOAuthTokens,
+            sweepAgentWrites,
             // "Keep messages" (`messageRetentionSweep.ts`): after the files
             // sweep, so the bytes it leaves wait for the next run's.
             retentionSweep(fileStore, messageFiles, budget).pipe(

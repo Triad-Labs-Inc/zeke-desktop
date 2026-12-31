@@ -11,6 +11,7 @@ import {
 } from "./agentTitle.ts";
 import { decodeYDocFromUpdate } from "./docReading.ts";
 import { lastIndexWhere } from "./lastIndex.ts";
+import type { SeenByVersions } from "./spaceAgentCalls.ts";
 import {
   applyStudioBoardOps,
   type StudioBoardOpProblem,
@@ -49,6 +50,7 @@ export interface SpaceBoardSeen {
   readonly title: string | null;
   /** The {@link studioBoardItemMark} of each item it read. */
   readonly items: ReadonlyMap<string, string>;
+  readonly isVersioned?: SeenByVersions;
 }
 
 /** What one call changed, as JSON holds it. */
@@ -117,7 +119,10 @@ export const applySpaceBoardOps = (
     const applied =
       request.boardOps.length === 0
         ? ({ ok: true, body: before, ids: {} } as const)
-        : applyStudioBoardOps(before, request.boardOps, seen.items, { isInSpace: true });
+        : applyStudioBoardOps(before, request.boardOps, seen.items, {
+            isInSpace: true,
+            isVersioned: seen.isVersioned,
+          });
     if (!applied.ok) problems.push(...applied.problems);
     if (!applied.ok || problems.length > 0 || next === null) return { ok: false, problems };
 

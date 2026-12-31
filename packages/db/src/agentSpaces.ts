@@ -2,7 +2,13 @@ import type { DocAccessRole, DocKind } from "@zeke/shared/docRules";
 import { and, count, desc, eq, isNotNull, isNull, sql, type SQL } from "drizzle-orm";
 import { Effect } from "effect";
 import type { AgentWorkspace } from "./agentConnections.ts";
-import { Database, type DatabaseError, drizzleOf, toDatabaseError } from "./Database.ts";
+import {
+  Database,
+  type DatabaseError,
+  drizzleOf,
+  toDatabaseError,
+  type Transaction,
+} from "./Database.ts";
 import { type DocAccess, NoDocAccess } from "./docs.ts";
 import {
   docBlocks,
@@ -52,7 +58,7 @@ const inTheirSpaces = ({ member }: AgentWorkspace, more: SQL | undefined) =>
 
 /** Exported for its plan test. */
 export const spaceDocsQuery = (
-  db: ReturnType<typeof drizzleOf>,
+  db: ReturnType<typeof drizzleOf> | Transaction,
   workspace: AgentWorkspace,
   more: SQL | undefined,
   limit: number,

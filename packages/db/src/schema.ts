@@ -1152,6 +1152,35 @@ export const agentConnectionWorkspaces = pgTable(
 );
 
 /**
+ * What a connected agent's calls did in Spaces that no other record tells
+ * (`agentSpaceWrites.ts`), so that one sent again is not done twice: each doc
+ * it made, by the doc's id, and each edit whose run is forgotten, by the
+ * call's. Both ids come from the call. Nothing ties a row to its doc, for it
+ * must outlive that: a doc deleted since is not made again. A sweep deletes
+ * the row after a month.
+ */
+export const agentWritesDone = pgTable(
+  "agent_writes_done",
+  {
+    id: uuid("id").primaryKey(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    connectionId: text("connection_id")
+      .notNull()
+      .references(() => agentConnections.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    // The foreign keys', for deleting a workspace and ending a connection.
+    index("agent_writes_done_workspace_id_idx").on(table.workspaceId),
+    index("agent_writes_done_connection_id_idx").on(table.connectionId),
+    // The sweep's.
+    index("agent_writes_done_created_at_idx").on(table.createdAt),
+  ],
+);
+
+/**
  * The conversations a person opened to a connection, one by one; no agent
  * reads any other. Only someone in the conversation has one: the foreign
  * key to their `channel_members` row deletes it when they leave the

@@ -9,6 +9,7 @@ import { type AgentOfToken, findAgentOfToken } from "./agentOfToken.ts";
 import { agentScopes } from "./agentScopes.ts";
 import type { AgentSendingDeps } from "./agentSending.ts";
 import { knownAppOf } from "./appIdentity.ts";
+import type { AgentSpaceWritesDeps } from "./agentSpaceWrites.ts";
 import type { AllowsAddress, ReadBody } from "./connectedAgentsService.ts";
 
 /**
@@ -21,7 +22,7 @@ import type { AllowsAddress, ReadBody } from "./connectedAgentsService.ts";
  * computer, would add nothing.
  */
 
-/** Room for the longest request of today's tools many times over. */
+/** Room for the longest text one edit takes (`studioMaxDocMarkdownLength`). In a script of three bytes to a letter that much goes in two. */
 const mcpMaxBytes = 256 * 1024;
 /** The messages of one request, in the protocol version that has batches. */
 const mcpMaxBatch = 10;
@@ -33,6 +34,8 @@ export interface McpRouteDeps {
   readonly publicOrigin: string;
   readonly readSnapshot: DocRooms["Service"]["readSnapshot"];
   readonly sending: AgentSendingDeps;
+  /** What a change to a doc goes through. */
+  readonly services: AgentSpaceWritesDeps["services"];
   readonly allowsRequest: AllowsAddress;
   /** Whether a connection, by its id, may call now. */
   readonly allowsCall: (connectionId: string) => Effect.Effect<boolean>;
@@ -126,6 +129,7 @@ export const makeMcpRoute = (deps: McpRouteDeps) => {
         origin: publicOrigin,
         readSnapshot: deps.readSnapshot,
         sending: deps.sending,
+        services: deps.services,
         refusedFor: (need) => {
           missing = agentScopes[need];
         },

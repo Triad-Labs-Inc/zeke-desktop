@@ -19,7 +19,15 @@ export interface SpaceDocSeen {
   readonly title: string | null;
   /** The mark of each part it read. */
   readonly parts: ReadonlyMap<string, string>;
+  readonly isVersioned?: SeenByVersions;
 }
+
+/**
+ * Whether an outside agent told what it read, by versions (`spaceVersions.ts`). It can make those
+ * up, and nobody else keeps what it read, so all an operation goes by must be as it is now. Of
+ * Studio's agents some of that only has to have been read.
+ */
+export type SeenByVersions = boolean | undefined;
 
 export interface SpaceOpProblem {
   /** Which operation, counted from 0; `null` for the call or the doc as a whole. */

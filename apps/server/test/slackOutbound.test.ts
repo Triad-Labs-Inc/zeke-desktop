@@ -71,6 +71,8 @@ import {
 import { emojiOfSlackName } from "@zeke/shared/slackText";
 import { Context, Effect } from "effect";
 import { answerMcp } from "../src/connectedAgents/agentMcpServer.ts";
+import { DocRooms } from "../src/DocRooms.ts";
+import { Docs } from "../src/Docs.ts";
 import { LinkPreviews } from "../src/LinkPreviews.ts";
 import { Messages } from "../src/Messages.ts";
 import { makeSendAsAgent } from "../src/messageSending.ts";
@@ -645,6 +647,10 @@ describe("what members write in a channel synced with Slack", () => {
                 origin: localServerOrigin,
                 readSnapshot: () => Effect.succeed(null),
                 sending: { allowsSend: () => Effect.succeed(true), sendAsAgent },
+                services: Context.make(Docs, Docs.unavailable).pipe(
+                  Context.add(DocRooms, DocRooms.none),
+                  Context.add(Rooms, team.rooms),
+                ),
                 request: mcpRequest(),
                 body: toolCall("send_message", {
                   workspace: team.workspaceId,

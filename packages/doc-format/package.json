@@ -19,6 +19,7 @@
     "./spaceDeckAgents": "./src/spaceDeckAgents.ts",
     "./spaceReading": "./src/spaceReading.ts",
     "./spaceRunSteps": "./src/spaceRunSteps.ts",
+    "./spaceVersions": "./src/spaceVersions.ts",
     "./spaceWorkbookAgents": "./src/spaceWorkbookAgents.ts",
     "./studioBoardAgents": "./src/studioBoardAgents.ts",
     "./studioDocAgents": "./src/studioDocAgents.ts",

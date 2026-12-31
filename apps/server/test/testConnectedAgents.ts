@@ -10,6 +10,8 @@ import {
 } from "../src/connectedAgents/connectedAgentsService.ts";
 import { Channels } from "../src/Channels.ts";
 import type { AgentSendingDeps } from "../src/connectedAgents/agentSending.ts";
+import { DocRooms } from "../src/DocRooms.ts";
+import { Docs } from "../src/Docs.ts";
 import { LinkPreviews } from "../src/LinkPreviews.ts";
 import { Messages } from "../src/Messages.ts";
 import { makeSendAsAgent } from "../src/messageSending.ts";
@@ -25,8 +27,8 @@ import {
   makeTestHandler,
   testSecrets,
 } from "./testBetterAuth.ts";
-import { makeRecordingDocRooms } from "./testDocRooms.ts";
-import { makeRecordingRooms } from "./testRooms.ts";
+import { makeRooms } from "./testDocAgentRoutes.ts";
+import { makeRecordingDocRooms, type RecordedDocRooms } from "./testDocRooms.ts";
 
 /**
  * Apps signing in, through the Worker's own handler and the real local
@@ -48,10 +50,43 @@ export const makeAgentsServer = (
 ) =>
   Effect.gen(function* () {
     const server = yield* makeSignInServer;
-    const recorded = makeRecordingDocRooms();
+    // Each doc's room is the real one from the first change on, over what `snapshots` holds.
+    const heldBy = (docId: string) => {
+      const held = recorded.snapshots.get(docId);
+      return held === "unreachable" ? undefined : held;
+    };
+    const liveDocs = makeRooms(heldBy);
+    /** How many of the next changes are made without their answer coming back. */
+    const lostAnswers = { current: 0 };
+    const recorded: RecordedDocRooms = makeRecordingDocRooms({
+      ...liveDocs.transport,
+      applyAgentCall: (input) =>
+        recorded.snapshots.get(input.doc.docId) === "unreachable"
+          ? Effect.fail("down")
+          : Effect.flatMap(liveDocs.transport.applyAgentCall(input), (answer) =>
+              Effect.suspend(() => {
+                if (lostAnswers.current === 0) return Effect.succeed(answer);
+                lostAnswers.current -= 1;
+                return Effect.fail("lost");
+              }),
+            ),
+      readSnapshot: (docId) =>
+        Effect.suspend(() => {
+          recorded.snapshotReads.push(docId);
+          if (recorded.snapshots.get(docId) === "unreachable") return Effect.fail("down");
+          const room = liveDocs.openRoom(docId);
+          return Effect.succeed(
+            room === undefined ? (heldBy(docId) ?? null) : room.core.readSnapshot(),
+          );
+        }),
+    });
+    const writeServices = Context.make(Docs, server.docs).pipe(
+      Context.add(DocRooms, recorded.docRooms),
+      Context.add(Rooms, server.rooms),
+    );
     const fetched: Array<{ readonly url: string; readonly init: RequestInit | undefined }> = [];
     // What the app's own send and an agent's both use, and what they told.
-    const live = makeRecordingRooms();
+    const live = server.recordedRooms;
     const pushes = makeRecordingPushWork();
     const pagesRead: Array<string> = [];
     const services = {
@@ -108,11 +143,16 @@ export const makeAgentsServer = (
       allowsCall: () => Effect.succeed(true),
       sending,
       readSnapshot: recorded.docRooms.readSnapshot,
+      services: writeServices,
       allowsLookup: () => Effect.succeed(true),
       ...deps,
     });
     const logLines: Array<string> = [];
-    const handler = makeTestHandler(server.auth, { connectedAgents, ...services }, logLines);
+    const handler = makeTestHandler(
+      server.auth,
+      { ...server, ...services, docRooms: recorded.docRooms, connectedAgents },
+      logLines,
+    );
     const fetch = (path: string, init?: RequestInit) => Effect.promise(() => handler(path, init));
     const register = (body: unknown, headers: Record<string, string> = {}) =>
       fetch(agentsAuthPaths.register, {
@@ -125,6 +165,9 @@ export const makeAgentsServer = (
     return {
       ...server,
       rooms: recorded,
+      services: writeServices,
+      liveRoomOf: liveDocs.roomOf,
+      lostAnswers,
       messages: services.messages,
       sendAsAgentWith,
       sending,

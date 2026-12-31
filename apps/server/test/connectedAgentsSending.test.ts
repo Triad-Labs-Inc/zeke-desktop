@@ -1,7 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
   type AgentConnection,
-  agentPlacesSeen,
   deleteMessage,
   editMessage,
   endAgentConnection,
@@ -11,7 +10,6 @@ import {
   leaveWorkspace,
   listChannelSequences,
   listMessagesBefore,
-  listWorkspacesForAgent,
   setAgentConnectionAccess,
   setChannelArchived,
   setConnectedAgentsEnabled,
@@ -170,14 +168,7 @@ describe("a message an agent sends", () => {
           off.text,
           "Not sent. Notes can't send messages yet. To let it, the person opens Zeke, goes to Settings › Connected agents › Notes and turns on Send messages.",
         );
-        const { connection } = t;
-        const shown = yield* t.db(listWorkspacesForAgent({ userId: t.adaId, connection }));
-        yield* t.db(
-          setAgentConnectionAccess(connection, {
-            canSend: true,
-            placesSeen: agentPlacesSeen(connection, shown),
-          }),
-        );
+        yield* t.turnOn({ canSend: true });
         yield* t.db(setConnectedAgentsEnabled(bob, false));
         refusedWith(yield* send(t, {}, "general"), "An admin turned off connected agents");
         yield* t.db(endAgentConnection(t.connection));

@@ -6,6 +6,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./agentSpaceEditing": "./src/agentSpaceEditing.ts",
     "./agentSpaceReading": "./src/agentSpaceReading.ts",
     "./agentText": "./src/agentText.ts",
     "./agentWorkspaceReading": "./src/agentWorkspaceReading.ts",
@@ -102,6 +103,7 @@
     "./studioDocumentContracts": "./src/studioDocumentContracts.ts",
     "./studioDocumentGuide": "./src/studioDocumentGuide.ts",
     "./studioFileUrls": "./src/studioFileUrls.ts",
+    "./studioSheetOpRules": "./src/studioSheetOpRules.ts",
     "./studioSheets": "./src/studioSheets.ts",
     "./studioSheetsCsv": "./src/studioSheetsCsv.ts",
     "./studioSheetsPatch": "./src/studioSheetsPatch.ts",
@@ -112,6 +114,7 @@
     "./studioPrivateFiles": "./src/studioPrivateFiles.ts",
     "./studioQuestions": "./src/studioQuestions.ts",
     "./studioRasterDimensions": "./src/studioRasterDimensions.ts",
+    "./studioSlideElementRules": "./src/studioSlideElementRules.ts",
     "./studioSlides": "./src/studioSlides.ts",
     "./studioSlidesCharts": "./src/studioSlidesCharts.ts",
     "./studioSlidesClipboard": "./src/studioSlidesClipboard.ts",

@@ -24,6 +24,7 @@ import {
 import { tsMicros } from "./historyBand.ts";
 import type { DeletedMessage, MessageDeleteOutcome } from "./messageDeletes.ts";
 import {
+  agentWritesDone,
   docAgentRunCalls,
   channelMembers,
   channels,
@@ -1153,15 +1154,26 @@ export const holdSlackLockForTests = (input: {
     );
   });
 
+interface WorkHeld<A, E> {
+  readonly work: Effect.Effect<A, E>;
+  readonly onceWaiting: Effect.Effect<void>;
+}
+
 /**
  * Runs `work` while the message's row is locked, does `onceWaiting` when
  * `work` waits for that row, and then lets go. For tests only.
  */
-export const holdMessageForTests = <A, E>(input: {
-  readonly messageId: string;
-  readonly work: Effect.Effect<A, E>;
-  readonly onceWaiting: Effect.Effect<void>;
-}) =>
+export const holdMessageForTests = <A, E>(held: WorkHeld<A, E> & { readonly messageId: string }) =>
+  holdRow(sql`select 1 from ${messages} where ${messages.id} = ${held.messageId}::uuid`, held);
+
+/**
+ * {@link holdMessageForTests} with the person's own row, which a write waits
+ * for when it saves the first thing that is theirs. For tests only.
+ */
+export const holdUserForTests = <A, E>(held: WorkHeld<A, E> & { readonly userId: string }) =>
+  holdRow(sql`select 1 from ${users} where ${users.id} = ${held.userId}`, held);
+
+const holdRow = <A, E>(row: SQL, input: WorkHeld<A, E>) =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
     const locked = yield* Deferred.make<void>();
@@ -1169,9 +1181,7 @@ export const holdMessageForTests = <A, E>(input: {
     const working = yield* Effect.forkChild(Effect.andThen(Deferred.await(locked), input.work));
     yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
-        yield* tx.execute(
-          sql`select 1 from ${messages} where ${messages.id} = ${input.messageId}::uuid for update`,
-        );
+        yield* tx.execute(sql`${row} for update`);
         yield* Deferred.succeed(locked, undefined);
         for (let tries = 0; tries < 300; tries += 1) {
           const { rows } = yield* tx.execute<{ readonly waits: boolean }>(
@@ -1185,7 +1195,7 @@ export const holdMessageForTests = <A, E>(input: {
           }
           yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 10)));
         }
-        return yield* Effect.die(new Error("Nothing waited for the message."));
+        return yield* Effect.die(new Error("Nothing waited for the row."));
       }).pipe(Effect.catchTag("EffectDrizzleQueryError", (error) => Effect.die(error))),
     );
     return yield* Fiber.join(working);
@@ -1999,6 +2009,18 @@ export const countUserEmailInvitesForTests = (userId: string) =>
       .where(and(eq(workspaceInvites.createdBy, userId), isNotNull(workspaceInvites.email)))
       .pipe(Effect.mapError(toDatabaseError));
     return row?.count ?? 0;
+  });
+
+/** Makes the notes of what an agent did this old; answers how many there are. */
+export const ageAgentWritesDoneForTests = (connectionId: string, days: number) =>
+  Effect.gen(function* () {
+    const aged = yield* drizzleOf(yield* Database)
+      .update(agentWritesDone)
+      .set({ createdAt: sql`now() - make_interval(days => ${days})` })
+      .where(eq(agentWritesDone.connectionId, connectionId))
+      .returning({ id: agentWritesDone.id })
+      .pipe(Effect.mapError(toDatabaseError));
+    return aged.length;
   });
 
 /**

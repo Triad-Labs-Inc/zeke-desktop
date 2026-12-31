@@ -34,6 +34,7 @@ import {
   type TextToSend,
   wasSentBefore,
 } from "./agentSending.ts";
+import type { AgentEdit, AgentSpaceWrites, ItemToCreate } from "./agentSpaceWrites.ts";
 import { appIdentityOf } from "./appIdentity.ts";
 
 /**
@@ -78,6 +79,7 @@ export interface CallingAgent {
   readonly origin: string;
   readonly reads: AgentReads;
   readonly sending: AgentSendingDeps;
+  readonly spaceWrites: AgentSpaceWrites;
   /** Another limit than ours, for tests. */
   readonly callTimeout?: Duration.Input;
 }
@@ -106,7 +108,7 @@ type Reached<N extends Names> = {
 type ToolFailure = AgentToolRefusal | WorkspacesUnavailable | NoAgentConnection;
 type ToolAnswer = Effect.Effect<Readonly<Record<string, unknown>>, ToolFailure>;
 
-/** Only a tool that says it sends is given a way to. */
+/** Only a tool that says it sends, or edits, is given a way to. */
 type Doing<Need extends AgentNeed> = Need extends "send"
   ? {
       /** Sends `message` once, however often the agent repeats this call with its `callId`. */
@@ -115,7 +117,13 @@ type Doing<Need extends AgentNeed> = Need extends "send"
         message: TextToSend,
       ) => Effect.Effect<SentByAgent, ToolFailure>;
     }
-  : unknown;
+  : Need extends "edit"
+    ? {
+        /** Both are done once, however often the agent repeats this call with its `callId`. */
+        readonly create: (space: SpaceAccess, item: ItemToCreate) => ToolAnswer;
+        readonly edit: (doc: DocAccess, change: AgentEdit) => ToolAnswer;
+      }
+    : unknown;
 
 /** What a tool says of itself. One that only reads has no say in its hints. */
 type Declaration = {
@@ -155,11 +163,22 @@ const spaceField = givenText(200).describe("The Space's ID, from list_spaces.");
 const docField = (kind: DocKind) =>
   givenText(500).describe(`The ${spaceNounOf[kind]}'s ID or link, from list_space_items.`);
 
-const callIdField = givenText(100)
-  .optional()
-  .describe(
-    "A new ID of yours for this one message, such as a UUID. If you get no answer, make the same call again with the same `callId`: the message is never sent twice.",
-  );
+const callIdFields = {
+  read: {},
+  send: {
+    callId: givenText(100)
+      .optional()
+      .describe(
+        "A new ID of yours for this one message, such as a UUID. If you get no answer, make the same call again with the same `callId`: the message is never sent twice.",
+      ),
+  },
+  // Never left out: it is what makes `idempotentHint` true.
+  edit: {
+    callId: givenText(100).describe(
+      "A new ID of yours for this one call, such as a UUID. If you get no answer, make the very same call again with the same `callId`: it is never done twice.",
+    ),
+  },
+} as const satisfies Record<AgentNeed, z.ZodRawShape>;
 
 /** Where the person changes what this agent may do. */
 export const settingsOf = (connection: AgentConnection) =>
@@ -171,7 +190,7 @@ export const closedDmsHint = (connection: AgentConnection) =>
 
 const refuse = (message: string) => Effect.fail(new AgentToolRefusal({ message }));
 
-const noWorkspace = () =>
+export const noWorkspace = () =>
   refuse(
     "There is no workspace with that ID, or the person is not in it. list_workspaces gives the ones you can use.",
   );
@@ -243,7 +262,7 @@ const findSpace = ({ database }: CallingAgent, { member }: AgentWorkspace, refer
   );
 };
 
-const readToolOf = {
+export const readToolOf = {
   doc: "read_doc",
   slides: "read_slides",
   sheets: "read_sheets",
@@ -319,6 +338,12 @@ const mayNot = (connection: AgentConnection, need: "send" | "edit") => {
 const checkNeed = ({ connection }: AgentWorkspace, need: AgentNeed) =>
   need === "read" || mayDo[need](connection) ? Effect.void : mayNot(connection, need);
 
+/** For a write that found, under its locks, that the agent may not do it any more. */
+export const writeRefusals = (connection: AgentConnection, need: "send" | "edit") => ({
+  ...workspaceRefusals(connection),
+  AgentMayNot: () => mayNot(connection, need),
+});
+
 const inItsWords = ({ message: reason }: { readonly message: string }) =>
   refuse(`Not sent. ${reason}`);
 const noThread = () =>
@@ -344,8 +369,7 @@ const sendFrom =
       }
       return yield* sendWith(agent.sending, workspace, reached, callId, message).pipe(
         Effect.catchTags({
-          ...workspaceRefusals(connection),
-          AgentMayNot: () => mayNot(connection, "send"),
+          ...writeRefusals(connection, "send"),
           // They left the workspace, or the channel, during the call.
           WorkspaceNotFound: noWorkspace,
           ChannelNotFound: noChannel(connection),
@@ -366,13 +390,22 @@ const sendFrom =
       );
     });
 
+const writeFrom = (
+  { spaceWrites }: CallingAgent,
+  workspace: AgentWorkspace,
+  callId: string,
+): Doing<"edit"> => ({
+  create: (space, item) => spaceWrites.create(workspace, space, callId, item),
+  edit: (doc, change) => spaceWrites.edit(workspace, doc, callId, change),
+});
+
 /** What the agent does when nobody can say whether its call was done. */
 const afterNoAnswer = (need: AgentNeed, callId: string) =>
   need === "read"
     ? "Try again."
     : need === "send"
       ? `The message may have been sent. Make the same call again with callId "${callId}": it is never sent twice.`
-      : "Your change may have been made. Look before you try again.";
+      : `It may have been done. Make the very same call again with callId "${callId}": it is never done twice.`;
 
 /** Longer than any read should take, and shorter than apps wait. */
 const callTimeout = "20 seconds";
@@ -499,7 +532,7 @@ export const defineAgentTool = <
     z.strictObject({
       ...declaration.input,
       ...naming,
-      ...(declaration.needs === "send" ? { callId: callIdField } : {}),
+      ...callIdFields[declaration.needs],
     }),
     (agent, input, callId) =>
       Effect.gen(function* () {
@@ -510,6 +543,7 @@ export const defineAgentTool = <
         const doc = docName === undefined ? undefined : given[docName];
         const reached = {
           ...(declaration.needs === "send" ? { send: sendFrom(agent, workspace, callId) } : {}),
+          ...(declaration.needs === "edit" ? writeFrom(agent, workspace, callId) : {}),
           channel:
             channel === undefined ? undefined : yield* findChannel(agent, workspace, channel),
           space: space === undefined ? undefined : yield* findSpace(agent, workspace, space),

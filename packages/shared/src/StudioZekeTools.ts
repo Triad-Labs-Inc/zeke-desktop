@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { docMarkdownGuide, docOpsGuide, slideOpsGuide } from "./agentSpaceEditing.ts";
 import { zekeMaxSlidesRead } from "./agentSpaceReading.ts";
 import {
   zekeMessagePageSize,
@@ -6,11 +7,7 @@ import {
   zekeWorkspacePageSize,
 } from "./agentWorkspaceReading.ts";
 import { DocAgentOp, docAgentMaxOps } from "./DocAgentRuns.ts";
-import {
-  studioMaxBoardItemsRead,
-  studioMaxDocBlockLength,
-  studioMaxDocMarkdownLength,
-} from "./studioDocumentContracts.ts";
+import { studioMaxBoardItemsRead } from "./studioDocumentContracts.ts";
 import {
   studioPermissionModes,
   studioProviders,
@@ -495,7 +492,7 @@ export const zekeEditSpaceDocTool = defineZekeTool({
     ops: Schema.Array(DocAgentOp)
       .check(Schema.isMinLength(1), Schema.isMaxLength(docAgentMaxOps))
       .annotate({
-        description: `\`replace_blocks\`: \`markdown\` takes the place of \`blocks\`, which stand one after another. \`insert_blocks\`: \`markdown\` goes after the block \`after\`, or at the start for null. \`delete_blocks\`: these blocks go. \`set_title\`: the doc's new title. Markdown is GitHub's, with headings 1 to 3 and at most ${studioMaxDocMarkdownLength} characters in one call. To change one item of a list or one cell of a table, replace the whole list or table with the rest unchanged. A line ![Picture: …](zeke:<id>) stands for what Markdown can't say: keep it as it is, on a line of its own, or name its ID in delete_blocks. You can't add pictures. A block of more than ${studioMaxDocBlockLength} characters can't be changed; new text can go before or after it.`,
+        description: `${docOpsGuide} \`set_title\`: the doc's new title. ${docMarkdownGuide}`,
       }),
   }),
 });
@@ -565,8 +562,7 @@ export const zekeEditSpaceSlidesTool = defineZekeTool({
     slideOps: Schema.Array(Schema.Record(Schema.String, Schema.Unknown))
       .check(Schema.isMaxLength(docAgentMaxOps))
       .annotate({
-        description:
-          'What to change, in order. { op: "add_slide", id?, after?, title?, notes?, background?, elements? }: `after` is a slide\'s ID, or null for the first place; it goes last without one. { op: "update_slide", slide, title?, notes?, background? }: null takes one away. { op: "delete_slide", slide }. { op: "move_slide", slide, after }. { op: "add_element", slide, element }: an object as you read them, such as { id?, kind: "text", x, y, width, height, text, fontSize? }. { op: "update_element", element, set }: only the fields to change; null takes one away, and `text` replaces a text whole. { op: "delete_element", element }. An `id` you make up is good for the later operations of the same call; the answer has the real one. A picture can only be one the deck shows already. Empty to change only the title.',
+        description: `What to change, in order. ${slideOpsGuide} Empty to change only the title.`,
       }),
     title: Schema.optionalKey(Schema.String.annotate({ description: "The deck's new title." })),
   }),

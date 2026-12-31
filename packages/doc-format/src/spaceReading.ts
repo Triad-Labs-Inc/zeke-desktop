@@ -1,6 +1,7 @@
 import { cleanAgentText, cleanStrings } from "@zeke/shared/agentText";
 import { studioMaxDocBlockLength } from "@zeke/shared/studioDocumentContracts";
 import { readSpaceDeck, spaceDeckPage } from "./spaceDeckAgents.ts";
+import { plainId, sheetPageVersion, versionedId } from "./spaceVersions.ts";
 import {
   readSpaceWorkbook,
   spaceWorkbookPage,
@@ -9,6 +10,7 @@ import {
   workbookPartMark,
 } from "./spaceWorkbookAgents.ts";
 import { decodeYDocFromUpdate } from "./docReading.ts";
+import { docBlockAddress } from "./markdownParse.ts";
 import { boardText, readBoard, studioBoardItemMark } from "./studioBoardAgents.ts";
 import {
   readStudioDocBlocks,
@@ -21,7 +23,8 @@ import { isYMap } from "./yjsEntries.ts";
 
 /**
  * What an agent gets of a doc of each kind in a Space, from the doc's bytes and the part asked
- * for: Studio's agents, and outside ones through the server. Every word in an answer is cleaned.
+ * for: Studio's agents, and outside ones through the server, whose IDs say the version they are of
+ * (`spaceVersions.ts`) with `isVersioned`. Every word in an answer is cleaned.
  * All of these throw on content this version can't read.
  */
 
@@ -65,15 +68,20 @@ export interface SpaceReading {
 const partsOf = (marks: ReadonlyMap<string, string>) =>
   Array.from(marks, ([id, mark]) => ({ id, mark }));
 
-const blockRow = ({
-  id,
-  markdown,
-  parts,
-  comments,
-  fullLength,
-}: StudioDocBlock): Readonly<Record<string, unknown>> => ({
-  id: cleanAgentText(id),
-  markdown: cleanAgentText(markdown),
+const versionedLine = (line: string, id: string, mark: string | null): string => {
+  const end = `(${docBlockAddress(id)})`;
+  return line.endsWith(end)
+    ? `${line.slice(0, -end.length)}(${docBlockAddress(versionedId(id, mark))})`
+    : line;
+};
+
+const blockRow = (
+  { id, markdown, mark, isPart, parts, comments, fullLength }: StudioDocBlock,
+  isVersioned: boolean,
+): Readonly<Record<string, unknown>> => ({
+  id: cleanAgentText(isVersioned ? versionedId(id, mark) : id),
+  // Copying the line that stands for a block moves the block, so it says the version too.
+  markdown: cleanAgentText(isVersioned && isPart ? versionedLine(markdown, id, mark) : markdown),
   ...(parts.length === 0
     ? {}
     : {
@@ -101,16 +109,18 @@ export const readSpaceDocPage = (
     page,
     blocks: ids,
     countedComments,
+    isVersioned = false,
   }: {
     readonly page?: number | undefined;
     readonly blocks?: ReadonlyArray<string> | undefined;
     /** The only comments that count, by their ids: all unless given. */
     readonly countedComments?: ReadonlySet<string> | undefined;
+    readonly isVersioned?: boolean;
   },
 ): SpaceReading => {
   const read = readStudioDocBlocks(state, {
     ...(page === undefined ? {} : { page }),
-    ...(ids === undefined ? {} : { ids }),
+    ...(ids === undefined ? {} : { ids: ids.map(plainId) }),
     ...(countedComments === undefined ? {} : { countedComments }),
   });
   const { blocks, missingIds } = read;
@@ -118,7 +128,7 @@ export const readSpaceDocPage = (
     data: {
       page: read.page,
       pages: read.pages,
-      blocks: blocks.map(blockRow),
+      blocks: blocks.map((block) => blockRow(block, isVersioned)),
       ...(missingIds.length === 0
         ? {}
         : { notInTheDoc: missingIds.map((id) => cleanAgentText(id)) }),
@@ -137,22 +147,29 @@ export const readSpaceWhiteboardPage = (
     page,
     itemIds,
     marks: isMarked = true,
+    isVersioned = false,
   }: {
     readonly page?: number | undefined;
     readonly itemIds?: ReadonlyArray<string> | undefined;
     readonly marks?: boolean;
+    readonly isVersioned?: boolean;
   },
 ): SpaceReading => {
   const ydoc = decodeYDocFromUpdate(update);
   try {
+    const stored = ydoc.getMap<unknown>(whiteboardRootNames.items);
+    const markOf = (id: string) => {
+      const item = stored.get(id);
+      return isYMap(item) ? studioBoardItemMark(encodeItem(id, item)) : null;
+    };
     const { text, missingIds, shownIds, ...pages } = boardText(readBoard(ydoc), {
       title,
       // Not everyone who reads a board may open what its cards show.
       isInSpace: true,
       ...(page === undefined ? {} : { page }),
-      ...(itemIds === undefined ? {} : { itemIds }),
+      ...(itemIds === undefined ? {} : { itemIds: itemIds.map(plainId) }),
+      ...(isVersioned ? { nameOf: (id) => versionedId(id, markOf(id)) } : {}),
     });
-    const stored = ydoc.getMap<unknown>(whiteboardRootNames.items);
     return {
       data: {
         page: pages.page,
@@ -163,10 +180,7 @@ export const readSpaceWhiteboardPage = (
           : { notOnTheBoard: missingIds.map((id) => cleanAgentText(id)) }),
       },
       shown: {
-        parts: (isMarked ? [...shownIds].sort() : []).flatMap((id) => {
-          const item = stored.get(id);
-          return isYMap(item) ? [{ id, mark: studioBoardItemMark(encodeItem(id, item)) }] : [];
-        }),
+        parts: (isMarked ? [...shownIds].sort() : []).map((id) => ({ id, mark: markOf(id) })),
       },
     };
   } finally {
@@ -180,22 +194,32 @@ export const readSpaceSlidesPage = (
   {
     page,
     slides: asked,
+    isVersioned = false,
   }: {
     readonly page?: number | undefined;
     readonly slides?: ReadonlyArray<string | number> | undefined;
+    readonly isVersioned?: boolean;
   },
 ): SpaceReading => {
   const read = spaceDeckPage(readSpaceDeck(update), {
     ...(page === undefined ? {} : { page }),
-    ...(asked === undefined ? {} : { slides: asked }),
+    ...(asked === undefined
+      ? {}
+      : { slides: asked.map((each) => (typeof each === "string" ? plainId(each) : each)) }),
   });
   const { marks, slideOf, isGone, missing } = read;
+  const named = <Part extends { readonly id?: unknown }>(part: Part): Part =>
+    isVersioned && typeof part.id === "string"
+      ? { ...part, id: versionedId(part.id, marks.get(part.id)) }
+      : part;
   return {
     data: {
       slideCount: read.slideCount,
       page: read.page,
       pages: read.pageCount,
-      slides: cleanStrings(read.slides),
+      slides: cleanStrings(
+        read.slides.map((slide) => ({ ...named(slide), elements: slide.elements.map(named) })),
+      ),
       ...(missing.length === 0 ? {} : { notInTheDeck: cleanStrings(missing) }),
     },
     shown: {
@@ -208,6 +232,7 @@ export const readSpaceSlidesPage = (
 /**
  * A page of a sheet's cells, or of those in `range`, which the caller has checked to be one;
  * `null` when `sheet` is no sheet's id or name. `pagesAll` and `marks` are {@link spaceWorkbookPage}'s.
+ * `isVersioned` needs both.
  */
 export const readSpaceSheetsPage = (
   update: Uint8Array,
@@ -217,15 +242,16 @@ export const readSpaceSheetsPage = (
     readonly page?: number;
     readonly pagesAll?: boolean;
     readonly marks?: boolean;
+    readonly isVersioned?: boolean;
   },
 ): SpaceReading | null => {
   const workbook = readSpaceWorkbook(update);
   const { entries } = workbook;
-  const { marks, isGone, leavesOut, sheets, sheetId, page, pageCount, ...cells } =
-    spaceWorkbookPage(workbook, asked);
+  const shownPage = spaceWorkbookPage(workbook, asked);
+  const { marks, isGone, leavesOut, sheets, sheetId, page, pageCount, ...cells } = shownPage;
   if (sheetId === null && asked.sheet !== undefined) return null;
   const wholeMark =
-    sheetId === null || asked.marks === false
+    sheetId === null || asked.marks === false || asked.isVersioned === true
       ? null
       : workbookPartMark(entries, workbookPart.wholeSheet(sheetId));
   return {
@@ -234,6 +260,7 @@ export const readSpaceSheetsPage = (
       sheetId: cleanStrings(sheetId),
       page,
       pages: pageCount,
+      ...(asked.isVersioned === true ? { version: sheetPageVersion(shownPage, asked.range) } : {}),
       ...cleanStrings(cells),
       ...(leavesOut
         ? {

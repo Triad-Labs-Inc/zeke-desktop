@@ -7,7 +7,7 @@ export const readWhiteboard = defineAgentTool({
   name: "read_whiteboard",
   title: "Read a whiteboard",
   description:
-    "Read a whiteboard in one of the person's Spaces as it is now: one line for each item, with its ID, in pages. A card only says which message, doc or file it shows; what that holds is not here.",
+    "Read a whiteboard in one of the person's Spaces as it is now: one line for each item, with its ID, in pages. An ID says which version of the item you read, after a `~`: give it back as it is. A card only says which message, doc or file it shows; what that holds is not here.",
   needs: "read",
   names: { doc: "whiteboard" },
   input: {
@@ -21,6 +21,6 @@ export const readWhiteboard = defineAgentTool({
   },
   run: (call, asked) =>
     readInSpace(call, asked.page, ({ readSpaceWhiteboardPage }, state) =>
-      readSpaceWhiteboardPage(state, { ...asked, marks: false }),
+      readSpaceWhiteboardPage(state, { ...asked, marks: false, isVersioned: true }),
     ),
 });

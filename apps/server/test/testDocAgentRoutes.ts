@@ -12,6 +12,7 @@ import {
 import { Effect } from "effect";
 import { makeDocRoomCore } from "../src/docs/docRoomCore.ts";
 import { makeDocRoomStorage } from "../src/docs/docRoomStorage.ts";
+import type { DocRoomSnapshot } from "../src/docs/docRoomCore.ts";
 import type { DocRoomTransport } from "../src/DocRooms.ts";
 import { makeTestHandler, type TestSession } from "./testBetterAuth.ts";
 import { type FakeSocket, makeSocket } from "./testDocRoom.ts";
@@ -41,15 +42,33 @@ const makeOne = () => {
   });
   /** As the room does once many calls were done since. */
   const forgetCalls = () => sql.exec("delete from agent_calls");
-  return { storage, sockets, core, forgetCalls };
+  const forgetRefusals = () => sql.exec("delete from refused_calls");
+  return { storage, sockets, core, forgetCalls, forgetRefusals };
 };
 
-export const makeRooms = () => {
-  const rooms = new Map<string, ReturnType<typeof makeOne>>();
+export type LiveRoom = ReturnType<typeof makeOne>;
+
+/** A room starts with what `heldBy` says its doc holds, and anew once that is another. */
+export const makeRooms = (
+  heldBy: (docId: string) => DocRoomSnapshot | undefined = () => undefined,
+) => {
+  const rooms = new Map<
+    string,
+    { readonly room: LiveRoom; readonly from: DocRoomSnapshot | undefined }
+  >();
+  /** The room of a doc once something was asked of it. */
+  const openRoom = (docId: string) => {
+    const known = rooms.get(docId);
+    return known !== undefined && known.from === heldBy(docId) ? known.room : undefined;
+  };
   const roomOf = (docId: string) => {
-    const known = rooms.get(docId) ?? makeOne();
-    rooms.set(docId, known);
-    return known;
+    const known = openRoom(docId);
+    if (known !== undefined) return known;
+    const room = makeOne();
+    const from = heldBy(docId);
+    if (from !== undefined) room.core.seedSnapshot(from, Date.now());
+    rooms.set(docId, { room, from });
+    return room;
   };
   const transport: Transport = {
     applyAgentCall: (input) =>
@@ -63,7 +82,7 @@ export const makeRooms = () => {
     agentWorkSettled: (docId, work) =>
       Effect.sync(() => roomOf(docId).core.agentRuns.settled(work, Date.now())),
   };
-  return { roomOf, transport };
+  return { roomOf, openRoom, transport };
 };
 
 /** `team` with its requests served by `transport`'s doc rooms, from an app that opens every kind of doc. */
@@ -109,8 +128,8 @@ export const withAgentTeam = <A, E>(use: (agentTeam: AgentTeam) => Effect.Effect
 /** `session`'s app connected to the room of `doc`, as an editor. */
 export const connect = (
   room: ReturnType<typeof makeOne>,
-  team: Team,
-  doc: Doc,
+  team: Pick<Team, "workspaceId">,
+  doc: Pick<Doc, "id" | "kind" | "spaceId">,
   session: TestSession,
 ): FakeSocket => {
   const now = Date.now();
