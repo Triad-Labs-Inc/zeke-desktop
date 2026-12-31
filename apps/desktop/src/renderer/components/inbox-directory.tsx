@@ -132,26 +132,30 @@ export function InboxDirectory({
       }
       controls={
         <>
-          <SegmentedControl
-            aria-label="Show in Inbox"
-            className="flex min-w-0"
-            value={filter}
-            onValueChange={(next) => {
-              if (next !== null && isInboxFilter(next)) {
-                void act(() => window.zeke.setInboxFilter(accountId, workspaceId, next));
-              }
-            }}
-          >
-            {inboxFilterValues.map((value) => (
-              <SegmentedControlItem
-                key={value}
-                value={value}
-                className="min-w-0 flex-auto truncate px-1 text-xs"
-              >
-                {inboxFilterLabels[value]}
-              </SegmentedControlItem>
-            ))}
-          </SegmentedControl>
+          {/* 2x2 grid until all 4 labels fit with breathing room (256px Geist, 292px Mono; always 2x2 in OpenDyslexic); font variants win over @[256px]:flex via `:is([data-font=…] *)` specificity. */}
+          <div className="@container min-w-0">
+            <SegmentedControl
+              aria-label="Show in Inbox"
+              className="grid grid-flow-row grid-cols-2 @[256px]:flex mono:@max-[292px]:grid opendyslexic:grid"
+              value={filter}
+              onValueChange={(next) => {
+                if (next !== null && isInboxFilter(next)) {
+                  void act(() => window.zeke.setInboxFilter(accountId, workspaceId, next));
+                }
+              }}
+            >
+              {inboxFilterValues.map((value) => (
+                <SegmentedControlItem
+                  key={value}
+                  value={value}
+                  className="min-w-0 flex-auto text-xs"
+                >
+                  {/* Inner span so `text-overflow: ellipsis` works inside the `inline-flex` button. */}
+                  <span className="truncate">{inboxFilterLabels[value]}</span>
+                </SegmentedControlItem>
+              ))}
+            </SegmentedControl>
+          </div>
           <PausedLine accountId={accountId} notificationSettings={notificationSettings} now={now} />
         </>
       }

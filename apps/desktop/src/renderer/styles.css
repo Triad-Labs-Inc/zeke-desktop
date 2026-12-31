@@ -27,6 +27,12 @@
 @custom-variant opendyslexic (&:is([data-font="opendyslexic"] *));
 
 /*
+ * Geist Mono is wider per character than Geist; narrow controls that still fit
+ * in Geist use this variant to step down sooner.
+ */
+@custom-variant mono (&:is([data-font="mono"] *));
+
+/*
  * The inset title bar (macOS): lib/titleBar.ts sets `data-title-bar` and
  * `data-full-screen` on <html>. This variant applies only while macOS draws
  * the traffic lights over the page: an inset title bar, not full screen.
@@ -723,6 +729,11 @@
 @layer base {
   * {
     @apply border-border outline-ring;
+  }
+
+  html,
+  body {
+    overflow: clip;
   }
 
   body {

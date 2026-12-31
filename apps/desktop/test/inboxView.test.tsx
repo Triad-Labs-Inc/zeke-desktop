@@ -816,3 +816,44 @@ describe("Mark read in the Inbox's pane", () => {
     expect(within(pane).queryByRole("button", { name: "Mark read" })).toBeNull();
   });
 });
+
+describe("Inbox layout and shell scroll containment", () => {
+  it("wraps each filter label in a truncating span inside a container-queried group", async () => {
+    const user = userEvent.setup();
+    renderApp();
+    await openInbox(user);
+    const filters = screen.getByRole("radiogroup", { name: "Show in Inbox" });
+    expect(filters.parentElement?.classList.contains("@container")).toBe(true);
+    const radios = within(filters).getAllByRole("radio");
+    expect(radios.map((radio) => radio.textContent)).toEqual([
+      "All",
+      "Mentions",
+      "Threads",
+      "Reactions",
+    ]);
+    for (const radio of radios) {
+      // `truncate` on an `inline-flex` button cannot ellipsize; the inner span carries it.
+      expect(radio.classList.contains("truncate")).toBe(false);
+      expect(radio.querySelector("span.truncate")?.textContent).toBe(radio.textContent);
+    }
+  });
+
+  it("clips the app shell without making it scrollable and keeps list scrollers positioned", async () => {
+    const user = userEvent.setup();
+    renderApp();
+    const list = await openInbox(user);
+    await user.click(within(list).getAllByRole("button")[0]!);
+    const messagesRegion = await screen.findByRole("region", { name: "Messages in #general" });
+
+    // `overflow-clip` + `relative` prevents `scrollIntoView` from scrolling the outer frame.
+    const shell = list.closest<HTMLElement>("[data-app-shell]");
+    expect(shell).not.toBeNull();
+    expect(shell?.classList.contains("overflow-clip")).toBe(true);
+    expect(shell?.classList.contains("overflow-hidden")).toBe(false);
+    expect(shell?.classList.contains("relative")).toBe(true);
+
+    // Scrollers stay positioned so `sr-only` spans inside rows do not escape upward.
+    expect(list.classList.contains("relative")).toBe(true);
+    expect(messagesRegion.classList.contains("relative")).toBe(true);
+  });
+});

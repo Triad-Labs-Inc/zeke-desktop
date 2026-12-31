@@ -389,7 +389,8 @@ function MessageList({
       // Where the focus goes after a delete when there is no text box (`listScroller`).
       data-list-scroller=""
       tabIndex={-1}
-      className="flex min-h-0 flex-1 flex-col overflow-y-auto outline-none [overflow-anchor:none]"
+      // `relative` contains `sr-only` descendants within the list scroller.
+      className="relative flex min-h-0 flex-1 flex-col overflow-y-auto outline-none [overflow-anchor:none]"
     >
       {/* `mt-auto` keeps a short history at the bottom, next to the text box. */}
       <div

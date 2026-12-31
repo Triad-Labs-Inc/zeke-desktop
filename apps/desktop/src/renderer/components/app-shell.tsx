@@ -299,7 +299,8 @@ export function AppShell() {
           slack={slack}
           fallbackFocus={() => workspaceSidebar.current}
         >
-          <div className="flex h-screen flex-col overflow-hidden">
+          {/* `overflow-clip` (never `overflow-hidden`) so `scrollIntoView` and focus cannot scroll the app shell; `relative` keeps `sr-only` descendants inside the clip. */}
+          <div data-app-shell="" className="relative flex h-screen flex-col overflow-clip">
             <TitleBar
               workspaces={workspaces}
               channels={channels}
