@@ -441,6 +441,18 @@ const makeStudioStore = (options: StudioStoreLayerOptions) =>
       getTurnSnapshot: lift((db) => db.getTurnSnapshot),
       listChatTurnSnapshots: lift((db) => db.listChatTurnSnapshots),
       markTurnSnapshotRestored: lift((db) => db.markTurnSnapshotRestored),
+      getConnectionProjects: lift((db) => db.getConnectionProjects),
+      setConnectionProjects: lift((db) => db.setConnectionProjects),
+      listConnectionChoices: lift((db) => db.listConnectionChoices),
+      setConnectionChoice: lift((db) => db.setConnectionChoice),
+      listConnectionAllowances: lift((db) => db.listConnectionAllowances),
+      allowConnectionTool: lift((db) => db.allowConnectionTool),
+      recordConnectionActivity: lift((db) => db.recordConnectionActivity),
+      finishConnectionActivity: lift((db) => db.finishConnectionActivity),
+      listConnectionActivity: lift((db) => db.listConnectionActivity),
+      pruneConnectionActivity: lift((db) => db.pruneConnectionActivity),
+      clearConnectionActivity: lift((db) => db.clearConnectionActivity),
+      removeConnection: lift((db) => db.removeConnection),
     };
 
     return service;
@@ -455,6 +467,9 @@ export class StudioStore extends Context.Service<StudioStore, StudioStoreService
 
 export type {
   ActivityCursor,
+  ConnectionActivityCursor,
+  FinishConnectionActivityInput,
+  ListConnectionActivityOptions,
   HeldRun,
   EndedProviderLimit,
   SavedProviderLimit,

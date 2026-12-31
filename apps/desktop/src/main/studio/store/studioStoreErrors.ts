@@ -62,6 +62,8 @@ export const studioInvalidInputEntities = [
   "library_file_checkpoint",
   "coding_turn_snapshot",
   "thread_message",
+  "connection",
+  "connection_activity",
 ] as const;
 export type StudioInvalidInputEntity = (typeof studioInvalidInputEntities)[number];
 

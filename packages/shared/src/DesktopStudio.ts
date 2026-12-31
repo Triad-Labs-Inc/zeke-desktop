@@ -657,5 +657,6 @@ export const StudioSettings = Schema.Struct({
   fullAccessMaySend: Schema.optional(Schema.Boolean),
   fullAccessMayEditSpaces: Schema.optional(Schema.Boolean),
   fullAccessMayEditPersonal: Schema.optional(Schema.Boolean),
+  fullAccessMayUseApps: Schema.optional(Schema.Boolean),
 });
 export type StudioSettings = typeof StudioSettings.Type;

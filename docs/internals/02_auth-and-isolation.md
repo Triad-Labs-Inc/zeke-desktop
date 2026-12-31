@@ -229,6 +229,16 @@ across workspaces or run in background sweeps/queues:
   last workspace in `SelectionFile`): the workspace rail, live WebSocket connections, unread state,
   Dock badge, and desktop notifications are scoped strictly to the active account so two signed-in
   accounts sharing workspaces never flatten in the rail or duplicate alerts.
+- **Sign-ins to connected apps (owner-approved) belong to the Zeke account, not to a workspace**
+  ([ConnectionStore.ts](../../apps/desktop/src/main/connections/ConnectionStore.ts)): a person signs
+  in to an app once, and names each workspace that may use it. No grant means no workspace, never all,
+  and a lost workspace takes its grant along, so being invited back starts without apps. The file is
+  encrypted whole, since which apps someone uses is private too. Where the keychain can't be trusted
+  (always on Linux) nothing is written, and connections end with the app. Logins of agent CLIs and
+  GitHub never go in here.
+- **Signing out of Zeke deletes that account's connections, names and rules too:** they are useless
+  without the sign-ins. A session that ended by itself deletes nothing, as nobody chose that, so
+  whatever uses a connection must check that its account is signed in.
 
 ## Roles and guests
 

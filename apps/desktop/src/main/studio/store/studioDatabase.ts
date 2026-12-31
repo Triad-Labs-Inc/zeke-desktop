@@ -78,6 +78,12 @@ import {
   type ShownDocChanges,
   makeDocRunOps,
 } from "./studioDocRunOps.ts";
+import {
+  type ConnectionActivityCursor,
+  type FinishConnectionActivityInput,
+  type ListConnectionActivityOptions,
+  makeConnectionOps,
+} from "./studioConnectionOps.ts";
 import { makeCopiedFromOps, type RecordCopiedFromInput } from "./studioCopiedFromOps.ts";
 import { makeEditedFileOps } from "./studioEditedFileOps.ts";
 import { makePublishOps, type RecordPublishedCopyInput } from "./studioPublishOps.ts";
@@ -175,6 +181,9 @@ import { assertStudioScope } from "./studioValidation.ts";
 
 export type {
   ActivityCursor,
+  ConnectionActivityCursor,
+  FinishConnectionActivityInput,
+  ListConnectionActivityOptions,
   PageThreadsOptions,
   ProjectOverview,
   ReadThreadMessage,
@@ -500,6 +509,12 @@ export const openStudioDatabase = (
       reportDeletedInTx: reports.helpers.reportDeletedInTx,
       saveDueReportsInTx: reports.helpers.saveDueReportsInTx,
     });
+    const connections = makeConnectionOps({
+      db: database,
+      dbPath,
+      runOp,
+      hasChat: chat.helpers.hasChat,
+    });
     const reconcile = makeReconcileOps({
       db: database,
       dbPath,
@@ -507,6 +522,7 @@ export const openStudioDatabase = (
       readChunksText: chat.helpers.readChunksText,
       settleEndedRunsInTx: threadMessages.helpers.settleEndedRunsInTx,
       saveAllDueReportsInTx: reports.helpers.saveAllDueReportsInTx,
+      reconcileConnectionActivityInTx: connections.helpers.reconcileActivityInTx,
     });
     const boardRuns = makeBoardRunOps({ db: database, dbPath, runOp });
     const docRuns = makeDocRunOps({ db: database, dbPath, runOp });
@@ -675,6 +691,7 @@ export const openStudioDatabase = (
       ...codebase.ops,
       ...settings,
       ...heldRuns,
+      ...connections.ops,
     };
   } catch (error) {
     if (db !== undefined && db.isOpen) {

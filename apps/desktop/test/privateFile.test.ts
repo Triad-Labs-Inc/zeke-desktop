@@ -51,6 +51,16 @@ describe("writePrivateFile", () => {
     },
   );
 
+  it("writes the same when the file must have reached the disk", async () => {
+    const target = path.join(folder, "connections", "one.json");
+
+    await writePrivateFile(target, "first", { isDurable: true });
+    await writePrivateFile(target, "second", { isDurable: true });
+
+    expect(await readFile(target, "utf8")).toBe("second");
+    expect(await readdir(path.dirname(target))).toEqual(["one.json"]);
+  });
+
   it("leaves no temporary file behind when the write fails", async () => {
     // A folder at the target makes the rename fail.
     const target = path.join(folder, "accounts.json");

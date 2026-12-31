@@ -31,6 +31,8 @@ export interface StudioSettingsValue {
   readonly fullAccessMayEditSpaces?: boolean | undefined;
   /** The same of their Personal items, which they agreed to apart from Spaces. */
   readonly fullAccessMayEditPersonal?: boolean | undefined;
+  /** The person agreed that agents with Full access use their connected apps without asking. */
+  readonly fullAccessMayUseApps?: boolean | undefined;
 }
 
 export interface ResolvedStudioSettingsValue {
@@ -43,6 +45,7 @@ export interface ResolvedStudioSettingsValue {
   readonly fullAccessMaySend: boolean;
   readonly fullAccessMayEditSpaces: boolean;
   readonly fullAccessMayEditPersonal: boolean;
+  readonly fullAccessMayUseApps: boolean;
 }
 
 /** The fewest and the most `maxRunningThreads` can be. */
@@ -58,6 +61,7 @@ export const defaultStudioSettings: ResolvedStudioSettingsValue = {
   fullAccessMaySend: false,
   fullAccessMayEditSpaces: false,
   fullAccessMayEditPersonal: false,
+  fullAccessMayUseApps: false,
 };
 
 /** Fills in defaults for any optional Studio setting field. */
@@ -77,6 +81,8 @@ export const resolveStudioSettings = (
     settings?.fullAccessMayEditSpaces ?? defaultStudioSettings.fullAccessMayEditSpaces,
   fullAccessMayEditPersonal:
     settings?.fullAccessMayEditPersonal ?? defaultStudioSettings.fullAccessMayEditPersonal,
+  fullAccessMayUseApps:
+    settings?.fullAccessMayUseApps ?? defaultStudioSettings.fullAccessMayUseApps,
 });
 
 export const studioUntitledChatTitle = "Untitled thread";

@@ -22,7 +22,9 @@ import { assertIsoTimestamp } from "./studioValidation.ts";
  * given back as when a run ends (`studioThreadMessageOps.ts`), and sub-threads
  * report what they had not (`studioReportOps.ts`). A run that waits for its
  * account's limit stays queued (`studioHeldRunOps.ts`), except on Antigravity,
- * which never goes on without the person (`mayWake`).
+ * which never goes on without the person (`mayWake`). A call to a connected app
+ * that was under way may or may not have happened, and its activity says so
+ * (`studioConnectionOps.ts`).
  */
 
 export interface StartupReconciliationReport {
@@ -45,6 +47,7 @@ export const makeReconcileOps = (args: {
   readonly readChunksText: (messageId: string) => string;
   readonly settleEndedRunsInTx: () => SettledRunMessages;
   readonly saveAllDueReportsInTx: (at: string) => unknown;
+  readonly reconcileConnectionActivityInTx: (at: string) => void;
 }) => {
   const { db, dbPath, runOp, readChunksText, settleEndedRunsInTx } = args;
 
@@ -149,6 +152,7 @@ export const makeReconcileOps = (args: {
           // Also for a run that ended just before the app did.
           const { returnedThreadMessages: returned, questionsForPerson } = settleEndedRunsInTx();
           args.saveAllDueReportsInTx(now);
+          args.reconcileConnectionActivityInTx(now);
 
           return {
             interruptedRunIds,

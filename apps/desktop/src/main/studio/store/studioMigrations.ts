@@ -889,6 +889,60 @@ export const studioMigrations: ReadonlyArray<(database: DatabaseSync, dbPath: st
       END;
     `);
   },
+  // 24: Connections, as far as they belong to this workspace (`studioConnectionOps.ts`). Which
+  // there are, and their sign-ins, is the account's and never in here. `connection_projects` keeps
+  // its list in one row, so losing a project can never leave none, which means every project.
+  (database) => {
+    database.exec(`
+      CREATE TABLE connection_projects (
+        connection_id TEXT PRIMARY KEY,
+        project_ids_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE TABLE connection_thread_choices (
+        chat_id TEXT NOT NULL REFERENCES chats (chat_id) ON DELETE CASCADE,
+        connection_id TEXT NOT NULL,
+        is_on INTEGER NOT NULL CHECK (is_on IN (0, 1)),
+        PRIMARY KEY (chat_id, connection_id)
+      ) STRICT, WITHOUT ROWID;
+
+      CREATE TABLE connection_thread_allowances (
+        chat_id TEXT NOT NULL REFERENCES chats (chat_id) ON DELETE CASCADE,
+        connection_id TEXT NOT NULL,
+        tool_name TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        allowed_at TEXT NOT NULL,
+        PRIMARY KEY (chat_id, connection_id, tool_name)
+      ) STRICT, WITHOUT ROWID;
+
+      CREATE TABLE connection_activity (
+        activity_id TEXT PRIMARY KEY,
+        connection_id TEXT NOT NULL,
+        app_name TEXT NOT NULL,
+        tool_name TEXT NOT NULL,
+        title TEXT NOT NULL,
+        tool_group TEXT NOT NULL,
+        outcome TEXT NOT NULL,
+        details_json TEXT NOT NULL,
+        link TEXT,
+        provider TEXT NOT NULL,
+        chat_id TEXT REFERENCES chats (chat_id) ON DELETE SET NULL,
+        run_id TEXT NOT NULL,
+        approval_id TEXT,
+        started_at TEXT NOT NULL,
+        finished_at TEXT
+      ) STRICT;
+      CREATE INDEX connection_activity_connection_idx
+        ON connection_activity (connection_id, started_at DESC, activity_id DESC);
+      CREATE INDEX connection_activity_started_idx
+        ON connection_activity (started_at DESC, activity_id DESC);
+      CREATE INDEX connection_activity_chat_idx
+        ON connection_activity (chat_id) WHERE chat_id IS NOT NULL;
+      CREATE INDEX connection_activity_unfinished_idx
+        ON connection_activity (activity_id) WHERE finished_at IS NULL;
+    `);
+  },
 ];
 
 export type StudioExpectedSchema = Readonly<Record<string, ReadonlyArray<string>>>;
@@ -1186,6 +1240,32 @@ export const studioExpectedSchema: StudioExpectedSchema = {
     "doc_kind",
   ],
   tagged_docs: ["run_id", "doc_id", "space_id"],
+  connection_projects: ["connection_id", "project_ids_json", "updated_at"],
+  connection_thread_choices: ["chat_id", "connection_id", "is_on"],
+  connection_thread_allowances: [
+    "chat_id",
+    "connection_id",
+    "tool_name",
+    "fingerprint",
+    "allowed_at",
+  ],
+  connection_activity: [
+    "activity_id",
+    "connection_id",
+    "app_name",
+    "tool_name",
+    "title",
+    "tool_group",
+    "outcome",
+    "details_json",
+    "link",
+    "provider",
+    "chat_id",
+    "run_id",
+    "approval_id",
+    "started_at",
+    "finished_at",
+  ],
 };
 
 export const studioExpectedTables: ReadonlyArray<string> = Object.keys(studioExpectedSchema);
@@ -1215,6 +1295,10 @@ const studioTableAddedIn: Readonly<Record<string, number>> = {
   private_reads: 18,
   space_edits: 19,
   tagged_docs: 20,
+  connection_projects: 24,
+  connection_thread_choices: 24,
+  connection_thread_allowances: 24,
+  connection_activity: 24,
 };
 
 /**

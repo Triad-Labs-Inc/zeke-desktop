@@ -25,8 +25,16 @@ import path from "node:path";
  * A missing folder is created first, readable by this user only: a run
  * against another server keeps its files in a folder of its own
  * (`serverAddress.ts`).
+ *
+ * With `isDurable` the contents have reached the disk itself before it returns, so
+ * a power cut right after leaves neither an empty file nor, where the system lets
+ * a folder be flushed, the old one.
  */
-export const writePrivateFile = async (filePath: string, contents: string) => {
+export const writePrivateFile = async (
+  filePath: string,
+  contents: string,
+  { isDurable = false }: { readonly isDurable?: boolean } = {},
+) => {
   await mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 });
   const temporaryPath = `${filePath}.${randomUUID()}.tmp`;
   // Only a file this call created is ever removed on failure.
@@ -36,6 +44,9 @@ export const writePrivateFile = async (filePath: string, contents: string) => {
     created = true;
     try {
       await file.writeFile(contents, "utf8");
+      if (isDurable) {
+        await file.sync();
+      }
     } finally {
       await file.close();
     }
@@ -45,6 +56,19 @@ export const writePrivateFile = async (filePath: string, contents: string) => {
       await rm(temporaryPath, { force: true }).catch(() => {});
     }
     throw error;
+  }
+  if (isDurable) {
+    // The new file is in place already, so not being able to flush its folder (Windows) is no failure.
+    await syncFolder(path.dirname(filePath)).catch(() => {});
+  }
+};
+
+const syncFolder = async (folderPath: string) => {
+  const folder = await open(folderPath, "r");
+  try {
+    await folder.sync();
+  } finally {
+    await folder.close();
   }
 };
 

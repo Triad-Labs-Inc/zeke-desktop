@@ -57,6 +57,9 @@ import {
   windowLayoutChannels,
   workspacesChannels,
 } from "../ipc.ts";
+import { keepConnectionsToAccounts } from "./connections/connectionCleanup.ts";
+import { ConnectionStore } from "./connections/ConnectionStore.ts";
+import { nodeConnectionFiles } from "./connections/connectionVault.ts";
 import { Accounts, defaultPendingSignInLifetime } from "./accounts/Accounts.ts";
 import { type AccountsIpcHandlers, makeAccountsIpcHandlers } from "./accounts/accountsIpc.ts";
 import { AccountStore } from "./accounts/AccountStore.ts";
@@ -489,6 +492,10 @@ const servicesLayer = (
     ]),
     Layer.provideMerge(cache),
   );
+  // Per server and per account, like the sign-ins to Zeke they belong to.
+  const connections = ConnectionStore.layer.pipe(
+    Layer.provide([electronTokenCipher, nodeConnectionFiles(path.join(storage, "connections"))]),
+  );
   const workspaces = Workspaces.layer.pipe(
     Layer.provide([
       server,
@@ -680,7 +687,12 @@ const servicesLayer = (
             join,
             notificationSettings,
             analyticsConsent,
-          ).pipe(Layer.provideMerge(workspaces.pipe(Layer.provideMerge(accounts)))),
+            Layer.effectDiscard(keepConnectionsToAccounts),
+          ).pipe(
+            Layer.provideMerge(
+              workspaces.pipe(Layer.provideMerge(accounts), Layer.provideMerge(connections)),
+            ),
+          ),
         ),
       ),
     ),

@@ -377,8 +377,8 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
 
           const inspect = new DatabaseSync(dbPath, { readOnly: true });
           try {
-            assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 23);
-            assert.strictEqual(studioSchemaVersion, 23);
+            assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 24);
+            assert.strictEqual(studioSchemaVersion, 24);
             // v5: a native session remembers the folder it was bound in.
             assert.include(
               inspect
@@ -698,6 +698,7 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
               fullAccessMaySend: true,
               fullAccessMayEditSpaces: true,
               fullAccessMayEditPersonal: true,
+              fullAccessMayUseApps: true,
             });
             assert.deepStrictEqual(chosen, {
               titleModel: { provider: "claude-code", model: "claude-haiku-4-5" },
@@ -709,6 +710,7 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
               fullAccessMaySend: true,
               fullAccessMayEditSpaces: true,
               fullAccessMayEditPersonal: true,
+              fullAccessMayUseApps: true,
             });
             assert.deepStrictEqual(
               (yield* studio.updateSettings(scopeA, { titleModel: "off" })).titleModel,
@@ -742,6 +744,7 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
               fullAccessMaySend: true,
               fullAccessMayEditSpaces: true,
               fullAccessMayEditPersonal: true,
+              fullAccessMayUseApps: true,
             });
           }),
         );
@@ -976,7 +979,7 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
 
       const inspect = new DatabaseSync(dbPath, { readOnly: true });
       try {
-        assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 23);
+        assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 24);
         assert.lengthOf(inspect.prepare("PRAGMA foreign_key_check").all(), 0);
       } finally {
         inspect.close();
@@ -1051,7 +1054,7 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
 
       const inspect = new DatabaseSync(dbPath, { readOnly: true });
       try {
-        assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 23);
+        assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 24);
         assert.lengthOf(inspect.prepare("PRAGMA foreign_key_check").all(), 0);
         const after = inspect.prepare("SELECT rowid, * FROM space_edits ORDER BY rowid").all();
         // Opening the scope may settle what a crash left on its way; nothing else is another.
