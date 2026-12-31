@@ -76,6 +76,8 @@ export const ConnectedAgent = Schema.Struct({
   allWorkspaces: Schema.Boolean,
   connectedAt: Schema.DateTimeUtcFromString,
   lastUsedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+  /** What this says of where it works and what it may do, to send back with a choice of workspaces. */
+  seen: Schema.String,
   /** Every workspace the person is in, oldest first. */
   workspaces: Schema.Array(ConnectedAgentWorkspace),
 });
@@ -149,6 +151,11 @@ export const SetConnectedAgentWorkspacesRequest = Schema.Struct({
    * of date never allows it for them.
    */
   allowAgain: workspaceIds,
+  /**
+   * The `seen` of the {@link ConnectedAgent} on screen when they chose. The
+   * choice is refused once that is out of date.
+   */
+  seen: Schema.String,
 });
 
 export type SetConnectedAgentWorkspacesRequest = typeof SetConnectedAgentWorkspacesRequest.Type;
@@ -172,9 +179,9 @@ export class ConnectedAgentNotFound extends Schema.TaggedError<
 >()("ConnectedAgentNotFound", { message: Schema.String }) {}
 
 /**
- * The agent may not work in a workspace named, by now: connected agents were
- * turned off there, or it must be allowed again. The server answers 409, and
- * changed nothing.
+ * The choice was made from what is no longer so: connected agents were turned
+ * off or on again in a workspace, or the person changed the agent elsewhere.
+ * The server answers 409, and changed nothing.
  */
 export class ConnectedAgentWorkspaceChanged extends Schema.TaggedError<
   ConnectedAgentWorkspaceChanged,

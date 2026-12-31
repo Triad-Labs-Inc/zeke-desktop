@@ -10,6 +10,8 @@ import {
 } from "../src/Database.ts";
 import { agentConnectionsQuery } from "../src/agentConnections.ts";
 import {
+  AgentAccessChanged,
+  agentAccessSeen,
   AgentWorkspaceNotAllowed,
   ConnectedAgentsTurnedOff,
   NoAgentConnection,
@@ -43,6 +45,7 @@ import {
   addSpentOAuthTokenForTests,
   addWorkspaceMemberForTests,
   ageOAuthClientForTests,
+  connectAgentForTests,
   endGuestAccessForTests,
 } from "../src/testing.ts";
 import {
@@ -80,11 +83,30 @@ const connect = (
   workspaces: "all" | ReadonlyArray<string>,
   access: { readonly canSend?: boolean; readonly canEdit?: boolean } = {},
 ) =>
-  saveAgentConnection({
+  connectAgentForTests({
     userId,
     clientId,
     choice: { workspaces, canSend: false, canEdit: true, ...access },
-  }).pipe(Effect.map((saved) => saved.connection));
+  });
+
+const seenBy = (connection: AgentConnection) =>
+  Effect.gen(function* () {
+    const { id: connectionId, userId } = connection;
+    const present = yield* findAgentConnection({ connectionId, userId });
+    return agentAccessSeen(present, yield* listWorkspacesForAgent({ userId, connection: present }));
+  });
+
+/** A choice of workspaces from a screen that is up to date. */
+const changeWorkspaces = (
+  connection: AgentConnection,
+  choice: {
+    readonly workspaces?: "all" | ReadonlyArray<string>;
+    readonly allowAgain: ReadonlyArray<string>;
+  },
+) =>
+  Effect.flatMap(seenBy(connection), (seen) =>
+    setAgentConnectionWorkspaces(connection, { ...choice, seen }),
+  );
 
 /** What a call naming the workspace is told: `works`, or the refusal's tag. */
 const reach = (connection: AgentConnection, workspaceId: string) =>
@@ -171,10 +193,8 @@ describe("a connection", () => {
       atLocalDatabase(
         Effect.gen(function* () {
           const { ada, bob, fernhill, marlow, clientId } = yield* makeTeam;
-          const [first, second] = yield* Effect.all(
-            [connect(ada, clientId, [fernhill]), connect(ada, clientId, [fernhill])],
-            { concurrency: 2 },
-          );
+          const first = yield* connect(ada, clientId, [fernhill]);
+          const second = yield* connect(ada, clientId, [fernhill]);
           assert.strictEqual(first.id, second.id);
 
           const changed = yield* connect(ada, clientId, [marlow], { canSend: true });
@@ -399,12 +419,16 @@ describe("where a connection works", () => {
             const [connection] = yield* Effect.all(
               [
                 connect(bob, clientId, round % 2 === 0 ? "all" : [fernhill]).pipe(
-                  Effect.catchTag("AgentWorkspaceNotAllowed", () =>
-                    connect(bob, clientId, [marlow]),
-                  ),
+                  // Refused when the admin came first: the next page offers only the other one.
+                  Effect.catchTags({
+                    AgentWorkspaceNotAllowed: () => connect(bob, clientId, [marlow]),
+                    AgentAccessChanged: () => connect(bob, clientId, [marlow]),
+                  }),
                 ),
                 // The admin approving one of their own at the same moment must not deadlock.
-                connect(ada, clientId, "all"),
+                connect(ada, clientId, "all").pipe(
+                  Effect.catchTag("AgentAccessChanged", () => connect(ada, clientId, "all")),
+                ),
                 setConnectedAgentsEnabled(admin, false),
               ],
               { concurrency: "unbounded" },
@@ -419,6 +443,91 @@ describe("where a connection works", () => {
   );
 });
 
+describe("a choice made on a page", () => {
+  it.effect(
+    "is refused once anything the page showed has changed",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const { ada, bob, fernhill, marlow, clientId } = yield* makeTeam;
+          const seenNow = Effect.gen(function* () {
+            const connection = yield* findAgentConnectionToApp({ userId: bob, clientId });
+            const shown = yield* listWorkspacesForAgent({ userId: bob, connection });
+            return agentAccessSeen(connection, shown);
+          });
+          const save = (seen: string, workspaces: "all" | ReadonlyArray<string>) =>
+            saveAgentConnection({
+              userId: bob,
+              clientId,
+              choice: { workspaces, canSend: true, canEdit: true },
+              seen,
+            });
+          const isRefused = (seen: string, workspaces: "all" | ReadonlyArray<string>) =>
+            Effect.gen(function* () {
+              const refused = yield* save(seen, workspaces).pipe(Effect.flip);
+              assert.instanceOf(refused, AgentAccessChanged);
+            });
+
+          // Of two first approvals, one is saved and the other must look again.
+          const first = yield* seenNow;
+          const both = yield* Effect.all(
+            [save(first, "all"), save(first, [marlow])].map((one) =>
+              one.pipe(
+                Effect.as("saved"),
+                Effect.catchTag("AgentAccessChanged", () => Effect.succeed("look again")),
+              ),
+            ),
+            { concurrency: 2 },
+          );
+          assert.sameMembers(both, ["saved", "look again"]);
+          const connection = yield* connect(bob, clientId, "all");
+
+          // An admin's off and on under an open page, for both ways to choose.
+          const admin = yield* adminOf(fernhill, ada);
+          const open = yield* seenNow;
+          yield* setConnectedAgentsEnabled(admin, false);
+          yield* isRefused(open, "all");
+          yield* setConnectedAgentsEnabled(admin, true);
+          yield* isRefused(open, "all");
+          yield* isRefused(open, [fernhill]);
+          assert.strictEqual(yield* reach(connection, fernhill), "not allowed");
+          assert.strictEqual(yield* reach(connection, marlow), "works");
+
+          // The same while the save already waits for the admin's transaction.
+          const beforeSwitch = yield* seenNow;
+          const late = yield* whileBlocked(
+            (tx) =>
+              tx.execute(sql`with off as (
+                  update workspaces set connected_agents_enabled = true where id = ${marlow}::uuid
+                )
+                insert into agent_connection_workspaces (connection_id, workspace_id, user_id, allowed)
+                values (${connection.id}, ${marlow}::uuid, ${bob}, false)`),
+            save(beforeSwitch, "all").pipe(Effect.flip),
+          );
+          assert.instanceOf(late, AgentAccessChanged);
+          assert.strictEqual(yield* reach(connection, marlow), "not allowed");
+
+          // Settings changed elsewhere, also while the save is on its way, then the app disconnected.
+          const beforeEdit = yield* seenNow;
+          const overtaken = yield* whileBlocked(
+            (tx) =>
+              tx.execute(
+                sql`update agent_connections set can_edit = false where id = ${connection.id}`,
+              ),
+            save(beforeEdit, "all").pipe(Effect.flip),
+          );
+          assert.instanceOf(overtaken, AgentAccessChanged);
+          yield* isRefused(beforeEdit, "all");
+          const beforeEnd = yield* seenNow;
+          yield* endAgentConnection(connection);
+          yield* isRefused(beforeEnd, "all");
+          assert.isUndefined(yield* findAgentConnectionToApp({ userId: bob, clientId }));
+        }),
+      ),
+    timeout,
+  );
+});
+
 describe("a new connection that could not be finished", () => {
   it.effect(
     "is taken back, but not once another approval finished on it",
@@ -426,19 +535,11 @@ describe("a new connection that could not be finished", () => {
       atLocalDatabase(
         Effect.gen(function* () {
           const { ada, fernhill, clientId } = yield* makeTeam;
-          const save = saveAgentConnection({
-            userId: ada,
-            clientId,
-            choice: { workspaces: [fernhill], canSend: false, canEdit: false },
-          });
-          const alone = yield* save;
-          assert.isTrue(alone.isNew);
-          yield* undoNewAgentConnection(alone.connection);
-          assert.strictEqual(yield* reach(alone.connection, fernhill), "ended");
+          const alone = yield* connect(ada, clientId, [fernhill]);
+          yield* undoNewAgentConnection(alone);
+          assert.strictEqual(yield* reach(alone, fernhill), "ended");
 
-          const { connection, isNew } = yield* save;
-          assert.isTrue(isNew);
-          assert.isFalse((yield* save).isNew);
+          const connection = yield* connect(ada, clientId, [fernhill]);
           // The other approval's consent is written, not committed yet, when the undo starts.
           yield* whileBlocked(
             (tx) =>
@@ -545,7 +646,7 @@ describe("changing where a connection works", () => {
           })).id;
           const connection = yield* connect(bob, clientId, [fernhill], { canSend: true });
           const change = (workspaces: "all" | ReadonlyArray<string>) =>
-            setAgentConnectionWorkspaces(connection, { workspaces, allowAgain: [] });
+            changeWorkspaces(connection, { workspaces, allowAgain: [] });
 
           const inFernhill = yield* findAgentWorkspace(connection, fernhill);
           const { conversation } = yield* startConversation(inFernhill.member, [ada]);
@@ -589,9 +690,7 @@ describe("changing where a connection works", () => {
           const never = yield* connect(bob, yield* makeApp, [marlow]);
           const admin = yield* adminOf(fernhill, ada);
           yield* setConnectedAgentsEnabled(admin, false);
-          const early = yield* setAgentConnectionWorkspaces(all, { allowAgain: [fernhill] }).pipe(
-            Effect.flip,
-          );
+          const early = yield* changeWorkspaces(all, { allowAgain: [fernhill] }).pipe(Effect.flip);
           assert.instanceOf(early, AgentWorkspaceNotAllowed);
           yield* setConnectedAgentsEnabled(admin, true);
 
@@ -605,22 +704,22 @@ describe("changing where a connection works", () => {
 
           // Other changes, and a choice made from a page that is out of date.
           yield* setAgentConnectionAccess(all, { canSend: true });
-          yield* setAgentConnectionWorkspaces(all, { workspaces: "all", allowAgain: [] });
+          yield* changeWorkspaces(all, { workspaces: "all", allowAgain: [] });
           assert.deepStrictEqual(yield* shown(all), again);
-          yield* setAgentConnectionWorkspaces(picked, { workspaces: [marlow], allowAgain: [] });
+          yield* changeWorkspaces(picked, { workspaces: [marlow], allowAgain: [] });
           assert.deepStrictEqual(yield* shown(picked), again);
-          const outOfDate = yield* setAgentConnectionWorkspaces(picked, {
+          const outOfDate = yield* changeWorkspaces(picked, {
             workspaces: [fernhill, marlow],
             allowAgain: [],
           }).pipe(Effect.flip);
           assert.instanceOf(outOfDate, AgentWorkspaceNotAllowed);
           assert.deepStrictEqual(yield* shown(picked), again);
           // Naming one that was never allowed allows nothing.
-          yield* setAgentConnectionWorkspaces(never, { allowAgain: [fernhill] });
+          yield* changeWorkspaces(never, { allowAgain: [fernhill] });
           assert.strictEqual(yield* reach(never, fernhill), "not allowed");
 
-          yield* setAgentConnectionWorkspaces(all, { allowAgain: [fernhill] });
-          yield* setAgentConnectionWorkspaces(picked, {
+          yield* changeWorkspaces(all, { allowAgain: [fernhill] });
+          yield* changeWorkspaces(picked, {
             workspaces: [fernhill, marlow],
             allowAgain: [fernhill],
           });
@@ -643,7 +742,7 @@ describe("changing where a connection works", () => {
           const adas = yield* connect(ada, clientId, [fernhill]);
           const ended = yield* whileBlocked(
             (tx) => tx.execute(sql`delete from agent_connections where id = ${connection.id}`),
-            setAgentConnectionWorkspaces(connection, {
+            changeWorkspaces(connection, {
               workspaces: [fernhill, marlow],
               allowAgain: [],
             }).pipe(Effect.flip),
@@ -667,7 +766,7 @@ describe("changing where a connection works", () => {
             (tx) =>
               tx.execute(sql`select 1 from workspace_members
                 where workspace_id = ${fernhill}::uuid order by user_id for update`),
-            setAgentConnectionWorkspaces(connection, {
+            changeWorkspaces(connection, {
               workspaces: [fernhill, marlow],
               allowAgain: [],
             }).pipe(Effect.flip),
@@ -675,11 +774,56 @@ describe("changing where a connection works", () => {
               tx.execute(sql`update agent_connection_workspaces set allowed = false
                 where workspace_id = ${fernhill}::uuid`),
           );
-          assert.instanceOf(refused, AgentWorkspaceNotAllowed);
+          assert.instanceOf(refused, AgentAccessChanged);
           assert.deepStrictEqual(yield* shown(connection), {
             "Fernhill Labs": "again",
             "Marlow Studio": "no",
           });
+        }),
+      ),
+    timeout,
+  );
+
+  it.effect(
+    "is refused from a screen that is out of date, and changes nothing",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const { ada, bob, fernhill, marlow, clientId } = yield* makeTeam;
+          const admin = yield* adminOf(fernhill, ada);
+          const connection = yield* connect(bob, clientId, "all");
+          const isRefused = (seen: string) =>
+            Effect.gen(function* () {
+              const before = yield* shown(connection);
+              for (const choice of [
+                { workspaces: "all" as const, allowAgain: [fernhill] },
+                { workspaces: [marlow], allowAgain: [] },
+                { allowAgain: [fernhill] },
+              ]) {
+                const refused = yield* setAgentConnectionWorkspaces(connection, {
+                  ...choice,
+                  seen,
+                }).pipe(Effect.flip);
+                assert.instanceOf(refused, AgentAccessChanged);
+              }
+              assert.deepStrictEqual(yield* shown(connection), before);
+            });
+
+          const beforeSwitch = yield* seenBy(connection);
+          yield* setConnectedAgentsEnabled(admin, false);
+          yield* isRefused(beforeSwitch);
+          yield* setConnectedAgentsEnabled(admin, true);
+          yield* isRefused(beforeSwitch);
+          // The person's own change, on another computer.
+          const beforeChange = yield* seenBy(connection);
+          yield* setAgentConnectionAccess(connection, { canSend: true });
+          yield* isRefused(beforeChange);
+
+          yield* setAgentConnectionWorkspaces(connection, {
+            allowAgain: [fernhill],
+            seen: yield* seenBy(connection),
+          });
+          assert.strictEqual(yield* reach(connection, fernhill), "works");
         }),
       ),
     timeout,

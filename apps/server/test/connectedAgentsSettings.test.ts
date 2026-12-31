@@ -9,11 +9,14 @@ import {
   findChannelAccess,
   findWorkspaceMember,
   leaveWorkspace,
-  saveAgentConnection,
   setConnectedAgentsEnabled,
   startConversation,
 } from "@zeke/db";
-import { addWorkspaceMemberForTests, endGuestAccessForTests } from "@zeke/db/testing";
+import {
+  addWorkspaceMemberForTests,
+  connectAgentForTests,
+  endGuestAccessForTests,
+} from "@zeke/db/testing";
 import { localServerOrigin } from "@zeke/shared";
 import {
   ConnectedAgentDetails,
@@ -62,8 +65,8 @@ const makeTeam = Effect.gen(function* () {
     Effect.gen(function* () {
       const answer = yield* server.register({ client_name: "Notes", redirect_uris: [callback] });
       const clientId = String((yield* readJson(answer))["client_id"]);
-      const { connection } = yield* db(
-        saveAgentConnection({
+      const connection = yield* db(
+        connectAgentForTests({
           userId,
           clientId,
           choice: { workspaces, canSend: false, canEdit: true },
@@ -166,6 +169,7 @@ describe("a person's connected agents", () => {
             t.send(cookie, "PUT", connectedAgentWorkspacesPath(id), {
               workspaces: "all",
               allowAgain: [],
+              seen: sends.agent.seen,
             }),
             readJson,
           ),
@@ -181,7 +185,11 @@ describe("a person's connected agents", () => {
         for (const [method, path, body] of [
           ["GET", connectedAgentPath(id), undefined],
           ["PATCH", connectedAgentPath(id), { canSend: true }],
-          ["PUT", connectedAgentWorkspacesPath(id), { workspaces: "all", allowAgain: [] }],
+          [
+            "PUT",
+            connectedAgentWorkspacesPath(id),
+            { workspaces: "all", allowAgain: [], seen: "" },
+          ],
           ["DELETE", connectedAgentPath(id), undefined],
         ] as const) {
           assert.deepStrictEqual(yield* t.said(cookie, method, path, body), notFound);
@@ -203,7 +211,11 @@ describe("a person's connected agents", () => {
         const routes = [
           ["GET", connectedAgentPath(id), undefined],
           ["PATCH", connectedAgentPath(id), { canSend: true }],
-          ["PUT", connectedAgentWorkspacesPath(id), { workspaces: "all", allowAgain: [] }],
+          [
+            "PUT",
+            connectedAgentWorkspacesPath(id),
+            { workspaces: "all", allowAgain: [], seen: "" },
+          ],
           ["PUT", connectedAgentDmPath(id, t.fernhill, dm), undefined],
           ["DELETE", connectedAgentDmPath(id, t.fernhill, dm), undefined],
           ["DELETE", connectedAgentPath(id), undefined],
@@ -285,13 +297,21 @@ describe("where an agent works", () => {
         const { cookie } = t.ada;
         const foreign = (yield* t.db(createWorkspace({ name: "Bob's", userId: t.bob.user.id }))).id;
         const id = yield* t.connect(t.ada.user.id, [t.fernhill, t.marlow]);
+        const seenNow = Effect.map(
+          Effect.flatMap(t.read(cookie, connectedAgentPath(id)), details),
+          ({ agent }) => agent.seen,
+        );
         const pick = (
           workspaces: "all" | ReadonlyArray<string> | undefined,
-          again: Array<string>,
+          again: ReadonlyArray<string>,
+          seen?: string,
         ) =>
-          t.said(cookie, "PUT", connectedAgentWorkspacesPath(id), {
-            ...(workspaces === undefined ? {} : { workspaces }),
-            allowAgain: again,
+          Effect.gen(function* () {
+            return yield* t.said(cookie, "PUT", connectedAgentWorkspacesPath(id), {
+              ...(workspaces === undefined ? {} : { workspaces }),
+              allowAgain: again,
+              seen: seen ?? (yield* seenNow),
+            });
           });
         const allowed = Effect.gen(function* () {
           const { agent } = yield* details(yield* t.read(cookie, connectedAgentPath(id)));
@@ -304,6 +324,7 @@ describe("where an agent works", () => {
         assert.deepStrictEqual(yield* allowed, [t.fernhill, t.marlow]);
 
         const bobInMarlow = yield* t.member(t.marlow, t.bob.user.id);
+        const beforeSwitch = yield* seenNow;
         yield* t.db(setConnectedAgentsEnabled(bobInMarlow, false));
         assert.deepStrictEqual(yield* allowed, [t.fernhill]);
         yield* t.db(setConnectedAgentsEnabled(bobInMarlow, true));
@@ -311,7 +332,11 @@ describe("where an agent works", () => {
           .workspaces;
         assert.deepStrictEqual([marlow?.allowed, marlow?.mustAllowAgain], [false, true]);
 
-        // Neither another setting nor "all" allows it unasked.
+        // Neither a screen from before, another setting nor "all" allows it unasked.
+        assert.deepStrictEqual(
+          yield* pick([t.fernhill, t.marlow], [t.marlow], beforeSwitch),
+          changed,
+        );
         yield* t.said(cookie, "PATCH", connectedAgentPath(id), { canSend: true });
         assert.deepStrictEqual(yield* pick([t.fernhill, t.marlow], []), changed);
         assert.deepStrictEqual(yield* pick("all", []), [200, "ConnectedAgentSaved"]);

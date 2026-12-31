@@ -1,4 +1,6 @@
 import {
+  type AgentAccessChanged,
+  agentAccessSeen,
   type AgentConnection,
   type AgentWorkspace,
   type AgentWorkspaceNotAllowed,
@@ -85,7 +87,7 @@ const workspacesMaxBody = ByteSize.kibibytes(64);
 
 const workspaceChanged = Effect.fail(
   new ConnectedAgentWorkspaceChanged({
-    message: "This agent may not work in one of these workspaces now.",
+    message: "Something changed since this agent was read.",
   }),
 );
 
@@ -93,12 +95,14 @@ const settingsFailures = {
   ...writeFailures,
   NoAgentConnection: () =>
     Effect.fail(new ConnectedAgentNotFound({ message: "This agent is not connected." })),
+  AgentAccessChanged: () => workspaceChanged,
   AgentWorkspaceNotAllowed: () => workspaceChanged,
   ConnectedAgentsTurnedOff: () => workspaceChanged,
   NoChannelAccess: () => Effect.fail(channelNotFound),
 };
 
 type DatabaseRefusal =
+  | AgentAccessChanged
   | AgentWorkspaceNotAllowed
   | ConnectedAgentsTurnedOff
   | DatabaseError
@@ -122,6 +126,7 @@ const agentOf = (
     connectedAt: DateTime.fromDateUnsafe(connection.createdAt),
     lastUsedAt:
       connection.lastUsedAt === null ? null : DateTime.fromDateUnsafe(connection.lastUsedAt),
+    seen: agentAccessSeen(connection, workspaces),
     workspaces,
   };
 };

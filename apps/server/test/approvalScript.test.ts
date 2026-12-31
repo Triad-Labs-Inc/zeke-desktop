@@ -119,6 +119,7 @@ const goTo = (url: string) => () => Response.json({ url });
 
 const twoWorkspaces = approvePage({
   app,
+  seen: "as shown",
   workspaces: [workspace("w1", "Fernhill"), workspace("w2", "Marlow")],
 });
 
@@ -158,6 +159,7 @@ describe("the approval pages' script", () => {
         // Ticking a workspace took "All my workspaces" back.
         assert.deepStrictEqual(page.sent[0]?.body, {
           kind: "connect",
+          seen: "as shown",
           workspaces: ["w2"],
           send: true,
           edit: true,
@@ -187,7 +189,7 @@ describe("the approval pages' script", () => {
         yield* settled;
         assert.strictEqual(page.element("problem").textContent, "Something went wrong. Try again.");
         expectBodies(page.sent, [
-          { kind: "connect", workspaces: "all", send: false, edit: true },
+          { kind: "connect", seen: "as shown", workspaces: "all", send: false, edit: true },
           { kind: "cancel" },
         ]);
         assert.deepStrictEqual(page.assignedTo, []);
@@ -201,6 +203,7 @@ describe("the approval pages' script", () => {
       Effect.gen(function* () {
         const html = allowMorePage({
           app,
+          seen: "as shown",
           workspaces: [workspace("w1", "Fernhill", { allowed: true })],
           all: false,
           send: true,
@@ -209,7 +212,7 @@ describe("the approval pages' script", () => {
         const page = open(html, [goTo("notes://done")]);
         page.element("yes").click();
         yield* settled;
-        expectBodies(page.sent, [{ kind: "more", send: true, edit: false }]);
+        expectBodies(page.sent, [{ kind: "more", seen: "as shown", send: true, edit: false }]);
         assert.deepStrictEqual(page.assignedTo, ["notes://done"]);
       }),
     timeout,
@@ -252,9 +255,16 @@ describe("the approval pages", () => {
     };
     const workspaces = [workspace(nasty, nasty, { allowed: true })];
     for (const html of [
-      approvePage({ app: asking, workspaces }),
-      approvePage({ app: asking, workspaces: [] }),
-      allowMorePage({ app: asking, workspaces, all: false, send: true, edit: true }),
+      approvePage({ app: asking, seen: "as shown", workspaces }),
+      approvePage({ app: asking, seen: "as shown", workspaces: [] }),
+      allowMorePage({
+        app: asking,
+        seen: "as shown",
+        workspaces,
+        all: false,
+        send: true,
+        edit: true,
+      }),
       signInToConnectPage({ app: asking, continueTo: nasty, comeBackTo: nasty, failed: true }),
       problemPage("signedOut", nasty),
     ]) {
@@ -272,6 +282,7 @@ describe("the approval pages", () => {
 
     const html = approvePage({
       app,
+      seen: "as shown",
       workspaces: [allowed, workspace("w2", "Marlow"), off],
       connected,
     });
@@ -279,13 +290,14 @@ describe("the approval pages", () => {
     assert.strictEqual(html.split(again).length, 2);
     assert.include(html, "Connected already, but not in every workspace now.");
     // One that is off now is no choice to make here.
-    const works = approvePage({ app, workspaces: [allowed, off], connected });
+    const works = approvePage({ app, seen: "as shown", workspaces: [allowed, off], connected });
     assert.deepStrictEqual(checked(works), ["w1", "all", "read", "edit"]);
     assert.notInclude(works, again);
     // Not picked is not turned off.
     assert.notInclude(
       approvePage({
         app,
+        seen: "as shown",
         workspaces: [allowed, workspace("w2", "Marlow")],
         connected: { ...connected, allWorkspaces: false },
       }),
@@ -296,6 +308,7 @@ describe("the approval pages", () => {
   it("show an unproven app's whole return address, a lookalike host in its real letters", () => {
     const html = approvePage({
       app: { ...app, returnsTo: new URL("https://cl\u0430ude.ai/callback").href },
+      seen: "as shown",
       workspaces: [],
     });
     assert.include(html, '<p class="return-address">https://xn--clude-5ve.ai/callback</p>');
