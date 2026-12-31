@@ -5,23 +5,35 @@ import {
   type AgentWorkspace,
   type ChannelMessage,
   type Database,
+  type DocAccess,
+  getDoc,
   isSearchCursorOf,
   listAgentConversations,
   listChannelsOf,
+  listDocBlocks,
+  listDocs,
   listMessagesAfter,
   listMessagesBefore,
+  listSpaceDocs,
+  listSpaces,
   listThreadReplies,
   listWorkspaceMembers,
   listWorkspacesForAgent,
   searchMessagesForAgent,
   type SearchPersonHitDetails,
   searchWorkspace,
+  type SpaceAccess,
 } from "@zeke/db";
+import { spaceDocsIn, spaceItemRow } from "@zeke/shared/agentSpaceReading";
+import { docKinds } from "@zeke/shared/docRules";
 import type { SearchCursor } from "@zeke/shared/Server";
 import { Effect } from "effect";
 import { toChannel, toConversation } from "../channelLists.ts";
+import type { DocRooms } from "../DocRooms.ts";
+import { toDoc } from "../docWire.ts";
 import { toMessage } from "../messageWire.ts";
 import { toWireMessageHit } from "../searchRoutes.ts";
+import { toSpaceSummary } from "../spaceRoutes.ts";
 import { databaseFailures, runOn, workspacesUnavailable } from "../Workspaces.ts";
 
 /**
@@ -35,13 +47,27 @@ const toPlacedMessage = (message: ChannelMessage) => ({
   position: message.position,
 });
 
-export const makeAgentReads = (database: Database["Service"]) => {
+/** Without its link that opens only in Zeke's own windows. */
+const itemRow = (...of: Parameters<typeof spaceItemRow>) => {
+  const { markdownLink: _markdownLink, ...row } = spaceItemRow(...of);
+  return row;
+};
+
+/** A Yjs document nobody wrote in. */
+const nothingWritten = new Uint8Array([0, 0]);
+
+export interface AgentReadsDeps {
+  readonly database: Database["Service"];
+  /** Of the links to docs. */
+  readonly origin: string;
+  /** What a doc's room holds. */
+  readonly readSnapshot: DocRooms["Service"]["readSnapshot"];
+}
+
+export const makeAgentReads = ({ database, origin, readSnapshot }: AgentReadsDeps) => {
   const run = runOn(database);
-  const lost = {
-    ...databaseFailures,
-    // Checked a moment ago in this call; trying again gives the plain refusal.
-    NoChannelAccess: () => Effect.fail(workspacesUnavailable),
-  };
+  // Checked a moment ago in this call; trying again gives the plain refusal.
+  const lost = () => Effect.fail(workspacesUnavailable);
   return {
     /** Those the agent may work in now, and whether the person has others. */
     workspaces: (connection: AgentConnection) =>
@@ -131,7 +157,7 @@ export const makeAgentReads = (database: Database["Service"]) => {
           messages: messages.map(toPlacedMessage),
           hasMore,
         })),
-        Effect.catchTags(lost),
+        Effect.catchTags({ ...databaseFailures, NoChannelAccess: lost }),
       ),
 
     /** The messages after a position, the threads' replies included. */
@@ -144,7 +170,7 @@ export const makeAgentReads = (database: Database["Service"]) => {
           messages: messages.map(toPlacedMessage),
           hasMore,
         })),
-        Effect.catchTags(lost),
+        Effect.catchTags({ ...databaseFailures, NoChannelAccess: lost }),
       ),
 
     /** A message of this channel with a page of its replies; `undefined` for any other id. */
@@ -162,8 +188,77 @@ export const makeAgentReads = (database: Database["Service"]) => {
           replies: replies.map(toPlacedMessage),
           hasMore,
         })),
-        Effect.catchTags({ ...lost, ParentMessageNotFound: () => Effect.undefined }),
+        Effect.catchTags({
+          ...databaseFailures,
+          NoChannelAccess: lost,
+          ParentMessageNotFound: () => Effect.undefined,
+        }),
       ),
+
+    /** The person's Spaces, and what is in them or in one of them, the last edited first. */
+    inSpaces: ({ member }: AgentWorkspace, space?: SpaceAccess) =>
+      run(
+        Effect.all(
+          [
+            listSpaces(member),
+            space === undefined
+              ? Effect.map(listDocs(member, { kinds: docKinds }), ({ docs }) => docs)
+              : listSpaceDocs(space, { kinds: docKinds }),
+          ],
+          { concurrency: 2 },
+        ),
+      ).pipe(
+        Effect.map(([found, docs]) => {
+          const spaces = found.map(toSpaceSummary);
+          const newest = docs.toSorted((a, b) => b.editedAt.getTime() - a.editedAt.getTime());
+          return {
+            spaces,
+            items: spaceDocsIn(newest.map(toDoc), spaces).map((doc) =>
+              itemRow(doc, spaces, member.workspaceId, origin),
+            ),
+          };
+        }),
+        Effect.catchTags({ ...databaseFailures, NoSpaceAccess: lost }),
+      ),
+
+    /**
+     * A doc with all it holds now, from its room. The copy in Postgres lags
+     * and can keep words someone deleted, so it never stands in: `update` is
+     * `null` when only that one is left.
+     */
+    spaceDoc: ({ member }: AgentWorkspace, access: DocAccess) =>
+      Effect.gen(function* () {
+        const [details, found, room] = yield* Effect.all(
+          [run(getDoc(access)), run(listSpaces(member)), readSnapshot(access.docId)],
+          { concurrency: 3 },
+        );
+        const spaces = found.map(toSpaceSummary);
+        const [doc] = spaceDocsIn([toDoc(details)], spaces);
+        if (doc === undefined) {
+          return yield* lost();
+        }
+        const row = itemRow(doc, spaces, member.workspaceId, origin);
+        const { title, formatVersion } = doc;
+        if (room === null) {
+          // Nobody opened it yet, unless something of it was copied to Postgres.
+          const isNew = (yield* run(listDocBlocks(access))).length === 0;
+          return { row, title, formatVersion, update: isNew ? nothingWritten : null };
+        }
+        if (
+          room.workspaceId !== access.workspaceId ||
+          room.docId !== access.docId ||
+          room.kind !== access.docKind
+        ) {
+          yield* Effect.logWarning("A connected agent found another doc in a doc's room.");
+          return { row, title, formatVersion, update: null };
+        }
+        return {
+          row: { ...row, updatedAt: new Date(room.updatedAt).toISOString() },
+          title,
+          formatVersion: Math.max(formatVersion, room.formatVersion),
+          update: room.update,
+        };
+      }).pipe(Effect.catchTags({ ...databaseFailures, NoDocAccess: lost })),
   };
 };
 

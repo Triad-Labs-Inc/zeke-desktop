@@ -2,6 +2,7 @@ import type { AgentConnection, Database } from "@zeke/db";
 import { Effect } from "effect";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import type { DocRooms } from "../DocRooms.ts";
 import { databaseFailures, runOn } from "../Workspaces.ts";
 import { mcpPath } from "./agentAddresses.ts";
 import { findAgentOfToken } from "./agentOfToken.ts";
@@ -30,6 +31,7 @@ const bearerShape = /^Bearer +([\w.~+/=-]{1,512})$/i;
 export interface McpRouteDeps {
   readonly database: Database["Service"];
   readonly publicOrigin: string;
+  readonly readSnapshot: DocRooms["Service"]["readSnapshot"];
   readonly allowsRequest: AllowsAddress;
   /** Whether a connection, by its id, may call now. */
   readonly allowsCall: (connectionId: string) => Effect.Effect<boolean>;
@@ -98,6 +100,8 @@ export const makeMcpRoute = (deps: McpRouteDeps) => {
       const given = yield* answerMcp({
         connection,
         database,
+        origin: publicOrigin,
+        readSnapshot: deps.readSnapshot,
         request: new Request(`${publicOrigin}${mcpPath}`, { method: "POST", headers: passed }),
         body: message,
       });

@@ -19,6 +19,9 @@ export const spaceNounOf = {
   whiteboard: "whiteboard",
 } as const satisfies Record<DocKind, string>;
 
+/** The most slides one read may ask for by number or id. */
+export const zekeMaxSlidesRead = 20;
+
 export type SpaceDoc = Doc & { readonly spaceId: string };
 
 /** The docs that are in one of `spaces`. A doc of no Space is somebody's private one. */

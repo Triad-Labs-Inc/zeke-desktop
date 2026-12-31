@@ -6,6 +6,7 @@ import { HttpServerRequest, toWeb } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { authBasePath } from "../Auth.ts";
+import type { DocRooms } from "../DocRooms.ts";
 import { readAtMost } from "../files/fileBodies.ts";
 import type { PublicFetchDeps } from "../linkPreviews/publicFetch.ts";
 import { pageFileResponse } from "../pages.ts";
@@ -60,6 +61,8 @@ export interface ConnectedAgentsDeps
   readonly allowsRequest: AllowsAddress;
   /** Whether a connection, by its id, may call the MCP server now. */
   readonly allowsCall: (connectionId: string) => Effect.Effect<boolean>;
+  /** What a doc's room holds now. */
+  readonly readSnapshot: DocRooms["Service"]["readSnapshot"];
 }
 
 const bodyMaxBytes = 16 * 1024;
@@ -385,6 +388,7 @@ export const makeConnectedAgents = (deps: ConnectedAgentsDeps): ConnectedAgentsS
     publicOrigin,
     allowsRequest: deps.allowsRequest,
     allowsCall: deps.allowsCall,
+    readSnapshot: deps.readSnapshot,
     readBody,
     from: counted,
   });

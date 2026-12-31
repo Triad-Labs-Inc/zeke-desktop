@@ -219,6 +219,7 @@ const makeDatabaseServices = (
             allowsRegistration: allowedBy(agentsRateLimits.registration),
             allowsRequest: allowedBy(agentsRateLimits.request),
             allowsCall: allowedBy(agentsRateLimits.call),
+            readSnapshot: docRooms.readSnapshot,
           })
         : ConnectedAgents.none;
     const linkPreviews = LinkPreviews.fromDatabase(database, {

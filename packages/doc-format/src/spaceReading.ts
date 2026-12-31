@@ -90,10 +90,18 @@ const blockRow = ({
       }),
 });
 
-/** A page of a doc's blocks, or of those whose ids are `blocks`. */
+/** A page of a doc's blocks, or of those whose ids are `blocks`; without how many comments each has if asked. */
 export const readSpaceDocPage = (
   state: StudioDocState,
-  { page, blocks: ids }: { readonly page?: number; readonly blocks?: ReadonlyArray<string> },
+  {
+    page,
+    blocks: ids,
+    hidesComments = false,
+  }: {
+    readonly page?: number | undefined;
+    readonly blocks?: ReadonlyArray<string> | undefined;
+    readonly hidesComments?: boolean;
+  },
 ): SpaceReading => {
   const read = readStudioDocBlocks(state, {
     ...(page === undefined ? {} : { page }),
@@ -104,7 +112,7 @@ export const readSpaceDocPage = (
     data: {
       page: read.page,
       pages: read.pages,
-      blocks: blocks.map(blockRow),
+      blocks: blocks.map((block) => blockRow(hidesComments ? { ...block, comments: 0 } : block)),
       ...(missingIds.length === 0
         ? {}
         : { notInTheDoc: missingIds.map((id) => cleanAgentText(id)) }),
@@ -116,7 +124,13 @@ export const readSpaceDocPage = (
 /** A page of a whiteboard's items, or of those whose ids are `itemIds`. */
 export const readSpaceWhiteboardPage = (
   { title, update }: StudioDocState,
-  { page, itemIds }: { readonly page?: number; readonly itemIds?: ReadonlyArray<string> },
+  {
+    page,
+    itemIds,
+  }: {
+    readonly page?: number | undefined;
+    readonly itemIds?: ReadonlyArray<string> | undefined;
+  },
 ): SpaceReading => {
   const board = readSpaceBoard(update);
   const { text, missingIds, shownIds, ...pages } = studioBoardText(board, {
@@ -150,7 +164,10 @@ export const readSpaceSlidesPage = (
   {
     page,
     slides: asked,
-  }: { readonly page?: number; readonly slides?: ReadonlyArray<string | number> },
+  }: {
+    readonly page?: number | undefined;
+    readonly slides?: ReadonlyArray<string | number> | undefined;
+  },
 ): SpaceReading => {
   const read = spaceDeckPage(readSpaceDeck(update), {
     ...(page === undefined ? {} : { page }),
@@ -178,7 +195,11 @@ export const readSpaceSlidesPage = (
  */
 export const readSpaceSheetsPage = (
   update: Uint8Array,
-  asked: { readonly sheet?: string; readonly range?: string; readonly page?: number },
+  asked: {
+    readonly sheet?: string | undefined;
+    readonly range?: string | undefined;
+    readonly page?: number;
+  },
 ): SpaceReading | null => {
   const workbook = readSpaceWorkbook(update);
   const { entries } = workbook;

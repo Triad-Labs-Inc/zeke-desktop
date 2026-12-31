@@ -26,7 +26,7 @@ import { answerMcp } from "../src/connectedAgents/agentMcpServer.ts";
 import { makeAgentReads } from "../src/connectedAgents/agentReads.ts";
 import { type AgentTool, defineAgentTool } from "../src/connectedAgents/agentTool.ts";
 import { agentTools } from "../src/connectedAgents/agentTools.ts";
-import { callTool, listOf, postMcp, toolAnswerOf, toolCall } from "./testAgentCalls.ts";
+import { callTool, depsOf, listOf, postMcp, toolAnswerOf, toolCall } from "./testAgentCalls.ts";
 import { makeAda } from "./testAgentSignIn.ts";
 import { createSignedInUser, deleteUser } from "./testBetterAuth.ts";
 import { readJson, timeout } from "./testConnectedAgents.ts";
@@ -306,7 +306,7 @@ describe("a workspace", () => {
         // And when it ends after the token was checked, before the tool ran.
         const ended = yield* answerMcp({
           connection: before.connection,
-          database: t.database,
+          ...depsOf(t),
           request: new Request("http://localhost/mcp", {
             method: "POST",
             headers: {
@@ -507,13 +507,13 @@ describe("a channel", () => {
       Effect.gen(function* () {
         const t = yield* makeHarbor();
         yield* t.setOpen(t.ids.dm, true);
-        const real = makeAgentReads(t.database);
+        const real = makeAgentReads(depsOf(t));
         const tool = agentTools.find(({ name }) => name === "list_channels");
         const answer = yield* (
           tool?.call(
             {
               connection: t.connection,
-              database: t.database,
+              ...depsOf(t),
               reads: {
                 ...real,
                 channels: (workspace) =>
@@ -636,7 +636,7 @@ describe("a tool that changes something", () => {
             assert.isDefined(connection);
             const answer = yield* answerMcp({
               connection: connection.connection,
-              database: t.database,
+              ...depsOf(t),
               request: new Request("http://localhost/mcp", {
                 method: "POST",
                 headers: {

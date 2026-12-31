@@ -171,7 +171,7 @@ const spaceFieldsOf = (space: SpaceSummaryRow) => ({
   updatedAt: DateTime.fromDateUnsafe(space.updatedAt),
 });
 
-const toSpaceSummary = (space: SpaceSummaryRow): SpaceSummary => ({
+export const toSpaceSummary = (space: SpaceSummaryRow): SpaceSummary => ({
   _tag: "SpaceSummary",
   ...spaceFieldsOf(space),
 });

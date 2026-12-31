@@ -1,4 +1,5 @@
 import { assert } from "@effect/vitest";
+import { localServerOrigin } from "@zeke/shared";
 import { Effect } from "effect";
 import type { Ada } from "./testAgentSignIn.ts";
 import { readJson } from "./testConnectedAgents.ts";
@@ -6,6 +7,13 @@ import { readJson } from "./testConnectedAgents.ts";
 /** Calls to `/mcp` as an app makes them, over the Worker's own handler. */
 
 type Fetches = Pick<Ada, "fetch">;
+
+/** What the server gives its tools, for a call past `/mcp`. */
+export const depsOf = ({ database, docRooms }: Pick<Ada, "database" | "docRooms">) => ({
+  database,
+  origin: localServerOrigin,
+  readSnapshot: docRooms.readSnapshot,
+});
 
 export const postMcp = (
   { fetch }: Fetches,
