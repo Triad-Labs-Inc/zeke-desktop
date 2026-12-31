@@ -39,6 +39,7 @@ export default function WorkspaceConnectedAgents({
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState<boolean | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
+  const [notAllowed, setNotAllowed] = useState<string | null>(null);
   // Counts reads and changes: only the latest one's answer is shown.
   const latest = useRef(0);
 
@@ -51,7 +52,9 @@ export default function WorkspaceConnectedAgents({
       }
       if (answer.status === "done") {
         setSetting(answer.value);
-      } else if (answer.status === "off") {
+      }
+      // Which of their own wait for them follows the switch; `off` ends all of this.
+      if (answer.status === "off" || (answer.status === "done" && answer.value.enabled)) {
         void reload();
       }
       setError("message" in answer ? answer.message : null);
@@ -63,9 +66,8 @@ export default function WorkspaceConnectedAgents({
   const read = useCallback(() => {
     if (!changing.current) {
       void show(() => window.zeke.readWorkspaceConnectedAgents(accountId, workspaceId));
-      void reload();
     }
-  }, [accountId, workspaceId, show, reload]);
+  }, [accountId, workspaceId, show]);
   useEffect(() => {
     read();
     return () => {
@@ -79,6 +81,7 @@ export default function WorkspaceConnectedAgents({
     change: Parameters<typeof window.zeke.setWorkspaceConnectedAgents>[2],
   ): Promise<string | null> => {
     changing.current = true;
+    setNotAllowed(null);
     setSaving(change.enabled);
     const answer = await show(() =>
       window.zeke.setWorkspaceConnectedAgents(accountId, workspaceId, change),
@@ -89,8 +92,6 @@ export default function WorkspaceConnectedAgents({
         : undefined;
     changing.current = false;
     setSaving(null);
-    // Which of their own wait for them follows the switch.
-    void reload();
     if (now?.status === "done") {
       if (now.value.enabled === change.enabled) {
         return null;
@@ -111,14 +112,22 @@ export default function WorkspaceConnectedAgents({
 
   const heading = useRef<HTMLHeadingElement>(null);
   const [allowing, setAllowing] = useState(false);
-  const [notAllowed, setNotAllowed] = useState<string | null>(null);
+  const pressed = useRef(false);
   const waiting =
     setting?.enabled === true && agents.accountId === accountId
       ? (agents.list?.agents ?? []).filter((agent) =>
           waitingWorkspaces(agent).some((workspace) => workspace.id === workspaceId),
         )
       : [];
+  useEffect(() => {
+    // The row that had the focus is gone.
+    if (pressed.current && document.activeElement === document.body) {
+      heading.current?.focus();
+    }
+    pressed.current = false;
+  }, [waiting.length]);
   const allow = async (agent: ConnectedAgentEncoded) => {
+    pressed.current = true;
     setAllowing(true);
     setNotAllowed(null);
     const answer = await window.zeke.setConnectedAgentWorkspaces(accountId, agent.id, {
@@ -133,14 +142,13 @@ export default function WorkspaceConnectedAgents({
       showChanged(answer.value);
     } else if (answer.status === "ended") {
       showEnded(agent.id);
-    } else {
-      void reload();
-    }
-    if ("message" in answer) {
+      setNotAllowed(`${agent.name} is not connected any more.`);
+    } else if ("message" in answer) {
       setNotAllowed(answer.message);
-    } else {
-      // The row that had the focus is gone.
-      heading.current?.focus();
+    }
+    if (answer.status !== "error") {
+      // The switch, how many people use one and who waits may all be others now.
+      read();
     }
   };
 
@@ -195,9 +203,7 @@ export default function WorkspaceConnectedAgents({
           </SettingsRow>
         ))}
       </SettingsCard>
-      <Notice
-        text={confirmation !== null ? null : waiting.length === 0 ? error : (notAllowed ?? error)}
-      />
+      <Notice text={confirmation === null ? (notAllowed ?? error) : null} />
       <ConfirmDialog confirmation={confirmation} onClose={() => setConfirmation(null)} />
     </SettingsGroup>
   );

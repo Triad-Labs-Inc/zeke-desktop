@@ -444,11 +444,11 @@ describe("The workspace's switch", () => {
 
 describe("The workspace's switch, turned on again", () => {
   const setUp = async (allow: Options["setConnectedAgentWorkspaces"]) => {
-    let enabled = false;
+    const server = { enabled: false };
     const waits = () =>
       fakeAgent({
-        seen: enabled ? "seen-on" : "seen-off",
-        workspaces: [place(fernhill, { turnedOff: !enabled, mustAllowAgain: true })],
+        seen: server.enabled ? "seen-on" : "seen-off",
+        workspaces: [place(fernhill, { turnedOff: !server.enabled, mustAllowAgain: true })],
       });
     const elsewhere = fakeAgent({
       id: "agent-codex",
@@ -457,10 +457,10 @@ describe("The workspace's switch, turned on again", () => {
     });
     const opened = await openSettings({
       listConnectedAgents: () => done(fakeAgentList([waits(), elsewhere])),
-      readWorkspaceConnectedAgents: () => done(fakeWorkspaceSwitch(enabled, 0)),
+      readWorkspaceConnectedAgents: () => done(fakeWorkspaceSwitch(server.enabled, 0)),
       setWorkspaceConnectedAgents: (_account, _workspace, change) => {
-        enabled = change.enabled;
-        return done(fakeWorkspaceSwitch(enabled, 0));
+        server.enabled = change.enabled;
+        return done(fakeWorkspaceSwitch(server.enabled, 0));
       },
       ...(allow === undefined ? {} : { setConnectedAgentWorkspaces: allow }),
     });
@@ -473,7 +473,7 @@ describe("The workspace's switch, turned on again", () => {
       name: "Allow Claude Code in Fernhill Labs",
     });
     expect(screen.queryByText("Codex is waiting for you")).toBeNull();
-    return { ...opened, button };
+    return { ...opened, server, button };
   };
 
   it("lets the person allow their own waiting agent right there", async () => {
@@ -495,6 +495,25 @@ describe("The workspace's switch, turned on again", () => {
     await user.click(button);
     expect(await screen.findByText("No server.")).toBeTruthy();
     expect(screen.getByText("Claude Code is waiting for you")).toBeTruthy();
+  });
+
+  it("never looks allowed when someone turned the switch off meanwhile", async () => {
+    const { server, user, button } = await setUp(() => {
+      server.enabled = false;
+      return { status: "changed", message: "Something changed." };
+    });
+    await user.click(button);
+    await waitFor(() => expect(screen.queryByText("Claude Code is waiting for you")).toBeNull());
+    expect(screen.getByText("Something changed.")).toBeTruthy();
+    expect(screen.getByRole("switch", { name: "Allow connected agents" }).ariaChecked).toBe(
+      "false",
+    );
+  });
+
+  it("says so when the agent was disconnected meanwhile", async () => {
+    const { user, button } = await setUp(() => ({ status: "ended" }));
+    await user.click(button);
+    expect(await screen.findByText("Claude Code is not connected any more.")).toBeTruthy();
   });
 });
 
