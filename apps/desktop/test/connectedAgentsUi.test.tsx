@@ -295,7 +295,9 @@ describe("One connected agent", () => {
     await user.click(screen.getByRole("button", { name: "Choose DMs" }));
     const dialog = await screen.findByRole("dialog", { name: "DMs Claude Code can read" });
     expect(
-      within(dialog).getByText("It can read everything in a DM you turn on, older messages too."),
+      within(dialog).getByText(
+        "It can read everything in a DM you turn on, older messages too. While “Send messages” is on, it can send there as you.",
+      ),
     ).toBeTruthy();
     expect(
       within(dialog)

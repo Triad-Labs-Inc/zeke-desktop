@@ -49,7 +49,8 @@ export function AgentDmsDialog({
         <DialogHeader>
           <DialogTitle className="wrap-anywhere">DMs {props.agent.name} can read</DialogTitle>
           <DialogDescription>
-            It can read everything in a DM you turn on, older messages too.
+            It can read everything in a DM you turn on, older messages too. While “Send messages” is
+            on, it can send there as you.
           </DialogDescription>
         </DialogHeader>
         <DmChoices {...props} />
