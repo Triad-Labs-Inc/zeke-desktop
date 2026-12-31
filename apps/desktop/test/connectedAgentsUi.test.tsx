@@ -444,11 +444,17 @@ describe("The workspace's switch", () => {
 
 describe("The workspace's switch, turned on again", () => {
   const setUp = async (allow: Options["setConnectedAgentWorkspaces"]) => {
-    const server = { enabled: false };
+    const server = { enabled: false, isAllowed: false };
     const waits = () =>
       fakeAgent({
         seen: server.enabled ? "seen-on" : "seen-off",
-        workspaces: [place(fernhill, { turnedOff: !server.enabled, mustAllowAgain: true })],
+        workspaces: [
+          place(fernhill, {
+            turnedOff: !server.enabled,
+            allowed: server.isAllowed,
+            mustAllowAgain: !server.isAllowed,
+          }),
+        ],
       });
     const elsewhere = fakeAgent({
       id: "agent-codex",
@@ -477,9 +483,10 @@ describe("The workspace's switch, turned on again", () => {
   };
 
   it("lets the person allow their own waiting agent right there", async () => {
-    const { zeke, user, button } = await setUp(() =>
-      done(fakeAgent({ workspaces: [place(fernhill, { allowed: true })] })),
-    );
+    const { server, zeke, user, button } = await setUp(() => {
+      server.isAllowed = true;
+      return done(fakeAgent({ workspaces: [place(fernhill, { allowed: true })] }));
+    });
     await user.click(button);
     await waitFor(() => expect(screen.queryByText("Claude Code is waiting for you")).toBeNull());
     expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Connected agents" }));
