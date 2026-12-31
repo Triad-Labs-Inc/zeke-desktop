@@ -11,7 +11,11 @@ import {
   findAgentWorkspace,
   findChannelAccess,
   findWorkspaceMember,
+  linkDiscoveredSlackDm,
   listAgentConversations,
+  listConversationsOf,
+  listPeopleForAgent,
+  readNamesForAgent,
   removeChannelMember,
   searchMessagesForAgent,
   sendMessage,
@@ -25,6 +29,7 @@ import {
   connectAgentForTests,
   insertMessagesForTests,
 } from "../src/testing.ts";
+import { matchSlackUser, setupTeamWithDmSync } from "./slackDmTesting.ts";
 import {
   analyzePlanDatabase,
   atLocalDatabase,
@@ -43,6 +48,19 @@ import {
  * `apps/server/test/connectedAgentsTools.test.ts`.
  */
 
+/** Another app of `userId`, connected to the workspace. */
+const connectTo = (userId: string, workspaceId: string) =>
+  Effect.gen(function* () {
+    const clientId = `app-${crypto.randomUUID()}`;
+    yield* ageOAuthClientForTests(clientId, 0);
+    const connection = yield* connectAgentForTests({
+      userId,
+      clientId,
+      choice: { workspaces: [workspaceId], canSend: false, canEdit: false },
+    });
+    return yield* findAgentWorkspace(connection, workspaceId);
+  });
+
 /** Ada is in Bob's workspace, with two apps of hers connected to it. */
 const makeTeam = Effect.gen(function* () {
   const ada = yield* insertUser("Ada");
@@ -52,16 +70,7 @@ const makeTeam = Effect.gen(function* () {
   const memberOf = (userId: string) => findWorkspaceMember({ workspaceId, userId });
   const accessOf = (userId: string, channelId: string) =>
     Effect.flatMap(memberOf(userId), (member) => findChannelAccess(member, channelId));
-  const connect = Effect.gen(function* () {
-    const clientId = `app-${crypto.randomUUID()}`;
-    yield* ageOAuthClientForTests(clientId, 0);
-    const connection = yield* connectAgentForTests({
-      userId: ada,
-      clientId,
-      choice: { workspaces: [workspaceId], canSend: false, canEdit: false },
-    });
-    return yield* findAgentWorkspace(connection, workspaceId);
-  });
+  const connect = connectTo(ada, workspaceId);
   const open = (name: string) =>
     Effect.gen(function* () {
       const { id } = yield* createChannel(yield* memberOf(bob), { name, visibility: "public" });
@@ -128,6 +137,100 @@ describe("what a connected agent reaches", () => {
           assert.strictEqual(yield* reaches(agent, joined), "none");
           assert.strictEqual(yield* reaches(agent, dm), "none");
           assert.deepStrictEqual(yield* searched(agent), []);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "names a conversation as the person's own list does, the one another company reads in Slack too",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* setupTeamWithDmSync();
+          yield* matchSlackUser(team.ada, "UADA1", team.adaId);
+          const agent = yield* connectTo(team.adaId, team.workspace.id);
+          const outside = yield* linkDiscoveredSlackDm({
+            workspaceId: team.workspace.id,
+            actorUserId: team.adaId,
+            actorSlackUserId: "UADA1",
+            slackTeamId: team.teamId,
+            slackChannelId: "D90ADAEXT",
+            kind: "im",
+            isExternal: true,
+            createdAt: new Date(),
+            participantSlackUserIds: ["UADA1", "UEXT1"],
+          });
+          assert.isDefined(outside);
+          yield* startConversation(team.ada, [team.linusId]);
+          yield* startConversation(team.ada, []);
+          const own = yield* listConversationsOf(team.ada);
+          assert.lengthOf(own, 3);
+          for (const { id } of own) {
+            yield* setAgentConversationOpen(agent, yield* findChannelAccess(team.ada, id), true);
+          }
+          const shown = (all: Effect.Success<ReturnType<typeof listAgentConversations>>) =>
+            all
+              .map(({ id, people, slackPeople, isNotes, slack }) => ({
+                id,
+                people,
+                slackPeople: slackPeople.map(({ name, external, company }) => ({
+                  name,
+                  external,
+                  company,
+                })),
+                isNotes,
+                external: slack?.external,
+              }))
+              .toSorted((a, b) => a.id.localeCompare(b.id));
+          const listed = yield* listAgentConversations(agent);
+          assert.deepStrictEqual(shown(listed), shown(own));
+          assert.deepStrictEqual(
+            listed.filter(({ slack }) => slack?.external === true).map(({ id }) => id),
+            [outside.channelId],
+          );
+          assert.lengthOf(
+            listed.filter(({ isNotes }) => isNotes),
+            1,
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "are, for a guest, only the people of their channels and of the conversations opened",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const { workspaceId, ada, bob } = team;
+          const [gil, eve] = [yield* insertUser("Gil"), yield* insertUser("Eve")];
+          yield* addWorkspaceMemberForTests({ workspaceId, userId: gil, role: "guest" });
+          yield* addWorkspaceMemberForTests({ workspaceId, userId: eve, role: "member" });
+          const room = yield* team.open("room");
+          yield* addChannelMember(yield* team.accessOf(bob, room), gil);
+          yield* addChannelMember(yield* team.accessOf(bob, room), ada);
+          const { conversation } = yield* startConversation(yield* team.memberOf(gil), [ada]);
+          yield* removeChannelMember(yield* team.accessOf(bob, room), ada);
+
+          const agent = yield* connectTo(gil, workspaceId);
+          const everyone = [ada, bob, eve, gil];
+          const known = Effect.gen(function* () {
+            const listed = yield* listPeopleForAgent(agent, { name: "", limit: 50 });
+            const names = yield* readNamesForAgent(agent, [...everyone, "nobody", "\u0000"]);
+            const ids = listed.hits.flatMap((hit) => (hit.kind === "person" ? [hit.userId] : []));
+            assert.sameMembers([...names.keys()], ids);
+            return [...names.values()].toSorted();
+          });
+          assert.deepStrictEqual(yield* known, ["Bob", "Gil"]);
+          const access = yield* team.accessOf(gil, conversation.id);
+          yield* setAgentConversationOpen(agent, access, true);
+          assert.deepStrictEqual(yield* known, ["Ada", "Bob", "Gil"]);
+
+          // A member is shown everyone, whatever is open.
+          const ofAda = yield* team.connect;
+          assert.strictEqual((yield* readNamesForAgent(ofAda, everyone)).size, 4);
         }),
       ),
     timeout,

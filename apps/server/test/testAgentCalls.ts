@@ -31,6 +31,16 @@ export const toolCall = (name: string, input: object, id = 1) => ({
   params: { name, arguments: input },
 });
 
+/** A request as `answerMcp` takes one, with its body apart. */
+export const mcpRequest = () =>
+  new Request("http://localhost/mcp", {
+    method: "POST",
+    headers: {
+      accept: "application/json, text/event-stream",
+      "content-type": "application/json",
+    },
+  });
+
 const objectOf = (value: unknown): Readonly<Record<string, unknown>> =>
   typeof value === "object" && value !== null ? { ...value } : {};
 
