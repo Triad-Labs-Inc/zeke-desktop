@@ -275,15 +275,15 @@ Apps such as Claude Code and ChatGPT sign in for a person through OAuth
   (`reference_id`, a foreign key), so ending a connection deletes them, and a renewal that races with
   it fails in Postgres. A connection's id is never reused, which is what keeps old tokens dead after
   the person connects the same app again. Signing out ends a browser session, never a connection.
-- **`findAgentOfToken`, then `findAgentWorkspace`, on every call.** The first says whose live
-  connection a token is; the second checks membership, the person's choice and the admin's switch as
-  they are now. Neither answer may be kept for a later call.
+- **A token proves only whose connection it is.** What an agent may do depends on the membership, the
+  person's saved choice and the admin's switch at the moment of the call. Never decide from a token's
+  scopes, and never keep the answer for a later call.
 - **An admin's switch forgets.** Turning connected agents off in a workspace takes it out of every
   member's connections there, "All my workspaces" included, and closes their opened DMs. Turning it on
   gives nothing back: each person allows the workspace again.
-- **An approval is bound to the session it was asked in.** The app's request travels in the page's
-  address, signed by Better Auth and good for ten minutes. The page sends it back with the person's
-  choices, and the server believes only the choices (`approvals.ts`).
+- **An approval holds only for what the person saw.** It counts from the session it was asked in, and
+  only while the settings and workspaces on the page are still so. Otherwise a page left open could
+  give back what an admin or the person has taken away since (`agentAccessSeen`).
 - **Known apps come from our copy** (`knownApps.ts`), never from their sites. When one changes its
   return addresses, its sign-in fails until the copy is updated and deployed. They also have a reader
   of Better Auth's to themselves (`clientDiscovery.ts`): the other one refuses everyone once strangers
