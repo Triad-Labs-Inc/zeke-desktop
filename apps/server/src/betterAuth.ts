@@ -1,4 +1,8 @@
-import { BetterAuth, type Database as AuthDatabase } from "@alchemy.run/better-auth";
+import {
+  BetterAuth,
+  type BetterAuthProps,
+  type Database as AuthDatabase,
+} from "@alchemy.run/better-auth";
 import { electron } from "@better-auth/electron";
 import { Database, findSessionByToken } from "@zeke/db";
 import { appTrustedOrigins } from "@zeke/shared/Server";
@@ -10,7 +14,9 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Auth, authBasePath, notSignedIn, signInUnavailable } from "./Auth.ts";
 
 /**
- * The one module that wraps Better Auth (AGENTS.md design decision 5). It
+ * The module that wraps Better Auth (AGENTS.md design decision 5), with
+ * `connectedAgents/agentsBetterAuth.ts` for the plugins of connected agents,
+ * which are too heavy to load for anyone else. It
  * builds Better Auth through `@alchemy.run/better-auth`, which creates one
  * Better Auth instance per request (a `pg` pool cannot outlive a request on
  * Workers), turns `auth.api.*` failures into a tagged error, and hands
@@ -85,6 +91,36 @@ const logBetterAuth = (level: "debug" | "info" | "success" | "warn" | "error", m
 };
 
 /**
+ * What every Better Auth instance of this server shares: our secret, our
+ * tables, the same session cookies and the same checks. Connected agents
+ * have one of their own (`connectedAgents/agentsBetterAuth.ts`), which reads
+ * the browser's session through these.
+ */
+export const sharedBetterAuthOptions = (secret: Redacted.Redacted, publicOrigin: string) =>
+  ({
+    basePath: authBasePath,
+    baseURL: publicOrigin,
+    // Our own secret, from Infisical. Passing one also stops Alchemy from
+    // creating a random one as a Stack resource.
+    secret,
+    // The tables are ours: `packages/db/src/schema.ts` and its drizzle-kit
+    // migrations.
+    migrate: false,
+    // The desktop and mobile apps' Better Auth clients send `<scheme>:/` as
+    // their Origin.
+    trustedOrigins: appTrustedOrigins,
+    advanced: {
+      // Better Auth skips its Origin check by default when NODE_ENV is
+      // `test`. Turning it on everywhere makes the tests check the origins
+      // production checks; production already has it on.
+      disableOriginCheck: false,
+      // Cloudflare sets this header on every request and replaces any value
+      // the client sent.
+      ipAddress: { ipAddressHeaders: ["cf-connecting-ip"] },
+    },
+  }) satisfies BetterAuthProps;
+
+/**
  * Builds Better Auth over `database` (from `makeAuthDatabase` in
  * `@zeke/db`), at `publicOrigin` (see `publicOrigin.ts`). Tests use the
  * result directly to create users and sessions; the server wraps it with
@@ -103,14 +139,7 @@ export const makeBetterAuth = (
   publicOrigin: string,
 ) =>
   BetterAuth({
-    basePath: authBasePath,
-    baseURL: publicOrigin,
-    // Our own secret, from Infisical. Passing one also stops Alchemy from
-    // creating a random one as a Stack resource.
-    secret: secrets.betterAuthSecret,
-    // The tables are ours: `packages/db/src/schema.ts` and its drizzle-kit
-    // migrations.
-    migrate: false,
+    ...sharedBetterAuthOptions(secrets.betterAuthSecret, publicOrigin),
     socialProviders: {
       google: {
         clientId: Redacted.value(secrets.googleClientId),
@@ -128,9 +157,6 @@ export const makeBetterAuth = (
     // hands a browser sign-in to the desktop app (see `signInPage/`); it
     // keeps its one-time codes in the `verifications` table.
     plugins: [bearer(), electron()],
-    // The desktop and mobile apps' Better Auth clients send `<scheme>:/` as
-    // their Origin.
-    trustedOrigins: appTrustedOrigins,
     databaseHooks: {
       account: {
         create: { before: withoutGoogleTokens },
@@ -138,15 +164,6 @@ export const makeBetterAuth = (
       },
     },
     logger: { log: logBetterAuth },
-    advanced: {
-      // Better Auth skips its Origin check by default when NODE_ENV is
-      // `test`. Turning it on everywhere makes the tests check the origins
-      // production checks; production already has it on.
-      disableOriginCheck: false,
-      // Cloudflare sets this header on every request and replaces any value
-      // the client sent.
-      ipAddress: { ipAddressHeaders: ["cf-connecting-ip"] },
-    },
   }).pipe(Effect.provide(database));
 
 export type BetterAuthServer = Effect.Success<ReturnType<typeof makeBetterAuth>>;

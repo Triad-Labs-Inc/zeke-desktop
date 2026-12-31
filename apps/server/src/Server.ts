@@ -3,6 +3,7 @@ import { Config, Effect } from "effect";
 import { readAnalyticsSetUp } from "./analytics/analyticsSetUp.ts";
 import { readAndroidAssetLinks } from "./androidAssetLinks.ts";
 import { readAppleAppSiteAssociation } from "./appleAppSiteAssociation.ts";
+import { readConnectedAgentsOn } from "./connectedAgents/connectedAgentsSwitch.ts";
 import DocRoom from "./docs/DocRoom.ts";
 import {
   connectDocProjectionQueue,
@@ -60,6 +61,7 @@ const readDatabaseSetUps = (kind: ConnectedDatabaseKind) =>
     const androidAssetLinks = yield* readAndroidAssetLinks;
     const apnsSetUp = yield* readApnsSetUp;
     const fcmSetUp = yield* readFcmSetUp;
+    const connectedAgentsOn = yield* readConnectedAgentsOn(kind);
     return {
       secrets,
       publicOrigin,
@@ -70,6 +72,7 @@ const readDatabaseSetUps = (kind: ConnectedDatabaseKind) =>
       androidAssetLinks,
       apnsSetUp,
       fcmSetUp,
+      connectedAgentsOn,
     } satisfies DatabaseSetUps;
   });
 
@@ -93,6 +96,12 @@ export default class Server extends Cloudflare.Worker<Server>()(
       // preview addresses, where sign-in would not work anyway. Every
       // other Worker keeps both, Cloudflare's default.
       workersDev: databaseKind !== "production",
+      // A fetch of an address in our own zone comes in from the internet, as
+      // anyone's would. Without it such a fetch skips Cloudflare and goes to
+      // the zone's origin, a way in for the addresses strangers give us
+      // (link previews, connected apps' documents), whose rules refuse our
+      // zone too. Nothing here fetches our own zone, so nothing else changes.
+      compatibility: { flags: ["global_fetch_strictly_public"] },
       // Only the `prod` Worker has a database far from some callers, so
       // only it runs next to its database (`productionWorkerPlacement`).
       // Placement moves the fetch handler; a room (Durable Object) that
@@ -169,6 +178,23 @@ export default class Server extends Cloudflare.Worker<Server>()(
             namespaceId: 4011,
             simple: { limit: 2000, period: 60 },
           });
+    // How often one address may ask to connect an app
+    // (`connectedAgents/connectedAgentsService.ts`). Registering writes a
+    // row for a stranger, so it is kept low; the rest is generous, since
+    // Claude's and ChatGPT's servers send every user's from few addresses.
+    const agentsRateLimits =
+      serverDatabase.kind === "none"
+        ? undefined
+        : {
+            registration: yield* Cloudflare.Workers.RateLimit("AGENTS_REGISTRATION_RATE_LIMIT", {
+              namespaceId: 4012,
+              simple: { limit: 30, period: 60 },
+            }),
+            request: yield* Cloudflare.Workers.RateLimit("AGENTS_REQUEST_RATE_LIMIT", {
+              namespaceId: 4013,
+              simple: { limit: 1000, period: 60 },
+            }),
+          };
     // The desktop app's downloads and update feed, from the releases bucket
     // that only the Worker with the production database has
     // (`downloads/releasesBucket.ts`). The kind comes from the same decision
@@ -192,6 +218,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
       pushWork,
       downloads,
       ingestRateLimit,
+      agentsRateLimits,
     });
 
     if (slackLive !== undefined) {

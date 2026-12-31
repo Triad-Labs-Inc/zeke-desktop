@@ -75,6 +75,12 @@ export {
   testDatabaseUrl,
   testDatabaseUrlFor,
 } from "./localTestDatabase.ts";
+export {
+  ageOAuthClientForTests,
+  approveOAuthClientForTests,
+  readOAuthClientForTests,
+  readOAuthTokenHashesForTests,
+} from "./oauthClients.ts";
 export { prepareTestDatabase } from "./prepareTestDatabase.ts";
 export { readLinkPreviewPagesForTests, setLinkPreviewPageForTests } from "./linkPreviews.ts";
 export {

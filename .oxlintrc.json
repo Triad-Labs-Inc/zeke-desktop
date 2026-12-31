@@ -769,6 +769,45 @@
       }
     },
     {
+      // The one place in the Worker where zod may come in: Better Auth's OAuth
+      // plugins and the MCP SDK speak it. Loaded only when an app connects
+      // (`test/workerStartupGraph.test.ts`). An override replaces the whole
+      // list, so the rest of the server's is repeated.
+      "files": ["apps/server/src/connectedAgents/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "@zeke/db/testing",
+                "message": "@zeke/db/testing is for tests only. Shipped code uses the operations in @zeke/db."
+              },
+              {
+                "name": "@zeke/shared",
+                "message": "@zeke/shared's barrel brings desktop and Studio schemas into the Cloudflare Worker. Import from @zeke/shared/Server or an Effect-free subpath."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["@json-render/**"],
+                "message": "json-render comes in through lib/generatedUi/jsonRender.ts alone."
+              },
+              {
+                "group": [
+                  "**/generatedUi/**",
+                  "!**/generatedUi/generated-question.tsx",
+                  "**/jsonRender*",
+                  "**/zodWithoutEval*"
+                ],
+                "message": "That file belongs to lib/generatedUi. Draw a question with its generated-question.tsx, and check one with @zeke/shared/generatedUi."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "files": ["packages/db/src/**"],
       "rules": {
         "no-restricted-imports": [

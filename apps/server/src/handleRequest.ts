@@ -19,6 +19,7 @@ import {
   appleAppSiteAssociationResponse,
 } from "./appleAppSiteAssociation.ts";
 import { Auth, isAuthPath } from "./Auth.ts";
+import { ConnectedAgents } from "./connectedAgents/ConnectedAgents.ts";
 import { DatabaseHealth } from "./DatabaseHealth.ts";
 import { handleDownloadsRequest, isDownloadsPath } from "./downloads/downloadRoutes.ts";
 import { invitePageResponse } from "./invitePage/invitePage.ts";
@@ -124,6 +125,14 @@ const routeRequest = Effect.gen(function* () {
 
   if (request.method === "POST" && pathname === signOutPath) {
     return yield* signOut;
+  }
+
+  // Apps signing in for a person. Before the ordinary sign-in, whose path
+  // some of its addresses are under, and nothing at all while switched off.
+  const connectedAgents = yield* ConnectedAgents;
+  const agentsRoute = connectedAgents.route(request.method, pathname);
+  if (agentsRoute !== undefined) {
+    return yield* agentsRoute;
   }
 
   if (isAuthPath(pathname)) {

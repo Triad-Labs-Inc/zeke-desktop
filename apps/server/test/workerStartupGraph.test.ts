@@ -24,7 +24,7 @@ const staticModulePattern =
  * imports/exports, while dynamic `import(...)` never matches static statements.
  */
 const runtimeSpecifiersInSource = (source: string): ReadonlyArray<string> => {
-  const stripped = stripTypeScriptTypes(source);
+  const stripped = stripTypeScriptTypes(source, { mode: "transform" });
   const specifiers: Array<string> = [];
   for (const match of stripped.matchAll(staticModulePattern)) {
     const specifier = match[1] ?? match[2];
@@ -152,6 +152,9 @@ describe("Worker static startup graph", () => {
       "@zeke/doc-format",
       "yjs",
       "better-auth",
+      "@better-auth/",
+      "@modelcontextprotocol/",
+      "zod",
       "drizzle-orm",
       "@tiptap/",
     ];
@@ -170,6 +173,8 @@ describe("Worker static startup graph", () => {
       "serverRuntime.ts",
       "handleRequest.ts",
       "betterAuth.ts",
+      "connectedAgents/agentsBetterAuth.ts",
+      "connectedAgents/connectedAgentsService.ts",
       "productionDatabase.ts",
       "localDatabaseConnection.ts",
       "live/roomRuntime.ts",
@@ -184,5 +189,23 @@ describe("Worker static startup graph", () => {
         `Server.ts statically reached ${file} instead of loading it lazily`,
       ).toBe(false);
     }
+  });
+
+  it("loads the OAuth plugins of connected agents behind an import of their own", () => {
+    for (const entry of ["serverRuntime.ts", "handleRequest.ts", "betterAuth.ts"]) {
+      const { internalFiles, externalImports } = walkStartupGraph(path.join(serverSrcDir, entry));
+      expect([entry, internalFiles.has("connectedAgents/agentsBetterAuth.ts")]).toEqual([
+        entry,
+        false,
+      ]);
+      const heavy = [...externalImports.keys()].filter((specifier) =>
+        /^(@better-auth\/(oauth-provider|mcp|cimd)|@modelcontextprotocol\/|zod)/.test(specifier),
+      );
+      expect(heavy, `${entry} statically reached them`).toEqual([]);
+    }
+    const service = walkStartupGraph(
+      path.join(serverSrcDir, "connectedAgents/connectedAgentsService.ts"),
+    );
+    expect(service.internalFiles.has("connectedAgents/agentsBetterAuth.ts")).toBe(false);
   });
 });

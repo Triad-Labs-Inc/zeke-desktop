@@ -39,13 +39,13 @@ Messages cache locally in `node:sqlite`, offline sends queue automatically, and 
 7. **Official SDKs where one works on Workers.** Slack is the exception: call Slack's Web API with plain `fetch` in `apps/server/src/slack/slackApi.ts` with `@slack/types` and Web Crypto signature verification (`@slack/web-api` fails on Workers).
 8. **Infrastructure is the Alchemy Stack.** Declare every cloud resource in `alchemy.run.ts`; no `wrangler.toml` or hand-created resources.
 9. **Secrets live in Infisical.** `prod` stage reads Infisical `prod`; everything else reads `dev`. Never store real secrets in `.env` files.
-10. **Pin beta/RC and internals-coupled deps to exact versions.** Keep `alchemy`, `@alchemy.run/*`, `drizzle-orm`, `drizzle-kit`, `@ui-sdk/*`, `better-auth`, `@better-auth/*`, `pdfjs-dist`, `yjs`, `y-protocols`, `lib0`, `@tiptap/*`, `@ironcalc/wasm-xlsx`, `pptxgenjs`, `perfect-freehand`, `@fontsource-variable/shantell-sans`, `@anthropic-ai/claude-agent-sdk`, `react-native-webview`, `expo-share-intent`, `@json-render/*`, and `zod` pinned and upgrade deliberately.
+10. **Pin beta/RC and internals-coupled deps to exact versions.** Keep `alchemy`, `@alchemy.run/*`, `drizzle-orm`, `drizzle-kit`, `@ui-sdk/*`, `better-auth`, `@better-auth/*`, `@modelcontextprotocol/*`, `pdfjs-dist`, `yjs`, `y-protocols`, `lib0`, `@tiptap/*`, `@ironcalc/wasm-xlsx`, `pptxgenjs`, `perfect-freehand`, `@fontsource-variable/shantell-sans`, `@anthropic-ai/claude-agent-sdk`, `react-native-webview`, `expo-share-intent`, `@json-render/*`, and `zod` pinned and upgrade deliberately.
 
 ## Do not add
 
 Ask before breaking one of these:
 
-- `zod` or `hono` (use Effect `Schema` and Effect HTTP). One approved exception: json-render needs `zod`, so both may be imported by `apps/desktop/src/renderer/lib/generatedUi/jsonRender.ts` and `zodWithoutEval.ts` and nowhere else (`.oxlintrc.json` enforces it). Never add `@json-render/shadcn` (it brings Radix).
+- `zod` or `hono` (use Effect `Schema` and Effect HTTP). Two approved exceptions, both enforced by `.oxlintrc.json`: json-render needs `zod`, so both may be imported by `apps/desktop/src/renderer/lib/generatedUi/jsonRender.ts` and `zodWithoutEval.ts`; and Better Auth's OAuth plugins and the MCP SDK need `zod`, so `apps/server/src/connectedAgents/**` may import it. Nowhere else. Never add `@json-render/shadcn` (it brings Radix).
 - `@slack/web-api`, `@slack/bolt`, or Vercel AI SDK (`useChat`).
 - Clerk or Better Auth organization/multi-session plugins.
 - `@zeke/db` in `apps/desktop` or `apps/mobile`, or any Postgres query outside `packages/db`.

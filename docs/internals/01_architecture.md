@@ -201,7 +201,7 @@ Durable Object room without changing message semantics.
 
 Beta/RC packages and packages whose internals we couple to must stay pinned to exact versions and be
 upgraded deliberately: `alchemy`, `@alchemy.run/*`, `drizzle-orm`, `drizzle-kit`, `@ui-sdk/*`,
-`better-auth`, `@better-auth/*`, `pdfjs-dist` (whose text-layer CSS is copied into
+`better-auth`, `@better-auth/*` (all one version), `@modelcontextprotocol/*`, `pdfjs-dist` (whose text-layer CSS is copied into
 `apps/desktop/src/renderer/styles.css`), `yjs`, `y-protocols`, `lib0`, `@tiptap/*`,
 `@ironcalc/wasm-xlsx`, `pptxgenjs`, `perfect-freehand` and `@fontsource-variable/shantell-sans`
 (another version could redraw every saved stroke, or make text outgrow its stored box),

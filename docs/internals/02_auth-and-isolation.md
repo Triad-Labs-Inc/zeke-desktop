@@ -255,3 +255,28 @@ Roles are `owner`, `admin`, `member`, and `guest` (permission rules live in
   invited address; the email only delivers the one-use link. Manual **Resend** creates a fresh
   invite row and revokes the old one immediately (no automatic resending). Failed sends revoke or
   avoid leaving phantom live invites.
+
+## Connected agents
+
+Apps such as Claude Code and ChatGPT sign in for a person through OAuth
+(`apps/server/src/connectedAgents`), behind the `CONNECTED_AGENTS` switch.
+
+- **A second Better Auth instance** (`agentsBetterAuth.ts`) has the OAuth plugins, over the same
+  secret, tables and session cookies as the ordinary one. The plugins are heavy, so it is loaded on
+  the first request that needs it. Only the routes in `connectedAgentsService.ts` reach it: a plugin
+  upgrade that adds a route serves nothing new.
+- **Cookies count only at `authorize`.** Registering, tokens and revoking arrive without them, which
+  is why any web page may call those.
+- **An app's name proves nothing.** Anyone can register as "Claude Code". Show an app only through
+  `appIdentityOf`, never by its stored name or its client id's look.
+- **A token's scopes are not permissions.** They choose which page a person sees; what a connection
+  may do is read from what the person saved, on every call.
+- **Known apps come from our copy** (`knownApps.ts`), never from their sites. When one changes its
+  return addresses, its sign-in fails until the copy is updated and deployed. They also have a reader
+  of Better Auth's to themselves (`clientDiscovery.ts`): the other one refuses everyone once strangers
+  have sent it enough addresses.
+- **A well-known name needs its own return addresses** (`namedApps.ts`). Cursor registers itself like
+  any app, so only where it sends people back tells it from another app called "Cursor".
+- **`global_fetch_strictly_public`** (`Server.ts`): the server fetches addresses strangers give it.
+  Without the flag a fetch of our own zone skips Cloudflare and reaches the zone's origin. With it,
+  a `fetch` of our own address comes back in through the front door, to this same Worker.

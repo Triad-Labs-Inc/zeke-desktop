@@ -126,9 +126,14 @@ export const readHead = (body: ReadableStream<Uint8Array>, length: number) =>
 /**
  * The whole of `body` when it holds at most `maxBytes` bytes, else
  * `None`: reading stops, and the body is cancelled, at the first byte
- * past the cap, and when the effect is interrupted (a time limit).
+ * past the cap, and when the effect is interrupted (a time limit). A body
+ * that breaks off is `None` too; `onBroken` tells it from one too long.
  */
-export const readAtMost = (body: ReadableStream<Uint8Array>, maxBytes: number) =>
+export const readAtMost = (
+  body: ReadableStream<Uint8Array>,
+  maxBytes: number,
+  onBroken?: () => void,
+) =>
   Effect.promise(async (signal): Promise<Option.Option<Uint8Array>> => {
     const reader = body.getReader();
     signal.addEventListener("abort", () => void reader.cancel().catch(() => undefined), {
@@ -144,12 +149,13 @@ export const readAtMost = (body: ReadableStream<Uint8Array>, maxBytes: number) =
         }
         total += value.byteLength;
         if (total > maxBytes) {
-          await reader.cancel();
+          await reader.cancel().catch(() => undefined);
           return Option.none();
         }
         chunks.push(value);
       }
     } catch {
+      onBroken?.();
       return Option.none();
     }
     const bytes = new Uint8Array(total);

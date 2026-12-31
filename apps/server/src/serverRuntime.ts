@@ -1,5 +1,5 @@
 import type * as Cloudflare from "@alchemy.run/cloudflare";
-import { makeAuthDatabase, makeDatabase } from "@zeke/db";
+import { Database, makeAuthDatabase, makeDatabase, sweepUnapprovedOAuthClients } from "@zeke/db";
 import { RuntimeContext } from "alchemy";
 import { Context, Effect, type Redacted } from "effect";
 import { Analytics, reportDefects } from "./analytics/Analytics.ts";
@@ -11,6 +11,7 @@ import { AndroidAssetLinks } from "./androidAssetLinks.ts";
 import { AppleAppSiteAssociation } from "./appleAppSiteAssociation.ts";
 import { Auth } from "./Auth.ts";
 import { Channels } from "./Channels.ts";
+import { ConnectedAgents } from "./connectedAgents/ConnectedAgents.ts";
 import { Conversations } from "./Conversations.ts";
 import { CustomEmoji } from "./CustomEmoji.ts";
 import { DatabaseHealth } from "./DatabaseHealth.ts";
@@ -87,13 +88,28 @@ export interface DatabaseSetUps {
   readonly androidAssetLinks: AndroidAssetLinks["Service"];
   readonly apnsSetUp: ApnsSetUp | undefined;
   readonly fcmSetUp: FcmSetUp | undefined;
+  readonly connectedAgentsOn: boolean;
 }
 
-export interface IngestRateLimiter {
+export interface RateLimiter {
   readonly limit: (options: {
     readonly key: string;
   }) => Effect.Effect<{ readonly success: boolean }, unknown, RuntimeContext>;
 }
+
+/** The limits of connected agents, by network address. */
+export interface AgentsRateLimits {
+  readonly registration: RateLimiter;
+  readonly request: RateLimiter;
+}
+
+/** Whether `limiter` lets an address through. One that fails lets it: it must not cost us our own users. */
+const allowedBy = (limiter: RateLimiter) => (address: string) =>
+  limiter.limit({ key: address }).pipe(
+    Effect.map(({ success }) => success),
+    Effect.provide(RuntimeContext.phantom),
+    Effect.catchCause(() => Effect.succeed(true)),
+  );
 
 /**
  * Cloudflare's cache of the data centre running the request
@@ -134,6 +150,7 @@ const makeDatabaseServices = (
   fileStore: FileStore["Service"],
   pushWork: PushWork,
   docRooms: DocRooms["Service"],
+  agentsRateLimits: AgentsRateLimits | undefined,
 ) =>
   Effect.gen(function* () {
     const database = yield* makeDatabase(connectionString);
@@ -147,6 +164,7 @@ const makeDatabaseServices = (
       androidAssetLinks,
       apnsSetUp,
       fcmSetUp,
+      connectedAgentsOn,
     } = setUps;
     const email =
       emailSetUp === undefined
@@ -171,11 +189,23 @@ const makeDatabaseServices = (
     const [{ authFromBetterAuth, makeBetterAuth }, { makeDocProjection }] = yield* Effect.promise(
       () => Promise.all([import("./betterAuth.ts"), import("./docs/docProjectionService.ts")]),
     );
-    const betterAuth = yield* makeBetterAuth(
-      makeAuthDatabase(connectionString),
-      secrets,
-      publicOrigin,
-    );
+    const authDatabase = makeAuthDatabase(connectionString);
+    const betterAuth = yield* makeBetterAuth(authDatabase, secrets, publicOrigin);
+    const connectedAgents =
+      connectedAgentsOn && agentsRateLimits !== undefined
+        ? (yield* Effect.promise(
+            () => import("./connectedAgents/connectedAgentsService.ts"),
+          )).makeConnectedAgents({
+            authDatabase,
+            secret: secrets.betterAuthSecret,
+            publicOrigin,
+            // Called as a plain function, never as a method of another object.
+            fetch: (input, init) => fetch(input, init),
+            resolve: dnsOverHttpsResolver((input, init) => fetch(input, init)),
+            allowsRegistration: allowedBy(agentsRateLimits.registration),
+            allowsRequest: allowedBy(agentsRateLimits.request),
+          })
+        : ConnectedAgents.none;
     const linkPreviews = LinkPreviews.fromDatabase(database, {
       // Called as a plain function, never as a method of another object.
       fetch: (input, init) => fetch(input, init),
@@ -186,6 +216,12 @@ const makeDatabaseServices = (
     return {
       analytics,
       analyticsPreferences,
+      connectedAgents,
+      // Runs switched off too: the registrations of when it was on still go.
+      sweepOAuthClients: sweepUnapprovedOAuthClients.pipe(
+        Effect.provideService(Database, database),
+        Effect.asVoid,
+      ),
       ingestProxy,
       appleAppSiteAssociation,
       androidAssetLinks,
@@ -259,6 +295,8 @@ const makeDatabaseServices = (
 const servicesWithoutDatabase = {
   analytics: Analytics.disabled,
   analyticsPreferences: AnalyticsPreferences.unavailable,
+  connectedAgents: ConnectedAgents.none,
+  sweepOAuthClients: Effect.void,
   ingestProxy: IngestProxy.none,
   appleAppSiteAssociation: AppleAppSiteAssociation.none,
   androidAssetLinks: AndroidAssetLinks.none,
@@ -302,7 +340,8 @@ export const makeServerRuntime = (input: {
   readonly fileStore: FileStore["Service"];
   readonly pushWork: PushWork;
   readonly downloads: Downloads["Service"];
-  readonly ingestRateLimit: IngestRateLimiter | undefined;
+  readonly ingestRateLimit: RateLimiter | undefined;
+  readonly agentsRateLimits: AgentsRateLimits | undefined;
 }) =>
   Effect.gen(function* () {
     const {
@@ -316,6 +355,7 @@ export const makeServerRuntime = (input: {
       pushWork,
       downloads,
       ingestRateLimit,
+      agentsRateLimits,
     } = input;
     const rooms = roomsFromNamespace(roomNamespace);
     const docRooms = docRoomsFromNamespace(docRoomNamespace, (docId) =>
@@ -338,10 +378,13 @@ export const makeServerRuntime = (input: {
             fileStore,
             pushWork,
             docRooms,
+            agentsRateLimits,
           );
     const {
       analytics,
       analyticsPreferences,
+      connectedAgents,
+      sweepOAuthClients,
       ingestProxy,
       appleAppSiteAssociation,
       androidAssetLinks,
@@ -403,6 +446,7 @@ export const makeServerRuntime = (input: {
             slack.sweepInbox,
             slack.sweepHistory,
             linkPreviews.sweep,
+            sweepOAuthClients,
             // "Keep messages" (`messageRetentionSweep.ts`): after the files
             // sweep, so the bytes it leaves wait for the next run's.
             retentionSweep(fileStore, messageFiles, budget).pipe(
@@ -443,13 +487,7 @@ export const makeServerRuntime = (input: {
             ? ingestProxy
             : {
                 ...ingestProxy,
-                allowsAddress: (address) =>
-                  ingestRateLimit.limit({ key: address }).pipe(
-                    Effect.map(({ success }) => success),
-                    Effect.provide(RuntimeContext.phantom),
-                    // A limiter that fails must not cost us our own events.
-                    Effect.catchCause(() => Effect.succeed(true)),
-                  ),
+                allowsAddress: allowedBy(ingestRateLimit),
               },
         ),
         Effect.provideService(Docs, docs),
@@ -474,6 +512,7 @@ export const makeServerRuntime = (input: {
         Effect.provide(
           Context.make(NotificationSettings, notificationSettings).pipe(
             Context.add(AnalyticsPreferences, analyticsPreferences),
+            Context.add(ConnectedAgents, connectedAgents),
             Context.add(PushDevices, pushDevices),
             Context.add(Push, push),
             Context.add(Pins, pins),

@@ -274,6 +274,13 @@ A second OAuth client, in the same Google Cloud project as the local one.
    them; setting only some, or a malformed value, stops the start without
    printing the key.
 
+   Optionally, to let apps such as Claude Code connect to Zeke through
+   OAuth, add `CONNECTED_AGENTS` with the value `on`, and deploy. Unset or
+   `off`, every address of theirs is a 404 (under `alchemy dev` it is on
+   unless `off`); any other value stops the start. To turn it off again, set
+   `off` and deploy: apps can then neither connect nor renew, and what is
+   stored stays for when it is turned on again.
+
 2. A machine identity for GitHub Actions: **Organization** > **Access
    Control** > **Identities** > **Create identity**, name
    `zeke-desktop-github-deploy`. On the identity, remove **Universal Auth**
