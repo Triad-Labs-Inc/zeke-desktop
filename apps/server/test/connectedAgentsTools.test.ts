@@ -1,18 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
-  addChannelMember,
-  createChannel,
-  createWorkspace,
   endAgentConnection,
   findAgentWorkspace,
-  findChannelAccess,
-  findWorkspaceMember,
   leaveWorkspace,
   listChannelSequences,
   listMessagesBefore,
-  removeChannelMember,
-  sendMessage,
-  setAgentConversationOpen,
   setConnectedAgentsEnabled,
   startConversation,
 } from "@zeke/db";
@@ -27,8 +19,16 @@ import { answerMcp } from "../src/connectedAgents/agentMcpServer.ts";
 import { makeAgentReads } from "../src/connectedAgents/agentReads.ts";
 import { type AgentTool, defineAgentTool, givenText } from "../src/connectedAgents/agentTool.ts";
 import { agentTools } from "../src/connectedAgents/agentTools.ts";
-import { callTool, listOf, mcpRequest, postMcp, toolAnswerOf, toolCall } from "./testAgentCalls.ts";
-import { makeAda } from "./testAgentSignIn.ts";
+import {
+  callTool,
+  depsOf,
+  listOf,
+  mcpRequest,
+  postMcp,
+  toolAnswerOf,
+  toolCall,
+} from "./testAgentCalls.ts";
+import { callsOf, makeHarbor } from "./testAgentHarbor.ts";
 import { createSignedInUser, deleteUser } from "./testBetterAuth.ts";
 import { readJson, timeout } from "./testConnectedAgents.ts";
 
@@ -40,145 +40,6 @@ import { readJson, timeout } from "./testConnectedAgents.ts";
 const sorted = (names: ReadonlyArray<unknown>) => names.map(String).toSorted();
 const wordOf = (cursor: object) => btoa(JSON.stringify(cursor)).replace(/=+$/, "");
 
-/** A call of each tool that needs a workspace. A new tool has to be added here. */
-const callsOf = (channel: string): Readonly<Record<string, object>> => ({
-  list_channels: {},
-  list_members: {},
-  search_messages: { query: "secret" },
-  read_channel: { channel },
-});
-
-/**
- * Harbor is Bob's, and Ada is in it. She is in #general and #plans, was taken
- * out of #lost and never joined the public #never; she has a DM with Bob and
- * one with Bob and Cy. Elsewhere is Bob's alone. In each, someone said a
- * "secret". Her agent may use Harbor and Fernhill, not Marlow.
- */
-const makeHarbor = (role: "member" | "guest" = "member") =>
-  Effect.gen(function* () {
-    const t = yield* makeAda;
-    const { db } = t;
-    const bob = yield* createSignedInUser(t.betterAuth, "Bob");
-    const cy = yield* createSignedInUser(t.betterAuth, "Cy");
-    const adaId = t.ada.user.id;
-    const bobId = bob.user.id;
-    const harbor = (yield* db(createWorkspace({ name: "Harbor", userId: bobId }))).id;
-    const elsewhere = (yield* db(createWorkspace({ name: "Elsewhere", userId: bobId }))).id;
-    yield* db(addWorkspaceMemberForTests({ workspaceId: harbor, userId: adaId, role }));
-    yield* db(
-      addWorkspaceMemberForTests({ workspaceId: harbor, userId: cy.user.id, role: "member" }),
-    );
-    const memberOf = (userId: string, workspaceId = harbor) =>
-      db(findWorkspaceMember({ workspaceId, userId }));
-    const accessOf = (userId: string, channelId: string, workspaceId = harbor) =>
-      Effect.flatMap(memberOf(userId, workspaceId), (member) =>
-        db(findChannelAccess(member, channelId)),
-      );
-    const say = (
-      channelId: string,
-      text: string,
-      options: {
-        readonly thread?: string;
-        readonly workspaceId?: string;
-        readonly sentByAgent?: string;
-        readonly from?: string;
-      } = {},
-    ) =>
-      Effect.gen(function* () {
-        const access = yield* accessOf(options.from ?? bobId, channelId, options.workspaceId);
-        const { message } = yield* db(
-          sendMessage(access, {
-            clientMessageId: crypto.randomUUID(),
-            text,
-            reply:
-              options.thread === undefined
-                ? null
-                : { parentMessageId: options.thread, alsoInChannel: false },
-            ...(options.sentByAgent === undefined ? {} : { sentByAgent: options.sentByAgent }),
-          }),
-        );
-        return message.id;
-      });
-    const open = (name: string, visibility: "public" | "private", workspaceId = harbor) =>
-      Effect.gen(function* () {
-        const owner = yield* memberOf(bobId, workspaceId);
-        return (yield* db(createChannel(owner, { name, visibility }))).id;
-      });
-    const invite = (channelId: string, userId = adaId) =>
-      Effect.flatMap(accessOf(bobId, channelId), (access) => db(addChannelMember(access, userId)));
-    const removeFrom = (channelId: string, userId = adaId) =>
-      Effect.flatMap(accessOf(bobId, channelId), (access) =>
-        db(removeChannelMember(access, userId)),
-      );
-
-    const plans = yield* open("plans", "private");
-    yield* invite(plans);
-    const lost = yield* open("lost", "public");
-    yield* invite(lost);
-    const never = yield* open("never", "public");
-    const far = yield* open("far", "public", elsewhere);
-    const bobInHarbor = yield* memberOf(bobId);
-    const dm = (yield* db(startConversation(bobInHarbor, [adaId]))).conversation.id;
-    // A guest may not share one with Cy, whom they share no channel with.
-    const others = role === "guest" ? [adaId] : [adaId, cy.user.id];
-    const group = (yield* db(startConversation(bobInHarbor, others))).conversation.id;
-    const said = {
-      plans: yield* say(plans, "secret in plans"),
-      lost: yield* say(lost, "secret in lost"),
-      never: yield* say(never, "secret in never"),
-      dm: yield* say(dm, "secret in the DM"),
-      group: yield* say(group, "secret in the group"),
-      far: yield* say(far, "secret in far", { workspaceId: elsewhere }),
-    };
-    yield* removeFrom(lost);
-
-    const clientId = yield* t.register;
-    const { access: token } = yield* t.connect(clientId, {
-      workspaces: [harbor, t.fernhill],
-      send: false,
-      edit: false,
-    });
-    const connection = yield* t.connectionTo(clientId);
-    assert.isDefined(connection);
-    const call = (name: string, input: object, workspace = harbor) =>
-      callTool(t, token, name, { workspace, ...input });
-    /** The words of every hit of a search. */
-    const found = (input: object) =>
-      Effect.map(call("search_messages", input), ({ data }) =>
-        listOf(data["messages"]).map(({ excerpt }) => excerpt),
-      );
-    const setOpen = (channelId: string, isOpen: boolean) =>
-      Effect.gen(function* () {
-        const workspace = yield* db(findAgentWorkspace(connection, harbor));
-        const access = yield* db(findChannelAccess(workspace.member, channelId));
-        yield* db(setAgentConversationOpen(workspace, access, isOpen));
-      });
-    return {
-      ...t,
-      ids: { harbor, elsewhere, plans, lost, never, far, dm, group },
-      said,
-      adaId,
-      bobId,
-      cyId: cy.user.id,
-      clientId,
-      token,
-      connection,
-      memberOf,
-      accessOf,
-      say,
-      invite,
-      removeFrom,
-      call,
-      found,
-      setOpen,
-      cleanUp: Effect.gen(function* () {
-        yield* deleteUser(t.betterAuth, bobId);
-        yield* deleteUser(t.betterAuth, cy.user.id);
-        yield* t.cleanUp;
-      }),
-    };
-  });
-
 describe("the list of tools", () => {
   it("has each state what it needs and name its workspace", () => {
     assert.deepStrictEqual(
@@ -189,6 +50,12 @@ describe("the list of tools", () => {
         ["list_members", "read"],
         ["search_messages", "read"],
         ["read_channel", "read"],
+        ["list_spaces", "read"],
+        ["list_space_items", "read"],
+        ["read_doc", "read"],
+        ["read_slides", "read"],
+        ["read_sheets", "read"],
+        ["read_whiteboard", "read"],
       ],
     );
     for (const tool of agentTools) {
@@ -213,7 +80,12 @@ describe("the list of tools", () => {
       assert.isTrue(Object.isFrozen(tool));
     }
     assert.deepStrictEqual(
-      Object.keys(callsOf("general")).toSorted(),
+      Object.keys(
+        callsOf(
+          { launch: "", docs: { doc: "", slides: "", sheets: "", whiteboard: "" } },
+          "general",
+        ),
+      ).toSorted(),
       agentTools
         .map(({ name }) => name)
         .filter((name) => name !== "list_workspaces")
@@ -229,7 +101,7 @@ describe("a workspace", () => {
       Effect.gen(function* () {
         const t = yield* makeHarbor();
         const every = (workspace: string, words: string) =>
-          Effect.forEach(Object.entries(callsOf("general")), ([name, input]) =>
+          Effect.forEach(Object.entries(callsOf(t.ids, "general")), ([name, input]) =>
             Effect.map(t.call(name, input, workspace), ({ refused, text }) => {
               assert.isTrue(refused, name);
               assert.include(text, words, name);
@@ -246,7 +118,7 @@ describe("a workspace", () => {
           "That is not one of the workspaces picked for this agent. To add it, the person goes to Settings › Connected agents › Notes in Zeke.",
         );
 
-        const works = Effect.forEach(Object.entries(callsOf("plans")), ([name, input]) =>
+        const works = Effect.forEach(Object.entries(callsOf(t.ids, "plans")), ([name, input]) =>
           Effect.map(t.call(name, input), ({ refused, text }) => {
             assert.isFalse(refused, `${name}: ${text}`);
             assert.include(text, workspaceTextNotice, name);
@@ -301,19 +173,19 @@ describe("a workspace", () => {
         const { connection } = yield* t.db(findAgentWorkspace(t.connection, t.ids.harbor));
         assert.isFalse((yield* t.call("list_channels", {})).refused);
         yield* t.db(endAgentConnection(t.connection));
-        for (const [name, input] of Object.entries(callsOf("plans"))) {
+        for (const [name, input] of Object.entries(callsOf(t.ids, "plans"))) {
           const given = { workspace: t.ids.harbor, ...input };
           const answer = yield* postMcp(t, t.token, toolCall(name, given));
           assert.strictEqual(answer.status, 401, name);
         }
         // And when it ends after the token was checked, before the tool ran.
-        const calls = Object.entries(callsOf("plans")).map(
+        const calls = Object.entries(callsOf(t.ids, "plans")).map(
           ([name, input]) => [name, { workspace: t.ids.harbor, ...input }] as const,
         );
         for (const [name, input] of [...calls, ["list_workspaces", {}] as const]) {
           const ended = yield* answerMcp({
             connection,
-            database: t.database,
+            ...depsOf(t),
             request: mcpRequest(),
             body: toolCall(name, input),
           });
@@ -518,13 +390,13 @@ describe("a channel", () => {
       Effect.gen(function* () {
         const t = yield* makeHarbor();
         yield* t.setOpen(t.ids.dm, true);
-        const real = makeAgentReads(t.database);
+        const real = makeAgentReads(depsOf(t));
         const tool = agentTools.find(({ name }) => name === "list_channels");
         const answer = yield* (
           tool?.call(
             {
               connection: t.connection,
-              database: t.database,
+              ...depsOf(t),
               reads: {
                 ...real,
                 channels: (workspace) =>
@@ -691,7 +563,7 @@ describe("people", () => {
         assert.deepStrictEqual(sorted(yield* people), ["Ada", "Bob"]);
         assert.deepStrictEqual(yield* t.found({ query: "secret" }), ["secret in plans"]);
         yield* t.db(endGuestAccessForTests({ workspaceId: t.ids.harbor, userId: t.adaId }));
-        for (const [name, input] of Object.entries(callsOf("plans"))) {
+        for (const [name, input] of Object.entries(callsOf(t.ids, "plans"))) {
           const answer = yield* t.call(name, input);
           assert.isTrue(answer.refused, name);
           assert.include(answer.text, "There is no workspace with that ID");
@@ -729,7 +601,7 @@ describe("people", () => {
 
 describe("a tool's own input", () => {
   it("can't take the place of what the access layer checks", () => {
-    for (const name of ["workspace", "channel"]) {
+    for (const name of ["workspace", "channel", "space", "doc", "deck", "workbook", "whiteboard"]) {
       assert.throws(
         () =>
           defineAgentTool({
@@ -740,7 +612,7 @@ describe("a tool's own input", () => {
             input: { [name]: givenText(10).optional() },
             run: () => Effect.succeed({}),
           }),
-        /takes a workspace or a channel by `names` alone/,
+        /takes a place or a doc by `names` alone/,
       );
     }
   });
@@ -776,7 +648,7 @@ describe("a tool that changes something", () => {
             assert.isDefined(connection);
             const answer = yield* answerMcp({
               connection: connection.connection,
-              database: t.database,
+              ...depsOf(t),
               request: mcpRequest(),
               body: toolCall(name, { workspace: t.ids.harbor }),
               tools,

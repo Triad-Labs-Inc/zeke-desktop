@@ -6,7 +6,7 @@ import { afterEach, vi } from "vitest";
 import { answerMcp } from "../src/connectedAgents/agentMcpServer.ts";
 import { defineConnectionTool } from "../src/connectedAgents/agentTool.ts";
 import { agentTools } from "../src/connectedAgents/agentTools.ts";
-import { callTool, listOf, postMcp, toolAnswerOf, toolCall } from "./testAgentCalls.ts";
+import { callTool, depsOf, listOf, postMcp, toolAnswerOf, toolCall } from "./testAgentCalls.ts";
 import { type Ada, makeAda, makeAdaWith } from "./testAgentSignIn.ts";
 import { makeSignInServer, makeTestHandler } from "./testBetterAuth.ts";
 import { readJson, timeout } from "./testConnectedAgents.ts";
@@ -359,7 +359,7 @@ describe("the limits of /mcp", () => {
                 Effect.runPromise(
                   answerMcp({
                     connection,
-                    database: t.database,
+                    ...depsOf(t),
                     request: new Request(url, {
                       method: init?.method ?? "GET",
                       ...headersOf(init),

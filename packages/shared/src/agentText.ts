@@ -50,3 +50,18 @@ export const cleanText = (raw: string, length: number): string => {
     ? letters.join("")
     : `${letters.slice(0, length).join("").trimEnd()}…`;
 };
+
+/** `value` as an answer holds it, with every word in it cleaned: the keys are ours, but for a table's. */
+export const cleanStrings = <A>(value: A): A => {
+  const clean = (each: unknown): unknown => {
+    if (typeof each === "string") return cleanAgentText(each);
+    if (Array.isArray(each)) return each.map(clean);
+    if (typeof each !== "object" || each === null) return each;
+    return Object.fromEntries(
+      Object.entries(each).map(([key, inside]) => [cleanAgentText(key), clean(inside)]),
+    );
+  };
+  // Each string stays a string, so it is what it was.
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- as above
+  return clean(value) as A;
+};

@@ -1,3 +1,4 @@
+import type { SpacePartsShown } from "@zeke/doc-format/spaceReading";
 import { encodeStateVectorFromUpdate } from "yjs";
 import { type AgentViewOf, makeAgentViews, type StudioDocumentAgent } from "./studioAgentViews.ts";
 
@@ -30,11 +31,6 @@ interface PagesRead {
 interface Marked {
   readonly id: string;
   readonly mark: string | null;
-}
-
-interface MarkedOnSlide extends Marked {
-  /** Of an object, the slide it is on. */
-  readonly slideId?: string | undefined;
 }
 
 /** What a change of an agent's own made of a doc. */
@@ -82,26 +78,7 @@ export const makeSpaceDocViews = () => {
         alsoSeen = () => [],
       }: Pick<SpaceDocView, "spaceId" | "title"> & {
         readonly update: Uint8Array;
-        readonly parts: ReadonlyArray<MarkedOnSlide>;
-        /** Which page of all of a sheet it was, and the whole sheet's mark. */
-        readonly sheetPage?:
-          { readonly sheetId: string; readonly mark: string; readonly page: number } | undefined;
-        /**
-         * Whether the read showed that a part read before is there no more. A cell someone emptied
-         * is not among the parts shown, so its old mark would have the agent read it again for
-         * ever. One the read says nothing of must stay, or the agent writes over what became of it.
-         */
-        readonly isGone?: (
-          id: string,
-          known: {
-            readonly slideId: string | undefined;
-            /** The pages read of the sheet that `sheetPage` names, with that one. */
-            readonly pages: ReadonlySet<number> | undefined;
-          },
-        ) => boolean;
-        /** What the agent has seen by now that no single read showed. */
-        readonly alsoSeen?: (marks: ReadonlyMap<string, string>) => ReadonlyArray<Marked>;
-      },
+      } & SpacePartsShown,
     ): void => {
       const before = views.get(agent, docId);
       const pagesRead = new Map(before?.pagesRead);

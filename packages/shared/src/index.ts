@@ -510,7 +510,6 @@ export {
   zekeEditSpaceSheetsTool,
   zekeEditSpaceSlidesTool,
   zekeEditSpaceWhiteboardTool,
-  zekeMaxSlidesRead,
   zekeReadChannelTool,
   zekeReadSpaceDocTool,
   zekeReadSpaceSheetsTool,

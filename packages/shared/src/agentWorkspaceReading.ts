@@ -112,7 +112,9 @@ export const channelRow = (channel: Channel) => ({
   ...((channel.archivedAt ?? null) === null ? {} : { archived: true }),
 });
 
-const isoOf = ({ epochMilliseconds }: Message["createdAt"]): string =>
+export const isoOf = ({
+  epochMilliseconds,
+}: Pick<Message["createdAt"], "epochMilliseconds">): string =>
   new Date(epochMilliseconds).toISOString();
 
 const authorOf = ({ author, slackAuthor }: Pick<Message, "author" | "slackAuthor">) =>

@@ -44,7 +44,7 @@ export interface StudioDocBlock {
     readonly kind: StudioDocPartKind;
     readonly text: string;
   }>;
-  /** How many comments its text carries. */
+  /** How many comments its text carries, of those asked for. */
   readonly comments: number;
 }
 
@@ -64,7 +64,11 @@ export const docBlockLength = ({ shown }: DocModelBlock): number =>
   shown.parts.reduce((sum, { text }) => sum + text.length, shown.markdown.length);
 
 /** `block` as an agent reads it: in full, or its start when it is longer than `room`. */
-export const describeDocBlock = (block: DocModelBlock, room: number): StudioDocBlock => {
+export const describeDocBlock = (
+  block: DocModelBlock,
+  room: number,
+  countedComments?: ReadonlySet<string>,
+): StudioDocBlock => {
   const { id, node } = block;
   const { markdown, isPart } = block.shown;
   const parts = block.shown.parts.map(({ id: partId, kind, text }: DocPart) => ({
@@ -72,7 +76,8 @@ export const describeDocBlock = (block: DocModelBlock, room: number): StudioDocB
     kind,
     text,
   }));
-  const whole = { id, isPart, comments: commentIdsIn(node).size };
+  const comments = [...commentIdsIn(node)].filter((each) => countedComments?.has(each) ?? true);
+  const whole = { id, isPart, comments: comments.length };
   const length = docBlockLength(block);
   if (length <= room) {
     return { ...whole, markdown, parts, mark: docBlockMark(node) };
@@ -99,7 +104,16 @@ export const describeDocBlock = (block: DocModelBlock, room: number): StudioDocB
  */
 export const readStudioDocBlocks = (
   { title, update }: StudioDocState,
-  { page: wanted = 1, ids }: { readonly page?: number; readonly ids?: ReadonlyArray<string> } = {},
+  {
+    page: wanted = 1,
+    ids,
+    countedComments,
+  }: {
+    readonly page?: number;
+    readonly ids?: ReadonlyArray<string>;
+    /** The only comments that count, by their ids: all unless given. */
+    readonly countedComments?: ReadonlySet<string>;
+  } = {},
 ): StudioDocBlocks => {
   const ydoc = decodeYDocFromUpdate(update);
   try {
@@ -125,7 +139,11 @@ export const readStudioDocBlocks = (
       page,
       pages: Math.max(1, pages.length),
       blocks: (pages[page - 1] ?? []).map((block) =>
-        describeDocBlock(block, chosen === null ? docPageLength : studioMaxDocBlockLength),
+        describeDocBlock(
+          block,
+          chosen === null ? docPageLength : studioMaxDocBlockLength,
+          countedComments,
+        ),
       ),
       missingIds: (asked ?? []).flatMap(({ id, at }) => (at === undefined ? [id] : [])),
       outline: docOutlineMark(model.blocks.map(({ id }) => id)),

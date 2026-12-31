@@ -4,17 +4,24 @@ import {
   type AgentConversation,
   type AgentWorkspace,
   type Database,
+  type DocAccess,
   findAgentChannel,
   findAgentWorkspace,
+  findDocAccess,
+  findSpaceAccess,
   type NoAgentConnection,
   noteAgentConnectionUsed,
+  type SpaceAccess,
 } from "@zeke/db";
+import { spaceDocIdOf, spaceNounOf } from "@zeke/shared/agentSpaceReading";
 import {
   type AgentPlace,
   channelLabel,
   dmLabel,
+  referredTo,
   workspaceTextNotice,
 } from "@zeke/shared/agentWorkspaceReading";
+import { type DocKind, docKinds } from "@zeke/shared/docRules";
 import type { WorkspacesUnavailable } from "@zeke/shared/Server";
 import { type Duration, Effect, Schema } from "effect";
 import { z } from "zod";
@@ -25,8 +32,8 @@ import { appIdentityOf } from "./appIdentity.ts";
 /**
  * The one way a tool of the MCP server comes to be. A tool says what it needs
  * and names; each call then goes through {@link AgentTool.call}, which reads
- * the connection's workspace, what it may do and the channel again, and hands
- * the tool those, never an id. A tool file can import nothing else that
+ * the connection's workspace, what it may do and what the call names again, and
+ * hands the tool those, never an id. A tool file can import nothing else that
  * reaches the workspace (`.oxlintrc.json`), and the server takes only an
  * {@link AgentTool} (`agentMcpServer.ts`).
  */
@@ -58,6 +65,8 @@ export class AgentToolRefusal extends Schema.TaggedError<AgentToolRefusal>()("Ag
 export interface CallingAgent {
   readonly connection: AgentConnection;
   readonly database: Database["Service"];
+  /** Of the links to docs this server gives. */
+  readonly origin: string;
   readonly reads: AgentReads;
   /** Another limit than ours, for tests. */
   readonly callTimeout?: Duration.Input;
@@ -72,13 +81,17 @@ export interface ReachedChannel {
 /** What a tool can name besides its workspace. */
 interface Named {
   readonly channel: ReachedChannel;
+  readonly space: SpaceAccess;
 }
-type Names = { readonly [Name in keyof Named]?: "required" | "optional" };
+type Names = { readonly [Name in keyof Named]?: "required" | "optional" } & {
+  /** A doc of this kind in a Space, which a call names by what agents call that kind. */
+  readonly doc?: DocKind;
+};
 type Reached<N extends Names> = {
   readonly [Name in keyof N & keyof Named]: N[Name] extends "required"
     ? Named[Name]
     : Named[Name] | undefined;
-};
+} & (N extends { readonly doc: DocKind } ? { readonly doc: DocAccess } : unknown);
 
 type ToolAnswer = Effect.Effect<
   Readonly<Record<string, unknown>>,
@@ -117,6 +130,9 @@ const workspaceField = {
 const channelField = givenText(200).describe(
   "A channel's ID or name, or an opened DM's ID, from list_channels.",
 );
+const spaceField = givenText(200).describe("The Space's ID, from list_spaces.");
+const docField = (kind: DocKind) =>
+  givenText(500).describe(`The ${spaceNounOf[kind]}'s ID or link, from list_space_items.`);
 
 /** Where the person changes what this agent may do. */
 export const settingsOf = (connection: AgentConnection) =>
@@ -178,6 +194,60 @@ const findChannel = ({ database }: CallingAgent, workspace: AgentWorkspace, idOr
   );
 };
 
+const noSuchSpace = () =>
+  refuse("The person is in no Space with that ID. list_spaces gives the ones you can read.");
+
+const findSpace = ({ database }: CallingAgent, { member }: AgentWorkspace, reference: string) => {
+  return runOn(database)(findSpaceAccess(member, referredTo(reference, ["space"]) ?? "")).pipe(
+    Effect.catchTags({
+      ...databaseFailures,
+      NoSpaceAccess: noSuchSpace,
+      NotAWorkspaceMember: noSuchSpace,
+    }),
+  );
+};
+
+const readToolOf = {
+  doc: "read_doc",
+  slides: "read_slides",
+  sheets: "read_sheets",
+  whiteboard: "read_whiteboard",
+} as const satisfies Record<DocKind, string>;
+
+const findSpaceDoc = (
+  { database, origin }: CallingAgent,
+  { member }: AgentWorkspace,
+  kind: DocKind,
+  reference: string,
+) => {
+  // The same words for one that is deleted, of another workspace or of a
+  // Space the person is not in, and for one they can open outside of Spaces.
+  const notFound = () =>
+    refuse(
+      `There is no ${spaceNounOf[kind]} with that ID or link in the Spaces the person is in, or it can't be opened. list_space_items gives what you can read. Documents outside of Spaces are closed to you, even the person's own.`,
+    );
+  return runOn(database)(
+    findDocAccess(member, spaceDocIdOf(origin, member, reference) ?? "", { kinds: docKinds }),
+  ).pipe(
+    Effect.catchTags({
+      ...databaseFailures,
+      NoDocAccess: notFound,
+      NotAWorkspaceMember: notFound,
+    }),
+    Effect.flatMap((access) => {
+      // In a Space, only being in it gives a role (`docReads.ts`).
+      if (access.spaceId === null) {
+        return notFound();
+      }
+      return access.docKind === kind
+        ? Effect.succeed(access)
+        : refuse(
+            `That is a ${spaceNounOf[access.docKind]}, not a ${spaceNounOf[kind]}: ${readToolOf[access.docKind]} reads it.`,
+          );
+    }),
+  );
+};
+
 /** Whether the person lets this connection do what a tool needs, as saved now. */
 const mayDo: Readonly<Record<AgentNeed, (connection: AgentConnection) => boolean>> = {
   read: () => true,
@@ -202,6 +272,9 @@ const checkNeed = ({ connection }: AgentWorkspace, need: AgentNeed) =>
 
 /** Longer than any read should take, and shorter than apps wait. */
 const callTimeout = "20 seconds";
+
+/** Many times a full page. Nothing people can write should go past it, and an app could not take it. */
+const maxAnswerLength = 500_000;
 
 /** A tool, ready to be offered. Only this file makes one. */
 class AgentTool {
@@ -243,10 +316,12 @@ class AgentTool {
       Effect.ignore,
     );
     return Effect.all([this.answer(agent, input), noted], { concurrency: 2 }).pipe(
-      Effect.map(([data]) => ({
-        text: JSON.stringify({ notice: workspaceTextNotice, ...data }),
-        isError: false,
-      })),
+      Effect.flatMap(([data]) => {
+        const text = JSON.stringify({ notice: workspaceTextNotice, ...data });
+        return text.length > maxAnswerLength
+          ? refuse("That is too much for one answer. Ask for a smaller part of it.")
+          : Effect.succeed({ text, isError: false });
+      }),
       Effect.timeoutOrElse({
         duration: agent.callTimeout ?? callTimeout,
         orElse: () => refuse("Zeke took too long to answer. Try again."),
@@ -268,6 +343,12 @@ class AgentTool {
 
 export type { AgentConversation, AgentReads, AgentTool };
 
+/** What a call names something by: no tool may take one of these for its own. */
+const reservedNames = ["workspace", "channel", "space", ...Object.values(spaceNounOf)];
+
+const asNamed = (field: z.ZodType<string>, how: "required" | "optional") =>
+  how === "required" ? field : field.optional();
+
 /** A tool of one workspace, which every call of it must name. */
 export const defineAgentTool = <Input extends z.ZodRawShape, N extends Names = {}>(
   declaration: Declaration & {
@@ -284,36 +365,40 @@ export const defineAgentTool = <Input extends z.ZodRawShape, N extends Names = {
   },
 ): AgentTool => {
   const own = z.object(declaration.input);
-  const naming = z.object({
+  const names: Names = declaration.names ?? {};
+  const docName = names.doc === undefined ? undefined : spaceNounOf[names.doc];
+  const naming: Readonly<Record<string, z.ZodType<string | undefined>>> = {
     ...workspaceField,
-    channel: declaration.names?.channel === "required" ? channelField : channelField.optional(),
-  });
-  const { workspace, channel } = naming.shape;
-  const layers = {
-    workspace,
-    ...(declaration.names?.channel === undefined ? {} : { channel }),
+    ...(names.channel === undefined ? {} : { channel: asNamed(channelField, names.channel) }),
+    ...(names.space === undefined ? {} : { space: asNamed(spaceField, names.space) }),
+    ...(names.doc === undefined ? {} : { [spaceNounOf[names.doc]]: docField(names.doc) }),
   };
-  if (Object.keys(naming.shape).some((name) => Object.hasOwn(declaration.input, name))) {
-    throw new Error(`${declaration.name} takes a workspace or a channel by \`names\` alone.`);
+  if (reservedNames.some((name) => Object.hasOwn(declaration.input, name))) {
+    throw new Error(`${declaration.name} takes a place or a doc by \`names\` alone.`);
   }
   return new AgentTool(
     declaration,
-    z.strictObject({ ...declaration.input, ...layers }),
+    z.strictObject({ ...declaration.input, ...naming }),
     (agent, input) =>
       Effect.gen(function* () {
-        const named = naming.parse(input);
-        const found = yield* findWorkspace(agent, named.workspace);
-        yield* checkNeed(found, declaration.needs);
-        const reached: { readonly channel: ReachedChannel | undefined } = {
+        const given = z.object(naming).parse(input);
+        const workspace = yield* findWorkspace(agent, given["workspace"] ?? "");
+        yield* checkNeed(workspace, declaration.needs);
+        const { channel, space } = given;
+        const doc = docName === undefined ? undefined : given[docName];
+        const reached = {
           channel:
-            named.channel === undefined
+            channel === undefined ? undefined : yield* findChannel(agent, workspace, channel),
+          space: space === undefined ? undefined : yield* findSpace(agent, workspace, space),
+          doc:
+            names.doc === undefined || doc === undefined
               ? undefined
-              : yield* findChannel(agent, found, named.channel),
+              : yield* findSpaceDoc(agent, workspace, names.doc, doc),
         };
         return yield* declaration.run(
           // `naming` refuses a call without what `names` requires.
           // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- as above
-          { workspace: found, reads: agent.reads, ...(reached as unknown as Reached<N>) },
+          { workspace, reads: agent.reads, ...(reached as unknown as Reached<N>) },
           own.parse(input),
         );
       }),

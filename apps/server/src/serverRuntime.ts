@@ -220,6 +220,7 @@ const makeDatabaseServices = (
             allowsRegistration: allowedBy(agentsRateLimits.registration),
             allowsRequest: allowedBy(agentsRateLimits.request),
             allowsCall: allowedBy(agentsRateLimits.call),
+            readSnapshot: docRooms.readSnapshot,
             allowsLookup: allowedBy(agentsRateLimits.lookup),
           })
         : ConnectedAgents.none;

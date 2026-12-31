@@ -337,17 +337,28 @@ export const readDocModel = (ydoc: Y.Doc): DocModel => {
   };
   const blocks = elements.map(blockOf);
   const places = new Map(blocks.map(({ id }, at) => [id, at]));
+  /** Which block each element in one is in: a block is only read for an id that is in it. */
+  const placesInside = once(() => {
+    const inside = new Map<string, number>();
+    for (const [at, { element }] of blocks.entries()) {
+      const waiting = elementsOf(element);
+      for (let next = waiting.pop(); next !== undefined; next = waiting.pop()) {
+        inside.set(elementId(next), at);
+        for (const child of elementsOf(next)) waiting.push(child);
+      }
+    }
+    return inside;
+  });
 
   const find = (id: string) => {
     const place = places.get(id);
     if (place !== undefined) return { node: blocks[place]!.node, at: place };
-    // The id of a part says nothing of the block it is in.
-    for (const [at, block] of blocks.entries()) {
-      // Of a block that is one part as a whole, the parts in it cannot be named.
-      const node = block.shown.isPart ? undefined : partNodesOf.get(block)?.get(id);
-      if (node !== undefined) return { node, at };
-    }
-    return null;
+    const at = placesInside().get(id);
+    const block = at === undefined ? undefined : blocks[at];
+    // Of a block that is one part as a whole, the parts in it cannot be named.
+    if (at === undefined || block === undefined || block.shown.isPart) return null;
+    const node = partNodesOf.get(block)?.get(id);
+    return node === undefined ? null : { node, at };
   };
   return { blocks, elementOf, standIn, find };
 };
