@@ -471,12 +471,44 @@ const lockWorkspacesForAgents = (tx: Transaction, userId: string) =>
   });
 
 /**
+ * The person's connection to the app, if any, and where agents may work,
+ * with the rows locked until the transaction ends. Fails with
+ * {@link AgentAccessChanged} unless what they were shown
+ * ({@link agentAccessSeen}) is still so.
+ */
+const lockAccessAsSeen = (
+  tx: Transaction,
+  input: { readonly userId: string; readonly clientId: string; readonly seen: string },
+) =>
+  Effect.gen(function* () {
+    const { userId, clientId, seen } = input;
+    const theirs = and(
+      eq(agentConnections.userId, userId),
+      eq(agentConnections.clientId, clientId),
+    );
+    const enabled = yield* lockWorkspacesForAgents(tx, userId);
+    // Every change of a connection's settings or workspaces waits for this one.
+    yield* tx
+      .select({ id: agentConnections.id })
+      .from(agentConnections)
+      .where(theirs)
+      .for("no key update")
+      .pipe(Effect.mapError(toDatabaseError));
+    const connection = yield* readConnection(tx, theirs);
+    const present = yield* readWorkspacesForAgent(tx, { userId, connection });
+    if (agentAccessSeen(connection, present) !== seen) {
+      return yield* new AgentAccessChanged();
+    }
+    return { connection, enabled };
+  });
+
+/**
  * Saves what the person approved: a new connection, or, while the app is
  * connected already, that one's new settings.
  *
  * Fails with {@link AgentAccessChanged}, and saves nothing, unless `seen`
- * ({@link agentAccessSeen}) is still so with the rows locked. Of two first
- * approvals at once, one is therefore refused. Fails with
+ * ({@link agentAccessSeen}) is still so. Of two first approvals at once,
+ * one is therefore refused. Fails with
  * {@link AgentWorkspaceNotAllowed}, and saves nothing either, when no
  * workspace was picked, or one of them is not the person's or has connected
  * agents turned off by now. Choosing `all` allows again each workspace
@@ -502,15 +534,11 @@ export const saveAgentConnection = (input: {
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
-        const enabled = yield* lockWorkspacesForAgents(tx, userId);
-        const before = yield* readConnection(
-          tx,
-          and(eq(agentConnections.userId, userId), eq(agentConnections.clientId, clientId)),
-        );
-        const present = yield* readWorkspacesForAgent(tx, { userId, connection: before });
-        if (agentAccessSeen(before, present) !== seen) {
-          return yield* new AgentAccessChanged();
-        }
+        const { connection: before, enabled } = yield* lockAccessAsSeen(tx, {
+          userId,
+          clientId,
+          seen,
+        });
         const picked = choice.workspaces === "all" ? undefined : [...new Set(choice.workspaces)];
         if (
           picked !== undefined &&
@@ -541,19 +569,11 @@ export const saveAgentConnection = (input: {
             : tx
                 .update(agentConnections)
                 .set(settings)
-                // Its settings too: another request may have changed them since they were read.
-                .where(
-                  and(
-                    eq(agentConnections.id, before.id),
-                    eq(agentConnections.canSend, before.canSend),
-                    eq(agentConnections.canEdit, before.canEdit),
-                    eq(agentConnections.allWorkspaces, before.allWorkspaces),
-                  ),
-                )
+                .where(eq(agentConnections.id, before.id))
                 .returning({ id: agentConnections.id })
         ).pipe(Effect.mapError(toDatabaseError));
         if (saved === undefined) {
-          // Another request connected, changed or disconnected it since it was read.
+          // Another first approval was saved since it was read.
           return yield* new AgentAccessChanged();
         }
         yield* tx
@@ -598,6 +618,36 @@ export const saveAgentConnection = (input: {
       }),
     );
   }).pipe(Effect.withSpan("saveAgentConnection"));
+
+/**
+ * Turns on what a connected app asked for on top, where it works now. Fails
+ * with {@link AgentAccessChanged}, and changes nothing, unless `seen`
+ * ({@link agentAccessSeen}) is still so: the page named those workspaces.
+ */
+export const allowAgentMore = (
+  connection: AgentConnection,
+  input: {
+    readonly more: { readonly canSend?: true; readonly canEdit?: true };
+    readonly seen: string;
+  },
+): Effect.Effect<void, AgentAccessChanged | DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const { more, seen } = input;
+    const drizzle = drizzleOf(yield* Database);
+    yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        const { userId, app } = connection;
+        yield* lockAccessAsSeen(tx, { userId, clientId: app.clientId, seen });
+        if (more.canSend === true || more.canEdit === true) {
+          yield* tx
+            .update(agentConnections)
+            .set(more)
+            .where(and(eq(agentConnections.id, connection.id), eq(agentConnections.userId, userId)))
+            .pipe(Effect.mapError(toDatabaseError));
+        }
+      }),
+    );
+  }).pipe(Effect.withSpan("allowAgentMore"));
 
 /** Turns sending or editing on or off; what is left out stays. */
 export const setAgentConnectionAccess = (

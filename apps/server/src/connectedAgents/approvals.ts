@@ -2,12 +2,12 @@ import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import {
   agentAccessSeen,
   type AgentConnection,
+  allowAgentMore,
   Database,
   findAgentConnectionToApp,
   findOAuthClient,
   listWorkspacesForAgent,
   saveAgentConnection,
-  setAgentConnectionAccess,
   undoNewAgentConnection,
   type WorkspaceForAgent,
 } from "@zeke/db";
@@ -319,13 +319,13 @@ export const makeApprovals = (deps: ApprovalsDeps) => {
         }
         // Only turned on here, and only what the app asked for.
         const more = {
-          ...(choice.send && scopes.includes(agentScopes.send) ? { canSend: true } : {}),
-          ...(choice.edit && scopes.includes(agentScopes.edit) ? { canEdit: true } : {}),
+          ...(choice.send && scopes.includes(agentScopes.send) ? { canSend: true as const } : {}),
+          ...(choice.edit && scopes.includes(agentScopes.edit) ? { canEdit: true as const } : {}),
         };
         const { id, canSend, canEdit } = before;
         const url = yield* approve(signed, scopes, { id, canSend, canEdit, ...more });
         if (url !== undefined) {
-          yield* setAgentConnectionAccess(before, more);
+          yield* allowAgentMore(before, { more, seen: choice.seen });
         }
         return goTo(url);
       }
@@ -355,7 +355,6 @@ export const makeApprovals = (deps: ApprovalsDeps) => {
       Effect.catchTags({
         AgentAccessChanged: () => Effect.succeed(refusals.changed),
         AgentWorkspaceNotAllowed: () => Effect.succeed(refusals.workspaces),
-        NoAgentConnection: () => Effect.succeed(refusals.ended),
       }),
       Effect.catch(() => Effect.succeed(refusals.unavailable)),
     );
