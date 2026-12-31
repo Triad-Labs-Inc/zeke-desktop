@@ -265,12 +265,25 @@ Apps such as Claude Code and ChatGPT sign in for a person through OAuth
   secret, tables and session cookies as the ordinary one. The plugins are heavy, so it is loaded on
   the first request that needs it. Only the routes in `connectedAgentsService.ts` reach it: a plugin
   upgrade that adds a route serves nothing new.
-- **Cookies count only at `authorize`.** Registering, tokens and revoking arrive without them, which
-  is why any web page may call those.
+- **Cookies count only at `authorize` and on our own approval pages.** Registering, tokens and
+  revoking arrive without them, which is why any web page may call those.
 - **An app's name proves nothing.** Anyone can register as "Claude Code". Show an app only through
   `appIdentityOf`, never by its stored name or its client id's look.
 - **A token's scopes are not permissions.** They choose which page a person sees; what a connection
   may do is read from what the person saved, on every call.
+- **Every token belongs to one connection.** Its id is on the code and on each token after it
+  (`reference_id`, a foreign key), so ending a connection deletes them, and a renewal that races with
+  it fails in Postgres. A connection's id is never reused, which is what keeps old tokens dead after
+  the person connects the same app again. Signing out ends a browser session, never a connection.
+- **A token proves only whose connection it is.** What an agent may do depends on the membership, the
+  person's saved choice and the admin's switch at the moment of the call. Never decide from a token's
+  scopes, and never keep the answer for a later call.
+- **An admin's switch forgets.** Turning connected agents off in a workspace takes it out of every
+  member's connections there, "All my workspaces" included, and closes their opened DMs. Turning it on
+  gives nothing back: each person allows the workspace again.
+- **An approval holds only for what the person saw.** It counts from the session it was asked in, and
+  only while the settings and workspaces on the page are still so. Otherwise a page left open could
+  give back what an admin or the person has taken away since (`agentAccessSeen`).
 - **Known apps come from our copy** (`knownApps.ts`), never from their sites. When one changes its
   return addresses, its sign-in fails until the copy is updated and deployed. They also have a reader
   of Better Auth's to themselves (`clientDiscovery.ts`): the other one refuses everyone once strangers

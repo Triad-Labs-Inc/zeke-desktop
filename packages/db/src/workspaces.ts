@@ -285,8 +285,9 @@ export const findWorkspaceMember = (input: {
  *
  * 1. at most one `workspace_invites` row (`revokeWorkspaceInvite` and
  *    `acceptInvite` in `invites.ts`);
- * 2. then `workspace_members` rows, only through {@link lockMemberRows},
- *    which locks them in one statement in user id order;
+ * 2. then `workspace_members` rows, only through {@link lockMemberRows} or
+ *    {@link lockEveryMemberRow}, which lock them in one statement in user
+ *    id order;
  * 3. then at most one `channels` row (every write to one channel in
  *    `channels.ts` locks it, so writes to the same channel take turns);
  *    the one write that takes two, a Slack DM merged into the Zeke DM of
@@ -314,7 +315,12 @@ export const findWorkspaceMember = (input: {
  * Turning a doc's public link on puts the `workspaces` row `FOR SHARE`
  * between the two, and the workspace's public links switch locks the
  * actor's member row, then the `workspaces` row `FOR NO KEY UPDATE`, and
- * locks no doc (`docPublicLinks.ts`).
+ * locks no doc (`docPublicLinks.ts`). The connected agents switch writes
+ * rows of every member's, so it locks all the workspace's member rows, then
+ * the `workspaces` row `FOR NO KEY UPDATE`, then connections. Approving an
+ * agent locks the person's own member rows (`FOR KEY SHARE`, of all their
+ * workspaces, in workspace id order), then those `workspaces` rows
+ * `FOR SHARE`, then its connection (`agentConnections.ts`).
  *
  * Starring or unstarring (`setChannelFavorite` in `channelFavorites.ts`)
  * takes step 3 (`channels` with `FOR KEY SHARE`) before step 4
@@ -361,6 +367,19 @@ export const findWorkspaceMember = (input: {
  * later that locks rows must keep this order.
  */
 
+const lockMemberRowsWhere = (tx: Transaction, which: SQL | undefined) =>
+  tx
+    .select({
+      userId: workspaceMembers.userId,
+      role: workspaceMembers.role,
+      isActive: sql<boolean>`${activeMember}`,
+    })
+    .from(workspaceMembers)
+    .where(which)
+    .orderBy(asc(workspaceMembers.userId))
+    .for("update")
+    .pipe(Effect.mapError(toDatabaseError));
+
 /**
  * Locks the `workspace_members` rows of `userIds` in one workspace until the
  * transaction ends, and reads them with whether each is active. Another
@@ -382,23 +401,18 @@ export const lockMemberRows = (
   if (storableUserIds.length === 0) {
     return Effect.succeed([]);
   }
-  return tx
-    .select({
-      userId: workspaceMembers.userId,
-      role: workspaceMembers.role,
-      isActive: sql<boolean>`${activeMember}`,
-    })
-    .from(workspaceMembers)
-    .where(
-      and(
-        eq(workspaceMembers.workspaceId, workspaceId),
-        inArray(workspaceMembers.userId, storableUserIds),
-      ),
-    )
-    .orderBy(asc(workspaceMembers.userId))
-    .for("update")
-    .pipe(Effect.mapError(toDatabaseError));
+  return lockMemberRowsWhere(
+    tx,
+    and(
+      eq(workspaceMembers.workspaceId, workspaceId),
+      inArray(workspaceMembers.userId, storableUserIds),
+    ),
+  );
 };
+
+/** {@link lockMemberRows} for everyone in the workspace, also guests whose access ended. */
+export const lockEveryMemberRow = (tx: Transaction, workspaceId: string) =>
+  lockMemberRowsWhere(tx, eq(workspaceMembers.workspaceId, workspaceId));
 
 /**
  * Locks the member rows of the actor `userId` and of `otherUserIds` in one

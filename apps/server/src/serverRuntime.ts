@@ -1,5 +1,11 @@
 import type * as Cloudflare from "@alchemy.run/cloudflare";
-import { Database, makeAuthDatabase, makeDatabase, sweepUnapprovedOAuthClients } from "@zeke/db";
+import {
+  Database,
+  makeAuthDatabase,
+  makeDatabase,
+  sweepOAuthTokens as sweepExpiredOAuthTokens,
+  sweepUnapprovedOAuthClients,
+} from "@zeke/db";
 import { RuntimeContext } from "alchemy";
 import { Context, Effect, type Redacted } from "effect";
 import { Analytics, reportDefects } from "./analytics/Analytics.ts";
@@ -191,12 +197,19 @@ const makeDatabaseServices = (
     );
     const authDatabase = makeAuthDatabase(connectionString);
     const betterAuth = yield* makeBetterAuth(authDatabase, secrets, publicOrigin);
+    const auth = authFromBetterAuth(betterAuth, {
+      database,
+      secret: secrets.betterAuthSecret,
+      publicOrigin,
+    });
     const connectedAgents =
       connectedAgentsOn && agentsRateLimits !== undefined
         ? (yield* Effect.promise(
             () => import("./connectedAgents/connectedAgentsService.ts"),
           )).makeConnectedAgents({
             authDatabase,
+            database,
+            currentSession: auth.currentSession,
             secret: secrets.betterAuthSecret,
             publicOrigin,
             // Called as a plain function, never as a method of another object.
@@ -217,8 +230,12 @@ const makeDatabaseServices = (
       analytics,
       analyticsPreferences,
       connectedAgents,
-      // Runs switched off too: the registrations of when it was on still go.
+      // Run switched off too: what was left while it was on still goes.
       sweepOAuthClients: sweepUnapprovedOAuthClients.pipe(
+        Effect.provideService(Database, database),
+        Effect.asVoid,
+      ),
+      sweepOAuthTokens: sweepExpiredOAuthTokens.pipe(
         Effect.provideService(Database, database),
         Effect.asVoid,
       ),
@@ -228,11 +245,7 @@ const makeDatabaseServices = (
       databaseHealth: DatabaseHealth.fromDatabase(database),
       retentionSweep: makeRetentionSweep(database),
       linkPreviews,
-      auth: authFromBetterAuth(betterAuth, {
-        database,
-        secret: secrets.betterAuthSecret,
-        publicOrigin,
-      }),
+      auth,
       workspaces: Workspaces.fromDatabase(database, fileStore),
       members: Members.fromDatabase(database),
       invites: Invites.fromDatabase(database, publicOrigin, email),
@@ -297,6 +310,7 @@ const servicesWithoutDatabase = {
   analyticsPreferences: AnalyticsPreferences.unavailable,
   connectedAgents: ConnectedAgents.none,
   sweepOAuthClients: Effect.void,
+  sweepOAuthTokens: Effect.void,
   ingestProxy: IngestProxy.none,
   appleAppSiteAssociation: AppleAppSiteAssociation.none,
   androidAssetLinks: AndroidAssetLinks.none,
@@ -385,6 +399,7 @@ export const makeServerRuntime = (input: {
       analyticsPreferences,
       connectedAgents,
       sweepOAuthClients,
+      sweepOAuthTokens,
       ingestProxy,
       appleAppSiteAssociation,
       androidAssetLinks,
@@ -447,6 +462,7 @@ export const makeServerRuntime = (input: {
             slack.sweepHistory,
             linkPreviews.sweep,
             sweepOAuthClients,
+            sweepOAuthTokens,
             // "Keep messages" (`messageRetentionSweep.ts`): after the files
             // sweep, so the bytes it leaves wait for the next run's.
             retentionSweep(fileStore, messageFiles, budget).pipe(

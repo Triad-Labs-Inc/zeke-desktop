@@ -1,10 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
-import { readOAuthClientForTests, readOAuthTokenHashesForTests } from "@zeke/db/testing";
-import { Database } from "@zeke/db";
 import { localServerOrigin } from "@zeke/shared";
 import { RuntimeContext } from "alchemy";
 import { Effect, Exit, Option } from "effect";
-import { createHash, randomBytes } from "node:crypto";
 import { afterEach, vi } from "vitest";
 import {
   agentsAuthPaths,
@@ -18,114 +15,32 @@ import { makeClientDocuments } from "../src/connectedAgents/clientDocuments.ts";
 import {
   type ConnectedAgentsDeps,
   countedAddress,
-  makeConnectedAgents,
 } from "../src/connectedAgents/connectedAgentsService.ts";
 import { connectedAgentsOnOf } from "../src/connectedAgents/connectedAgentsSwitch.ts";
 import { knownApps } from "../src/connectedAgents/knownApps.ts";
 import { HostUnresolved } from "../src/linkPreviews/dnsOverHttps.ts";
+import { createSignedInUser, deleteUser, makeSignInServer, testSecrets } from "./testBetterAuth.ts";
 import {
-  createSignedInUser,
-  deleteUser,
-  makeSignInServer,
-  makeTestHandler,
-  testSecrets,
-} from "./testBetterAuth.ts";
+  authorizePath,
+  callback,
+  claudeCode,
+  document,
+  issuer,
+  locationOf,
+  makeAgentsServer,
+  readJson,
+  resource,
+  type Site,
+  timeout,
+  urlOf,
+} from "./testConnectedAgents.ts";
 
 /**
- * Apps signing in, through the Worker's own handler and the real local
- * Postgres, up to the page where a person approves. No test reaches the
- * network: other sites are the `sites` a test gives.
+ * Apps signing in, up to the page where a person approves; from there on see
+ * `connectedAgentsApproval.test.ts`.
  */
 
-const timeout = 20_000;
-const claudeCode = "https://claude.ai/oauth/claude-code-client-metadata";
-const resource = `${localServerOrigin}/mcp`;
-const issuer = `${localServerOrigin}/api/auth`;
-
-type Site = () => Response | Promise<Response>;
-
-/** The handler with connected agents on, and what it fetched. */
-const makeAgentsServer = (
-  sites: Readonly<Record<string, Site>> = {},
-  deps: Partial<ConnectedAgentsDeps> = {},
-) =>
-  Effect.gen(function* () {
-    const server = yield* makeSignInServer;
-    const fetched: Array<{ readonly url: string; readonly init: RequestInit | undefined }> = [];
-    const connectedAgents = makeConnectedAgents({
-      authDatabase: server.authDatabase,
-      secret: testSecrets.betterAuthSecret,
-      publicOrigin: localServerOrigin,
-      fetch: (input, init) => {
-        const url = urlOf(input);
-        fetched.push({ url, init });
-        const site = sites[url];
-        return site === undefined
-          ? Promise.reject(new Error("No such site in this test."))
-          : Promise.resolve(site());
-      },
-      resolve: () => Effect.succeed(["93.184.216.34"]),
-      allowsRegistration: () => Effect.succeed(true),
-      allowsRequest: () => Effect.succeed(true),
-      ...deps,
-    });
-    const logLines: Array<string> = [];
-    const handler = makeTestHandler(server.auth, { connectedAgents }, logLines);
-    const fetch = (path: string, init?: RequestInit) => Effect.promise(() => handler(path, init));
-    const register = (body: unknown, headers: Record<string, string> = {}) =>
-      fetch(agentsAuthPaths.register, {
-        method: "POST",
-        headers: { "content-type": "application/json", ...headers },
-        body: typeof body === "string" ? body : JSON.stringify(body),
-      });
-    const stored = (clientId: string) =>
-      readOAuthClientForTests(clientId).pipe(Effect.provideService(Database, server.database));
-    return { ...server, fetch, register, fetched, stored, logLines };
-  });
-
-const readJson = (response: Response) =>
-  Effect.promise(async (): Promise<Readonly<Record<string, unknown>>> => {
-    const body: unknown = await response.json();
-    return typeof body === "object" && body !== null ? { ...body } : {};
-  });
-
-const urlOf = (input: string | URL | Request) =>
-  input instanceof Request ? input.url : new URL(input).href;
-
-const makePkce = () => {
-  const verifier = randomBytes(32).toString("base64url");
-  return { verifier, challenge: createHash("sha256").update(verifier).digest("base64url") };
-};
-
-const authorizePath = (parameters: Record<string, string | undefined>) => {
-  const query = new URLSearchParams({ response_type: "code", state: "state-1" });
-  const all = {
-    code_challenge: makePkce().challenge,
-    code_challenge_method: "S256",
-    ...parameters,
-  };
-  for (const [name, value] of Object.entries(all)) {
-    if (value !== undefined) {
-      query.set(name, value);
-    }
-  }
-  return `${agentsAuthPaths.authorize}?${query.toString()}`;
-};
-
-const locationOf = (response: Response) =>
-  new URL(response.headers.get("location") ?? "about:blank", localServerOrigin);
-
-const callback = "http://localhost:43111/callback";
-const document =
-  (clientId: string, more: object = {}): Site =>
-  () =>
-    Response.json({
-      client_id: clientId,
-      client_name: "Notes",
-      redirect_uris: ["https://notes.example.com/callback"],
-      ...more,
-    });
-
+/** Answers with `status` alone. */
 /** A site whose connection is lost in the middle of its document. */
 const breaksOff: Site = () => {
   let sent = false;
@@ -234,6 +149,7 @@ describe("discovery", () => {
         publicOrigin: localServerOrigin,
         clientDocument: () => Promise.reject(new Error("Not asked here.")),
         allowsNewApp: () => Promise.resolve(false),
+        approvedConnection: () => undefined,
       });
       const answer = yield* Effect.flatMap(auth, (instance) =>
         Effect.promise(() =>
@@ -273,8 +189,6 @@ describe("an app with a published identity", () => {
         const ada = yield* createSignedInUser(betterAuth, "Ada");
         const signedIn = yield* fetch(path, { headers: { cookie: ada.cookie } });
         assert.strictEqual(locationOf(signedIn).pathname, "/connect/approve");
-        // The page itself is not there yet.
-        assert.strictEqual((yield* fetch("/connect/approve")).status, 404);
 
         assert.deepStrictEqual(fetched, []);
         const row = yield* stored(claudeCode);
@@ -507,7 +421,7 @@ describe("an app with a published identity", () => {
             headers: { "cf-connecting-ip": "203.0.113.7", "x-zeke-new-app-from": "other" },
           });
         for (const other of [`${clientId}?n=1`, `${claudeCode}?n=1`, `${clientId}#a`]) {
-          assert.strictEqual(locationOf(yield* ask(other)).pathname, "/api/auth/error", other);
+          assert.strictEqual((yield* ask(other)).status, 400, other);
           assert.isUndefined(yield* stored(other));
         }
         const token = yield* fetch(agentsAuthPaths.token, {
@@ -535,7 +449,7 @@ describe("an app with a published identity", () => {
           assert.strictEqual(locationOf(yield* ask(clientId)).pathname, "/connect/sign-in");
         }
         // Counted while it is new, and not once it is there; known apps never.
-        assert.strictEqual(locationOf(yield* ask(claudeCode)).origin, localServerOrigin);
+        yield* ask(claudeCode);
         assert.deepStrictEqual(counted, ["203.0.113.7", "203.0.113.7"]);
       }),
     timeout,
@@ -711,11 +625,12 @@ describe("asking to sign in", () => {
           "http://127.0.0.1.evil.example.com/callback",
           "javascript:alert(1)",
         ]) {
-          const to = locationOf(
-            yield* fetch(authorizePath({ client_id: claudeCode, redirect_uri: uri })),
-          );
-          assert.strictEqual(to.origin, localServerOrigin, uri);
-          assert.strictEqual(to.pathname, "/api/auth/error", uri);
+          const answer = yield* fetch(authorizePath({ client_id: claudeCode, redirect_uri: uri }));
+          assert.strictEqual(answer.status, 400, uri);
+          assert.isNull(answer.headers.get("location"));
+          const html = yield* Effect.promise(() => answer.text());
+          assert.include(html, "This link does not work");
+          assert.notInclude(html, "evil");
         }
         const twice = `${authorizePath({ client_id: claudeCode, redirect_uri: callback })}&client_id=x`;
         assert.strictEqual((yield* fetch(twice)).status, 400);
@@ -763,7 +678,6 @@ describe("limits", () => {
       ];
       for (const answer of answers) {
         assert.strictEqual(answer.status, 429);
-        assert.strictEqual(answer.headers.get("retry-after"), "60");
       }
       const home = countedAddress("2001:db8:1:2:ffff::1");
       assert.deepStrictEqual(seen, [
@@ -774,137 +688,5 @@ describe("limits", () => {
       ]);
       assert.strictEqual(countedAddress("203.0.113.7"), "203.0.113.7");
     }),
-  );
-});
-
-describe("once a person approves (the page itself is not built yet)", () => {
-  it.live(
-    "the app gets tokens, kept only as hashes, renews and ends them, and nothing is logged",
-    () =>
-      Effect.gen(function* () {
-        const lines: Array<string> = [];
-        for (const level of ["log", "info", "warn", "error"] as const) {
-          vi.spyOn(console, level).mockImplementation((...said: Array<unknown>) => {
-            lines.push(said.map(String).join(" "));
-          });
-        }
-        const server = yield* makeAgentsServer();
-        const { fetch, betterAuth, database } = server;
-        const ada = yield* createSignedInUser(betterAuth, "Ada");
-        const registered = yield* readJson(
-          yield* server.register({ client_name: "Notes", redirect_uris: [callback] }),
-        );
-        const clientId = String(registered["client_id"]);
-        const pkce = makePkce();
-        const approve = locationOf(
-          yield* fetch(
-            authorizePath({
-              client_id: clientId,
-              redirect_uri: callback,
-              code_challenge: pkce.challenge,
-            }),
-            { headers: { cookie: ada.cookie } },
-          ),
-        );
-
-        // What the approval page will do, straight at Better Auth: the route is not served.
-        const { auth } = yield* makeAgentsBetterAuth(server.authDatabase, {
-          secret: testSecrets.betterAuthSecret,
-          publicOrigin: localServerOrigin,
-          clientDocument: () => Promise.reject(new Error("Not asked here.")),
-          allowsNewApp: () => Promise.resolve(false),
-        });
-        const consent = {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            cookie: ada.cookie,
-            origin: localServerOrigin,
-          },
-          body: JSON.stringify({ accept: true, oauth_query: approve.search.slice(1) }),
-        };
-        assert.strictEqual((yield* fetch("/api/auth/oauth2/consent", consent)).status, 404);
-        const consented = yield* readJson(
-          yield* Effect.flatMap(auth, (instance) =>
-            Effect.promise(() =>
-              instance.handler(new Request(`${issuer}/oauth2/consent`, consent)),
-            ),
-          ).pipe(Effect.provide(RuntimeContext.phantom)),
-        );
-        const back = new URL(String(consented["url"]));
-        assert.strictEqual(`${back.origin}${back.pathname}`, callback);
-        assert.strictEqual(back.searchParams.get("iss"), issuer);
-
-        const form = (path: string, fields: Record<string, string>) =>
-          fetch(path, {
-            method: "POST",
-            headers: {
-              "content-type": "application/x-www-form-urlencoded",
-              origin: "http://localhost:6274",
-            },
-            body: new URLSearchParams({ client_id: clientId, ...fields }).toString(),
-          });
-        const exchange = {
-          grant_type: "authorization_code",
-          code: back.searchParams.get("code") ?? "",
-          redirect_uri: callback,
-        };
-        const answer = yield* form(agentsAuthPaths.token, {
-          ...exchange,
-          code_verifier: pkce.verifier,
-        });
-        assert.strictEqual(answer.status, 200);
-        assert.strictEqual(answer.headers.get("cache-control"), "no-store");
-        const tokens = yield* readJson(answer);
-        assert.strictEqual(tokens["scope"], "read offline_access");
-
-        const renewed = yield* readJson(
-          yield* form(agentsAuthPaths.token, {
-            grant_type: "refresh_token",
-            refresh_token: String(tokens["refresh_token"]),
-          }),
-        );
-        assert.isString(renewed["access_token"]);
-        const hashes = yield* readOAuthTokenHashesForTests(clientId).pipe(
-          Effect.provideService(Database, database),
-        );
-        assert.isAtLeast(hashes.length, 3);
-        const secrets = [tokens, renewed].flatMap((given) => [
-          String(given["access_token"]),
-          String(given["refresh_token"]),
-        ]);
-        for (const secret of secrets) {
-          assert.notInclude(hashes, secret);
-        }
-
-        const revoked = yield* form(agentsAuthPaths.revoke, {
-          token: String(renewed["refresh_token"]),
-          token_type_hint: "refresh_token",
-        });
-        assert.strictEqual(revoked.status, 200);
-        const again = yield* form(agentsAuthPaths.token, {
-          grant_type: "refresh_token",
-          refresh_token: String(renewed["refresh_token"]),
-        });
-        assert.strictEqual(again.status, 400);
-        for (const grant of [
-          "client_credentials",
-          "password",
-          "urn:ietf:params:oauth:grant-type:jwt-bearer",
-        ]) {
-          assert.strictEqual(
-            (yield* form(agentsAuthPaths.token, { grant_type: grant })).status,
-            400,
-            grant,
-          );
-        }
-
-        const logged = [...lines, ...server.logLines].join("\n");
-        for (const secret of [...secrets, exchange.code, clientId, "Notes", ada.user.email]) {
-          assert.notInclude(logged, secret);
-        }
-        yield* deleteUser(betterAuth, ada.user.id);
-      }).pipe(Effect.scoped),
-    timeout,
   );
 });

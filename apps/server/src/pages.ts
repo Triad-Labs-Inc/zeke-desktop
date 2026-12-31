@@ -6,7 +6,8 @@ import { pageThemePath, pageThemeScript } from "./pageTheme.ts";
 
 /**
  * What the server's HTML pages, the sign-in page (`signInPage/`), the
- * invite page (`invitePage/`) and the download page (`downloads/`), share:
+ * invite page (`invitePage/`), the download page (`downloads/`) and the
+ * pages of connecting an app (`connectedAgents/approvalPages.ts`), share:
  * their security headers, HTML escaping, one stylesheet, the theme script
  * (`pageTheme.ts`), the favicon (`pageIcon.ts`), the fonts (`pageFonts/`)
  * and the markup around each page's own content.
@@ -61,8 +62,8 @@ export const pageThemeResponse = () =>
  * carry classes and no colours, and the stylesheet fills them from the
  * `--logo-*` tokens. Decorative, since the heading names the page.
  */
-export const pageLogo = (size: "small" | "large") => {
-  const pixels = size === "large" ? 72 : 48;
+export const pageLogo = (size: "tiny" | "small" | "large") => {
+  const pixels = { tiny: 32, small: 48, large: 72 }[size];
   return `<svg class="logo logo-${size}" viewBox="0 0 100 100" width="${pixels}" height="${pixels}" aria-hidden="true" focusable="false">
         <rect class="logo-tile" width="100" height="100" rx="22.6" />
         <circle class="logo-person" cx="42" cy="57" r="18" />
@@ -122,8 +123,11 @@ interface PageParts {
    * appearance through the stylesheet alone, and carries no script at all.
    */
   readonly scriptPath?: string;
-  /** `wide` for the 400px column of the download and release notes pages; others are 360px. */
-  readonly column?: "narrow" | "wide";
+  /**
+   * `wide` for the 400px column of the download and release notes pages,
+   * `approval` for the left-aligned one of connecting an app; others are 360px.
+   */
+  readonly column?: "narrow" | "wide" | "approval";
   /** The column's content: escaped already, or written here. */
   readonly content: string;
 }

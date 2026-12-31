@@ -1,82 +1,114 @@
-import { eq, sql } from "drizzle-orm";
+import { and, eq, inArray, lt, or, sql } from "drizzle-orm";
 import { Effect } from "effect";
-import {
-  Database,
-  type DatabaseError,
-  drizzleOf,
-  inTransaction,
-  toDatabaseError,
-  type Transaction,
-} from "./Database.ts";
-import { oauthAccessTokens, oauthClients, oauthConsents, oauthRefreshTokens } from "./schema.ts";
+import { Database, type DatabaseError, drizzleOf, toDatabaseError } from "./Database.ts";
+import { oauthAccessTokens, oauthClients, oauthRefreshTokens } from "./schema.ts";
 
 /**
- * The apps that asked to connect (`oauth_clients`). Better Auth writes them,
- * through its adapter; this server only deletes the ones nobody approved.
+ * The hourly sweeps of what Better Auth writes for connected agents and
+ * never deletes: apps nobody approved (`oauth_clients`) and tokens that no
+ * longer work.
  */
 
-/** How many registrations one sweep deletes at most. */
+/** How many rows of each kind one sweep deletes at most. */
 const sweepPerRun = 5_000;
 
 /**
- * What keeps a registration: anything of a person's that hangs on it. All of
- * it would be deleted with the registration (`on delete cascade`), so every
- * table that comes to reference an app belongs here.
- */
-const keepsClient = [oauthConsents, oauthRefreshTokens, oauthAccessTokens];
-
-/** The sweep below; `afterLocking` runs between its two statements, for tests. */
-export const sweepUnapprovedOAuthClientsWith = (
-  afterLocking: (tx: Transaction) => Effect.Effect<void, DatabaseError>,
-) =>
-  Effect.gen(function* () {
-    const drizzle = drizzleOf(yield* Database);
-    const unapproved = sql.join(
-      keepsClient.map(
-        (table) =>
-          sql`and not exists (select 1 from ${table} where ${table.clientId} = ${oauthClients.clientId})`,
-      ),
-      sql` `,
-    );
-    return yield* inTransaction(drizzle, (tx) =>
-      Effect.gen(function* () {
-        const locked = yield* tx
-          .select({ id: oauthClients.id })
-          .from(oauthClients)
-          .where(sql`${oauthClients.createdAt} < now() - interval '7 days' ${unapproved}`)
-          .orderBy(oauthClients.createdAt)
-          .limit(sweepPerRun)
-          .for("update", { skipLocked: true })
-          .pipe(Effect.mapError(toDatabaseError));
-        yield* afterLocking(tx);
-        if (locked.length === 0) {
-          return 0;
-        }
-        const ids = sql.param(locked.map(({ id }) => id));
-        const removed = yield* tx
-          .delete(oauthClients)
-          .where(sql`${oauthClients.id} = any(${ids}::text[]) ${unapproved}`)
-          .returning({ id: oauthClients.id })
-          .pipe(Effect.mapError(toDatabaseError));
-        return removed.length;
-      }),
-    );
-  });
-
-/**
- * Deletes the registrations older than a week that nobody approved, at most
- * {@link sweepPerRun}, the oldest first; answers how many. Anyone on the
- * internet can register an app, so they would otherwise pile up. A week,
+ * Deletes the registrations older than a week that nobody ever approved, at
+ * most {@link sweepPerRun}, the oldest first; answers how many. Anyone on
+ * the internet can register an app, so they would otherwise pile up. A week,
  * because an app remembers its registration and does not make another when
  * it is gone.
  *
- * An approval may commit while the first statement runs, unseen by it. Once
- * the app is locked no new one can (its foreign key waits for the lock), so
- * the second statement looks again and sees them all.
+ * An approval at the same moment is safe because it marks the app's own row
+ * (`approved_at`): Postgres checks that again when it locks the row.
  */
-export const sweepUnapprovedOAuthClients = sweepUnapprovedOAuthClientsWith(() => Effect.void).pipe(
-  Effect.withSpan("sweepUnapprovedOAuthClients"),
-);
+export const sweepUnapprovedOAuthClients = Effect.gen(function* () {
+  const drizzle = drizzleOf(yield* Database);
+  const unapproved = drizzle
+    .select({ id: oauthClients.id })
+    .from(oauthClients)
+    .where(
+      and(
+        sql`${oauthClients.approvedAt} is null`,
+        sql`${oauthClients.createdAt} < now() - interval '7 days'`,
+      ),
+    )
+    .orderBy(oauthClients.createdAt)
+    .limit(sweepPerRun)
+    .for("update", { skipLocked: true });
+  const removed = yield* drizzle
+    .delete(oauthClients)
+    .where(inArray(oauthClients.id, unapproved))
+    .returning({ id: oauthClients.id })
+    .pipe(Effect.mapError(toDatabaseError));
+  return removed.length;
+}).pipe(Effect.withSpan("sweepUnapprovedOAuthClients"));
+
+/**
+ * Deletes expired tokens, at most {@link sweepPerRun} of each kind; answers
+ * how many. A renewed refresh token stays a week: while it is known, using
+ * it again is seen as theft and ends the app's tokens. Its access token,
+ * which goes with it, has expired long before.
+ */
+export const sweepOAuthTokens = Effect.gen(function* () {
+  const drizzle = drizzleOf(yield* Database);
+  const expiredAccess = drizzle
+    .select({ id: oauthAccessTokens.id })
+    .from(oauthAccessTokens)
+    .where(lt(oauthAccessTokens.expiresAt, sql`now()`))
+    .orderBy(oauthAccessTokens.expiresAt)
+    .limit(sweepPerRun)
+    .for("update", { skipLocked: true });
+  const access = yield* drizzle
+    .delete(oauthAccessTokens)
+    .where(inArray(oauthAccessTokens.id, expiredAccess))
+    .returning({ id: oauthAccessTokens.id })
+    .pipe(Effect.mapError(toDatabaseError));
+  const spentRefresh = drizzle
+    .select({ id: oauthRefreshTokens.id })
+    .from(oauthRefreshTokens)
+    .where(
+      or(
+        lt(oauthRefreshTokens.expiresAt, sql`now()`),
+        lt(oauthRefreshTokens.revoked, sql`now() - interval '7 days'`),
+      ),
+    )
+    .limit(sweepPerRun)
+    .for("update", { skipLocked: true });
+  const refresh = yield* drizzle
+    .delete(oauthRefreshTokens)
+    .where(inArray(oauthRefreshTokens.id, spentRefresh))
+    .returning({ id: oauthRefreshTokens.id })
+    .pipe(Effect.mapError(toDatabaseError));
+  return access.length + refresh.length;
+}).pipe(Effect.withSpan("sweepOAuthTokens"));
+
+/** What a person is told about an app, before they approve it. */
+export interface OAuthClientRow {
+  readonly clientId: string;
+  readonly clientDiscoveryId: string | null;
+  readonly name: string | null;
+  readonly redirectUris: ReadonlyArray<string>;
+}
+
+/** An app that registered or published its identity, or `undefined`. */
+export const findOAuthClient = (
+  clientId: string,
+): Effect.Effect<OAuthClientRow | undefined, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const [row] = yield* drizzle
+      .select({
+        clientId: oauthClients.clientId,
+        clientDiscoveryId: oauthClients.clientDiscoveryId,
+        name: oauthClients.name,
+        redirectUris: oauthClients.redirectUris,
+      })
+      .from(oauthClients)
+      .where(eq(oauthClients.clientId, clientId))
+      .pipe(Effect.mapError(toDatabaseError));
+    return row;
+  }).pipe(Effect.withSpan("findOAuthClient"));
 
 /** For tests: an app's row, or `undefined`. */
 export const readOAuthClientForTests = (clientId: string) =>
@@ -104,23 +136,42 @@ export const ageOAuthClientForTests = (clientId: string, hours: number) =>
       .pipe(Effect.mapError(toDatabaseError));
   });
 
-/** For tests: what a person's approval leaves, of one kind. */
-export const approveOAuthClientForTests = (
-  clientId: string,
-  userId: string,
-  kind: "consent" | "refresh" | "access",
-) =>
+/** For tests: a connection's token of one kind, that expires, or was renewed, `hours` ago. */
+export const addSpentOAuthTokenForTests = (input: {
+  readonly connectionId: string;
+  readonly userId: string;
+  readonly clientId: string;
+  readonly kind: "access" | "refresh" | "renewed";
+  readonly hours: number;
+}) =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
-    const id = crypto.randomUUID();
-    const now = new Date();
-    const row = { id, clientId, userId, scopes: ["read"], createdAt: now };
-    const token = { ...row, token: id, expiresAt: now };
+    const { connectionId: referenceId, userId, clientId, kind } = input;
+    const token = crypto.randomUUID();
+    const ago = sql`now() - make_interval(hours => ${input.hours})`;
+    const row = {
+      id: token,
+      token,
+      clientId,
+      userId,
+      referenceId,
+      resources: ["https://zeke.test/mcp"],
+      scopes: ["read"],
+      createdAt: ago,
+    };
     yield* (
-      kind === "consent"
-        ? drizzle.insert(oauthConsents).values({ ...row, updatedAt: now })
-        : drizzle.insert(kind === "refresh" ? oauthRefreshTokens : oauthAccessTokens).values(token)
+      kind === "access"
+        ? drizzle.insert(oauthAccessTokens).values({ ...row, expiresAt: ago })
+        : kind === "refresh"
+          ? drizzle.insert(oauthRefreshTokens).values({ ...row, expiresAt: ago })
+          : drizzle.insert(oauthRefreshTokens).values({
+              ...row,
+              expiresAt: sql`now() + interval '1 day'`,
+              revoked: ago,
+              rotatedAt: ago,
+            })
     ).pipe(Effect.mapError(toDatabaseError));
+    return token;
   });
 
 /** For tests: what is stored of an app's tokens. */
