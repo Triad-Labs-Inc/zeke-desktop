@@ -1,6 +1,7 @@
 import {
   type AgentAccessChanged,
   agentAccessSeen,
+  agentPlacesSeen,
   type AgentConnection,
   type AgentWorkspace,
   type AgentWorkspaceNotAllowed,
@@ -127,6 +128,7 @@ const agentOf = (
     lastUsedAt:
       connection.lastUsedAt === null ? null : DateTime.fromDateUnsafe(connection.lastUsedAt),
     seen: agentAccessSeen(connection, workspaces),
+    placesSeen: agentPlacesSeen(connection, workspaces),
     workspaces,
   };
 };
@@ -270,8 +272,14 @@ export const makeAgentSettingsRoutes = (
   const setSwitch = (workspaceId: string) =>
     Effect.gen(function* () {
       const member = yield* memberOf(workspaceId);
-      const { enabled } = yield* decodeJsonBody(SetWorkspaceConnectedAgentsRequest, invalidRequest);
-      yield* run(setConnectedAgentsEnabled(member, enabled));
+      const change = yield* decodeJsonBody(SetWorkspaceConnectedAgentsRequest, invalidRequest);
+      yield* run(
+        setConnectedAgentsEnabled(
+          member,
+          change.enabled,
+          change.enabled ? {} : { peopleSeen: change.people },
+        ),
+      );
       return yield* readSwitch(workspaceId);
     });
 

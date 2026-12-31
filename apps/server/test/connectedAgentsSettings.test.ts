@@ -160,7 +160,10 @@ describe("a person's connected agents", () => {
 
         const sends = yield* saved(
           yield* Effect.flatMap(
-            t.send(cookie, "PATCH", connectedAgentPath(id), { canSend: true }),
+            t.send(cookie, "PATCH", connectedAgentPath(id), {
+              canSend: true,
+              placesSeen: agent.placesSeen,
+            }),
             readJson,
           ),
         );
@@ -185,7 +188,7 @@ describe("a person's connected agents", () => {
         // Another window still shows it: nothing there brings it back.
         for (const [method, path, body] of [
           ["GET", connectedAgentPath(id), undefined],
-          ["PATCH", connectedAgentPath(id), { canSend: true }],
+          ["PATCH", connectedAgentPath(id), { canSend: true, placesSeen: "" }],
           [
             "PUT",
             connectedAgentWorkspacesPath(id),
@@ -211,7 +214,7 @@ describe("a person's connected agents", () => {
         const dm = yield* t.dm(t.fernhill, t.ada.user.id, t.bob.user.id);
         const routes = [
           ["GET", connectedAgentPath(id), undefined],
-          ["PATCH", connectedAgentPath(id), { canSend: true }],
+          ["PATCH", connectedAgentPath(id), { canSend: true, placesSeen: "" }],
           [
             "PUT",
             connectedAgentWorkspacesPath(id),
@@ -241,7 +244,10 @@ describe("a person's connected agents", () => {
         const id = yield* t.connect(t.ada.user.id, [t.fernhill]);
         const { cookie } = t.ada;
         assert.deepStrictEqual(
-          yield* t.said(cookie, "PATCH", connectedAgentPath(id), { canSend: "yes" }),
+          yield* t.said(cookie, "PATCH", connectedAgentPath(id), {
+            canSend: "yes",
+            placesSeen: "",
+          }),
           [400, "InvalidWorkspaceRequest"],
         );
         assert.deepStrictEqual(
@@ -338,7 +344,12 @@ describe("where an agent works", () => {
           yield* pick([t.fernhill, t.marlow], [t.marlow], beforeSwitch),
           changed,
         );
-        yield* t.said(cookie, "PATCH", connectedAgentPath(id), { canSend: true });
+        const { placesSeen } = (yield* details(yield* t.read(cookie, connectedAgentPath(id))))
+          .agent;
+        const send = (seen: string) =>
+          t.said(cookie, "PATCH", connectedAgentPath(id), { canSend: true, placesSeen: seen });
+        assert.deepStrictEqual(yield* send(`${placesSeen} elsewhere`), changed);
+        assert.deepStrictEqual(yield* send(placesSeen), [200, "ConnectedAgentSaved"]);
         assert.deepStrictEqual(yield* pick([t.fernhill, t.marlow], []), changed);
         assert.deepStrictEqual(yield* pick("all", []), [200, "ConnectedAgentSaved"]);
         assert.deepStrictEqual(yield* allowed, [t.fernhill]);
@@ -503,8 +514,13 @@ describe("the workspace's switch", () => {
         });
 
         const refused = [403, "WorkspaceActionNotAllowed"];
-        const set = (cookie: string, enabled: boolean) =>
-          t.said(cookie, "PATCH", path, { enabled });
+        const set = (cookie: string, enabled: boolean, people = 1) =>
+          t.said(cookie, "PATCH", path, enabled ? { enabled } : { enabled, people });
+        assert.deepStrictEqual(yield* t.said(t.ada.cookie, "PATCH", path, { enabled: false }), [
+          400,
+          "InvalidWorkspaceRequest",
+        ]);
+        assert.deepStrictEqual(yield* set(t.ada.cookie, false, 0), changed);
         assert.deepStrictEqual(yield* t.said(t.bob.cookie, "GET", path), refused);
         assert.deepStrictEqual(yield* set(t.bob.cookie, false), refused);
         const role = (name: "admin" | "member") =>

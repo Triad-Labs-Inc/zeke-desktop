@@ -82,6 +82,7 @@ export const fakeAgent = (more: Partial<ConnectedAgentEncoded> = {}): ConnectedA
   connectedAt: new Date(Date.now() - 86_400_000).toISOString(),
   lastUsedAt: new Date(Date.now() - 4 * 60_000).toISOString(),
   seen: "seen-1",
+  placesSeen: "places-1",
   workspaces: [],
   ...more,
 });

@@ -9,6 +9,7 @@ import {
   NotSignedIn,
   SetConnectedAgentAccessRequest,
   SetConnectedAgentWorkspacesRequest,
+  SetWorkspaceConnectedAgentsRequest,
   WorkspaceActionNotAllowed,
   WorkspaceConnectedAgents,
   WorkspaceId,
@@ -69,7 +70,7 @@ const decodeDm = Schema.decodeUnknownOption(
 );
 const decodeWorkspace = Schema.decodeUnknownOption(Schema.Struct(Workspace));
 const decodeSwitch = Schema.decodeUnknownOption(
-  Schema.Struct({ ...Workspace, enabled: Schema.Boolean }),
+  Schema.Struct({ ...Workspace, change: SetWorkspaceConnectedAgentsRequest }),
 );
 
 const encodeList = Schema.encodeSync(ConnectedAgents);
@@ -223,11 +224,8 @@ const makeConnectedAgentsIpcHandlers = Effect.gen(function* () {
     [IpcChannel.setWorkspaceConnectedAgents]: answer(
       decodeSwitch,
       notSaved,
-      (token, { workspaceId, enabled }) =>
-        Effect.map(
-          server.setWorkspaceConnectedAgents(token, workspaceId, enabled),
-          encodeWorkspace,
-        ),
+      (token, { workspaceId, change }) =>
+        Effect.map(server.setWorkspaceConnectedAgents(token, workspaceId, change), encodeWorkspace),
     ),
   };
   return handlers;

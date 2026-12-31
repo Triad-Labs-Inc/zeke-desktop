@@ -39,16 +39,15 @@ export default function WorkspaceConnectedAgents({
       const turn = ++latest.current;
       const answer = await call();
       if (latest.current !== turn) {
-        return null;
+        return undefined;
       }
-      const message = "message" in answer ? answer.message : null;
       if (answer.status === "done") {
         setSetting(answer.value);
       } else if (answer.status === "off") {
         onOff();
       }
-      setError(message);
-      return message;
+      setError("message" in answer ? answer.message : null);
+      return answer;
     },
     [onOff],
   );
@@ -66,16 +65,38 @@ export default function WorkspaceConnectedAgents({
   }, [read]);
   useShownRefresh(read);
 
-  const save = async (enabled: boolean) => {
+  /** `null` once it is so, else why not, having shown how it is now. */
+  const save = async (
+    change: Parameters<typeof window.zeke.setWorkspaceConnectedAgents>[2],
+  ): Promise<string | null> => {
     changing.current = true;
-    setSaving(enabled);
-    const message = await show(() =>
-      window.zeke.setWorkspaceConnectedAgents(accountId, workspaceId, enabled),
+    setSaving(change.enabled);
+    const answer = await show(() =>
+      window.zeke.setWorkspaceConnectedAgents(accountId, workspaceId, change),
     );
+    const now =
+      answer?.status === "changed"
+        ? await show(() => window.zeke.readWorkspaceConnectedAgents(accountId, workspaceId))
+        : undefined;
     changing.current = false;
     setSaving(null);
-    return message;
+    if (now?.status === "done") {
+      if (now.value.enabled === change.enabled) {
+        return null;
+      }
+      // More people than the admin was told of: ask again, for all of them.
+      askToTurnOff(now.value.people);
+    }
+    return answer !== undefined && "message" in answer ? answer.message : null;
   };
+  const askToTurnOff = (people: number) =>
+    setConfirmation({
+      title: "Turn off connected agents?",
+      description: turnOffWords(people, workspaceName),
+      confirmLabel: "Turn off",
+      destructive: false,
+      onConfirm: () => save({ enabled: false, people }),
+    });
 
   return (
     <SettingsGroup label="Connected agents">
@@ -101,17 +122,13 @@ export default function WorkspaceConnectedAgents({
               checked={saving ?? setting.enabled}
               unavailable={saving !== null}
               onCheckedChange={(enabled) => {
-                if (enabled || setting.people === 0) {
-                  void save(enabled);
-                  return;
+                if (enabled) {
+                  void save({ enabled });
+                } else if (setting.people === 0) {
+                  void save({ enabled, people: 0 });
+                } else {
+                  askToTurnOff(setting.people);
                 }
-                setConfirmation({
-                  title: "Turn off connected agents?",
-                  description: turnOffWords(setting.people, workspaceName),
-                  confirmLabel: "Turn off",
-                  destructive: false,
-                  onConfirm: () => save(false),
-                });
               }}
             />
           )}

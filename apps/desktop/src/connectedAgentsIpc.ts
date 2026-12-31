@@ -4,6 +4,7 @@ import type {
   ConnectedAgents,
   SetConnectedAgentAccessRequest,
   SetConnectedAgentWorkspacesRequest,
+  SetWorkspaceConnectedAgentsRequest,
   WorkspaceConnectedAgents,
 } from "@zeke/shared";
 
@@ -86,6 +87,6 @@ export interface ConnectedAgentsZekeApi {
   setWorkspaceConnectedAgents(
     accountId: string,
     workspaceId: string,
-    enabled: boolean,
+    change: SetWorkspaceConnectedAgentsRequest,
   ): Promise<ConnectedAgentsAnswer<WorkspaceConnectedAgentsEncoded>>;
 }

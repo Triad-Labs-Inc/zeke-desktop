@@ -78,6 +78,8 @@ export const ConnectedAgent = Schema.Struct({
   lastUsedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   /** What this says of where it works and what it may do, to send back with a choice of workspaces. */
   seen: Schema.String,
+  /** What this says of where it works, to send back when turning on sending or editing. */
+  placesSeen: Schema.String,
   /** Every workspace the person is in, oldest first. */
   workspaces: Schema.Array(ConnectedAgentWorkspace),
 });
@@ -136,6 +138,11 @@ export type ConnectedAgentEnded = typeof ConnectedAgentEnded.Type;
 export const SetConnectedAgentAccessRequest = Schema.Struct({
   canSend: Schema.optionalKey(Schema.Boolean),
   canEdit: Schema.optionalKey(Schema.Boolean),
+  /**
+   * The `placesSeen` of the {@link ConnectedAgent} on screen. Turning one on
+   * is refused once it works somewhere the person was not shown.
+   */
+  placesSeen: Schema.String,
 });
 
 export type SetConnectedAgentAccessRequest = typeof SetConnectedAgentAccessRequest.Type;
@@ -160,7 +167,17 @@ export const SetConnectedAgentWorkspacesRequest = Schema.Struct({
 
 export type SetConnectedAgentWorkspacesRequest = typeof SetConnectedAgentWorkspacesRequest.Type;
 
-export const SetWorkspaceConnectedAgentsRequest = Schema.Struct({ enabled: Schema.Boolean });
+export const SetWorkspaceConnectedAgentsRequest = Schema.Union([
+  Schema.Struct({ enabled: Schema.Literal(true) }),
+  Schema.Struct({
+    enabled: Schema.Literal(false),
+    /**
+     * How many people the admin was told use one. Turning off is refused once
+     * there are more, so it stops nobody the admin was not told of.
+     */
+    people: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  }),
+]);
 
 export type SetWorkspaceConnectedAgentsRequest = typeof SetWorkspaceConnectedAgentsRequest.Type;
 

@@ -138,6 +138,7 @@ describe("@zeke/db exports", () => {
       "admitLinkPreviewUserFetch",
       "adoptSlackPost",
       "agentAccessSeen",
+      "agentPlacesSeen",
       "allowAgentMore",
       "applySlackChannelEvent",
       "arrangeDoc",

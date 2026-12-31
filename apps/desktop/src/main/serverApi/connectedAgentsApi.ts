@@ -85,7 +85,7 @@ export interface ConnectedAgentsApi {
   setWorkspaceConnectedAgents(
     token: string,
     workspaceId: string,
-    enabled: boolean,
+    change: SetWorkspaceConnectedAgentsRequest,
   ): Call<WorkspaceConnectedAgents>;
 }
 
@@ -142,8 +142,8 @@ export const makeConnectedAgentsApi = ({ send }: ServerApiTransport): ConnectedA
       call(connectedAgentPath(agentId), bodylessJsonRequest("DELETE", bearer(token)), decodeEnded),
     readWorkspaceConnectedAgents: (token, workspaceId) =>
       call(workspaceConnectedAgentsPath(workspaceId), read(token), decodeSwitch),
-    setWorkspaceConnectedAgents: (token, workspaceId, enabled) =>
-      Effect.flatMap(encodeBody(encodeSwitch({ enabled })), (body) =>
+    setWorkspaceConnectedAgents: (token, workspaceId, change) =>
+      Effect.flatMap(encodeBody(encodeSwitch(change)), (body) =>
         call(
           workspaceConnectedAgentsPath(workspaceId),
           jsonRequest("PATCH", body, bearer(token)),

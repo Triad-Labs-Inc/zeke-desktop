@@ -261,8 +261,8 @@ describe("One connected agent", () => {
         .filter((call) => call.name === "setConnectedAgentAccess")
         .map((call) => call.args),
     ).toEqual([
-      [adaAccount.id, claudeCode.id, { canSend: false }],
-      [adaAccount.id, claudeCode.id, { canEdit: false }],
+      [adaAccount.id, claudeCode.id, { canSend: false, placesSeen: claudeCode.placesSeen }],
+      [adaAccount.id, claudeCode.id, { canEdit: false, placesSeen: claudeCode.placesSeen }],
     ]);
   });
 
@@ -418,9 +418,9 @@ describe("The workspace's switch", () => {
     const { user, sections } = await openSettings({
       listConnectedAgents: () => done(fakeAgentList([])),
       readWorkspaceConnectedAgents: () => done(fakeWorkspaceSwitch(enabled, 6)),
-      setWorkspaceConnectedAgents: (_account, _workspace, on) => {
-        enabled = on;
-        return done(fakeWorkspaceSwitch(on, 0));
+      setWorkspaceConnectedAgents: (_account, _workspace, change) => {
+        enabled = change.enabled;
+        return done(fakeWorkspaceSwitch(enabled, 0));
       },
     });
     await user.click(within(sections).getByRole("button", { name: "Workspace" }));
@@ -437,6 +437,43 @@ describe("The workspace's switch", () => {
     await user.click(toggle);
     await waitFor(() => expect(toggle.ariaChecked).toBe("true"));
     expect(enabled).toBe(true);
+  });
+});
+
+describe("The workspace's switch, once more people use an agent than it said", () => {
+  it("asks first after all, and again when that changed under the question", async () => {
+    let shown = 0;
+    let using = 1;
+    let enabled = true;
+    const { zeke, user, sections } = await openSettings({
+      listConnectedAgents: () => done(fakeAgentList([])),
+      readWorkspaceConnectedAgents: () => done(fakeWorkspaceSwitch(enabled, shown)),
+      setWorkspaceConnectedAgents: (_account, _workspace, change) => {
+        if (!change.enabled && change.people < using) {
+          shown = using;
+          return { status: "changed", message: "Something changed." };
+        }
+        enabled = change.enabled;
+        return done(fakeWorkspaceSwitch(enabled, 0));
+      },
+    });
+    await user.click(within(sections).getByRole("button", { name: "Workspace" }));
+    const toggle = await screen.findByRole("switch", { name: "Allow connected agents" });
+    await user.click(toggle);
+    const dialog = await screen.findByRole("alertdialog", { name: "Turn off connected agents?" });
+    expect(dialog.textContent).toContain("1 person uses one in Fernhill Labs.");
+    using = 3;
+    await user.click(within(dialog).getByRole("button", { name: "Turn off" }));
+    await waitFor(() => expect(dialog.textContent).toContain("3 people use one"));
+    expect(enabled).toBe(true);
+    await user.click(within(dialog).getByRole("button", { name: "Turn off" }));
+    await waitFor(() => expect(enabled).toBe(false));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(
+      zeke.connectedAgentCalls
+        .filter((call) => call.name === "setWorkspaceConnectedAgents")
+        .map((call) => call.args[2]),
+    ).toEqual([0, 1, 3].map((people) => ({ enabled: false, people })));
   });
 });
 

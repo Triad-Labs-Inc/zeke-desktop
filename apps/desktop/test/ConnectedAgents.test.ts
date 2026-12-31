@@ -96,7 +96,10 @@ describe("Connected agents in the main process", () => {
         Effect.all([
           calls[IpcChannel.listConnectedAgents](list),
           calls[IpcChannel.readConnectedAgent](one),
-          calls[IpcChannel.setConnectedAgentAccess]({ ...one, access: { canSend: false } }),
+          calls[IpcChannel.setConnectedAgentAccess]({
+            ...one,
+            access: { canSend: false, placesSeen: agent.placesSeen },
+          }),
           calls[IpcChannel.setConnectedAgentWorkspaces]({ ...one, choice }),
           calls[IpcChannel.setConnectedAgentDm]({
             ...one,
@@ -105,7 +108,11 @@ describe("Connected agents in the main process", () => {
             isOpen: true,
           }),
           calls[IpcChannel.disconnectConnectedAgent](one),
-          calls[IpcChannel.setWorkspaceConnectedAgents]({ ...list, workspaceId, enabled: false }),
+          calls[IpcChannel.setWorkspaceConnectedAgents]({
+            ...list,
+            workspaceId,
+            change: { enabled: false, people: 6 },
+          }),
         ]),
       );
       assert.deepStrictEqual(answers, [
@@ -126,11 +133,11 @@ describe("Connected agents in the main process", () => {
         [
           ["GET /api/me/connected-agents", undefined],
           [`GET ${base}`, undefined],
-          [`PATCH ${base}`, { canSend: false }],
+          [`PATCH ${base}`, { canSend: false, placesSeen: agent.placesSeen }],
           [`PUT ${base}/workspaces`, choice],
           [`PUT ${base}/workspaces/${workspaceId}/dms/${conversationId}`, undefined],
           [`DELETE ${base}`, undefined],
-          [`PATCH /api/workspaces/${workspaceId}/connected-agents`, { enabled: false }],
+          [`PATCH /api/workspaces/${workspaceId}/connected-agents`, { enabled: false, people: 6 }],
         ],
       );
       assert.isTrue(
@@ -204,7 +211,7 @@ describe("Connected agents in the main process", () => {
         Effect.gen(function* () {
           const bad = yield* calls[IpcChannel.setConnectedAgentAccess]({
             ...one,
-            access: { canSend: "yes" },
+            access: { canSend: "yes", placesSeen: "" },
           });
           assert.strictEqual(bad.status, "error");
           const stranger = yield* calls[IpcChannel.listConnectedAgents]({ accountId: "grace" });

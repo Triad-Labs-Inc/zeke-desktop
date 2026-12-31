@@ -159,6 +159,7 @@ export {
   type AgentChoice,
   AgentAccessChanged,
   agentAccessSeen,
+  agentPlacesSeen,
   type AgentConnection,
   type AgentWorkspace,
   allowAgentMore,

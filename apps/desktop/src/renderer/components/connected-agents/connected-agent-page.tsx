@@ -177,7 +177,11 @@ export function ConnectedAgentPage({
     void flip(
       key,
       on,
-      (account) => window.zeke.setConnectedAgentAccess(account, agentId, { [key]: on }),
+      (account) =>
+        window.zeke.setConnectedAgentAccess(account, agentId, {
+          [key]: on,
+          placesSeen: agent.placesSeen,
+        }),
       showChanged,
     );
 

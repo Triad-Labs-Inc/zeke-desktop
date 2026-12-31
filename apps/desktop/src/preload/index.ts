@@ -642,8 +642,8 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.disconnectConnectedAgent, { accountId, agentId }),
   readWorkspaceConnectedAgents: (accountId, workspaceId) =>
     ipcRenderer.invoke(IpcChannel.readWorkspaceConnectedAgents, { accountId, workspaceId }),
-  setWorkspaceConnectedAgents: (accountId, workspaceId, enabled) =>
-    ipcRenderer.invoke(IpcChannel.setWorkspaceConnectedAgents, { accountId, workspaceId, enabled }),
+  setWorkspaceConnectedAgents: (accountId, workspaceId, change) =>
+    ipcRenderer.invoke(IpcChannel.setWorkspaceConnectedAgents, { accountId, workspaceId, change }),
   onPinsChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, change: PinsChange) => listener(change);
     ipcRenderer.on(IpcChannel.pinsChanged, handler);

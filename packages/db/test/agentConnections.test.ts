@@ -12,6 +12,7 @@ import { agentConnectionsQuery } from "../src/agentConnections.ts";
 import {
   AgentAccessChanged,
   agentAccessSeen,
+  agentPlacesSeen,
   AgentWorkspaceNotAllowed,
   allowAgentMore,
   ConnectedAgentsTurnedOff,
@@ -95,6 +96,20 @@ const seenBy = (connection: AgentConnection) =>
     const { id: connectionId, userId } = connection;
     const present = yield* findAgentConnection({ connectionId, userId });
     return agentAccessSeen(present, yield* listWorkspacesForAgent({ userId, connection: present }));
+  });
+
+/** Turns sending or editing on from a screen that is up to date. */
+const turnOn = (
+  connection: AgentConnection,
+  access: { readonly canSend?: true; readonly canEdit?: true },
+) =>
+  Effect.gen(function* () {
+    const { userId } = connection;
+    const shown = yield* listWorkspacesForAgent({ userId, connection });
+    return yield* setAgentConnectionAccess(connection, {
+      ...access,
+      placesSeen: agentPlacesSeen(connection, shown),
+    });
   });
 
 /** A choice of workspaces from a screen that is up to date. */
@@ -281,14 +296,12 @@ describe("a connection", () => {
         Effect.gen(function* () {
           const { ada, fernhill, clientId } = yield* makeTeam;
           const before = yield* connect(ada, clientId, [fernhill], { canEdit: false });
-          yield* setAgentConnectionAccess(before, { canSend: true });
+          yield* turnOn(before, { canSend: true });
           const { connection } = yield* findAgentWorkspace(before, fernhill);
           assert.isTrue(connection.canSend);
           assert.isFalse(connection.canEdit);
           yield* endAgentConnection(before);
-          const ended = yield* setAgentConnectionAccess(before, { canEdit: true }).pipe(
-            Effect.flip,
-          );
+          const ended = yield* turnOn(before, { canEdit: true }).pipe(Effect.flip);
           assert.instanceOf(ended, NoAgentConnection);
         }),
       ),
@@ -726,7 +739,7 @@ describe("changing where a connection works", () => {
           });
 
           // Other changes, and a choice made from a page that is out of date.
-          yield* setAgentConnectionAccess(all, { canSend: true });
+          yield* turnOn(all, { canSend: true });
           yield* changeWorkspaces(all, { workspaces: "all", allowAgain: [] });
           assert.deepStrictEqual(yield* shown(all), again);
           yield* changeWorkspaces(picked, { workspaces: [marlow], allowAgain: [] });
@@ -839,7 +852,7 @@ describe("changing where a connection works", () => {
           yield* isRefused(beforeSwitch);
           // The person's own change, on another computer.
           const beforeChange = yield* seenBy(connection);
-          yield* setAgentConnectionAccess(connection, { canSend: true });
+          yield* turnOn(connection, { canSend: true });
           yield* isRefused(beforeChange);
 
           yield* setAgentConnectionWorkspaces(connection, {
@@ -954,6 +967,60 @@ describe("the lists Settings shows", () => {
             Effect.flip,
           );
           assert.instanceOf(refused, WorkspaceRoleNotAllowed);
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("a switch turned from a screen that is out of date", () => {
+  it.effect(
+    "never gives sending or editing where the person was not shown it works",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const { ada, fernhill, marlow, clientId } = yield* makeTeam;
+          const connection = yield* connect(ada, clientId, [fernhill], { canEdit: false });
+          const placesSeen = agentPlacesSeen(
+            connection,
+            yield* listWorkspacesForAgent({ userId: ada, connection }),
+          );
+          // Two switches of one screen, one after the other, are no conflict.
+          yield* setAgentConnectionAccess(connection, { canEdit: true, placesSeen });
+          yield* setAgentConnectionAccess(connection, { canEdit: false });
+          yield* changeWorkspaces(connection, { workspaces: [fernhill, marlow], allowAgain: [] });
+          const refused = yield* setAgentConnectionAccess(connection, {
+            canSend: true,
+            placesSeen,
+          }).pipe(Effect.flip);
+          assert.instanceOf(refused, AgentAccessChanged);
+          const kept = yield* findAgentConnection({ userId: ada, connectionId: connection.id });
+          assert.deepStrictEqual([kept.canSend, kept.canEdit], [false, false]);
+          assert.isTrue((yield* turnOn(connection, { canSend: true })).canSend);
+          // Taking away needs no such care.
+          const off = yield* setAgentConnectionAccess(connection, { canSend: false });
+          assert.isFalse(off.canSend);
+        }),
+      ),
+    timeout,
+  );
+
+  it.effect(
+    "never stops more people than the admin was told of",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const { ada, bob, fernhill, clientId } = yield* makeTeam;
+          const admin = yield* adminOf(fernhill, ada);
+          const { people } = yield* readConnectedAgentsSetting(admin);
+          const connection = yield* connect(bob, clientId, [fernhill]);
+          const refused = yield* setConnectedAgentsEnabled(admin, false, {
+            peopleSeen: people,
+          }).pipe(Effect.flip);
+          assert.instanceOf(refused, AgentAccessChanged);
+          assert.strictEqual(yield* reach(connection, fernhill), "works");
+          yield* setConnectedAgentsEnabled(admin, false, { peopleSeen: people + 1 });
+          assert.strictEqual(yield* reach(connection, fernhill), "turned off");
         }),
       ),
     timeout,
