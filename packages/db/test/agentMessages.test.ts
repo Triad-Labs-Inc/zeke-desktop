@@ -178,7 +178,7 @@ const endings: ReadonlyArray<{
   readonly name: string;
   readonly end: (team: Team) => Effect.Effect<unknown, unknown, Database>;
   readonly lock: (team: Team) => SQL;
-  readonly refusal: new () => object;
+  readonly refusal: new (...args: never) => object;
   readonly into?: "dm" | "open";
 }> = [
   {

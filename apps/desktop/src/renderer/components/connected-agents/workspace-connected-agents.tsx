@@ -113,6 +113,7 @@ export default function WorkspaceConnectedAgents({
   const heading = useRef<HTMLHeadingElement>(null);
   const [allowing, setAllowing] = useState(false);
   const pressed = useRef(false);
+  const waitedBefore = useRef(0);
   const waiting =
     setting?.enabled === true && agents.accountId === accountId
       ? (agents.list?.agents ?? []).filter((agent) =>
@@ -120,12 +121,11 @@ export default function WorkspaceConnectedAgents({
         )
       : [];
   const waitingCount = waiting.length;
-  const waitedBefore = useRef(0);
   useEffect(() => {
-    const isRowGone = waitingCount < waitedBefore.current;
+    const before = waitedBefore.current;
     waitedBefore.current = waitingCount;
-    // With the button that had the focus.
-    if (isRowGone && pressed.current && document.activeElement === document.body) {
+    // A row is gone, and with it the button that had the focus.
+    if (waitingCount < before && pressed.current && document.activeElement === document.body) {
       heading.current?.focus();
     }
     pressed.current = false;
