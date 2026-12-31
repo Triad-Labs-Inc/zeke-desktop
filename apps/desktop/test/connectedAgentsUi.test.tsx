@@ -239,6 +239,23 @@ describe("One connected agent", () => {
     ]);
   });
 
+  it("offers to ask again when its DMs did not load", async () => {
+    const { answers } = serverWith(claudeCode, [dmsIn(fernhill.id, [dmWith("dm-jonah", "Jonah")])]);
+    let reachable = false;
+    const { user } = await openSection({
+      ...answers,
+      readConnectedAgent: () =>
+        reachable ? answers.readConnectedAgent() : { status: "error", message: "No server." },
+    });
+    await user.click(screen.getByRole("button", { name: /^Claude Code/ }));
+    const again = await screen.findByRole("button", { name: "Try again" });
+    expect(screen.queryByRole("button", { name: "Choose DMs" })).toBeNull();
+    reachable = true;
+    await user.click(again);
+    expect(await screen.findByRole("button", { name: "Choose DMs" })).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("opens DMs one by one, found by name", async () => {
     const { answers } = serverWith(claudeCode, [
       dmsIn(fernhill.id, [

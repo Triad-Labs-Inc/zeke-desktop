@@ -350,16 +350,22 @@ export function ConnectedAgentPage({
                 : openDmWords(agent, shownDms, viewerId)
             }
           >
-            <Button
-              variant="outline"
-              disabled={shownDms === undefined}
-              onClick={() => {
-                setNotice(null);
-                setDialog("dms");
-              }}
-            >
-              Choose DMs
-            </Button>
+            {shownDms === undefined && readError !== null ? (
+              <Button variant="outline" onClick={() => void read()}>
+                Try again
+              </Button>
+            ) : (
+              <Button
+                variant="outline"
+                disabled={shownDms === undefined}
+                onClick={() => {
+                  setNotice(null);
+                  setDialog("dms");
+                }}
+              >
+                Choose DMs
+              </Button>
+            )}
           </SettingsRow>
         </SettingsCard>
       </SettingsGroup>

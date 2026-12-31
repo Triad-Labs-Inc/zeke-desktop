@@ -185,7 +185,7 @@ function AgentList({
                   ].join(" · ")}
                 </span>
               </span>
-              <span className="w-[150px] shrink-0 truncate text-detail text-muted-foreground max-[900px]:hidden">
+              <span className="w-[150px] shrink-0 truncate text-detail text-muted-foreground max-[1100px]:hidden">
                 {placesInShort(agent)}
               </span>
               <span className="w-[110px] shrink-0 text-detail text-muted-foreground">
