@@ -7,7 +7,8 @@ import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.t
 /**
  * What the person's tags open to an agent: the direct messages it may read, which are only those
  * the person tagged with `@`, themselves, in the very thread the agent works in; and by the same
- * rules the Spaces whose docs it may change without asking them (`studioSpaceEditing.ts`).
+ * rules the Spaces, and the items in Personal, it may change without asking them
+ * (`studioSpaceEditing.ts`).
  *
  * - Only what the person typed in that thread counts (`listTypedMessages`): no
  *   answer, tool result, report, title or another thread's message, whatever link
@@ -23,7 +24,8 @@ import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.t
  * - Tagging a person names them, and opens nothing.
  *
  * A doc they tagged opens the Space it was in when their words began their turn
- * (`noteTaggedDoc`), and no other: whoever moves it later opens nothing to anyone.
+ * (`noteTaggedDoc`), and no other: whoever moves it later opens nothing to anyone. One that was
+ * in Personal then opens itself alone, while it is there, and nothing else in Personal.
  *
  * It says what was opened, not that the person is still in the conversation:
  * whoever reads one checks that with the server first.
@@ -118,7 +120,9 @@ interface SpaceGrantLookup extends DmGrantLookup {
 export interface SpaceTags {
   /** The Spaces opened to this run's thread. */
   readonly spaceIds: ReadonlySet<string>;
-  /** The items of Spaces the person tagged; this opens nothing by itself. */
+  /** The items opened to it that were in Personal when they were tagged, and only count there. */
+  readonly personalDocIds: ReadonlySet<string>;
+  /** All items the person tagged; this opens nothing by itself. */
   readonly docIds: ReadonlySet<string>;
 }
 export const spaceTagsFor = (
@@ -133,24 +137,29 @@ export const spaceTagsFor = (
     const openRunIds = new Set(messages.map(({ runId }) => runId));
     const taggedDocs =
       docIds.size === 0 ? [] : yield* lookup.store.listTaggedDocs(scope, caller.chatId);
+    const opened = taggedDocs.filter(({ runId }) => openRunIds.has(runId));
     return {
       spaceIds: new Set([
         ...idsOf(targets, "space"),
-        ...taggedDocs.flatMap(({ runId, spaceId }) => (openRunIds.has(runId) ? [spaceId] : [])),
+        ...opened.flatMap(({ spaceId }) => (spaceId === null ? [] : [spaceId])),
       ]),
+      personalDocIds: new Set(
+        opened.flatMap(({ docId, spaceId }) => (spaceId === null ? [docId] : [])),
+      ),
       docIds,
     };
   });
 
 /**
- * Writes down which Space a doc is in that the words this run is about to begin with tag. Words
+ * Writes down which Space a doc is in, or that it is in Personal, that the words this run is about
+ * to begin with tag. Words
  * that began a turn before keep what was written then: a Retry never opens where a doc went since.
  */
 export const noteTaggedDoc = (
   { store }: { readonly store: Pick<StudioStoreService, "listTypedMessages" | "noteTaggedDoc"> },
   scope: StudioScope,
   { chatId, runId }: { readonly chatId: string; readonly runId: string },
-  { docId, spaceId }: { readonly docId: string; readonly spaceId: string },
+  { docId, spaceId }: { readonly docId: string; readonly spaceId: string | null },
 ): Effect.Effect<void, StudioStoreError> =>
   Effect.gen(function* () {
     const typed = yield* store.listTypedMessages(scope, chatId);

@@ -758,17 +758,18 @@ const maxStickyModelOptionEntries = 256;
 // A new version each time Full access comes to allow more, so a `full_access` default saved
 // before is not carried over without a fresh choice: `.v3` when Studio removed its
 // managed-folder guard, `.v4` when agents could send messages as the person, `.v5` when they
-// could edit the person's Spaces.
-const defaultPermissionModeStoragePrefix = "zeke.studio.defaultPermissionMode.v5";
+// could edit the person's Spaces, `.v6` when they could edit their Personal items.
+const defaultPermissionModeStoragePrefix = "zeke.studio.defaultPermissionMode.v6";
 /** The newest first. */
 const olderDefaultPermissionModeStoragePrefixes = [
+  "zeke.studio.defaultPermissionMode.v5",
   "zeke.studio.defaultPermissionMode.v4",
   "zeke.studio.defaultPermissionMode.v3",
   "zeke.studio.defaultPermissionMode.v2",
   "zeke.studio.defaultPermissionMode.v1",
 ];
 // The same versions, so whoever agreed to Full access when it allowed less confirms it once more.
-const fullAccessAcknowledgedStoragePrefix = "zeke.studio.fullAccessAcknowledged.v5";
+const fullAccessAcknowledgedStoragePrefix = "zeke.studio.fullAccessAcknowledged.v6";
 const onboardingCompletedStoragePrefix = "zeke.studio.onboardingCompleted.v1";
 
 const scopedStorageKey = (prefix: string, scope: StudioScope | null): string =>

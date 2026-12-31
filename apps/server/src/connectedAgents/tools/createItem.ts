@@ -13,9 +13,9 @@ const editToolOf = {
 
 export const createItem = defineAgentTool({
   name: "create_item",
-  title: "Create in a Space",
+  title: "Create in a Space or Personal",
   description:
-    "Create an empty doc, deck, workbook or whiteboard in one of the person's Spaces, where everyone in the Space sees it, as the person's. Only when the person asked for it. The answer has its ID and `url`; then edit_doc, edit_slides, edit_sheets or edit_whiteboard fills it. You can't delete it: the person can.",
+    "Create an empty doc, deck, workbook or whiteboard in one of the person's Spaces, where everyone in the Space sees it, or in their Personal, where only they do until they share it. It is the person's. Only when the person asked for it. The answer has its ID and `url`; then edit_doc, edit_slides, edit_sheets or edit_whiteboard fills it. You can't delete it: the person can.",
   needs: "edit",
   hints: { destructiveHint: false, idempotentHint: true, openWorldHint: false },
   names: { space: "required" },
@@ -26,7 +26,9 @@ export const createItem = defineAgentTool({
     title: givenText(1_000).describe("What it is called."),
     folder: givenText(100)
       .optional()
-      .describe("The ID of a folder of the Space, from list_spaces; else it is in none."),
+      .describe(
+        "The ID of a folder of the Space, from list_spaces; else it is in none. Personal takes none.",
+      ),
   },
   run: ({ create, space }, { kind, title, folder }) =>
     create(space, { kind, title, folderId: folder ?? null }).pipe(

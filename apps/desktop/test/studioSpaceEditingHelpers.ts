@@ -30,8 +30,8 @@ export interface App {
 export const inApp = <A, E>(
   work: (app: App) => Effect.Effect<A, E, Services>,
   options: {
-    /** Whether the person agreed that Full access edits their Spaces. */
-    readonly hasAgreed?: boolean;
+    /** Whether the person agreed that Full access edits their Spaces and Personal, or Spaces only. */
+    readonly hasAgreed?: boolean | "spaces only";
     readonly world?: SpaceWorld;
     readonly storageRoot?: string;
     readonly studioRoot?: string;
@@ -49,9 +49,14 @@ export const inApp = <A, E>(
   });
   return Effect.gen(function* () {
     yield* (yield* RunnerSupervisor).waitUntilReady();
-    if (hasAgreed) {
-      const saved = yield* (yield* Studio).updateSettings({ fullAccessMayEditSpaces: true });
+    if (hasAgreed !== false) {
+      const fullAccessMayEditPersonal = hasAgreed === true;
+      const saved = yield* (yield* Studio).updateSettings({
+        fullAccessMayEditSpaces: true,
+        fullAccessMayEditPersonal,
+      });
       assert.isTrue(saved.ok && saved.data.fullAccessMayEditSpaces);
+      assert.strictEqual(saved.ok && saved.data.fullAccessMayEditPersonal, hasAgreed === true);
     }
     return yield* work({ agent, world, signOut: harness.signOutAccount("acct-a") });
   }).pipe(Effect.provide(harness.layer));

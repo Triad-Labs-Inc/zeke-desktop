@@ -324,11 +324,11 @@ describe("what agents changed in a Space's deck or workbook", () => {
     expect(second.lines()).toEqual([]);
   });
 
-  it("asks nothing for one of the person's own", async () => {
-    const { asked, listener } = setup();
+  it("has a line for one in Personal just the same", async () => {
+    const { link, listener } = setup();
     await settle();
     listener().snapshot(deckUpdate().update, stateOf());
     await settle();
-    expect(asked).toEqual([]);
+    expect(link.agentRuns.view().runs.map(({ id }) => id)).toEqual([runId]);
   });
 });

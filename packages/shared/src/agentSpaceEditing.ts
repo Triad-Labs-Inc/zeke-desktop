@@ -3,7 +3,7 @@ import type { DocKind } from "./docRules.ts";
 import { studioMaxDocBlockLength, studioMaxDocMarkdownLength } from "./studioDocumentContracts.ts";
 
 /**
- * How an agent is told of changing a doc in a Space: Studio's agents, and outside ones through the
+ * How an agent is told of changing a doc in a Space or in Personal: Studio's agents, and outside ones through the
  * server. What it may do and how it is done is the same for both. Imports no Effect.
  */
 

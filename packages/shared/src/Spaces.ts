@@ -222,6 +222,8 @@ export type SpaceDetails = typeof SpaceDetails.Type;
  * `agentBoardEditsSupported` says the same of whiteboards,
  * `agentSlidesEditsSupported` of decks and `agentSheetsEditsSupported` of
  * workbooks: each is missing on a server older than such changes.
+ * `agentPersonalEditsSupported` says that all of it holds for the docs in the
+ * person's Personal too, which an older server refuses.
  */
 export const SpaceList = Schema.TaggedStruct("SpaceList", {
   spaces: Schema.Array(SpaceSummary),
@@ -229,6 +231,7 @@ export const SpaceList = Schema.TaggedStruct("SpaceList", {
   agentBoardEditsSupported: Schema.optionalKey(Schema.Boolean),
   agentSlidesEditsSupported: Schema.optionalKey(Schema.Boolean),
   agentSheetsEditsSupported: Schema.optionalKey(Schema.Boolean),
+  agentPersonalEditsSupported: Schema.optionalKey(Schema.Boolean),
 });
 
 export type SpaceList = typeof SpaceList.Type;

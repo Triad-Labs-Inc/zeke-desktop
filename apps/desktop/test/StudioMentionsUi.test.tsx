@@ -713,9 +713,21 @@ const showPlaces = () => {
       { id: designSpace, name: "Design" },
     ],
     docs: [
-      { id: principles, title: "Product principles", kind: "doc", spaceId: designSpace },
-      { id: metrics, title: "Product metrics", kind: "sheets", spaceId: productSpace },
-      { id: uuidOf(512), title: "Product diary", kind: "doc", spaceId: null },
+      {
+        id: principles,
+        title: "Product principles",
+        kind: "doc",
+        spaceId: designSpace,
+        isOwner: true,
+      },
+      {
+        id: metrics,
+        title: "Product metrics",
+        kind: "sheets",
+        spaceId: productSpace,
+        isOwner: true,
+      },
+      { id: uuidOf(512), title: "Product diary", kind: "doc", spaceId: null, isOwner: false },
     ],
     channels: [
       channelEntry(feedback, "product-feedback", "public"),

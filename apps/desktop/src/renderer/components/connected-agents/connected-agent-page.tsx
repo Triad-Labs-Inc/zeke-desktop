@@ -345,7 +345,10 @@ export function ConnectedAgentPage({
 
       <SettingsGroup label="What it can read">
         <SettingsCard className="gap-0 divide-y py-0">
-          <SettingsRow title="Channels and Spaces" description="The ones you can open">
+          <SettingsRow
+            title="Channels, Spaces and Personal"
+            description="The channels and Spaces you can open, and your own items in Personal"
+          >
             <span className="text-detail text-muted-foreground">Always on</span>
           </SettingsRow>
           <SettingsRow
@@ -396,7 +399,7 @@ export function ConnectedAgentPage({
           <SettingsRow
             titleId={`${baseId}-edit`}
             descriptionId={`${baseId}-edit-more`}
-            title="Create and edit in Spaces"
+            title="Create and edit in Spaces and Personal"
             description="Changes show at once, and you can undo them"
           >
             <Switch

@@ -40,7 +40,7 @@ import type { SpaceDocView, SpaceDocWritten } from "./studioSpaceDocViews.ts";
 import type { SpaceWriteFailed, StudioSpaceWriting } from "./StudioSpaceWriting.ts";
 
 /**
- * What is its own about changing a doc of each kind in a Space: what an agent has to have read,
+ * What is its own about changing a doc of each kind in a Space or in Personal: what an agent has to have read,
  * how the change is sent, and what the server's answer means. Who may change one, and whether the
  * person is asked, is the same for all (`studioSpaceEditing.ts`).
  */

@@ -993,6 +993,7 @@ export interface StudioUpdateSettingsRequest extends StudioExpectedScopeGuard {
   readonly maxRunningThreads?: number | undefined;
   readonly fullAccessMaySend?: boolean | undefined;
   readonly fullAccessMayEditSpaces?: boolean | undefined;
+  readonly fullAccessMayEditPersonal?: boolean | undefined;
 }
 
 export interface StudioUpdateDraftRequest extends StudioExpectedScopeGuard {

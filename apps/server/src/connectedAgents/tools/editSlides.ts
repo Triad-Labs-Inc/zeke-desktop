@@ -15,7 +15,7 @@ const objects = JSON.stringify(studioSlideElementFields);
 export const editSlides = defineAgentTool({
   name: "edit_slides",
   title: "Edit slides",
-  description: `Change a deck in one of the person's Spaces: its slides, what is on them, or its title. ${editRules} First read the slides you change with read_slides, and for each slide and object ${giveIdsBack}`,
+  description: `Change a deck in one of the person's Spaces or in their Personal: its slides, what is on them, or its title. ${editRules} First read the slides you change with read_slides, and for each slide and object ${giveIdsBack}`,
   needs: "edit",
   hints: editHints,
   names: { doc: "slides" },

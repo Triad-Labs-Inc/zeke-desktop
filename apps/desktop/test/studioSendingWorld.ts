@@ -1,4 +1,5 @@
-import { ChannelList, Message, type StudioScope } from "@zeke/shared";
+import { markdownToDoc } from "@zeke/doc-format/markdown";
+import { ChannelList, DocDetails, Message, SpaceList, type StudioScope } from "@zeke/shared";
 import { DateTime, Effect, Schema } from "effect";
 import {
   type OutgoingMessage,
@@ -10,6 +11,7 @@ import {
   type StudioWorkspaceService,
   WorkspaceReadFailed,
 } from "../src/main/studio/StudioWorkspace.ts";
+import { fakeDoc } from "./fakeDocs.ts";
 import { noStudioWorkspace } from "./studioStoreTestHelpers.ts";
 
 /** A workspace that agents send messages to, in memory, with the person as `acct-a`. */
@@ -30,6 +32,8 @@ export const ids = {
   reply: uuid(21),
   elsewhere: uuid(22),
   inNewDm: uuid(23),
+  /** In the person's Personal. */
+  diary: uuid(30),
 } as const;
 
 export const person = (userId: string, name: string, isInWorkspace = true) => ({
@@ -75,6 +79,15 @@ const replyIn = (parentMessageId: string, alsoInChannel: boolean) => ({
 
 const decodeList = Schema.decodeUnknownSync(ChannelList);
 const decodeMessage = Schema.decodeUnknownSync(Message);
+
+const decodeSpaces = Schema.decodeUnknownSync(SpaceList);
+const diary = Schema.decodeUnknownSync(DocDetails)({
+  ...fakeDoc(ids.diary, "Diary", { kind: "doc", spaceId: null }),
+  _tag: "DocDetails",
+  ownerImage: null,
+  entries: [],
+  publicLink: null,
+});
 
 const messageOf = (
   id: string,
@@ -190,6 +203,10 @@ export const makeSendingWorld = () => {
         hits: [],
         nextCursor: null,
       }),
+    spaces: () => Effect.succeed(decodeSpaces({ _tag: "SpaceList", spaces: [] })),
+    doc: (_scope, docId) => (docId === ids.diary ? Effect.succeed(diary) : notFound),
+    docState: (_scope, docId) =>
+      docId === ids.diary ? Effect.succeed(markdownToDoc("Dear diary")!.update) : notFound,
     members: () =>
       state.membersFail !== undefined
         ? Effect.fail(new WorkspaceReadFailed({ reason: state.membersFail }))

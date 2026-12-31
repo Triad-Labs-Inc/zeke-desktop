@@ -859,6 +859,36 @@ export const studioMigrations: ReadonlyArray<(database: DatabaseSync, dbPath: st
       CREATE INDEX space_edits_run_idx ON space_edits (run_id);
     `);
   },
+  // 23: What an agent read in Personal is private too. As in 22 the table is made anew; the
+  // trigger that names it is dropped first, or SQLite would not rename a table over it.
+  (database) => {
+    database.exec(`
+      DROP TRIGGER private_reads_passed_on;
+      CREATE TABLE private_reads_next (
+        chat_id TEXT NOT NULL REFERENCES chats (chat_id) ON DELETE CASCADE,
+        place_id TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('channel', 'dm', 'doc')),
+        label TEXT NOT NULL,
+        is_through_thread INTEGER NOT NULL CHECK (is_through_thread IN (0, 1)),
+        read_at TEXT NOT NULL,
+        PRIMARY KEY (chat_id, place_id)
+      ) STRICT, WITHOUT ROWID;
+      INSERT INTO private_reads_next (chat_id, place_id, kind, label, is_through_thread, read_at)
+        SELECT chat_id, place_id, kind, label, is_through_thread, read_at FROM private_reads;
+      DROP TABLE private_reads;
+      ALTER TABLE private_reads_next RENAME TO private_reads;
+      CREATE TRIGGER private_reads_passed_on AFTER INSERT ON thread_messages
+      WHEN new.from_chat_id IS NOT NULL AND new.to_chat_id IS NOT NULL BEGIN
+        INSERT INTO private_reads (chat_id, place_id, kind, label, is_through_thread, read_at)
+          SELECT new.to_chat_id, r.place_id, r.kind, r.label, 1, r.read_at
+            FROM private_reads r
+           WHERE r.chat_id = new.from_chat_id AND NOT EXISTS (
+             SELECT 1 FROM private_reads known
+              WHERE known.chat_id = new.to_chat_id AND known.place_id = r.place_id
+           );
+      END;
+    `);
+  },
 ];
 
 export type StudioExpectedSchema = Readonly<Record<string, ReadonlyArray<string>>>;

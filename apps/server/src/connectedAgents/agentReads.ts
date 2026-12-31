@@ -1,6 +1,7 @@
 import {
   type AgentChannel,
   type AgentConnection,
+  type AgentDocPlace,
   type AgentMessageSearch,
   type AgentSpaceDoc,
   type AgentWorkspace,
@@ -24,9 +25,8 @@ import {
   readNamesForAgent,
   searchMessagesForAgent,
   type SearchPersonHitDetails,
-  type SpaceAccess,
 } from "@zeke/db";
-import { spaceItemRow, spaceRow } from "@zeke/shared/agentSpaceReading";
+import { personalRow, spaceItemRow, spaceRow } from "@zeke/shared/agentSpaceReading";
 import { canCommentWithDocRole } from "@zeke/shared/docRules";
 import type { SearchCursor } from "@zeke/shared/Server";
 import { Effect } from "effect";
@@ -61,7 +61,15 @@ const itemRow = (doc: AgentSpaceDoc, { member }: AgentWorkspace, origin: string)
         spaceFolderId: doc.folder?.id ?? null,
         editedAt: { epochMilliseconds: doc.editedAt.getTime() },
       },
-      [{ id: doc.spaceId, name: doc.spaceName, folders: doc.folder === null ? [] : [doc.folder] }],
+      doc.spaceId === null || doc.spaceName === null
+        ? []
+        : [
+            {
+              id: doc.spaceId,
+              name: doc.spaceName,
+              folders: doc.folder === null ? [] : [doc.folder],
+            },
+          ],
       member.workspaceId,
       origin,
     ),
@@ -193,24 +201,25 @@ export const makeAgentReads = ({ database, origin, readSnapshot }: AgentReadsDep
         }),
       ),
 
-    /** The Spaces the person is in, by name, each with how many items it holds. */
+    /** Personal, then the Spaces the person is in, by name, each with how many items it holds. */
     spaces: (workspace: AgentWorkspace) =>
       run(
         Effect.all([listSpaces(workspace.member), countSpaceDocsForAgent(workspace)], {
           concurrency: 2,
         }),
       ).pipe(
-        Effect.map(([spaces, held]) =>
-          spaces.map((space) => forOutside(spaceRow(space, held.get(space.id) ?? 0))),
-        ),
+        Effect.map(([spaces, held]) => [
+          personalRow(held.personal),
+          ...spaces.map((space) => forOutside(spaceRow(space, held.spaces.get(space.id) ?? 0))),
+        ]),
         Effect.catchTags(databaseFailures),
       ),
 
-    /** What is in those Spaces, or in one of them, the last edited first. */
+    /** What is in all of those, or in one of them, the last edited first. */
     spaceItems: (
       workspace: AgentWorkspace,
       page: {
-        readonly space: SpaceAccess | undefined;
+        readonly place: AgentDocPlace | undefined;
         readonly limit: number;
         readonly after: Pick<AgentSpaceDoc, "id" | "editedAt"> | undefined;
       },

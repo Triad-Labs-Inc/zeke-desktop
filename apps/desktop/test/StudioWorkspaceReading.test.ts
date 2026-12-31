@@ -805,7 +805,7 @@ describe("direct messages", () => {
   });
 });
 
-/** Ada's Space with a doc of each kind, a private doc of hers, and a Space she is not in. */
+/** Ada's Space with a doc of each kind, a doc in her Personal, and a Space she is not in. */
 const withDocs = () => {
   const setup = makeSetup();
   const { docRoutes, engine, research, spaceRoutes } = setup;
@@ -829,6 +829,8 @@ const withDocs = () => {
       put("Map", research.id, "whiteboard"),
     ],
     diary: put("My diary", null),
+    /** Grace's own, which she shared with Ada. */
+    shared: Object.assign(put("Grace's plan", null), { ownerId: grace.id }),
     outside: put("Not her Space", hers.id),
     hers,
   };
@@ -853,6 +855,10 @@ describe("what a message names, as an agent is told", () => {
             `- doc {"id":"${doc.id}","title":"Product principles","kind":"doc","space":"${space.name}"}`,
           ],
           [
+            { kind: "doc", id: setup.diary.id },
+            `- doc {"id":"${setup.diary.id}","title":"My diary","kind":"doc","space":"Personal"}`,
+          ],
+          [
             { kind: "channel", id: setup.launch.id },
             `- channel {"id":"${setup.launch.id}","name":"#launch"}`,
           ],
@@ -873,7 +879,7 @@ describe("what a message names, as an agent is told", () => {
           { kind: "channel", id: setup.theirs.id },
           { kind: "channel", id: crypto.randomUUID() },
           { kind: "dm", id: setup.notHers.id },
-          { kind: "doc", id: setup.diary.id },
+          { kind: "doc", id: setup.shared.id },
           { kind: "doc", id: setup.outside.id },
           { kind: "space", id: setup.hers.id },
           { kind: "space", id: crypto.randomUUID() },
@@ -942,47 +948,65 @@ describe("what a message names, as an agent is told", () => {
 });
 
 describe("Spaces", () => {
-  it.live("lists the person's Spaces and what is in them, and never private docs", () => {
-    const setup = withDocs();
-    const { research, principles, others, diary, outside, hers } = setup;
-    research.description = "What we learn";
-    return atDesk(setup, ({ thread }) =>
-      Effect.gen(function* () {
-        const agent = yield* thread("What is in Research?");
-        const spaces = rows(yield* agent.ok("zeke_list_spaces"), "spaces");
-        assert.lengthOf(spaces, 1);
-        assert.deepInclude(spaces[0], {
-          id: research.id,
-          name: "Research",
-          description: "What we learn",
-          role: "edit",
-          items: 4,
-          markdownLink: `[Research](zeke-desktop://studio/spaces/${research.id})`,
-        });
-        for (const args of [{}, { space: `zeke-desktop://studio/spaces/${research.id}` }]) {
-          const items = rows(yield* agent.ok("zeke_list_space_items", args), "items");
-          assert.sameMembers(
-            [...pick(items, "id")],
-            [principles, ...others].map(({ id }) => id),
-          );
-          assert.sameMembers([...pick(items, "kind")], ["doc", "slides", "sheets", "whiteboard"]);
-          assert.deepInclude(items[0], { spaceId: research.id, spaceName: "Research" });
-          // The link a message can carry, which opens in Zeke.
-          for (const item of items) {
-            assert.match(
-              textAt(item, "url"),
-              new RegExp(`^https?://[^/]+/workspaces/${setup.engine}/docs/${textAt(item, "id")}$`),
+  it.live(
+    "lists the person's Spaces and Personal, and what is in them, and never what others shared",
+    () => {
+      const setup = withDocs();
+      const { research, principles, others, diary, shared, outside, hers } = setup;
+      research.description = "What we learn";
+      return atDesk(setup, ({ thread }) =>
+        Effect.gen(function* () {
+          const agent = yield* thread("What is in Research?");
+          const [personal, ...spaces] = rows(yield* agent.ok("zeke_list_spaces"), "spaces");
+          assert.deepInclude(personal, {
+            id: "personal",
+            name: "Personal",
+            role: "edit",
+            items: 1,
+          });
+          assert.lengthOf(spaces, 1);
+          assert.deepInclude(spaces[0], {
+            id: research.id,
+            name: "Research",
+            description: "What we learn",
+            role: "edit",
+            items: 4,
+            markdownLink: `[Research](zeke-desktop://studio/spaces/${research.id})`,
+          });
+          const inPersonal = { spaceId: "personal", spaceName: "Personal" };
+          const inResearch = { spaceId: research.id, spaceName: "Research" };
+          for (const [args, held] of [
+            [{}, [principles, ...others, diary]],
+            [{ space: `zeke-desktop://studio/spaces/${research.id}` }, [principles, ...others]],
+            [{ space: "personal" }, [diary]],
+          ] as const) {
+            const items = rows(yield* agent.ok("zeke_list_space_items", args), "items");
+            assert.sameMembers(
+              [...pick(items, "id")],
+              held.map(({ id }) => id),
             );
+            for (const item of items) {
+              assert.deepInclude(item, item.id === diary.id ? inPersonal : inResearch);
+            }
+            // The link a message can carry, which opens in Zeke.
+            for (const item of items) {
+              assert.match(
+                textAt(item, "url"),
+                new RegExp(
+                  `^https?://[^/]+/workspaces/${setup.engine}/docs/${textAt(item, "id")}$`,
+                ),
+              );
+            }
+            assert.notInclude(JSON.stringify(items), shared.id);
+            assert.notInclude(JSON.stringify(items), outside.id);
           }
-          assert.notInclude(JSON.stringify(items), diary.id);
-          assert.notInclude(JSON.stringify(items), outside.id);
-        }
-        for (const space of [hers.id, crypto.randomUUID(), "Research"]) {
-          assert.strictEqual(yield* agent.error("zeke_list_space_items", { space }), "not_found");
-        }
-      }),
-    );
-  });
+          for (const space of [hers.id, crypto.randomUUID(), "Research"]) {
+            assert.strictEqual(yield* agent.error("zeke_list_space_items", { space }), "not_found");
+          }
+        }),
+      );
+    },
+  );
 
   it.live("reads a doc as its room has it now, over a connection it closes", () => {
     const setup = withDocs();
@@ -1022,6 +1046,25 @@ describe("Spaces", () => {
           ),
           docRoom.sockets.map(() => "SyncStep1"),
         );
+      }),
+    );
+  });
+
+  it.live("reads a doc in Personal, and notes that this thread read something private", () => {
+    const setup = withDocs();
+    const { diary, principles, docRoutes } = setup;
+    docRoutes.seeds.set(diary.id, markdownToDoc("Dear diary")!.update);
+    docRoutes.seeds.set(principles.id, markdownToDoc("Ship small things")!.update);
+    return atDesk(setup, ({ store, thread }) =>
+      Effect.gen(function* () {
+        const agent = yield* thread("Read it");
+        const privateReads = store.listPrivateReads(setup.scope, agent.chatId);
+        yield* agent.ok("zeke_read_space_doc", { doc: principles.id });
+        assert.deepStrictEqual(yield* privateReads, []);
+        const read = yield* agent.ok("zeke_read_space_doc", { doc: diary.id });
+        assert.deepInclude(at(read, "doc"), { spaceId: "personal", spaceName: "Personal" });
+        assert.deepStrictEqual(pick(rows(read, "blocks"), "markdown"), ["Dear diary"]);
+        assert.deepInclude((yield* privateReads)[0], { kind: "doc", label: "My diary" });
       }),
     );
   });
@@ -1179,68 +1222,74 @@ describe("Spaces", () => {
     );
   });
 
-  it.live("refuses private docs, other Spaces' and kinds it can't read, and asks no room", () => {
-    const setup = withDocs();
-    const { diary, outside, others, principles, docRoom, elsewhere } = setup;
-    return atDesk(setup, ({ thread }) =>
-      Effect.gen(function* () {
-        const agent = yield* thread("Read it", { permissionMode: "full_access" });
-        const answers = new Set<string>();
-        for (const doc of [
-          diary.id,
-          outside.id,
-          crypto.randomUUID(),
-          `${new URL(serverAddressOf()!).origin}/workspaces/${elsewhere}/docs/${principles.id}`,
-        ]) {
-          answers.add(JSON.stringify(yield* agent.answer("zeke_read_space_doc", { doc })));
-        }
-        assert.strictEqual(answers.size, 1);
-        assert.include([...answers][0], '"not_found"');
-        for (const { id, kind } of others) {
-          const answer = yield* agent.answer("zeke_read_space_doc", { doc: id });
-          assert.strictEqual(answer.ok ? "" : answer.error, "not_allowed", kind);
-          const why = answer.ok ? "" : answer.message;
-          assert.include(why, `zeke_read_space_${kind}`);
-          // Nor may one be read as another.
-          for (const [tool, key, reads] of [
-            ["zeke_read_space_whiteboard", "whiteboard", "whiteboard"],
-            ["zeke_read_space_slides", "deck", "slides"],
-            ["zeke_read_space_sheets", "workbook", "sheets"],
-          ] as const) {
-            if (reads === kind) continue;
-            assert.strictEqual(yield* agent.error(tool, { [key]: id }), "not_allowed");
+  it.live(
+    "refuses what others shared, other Spaces' and kinds it can't read, and asks no room",
+    () => {
+      const setup = withDocs();
+      const { shared, outside, others, principles, docRoom, elsewhere } = setup;
+      return atDesk(setup, ({ thread }) =>
+        Effect.gen(function* () {
+          const agent = yield* thread("Read it", { permissionMode: "full_access" });
+          const answers = new Set<string>();
+          for (const doc of [
+            shared.id,
+            outside.id,
+            crypto.randomUUID(),
+            `${new URL(serverAddressOf()!).origin}/workspaces/${elsewhere}/docs/${principles.id}`,
+          ]) {
+            answers.add(JSON.stringify(yield* agent.answer("zeke_read_space_doc", { doc })));
           }
-        }
-        for (const [whiteboard, why] of [
-          [principles.id, "not_allowed"],
-          [diary.id, "not_found"],
-          [outside.id, "not_found"],
-        ] as const) {
-          assert.strictEqual(yield* agent.error("zeke_read_space_whiteboard", { whiteboard }), why);
+          assert.strictEqual(answers.size, 1);
+          assert.include([...answers][0], '"not_found"');
+          for (const { id, kind } of others) {
+            const answer = yield* agent.answer("zeke_read_space_doc", { doc: id });
+            assert.strictEqual(answer.ok ? "" : answer.error, "not_allowed", kind);
+            const why = answer.ok ? "" : answer.message;
+            assert.include(why, `zeke_read_space_${kind}`);
+            // Nor may one be read as another.
+            for (const [tool, key, reads] of [
+              ["zeke_read_space_whiteboard", "whiteboard", "whiteboard"],
+              ["zeke_read_space_slides", "deck", "slides"],
+              ["zeke_read_space_sheets", "workbook", "sheets"],
+            ] as const) {
+              if (reads === kind) continue;
+              assert.strictEqual(yield* agent.error(tool, { [key]: id }), "not_allowed");
+            }
+          }
+          for (const [whiteboard, why] of [
+            [principles.id, "not_allowed"],
+            [shared.id, "not_found"],
+            [outside.id, "not_found"],
+          ] as const) {
+            assert.strictEqual(
+              yield* agent.error("zeke_read_space_whiteboard", { whiteboard }),
+              why,
+            );
+            assert.strictEqual(
+              yield* agent.error("zeke_read_space_slides", { deck: whiteboard }),
+              why,
+            );
+            assert.strictEqual(
+              yield* agent.error("zeke_read_space_sheets", { workbook: whiteboard }),
+              why,
+            );
+          }
+          principles.formatVersion = 99;
           assert.strictEqual(
-            yield* agent.error("zeke_read_space_slides", { deck: whiteboard }),
-            why,
+            yield* agent.error("zeke_read_space_doc", { doc: principles.id }),
+            "not_allowed",
           );
+          assert.lengthOf(docRoom.sockets, 0);
+          principles.formatVersion = 1;
+          docRoom.refuses = true;
           assert.strictEqual(
-            yield* agent.error("zeke_read_space_sheets", { workbook: whiteboard }),
-            why,
+            yield* agent.error("zeke_read_space_doc", { doc: principles.id }),
+            "storage_error",
           );
-        }
-        principles.formatVersion = 99;
-        assert.strictEqual(
-          yield* agent.error("zeke_read_space_doc", { doc: principles.id }),
-          "not_allowed",
-        );
-        assert.lengthOf(docRoom.sockets, 0);
-        principles.formatVersion = 1;
-        docRoom.refuses = true;
-        assert.strictEqual(
-          yield* agent.error("zeke_read_space_doc", { doc: principles.id }),
-          "storage_error",
-        );
-      }),
-    );
-  });
+        }),
+      );
+    },
+  );
 
   it.live("pages a long doc, each page far under an answer's limit", () => {
     const setup = withDocs();

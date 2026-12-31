@@ -29,11 +29,12 @@ import {
   NoDocAccess,
   openDocAgentCall,
   readDocAgentCall,
-  readDocAgentPeople,
   readDocAgentUndo,
   removeSpaceMember,
+  makeDocPrivate,
   setSpaceMember,
   settleDocAgentWork,
+  shareDoc,
 } from "../src/index.ts";
 import { makeSpaceTeam } from "./spaceFixtures.ts";
 import {
@@ -46,7 +47,7 @@ import {
   timeout,
 } from "./testDatabase.ts";
 
-/** What agents changed in a Space's docs, against the real local Postgres. */
+/** What agents changed in docs, against the real local Postgres. */
 
 const makeAgentDoc = (name = "Fernhill") =>
   Effect.gen(function* () {
@@ -78,7 +79,7 @@ const open = (
   access: DocAccess,
   runKey = "turn-1",
   callId: string = crypto.randomUUID(),
-  spaceId = access.spaceId ?? "",
+  spaceId = access.spaceId,
 ) =>
   Effect.map(openDocAgentCall(access, { callId, runKey, agent: "Codex", spaceId }), (opened) => ({
     ...opened,
@@ -290,6 +291,45 @@ describe("a doc that is in another Space than an agent's change is meant for", (
       ),
     timeout,
   );
+
+  it.live(
+    "takes none across Personal and a Space either way, but for what is settled already",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeAgentDoc();
+          const spaceId = team.mayaSpace.spaceId;
+          const maya = yield* team.memberOf(team.maya);
+          const { id } = yield* createDoc(maya, { title: "Own" });
+          const own = yield* findDocAccess(maya, id);
+          const toSpace = moveDocToSpace(own, team.mayaSpace);
+          const toPersonal = Effect.flatMap(findDocAccess(maya, id), makeDocPrivate);
+          for (const [meant, move] of [
+            [null, toSpace],
+            [spaceId, toPersonal],
+          ] as const) {
+            const before = yield* findDocAccess(maya, id);
+            const done = yield* open(before);
+            yield* settle(before, [callDone(done, 1)]);
+            const onItsWay = yield* open(before);
+            yield* move;
+            for (const access of [before, yield* findDocAccess(maya, id)]) {
+              for (const callId of [crypto.randomUUID(), onItsWay.callId]) {
+                assert.instanceOf(
+                  yield* Effect.flip(open(access, "turn-1", callId, meant)),
+                  DocPlaceChanged,
+                );
+              }
+              assert.strictEqual(
+                (yield* open(access, "turn-1", done.callId, meant)).settledChanges,
+                "change 1",
+              );
+            }
+          }
+        }),
+      ),
+    timeout,
+  );
 });
 
 describe("what is on record of a call", () => {
@@ -336,7 +376,7 @@ describe("what is on record of a call", () => {
           assert.deepStrictEqual(yield* readDocAgentCall(team.mayas, "not-an-id"), none);
           const member = yield* team.memberOf(team.maya);
           const own = yield* findDocAccess(member, (yield* createDoc(member, { title: "Own" })).id);
-          assert.instanceOf(yield* Effect.flip(readDocAgentCall(own, mine.callId)), NoDocAccess);
+          assert.deepStrictEqual(yield* readDocAgentCall(own, mine.callId), none);
         }),
       ),
     timeout,
@@ -398,7 +438,7 @@ describe("undoing a run", () => {
 
 describe("who reaches a doc's runs", () => {
   it.live(
-    "nobody but its Space, only editors to change, and docs of every kind",
+    "whoever has the doc, only editors to change, and docs of every kind",
     () =>
       atLocalDatabase(
         Effect.gen(function* () {
@@ -432,29 +472,11 @@ describe("who reaches a doc's runs", () => {
           }
 
           const member = yield* team.memberOf(team.maya);
-          const own = yield* findDocAccess(member, (yield* createDoc(member, { title: "Own" })).id);
           const docOf = (kind: DocKind) =>
             Effect.gen(function* () {
               const { doc } = yield* createDocInSpace(team.mayaSpace, { title: kind, kind });
               return yield* findDocAccess(member, doc.id, { kinds: [kind] });
             });
-          const { id: ownBoard } = yield* createDoc(member, { title: "Own", kind: "whiteboard" });
-          for (const access of [
-            own,
-            yield* findDocAccess(member, ownBoard, { kinds: ["whiteboard"] }),
-          ]) {
-            assert.instanceOf(yield* Effect.flip(open(access)), NoDocAccess);
-            assert.instanceOf(yield* Effect.flip(listDocAgentRuns(access)), NoDocAccess);
-            assert.instanceOf(
-              yield* Effect.flip(readDocAgentUndo(access, mine.runId)),
-              NoDocAccess,
-            );
-            assert.instanceOf(
-              yield* Effect.flip(readDocAgentPeople(access, [team.maya])),
-              NoDocAccess,
-            );
-          }
-
           // A Space's docs of every other kind take them as its prose docs do.
           for (const kind of ["whiteboard", "slides", "sheets"] as const) {
             const other = yield* docOf(kind);
@@ -478,6 +500,53 @@ describe("who reaches a doc's runs", () => {
             NoDocAccess,
           );
           assert.isTrue((yield* settle(team.jonahs, [callDone(late, 2)])).isChanged);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "in Personal only its owner's agent to change, and those it is shared with to see and undo",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeAgentDoc();
+          const maya = yield* team.memberOf(team.maya);
+          for (const kind of ["doc", "slides", "sheets", "whiteboard"] as const) {
+            const kinds = { kinds: [kind] };
+            const accessOf = (userId: string) =>
+              Effect.flatMap(team.memberOf(userId), (member) => findDocAccess(member, id, kinds));
+            const { id } = yield* createDoc(maya, { title: "Own", kind });
+            const own = yield* accessOf(team.maya);
+            const run = yield* open(own);
+            yield* settle(own, [callDone(run, 1)]);
+            assert.instanceOf(yield* Effect.flip(accessOf(team.jonah)), NoDocAccess);
+            assert.lengthOf((yield* listDocAgentRuns(own)).runs, 1);
+            // One of another kind outside a Space can't be shared.
+            if (kind !== "doc") continue;
+            for (const [userId, role] of [
+              [team.jonah, "edit"],
+              [team.viewer, "view"],
+            ] as const) {
+              yield* shareDoc(own, { target: { kind: "user", userId }, role });
+            }
+            const jonahs = yield* accessOf(team.jonah);
+            const viewers = yield* accessOf(team.viewer);
+            assert.instanceOf(yield* Effect.flip(open(jonahs)), NoDocAccess);
+            assert.instanceOf(yield* Effect.flip(open(viewers)), DocRoleNotAllowed);
+            for (const access of [own, jonahs, viewers]) {
+              const { runs } = yield* listDocAgentRuns(access);
+              assert.deepStrictEqual(
+                runs.map(({ id: runId }) => runId),
+                [run.runId],
+              );
+            }
+            assert.lengthOf((yield* readDocAgentUndo(jonahs, run.runId)).calls, 1);
+            assert.instanceOf(
+              yield* Effect.flip(readDocAgentUndo(viewers, run.runId)),
+              DocRoleNotAllowed,
+            );
+          }
         }),
       ),
     timeout,

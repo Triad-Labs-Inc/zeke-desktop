@@ -14,7 +14,7 @@ const operations = JSON.stringify(studioBoardOpFields);
 export const editWhiteboard = defineAgentTool({
   name: "edit_whiteboard",
   title: "Edit a whiteboard",
-  description: `Change a whiteboard in one of the person's Spaces: add, move, reword or delete items, or give it a new title. ${editRules} First read what you change with read_whiteboard, and for each item ${giveIdsBack} Leave people's words and items as they are unless the person asks otherwise.`,
+  description: `Change a whiteboard in one of the person's Spaces or in their Personal: add, move, reword or delete items, or give it a new title. ${editRules} First read what you change with read_whiteboard, and for each item ${giveIdsBack} Leave people's words and items as they are unless the person asks otherwise.`,
   needs: "edit",
   hints: editHints,
   names: { doc: "whiteboard" },

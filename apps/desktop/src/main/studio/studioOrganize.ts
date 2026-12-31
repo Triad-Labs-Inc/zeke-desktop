@@ -403,6 +403,9 @@ export const makeStudioOrganizeOps = (deps: {
               ...(request.fullAccessMayEditSpaces !== undefined
                 ? { fullAccessMayEditSpaces: request.fullAccessMayEditSpaces }
                 : {}),
+              ...(request.fullAccessMayEditPersonal !== undefined
+                ? { fullAccessMayEditPersonal: request.fullAccessMayEditPersonal }
+                : {}),
             }),
           );
           if (updated.ok) {

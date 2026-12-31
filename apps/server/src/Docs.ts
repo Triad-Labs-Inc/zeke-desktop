@@ -594,8 +594,8 @@ export class Docs extends Context.Service<
     >;
 
     /**
-     * An agent's changes to a Space's prose doc or whiteboard
-     * (`docAgentRuns.ts` in `@zeke/db`); every other doc is `DocNotFound`.
+     * An agent's changes to a doc of any kind
+     * (`docAgentRuns.ts` in `@zeke/db`).
      * `openAgentCall` and `readAgentUndo` read again that the person may
      * edit it.
      */
@@ -620,30 +620,26 @@ export class Docs extends Context.Service<
     readonly readAgentCall: (
       access: DocAccess,
       callId: string,
-    ) => Effect.Effect<DocAgentCallRecord, DocNotFound | WorkspacesUnavailable>;
+    ) => Effect.Effect<DocAgentCallRecord, WorkspacesUnavailable>;
     readonly settleAgentWork: (
       access: DocAccess,
       done: Parameters<typeof settleDocAgentWork>[1],
       summarize: Parameters<typeof settleDocAgentWork>[2],
     ) => Effect.Effect<DocAgentWorkSettled, DocNotFound | WorkspacesUnavailable>;
     readonly agentPeople: (
-      access: DocAccess,
       userIds: ReadonlyArray<string>,
-    ) => Effect.Effect<ReadonlyArray<DocAgentPerson>, DocNotFound | WorkspacesUnavailable>;
+    ) => Effect.Effect<ReadonlyArray<DocAgentPerson>, WorkspacesUnavailable>;
     readonly listAgentRuns: (access: DocAccess) => Effect.Effect<
       {
         readonly runs: ReadonlyArray<DocAgentRunRow>;
         readonly lateCallIds: ReadonlyArray<string>;
       },
-      DocNotFound | WorkspacesUnavailable
+      WorkspacesUnavailable
     >;
     readonly getAgentRun: (
       access: DocAccess,
       rawRunId: string,
-    ) => Effect.Effect<
-      DocAgentRunDetailRow,
-      DocAgentRunNotFound | DocNotFound | WorkspacesUnavailable
-    >;
+    ) => Effect.Effect<DocAgentRunDetailRow, DocAgentRunNotFound | WorkspacesUnavailable>;
     readonly readAgentUndo: (
       access: DocAccess,
       rawRunId: string,
@@ -977,28 +973,22 @@ export class Docs extends Context.Service<
         run(dropDocAgentCalls(access, callIds, options)).pipe(Effect.catchTags(databaseFailures)),
 
       readAgentCall: (access, callId) =>
-        run(readDocAgentCall(access, callId)).pipe(
-          Effect.catchTags({ ...databaseFailures, ...noDocAccess }),
-        ),
+        run(readDocAgentCall(access, callId)).pipe(Effect.catchTags(databaseFailures)),
 
       settleAgentWork: (access, done, summarize) =>
         run(settleDocAgentWork(access, done, summarize)).pipe(
           Effect.catchTags({ ...databaseFailures, ...noDocAccess }),
         ),
 
-      agentPeople: (access, userIds) =>
-        run(readDocAgentPeople(access, userIds)).pipe(
-          Effect.catchTags({ ...databaseFailures, ...noDocAccess }),
-        ),
+      agentPeople: (userIds) =>
+        run(readDocAgentPeople(userIds)).pipe(Effect.catchTags(databaseFailures)),
 
       listAgentRuns: (access) =>
-        run(listDocAgentRuns(access)).pipe(
-          Effect.catchTags({ ...databaseFailures, ...noDocAccess }),
-        ),
+        run(listDocAgentRuns(access)).pipe(Effect.catchTags(databaseFailures)),
 
       getAgentRun: (access, rawRunId) =>
         run(getDocAgentRun(access, rawRunId)).pipe(
-          Effect.catchTags({ ...databaseFailures, ...noDocAccess, ...agentRunNotFound }),
+          Effect.catchTags({ ...databaseFailures, ...agentRunNotFound }),
         ),
 
       readAgentUndo: (access, rawRunId) =>

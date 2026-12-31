@@ -10,6 +10,8 @@ import {
   DocAgentRunNotFound,
   docAgentRunPath,
   docAgentRunsPath,
+  DocDetails,
+  docMakePrivatePath,
   DocNotFound,
   docPath,
   DocPlaceChanged,
@@ -34,7 +36,15 @@ import {
   withAgentTeam,
 } from "./testDocAgentRoutes.ts";
 import { openCopy, readAs } from "./testDocAgents.ts";
-import { createDoc, detailsOf, get, remove, send } from "./testDocRoutes.ts";
+import {
+  createDoc,
+  detailsOf,
+  get,
+  remove,
+  send,
+  shared,
+  user as asUser,
+} from "./testDocRoutes.ts";
 import { expectJson, onDatabase, type Team, timeout } from "./testRoutes.ts";
 import {
   createSpace,
@@ -45,7 +55,7 @@ import {
 } from "./testSpaceRoutes.ts";
 
 /**
- * What agents change in a Space's prose doc: the routes against the real
+ * What agents change in a prose doc of a Space or of someone's Personal: the routes against the real
  * local Postgres, with a doc room on the real `DocRoomCore` over
  * `node:sqlite` for each doc, and people's open copies of it.
  */
@@ -61,7 +71,7 @@ interface Fixture extends AgentTeam {
       readonly callId?: string;
       readonly runKey?: string;
       readonly read?: ReturnType<typeof readAs>;
-      readonly spaceId?: string;
+      readonly spaceId?: string | null;
     },
   ) => object;
   readonly edit: (
@@ -96,7 +106,7 @@ const withAgentDoc = <A, E>(
           callId: options.callId ?? crypto.randomUUID(),
           runKey: options.runKey ?? "turn-1",
           agent: "Claude Code",
-          spaceId: options.spaceId ?? spaceId,
+          spaceId: options.spaceId === undefined ? spaceId : options.spaceId,
           ops,
           seen: { title, blocks, stateVector: Buffer.from(stateVector).toString("base64") },
         };
@@ -644,11 +654,7 @@ describe("asking what became of a call", () => {
           const second = yield* createSpaceDoc(team, team.linus, spaceId, { title: "Second" });
           assert.strictEqual(yield* stateOf(team, people.maya, second.id, callId), "never");
           const own = yield* createDoc(team, people.maya, { title: "Mine" });
-          yield* expectJson(
-            yield* get(team, people.maya, docAgentCallPath(team.workspaceId, own.id, callId)),
-            404,
-            DocNotFound,
-          );
+          assert.strictEqual(yield* stateOf(team, people.maya, own.id, callId), "never");
 
           // Who may only view it now still hears of what they did.
           yield* memberSet(team, team.linus, spaceId, people.maya.user.id, "view");
@@ -800,7 +806,109 @@ describe("who may, and where", () => {
   );
 
   it.live(
-    "refuses everyone without the right, and every doc that agents may not change",
+    "changes a doc in Personal for its owner alone, and shows it to those it is shared with",
+    () =>
+      withAgentDoc(["one"], ({ team, people, rooms, body }) =>
+        Effect.gen(function* () {
+          const { maya, jonah, viewer } = people;
+          const own = yield* createDoc(team, maya, { title: "Own" });
+          const room = rooms.roomOf(own.id);
+          openCopy(room.core, connect(room, team, own, maya), () => Date.now()).write("a secret");
+          const read = () => readAs("Own", room.storage.readSnapshot());
+          const change = (session: TestSession) =>
+            send(
+              team,
+              session,
+              "POST",
+              docAgentRunsPath(team.workspaceId, own.id),
+              body([replace(read().ids[0], "ONE")], { read: read(), spaceId: null }),
+            );
+          for (const session of [jonah, team.eve]) {
+            assert.strictEqual((yield* change(session)).status, 404);
+          }
+          yield* shared(team, maya, own.id, asUser(jonah), "edit");
+          yield* shared(team, maya, own.id, asUser(viewer), "view");
+
+          team.recordedRooms.told.length = 0;
+          const answer = yield* expectJson(yield* change(maya), 200, DocAgentEditAnswer);
+          const runId = "runId" in answer ? answer.runId : assert.fail(JSON.stringify(answer));
+          assert.deepStrictEqual(read().texts, ["ONE"]);
+          assert.sameMembers(
+            [...(runsTold(team)[0]?.userIds ?? [])],
+            [maya, jonah, viewer].map(({ user: { id } }) => id),
+          );
+
+          // It is Maya's Personal: whoever else has the doc sees and undoes, as they may in a Space.
+          yield* expectJson(yield* change(jonah), 404, DocNotFound);
+          for (const session of [maya, jonah, viewer]) {
+            assert.lengthOf((yield* listRuns(team, session, own.id)).runs, 1);
+          }
+          assert.notInclude(
+            JSON.stringify(yield* readRun(team, viewer, own.id, runId)),
+            "a secret",
+          );
+          yield* expectJson(
+            yield* pressUndo(team, viewer, own.id, runId),
+            403,
+            DocActionNotAllowed,
+          );
+          yield* undo(team, jonah, own.id, runId);
+          assert.deepStrictEqual(read().texts, ["a secret"]);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "changes nothing once a doc left Personal, or came there, during the call",
+    () =>
+      withAgentDoc(["one"], ({ team, people, spaceId, rooms, body }) =>
+        Effect.gen(function* () {
+          const { maya } = people;
+          const own = yield* createDoc(team, maya, { title: "Own" });
+          const room = rooms.roomOf(own.id);
+          openCopy(room.core, connect(room, team, own, maya), () => Date.now()).write("one");
+          const read = () => readAs("Own", room.storage.readSnapshot());
+          const path = docAgentRunsPath(team.workspaceId, own.id);
+          const makePrivate = Effect.flatMap(
+            send(team, maya, "POST", docMakePrivatePath(team.workspaceId, own.id), {}),
+            (answer) => expectJson(answer, 200, DocDetails),
+          );
+          for (const [meantFor, move] of [
+            [null, movedToSpace(team, maya, own.id, spaceId)],
+            [spaceId, makePrivate],
+          ] as const) {
+            const request = body([replace(read().ids[0], "ONE")], {
+              read: read(),
+              spaceId: meantFor,
+            });
+            // Moved after Postgres was asked: the room heard of it, and has Postgres asked again.
+            const raced = teamWith(team, {
+              ...rooms.transport,
+              applyAgentCall: (input) =>
+                Effect.gen(function* () {
+                  if ((yield* detailsOf(team, maya, own.id)).spaceId === meantFor) {
+                    yield* move;
+                    for (const { changes } of team.recordedDocRooms.accessChanges.splice(0)) {
+                      room.core.accessChanged(changes, Date.now());
+                    }
+                  }
+                  return yield* rooms.transport.applyAgentCall(input);
+                }).pipe(Effect.orDie),
+            });
+            for (const at of [raced, team]) {
+              yield* expectJson(yield* send(at, maya, "POST", path, request), 409, DocPlaceChanged);
+            }
+            assert.deepStrictEqual(read().texts, ["one"]);
+            assert.deepStrictEqual((yield* listRuns(team, maya, own.id)).runs, []);
+          }
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "refuses everyone without the right",
     () =>
       withAgentDoc(["one"], ({ team, people, spaceId, doc, body, edit, read }) =>
         Effect.gen(function* () {
@@ -846,16 +954,6 @@ describe("who may, and where", () => {
             404,
             DocNotFound,
           );
-
-          const own = yield* createDoc(team, team.linus, { title: "Mine" });
-          const at = docAgentRunsPath(team.workspaceId, own.id);
-          for (const answer of [
-            yield* get(team, team.linus, at),
-            yield* send(team, team.linus, "POST", at, body(ops)),
-            yield* pressUndo(team, team.linus, own.id, runId),
-          ]) {
-            yield* expectJson(answer, 404, DocNotFound);
-          }
 
           // A run is only of its own doc.
           const second = yield* createSpaceDoc(team, team.linus, spaceId, { title: "Second" });

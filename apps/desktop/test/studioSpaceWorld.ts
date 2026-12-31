@@ -60,7 +60,7 @@ import { fakeSpaceSummary } from "./fakeSpaces.ts";
 import { uuid } from "./studioSendingWorld.ts";
 import { noStudioWorkspace } from "./studioStoreTestHelpers.ts";
 
-/** Spaces whose docs of every kind agents change, in memory, with the person as `acct-a`. */
+/** Spaces and a Personal whose docs of every kind agents change, in memory, with the person as `acct-a`. */
 
 export const spaceIds = { launch: uuid(31), research: uuid(32) } as const;
 export const docIds = {
@@ -75,6 +75,8 @@ export const docIds = {
   budget: uuid(49),
   myDeck: uuid(50),
   myBudget: uuid(51),
+  diary: uuid(52),
+  shared: uuid(53),
 } as const;
 
 const jonah = { userId: "jonah", name: "Jonah Reyes" };
@@ -85,6 +87,8 @@ interface WorldDoc {
   kind: "doc" | "whiteboard" | "slides" | "sheets";
   spaceId: string | null;
   update: Uint8Array;
+  /** Jonah's own, which he shared with the person to edit. */
+  isJonahs?: true;
 }
 
 const docOf = (title: string, spaceId: string | null, markdown = ""): WorldDoc => ({
@@ -202,12 +206,15 @@ export const makeSpaceWorld = () => {
     [docIds.myDeck, deckOf("My deck", null)],
     [docIds.myBudget, workbookOf("My budget", null)],
     [docIds.mine, docOf("Mine", null, "Private words.")],
+    [docIds.diary, docOf("Diary", null, "Dear diary.")],
+    [docIds.shared, { ...docOf("Jonah's plan", null, "Jonah's words."), isJonahs: true }],
   ]);
   const state = {
     isSupported: true,
     isBoardSupported: true,
     isSlidesSupported: true,
     isSheetsSupported: true,
+    isPersonalSupported: true,
     spaces: [
       { id: spaceIds.launch, name: "Launch", role: "edit" as Role },
       { id: spaceIds.research, name: "Research", role: "edit" as Role },
@@ -234,13 +241,16 @@ export const makeSpaceWorld = () => {
   const shown: Array<Parameters<StudioNotices["Service"]["show"]>[1]> = [];
 
   const spaceOf = (doc: WorldDoc | undefined) => state.spaces.find(({ id }) => id === doc?.spaceId);
-  /** What the person has: their own doc, and those of the Spaces they are in. */
+  /** What the person may do with one of a Space, or of nobody else's Personal. */
+  const roleFor = (doc: WorldDoc | undefined): Role | undefined =>
+    doc?.spaceId === null ? (doc.isJonahs === true ? undefined : "edit") : spaceOf(doc)?.role;
+  /** What the person has: their own docs, one shared with them, and those of the Spaces they are in. */
   const listed = () =>
     [...docs].flatMap(([id, doc]) => {
-      const role = doc.spaceId === null ? "edit" : spaceOf(doc)?.role;
-      return role === undefined
-        ? []
-        : [fakeDoc(id, doc.title, { kind: doc.kind, spaceId: doc.spaceId, role })];
+      const role = doc.isJonahs === true ? "edit" : roleFor(doc);
+      const { kind, spaceId } = doc;
+      const isOwner = doc.isJonahs !== true;
+      return role === undefined ? [] : [fakeDoc(id, doc.title, { kind, spaceId, role, isOwner })];
     });
   const reading = <A>(read: () => A | undefined) =>
     Effect.suspend(() => {
@@ -267,6 +277,7 @@ export const makeSpaceWorld = () => {
               ...(state.isBoardSupported ? { agentBoardEditsSupported: true } : {}),
               ...(state.isSlidesSupported ? { agentSlidesEditsSupported: true } : {}),
               ...(state.isSheetsSupported ? { agentSheetsEditsSupported: true } : {}),
+              ...(state.isPersonalSupported ? { agentPersonalEditsSupported: true } : {}),
             }),
           ),
         ),
@@ -402,7 +413,7 @@ export const makeSpaceWorld = () => {
       if (state.hold !== undefined) yield* Effect.promise(() => state.hold!);
       const next = state.next.shift();
       if (next instanceof SpaceWriteFailed) return yield* next;
-      const role = spaceOf(docs.get(docId))?.role;
+      const role = roleFor(docs.get(docId));
       if (role === undefined) return yield* new SpaceWriteFailed({ reason: "not_found" });
       if (role !== "edit") return yield* new SpaceWriteFailed({ reason: "view_only" });
       // What the server does first of all, for a call it has not done.
@@ -425,7 +436,7 @@ export const makeSpaceWorld = () => {
     callState: (_scope, docId, callId) =>
       Effect.suspend(() => {
         if (state.checksFail) return Effect.fail(new SpaceWriteFailed({ reason: "unknown" }));
-        if (spaceOf(docs.get(docId)) === undefined) {
+        if (roleFor(docs.get(docId)) === undefined) {
           return Effect.fail(new SpaceWriteFailed({ reason: "not_found" }));
         }
         const answer = [docAnswers, boardAnswers, deckAnswers, workbookAnswers]
@@ -508,7 +519,7 @@ export const makeSpaceWorld = () => {
     rename: (docId: string, title: string) => {
       docs.set(docId, { ...docs.get(docId)!, title });
     },
-    moveTo: (docId: string, spaceId: string) => {
+    moveTo: (docId: string, spaceId: string | null) => {
       docs.set(docId, { ...docs.get(docId)!, spaceId });
     },
     /** Jonah writes `markdown` in place of the block that starts with `start`. */

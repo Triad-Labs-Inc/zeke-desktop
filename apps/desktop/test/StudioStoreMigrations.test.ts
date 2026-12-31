@@ -314,7 +314,7 @@ describe("StudioStore schema v1, validation & non-destructive preflight", () => 
 const legacyAt = "2026-01-01T00:00:00.000Z";
 
 /** Writes a database exactly as an older Zeke left it: migrations up to `version` only. */
-const writeLegacyDatabase = (dbPath: string, version: 1 | 2 | 3 | 12 | 20 | 21): void => {
+const writeLegacyDatabase = (dbPath: string, version: 1 | 2 | 3 | 12 | 20 | 21 | 22): void => {
   mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
   const legacy = new DatabaseSync(dbPath);
   for (let index = 0; index < version; index += 1) {
@@ -377,8 +377,8 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
 
           const inspect = new DatabaseSync(dbPath, { readOnly: true });
           try {
-            assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 22);
-            assert.strictEqual(studioSchemaVersion, 22);
+            assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 23);
+            assert.strictEqual(studioSchemaVersion, 23);
             // v5: a native session remembers the folder it was bound in.
             assert.include(
               inspect
@@ -697,6 +697,7 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
               maxRunningThreads: 9,
               fullAccessMaySend: true,
               fullAccessMayEditSpaces: true,
+              fullAccessMayEditPersonal: true,
             });
             assert.deepStrictEqual(chosen, {
               titleModel: { provider: "claude-code", model: "claude-haiku-4-5" },
@@ -707,6 +708,7 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
               maxRunningThreads: 9,
               fullAccessMaySend: true,
               fullAccessMayEditSpaces: true,
+              fullAccessMayEditPersonal: true,
             });
             assert.deepStrictEqual(
               (yield* studio.updateSettings(scopeA, { titleModel: "off" })).titleModel,
@@ -739,6 +741,7 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
               maxRunningThreads: 9,
               fullAccessMaySend: true,
               fullAccessMayEditSpaces: true,
+              fullAccessMayEditPersonal: true,
             });
           }),
         );
@@ -973,7 +976,7 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
 
       const inspect = new DatabaseSync(dbPath, { readOnly: true });
       try {
-        assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 22);
+        assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 23);
         assert.lengthOf(inspect.prepare("PRAGMA foreign_key_check").all(), 0);
       } finally {
         inspect.close();
@@ -1048,7 +1051,7 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
 
       const inspect = new DatabaseSync(dbPath, { readOnly: true });
       try {
-        assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 22);
+        assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 23);
         assert.lengthOf(inspect.prepare("PRAGMA foreign_key_check").all(), 0);
         const after = inspect.prepare("SELECT rowid, * FROM space_edits ORDER BY rowid").all();
         // Opening the scope may settle what a crash left on its way; nothing else is another.
@@ -1066,6 +1069,56 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
       } finally {
         inspect.close();
       }
+    }),
+  );
+
+  it.effect("keeps what threads read in private, and passes on what is read in Personal too", () =>
+    Effect.gen(function* () {
+      const root = makeTempRoot();
+      const scope = { accountId: "acct-v22", workspaceId: "ws-v22" };
+      const dbPath = studioDbPath(root, scope);
+      writeLegacyDatabase(dbPath, 22);
+      const legacy = new DatabaseSync(dbPath);
+      legacy.exec(`
+        INSERT INTO private_reads (chat_id, place_id, kind, label, is_through_thread, read_at)
+        VALUES ('legacy-chat', 'c-leads', 'channel', '# leads', 0, '${legacyAt}'),
+               ('legacy-chat', 'd-priya', 'dm', 'DM with Priya', 1, '${legacyAt}');
+      `);
+      legacy.close();
+
+      yield* withStudioStore(root, (studio) =>
+        Effect.gen(function* () {
+          yield* studio.openScope(scope);
+          yield* studio.notePrivateRead(scope, {
+            chatId: "legacy-chat",
+            placeId: "doc-1",
+            kind: "doc",
+            label: "Diary",
+          });
+          const target = { title: "Other", lastTarget: defaultTarget };
+          const { chatId } = yield* studio.createChat(scope, target);
+          yield* studio.addThreadMessage(scope, {
+            fromChatId: "legacy-chat",
+            toChatId: chatId,
+            kind: "message",
+            body: "Here it is",
+          });
+          const kept = yield* studio.listPrivateReads(scope, "legacy-chat");
+          assert.sameDeepMembers(
+            kept.map(({ kind, label, isThroughThread }) => [kind, label, isThroughThread]),
+            [
+              ["channel", "# leads", false],
+              ["dm", "DM with Priya", true],
+              ["doc", "Diary", false],
+            ],
+          );
+          const told = yield* studio.listPrivateReads(scope, chatId);
+          assert.sameMembers(
+            told.map(({ label }) => label),
+            ["# leads", "DM with Priya", "Diary"],
+          );
+        }),
+      );
     }),
   );
 

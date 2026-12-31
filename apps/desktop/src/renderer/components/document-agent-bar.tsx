@@ -33,7 +33,7 @@ export function useDocumentAgentRuns({
     accountId,
     workspaceId,
     docId,
-    isInSpace: gone === null && typeof doc?.spaceId === "string",
+    canOpen: gone === null && doc !== undefined,
     // By the listed role until the session says, as on a doc's page.
     canEdit: canSeeHistory,
   });

@@ -6,6 +6,7 @@ import {
   Database,
   type DatabaseError,
   drizzleOf,
+  inTransaction,
   toDatabaseError,
   type Transaction,
 } from "./Database.ts";
@@ -18,18 +19,23 @@ import {
   spaceFolders,
   spaceMembers,
   spaces,
+  workspaceMembers,
 } from "./schema.ts";
 import type { SpaceAccess } from "./spaces.ts";
+import { activeMember } from "./workspaces.ts";
 
 /**
  * What a connected agent reaches of its person's documents: those in Spaces
- * the person is in. Their own private ones, those shared with them and those
- * with a public link are left out inside each statement, so none is ever
- * read, counted or paged over. `findDocAccess` alone says what the person may
- * open, which is more.
+ * the person is in, and those in Personal, which are the person's own in no
+ * Space. What others shared with them and what has a public link is left out
+ * inside each statement, so none is ever read, counted or paged over.
+ * `findDocAccess` alone says what the person may open, which is more.
  */
 
-/** A doc of any kind in a Space, with what names its place. */
+/** A Space, or the Personal of the person whose agent it is. */
+export type AgentDocPlace = SpaceAccess | "personal";
+
+/** A doc of any kind an agent reaches, with what names its place. */
 export interface AgentSpaceDoc {
   readonly id: string;
   readonly kind: DocKind;
@@ -37,10 +43,11 @@ export interface AgentSpaceDoc {
   readonly formatVersion: number;
   /** To the millisecond, as {@link listSpaceDocsForAgent} pages by it. */
   readonly editedAt: Date;
-  /** The person's in the Space. */
+  /** The person's in the Space; `edit` in Personal. */
   readonly role: DocAccessRole;
-  readonly spaceId: string;
-  readonly spaceName: string;
+  /** Both `null` in Personal. */
+  readonly spaceId: string | null;
+  readonly spaceName: string | null;
   readonly folder: { readonly id: string; readonly name: string } | null;
 }
 
@@ -56,9 +63,11 @@ const inTheirSpaces = ({ member }: AgentWorkspace, more: SQL | undefined) =>
     more,
   );
 
+type Db = ReturnType<typeof drizzleOf> | Transaction;
+
 /** Exported for its plan test. */
 export const spaceDocsQuery = (
-  db: ReturnType<typeof drizzleOf> | Transaction,
+  db: Db,
   workspace: AgentWorkspace,
   more: SQL | undefined,
   limit: number,
@@ -83,11 +92,91 @@ export const spaceDocsQuery = (
     .orderBy(desc(editedAtMs), desc(docs.id))
     .limit(limit);
 
-/** The last edited first, in all of the person's Spaces or in `space`. */
+/** The docs in the person's Personal, while they are a member of the workspace. */
+const inTheirPersonal = ({ member }: AgentWorkspace, more: SQL | undefined) =>
+  and(
+    eq(docs.workspaceId, member.workspaceId),
+    eq(docs.ownerId, member.userId),
+    isNull(docs.spaceId),
+    activeMember,
+    more,
+  );
+
+const theOwner = and(
+  eq(workspaceMembers.workspaceId, docs.workspaceId),
+  eq(workspaceMembers.userId, docs.ownerId),
+);
+
+/** Exported for its plan test. */
+export const personalDocsQuery = (
+  db: Db,
+  workspace: AgentWorkspace,
+  more: SQL | undefined,
+  limit: number,
+) =>
+  db
+    .select({
+      id: docs.id,
+      kind: docs.kind,
+      title: docs.title,
+      formatVersion: docs.formatVersion,
+      editedAt: editedAtMs,
+    })
+    .from(docs)
+    .innerJoin(workspaceMembers, theOwner)
+    .where(inTheirPersonal(workspace, more))
+    .orderBy(desc(editedAtMs), desc(docs.id))
+    .limit(limit);
+
+type PersonalRow = Effect.Success<ReturnType<typeof personalDocsQuery>>[number];
+
+const inPersonal = (row: PersonalRow): AgentSpaceDoc => ({
+  ...row,
+  role: "edit",
+  spaceId: null,
+  spaceName: null,
+  folder: null,
+});
+
+/** Those `more` leaves of one place, or of all Spaces when `place` is `spaces`. */
+const readDocsIn = (
+  db: Db,
+  workspace: AgentWorkspace,
+  place: AgentDocPlace | "spaces",
+  more: SQL | undefined,
+  limit: number,
+): Effect.Effect<ReadonlyArray<AgentSpaceDoc>, DatabaseError> =>
+  place === "personal"
+    ? personalDocsQuery(db, workspace, more, limit).pipe(
+        Effect.map((rows) => rows.map(inPersonal)),
+        Effect.mapError(toDatabaseError),
+      )
+    : spaceDocsQuery(
+        db,
+        workspace,
+        and(place === "spaces" ? undefined : eq(spaceMembers.spaceId, place.spaceId), more),
+        limit,
+      ).pipe(Effect.mapError(toDatabaseError));
+
+/** The doc `docId`, which was in the Space `spaceId` or in none a moment ago, if the agent reaches it. */
+export const readDocForAgent = (
+  db: Db,
+  workspace: AgentWorkspace,
+  { docId, spaceId }: { readonly docId: string; readonly spaceId: string | null },
+): Effect.Effect<AgentSpaceDoc | undefined, DatabaseError> =>
+  readDocsIn(db, workspace, spaceId === null ? "personal" : "spaces", eq(docs.id, docId), 1).pipe(
+    Effect.map(([doc]) => doc),
+  );
+
+/** As both queries order them: the last edited first, then by id. */
+const lastEditedFirst = (a: AgentSpaceDoc, b: AgentSpaceDoc) =>
+  b.editedAt.getTime() - a.editedAt.getTime() || (a.id < b.id ? 1 : -1);
+
+/** The last edited first, in Personal and all of the person's Spaces or in `place`. */
 export const listSpaceDocsForAgent = (
   workspace: AgentWorkspace,
   page: {
-    readonly space?: SpaceAccess | undefined;
+    readonly place?: AgentDocPlace | undefined;
     readonly limit: number;
     /** The last one of the page before. */
     readonly after?: Pick<AgentSpaceDoc, "id" | "editedAt"> | undefined;
@@ -98,49 +187,68 @@ export const listSpaceDocsForAgent = (
   Database
 > =>
   Effect.gen(function* () {
-    const { space, limit, after } = page;
-    const rows = yield* spaceDocsQuery(
-      drizzleOf(yield* Database),
-      workspace,
-      and(
-        space === undefined ? undefined : eq(spaceMembers.spaceId, space.spaceId),
-        after === undefined
-          ? undefined
-          : sql`(${editedAtMs}, ${docs.id}) < (${after.editedAt.toISOString()}::timestamptz, ${after.id}::uuid)`,
-      ),
-      limit + 1,
-    ).pipe(Effect.mapError(toDatabaseError));
+    const { place, limit, after } = page;
+    const drizzle = drizzleOf(yield* Database);
+    const more =
+      after === undefined
+        ? undefined
+        : sql`(${editedAtMs}, ${docs.id}) < (${after.editedAt.toISOString()}::timestamptz, ${after.id}::uuid)`;
+    const read = (db: Db, from: AgentDocPlace | "spaces") =>
+      readDocsIn(db, workspace, from, more, limit + 1);
+    const rows =
+      place === undefined
+        ? // Two queries, as one over both could use the index of neither; in one snapshot, so a
+          // doc that is being moved is in one of them.
+          yield* inTransaction(
+            drizzle,
+            (tx) =>
+              Effect.gen(function* () {
+                const inSpaces = yield* read(tx, "spaces");
+                return [...inSpaces, ...(yield* read(tx, "personal"))].toSorted(lastEditedFirst);
+              }),
+            { isolationLevel: "repeatable read", accessMode: "read only" },
+          )
+        : yield* read(drizzle, place);
     return { docs: rows.slice(0, limit), hasMore: rows.length > limit };
   }).pipe(Effect.withSpan("listSpaceDocsForAgent"));
 
-/** The one of `access`, while it is in a Space the person is in. */
+/** The one of `access`, while it is in Personal or in a Space the person is in. */
 export const getSpaceDocForAgent = (
   workspace: AgentWorkspace,
   access: DocAccess,
 ): Effect.Effect<AgentSpaceDoc, NoDocAccess | DatabaseError, Database> =>
   Effect.gen(function* () {
-    const [row] = yield* spaceDocsQuery(
-      drizzleOf(yield* Database),
-      workspace,
-      eq(docs.id, access.docId),
-      1,
-    ).pipe(Effect.mapError(toDatabaseError));
-    return row ?? (yield* new NoDocAccess());
+    const doc = yield* readDocForAgent(drizzleOf(yield* Database), workspace, access);
+    return doc ?? (yield* new NoDocAccess());
   }).pipe(Effect.withSpan("getSpaceDocForAgent"));
 
-/** How many docs each of the person's Spaces holds, by its id; one that holds none is not there. */
+/** How many docs each of the person's Spaces holds, by its id, and Personal; one with none is not in `spaces`. */
 export const countSpaceDocsForAgent = (
   workspace: AgentWorkspace,
-): Effect.Effect<ReadonlyMap<string, number>, DatabaseError, Database> =>
+): Effect.Effect<
+  { readonly spaces: ReadonlyMap<string, number>; readonly personal: number },
+  DatabaseError,
+  Database
+> =>
   Effect.gen(function* () {
-    const rows = yield* drizzleOf(yield* Database)
+    const drizzle = drizzleOf(yield* Database);
+    const rows = yield* drizzle
       .select({ spaceId: spaceMembers.spaceId, docs: count() })
       .from(spaceMembers)
       .innerJoin(docs, eq(docs.spaceId, spaceMembers.spaceId))
       .where(inTheirSpaces(workspace, undefined))
       .groupBy(spaceMembers.spaceId)
       .pipe(Effect.mapError(toDatabaseError));
-    return new Map(rows.map((row) => [row.spaceId, row.docs]));
+    const [own] = yield* drizzle
+      .select({ docs: count() })
+      .from(docs)
+      .innerJoin(workspaceMembers, theOwner)
+      .where(inTheirPersonal(workspace, undefined))
+      .pipe(Effect.mapError(toDatabaseError));
+    return {
+      spaces: new Map(rows.map((row) => [row.spaceId, row.docs])),
+      personal: own?.docs ?? 0,
+    };
   }).pipe(Effect.withSpan("countSpaceDocsForAgent"));
 
 /**

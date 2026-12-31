@@ -18,8 +18,9 @@ import { Button } from "../ui/button.tsx";
 import { OutcomeRow } from "./studio-workspace-send.tsx";
 
 /**
- * A change an agent makes to a doc of any kind in one of the person's Spaces: what they are
- * asked when they didn't tag the Space, and one line for what became of it.
+ * A change an agent makes to a doc of any kind in one of the person's Spaces or in Personal: what
+ * they are asked when they tagged neither the Space nor that item in Personal, and one line for
+ * what became of it.
  */
 
 export function StudioSpaceEditRequest({
@@ -164,7 +165,7 @@ const shownOnce = (edits: ReadonlyArray<StudioSpaceEdit>): ReadonlyArray<StudioS
   );
 };
 
-/** What a run changed in the person's Spaces without asking, or could not, under its reply. */
+/** What a run changed in the person's Spaces and Personal without asking, or could not, under its reply. */
 export function StudioEditedSpaces({
   run,
   edits,
@@ -174,7 +175,7 @@ export function StudioEditedSpaces({
 }) {
   const shown = shownOnce(edits ?? []);
   return shown.length === 0 ? null : (
-    <ul aria-label="Changes in your Spaces" className="flex min-w-0 flex-col gap-2">
+    <ul aria-label="Changes in your Spaces and Personal" className="flex min-w-0 flex-col gap-2">
       {shown.map((edit) => (
         <li key={edit.id}>
           <StudioSpaceEditOutcome edit={edit} isUnderWay={!isTerminalRunStatus(run.status)} />

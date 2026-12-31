@@ -29,6 +29,7 @@ const copyPrivateFilesKey = "copy_private_files";
 const maxRunningThreadsKey = "max_running_threads";
 const fullAccessMaySendKey = "full_access_may_send";
 const fullAccessMayEditSpacesKey = "full_access_may_edit_spaces";
+const fullAccessMayEditPersonalKey = "full_access_may_edit_personal";
 
 const isValidStorageSetting = (value: unknown): value is StudioCodebaseStorageSetting =>
   isStudioCodebaseStorageSetting(value) &&
@@ -125,6 +126,10 @@ export const makeSettingsOps = (args: {
       fullAccessMayEditSpacesKey,
       defaultStudioSettings.fullAccessMayEditSpaces,
     ),
+    fullAccessMayEditPersonal: readBooleanSetting(
+      fullAccessMayEditPersonalKey,
+      defaultStudioSettings.fullAccessMayEditPersonal,
+    ),
   });
 
   return {
@@ -194,6 +199,16 @@ export const makeSettingsOps = (args: {
             reason: "expected_boolean",
           });
         }
+        if (
+          patch.fullAccessMayEditPersonal !== undefined &&
+          typeof patch.fullAccessMayEditPersonal !== "boolean"
+        ) {
+          throw new StudioInvalidInputError({
+            entity: "settings",
+            field: "fullAccessMayEditPersonal",
+            reason: "expected_boolean",
+          });
+        }
         if (patch.maxRunningThreads !== undefined) {
           assertGuard(
             "settings",
@@ -246,6 +261,13 @@ export const makeSettingsOps = (args: {
             upsertSettingStmt.run(
               fullAccessMayEditSpacesKey,
               JSON.stringify(patch.fullAccessMayEditSpaces),
+              at,
+            );
+          }
+          if (patch.fullAccessMayEditPersonal !== undefined) {
+            upsertSettingStmt.run(
+              fullAccessMayEditPersonalKey,
+              JSON.stringify(patch.fullAccessMayEditPersonal),
               at,
             );
           }

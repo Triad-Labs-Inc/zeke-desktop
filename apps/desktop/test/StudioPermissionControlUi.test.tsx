@@ -58,7 +58,7 @@ describe("StudioPermissionControl UI", () => {
           .map((p) => p.textContent),
       ).toEqual([
         "Agents can edit or delete any file you can and run commands, without asking first.",
-        "They can also send messages as you and edit your Spaces. They still ask before messaging another company, notifying everyone, or posting somewhere else after reading something private.",
+        "They can also send messages as you and edit your Spaces and Personal items. They still ask before messaging another company, notifying everyone, or posting somewhere else after reading something private.",
         "They can read Zeke’s files on this computer, including saved messages and DMs you didn’t tag.",
       ]);
       expect(within(dialog).getByRole("button", { name: "Keep Supervised" })).toBeTruthy();

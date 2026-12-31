@@ -423,6 +423,7 @@ const decodeUpdateSettings = Schema.decodeUnknownOption(
     maxRunningThreads: Schema.optionalKey(StudioMaxRunningThreads),
     fullAccessMaySend: Schema.optionalKey(Schema.Boolean),
     fullAccessMayEditSpaces: Schema.optionalKey(Schema.Boolean),
+    fullAccessMayEditPersonal: Schema.optionalKey(Schema.Boolean),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );

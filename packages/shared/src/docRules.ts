@@ -88,6 +88,15 @@ const rankOf = (role: DocAccessRole) => docAccessRoles.indexOf(role);
 /** Whether `role` may change the doc's text and title. */
 export const canEditWithDocRole = (role: DocAccessRole) => role === "edit";
 
+/**
+ * Whether the doc is in the person's Personal: in no Space, and their own. One that somebody
+ * shared with them is not, whatever their role on it.
+ */
+export const isPersonalDoc = (doc: {
+  readonly spaceId: string | null;
+  readonly isOwner: boolean;
+}): boolean => doc.spaceId === null && doc.isOwner;
+
 /** Whether `role` may comment on the doc. Editors may too. */
 export const canCommentWithDocRole = (role: DocAccessRole) => rankOf(role) >= rankOf("comment");
 

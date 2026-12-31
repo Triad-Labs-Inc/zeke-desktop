@@ -1,15 +1,25 @@
 import { cleanThreadLabel } from "./agentText.ts";
 import { describedAs, isoOf, referredTo } from "./agentWorkspaceReading.ts";
 import { docLinkOf, readDocLink } from "./docPermalinks.ts";
-import type { DocKind } from "./docRules.ts";
+import { type DocKind, isPersonalDoc } from "./docRules.ts";
 import type { Doc } from "./Docs.ts";
 import type { SpaceSummary } from "./Spaces.ts";
 import { studioMarkdownLink } from "./studioMentions.ts";
 
 /**
- * How an agent is told of the person's Spaces and what is in them: Studio's agents, and outside
- * ones through the server (`agentWorkspaceReading.ts`). Imports no Effect.
+ * How an agent is told of the person's Spaces and Personal, and what is in them: Studio's agents,
+ * and outside ones through the server (`agentWorkspaceReading.ts`). Imports no Effect.
  */
+
+/**
+ * Personal as a tool names it, where a Space has its ID. It is no Space: the wire and the
+ * databases say `null`.
+ */
+export const personalPlace = { id: "personal", name: "Personal" } as const;
+
+/** Whether a tool's `space` names Personal. */
+export const namesPersonal = (reference: string): boolean =>
+  reference.trim().toLowerCase() === personalPlace.id;
 
 /** What agents, unlike the window, are told each kind is: one of it, not what it holds. */
 export const spaceNounOf = {
@@ -22,17 +32,13 @@ export const spaceNounOf = {
 /** The most slides one read may ask for by number or id. */
 export const zekeMaxSlidesRead = 20;
 
-export type SpaceDoc = Doc & { readonly spaceId: string };
-
-/** The docs that are in one of `spaces`. A doc of no Space is somebody's private one. */
-export const spaceDocsIn = (
+/** The docs agents reach: those in one of `spaces` and in Personal, never one shared with the person. */
+export const docsForAgents = (
   docs: ReadonlyArray<Doc>,
   spaces: ReadonlyArray<SpaceSummary>,
-): ReadonlyArray<SpaceDoc> => {
+): ReadonlyArray<Doc> => {
   const ids = new Set(spaces.map(({ id }) => id));
-  return docs.flatMap((doc) =>
-    doc.spaceId !== null && ids.has(doc.spaceId) ? [{ ...doc, spaceId: doc.spaceId }] : [],
-  );
+  return docs.filter((doc) => isPersonalDoc(doc) || (doc.spaceId !== null && ids.has(doc.spaceId)));
 };
 
 /** The ID `reference` names a doc of the workspace by: its link, copied or an agent's, or the ID. */
@@ -75,9 +81,18 @@ export const spaceRow = (
   markdownLink: studioMarkdownLink({ kind: "space", id: space.id }, spaceLabel(space)),
 });
 
+/** Personal in the list of Spaces. It has no link of its own. */
+export const personalRow = (items: number) => ({
+  ...personalPlace,
+  description: "The person's own items that are in no Space.",
+  role: "edit" as const,
+  items,
+  folders: [],
+});
+
 /** A doc of any kind. `url` is what a message can link it by: it opens in Zeke, for those who may see the doc. */
 export const spaceItemRow = (
-  doc: Pick<SpaceDoc, "id" | "title" | "kind" | "spaceId" | "spaceFolderId" | "role"> & {
+  doc: Pick<Doc, "id" | "title" | "kind" | "spaceId" | "spaceFolderId" | "role"> & {
     readonly editedAt: Pick<Doc["editedAt"], "epochMilliseconds">;
   },
   spaces: ReadonlyArray<SpaceNames>,
@@ -91,8 +106,9 @@ export const spaceItemRow = (
     id: doc.id,
     title: docLabel(doc),
     kind: doc.kind,
-    spaceId: doc.spaceId,
-    spaceName: space === undefined ? null : spaceLabel(space),
+    spaceId: doc.spaceId ?? personalPlace.id,
+    spaceName:
+      doc.spaceId === null ? personalPlace.name : space === undefined ? null : spaceLabel(space),
     folderId: folder?.id ?? null,
     folderName: folder === undefined ? null : cleanThreadLabel(folder.name, "Untitled folder"),
     role: doc.role,

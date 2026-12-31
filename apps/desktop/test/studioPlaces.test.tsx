@@ -64,18 +64,19 @@ const said = (places: ReadonlyArray<StudioPlace>) =>
   places.map(({ title, detail }) => `${title}: ${detail}`);
 
 describe("what of the workspace Studio can name", () => {
-  it("says a document's kind and Space, and never lists a private one or one it can't place", () => {
+  it("says a document's kind and place, and never lists one shared with the person or one it can't place", () => {
     const spaceId = uuidOf(1);
     const places = studioPlacesOf({
       ...source,
       docs: [
-        { id: uuidOf(10), title: "Principles", kind: "doc", spaceId },
-        { id: uuidOf(11), title: "Pitch", kind: "slides", spaceId },
-        { id: uuidOf(12), title: "Numbers", kind: "sheets", spaceId },
-        { id: uuidOf(13), title: " ", kind: "whiteboard", spaceId },
-        { id: uuidOf(14), title: "Diary", kind: "doc", spaceId: null },
-        { id: uuidOf(15), title: "From an older server", kind: "doc" },
-        { id: uuidOf(16), title: "Elsewhere", kind: "doc", spaceId: uuidOf(2) },
+        { id: uuidOf(10), title: "Principles", kind: "doc", spaceId, isOwner: false },
+        { id: uuidOf(11), title: "Pitch", kind: "slides", spaceId, isOwner: true },
+        { id: uuidOf(12), title: "Numbers", kind: "sheets", spaceId, isOwner: true },
+        { id: uuidOf(13), title: " ", kind: "whiteboard", spaceId, isOwner: true },
+        { id: uuidOf(14), title: "Diary", kind: "doc", spaceId: null, isOwner: true },
+        { id: uuidOf(17), title: "Shared with me", kind: "doc", spaceId: null, isOwner: false },
+        { id: uuidOf(15), title: "From an older server", kind: "doc", isOwner: true },
+        { id: uuidOf(16), title: "Elsewhere", kind: "doc", spaceId: uuidOf(2), isOwner: true },
       ],
     });
     expect(said(places)).toEqual([
@@ -84,6 +85,7 @@ describe("what of the workspace Studio can name", () => {
       "Pitch: Slides in Design",
       "Numbers: Sheet in Design",
       "Untitled: Whiteboard in Design",
+      "Diary: Doc in Personal",
     ]);
     expect(said(studioPlacesOf(source))).toEqual(["Design: Space · 0 items"]);
   });

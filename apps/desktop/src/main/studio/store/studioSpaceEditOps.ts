@@ -6,6 +6,7 @@ import {
   type StudioThreadMessage,
   zekeMaxSpaceEditsPerRun,
 } from "@zeke/shared";
+import { personalPlace } from "@zeke/shared/agentSpaceReading";
 import { docKinds } from "@zeke/shared/docRules";
 import { isTerminalRunStatus } from "@zeke/shared/studioState";
 import {
@@ -31,7 +32,8 @@ import { StudioInvalidTransitionError, StudioNotFoundError } from "./studioStore
 import { type AddThreadMessageInput, isOpenQuestionSql } from "./studioThreadMessageOps.ts";
 
 /**
- * What agents change in Spaces' docs of any kind, from before it leaves until what became of it is
+ * What agents change in docs of any kind, in Spaces and in Personal, from before it leaves until
+ * what became of it is
  * known, and what they asked the person to allow. One that waits is a question of its thread too, with
  * the same id, as a message to send is (`studioWorkspaceSendOps.ts`).
  *
@@ -55,23 +57,32 @@ export interface SpaceEditInput extends Pick<
   StudioSpaceEdit,
   "id" | "chatId" | "runId" | "docId" | "docKind" | "title" | "spaceName" | "agent"
 > {
-  readonly spaceId: string;
+  /** `null` in Personal. */
+  readonly spaceId: string | null;
 }
 
 export interface SavedSpaceEdit extends StudioSpaceEdit {
-  readonly spaceId: string;
+  /** `null` in Personal. */
+  readonly spaceId: string | null;
   /** The server does a call once, and remembers one it refused: each time it is begun has its own. */
   readonly callId: string;
   /** For one that waited for the person: whether they can still allow or decline it. */
   readonly isOpen: boolean;
 }
 
-/** A doc the person tagged in the words that began `runId`, and the Space it was in then. */
+/**
+ * A doc the person tagged in the words that began `runId`, and the Space it was in then; `null`
+ * for Personal.
+ */
 export interface TaggedDoc {
   readonly runId: string;
   readonly docId: string;
-  readonly spaceId: string;
+  readonly spaceId: string | null;
 }
+
+/** `space_id` takes no NULL, and no Space's id is this one: a Space's is a UUID. */
+const spaceColumnOf = (spaceId: string | null): string => spaceId ?? personalPlace.id;
+const spaceIdIn = (column: string): string | null => (column === personalPlace.id ? null : column);
 
 export type BeginSpaceEditResult =
   | { readonly kind: "begun"; readonly edit: SavedSpaceEdit }
@@ -212,6 +223,7 @@ export const makeSpaceEditOps = (args: {
 
   const decode = (row: SqlRow): SavedSpaceEdit => {
     const columns = decodeSafe(dbPath, "corrupt_space_edit_row", decodeColumns, row);
+    const spaceId = spaceIdIn(columns.space_id);
     return {
       id: columns.id,
       chatId: columns.chat_id,
@@ -224,8 +236,8 @@ export const makeSpaceEditOps = (args: {
       docId: columns.doc_id,
       docKind: columns.doc_kind,
       title: columns.title,
-      spaceId: columns.space_id,
-      spaceName: columns.space_name,
+      spaceId,
+      spaceName: spaceId === null ? null : columns.space_name,
       changedBy:
         row.changed_by_json === null
           ? []
@@ -267,8 +279,8 @@ export const makeSpaceEditOps = (args: {
       input.agent,
       input.docId,
       input.title,
-      input.spaceId,
-      input.spaceName,
+      spaceColumnOf(input.spaceId),
+      input.spaceName ?? "",
       work === null ? null : JSON.stringify(work),
       at,
       work === null ? at : null,
@@ -292,7 +304,7 @@ export const makeSpaceEditOps = (args: {
     /** Written down once: where the doc went since changes nothing. */
     noteTaggedDoc: ({ runId, docId, spaceId }: TaggedDoc): void =>
       runOp("note_tagged_doc", () => {
-        insertTaggedStmt.run(runId, docId, spaceId);
+        insertTaggedStmt.run(runId, docId, spaceColumnOf(spaceId));
       }),
 
     listTaggedDocs: (chatId: string): ReadonlyArray<TaggedDoc> =>
@@ -300,7 +312,7 @@ export const makeSpaceEditOps = (args: {
         listTaggedStmt.all(chatId).map((row) => ({
           runId: readTextColumn(dbPath, row.run_id, "corrupt_run_id"),
           docId: readTextColumn(dbPath, row.doc_id, "corrupt_tagged_doc"),
-          spaceId: readTextColumn(dbPath, row.space_id, "corrupt_tagged_doc"),
+          spaceId: spaceIdIn(readTextColumn(dbPath, row.space_id, "corrupt_tagged_doc")),
         })),
       ),
 
@@ -375,8 +387,8 @@ export const makeSpaceEditOps = (args: {
       runOp("update_space_edit", () => {
         updateStmt.run(
           input.title,
-          input.spaceId,
-          input.spaceName,
+          spaceColumnOf(input.spaceId),
+          input.spaceName ?? "",
           input.isUnsure ? 1 : 0,
           input.id,
         );

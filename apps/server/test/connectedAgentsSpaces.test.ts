@@ -81,14 +81,19 @@ const titlesIn = (t: Harbor, input: object = {}) =>
     assert.notInclude(text, "secret");
     return listOf(data["items"]).map(({ title }) => title);
   });
+/** What stands beside Personal, which is always the first. */
 const spacesOf = (t: Harbor) =>
-  Effect.map(t.call("list_spaces", {}), ({ data }) => listOf(data["spaces"]));
+  Effect.map(t.call("list_spaces", {}), ({ data }) => {
+    const [personal, ...spaces] = listOf(data["spaces"]);
+    assert.strictEqual(personal?.["id"], "personal");
+    return spaces;
+  });
 
 const launchTitles = ["Ideas", "Costs", "Pitch", "Notes"];
 
 describe("a document", () => {
   it.live(
-    "is closed unless it is in a Space the person is in now, always with the same words",
+    "is closed unless it is in a Space the person is in now or their own, always with the same words",
     () =>
       Effect.gen(function* () {
         const t = yield* makeHarbor();
@@ -143,7 +148,6 @@ describe("a document", () => {
           );
           const gone = yield* add(doomed);
           for (const docId of [
-            yield* outside(ada, kind),
             yield* outside(bob, kind),
             ...shared,
             yield* add(vault),
@@ -481,10 +485,13 @@ describe("a Space", () => {
         assert.deepStrictEqual(yield* titlesIn(t, { cursor: `0_${closed}` }), []);
 
         yield* t.makeSpace("Marketing", [t.adaId]);
-        const { data } = yield* t.call("list_spaces", { limit: 1 });
+        const { data } = yield* t.call("list_spaces", { limit: 2 });
         assert.deepStrictEqual(
           listOf(data["spaces"]).map(({ name, folders }) => [name, folders]),
-          [["Launch", [{ id: folder.id, name: "Later" }]]],
+          [
+            ["Personal", []],
+            ["Launch", [{ id: folder.id, name: "Later" }]],
+          ],
         );
         const rest = yield* t.call("list_spaces", { cursor: data["next"] });
         assert.deepStrictEqual(
@@ -492,6 +499,90 @@ describe("a Space", () => {
           ["Marketing"],
         );
         assert.isTrue((yield* t.call("list_spaces", { cursor: vault })).refused);
+        yield* t.cleanUp;
+      }),
+    timeout,
+  );
+});
+
+describe("Personal", () => {
+  it.live(
+    "is what the person owns in no Space, also a guest, shared or not, and nothing of others",
+    () =>
+      Effect.gen(function* () {
+        for (const role of ["member", "guest"] as const) {
+          const t = yield* makeHarbor(role);
+          const ada = yield* t.memberOf(t.adaId);
+          const bob = yield* t.memberOf(t.bobId);
+          const own = yield* Effect.forEach(docKinds, (kind) =>
+            Effect.map(t.db(createDoc(ada, { title: `Her ${kind}`, kind })), (doc) => {
+              t.fillRoom(doc, saying(kind, "Hers alone"));
+              return doc;
+            }),
+          );
+          const target = { kind: "user", userId: t.bobId } as const;
+          const herDoc = own[docKinds.indexOf("doc")] ?? assert.fail();
+          yield* t.db(
+            shareDoc(yield* t.db(findDocAccess(ada, herDoc.id)), { target, role: "view" }),
+          );
+          const bobs = yield* t.db(createDoc(bob, { title: "Bob's" }));
+          yield* t.db(
+            shareDoc(yield* t.db(findDocAccess(bob, bobs.id)), {
+              target: { kind: "user", userId: t.adaId },
+              role: "edit",
+            }),
+          );
+          const inFernhill = yield* t.db(
+            findWorkspaceMember({ workspaceId: t.fernhill, userId: t.adaId }),
+          );
+          yield* t.db(createDoc(inFernhill, { title: "In Fernhill" }));
+
+          const { data } = yield* t.call("list_spaces", {});
+          const [personal] = listOf(data["spaces"]);
+          assert.deepInclude(personal, { name: "Personal", role: "edit", items: docKinds.length });
+          const listed = yield* t.call("list_space_items", { space: "personal" });
+          const items = listOf(listed.data["items"]);
+          assert.sameMembers(
+            items.map(({ title }) => title),
+            docKinds.map((kind) => `Her ${kind}`),
+          );
+          for (const item of items) {
+            assert.deepInclude(item, {
+              spaceId: "personal",
+              spaceName: "Personal",
+              folderId: null,
+              role: "edit",
+            });
+          }
+          const both = yield* titlesIn(t);
+          assert.lengthOf(both, docKinds.length + launchTitles.length);
+          assert.lengthOf(yield* titlesIn(t, { space: t.ids.launch }), launchTitles.length);
+          for (const { id, kind } of own) {
+            assert.include((yield* read(t, kind, id)).text, "Hers alone");
+          }
+          yield* t.cleanUp;
+        }
+      }),
+    timeout,
+  );
+
+  it.live(
+    "goes with the person: one that moves to a Space they leave is closed",
+    () =>
+      Effect.gen(function* () {
+        const t = yield* makeHarbor();
+        const ada = yield* t.memberOf(t.adaId);
+        const { id } = yield* t.db(createDoc(ada, { title: "Hers" }));
+        t.fillRoom({ id, kind: "doc" }, saying("doc", "Hers alone"));
+        const left = yield* t.makeSpace("Left", [t.adaId]);
+        yield* t.db(
+          moveDocToSpace(yield* t.db(findDocAccess(ada, id)), yield* t.spaceOf(t.adaId, left)),
+        );
+        assert.deepStrictEqual(yield* titlesIn(t, { space: "personal" }), []);
+        assert.deepStrictEqual(yield* titlesIn(t, { space: left }), ["Hers"]);
+        yield* t.db(leaveSpace(yield* t.spaceOf(t.adaId, left)));
+        const noSuch = yield* refusalOf(t, "doc", crypto.randomUUID());
+        assert.strictEqual(yield* refusalOf(t, "doc", id), noSuch);
         yield* t.cleanUp;
       }),
     timeout,

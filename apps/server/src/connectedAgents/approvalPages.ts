@@ -223,8 +223,8 @@ export const approvePage = ({ app, workspaces, seen, connected }: ApprovalView) 
           ${option({ type: "radio", name: "messages", value: "send", label: "Read and send", note: `Also sends as you, marked as sent by ${again(app)}.`, on: connected?.canSend === true })}
         </section>
         <section class="choices" role="group" aria-labelledby="spaces">
-          <h2 id="spaces">Spaces</h2>
-          ${option({ type: "checkbox", name: "edit", value: "edit", label: "Create and edit", note: "Changes show at once. You can undo them. If this is off, it can still read Spaces you can open.", on: connected?.canEdit !== false })}
+          <h2 id="spaces">Spaces and Personal</h2>
+          ${option({ type: "checkbox", name: "edit", value: "edit", label: "Create and edit", note: "Changes show at once. You can undo them. If this is off, it can still read Spaces you can open and your Personal items.", on: connected?.canEdit !== false })}
           ${note("Change this later in Zeke: Settings › Connected agents.")}
         </section>
         ${noScript}
@@ -262,12 +262,16 @@ export const allowMorePage = (input: {
   const { app, send, edit } = input;
   const title = `Let ${inSentence(app)} ${[
     ...(send ? ["send messages"] : []),
-    ...(edit ? ["edit Spaces"] : []),
+    ...(edit ? ["edit Spaces and your Personal items"] : []),
   ].join(" and ")}?`;
   const sentences = [
     reachSentence(input.workspaces, input.all),
     ...(send ? [`As you, marked as sent by ${again(app)}.`] : []),
-    ...(edit ? [`Changes${send ? " in Spaces" : ""} show at once, and you can undo them.`] : []),
+    ...(edit
+      ? [
+          `${send ? "Changes in Spaces and Personal" : "Changes"} show at once, and you can undo them. It can read both already.`,
+        ]
+      : []),
     "Its own settings decide when it asks you first.",
   ].join(" ");
   return page(

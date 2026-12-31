@@ -195,7 +195,7 @@ function OpenDocPage({
     accountId: entry.accountId,
     workspaceId: entry.workspace.id,
     docId,
-    isInSpace: gone === null && typeof doc?.spaceId === "string",
+    canOpen: gone === null && doc !== undefined,
     // By the listed role until the doc's session says, or each opening would read the runs twice.
     canEdit: canSeeHistory,
   });

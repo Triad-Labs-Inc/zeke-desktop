@@ -362,7 +362,7 @@ export const createDocBoardLink = (options: DocBoardLinkOptions) => {
       });
       images.checkAccess();
       agentRuns.setAccess({
-        isInSpace: view.gone === null && typeof view.doc?.spaceId === "string",
+        canOpen: view.gone === null && view.doc !== undefined,
         canEdit: view.role === "edit",
       });
       if (view.gone !== null) cards.stop();

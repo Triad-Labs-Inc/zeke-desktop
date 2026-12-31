@@ -531,6 +531,22 @@ describe("asking before Full access sends", () => {
     ),
   );
 
+  it.live("asks after reading an item in Personal", () =>
+    inApp(({ agent }) =>
+      Effect.gen(function* () {
+        const { chatId, index } = yield* begin(agent);
+        const read = yield* agent.call(index, "zeke_read_space_doc", { doc: ids.diary });
+        assert.isTrue(read.ok, JSON.stringify(read));
+        assert.strictEqual(stateOf(yield* send(agent, index)), "waiting");
+        assert.deepInclude((yield* onlySend(chatId)).reasons[0], {
+          kind: "private_read",
+          place: "doc",
+          label: "Diary",
+        });
+      }),
+    ),
+  );
+
   it.live("asks when it read another thread that holds something private", () =>
     inApp(({ agent }) =>
       Effect.gen(function* () {

@@ -1,10 +1,10 @@
 import {
+  type AgentDocPlace,
   type AgentWorkspace,
   createDocAsAgent,
   Database,
   type DocAccess,
   openDocCallAsAgent,
-  type SpaceAccess,
 } from "@zeke/db";
 import {
   editNotes,
@@ -12,11 +12,16 @@ import {
   refusedOpLines,
   sameAsBefore,
 } from "@zeke/shared/agentSpaceEditing";
-import { docLabel, spaceNounOf } from "@zeke/shared/agentSpaceReading";
+import { docLabel, personalPlace, spaceNounOf } from "@zeke/shared/agentSpaceReading";
 import { cleanAgentText } from "@zeke/shared/agentText";
 import type { DocAgentOp } from "@zeke/shared/Server";
 import { docLinkOf } from "@zeke/shared/docPermalinks";
-import { canEditWithDocRole, type DocKind, newestDocFormatVersionOf } from "@zeke/shared/docRules";
+import {
+  canEditWithDocRole,
+  type DocKind,
+  isPersonalDoc,
+  newestDocFormatVersionOf,
+} from "@zeke/shared/docRules";
 import { Clock, type Context, Effect } from "effect";
 import { captureMemberEvent } from "../analytics/Analytics.ts";
 import type { DocEditAnswer } from "../docAgentEditing.ts";
@@ -31,7 +36,7 @@ import { noWorkspace, readToolOf, refuseCall, writeRefusals } from "./agentTool.
 import { agentLabelOf } from "./appIdentity.ts";
 
 /**
- * All that a tool may write in Spaces (`agentTool.ts` hands it over), as the
+ * All that a tool may write in Spaces and in Personal (`agentTool.ts` hands it over), as the
  * person: through the doc's room, as Studio's agents do, so that a change
  * shows at once, names the agent and can be undone. Each takes what the access
  * layer checked in this very call, and `@zeke/db` checks it once more in the
@@ -190,7 +195,7 @@ const failuresOf = (workspace: AgentWorkspace, noun: string) => ({
   DocRoleNotAllowed: () => nothingChanged(mayOnlyRead(noun)),
   DocPlaceChanged: () =>
     nothingChanged(
-      `That ${noun} was moved to another Space meanwhile. list_space_items says where it is now: check that it is still the right place, then send the change again.`,
+      `That ${noun} was moved to another place meanwhile. list_space_items says where it is now: check that it is still the right place, then send the change again.`,
     ),
   DocAgentRunFull: () =>
     nothingChanged(
@@ -279,8 +284,11 @@ export const makeAgentSpaceWrites = (
         const { docKind: kind, spaceId, docId } = access;
         const noun = spaceNounOf[kind];
         // Checked again under the locks; here first, so nothing is read for a role that can't.
-        if (!canEditWithDocRole(access.docRole) || spaceId === null) {
+        if (!canEditWithDocRole(access.docRole)) {
           return yield* nothingChanged(mayOnlyRead(noun));
+        }
+        if (spaceId === null && !isPersonalDoc(access)) {
+          return yield* gone(noun);
         }
         if (edit.ops.length === 0 && edit.rename === undefined) {
           return yield* nothingChanged(
@@ -340,16 +348,24 @@ export const makeAgentSpaceWrites = (
         Effect.provideContext(services),
       ),
 
-    /** Makes an empty doc in a Space; the same call again answers the one it made. */
-    create: (workspace: AgentWorkspace, space: SpaceAccess, callId: string, item: ItemToCreate) =>
+    /** Makes an empty doc in a Space or in Personal; the same call again answers the one it made. */
+    create: (workspace: AgentWorkspace, place: AgentDocPlace, callId: string, item: ItemToCreate) =>
       Effect.gen(function* () {
         const { member, connection } = workspace;
-        if (!canEditWithDocRole(space.spaceRole)) {
+        if (place === "personal" && item.folderId !== null) {
+          return yield* refuseCall(
+            "Nothing was made. You can't use folders in Personal: leave `folder` out.",
+          );
+        }
+        if (place !== "personal" && !canEditWithDocRole(place.spaceRole)) {
           return yield* refuseCall(`Nothing was made. ${mayNotAdd}`);
         }
-        const id = yield* repeatSafeId("create", connection.id, space.spaceId, callId, item);
+        // Personal is one in each workspace, and a call that is not of the same one is another.
+        const placeId =
+          place === "personal" ? [personalPlace.id, member.workspaceId] : place.spaceId;
+        const id = yield* repeatSafeId("create", connection.id, placeId, callId, item);
         const { doc } = yield* Effect.uninterruptible(
-          run(createDocAsAgent(workspace, space, { ...item, id, waitAtMost })).pipe(
+          run(createDocAsAgent(workspace, place, { ...item, id, waitAtMost })).pipe(
             Effect.tap(({ doc: made, affectedUserIds }) =>
               affectedUserIds.length === 0
                 ? Effect.void
@@ -357,7 +373,7 @@ export const makeAgentSpaceWrites = (
                     tellDocsChanged(member.workspaceId, affectedUserIds),
                     captureMemberEvent(member, "doc_created", {
                       doc_kind: made.kind,
-                      in_space: true,
+                      in_space: place !== "personal",
                       seeded: false,
                     }),
                   ),
@@ -368,7 +384,7 @@ export const makeAgentSpaceWrites = (
           id: doc.id,
           kind: doc.kind,
           title: docLabel(doc),
-          spaceId: doc.spaceId,
+          spaceId: doc.spaceId ?? personalPlace.id,
           url: docLinkOf(origin, { workspaceId: member.workspaceId, docId: doc.id }),
         };
       }).pipe(

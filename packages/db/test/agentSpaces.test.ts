@@ -1,9 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
-import { eq, inArray, sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { Effect } from "effect";
-import { spaceDocsQuery } from "../src/agentSpaces.ts";
+import { personalDocsQuery, spaceDocsQuery } from "../src/agentSpaces.ts";
 import { Database, drizzleOf } from "../src/Database.ts";
 import {
+  type AgentDocPlace,
   countSpaceDocsForAgent,
   createDoc,
   createDocComment,
@@ -20,6 +21,9 @@ import {
   listOpenDocCommentIds,
   listSpaceDocsForAgent,
   projectDocBlocks,
+  makeDocPrivate,
+  moveDocToSpace,
+  removeWorkspaceMember,
   setDocCommentResolved,
   shareDoc,
 } from "../src/index.ts";
@@ -47,38 +51,39 @@ import {
  */
 
 /** Ada is in Bob's workspace, with an app of hers connected to it. */
-const makeTeam = Effect.gen(function* () {
-  const ada = yield* insertUser("Ada");
-  const bob = yield* insertUser("Bob");
-  const workspaceId = (yield* createWorkspace({ name: "Harbor", userId: bob })).id;
-  yield* addWorkspaceMemberForTests({ workspaceId, userId: ada, role: "member" });
-  const memberOf = (userId: string) => findWorkspaceMember({ workspaceId, userId });
-  const clientId = `app-${crypto.randomUUID()}`;
-  yield* ageOAuthClientForTests(clientId, 0);
-  const connection = yield* connectAgentForTests({
-    userId: ada,
-    clientId,
-    choice: { workspaces: [workspaceId], canSend: false, canEdit: false },
-  });
-  const agent = yield* findAgentWorkspace(connection, workspaceId);
-  const makeSpace = (name: string, userIds: ReadonlyArray<string>) =>
-    Effect.gen(function* () {
-      const members = { userIds, role: "view" as const };
-      const { space } = yield* createSpace(yield* memberOf(bob), { name, members });
-      return yield* findSpaceAccess(yield* memberOf(bob), space.id);
+const makeTeam = (role: "member" | "guest" = "member") =>
+  Effect.gen(function* () {
+    const ada = yield* insertUser("Ada");
+    const bob = yield* insertUser("Bob");
+    const workspaceId = (yield* createWorkspace({ name: "Harbor", userId: bob })).id;
+    yield* addWorkspaceMemberForTests({ workspaceId, userId: ada, role });
+    const memberOf = (userId: string) => findWorkspaceMember({ workspaceId, userId });
+    const clientId = `app-${crypto.randomUUID()}`;
+    yield* ageOAuthClientForTests(clientId, 0);
+    const connection = yield* connectAgentForTests({
+      userId: ada,
+      clientId,
+      choice: { workspaces: [workspaceId], canSend: false, canEdit: false },
     });
-  return { ada, bob, workspaceId, memberOf, agent, makeSpace };
-});
+    const agent = yield* findAgentWorkspace(connection, workspaceId);
+    const makeSpace = (name: string, userIds: ReadonlyArray<string>) =>
+      Effect.gen(function* () {
+        const members = { userIds, role: "view" as const };
+        const { space } = yield* createSpace(yield* memberOf(bob), { name, members });
+        return yield* findSpaceAccess(yield* memberOf(bob), space.id);
+      });
+    return { ada, bob, workspaceId, memberOf, agent, makeSpace };
+  });
 
 const titled = (all: ReadonlyArray<{ readonly title: string }>) => all.map(({ title }) => title);
 
 describe("the documents a connected agent reaches", () => {
   it.live(
-    "are those in the person's Spaces, and are never even counted outside them",
+    "are those in the person's Spaces and Personal, and no other is even counted",
     () =>
       atLocalDatabase(
         Effect.gen(function* () {
-          const team = yield* makeTeam;
+          const team = yield* makeTeam();
           const { agent, ada, bob } = team;
           const [ours, theirs] = [
             yield* team.makeSpace("Ours", [ada]),
@@ -92,6 +97,10 @@ describe("the documents a connected agent reaches", () => {
             target: { kind: "user", userId: ada },
             role: "edit",
           });
+          // Her own in another workspace, where this agent is not at work.
+          const elsewhere = (yield* createWorkspace({ name: "Elsewhere", userId: ada })).id;
+          const there = yield* findWorkspaceMember({ workspaceId: elsewhere, userId: ada });
+          yield* createDoc(there, { title: "Far" });
           const get = (docId: string) =>
             Effect.gen(function* () {
               const access = yield* findDocAccess(yield* team.memberOf(ada), docId);
@@ -101,14 +110,24 @@ describe("the documents a connected agent reaches", () => {
               Effect.catchTag("NoDocAccess", () => Effect.succeed("none")),
             );
           const listed = yield* listSpaceDocsForAgent(agent, { limit: 10 });
-          assert.deepStrictEqual(titled(listed.docs), ["Ours"]);
+          assert.deepStrictEqual(titled(listed.docs), ["Her own", "Ours"]);
           assert.isFalse(listed.hasMore);
-          assert.deepStrictEqual([...(yield* countSpaceDocsForAgent(agent))], [[ours.spaceId, 1]]);
+          const counts = yield* countSpaceDocsForAgent(agent);
+          assert.deepStrictEqual([[...counts.spaces], counts.personal], [[[ours.spaceId, 1]], 1]);
+          const titlesIn = (place: AgentDocPlace) =>
+            Effect.map(listSpaceDocsForAgent(agent, { place, limit: 10 }), (page) =>
+              titled(page.docs),
+            );
+          assert.deepStrictEqual(yield* titlesIn("personal"), ["Her own"]);
+          assert.deepStrictEqual(
+            yield* titlesIn(yield* findSpaceAccess(yield* team.memberOf(ada), ours.spaceId)),
+            ["Ours"],
+          );
           assert.deepStrictEqual(yield* get(inOurs), ["Ours", "view", "Ours"]);
-          assert.strictEqual(yield* get(own), "none");
+          assert.deepStrictEqual(yield* get(own), ["Her own", "edit", null]);
           assert.strictEqual(yield* get(shared), "none");
           // Bob's access opens nothing to Ada's agent.
-          const closed = yield* listSpaceDocsForAgent(agent, { space: theirs, limit: 10 });
+          const closed = yield* listSpaceDocsForAgent(agent, { place: theirs, limit: 10 });
           assert.deepStrictEqual(closed.docs, []);
 
           const access = yield* findDocAccess(yield* team.memberOf(ada), inOurs);
@@ -120,7 +139,60 @@ describe("the documents a connected agent reaches", () => {
             ),
             "none",
           );
-          assert.strictEqual((yield* countSpaceDocsForAgent(agent)).size, 0);
+          assert.strictEqual((yield* countSpaceDocsForAgent(agent)).spaces.size, 0);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "are a guest's own too, and nobody's once they left the workspace",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam("guest");
+          const { agent, ada, bob } = team;
+          const own = (yield* createDoc(yield* team.memberOf(ada), { title: "Her own" })).id;
+          const access = yield* findDocAccess(yield* team.memberOf(ada), own);
+          const all = Effect.gen(function* () {
+            const { docs: listed } = yield* listSpaceDocsForAgent(agent, { limit: 10 });
+            const { personal } = yield* countSpaceDocsForAgent(agent);
+            const isOpen = yield* getSpaceDocForAgent(agent, access).pipe(
+              Effect.as(true),
+              Effect.catchTag("NoDocAccess", () => Effect.succeed(false)),
+            );
+            return [titled(listed), personal, isOpen];
+          });
+          assert.deepStrictEqual(yield* all, [["Her own"], 1, true]);
+          yield* removeWorkspaceMember(yield* team.memberOf(bob), ada);
+          assert.deepStrictEqual(yield* all, [[], 0, false]);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "are found where they are now, moved into a Space and out again",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam();
+          const { agent, ada } = team;
+          const member = yield* team.memberOf(ada);
+          const { space } = yield* createSpace(member, { name: "Hers" });
+          const own = (yield* createDoc(member, { title: "Her own" })).id;
+          const placeOf = Effect.gen(function* () {
+            const access = yield* findDocAccess(member, own);
+            return (yield* getSpaceDocForAgent(agent, access)).spaceId;
+          });
+          assert.isNull(yield* placeOf);
+          yield* moveDocToSpace(
+            yield* findDocAccess(member, own),
+            yield* findSpaceAccess(member, space.id),
+          );
+          assert.strictEqual(yield* placeOf, space.id);
+          yield* makeDocPrivate(yield* findDocAccess(member, own));
+          assert.isNull(yield* placeOf);
         }),
       ),
     timeout,
@@ -131,7 +203,7 @@ describe("the documents a connected agent reaches", () => {
     () =>
       atLocalDatabase(
         Effect.gen(function* () {
-          const team = yield* makeTeam;
+          const team = yield* makeTeam();
           const ours = yield* team.makeSpace("Ours", []);
           const bob = yield* team.memberOf(team.bob);
           const make = Effect.gen(function* () {
@@ -175,11 +247,17 @@ describe("the documents a connected agent reaches", () => {
     () =>
       atLocalDatabase(
         Effect.gen(function* () {
-          const team = yield* makeTeam;
+          const team = yield* makeTeam();
           const ours = yield* team.makeSpace("Ours", [team.ada]);
           const ids: Array<string> = [];
+          const ada = yield* team.memberOf(team.ada);
           for (let n = 0; n < 5; n += 1) {
-            ids.push((yield* createDocInSpace(ours, { title: `Doc ${n}` })).doc.id);
+            const title = `Doc ${n}`;
+            const doc =
+              n % 2 === 0
+                ? (yield* createDocInSpace(ours, { title })).doc
+                : yield* createDoc(ada, { title });
+            ids.push(doc.id);
           }
           const drizzle = drizzleOf(yield* Database);
           for (const [at, id] of ids.slice(0, 4).entries()) {
@@ -207,34 +285,39 @@ describe("the documents a connected agent reaches", () => {
   );
 
   it.live(
-    "are found by Space, without reading the workspace's other documents",
+    "are found by Space or by owner, without reading the workspace's other documents",
     () =>
       atPlanDatabase(
         Effect.gen(function* () {
-          const team = yield* makeTeam;
+          const team = yield* makeTeam();
           const ours = yield* team.makeSpace("Ours", [team.ada]);
           const theirs = yield* team.makeSpace("Theirs", []);
           const drizzle = drizzleOf(yield* Database);
-          const fill = (spaceId: string | null, count: number) =>
+          const fill = (spaceId: string | null, count: number, ownerId = team.bob) =>
             drizzle.execute(sql`insert into ${docs} (workspace_id, owner_id, space_id, title)
-              select ${team.workspaceId}::uuid, ${team.bob}, ${spaceId}::uuid, 'Doc ' || n
+              select ${team.workspaceId}::uuid, ${ownerId}, ${spaceId}::uuid, 'Doc ' || n
               from generate_series(1, ${count}::int) as n`);
           yield* fill(ours.spaceId, 50);
           yield* fill(theirs.spaceId, 4_000);
           yield* fill(null, 4_000);
+          yield* fill(null, 50, team.ada);
           yield* analyzePlanDatabase;
-          const query = spaceDocsQuery(drizzle, team.agent, undefined, 20);
-          const result = yield* drizzle.execute(
-            sql`explain (analyze, format json) ${query.getSQL()}`,
-          );
-          const nodes = planNodes(decodeExplained(result.rows)[0]["QUERY PLAN"][0].Plan);
-          const scans = nodes.filter((node) => node["Relation Name"] === "docs");
-          assert.isAbove(scans.length, 0);
-          assert.isAtMost(
-            scans.reduce((total, node) => total + rowsVisited(node), 0),
-            50,
-          );
-          yield* drizzle.delete(docs).where(inArray(docs.spaceId, [ours.spaceId, theirs.spaceId]));
+          for (const query of [
+            spaceDocsQuery(drizzle, team.agent, undefined, 20),
+            personalDocsQuery(drizzle, team.agent, undefined, 20),
+          ]) {
+            const result = yield* drizzle.execute(
+              sql`explain (analyze, format json) ${query.getSQL()}`,
+            );
+            const nodes = planNodes(decodeExplained(result.rows)[0]["QUERY PLAN"][0].Plan);
+            const scans = nodes.filter((node) => node["Relation Name"] === "docs");
+            assert.isAbove(scans.length, 0);
+            assert.isAtMost(
+              scans.reduce((total, node) => total + rowsVisited(node), 0),
+              50,
+            );
+          }
+          yield* drizzle.delete(docs).where(eq(docs.workspaceId, team.workspaceId));
         }),
       ),
     planTestTimeout,

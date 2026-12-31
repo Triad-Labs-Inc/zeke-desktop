@@ -25,8 +25,12 @@ import {
   zekeToolTimeoutMillis,
 } from "@zeke/shared";
 import {
+  docLabel,
+  docsForAgents,
+  namesPersonal,
+  personalPlace,
+  personalRow,
   spaceDocIdOf,
-  spaceDocsIn,
   spaceItemRow,
   spaceLabel,
   spaceNounOf,
@@ -52,17 +56,18 @@ import {
   referredTo,
   workspaceTextNotice,
 } from "@zeke/shared/agentWorkspaceReading";
-import { type DocKind, newestDocFormatVersionOf } from "@zeke/shared/docRules";
+import { type DocKind, isPersonalDoc, newestDocFormatVersionOf } from "@zeke/shared/docRules";
 import { parseA1Range } from "@zeke/shared/studioSheets";
 import { DateTime, Effect } from "effect";
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
+import type { StudioPrivateRead } from "./store/studioWorkspaceSendOps.ts";
 import { type DmGrantLookup, dmsOpenTo } from "./studioDmGrants.ts";
 import type { SpaceDocViews } from "./studioSpaceDocViews.ts";
 import type { StudioSpaceEditingService } from "./studioSpaceEditing.ts";
 import type { StudioWorkspaceService, WorkspaceReadFailed } from "./StudioWorkspace.ts";
 
 /**
- * How agents read the workspace's channels, tagged direct messages and Spaces.
+ * How agents read the workspace's channels, tagged direct messages, Spaces and Personal.
  *
  * Studio lets these tools through in every permission mode, so all rules are here:
  *
@@ -71,8 +76,10 @@ import type { StudioWorkspaceService, WorkspaceReadFailed } from "./StudioWorksp
  *   proof: each call first asks for the person's own list ({@link openPlace}).
  * - A direct message is readable only in the thread where they tagged it
  *   (`studioDmGrants.ts`), whatever the permission mode.
- * - Only what is in a Space the person is in is listed or read, never their
- *   private documents, nor one shared with them on its own.
+ * - Of documents, only what is in a Space the person is in or in their Personal is listed or
+ *   read, never one that was only shared with them.
+ * - What is said in a private place, an item in Personal too, is noted before it is told
+ *   ({@link noteRead}).
  * - What is not there gets one answer, whether it is gone, private, another
  *   workspace's, or never was.
  * - What people wrote only goes into string fields, cleaned (`cleanAgentText`),
@@ -111,7 +118,7 @@ const spaceNotFound = refuse("not_found", "The person is in no Space with that I
 const notInSpaces = (kind: DocKind) =>
   refuse(
     "not_found",
-    `There is no ${spaceNounOf[kind]} with that ID in the Spaces the person is in.`,
+    `There is no ${spaceNounOf[kind]} with that ID in the person's Personal or the Spaces they are in.`,
   );
 export const dmNotOpened =
   "Only the person can open a direct message to you, by tagging it with @ in this thread themselves. Tagging someone who is in it only names them. No permission mode changes this, and a thread another thread started, or one that only reads, can't be given any. If you need it, ask the person to tag it.";
@@ -142,7 +149,7 @@ const answerMarginMillis = 1_000;
 export interface WorkspaceReadingDeps extends DmGrantLookup {
   readonly workspace: StudioWorkspaceService;
   readonly store: DmGrantLookup["store"] & Pick<StudioStoreService, "notePrivateRead">;
-  /** What is read of a Space's doc or whiteboard is what may be changed there (`studioSpaceEditing.ts`). */
+  /** What is read of an item is what may be changed there (`studioSpaceEditing.ts`). */
   readonly views: SpaceDocViews;
   readonly spaceLost: StudioSpaceEditingService["spaceLost"];
 }
@@ -159,13 +166,17 @@ interface Caller {
 type Failure = WorkspaceReadFailed | StudioStoreError;
 type Answer<E> = Effect.Effect<ZekeToolResponse, E>;
 
-/** A channel or direct message the caller may read now. */
-interface Place extends AgentPlace {
+interface ReadPlace {
+  readonly id: string;
+  readonly kind: StudioPrivateRead["kind"];
   /** Not everyone in the workspace can read it. */
   readonly isPrivate: boolean;
   /** What the person is told was read: "# eng-leads", "DM with Priya", or "notes" for their own. */
   readonly readAs: string;
 }
+
+/** A channel or direct message the caller may read now. */
+interface Place extends AgentPlace, Omit<ReadPlace, "kind"> {}
 
 const channelPlace = (channel: Channel): Place => ({
   id: channel.id,
@@ -220,7 +231,7 @@ const openPlace = (
 const noteRead = (
   { store }: WorkspaceReadingDeps,
   { scope, chatId }: Caller,
-  { id, kind, isPrivate, readAs }: Place,
+  { id, kind, isPrivate, readAs }: ReadPlace,
 ) =>
   isPrivate
     ? store.notePrivateRead(scope, { chatId, placeId: id, kind, label: readAs })
@@ -402,14 +413,14 @@ export const makeStudioWorkspaceReading = (deps: WorkspaceReadingDeps) => {
       return answer(readSearchHits(place, found, nextCursor, names));
     });
 
-  /** The person's Spaces and what is in them, both as of now. */
+  /** The person's Spaces, and what is in them and in Personal, as of now. */
   const readSpaces = (scope: StudioScope) =>
     Effect.gen(function* () {
       const [{ spaces }, { docs }] = yield* Effect.all(
         [workspace.spaces(scope), workspace.docs(scope)],
         { concurrency: 2 },
       );
-      return { spaces, docs: spaceDocsIn(docs, spaces) };
+      return { spaces, docs: docsForAgents(docs, spaces) };
     });
 
   const listSpaces = (
@@ -418,13 +429,15 @@ export const makeStudioWorkspaceReading = (deps: WorkspaceReadingDeps) => {
   ): Answer<Failure> =>
     Effect.gen(function* () {
       const { spaces, docs } = yield* readSpaces(scope);
-      const page = pageOf(spaces, args);
-      if (page === undefined) return badCursor;
-      const counts = Map.groupBy(docs, ({ spaceId }) => spaceId);
-      return answer({
-        spaces: page.shown.map((space) => spaceRow(space, counts.get(space.id)?.length ?? 0)),
-        ...page.next,
-      });
+      const held = Map.groupBy(docs, ({ spaceId }) => spaceId);
+      const page = pageOf(
+        [
+          personalRow(held.get(null)?.length ?? 0),
+          ...spaces.map((space) => spaceRow(space, held.get(space.id)?.length ?? 0)),
+        ],
+        args,
+      );
+      return page === undefined ? badCursor : answer({ spaces: page.shown, ...page.next });
     });
 
   const listSpaceItems = (
@@ -434,10 +447,11 @@ export const makeStudioWorkspaceReading = (deps: WorkspaceReadingDeps) => {
     Effect.gen(function* () {
       const { scope } = caller;
       const { spaces, docs } = yield* readSpaces(scope);
+      const isPersonal = reference !== undefined && namesPersonal(reference);
       const id =
         reference === undefined ? undefined : referredTo(reference, ["space"])?.toLowerCase();
       const space = spaces.find((each) => each.id === id);
-      if (reference !== undefined && space === undefined) {
+      if (reference !== undefined && !isPersonal && space === undefined) {
         if (id !== undefined && caller.canStillAct()) {
           yield* deps.spaceLost(caller, { spaceId: id });
         }
@@ -445,7 +459,9 @@ export const makeStudioWorkspaceReading = (deps: WorkspaceReadingDeps) => {
       }
       const page = pageOf(
         docs
-          .filter(({ spaceId }) => space === undefined || spaceId === space.id)
+          .filter(({ spaceId }) =>
+            isPersonal ? spaceId === null : space === undefined || spaceId === space.id,
+          )
           .toSorted(
             (a, b) => DateTime.toEpochMillis(b.editedAt) - DateTime.toEpochMillis(a.editedAt),
           ),
@@ -453,7 +469,11 @@ export const makeStudioWorkspaceReading = (deps: WorkspaceReadingDeps) => {
       );
       if (page === undefined) return badCursor;
       return answer({
-        ...(space === undefined ? {} : { space: { id: space.id, name: spaceLabel(space) } }),
+        ...(isPersonal
+          ? { space: personalPlace }
+          : space === undefined
+            ? {}
+            : { space: { id: space.id, name: spaceLabel(space) } }),
         items: page.shown.map((doc) =>
           spaceItemRow(doc, spaces, scope.workspaceId, workspace.origin),
         ),
@@ -461,7 +481,7 @@ export const makeStudioWorkspaceReading = (deps: WorkspaceReadingDeps) => {
       });
     });
 
-  /** One of a `kind` in a Space, as it is now, with all of its Yjs document. */
+  /** One of a `kind` in a Space or in Personal, as it is now, with all of its Yjs document. */
   const openSpaceItem = (caller: Caller, kind: DocKind, reference: string) =>
     Effect.gen(function* () {
       const { scope, chatId } = caller;
@@ -480,15 +500,15 @@ export const makeStudioWorkspaceReading = (deps: WorkspaceReadingDeps) => {
         { concurrency: 2 },
       );
       const doc =
-        details === null ? undefined : spaceDocsIn([{ ...details, _tag: "Doc" }], spaces)[0];
+        details === null ? undefined : docsForAgents([{ ...details, _tag: "Doc" }], spaces)[0];
       if (doc === undefined) {
-        const lost = deps.views.now()({ scope, chatId }, docId);
+        const lostSpaceId = deps.views.now()({ scope, chatId }, docId)?.spaceId ?? null;
         if (
-          lost !== undefined &&
-          spaces.every(({ id }) => id !== lost.spaceId) &&
+          lostSpaceId !== null &&
+          spaces.every(({ id }) => id !== lostSpaceId) &&
           caller.canStillAct()
         ) {
-          yield* deps.spaceLost(caller, { spaceId: lost.spaceId, docId });
+          yield* deps.spaceLost(caller, { spaceId: lostSpaceId, docId });
         }
         return no(notInSpaces(kind));
       }
@@ -509,6 +529,12 @@ export const makeStudioWorkspaceReading = (deps: WorkspaceReadingDeps) => {
         );
       }
       if (!caller.canStillAct()) return no(stopped);
+      yield* noteRead(deps, caller, {
+        id: doc.id,
+        kind: "doc",
+        isPrivate: isPersonalDoc(doc),
+        readAs: docLabel(doc),
+      });
       const update = yield* workspace.docState(scope, docId);
       const row = spaceItemRow(doc, spaces, scope.workspaceId, workspace.origin);
       return { ok: true, doc, update, row } as const;

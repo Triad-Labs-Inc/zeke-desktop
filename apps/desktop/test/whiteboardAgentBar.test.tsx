@@ -211,7 +211,7 @@ const wordsOf = async () =>
 const lists = (zeke: Awaited<ReturnType<typeof open>>["zeke"]) =>
   zeke.docCalls.filter(({ name }) => name === "listDocAgentRuns");
 
-describe("the line over a Space's whiteboard an agent changed", () => {
+describe("the line over a whiteboard an agent changed", () => {
   it("says whose agent added what, and outlines it and goes there while it is looked at", async () => {
     const { user, showItems } = await open();
     expect((await wordsOf())[0]).toMatch(/^Maya added 1 note with Claude Code.+/);
@@ -328,10 +328,9 @@ describe("the line over a Space's whiteboard an agent changed", () => {
     }
   });
 
-  it("asks nothing for a whiteboard of the person's own", async () => {
+  it("is over a whiteboard in Personal just the same", async () => {
     const { zeke } = await open({ isInSpace: false });
-    expect(lists(zeke)).toEqual([]);
-    noBar();
-    expect(given().coveredTop).toBe(0);
+    await bar();
+    expect(lists(zeke)).toHaveLength(1);
   });
 });

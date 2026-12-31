@@ -2,7 +2,7 @@ import { docEditorNames } from "./docAgentRunWords.ts";
 import type { DocKind } from "./docRules.ts";
 
 /**
- * A change a Studio agent makes to a doc of any kind in one of the person's Spaces: made at once, or
+ * A change a Studio agent makes to a doc of any kind in one of the person's Spaces or in Personal: made at once, or
  * first shown to them to allow or decline. Effect-free, for the window and main alike. What decides
  * which is main's alone (`studioSpaceEditing.ts`); what it changed is the server's to say
  * (`DocAgentRuns.ts`).
@@ -24,7 +24,7 @@ export type StudioSpaceEditStatus =
   | "refused"
   | "failed";
 
-/** What agents can change in a Space. */
+/** What agents can change. */
 export type StudioSpaceEditKind = DocKind;
 
 export interface StudioSpaceEdit {
@@ -40,7 +40,8 @@ export interface StudioSpaceEdit {
   readonly docKind: StudioSpaceEditKind;
   /** As they were called when it was last looked up. */
   readonly title: string;
-  readonly spaceName: string;
+  /** `null` in Personal. */
+  readonly spaceName: string | null;
   /** Who makes the change with the person, such as "Claude Code". */
   readonly agent: string;
   /** Who changed it first, `"you"` for the person; empty when nobody can say. */
@@ -80,11 +81,16 @@ export const studioSpaceEditPlace = ({
   docKind,
   spaceName,
 }: Pick<StudioSpaceEdit, "docKind" | "spaceName">): string =>
-  `${placeWords[docKind]} in ${spaceName}`;
+  `${placeWords[docKind]} in ${spaceName ?? "Personal"}`;
 
 /** Why they are asked, and what happens if they allow it. */
-export const studioSpaceEditReason = ({ spaceName }: Pick<StudioSpaceEdit, "spaceName">): string =>
-  `You didn’t tag ${spaceName}. Changes go live for everyone there, and you can undo them.`;
+export const studioSpaceEditReason = ({
+  spaceName,
+  title,
+}: Pick<StudioSpaceEdit, "spaceName" | "title">): string =>
+  spaceName === null
+    ? `You didn’t tag ${title}. Changes show at once, also for anyone you shared it with, and you can undo them.`
+    : `You didn’t tag ${spaceName}. Changes go live for everyone there, and you can undo them.`;
 
 /** "Jonah changed it first". */
 export const studioSpaceEditChangedFirst = ({

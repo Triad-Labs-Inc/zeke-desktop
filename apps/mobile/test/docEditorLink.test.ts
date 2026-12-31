@@ -1439,8 +1439,8 @@ describe("what agents changed in a Space's doc", () => {
     expect(context.lines()).toHaveLength(1);
   });
 
-  it("asks nothing for a private doc, or once the doc is gone", async () => {
-    expect((await openedWith({ listed: plans })).agentRunLists()).toBe(0);
+  it("has a line for a doc in Personal just the same, and none once the doc is gone", async () => {
+    expect((await openedWith({ listed: { ...plans, spaceId: null } })).lines()).toHaveLength(1);
     const context = await openedWith();
     context.requests.at(-1)?.listener.state(liveState({ status: "access-ended" }));
     await settle();

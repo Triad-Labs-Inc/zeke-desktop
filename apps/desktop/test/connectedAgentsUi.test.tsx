@@ -250,11 +250,13 @@ describe("One connected agent", () => {
     const send = screen.getByRole("switch", { name: "Send messages" });
     await user.click(send);
     expect(send.ariaChecked).toBe("false");
-    await user.click(screen.getByRole("switch", { name: "Create and edit in Spaces" }));
-    expect((await screen.findByRole("alert")).textContent).toBe("Zeke could not save that.");
-    expect(screen.getByRole("switch", { name: "Create and edit in Spaces" }).ariaChecked).toBe(
-      "true",
+    await user.click(
+      screen.getByRole("switch", { name: "Create and edit in Spaces and Personal" }),
     );
+    expect((await screen.findByRole("alert")).textContent).toBe("Zeke could not save that.");
+    expect(
+      screen.getByRole("switch", { name: "Create and edit in Spaces and Personal" }).ariaChecked,
+    ).toBe("true");
     expect(send.ariaChecked).toBe("false");
     expect(
       zeke.connectedAgentCalls
@@ -442,40 +444,40 @@ describe("The workspace's switch", () => {
   });
 });
 
-describe("The workspace's switch, turned on again", () => {
-  const setUp = async (allow: Options["setConnectedAgentWorkspaces"]) => {
-    let enabled = false;
-    const waits = () =>
-      fakeAgent({
-        seen: enabled ? "seen-on" : "seen-off",
-        workspaces: [place(fernhill, { turnedOff: !enabled, mustAllowAgain: true })],
-      });
-    const elsewhere = fakeAgent({
-      id: "agent-codex",
-      name: "Codex",
-      workspaces: [place(fernhill), place(marlow, { mustAllowAgain: true })],
+const setUp = async (allow: Options["setConnectedAgentWorkspaces"]) => {
+  let enabled = false;
+  const waits = () =>
+    fakeAgent({
+      seen: enabled ? "seen-on" : "seen-off",
+      workspaces: [place(fernhill, { turnedOff: !enabled, mustAllowAgain: true })],
     });
-    const opened = await openSettings({
-      listConnectedAgents: () => done(fakeAgentList([waits(), elsewhere])),
-      readWorkspaceConnectedAgents: () => done(fakeWorkspaceSwitch(enabled, 0)),
-      setWorkspaceConnectedAgents: (_account, _workspace, change) => {
-        enabled = change.enabled;
-        return done(fakeWorkspaceSwitch(enabled, 0));
-      },
-      ...(allow === undefined ? {} : { setConnectedAgentWorkspaces: allow }),
-    });
-    const { user, sections } = opened;
-    await user.click(within(sections).getByRole("button", { name: "Workspace" }));
-    const toggle = await screen.findByRole("switch", { name: "Allow connected agents" });
-    expect(screen.queryByText("Claude Code is waiting for you")).toBeNull();
-    await user.click(toggle);
-    const button = await screen.findByRole("button", {
-      name: "Allow Claude Code in Fernhill Labs",
-    });
-    expect(screen.queryByText("Codex is waiting for you")).toBeNull();
-    return { ...opened, button };
-  };
+  const elsewhere = fakeAgent({
+    id: "agent-codex",
+    name: "Codex",
+    workspaces: [place(fernhill), place(marlow, { mustAllowAgain: true })],
+  });
+  const opened = await openSettings({
+    listConnectedAgents: () => done(fakeAgentList([waits(), elsewhere])),
+    readWorkspaceConnectedAgents: () => done(fakeWorkspaceSwitch(enabled, 0)),
+    setWorkspaceConnectedAgents: (_account, _workspace, change) => {
+      enabled = change.enabled;
+      return done(fakeWorkspaceSwitch(enabled, 0));
+    },
+    ...(allow === undefined ? {} : { setConnectedAgentWorkspaces: allow }),
+  });
+  const { user, sections } = opened;
+  await user.click(within(sections).getByRole("button", { name: "Workspace" }));
+  const toggle = await screen.findByRole("switch", { name: "Allow connected agents" });
+  expect(screen.queryByText("Claude Code is waiting for you")).toBeNull();
+  await user.click(toggle);
+  const button = await screen.findByRole("button", {
+    name: "Allow Claude Code in Fernhill Labs",
+  });
+  expect(screen.queryByText("Codex is waiting for you")).toBeNull();
+  return { ...opened, button };
+};
 
+describe("The workspace's switch, turned on again", () => {
   it("lets the person allow their own waiting agent right there", async () => {
     const { zeke, user, button } = await setUp(() =>
       done(fakeAgent({ workspaces: [place(fernhill, { allowed: true })] })),

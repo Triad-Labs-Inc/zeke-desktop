@@ -27,14 +27,16 @@ import { type AddThreadMessageInput, isOpenQuestionSql } from "./studioThreadMes
  * one transaction with it. So a Stop, or the person going on, closes it as any question: it
  * keeps `waiting` then, and nothing can send it any more.
  *
- * Beside them, the private channels and direct messages whose words a thread may hold: what
+ * Beside them, the private channels, direct messages and items in Personal whose words a thread
+ * may hold: what
  * it read, what it was told by a thread that did (a trigger on `thread_messages`), and what it
  * read of such a thread.
  */
 
 export interface StudioPrivateRead {
   readonly placeId: string;
-  readonly kind: "channel" | "dm";
+  /** `doc`: an item in the person's Personal. */
+  readonly kind: "channel" | "dm" | "doc";
   /** "#eng-leads" or "DM with Priya", as it was called then. */
   readonly label: string;
   readonly isThroughThread: boolean;
@@ -102,7 +104,7 @@ const decodeReasons = Schema.decodeUnknownSync(
       Schema.Struct({ kind: Schema.Literal("everyone") }),
       Schema.Struct({
         kind: Schema.Literal("private_read"),
-        place: Schema.Literals(["channel", "dm"]),
+        place: Schema.Literals(["channel", "dm", "doc"]),
         label: Schema.String,
         isThroughThread: Schema.Boolean,
       }),
@@ -130,7 +132,7 @@ const decodeColumns = Schema.decodeUnknownSync(
 const decodePrivateRead = Schema.decodeUnknownSync(
   Schema.Struct({
     place_id: Schema.String,
-    kind: Schema.Literals(["channel", "dm"]),
+    kind: Schema.Literals(["channel", "dm", "doc"]),
     label: Schema.String,
     is_through_thread: Schema.Literals([0, 1]),
   }),
@@ -380,7 +382,7 @@ export const makeWorkspaceSendOps = (args: {
     notePrivateRead: (input: {
       readonly chatId: string;
       readonly placeId: string;
-      readonly kind: "channel" | "dm";
+      readonly kind: StudioPrivateRead["kind"];
       readonly label: string;
     }): void =>
       runOp("note_private_read", () => {

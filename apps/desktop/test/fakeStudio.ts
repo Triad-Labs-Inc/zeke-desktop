@@ -1276,6 +1276,12 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         ...(request.fullAccessMaySend !== undefined
           ? { fullAccessMaySend: request.fullAccessMaySend }
           : {}),
+        ...(request.fullAccessMayEditSpaces !== undefined
+          ? { fullAccessMayEditSpaces: request.fullAccessMayEditSpaces }
+          : {}),
+        ...(request.fullAccessMayEditPersonal !== undefined
+          ? { fullAccessMayEditPersonal: request.fullAccessMayEditPersonal }
+          : {}),
       };
       currentSnapshot = { ...currentSnapshot, settings };
       return Promise.resolve<StudioAnswer<StudioSettings>>({ ok: true, data: settings });

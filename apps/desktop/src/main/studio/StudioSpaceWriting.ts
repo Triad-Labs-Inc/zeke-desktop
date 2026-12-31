@@ -13,7 +13,7 @@ import type {
 import { Context, type Effect, Schema } from "effect";
 
 /**
- * The one way a Studio agent's change reaches a doc of any kind in a Space, apart from what reads
+ * The one way a Studio agent's change reaches a doc of any kind, apart from what reads
  * it (`StudioWorkspace.ts`), which cannot change anything. It only carries: which doc an agent may
  * change, and whether the person is asked first, is `studioSpaceEditing.ts`'s to decide.
  */
@@ -37,7 +37,7 @@ export class SpaceWriteFailed extends Schema.TaggedError<
 export class StudioSpaceWriting extends Context.Service<
   StudioSpaceWriting,
   {
-    /** Done once for one `callId`, however often it is sent, and only in the Space it names. */
+    /** Done once for one `callId`, however often it is sent, and only in the place it names. */
     readonly edit: (
       scope: StudioScope,
       docId: string,
