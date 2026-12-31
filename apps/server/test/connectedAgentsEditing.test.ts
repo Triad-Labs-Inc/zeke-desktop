@@ -25,7 +25,7 @@ import { TestClock } from "effect/testing";
 import { makeAgentReads } from "../src/connectedAgents/agentReads.ts";
 import { type AgentEdit, makeAgentSpaceWrites } from "../src/connectedAgents/agentSpaceWrites.ts";
 import { answerMcp } from "../src/connectedAgents/agentMcpServer.ts";
-import { depsOf, listOf, mcpRequest, toolCall } from "./testAgentCalls.ts";
+import { depsOf, listOf, mcpRequest, postMcp, toolAnswerOf, toolCall } from "./testAgentCalls.ts";
 import {
   boardOf,
   deckOf,
@@ -1133,6 +1133,43 @@ describe("a write", () => {
         );
         assert.include((yield* read(t, "doc", docId)).text, "By the agent");
         assert.lengthOf(yield* runsOf(t, docId), 1);
+        yield* t.cleanUp;
+      }),
+    timeout,
+  );
+
+  it.live(
+    "is taken one at a time from a batch, and the rest can be sent again",
+    () =>
+      Effect.gen(function* () {
+        const t = yield* editing;
+        const { doc } = t.ids.docs;
+        const adding = (word: string) => ({
+          doc,
+          ops: [{ op: "insert_blocks", after: null, markdown: word }],
+          callId: word,
+        });
+        const words = ["Oak", "Elm", "Ash"];
+        const answer = yield* postMcp(
+          t,
+          t.token,
+          words.map((word, at) =>
+            toolCall("edit_doc", { workspace: t.ids.harbor, ...adding(word) }, at + 1),
+          ),
+        );
+        const said = yield* Effect.promise((): Promise<unknown> => answer.json());
+        const answers = listOf(said).map(({ result }) => toolAnswerOf(result));
+        assert.lengthOf(answers, 3);
+        assert.lengthOf(
+          answers.filter(({ refused }) => !refused),
+          1,
+        );
+        for (const { text } of answers.filter(({ refused }) => refused)) {
+          assert.include(text, "this one was not tried");
+        }
+        for (const word of words) done(yield* t.call("edit_doc", adding(word)));
+        const { text } = yield* read(t, "doc", doc);
+        for (const word of words) assert.lengthOf(text.split(word), 2, word);
         yield* t.cleanUp;
       }),
     timeout,

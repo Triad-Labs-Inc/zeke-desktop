@@ -38,6 +38,20 @@ const instructions = `Zeke is where a team talks (channels, threads and direct m
 /** The SDK's own messages can hold a tool's arguments, so none is written anywhere. */
 const silent = { debug: () => {}, warn: () => {} };
 
+/**
+ * For another change in one batch: to change a large workbook can take seconds of work, and a
+ * request has only so many. It may have been done by an earlier call, so this says nothing of that.
+ */
+const oneAtATime = {
+  content: [
+    {
+      type: "text" as const,
+      text: "Zeke takes one change in a request, so this one was not tried. Send it by itself, with the same `callId`.",
+    },
+  ],
+  isError: true,
+};
+
 export interface McpCall extends AgentReadsDeps, AgentSpaceWritesDeps {
   readonly connection: AgentConnection;
   /** Without the headers that carry a token or a cookie, and without its body. */
@@ -76,6 +90,7 @@ export const answerMcp = ({
       ...(callTimeout === undefined ? {} : { callTimeout }),
     };
     let ended = false;
+    let changes = 0;
 
     /** `stopped` aborts with the request, whoever or whatever ends it. */
     const makeServer = (stopped: AbortSignal) => {
@@ -98,9 +113,11 @@ export const answerMcp = ({
             inputSchema: tool.input,
             annotations: { ...tool.hints },
           },
-          (input, { mcpReq }) =>
+          (input, { mcpReq }) => {
+            changes += tool.needs === "edit" ? 1 : 0;
+            if (tool.needs === "edit" && changes > 1) return oneAtATime;
             // Without the signals a tool would go on, and write, with nobody waiting.
-            Effect.runPromiseWith(context)(
+            return Effect.runPromiseWith(context)(
               tool.call(agent, input).pipe(
                 Effect.catchTag("NoAgentConnection", () => {
                   ended = true;
@@ -119,7 +136,8 @@ export const answerMcp = ({
                 })),
               ),
               { signal: AbortSignal.any([stopped, mcpReq.signal]) },
-            ),
+            );
+          },
         );
       }
       return server;
