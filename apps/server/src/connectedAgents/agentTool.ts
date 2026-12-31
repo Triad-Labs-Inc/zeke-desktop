@@ -27,6 +27,7 @@ import { type Duration, Effect, Schema } from "effect";
 import { z } from "zod";
 import { databaseFailures, runOn } from "../Workspaces.ts";
 import type { AgentReads } from "./agentReads.ts";
+import type { AgentSpaceWrites } from "./agentSpaceWrites.ts";
 import { appIdentityOf } from "./appIdentity.ts";
 
 /**
@@ -68,6 +69,7 @@ export interface CallingAgent {
   /** Of the links to docs this server gives. */
   readonly origin: string;
   readonly reads: AgentReads;
+  readonly spaceWrites: AgentSpaceWrites;
   /** Another limit than ours, for tests. */
   readonly callTimeout?: Duration.Input;
 }
@@ -95,7 +97,7 @@ type Reached<N extends Names> = {
 
 type ToolAnswer = Effect.Effect<
   Readonly<Record<string, unknown>>,
-  AgentToolRefusal | WorkspacesUnavailable
+  AgentToolRefusal | WorkspacesUnavailable | NoAgentConnection
 >;
 
 /** What a tool says of itself. One that only reads has no say in its hints. */
@@ -144,21 +146,38 @@ export const closedDmsHint = (connection: AgentConnection) =>
 
 const refuse = (message: string) => Effect.fail(new AgentToolRefusal({ message }));
 
+const switchedOnBy = { send: "Send messages", edit: "Create and edit in Spaces" } as const;
+
+const mayNotYet = (connection: AgentConnection, need: Exclude<AgentNeed, "read">) =>
+  refuse(
+    `Nothing was done: this agent may not do that yet. To let it, the person goes to ${settingsOf(connection)} in Zeke and turns on ${switchedOnBy[need]}.`,
+  );
+
+const workspaceRefusals = (connection: AgentConnection) => ({
+  NotAWorkspaceMember: () =>
+    refuse(
+      "There is no workspace with that ID, or the person is not in it. list_workspaces gives the ones you can use.",
+    ),
+  AgentWorkspaceNotAllowed: () =>
+    refuse(
+      `That is not one of the workspaces picked for this agent. To add it, the person goes to ${settingsOf(connection)} in Zeke.`,
+    ),
+  ConnectedAgentsTurnedOff: () =>
+    // Not which: the person may never have picked it for this agent.
+    refuse("An admin turned off connected agents in that workspace, so you can't use it."),
+});
+
+/** For a write that found, under its locks, that the agent may not do it any more. */
+export const writeRefusals = (connection: AgentConnection, need: Exclude<AgentNeed, "read">) => ({
+  ...workspaceRefusals(connection),
+  AgentMayNot: () => mayNotYet(connection, need),
+});
+
 const findWorkspace = ({ connection, database }: CallingAgent, workspaceId: string) =>
   runOn(database)(findAgentWorkspace(connection, workspaceId)).pipe(
     Effect.catchTags({
       ...databaseFailures,
-      NotAWorkspaceMember: () =>
-        refuse(
-          "There is no workspace with that ID, or the person is not in it. list_workspaces gives the ones you can use.",
-        ),
-      AgentWorkspaceNotAllowed: () =>
-        refuse(
-          `That is not one of the workspaces picked for this agent. To add it, the person goes to ${settingsOf(connection)} in Zeke.`,
-        ),
-      ConnectedAgentsTurnedOff: () =>
-        // Not which: the person may never have picked it for this agent.
-        refuse("An admin turned off connected agents in that workspace, so you can't use it."),
+      ...workspaceRefusals(connection),
     }),
   );
 
@@ -207,7 +226,7 @@ const findSpace = ({ database }: CallingAgent, { member }: AgentWorkspace, refer
   );
 };
 
-const readToolOf = {
+export const readToolOf = {
   doc: "read_doc",
   slides: "read_slides",
   sheets: "read_sheets",
@@ -254,7 +273,6 @@ const mayDo: Readonly<Record<AgentNeed, (connection: AgentConnection) => boolean
   send: ({ canSend }) => canSend,
   edit: ({ canEdit }) => canEdit,
 };
-const switchedOnBy = { send: "Send messages", edit: "Create and edit in Spaces" } as const;
 
 /**
  * Before a tool of `need` does anything. The browser's own way to ask for more goes here too.
@@ -264,11 +282,7 @@ const switchedOnBy = { send: "Send messages", edit: "Create and edit in Spaces" 
  * rows locked (`agentConnections.ts` has the order of the locks).
  */
 const checkNeed = ({ connection }: AgentWorkspace, need: AgentNeed) =>
-  need === "read" || mayDo[need](connection)
-    ? Effect.void
-    : refuse(
-        `Nothing was done: this agent may not do that yet. To let it, the person goes to ${settingsOf(connection)} in Zeke and turns on ${switchedOnBy[need]}.`,
-      );
+  need === "read" || mayDo[need](connection) ? Effect.void : mayNotYet(connection, need);
 
 /** Longer than any read should take, and shorter than apps wait. */
 const callTimeout = "20 seconds";
@@ -359,6 +373,7 @@ export const defineAgentTool = <Input extends z.ZodRawShape, N extends Names = {
       call: {
         readonly workspace: AgentWorkspace;
         readonly reads: AgentReads;
+        readonly spaceWrites: AgentSpaceWrites;
       } & Reached<N>,
       input: z.output<z.ZodObject<Input>>,
     ) => ToolAnswer;
@@ -397,8 +412,13 @@ export const defineAgentTool = <Input extends z.ZodRawShape, N extends Names = {
         };
         return yield* declaration.run(
           // `naming` refuses a call without what `names` requires.
-          // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- as above
-          { workspace, reads: agent.reads, ...(reached as unknown as Reached<N>) },
+          {
+            workspace,
+            reads: agent.reads,
+            spaceWrites: agent.spaceWrites,
+            // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- as above
+            ...(reached as unknown as Reached<N>),
+          },
           own.parse(input),
         );
       }),

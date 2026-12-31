@@ -6,7 +6,7 @@ export const readSheets = defineAgentTool({
   name: "read_sheets",
   title: "Read sheets",
   description:
-    "Read a workbook in one of the person's Spaces as it is now: its sheets, charts and named ranges, and the cells of one sheet, row by row, with how they are formatted, in pages. A cell gives what was typed in it: a formula is there as its formula, not what it comes to. A cell that is not in the answer is blank.",
+    "Read a workbook in one of the person's Spaces as it is now: its sheets, charts and named ranges, and the cells of one sheet, row by row, with how they are formatted, in pages. A cell gives what was typed in it: a formula is there as its formula, not what it comes to. A cell that is not in the answer is blank. `version` is of this very page: edit_sheets takes it.",
   needs: "read",
   names: { doc: "sheets" },
   input: {
@@ -21,6 +21,10 @@ export const readSheets = defineAgentTool({
   },
   run: (call, { page, ...asked }) =>
     readInSpace(call, page, ({ readSpaceSheetsPage }, { update }) =>
-      readSpaceSheetsPage(update, { ...asked, ...(page === undefined ? {} : { page }) }),
+      readSpaceSheetsPage(update, {
+        ...asked,
+        isVersioned: true,
+        ...(page === undefined ? {} : { page }),
+      }),
     ),
 });

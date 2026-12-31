@@ -17,6 +17,7 @@ import { workspaceTextNotice } from "@zeke/shared/agentWorkspaceReading";
 import { Effect } from "effect";
 import { answerMcp } from "../src/connectedAgents/agentMcpServer.ts";
 import { makeAgentReads } from "../src/connectedAgents/agentReads.ts";
+import { makeAgentSpaceWrites } from "../src/connectedAgents/agentSpaceWrites.ts";
 import { type AgentTool, defineAgentTool, givenText } from "../src/connectedAgents/agentTool.ts";
 import { agentTools } from "../src/connectedAgents/agentTools.ts";
 import {
@@ -56,6 +57,11 @@ describe("the list of tools", () => {
         ["read_slides", "read"],
         ["read_sheets", "read"],
         ["read_whiteboard", "read"],
+        ["create_item", "edit"],
+        ["edit_doc", "edit"],
+        ["edit_slides", "edit"],
+        ["edit_sheets", "edit"],
+        ["edit_whiteboard", "edit"],
       ],
     );
     for (const tool of agentTools) {
@@ -70,7 +76,13 @@ describe("the list of tools", () => {
           openWorldHint: false,
         });
       } else {
-        assert.isFalse(tool.hints.readOnlyHint, tool.name);
+        assert.deepStrictEqual(tool.hints, {
+          readOnlyHint: false,
+          // An edit can take away what people wrote; a new item takes nothing.
+          destructiveHint: tool.name !== "create_item",
+          idempotentHint: true,
+          openWorldHint: false,
+        });
       }
       const takesWorkspace = "workspace" in tool.input.shape;
       assert.strictEqual(takesWorkspace, tool.name !== "list_workspaces", tool.name);
@@ -99,7 +111,7 @@ describe("a workspace", () => {
     "is closed to every tool unless the person is in it and picked it",
     () =>
       Effect.gen(function* () {
-        const t = yield* makeHarbor();
+        const t = yield* makeHarbor("member", { edit: true });
         const every = (workspace: string, words: string) =>
           Effect.forEach(Object.entries(callsOf(t.ids, "general")), ([name, input]) =>
             Effect.map(t.call(name, input, workspace), ({ refused, text }) => {
@@ -134,7 +146,7 @@ describe("a workspace", () => {
         yield* t.connect(t.clientId, {
           workspaces: [t.ids.harbor, t.fernhill],
           send: false,
-          edit: false,
+          edit: true,
         });
         yield* works;
         yield* t.db(leaveWorkspace(yield* t.memberOf(t.adaId)));
@@ -169,7 +181,7 @@ describe("a workspace", () => {
     "is closed the moment the person disconnects the agent",
     () =>
       Effect.gen(function* () {
-        const t = yield* makeHarbor();
+        const t = yield* makeHarbor("member", { edit: true });
         const { connection } = yield* t.db(findAgentWorkspace(t.connection, t.ids.harbor));
         assert.isFalse((yield* t.call("list_channels", {})).refused);
         yield* t.db(endAgentConnection(t.connection));
@@ -391,12 +403,14 @@ describe("a channel", () => {
         const t = yield* makeHarbor();
         yield* t.setOpen(t.ids.dm, true);
         const real = makeAgentReads(depsOf(t));
+        const spaceWrites = makeAgentSpaceWrites(depsOf(t), real);
         const tool = agentTools.find(({ name }) => name === "list_channels");
         const answer = yield* (
           tool?.call(
             {
               connection: t.connection,
               ...depsOf(t),
+              spaceWrites,
               reads: {
                 ...real,
                 channels: (workspace) =>

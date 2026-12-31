@@ -29,6 +29,7 @@ import {
   problemAnswer,
 } from "./approvals.ts";
 import { approvalScript } from "./approvalScript.ts";
+import type { AgentSpaceWritesDeps } from "./agentSpaceWrites.ts";
 import { baseAgentScopes, requestedAgentScopes } from "./agentScopes.ts";
 import { newAppFromHeader } from "./clientDiscovery.ts";
 import { makeClientDocuments } from "./clientDocuments.ts";
@@ -63,6 +64,8 @@ export interface ConnectedAgentsDeps
   readonly allowsCall: (connectionId: string) => Effect.Effect<boolean>;
   /** What a doc's room holds now. */
   readonly readSnapshot: DocRooms["Service"]["readSnapshot"];
+  /** What a change to a doc goes through. */
+  readonly services: AgentSpaceWritesDeps["services"];
   /** Whether an address may have another token looked up: far more than `allowsRequest`. */
   readonly allowsLookup: AllowsAddress;
   /** Another limit for one MCP request than ours, for tests. */
@@ -393,6 +396,7 @@ export const makeConnectedAgents = (deps: ConnectedAgentsDeps): ConnectedAgentsS
     allowsRequest: deps.allowsRequest,
     allowsCall: deps.allowsCall,
     readSnapshot: deps.readSnapshot,
+    services: deps.services,
     allowsLookup: deps.allowsLookup,
     timeout: deps.mcpTimeout ?? "30 seconds",
     readBody,

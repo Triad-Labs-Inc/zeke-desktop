@@ -107,6 +107,9 @@ const writers: Readonly<Record<DocKind, (text: string) => Uint8Array>> = {
 /** One of `kind` that says `text`. */
 export const saying = (kind: DocKind, text: string) => writers[kind](text);
 
+/** An ID for one call, as an agent makes one up. */
+export const newCallId = () => `call-${crypto.randomUUID().slice(0, 8)}`;
+
 /** A call of each tool that needs a workspace. A new tool has to be added here. */
 export const callsOf = (
   { launch, docs }: Pick<Harbor["ids"], "launch" | "docs">,
@@ -122,6 +125,27 @@ export const callsOf = (
   read_slides: { deck: docs.slides },
   read_sheets: { workbook: docs.sheets },
   read_whiteboard: { whiteboard: docs.whiteboard },
+  create_item: { space: launch, kind: "doc", title: "New", callId: newCallId() },
+  edit_doc: {
+    doc: docs.doc,
+    ops: [{ op: "insert_blocks", after: null, markdown: "New" }],
+    callId: newCallId(),
+  },
+  edit_slides: {
+    deck: docs.slides,
+    slideOps: [{ op: "add_slide", title: "New" }],
+    callId: newCallId(),
+  },
+  edit_sheets: {
+    workbook: docs.sheets,
+    sheetOps: [{ op: "add_sheet", name: "New" }],
+    callId: newCallId(),
+  },
+  edit_whiteboard: {
+    whiteboard: docs.whiteboard,
+    boardOps: [{ op: "add_sticky", text: "New" }],
+    callId: newCallId(),
+  },
 });
 
 /**
@@ -129,9 +153,13 @@ export const callsOf = (
  * out of #lost and never joined the public #never; she has a DM with Bob and
  * one with Bob and Cy. Elsewhere is Bob's alone. In each, someone said a
  * "secret". She can edit in the Space Launch, where one of each kind of doc
- * says a "secret" as well. Her agent may use Harbor and Fernhill, not Marlow.
+ * says a "secret" as well. Her agent may use Harbor and Fernhill, not Marlow,
+ * and write in Spaces only with `edit`.
  */
-export const makeHarbor = (role: "member" | "guest" = "member") =>
+export const makeHarbor = (
+  role: "member" | "guest" = "member",
+  { edit = false }: { readonly edit?: boolean } = {},
+) =>
   Effect.gen(function* () {
     const t = yield* makeAda;
     const { db } = t;
@@ -275,7 +303,7 @@ export const makeHarbor = (role: "member" | "guest" = "member") =>
     const { access: token } = yield* t.connect(clientId, {
       workspaces: [harbor, t.fernhill],
       send: false,
-      edit: false,
+      edit,
     });
     const connection = yield* t.connectionTo(clientId);
     assert.isDefined(connection);

@@ -1,4 +1,9 @@
 import type { AgentTool } from "./agentTool.ts";
+import { createItem } from "./tools/createItem.ts";
+import { editDoc } from "./tools/editDoc.ts";
+import { editSheets } from "./tools/editSheets.ts";
+import { editSlides } from "./tools/editSlides.ts";
+import { editWhiteboard } from "./tools/editWhiteboard.ts";
 import { listChannels } from "./tools/listChannels.ts";
 import { listMembers } from "./tools/listMembers.ts";
 import { listSpaceItems } from "./tools/listSpaceItems.ts";
@@ -24,4 +29,9 @@ export const agentTools: ReadonlyArray<AgentTool> = [
   readSlides,
   readSheets,
   readWhiteboard,
+  createItem,
+  editDoc,
+  editSlides,
+  editSheets,
+  editWhiteboard,
 ];

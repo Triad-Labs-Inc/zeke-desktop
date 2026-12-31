@@ -1,15 +1,19 @@
 import { Database } from "@zeke/db";
 import { readOAuthClientForTests } from "@zeke/db/testing";
 import { localServerOrigin } from "@zeke/shared";
-import { Effect } from "effect";
+import { Context, Effect } from "effect";
 import { createHash, randomBytes } from "node:crypto";
 import { agentsAuthPaths } from "../src/connectedAgents/agentAddresses.ts";
 import {
   type ConnectedAgentsDeps,
   makeConnectedAgents,
 } from "../src/connectedAgents/connectedAgentsService.ts";
+import { DocRooms } from "../src/DocRooms.ts";
+import { Docs } from "../src/Docs.ts";
+import { Rooms } from "../src/Rooms.ts";
 import { makeSignInServer, makeTestHandler, testSecrets } from "./testBetterAuth.ts";
-import { makeRecordingDocRooms } from "./testDocRooms.ts";
+import { makeRooms } from "./testDocAgentRoutes.ts";
+import { makeRecordingDocRooms, type RecordedDocRooms } from "./testDocRooms.ts";
 
 /**
  * Apps signing in, through the Worker's own handler and the real local
@@ -31,7 +35,32 @@ export const makeAgentsServer = (
 ) =>
   Effect.gen(function* () {
     const server = yield* makeSignInServer;
-    const recorded = makeRecordingDocRooms();
+    // Each doc's room is the real one from the first change on, over what `snapshots` holds.
+    const heldBy = (docId: string) => {
+      const held = recorded.snapshots.get(docId);
+      return held === "unreachable" ? undefined : held;
+    };
+    const live = makeRooms(heldBy);
+    const recorded: RecordedDocRooms = makeRecordingDocRooms({
+      ...live.transport,
+      applyAgentCall: (input) =>
+        recorded.snapshots.get(input.doc.docId) === "unreachable"
+          ? Effect.fail("down")
+          : live.transport.applyAgentCall(input),
+      readSnapshot: (docId) =>
+        Effect.suspend(() => {
+          recorded.snapshotReads.push(docId);
+          if (recorded.snapshots.get(docId) === "unreachable") return Effect.fail("down");
+          const room = live.openRoom(docId);
+          return Effect.succeed(
+            room === undefined ? (heldBy(docId) ?? null) : room.core.readSnapshot(),
+          );
+        }),
+    });
+    const services = Context.make(Docs, server.docs).pipe(
+      Context.add(DocRooms, recorded.docRooms),
+      Context.add(Rooms, server.rooms),
+    );
     const fetched: Array<{ readonly url: string; readonly init: RequestInit | undefined }> = [];
     const connectedAgents = makeConnectedAgents({
       authDatabase: server.authDatabase,
@@ -52,11 +81,16 @@ export const makeAgentsServer = (
       allowsRequest: () => Effect.succeed(true),
       allowsCall: () => Effect.succeed(true),
       readSnapshot: recorded.docRooms.readSnapshot,
+      services,
       allowsLookup: () => Effect.succeed(true),
       ...deps,
     });
     const logLines: Array<string> = [];
-    const handler = makeTestHandler(server.auth, { connectedAgents }, logLines);
+    const handler = makeTestHandler(
+      server.auth,
+      { ...server, docRooms: recorded.docRooms, connectedAgents },
+      logLines,
+    );
     const fetch = (path: string, init?: RequestInit) => Effect.promise(() => handler(path, init));
     const register = (body: unknown, headers: Record<string, string> = {}) =>
       fetch(agentsAuthPaths.register, {
@@ -69,6 +103,8 @@ export const makeAgentsServer = (
     return {
       ...server,
       rooms: recorded,
+      services,
+      liveRoomOf: live.roomOf,
       fetch,
       register,
       fetched,

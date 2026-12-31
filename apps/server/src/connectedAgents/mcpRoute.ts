@@ -7,6 +7,7 @@ import { databaseFailures, runOn } from "../Workspaces.ts";
 import { mcpPath } from "./agentAddresses.ts";
 import { findAgentOfToken } from "./agentOfToken.ts";
 import { agentScopes } from "./agentScopes.ts";
+import type { AgentSpaceWritesDeps } from "./agentSpaceWrites.ts";
 import type { AllowsAddress, ReadBody } from "./connectedAgentsService.ts";
 
 /**
@@ -30,6 +31,8 @@ export interface McpRouteDeps {
   readonly database: Database["Service"];
   readonly publicOrigin: string;
   readonly readSnapshot: DocRooms["Service"]["readSnapshot"];
+  /** What a change to a doc goes through. */
+  readonly services: AgentSpaceWritesDeps["services"];
   readonly allowsRequest: AllowsAddress;
   /** Whether a connection, by its id, may call now. */
   readonly allowsCall: (connectionId: string) => Effect.Effect<boolean>;
@@ -108,6 +111,7 @@ export const makeMcpRoute = (deps: McpRouteDeps) => {
         database,
         origin: publicOrigin,
         readSnapshot: deps.readSnapshot,
+        services: deps.services,
         request: new Request(`${publicOrigin}${mcpPath}`, { method: "POST", headers: passed }),
         body: message,
       });

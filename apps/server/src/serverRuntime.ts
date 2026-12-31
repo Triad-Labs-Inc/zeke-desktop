@@ -204,6 +204,7 @@ const makeDatabaseServices = (
       secret: secrets.betterAuthSecret,
       publicOrigin,
     });
+    const docs = Docs.fromDatabase(database, publicOrigin);
     const connectedAgents =
       connectedAgentsOn && agentsRateLimits !== undefined
         ? (yield* Effect.promise(
@@ -221,6 +222,10 @@ const makeDatabaseServices = (
             allowsRequest: allowedBy(agentsRateLimits.request),
             allowsCall: allowedBy(agentsRateLimits.call),
             readSnapshot: docRooms.readSnapshot,
+            services: Context.make(Docs, docs).pipe(
+              Context.add(DocRooms, docRooms),
+              Context.add(Rooms, rooms),
+            ),
             allowsLookup: allowedBy(agentsRateLimits.lookup),
           })
         : ConnectedAgents.none;
@@ -256,7 +261,7 @@ const makeDatabaseServices = (
       invites: Invites.fromDatabase(database, publicOrigin, email),
       channels: Channels.fromDatabase(database, { slackBot: slackSetUp?.botOn === true }),
       conversations: Conversations.fromDatabase(database),
-      docs: Docs.fromDatabase(database, publicOrigin),
+      docs,
       spaces: Spaces.fromDatabase(database),
       docMedia: DocMedia.fromDatabase(database, fileStore),
       messages: Messages.fromDatabase(database, { slackBot: slackSetUp?.botOn === true }),

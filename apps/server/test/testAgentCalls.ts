@@ -9,10 +9,15 @@ import { readJson } from "./testConnectedAgents.ts";
 type Fetches = Pick<Ada, "fetch">;
 
 /** What the server gives its tools, for a call past `/mcp`. */
-export const depsOf = ({ database, rooms }: Pick<Ada, "database" | "rooms">) => ({
+export const depsOf = ({
+  database,
+  rooms,
+  services,
+}: Pick<Ada, "database" | "rooms" | "services">) => ({
   database,
   origin: localServerOrigin,
   readSnapshot: rooms.docRooms.readSnapshot,
+  services,
 });
 
 export const postMcp = (
