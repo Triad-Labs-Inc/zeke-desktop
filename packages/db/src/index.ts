@@ -157,6 +157,8 @@ export {
 export { makeAuthDatabase } from "./authDatabase.ts";
 export {
   type AgentChoice,
+  AgentAccessChanged,
+  agentAccessSeen,
   type AgentConnection,
   type AgentWorkspace,
   AgentWorkspaceNotAllowed,
@@ -171,7 +173,6 @@ export {
   NoAgentConnection,
   noteAgentConnectionUsed,
   saveAgentConnection,
-  type SavedAgentConnection,
   setAgentConnectionAccess,
   setAgentConversationOpen,
   setConnectedAgentsEnabled,

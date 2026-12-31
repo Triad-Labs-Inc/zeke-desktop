@@ -83,6 +83,7 @@ export const approvalScript = `"use strict";
     if (yes.getAttribute("data-kind") === "more") {
       await answer({
         kind: "more",
+        seen: form.getAttribute("data-seen"),
         send: form.getAttribute("data-send") === "true",
         edit: form.getAttribute("data-edit") === "true",
       });
@@ -95,6 +96,7 @@ export const approvalScript = `"use strict";
     }
     await answer({
       kind: "connect",
+      seen: form.getAttribute("data-seen"),
       workspaces: all ? "all" : picked.map((input) => input.value),
       send: isChosen("messages", "send"),
       edit: isChosen("edit", "edit"),

@@ -65,6 +65,12 @@ export class AgentWorkspaceNotAllowed extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("AgentWorkspaceNotAllowed", {}) {}
 
+/** What the person was shown when they chose is not so any more. */
+export class AgentAccessChanged extends Schema.TaggedError<
+  AgentAccessChanged,
+  { readonly brand: unique symbol }
+>()("AgentAccessChanged", {}) {}
+
 /** An owner or admin turned connected agents off in the workspace. */
 export class ConnectedAgentsTurnedOff extends Schema.TaggedError<
   ConnectedAgentsTurnedOff,
@@ -274,6 +280,37 @@ export interface WorkspaceForAgent {
   readonly allowed: boolean;
 }
 
+const readWorkspacesForAgent = (
+  db: EffectPgDatabase | Transaction,
+  input: { readonly userId: string; readonly connection: AgentConnection | undefined },
+) =>
+  db
+    .select({
+      id: workspaces.id,
+      name: workspaces.name,
+      turnedOff: sql<boolean>`not ${workspaces.connectedAgentsEnabled}`,
+      allowed: allowedHere,
+    })
+    .from(workspaceMembers)
+    .innerJoin(workspaces, eq(workspaces.id, workspaceMembers.workspaceId))
+    .leftJoin(
+      agentConnections,
+      and(
+        eq(agentConnections.userId, workspaceMembers.userId),
+        eq(agentConnections.id, input.connection?.id ?? ""),
+      ),
+    )
+    .leftJoin(
+      agentConnectionWorkspaces,
+      and(
+        eq(agentConnectionWorkspaces.connectionId, agentConnections.id),
+        eq(agentConnectionWorkspaces.workspaceId, workspaces.id),
+      ),
+    )
+    .where(and(eq(workspaceMembers.userId, input.userId), activeMember))
+    .orderBy(asc(workspaces.createdAt), asc(workspaces.id))
+    .pipe(Effect.mapError(toDatabaseError));
+
 /**
  * All the person's present workspaces, oldest first, with what `connection`
  * is allowed there; nothing is allowed without one.
@@ -283,34 +320,24 @@ export const listWorkspacesForAgent = (input: {
   readonly connection: AgentConnection | undefined;
 }): Effect.Effect<ReadonlyArray<WorkspaceForAgent>, DatabaseError, Database> =>
   Effect.gen(function* () {
-    const drizzle = drizzleOf(yield* Database);
-    return yield* drizzle
-      .select({
-        id: workspaces.id,
-        name: workspaces.name,
-        turnedOff: sql<boolean>`not ${workspaces.connectedAgentsEnabled}`,
-        allowed: allowedHere,
-      })
-      .from(workspaceMembers)
-      .innerJoin(workspaces, eq(workspaces.id, workspaceMembers.workspaceId))
-      .leftJoin(
-        agentConnections,
-        and(
-          eq(agentConnections.userId, workspaceMembers.userId),
-          eq(agentConnections.id, input.connection?.id ?? ""),
-        ),
-      )
-      .leftJoin(
-        agentConnectionWorkspaces,
-        and(
-          eq(agentConnectionWorkspaces.connectionId, agentConnections.id),
-          eq(agentConnectionWorkspaces.workspaceId, workspaces.id),
-        ),
-      )
-      .where(and(eq(workspaceMembers.userId, input.userId), activeMember))
-      .orderBy(asc(workspaces.createdAt), asc(workspaces.id))
-      .pipe(Effect.mapError(toDatabaseError));
+    return yield* readWorkspacesForAgent(drizzleOf(yield* Database), input);
   }).pipe(Effect.withSpan("listWorkspacesForAgent"));
+
+/**
+ * What an approval page shows of a connection, in one line to compare. A
+ * choice made on a page is saved only while this is unchanged, so a page
+ * left open cannot undo an admin's off and on, or a change made elsewhere.
+ */
+export const agentAccessSeen = (
+  connection: AgentConnection | undefined,
+  shown: ReadonlyArray<WorkspaceForAgent>,
+) =>
+  [
+    connection === undefined
+      ? "new"
+      : `${connection.id}:${connection.canSend}:${connection.canEdit}:${connection.allWorkspaces}`,
+    ...shown.map((one) => `${one.id}:${one.turnedOff ? "off" : one.allowed ? "yes" : "no"}`),
+  ].join(" ");
 
 const readAgentWorkspace = (
   db: EffectPgDatabase | Transaction,
@@ -426,19 +453,14 @@ const lockWorkspacesForAgents = (tx: Transaction, userId: string) =>
     return new Set(rows.filter((row) => row.enabled).map((row) => row.id));
   });
 
-/** What {@link saveAgentConnection} did. */
-export interface SavedAgentConnection {
-  readonly connection: AgentConnection;
-  /** Whether this very call made the connection, for {@link undoNewAgentConnection}. */
-  readonly isNew: boolean;
-}
-
 /**
  * Saves what the person approved: a new connection, or, while the app is
- * connected already, that one's new settings. Two approvals at once end in
- * one connection.
+ * connected already, that one's new settings.
  *
- * Fails with {@link AgentWorkspaceNotAllowed}, and saves nothing, when no
+ * Fails with {@link AgentAccessChanged}, and saves nothing, unless `seen`
+ * ({@link agentAccessSeen}) is still so with the rows locked. Of two first
+ * approvals at once, one is therefore refused. Fails with
+ * {@link AgentWorkspaceNotAllowed}, and saves nothing either, when no
  * workspace was picked, or one of them is not the person's or has connected
  * agents turned off by now. Choosing `all` allows again each workspace
  * where they are on. Where they are off nothing needs marking: turning them
@@ -451,13 +473,27 @@ export const saveAgentConnection = (input: {
   readonly userId: string;
   readonly clientId: string;
   readonly choice: AgentChoice;
-}): Effect.Effect<SavedAgentConnection, AgentWorkspaceNotAllowed | DatabaseError, Database> =>
+  /** What the person was shown when they chose. */
+  readonly seen: string;
+}): Effect.Effect<
+  AgentConnection,
+  AgentAccessChanged | AgentWorkspaceNotAllowed | DatabaseError,
+  Database
+> =>
   Effect.gen(function* () {
-    const { userId, clientId, choice } = input;
+    const { userId, clientId, choice, seen } = input;
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
         const enabled = yield* lockWorkspacesForAgents(tx, userId);
+        const before = yield* readConnection(
+          tx,
+          and(eq(agentConnections.userId, userId), eq(agentConnections.clientId, clientId)),
+        );
+        const present = yield* readWorkspacesForAgent(tx, { userId, connection: before });
+        if (agentAccessSeen(before, present) !== seen) {
+          return yield* new AgentAccessChanged();
+        }
         const picked = choice.workspaces === "all" ? undefined : [...new Set(choice.workspaces)];
         if (
           picked !== undefined &&
@@ -477,19 +513,31 @@ export const saveAgentConnection = (input: {
           allWorkspaces: picked === undefined,
         };
         const [saved] = yield* (
-          tx
-            .insert(agentConnections)
-            .values({ userId, clientId, ...settings })
-            .onConflictDoUpdate({
-              target: [agentConnections.userId, agentConnections.clientId],
-              set: settings,
-            })
-            // Postgres sets `xmax` on a row it updated instead of inserting.
-            .returning({ id: agentConnections.id, isNew: sql<boolean>`xmax = 0` })
-            .pipe(Effect.mapError(toDatabaseError))
-        );
+          before === undefined
+            ? tx
+                .insert(agentConnections)
+                .values({ userId, clientId, ...settings })
+                .onConflictDoNothing({
+                  target: [agentConnections.userId, agentConnections.clientId],
+                })
+                .returning({ id: agentConnections.id })
+            : tx
+                .update(agentConnections)
+                .set(settings)
+                // Its settings too: another request may have changed them since they were read.
+                .where(
+                  and(
+                    eq(agentConnections.id, before.id),
+                    eq(agentConnections.canSend, before.canSend),
+                    eq(agentConnections.canEdit, before.canEdit),
+                    eq(agentConnections.allWorkspaces, before.allWorkspaces),
+                  ),
+                )
+                .returning({ id: agentConnections.id })
+        ).pipe(Effect.mapError(toDatabaseError));
         if (saved === undefined) {
-          return yield* Effect.die(new Error("Saving a connection returned no row."));
+          // Another request connected, changed or disconnected it since it was read.
+          return yield* new AgentAccessChanged();
         }
         yield* tx
           .delete(agentConnectionWorkspaces)
@@ -529,7 +577,7 @@ export const saveAgentConnection = (input: {
         if (connection === undefined) {
           return yield* Effect.die(new Error("A saved connection has no app."));
         }
-        return { connection, isNew: saved.isNew };
+        return connection;
       }),
     );
   }).pipe(Effect.withSpan("saveAgentConnection"));
@@ -621,6 +669,18 @@ export const endAgentConnection = (
     const drizzle = drizzleOf(yield* Database);
     yield* inTransaction(drizzle, (tx) => deleteConnection(tx, connection));
   }).pipe(Effect.withSpan("endAgentConnection"));
+
+/** For tests only: approves as from a page opened just now. */
+export const connectAgentForTests = (input: {
+  readonly userId: string;
+  readonly clientId: string;
+  readonly choice: AgentChoice;
+}) =>
+  Effect.gen(function* () {
+    const connection = yield* findAgentConnectionToApp(input);
+    const shown = yield* listWorkspacesForAgent({ userId: input.userId, connection });
+    return yield* saveAgentConnection({ ...input, seen: agentAccessSeen(connection, shown) });
+  });
 
 /**
  * Turns connected agents on or off for the member's workspace: owners and
