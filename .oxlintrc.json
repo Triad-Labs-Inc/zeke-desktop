@@ -831,7 +831,11 @@
                 "message": "A tool reaches the workspace only through what defineAgentTool (../agentTool.ts) hands it. Add a read that takes a checked capability to agentReads.ts."
               },
               {
-                "regex": "^(?!\\.\\./agentTool\\.ts$)(?:.*/)?\\.\\.(?:/|$)",
+                "regex": "^\\.\\.(?:/(?:.*/.*)?)?$|/\\.\\.(?:/|$)",
+                "message": "A tool reaches the workspace only through what defineAgentTool (../agentTool.ts) hands it. Add a read that takes a checked capability to agentReads.ts."
+              },
+              {
+                "group": ["../*", "!../agentTool.ts"],
                 "message": "A tool reaches the workspace only through what defineAgentTool (../agentTool.ts) hands it. Add a read that takes a checked capability to agentReads.ts."
               },
               {
