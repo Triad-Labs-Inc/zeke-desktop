@@ -13,6 +13,7 @@ import {
   AgentAccessChanged,
   agentAccessSeen,
   AgentWorkspaceNotAllowed,
+  allowAgentMore,
   ConnectedAgentsTurnedOff,
   NoAgentConnection,
   NoChannelAccess,
@@ -518,6 +519,28 @@ describe("a choice made on a page", () => {
           );
           assert.instanceOf(overtaken, AgentAccessChanged);
           yield* isRefused(beforeEdit, "all");
+
+          // More was allowed for all but Marlow and Fernhill; then the app moved to Marlow.
+          const beforeMove = yield* seenNow;
+          const moved = yield* whileBlocked(
+            (tx) =>
+              tx.execute(sql`with one as (
+                  update agent_connections set all_workspaces = false where id = ${connection.id}
+                )
+                update agent_connection_workspaces set allowed = true
+                where connection_id = ${connection.id} and workspace_id = ${marlow}::uuid`),
+            allowAgentMore(connection, { more: { canEdit: true }, seen: beforeMove }).pipe(
+              Effect.flip,
+            ),
+          );
+          assert.instanceOf(moved, AgentAccessChanged);
+          assert.isFalse(
+            (yield* findAgentConnection({ userId: bob, connectionId: connection.id })).canEdit,
+          );
+          yield* allowAgentMore(connection, { more: { canEdit: true }, seen: yield* seenNow });
+          assert.isTrue(
+            (yield* findAgentConnection({ userId: bob, connectionId: connection.id })).canEdit,
+          );
           const beforeEnd = yield* seenNow;
           yield* endAgentConnection(connection);
           yield* isRefused(beforeEnd, "all");
