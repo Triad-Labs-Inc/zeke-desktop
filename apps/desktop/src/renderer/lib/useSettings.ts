@@ -241,6 +241,7 @@ export function useSettings(
     }
     const stored = returnFocusTo.current;
     returnFocusTo.current = null;
+    openedFrom.current = null;
     const focused = document.activeElement;
     if (stored === null || (focused !== null && focused !== document.body && isInSight(focused))) {
       // Never opened, or the focus is somewhere on purpose (the rail).
