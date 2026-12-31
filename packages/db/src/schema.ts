@@ -1152,15 +1152,17 @@ export const agentConnectionWorkspaces = pgTable(
 );
 
 /**
- * That an agent made a doc (`agentSpaceWrites.ts`), so that its call sent
- * again makes no other. The doc's id comes from the call. Nothing ties a row
- * to its doc, for it must outlive that: a doc deleted since is not made
- * again. A sweep deletes the row after a month.
+ * What a connected agent's calls did in Spaces that no other record tells
+ * (`agentSpaceWrites.ts`), so that one sent again is not done twice: each doc
+ * it made, by the doc's id, and each edit whose run is forgotten, by the
+ * call's. Both ids come from the call. Nothing ties a row to its doc, for it
+ * must outlive that: a doc deleted since is not made again. A sweep deletes
+ * the row after a month.
  */
-export const agentCreatedDocs = pgTable(
-  "agent_created_docs",
+export const agentWritesDone = pgTable(
+  "agent_writes_done",
   {
-    docId: uuid("doc_id").primaryKey(),
+    id: uuid("id").primaryKey(),
     workspaceId: uuid("workspace_id")
       .notNull()
       .references(() => workspaces.id, { onDelete: "cascade" }),
@@ -1171,10 +1173,10 @@ export const agentCreatedDocs = pgTable(
   },
   (table) => [
     // The foreign keys', for deleting a workspace and ending a connection.
-    index("agent_created_docs_workspace_id_idx").on(table.workspaceId),
-    index("agent_created_docs_connection_id_idx").on(table.connectionId),
+    index("agent_writes_done_workspace_id_idx").on(table.workspaceId),
+    index("agent_writes_done_connection_id_idx").on(table.connectionId),
     // The sweep's.
-    index("agent_created_docs_created_at_idx").on(table.createdAt),
+    index("agent_writes_done_created_at_idx").on(table.createdAt),
   ],
 );
 

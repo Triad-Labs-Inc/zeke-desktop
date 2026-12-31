@@ -3,12 +3,19 @@ import { eq, sql } from "drizzle-orm";
 import { type Duration, Effect } from "effect";
 import { type Transaction } from "../src/Database.ts";
 import {
+  connectedAgentRunKey,
+  docAgentMaxBytesPerDoc,
+  docAgentMaxRunsPerDoc,
+} from "../src/docAgentRuns.ts";
+import {
   type AgentWorkspace,
   createDocAsAgent,
   createDocInSpace,
   createSpace,
   createWorkspace,
   deleteDoc,
+  type DocAccess,
+  dropDocAgentCalls,
   endAgentConnection,
   findAgentWorkspace,
   findDocAccess,
@@ -17,18 +24,20 @@ import {
   listSpaceDocs,
   makeDocPrivate,
   moveDocToSpace,
+  openDocAgentCall,
   openDocCallAsAgent,
   removeSpaceMember,
   renameDoc,
   setAgentConnectionAccess,
   setConnectedAgentsEnabled,
   setSpaceMember,
-  sweepAgentCreatedDocs,
+  settleDocAgentWork,
+  sweepAgentWritesDone,
 } from "../src/index.ts";
 import { agentConnections, workspaceMembers } from "../src/schema.ts";
 import {
   addWorkspaceMemberForTests,
-  ageAgentCreatedDocsForTests,
+  ageAgentWritesDoneForTests,
   ageOAuthClientForTests,
   connectAgentForTests,
   docAgentCallsForTests,
@@ -95,15 +104,30 @@ const attempts = (
 ) => ({
   create: (id: string = crypto.randomUUID()) =>
     createDocAsAgent(team.agent, space, { id, title: "New", kind: "doc", waitAtMost }),
-  open: (callId: string = crypto.randomUUID()) =>
+  open: (callId: string = crypto.randomUUID(), turn = 1) =>
     openDocCallAsAgent(team.agent, team.access, {
       callId,
-      runKey: "agent:1",
+      turn,
       agent: "Notes",
       spaceId: space.spaceId,
       waitAtMost,
     }),
 });
+
+/** The room did the call, which changed so many bytes. */
+const settled = (
+  access: DocAccess,
+  { callId, runId }: { readonly callId: string; readonly runId: string },
+  bytes = 1,
+) =>
+  settleDocAgentWork(
+    access,
+    {
+      calls: [{ callId, runId, seq: 1, title: null, changes: () => "x".repeat(bytes) }],
+      undos: [],
+    },
+    () => "changed",
+  );
 
 const counted = (team: Team) =>
   Effect.all([
@@ -337,17 +361,17 @@ describe("what a connected agent writes in Spaces", () => {
 
           // The notes go after a month. A doc that is still there needs none.
           const kept = yield* make;
-          yield* ageAgentCreatedDocsForTests(team.connection.id, 31);
+          yield* ageAgentWritesDoneForTests(team.connection.id, 31);
           const recent = yield* make;
           yield* deleteDoc(ada, recent.id);
-          assert.isAtLeast(yield* sweepAgentCreatedDocs, 5);
+          assert.isAtLeast(yield* sweepAgentWritesDone, 5);
           assert.deepStrictEqual(
             yield* Effect.forEach([own, hidden, recent, kept], ({ id }) => tagOf(create(id))),
             ["AgentDocMadeBefore", "AgentDocMadeBefore", "AgentDocMadeBefore", "done"],
           );
           // They go with the connection too.
           yield* endAgentConnection(team.connection);
-          assert.strictEqual(yield* ageAgentCreatedDocsForTests(team.connection.id, 0), 0);
+          assert.strictEqual(yield* ageAgentWritesDoneForTests(team.connection.id, 0), 0);
         }),
       ),
     timeout,
@@ -364,7 +388,7 @@ describe("what a connected agent writes in Spaces", () => {
           const bobsDoc = yield* findDocAccess(yield* team.memberOf(team.bob), docId);
           const call = {
             callId: crypto.randomUUID(),
-            runKey: "r",
+            turn: 1,
             agent: "Notes",
             spaceId: bobs.spaceId,
             waitAtMost: "1 second",
@@ -380,6 +404,86 @@ describe("what a connected agent writes in Spaces", () => {
             ],
             ["NoDocAccess", "NoDocAccess", "NoSpaceAccess", "NoSpaceAccess"],
           );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "is not done again once its run is forgotten, for a month",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          for (const limit of ["runs", "bytes"] as const) {
+            const team = yield* makeTeam;
+            const { open } = attempts(team, yield* team.spaceOf(team.ada));
+            const bobs = yield* findDocAccess(yield* team.memberOf(team.bob), team.docId);
+            const byBob = (runKey: string, bytes?: number) =>
+              Effect.gen(function* () {
+                const callId = crypto.randomUUID();
+                const { runId } = yield* openDocAgentCall(bobs, {
+                  callId,
+                  runKey,
+                  agent: "Codex",
+                  spaceId: bobs.spaceId ?? "",
+                });
+                yield* settled(bobs, { callId, runId }, bytes);
+              });
+            const [first, waiting, refused] = Array.from({ length: 3 }, () => crypto.randomUUID());
+            // Another person's own app gives the key it likes: that is not the connection's.
+            yield* byBob(connectedAgentRunKey(team.connection.id, 9));
+            yield* settled(team.access, { callId: first!, ...(yield* open(first, 1)) });
+            const { runId } = yield* open(waiting, 2);
+            yield* open(refused, 3);
+            yield* dropDocAgentCalls(team.access, [refused!]);
+            assert.isNotNull((yield* open(first, 1)).settledChanges);
+
+            if (limit === "runs") {
+              yield* Effect.forEach(Array.from({ length: docAgentMaxRunsPerDoc }), (_, at) =>
+                byBob(`bob ${at}`),
+              );
+            } else {
+              yield* byBob("large", docAgentMaxBytesPerDoc);
+            }
+            const before = yield* counted(team);
+            assert.strictEqual(yield* tagOf(open(first, 5)), "AgentEditDoneBefore", limit);
+            assert.deepStrictEqual(yield* counted(team), before);
+            // On its way yet, or refused, a call is not done.
+            assert.deepInclude(yield* open(waiting, 5), { runId, settledChanges: null });
+            assert.isNull((yield* open(refused, 5)).settledChanges);
+
+            assert.strictEqual(yield* ageAgentWritesDoneForTests(team.connection.id, 29), 1);
+            yield* sweepAgentWritesDone;
+            assert.strictEqual(yield* ageAgentWritesDoneForTests(team.connection.id, 31), 1);
+            yield* sweepAgentWritesDone;
+            assert.strictEqual(yield* ageAgentWritesDoneForTests(team.connection.id, 0), 0);
+          }
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "is noted when only the room knows that it was done",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const { open } = attempts(team, yield* team.spaceOf(team.ada));
+          const [known, unknown] = Array.from({ length: 2 }, () => crypto.randomUUID());
+          yield* open(known);
+          yield* open(unknown);
+          assert.isFalse(yield* dropDocAgentCalls(team.access, [unknown!]));
+          assert.isTrue(yield* dropDocAgentCalls(team.access, [known!], { areDone: true }));
+          assert.strictEqual(yield* tagOf(open(known)), "AgentEditDoneBefore");
+          assert.strictEqual(yield* tagOf(open(unknown)), "done");
+          // Studio's own calls leave no note.
+          const callId = crypto.randomUUID();
+          const spaceId = team.access.spaceId ?? "";
+          const asked = { callId, runKey: "turn-1", agent: "Codex", spaceId };
+          yield* openDocAgentCall(team.access, asked);
+          assert.isFalse(yield* dropDocAgentCalls(team.access, [callId], { areDone: true }));
+          assert.isNull((yield* openDocAgentCall(team.access, asked)).settledChanges);
         }),
       ),
     timeout,

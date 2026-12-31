@@ -24,7 +24,7 @@ import {
 import { tsMicros } from "./historyBand.ts";
 import type { DeletedMessage, MessageDeleteOutcome } from "./messageDeletes.ts";
 import {
-  agentCreatedDocs,
+  agentWritesDone,
   docAgentRunCalls,
   channelMembers,
   channels,
@@ -2011,14 +2011,14 @@ export const countUserEmailInvitesForTests = (userId: string) =>
     return row?.count ?? 0;
   });
 
-/** Makes the notes of the docs an agent made this old; answers how many there are. */
-export const ageAgentCreatedDocsForTests = (connectionId: string, days: number) =>
+/** Makes the notes of what an agent did this old; answers how many there are. */
+export const ageAgentWritesDoneForTests = (connectionId: string, days: number) =>
   Effect.gen(function* () {
     const aged = yield* drizzleOf(yield* Database)
-      .update(agentCreatedDocs)
+      .update(agentWritesDone)
       .set({ createdAt: sql`now() - make_interval(days => ${days})` })
-      .where(eq(agentCreatedDocs.connectionId, connectionId))
-      .returning({ docId: agentCreatedDocs.docId })
+      .where(eq(agentWritesDone.connectionId, connectionId))
+      .returning({ id: agentWritesDone.id })
       .pipe(Effect.mapError(toDatabaseError));
     return aged.length;
   });

@@ -207,9 +207,10 @@ export {
 } from "./agentSpaces.ts";
 export {
   AgentDocMadeBefore,
+  AgentEditDoneBefore,
   createDocAsAgent,
   openDocCallAsAgent,
-  sweepAgentCreatedDocs,
+  sweepAgentWritesDone,
 } from "./agentSpaceWrites.ts";
 export {
   findOAuthClient,

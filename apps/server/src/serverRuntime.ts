@@ -3,7 +3,7 @@ import {
   Database,
   makeAuthDatabase,
   makeDatabase,
-  sweepAgentCreatedDocs,
+  sweepAgentWritesDone,
   sweepOAuthTokens as sweepExpiredOAuthTokens,
   sweepUnapprovedOAuthClients,
 } from "@zeke/db";
@@ -285,7 +285,7 @@ const makeDatabaseServices = (
         Effect.provideService(Database, database),
         Effect.asVoid,
       ),
-      sweepAgentDocs: sweepAgentCreatedDocs.pipe(
+      sweepAgentWrites: sweepAgentWritesDone.pipe(
         Effect.provideService(Database, database),
         Effect.asVoid,
       ),
@@ -350,7 +350,7 @@ const servicesWithoutDatabase = {
   connectedAgents: ConnectedAgents.none,
   sweepOAuthClients: Effect.void,
   sweepOAuthTokens: Effect.void,
-  sweepAgentDocs: Effect.void,
+  sweepAgentWrites: Effect.void,
   ingestProxy: IngestProxy.none,
   appleAppSiteAssociation: AppleAppSiteAssociation.none,
   androidAssetLinks: AndroidAssetLinks.none,
@@ -440,7 +440,7 @@ export const makeServerRuntime = (input: {
       connectedAgents,
       sweepOAuthClients,
       sweepOAuthTokens,
-      sweepAgentDocs,
+      sweepAgentWrites,
       ingestProxy,
       appleAppSiteAssociation,
       androidAssetLinks,
@@ -504,7 +504,7 @@ export const makeServerRuntime = (input: {
             linkPreviews.sweep,
             sweepOAuthClients,
             sweepOAuthTokens,
-            sweepAgentDocs,
+            sweepAgentWrites,
             // "Keep messages" (`messageRetentionSweep.ts`): after the files
             // sweep, so the bytes it leaves wait for the next run's.
             retentionSweep(fileStore, messageFiles, budget).pipe(

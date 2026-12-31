@@ -311,14 +311,23 @@ export const makeAgentSpaceWrites = (
             run(
               openDocCallAsAgent(workspace, access, {
                 callId: id,
-                runKey: `agent:${connection.id}:${turn}`,
+                turn,
                 agent: agentLabelOf(connection.app),
                 spaceId,
                 waitAtMost,
               }),
             ),
           ),
-        );
+        ).pipe(Effect.catchTag("AgentEditDoneBefore", () => Effect.succeed(null)));
+        if (answer === null) {
+          return {
+            [noun]: { id: row.id, title: docLabel({ title }), url: row.url },
+            ...(kind === "sheets" ? {} : { changed: [] }),
+            notes: [
+              `You made this very change before, so nothing was changed now. Others may have changed the ${noun} since: ${readToolOf[kind]} says how it is now.`,
+            ],
+          };
+        }
         if ("problems" in answer) {
           return yield* refused(kind, answer, kind === "doc" ? edit.ops.length : null);
         }

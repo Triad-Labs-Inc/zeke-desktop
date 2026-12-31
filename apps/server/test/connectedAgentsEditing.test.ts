@@ -8,6 +8,7 @@ import {
   findDocAccess,
   makeDocPrivate,
   moveDocToSpace,
+  openDocAgentCall,
   removeSpaceMember,
   renameDoc,
   setAgentConnectionAccess,
@@ -15,8 +16,13 @@ import {
   setDocPublicLink,
   setSpaceMember,
   shareDoc,
+  sweepAgentWritesDone,
 } from "@zeke/db";
-import { docAgentCallsForTests, holdUserForTests } from "@zeke/db/testing";
+import {
+  ageAgentWritesDoneForTests,
+  docAgentCallsForTests,
+  holdUserForTests,
+} from "@zeke/db/testing";
 import { DocAgentRunDetail, docAgentRunsPath, docAgentRunUndoPath } from "@zeke/shared";
 import { DocAgentRunList } from "@zeke/shared/Server";
 import { type DocKind, docKinds, publicDocPath } from "@zeke/shared/docRules";
@@ -635,6 +641,70 @@ describe("an edit", () => {
         const sheet = done(yield* edit(t, "sheets", sheets, say("Draft")));
         assert.include(JSON.stringify(sheet["notes"]), "read them again first");
         refusedOf(yield* edit(t, "sheets", sheets, say("Final")));
+        yield* t.cleanUp;
+      }),
+    timeout,
+  );
+
+  it.live(
+    "is not made again once the doc's record and its room forgot it",
+    () =>
+      Effect.gen(function* () {
+        const t = yield* editing;
+        const adding = {
+          doc: { op: "insert_blocks", after: null, markdown: "Added" },
+          slides: {
+            op: "add_slide",
+            elements: [{ kind: "text", x: 0, y: 0, width: 400, height: 100, text: "Added" }],
+          },
+          sheets: { op: "add_sheet", name: "Extra", cells: { A1: { input: "Added" } } },
+          whiteboard: { op: "add_sticky", text: "Added" },
+        } as const;
+        for (const kind of docKinds) {
+          const docId = yield* t.addDoc(t.ids.launch, kind, "Plan", {
+            update: withParts(kind, "One"),
+          });
+          const bob = openAsBob(t, kind, docId);
+          const added = () => bob.texts().filter((text) => text === "Added").length;
+          const same = { ops: [adding[kind]], callId: "old" };
+          const rename = { ops: [], rename: { from: "Roadmap", to: "Goals" }, callId: "refused" };
+          done(yield* edit(t, kind, docId, same));
+          refusedOf(yield* edit(t, kind, docId, rename));
+
+          const bobs = yield* bobsDoc(t, docId);
+          const forgetRuns = Effect.forEach(Array.from({ length: 30 }), () =>
+            t.db(
+              openDocAgentCall(bobs, {
+                callId: crypto.randomUUID(),
+                runKey: crypto.randomUUID(),
+                agent: "Codex",
+                spaceId: t.ids.launch,
+              }),
+            ),
+          );
+          yield* forgetRuns;
+          if (kind === "doc") {
+            // Nothing is noted, and the room still knows: that is noted then.
+            assert.strictEqual(yield* t.db(ageAgentWritesDoneForTests(t.connection.id, 31)), 1);
+            yield* t.db(sweepAgentWritesDone);
+            done(yield* edit(t, kind, docId, same));
+          }
+          t.liveRoomOf(docId).forgetCalls();
+          t.liveRoomOf(docId).forgetRefusals();
+          const calls = yield* t.db(docAgentCallsForTests(docId));
+          const again = yield* edit(t, kind, docId, same);
+          done(again);
+          assert.include(again.text, "You made this very change before");
+          assert.include(again.text, tools[kind].read);
+          assert.strictEqual(added(), 1, kind);
+          assert.strictEqual(yield* t.db(docAgentCallsForTests(docId)), calls);
+
+          // What was refused was not done, so it can be once it fits.
+          yield* t.db(renameDoc(bobs, { title: "Roadmap" }));
+          assert.deepInclude(done(yield* edit(t, kind, docId, rename))[tools[kind].noun], {
+            title: "Goals",
+          });
+        }
         yield* t.cleanUp;
       }),
     timeout,

@@ -1,5 +1,5 @@
 import { canEditWithDocRole } from "@zeke/shared/docRules";
-import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, type SQL, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import {
   Database,
@@ -12,7 +12,14 @@ import {
 import { type DocAccess, DocRoleNotAllowed, lockDocForEdit, NoDocAccess } from "./docs.ts";
 import { readAudience } from "./docReads.ts";
 import { DocPlaceChanged } from "./placeOrder.ts";
-import { docAgentRunCalls, docAgentRuns, docs, users } from "./schema.ts";
+import {
+  agentConnections,
+  agentWritesDone,
+  docAgentRunCalls,
+  docAgentRuns,
+  docs,
+  users,
+} from "./schema.ts";
 import type { NotAWorkspaceMember } from "./workspaces.ts";
 import { uuidShape } from "./workspaces.ts";
 
@@ -162,20 +169,83 @@ const readLockedDoc = (tx: Transaction, access: DocAccess) =>
     return { read: { title: yield* titleOf(tx, access), formatVersion, readAtMicros }, spaceId };
   });
 
-/** Deletes the runs that leave no more than `runs` of the doc's; one with a call on its way stays. */
-const forgetOldRuns = (tx: Transaction, access: DocAccess, runs: number) =>
+const connectedRunKeyPrefix = "agent:";
+
+/** The run key of a connection's calls, which {@link noteAgentWrites} knows them by. */
+export const connectedAgentRunKey = (connectionId: string, turn: number) =>
+  `${connectedRunKeyPrefix}${connectionId}:${turn}`;
+
+/**
+ * Notes those of the calls `which` finds that are a connected agent's: the room
+ * did them, their record is about to go, and the room forgets them too. Studio
+ * gives its own run keys, so a key counts only for a connection of the run's
+ * own person. Answers how many it noted.
+ */
+const noteAgentWrites = (tx: Transaction, which: SQL | undefined) =>
   tx
-    .execute(
-      sql`delete from ${docAgentRuns} where ${docAgentRuns.id} in (
-            select ${docAgentRuns.id} from ${docAgentRuns}
-            where ${isRunOf(access)}
-            order by ${docAgentRuns.changedAt} desc, ${docAgentRuns.id} desc offset ${runs}
-          ) and not exists (
-            select 1 from ${docAgentRunCalls}
-            where ${docAgentRunCalls.runId} = ${docAgentRuns.id} and ${docAgentRunCalls.seq} is null
-          )`,
+    .insert(agentWritesDone)
+    .select(
+      tx
+        .select({
+          id: docAgentRunCalls.callId,
+          workspaceId: docAgentRunCalls.workspaceId,
+          connectionId: agentConnections.id,
+          createdAt: sql<Date>`now()`.as("created_at"),
+        })
+        .from(docAgentRunCalls)
+        .innerJoin(docAgentRuns, eq(docAgentRuns.id, docAgentRunCalls.runId))
+        .innerJoin(
+          agentConnections,
+          and(
+            eq(agentConnections.userId, docAgentRuns.userId),
+            sql`starts_with(${docAgentRuns.runKey}, ${connectedRunKeyPrefix}::text || ${agentConnections.id} || ':')`,
+          ),
+        )
+        .where(which)
+        .orderBy(agentConnections.id)
+        // One that is ending meanwhile is waited for and passed over: its notes go with it.
+        .for("key share", { of: agentConnections }),
     )
-    .pipe(Effect.mapError(toDatabaseError));
+    .onConflictDoNothing()
+    .returning({ id: agentWritesDone.id })
+    .pipe(
+      Effect.mapError(toDatabaseError),
+      Effect.map((noted) => noted.length),
+    );
+
+/** Forgets runs whose every call is settled. */
+const forgetRuns = (tx: Transaction, access: DocAccess, runIds: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    if (runIds.length === 0) return;
+    yield* noteAgentWrites(tx, and(isCallOf(access), inArray(docAgentRunCalls.runId, [...runIds])));
+    yield* tx
+      .delete(docAgentRuns)
+      .where(and(isRunOf(access), inArray(docAgentRuns.id, [...runIds])))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/** Forgets the runs past the latest `runs` of the doc's; one with a call on its way stays. */
+const forgetOldRuns = (tx: Transaction, access: DocAccess, runs: number) =>
+  Effect.gen(function* () {
+    const old = yield* tx
+      .select({
+        id: docAgentRuns.id,
+        isWaiting: sql<boolean>`exists (
+          select 1 from ${docAgentRunCalls}
+          where ${docAgentRunCalls.runId} = ${docAgentRuns.id} and ${docAgentRunCalls.seq} is null
+        )`,
+      })
+      .from(docAgentRuns)
+      .where(isRunOf(access))
+      .orderBy(desc(docAgentRuns.changedAt), desc(docAgentRuns.id))
+      .offset(runs)
+      .pipe(Effect.mapError(toDatabaseError));
+    yield* forgetRuns(
+      tx,
+      access,
+      old.flatMap(({ id, isWaiting }) => (isWaiting ? [] : [id])),
+    );
+  });
 
 /** What the room is told of the doc, as read when the person's right to edit it was. */
 export interface DocAgentDocRead {
@@ -329,36 +399,38 @@ export const openDocAgentCallChecked = <E>(
   }).pipe(Effect.withSpan("openDocAgentCall"));
 
 /**
- * Forgets calls the room did not do, and a run that has no other. With
- * `onlyOld`, only those that can no longer be on their way to the room.
+ * Forgets calls that are not settled, and a run that has no other. The room did
+ * not do them, or, with `areDone`, did them for a run that is gone: a connected
+ * agent's are noted then, and the answer is whether any was. With `onlyOld`,
+ * only those that can no longer be on their way to the room.
  */
 export const dropDocAgentCalls = (
   access: DocAccess,
   callIds: ReadonlyArray<string>,
-  options: { readonly onlyOld?: boolean } = {},
-): Effect.Effect<void, DatabaseError, Database> =>
+  options: { readonly onlyOld?: boolean; readonly areDone?: boolean } = {},
+): Effect.Effect<boolean, DatabaseError, Database> =>
   Effect.gen(function* () {
-    if (callIds.length === 0) return;
+    if (callIds.length === 0) return false;
     const drizzle = drizzleOf(yield* Database);
-    yield* inTransaction(drizzle, (tx) =>
+    return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
         // As opening a call does: a run must not go while a call is being added to it.
         yield* lockDoc(tx, access);
+        const areToGo = and(
+          isCallOf(access),
+          inArray(docAgentRunCalls.callId, [...callIds]),
+          isNull(docAgentRunCalls.seq),
+          options.onlyOld === true
+            ? lt(docAgentRunCalls.createdAt, sql`now() - ${callInFlight}`)
+            : undefined,
+        );
+        const noted = options.areDone === true ? yield* noteAgentWrites(tx, areToGo) : 0;
         const dropped = yield* tx
           .delete(docAgentRunCalls)
-          .where(
-            and(
-              isCallOf(access),
-              inArray(docAgentRunCalls.callId, [...callIds]),
-              isNull(docAgentRunCalls.seq),
-              options.onlyOld === true
-                ? lt(docAgentRunCalls.createdAt, sql`now() - ${callInFlight}`)
-                : undefined,
-            ),
-          )
+          .where(areToGo)
           .returning({ runId: docAgentRunCalls.runId })
           .pipe(Effect.mapError(toDatabaseError));
-        if (dropped.length === 0) return;
+        if (dropped.length === 0) return false;
         yield* tx
           .delete(docAgentRuns)
           .where(
@@ -372,6 +444,7 @@ export const dropDocAgentCalls = (
             ),
           )
           .pipe(Effect.mapError(toDatabaseError));
+        return noted > 0;
       }),
     );
   }).pipe(Effect.withSpan("dropDocAgentCalls"));
@@ -550,11 +623,7 @@ const forgetLargeRuns = (tx: Transaction, access: DocAccess, runIds: ReadonlyArr
       gone.push(runId);
       total -= bytes;
     }
-    if (gone.length === 0) return;
-    yield* tx
-      .delete(docAgentRuns)
-      .where(and(isRunOf(access), inArray(docAgentRuns.id, gone)))
-      .pipe(Effect.mapError(toDatabaseError));
+    yield* forgetRuns(tx, access, gone);
   });
 
 /** What is on record of the doc's other runs, brought up to where `undo` left the doc. */

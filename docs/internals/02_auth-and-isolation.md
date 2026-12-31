@@ -315,9 +315,10 @@ Apps such as Claude Code and ChatGPT sign in for a person through OAuth
   takes an id for the call, and every answer that cannot say what happened gives that id back. Once a
   write is saved, whoever has to hear of it does, even when the call that made it has ended.
   An edit is kept by an id made from the connection and all it was asked, so nobody else's call, and no
-  other change, is taken for a repeat. That an agent made a document is noted apart from it, for the
-  note must outlive a deletion; and a repeat answers the document only while the agent may still read
-  it, since the person may have made it private.
+  other change, is taken for a repeat. The document's record of its runs and its room both forget, so
+  whatever drops a call that was done leaves a note of it for a month, in the same transaction. That an
+  agent made a document is noted there too, for the note must outlive a deletion; and a repeat answers
+  the document only while the agent may still read it, since the person may have made it private.
 - **Only an app known to handle it is sent to the browser for more** (`asksForMore` in `knownApps.ts`);
   the others get words that name the setting. The token an app comes back with has every scope it asked
   for, "Not now" included: scopes allow nothing, a missing one would ask the person again on every try,

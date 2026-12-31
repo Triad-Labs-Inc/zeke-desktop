@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "0a24b159-b2a0-4f0a-8715-fab75380ad59",
+  "id": "513d2e40-0d3e-4da5-80d1-72d56d1a6880",
   "prevIds": [
     "0d16506b-80b8-464d-9e02-f7f0826f649e"
   ],
@@ -12,15 +12,15 @@
       "statementTarget": [
         "table",
         "public",
-        "agent_created_docs"
+        "agent_writes_done"
       ],
       "writes": [
-        "s|tbl|public.agent_created_docs",
-        "n|tbl|public.agent_created_docs",
-        "e|tbl|public.agent_created_docs",
-        "n|rel|public.agent_created_docs",
-        "n|type|public.agent_created_docs",
-        "n|rel|public.agent_created_docs_pkey"
+        "s|tbl|public.agent_writes_done",
+        "n|tbl|public.agent_writes_done",
+        "e|tbl|public.agent_writes_done",
+        "n|rel|public.agent_writes_done",
+        "n|type|public.agent_writes_done",
+        "n|rel|public.agent_writes_done_pkey"
       ],
       "reads": [
         "n|sch|public"
@@ -31,19 +31,19 @@
       "statementTarget": [
         "index",
         "public",
-        "agent_created_docs",
-        "agent_created_docs_workspace_id_idx"
+        "agent_writes_done",
+        "agent_writes_done_workspace_id_idx"
       ],
       "writes": [
-        "s|idx|public.agent_created_docs_workspace_id_idx",
-        "n|idx|public.agent_created_docs_workspace_id_idx",
-        "e|idx|public.agent_created_docs_workspace_id_idx",
-        "n|rel|public.agent_created_docs_workspace_id_idx"
+        "s|idx|public.agent_writes_done_workspace_id_idx",
+        "n|idx|public.agent_writes_done_workspace_id_idx",
+        "e|idx|public.agent_writes_done_workspace_id_idx",
+        "n|rel|public.agent_writes_done_workspace_id_idx"
       ],
       "reads": [
-        "n|tbl|public.agent_created_docs",
+        "n|tbl|public.agent_writes_done",
         "n|sch|public",
-        "n|col|public.agent_created_docs.workspace_id"
+        "n|col|public.agent_writes_done.workspace_id"
       ]
     },
     {
@@ -51,19 +51,19 @@
       "statementTarget": [
         "index",
         "public",
-        "agent_created_docs",
-        "agent_created_docs_connection_id_idx"
+        "agent_writes_done",
+        "agent_writes_done_connection_id_idx"
       ],
       "writes": [
-        "s|idx|public.agent_created_docs_connection_id_idx",
-        "n|idx|public.agent_created_docs_connection_id_idx",
-        "e|idx|public.agent_created_docs_connection_id_idx",
-        "n|rel|public.agent_created_docs_connection_id_idx"
+        "s|idx|public.agent_writes_done_connection_id_idx",
+        "n|idx|public.agent_writes_done_connection_id_idx",
+        "e|idx|public.agent_writes_done_connection_id_idx",
+        "n|rel|public.agent_writes_done_connection_id_idx"
       ],
       "reads": [
-        "n|tbl|public.agent_created_docs",
+        "n|tbl|public.agent_writes_done",
         "n|sch|public",
-        "n|col|public.agent_created_docs.connection_id"
+        "n|col|public.agent_writes_done.connection_id"
       ]
     },
     {
@@ -71,19 +71,19 @@
       "statementTarget": [
         "index",
         "public",
-        "agent_created_docs",
-        "agent_created_docs_created_at_idx"
+        "agent_writes_done",
+        "agent_writes_done_created_at_idx"
       ],
       "writes": [
-        "s|idx|public.agent_created_docs_created_at_idx",
-        "n|idx|public.agent_created_docs_created_at_idx",
-        "e|idx|public.agent_created_docs_created_at_idx",
-        "n|rel|public.agent_created_docs_created_at_idx"
+        "s|idx|public.agent_writes_done_created_at_idx",
+        "n|idx|public.agent_writes_done_created_at_idx",
+        "e|idx|public.agent_writes_done_created_at_idx",
+        "n|rel|public.agent_writes_done_created_at_idx"
       ],
       "reads": [
-        "n|tbl|public.agent_created_docs",
+        "n|tbl|public.agent_writes_done",
         "n|sch|public",
-        "n|col|public.agent_created_docs.created_at"
+        "n|col|public.agent_writes_done.created_at"
       ]
     },
     {
@@ -91,20 +91,20 @@
       "statementTarget": [
         "table",
         "public",
-        "agent_created_docs"
+        "agent_writes_done"
       ],
       "writes": [
-        "s|fk|public.agent_created_docs.agent_created_docs_workspace_id_workspaces_id_fkey",
-        "n|fk|public.agent_created_docs.agent_created_docs_workspace_id_workspaces_id_fkey",
-        "e|fk|public.agent_created_docs.agent_created_docs_workspace_id_workspaces_id_fkey",
-        "n|con|public.agent_created_docs.agent_created_docs_workspace_id_workspaces_id_fkey"
+        "s|fk|public.agent_writes_done.agent_writes_done_workspace_id_workspaces_id_fkey",
+        "n|fk|public.agent_writes_done.agent_writes_done_workspace_id_workspaces_id_fkey",
+        "e|fk|public.agent_writes_done.agent_writes_done_workspace_id_workspaces_id_fkey",
+        "n|con|public.agent_writes_done.agent_writes_done_workspace_id_workspaces_id_fkey"
       ],
       "reads": [
-        "n|tbl|public.agent_created_docs",
+        "n|tbl|public.agent_writes_done",
         "n|sch|public",
         "n|tbl|public.workspaces",
         "n|sch|public",
-        "n|col|public.agent_created_docs.workspace_id",
+        "n|col|public.agent_writes_done.workspace_id",
         "n|col|public.workspaces.id",
         "e|uniqueness|public.workspaces.id"
       ]
@@ -114,20 +114,20 @@
       "statementTarget": [
         "table",
         "public",
-        "agent_created_docs"
+        "agent_writes_done"
       ],
       "writes": [
-        "s|fk|public.agent_created_docs.agent_created_docs_connection_id_agent_connections_id_fkey",
-        "n|fk|public.agent_created_docs.agent_created_docs_connection_id_agent_connections_id_fkey",
-        "e|fk|public.agent_created_docs.agent_created_docs_connection_id_agent_connections_id_fkey",
-        "n|con|public.agent_created_docs.agent_created_docs_connection_id_agent_connections_id_fkey"
+        "s|fk|public.agent_writes_done.agent_writes_done_connection_id_agent_connections_id_fkey",
+        "n|fk|public.agent_writes_done.agent_writes_done_connection_id_agent_connections_id_fkey",
+        "e|fk|public.agent_writes_done.agent_writes_done_connection_id_agent_connections_id_fkey",
+        "n|con|public.agent_writes_done.agent_writes_done_connection_id_agent_connections_id_fkey"
       ],
       "reads": [
-        "n|tbl|public.agent_created_docs",
+        "n|tbl|public.agent_writes_done",
         "n|sch|public",
         "n|tbl|public.agent_connections",
         "n|sch|public",
-        "n|col|public.agent_created_docs.connection_id",
+        "n|col|public.agent_writes_done.connection_id",
         "n|col|public.agent_connections.id",
         "e|uniqueness|public.agent_connections.id"
       ]
@@ -138,7 +138,7 @@
       "op": "create",
       "row": {
         "schema": "public",
-        "name": "agent_created_docs",
+        "name": "agent_writes_done",
         "isRlsEnabled": false,
         "entityType": "tables"
       }
@@ -147,8 +147,8 @@
       "op": "create",
       "row": {
         "schema": "public",
-        "table": "agent_created_docs",
-        "name": "doc_id",
+        "table": "agent_writes_done",
+        "name": "id",
         "type": "uuid",
         "typeSchema": null,
         "notNull": true,
@@ -163,7 +163,7 @@
       "op": "create",
       "row": {
         "schema": "public",
-        "table": "agent_created_docs",
+        "table": "agent_writes_done",
         "name": "workspace_id",
         "type": "uuid",
         "typeSchema": null,
@@ -179,7 +179,7 @@
       "op": "create",
       "row": {
         "schema": "public",
-        "table": "agent_created_docs",
+        "table": "agent_writes_done",
         "name": "connection_id",
         "type": "text",
         "typeSchema": null,
@@ -195,7 +195,7 @@
       "op": "create",
       "row": {
         "schema": "public",
-        "table": "agent_created_docs",
+        "table": "agent_writes_done",
         "name": "created_at",
         "type": "timestamp with time zone",
         "typeSchema": null,
@@ -211,8 +211,8 @@
       "op": "create",
       "row": {
         "schema": "public",
-        "table": "agent_created_docs",
-        "name": "agent_created_docs_workspace_id_idx",
+        "table": "agent_writes_done",
+        "name": "agent_writes_done_workspace_id_idx",
         "nameExplicit": true,
         "columns": [
           {
@@ -235,8 +235,8 @@
       "op": "create",
       "row": {
         "schema": "public",
-        "table": "agent_created_docs",
-        "name": "agent_created_docs_connection_id_idx",
+        "table": "agent_writes_done",
+        "name": "agent_writes_done_connection_id_idx",
         "nameExplicit": true,
         "columns": [
           {
@@ -259,8 +259,8 @@
       "op": "create",
       "row": {
         "schema": "public",
-        "table": "agent_created_docs",
-        "name": "agent_created_docs_created_at_idx",
+        "table": "agent_writes_done",
+        "name": "agent_writes_done_created_at_idx",
         "nameExplicit": true,
         "columns": [
           {
@@ -283,8 +283,8 @@
       "op": "create",
       "row": {
         "schema": "public",
-        "table": "agent_created_docs",
-        "name": "agent_created_docs_workspace_id_workspaces_id_fkey",
+        "table": "agent_writes_done",
+        "name": "agent_writes_done_workspace_id_workspaces_id_fkey",
         "nameExplicit": false,
         "columns": [
           "workspace_id"
@@ -303,8 +303,8 @@
       "op": "create",
       "row": {
         "schema": "public",
-        "table": "agent_created_docs",
-        "name": "agent_created_docs_connection_id_agent_connections_id_fkey",
+        "table": "agent_writes_done",
+        "name": "agent_writes_done_connection_id_agent_connections_id_fkey",
         "nameExplicit": false,
         "columns": [
           "connection_id"
@@ -323,10 +323,10 @@
       "op": "create",
       "row": {
         "schema": "public",
-        "table": "agent_created_docs",
-        "name": "agent_created_docs_pkey",
+        "table": "agent_writes_done",
+        "name": "agent_writes_done_pkey",
         "columns": [
-          "doc_id"
+          "id"
         ],
         "nameExplicit": false,
         "entityType": "pks"

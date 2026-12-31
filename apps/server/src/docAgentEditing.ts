@@ -258,12 +258,14 @@ const tryEdit = <E, R>(
         const { title } = yield* settle(access, { calls: [answer.call], undos: [] });
         const isKept = answer.call.runId === opened.runId;
         // Its run is gone from the record, so the one just opened for it holds nothing.
-        if (!isKept) yield* docs.dropAgentCalls(access, [callId]);
+        if (!isKept) yield* docs.dropAgentCalls(access, [callId], { areDone: true });
         return edited(access, isKept ? opened.runId : null, title, answer.call.body);
       }
       case "doneBefore":
-        yield* docs.dropAgentCalls(access, [callId]);
-        return edited(access, null, opened.title, null);
+        // Once that is noted, opening the call again says so.
+        return (yield* docs.dropAgentCalls(access, [callId], { areDone: true }))
+          ? null
+          : edited(access, null, opened.title, null);
       case "runUndone":
         yield* settle(access, answer.work);
         return null;

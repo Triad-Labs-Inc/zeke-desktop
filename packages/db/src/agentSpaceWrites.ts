@@ -1,12 +1,16 @@
-import { eq, inArray, lt, sql } from "drizzle-orm";
+import { and, eq, inArray, lt, sql } from "drizzle-orm";
 import { type Duration, Effect, Schema } from "effect";
 import { type AgentWorkspace, lockAgentWorkspace } from "./agentConnections.ts";
 import { spaceDocsQuery } from "./agentSpaces.ts";
 import { Database, drizzleOf, toDatabaseError } from "./Database.ts";
-import { type DocAgentCallToOpen, openDocAgentCallChecked } from "./docAgentRuns.ts";
+import {
+  connectedAgentRunKey,
+  type DocAgentCallToOpen,
+  openDocAgentCallChecked,
+} from "./docAgentRuns.ts";
 import { readSummary } from "./docReads.ts";
 import { type DocAccess, NoDocAccess } from "./docs.ts";
-import { agentCreatedDocs, docs } from "./schema.ts";
+import { agentWritesDone, docs } from "./schema.ts";
 import { createDocInSpaceChecked, type DocToCreateInSpace } from "./spaceDocs.ts";
 import { NoSpaceAccess, type SpaceAccess } from "./spaces.ts";
 
@@ -37,18 +41,49 @@ const isTheirs = (
   access: { readonly workspaceId: string; readonly userId: string },
 ) => access.workspaceId === member.workspaceId && access.userId === member.userId;
 
-/** `openDocAgentCall` for a connected agent. */
+/** This very edit was done before, so long ago that nothing else is known of it. */
+export class AgentEditDoneBefore extends Schema.TaggedError<
+  AgentEditDoneBefore,
+  { readonly brand: unique symbol }
+>()("AgentEditDoneBefore", {}) {}
+
+/**
+ * `openDocAgentCall` for a connected agent, whose calls of one `turn` are one
+ * run. The doc's row is locked when the notes are read, as it is when a run is
+ * forgotten, so a call is found on record or noted.
+ */
 export const openDocCallAsAgent = (
   workspace: AgentWorkspace,
   access: DocAccess,
-  input: DocAgentCallToOpen & { readonly waitAtMost: Duration.Input },
+  {
+    turn,
+    waitAtMost,
+    ...input
+  }: Omit<DocAgentCallToOpen, "runKey"> & {
+    readonly turn: number;
+    readonly waitAtMost: Duration.Input;
+  },
 ) =>
   isTheirs(workspace, access)
-    ? openDocAgentCallChecked(access, input, (tx, locking) =>
-        locking.pipe(
-          Effect.tap(() => lockAgentWorkspace(tx, workspace, "canEdit")),
-          whileWaiting(input.waitAtMost),
-        ),
+    ? openDocAgentCallChecked(
+        access,
+        { ...input, runKey: connectedAgentRunKey(workspace.connection.id, turn) },
+        (tx, locking) =>
+          Effect.gen(function* () {
+            const locked = yield* locking;
+            yield* lockAgentWorkspace(tx, workspace, "canEdit");
+            const [noted] = yield* tx
+              .select({ id: agentWritesDone.id })
+              .from(agentWritesDone)
+              .where(
+                and(
+                  eq(agentWritesDone.id, input.callId),
+                  eq(agentWritesDone.connectionId, workspace.connection.id),
+                ),
+              )
+              .pipe(Effect.mapError(toDatabaseError));
+            return noted === undefined ? locked : yield* new AgentEditDoneBefore();
+          }).pipe(whileWaiting(waitAtMost)),
       ).pipe(Effect.withSpan("openDocCallAsAgent"))
     : Effect.fail(new NoDocAccess());
 
@@ -79,10 +114,10 @@ export const createDocAsAgent = (
           yield* lockAgentWorkspace(tx, workspace, "canEdit");
           const { workspaceId, userId } = space;
           const noted = yield* tx
-            .insert(agentCreatedDocs)
-            .values({ docId: input.id, workspaceId, connectionId: workspace.connection.id })
+            .insert(agentWritesDone)
+            .values({ id: input.id, workspaceId, connectionId: workspace.connection.id })
             .onConflictDoNothing()
-            .returning({ docId: agentCreatedDocs.docId })
+            .returning({ id: agentWritesDone.id })
             .pipe(Effect.mapError(toDatabaseError));
           // The note of one made long ago is gone; the doc itself may not be.
           const [there] = yield* tx
@@ -102,23 +137,23 @@ export const createDocAsAgent = (
     : Effect.fail(new NoSpaceAccess());
 
 /**
- * Deletes the notes of docs that agents made over a month ago, the oldest
+ * Deletes the notes of what agents did over a month ago, the oldest
  * first and at most {@link sweepPerRun}; answers how many. No app sends a call
  * again after so long, and a doc that is still there is found without one.
  */
-export const sweepAgentCreatedDocs = Effect.gen(function* () {
+export const sweepAgentWritesDone = Effect.gen(function* () {
   const drizzle = drizzleOf(yield* Database);
   const old = drizzle
-    .select({ docId: agentCreatedDocs.docId })
-    .from(agentCreatedDocs)
-    .where(lt(agentCreatedDocs.createdAt, sql`now() - interval '30 days'`))
-    .orderBy(agentCreatedDocs.createdAt)
+    .select({ id: agentWritesDone.id })
+    .from(agentWritesDone)
+    .where(lt(agentWritesDone.createdAt, sql`now() - interval '30 days'`))
+    .orderBy(agentWritesDone.createdAt)
     .limit(sweepPerRun)
     .for("update", { skipLocked: true });
   const removed = yield* drizzle
-    .delete(agentCreatedDocs)
-    .where(inArray(agentCreatedDocs.docId, old))
-    .returning({ docId: agentCreatedDocs.docId })
+    .delete(agentWritesDone)
+    .where(inArray(agentWritesDone.id, old))
+    .returning({ id: agentWritesDone.id })
     .pipe(Effect.mapError(toDatabaseError));
   return removed.length;
-}).pipe(Effect.withSpan("sweepAgentCreatedDocs"));
+}).pipe(Effect.withSpan("sweepAgentWritesDone"));

@@ -42,7 +42,8 @@ const makeOne = () => {
   });
   /** As the room does once many calls were done since. */
   const forgetCalls = () => sql.exec("delete from agent_calls");
-  return { storage, sockets, core, forgetCalls };
+  const forgetRefusals = () => sql.exec("delete from refused_calls");
+  return { storage, sockets, core, forgetCalls, forgetRefusals };
 };
 
 export type LiveRoom = ReturnType<typeof makeOne>;
