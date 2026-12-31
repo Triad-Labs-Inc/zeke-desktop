@@ -50,6 +50,7 @@ describe("the list of tools", () => {
         ["list_members", "read"],
         ["search_messages", "read"],
         ["read_channel", "read"],
+        ["send_message", "send"],
         ["list_spaces", "read"],
         ["list_space_items", "read"],
         ["read_doc", "read"],
@@ -70,7 +71,13 @@ describe("the list of tools", () => {
           openWorldHint: false,
         });
       } else {
-        assert.isFalse(tool.hints.readOnlyHint, tool.name);
+        // It posts for others to see, and the same call twice may be two messages.
+        assert.deepStrictEqual(tool.hints, {
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: false,
+          openWorldHint: true,
+        });
       }
       const takesWorkspace = "workspace" in tool.input.shape;
       assert.strictEqual(takesWorkspace, tool.name !== "list_workspaces", tool.name);
@@ -133,7 +140,7 @@ describe("a workspace", () => {
         yield* every(t.ids.harbor, "That is not one of the workspaces picked for this agent.");
         yield* t.connect(t.clientId, {
           workspaces: [t.ids.harbor, t.fernhill],
-          send: false,
+          send: true,
           edit: false,
         });
         yield* works;
@@ -601,7 +608,16 @@ describe("people", () => {
 
 describe("a tool's own input", () => {
   it("can't take the place of what the access layer checks", () => {
-    for (const name of ["workspace", "channel", "space", "doc", "deck", "workbook", "whiteboard"]) {
+    for (const name of [
+      "workspace",
+      "channel",
+      "space",
+      "callId",
+      "doc",
+      "deck",
+      "workbook",
+      "whiteboard",
+    ]) {
       assert.throws(
         () =>
           defineAgentTool({
@@ -612,7 +628,7 @@ describe("a tool's own input", () => {
             input: { [name]: givenText(10).optional() },
             run: () => Effect.succeed({}),
           }),
-        /takes a place or a doc by `names` alone/,
+        /takes a place, a doc or a call's id from here alone/,
       );
     }
   });
@@ -623,7 +639,7 @@ describe("a tool that changes something", () => {
     "does nothing until the person turned it on, whatever its app asks",
     () =>
       Effect.gen(function* () {
-        const t = yield* makeHarbor();
+        const t = yield* makeHarbor("member", { send: false });
         const ran: Array<string> = [];
         const make = (needs: "send" | "edit"): AgentTool =>
           defineAgentTool({
@@ -659,10 +675,12 @@ describe("a tool that changes something", () => {
           });
         const send = yield* attempt("try_send");
         assert.isTrue(send.refused);
-        assert.include(send.text, "Nothing was done");
+        assert.include(send.text, "Not sent.");
         assert.include(send.text, "Settings › Connected agents › Notes");
         assert.include(send.text, "Send messages");
-        assert.include((yield* attempt("try_edit")).text, "Create and edit in Spaces");
+        const edit = (yield* attempt("try_edit")).text;
+        assert.include(edit, "Nothing was done.");
+        assert.include(edit, "Create and edit in Spaces");
         assert.deepStrictEqual(ran, []);
         yield* t.cleanUp;
       }),

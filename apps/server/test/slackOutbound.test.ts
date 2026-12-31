@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
+  type AgentConnection,
   type ChannelMessage,
   claimSlackJobs,
   clearSlackLiveReadWaiting,
@@ -20,7 +21,9 @@ import {
   startSlackPosting,
 } from "@zeke/db";
 import {
+  ageOAuthClientForTests,
   ageSlackJobsForTests,
+  connectAgentForTests,
   endSlackChannelsReadPauseForTests,
   insertSecondSlackPostForTests,
   makeSlackEventsDueForTests,
@@ -50,6 +53,7 @@ import {
   messagePath,
   messageReactionPath,
   messageSlackRetryPath,
+  localServerOrigin,
   SlackChannelLinked,
   SlackChannelsPage,
   SlackPeoplePage,
@@ -65,7 +69,16 @@ import {
   workspaceSlackPeoplePath,
 } from "@zeke/shared";
 import { emojiOfSlackName } from "@zeke/shared/slackText";
-import { Effect } from "effect";
+import { Context, Effect } from "effect";
+import { answerMcp } from "../src/connectedAgents/agentMcpServer.ts";
+import { LinkPreviews } from "../src/LinkPreviews.ts";
+import { Messages } from "../src/Messages.ts";
+import { makeSendAsAgent } from "../src/messageSending.ts";
+import { Push } from "../src/Push.ts";
+import { Rooms } from "../src/Rooms.ts";
+import { RoutingNotes } from "../src/RoutingNotes.ts";
+import { Slack } from "../src/Slack.ts";
+import { Workspaces } from "../src/Workspaces.ts";
 import { gifOf, imageAnswer, pngOf } from "./emojiImages.ts";
 import {
   type FakeSlackMessage,
@@ -81,7 +94,10 @@ import {
   type SlackTeam,
   withSlackTeam,
 } from "./slackTestTeam.ts";
+import { makeMemoryFileStore } from "./memoryFileStore.ts";
+import { mcpRequest, toolAnswerOf, toolCall } from "./testAgentCalls.ts";
 import type { TestSession } from "./testBetterAuth.ts";
+import { readJson } from "./testConnectedAgents.ts";
 import { bearer, bodyText, expectJson, jsonRequest, onDatabase, timeout } from "./testRoutes.ts";
 
 /**
@@ -584,6 +600,77 @@ describe("what members write in a channel synced with Slack", () => {
           assert.strictEqual((yield* post("a".repeat(fits))).status, 200);
           yield* team.takeOutbound();
           assert.strictEqual(writesOf(team, "chat.postMessage")[1]?.form["text"]?.length, 4000);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "what a connected agent sends goes to Slack the same way, and it hears what Slack won't take",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const linked = yield* linkGeneral(team);
+          const connect = (session: TestSession) =>
+            onDatabase(
+              team.database,
+              Effect.gen(function* () {
+                const clientId = `app-${crypto.randomUUID()}`;
+                yield* ageOAuthClientForTests(clientId, 0);
+                return yield* connectAgentForTests({
+                  userId: session.user.id,
+                  clientId,
+                  choice: { workspaces: [team.workspaceId], canSend: true, canEdit: false },
+                });
+              }),
+            );
+          const sendAsAgent = makeSendAsAgent(
+            Context.make(Messages, Messages.fromDatabase(team.database)).pipe(
+              Context.add(Rooms, team.rooms),
+              Context.add(Push, Push.none),
+              Context.add(Slack, team.slackService),
+              Context.add(LinkPreviews, LinkPreviews.none),
+              Context.add(RoutingNotes, RoutingNotes.fromDatabase(team.database)),
+              Context.add(
+                Workspaces,
+                Workspaces.fromDatabase(team.database, makeMemoryFileStore().store),
+              ),
+            ),
+          );
+          const sendFrom = (connection: AgentConnection, text: string) =>
+            Effect.gen(function* () {
+              const answer = yield* answerMcp({
+                connection,
+                database: team.database,
+                origin: localServerOrigin,
+                readSnapshot: () => Effect.succeed(null),
+                sending: { allowsSend: () => Effect.succeed(true), sendAsAgent },
+                request: mcpRequest(),
+                body: toolCall("send_message", {
+                  workspace: team.workspaceId,
+                  channel: linked.channelId,
+                  text,
+                }),
+              });
+              return answer === "ended"
+                ? assert.fail("The connection is live.")
+                : toolAnswerOf((yield* readJson(answer))["result"]);
+            });
+          const linus = yield* connect(team.linus);
+          const answer = yield* sendFrom(linus, "The plan is **ready**");
+          assert.deepInclude(answer.data["to"], { alsoInSlack: true });
+          yield* team.takeOutbound();
+          const [posted] = writesOf(team, "chat.postMessage");
+          assert.strictEqual(posted?.userId, team.slack.people.linus.id);
+          assert.strictEqual(
+            posted?.form["text"],
+            "The plan is *ready*\nSent by Unverified app, from Zeke",
+          );
+          const long = yield* sendFrom(linus, "a".repeat(4000));
+          assert.include(long.text, `Not sent. ${slackTextTooLongMessage}`);
+          const grace = yield* sendFrom(yield* connect(team.grace), "Hello");
+          assert.include(grace.text, "connect their Slack");
+          assert.lengthOf(team.outbound, 0);
         }),
       ),
     timeout,

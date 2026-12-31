@@ -198,6 +198,11 @@ export default class Server extends Cloudflare.Worker<Server>()(
               namespaceId: 4014,
               simple: { limit: 300, period: 60 },
             }),
+            // What a person could still read and stop: others are notified of each.
+            send: yield* Cloudflare.Workers.RateLimit("AGENTS_SEND_RATE_LIMIT", {
+              namespaceId: 4016,
+              simple: { limit: 10, period: 60 },
+            }),
             // Wide: many people's agents call from the few addresses of one service.
             lookup: yield* Cloudflare.Workers.RateLimit("AGENTS_LOOKUP_RATE_LIMIT", {
               namespaceId: 4015,

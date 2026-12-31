@@ -1,12 +1,14 @@
-import type { AgentConnection, Database } from "@zeke/db";
+import type { Database } from "@zeke/db";
 import { type Duration, Effect } from "effect";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import type { DocRooms } from "../DocRooms.ts";
 import { databaseFailures, runOn } from "../Workspaces.ts";
 import { mcpPath } from "./agentAddresses.ts";
-import { findAgentOfToken } from "./agentOfToken.ts";
+import { type AgentOfToken, findAgentOfToken } from "./agentOfToken.ts";
 import { agentScopes } from "./agentScopes.ts";
+import type { AgentSendingDeps } from "./agentSending.ts";
+import { knownAppOf } from "./appIdentity.ts";
 import type { AllowsAddress, ReadBody } from "./connectedAgentsService.ts";
 
 /**
@@ -30,6 +32,7 @@ export interface McpRouteDeps {
   readonly database: Database["Service"];
   readonly publicOrigin: string;
   readonly readSnapshot: DocRooms["Service"]["readSnapshot"];
+  readonly sending: AgentSendingDeps;
   readonly allowsRequest: AllowsAddress;
   /** Whether a connection, by its id, may call now. */
   readonly allowsCall: (connectionId: string) => Effect.Effect<boolean>;
@@ -61,7 +64,8 @@ const unavailable = refuse(503, -32000, "Zeke could not answer now. Try again.")
 
 export const makeMcpRoute = (deps: McpRouteDeps) => {
   const { database, publicOrigin } = deps;
-  const about = `resource_metadata="${publicOrigin}/.well-known/oauth-protected-resource${mcpPath}", scope="${agentScopes.read}"`;
+  const metadata = `resource_metadata="${publicOrigin}/.well-known/oauth-protected-resource${mcpPath}"`;
+  const about = `${metadata}, scope="${agentScopes.read}"`;
   /** What makes an app start its sign-in, or start it again. */
   const signIn = refuse(401, -32001, "Sign in to Zeke to use it.", {
     "www-authenticate": `Bearer ${about}`,
@@ -70,7 +74,17 @@ export const makeMcpRoute = (deps: McpRouteDeps) => {
     "www-authenticate": `Bearer error="invalid_token", ${about}`,
   });
 
-  const answer = (connection: AgentConnection) =>
+  /**
+   * What makes an app take its person to the browser to allow more. Only once
+   * for each sign-in: the token it comes back with has the scope whatever the
+   * person said (`approvals.ts`), and with it the plain answer is given.
+   */
+  const askForMore = (scopes: ReadonlyArray<string>, scope: string) =>
+    refuse(403, -32001, "The person has to allow this in the browser first.", {
+      "www-authenticate": `Bearer error="insufficient_scope", scope="${[...scopes, scope].join(" ")}", ${metadata}`,
+    });
+
+  const answer = ({ connection, scopes }: AgentOfToken) =>
     Effect.gen(function* () {
       // One before anything is read, and the rest of a batch once it is known.
       if (!(yield* deps.allowsCall(connection.id))) {
@@ -102,17 +116,29 @@ export const makeMcpRoute = (deps: McpRouteDeps) => {
       const passed = Object.entries(sent).filter(([name]) =>
         /^(?:accept|content-type|mcp-.+)$/.test(name),
       );
+      let missing: string | undefined;
       const { answerMcp } = yield* Effect.promise(() => import("./agentMcpServer.ts"));
       const given = yield* answerMcp({
         connection,
         database,
         origin: publicOrigin,
         readSnapshot: deps.readSnapshot,
+        sending: deps.sending,
+        refusedFor: (need) => {
+          missing = agentScopes[need];
+        },
         request: new Request(`${publicOrigin}${mcpPath}`, { method: "POST", headers: passed }),
         body: message,
       });
-      return given === "ended"
-        ? signInAgain
+      if (given === "ended") {
+        return signInAgain;
+      }
+      return missing !== undefined &&
+        !scopes.includes(missing) &&
+        // Of a batch, another call may have been done, and would be again.
+        !Array.isArray(message) &&
+        knownAppOf(connection.app)?.asksForMore?.test(sent["user-agent"] ?? "") === true
+        ? askForMore(scopes, missing)
         : HttpServerResponse.fromWeb(given).pipe(HttpServerResponse.setHeaders(headers));
     }).pipe(
       Effect.timeoutOrElse({
@@ -144,7 +170,7 @@ export const makeMcpRoute = (deps: McpRouteDeps) => {
     }
     return yield* runOn(database)(findAgentOfToken(bearer, publicOrigin)).pipe(
       Effect.catchTags(databaseFailures),
-      Effect.flatMap(({ connection }) => answer(connection)),
+      Effect.flatMap(answer),
       Effect.catchTags({
         // Only those with no live token count by address in the strict limit: many people's agents
         // share the few addresses of the services that run them.

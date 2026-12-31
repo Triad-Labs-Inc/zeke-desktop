@@ -116,6 +116,7 @@ export const callsOf = (
   list_members: {},
   search_messages: { query: "secret" },
   read_channel: { channel },
+  send_message: { channel, text: "The check passed" },
   list_spaces: {},
   list_space_items: { space: launch },
   read_doc: { doc: docs.doc },
@@ -129,9 +130,10 @@ export const callsOf = (
  * out of #lost and never joined the public #never; she has a DM with Bob and
  * one with Bob and Cy. Elsewhere is Bob's alone. In each, someone said a
  * "secret". She can edit in the Space Launch, where one of each kind of doc
- * says a "secret" as well. Her agent may use Harbor and Fernhill, not Marlow.
+ * says a "secret" as well. Her agent may use Harbor and Fernhill, not Marlow,
+ * and send there.
  */
-export const makeHarbor = (role: "member" | "guest" = "member") =>
+export const makeHarbor = (role: "member" | "guest" = "member", { send = true } = {}) =>
   Effect.gen(function* () {
     const t = yield* makeAda;
     const { db } = t;
@@ -274,7 +276,7 @@ export const makeHarbor = (role: "member" | "guest" = "member") =>
     const clientId = yield* t.register;
     const { access: token } = yield* t.connect(clientId, {
       workspaces: [harbor, t.fernhill],
-      send: false,
+      send,
       edit: false,
     });
     const connection = yield* t.connectionTo(clientId);

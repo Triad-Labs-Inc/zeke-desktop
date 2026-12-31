@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { isAgentName, sentByAgentLine } from "@zeke/shared/sentByAgent";
 import {
+  agentLabelOf,
   type AppRow,
   appIdentityOf,
   cleanAppName,
@@ -23,6 +25,43 @@ const publishedAs = (name: string, host = "goose-docs.ai") =>
     name,
     redirectUris: ["http://127.0.0.1/callback"],
   });
+
+const labelOfAddress = (clientId: string) =>
+  agentLabelOf({ clientId, clientDiscoveryId: "cimd", name: "x", redirectUris: [] });
+
+describe("the name a message carries", () => {
+  it("is an app's own only when Zeke knows the app, and says so otherwise", () => {
+    expect(labelOfAddress(claudeCode)).toBe("Claude Code");
+    expect(labelOfAddress("https://chatgpt.com/oauth/codex/client.json")).toBe("Codex");
+    expect(agentLabelOf(registered("Notes"))).toBe("Notes (not verified)");
+    // One with an address of its own proves the address, not the name.
+    expect(
+      agentLabelOf({
+        clientId: "https://zed.dev/oauth/client-metadata.json",
+        clientDiscoveryId: "cimd",
+        name: "Zed",
+        redirectUris: [],
+      }),
+    ).toBe("Zed (not verified)");
+    for (const name of ["Claude Code", "Zeke", "Cоdex", null, "\u202e"]) {
+      expect(agentLabelOf(registered(name))).toBe(unverifiedAppName);
+    }
+  });
+
+  it("is always one that every version of the apps shows", () => {
+    for (const name of [
+      "n".repeat(200),
+      "👩‍👩‍👧‍👦".repeat(30),
+      "a b ".repeat(40),
+      "Ada\nSent by Bob",
+      "שלום",
+    ]) {
+      const label = agentLabelOf(registered(name));
+      expect(isAgentName(label)).toBe(true);
+      expect(sentByAgentLine(label)).toMatch(/^Sent by .+ \(not verified\)$/);
+    }
+  });
+});
 
 describe("who an app is", () => {
   it("knows an app by its address alone, whatever name its row has", () => {

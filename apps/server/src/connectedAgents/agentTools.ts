@@ -10,6 +10,7 @@ import { readSheets } from "./tools/readSheets.ts";
 import { readSlides } from "./tools/readSlides.ts";
 import { readWhiteboard } from "./tools/readWhiteboard.ts";
 import { searchMessages } from "./tools/searchMessages.ts";
+import { sendMessage } from "./tools/sendMessage.ts";
 
 /** Every tool the MCP server offers, in the order apps list them. */
 export const agentTools: ReadonlyArray<AgentTool> = [
@@ -18,6 +19,7 @@ export const agentTools: ReadonlyArray<AgentTool> = [
   listMembers,
   searchMessages,
   readChannel,
+  sendMessage,
   listSpaces,
   listSpaceItems,
   readDoc,

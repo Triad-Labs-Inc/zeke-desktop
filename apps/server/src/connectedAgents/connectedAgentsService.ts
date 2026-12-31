@@ -30,6 +30,7 @@ import {
 } from "./approvals.ts";
 import { approvalScript } from "./approvalScript.ts";
 import { baseAgentScopes, requestedAgentScopes } from "./agentScopes.ts";
+import type { AgentSendingDeps } from "./agentSending.ts";
 import { newAppFromHeader } from "./clientDiscovery.ts";
 import { makeClientDocuments } from "./clientDocuments.ts";
 import { readClientMetadata } from "./clientMetadata.ts";
@@ -61,6 +62,8 @@ export interface ConnectedAgentsDeps
   readonly allowsRequest: AllowsAddress;
   /** Whether a connection, by its id, may call the MCP server now. */
   readonly allowsCall: (connectionId: string) => Effect.Effect<boolean>;
+  /** How an agent's message is sent, and how often. */
+  readonly sending: AgentSendingDeps;
   /** What a doc's room holds now. */
   readonly readSnapshot: DocRooms["Service"]["readSnapshot"];
   /** Whether an address may have another token looked up: far more than `allowsRequest`. */
@@ -392,6 +395,7 @@ export const makeConnectedAgents = (deps: ConnectedAgentsDeps): ConnectedAgentsS
     publicOrigin,
     allowsRequest: deps.allowsRequest,
     allowsCall: deps.allowsCall,
+    sending: deps.sending,
     readSnapshot: deps.readSnapshot,
     allowsLookup: deps.allowsLookup,
     timeout: deps.mcpTimeout ?? "30 seconds",

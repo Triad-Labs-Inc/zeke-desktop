@@ -43,6 +43,9 @@ Every message has two monotonic coordinates inside its channel:
   `sentByAgent` names the agent beside them. It is never a new `MessageAuthor` kind (released apps
   refuse one they do not know). A server from before the field drops it silently, so an app lets an
   agent send only when `ChannelList.agentSendSupported` says the name is kept.
+- **A connected app Zeke does not know is named "… (not verified)" inside `sentByAgent` itself.**
+  Released apps and Slack show that name and nothing else about the app, so a separate field would
+  let a stranger's app pass as a trusted one there.
 - **A doc's link in a message opens in Zeke, never in a browser:** the app reads it by the same strict
   rule as a message's link and opens the doc as a press in Docs does, so the server decides, and one
   the person may not open looks like one that is gone.

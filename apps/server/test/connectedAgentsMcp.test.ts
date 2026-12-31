@@ -89,7 +89,10 @@ describe("the MCP server", () => {
             agentTools.map(({ name }) => name),
             version,
           );
-          assert.isTrue(said.tools.every(({ annotations }) => annotations?.readOnlyHint === true));
+          assert.deepStrictEqual(
+            said.tools.filter(({ annotations }) => annotations?.readOnlyHint !== true),
+            said.tools.filter(({ name }) => name === "send_message"),
+          );
           assert.deepStrictEqual(said.workspaces, ["Fernhill Labs"], version);
           assert.isAbove(said.types.length, 0);
           assert.isTrue(said.types.every((type) => type?.startsWith("application/json") === true));
