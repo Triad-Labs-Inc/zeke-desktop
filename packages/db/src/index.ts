@@ -195,6 +195,8 @@ export {
   type AgentSpaceDoc,
   countSpaceDocsForAgent,
   getSpaceDocForAgent,
+  hasDocCopy,
+  listOpenDocCommentIds,
   listSpaceDocsForAgent,
 } from "./agentSpaces.ts";
 export {
