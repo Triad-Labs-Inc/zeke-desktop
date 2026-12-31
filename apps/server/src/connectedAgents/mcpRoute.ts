@@ -20,7 +20,7 @@ import type { AllowsAddress, ReadBody } from "./connectedAgentsService.ts";
  * computer, would add nothing.
  */
 
-/** Room for the longest request of today's tools many times over. */
+/** Room for the longest text one edit takes (`studioMaxDocMarkdownLength`). In a script of three bytes to a letter that much goes in two. */
 const mcpMaxBytes = 256 * 1024;
 /** The messages of one request, in the protocol version that has batches. */
 const mcpMaxBatch = 10;

@@ -325,6 +325,11 @@ class AgentTool {
    * connection has ended meanwhile, which is the transport's to answer.
    */
   call(agent: CallingAgent, input: unknown): Effect.Effect<AgentToolResult, NoAgentConnection> {
+    // A write may have been done before its answer was lost.
+    const tryAgain =
+      this.needs === "read" || !this.hints.idempotentHint
+        ? "Try again."
+        : "It may be done or not: send the very same call again, and it is not done twice.";
     const noted = runOn(agent.database)(noteAgentConnectionUsed(agent.connection)).pipe(
       Effect.catchTags(databaseFailures),
       Effect.ignore,
@@ -338,17 +343,20 @@ class AgentTool {
       }),
       Effect.timeoutOrElse({
         duration: agent.callTimeout ?? callTimeout,
-        orElse: () => refuse("Zeke took too long to answer. Try again."),
+        orElse: () => refuse(`Zeke took too long to answer. ${tryAgain}`),
       }),
       Effect.catchTags({
         AgentToolRefusal: ({ message }) => Effect.succeed({ text: message, isError: true }),
         WorkspacesUnavailable: () =>
-          Effect.succeed({ text: "Zeke could not answer now. Try again.", isError: true }),
+          Effect.succeed({ text: `Zeke could not answer now. ${tryAgain}`, isError: true }),
       }),
       Effect.catchDefect(() =>
         // A fixed sentence, never the cause: it could hold what people wrote.
         Effect.logWarning("A connected agent's tool failed.").pipe(
-          Effect.as({ text: "Zeke could not answer this call.", isError: true }),
+          Effect.as({
+            text: `Zeke could not answer this call.${this.needs === "read" ? "" : ` ${tryAgain}`}`,
+            isError: true,
+          }),
         ),
       ),
     );

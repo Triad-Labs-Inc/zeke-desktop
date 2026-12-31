@@ -16,7 +16,8 @@ export const renameField = z
   .optional()
   .describe("To change the title. Refused when it is not `from` any more.");
 
-const versionedId = givenText(80);
+// A slide's ID has up to 128 characters.
+const versionedId = givenText(160);
 
 /** For what a change touches and its operations do not name. */
 export const alsoReadField = (when: string) =>

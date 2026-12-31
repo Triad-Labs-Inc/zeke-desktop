@@ -283,6 +283,16 @@ Apps such as Claude Code and ChatGPT sign in for a person through OAuth
   so lint keeps tool files away from everything that takes an id. A read may answer from what was
   checked a moment ago; a write must check again in its own transaction, since the person or an admin
   can take the permission away in between.
+- **An agent changes a document only through its room, as Studio's agents do**, so the change is
+  marked and can be undone. Postgres checks the agent's settings again just before, but the room
+  changes the text only after that transaction, so a change let through is still made when the person
+  or an admin turns the agent off in that moment. The room itself knows only the person's role.
+- **The IDs an agent reads say which version they are of** (`spaceVersions.ts` in `doc-format`), since
+  nothing remembers what it read. They only tell that someone changed a part since: they come from the
+  agent, so never decide by them what it may open or edit.
+- **A write names its call**, and the same call again answers what the first one did. Answers get lost
+  after the work is done, and agents then try again. The id it is kept by is made from the connection
+  and all it was asked, so nobody else's call, and no other change, is taken for a repeat.
 - **An agent reaches less than its person.** A public channel they never joined and a DM they did not
   open to that connection are closed to it, though the person can read both, so the person's own
   access checks are not enough (`agentReach.ts` in `packages/db`). Decide it inside the SQL: filtering
