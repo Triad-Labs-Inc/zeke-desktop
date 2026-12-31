@@ -49,6 +49,7 @@ export const makeAgentsServer = (
       allowsRegistration: () => Effect.succeed(true),
       allowsRequest: () => Effect.succeed(true),
       allowsCall: () => Effect.succeed(true),
+      allowsLookup: () => Effect.succeed(true),
       ...deps,
     });
     const logLines: Array<string> = [];

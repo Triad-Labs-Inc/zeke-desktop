@@ -31,6 +31,8 @@ export interface McpRouteDeps {
   readonly allowsRequest: AllowsAddress;
   /** Whether a connection, by its id, may call now. */
   readonly allowsCall: (connectionId: string) => Effect.Effect<boolean>;
+  /** Whether a token from this address may be looked up now. */
+  readonly allowsLookup: AllowsAddress;
   /** Longer than one call may take (`agentTool.ts`): what nothing answered. */
   readonly timeout: Duration.Input;
   readonly readBody: ReadBody;
@@ -132,11 +134,15 @@ export const makeMcpRoute = (deps: McpRouteDeps) => {
         ? refuse(405, -32000, "Method not allowed.", { allow: "POST" })
         : tooMany;
     }
+    // Before the database is asked, so made-up tokens cannot keep it busy.
+    if (!(yield* deps.allowsLookup(yield* deps.from))) {
+      return tooMany;
+    }
     return yield* runOn(database)(findAgentOfToken(bearer, publicOrigin)).pipe(
       Effect.catchTags(databaseFailures),
       Effect.flatMap(({ connection }) => answer(connection)),
       Effect.catchTags({
-        // Only those with no live token count by address: many people's agents
+        // Only those with no live token count by address in the strict limit: many people's agents
         // share the few addresses of the services that run them.
         NoAgentConnection: () =>
           Effect.flatMap(deps.from, deps.allowsRequest).pipe(

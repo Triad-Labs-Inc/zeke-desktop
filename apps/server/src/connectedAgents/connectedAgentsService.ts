@@ -60,6 +60,8 @@ export interface ConnectedAgentsDeps
   readonly allowsRequest: AllowsAddress;
   /** Whether a connection, by its id, may call the MCP server now. */
   readonly allowsCall: (connectionId: string) => Effect.Effect<boolean>;
+  /** Whether an address may have another token looked up: far more than `allowsRequest`. */
+  readonly allowsLookup: AllowsAddress;
   /** Another limit for one MCP request than ours, for tests. */
   readonly mcpTimeout?: Duration.Input;
 }
@@ -387,6 +389,7 @@ export const makeConnectedAgents = (deps: ConnectedAgentsDeps): ConnectedAgentsS
     publicOrigin,
     allowsRequest: deps.allowsRequest,
     allowsCall: deps.allowsCall,
+    allowsLookup: deps.allowsLookup,
     timeout: deps.mcpTimeout ?? "30 seconds",
     readBody,
     from: counted,

@@ -108,6 +108,7 @@ export interface AgentsRateLimits {
   readonly registration: RateLimiter;
   readonly request: RateLimiter;
   readonly call: RateLimiter;
+  readonly lookup: RateLimiter;
 }
 
 /** Whether `limiter` lets an address or a connection through. One that fails lets it: it must not cost us our own users. */
@@ -219,6 +220,7 @@ const makeDatabaseServices = (
             allowsRegistration: allowedBy(agentsRateLimits.registration),
             allowsRequest: allowedBy(agentsRateLimits.request),
             allowsCall: allowedBy(agentsRateLimits.call),
+            allowsLookup: allowedBy(agentsRateLimits.lookup),
           })
         : ConnectedAgents.none;
     const linkPreviews = LinkPreviews.fromDatabase(database, {

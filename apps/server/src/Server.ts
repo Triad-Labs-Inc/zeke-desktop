@@ -198,6 +198,11 @@ export default class Server extends Cloudflare.Worker<Server>()(
               namespaceId: 4014,
               simple: { limit: 300, period: 60 },
             }),
+            // Wide: many people's agents call from the few addresses of one service.
+            lookup: yield* Cloudflare.Workers.RateLimit("AGENTS_LOOKUP_RATE_LIMIT", {
+              namespaceId: 4015,
+              simple: { limit: 6000, period: 60 },
+            }),
           };
     // The desktop app's downloads and update feed, from the releases bucket
     // that only the Worker with the production database has
