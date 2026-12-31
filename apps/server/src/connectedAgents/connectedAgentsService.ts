@@ -1,7 +1,7 @@
 import type { Database as AuthDatabase } from "@alchemy.run/better-auth";
 import { ipv6Groups } from "@zeke/shared/linkPreviewAddresses";
 import { RuntimeContext } from "alchemy";
-import { Effect, type Layer, Option, type Redacted, type Scope } from "effect";
+import { type Duration, Effect, type Layer, Option, type Redacted, type Scope } from "effect";
 import { HttpServerRequest, toWeb } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -60,6 +60,8 @@ export interface ConnectedAgentsDeps
   readonly allowsRequest: AllowsAddress;
   /** Whether a connection, by its id, may call the MCP server now. */
   readonly allowsCall: (connectionId: string) => Effect.Effect<boolean>;
+  /** Another limit for one MCP request than ours, for tests. */
+  readonly mcpTimeout?: Duration.Input;
 }
 
 const bodyMaxBytes = 16 * 1024;
@@ -104,12 +106,12 @@ const counted = Effect.map(HttpServerRequest, (request) =>
   countedAddress(request.headers["cf-connecting-ip"]),
 );
 
-/** The body when it fits, else `undefined`. */
+/** The body when it fits, without a byte when there is none, else `undefined`. */
 const readBody = (maxBytes: number) =>
   Effect.gen(function* () {
     const web = yield* toWeb(yield* HttpServerRequest).pipe(Effect.option);
     if (Option.isNone(web) || web.value.body === null) {
-      return undefined;
+      return new Uint8Array();
     }
     return Option.getOrUndefined(yield* readAtMost(web.value.body, maxBytes));
   });
@@ -355,7 +357,7 @@ export const makeConnectedAgents = (deps: ConnectedAgentsDeps): ConnectedAgentsS
         return json({ error: "temporarily_unavailable" }, tooMany.status, tooMany.headers);
       }
       const body = yield* readBody(bodyMaxBytes);
-      if (body === undefined) {
+      if (body === undefined || body.length === 0) {
         return json({ error: "invalid_request" }, 400);
       }
       const { headers } = yield* HttpServerRequest;
@@ -385,6 +387,7 @@ export const makeConnectedAgents = (deps: ConnectedAgentsDeps): ConnectedAgentsS
     publicOrigin,
     allowsRequest: deps.allowsRequest,
     allowsCall: deps.allowsCall,
+    timeout: deps.mcpTimeout ?? "30 seconds",
     readBody,
     from: counted,
   });
