@@ -211,6 +211,30 @@ const workbookOf = (cells: Readonly<Record<string, string>>) => ({
     charts: [],
   }),
 });
+/** A sheet with more sizes, and more cells, than a page holds. */
+const bigOf = (height: number, last = "x") => ({
+  title: "Costs",
+  update: workbookToYjsUpdate({
+    schemaVersion: 1,
+    sheets: [
+      {
+        sheetId: "one",
+        name: "one",
+        index: 0,
+        rowHeights: Object.fromEntries(
+          Array.from({ length: 6_000 }, (_, at) => [at + 1, at === 0 ? height : 20 + (at % 9)]),
+        ),
+        cells: Object.fromEntries(
+          Array.from({ length: 1_000 }, (_, at) => [
+            `A${at + 1}`,
+            { input: at === 999 ? last : "x".repeat(60) },
+          ]),
+        ),
+      },
+    ],
+    charts: [],
+  }),
+});
 const versionOf = (
   update: Uint8Array,
   asked: { readonly range?: string; readonly sheet?: string; readonly page?: number },
@@ -268,29 +292,6 @@ describe("The version of a page of a workbook", () => {
   });
 
   it("holds for a page of a sheet whose sizes and cells take several", () => {
-    const bigOf = (height: number, last = "x") => ({
-      title: "Costs",
-      update: workbookToYjsUpdate({
-        schemaVersion: 1,
-        sheets: [
-          {
-            sheetId: "one",
-            name: "one",
-            index: 0,
-            rowHeights: Object.fromEntries(
-              Array.from({ length: 6_000 }, (_, at) => [at + 1, at === 0 ? height : 20 + (at % 9)]),
-            ),
-            cells: Object.fromEntries(
-              Array.from({ length: 1_000 }, (_, at) => [
-                `A${at + 1}`,
-                { input: at === 999 ? last : "x".repeat(60) },
-              ]),
-            ),
-          },
-        ],
-        charts: [],
-      }),
-    });
     const before = bigOf(30);
     const pages = Number(
       readSpaceSheetsPage(before.update, { pagesAll: true, isVersioned: true })?.data["pages"],

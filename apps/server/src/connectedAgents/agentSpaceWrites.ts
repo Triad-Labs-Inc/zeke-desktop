@@ -19,7 +19,7 @@ import { docLinkOf } from "@zeke/shared/docPermalinks";
 import { canEditWithDocRole, type DocKind, newestDocFormatVersionOf } from "@zeke/shared/docRules";
 import { Clock, type Context, Effect } from "effect";
 import { captureMemberEvent } from "../analytics/Analytics.ts";
-import { type DocEditAnswer, editAsAgent, unreadableDoc } from "../docAgentEditing.ts";
+import type { DocEditAnswer } from "../docAgentEditing.ts";
 import type { DocRooms } from "../DocRooms.ts";
 import type { Docs } from "../Docs.ts";
 import type { AgentAsked } from "../docs/docRoomAgentKinds.ts";
@@ -126,6 +126,11 @@ const refused = (kind: DocKind, { problems }: Refused, renameIndex: number | nul
   );
 };
 
+/** Loaded with the first edit: both bring the document formats, which are large. */
+const loadEditing = Effect.promise(() =>
+  Promise.all([import("../docAgentEditing.ts"), import("@zeke/doc-format/spaceVersions")]),
+);
+
 type VersionedId = typeof import("@zeke/doc-format/spaceVersions").versionedId;
 
 /** What the agent is told of its change, with the IDs to go on with. */
@@ -200,9 +205,8 @@ const askedOf = (
   now: { readonly title: string; readonly update: Uint8Array },
 ) =>
   Effect.gen(function* () {
-    const { readSheetVersions, readVersionedOps, versionedId } = yield* Effect.promise(
-      () => import("@zeke/doc-format/spaceVersions"),
-    );
+    const [{ editAsAgent, unreadableDoc }, { readSheetVersions, readVersionedOps, versionedId }] =
+      yield* loadEditing;
     const asked = yield* Effect.try({
       try: (): AgentAsked => {
         // What agents are shown of a title is cleaned, and never empty.
@@ -239,7 +243,7 @@ const askedOf = (
       // Never the cause: it could hold what people wrote.
       catch: () => unreadableDoc,
     });
-    return { asked, versionedId };
+    return { asked, editAsAgent, versionedId };
   });
 
 export interface AgentSpaceWritesDeps {
@@ -280,7 +284,7 @@ export const makeAgentSpaceWrites = (
           );
         }
         const { connection } = workspace;
-        const { asked, versionedId } = yield* askedOf(kind, edit, { title, update });
+        const { asked, editAsAgent, versionedId } = yield* askedOf(kind, edit, { title, update });
         const callId = yield* repeatSafeId("edit", connection.id, docId, edit.callId, edit.input);
         const turn = Math.floor((yield* Clock.currentTimeMillis) / runMillis);
         const answer = yield* editAsAgent(

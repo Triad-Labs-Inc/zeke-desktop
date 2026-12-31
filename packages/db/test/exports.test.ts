@@ -9,6 +9,7 @@ describe("@zeke/db exports", () => {
   it("exports exactly the intended operations and nothing else", () => {
     assert.deepStrictEqual(Object.keys(publicApi).toSorted(), [
       "AgentAccessChanged",
+      "AgentMayNot",
       "AgentWorkspaceNotAllowed",
       "ChannelArchived",
       "ChannelMemberNotFound",
@@ -174,6 +175,7 @@ describe("@zeke/db exports", () => {
       "countSpaceDocsForAgent",
       "createChannel",
       "createDoc",
+      "createDocAsAgent",
       "createDocComment",
       "createDocFolder",
       "createDocImage",
@@ -469,6 +471,7 @@ describe("@zeke/db exports", () => {
       "noteAgentConnectionUsed",
       "noteSlackLiveReadWaiting",
       "openDocAgentCall",
+      "openDocCallAsAgent",
       "pauseSlackChannelsRead",
       "pauseSlackLinkBoundaryReads",
       "pauseSlackMethod",
