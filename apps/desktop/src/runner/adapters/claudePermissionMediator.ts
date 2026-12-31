@@ -660,6 +660,8 @@ export interface ClaudeAskContext {
   readonly decisionReasonType?: unknown;
   /** An `ask` rule in the person's settings made it ask, though it gives a reason of its own. */
   readonly isAskRule?: boolean;
+  /** Whether it surely goes to this run's gateway to connected apps (`claudeConnectionGateway.ts`). */
+  readonly isGatewayCall?: boolean;
   /**
    * Whether Claude Code really runs in the mode Full access stands for. Settings, a company's
    * among them, can turn that mode off, and then its questions are the person's to answer.
@@ -697,14 +699,16 @@ export const evaluateClaudeToolPermission = async (
   // Studio's in-process MCP tools execute strictly in Main: `studioDocumentOps` or the Zeke
   // tool registry, each with its own rules. The person's settings can name a server the same,
   // so the call must say it comes from the SDK's; without that it is asked about like any other.
-  // Rules the person wrote for these tools still ask, below.
+  // Rules the person wrote for these tools still ask, below. The same goes for the tools of
+  // connected apps, which Main decides about one call at a time.
   if (
     context.isAskRule !== true &&
     reasonType !== "hook" &&
     reasonType !== "rule" &&
-    isStudioMcpToolOf(input, toolName) &&
-    context.mcpServer?.source === "sdk" &&
-    context.mcpServer.name === studioDocumentMcpServerName
+    (context.isGatewayCall === true ||
+      (isStudioMcpToolOf(input, toolName) &&
+        context.mcpServer?.source === "sdk" &&
+        context.mcpServer.name === studioDocumentMcpServerName))
   ) {
     return allowed;
   }

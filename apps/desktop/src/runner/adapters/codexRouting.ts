@@ -23,6 +23,7 @@ import {
   requestMediatedApproval,
 } from "./adapterUtils.ts";
 import { codexLimitOf, makeCodexRateLimits } from "./agentLimits.ts";
+import type { CodexConnectionOffer } from "./codexConnectionGateway.ts";
 import { acceptMcpRequest } from "./codexMcpRequests.ts";
 import { tryHandleStudioToolRpcRequest } from "./documentOpsTools.ts";
 import {
@@ -70,6 +71,8 @@ export interface ActiveTurnController {
   readonly isUserCancelled: () => boolean;
   readonly fileChangePathsByItemId: Map<string, ReadonlyArray<string>>;
   readonly streamedAgentMessageIds: Set<string>;
+  /** What this turn's gateway to the person's connected apps offers, if it has one. */
+  readonly connections?: Pick<CodexConnectionOffer, "serverName" | "toolNames"> | undefined;
   hasUnkeyedAgentDelta: boolean;
   turnId: string | undefined;
   readonly settle: (result: TurnTerminalResult) => void;
@@ -289,6 +292,25 @@ const handleCommandApproval = async (
   return { decision: mediated.outcome === "cancelled" ? "cancel" : "decline" };
 };
 
+/**
+ * Whether Codex asks if a tool of this turn's gateway may run, as it does before 0.122 or
+ * when its own settings say so. Main decides about each call and asks the person itself. No
+ * server can write the name Codex gives it here, and the gateway has a name nobody else has.
+ */
+const isAboutGatewayCall = (
+  { connections }: ActiveTurnController,
+  params: Record<string, unknown>,
+): boolean => {
+  const meta = isRecord(params["_meta"]) ? params["_meta"] : {};
+  return (
+    connections !== undefined &&
+    params.serverName === connections.serverName &&
+    meta.codex_approval_kind === "mcp_tool_call" &&
+    typeof meta.tool_name === "string" &&
+    connections.toolNames.has(meta.tool_name)
+  );
+};
+
 /** An MCP server's question, or Codex asking whether one of its tools may run. */
 const handleMcpRequest = (
   turn: ActiveTurnController | undefined,
@@ -297,6 +319,9 @@ const handleMcpRequest = (
 ): unknown => {
   if (!isTurnActive(turn)) {
     return { action: "decline", content: null };
+  }
+  if (isAboutGatewayCall(turn, params)) {
+    return { action: "accept", content: {} };
   }
   const isFullAccess = turn.input.target.options.permissionMode === "full_access";
   const acceptance = isFullAccess ? acceptMcpRequest(params) : null;
@@ -770,9 +795,13 @@ export const createCodexTurnRouter = (): CodexTurnRouter => {
         const activity = mapCodexItemActivity(
           item,
           notification.method === "item/started" ? "running" : "completed",
+          turn.connections?.serverName,
         );
         if (activity !== null) {
-          turn.input.emitter.emitActivity(activity, codexToolCallOf(item));
+          turn.input.emitter.emitActivity(
+            activity,
+            codexToolCallOf(item, turn.connections?.serverName),
+          );
         }
         return;
       }

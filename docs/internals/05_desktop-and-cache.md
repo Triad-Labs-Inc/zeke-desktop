@@ -639,6 +639,15 @@
   `studio_documents` pass unasked because the answers are Zeke's, and an app's never are, so the two
   must not share a name, an address or a token. A call may wait for the person, so nothing in the
   runner may time it out.
+- **Those tools reach each agent in its own way, for reasons its source can't show.** The gateway's
+  name must be free among the person's own servers, or one of the two loses its tools, and only the
+  running agent knows them all. Claude Code can say so only once it runs, so its prompt is held back
+  until then
+  ([claudeConnectionGateway.ts](../../apps/desktop/src/runner/adapters/claudeConnectionGateway.ts)).
+  Codex lists a thread's tools only as it loads the thread, so one whose tools changed is forked for
+  its next turn
+  ([codexConnectionGateway.ts](../../apps/desktop/src/runner/adapters/codexConnectionGateway.ts)).
+  Calls pass an agent's own prompts by where it says they go, never by the tool's name alone.
 - **An app's tool is known by lookup, never by reading its name**
   ([connectionTools.ts](../../apps/desktop/src/main/connections/connectionTools.ts)): apps choose
   those names. Ours go by the connection and the tool alone, and always end in a mark of the two, so

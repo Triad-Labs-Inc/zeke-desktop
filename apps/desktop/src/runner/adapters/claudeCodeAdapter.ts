@@ -3,6 +3,7 @@ import {
   type Options as ClaudeSdkOptions,
   query as defaultClaudeQuery,
   type Query,
+  type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import type {
   RunnerModelInfo,
@@ -34,8 +35,15 @@ import {
   clampStudioId,
   clampStudioTitle,
   isRecord,
+  raceWithAbort,
   resolveEffectivePrompt,
 } from "./adapterUtils.ts";
+import {
+  type ClaudeConnectionGateway,
+  type ClaudeServerControl,
+  makeClaudeConnectionGateway,
+  promptOnceReady,
+} from "./claudeConnectionGateway.ts";
 import { signInToClaude, signOutOfClaude } from "./claudeSignIn.ts";
 import {
   hasStudioTools,
@@ -103,12 +111,13 @@ export const claudeCodeDescriptor: HarnessAdapterDescriptor = {
 };
 
 export type ClaudeQueryRunner = (params: {
-  readonly prompt: string;
+  readonly prompt: string | AsyncIterable<SDKUserMessage>;
   readonly options: ClaudeSdkOptions;
-}) => AsyncIterable<unknown> & {
-  readonly interrupt?: () => Promise<unknown>;
-  readonly close?: () => void;
-};
+}) => AsyncIterable<unknown> &
+  ClaudeServerControl & {
+    readonly interrupt?: () => Promise<unknown>;
+    readonly close?: () => void;
+  };
 
 const defaultQueryRunner: ClaudeQueryRunner = ({ prompt, options: sdkOptions }): Query =>
   defaultClaudeQuery({ prompt, options: sdkOptions });
@@ -718,7 +727,16 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
             },
           });
 
+          let gateway: ClaudeConnectionGateway | undefined;
+          let areAppsMissing = false;
           try {
+            if (input.connectionTools !== undefined && input.readOnly !== true) {
+              const catalog = await raceWithAbort(input.connectionTools.catalog(), sdkAbort.signal);
+              if (!catalog.aborted && catalog.value.tools.length > 0) {
+                gateway = makeClaudeConnectionGateway(input.connectionTools, sdkAbort.signal);
+              }
+            }
+
             // Hold the credential read lock only during setup/spawn handshake, never across
             // multi-minute streaming or interactive approval waits.
             const setup = await credentialLock.withReadLock(
@@ -751,6 +769,7 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                           ? toolOptions.decisionReasonType
                           : undefined,
                       isAskRule: toolOptions.matchedAskRule !== undefined,
+                      isGatewayCall: gateway?.isCall(toolName, toolOptions.mcpServer) === true,
                       isBypassing: runningMode === "bypassPermissions",
                     },
                   );
@@ -781,7 +800,11 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                 const readOnly = input.readOnly === true ? readOnlyClaudeOptions(input) : undefined;
                 const isIsolated = input.readOnly === true || input.withoutOwnSetup === true;
                 const sandbox = readOnly?.sandbox;
-                const hooks = folderHooks(input);
+                const ownHooks = folderHooks(input);
+                const hooks =
+                  gateway === undefined
+                    ? ownHooks
+                    : { PreToolUse: [...(ownHooks?.PreToolUse ?? []), gateway.hook] };
                 const denyRules = privateFolderDenyRules(input);
                 const workFolders = claudeWorkFolders(input);
                 const settings =
@@ -847,11 +870,23 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                   ...(resumeSessionRef !== null ? { resume: resumeSessionRef } : {}),
                 };
 
+                const offered = Promise.withResolvers<void>();
                 const stream = queryRunner({
-                  prompt: promptText,
+                  prompt:
+                    gateway === undefined
+                      ? promptText
+                      : promptOnceReady(promptText, offered.promise, sdkAbort.signal),
                   options: sdkOptions,
                 });
                 activeQuery = stream;
+                if (gateway !== undefined) {
+                  void gateway
+                    .offer(stream, mcpServers ?? {})
+                    .then((isOffered) => {
+                      areAppsMissing = !isOffered;
+                    })
+                    .finally(offered.resolve);
+                }
                 return { kind: "ready" as const, stream, gen };
               },
             );
@@ -888,6 +923,7 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
               setEmittedDeltaThisTurn: (value: boolean) => {
                 emittedDeltaThisTurn = value;
               },
+              gatewayToolOf: gateway?.toolOf,
             };
 
             let pendingInitSessionId: string | null = null;
@@ -965,6 +1001,20 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
               const isSuccessResultMessage = rawMessage.type === "result" && !isErrorResultMessage;
               if (isSuccessResultMessage) {
                 receivedSuccessResult = true;
+              }
+              // Only now, as a resume that fails takes no apps either, and is then tried afresh.
+              if (areAppsMissing && rawMessage.type !== "system" && !isErrorResultMessage) {
+                areAppsMissing = false;
+                const now = new Date().toISOString();
+                input.emitter.emitActivity({
+                  id: clampStudioId(`claude-connections-${input.runId}`),
+                  kind: "note",
+                  title: "Claude Code can't use your connected apps in this run",
+                  detail: "It didn't take their tools. Updating Claude Code may help.",
+                  status: "completed",
+                  startedAt: now,
+                  finishedAt: now,
+                });
               }
 
               if (
@@ -1068,6 +1118,8 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
               });
             }
             return "done";
+          } finally {
+            gateway?.close();
           }
         };
 

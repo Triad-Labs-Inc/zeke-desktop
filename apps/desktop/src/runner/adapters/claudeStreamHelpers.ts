@@ -387,6 +387,11 @@ export const extractClaudePlanFromToolUse = (
 };
 
 interface TrackedClaudeActivity {
+  /**
+   * Set for a call to a connected app. What the app is asked and answers stays out of the
+   * timeline, and each update names the call: an app can name a tool like one of Zeke's.
+   */
+  readonly appCall: AdapterToolCall | undefined;
   item: StudioActivityItem;
   backgrounded: boolean;
   completedByToolResult: boolean;
@@ -403,11 +408,13 @@ export interface ClaudeAttemptStreamTracker {
     readonly detail?: string | null;
     readonly backgrounded: boolean;
     readonly call?: AdapterToolCall;
+    readonly appCall?: AdapterToolCall | undefined;
   }) => void;
   readonly recordToolProgress: (params: {
     readonly id: unknown;
     readonly kind: StudioActivityKind;
     readonly title: string;
+    readonly appCall?: AdapterToolCall | undefined;
   }) => void;
   readonly recordToolResult: (toolUseId: string, isError: boolean, content?: unknown) => void;
   readonly recordTaskStarted: (params: {
@@ -464,7 +471,8 @@ export const createClaudeAttemptStreamTracker = (callbacks: {
     nextStatus: "running" | "completed" | "failed",
     nextDetail?: string | null,
   ) => {
-    const resolvedDetail = nextDetail !== undefined ? nextDetail : entry.item.detail;
+    const resolvedDetail =
+      nextDetail !== undefined && entry.appCall === undefined ? nextDetail : entry.item.detail;
     const nextItem: StudioActivityItem = {
       id: entry.item.id,
       kind: entry.item.kind,
@@ -475,7 +483,7 @@ export const createClaudeAttemptStreamTracker = (callbacks: {
       finishedAt: nextStatus === "running" ? null : new Date().toISOString(),
     };
     entry.item = nextItem;
-    callbacks.emitActivity(nextItem);
+    callbacks.emitActivity(nextItem, entry.appCall);
   };
 
   const registerRunningActivity = (params: {
@@ -486,6 +494,7 @@ export const createClaudeAttemptStreamTracker = (callbacks: {
     readonly startedAt?: string;
     readonly backgrounded: boolean;
     readonly call?: AdapterToolCall | undefined;
+    readonly appCall?: AdapterToolCall | undefined;
   }) => {
     const item: StudioActivityItem = {
       id: params.id,
@@ -498,11 +507,12 @@ export const createClaudeAttemptStreamTracker = (callbacks: {
     };
     activities.set(params.id, {
       item,
+      appCall: params.appCall,
       backgrounded: params.backgrounded,
       completedByToolResult: false,
       settledByTaskNotification: false,
     });
-    callbacks.emitActivity(item, params.call);
+    callbacks.emitActivity(item, params.appCall ?? params.call);
   };
 
   const reopenIfPlaceholderCompleted = (entry: TrackedClaudeActivity) => {
@@ -537,7 +547,7 @@ export const createClaudeAttemptStreamTracker = (callbacks: {
 
     markTurnBoundary: paragraphs.markBoundary,
 
-    recordToolUse: ({ id: rawId, kind, title, detail, backgrounded, call }) => {
+    recordToolUse: ({ id: rawId, kind, title, detail, backgrounded, call, appCall }) => {
       paragraphs.markBoundary();
       const id = normalizeActivityId(rawId);
       const existing = activities.get(id);
@@ -556,10 +566,11 @@ export const createClaudeAttemptStreamTracker = (callbacks: {
         ...(existing !== undefined ? { startedAt: existing.item.startedAt } : {}),
         backgrounded: (existing?.backgrounded ?? false) || backgrounded,
         call,
+        appCall,
       });
     },
 
-    recordToolProgress: ({ id: rawId, kind, title }) => {
+    recordToolProgress: ({ id: rawId, kind, title, appCall }) => {
       const id = normalizeActivityId(rawId);
       // Coalesce periodic `-heartbeat-<n>` updates onto the parent tool call and never
       // resurrect settled tools or spam duplicate running rows into SQLite `run_events`.
@@ -572,6 +583,7 @@ export const createClaudeAttemptStreamTracker = (callbacks: {
         title,
         detail: null,
         backgrounded: false,
+        appCall,
       });
     },
 
@@ -694,6 +706,8 @@ export interface ClaudeSdkMessageRouteContext {
   readonly markOutput: () => void;
   readonly getEmittedDeltaThisTurn: () => boolean;
   readonly setEmittedDeltaThisTurn: (value: boolean) => void;
+  /** An app's own name of a tool, when this run's gateway to connected apps offers it. */
+  readonly gatewayToolOf?: ((toolName: string) => string | undefined) | undefined;
 }
 
 export type ClaudeSdkMessageRouteResult =
@@ -766,8 +780,15 @@ export const routeClaudeSdkMessage = (
               const targetPath = isRecord(block.input)
                 ? (extractClaudeTargetPathField(block.input, block.name)?.value ?? null)
                 : null;
-              const backgrounded = isRecord(block.input) && block.input.run_in_background === true;
-              const described = describeClaudeToolActivity(block.name, block.input, targetPath);
+              const gatewayTool = ctx.gatewayToolOf?.(block.name);
+              const backgrounded =
+                gatewayTool === undefined &&
+                isRecord(block.input) &&
+                block.input.run_in_background === true;
+              const described =
+                gatewayTool === undefined
+                  ? describeClaudeToolActivity(block.name, block.input, targetPath)
+                  : { title: clampStudioTitle(gatewayTool, "Use tool"), detail: null };
               ctx.streamTracker.recordToolUse({
                 id: block.id,
                 kind: claudeActivityKindForTool(block.name),
@@ -775,6 +796,7 @@ export const routeClaudeSdkMessage = (
                 detail: described.detail,
                 backgrounded,
                 call: { name: block.name, input: block.input },
+                appCall: gatewayTool === undefined ? undefined : { name: block.name },
               });
             }
           }
@@ -872,10 +894,12 @@ export const routeClaudeSdkMessage = (
         typeof rawMessage.tool_name === "string" && rawMessage.tool_name.trim().length > 0
           ? rawMessage.tool_name.trim()
           : "Tool";
+      const gatewayTool = ctx.gatewayToolOf?.(toolName);
       ctx.streamTracker.recordToolProgress({
         id: rawMessage.tool_use_id,
         kind: claudeActivityKindForTool(toolName),
-        title: clampStudioTitle(toolName, "Tool"),
+        title: clampStudioTitle(gatewayTool ?? toolName, "Tool"),
+        appCall: gatewayTool === undefined ? undefined : { name: toolName },
       });
       return { kind: "continue" };
     }

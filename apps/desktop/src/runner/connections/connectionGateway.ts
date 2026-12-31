@@ -3,7 +3,7 @@ import {
   connectionLimits,
   type ConnectionToolResponse,
 } from "@zeke/shared";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isRecord } from "../adapters/adapterUtils.ts";
 import type { AdapterConnectionToolsBridge } from "../HarnessAdapter.ts";
@@ -66,12 +66,20 @@ interface ServedRun {
   readonly stopListening: () => void;
 }
 
-const failure = (error: string, message: string) => ({
+export const failedCall = (error: string, message: string) => ({
   content: [{ type: "text", text: JSON.stringify({ ok: false, error, message }) }],
   isError: true,
 });
 
-const resultOf = (response: ConnectionToolResponse) =>
+/** What an agent hears when a run ends while the app may have been at work. */
+export const lostAnswer = () =>
+  failedCall(
+    "outcome_unknown",
+    "This run ended before the app's answer came, so the call may or may not have gone through. Look in the app before you call it again.",
+  );
+
+/** Main's answer to a call as the MCP result of it. */
+export const callResultOf = (response: ConnectionToolResponse) =>
   response.ok
     ? {
         content: response.content,
@@ -80,7 +88,29 @@ const resultOf = (response: ConnectionToolResponse) =>
           : { structuredContent: response.structuredContent }),
         isError: response.isError,
       }
-    : failure(response.error, response.message);
+    : failedCall(response.error, response.message);
+
+/** As agents rewrite a server's name for its tools' names, which some do without regard to case. */
+const asInToolNames = (name: string): string => name.toLowerCase().replace(/[^a-z0-9]/gu, "_");
+
+/**
+ * A name for the gateway beside the servers the person already has. Two that agents write
+ * alike would hide each other's tools, or have both renamed. `undefined` when an agent
+ * won't say what they have: then it is one that nobody has. None is longer than the usual
+ * one, by which the length of the tools' names is reckoned (`connectionTools.ts`).
+ */
+export const freeGatewayName = (taken: ReadonlyArray<string> | undefined): string => {
+  if (taken === undefined) return `zeke_${randomBytes(4).toString("hex").slice(0, 7)}`;
+  const theirs = taken.map(asInToolNames);
+  // One that goes on after ours could still have a tool that reads like one of ours.
+  const isFree = (name: string) =>
+    !theirs.some((other) => other === name || other.startsWith(`${name}_`));
+  let name: string = connectionGatewayServerName;
+  for (let next = 1; !isFree(name); next += 1) {
+    name = next === 1 ? "zeke_apps" : `zeke_apps_${next}`;
+  }
+  return name;
+};
 
 const headerOf = (req: IncomingMessage, name: string): string => {
   const value = req.headers[name];
@@ -205,7 +235,11 @@ export const startConnectionGateway = async (
     const { id } = message;
     const answer = (result: unknown) => ({ jsonrpc: "2.0", id, result });
     if (openCalls.has(callKey)) {
-      sendJson(res, 200, answer(failure("invalid_payload", "A call with this ID is still open.")));
+      sendJson(
+        res,
+        200,
+        answer(failedCall("invalid_payload", "A call with this ID is still open.")),
+      );
       return;
     }
     const meta = params["_meta"];
@@ -234,30 +268,23 @@ export const startConnectionGateway = async (
       gone.signal.throwIfAborted();
       const isLive = caller !== undefined && run === caller && caller.signal?.aborted !== true;
       if (!isLive || refusal !== null) {
-        return failure("not_found", refusal ?? "This run is no longer active.");
+        return failedCall("not_found", refusal ?? "This run is no longer active.");
       }
       const { name, arguments: args = {} } = params;
       if (typeof name !== "string") {
-        return failure("invalid_payload", "A tool call needs the tool's name.");
+        return failedCall("invalid_payload", "A tool call needs the tool's name.");
       }
       isAccepted = true;
       if (isListOld && tellCallerListChanged()) isListOld = false;
       const signal =
         caller.signal === undefined ? gone.signal : AbortSignal.any([gone.signal, caller.signal]);
-      return resultOf(await caller.bridge.call(name, args, signal));
+      return callResultOf(await caller.bridge.call(name, args, signal));
     };
     try {
       stream.finish(answer(await respond()));
     } catch {
       // Goes nowhere when the client left or cancelled.
-      stream.finish(
-        answer(
-          failure(
-            "outcome_unknown",
-            "This run ended before the app's answer came, so the call may or may not have gone through. Look in the app before you call it again.",
-          ),
-        ),
-      );
+      stream.finish(answer(lostAnswer()));
     } finally {
       res.off("close", onClose);
       if (openCalls.get(callKey) === open) openCalls.delete(callKey);

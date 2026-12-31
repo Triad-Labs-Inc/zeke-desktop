@@ -238,10 +238,19 @@ export const formatMcpToolCallResult = (response: StudioToolResponse): McpToolCa
   return { content, isError: false };
 };
 
-/**
- * Builds an in-process Claude Agent SDK MCP server exposing the run's Studio
- * tools without introducing a `zod` dependency.
- */
+/** Answers a method of an in-process MCP server without introducing a `zod` dependency. */
+export const setMcpHandler = (
+  { instance }: McpSdkServerConfigWithInstance,
+  method: string,
+  handler: (request: unknown, extra: unknown) => Promise<unknown>,
+) => {
+  const setHandler: unknown = Reflect.get(instance.server, "setRequestHandler");
+  if (typeof setHandler === "function") {
+    Reflect.apply(setHandler, instance.server, [makeMcpMethodSchema(method), handler]);
+  }
+};
+
+/** Builds an in-process Claude Agent SDK MCP server exposing the run's Studio tools. */
 export const makeStudioDocumentSdkMcpServer = (
   input: StudioToolsInput,
 ): McpSdkServerConfigWithInstance => {
@@ -250,15 +259,8 @@ export const makeStudioDocumentSdkMcpServer = (
     version: "1.0.0",
     tools: [],
   });
-  const setHandler: unknown = Reflect.get(mcpServer.instance.server, "setRequestHandler");
-  if (typeof setHandler !== "function") {
-    return mcpServer;
-  }
-  const register = (method: string, handler: (request: unknown) => Promise<unknown>) => {
-    Reflect.apply(setHandler, mcpServer.instance.server, [makeMcpMethodSchema(method), handler]);
-  };
-  register("tools/list", async () => ({ tools: listStudioTools(input) }));
-  register("tools/call", async (rawRequest) => {
+  setMcpHandler(mcpServer, "tools/list", async () => ({ tools: listStudioTools(input) }));
+  setMcpHandler(mcpServer, "tools/call", async (rawRequest) => {
     const reqObj = isRecord(rawRequest) ? rawRequest : {};
     const params = isRecord(reqObj.params) ? reqObj.params : {};
     const toolName = typeof params.name === "string" ? params.name : "";

@@ -3,6 +3,7 @@ import { request as httpRequest } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   type ConnectionGatewayHandle,
+  freeGatewayName,
   startConnectionGateway,
 } from "../src/runner/connections/connectionGateway.ts";
 import type { AdapterConnectionToolsBridge } from "../src/runner/HarnessAdapter.ts";
@@ -446,5 +447,17 @@ describe("an address that serves several runs", () => {
     stop.abort();
     expect(await (await post(gateway, callOf(2))).text()).toContain("no longer active");
     expect(calls).toHaveLength(1);
+  });
+});
+
+describe("the gateway's name", () => {
+  it("is never one that an agent could write like a server the person has", () => {
+    expect(freeGatewayName([])).toBe("zeke_gateway");
+    expect(freeGatewayName(["linear", "zeke"])).toBe("zeke_gateway");
+    for (const theirs of ["zeke_gateway", "Zeke-Gateway", "zeke.gateway", "zeke_gateway__x"]) {
+      expect(freeGatewayName([theirs])).toBe("zeke_apps");
+    }
+    expect(freeGatewayName(["zeke_gateway", "zeke-apps"])).toBe("zeke_apps_2");
+    expect(freeGatewayName(undefined)).toMatch(/^zeke_[0-9a-f]{7}$/u);
   });
 });
