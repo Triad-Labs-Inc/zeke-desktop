@@ -281,11 +281,16 @@ Apps such as Claude Code and ChatGPT sign in for a person through OAuth
 - **A tool of `/mcp` exists only through `agentTool.ts`.** A tool states what it needs and names; the
   access layer checks the workspace, the person's switches and the channel in each call, and hands it
   those, never an id. Lint keeps tool files away from `@zeke/db`, our services and the MCP SDK. A tool
-  that only reads cannot say otherwise in its hints, which apps use to decide when to ask the person.
+  that only reads cannot say otherwise in its hints, which apps use to decide when to ask the person. What
+  that file checked may change before the tool goes on: a read may still answer, but a write checks
+  again in its own transaction. A tool is interrupted when its request ends.
 - **An agent reaches less than its person** (`agentReach.ts` in `packages/db`): only channels the
   person is in, though they may read any public one, and only the DMs opened to that connection. It is
   decided inside the SQL, so a page is never cut from rows the agent may not have.
   `findChannelAccess` alone is not enough for an agent.
+  A guest is shown people by the places they share, so their agent counts only those it reaches: a
+  closed DM must not show through a list of people or a name in a search. A message read whole names
+  whom it mentions, as it does to the guest.
 - **What can't be opened and what doesn't exist get the same answer**, word for word. Only what the
   person can change has its own: a workspace not picked, a switch that is off, an admin's switch.
 - **`/mcp` keeps nothing between requests**, so any Worker instance answers any request, and ending a
