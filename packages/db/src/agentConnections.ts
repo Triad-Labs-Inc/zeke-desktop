@@ -367,7 +367,13 @@ export const listAgentConnections = (
       connection: new AgentConnection(row),
       workspaces: places
         .filter((place) => place.connectionId === row.id)
-        .map(({ connectionId: _, ...workspace }) => workspace),
+        .map(({ id, name, turnedOff, allowed, mustAllowAgain }) => ({
+          id,
+          name,
+          turnedOff,
+          allowed,
+          mustAllowAgain,
+        })),
     }));
   }).pipe(Effect.withSpan("listAgentConnections"));
 
@@ -673,7 +679,7 @@ export const setAgentConnectionWorkspaces = (
           .where(rowsOf(inArray(agentConnectionWorkspaces.workspaceId, [...allowAgain])))
           .pipe(Effect.mapError(toDatabaseError));
         if (chosen === undefined) {
-          return;
+          return undefined;
         }
         yield* tx
           .update(agentConnections)
@@ -682,10 +688,10 @@ export const setAgentConnectionWorkspaces = (
           .pipe(Effect.mapError(toDatabaseError));
         yield* tx
           .delete(agentConnectionWorkspaces)
-          .where(rowsOf(agentConnectionWorkspaces.allowed))
+          .where(rowsOf(eq(agentConnectionWorkspaces.allowed, true)))
           .pipe(Effect.mapError(toDatabaseError));
         if (picked === undefined) {
-          return;
+          return undefined;
         }
         const added = yield* (
           tx
@@ -701,7 +707,7 @@ export const setAgentConnectionWorkspaces = (
         if (added.length < picked.length) {
           return yield* new AgentWorkspaceNotAllowed();
         }
-        yield* closeConversationsOutside(tx, connectionId, picked);
+        return yield* closeConversationsOutside(tx, connectionId, picked);
       }),
     );
   }).pipe(Effect.withSpan("setAgentConnectionWorkspaces"));
