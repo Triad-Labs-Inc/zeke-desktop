@@ -1,0 +1,872 @@
+import { assert, describe, it } from "@effect/vitest";
+import {
+  createDoc,
+  createSpaceFolder,
+  deleteDoc,
+  endAgentConnection,
+  findAgentWorkspace,
+  findDocAccess,
+  moveDocToSpace,
+  removeSpaceMember,
+  setAgentConnectionAccess,
+  setConnectedAgentsEnabled,
+  setSpaceMember,
+} from "@zeke/db";
+import { docAgentCallsForTests } from "@zeke/db/testing";
+import { DocAgentRunDetail, docAgentRunsPath, docAgentRunUndoPath } from "@zeke/shared";
+import { DocAgentRunList } from "@zeke/shared/Server";
+import { type DocKind, docKinds } from "@zeke/shared/docRules";
+import { Effect, Schema } from "effect";
+import { makeAgentReads } from "../src/connectedAgents/agentReads.ts";
+import { type AgentEdit, makeAgentSpaceWrites } from "../src/connectedAgents/agentSpaceWrites.ts";
+import { depsOf, listOf } from "./testAgentCalls.ts";
+import {
+  boardOf,
+  deckOf,
+  type Harbor,
+  makeHarbor,
+  newCallId,
+  paragraph,
+  proseOf,
+  saying,
+  workbookOf,
+} from "./testAgentHarbor.ts";
+import type { TestSession } from "./testBetterAuth.ts";
+import { timeout } from "./testConnectedAgents.ts";
+import { connect } from "./testDocAgentRoutes.ts";
+import { openBoardCopy, openCopy, openDeckCopy, openWorkbookCopy } from "./testDocAgents.ts";
+import { bearer } from "./testRoutes.ts";
+import { withAllKinds } from "./testSpaceRoutes.ts";
+
+/**
+ * What a connected agent creates and changes in its person's Spaces, over the Worker's own handler,
+ * the real Postgres and the real code of a doc's room. That each tool is closed with its workspace
+ * is in `connectedAgentsTools.test.ts`; that the write itself checks again is in `packages/db`.
+ */
+
+const tools = {
+  doc: { read: "read_doc", edit: "edit_doc", noun: "doc", opsKey: "ops" },
+  slides: { read: "read_slides", edit: "edit_slides", noun: "deck", opsKey: "slideOps" },
+  sheets: { read: "read_sheets", edit: "edit_sheets", noun: "workbook", opsKey: "sheetOps" },
+  whiteboard: {
+    read: "read_whiteboard",
+    edit: "edit_whiteboard",
+    noun: "whiteboard",
+    opsKey: "boardOps",
+  },
+} as const satisfies Record<DocKind, object>;
+
+const editing = makeHarbor("member", { edit: true });
+
+const read = (t: Harbor, kind: DocKind, docId: string, more: object = {}) =>
+  Effect.map(
+    t.call(tools[kind].read, { [tools[kind].noun]: docId, ...more }),
+    ({ refused, text, data }) => {
+      assert.isFalse(refused, text);
+      return { text, data };
+    },
+  );
+
+/** `input` sends the operations as `ops`, whatever the tool of the kind calls them. */
+const edit = (
+  t: Harbor,
+  kind: DocKind,
+  docId: string,
+  { ops, ...input }: { readonly ops: ReadonlyArray<object>; readonly callId?: string },
+) =>
+  t.call(tools[kind].edit, {
+    [tools[kind].noun]: docId,
+    callId: newCallId(),
+    ...input,
+    [tools[kind].opsKey]: ops,
+  });
+
+const done = (answer: Effect.Success<ReturnType<typeof edit>>) => {
+  assert.isFalse(answer.refused, answer.text);
+  return answer.data;
+};
+/** What `value`, an object, has at `key`. */
+const fieldOf = (value: unknown, key: string) => String(listOf([value])[0]?.[key]);
+const refusedOf = (answer: Effect.Success<ReturnType<typeof edit>>) => {
+  assert.isTrue(answer.refused, answer.text);
+  assert.notInclude(answer.text, "secret");
+  return answer.text;
+};
+
+/**
+ * Reads a doc whose parts each say one thing (blocks, slides with a text, sheets with a word in A1,
+ * stickies), and gives what puts `text` in the place of what part `at` says, as an agent asks for it.
+ */
+const toSay = (t: Harbor, kind: DocKind, docId: string, at = 0) =>
+  Effect.gen(function* () {
+    const { data } = yield* read(t, kind, docId);
+    switch (kind) {
+      case "doc": {
+        const id = listOf(data["blocks"])[at]?.["id"];
+        return (text: string) => ({
+          ops: [{ op: "replace_blocks", blocks: [id], markdown: text }],
+        });
+      }
+      case "slides": {
+        const id = listOf(listOf(data["slides"])[at]?.["elements"])[0]?.["id"];
+        return (text: string) => ({ ops: [{ op: "update_element", element: id, set: { text } }] });
+      }
+      case "sheets": {
+        const sheet = String(listOf(data["sheets"])[at]?.["sheetId"]);
+        const page = yield* read(t, kind, docId, { sheet });
+        return (input: string) => ({
+          ops: [{ op: "set_cell", sheetId: sheet, cell: "A1", input }],
+          versions: [String(page.data["version"])],
+        });
+      }
+      case "whiteboard": {
+        const ids = [...String(data["text"]).matchAll(/note-\d+~\w+/g)].map(([id]) => id);
+        return (text: string) => ({ ops: [{ op: "set_text", item: ids[at], text }] });
+      }
+    }
+    return kind satisfies never;
+  });
+
+/** One of `kind` with these parts. */
+const withParts = (kind: DocKind, ...texts: ReadonlyArray<string>) => {
+  switch (kind) {
+    case "doc":
+      return proseOf(...texts.map((text) => paragraph(text)));
+    case "slides":
+      return deckOf(...texts);
+    case "sheets":
+      return workbookOf(
+        Object.fromEntries(texts.map((text, at) => [`Sheet${at + 1}`, { A1: text }])),
+      );
+    case "whiteboard":
+      return boardOf(...texts);
+  }
+  return kind satisfies never;
+};
+
+/** Bob has the doc open: what he sees in it, and types over what part `at` says. */
+const openAsBob = (t: Harbor, kind: DocKind, docId: string) => {
+  const room = t.liveRoomOf(docId);
+  const team = { workspaceId: t.ids.harbor };
+  const socket = connect(room, team, { id: docId, kind, spaceId: t.ids.launch }, t.bob);
+  switch (kind) {
+    case "doc": {
+      const copy = openCopy(room.core, socket, Date.now);
+      return {
+        texts: () => (copy.receive(), copy.texts()),
+        say: (at: number, text: string) => {
+          copy.receive();
+          const words = copy.textAt(at);
+          copy.doc.transact(() => {
+            words.delete(0, words.length);
+            words.insert(0, text);
+          });
+          copy.send();
+        },
+      };
+    }
+    case "slides": {
+      const copy = openDeckCopy(room.core, socket, Date.now);
+      return {
+        texts: () => (copy.receive(), Object.values(copy.texts())),
+        say: (at: number, text: string) => {
+          copy.receive();
+          copy.say(`slide-${at + 1}`, text);
+          copy.send();
+        },
+      };
+    }
+    case "sheets": {
+      const copy = openWorkbookCopy(room.core, socket, Date.now);
+      return {
+        texts: () => (copy.receive(), Object.values(copy.texts())),
+        say: (at: number, text: string) => {
+          copy.receive();
+          copy.say(`sheet${at + 1}`, text);
+          copy.send();
+        },
+      };
+    }
+    case "whiteboard": {
+      const copy = openBoardCopy(room.core, socket, Date.now);
+      return {
+        texts: () => (copy.receive(), Object.values(copy.texts()).map(String)),
+        say: (at: number, text: string) => {
+          copy.receive();
+          copy.say(`note-${at + 1}`, text);
+          copy.send();
+        },
+      };
+    }
+  }
+  return kind satisfies never;
+};
+
+const ask = <S extends Schema.Codec<unknown, unknown>>(
+  t: Harbor,
+  session: TestSession,
+  path: string,
+  schema: S,
+  init: RequestInit = {},
+) =>
+  Effect.gen(function* () {
+    const answer = yield* t.fetch(withAllKinds(path), {
+      ...init,
+      headers: { ...bearer(session.token), "content-type": "application/json" },
+    });
+    assert.strictEqual(answer.status, 200, path);
+    return yield* Schema.decodeUnknownEffect(schema)(
+      yield* Effect.promise((): Promise<unknown> => answer.json()),
+    );
+  });
+
+const runsOf = (t: Harbor, docId: string, session = t.ada) =>
+  Effect.map(
+    ask(t, session, docAgentRunsPath(t.ids.harbor, docId), DocAgentRunList),
+    ({ runs }) => runs,
+  );
+const undo = (t: Harbor, docId: string, runId: string, session = t.ada) =>
+  ask(t, session, docAgentRunUndoPath(t.ids.harbor, docId, runId), DocAgentRunDetail, {
+    method: "POST",
+    body: "{}",
+  });
+
+const adasDoc = (t: Harbor, docId: string) =>
+  Effect.flatMap(t.memberOf(t.adaId), (ada) =>
+    t.db(findDocAccess(ada, docId, { kinds: docKinds })),
+  );
+const bobsDoc = (t: Harbor, docId: string) =>
+  Effect.flatMap(t.memberOf(t.bobId), (bob) =>
+    t.db(findDocAccess(bob, docId, { kinds: docKinds })),
+  );
+
+describe("an edit", () => {
+  it.live(
+    "shows at once to who has it open, names the agent and the person, and can be undone",
+    () =>
+      Effect.gen(function* () {
+        const t = yield* editing;
+        for (const kind of docKinds) {
+          const docId = yield* t.addDoc(t.ids.launch, kind, "Plan", {
+            update: withParts(kind, "First", "Second"),
+          });
+          const say = yield* toSay(t, kind, docId, 1);
+          const bob = openAsBob(t, kind, docId);
+          assert.deepStrictEqual(bob.texts(), ["First", "Second"], kind);
+          t.recordedRooms.told.length = 0;
+          const data = done(yield* edit(t, kind, docId, say("From the agent")));
+          assert.deepStrictEqual(bob.texts(), ["First", "From the agent"], kind);
+          assert.deepInclude(data[tools[kind].noun], { id: docId, title: "Plan" });
+          assert.include(JSON.stringify(data[tools[kind].noun]), `/docs/${docId}`);
+          assert.isTrue(
+            t.recordedRooms.told.some(({ command }) => command.kind === "DocAgentRunsChanged"),
+            "the people in the Space hear that there is a run",
+          );
+
+          const [run, ...others] = yield* runsOf(t, docId, t.bob);
+          assert.deepStrictEqual(others, []);
+          assert.strictEqual(run?.agent, "Notes");
+          assert.strictEqual(run?.person?.userId, t.adaId);
+          // One undo for all it did within a while.
+          const next = yield* toSay(t, kind, docId, 0);
+          done(yield* edit(t, kind, docId, next("And the first")));
+          assert.lengthOf(yield* runsOf(t, docId), 1);
+          assert.deepStrictEqual(bob.texts(), ["And the first", "From the agent"], kind);
+          const undone = yield* undo(t, docId, run?.id ?? "");
+          assert.strictEqual(undone.run.undone?.by?.userId, t.adaId);
+          assert.deepStrictEqual(bob.texts(), ["First", "Second"], kind);
+        }
+        yield* t.cleanUp;
+      }),
+    timeout,
+  );
+
+  it.live(
+    "keeps what someone wrote since, when it is undone",
+    () =>
+      Effect.gen(function* () {
+        const t = yield* editing;
+        for (const kind of docKinds) {
+          const docId = yield* t.addDoc(t.ids.launch, kind, "Plan", {
+            update: withParts(kind, "One", "Two"),
+          });
+          for (const at of [0, 1]) {
+            const say = yield* toSay(t, kind, docId, at);
+            done(yield* edit(t, kind, docId, say(`Agent ${at}`)));
+          }
+          const bob = openAsBob(t, kind, docId);
+          bob.say(1, "Bob's words");
+          const [run] = yield* runsOf(t, docId);
+          yield* undo(t, docId, run?.id ?? "");
+          assert.deepStrictEqual(bob.texts(), ["One", "Bob's words"], kind);
+        }
+        yield* t.cleanUp;
+      }),
+    timeout,
+  );
+
+  it.live(
+    "of what someone changed since it was read is refused, until it is read again",
+    () =>
+      Effect.gen(function* () {
+        const t = yield* editing;
+        for (const kind of docKinds) {
+          const { read: readTool } = tools[kind];
+          const docId = yield* t.addDoc(t.ids.launch, kind, "Plan", {
+            update: withParts(kind, "One", "Two"),
+          });
+          const [first, second] = [
+            yield* toSay(t, kind, docId, 0),
+            yield* toSay(t, kind, docId, 1),
+          ];
+          const bob = openAsBob(t, kind, docId);
+          bob.say(0, "Bob's secret");
+          const refusal = refusedOf(yield* edit(t, kind, docId, first("Over it")));
+          assert.match(refusal, /^Nothing was changed\. /);
+          assert.include(refusal, `Read it again with ${readTool}`);
+          assert.include(refusal, "keep what others wrote");
+          assert.deepStrictEqual(bob.texts(), ["Bob's secret", "Two"], kind);
+          assert.deepStrictEqual(yield* runsOf(t, docId), [], "nothing is on record of it");
+          assert.strictEqual(yield* t.db(docAgentCallsForTests(docId)), 0);
+          // What nobody touched can still be changed by what was read before.
+          done(yield* edit(t, kind, docId, second("Two by the agent")));
+          const again = yield* toSay(t, kind, docId, 0);
+          done(yield* edit(t, kind, docId, again("Bob's words, and more")));
+          assert.deepStrictEqual(bob.texts(), ["Bob's words, and more", "Two by the agent"], kind);
+        }
+        assert.notInclude(t.logLines.join("\n"), "secret");
+        yield* t.cleanUp;
+      }),
+    timeout,
+  );
+
+  it.live(
+    "of what the agent never read is refused, and an ID it made up opens nothing",
+    () =>
+      Effect.gen(function* () {
+        const t = yield* editing;
+        for (const kind of docKinds) {
+          const docId = t.ids.docs[kind];
+          const say = yield* toSay(t, kind, docId);
+          const given = JSON.stringify(say("Over it"));
+          for (const [what, forged] of [
+            [
+              "no version",
+              given.replace(/~\w+(?=")/g, "").replace(/"versions":\[[^\]]*\]/, '"versions":[]'),
+            ],
+            ["another version", given.replace(/~\w+(?=["~])/g, "~zzz")],
+          ] as const) {
+            const parsed: unknown = JSON.parse(forged);
+            const asked = { ops: [], ...listOf([parsed])[0] };
+            const refusal = refusedOf(yield* edit(t, kind, docId, asked));
+            assert.include(refusal, `Read it again with ${tools[kind].read}`, `${kind}: ${what}`);
+          }
+          assert.include((yield* read(t, kind, docId)).text, "secret", "it is as it was");
+        }
+        yield* t.cleanUp;
+      }),
+    timeout,
+  );
+
+  it.live(
+    "sent again is made once, also at the same time and after an undo",
+    () =>
+      Effect.gen(function* () {
+        const t = yield* editing;
+        const adding = {
+          doc: { op: "insert_blocks", after: null, markdown: "Added" },
+          slides: {
+            op: "add_slide",
+            elements: [{ kind: "text", x: 0, y: 0, width: 400, height: 100, text: "Added" }],
+          },
+          sheets: { op: "add_sheet", name: "Extra", cells: { A1: { input: "Added" } } },
+          whiteboard: { op: "add_sticky", text: "Added" },
+        } as const;
+        for (const kind of docKinds) {
+          const docId = yield* t.addDoc(t.ids.launch, kind, "Plan", {
+            update: withParts(kind, "One"),
+          });
+          const bob = openAsBob(t, kind, docId);
+          const added = () => bob.texts().filter((text) => text === "Added").length;
+          const same = { ops: [adding[kind]], callId: "call-1" };
+          const answers = yield* Effect.all(
+            [edit(t, kind, docId, same), edit(t, kind, docId, same)],
+            { concurrency: "unbounded" },
+          );
+          const [first, twin] = answers.map(done);
+          assert.deepStrictEqual(twin, first, kind);
+          assert.strictEqual(added(), 1, kind);
+          // Its answer is the same later on, though the doc is another by now.
+          bob.say(kind === "doc" ? 1 : 0, "Bob's words");
+          assert.deepStrictEqual(done(yield* edit(t, kind, docId, same)), first, kind);
+          assert.strictEqual(added(), 1, kind);
+          // The same name for another change is another call.
+          done(
+            yield* edit(t, kind, docId, {
+              ...same,
+              ops: [adding[kind], adding[kind]].map((op, at) =>
+                "name" in op ? { ...op, name: `More ${at}` } : op,
+              ),
+            }),
+          );
+          assert.strictEqual(added(), 3, kind);
+
+          const [run] = yield* runsOf(t, docId);
+          yield* undo(t, docId, run?.id ?? "");
+          assert.strictEqual(added(), 0, kind);
+          done(yield* edit(t, kind, docId, same));
+          assert.strictEqual(added(), 0, `${kind}: what was undone does not come back`);
+        }
+        yield* t.cleanUp;
+      }),
+    timeout,
+  );
+
+  it.live(
+    "whose answer was lost is found done when it is sent again",
+    () =>
+      Effect.gen(function* () {
+        const t = yield* editing;
+        for (const kind of docKinds) {
+          const docId = yield* t.addDoc(t.ids.launch, kind, "Plan", {
+            update: withParts(kind, "One"),
+          });
+          const say = (yield* toSay(t, kind, docId))("By the agent");
+          const same = { ...say, callId: "lost" };
+          t.lostAnswers.current = 1;
+          assert.strictEqual(
+            refusedOf(yield* edit(t, kind, docId, same)),
+            "Zeke could not answer now. It may be done or not: send the very same call again, and it is not done twice.",
+          );
+          const bob = openAsBob(t, kind, docId);
+          assert.deepStrictEqual(bob.texts(), ["By the agent"], kind);
+          bob.say(0, "Bob's words");
+          // What it read is not so any more, and it is not refused for that: it was done.
+          done(yield* edit(t, kind, docId, same));
+          assert.deepStrictEqual(bob.texts(), ["Bob's words"], kind);
+          assert.lengthOf(yield* runsOf(t, docId), 1);
+        }
+        yield* t.cleanUp;
+      }),
+    timeout,
+  );
+
+  it.live(
+    "of one part by two at once is made by one, and of two parts by both",
+    () =>
+      Effect.gen(function* () {
+        const t = yield* editing;
+        for (const kind of docKinds) {
+          const docId = yield* t.addDoc(t.ids.launch, kind, "Plan", {
+            update: withParts(kind, "One", "Two"),
+          });
+          const [first, second] = [
+            yield* toSay(t, kind, docId, 0),
+            yield* toSay(t, kind, docId, 1),
+          ];
+          const race = yield* Effect.all(
+            [
+              edit(t, kind, docId, first("Left")),
+              edit(t, kind, docId, first("Right")),
+              edit(t, kind, docId, second("Both")),
+            ],
+            { concurrency: "unbounded" },
+          );
+          const [left, right, both] = race.map(({ refused }) => refused);
+          assert.notStrictEqual(left, right, `${kind}: one of them wins`);
+          assert.isFalse(both, kind);
+          assert.deepStrictEqual(
+            openAsBob(t, kind, docId).texts(),
+            [left === false ? "Left" : "Right", "Both"],
+            kind,
+          );
+        }
+        yield* t.cleanUp;
+      }),
+    timeout,
+  );
+
+  it.live(
+    "goes on from its own answer without reading again",
+    () =>
+      Effect.gen(function* () {
+        const t = yield* editing;
+        const { doc, slides, whiteboard, sheets } = t.ids.docs;
+        const made = done(
+          yield* edit(t, "doc", doc, {
+            ops: [{ op: "insert_blocks", after: null, markdown: "Draft" }],
+          }),
+        );
+        const [block] = listOf(made["changed"]);
+        assert.strictEqual(block?.["start"], "Draft");
+        done(
+          yield* edit(t, "doc", doc, {
+            ops: [{ op: "replace_blocks", blocks: [block?.["id"]], markdown: "Final" }],
+          }),
+        );
+        assert.include((yield* read(t, "doc", doc)).text, "Final");
+
+        const slide = done(
+          yield* edit(t, "slides", slides, { ops: [{ op: "add_slide", id: "s", title: "Draft" }] }),
+        );
+        const s = fieldOf(slide["ids"], "s");
+        done(
+          yield* edit(t, "slides", slides, {
+            ops: [{ op: "update_slide", slide: s, title: "Final" }],
+          }),
+        );
+        const board = done(
+          yield* edit(t, "whiteboard", whiteboard, {
+            ops: [{ op: "add_sticky", id: "a", text: "Draft" }],
+          }),
+        );
+        const a = fieldOf(board["ids"], "a");
+        done(
+          yield* edit(t, "whiteboard", whiteboard, {
+            ops: [{ op: "set_text", item: a, text: "Final" }],
+          }),
+        );
+        assert.include((yield* read(t, "whiteboard", whiteboard)).text, "Final");
+        // A cell has no ID to go on with.
+        const say = yield* toSay(t, "sheets", sheets);
+        const sheet = done(yield* edit(t, "sheets", sheets, say("Draft")));
+        assert.include(JSON.stringify(sheet["notes"]), "read them again first");
+        refusedOf(yield* edit(t, "sheets", sheets, say("Final")));
+        yield* t.cleanUp;
+      }),
+    timeout,
+  );
+
+  it.live(
+    "of the title goes by the title the agent read",
+    () =>
+      Effect.gen(function* () {
+        const t = yield* editing;
+        for (const kind of docKinds) {
+          const docId = yield* t.addDoc(t.ids.launch, kind, "Plan");
+          const rename = (from: string, to: string) => {
+            const input = { ops: [], rename: { from, to } };
+            return edit(t, kind, docId, input);
+          };
+          const data = done(yield* rename("Plan", "Roadmap"));
+          assert.deepInclude(data[tools[kind].noun], { title: "Roadmap" });
+          const refusal = refusedOf(yield* rename("Plan", "Other"));
+          assert.include(refusal, "Nothing was changed.");
+          assert.include(refusal, `Read it again with ${tools[kind].read}`);
+          assert.notInclude(refusal, "set_title");
+          assert.deepInclude((yield* read(t, kind, docId)).data[tools[kind].noun], {
+            title: "Roadmap",
+          });
+          const nothing = refusedOf(yield* edit(t, kind, docId, { ops: [] }));
+          assert.include(nothing, `\`${tools[kind].opsKey}\``);
+          const [run] = yield* runsOf(t, docId);
+          yield* undo(t, docId, run?.id ?? "");
+          assert.deepInclude((yield* read(t, kind, docId)).data[tools[kind].noun], {
+            title: "Plan",
+          });
+        }
+        yield* t.cleanUp;
+      }),
+    timeout,
+  );
+
+  it.live(
+    "that is no such operation is refused in words, with the doc as it was",
+    () =>
+      Effect.gen(function* () {
+        const t = yield* editing;
+        for (const kind of docKinds) {
+          const docId = t.ids.docs[kind];
+          const refusal = refusedOf(yield* edit(t, kind, docId, { ops: [{ op: "explode" }] }));
+          assert.isAbove(refusal.length, 20);
+          // Not through the back door of another kind's tool either.
+          const other = kind === "doc" ? "slides" : "doc";
+          const wrong = refusedOf(yield* edit(t, other, docId, { ops: [] }));
+          assert.strictEqual(
+            wrong,
+            `That is a ${tools[kind].noun}, not a ${tools[other].noun}: ${tools[kind].read} reads it.`,
+          );
+          assert.deepStrictEqual(yield* runsOf(t, docId), []);
+        }
+        yield* t.cleanUp;
+      }),
+    timeout,
+  );
+});
+
+describe("a new item", () => {
+  it.live(
+    "is empty in its Space, is the person's, and can be filled at once",
+    () =>
+      Effect.gen(function* () {
+        const t = yield* editing;
+        const { launch } = t.ids;
+        const space = yield* t.spaceOf(t.bobId, launch);
+        const { folder } = yield* t.db(createSpaceFolder(space, { name: "Q1" }));
+        const filling = {
+          doc: { op: "insert_blocks", after: null, markdown: "# Hello" },
+          slides: { op: "add_slide", title: "Hello" },
+          sheets: { op: "add_sheet", name: "Hello", cells: { A1: { input: "Hello" } } },
+          whiteboard: { op: "add_sticky", text: "Hello" },
+        } as const;
+        for (const kind of docKinds) {
+          t.recordedRooms.told.length = 0;
+          const input = { space: launch, kind, title: "Made", callId: "one" };
+          const made = yield* Effect.all(
+            [t.call("create_item", input), t.call("create_item", input)],
+            { concurrency: "unbounded" },
+          );
+          const [first, twin] = made.map(done);
+          assert.deepStrictEqual(twin, first, kind);
+          const item = first?.[tools[kind].noun];
+          const itemId = fieldOf(item, "id");
+          assert.deepInclude(listOf([item])[0], { title: "Made", kind, spaceId: launch });
+          assert.include(fieldOf(item, "url"), `/docs/${itemId}`);
+          assert.include(JSON.stringify(first?.["notes"]), tools[kind].edit);
+          const told = t.recordedRooms.told.flatMap(({ command }) =>
+            command.kind === "DocsChanged" ? [command.userIds.toSorted()] : [],
+          );
+          assert.deepStrictEqual(told, [[t.adaId, t.bobId].toSorted()], "told once");
+
+          done(yield* edit(t, kind, itemId, { ops: [filling[kind]] }));
+          assert.include((yield* read(t, kind, itemId)).text, "Hello");
+          const [run] = yield* runsOf(t, itemId, t.bob);
+          assert.deepStrictEqual([run?.agent, run?.person?.userId], ["Notes", t.adaId]);
+          // The same again, late: the one made before, and not another.
+          assert.deepStrictEqual(done(yield* t.call("create_item", input)), first);
+          const inFolder = done(
+            yield* t.call("create_item", { ...input, callId: "two", folder: folder.id }),
+          );
+          assert.notStrictEqual(fieldOf(inFolder[tools[kind].noun], "id"), itemId);
+        }
+        const { data } = yield* t.call("list_space_items", { space: launch });
+        const items = listOf(data["items"]).filter(({ title }) => title === "Made");
+        assert.lengthOf(items, docKinds.length * 2);
+        assert.lengthOf(
+          items.filter(({ folderId }) => folderId === folder.id),
+          docKinds.length,
+        );
+        yield* t.cleanUp;
+      }),
+    timeout,
+  );
+
+  it.live(
+    "is not made in a folder of another Space, or without a title",
+    () =>
+      Effect.gen(function* () {
+        const t = yield* editing;
+        const other = yield* t.makeSpace("Other", [t.adaId]);
+        const space = yield* t.spaceOf(t.bobId, other);
+        const { folder } = yield* t.db(createSpaceFolder(space, { name: "Elsewhere" }));
+        for (const more of [{ folder: folder.id }, { folder: "not an id" }, { title: "" }]) {
+          refusedOf(
+            yield* t.call("create_item", {
+              space: t.ids.launch,
+              kind: "doc",
+              title: "Made",
+              callId: newCallId(),
+              ...more,
+            }),
+          );
+        }
+        const { data } = yield* t.call("list_space_items", {});
+        assert.notInclude(JSON.stringify(data), "Made");
+        yield* t.cleanUp;
+      }),
+    timeout,
+  );
+});
+
+describe("a write", () => {
+  it.live(
+    "reaches only what the person can edit, with the same words for all that is closed",
+    () =>
+      Effect.gen(function* () {
+        const t = yield* editing;
+        const { launch, elsewhere, docs } = t.ids;
+        const vault = yield* t.makeSpace("Vault", []);
+        const far = yield* t.makeSpace("Far", [], { workspaceId: elsewhere });
+        const ada = yield* t.memberOf(t.adaId);
+        const create = (space: string) =>
+          t.call("create_item", { space, kind: "doc", title: "Made", callId: newCallId() });
+        const noSpace = refusedOf(yield* create(crypto.randomUUID()));
+        for (const space of [vault, far, "Launch", "not an id"]) {
+          assert.strictEqual(refusedOf(yield* create(space)), noSpace, space);
+        }
+        for (const kind of docKinds) {
+          const blind = { ops: [], rename: { from: "Closed", to: "Taken" } };
+          const noSuch = refusedOf(yield* edit(t, kind, crypto.randomUUID(), blind));
+          assert.include(noSuch, `There is no ${tools[kind].noun} with that ID or link`);
+          const own = yield* t.db(createDoc(ada, { title: "Closed", kind }));
+          t.fillRoom(own, saying(kind, "secret of one person"));
+          const gone = yield* t.addDoc(launch, kind, "Closed");
+          yield* t.db(deleteDoc(yield* t.memberOf(t.bobId), gone, { kinds: docKinds }));
+          for (const docId of [
+            own.id,
+            gone,
+            yield* t.addDoc(vault, kind, "Closed"),
+            yield* t.addDoc(far, kind, "Closed"),
+          ]) {
+            assert.strictEqual(refusedOf(yield* edit(t, kind, docId, blind)), noSuch);
+            assert.strictEqual(yield* t.db(docAgentCallsForTests(docId)), 0);
+          }
+        }
+
+        // Who can only read or comment is told so.
+        const space = yield* t.spaceOf(t.bobId, launch);
+        for (const role of ["view", "comment"] as const) {
+          const says = yield* Effect.forEach(docKinds, (kind) =>
+            Effect.map(toSay(t, kind, docs[kind]), (say) => [kind, say("Over it")] as const),
+          );
+          yield* t.db(setSpaceMember(space, { userId: t.adaId, role }));
+          assert.include(refusedOf(yield* create(launch)), "can read that Space but not add to it");
+          for (const [kind, input] of says) {
+            const refusal = refusedOf(yield* edit(t, kind, docs[kind], input));
+            assert.include(refusal, `can read that ${tools[kind].noun} but not edit it`);
+            assert.include((yield* read(t, kind, docs[kind])).text, "secret");
+          }
+          yield* t.db(setSpaceMember(space, { userId: t.adaId, role: "edit" }));
+        }
+        const { data } = yield* t.call("list_space_items", {});
+        assert.notInclude(JSON.stringify(data), "Made");
+        yield* t.cleanUp;
+      }),
+    30_000,
+  );
+
+  it.live(
+    "of a guest's agent reaches only the Spaces the guest may edit in",
+    () =>
+      Effect.gen(function* () {
+        const t = yield* makeHarbor("guest", { edit: true });
+        const looking = yield* t.makeSpace("Looking", [t.adaId], { role: "view" });
+        const closed = yield* t.makeSpace("Closed", []);
+        for (const kind of docKinds) {
+          const say = yield* toSay(t, kind, t.ids.docs[kind]);
+          done(yield* edit(t, kind, t.ids.docs[kind], say("By the guest's agent")));
+          const seen = yield* t.addDoc(looking, kind, "Seen");
+          const sayThere = yield* toSay(t, kind, seen);
+          assert.include(refusedOf(yield* edit(t, kind, seen, sayThere("No"))), "but not edit it");
+          const hidden = yield* t.addDoc(closed, kind, "Hidden");
+          const refusal = refusedOf(yield* edit(t, kind, hidden, say("No")));
+          assert.include(refusal, `There is no ${tools[kind].noun}`);
+        }
+        const create = (space: string) =>
+          t.call("create_item", { space, kind: "doc", title: "Made", callId: newCallId() });
+        done(yield* create(t.ids.launch));
+        refusedOf(yield* create(looking));
+        refusedOf(yield* create(closed));
+        yield* t.cleanUp;
+      }),
+    timeout,
+  );
+
+  it.live(
+    "does nothing while the person has it off, and says where to turn it on",
+    () =>
+      Effect.gen(function* () {
+        const t = yield* makeHarbor();
+        const words =
+          "Nothing was done: this agent may not do that yet. To let it, the person goes to Settings › Connected agents › Notes in Zeke and turns on Create and edit in Spaces.";
+        const create = { space: t.ids.launch, kind: "doc", title: "Made", callId: newCallId() };
+        assert.strictEqual(refusedOf(yield* t.call("create_item", create)), words);
+        for (const kind of docKinds) {
+          const docId = t.ids.docs[kind];
+          const say = yield* toSay(t, kind, docId);
+          assert.strictEqual(refusedOf(yield* edit(t, kind, docId, say("No"))), words);
+          // On from the next call, and off again too.
+          yield* t.db(setAgentConnectionAccess(t.connection, { canEdit: true }));
+          done(yield* edit(t, kind, docId, say("Yes")));
+          yield* t.db(setAgentConnectionAccess(t.connection, { canEdit: false }));
+          const next = yield* toSay(t, kind, docId);
+          assert.strictEqual(refusedOf(yield* edit(t, kind, docId, next("No"))), words);
+        }
+        yield* t.cleanUp;
+      }),
+    timeout,
+  );
+
+  it.live(
+    "is refused when what allowed it ends while the call runs",
+    () =>
+      Effect.gen(function* () {
+        const cases: ReadonlyArray<{
+          readonly lose: (t: Harbor, docId: string) => Effect.Effect<unknown, unknown>;
+          readonly words: string;
+        }> = [
+          {
+            lose: (t) => t.db(setAgentConnectionAccess(t.connection, { canEdit: false })),
+            words: "this agent may not do that yet",
+          },
+          { lose: (t) => t.db(endAgentConnection(t.connection)), words: "ended" },
+          {
+            lose: (t) =>
+              Effect.flatMap(t.memberOf(t.bobId), (bob) =>
+                t.db(setConnectedAgentsEnabled(bob, false)),
+              ),
+            words: "An admin turned off connected agents",
+          },
+          {
+            lose: (t) =>
+              Effect.flatMap(t.spaceOf(t.bobId, t.ids.launch), (space) =>
+                t.db(setSpaceMember(space, { userId: t.adaId, role: "comment" })),
+              ),
+            words: "but not edit it",
+          },
+          {
+            lose: (t) =>
+              Effect.flatMap(t.spaceOf(t.bobId, t.ids.launch), (space) =>
+                t.db(removeSpaceMember(space, { userId: t.adaId })),
+              ),
+            words: "can't open that",
+          },
+          {
+            lose: (t, docId) =>
+              Effect.gen(function* () {
+                const other = yield* t.makeSpace("Other", [t.adaId]);
+                const space = yield* t.spaceOf(t.bobId, other);
+                yield* t.db(moveDocToSpace(yield* bobsDoc(t, docId), space));
+              }),
+            words: "was moved to another Space meanwhile",
+          },
+          {
+            lose: (t, docId) =>
+              Effect.flatMap(t.memberOf(t.bobId), (bob) =>
+                t.db(deleteDoc(bob, docId, { kinds: docKinds })),
+              ),
+            words: "can't open that",
+          },
+        ];
+        for (const [index, { lose, words }] of cases.entries()) {
+          const t = yield* editing;
+          const kind = docKinds[index % docKinds.length] ?? "doc";
+          const docId = t.ids.docs[kind];
+          const say = (yield* toSay(t, kind, docId))("Over it");
+          const workspace = yield* t.db(findAgentWorkspace(t.connection, t.ids.harbor));
+          const access = yield* adasDoc(t, docId);
+          const reads = makeAgentReads(depsOf(t));
+          const writes = makeAgentSpaceWrites(depsOf(t), {
+            ...reads,
+            // After every check but the write's own.
+            spaceDoc: (...asked) =>
+              Effect.tap(reads.spaceDoc(...asked), () => lose(t, docId).pipe(Effect.orDie)),
+          });
+          const asked: AgentEdit = { callId: "late", input: say, ...say };
+          const told = yield* writes.edit(workspace, access, asked).pipe(
+            Effect.as("done"),
+            Effect.catchTags({
+              AgentToolRefusal: ({ message }) => Effect.succeed(message),
+              NoAgentConnection: () => Effect.succeed("ended"),
+            }),
+          );
+          assert.include(told, words);
+          assert.strictEqual(yield* t.db(docAgentCallsForTests(docId)), 0);
+          const kept = yield* t.rooms.docRooms.readSnapshot(docId);
+          assert.include(Buffer.from(kept?.update ?? []).toString("latin1"), "secret");
+          yield* t.cleanUp;
+        }
+      }),
+    60_000,
+  );
+});

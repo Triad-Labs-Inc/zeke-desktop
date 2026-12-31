@@ -1,13 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { sql } from "drizzle-orm";
-import { Deferred, Effect, Fiber } from "effect";
-import {
-  Database,
-  drizzleOf,
-  inTransaction,
-  toDatabaseError,
-  type Transaction,
-} from "../src/Database.ts";
+import { Effect } from "effect";
 import {
   AgentAccessChanged,
   agentAccessSeen,
@@ -45,7 +38,7 @@ import {
   connectAgentForTests,
   endGuestAccessForTests,
 } from "../src/testing.ts";
-import { atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
+import { atLocalDatabase, insertUser, timeout, whileBlocked } from "./testDatabase.ts";
 
 const makeApp = Effect.gen(function* () {
   const clientId = `app-${crypto.randomUUID()}`;
@@ -108,52 +101,6 @@ const idOf = (tokenHash: string, resource = "https://zeke.test/mcp") =>
     Effect.map((found) => found.connection.id),
     Effect.catchTag("NoAgentConnection", () => Effect.undefined),
   );
-
-/**
- * Runs `write` in a transaction of its own, starts `other`, waits until that
- * one is blocked by it, then runs `then` in the first and commits.
- */
-const whileBlocked = <A, E>(
-  write: (tx: Transaction) => Effect.Effect<unknown, unknown>,
-  other: Effect.Effect<A, E, Database>,
-  then: (tx: Transaction) => Effect.Effect<unknown, unknown> = () => Effect.void,
-) =>
-  Effect.gen(function* () {
-    const drizzle = drizzleOf(yield* Database);
-    const holding = yield* Deferred.make<number>();
-    const goOn = yield* Deferred.make<void>();
-    const holder = yield* inTransaction(drizzle, (tx) =>
-      Effect.gen(function* () {
-        yield* write(tx);
-        const { rows } = yield* tx.execute<{ readonly pid: number }>(
-          sql`select pg_backend_pid()::int as pid`,
-        );
-        yield* Deferred.succeed(holding, rows[0]?.pid ?? 0);
-        yield* Deferred.await(goOn);
-        yield* then(tx);
-      }).pipe(Effect.orDie),
-    ).pipe(Effect.forkChild);
-    const pid = yield* Deferred.await(holding);
-    const waiting = yield* other.pipe(Effect.exit, Effect.forkChild);
-    const isBlocked = drizzle
-      .execute(
-        sql`select 1 from pg_stat_activity
-          where datname = current_database() and ${pid}::int = any(pg_blocking_pids(pid))`,
-      )
-      .pipe(
-        Effect.map((result) => result.rows.length > 0),
-        Effect.mapError(toDatabaseError),
-      );
-    let blocked = yield* isBlocked;
-    for (let tries = 0; !blocked && tries < 300; tries += 1) {
-      yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 10)));
-      blocked = yield* isBlocked;
-    }
-    assert.isTrue(blocked);
-    yield* Deferred.succeed(goOn, undefined);
-    yield* Fiber.join(holder);
-    return yield* yield* Fiber.join(waiting);
-  });
 
 describe("a connection", () => {
   it.effect(

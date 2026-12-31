@@ -41,12 +41,20 @@ export const makeAgentsServer = (
       return held === "unreachable" ? undefined : held;
     };
     const live = makeRooms(heldBy);
+    /** How many of the next changes are made without their answer coming back. */
+    const lostAnswers = { current: 0 };
     const recorded: RecordedDocRooms = makeRecordingDocRooms({
       ...live.transport,
       applyAgentCall: (input) =>
         recorded.snapshots.get(input.doc.docId) === "unreachable"
           ? Effect.fail("down")
-          : live.transport.applyAgentCall(input),
+          : Effect.flatMap(live.transport.applyAgentCall(input), (answer) =>
+              Effect.suspend(() => {
+                if (lostAnswers.current === 0) return Effect.succeed(answer);
+                lostAnswers.current -= 1;
+                return Effect.fail("lost");
+              }),
+            ),
       readSnapshot: (docId) =>
         Effect.suspend(() => {
           recorded.snapshotReads.push(docId);
@@ -105,6 +113,7 @@ export const makeAgentsServer = (
       rooms: recorded,
       services,
       liveRoomOf: live.roomOf,
+      lostAnswers,
       fetch,
       register,
       fetched,

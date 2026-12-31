@@ -530,10 +530,12 @@ describe("what a read gives", () => {
 
         t.fillRoom({ id: docs.slides, kind: "slides" }, deckOf("One", "Two"));
         const slides = yield* dataOf(t, "slides", docs.slides, { slides: [2, "gone"] });
-        assert.deepStrictEqual(
-          listOf(slides["slides"]).map(({ id }) => id),
-          ["slide-2"],
-        );
+        const [slide, ...others] = listOf(slides["slides"]);
+        assert.deepStrictEqual(others, []);
+        assert.match(String(slide?.["id"]), /^slide-2~\w+$/);
+        // The ID is taken back as it was given.
+        const again = yield* dataOf(t, "slides", docs.slides, { slides: [slide?.["id"]] });
+        assert.deepStrictEqual(again["slides"], slides["slides"]);
         assert.deepStrictEqual(slides["notInTheDeck"], ["gone"]);
 
         t.fillRoom({ id: docs.whiteboard, kind: "whiteboard" }, boardOf("One", "Two"));

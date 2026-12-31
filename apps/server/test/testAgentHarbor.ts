@@ -325,6 +325,7 @@ export const makeHarbor = (
       ids: { harbor, elsewhere, plans, lost, never, far, dm, group, launch, docs },
       said,
       adaId,
+      bob,
       bobId,
       cyId: cy.user.id,
       clientId,

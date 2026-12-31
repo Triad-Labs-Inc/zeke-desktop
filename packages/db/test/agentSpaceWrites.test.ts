@@ -1,0 +1,276 @@
+import { assert, describe, it } from "@effect/vitest";
+import { eq, sql } from "drizzle-orm";
+import { Effect } from "effect";
+import { type Transaction } from "../src/Database.ts";
+import {
+  type AgentWorkspace,
+  createDocAsAgent,
+  createDocInSpace,
+  createSpace,
+  createWorkspace,
+  deleteDoc,
+  endAgentConnection,
+  findAgentWorkspace,
+  findDocAccess,
+  findSpaceAccess,
+  findWorkspaceMember,
+  listSpaceDocs,
+  openDocCallAsAgent,
+  removeSpaceMember,
+  setAgentConnectionAccess,
+  setConnectedAgentsEnabled,
+  setSpaceMember,
+} from "../src/index.ts";
+import { agentConnections, workspaceMembers } from "../src/schema.ts";
+import {
+  addWorkspaceMemberForTests,
+  ageOAuthClientForTests,
+  connectAgentForTests,
+  docAgentCallsForTests,
+} from "../src/testing.ts";
+import { atLocalDatabase, insertUser, timeout, whileBlocked } from "./testDatabase.ts";
+
+/**
+ * What a connected agent writes in Spaces, against the real local Postgres:
+ * whether it may is read again in the write itself. The tools over it are
+ * tested in `apps/server/test/connectedAgentsEditing.test.ts`.
+ */
+
+/** Ada edits in Bob's Space, and lets an app of hers do so too. */
+const makeTeam = Effect.gen(function* () {
+  const ada = yield* insertUser("Ada");
+  const bob = yield* insertUser("Bob");
+  const workspaceId = (yield* createWorkspace({ name: "Harbor", userId: bob })).id;
+  yield* addWorkspaceMemberForTests({ workspaceId, userId: ada, role: "member" });
+  const memberOf = (userId: string) => findWorkspaceMember({ workspaceId, userId });
+  const clientId = `app-${crypto.randomUUID()}`;
+  yield* ageOAuthClientForTests(clientId, 0);
+  const connection = yield* connectAgentForTests({
+    userId: ada,
+    clientId,
+    choice: { workspaces: [workspaceId], canSend: false, canEdit: true },
+  });
+  const agent = yield* findAgentWorkspace(connection, workspaceId);
+  const { space } = yield* createSpace(yield* memberOf(bob), {
+    name: "Launch",
+    members: { userIds: [ada], role: "edit" },
+  });
+  const spaceOf = (userId: string) =>
+    Effect.flatMap(memberOf(userId), (member) => findSpaceAccess(member, space.id));
+  const bobs = yield* spaceOf(bob);
+  const { doc } = yield* createDocInSpace(bobs, { title: "Notes" });
+  const access = yield* findDocAccess(yield* memberOf(ada), doc.id);
+  return {
+    ada,
+    bob,
+    workspaceId,
+    memberOf,
+    connection,
+    agent,
+    spaceOf,
+    bobs,
+    docId: doc.id,
+    access,
+  };
+});
+type Team = Effect.Success<typeof makeTeam>;
+
+const tagOf = <A, E extends { readonly _tag: string }, R>(effect: Effect.Effect<A, E, R>) =>
+  effect.pipe(
+    Effect.as("done"),
+    // oxlint-disable-next-line no-underscore-dangle -- the tag is what is tested
+    Effect.catch((error) => Effect.succeed(error._tag)),
+  );
+
+/** With what the call found before anything changed. */
+const attempts = (team: Team, space: Effect.Success<ReturnType<Team["spaceOf"]>>) => ({
+  create: (id: string = crypto.randomUUID()) =>
+    createDocAsAgent(team.agent, space, { id, title: "New", kind: "doc" }),
+  open: (callId: string = crypto.randomUUID()) =>
+    openDocCallAsAgent(team.agent, team.access, {
+      callId,
+      runKey: "agent:1",
+      agent: "Notes",
+      spaceId: space.spaceId,
+    }),
+});
+
+const counted = (team: Team) =>
+  Effect.all([
+    Effect.map(listSpaceDocs(team.bobs, { kinds: ["doc"] }), (all) => all.length),
+    docAgentCallsForTests(team.docId),
+  ]);
+
+describe("what a connected agent writes in Spaces", () => {
+  it.live(
+    "is refused, with nothing written, whatever ended since the call was checked",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const cases = [
+            {
+              tags: ["AgentMayNot", "AgentMayNot"],
+              lose: (team: Team) => setAgentConnectionAccess(team.connection, { canEdit: false }),
+            },
+            {
+              tags: ["NoAgentConnection", "NoAgentConnection"],
+              lose: (team: Team) => endAgentConnection(team.connection),
+            },
+            {
+              tags: ["ConnectedAgentsTurnedOff", "ConnectedAgentsTurnedOff"],
+              lose: (team: Team) =>
+                Effect.flatMap(team.memberOf(team.bob), (admin) =>
+                  setConnectedAgentsEnabled(admin, false),
+                ),
+            },
+            {
+              tags: ["SpaceRoleNotAllowed", "DocRoleNotAllowed"],
+              lose: (team: Team) =>
+                setSpaceMember(team.bobs, { userId: team.ada, role: "comment" }),
+            },
+            {
+              tags: ["NoSpaceAccess", "NoDocAccess"],
+              lose: (team: Team) => removeSpaceMember(team.bobs, { userId: team.ada }),
+            },
+          ];
+          for (const { tags, lose } of cases) {
+            const team = yield* makeTeam;
+            const { create, open } = attempts(team, yield* team.spaceOf(team.ada));
+            assert.deepStrictEqual(
+              [yield* tagOf(create()), yield* tagOf(open())],
+              ["done", "done"],
+            );
+            const before = yield* counted(team);
+            yield* lose(team);
+            assert.deepStrictEqual([yield* tagOf(create()), yield* tagOf(open())], tags);
+            assert.deepStrictEqual(yield* counted(team), before);
+          }
+        }),
+      ),
+    30_000,
+  );
+
+  it.live(
+    "waits for a change of the settings that came first, and goes by it",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const { create, open } = attempts(team, yield* team.spaceOf(team.ada));
+          const before = yield* counted(team);
+          const theirs = eq(agentConnections.id, team.connection.id);
+          const turnOff = (tx: Transaction) =>
+            tx.update(agentConnections).set({ canEdit: false }).where(theirs);
+          const turnOn = team.connection;
+          for (const write of [tagOf(create()), tagOf(open())]) {
+            yield* setAgentConnectionAccess(turnOn, { canEdit: true });
+            assert.strictEqual(yield* whileBlocked(turnOff, write), "AgentMayNot");
+          }
+          yield* setAgentConnectionAccess(turnOn, { canEdit: true });
+          // The admin's switch takes every member row first.
+          const admin = yield* team.memberOf(team.bob);
+          const holdMembers = (tx: Transaction) =>
+            tx
+              .select({ id: workspaceMembers.userId })
+              .from(workspaceMembers)
+              .where(eq(workspaceMembers.workspaceId, admin.workspaceId))
+              .for("update");
+          const turnAgentsOff = (tx: Transaction) =>
+            tx.execute(
+              sql`update workspaces set connected_agents_enabled = false where id = ${admin.workspaceId}`,
+            );
+          assert.strictEqual(
+            yield* whileBlocked(holdMembers, tagOf(open()), turnAgentsOff),
+            "ConnectedAgentsTurnedOff",
+          );
+          assert.deepStrictEqual(yield* counted(team), before);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "never waits in a circle with the person and the admin changing their minds",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const { create, open } = attempts(team, yield* team.spaceOf(team.ada));
+          const admin = yield* team.memberOf(team.bob);
+          for (let round = 0; round < 6; round += 1) {
+            yield* Effect.all(
+              [
+                tagOf(create()),
+                tagOf(open()),
+                setAgentConnectionAccess(team.connection, { canEdit: round % 2 === 0 }),
+                setConnectedAgentsEnabled(admin, round % 2 === 1),
+                tagOf(create()),
+              ],
+              { concurrency: "unbounded" },
+            );
+          }
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "is made once for one id, however often it is asked and even at once",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const space = yield* team.spaceOf(team.ada);
+          const { create } = attempts(team, space);
+          const [docsBefore] = yield* counted(team);
+          const id = crypto.randomUUID();
+          const made = yield* Effect.all([create(id), create(id), create(id)], {
+            concurrency: "unbounded",
+          });
+          assert.deepStrictEqual(
+            made.map(({ doc }) => doc.id),
+            [id, id, id],
+          );
+          // Only the one that made it has somebody to tell.
+          assert.lengthOf(
+            made.filter(({ affectedUserIds }) => affectedUserIds.length > 0),
+            1,
+          );
+          assert.strictEqual((yield* counted(team))[0], docsBefore + 1);
+          yield* deleteDoc(yield* team.memberOf(team.bob), id);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "takes only the person's own access, in the agent's own workspace",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const other = yield* makeTeam;
+          const { docId, bobs } = team;
+          const bobsDoc = yield* findDocAccess(yield* team.memberOf(team.bob), docId);
+          const call = {
+            callId: crypto.randomUUID(),
+            runKey: "r",
+            agent: "Notes",
+            spaceId: bobs.spaceId,
+          };
+          const make = { id: crypto.randomUUID(), title: "New" };
+          const agent: AgentWorkspace = other.agent;
+          assert.deepStrictEqual(
+            [
+              yield* tagOf(openDocCallAsAgent(team.agent, bobsDoc, call)),
+              yield* tagOf(openDocCallAsAgent(agent, team.access, call)),
+              yield* tagOf(createDocAsAgent(team.agent, bobs, make)),
+              yield* tagOf(createDocAsAgent(agent, yield* team.spaceOf(team.ada), make)),
+            ],
+            ["NoDocAccess", "NoDocAccess", "NoSpaceAccess", "NoSpaceAccess"],
+          );
+        }),
+      ),
+    timeout,
+  );
+});
