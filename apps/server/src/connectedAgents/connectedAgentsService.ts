@@ -63,6 +63,8 @@ export interface ConnectedAgentsDeps
   readonly allowsCall: (connectionId: string) => Effect.Effect<boolean>;
   /** What a doc's room holds now. */
   readonly readSnapshot: DocRooms["Service"]["readSnapshot"];
+  /** Whether an address may have another token looked up: far more than `allowsRequest`. */
+  readonly allowsLookup: AllowsAddress;
   /** Another limit for one MCP request than ours, for tests. */
   readonly mcpTimeout?: Duration.Input;
 }
@@ -391,6 +393,7 @@ export const makeConnectedAgents = (deps: ConnectedAgentsDeps): ConnectedAgentsS
     allowsRequest: deps.allowsRequest,
     allowsCall: deps.allowsCall,
     readSnapshot: deps.readSnapshot,
+    allowsLookup: deps.allowsLookup,
     timeout: deps.mcpTimeout ?? "30 seconds",
     readBody,
     from: counted,

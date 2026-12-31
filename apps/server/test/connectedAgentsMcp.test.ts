@@ -278,6 +278,7 @@ describe("the limits of /mcp", () => {
       Effect.gen(function* () {
         const calls = new Map<string, number>();
         let strangers = 0;
+        let lookups = 0;
         const t = yield* makeAdaWith({
           allowsCall: (id) =>
             Effect.sync(() => {
@@ -285,6 +286,7 @@ describe("the limits of /mcp", () => {
               return (calls.get(id) ?? 0) <= 3;
             }),
           allowsRequest: () => Effect.sync(() => (strangers += 1) <= 60),
+          allowsLookup: () => Effect.sync(() => (lookups += 1) <= 1000),
         });
         const clientId = yield* t.register;
         const { access } = yield* t.connect(clientId);
@@ -309,6 +311,16 @@ describe("the limits of /mcp", () => {
         strangers = 60;
         assert.strictEqual(yield* statusOf(postMcp(t, "made-up", listTools)), 429);
         assert.strictEqual(yield* statusOf(postMcp(t, undefined, listTools)), 429);
+
+        // Past the wide limit nothing is looked up: not one call or stranger more is counted.
+        strangers = 0;
+        lookups = 1000;
+        const counted = [...calls];
+        for (const token of ["made-up", access]) {
+          assert.strictEqual(yield* statusOf(postMcp(t, token, listTools)), 429);
+        }
+        assert.strictEqual(strangers, 0);
+        assert.deepStrictEqual([...calls], counted);
         yield* t.cleanUp;
       }),
     timeout,

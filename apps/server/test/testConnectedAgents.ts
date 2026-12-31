@@ -52,6 +52,7 @@ export const makeAgentsServer = (
       allowsRequest: () => Effect.succeed(true),
       allowsCall: () => Effect.succeed(true),
       readSnapshot: recorded.docRooms.readSnapshot,
+      allowsLookup: () => Effect.succeed(true),
       ...deps,
     });
     const logLines: Array<string> = [];
