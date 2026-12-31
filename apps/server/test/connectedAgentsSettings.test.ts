@@ -350,6 +350,14 @@ describe("where an agent works", () => {
           t.said(cookie, "PATCH", connectedAgentPath(id), { canSend: true, placesSeen: seen });
         assert.deepStrictEqual(yield* send(`${placesSeen} elsewhere`), changed);
         assert.deepStrictEqual(yield* send(placesSeen), [200, "ConnectedAgentSaved"]);
+        // Someone in hundreds of workspaces can turn it off too.
+        const inMany = `true ${`${t.fernhill}:yes `.repeat(1_000)}`;
+        const off = { canSend: false, placesSeen: inMany };
+        assert.deepStrictEqual(yield* t.said(cookie, "PATCH", connectedAgentPath(id), off), [
+          200,
+          "ConnectedAgentSaved",
+        ]);
+        assert.deepStrictEqual(yield* send(placesSeen), [200, "ConnectedAgentSaved"]);
         assert.deepStrictEqual(yield* pick([t.fernhill, t.marlow], []), changed);
         assert.deepStrictEqual(yield* pick("all", []), [200, "ConnectedAgentSaved"]);
         assert.deepStrictEqual(yield* allowed, [t.fernhill]);

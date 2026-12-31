@@ -83,7 +83,7 @@ const invalidRequest = new InvalidWorkspaceRequest({
   message: "This is not a setting of a connected agent.",
 });
 
-/** Room for the ids of every workspace someone is in. */
+/** Room for the ids of every workspace someone is in, which what they were shown names too. */
 const workspacesMaxBody = ByteSize.kibibytes(64);
 
 const workspaceChanged = Effect.fail(
@@ -221,7 +221,9 @@ export const makeAgentSettingsRoutes = (
   const setAccess = (agentId: string) =>
     Effect.gen(function* () {
       const connection = yield* connectionOf(agentId);
-      const access = yield* decodeJsonBody(SetConnectedAgentAccessRequest, invalidRequest);
+      const access = yield* decodeJsonBody(SetConnectedAgentAccessRequest, invalidRequest, {
+        maxBodySize: workspacesMaxBody,
+      });
       return yield* saved(yield* run(setAgentConnectionAccess(connection, access)));
     });
 
