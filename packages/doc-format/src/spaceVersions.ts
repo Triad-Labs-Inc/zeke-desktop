@@ -290,7 +290,10 @@ export const readSheetVersions = (
       ] as const) {
         const count = Object.keys(sizes ?? {}).length;
         const mark = markOf(part);
-        if (count > 0 && mark !== null && sizesIn(runs) === count) seen.set(part, mark);
+        if (hasOtherBeside) {
+          // The others may be all that is left: those of a page that changed can be gone.
+          if (!seen.has(part)) seen.set(part, changedSince);
+        } else if (count > 0 && mark !== null && sizesIn(runs) === count) seen.set(part, mark);
       }
     }
   }
@@ -300,11 +303,10 @@ export const readSheetVersions = (
     const { kind, id, address } = readWorkbookPart(part);
     const own = reads.filter(({ sheetId }) => sheetId === id);
     if (kind === "all") {
-      const whole = wholeSheetMark(entries, id, seen, markOf);
-      if (whole !== null) seen.set(part, whole);
-      else if (own.some((each) => each.changed.size > 0 || each.hasOtherBeside)) {
-        seen.set(part, changedSince);
-      }
+      // First, for the other pages can prove all that is left: what is gone went with its page.
+      const isChanged = own.some((each) => each.changed.size > 0 || each.hasOtherBeside);
+      const mark = isChanged ? changedSince : wholeSheetMark(entries, id, seen, markOf);
+      if (mark !== null) seen.set(part, mark);
     } else if (kind === "cell" && isCellChanged(own, address ?? "", entries.sheets.get(id))) {
       seen.set(part, changedSince);
     } else if (

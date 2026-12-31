@@ -426,6 +426,14 @@ const versionOf = (
   String(
     readSpaceSheetsPage(update, { ...asked, pagesAll: true, isVersioned: true })?.data["version"],
   );
+/** Every page of the first sheet. */
+const readAll = (update: Uint8Array) => {
+  const read = (page: number) =>
+    readSpaceSheetsPage(update, { page, pagesAll: true, isVersioned: true })!.data;
+  return Array.from({ length: Number(read(1)["pages"]) }, (_, at) => read(at + 1));
+};
+const cellsOf = (data: unknown) =>
+  [...JSON.stringify(data).matchAll(/"cell":"(A\d+)"/gu)].map(([, cell = ""]) => cell);
 /** A long column of words, but for the cells `gone`; one says the same as long. */
 const rowsOf = (gone: ReadonlyArray<string> = [], other = "") =>
   workbookOf(
@@ -577,6 +585,45 @@ describe("The version of a page of a workbook", () => {
     );
     const after = workbookOf({ A1: "1", B5: "3" });
     expect(tried(after, gone, [versionOf(before.update, {})])).toBe("version_conflict");
+  });
+
+  it("lets no sheet go that someone changed, whatever the other pages still prove", () => {
+    const before = rowsOf();
+    const pages = readAll(before.update);
+    const versions = pages.map(({ version }) => String(version));
+    const gone = [{ op: "delete_sheet", sheetId: "one" }];
+    expect(tried(before, gone, versions)).toBe("done");
+    // Emptied, the last page is there no more, and the others are as they were read.
+    const now = rowsOf(cellsOf(pages.at(-1)));
+    const versionsNow = readAll(now.update).map(({ version }) => String(version));
+    expect(versionsNow).toEqual(versions.slice(0, -1));
+    expect(tried(now, gone, versions)).toBe("version_conflict");
+    expect(tried(now, gone, versionsNow)).toBe("done");
+  });
+
+  it("does not take sizes, or a chart, for read when they went with their page", () => {
+    const [before, now] = [bigOf(30), bigOf(30, "x", 1_000, 4_000)];
+    const versionsOf = ({ update }: ReturnType<typeof bigOf>) =>
+      readAll(update).map(({ version }) => String(version));
+    const [versions, versionsNow] = [versionsOf(before), versionsOf(now)];
+    const without = bigOf(30, "x", 1_000, 0);
+    const height = [{ op: "set_row_height", sheetId: "one", row: 1, height: 50 }];
+    const gone = [
+      { op: "add_sheet", sheetId: "two", name: "two" },
+      { op: "delete_sheet", sheetId: "one" },
+    ];
+    for (const ops of [height, gone]) {
+      expect(tried(before, ops, versions)).toBe("done");
+      expect(tried(now, ops, versions)).toBe("version_conflict");
+      expect(tried(now, ops, versionsNow)).toBe("done");
+      // All of them went.
+      expect(tried(without, ops, versions)).toBe("version_conflict");
+    }
+    const withChart = workbookOf({ A1: "1" }, { charts: ["pie"] });
+    const chartless = workbookOf({ A1: "1" });
+    const one = [{ op: "delete_sheet", sheetId: "one" }];
+    expect(tried(chartless, one, [versionOf(withChart.update, {})])).toBe("version_conflict");
+    expect(tried(chartless, one, [versionOf(chartless.update, {})])).toBe("done");
   });
 
   it("holds for a page of a sheet whose sizes and cells take several", () => {
