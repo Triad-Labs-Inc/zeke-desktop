@@ -606,7 +606,10 @@
   started them, so a call counts only when it names the turn at work
   ([codexRouting.ts](../../apps/desktop/src/runner/adapters/codexRouting.ts)).
 - **Antigravity still asks about these tools outside Full access** when `agy` names one only as
-  `mcp_studio_documents_<tool>`: a server the person added could spell the same.
+  `mcp_<server>_<tool>`: that form can't show where the server's name ends.
+- **Each Antigravity run registers its tool server under a name of its own** (`uniqueMcpServerName`),
+  because `agy` caches a server's tools by name across sessions. Only this run's exact name counts as
+  ours, so plain `studio_documents` or a name from an older transcript asks like any other server.
 - **Ephemeral loopback MCP bridge (`studioDocumentMcpHttp.ts`):** Harnesses that take these tools
   over MCP connect to a Streamable HTTP server bound strictly to `127.0.0.1:0` with a fresh 256-bit
   Bearer token (`timingSafeEqual`), exact `Host` enforcement, browser `Origin` rejection, bounded

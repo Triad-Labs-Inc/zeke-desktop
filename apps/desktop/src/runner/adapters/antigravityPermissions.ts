@@ -25,7 +25,7 @@ import {
   requestMediatedApproval,
 } from "./adapterUtils.ts";
 import { extractAcpTargetPaths, pickAcpOptionId } from "./antigravityProtocol.ts";
-import { isStudioToolOf, studioDocumentMcpServerName } from "./documentOpsTools.ts";
+import { isStudioToolOf, withPlainServerName } from "./documentOpsTools.ts";
 import type { JsonRpcServerRequest } from "./jsonRpcTransport.ts";
 import { extractShellCommandText, hasExecuteCommandInput } from "./toolCallText.ts";
 
@@ -36,10 +36,11 @@ import { extractShellCommandText, hasExecuteCommandInput } from "./toolCallText.
  * Security invariants:
  * - Strictly one-shot (`allow_once` / `reject_once`); NEVER mints `allow_always`
  *   or `reject_always` grants for any action, command, or MCP tool call.
- * - Auto-approves `studio_documents` MCP tool calls ONLY when this run started
- *   Studio's own loopback `studio_documents` HTTP MCP server AND the ACP request
- *   affirmatively identifies both `studio_documents` and one of the tools this
- *   run offers through it with zero filesystem/command targets.
+ * - Auto-approves Studio's own MCP tool calls ONLY when this run started its
+ *   loopback HTTP MCP server AND the ACP request affirmatively identifies both
+ *   the name THIS run registered that server under (never plain
+ *   `studio_documents`, nor another run's) and one of the tools this run offers
+ *   through it with zero filesystem/command targets.
  * - Refuses direct edits targeting or enclosing `readOnlyRoots` across ALL
  *   permission modes (including `full_access`) whenever `agy` asks Studio.
  * - In `auto`, `agy` reviews its own actions and sends only what it wants a person to see.
@@ -84,12 +85,10 @@ const readNonEmptyString = (value: unknown): string | null => {
 
 /**
  * Parses a strictly server-qualified MCP tool identifier for `expectedServer`
- * (e.g., `mcp(studio_documents/studio_document_read)`,
- * `studio_documents/studio_document_read`,
- * `mcp__studio_documents__studio_document_read`,
- * `studio_documents:studio_document_read`,
- * `studio_documents.studio_document_read`, or, from `agy` 1.5.8 on,
- * `Run mcp_studio_documents_studio_document_read?`).
+ * (e.g., `mcp(<server>/studio_document_read)`, `<server>/studio_document_read`,
+ * `mcp__<server>__studio_document_read`, `<server>:studio_document_read`,
+ * `<server>.studio_document_read`, or, from `agy` 1.5.8 on,
+ * `Run mcp_<server>_studio_document_read?`).
  *
  * That last, flat form cannot show where the server's name ends, so another
  * server could spell the same name. `allowFlatName` says whether to take it.
@@ -211,6 +210,7 @@ const proxiedMcpInputKeys: ReadonlySet<string> = new Set(["ServerName", "ToolNam
 const unwrapProxiedMcpCall = (
   input: StudioToolBridges,
   params: Record<string, unknown>,
+  expectedServer: string,
 ): Record<string, unknown> | null => {
   const toolCall = isRecord(params.toolCall) ? params.toolCall : {};
   const titled = /^MCP Tool (\S+?)\??$/.exec(readNonEmptyString(toolCall.title) ?? "")?.[1];
@@ -221,7 +221,7 @@ const unwrapProxiedMcpCall = (
   const rawInput = isRecord(toolCall.rawInput) ? toolCall.rawInput : {};
   // Compared directly: a server or tool name is never trusted to survive re-parsing.
   if (
-    rawInput.ServerName !== studioDocumentMcpServerName ||
+    rawInput.ServerName !== expectedServer ||
     rawInput.ToolName !== titled ||
     !isStudioToolOf(input, titled) ||
     !Object.keys(rawInput).every((key) => proxiedMcpInputKeys.has(key)) ||
@@ -235,7 +235,7 @@ const unwrapProxiedMcpCall = (
     toolCall: {
       ...rest,
       kind: toolCall.kind === "execute" ? "tool" : toolCall.kind,
-      title: `${studioDocumentMcpServerName}/${titled}`,
+      title: `${expectedServer}/${titled}`,
       rawInput: rawInput.Arguments ?? {},
     },
   };
@@ -243,8 +243,8 @@ const unwrapProxiedMcpCall = (
 
 /**
  * Verifies that an ACP `session/request_permission` request is affirmatively a
- * call to Studio's own registered loopback `studio_documents` MCP server and
- * one of the tools this run offers through it. Fails closed on inactive
+ * call to Studio's own loopback MCP server, by the name this run registered it
+ * under, and one of the tools this run offers through it. Fails closed on inactive
  * MCP servers, foreign/third-party servers, contradictory fields, unexpected
  * `rawInput` keys, filesystem targets, shell commands, or bare unqualified titles.
  */
@@ -254,11 +254,12 @@ export const isVerifiedStudioMcpCall = (
   context: AcpPermissionContext,
   options: { readonly allowFlatName?: boolean } = {},
 ): boolean => {
-  if (!context.studioMcpActive || context.registeredMcpServerName !== studioDocumentMcpServerName) {
+  const expectedServer = context.registeredMcpServerName;
+  if (!context.studioMcpActive || expectedServer === null) {
     return false;
   }
 
-  const params = unwrapProxiedMcpCall(input, rawParams);
+  const params = unwrapProxiedMcpCall(input, rawParams, expectedServer);
   if (params === null) {
     return false;
   }
@@ -274,7 +275,6 @@ export const isVerifiedStudioMcpCall = (
     return false;
   }
 
-  const expectedServer = studioDocumentMcpServerName;
   const { serverNames, explicitNames } = extractStructuredMcpMetadata(params, toolCall);
   const title = readNonEmptyString(toolCall.title);
   // Only Full access takes a flat name without the server being named elsewhere too.
@@ -325,7 +325,7 @@ export const isVerifiedStudioMcpCall = (
     }
     resolvedToolName = Array.from(resolvedTools)[0] ?? null;
   } else {
-    // Without structured server provenance (e.g. `agy acp` sending `title: "mcp(studio_documents/studio_document_read)"`),
+    // Without structured server provenance (e.g. `agy acp` sending `title: "mcp(<server>/studio_document_read)"`),
     // require at least one exact server-qualified identification and reject contradictory or foreign fields.
     const matchedTools = new Set<string>();
     let hasQualifiedMatch = false;
@@ -394,10 +394,14 @@ export const handleAcpPermissionRequest = async (
   const acpOptions = Array.isArray(params.options) ? params.options : [];
   const toolCall = isRecord(params.toolCall) ? params.toolCall : {};
   const toolKind = typeof toolCall.kind === "string" ? toolCall.kind.trim().toLowerCase() : "other";
-  const title = clampStudioTitle(
+  const reportedTitle = clampStudioTitle(
     toolCall.title,
     toolKind === "execute" ? "Run shell command" : "Approve action",
   );
+  const title =
+    context.registeredMcpServerName === null
+      ? reportedTitle
+      : withPlainServerName(reportedTitle, context.registeredMcpServerName);
   const targetPaths = extractAcpTargetPaths(params);
   const primaryPath = targetPaths[0] ?? null;
   const isFileWrite =
@@ -428,7 +432,7 @@ export const handleAcpPermissionRequest = async (
 
   const mode = input.target.options.permissionMode;
 
-  // Auto-approve Studio's own registered loopback `studio_documents` MCP tool calls
+  // Auto-approve calls to Studio's own registered loopback MCP server
   // via one-shot `allow_once`: Main answers each one, scoped to this run and under its
   // own rules.
   if (

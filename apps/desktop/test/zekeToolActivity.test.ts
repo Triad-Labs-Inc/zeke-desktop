@@ -73,6 +73,9 @@ const codex =
     };
   };
 
+/** As one run registers it. */
+const antigravityServer = "studio_documents_k3v9x2ab";
+
 const antigravity =
   (title: (tool: string) => string, input: (tool: string, args: Args) => unknown): Harness =>
   (emitter, tool, args) => {
@@ -85,6 +88,7 @@ const antigravity =
           params: { update: { toolCallId: "call", ...update } },
         },
         tracked,
+        antigravityServer,
       );
     return {
       start: () =>
@@ -159,7 +163,7 @@ const harnesses: ReadonlyArray<readonly [string, Harness]> = [
   [
     "Antigravity",
     antigravity(
-      (tool) => `mcp(studio_documents/${tool})`,
+      (tool) => `mcp(${antigravityServer}/${tool})`,
       (_tool, args) => args,
     ),
   ],
@@ -167,13 +171,13 @@ const harnesses: ReadonlyArray<readonly [string, Harness]> = [
     "Antigravity's own call_mcp_tool",
     antigravity(
       (tool) => `MCP Tool ${tool}`,
-      (ToolName, Arguments) => ({ ServerName: "studio_documents", ToolName, Arguments }),
+      (ToolName, Arguments) => ({ ServerName: antigravityServer, ToolName, Arguments }),
     ),
   ],
   [
     "Antigravity with no arguments shown",
     antigravity(
-      (tool) => `Run mcp_studio_documents_${tool}?`,
+      (tool) => `Run mcp_${antigravityServer}_${tool}?`,
       () => undefined,
     ),
   ],
@@ -286,6 +290,43 @@ describe("a call to a Zeke tool in the conversation", () => {
       status: "failed",
       detail: "No thread",
     });
+  });
+
+  it.each(["studio_documents", "studio_documents_abcdefgh"])(
+    "is not one on Antigravity when it names %s, which this run did not register",
+    (server) => {
+      for (const title of [
+        `mcp(${server}/zeke_read_thread)`,
+        `mcp__${server}__zeke_read_thread`,
+        `Run mcp_${server}_zeke_read_thread?`,
+        `${server}_zeke_read_thread`,
+      ]) {
+        const harness = antigravity(
+          () => title,
+          () => undefined,
+        );
+        const steps = stepsOf(harness, "zeke_read_thread", { thread: id }, pricing);
+        expect(steps.map((step) => step.title)).toEqual([title, title]);
+      }
+      const proxied = antigravity(
+        (tool) => `MCP Tool ${tool}`,
+        (ToolName, Arguments) => ({ ServerName: server, ToolName, Arguments }),
+      );
+      const steps = stepsOf(proxied, "zeke_read_thread", { thread: id }, pricing);
+      expect(steps.map((step) => step.title)).toEqual([
+        "MCP Tool zeke_read_thread",
+        "MCP Tool zeke_read_thread",
+      ]);
+    },
+  );
+
+  it("shows a document tool on Antigravity without the random part of the server's name", () => {
+    const harness = antigravity(
+      (tool) => `mcp(${antigravityServer}/${tool})`,
+      (_tool, args) => args,
+    );
+    const steps = stepsOf(harness, "studio_document_read", {}, pricing);
+    expect(steps.at(-1)?.title).toBe("mcp(studio_documents/studio_document_read)");
   });
 
   it.each([

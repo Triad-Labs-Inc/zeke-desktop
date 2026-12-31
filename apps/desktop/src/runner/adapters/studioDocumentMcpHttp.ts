@@ -30,6 +30,16 @@ import {
 const maxHttpBodyBytes = studioMaxDocumentBytes + 128 * 1024;
 const mcpProtocolVersion = "2025-03-26";
 
+const serverNameAlphabet = "abcdefghijklmnopqrstuvwxyz234567";
+
+/**
+ * `base` with a random ending, for an agent that keeps what it learned of a server by the
+ * server's name. Only characters every agent takes in a tool's name, and only eight, since
+ * the server's name and the tool's go together into one name that model APIs cap at 64.
+ */
+export const uniqueMcpServerName = (base: string): string =>
+  `${base}_${Array.from(randomBytes(8), (byte) => serverNameAlphabet[byte % 32]).join("")}`;
+
 export interface AcpHttpMcpServerConfig {
   readonly type: "http";
   readonly name: string;
@@ -171,6 +181,7 @@ export const startStudioDocumentMcpHttpServer = async (
   input: StudioToolsInput,
   signal?: AbortSignal,
   refusalFor?: StudioCallRefusal,
+  serverName: string = studioDocumentMcpServerName,
 ): Promise<StudioDocumentMcpHttpServerHandle> => {
   const token = randomBytes(32).toString("hex");
   const expectedAuthBuf = Buffer.from(`Bearer ${token}`, "utf8");
@@ -268,7 +279,7 @@ export const startStudioDocumentMcpHttpServer = async (
         result: {
           protocolVersion: requestedVersion,
           capabilities: { tools: {} },
-          serverInfo: { name: studioDocumentMcpServerName, version: "1.0.0" },
+          serverInfo: { name: serverName, version: "1.0.0" },
         },
       });
       return;
@@ -386,7 +397,7 @@ export const startStudioDocumentMcpHttpServer = async (
     token,
     mcpServerConfig: {
       type: "http",
-      name: studioDocumentMcpServerName,
+      name: serverName,
       url,
       headers: [{ name: "Authorization", value: `Bearer ${token}` }],
     },

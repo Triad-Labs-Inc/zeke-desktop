@@ -170,21 +170,30 @@ const isZekeToolName = (name: string): name is ZekeToolName => names.has(name);
 
 /**
  * The names harnesses give a tool of Studio's own server: `mcp__server__tool`
- * (Claude Code), `server_tool` (OpenCode), `tool` (Codex, Pi), and
- * Antigravity's `mcp(server/tool)`, `Run mcp_server_tool?` and `MCP Tool tool`.
- * Whole, so a tool of another server never gets our words.
+ * (Claude Code), `server_tool` (OpenCode), and Antigravity's `mcp(server/tool)` and
+ * `Run mcp_server_tool?`. Whole, so a tool of another server never gets our words.
  */
-const harnessName =
-  /^(?:(?:Run )?mcp__studio_documents__|(?:Run )?mcp_studio_documents_|(?:mcp\()?studio_documents[/:.]|studio_documents_|MCP Tool )?(zeke_[a-z_]+)\)?\??$/;
+const nameWithServer = /^(?:Run )?(?:mcp\(|mcp__?)?(\w+?)(?:__|[/:._])(zeke_[a-z_]+)\)?\??$/;
 
-const toolNamed = (name: string, input: unknown): ZekeToolName | undefined => {
-  if (
-    isRecord(input) &&
-    (input.ServerName ?? studioDocumentMcpServerName) !== studioDocumentMcpServerName
-  ) {
-    return undefined;
+const toolNamed = (
+  name: string,
+  { input, serverName }: Partial<AdapterToolCall> = {},
+): ZekeToolName | undefined => {
+  const server = serverName ?? studioDocumentMcpServerName;
+  const besideName = isRecord(input) ? input.ServerName : undefined;
+  if (besideName !== undefined && besideName !== server) return undefined;
+  const text = name.trim();
+  const withServer = nameWithServer.exec(text);
+  let tool: string | undefined;
+  if (withServer !== null) {
+    tool = withServer[1] === server ? withServer[2] : undefined;
+  } else if (besideName !== undefined) {
+    // Antigravity's `MCP Tool tool`, which alone could be any server's.
+    tool = /^MCP Tool (\w+)\??$/.exec(text)?.[1];
+  } else if (serverName === undefined) {
+    // Codex and Pi name the tool alone.
+    tool = text;
   }
-  const tool = harnessName.exec(name.trim())?.[1];
   return tool !== undefined && isZekeToolName(tool) ? tool : undefined;
 };
 
@@ -351,7 +360,7 @@ export const makeZekeToolActivities = (ownChatId: string): ZekeToolActivities =>
     },
 
     describe: (item, call) => {
-      const tool = toolNamed(call?.name ?? item.title, call?.input);
+      const tool = toolNamed(call?.name ?? item.title, call);
       const step =
         steps.get(item.id) ??
         (tool === undefined

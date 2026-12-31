@@ -194,6 +194,8 @@ export interface AdapterZekeToolsBridge {
 export interface AdapterToolCall {
   readonly name: string;
   readonly input?: unknown;
+  /** What the run registered Studio's own server as, where that is not its usual name. */
+  readonly serverName?: string;
 }
 
 export interface AdapterRunEmitter {

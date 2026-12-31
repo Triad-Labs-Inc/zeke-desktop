@@ -27,6 +27,10 @@ import type { JsonRpcServerRequest } from "./jsonRpcTransport.ts";
 
 export const studioDocumentMcpServerName = "studio_documents" as const;
 
+/** A title for the person to read, without the random ending of this run's server name. */
+export const withPlainServerName = (title: string, serverName: string): string =>
+  title.replaceAll(serverName, studioDocumentMcpServerName);
+
 const studioDocumentMcpToolPrefix = `mcp__${studioDocumentMcpServerName}__`;
 
 const toolNameToOperation: Readonly<

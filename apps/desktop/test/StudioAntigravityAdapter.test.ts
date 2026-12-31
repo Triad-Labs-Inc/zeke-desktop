@@ -1,7 +1,8 @@
 import type { RunnerProviderCapability } from "@zeke/shared";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, assert, describe, it } from "vitest";
+import { studioDocumentToolSchemas } from "@zeke/shared";
 import { isRecord } from "../src/runner/adapters/adapterUtils.ts";
 import {
   antigravityDescriptor,
@@ -23,6 +24,8 @@ import {
   probeProviderCapability,
 } from "../src/runner/adapters/cliDiscovery.ts";
 import { createProbeTracker } from "../src/runner/adapters/modelDiscovery.ts";
+import type { AcpHttpMcpServerConfig } from "../src/runner/adapters/studioDocumentMcpHttp.ts";
+import type { AdapterDocumentOpsBridge } from "../src/runner/HarnessAdapter.ts";
 import { isProcessGroupAlive } from "../src/runner/ProcessHost.ts";
 import {
   agyExecOk as ok,
@@ -30,6 +33,8 @@ import {
   makeAntigravityRunInput as makeBaseInput,
   makeMockAcpServer,
   makeReadyAntigravityDeps,
+  makeStandardMockAcpServer,
+  registeredServersIn,
   writeExecutableNodeScript as writeExecutableScript,
 } from "./studioAntigravityTestHelpers.ts";
 import { cleanupTempDirs, makeTempDir, waitFor } from "./studioRunnerTestHelpers.ts";
@@ -629,5 +634,145 @@ describe("Antigravity ACP Contract, Discovery & Live Model Selection", () => {
     } finally {
       envAdapter.dispose?.();
     }
+  });
+});
+
+const refuse = async () => ({
+  ok: false as const,
+  error: "not_found" as const,
+  message: "Not here.",
+});
+const documentOps: AdapterDocumentOpsBridge = {
+  execute: refuse,
+  create: refuse,
+  read: refuse,
+  patch: refuse,
+  export: refuse,
+  historyList: refuse,
+  historyRestore: refuse,
+};
+
+const askServer = async (
+  { url, headers }: AcpHttpMcpServerConfig,
+  method: string,
+): Promise<unknown> => {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: Object.fromEntries(headers.map(({ name, value }) => [name, value])),
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method }),
+  });
+  const body: unknown = await response.json();
+  return isRecord(body) ? body.result : undefined;
+};
+
+/** An `agy` that keeps its turn open until told to end, fail, or be cancelled. */
+const startHeldRun = async (over: {
+  readonly tools?: ReadonlyArray<string>;
+  readonly nativeSessionRef?: string;
+}) => {
+  const prompted = deferred();
+  const opened: Array<{ readonly method: unknown; readonly server: AcpHttpMcpServerConfig }> = [];
+  let answerPrompt: ((answer: Record<string, unknown>) => void) | undefined;
+  const toolServersDir = makeTempDir("zeke-agy-servers-");
+  const adapter = makeAntigravityAdapter({
+    toolServersDir,
+    discoveryDeps: makeReadyAntigravityDeps(),
+    spawnAcp: async () =>
+      makeStandardMockAcpServer({
+        onMethod: (msg, send) => {
+          const [server] = registeredServersIn(msg);
+          if (server !== undefined) opened.push({ method: msg.method, server });
+          if (msg.method !== "session/resume" && msg.method !== "session/load") return false;
+          send({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "No such method" } });
+          return true;
+        },
+        onPrompt: (msg, send) => {
+          answerPrompt = (answer) => send({ jsonrpc: "2.0", id: msg.id, ...answer });
+          prompted.resolve();
+        },
+      }),
+  });
+  const { tools } = over;
+  const handle = await adapter.startRun({
+    ...makeBaseInput({
+      workDir: makeTempDir("zeke-agy-server-"),
+      nativeSessionRef: over.nativeSessionRef ?? null,
+    }),
+    documentOps,
+    ...(tools === undefined
+      ? {}
+      : {
+          documentToolSchemas: studioDocumentToolSchemas.filter(({ name }) => tools.includes(name)),
+        }),
+  });
+  await prompted.promise;
+  const server = opened.at(-1)?.server;
+  assert(server !== undefined);
+  return {
+    handle,
+    opened,
+    server,
+    toolServersDir,
+    answerPrompt: (answer: Record<string, unknown>) => answerPrompt?.(answer),
+    dispose: () => adapter.dispose?.(),
+  };
+};
+
+describe("the tool server of an Antigravity run", () => {
+  it("has a name of its own, and lists only that run's tools beside another run", async () => {
+    const readOnly = ["studio_document_guide", "studio_document_read"];
+    const runs = await Promise.all([startHeldRun({}), startHeldRun({ tools: readOnly })]);
+    const names = runs.map(({ server }) => server.name);
+    assert.strictEqual(new Set(names).size, 2);
+    const listed = [];
+    for (const { server } of runs) {
+      assert.match(server.name, /^studio_documents_[a-z0-9]{8}$/);
+      const hello = await askServer(server, "initialize");
+      assert.deepInclude(hello, { serverInfo: { name: server.name, version: "1.0.0" } });
+      const list = await askServer(server, "tools/list");
+      const tools = isRecord(list) && Array.isArray(list.tools) ? list.tools : [];
+      listed.push(tools.map((tool) => (isRecord(tool) ? tool.name : undefined)));
+    }
+    assert.deepStrictEqual(listed, [studioDocumentToolSchemas.map(({ name }) => name), readOnly]);
+    for (const { handle, dispose } of runs) {
+      await handle.cancel("done");
+      await handle.done;
+      dispose();
+    }
+  });
+
+  it("is named to a resumed session too, whichever way it opens", async () => {
+    const run = await startHeldRun({ nativeSessionRef: "older-session" });
+    assert.deepStrictEqual(
+      run.opened.map(({ method }) => method),
+      ["session/resume", "session/load", "session/new"],
+    );
+    assert.deepStrictEqual(
+      run.opened.map(({ server }) => server),
+      [run.server, run.server, run.server],
+    );
+    await run.handle.cancel("done");
+    await run.handle.done;
+    run.dispose();
+  });
+
+  it.each(["completed", "failed", "cancelled"])("is gone once the run %s", async (ending) => {
+    const run = await startHeldRun({});
+    const others = ["studio_documents", "studio_documents_aaaaaaaa", "paper"];
+    for (const name of [...others, run.server.name]) {
+      mkdirSync(path.join(run.toolServersDir, name, "tools"), { recursive: true });
+    }
+    assert.isDefined(await askServer(run.server, "ping"));
+    if (ending === "completed") run.answerPrompt({ result: { stopReason: "end_turn" } });
+    if (ending === "failed") run.answerPrompt({ error: { code: -32000, message: "Broke" } });
+    if (ending === "cancelled") await run.handle.cancel("stop");
+    await run.handle.done;
+    const isClosed = await askServer(run.server, "ping").then(
+      () => false,
+      () => true,
+    );
+    assert.isTrue(isClosed);
+    assert.sameMembers(readdirSync(run.toolServersDir), others);
+    run.dispose();
   });
 });
