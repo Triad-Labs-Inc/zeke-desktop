@@ -144,6 +144,8 @@ export const signInToConnectPage = (input: {
 export interface ApprovalView {
   readonly app: AskingApp;
   readonly workspaces: ReadonlyArray<WorkspaceForAgent>;
+  /** What the page shows, sent back with the choice (`agentAccessSeen`). */
+  readonly seen: string;
   /** The present settings, when the app is connected already. */
   readonly connected?: {
     readonly canSend: boolean;
@@ -152,7 +154,7 @@ export interface ApprovalView {
   };
 }
 
-export const approvePage = ({ app, workspaces, connected }: ApprovalView) => {
+export const approvePage = ({ app, workspaces, seen, connected }: ApprovalView) => {
   const title = `Let ${inSentence(app)} use Zeke as you?`;
   const open = workspaces.filter((workspace) => !workspace.turnedOff);
   // An admin's off and on takes a workspace out of a connection to all of
@@ -184,7 +186,7 @@ export const approvePage = ({ app, workspaces, connected }: ApprovalView) => {
   return page(
     title,
     `${heading(title, intro)}
-      <div data-form class="approval-form">
+      <div data-form class="approval-form" data-seen="${escapeHtml(seen)}">
         <section class="choices choices-workspaces" role="group" aria-label="Workspaces">
           ${option({ type: "radio", name: "where", value: "picked", label: "Only these workspaces", on: !all })}
           <div class="picked" role="group" aria-label="Only these workspaces">
@@ -252,6 +254,8 @@ export const allowMorePage = (input: {
   readonly app: AskingApp;
   readonly workspaces: ReadonlyArray<WorkspaceForAgent>;
   readonly all: boolean;
+  /** As in {@link ApprovalView}. */
+  readonly seen: string;
   readonly send: boolean;
   readonly edit: boolean;
 }) => {
@@ -269,7 +273,7 @@ export const allowMorePage = (input: {
   return page(
     title,
     `${heading(title, `${note(sentences)}${app.identity.verified.kind === "known" ? "" : provenance(app)}`)}
-      <div data-form class="approval-form" data-send="${send}" data-edit="${edit}">
+      <div data-form class="approval-form" data-seen="${escapeHtml(input.seen)}" data-send="${send}" data-edit="${edit}">
         ${noScript}
         ${actions({ kind: "more", yes: "Allow", no: "Not now" })}
       </div>

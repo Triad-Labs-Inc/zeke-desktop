@@ -13,7 +13,6 @@ import {
   findWorkspaceMember,
   listAgentConversations,
   removeChannelMember,
-  saveAgentConnection,
   searchMessagesForAgent,
   sendMessage,
   setAgentConversationOpen,
@@ -23,6 +22,7 @@ import { searchMessagesStatement } from "../src/search.ts";
 import {
   addWorkspaceMemberForTests,
   ageOAuthClientForTests,
+  connectAgentForTests,
   insertMessagesForTests,
 } from "../src/testing.ts";
 import {
@@ -55,7 +55,7 @@ const makeTeam = Effect.gen(function* () {
   const connect = Effect.gen(function* () {
     const clientId = `app-${crypto.randomUUID()}`;
     yield* ageOAuthClientForTests(clientId, 0);
-    const { connection } = yield* saveAgentConnection({
+    const connection = yield* connectAgentForTests({
       userId: ada,
       clientId,
       choice: { workspaces: [workspaceId], canSend: false, canEdit: false },

@@ -8,6 +8,7 @@ describe("@zeke/db exports", () => {
   // this list and fails here: decide on purpose, then update it.
   it("exports exactly the intended operations and nothing else", () => {
     assert.deepStrictEqual(Object.keys(publicApi).toSorted(), [
+      "AgentAccessChanged",
       "AgentWorkspaceNotAllowed",
       "ChannelArchived",
       "ChannelMemberNotFound",
@@ -136,6 +137,7 @@ describe("@zeke/db exports", () => {
       "addConversationPeople",
       "admitLinkPreviewUserFetch",
       "adoptSlackPost",
+      "agentAccessSeen",
       "applySlackChannelEvent",
       "arrangeDoc",
       "arrangeDocFolder",
@@ -674,6 +676,7 @@ describe("@zeke/db exports", () => {
       "channelRowForTests",
       "channelRowsForTests",
       "closeSlackChannelForTests",
+      "connectAgentForTests",
       "constraintFailureForTests",
       "countUserEmailInvitesForTests",
       "customEmojiRowsForTests",

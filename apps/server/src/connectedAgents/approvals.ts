@@ -1,5 +1,6 @@
 import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import {
+  agentAccessSeen,
   type AgentConnection,
   Database,
   findAgentConnectionToApp,
@@ -36,9 +37,15 @@ import {
  * the session it was made for, so the answer always comes from the account
  * that saw the page.
  *
- * Saving the choices comes first; then Better Auth is told yes, with the
- * connection's id, which it puts on the code and on every token after it
- * (`reference_id`). The database refuses a token whose connection is gone.
+ * The page also sends back what it showed, and a choice counts only while
+ * that is still so.
+ *
+ * Better Auth is told yes with the connection's id, which it puts on the
+ * code and on every token after it (`reference_id`), so a new connection is
+ * saved first and taken back if that fails. For one that exists the choices
+ * are saved after, so a failure leaves it as it was; the code is given to
+ * nobody unless they are. The database refuses a token whose connection is
+ * gone.
  */
 
 /** The session a request was signed for, in its query (Better Auth's name). */
@@ -50,6 +57,7 @@ const Choice = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("connect"),
     request: Schema.String,
+    seen: Schema.String,
     workspaces: Schema.Union([Schema.Literal("all"), Schema.Array(Schema.String)]),
     send: Schema.Boolean,
     edit: Schema.Boolean,
@@ -57,6 +65,7 @@ const Choice = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("more"),
     request: Schema.String,
+    seen: Schema.String,
     send: Schema.Boolean,
     edit: Schema.Boolean,
   }),
@@ -115,6 +124,10 @@ const refusals = {
   notValid: refusal(400, "This page is out of date. Go back to the app and connect it again."),
   signedOut: refusal(401, "You signed out or changed accounts. Reload this page to continue."),
   workspaces: refusal(409, "One of these workspaces changed. Reload this page and pick again."),
+  changed: refusal(
+    409,
+    "Something changed since this page opened. Reload this page and choose again.",
+  ),
   ended: refusal(409, "This app is not connected any more. Go back to it and connect it again."),
   unavailable: refusal(503, "Something went wrong. Try again in a moment."),
 };
@@ -238,14 +251,16 @@ export const makeApprovals = (deps: ApprovalsDeps) => {
       }
       const workspaces = yield* listWorkspacesForAgent({ userId, connection });
       const more = askedMore(scopes, connection, workspaces);
+      const seen = agentAccessSeen(connection, workspaces);
       return {
         status: 200,
         html:
           more !== undefined && connection !== undefined
-            ? allowMorePage({ app, workspaces, all: connection.allWorkspaces, ...more })
+            ? allowMorePage({ app, workspaces, all: connection.allWorkspaces, seen, ...more })
             : approvePage({
                 app,
                 workspaces,
+                seen,
                 ...(connection === undefined ? {} : { connected: connection }),
               }),
       };
@@ -255,7 +270,11 @@ export const makeApprovals = (deps: ApprovalsDeps) => {
     );
 
   /** Tells Better Auth yes for a connection, with the scopes it may have now. */
-  const approve = (request: string, scopes: ReadonlyArray<string>, connection: AgentConnection) =>
+  const approve = (
+    request: string,
+    scopes: ReadonlyArray<string>,
+    connection: Pick<AgentConnection, "id" | "canSend" | "canEdit">,
+  ) =>
     deps.answer({
       request,
       approved: {
@@ -289,25 +308,44 @@ export const makeApprovals = (deps: ApprovalsDeps) => {
       if (choice.kind === "cancel") {
         return goTo(yield* deps.answer({ request: signed }));
       }
+      const before = yield* findAgentConnectionToApp({ userId, clientId });
+      const present = yield* listWorkspacesForAgent({ userId, connection: before });
+      if (choice.seen !== agentAccessSeen(before, present)) {
+        return refusals.changed;
+      }
       if (choice.kind === "more") {
-        const before = yield* findAgentConnectionToApp({ userId, clientId });
         if (before === undefined) {
           return refusals.ended;
         }
         // Only turned on here, and only what the app asked for.
-        const connection = yield* setAgentConnectionAccess(before, {
+        const more = {
           ...(choice.send && scopes.includes(agentScopes.send) ? { canSend: true } : {}),
           ...(choice.edit && scopes.includes(agentScopes.edit) ? { canEdit: true } : {}),
-        });
-        return goTo(yield* approve(signed, scopes, connection));
+        };
+        const { id, canSend, canEdit } = before;
+        const url = yield* approve(signed, scopes, { id, canSend, canEdit, ...more });
+        if (url !== undefined) {
+          yield* setAgentConnectionAccess(before, more);
+        }
+        return goTo(url);
       }
-      const { connection, isNew } = yield* saveAgentConnection({
+      const access = { canSend: choice.send, canEdit: choice.edit };
+      const save = saveAgentConnection({
         userId,
         clientId,
-        choice: { workspaces: choice.workspaces, canSend: choice.send, canEdit: choice.edit },
+        choice: { workspaces: choice.workspaces, ...access },
+        seen: choice.seen,
       });
+      if (before !== undefined) {
+        const url = yield* approve(signed, scopes, { id: before.id, ...access });
+        if (url !== undefined) {
+          yield* save;
+        }
+        return goTo(url);
+      }
+      const connection = yield* save;
       const url = yield* approve(signed, scopes, connection);
-      if (url === undefined && isNew) {
+      if (url === undefined) {
         // The app never heard of it, so it is not connected.
         yield* undoNewAgentConnection(connection);
       }
@@ -315,6 +353,7 @@ export const makeApprovals = (deps: ApprovalsDeps) => {
     }).pipe(
       Effect.provideService(Database, deps.database),
       Effect.catchTags({
+        AgentAccessChanged: () => Effect.succeed(refusals.changed),
         AgentWorkspaceNotAllowed: () => Effect.succeed(refusals.workspaces),
         NoAgentConnection: () => Effect.succeed(refusals.ended),
       }),

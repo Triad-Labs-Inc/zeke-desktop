@@ -1,11 +1,13 @@
 import { assert } from "@effect/vitest";
 import {
+  agentAccessSeen,
   type AgentConnection,
   createWorkspace,
   Database,
   endAgentConnection,
   findAgentConnectionToApp,
   findAgentWorkspace,
+  listWorkspacesForAgent,
 } from "@zeke/db";
 import { localServerOrigin } from "@zeke/shared";
 import { Effect } from "effect";
@@ -75,21 +77,31 @@ export const makeAdaWith = Effect.fnUntraced(function* (deps: Partial<ConnectedA
   const show = (asked: Asked, cookie = ada.cookie) =>
     fetch(`${asked.path}${asked.search}`, { headers: { cookie } });
 
+  /** What a page opened now would show her. */
+  const seenNow = (clientId: string) =>
+    Effect.gen(function* () {
+      const connection = yield* db(findAgentConnectionToApp({ userId, clientId }));
+      return agentAccessSeen(connection, yield* db(listWorkspacesForAgent({ userId, connection })));
+    });
+
   const post = (
     asked: Asked,
     choice: object,
     headers: Record<string, string> = {},
     path = "/connect/approve",
   ) =>
-    fetch(path, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        origin: localServerOrigin,
-        cookie: ada.cookie,
-        ...headers,
-      },
-      body: JSON.stringify({ request: asked.search.slice(1), ...choice }),
+    Effect.gen(function* () {
+      const seen = yield* seenNow(asked.clientId);
+      return yield* fetch(path, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: localServerOrigin,
+          cookie: ada.cookie,
+          ...headers,
+        },
+        body: JSON.stringify({ request: asked.search.slice(1), seen, ...choice }),
+      });
     });
 
   /** The address the app is answered at. */
@@ -168,6 +180,7 @@ export const makeAdaWith = Effect.fnUntraced(function* (deps: Partial<ConnectedA
     register,
     ask,
     show,
+    seenNow,
     post,
     decide,
     exchange,
