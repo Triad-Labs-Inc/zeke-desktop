@@ -87,6 +87,22 @@ const makeTeam = Effect.gen(function* () {
   return { ada, bob, workspaceId, memberOf, accessOf, connect, open, say };
 });
 
+/** What names each conversation and says who reads it. */
+const shown = (all: Effect.Success<ReturnType<typeof listAgentConversations>>) =>
+  all
+    .map(({ id, people, slackPeople, isNotes, slack }) => ({
+      id,
+      people,
+      slackPeople: slackPeople.map(({ name, external, company }) => ({
+        name,
+        external,
+        company,
+      })),
+      isNotes,
+      external: slack?.external,
+    }))
+    .toSorted((a, b) => a.id.localeCompare(b.id));
+
 describe("what a connected agent reaches", () => {
   it.live(
     "is its person's own channels and the conversations opened to that very connection",
@@ -169,20 +185,6 @@ describe("what a connected agent reaches", () => {
           for (const { id } of own) {
             yield* setAgentConversationOpen(agent, yield* findChannelAccess(team.ada, id), true);
           }
-          const shown = (all: Effect.Success<ReturnType<typeof listAgentConversations>>) =>
-            all
-              .map(({ id, people, slackPeople, isNotes, slack }) => ({
-                id,
-                people,
-                slackPeople: slackPeople.map(({ name, external, company }) => ({
-                  name,
-                  external,
-                  company,
-                })),
-                isNotes,
-                external: slack?.external,
-              }))
-              .toSorted((a, b) => a.id.localeCompare(b.id));
           const listed = yield* listAgentConversations(agent);
           assert.deepStrictEqual(shown(listed), shown(own));
           assert.deepStrictEqual(

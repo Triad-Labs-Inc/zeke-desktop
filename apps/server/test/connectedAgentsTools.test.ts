@@ -23,10 +23,9 @@ import {
 } from "@zeke/db/testing";
 import { workspaceTextNotice } from "@zeke/shared/agentWorkspaceReading";
 import { Effect } from "effect";
-import { z } from "zod";
 import { answerMcp } from "../src/connectedAgents/agentMcpServer.ts";
 import { makeAgentReads } from "../src/connectedAgents/agentReads.ts";
-import { type AgentTool, defineAgentTool } from "../src/connectedAgents/agentTool.ts";
+import { type AgentTool, defineAgentTool, givenText } from "../src/connectedAgents/agentTool.ts";
 import { agentTools } from "../src/connectedAgents/agentTools.ts";
 import { callTool, listOf, mcpRequest, postMcp, toolAnswerOf, toolCall } from "./testAgentCalls.ts";
 import { makeAda } from "./testAgentSignIn.ts";
@@ -738,7 +737,7 @@ describe("a tool's own input", () => {
             title: "Try",
             description: "For this test.",
             needs: "read",
-            input: { [name]: z.string().optional() },
+            input: { [name]: givenText(10).optional() },
             run: () => Effect.succeed({}),
           }),
         /takes a workspace or a channel by `names` alone/,
