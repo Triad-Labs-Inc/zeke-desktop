@@ -160,6 +160,7 @@ export {
   AgentAccessChanged,
   agentAccessSeen,
   type AgentConnection,
+  AgentMayNot,
   type AgentWorkspace,
   allowAgentMore,
   AgentWorkspaceNotAllowed,
@@ -197,6 +198,7 @@ export {
   getSpaceDocForAgent,
   listSpaceDocsForAgent,
 } from "./agentSpaces.ts";
+export { createDocAsAgent, openDocCallAsAgent } from "./agentSpaceWrites.ts";
 export {
   findOAuthClient,
   type OAuthClientRow,

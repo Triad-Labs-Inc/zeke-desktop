@@ -6,6 +6,7 @@ import {
   type DatabaseError,
   drizzleOf,
   inTransaction,
+  type Transaction,
   toDatabaseError,
 } from "./Database.ts";
 import {
@@ -115,34 +116,55 @@ export const listSpaceDocs = (
  */
 export const createDocInSpace = (
   space: SpaceAccess,
-  input: {
-    readonly title?: string;
-    readonly folderId?: string | null;
-    readonly kind?: DocKind;
-    /** The stored format of a doc started from a given state; the first when left out. */
-    readonly formatVersion?: number;
-  },
-): Effect.Effect<
-  DocCreatedInSpace,
+  input: DocToCreateInSpace,
+): Effect.Effect<DocCreatedInSpace, CreateDocInSpaceError, Database> =>
+  createDocInSpaceChecked(space, input, () => Effect.succeed(null));
+
+/** What {@link createDocInSpace} is given. */
+export interface DocToCreateInSpace {
+  /** An id chosen before the row; a new one when left out. */
+  readonly id?: string;
+  readonly title?: string;
+  readonly folderId?: string | null;
+  readonly kind?: DocKind;
+  /** The stored format of a doc started from a given state; the first when left out. */
+  readonly formatVersion?: number;
+}
+
+type CreateDocInSpaceError =
   | DocTitleNotValid
   | SpaceFolderNotFound
   | SpaceRoleNotAllowed
   | NoSpaceAccess
   | NotAWorkspaceMember
-  | DatabaseError,
-  Database
-> =>
+  | DatabaseError;
+
+/**
+ * {@link createDocInSpace} with one more check, made once the person's member
+ * row and the Space are locked: when it fails, nothing is created, and nothing
+ * more is when it answers a doc. `index.ts` does not export it.
+ */
+export const createDocInSpaceChecked = <E>(
+  space: SpaceAccess,
+  input: DocToCreateInSpace,
+  check: (tx: Transaction) => Effect.Effect<DocSummary | null, E>,
+): Effect.Effect<DocCreatedInSpace, CreateDocInSpaceError | E, Database> =>
   Effect.gen(function* () {
     const title = yield* titleOrFail(input.title ?? "");
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
         yield* lockSpaceForEdit(tx, space, "share");
+        const known = yield* check(tx);
+        if (known !== null) {
+          return { doc: known, affectedUserIds: [] };
+        }
         const spaceFolderId =
           input.folderId === undefined || input.folderId === null
             ? null
             : yield* findSpaceFolder(tx, space, input.folderId);
         const doc = yield* insertDoc(tx, {
+          ...(input.id === undefined ? {} : { id: input.id }),
           workspaceId: space.workspaceId,
           ownerId: space.userId,
           folderId: null,
