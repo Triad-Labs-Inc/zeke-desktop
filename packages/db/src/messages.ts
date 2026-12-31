@@ -322,7 +322,7 @@ export const sendMessage = (
   access: ChannelAccess,
   input: MessageToSend,
 ): Effect.Effect<SentMessage, SendMessageError, Database> =>
-  sendMessageChecked(access, input, () => Effect.void);
+  sendMessageChecked(access, input, (_, locking) => locking);
 
 /** What {@link sendMessage} is given. */
 export interface MessageToSend {
@@ -341,6 +341,9 @@ export interface MessageToSend {
   readonly sentByAgent?: string | undefined;
 }
 
+type ChannelLocking = ReturnType<typeof lockChannel>;
+type LockedChannel = Effect.Success<ChannelLocking>;
+
 type SendMessageError =
   | TooManyMentions
   | NotAWorkspaceMember
@@ -357,16 +360,16 @@ type SendMessageError =
   | DatabaseError;
 
 /**
- * {@link sendMessage} with one more check, made once the sender's member row
- * and the channel are locked: when it fails, nothing is sent. `index.ts` does
- * not export it.
+ * {@link sendMessage} with a say in how it takes its locks, those of the
+ * sender's member row and the channel: when `lock` fails, nothing is sent.
+ * `index.ts` does not export it.
  *
  * Whoever stops waiting stops the send only while it waits for those locks.
  */
 export const sendMessageChecked = <E>(
   access: ChannelAccess,
   input: MessageToSend,
-  check: (tx: Transaction) => Effect.Effect<void, E>,
+  lock: (tx: Transaction, locking: ChannelLocking) => Effect.Effect<LockedChannel, E>,
 ): Effect.Effect<SentMessage, SendMessageError | E, Database> =>
   Effect.gen(function* () {
     if (!uuidShape.test(input.clientMessageId)) {
@@ -378,9 +381,8 @@ export const sendMessageChecked = <E>(
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
-        const { actor, channel } = yield* lockChannel(tx, access, []).pipe(
-          Effect.tap(() => check(tx)),
-          Effect.interruptible,
+        const { actor, channel } = yield* Effect.interruptible(
+          lock(tx, lockChannel(tx, access, [])),
         );
         if (channel.kind === "conversation" && channel.peopleKey === null) {
           // The `channels_kind_shape_check` constraint gives every conversation a key.

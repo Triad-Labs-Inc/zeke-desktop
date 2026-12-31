@@ -15,6 +15,8 @@ import {
   findAgentWorkspace,
   findChannelAccess,
   findWorkspaceMember,
+  joinChannel,
+  leaveChannel,
   leaveWorkspace,
   listMessagesBefore,
   NoAgentConnection,
@@ -61,6 +63,9 @@ const makeTeam = Effect.gen(function* () {
   yield* addChannelMember(ownersPlans, ada);
   const { conversation } = yield* startConversation(owner, [ada]);
   const workspace = yield* findAgentWorkspace(connection, workspaceId);
+  const open = yield* createChannel(owner, { name: "open", visibility: "public" });
+  const adasOpen = yield* findChannelAccess(workspace.member, open.id);
+  yield* joinChannel(adasOpen);
   const adasDm = yield* findChannelAccess(workspace.member, conversation.id);
   yield* setAgentConversationOpen(workspace, adasDm, true);
   return {
@@ -74,6 +79,8 @@ const makeTeam = Effect.gen(function* () {
     ownersPlans,
     workspace,
     adasDm,
+    adasOpen,
+    open: yield* findAgentChannel(workspace, open.id),
     plans: yield* findAgentChannel(workspace, plans.id),
     dm: yield* findAgentChannel(workspace, conversation.id),
   };
@@ -84,12 +91,14 @@ const sendFrom = (
   team: Team,
   channel: AgentChannel,
   clientMessageId: string = crypto.randomUUID(),
+  waitAtMost: Duration.Input = "10 seconds",
 ) =>
   sendMessageAsAgent(team.workspace, channel, {
     clientMessageId,
     text: "The check passed",
     reply: null,
     sentByAgent: "Notes (not verified)",
+    waitAtMost,
   });
 
 /** How many messages of an agent the channel holds, as Bob reads it. */
@@ -170,7 +179,7 @@ const endings: ReadonlyArray<{
   readonly end: (team: Team) => Effect.Effect<unknown, unknown, Database>;
   readonly lock: (team: Team) => SQL;
   readonly refusal: new () => object;
-  readonly into?: "dm";
+  readonly into?: "dm" | "open";
 }> = [
   {
     name: "turned sending off",
@@ -219,6 +228,15 @@ const endings: ReadonlyArray<{
     refusal: NoChannelAccess,
   },
   {
+    // They could still read it, but the agent can't.
+    name: "left the public channel",
+    end: ({ adasOpen }) => leaveChannel(adasOpen),
+    lock: ({ adasOpen }) =>
+      sql`select 1 from channels where id = ${adasOpen.channelId}::uuid for update`,
+    refusal: NoChannelAccess,
+    into: "open",
+  },
+  {
     name: "had agents turned off by an admin",
     end: ({ owner }) => setConnectedAgentsEnabled(owner, false),
     lock: memberRow,
@@ -234,7 +252,7 @@ describe("an agent's message", () => {
         Effect.gen(function* () {
           // The change came first, and the send was on its way.
           const late = yield* makeTeam;
-          const place = into === "dm" ? late.dm : late.plans;
+          const place = late[into ?? "plans"];
           const [ended, sent] = yield* inOrder(
             lock(late),
             end(late),
@@ -246,7 +264,7 @@ describe("an agent's message", () => {
 
           // The send came first: it is in, and the next one is not.
           const early = yield* makeTeam;
-          const there = into === "dm" ? early.dm : early.plans;
+          const there = early[into ?? "plans"];
           const [before, after] = yield* inOrder(lock(early), sendFrom(early, there), end(early));
           assert.isTrue((yield* before).inserted);
           assert.isTrue(Exit.isSuccess(after));
@@ -291,16 +309,27 @@ describe("an agent's message", () => {
     timeout,
   );
 
-  it.live(
-    "is not saved when its call ends while it waits",
-    () =>
+  it.live.each([
+    {
+      name: "its call ends while it waits",
+      // As `apps/server` runs it: nothing but the wait for the locks can be stopped.
+      stop: (team: Team) =>
+        sendFrom(team, team.plans).pipe(Effect.uninterruptible, Effect.timeout("200 millis")),
+    },
+    {
+      name: "it waits too long",
+      stop: (team: Team) =>
+        Effect.uninterruptible(sendFrom(team, team.plans, crypto.randomUUID(), "200 millis")),
+    },
+  ])(
+    "is not saved when $name",
+    ({ stop }) =>
       atLocalDatabase(
         Effect.gen(function* () {
           const team = yield* makeTeam;
           const [stopped] = yield* inOrder(
             memberRow(team),
-            // As `apps/server` runs it: nothing but the wait for the locks can be stopped.
-            sendFrom(team, team.plans).pipe(Effect.uninterruptible, Effect.timeout("200 millis")),
+            stop(team),
             setAgentConnectionAccess(team.connection, { canEdit: false }).pipe(
               Effect.andThen(sendFrom(team, team.dm)),
               Effect.andThen(Effect.sleep("300 millis")),

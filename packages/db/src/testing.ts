@@ -13,7 +13,7 @@
 import { maxRecentRepliers } from "@zeke/shared/threadSummaries";
 import { isAlwaysInGeneral } from "@zeke/shared/workspacePermissions";
 import { and, eq, inArray, isNotNull, or, type SQL, sql } from "drizzle-orm";
-import { Effect } from "effect";
+import { Deferred, Effect, Fiber } from "effect";
 import {
   Database,
   type DatabaseError,
@@ -1151,6 +1151,44 @@ export const holdSlackLockForTests = (input: {
         yield* input.until;
       }),
     );
+  });
+
+/**
+ * Runs `work` while the message's row is locked, does `onceWaiting` when
+ * `work` waits for that row, and then lets go. For tests only.
+ */
+export const holdMessageForTests = <A, E>(input: {
+  readonly messageId: string;
+  readonly work: Effect.Effect<A, E>;
+  readonly onceWaiting: Effect.Effect<void>;
+}) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const locked = yield* Deferred.make<void>();
+    // Not from inside the transaction: it would then run in it.
+    const working = yield* Effect.forkChild(Effect.andThen(Deferred.await(locked), input.work));
+    yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        yield* tx.execute(
+          sql`select 1 from ${messages} where ${messages.id} = ${input.messageId}::uuid for update`,
+        );
+        yield* Deferred.succeed(locked, undefined);
+        for (let tries = 0; tries < 300; tries += 1) {
+          const { rows } = yield* tx.execute<{ readonly waits: boolean }>(
+            sql`select exists (
+              select 1 from pg_locks
+              where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))
+            ) as waits`,
+          );
+          if (rows[0]?.waits === true) {
+            return yield* input.onceWaiting;
+          }
+          yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 10)));
+        }
+        return yield* Effect.die(new Error("Nothing waited for the message."));
+      }).pipe(Effect.catchTag("EffectDrizzleQueryError", (error) => Effect.die(error))),
+    );
+    return yield* Fiber.join(working);
   });
 
 /**

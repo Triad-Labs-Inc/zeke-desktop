@@ -9,7 +9,7 @@ import {
   type ChannelMessagePage,
   type ChannelSequenceOfMember,
   type ConnectedAgentsTurnedOff,
-  type Database,
+  Database,
   deleteMessage,
   type EditedMessage,
   type FollowedThreadPage,
@@ -79,7 +79,7 @@ import { maxReactionsPerMessage } from "@zeke/shared/reactionEmoji";
 import { Context, Effect } from "effect";
 import { channelFailures, channelNotFound, type ChannelWriteFailure } from "./Channels.ts";
 import { fileNotFound } from "./MessageFiles.ts";
-import { databaseFailures, runOn, workspacesUnavailable } from "./Workspaces.ts";
+import { databaseFailures, queryTimeout, runOn, workspacesUnavailable } from "./Workspaces.ts";
 
 /**
  * The answer to someone who sees a public channel but is not in it, when
@@ -631,9 +631,12 @@ export class Messages extends Context.Service<
         run(sendMessage(access, { ...input, slackBot })).pipe(Effect.catchTags(sendFailures)),
 
       sendAsAgent: (workspace, channel, input) =>
-        run(sendMessageAsAgent(workspace, channel, { ...input, slackBot })).pipe(
-          Effect.catchTags(sendFailures),
-        ),
+        // Without `run`, whose timeout would end it while the message is saved.
+        sendMessageAsAgent(workspace, channel, {
+          ...input,
+          slackBot,
+          waitAtMost: queryTimeout,
+        }).pipe(Effect.provideService(Database, database), Effect.catchTags(sendFailures)),
 
       edit: (access, input) =>
         run(editMessage(access, { ...input, slackBot })).pipe(

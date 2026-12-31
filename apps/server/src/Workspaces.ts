@@ -46,7 +46,7 @@ import {
  * A slow database is reported as unavailable after this timeout, the same
  * way `DatabaseHealth` reports one.
  */
-const queryTimeout = Duration.seconds(10);
+export const queryTimeout = Duration.seconds(10);
 
 /** The one answer for "no such workspace" and "not your workspace". */
 export const workspaceNotFound = new WorkspaceNotFound({

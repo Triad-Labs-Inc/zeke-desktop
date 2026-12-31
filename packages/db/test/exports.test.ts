@@ -716,6 +716,7 @@ describe("@zeke/db exports", () => {
       "hasLinkPreviewUserReadsForTests",
       "hasSlackDepartureForTests",
       "hasSlackPausesForTests",
+      "holdMessageForTests",
       "holdSlackLockForTests",
       "holdSlackPersonMatchForTests",
       "insertMessagesForTests",
