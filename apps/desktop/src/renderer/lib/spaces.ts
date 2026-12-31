@@ -29,7 +29,7 @@ const kindLabels: Readonly<Record<DocKind, string>> = {
   whiteboard: "Whiteboard",
 };
 
-/** One document kind, as a row's Kind column and ⌘T say it. */
+/** One document kind, as a row's Kind column and ⌘K say it. */
 export const kindLabel = (kind: DocKind) => kindLabels[kind];
 
 /** How many of each kind `docs` holds. */

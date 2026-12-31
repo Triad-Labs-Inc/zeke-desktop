@@ -318,7 +318,7 @@ export function AppShell() {
               pages={pages}
               docs={docs}
               closeSettings={settingsOpen ? settings.close : null}
-              onOpenSettings={settings.open}
+              onOpenSettings={(section, returnTo) => settings.open(section, undefined, returnTo)}
               hasConnectedAgents={hasConnectedAgents}
               onSearchWorkspace={pages.openSearch}
               sidebarShown={!sidebarHidden}

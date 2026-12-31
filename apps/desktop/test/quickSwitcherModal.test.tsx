@@ -25,7 +25,7 @@ import {
 import { done, fakeAgent, fakeAgentList } from "./fakeConnectedAgents.ts";
 
 /*
- * The quick switcher: how it opens (⌘T, ⌘K, the title bar's Search), its
+ * The quick switcher: how it opens (⌘K, the title bar's Search), its
  * Recent and Recent searches, typing that narrows without the network,
  * its filter hints, its keys, and the handoff to searching the workspace.
  */
@@ -211,22 +211,21 @@ const waitClosed = () =>
   waitFor(() => expect(screen.queryByRole("dialog", { name: dialogName })).toBeNull());
 
 describe("The quick switcher in the window", () => {
-  it("opens at 580 pixels from Ctrl+T, Ctrl+K and the title bar's Search", async () => {
+  it("opens at 580 pixels from Ctrl+K and the title bar's Search", async () => {
     renderEngine();
     const user = userEvent.setup();
     await screen.findByRole("button", { name: dialogName });
 
-    await user.keyboard("{Control>}t{/Control}");
+    await user.keyboard("{Control>}k{/Control}");
     let dialog = await findDialog();
     expect(dialog.className).toContain("sm:max-w-[580px]");
     await waitFor(() => expect(document.activeElement).toBe(searchBox(dialog)));
     await user.keyboard("{Escape}");
     await waitClosed();
 
-    await user.keyboard("{Control>}k{/Control}");
-    dialog = await findDialog();
-    await user.keyboard("{Escape}");
-    await waitClosed();
+    // The key it had before does nothing.
+    await user.keyboard("{Control>}t{/Control}");
+    expect(screen.queryByRole("dialog", { name: dialogName })).toBeNull();
 
     await user.click(screen.getByRole("button", { name: dialogName }));
     dialog = await findDialog();
@@ -313,19 +312,25 @@ describe("The quick switcher in the window", () => {
     const user = userEvent.setup();
     const ideasButton = await screen.findByRole("button", { name: /^ideas/ });
     ideasButton.focus();
-    await user.keyboard("{Control>}t{/Control}");
+    await user.keyboard("{Control>}k{/Control}");
     const dialog = await findDialog();
     await user.type(searchBox(dialog), "des");
     await user.keyboard("{Escape}");
     await waitClosed();
     await waitFor(() => expect(document.activeElement).toBe(ideasButton));
 
-    // The same after Ctrl+K.
+    // From a message box too, where it adds no link: that is Ctrl+Shift+K.
+    const messageBox = screen.getByRole("textbox", { name: "Message #general" });
+    await user.click(messageBox);
     await user.keyboard("{Control>}k{/Control}");
     await findDialog();
+    expect(screen.queryByRole("dialog", { name: "Add a link" })).toBeNull();
     await user.keyboard("{Escape}");
     await waitClosed();
-    await waitFor(() => expect(document.activeElement).toBe(ideasButton));
+    await waitFor(() => expect(document.activeElement).toBe(messageBox));
+    await user.keyboard("{Control>}{Shift>}k{/Shift}{/Control}");
+    expect(await screen.findByRole("dialog", { name: "Add a link" })).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: dialogName })).toBeNull();
   });
 
   it("offers only people in conversation candidates, never unshared workspace members", async () => {
@@ -719,7 +724,7 @@ describe("The quick switcher in the window", () => {
 const withConnectedAgents = {
   connectedAgents: { listConnectedAgents: () => done(fakeAgentList([fakeAgent()])) },
 };
-const engineAs = (role: "owner" | "guest"): WorkspacesViewEncoded => ({
+const engineAs = (role: "owner" | "member" | "guest"): WorkspacesViewEncoded => ({
   ...workspaces,
   accounts: [
     {
@@ -730,41 +735,75 @@ const engineAs = (role: "owner" | "guest"): WorkspacesViewEncoded => ({
   ],
 });
 
-describe("The quick switcher's pages of Settings", () => {
-  const openSwitcher = async (options: Parameters<typeof stubZeke>[0]) => {
-    const zeke = renderEngine(options);
-    await screen.findByRole("button", { name: dialogName });
-    await waitFor(() =>
-      expect(zeke.connectedAgentCalls.map((call) => call.name)).toContain("listConnectedAgents"),
-    );
-    const user = userEvent.setup();
-    await user.keyboard("{Control>}t{/Control}");
-    const dialog = await findDialog();
-    const box = searchBox(dialog);
-    await waitFor(() => expect(document.activeElement).toBe(box));
-    const typed = async (text: string) => {
-      await user.clear(box);
-      await user.type(box, text);
-      const settings = within(dialog).queryByRole("group", { name: "Settings" });
-      return settings === null ? [] : optionNames(settings);
-    };
-    return { user, dialog, typed };
-  };
+const titleHasFocus = (name: string) =>
+  waitFor(() =>
+    expect(document.activeElement).toBe(screen.getByRole("heading", { level: 1, name })),
+  );
 
+const openSwitcher = async (options: Parameters<typeof stubZeke>[0]) => {
+  const zeke = renderEngine(options);
+  await screen.findByRole("button", { name: dialogName });
+  await waitFor(() =>
+    expect(zeke.connectedAgentCalls.map((call) => call.name)).toContain("listConnectedAgents"),
+  );
+  const user = userEvent.setup();
+  await user.keyboard("{Control>}k{/Control}");
+  const dialog = await findDialog();
+  const box = searchBox(dialog);
+  await waitFor(() => expect(document.activeElement).toBe(box));
+  const typed = async (text: string) => {
+    await user.clear(box);
+    await user.type(box, text);
+    const settings = within(dialog).queryByRole("group", { name: "Settings" });
+    return settings === null ? [] : optionNames(settings);
+  };
+  return { user, dialog, typed };
+};
+
+describe("The quick switcher's pages of Settings", () => {
   it("finds Connected agents by its name and by the agents' names, and opens it", async () => {
     const { user, dialog, typed } = await openSwitcher(withConnectedAgents);
     for (const text of ["connected", "agents", "mcp", "claude code", "ChatGPT"]) {
-      expect(await typed(text), text).toEqual(["Connected agents"]);
+      expect([text, ...(await typed(text))]).toEqual([text, "Connected agents"]);
     }
     await user.click(within(dialog).getByRole("option", { name: "Connected agents" }));
     await waitClosed();
-    expect(await screen.findByRole("main", { name: "Connected agents" })).toBeTruthy();
-    // As when Settings opens any other way: its title has the focus.
-    await waitFor(() =>
-      expect(document.activeElement).toBe(
-        screen.getByRole("heading", { level: 1, name: "Connected agents" }),
-      ),
-    );
+    await titleHasFocus("Connected agents");
+  });
+
+  it("gives the page's title the focus, and closing Settings gives it back to where it was", async () => {
+    renderEngine(withConnectedAgents);
+    const user = userEvent.setup();
+    const search = await screen.findByRole("button", { name: dialogName });
+    const inbox = screen.getByRole("button", { name: /^Inbox/ });
+    for (const [opener, open] of [
+      [search, () => user.click(search)],
+      [
+        inbox,
+        async () => {
+          inbox.focus();
+          await user.keyboard("{Control>}k{/Control}");
+        },
+      ],
+    ] as const) {
+      await open();
+      await user.type(searchBox(await findDialog()), "appearance{Enter}");
+      await waitClosed();
+      await titleHasFocus("Appearance");
+      // From one page to another, by the switcher too.
+      await user.keyboard("{Control>}k{/Control}");
+      await user.type(searchBox(await findDialog()), "notifications{Enter}");
+      await waitClosed();
+      await titleHasFocus("Notifications");
+      // Changing one's mind leaves the focus where it was.
+      await user.keyboard("{Control>}k{/Control}");
+      await findDialog();
+      await user.keyboard("{Escape}");
+      await waitClosed();
+      await titleHasFocus("Notifications");
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(document.activeElement).toBe(opener));
+    }
   });
 
   it("moves an open Settings to the page chosen", async () => {
@@ -773,7 +812,7 @@ describe("The quick switcher's pages of Settings", () => {
     await user.click(within(dialog).getByRole("option", { name: "Appearance" }));
     expect(await screen.findByRole("main", { name: "Appearance" })).toBeTruthy();
     await waitClosed();
-    await user.keyboard("{Control>}t{/Control}");
+    await user.keyboard("{Control>}k{/Control}");
     const again = await findDialog();
     await user.type(searchBox(again), "mcp");
     await user.click(await within(again).findByRole("option", { name: "Connected agents" }));
@@ -797,8 +836,29 @@ describe("The quick switcher's pages of Settings", () => {
       "Emoji",
       "Docs",
     ]);
-    for (const text of ["@members", "#general", "ppearance"]) {
-      expect(await typed(text), text).toEqual([]);
+    // A word no row shows finds them from its third letter; a label from its first.
+    expect(await typed("set")).toHaveLength(13);
+    expect(await typed("mc")).toEqual([]);
+    expect(await typed("se")).toEqual([]);
+    for (const text of ["@members", "#general", "ppearance", "from:members"]) {
+      expect([text, ...(await typed(text))]).toEqual([text]);
+    }
+  });
+
+  it("comes after the channels, and is not there while nothing is typed", async () => {
+    const { dialog, typed } = await openSwitcher({});
+    expect(within(dialog).queryByRole("group", { name: "Settings" })).toBeNull();
+    // The channel #general, then the page General.
+    expect(await typed("general")).toEqual(["General"]);
+    expect(optionNames(dialog).slice(0, 2)).toEqual(["general", "General"]);
+  });
+
+  it("lists a member the pages their Settings lists", async () => {
+    const { typed } = await openSwitcher({ workspaces: engineAs("member") });
+    const pages = await typed("settings");
+    expect(pages).toContain("Emoji");
+    for (const page of ["Workspace", "Messages", "Docs"]) {
+      expect(pages).not.toContain(page);
     }
   });
 
@@ -844,7 +904,7 @@ function Harness({
         open={state.open}
         opening={state.opening}
         onOpenChange={(open) => (open ? undefined : close())}
-        returnFocus={returnFocus}
+        returnFocus={() => returnFocus.current}
         workspaceName="Analytical Engine"
         accountId={adaAccount.id}
         workspaceId={engineId}

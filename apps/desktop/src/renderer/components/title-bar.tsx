@@ -27,6 +27,7 @@ import {
   type WorkspaceChannels,
 } from "../lib/useChannels.ts";
 import { badgeCountOf } from "../lib/sidebarSections.ts";
+import { settingsTitle } from "../lib/useSettings.ts";
 import { studioNeedsYouWords } from "../lib/studioProjects.ts";
 import { useStudioStore } from "../lib/studioStore.ts";
 import { useStudioTrail } from "../lib/studioThreadTrail.ts";
@@ -53,23 +54,10 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 const sidebarKeys = "mod+.";
 const backKeys = "mod+[";
 const forwardKeys = "mod+]";
-const searchKeys = "mod+t";
-/** Search's second key, as other apps have it; a message box keeps it for a link. */
-const searchOtherKeys = "mod+k";
+const searchKeys = "mod+k";
 
 /** A dialog's typed text stays where it is: no title bar key runs over one. */
 const noModalDialog = () => !modalDialogIsOpen();
-
-/**
- * ⌘K belongs to the message box with the focus (where it adds a link via
- * `FormattingShortcuts`) and stays out of popovers such as `LinkPopover`:
- * ui-sdk runs the newest of two shortcuts that may both run, so Search
- * steps aside there rather than racing it.
- */
-const searchByOtherKeys = () =>
-  noModalDialog() &&
-  (document.activeElement?.closest('[data-link-keys], [data-slot="popover-content"]') ?? null) ===
-    null;
 
 /** What a place without a channel is called in the Recents list; Home always has one. */
 const placeTitles: Readonly<Record<Place, string | undefined>> = {
@@ -105,7 +93,7 @@ function recentName(
  * native frame, its controls start at its own edge. Then the button that
  * hides and shows the sidebar, Back and Forward through the workspace's
  * history, Recents (the places visited lately in the workspace), and in its
- * middle Search, which opens the quick switcher (⌘T or ⌘K,
+ * middle Search, which opens the quick switcher (⌘K,
  * `QuickSwitcherModal`): the way in to search. Every move among them is one
  * of `useWorkspacePage`, which closes Settings. Back
  * while Settings is open only closes it: what it covers stays as it was.
@@ -131,13 +119,13 @@ export function TitleBar({
   channels: ChannelsController;
   unread: UnreadViewEncoded | undefined;
   pages: WorkspacePageController;
-  /** The workspace's docs, for ⌘T's Docs and Recent docs. */
+  /** The workspace's docs, for ⌘K's Docs and Recent docs. */
   docs: DocsController;
   /** Closes Settings; `null` while it is closed. */
   closeSettings: (() => void) | null;
-  /** Opens Settings at a page, for ⌘T's Settings. */
-  onOpenSettings: (section: SettingsSection) => void;
-  /** Whether the server has connected agents: without them ⌘T does not list their page. */
+  /** Opens Settings at a page, for ⌘K's Settings; closing it gives the focus back to `returnTo`. */
+  onOpenSettings: (section: SettingsSection, returnTo: HTMLElement | null) => void;
+  /** Whether the server has connected agents: without them ⌘K does not list their page. */
   hasConnectedAgents: boolean;
   onSearchWorkspace: (query: string) => void;
   sidebarShown: boolean;
@@ -221,9 +209,9 @@ function WorkspaceTitleBar({
   pages: WorkspacePageController;
   docs: DocsController;
   closeSettings: (() => void) | null;
-  /** Opens Settings at a page, for ⌘T's Settings. */
-  onOpenSettings: (section: SettingsSection) => void;
-  /** Whether the server has connected agents: without them ⌘T does not list their page. */
+  /** Opens Settings at a page, for ⌘K's Settings; closing it gives the focus back to `returnTo`. */
+  onOpenSettings: (section: SettingsSection, returnTo: HTMLElement | null) => void;
+  /** Whether the server has connected agents: without them ⌘K does not list their page. */
   hasConnectedAgents: boolean;
   onSearchWorkspace: (query: string) => void;
   sidebarToggle: ReactNode;
@@ -251,6 +239,8 @@ function WorkspaceTitleBar({
   const [search, setSearch] = useState({ open: false, opening: 0 });
   // Where the focus was before the switcher opened, for it to go back to.
   const returnFocus = useRef<HTMLElement | null>(null);
+  // Whether this opening ended in Settings, whose title then takes the focus.
+  const wentToSettings = useRef(false);
   const closeSearch = () => setSearch((previous) => ({ ...previous, open: false }));
   const dm = useMessagePerson(accountId, workspaceId, channels, pages, shown, closeSearch);
   const dismissSearch = () => {
@@ -260,6 +250,7 @@ function WorkspaceTitleBar({
   const rowUnread = rowUnreadsIn(unread, { accountId, workspaceId });
   const openSearch = () => {
     if (!search.open) {
+      wentToSettings.current = false;
       returnFocus.current =
         document.activeElement instanceof HTMLElement ? document.activeElement : null;
       if (shown !== undefined && (candidates === null || candidates.status === "unreachable")) {
@@ -274,7 +265,6 @@ function WorkspaceTitleBar({
   useShortcut(searchKeys, openSearch, { when: noModalDialog });
   // The Docs sidebar's Search docs.
   useQuickSwitcherRequests(openSearch);
-  useShortcut(searchOtherKeys, openSearch, { when: searchByOtherKeys });
   // A doc opened from a whiteboard's card is no stop of the history: Back is the board.
   const backToBoard = pages.page === "docs" ? docs.backToBoard : null;
   // Studio is one stop too, and its threads are walked first.
@@ -357,7 +347,7 @@ function WorkspaceTitleBar({
           if (open) openSearch();
           else dismissSearch();
         }}
-        returnFocus={returnFocus}
+        returnFocus={() => (wentToSettings.current ? settingsTitle() : null) ?? returnFocus.current}
         workspaceName={selected.workspace.name}
         accountId={accountId}
         workspaceId={workspaceId}
@@ -370,7 +360,8 @@ function WorkspaceTitleBar({
         settingsSections={listedSettingsSections(selected.workspace.role, hasConnectedAgents)}
         onOpenSettings={(section) => {
           dismissSearch();
-          onOpenSettings(section);
+          wentToSettings.current = true;
+          onOpenSettings(section, returnFocus.current);
         }}
         onOpenDoc={(docId) => {
           dismissSearch();

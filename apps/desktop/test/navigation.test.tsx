@@ -467,8 +467,8 @@ describe("Search", () => {
     const zeke = renderEngine();
     const user = userEvent.setup();
     const search = await screen.findByRole("button", { name: "Search Analytical Engine" });
-    expect(search.getAttribute("aria-keyshortcuts")).toBe("Control+T");
-    expect(search.textContent).toContain("Ctrl+T");
+    expect(search.getAttribute("aria-keyshortcuts")).toBe("Control+K");
+    expect(search.textContent).toContain("Ctrl+K");
 
     const { dialog, field } = await openSearch(user);
     await user.type(field, "des");
@@ -481,11 +481,11 @@ describe("Search", () => {
     );
   });
 
-  it("opens with Ctrl+T, lists people too, and closes with Escape, typed text and all", async () => {
+  it("opens with Ctrl+K, lists people too, and closes with Escape, typed text and all", async () => {
     renderEngine();
     const user = userEvent.setup();
     await screen.findByRole("button", { name: "Search Analytical Engine" });
-    await user.keyboard("{Control>}t{/Control}");
+    await user.keyboard("{Control>}k{/Control}");
     const dialog = await screen.findByRole("dialog", { name: "Search Analytical Engine" });
     const field = within(dialog).getByRole<HTMLInputElement>("combobox");
     await user.type(field, "grace");
@@ -563,7 +563,7 @@ describe("The title bar's keys", () => {
 
     await openSearch(user);
     await user.keyboard("{Control>}[[{/Control}");
-    await user.keyboard("{Control>}t{/Control}");
+    await user.keyboard("{Control>}k{/Control}");
     expect(screen.getByRole("dialog", { name: "Search Analytical Engine" })).toBeTruthy();
     expect(selectedIds(zeke)).toEqual(["c-design"]);
     await user.keyboard("{Escape}");

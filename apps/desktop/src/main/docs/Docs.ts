@@ -866,7 +866,7 @@ export class Docs extends Context.Service<
      * A new document of `kind` in a Space (its editors only): "Untitled
      * doc", or "Untitled sheet" with one empty sheet
      * (`newSpaceDocs.ts`). It joins this list at once, which a Space's
-     * home, the sidebar and ⌘T all read.
+     * home, the sidebar and ⌘K all read.
      */
     createSpaceDoc(
       accountId: string,

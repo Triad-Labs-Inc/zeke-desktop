@@ -1,6 +1,6 @@
 import { unreadCountLabel, unreadCountWords } from "@zeke/shared/unreadCounts";
 import { ClockIcon, CompassIcon, SearchIcon, UsersIcon, XIcon } from "lucide-react";
-import { type KeyboardEvent, type ReactNode, type RefObject, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
 import { conversationParticipants, isConversation } from "../lib/conversations.ts";
 import {
   browseChannelsLabel,
@@ -74,7 +74,7 @@ export interface QuickSwitcherActions {
 }
 
 /**
- * The quick switcher (⌘T, ⌘K, or the title bar's Search): a 580-pixel
+ * The quick switcher (⌘K, or the title bar's Search): a 580-pixel
  * dialog with the search box, its operator hints, and one list. Empty, it
  * offers the channels and direct messages opened lately, with their
  * unread counts, and the searches run lately; typed into, it narrows the
@@ -106,8 +106,8 @@ export function QuickSwitcherModal({
   open: boolean;
   opening: number;
   onOpenChange: (open: boolean) => void;
-  /** The element focused before the switcher opened, focused again when it closes. */
-  returnFocus: RefObject<HTMLElement | null>;
+  /** What takes the focus once it has closed: what had it before, or the page just opened. */
+  returnFocus: () => HTMLElement | null;
   workspaceName: string;
   accountId: string;
   workspaceId: string;
@@ -127,7 +127,7 @@ export function QuickSwitcherModal({
         // Typing starts at once.
         initialFocus='[data-slot="command-input"]'
         finalFocus={() => {
-          const element = returnFocus.current;
+          const element = returnFocus();
           return element?.isConnected === true ? element : undefined;
         }}
         showCloseButton={false}

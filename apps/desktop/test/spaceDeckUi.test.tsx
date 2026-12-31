@@ -39,7 +39,7 @@ import { adaAccount, installDialogShims, stubZeke } from "./fakeZeke.tsx";
 /**
  * A Space deck in the window (#434, boards A1 to A3, B7, C19, C22): the
  * New menu's Slides and the empty Space's New slides, opening a deck in
- * the Slides editor from its Space, the sidebar, Recents, ⌘T and a search
+ * the Slides editor from its Space, the sidebar, Recents, ⌘K and a search
  * hit (at the slide it found), its one header (name to rename, its Space,
  * the save word, Present and Export), the offline line's count, loading,
  * cached and failed states, an emptied deck, a newer format read-only,
@@ -284,7 +284,7 @@ describe("Opening a deck", () => {
     expect(main.textContent).not.toMatch(/Reload latest|Reapply/);
   }, 20_000);
 
-  it("opens from the sidebar, from Recents and from ⌘T", async () => {
+  it("opens from the sidebar, from Recents and from ⌘K", async () => {
     window.localStorage.setItem(
       `zeke.quickSwitcher.${adaAccount.id}.${engineId}`,
       JSON.stringify({ channelIds: [], searches: [], docIds: [q4.id, notes.id] }),

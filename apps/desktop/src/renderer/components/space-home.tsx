@@ -63,7 +63,7 @@ import { Button } from "./ui/button.tsx";
  * describes or deletes it (`space-dialogs.tsx`), as the person may.
  *
  * Its details come from the Spaces the main process keeps, its documents
- * from the docs list (the sidebar's and ⌘T's too), each from this
+ * from the docs list (the sidebar's and ⌘K's too), each from this
  * computer's cache first, so it shows offline. When narrow (see
  * `documents-home.tsx`), the faces collapse to one with the count and the
  * access line keeps only the role.

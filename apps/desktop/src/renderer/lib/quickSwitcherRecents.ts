@@ -13,7 +13,7 @@ import { usableAccounts } from "./useAccounts.ts";
  *
  * The title bar's Recents menu is `navigationHistory.ts`'s, for this run
  * only; these outlive a restart, so the switcher has something to offer
- * on the first ⌘T.
+ * on the first ⌘K.
  */
 export interface QuickSwitcherRecents {
   /** Channel and conversation ids, newest first, each once. */

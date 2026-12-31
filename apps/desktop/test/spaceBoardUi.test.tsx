@@ -264,7 +264,7 @@ describe("Making and finding whiteboards", () => {
     expect(screen.queryByRole("dialog", { name: "Ask an agent" })).toBeNull();
   });
 
-  it("lists it with its mark in the Space's Whiteboards tab, the sidebar, Recents and ⌘T", async () => {
+  it("lists it with its mark in the Space's Whiteboards tab, the sidebar, Recents and ⌘K", async () => {
     launch();
     const user = userEvent.setup();
     const home = await spaceHome(user);
@@ -277,7 +277,7 @@ describe("Making and finding whiteboards", () => {
     expect(inSidebar(/Launch ideas/).querySelector('svg[data-kind="whiteboard"]')).not.toBeNull();
     // The app's own key, with the canvas focused.
     screen.getByRole("application", { name: "Whiteboard" }).focus();
-    await user.keyboard("{Control>}t{/Control}");
+    await user.keyboard("{Control>}k{/Control}");
     const dialog = await screen.findByRole("dialog");
     await user.keyboard("launch");
     const option = await within(dialog).findByRole("option", { name: /Launch ideas/ });

@@ -18,7 +18,7 @@ import {
 
 /**
  * The rows at the top of the Spaces sidebar (boards A1 to A3, 14): "Search
- * docs" opens ⌘T, which finds docs, decks and sheets by name with their
+ * docs" opens ⌘K, which finds docs, decks and sheets by name with their
  * kind tiles; "Recents" lists the documents opened lately on this computer
  * (`quickSwitcherRecents.ts`), each with its kind's icon, and opens one;
  * "Shared with me" opens its page (`shared-with-me.tsx`).

@@ -49,7 +49,7 @@ export interface SettingsSectionEntry {
    * `workspacePermissions.ts`). Missing lists it for everyone.
    */
   readonly listedFor?: (role: WorkspaceRole) => boolean;
-  /** Other words people look for it by in the quick switcher (⌘T), which never shows them. */
+  /** Other words people look for it by in the quick switcher (⌘K), which never shows them. */
   readonly searchWords?: string;
 }
 

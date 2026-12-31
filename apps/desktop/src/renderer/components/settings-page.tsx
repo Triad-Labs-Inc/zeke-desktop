@@ -152,7 +152,11 @@ export function SettingsPage({
   }, [subpage]);
 
   return (
-    <main aria-labelledby={titleId} className="flex min-w-0 flex-1 flex-col bg-background">
+    <main
+      data-settings-page=""
+      aria-labelledby={titleId}
+      className="flex min-w-0 flex-1 flex-col bg-background"
+    >
       <div className="min-h-0 flex-1 overflow-y-auto px-16 pt-10 pb-16 max-[760px]:px-6">
         <div className={cn("flex w-full flex-col", columnClass[width ?? "reading"])}>
           {section === "connected-agents" ? null : (

@@ -858,8 +858,6 @@ function ComposerBox({
               render={
                 <Textarea
                   ref={textarea}
-                  // ⌘K here adds a link, so the title bar's ⌘K steps aside.
-                  data-link-keys=""
                   data-chip-selected={selectedChip === undefined ? undefined : ""}
                   // The list's own text box, where the focus goes after a
                   // delete takes a row away (`listTextBox`); never an edit box.
