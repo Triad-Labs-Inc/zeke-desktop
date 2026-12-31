@@ -9,12 +9,13 @@ import {
   type DocAccess,
   countSpaceDocsForAgent,
   getSpaceDocForAgent,
+  hasDocCopy,
   isSearchCursorOf,
   listAgentConversations,
   listChannelsOf,
-  listDocBlocks,
   listMessagesAfter,
   listMessagesBefore,
+  listOpenDocCommentIds,
   listSpaceDocsForAgent,
   listSpaces,
   listThreadReplies,
@@ -26,6 +27,7 @@ import {
   type SpaceAccess,
 } from "@zeke/db";
 import { spaceItemRow, spaceRow } from "@zeke/shared/agentSpaceReading";
+import { canCommentWithDocRole } from "@zeke/shared/docRules";
 import type { SearchCursor } from "@zeke/shared/Server";
 import { Effect } from "effect";
 import { toChannel } from "../channelLists.ts";
@@ -224,20 +226,26 @@ export const makeAgentReads = ({ database, origin, readSnapshot }: AgentReadsDep
     /**
      * A doc with all it holds now, from its room. The copy in Postgres lags
      * and can keep words someone deleted, so it never stands in: `update` is
-     * `null` when only that one is left.
+     * `null` when only that one is left. What the person may see of it is by
+     * the role read here, not the one `access` was found with.
      */
     spaceDoc: (workspace: AgentWorkspace, access: DocAccess) =>
       Effect.gen(function* () {
-        const [doc, room] = yield* Effect.all(
-          [run(getSpaceDocForAgent(workspace, access)), readSnapshot(access.docId)],
-          { concurrency: 2 },
+        const [doc, room, comments] = yield* Effect.all(
+          [
+            run(getSpaceDocForAgent(workspace, access)),
+            readSnapshot(access.docId),
+            access.docKind === "doc" ? run(listOpenDocCommentIds(access)) : Effect.succeed([]),
+          ],
+          { concurrency: 3 },
         );
         const row = itemRow(doc, workspace, origin);
         const { title, formatVersion } = doc;
+        const openComments = new Set(canCommentWithDocRole(doc.role) ? comments : []);
         if (room === null) {
           // Nobody opened it yet, unless something of it was copied to Postgres.
-          const isNew = (yield* run(listDocBlocks(access))).length === 0;
-          return { row, title, formatVersion, update: isNew ? nothingWritten : null };
+          const update = (yield* run(hasDocCopy(access))) ? null : nothingWritten;
+          return { row, title, formatVersion, openComments, update };
         }
         if (
           room.workspaceId !== access.workspaceId ||
@@ -245,11 +253,12 @@ export const makeAgentReads = ({ database, origin, readSnapshot }: AgentReadsDep
           room.kind !== access.docKind
         ) {
           yield* Effect.logWarning("A connected agent found another doc in a doc's room.");
-          return { row, title, formatVersion, update: null };
+          return { row, title, formatVersion, openComments, update: null };
         }
         return {
           row: { ...row, updatedAt: new Date(room.updatedAt).toISOString() },
           title,
+          openComments,
           formatVersion: Math.max(formatVersion, room.formatVersion),
           update: room.update,
         };

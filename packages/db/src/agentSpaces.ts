@@ -1,10 +1,18 @@
 import type { DocAccessRole, DocKind } from "@zeke/shared/docRules";
-import { and, count, desc, eq, isNotNull, sql, type SQL } from "drizzle-orm";
+import { and, count, desc, eq, isNotNull, isNull, sql, type SQL } from "drizzle-orm";
 import { Effect } from "effect";
 import type { AgentWorkspace } from "./agentConnections.ts";
 import { Database, type DatabaseError, drizzleOf, toDatabaseError } from "./Database.ts";
 import { type DocAccess, NoDocAccess } from "./docs.ts";
-import { docs, spaceFolders, spaceMembers, spaces } from "./schema.ts";
+import {
+  docBlocks,
+  docComments,
+  docs,
+  docVersions,
+  spaceFolders,
+  spaceMembers,
+  spaces,
+} from "./schema.ts";
 import type { SpaceAccess } from "./spaces.ts";
 
 /**
@@ -128,3 +136,42 @@ export const countSpaceDocsForAgent = (
       .pipe(Effect.mapError(toDatabaseError));
     return new Map(rows.map((row) => [row.spaceId, row.docs]));
   }).pipe(Effect.withSpan("countSpaceDocsForAgent"));
+
+/**
+ * Whether anything of the doc was ever copied from its room. A version tells it where no text
+ * does: of a board with only drawings, or a doc someone cleared.
+ */
+export const hasDocCopy = (access: DocAccess): Effect.Effect<boolean, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const [block, version] = yield* Effect.all(
+      [docBlocks, docVersions].map((copied) =>
+        drizzle
+          .select({ id: copied.id })
+          .from(copied)
+          .where(and(eq(copied.workspaceId, access.workspaceId), eq(copied.docId, access.docId)))
+          .limit(1)
+          .pipe(Effect.mapError(toDatabaseError)),
+      ),
+    );
+    return block?.[0] !== undefined || version?.[0] !== undefined;
+  }).pipe(Effect.withSpan("hasDocCopy"));
+
+/** The ids of the doc's comments nobody resolved, as the marks in its text carry them. */
+export const listOpenDocCommentIds = (
+  access: DocAccess,
+): Effect.Effect<ReadonlyArray<string>, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const rows = yield* drizzleOf(yield* Database)
+      .select({ id: docComments.id })
+      .from(docComments)
+      .where(
+        and(
+          eq(docComments.workspaceId, access.workspaceId),
+          eq(docComments.docId, access.docId),
+          isNull(docComments.resolvedAt),
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    return rows.map(({ id }) => id);
+  }).pipe(Effect.withSpan("listOpenDocCommentIds"));

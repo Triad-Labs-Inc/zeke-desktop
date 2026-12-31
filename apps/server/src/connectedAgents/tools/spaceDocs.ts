@@ -33,12 +33,20 @@ export const readInSpace = (
   page: number | undefined,
   read: (
     readers: Readers,
-    state: { readonly title: string; readonly update: Uint8Array },
+    state: {
+      readonly title: string;
+      readonly update: Uint8Array;
+      /** The ids of a prose doc's open comments; none for those Zeke shows no comments. */
+      readonly openComments: ReadonlySet<string>;
+    },
   ) => SpaceReading | null,
 ) =>
   Effect.gen(function* () {
     const noun = spaceNounOf[doc.docKind];
-    const { row, title, formatVersion, update } = yield* reads.spaceDoc(workspace, doc);
+    const { row, title, formatVersion, update, openComments } = yield* reads.spaceDoc(
+      workspace,
+      doc,
+    );
     if (formatVersion > newestDocFormatVersionOf(doc.docKind)) {
       return yield* refuseCall(
         `A newer version of Zeke made that ${noun}, and this one can't read it yet.`,
@@ -52,7 +60,7 @@ export const readInSpace = (
     // Loaded with the first read: the editor's schemas are large.
     const readers = yield* Effect.promise(() => import("@zeke/doc-format/spaceReading"));
     const reading = yield* Effect.try({
-      try: () => read(readers, { title, update }),
+      try: () => read(readers, { title, update, openComments }),
       // Never the cause: it could hold what people wrote.
       catch: () => "unreadable" as const,
     }).pipe(

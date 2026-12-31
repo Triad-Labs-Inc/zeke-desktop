@@ -8,9 +8,15 @@ import {
 } from "@zeke/shared/studioBoards";
 import type { StudioChartSpec } from "@zeke/shared/studioCharts";
 import { keepWholeCharacters } from "@zeke/shared/studioSlidesPlainText";
-import type { WhiteboardArrowEnd, WhiteboardCard, WhiteboardItem } from "@zeke/shared/whiteboard";
+import {
+  type WhiteboardArrowEnd,
+  type WhiteboardCard,
+  type WhiteboardItem,
+  whiteboardLooks,
+} from "@zeke/shared/whiteboard";
 import {
   type BoardItems,
+  type BoardRead,
   framesAround,
   inRows,
   placeOf,
@@ -19,8 +25,9 @@ import {
 
 /**
  * A whiteboard as an agent reads it: one line for each item. What people
- * wrote and what a card kept is always a JSON string, so nothing on a board
- * can pass for a line of its own or for words of ours.
+ * wrote and what a card kept is always a JSON string, and any other word on
+ * a line is one of a few this app knows, so nothing on a board can pass for a
+ * line of its own or for words of ours.
  *
  * On a private board a card is a copy, and its line says what it kept. On a
  * Space's it holds only the ids of what it shows, which some of those who
@@ -157,8 +164,8 @@ export interface StudioBoardTextRequest {
   readonly itemIds?: ReadonlyArray<string>;
   /** Whether it is a Space's board, whose cards are not copies. */
   readonly isInSpace?: boolean;
-  /** What to call each item, when not by its bare ID. */
-  readonly nameOf?: (stored: StudioBoardItem) => string;
+  /** What to call each item of the page, when not by its bare ID. */
+  readonly nameOf?: (id: string) => string;
 }
 
 export interface StudioBoardText {
@@ -201,29 +208,44 @@ const inBoardOrder = (
   }
   const ordered: Array<WhiteboardItem> = [];
   const visited = new Set<string>();
-  const visit = (frameId: string | undefined) => {
+  // The next one last. No recursion: frames can lie in frames thousands deep.
+  const waiting: Array<WhiteboardItem> = [];
+  const addThoseIn = (frameId: string | undefined) => {
     const placed = (inside.get(frameId) ?? []).map((item) => ({
       id: item.id,
       box: placeOf(items, item),
       item,
     }));
-    for (const { item } of inRows(placed)) {
-      if (visited.has(item.id)) continue;
-      visited.add(item.id);
-      ordered.push(item);
-      if (item.type === "frame") visit(item.id);
-    }
+    for (const { item } of inRows(placed).reverse()) waiting.push(item);
   };
-  visit(undefined);
+  addThoseIn(undefined);
+  for (let item = waiting.pop(); item !== undefined; item = waiting.pop()) {
+    if (visited.has(item.id)) continue;
+    visited.add(item.id);
+    ordered.push(item);
+    if (item.type === "frame") addThoseIn(item.id);
+  }
   return [...ordered, ...arrows.sort((a, b) => (a.id < b.id ? -1 : 1))];
 };
 
 export const studioBoardText = (
   body: StudioBoardBody,
-  { title, page: wanted = 1, itemIds, isInSpace, nameOf }: StudioBoardTextRequest,
+  request: StudioBoardTextRequest,
 ): StudioBoardText => {
   const items = readBoardItems(body);
-  const stored = new Map(body.items.map((item) => [item.id, item]));
+  return boardText(
+    { look: body.look, items, unreadable: body.items.length - items.size, tooMany: 0 },
+    request,
+    new Map(body.items.map((item) => [item.id, item])),
+  );
+};
+
+/** `stored` is what the file holds of each item, for what a private board's cards kept. */
+export const boardText = (
+  { look, items, unreadable, tooMany }: BoardRead,
+  { title, page: wanted = 1, itemIds, isInSpace, nameOf }: StudioBoardTextRequest,
+  stored?: ReadonlyMap<string, StudioBoardItem>,
+): StudioBoardText => {
   const frames = framesAround(items);
   const isAskedFor = (item: WhiteboardItem, chosen: ReadonlySet<string>): boolean => {
     let id: string | undefined = item.id;
@@ -238,16 +260,17 @@ export const studioBoardText = (
     (item) => chosen === null || isAskedFor(item, chosen),
   );
 
-  const pages: Array<{ readonly lines: Array<string>; readonly ids: Array<string> }> = [];
-  let length = Infinity;
-  for (const item of shown) {
-    const kept = stored.get(item.id);
-    const line = boardItemLine(items, item, kept, {
-      name: kept === undefined ? undefined : nameOf?.(kept),
+  const lineOf = (item: WhiteboardItem, name?: string) =>
+    boardItemLine(items, item, stored?.get(item.id), {
+      name,
       frameId: frames.get(item.id),
       isWhole: chosen?.has(item.id) === true,
       isInSpace,
     });
+  const pages: Array<{ readonly lines: Array<string>; readonly ids: Array<string> }> = [];
+  let length = Infinity;
+  for (const item of shown) {
+    const line = lineOf(item);
     if (length + line.length > boardPageLength) {
       pages.push({ lines: [], ids: [] });
       length = 0;
@@ -259,6 +282,8 @@ export const studioBoardText = (
   }
   const page = Math.min(Math.max(1, wanted), Math.max(1, pages.length));
   const { lines, ids } = pages[page - 1] ?? { lines: [], ids: [] };
+  // A name can take work, so only those on this page get theirs.
+  const named = nameOf === undefined ? lines : ids.map((id) => lineOf(items.get(id)!, nameOf(id)));
 
   const count = (type: string) =>
     [...items.values()].reduce((sum, item) => sum + (item.type === type ? 1 : 0), 0);
@@ -266,14 +291,14 @@ export const studioBoardText = (
     const each = count(type);
     return each === 0 ? [] : [`${each} ${each === 1 && type !== "pen" ? type : many}`];
   });
-  const unreadable = body.items.length - items.size;
   const inEach = new Map<string, number>();
   for (const frameId of frames.values()) inEach.set(frameId, (inEach.get(frameId) ?? 0) + 1);
   const allFrames = [...items.values()].filter((item) => item.type === "frame");
+  const knownLook = whiteboardLooks.find((known) => known === look) ?? "clean";
   const header = [
-    `Whiteboard ${JSON.stringify(title)}, ${body.look} look: ${
+    `Whiteboard ${JSON.stringify(title)}, ${knownLook} look: ${
       kinds.length === 0 ? "empty" : kinds.join(", ")
-    }${unreadable === 0 ? "" : `, and ${unreadable} items this version of Zeke cannot read`}.`,
+    }${unreadable === 0 ? "" : `, and ${unreadable} items this version of Zeke cannot read`}${tooMany === 0 ? "" : `, and ${tooMany} more than a whiteboard can show`}.`,
     boardTextNotice,
     ...(pages.length > 1 ? [`Page ${page} of ${pages.length}: ask for the others with page.`] : []),
     ...(pages.length > 1 && page === 1 && allFrames.length > 0
@@ -289,7 +314,7 @@ export const studioBoardText = (
       : []),
   ];
   return {
-    text: [...header, ...lines].join("\n"),
+    text: [...header, ...named].join("\n"),
     page,
     pages: Math.max(1, pages.length),
     shownIds: ids,

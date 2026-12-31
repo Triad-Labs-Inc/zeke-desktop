@@ -1,9 +1,16 @@
 import type { StudioBoardBody } from "@zeke/shared/studioBoards";
-import type { WhiteboardBox, WhiteboardItem, WhiteboardPoint } from "@zeke/shared/whiteboard";
+import {
+  type WhiteboardBox,
+  type WhiteboardItem,
+  whiteboardMaxItems,
+  type WhiteboardPoint,
+} from "@zeke/shared/whiteboard";
 import type * as Y from "yjs";
 import { studioBoardToYDoc } from "./whiteboardFile.ts";
-import { whiteboardRootNames } from "./whiteboardYjsLayout.ts";
+import { compareWhiteboardOrder } from "./whiteboardOrder.ts";
+import { whiteboardLookKey, whiteboardRootNames } from "./whiteboardYjsLayout.ts";
 import { readWhiteboardItem } from "./whiteboardYjsRead.ts";
+import { isYMap } from "./yjsEntries.ts";
 
 /** Where things are on a private whiteboard, for the code that reads and changes it without a canvas. */
 
@@ -72,17 +79,31 @@ export const framesAround = (items: BoardItems): ReadonlyMap<string, string> => 
   const frames = [...items.values()]
     .flatMap((item) => (item.type === "frame" ? [item] : []))
     .sort((a, b) => area(a.box) - area(b.box) || (a.id < b.id ? -1 : 1));
+  // Each item is held against every frame, and someone can put thousands of both on a board: plain
+  // numbers side by side make that a tenth of a second and not many.
+  const side = (at: 0 | 1 | 2 | 3) => Float64Array.from(frames, ({ box }) => box[at]);
+  const [lefts, tops, widths, heights] = [side(0), side(1), side(2), side(3)];
+  const placeAmong = new Map(frames.map(({ id }, at) => [id, at]));
   const around = new Map<string, string>();
   for (const item of items.values()) {
     const place = placeOf(items, item);
-    const frame = frames.find(
-      ({ id, box }) =>
-        id !== item.id &&
-        liesIn(place, box) &&
-        // Of two frames in the same place, the first lies in the second and not also the other way.
-        !(item.type === "frame" && area(box) === area(place) && id < item.id),
-    );
-    if (frame !== undefined) around.set(item.id, frame.id);
+    const [, , width, height] = place;
+    const [x, y] = middleOf(place);
+    // A frame lies only in one that comes after it, so of two in the same place not each in the other.
+    for (let at = (placeAmong.get(item.id) ?? -1) + 1; at < frames.length; at += 1) {
+      // As `liesIn` says it.
+      if (
+        y >= tops[at]! &&
+        y <= tops[at]! + heights[at]! &&
+        x >= lefts[at]! &&
+        x <= lefts[at]! + widths[at]! &&
+        width <= widths[at]! &&
+        height <= heights[at]!
+      ) {
+        around.set(item.id, frames[at]!.id);
+        break;
+      }
+    }
   }
   return around;
 };
@@ -160,4 +181,33 @@ export const readBoardItems = (body: StudioBoardBody): BoardItems => {
   const draft = new StudioBoardDraft(body);
   draft.ydoc.destroy();
   return draft.items;
+};
+
+/** What an agent is told of a board, however it is kept. */
+export interface BoardRead {
+  readonly look: unknown;
+  /** By id, in the order of their ids. */
+  readonly items: BoardItems;
+  /** How many entries did not read as an item. */
+  readonly unreadable: number;
+  /** How many are past what a board holds, which no app shows. */
+  readonly tooMany: number;
+}
+
+/** {@link readBoardItems} of an open document, and no more of them than any app shows. */
+export const readBoard = (ydoc: Y.Doc): BoardRead => {
+  const readable: Array<WhiteboardItem> = [];
+  let unreadable = 0;
+  for (const [id, value] of ydoc.getMap<unknown>(whiteboardRootNames.items).entries()) {
+    const item = readWhiteboardItem(id, value);
+    if (item !== null) readable.push(item);
+    else if (isYMap(value)) unreadable += 1;
+  }
+  const items = readable.sort(compareWhiteboardOrder).slice(0, whiteboardMaxItems);
+  return {
+    look: ydoc.getMap<unknown>(whiteboardRootNames.meta).get(whiteboardLookKey),
+    items: new Map(items.sort((a, b) => (a.id < b.id ? -1 : 1)).map((item) => [item.id, item])),
+    unreadable,
+    tooMany: readable.length - items.length,
+  };
 };

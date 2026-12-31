@@ -6,6 +6,7 @@ import { Database, drizzleOf } from "../src/Database.ts";
 import {
   countSpaceDocsForAgent,
   createDoc,
+  createDocComment,
   createDocInSpace,
   createSpace,
   createWorkspace,
@@ -14,8 +15,12 @@ import {
   findSpaceAccess,
   findWorkspaceMember,
   getSpaceDocForAgent,
+  hasDocCopy,
   leaveSpace,
+  listOpenDocCommentIds,
   listSpaceDocsForAgent,
+  projectDocBlocks,
+  setDocCommentResolved,
   shareDoc,
 } from "../src/index.ts";
 import { docs } from "../src/schema.ts";
@@ -116,6 +121,50 @@ describe("the documents a connected agent reaches", () => {
             "none",
           );
           assert.strictEqual((yield* countSpaceDocsForAgent(agent)).size, 0);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "say whether anything of them was copied, and which comments are open, each of its own",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const ours = yield* team.makeSpace("Ours", []);
+          const bob = yield* team.memberOf(team.bob);
+          const make = Effect.gen(function* () {
+            const { doc } = yield* createDocInSpace(ours, { title: "Doc" });
+            return yield* findDocAccess(bob, doc.id);
+          });
+          const [text, cleared, untouched] = [yield* make, yield* make, yield* make];
+          const project = (docId: string, blocks: ReadonlyArray<string>, snapshot?: Uint8Array) =>
+            projectDocBlocks({
+              workspaceId: team.workspaceId,
+              docId,
+              formatVersion: 1,
+              kind: "doc",
+              blocks: blocks.map((each) => ({ blockId: each, kind: "paragraph", text: each })),
+              editedAt: new Date(),
+              ...(snapshot === undefined ? {} : { snapshot }),
+            });
+          yield* project(text.docId, ["Hello"]);
+          yield* project(cleared.docId, [], new Uint8Array([1]));
+          assert.deepStrictEqual(yield* Effect.forEach([text, cleared, untouched], hasDocCopy), [
+            true,
+            true,
+            false,
+          ]);
+
+          const comment = Effect.map(
+            createDocComment(text, { body: "Hm", quote: "Hello" }),
+            (made) => made.comment.id,
+          );
+          const [open, resolved] = [yield* comment, yield* comment];
+          yield* setDocCommentResolved(text, resolved, true);
+          assert.deepStrictEqual(yield* listOpenDocCommentIds(text), [open]);
+          assert.deepStrictEqual(yield* listOpenDocCommentIds(cleared), []);
         }),
       ),
     timeout,

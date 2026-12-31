@@ -7,10 +7,12 @@ import {
   readSpaceWorkbook,
   readWorkbookPart,
   spaceWorkbookPage,
+  spaceWorkbookPages,
   type SpaceWorkbookPage,
   type SpaceWorkbookRead,
   wholeSheetMark,
   workbookPart,
+  workbookPartMark,
 } from "./spaceWorkbookState.ts";
 import { readSpaceBoard, studioBoardItemMark } from "./studioBoardAgents.ts";
 import { readDocBlockMarks, type StudioDocState } from "./studioDocAgents.ts";
@@ -73,10 +75,14 @@ const marksNow = (
           ...slide.elements.map((element) => [element.id, deckElementMark(element)] as const),
         ]),
       );
-    default:
+    default: {
+      const named = new Set(ids);
       return new Map(
-        readSpaceBoard(doc.update).items.map((item) => [item.id, studioBoardItemMark(item)]),
+        readSpaceBoard(doc.update)
+          .items.filter(({ id }) => named.has(id))
+          .map((item) => [item.id, studioBoardItemMark(item)]),
       );
+    }
   }
 };
 
@@ -132,13 +138,39 @@ export const readVersionedOps = <Given extends Op>(
 const isOfCells = (part: string) => ["cell", "all"].includes(readWorkbookPart(part).kind);
 
 /** Of the cells a page shows, and of all else on it: who types beside a chart does not change it. */
-const pageVersions = ({ marks }: SpaceWorkbookPage) => {
-  const versionOfThose = (isCells: boolean) =>
-    versionOf(
-      contentMark(Object.fromEntries([...marks].filter(([part]) => isOfCells(part) === isCells))),
-    );
-  return [versionOfThose(true), versionOfThose(false)] as const;
+const pageVersions = ({ marks, columnWidths, rowHeights }: SpaceWorkbookPage) => {
+  const marksOf = (isCells: boolean) =>
+    Object.fromEntries([...marks].filter(([part]) => isOfCells(part) === isCells));
+  return [
+    versionOf(contentMark(marksOf(true))),
+    // A page that shows some of the sizes has no mark for them.
+    versionOf(contentMark([marksOf(false), columnWidths ?? null, rowHeights ?? null])),
+  ] as const;
 };
+
+const sizeParts = [
+  ["columnWidths", workbookPart.widths],
+  ["rowHeights", workbookPart.heights],
+] as const;
+
+/** The sizes of a sheet that `pages` show all of between them, when no one page does. */
+const sizesSeen = (
+  workbook: SpaceWorkbookRead,
+  pages: ReadonlyArray<SpaceWorkbookPage>,
+): ReadonlyArray<readonly [part: string, mark: string]> =>
+  [...new Set(pages.map(({ sheetId }) => sheetId))].flatMap((sheetId) => {
+    if (sheetId === null) return [];
+    const own = pages.filter((page) => page.sheetId === sheetId);
+    const whole = spaceWorkbookPage(workbook, { sheet: sheetId, marks: false });
+    return sizeParts.flatMap(([sizes, partOf]) => {
+      const shown = new Set(own.flatMap((page) => Object.keys(page[sizes] ?? {})));
+      const part = partOf(sheetId);
+      const mark = workbookPartMark(workbook.entries, part);
+      return mark !== null && Object.keys(whole[sizes] ?? {}).every((run) => shown.has(run))
+        ? [[part, mark] as const]
+        : [];
+    });
+  });
 
 /**
  * The version of one page of a sheet. A cell has no ID to carry one, and one
@@ -157,18 +189,30 @@ export const sheetPageVersion = (
 const sheetVersion =
   /^([1-9]\d{0,5})~([A-Z]{1,3}\d{1,7}(?::[A-Z]{1,3}\d{1,7})?|)~([0-9a-z]{1,7})~([0-9a-z]{1,7})~(.{1,200})$/su;
 
-const readSheetVersion = (workbook: SpaceWorkbookRead, given: string) => {
+type PagesOf = (sheet: string, range: string) => (page: number) => SpaceWorkbookPage;
+
+/** The pages of each sheet and range, laid out once: a large sheet takes a while. */
+const pagesOnce = (workbook: SpaceWorkbookRead): PagesOf => {
+  const known = new Map<string, (page: number) => SpaceWorkbookPage>();
+  return (sheet, range) => {
+    const key = `${range}~${sheet}`;
+    const pages =
+      known.get(key) ??
+      spaceWorkbookPages(workbook, { sheet, pagesAll: true, ...(range === "" ? {} : { range }) });
+    known.set(key, pages);
+    return pages;
+  };
+};
+
+const readSheetVersion = (pagesOf: PagesOf, given: string) => {
   const found = sheetVersion.exec(given.trim());
   if (found === null) return null;
   const [, page = "1", range = "", cells, others, sheetId = ""] = found;
-  const shown = spaceWorkbookPage(workbook, {
-    sheet: sheetId,
-    page: Number(page),
-    ...(range === "" ? {} : { range }),
-  });
+  const shown = pagesOf(sheetId, range)(Number(page));
   if (shown.sheetId !== sheetId) return { sheetId, shown: null };
   const [cellsNow, othersNow] = pageVersions(shown);
-  return { sheetId, shown, hasCells: cells === cellsNow, hasOthers: others === othersNow };
+  const isRange = range !== "";
+  return { sheetId, shown, isRange, hasCells: cells === cellsNow, hasOthers: others === othersNow };
 };
 
 /** The marks of what `ops` write over that the agent had read, by the `versions` of its reads. */
@@ -179,12 +223,15 @@ export const readSheetVersions = (
 ): ReadonlyArray<MarksSeen> => {
   if (versions.length === 0) return [];
   const workbook = readSpaceWorkbook(update);
+  const pagesOf = pagesOnce(workbook);
   const seen = new Map<string, string>();
   /** The pages whose cells are as the agent read them, and those whose are not. */
   const same: Array<SpaceWorkbookPage> = [];
   const changed: Array<SpaceWorkbookPage> = [];
+  /** The pages of whole sheets that show sizes as the agent read them, but not all of them. */
+  const withSizes: Array<SpaceWorkbookPage> = [];
   for (const given of versions) {
-    const read = readSheetVersion(workbook, given);
+    const read = readSheetVersion(pagesOf, given);
     if (read === null) continue;
     const { sheetId, shown } = read;
     if (shown === null) {
@@ -192,11 +239,14 @@ export const readSheetVersions = (
       continue;
     }
     (read.hasCells ? same : changed).push(shown);
+    const lacksSizes = sizeParts.some(([, partOf]) => !shown.marks.has(partOf(sheetId)));
+    if (read.hasOthers && lacksSizes && !read.isRange) withSizes.push(shown);
     for (const [part, mark] of shown.marks) {
       if (isOfCells(part) ? read.hasCells : read.hasOthers) seen.set(part, mark);
       else if (!isOfCells(part) && !seen.has(part)) seen.set(part, changedSince);
     }
   }
+  for (const [part, mark] of sizesSeen(workbook, withSizes)) seen.set(part, mark);
   for (const part of new Set(workbookPartsOf(ops).named)) {
     if (seen.has(part)) continue;
     const { kind, id } = readWorkbookPart(part);
