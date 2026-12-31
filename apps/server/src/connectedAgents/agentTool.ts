@@ -32,6 +32,7 @@ import {
   type SentByAgent,
   sendWith,
   type TextToSend,
+  wasSentBefore,
 } from "./agentSending.ts";
 import type { AgentEdit, AgentSpaceWrites, ItemToCreate } from "./agentSpaceWrites.ts";
 import { appIdentityOf } from "./appIdentity.ts";
@@ -355,7 +356,13 @@ const sendFrom =
   (reached: ReachedChannel, message: TextToSend): Effect.Effect<SentByAgent, ToolFailure> =>
     Effect.gen(function* () {
       const { connection } = workspace;
-      if (!(yield* agent.sending.allowsSend(connection.id))) {
+      // A repeat of a call that sent its message sends nothing, and is told so whatever the limit.
+      const mayTry =
+        (yield* agent.sending.allowsSend(connection.id)) ||
+        (yield* runOn(agent.database)(wasSentBefore(workspace, reached, callId)).pipe(
+          Effect.catchTags({ ...databaseFailures, NoChannelAccess: noChannel(connection) }),
+        ));
+      if (!mayTry) {
         return yield* refuse(
           `Not sent now: you sent too many messages in a minute. Wait a minute before you send more. If this one repeats a call, keep its callId "${callId}".`,
         );

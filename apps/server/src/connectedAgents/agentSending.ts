@@ -1,4 +1,9 @@
-import type { AgentWorkspace, ChannelMessage, MentionRowsWritten } from "@zeke/db";
+import {
+  type AgentWorkspace,
+  type ChannelMessage,
+  findSentMessage,
+  type MentionRowsWritten,
+} from "@zeke/db";
 import { Effect } from "effect";
 import type { SendAsAgent } from "../messageSending.ts";
 import { agentLabelOf } from "./appIdentity.ts";
@@ -39,6 +44,17 @@ export const clientMessageIdOf = (connectionId: string, channelId: string, callI
     // Version 8, made in a way of one's own (RFC 9562).
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20)}`;
   });
+
+/** Whether an earlier call with this `callId` sent its message, deleted since or not. */
+export const wasSentBefore = (
+  { connection }: AgentWorkspace,
+  { channel: { access } }: ReachedChannel,
+  callId: string,
+) =>
+  clientMessageIdOf(connection.id, access.channelId, callId).pipe(
+    Effect.flatMap((clientMessageId) => findSentMessage(access, clientMessageId)),
+    Effect.map((message) => message !== null),
+  );
 
 export const sendWith = (
   { sendAsAgent }: AgentSendingDeps,

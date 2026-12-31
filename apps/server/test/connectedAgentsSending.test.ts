@@ -598,12 +598,29 @@ describe("how much an agent may send", () => {
         yield* send(t, { text: " " });
         yield* send(t, {}, "nowhere");
         assert.deepStrictEqual(t.sends.askedFor, []);
+        const before = yield* send(t, { callId: "before" });
+        const deleted = yield* send(t, { callId: "deleted" });
+        const adas = yield* t.accessOf(t.adaId, t.ids.plans);
+        yield* t.db(deleteMessage(adas, { messageId: String(deleted.data["messageId"]) }));
+        t.sends.askedFor.splice(0);
         t.sends.allowed = false;
         const over = yield* send(t, { callId: "launch-1" });
         refusedWith(over, "Not sent now: you sent too many messages in a minute.");
         assert.include(over.text, 'callId "launch-1"');
         assert.deepStrictEqual(t.sends.askedFor, [t.connection.id]);
-        assert.lengthOf(yield* agentsIn(t, t.ids.plans), 0);
+        // What was sent before is still answered, for an agent that lost the answer.
+        for (const [callId, sent] of [
+          ["before", before],
+          ["deleted", deleted],
+        ] as const) {
+          const again = yield* send(t, { callId });
+          assert.isFalse(again.refused, again.text);
+          assert.isTrue(again.data["alreadySent"], callId);
+          assert.strictEqual(again.data["messageId"], sent.data["messageId"]);
+        }
+        // The same call id in another channel is another message.
+        refusedWith(yield* send(t, { callId: "before" }, "general"), "Not sent now");
+        assert.lengthOf(yield* agentsIn(t, t.ids.plans), 1);
         // Reading goes on.
         assert.isFalse((yield* t.call("read_channel", { channel: "plans" })).refused);
         yield* t.cleanUp;
