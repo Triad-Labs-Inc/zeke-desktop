@@ -28,7 +28,6 @@ import {
   ThreadReadPosition,
   ClientMessageId,
 } from "@zeke/shared/Server";
-import { mentionClaimsOf } from "@zeke/shared/mentionClaims";
 import { maxReactionEmojiLength, reactionOf } from "@zeke/shared/reactionEmoji";
 import { ByteSize, Effect, Schema } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
@@ -44,6 +43,7 @@ import {
   requireJsonContentType,
 } from "./jsonRoutes.ts";
 import { Messages, moderatorDeleteRefusals } from "./Messages.ts";
+import { afterMessageSent, onlineForHere, sendToSlack } from "./messageSending.ts";
 import { readAnswerByPosition, readQueryNames, toMessage } from "./messageWire.ts";
 import { Push } from "./Push.ts";
 import { Rooms } from "./Rooms.ts";
@@ -53,9 +53,7 @@ import {
   tellChannelUnread,
   tellMessageDeleted,
   tellMessageEdited,
-  tellMessageSent,
   tellReactionChanged,
-  tellSlackChangedAfter,
   tellSlackSyncChanged,
 } from "./tellRooms.ts";
 import { tellMessageDraftChanged, tellThreadRead } from "./tellOwnRooms.ts";
@@ -451,18 +449,6 @@ const messagePageResponse = (page: ChannelMessagePage, byPosition: boolean) =>
     privateResponse,
   );
 
-/**
- * Hands the job a write just saved, in a channel synced with Slack, to the
- * live queue, which posts it as its author (`slack/slackOutbound.ts`).
- * Never fails: a job not sent waits for the hourly sweep.
- */
-const sendToSlack = (jobId: string | undefined) =>
-  jobId === undefined
-    ? Effect.void
-    : Effect.gen(function* () {
-        yield* (yield* Slack).sendToSlack([jobId]);
-      });
-
 /** `POST /api/workspaces/<id>/channels/<channelId>/messages`. */
 const sendMessage = (rawWorkspaceId: string, rawChannelId: string) =>
   Effect.gen(function* () {
@@ -472,10 +458,7 @@ const sendMessage = (rawWorkspaceId: string, rawChannelId: string) =>
     const body = yield* decodeJsonBody(SendMessageRequest, invalidSendRequest, {
       maxBodySize: maxMessageBodySize,
     });
-    // Who is online matters only for `<!here>` in a channel: only then is
-    // the room asked, before the send, with the workspace id our rows gave.
-    const asksHere = access.kind === "channel" && mentionClaimsOf(body.text).here;
-    const onlineUserIds = asksHere ? yield* (yield* Rooms).onlineUsers(access.workspaceId) : [];
+    const onlineUserIds = yield* onlineForHere(access, body.text);
     const sent = yield* (yield* Messages).send(access, {
       clientMessageId: body.clientMessageId,
       text: body.text,
@@ -488,18 +471,11 @@ const sendMessage = (rawWorkspaceId: string, rawChannelId: string) =>
       draftId: body.draftId,
       sentByAgent: body.sentByAgent,
     });
-    yield* tellMessageSent(access, sent);
+    yield* afterMessageSent(access, sent);
     if (body.draftId !== undefined && sent.draftEnded) {
       // On a retry too: the notice of the first try may have been lost.
       yield* tellMessageDraftChanged(access, body.draftId, null);
     }
-    yield* (yield* Push).messageSent(access, sent);
-    yield* sendToSlack(sent.slackJobId);
-    if (sent.slackJobId !== undefined) {
-      // In a channel auto-sync made, this may end its Undo (the tab's `canUndo`).
-      yield* tellSlackChangedAfter((yield* Slack).zekeWroteIn(access));
-    }
-    yield* readLinkPreviewsLater(access, sent.message);
     return yield* encodeMessageSent(
       {
         _tag: "MessageSent",
@@ -522,9 +498,7 @@ const editMessage = (rawWorkspaceId: string, rawChannelId: string, rawMessageId:
     const body = yield* decodeJsonBody(EditMessageRequest, invalidEditRequest, {
       maxBodySize: maxMessageBodySize,
     });
-    // As for a send: the room is asked only for `<!here>` in a channel.
-    const asksHere = access.kind === "channel" && mentionClaimsOf(body.text).here;
-    const onlineUserIds = asksHere ? yield* (yield* Rooms).onlineUsers(access.workspaceId) : [];
+    const onlineUserIds = yield* onlineForHere(access, body.text);
     const edited = yield* (yield* Messages).edit(access, {
       messageId: rawMessageId,
       text: body.text,
