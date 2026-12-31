@@ -8,6 +8,7 @@ import {
   findAgentConnection,
   findChannelAccess,
   findWorkspaceMember,
+  hideConversation,
   leaveWorkspace,
   setConnectedAgentsEnabled,
   startConversation,
@@ -408,6 +409,38 @@ describe("the DMs opened to an agent", () => {
         assert.deepStrictEqual(yield* open, [withBob]);
         yield* t.said(cookie, "DELETE", connectedAgentDmPath(id, t.fernhill, withBob));
         assert.deepStrictEqual(yield* open, []);
+        yield* t.cleanUp;
+      }),
+    timeout,
+  );
+
+  it.live(
+    "still show, to be closed, when an open one is hidden and empty",
+    () =>
+      Effect.gen(function* () {
+        const t = yield* makeTeam;
+        const [ada, bob, cleo] = [t.ada.user.id, t.bob.user.id, t.cleo.user.id];
+        const id = yield* t.connect(ada, [t.fernhill]);
+        const opened = yield* t.dm(t.fernhill, ada, bob);
+        const notOpened = yield* t.dm(t.fernhill, ada, cleo);
+        const path = connectedAgentDmPath(id, t.fernhill, opened);
+        yield* t.said(t.ada.cookie, "PUT", path);
+        const member = yield* t.member(t.fernhill, ada);
+        for (const dm of [opened, notOpened]) {
+          yield* t.db(Effect.flatMap(findChannelAccess(member, dm), hideConversation));
+        }
+        const shown = Effect.map(
+          Effect.flatMap(t.read(t.ada.cookie, connectedAgentPath(id)), details),
+          (all) =>
+            all.dms.flatMap((one) =>
+              one.conversations
+                .filter((dm) => dm.id === opened || dm.id === notOpened)
+                .map((dm) => [dm.id, dm.isOpen]),
+            ),
+        );
+        assert.deepStrictEqual(yield* shown, [[opened, true]]);
+        yield* t.said(t.ada.cookie, "DELETE", path);
+        assert.deepStrictEqual(yield* shown, []);
         yield* t.cleanUp;
       }),
     timeout,

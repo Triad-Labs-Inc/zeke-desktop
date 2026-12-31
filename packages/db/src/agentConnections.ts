@@ -976,7 +976,7 @@ export const readConnectedAgentsSetting = (
     const [row] = yield* drizzle
       .select({
         enabled: workspaces.connectedAgentsEnabled,
-        people: sql<number>`(count(distinct ${agentConnections.userId}) filter (where ${allowedHere}))::int`,
+        people: sql<number>`(count(distinct ${agentConnections.userId}) filter (where ${workspaces.connectedAgentsEnabled} and ${allowedHere}))::int`,
       })
       .from(workspaces)
       .leftJoin(

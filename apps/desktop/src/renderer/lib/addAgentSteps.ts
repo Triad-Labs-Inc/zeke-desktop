@@ -33,19 +33,21 @@ const needsPublicAddress = "It connects from the internet, so this server needs 
 export const addAgentSteps = (app: AddAgentApp, address: string): AddAgentSteps => {
   // Claude and ChatGPT reach the server from their own computers.
   const reachable = address.startsWith("https://");
+  // zsh reads the brackets of an IPv6 address as a pattern.
+  const typed = address.includes("[") ? `"${address}"` : address;
   switch (app) {
     case "claude-code":
       return {
         label: "Run this in a terminal",
         // Without the scope it is added to the folder the terminal is in only.
-        copied: `claude mcp add --transport http --scope user zeke ${address}`,
+        copied: `claude mcp add --transport http --scope user zeke ${typed}`,
         copiedName: "command",
         after: ["Then type `/mcp` in Claude Code and choose zeke to sign in."],
       };
     case "codex":
       return {
         label: "Run this in a terminal",
-        copied: `codex mcp add zeke --url ${address}`,
+        copied: `codex mcp add zeke --url ${typed}`,
         copiedName: "command",
         after: ["Then sign in in your browser. If it doesn't open, run `codex mcp login zeke`."],
       };

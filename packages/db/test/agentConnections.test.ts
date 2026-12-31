@@ -940,6 +940,16 @@ describe("the lists Settings shows", () => {
           assert.deepStrictEqual(yield* setting, { enabled: true, people: 1 });
           yield* setConnectedAgentsEnabled(admin, false);
           assert.deepStrictEqual(yield* setting, { enabled: false, people: 0 });
+          // Works everywhere else: that is not this workspace's to tell.
+          yield* connect(ada, yield* makeApp, "all");
+          const newcomer = yield* insertUser("Cleo");
+          yield* connect(newcomer, clientId, "all");
+          yield* addWorkspaceMemberForTests({
+            workspaceId: fernhill,
+            userId: newcomer,
+            role: "member",
+          });
+          assert.deepStrictEqual(yield* setting, { enabled: false, people: 0 });
           const refused = yield* readConnectedAgentsSetting(yield* adminOf(fernhill, bob)).pipe(
             Effect.flip,
           );

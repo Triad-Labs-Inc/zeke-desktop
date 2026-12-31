@@ -148,7 +148,17 @@ const makeConnectedAgentsIpcHandlers = Effect.gen(function* () {
         const { accountId } = request.value;
         const token = sessions.find((session) => session.accountId === accountId)?.token;
         if (token === undefined) {
-          return { status: "error", message: connectedAgentsNotices.signedOut };
+          const { accounts: known } = yield* accounts.view;
+          const status = known.find((account) => account.id === accountId)?.status;
+          return {
+            status: "error",
+            message:
+              status === "unreachable"
+                ? connectedAgentsNotices.unreachable
+                : status === "checking"
+                  ? otherwise
+                  : connectedAgentsNotices.signedOut,
+          };
         }
         return yield* ask(token, request.value).pipe(
           Effect.map((value) => ({ status: "done", value }) as const),

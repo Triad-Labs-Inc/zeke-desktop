@@ -240,6 +240,10 @@ export function ConnectedAgentPage({
     if (answer.status === "error" || answer.status === "changed") {
       return answer.message;
     }
+    if (answer.status === "off") {
+      void reload();
+      return null;
+    }
     showEnded(agentId);
     onEnded(`${name} is disconnected.`);
     return null;

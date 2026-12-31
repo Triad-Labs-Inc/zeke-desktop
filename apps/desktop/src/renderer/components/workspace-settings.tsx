@@ -57,6 +57,7 @@ export function WorkspaceSettings({
   workspaces,
   settings,
   connectedAgentsOn,
+  onConnectedAgentsOff,
   focusWhenGone,
 }: {
   accounts: AccountsController;
@@ -64,6 +65,8 @@ export function WorkspaceSettings({
   settings: SettingsController;
   /** Whether the server has connected agents. */
   connectedAgentsOn: boolean;
+  /** The server turned out not to have them any more. */
+  onConnectedAgentsOff: () => void;
   /** Where focus returns if the trigger disappears (e.g. demotion) while the dialog is open. */
   focusWhenGone: () => HTMLElement | null;
 }) {
@@ -163,6 +166,7 @@ export function WorkspaceSettings({
             accountId={selected.accountId}
             workspaceId={selected.workspace.id}
             workspaceName={selected.workspace.name}
+            onOff={onConnectedAgentsOff}
           />
         </Suspense>
       ) : null}

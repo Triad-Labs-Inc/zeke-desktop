@@ -137,7 +137,7 @@ export function AppShell() {
     [openSettingsSection],
   );
   const connectedAgents = useConnectedAgents(
-    shownAccountOf(accounts.view, workspaces.view)?.id,
+    shownAccountOf(accounts.view, workspaces.view),
     settings.section !== undefined,
   );
   // Narrowed through `settingsOpen` below, so the open section has its type.

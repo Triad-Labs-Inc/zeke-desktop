@@ -155,7 +155,34 @@ describe("Settings without connected agents on the server", () => {
   });
 });
 
+describe("An account that is being checked", () => {
+  it("is asked about once it is signed in, with no false alarm before", async () => {
+    const zeke = stubZeke({
+      view: { ...view, accounts: [{ ...adaAccount, status: "checking" }] },
+      workspaces,
+      connectedAgents: { listConnectedAgents: () => done(fakeAgentList([])) },
+    });
+    render(<App />);
+    await screen.findByRole("heading", { level: 2, name: fernhill.name });
+    act(() => zeke.pushOpenSettings("connected-agents"));
+    const page = await screen.findByRole("main", { name: "Connected agents" });
+    expect(await within(page).findByText("Loading…")).toBeTruthy();
+    expect(zeke.connectedAgentCalls).toEqual([]);
+    act(() => zeke.push(view));
+    expect(await within(page).findByText("No agents connected yet.")).toBeTruthy();
+  });
+});
+
 describe("The list of connected agents", () => {
+  it("shows the first agent when the person comes back from connecting it", async () => {
+    let agents: ReadonlyArray<ConnectedAgentEncoded> = [];
+    await openSection({ listConnectedAgents: () => done(fakeAgentList(agents)) });
+    expect(screen.getByText("No agents connected yet.")).toBeTruthy();
+    agents = [claudeCode];
+    act(() => void window.dispatchEvent(new Event("focus")));
+    expect(await screen.findByRole("button", { name: /^Claude Code/ })).toBeTruthy();
+  });
+
   it("says what each does, where and when, and that an app is not verified", async () => {
     const other = fakeAgent({
       id: "agent-notes",
@@ -359,6 +386,22 @@ describe("One connected agent", () => {
     expect(screen.getByText("No agents connected yet.")).toBeTruthy();
   });
 
+  it("does not say it is disconnected when the server no longer has them", async () => {
+    const { answers } = serverWith(claudeCode);
+    let isOff = false;
+    const { user } = await openAgent({
+      ...answers,
+      listConnectedAgents: () => (isOff ? { status: "off" } : answers.listConnectedAgents()),
+      disconnectConnectedAgent: () => ({ status: "off" }),
+    });
+    isOff = true;
+    await user.click(screen.getByRole("button", { name: "Disconnect" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Disconnect Claude Code?" });
+    await user.click(within(dialog).getByRole("button", { name: "Disconnect" }));
+    expect(await screen.findByRole("main", { name: "General" })).toBeTruthy();
+    expect(screen.queryByText("Claude Code is disconnected.")).toBeNull();
+  });
+
   it("goes back to the list when it ended meanwhile", async () => {
     const { server, answers } = serverWith(claudeCode);
     const { user } = await openAgent(answers);
@@ -394,6 +437,23 @@ describe("The workspace's switch", () => {
     await user.click(toggle);
     await waitFor(() => expect(toggle.ariaChecked).toBe("true"));
     expect(enabled).toBe(true);
+  });
+});
+
+describe("The workspace's switch without an answer", () => {
+  it("is not drawn as on, and goes away when the server no longer has them", async () => {
+    let answer: "error" | "off" = "error";
+    const { user, sections } = await openSettings({
+      listConnectedAgents: () => (answer === "off" ? { status: "off" } : done(fakeAgentList([]))),
+      readWorkspaceConnectedAgents: () =>
+        answer === "off" ? { status: "off" } : { status: "error", message: "No server." },
+    });
+    await user.click(within(sections).getByRole("button", { name: "Workspace" }));
+    const again = await screen.findByRole("button", { name: "Try again" });
+    expect(screen.queryByRole("switch", { name: "Allow connected agents" })).toBeNull();
+    answer = "off";
+    await user.click(again);
+    await waitFor(() => expect(screen.queryByText("Allow connected agents")).toBeNull());
   });
 });
 
@@ -438,6 +498,9 @@ describe("The words", () => {
     for (const { id } of addAgentApps) {
       expect(addAgentSteps(id, address).copied).toContain(address);
     }
+    expect(addAgentSteps("codex", "https://[2001:db8::1]/mcp").copied).toBe(
+      'codex mcp add zeke --url "https://[2001:db8::1]/mcp"',
+    );
     expect(JSON.parse(addAgentSteps("cursor", address).copied)).toEqual({
       mcpServers: { zeke: { url: address } },
     });

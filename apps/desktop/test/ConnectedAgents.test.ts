@@ -54,21 +54,20 @@ const adaWorld = (answer: (method: string, path: string) => Response | "down") =
   return { world, token, asked };
 };
 
+const layerOf = ({ world }: ReturnType<typeof adaWorld>) =>
+  ConnectedAgentsCalls.layer.pipe(
+    Layer.provide(ServerApi.layer({ serverAddress, scheme, fetch: world.server.fetch })),
+    Layer.provideMerge(accountsLayer(world)),
+  );
+
 const run = <A, E>(
-  { world }: ReturnType<typeof adaWorld>,
+  setup: ReturnType<typeof adaWorld>,
   use: (calls: ConnectedAgentsIpcHandlers) => Effect.Effect<A, E>,
 ) =>
   Effect.gen(function* () {
     yield* waitForView((view) => view.accounts.every((account) => account.status === "signed-in"));
     return yield* use(yield* ConnectedAgentsCalls);
-  }).pipe(
-    Effect.provide(
-      ConnectedAgentsCalls.layer.pipe(
-        Layer.provide(ServerApi.layer({ serverAddress, scheme, fetch: world.server.fetch })),
-        Layer.provideMerge(accountsLayer(world)),
-      ),
-    ),
-  );
+  }).pipe(Effect.provide(layerOf(setup)));
 
 const agent = fakeAgent();
 const list = { accountId: ada.id };
@@ -177,6 +176,24 @@ describe("Connected agents in the main process", () => {
           });
         }),
       );
+    }),
+  );
+
+  it.effect("says the server is out of reach, not to sign in again, while it is", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld(() => json(200, {}));
+      setup.world.server.mode = "down";
+      const answer = yield* Effect.gen(function* () {
+        yield* waitForView((view) =>
+          view.accounts.every((account) => account.status === "unreachable"),
+        );
+        return yield* (yield* ConnectedAgentsCalls)[IpcChannel.listConnectedAgents](list);
+      }).pipe(Effect.provide(layerOf(setup)));
+      assert.deepStrictEqual(answer, {
+        status: "error",
+        message: connectedAgentsNotices.unreachable,
+      });
+      assert.lengthOf(setup.asked, 0);
     }),
   );
 

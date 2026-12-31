@@ -5,6 +5,7 @@ import { useShownRefresh } from "../../lib/useShownRefresh.ts";
 import { ConfirmDialog, type Confirmation } from "../confirm-dialog.tsx";
 import { Notice } from "../notice.tsx";
 import { SettingsCard, SettingsGroup, SettingsRow } from "../settings-rows.tsx";
+import { Button } from "../ui/button.tsx";
 import { Switch } from "../ui/switch.tsx";
 
 /**
@@ -16,10 +17,13 @@ export default function WorkspaceConnectedAgents({
   accountId,
   workspaceId,
   workspaceName,
+  onOff,
 }: {
   accountId: string;
   workspaceId: string;
   workspaceName: string;
+  /** The server does not have connected agents any more. */
+  onOff: () => void;
 }) {
   const titleId = useId();
   const descriptionId = useId();
@@ -40,11 +44,13 @@ export default function WorkspaceConnectedAgents({
       const message = "message" in answer ? answer.message : null;
       if (answer.status === "done") {
         setSetting(answer.value);
+      } else if (answer.status === "off") {
+        onOff();
       }
       setError(message);
       return message;
     },
-    [],
+    [onOff],
   );
   const changing = useRef(false);
   const read = useCallback(() => {
@@ -80,25 +86,35 @@ export default function WorkspaceConnectedAgents({
           title="Allow connected agents"
           description="Everyone here, guests too, can connect an agent such as Claude Code. It acts as them and sees only what they can see. You don't see who uses one or what it reads."
         >
-          <Switch
-            aria-labelledby={titleId}
-            aria-describedby={descriptionId}
-            checked={saving ?? setting?.enabled ?? true}
-            unavailable={setting === undefined || saving !== null}
-            onCheckedChange={(enabled) => {
-              if (enabled || setting?.people === 0) {
-                void save(enabled);
-                return;
-              }
-              setConfirmation({
-                title: "Turn off connected agents?",
-                description: turnOffWords(setting?.people ?? 0, workspaceName),
-                confirmLabel: "Turn off",
-                destructive: false,
-                onConfirm: () => save(false),
-              });
-            }}
-          />
+          {setting === undefined ? (
+            error === null ? (
+              <span className="text-detail text-muted-foreground">Loading…</span>
+            ) : (
+              <Button variant="outline" onClick={read}>
+                Try again
+              </Button>
+            )
+          ) : (
+            <Switch
+              aria-labelledby={titleId}
+              aria-describedby={descriptionId}
+              checked={saving ?? setting.enabled}
+              unavailable={saving !== null}
+              onCheckedChange={(enabled) => {
+                if (enabled || setting.people === 0) {
+                  void save(enabled);
+                  return;
+                }
+                setConfirmation({
+                  title: "Turn off connected agents?",
+                  description: turnOffWords(setting.people, workspaceName),
+                  confirmLabel: "Turn off",
+                  destructive: false,
+                  onConfirm: () => save(false),
+                });
+              }}
+            />
+          )}
         </SettingsRow>
       </SettingsCard>
       <Notice text={confirmation === null ? error : null} />

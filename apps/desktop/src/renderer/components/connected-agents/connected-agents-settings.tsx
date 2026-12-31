@@ -1,5 +1,5 @@
 import { ChevronRightIcon } from "lucide-react";
-import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import type { ConnectedAgentEncoded } from "../../../connectedAgentsIpc.ts";
 import {
   abilityWords,
@@ -88,7 +88,10 @@ export default function ConnectedAgentsSettings(props: ConnectedAgentsSettingsPr
       <ConnectedAgentsHeading {...props}>
         {list === undefined || isEmpty ? null : add}
       </ConnectedAgentsHeading>
-      <span role="status" className={news === null ? "sr-only" : "text-muted-foreground"}>
+      <span
+        role="status"
+        className={news === null ? "sr-only" : "wrap-anywhere text-muted-foreground"}
+      >
         {news}
       </span>
       <Notice text={error} />
@@ -105,16 +108,7 @@ export default function ConnectedAgentsSettings(props: ConnectedAgentsSettingsPr
       ) : (
         <>
           {isEmpty ? (
-            <div className="flex flex-col items-center gap-3 pt-14 text-center">
-              <Echo className="h-45 w-60" />
-              <div className="flex flex-col gap-1">
-                <h2 className="font-display text-2xl font-bold">No agents connected yet.</h2>
-                <p className="text-muted-foreground">
-                  Let Claude Code, Codex or ChatGPT read and write in Zeke as you.
-                </p>
-              </div>
-              {add}
-            </div>
+            <NoAgents reload={reload}>{add}</NoAgents>
           ) : (
             <AgentList
               agents={list.agents}
@@ -129,6 +123,23 @@ export default function ConnectedAgentsSettings(props: ConnectedAgentsSettingsPr
           <AddAgentDialog open={adding} address={list.address} onOpenChange={setAdding} />
         </>
       )}
+    </div>
+  );
+}
+
+/** Asks again while it shows: the first agent is connected in its app and the browser. */
+function NoAgents({ reload, children }: { reload: () => Promise<void>; children: ReactNode }) {
+  useShownRefresh(reload);
+  return (
+    <div className="flex flex-col items-center gap-3 pt-14 text-center">
+      <Echo className="h-45 w-60" />
+      <div className="flex flex-col gap-1">
+        <h2 className="font-display text-2xl font-bold">No agents connected yet.</h2>
+        <p className="text-muted-foreground">
+          Let Claude Code, Codex or ChatGPT read and write in Zeke as you.
+        </p>
+      </div>
+      {children}
     </div>
   );
 }

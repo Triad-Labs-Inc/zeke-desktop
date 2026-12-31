@@ -133,10 +133,9 @@ const agentOf = (
 
 const dmsIn = (workspace: AgentWorkspace) =>
   Effect.gen(function* () {
-    const [directory, open] = yield* Effect.all([
-      listConversationDirectory(workspace.member),
-      listOpenAgentConversations(workspace),
-    ]);
+    const open = yield* listOpenAgentConversations(workspace);
+    // An open DM shows even while it is hidden and empty, so it can be closed.
+    const directory = yield* listConversationDirectory(workspace.member, open);
     return {
       workspaceId: workspace.member.workspaceId,
       conversations: [...directory.listed, ...directory.hidden].map((conversation) => ({

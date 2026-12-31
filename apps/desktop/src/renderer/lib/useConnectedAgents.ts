@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ConnectedAgentEncoded, ConnectedAgentsEncoded } from "../../connectedAgentsIpc.ts";
+import type { Account } from "./useAccounts.ts";
 
 export interface ConnectedAgentsController {
   /** Whose agents these are: the account on screen. */
@@ -23,12 +24,16 @@ type Shown = Pick<ConnectedAgentsController, "accountId" | "status" | "list" | "
 /**
  * The connected agents of the account on screen. Asked once when the
  * account shows, so Settings' list has its row before it opens, and again
- * each time Settings opens, which also asks a server that did not answer.
+ * when its sign-in status changes and each time Settings opens. While the
+ * account is being checked no call would be answered, so none is made.
  */
 export function useConnectedAgents(
-  accountId: string | undefined,
+  account: Pick<Account, "id" | "status"> | undefined,
   settingsOpen: boolean,
 ): ConnectedAgentsController {
+  const accountId = account?.id;
+  const accountStatus = account?.status;
+  const isChecking = accountStatus === "checking";
   const [kept, setKept] = useState<Shown>({
     accountId,
     status: "unknown",
@@ -48,7 +53,7 @@ export function useConnectedAgents(
 
   const reload = useCallback(async () => {
     const turn = ++latest.current;
-    if (accountId === undefined) {
+    if (accountId === undefined || isChecking) {
       return;
     }
     const answer = await window.zeke.listConnectedAgents(accountId);
@@ -68,11 +73,11 @@ export function useConnectedAgents(
               error: "message" in answer ? answer.message : null,
             };
     });
-  }, [accountId]);
+  }, [accountId, isChecking]);
 
   useEffect(() => {
     void reload();
-  }, [reload]);
+  }, [reload, accountStatus]);
   useEffect(() => {
     if (settingsOpen) {
       void reload();
