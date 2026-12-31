@@ -119,13 +119,17 @@ export default function WorkspaceConnectedAgents({
           waitingWorkspaces(agent).some((workspace) => workspace.id === workspaceId),
         )
       : [];
+  const waitingCount = waiting.length;
+  const waitedBefore = useRef(0);
   useEffect(() => {
-    // The row that had the focus is gone.
-    if (pressed.current && document.activeElement === document.body) {
+    const isRowGone = waitingCount < waitedBefore.current;
+    waitedBefore.current = waitingCount;
+    // With the button that had the focus.
+    if (isRowGone && pressed.current && document.activeElement === document.body) {
       heading.current?.focus();
     }
     pressed.current = false;
-  }, [waiting.length]);
+  }, [waitingCount]);
   const allow = async (agent: ConnectedAgentEncoded) => {
     pressed.current = true;
     setAllowing(true);
