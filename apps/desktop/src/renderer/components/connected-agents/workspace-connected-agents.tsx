@@ -23,7 +23,7 @@ export default function WorkspaceConnectedAgents({
   workspaceId: string;
   workspaceName: string;
   /** The server does not have connected agents any more. */
-  onOff: () => void;
+  onOff: () => unknown;
 }) {
   const titleId = useId();
   const descriptionId = useId();

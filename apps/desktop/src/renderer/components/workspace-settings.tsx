@@ -66,7 +66,7 @@ export function WorkspaceSettings({
   /** Whether the server has connected agents. */
   connectedAgentsOn: boolean;
   /** The server turned out not to have them any more. */
-  onConnectedAgentsOff: () => void;
+  onConnectedAgentsOff: () => unknown;
   /** Where focus returns if the trigger disappears (e.g. demotion) while the dialog is open. */
   focusWhenGone: () => HTMLElement | null;
 }) {

@@ -76,7 +76,9 @@ export function useConnectedAgents(
   }, [accountId, isChecking]);
 
   useEffect(() => {
-    void reload();
+    if (accountStatus !== undefined) {
+      void reload();
+    }
   }, [reload, accountStatus]);
   useEffect(() => {
     if (settingsOpen) {
