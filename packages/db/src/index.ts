@@ -161,6 +161,7 @@ export {
   agentAccessSeen,
   type AgentConnection,
   type AgentWorkspace,
+  allowAgentMore,
   AgentWorkspaceNotAllowed,
   ConnectedAgentsTurnedOff,
   endAgentConnection,

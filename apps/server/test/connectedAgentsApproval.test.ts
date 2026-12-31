@@ -16,6 +16,7 @@ import {
 import {
   addSpentOAuthTokenForTests,
   addWorkspaceMemberForTests,
+  connectAgentForTests,
   endGuestAccessForTests,
   readOAuthTokenHashesForTests,
 } from "@zeke/db/testing";
@@ -662,6 +663,56 @@ describe("two first approvals at once", () => {
           assert.deepStrictEqual(yield* t.connectionTo(clientId), before);
           assert.strictEqual(yield* t.seenNow(clientId), seen);
         }
+        yield* t.cleanUp;
+      }),
+    timeout,
+  );
+});
+
+describe("asking for more while another tab changes the app's workspaces", () => {
+  it.live(
+    "gives nothing in a workspace the page did not name",
+    () =>
+      Effect.gen(function* () {
+        const t = yield* makeAda;
+        const clientId = yield* t.register;
+        yield* t.connect(clientId);
+        const userId = t.ada.user.id;
+        const approvals = makeApprovals({
+          database: t.database,
+          secret: testSecrets.betterAuthSecret,
+          currentSession: Effect.succeed({
+            sessionId: t.ada.sessionId,
+            user: t.ada.user,
+            expiresAt: new Date(Date.now() + 60_000),
+          }),
+          startAgainAt: () => undefined,
+          answer: () =>
+            t
+              .db(
+                connectAgentForTests({
+                  userId,
+                  clientId,
+                  choice: { workspaces: [t.marlow], canSend: false, canEdit: false },
+                }),
+              )
+              .pipe(Effect.as(callback), Effect.orDie),
+        });
+        const { search } = yield* t.ask(clientId, { scope: "read messages:send" });
+        const said = yield* approvals
+          .decide({
+            kind: "more",
+            request: search.slice(1),
+            seen: yield* t.seenNow(clientId),
+            send: true,
+            edit: false,
+          })
+          .pipe(
+            Effect.provideService(HttpServerRequest, fromWeb(new Request(localServerOrigin))),
+            Effect.scoped,
+          );
+        assert.strictEqual(said.status, 409);
+        assert.isFalse((yield* t.connectionTo(clientId))?.canSend);
         yield* t.cleanUp;
       }),
     timeout,
