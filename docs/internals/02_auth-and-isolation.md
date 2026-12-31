@@ -289,6 +289,13 @@ Apps such as Claude Code and ChatGPT sign in for a person through OAuth
   afterwards leaves gaps that tell of what was left out. A guest's agent must not learn of people only
   a closed DM shows, by a list or by a name in a search. A message it may read names whom it
   mentions, as it does to the guest.
+- **Of documents, an agent reaches those in its person's Spaces and no others** (`agentSpaces.ts` in
+  `packages/db`), as Studio's agents do. A Space is where a team put something for everyone in it.
+  Private documents, those shared with the person or their channel, and those with a public link stay
+  closed even though the person can open them, so `findDocAccess` alone is not enough.
+- **An agent reads a document from its room or not at all.** The copy in Postgres lags and can still
+  hold words someone took out, and an agent would pass them on as what the document says. When the
+  room can't answer, say so; never fall back to the copy.
 - **What can't be opened and what doesn't exist get the same answer**, word for word. Only what the
   person can change has its own, and it names nothing they did not pick for that agent.
 - **`/mcp` keeps nothing between requests**, so any Worker instance can answer, and ending a

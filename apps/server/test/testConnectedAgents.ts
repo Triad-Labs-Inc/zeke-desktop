@@ -67,8 +67,7 @@ export const makeAgentsServer = (
       readOAuthClientForTests(clientId).pipe(Effect.provideService(Database, server.database));
     return {
       ...server,
-      snapshots: recorded.snapshots,
-      docRooms: recorded.docRooms,
+      rooms: recorded,
       fetch,
       register,
       fetched,

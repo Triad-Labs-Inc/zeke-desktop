@@ -1,4 +1,3 @@
-import { spaceRow } from "@zeke/shared/agentSpaceReading";
 import { pageOf, zekeWorkspacePageSize } from "@zeke/shared/agentWorkspaceReading";
 import { Effect } from "effect";
 import { z } from "zod";
@@ -21,22 +20,10 @@ export const listSpaces = defineAgentTool({
   },
   run: ({ workspace, reads }, { limit, cursor }) =>
     Effect.gen(function* () {
-      const { spaces, items } = yield* reads.inSpaces(workspace);
+      const spaces = yield* reads.spaces(workspace);
       const page = pageOf(spaces, { limit, ...(cursor === undefined ? {} : { cursor }) });
-      if (page === undefined) {
-        return yield* refuseCall("Pass `cursor` as the answer before gave it, or start without.");
-      }
-      const held = Map.groupBy(items, ({ spaceId }) => spaceId);
-      return {
-        spaces: page.shown.map((space) => {
-          // Its link opens only in Zeke's own windows.
-          const { markdownLink: _markdownLink, ...row } = spaceRow(
-            space,
-            held.get(space.id)?.length ?? 0,
-          );
-          return row;
-        }),
-        ...page.next,
-      };
+      return page === undefined
+        ? yield* refuseCall("Pass `cursor` as the answer before gave it, or start without.")
+        : { spaces: page.shown, ...page.next };
     }),
 });

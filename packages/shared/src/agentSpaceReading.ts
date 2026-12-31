@@ -53,8 +53,16 @@ export const spaceLabel = ({ name }: Pick<SpaceSummary, "name">): string =>
 export const docLabel = ({ title }: Pick<Doc, "title">): string =>
   cleanThreadLabel(title, "Untitled");
 
+/** What names a Space and its folders: a server has no more of them at hand. */
+type SpaceNames = Pick<SpaceSummary, "id" | "name"> & {
+  readonly folders?: ReadonlyArray<{ readonly id: string; readonly name: string }> | undefined;
+};
+
 /** A Space in a list of them; `items` is how many docs of any kind it holds. */
-export const spaceRow = (space: SpaceSummary, items: number) => ({
+export const spaceRow = (
+  space: SpaceNames & Pick<SpaceSummary, "description" | "role">,
+  items: number,
+) => ({
   id: space.id,
   name: spaceLabel(space),
   ...describedAs(space.description),
@@ -69,8 +77,10 @@ export const spaceRow = (space: SpaceSummary, items: number) => ({
 
 /** A doc of any kind. `url` is what a message can link it by: it opens in Zeke, for those who may see the doc. */
 export const spaceItemRow = (
-  doc: SpaceDoc,
-  spaces: ReadonlyArray<SpaceSummary>,
+  doc: Pick<SpaceDoc, "id" | "title" | "kind" | "spaceId" | "spaceFolderId" | "role"> & {
+    readonly editedAt: Pick<Doc["editedAt"], "epochMilliseconds">;
+  },
+  spaces: ReadonlyArray<SpaceNames>,
   workspaceId: string,
   origin: string | undefined,
 ) => {

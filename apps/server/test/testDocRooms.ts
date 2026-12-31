@@ -40,6 +40,8 @@ export interface RecordedDocRooms {
   readonly keepsSeeds: { current: boolean };
   /** What each doc's room answers `readSnapshot` with: `null` (no copy) when a doc is not here. */
   readonly snapshots: Map<string, DocRoomSnapshot | "unreachable">;
+  /** The doc of every `readSnapshot`: each wakes its room. */
+  readonly snapshotReads: Array<string>;
 }
 
 export const makeRecordingDocRooms = (
@@ -56,6 +58,7 @@ export const makeRecordingDocRooms = (
   const seedAnswer: RecordedDocRooms["seedAnswer"] = { current: true };
   const keepsSeeds: RecordedDocRooms["keepsSeeds"] = { current: false };
   const snapshots: RecordedDocRooms["snapshots"] = new Map();
+  const snapshotReads: Array<string> = [];
   const docRooms = DocRooms.make(
     {
       forward: (docId, request) =>
@@ -97,6 +100,7 @@ export const makeRecordingDocRooms = (
       agentWorkSettled: () => Effect.void,
       readSnapshot: (docId) =>
         Effect.suspend(() => {
+          snapshotReads.push(docId);
           const snapshot = snapshots.get(docId) ?? null;
           return snapshot === "unreachable" ? Effect.fail("down") : Effect.succeed(snapshot);
         }),
@@ -117,5 +121,6 @@ export const makeRecordingDocRooms = (
     seedAnswer,
     keepsSeeds,
     snapshots,
+    snapshotReads,
   };
 };

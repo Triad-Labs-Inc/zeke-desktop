@@ -2,19 +2,20 @@ import {
   type AgentChannel,
   type AgentConnection,
   type AgentMessageSearch,
+  type AgentSpaceDoc,
   type AgentWorkspace,
   type ChannelMessage,
   type Database,
   type DocAccess,
-  getDoc,
+  countSpaceDocsForAgent,
+  getSpaceDocForAgent,
   isSearchCursorOf,
   listAgentConversations,
   listChannelsOf,
   listDocBlocks,
-  listDocs,
   listMessagesAfter,
   listMessagesBefore,
-  listSpaceDocs,
+  listSpaceDocsForAgent,
   listSpaces,
   listThreadReplies,
   listPeopleForAgent,
@@ -22,16 +23,15 @@ import {
   readNamesForAgent,
   searchMessagesForAgent,
   type SearchPersonHitDetails,
+  type SpaceAccess,
 } from "@zeke/db";
-import { spaceDocsIn, spaceItemRow } from "@zeke/shared/agentSpaceReading";
-import { docKinds } from "@zeke/shared/docRules";
+import { spaceItemRow, spaceRow } from "@zeke/shared/agentSpaceReading";
 import type { SearchCursor } from "@zeke/shared/Server";
 import { Effect } from "effect";
 import { toChannel } from "../channelLists.ts";
 import type { DocRooms } from "../DocRooms.ts";
 import { toMessage } from "../messageWire.ts";
 import { toWireMessageHit } from "../searchRoutes.ts";
-import { toSpaceSummary } from "../spaceRoutes.ts";
 import { databaseFailures, runOn, workspacesUnavailable } from "../Workspaces.ts";
 
 /**
@@ -45,11 +45,25 @@ const toPlacedMessage = (message: ChannelMessage) => ({
   position: message.position,
 });
 
-/** Without its link that opens only in Zeke's own windows. */
-const itemRow = (...of: Parameters<typeof spaceItemRow>) => {
-  const { markdownLink: _markdownLink, ...row } = spaceItemRow(...of);
-  return row;
-};
+/** Without its link, which opens only in Zeke's own windows. */
+const forOutside = <Row extends { readonly markdownLink?: string | undefined }>({
+  markdownLink: _markdownLink,
+  ...row
+}: Row) => row;
+
+const itemRow = (doc: AgentSpaceDoc, { member }: AgentWorkspace, origin: string) =>
+  forOutside(
+    spaceItemRow(
+      {
+        ...doc,
+        spaceFolderId: doc.folder?.id ?? null,
+        editedAt: { epochMilliseconds: doc.editedAt.getTime() },
+      },
+      [{ id: doc.spaceId, name: doc.spaceName, folders: doc.folder === null ? [] : [doc.folder] }],
+      member.workspaceId,
+      origin,
+    ),
+  );
 
 /** A Yjs document nobody wrote in. */
 const nothingWritten = new Uint8Array([0, 0]);
@@ -176,30 +190,34 @@ export const makeAgentReads = ({ database, origin, readSnapshot }: AgentReadsDep
         }),
       ),
 
-    /** The person's Spaces, and what is in them or in one of them, the last edited first. */
-    inSpaces: ({ member }: AgentWorkspace, space?: SpaceAccess) =>
+    /** The Spaces the person is in, by name, each with how many items it holds. */
+    spaces: (workspace: AgentWorkspace) =>
       run(
-        Effect.all(
-          [
-            listSpaces(member),
-            space === undefined
-              ? Effect.map(listDocs(member, { kinds: docKinds }), ({ docs }) => docs)
-              : listSpaceDocs(space, { kinds: docKinds }),
-          ],
-          { concurrency: 2 },
-        ),
-      ).pipe(
-        Effect.map(([found, docs]) => {
-          const spaces = found.map(toSpaceSummary);
-          const newest = docs.toSorted((a, b) => b.editedAt.getTime() - a.editedAt.getTime());
-          return {
-            spaces,
-            items: spaceDocsIn(newest.map(toDoc), spaces).map((doc) =>
-              itemRow(doc, spaces, member.workspaceId, origin),
-            ),
-          };
+        Effect.all([listSpaces(workspace.member), countSpaceDocsForAgent(workspace)], {
+          concurrency: 2,
         }),
-        Effect.catchTags({ ...databaseFailures, NoSpaceAccess: lost }),
+      ).pipe(
+        Effect.map(([spaces, held]) =>
+          spaces.map((space) => forOutside(spaceRow(space, held.get(space.id) ?? 0))),
+        ),
+        Effect.catchTags(databaseFailures),
+      ),
+
+    /** What is in those Spaces, or in one of them, the last edited first. */
+    spaceItems: (
+      workspace: AgentWorkspace,
+      page: {
+        readonly space: SpaceAccess | undefined;
+        readonly limit: number;
+        readonly after: Pick<AgentSpaceDoc, "id" | "editedAt"> | undefined;
+      },
+    ) =>
+      run(listSpaceDocsForAgent(workspace, page)).pipe(
+        Effect.map(({ docs, hasMore }) => ({
+          items: docs.map((doc) => itemRow(doc, workspace, origin)),
+          last: hasMore ? docs.at(-1) : undefined,
+        })),
+        Effect.catchTags(databaseFailures),
       ),
 
     /**
@@ -207,18 +225,13 @@ export const makeAgentReads = ({ database, origin, readSnapshot }: AgentReadsDep
      * and can keep words someone deleted, so it never stands in: `update` is
      * `null` when only that one is left.
      */
-    spaceDoc: ({ member }: AgentWorkspace, access: DocAccess) =>
+    spaceDoc: (workspace: AgentWorkspace, access: DocAccess) =>
       Effect.gen(function* () {
-        const [details, found, room] = yield* Effect.all(
-          [run(getDoc(access)), run(listSpaces(member)), readSnapshot(access.docId)],
-          { concurrency: 3 },
+        const [doc, room] = yield* Effect.all(
+          [run(getSpaceDocForAgent(workspace, access)), readSnapshot(access.docId)],
+          { concurrency: 2 },
         );
-        const spaces = found.map(toSpaceSummary);
-        const [doc] = spaceDocsIn([toDoc(details)], spaces);
-        if (doc === undefined) {
-          return yield* lost();
-        }
-        const row = itemRow(doc, spaces, member.workspaceId, origin);
+        const row = itemRow(doc, workspace, origin);
         const { title, formatVersion } = doc;
         if (room === null) {
           // Nobody opened it yet, unless something of it was copied to Postgres.

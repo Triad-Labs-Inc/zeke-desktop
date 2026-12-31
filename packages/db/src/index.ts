@@ -192,6 +192,12 @@ export {
   searchMessagesForAgent,
 } from "./agentReach.ts";
 export {
+  type AgentSpaceDoc,
+  countSpaceDocsForAgent,
+  getSpaceDocForAgent,
+  listSpaceDocsForAgent,
+} from "./agentSpaces.ts";
+export {
   findOAuthClient,
   type OAuthClientRow,
   sweepOAuthTokens,

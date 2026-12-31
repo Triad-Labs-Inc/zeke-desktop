@@ -1,7 +1,16 @@
-import { pageOf, zekeWorkspacePageSize } from "@zeke/shared/agentWorkspaceReading";
+import { zekeWorkspacePageSize } from "@zeke/shared/agentWorkspaceReading";
 import { Effect } from "effect";
 import { z } from "zod";
 import { defineAgentTool, givenText, refuseCall } from "../agentTool.ts";
+
+/** The place a cursor names: the time of an edit, and which doc. It opens nothing by itself. */
+const placeIn = (cursor: string) => {
+  const [, editedAt, id] =
+    /^(\d{1,13})_([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})$/.exec(cursor) ?? [];
+  return editedAt === undefined || id === undefined
+    ? null
+    : { editedAt: new Date(Number(editedAt)), id };
+};
 
 export const listSpaceItems = defineAgentTool({
   name: "list_space_items",
@@ -21,10 +30,14 @@ export const listSpaceItems = defineAgentTool({
   },
   run: ({ workspace, reads, space }, { limit, cursor }) =>
     Effect.gen(function* () {
-      const { items } = yield* reads.inSpaces(workspace, space);
-      const page = pageOf(items, { limit, ...(cursor === undefined ? {} : { cursor }) });
-      return page === undefined
-        ? yield* refuseCall("Pass `cursor` as the answer before gave it, or start without.")
-        : { items: page.shown, ...page.next };
+      const after = cursor === undefined ? undefined : placeIn(cursor);
+      if (after === null) {
+        return yield* refuseCall("Pass `cursor` as the answer before gave it, or start without.");
+      }
+      const { items, last } = yield* reads.spaceItems(workspace, { space, limit, after });
+      return {
+        items,
+        ...(last === undefined ? {} : { next: `${last.editedAt.getTime()}_${last.id}` }),
+      };
     }),
 });
