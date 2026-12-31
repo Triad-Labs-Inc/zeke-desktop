@@ -11,15 +11,15 @@ import {
   listMessagesAfter,
   listMessagesBefore,
   listThreadReplies,
-  listWorkspaceMembers,
-  listWorkspacesForAgent,
+  listPeopleForAgent,
+  listWorkspacesOfAgent,
+  readNamesForAgent,
   searchMessagesForAgent,
   type SearchPersonHitDetails,
-  searchWorkspace,
 } from "@zeke/db";
 import type { SearchCursor } from "@zeke/shared/Server";
 import { Effect } from "effect";
-import { toChannel, toConversation } from "../channelLists.ts";
+import { toChannel } from "../channelLists.ts";
 import { toMessage } from "../messageWire.ts";
 import { toWireMessageHit } from "../searchRoutes.ts";
 import { databaseFailures, runOn, workspacesUnavailable } from "../Workspaces.ts";
@@ -45,18 +45,11 @@ export const makeAgentReads = (database: Database["Service"]) => {
   return {
     /** Those the agent may work in now, and whether the person has others. */
     workspaces: (connection: AgentConnection) =>
-      run(listWorkspacesForAgent({ userId: connection.userId, connection })).pipe(
+      run(listWorkspacesOfAgent(connection)).pipe(
         Effect.map((all) => {
           const usable = all.filter(({ allowed, turnedOff }) => allowed && !turnedOff);
           return { usable, hasOthers: usable.length < all.length };
         }),
-        Effect.catchTags(databaseFailures),
-      ),
-
-    /** For the answer about a workspace the person is in but the agent can't use. */
-    workspaceName: (connection: AgentConnection, workspaceId: string) =>
-      run(listWorkspacesForAgent({ userId: connection.userId, connection })).pipe(
-        Effect.map((all) => all.find(({ id }) => id === workspaceId.toLowerCase())?.name),
         Effect.catchTags(databaseFailures),
       ),
 
@@ -69,28 +62,24 @@ export const makeAgentReads = (database: Database["Service"]) => {
       ).pipe(
         Effect.map(([channels, conversations]) => ({
           channels: channels.map(toChannel),
-          conversations: conversations.map(toConversation),
+          conversations,
         })),
         Effect.catchTags(databaseFailures),
       ),
 
-    /** As the app's own search of people: a guest finds only who shares a channel with them. */
+    /** The DMs opened to this agent, by id. */
+    conversations: (workspace: AgentWorkspace) =>
+      run(listAgentConversations(workspace)).pipe(
+        Effect.map((all) => new Map(all.map((each) => [each.id, each]))),
+        Effect.catchTags(databaseFailures),
+      ),
+
+    /** For a guest's agent, only who shares a channel or an opened DM with them. */
     people: (
       workspace: AgentWorkspace,
       page: { readonly name: string; readonly limit: number; readonly cursor?: SearchCursor },
     ) =>
-      run(
-        searchWorkspace(workspace.member, {
-          tab: "people",
-          text: page.name,
-          limit: page.limit,
-          cursor: page.cursor,
-          sort: "newest",
-          hasFile: false,
-          hasLink: false,
-          fileType: "all",
-        }),
-      ).pipe(
+      run(listPeopleForAgent(workspace, page)).pipe(
         Effect.map(({ hits, nextCursor }) => ({
           people: hits.filter((hit): hit is SearchPersonHitDetails => hit.kind === "person"),
           nextCursor,
@@ -102,15 +91,9 @@ export const makeAgentReads = (database: Database["Service"]) => {
     isCursorOf: (tab: "messages" | "people", cursor: SearchCursor) =>
       isSearchCursorOf(tab, "newest", cursor),
 
-    /** Everyone's name by their id, for the people a text mentions. */
-    names: (workspace: AgentWorkspace) =>
-      run(listWorkspaceMembers(workspace.member)).pipe(
-        Effect.map((members) => new Map(members.map(({ userId, name }) => [userId, name]))),
-        Effect.catchTags({
-          ...databaseFailures,
-          WorkspaceRoleNotAllowed: () => Effect.succeed(new Map<string, string>()),
-        }),
-      ),
+    /** The names, by id, of those of `userIds` whom {@link people} would give. */
+    names: (workspace: AgentWorkspace, userIds: ReadonlyArray<string>) =>
+      run(readNamesForAgent(workspace, userIds)).pipe(Effect.catchTags(databaseFailures)),
 
     search: (workspace: AgentWorkspace, search: AgentMessageSearch) =>
       run(searchMessagesForAgent(workspace, search)).pipe(

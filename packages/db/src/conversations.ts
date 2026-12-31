@@ -487,9 +487,8 @@ export const conversationRowsQuery = (
  * ones they can reach now (a `channel_members` row) while they are an
  * active member, their notes first, then by newest entry (an empty one by
  * when it was created), each with all of its people.
- * For the package's own reads (`agentReach.ts`); `index.ts` does not export it.
  */
-export const selectConversations = (
+const selectConversations = (
   db: EffectPgDatabase | Transaction,
   workspaceId: string,
   userId: string,

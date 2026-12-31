@@ -6,10 +6,16 @@ import {
 } from "@zeke/shared/agentWorkspaceReading";
 import { conversationCompanyOf } from "@zeke/shared/conversationTitles";
 import { cleanThreadLabel } from "@zeke/shared/agentText";
-import type { Channel, Conversation } from "@zeke/shared/Server";
+import type { Channel } from "@zeke/shared/Server";
 import { Effect } from "effect";
 import { z } from "zod";
-import { closedDmsHint, defineAgentTool, givenText, refuseCall } from "../agentTool.ts";
+import {
+  type AgentConversation,
+  closedDmsHint,
+  defineAgentTool,
+  givenText,
+  refuseCall,
+} from "../agentTool.ts";
 
 const channelOf = (channel: Channel) => {
   // Its link opens only in Zeke's own windows.
@@ -22,17 +28,17 @@ const channelOf = (channel: Channel) => {
   };
 };
 
-const dmOf = (conversation: Conversation, viewerId: string) => {
+const dmOf = (conversation: AgentConversation, viewerId: string) => {
   const companies = conversationCompanyOf(conversation.slackPeople);
   const hasOutsiders =
     conversation.slack?.external === true ||
-    (conversation.slackPeople ?? []).some(({ external }) => external);
+    conversation.slackPeople.some(({ external }) => external);
   return {
     id: conversation.id,
     kind: "dm" as const,
     name: dmLabel(conversation, viewerId),
     isPrivate: true,
-    ...((conversation.slack ?? null) === null ? {} : { alsoInSlack: true }),
+    ...(conversation.slack === null ? {} : { alsoInSlack: true }),
     ...(hasOutsiders ? { anotherCompanyReadsIt: true } : {}),
     ...(companies === null ? {} : { companies: cleanThreadLabel(companies, "another company") }),
   };

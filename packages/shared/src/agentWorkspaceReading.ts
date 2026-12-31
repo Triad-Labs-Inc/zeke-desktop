@@ -68,11 +68,16 @@ export const channelLabel = ({ name }: Pick<Channel, "name">): string =>
 
 /** "DM with Priya Raman", as the person sees it in the `@` list; the notes are only theirs. */
 export const dmLabel = (
-  conversation: Pick<Conversation, "people" | "slackPeople" | "isNotes">,
+  conversation: Parameters<typeof conversationTitleOf>[0] & { readonly isNotes: boolean },
   viewerId: string,
 ): string => {
+  const { people, slackPeople = [], isNotes } = conversation;
+  // Whose others deleted their accounts: its title would be that of the notes.
+  if (!isNotes && slackPeople.length === 0 && people.every(({ userId }) => userId === viewerId)) {
+    return "DM with someone no longer here";
+  }
   const title = cleanThreadLabel(conversationTitleOf(conversation, viewerId), "someone");
-  return conversation.isNotes ? title : `DM with ${title}`;
+  return isNotes ? title : `DM with ${title}`;
 };
 
 export const joinedChannels = (list: ChannelList): ReadonlyArray<Channel> =>
