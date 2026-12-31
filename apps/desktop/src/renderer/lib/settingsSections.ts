@@ -49,6 +49,8 @@ export interface SettingsSectionEntry {
    * `workspacePermissions.ts`). Missing lists it for everyone.
    */
   readonly listedFor?: (role: WorkspaceRole) => boolean;
+  /** Other words people look for it by in the quick switcher (⌘T), which never shows them. */
+  readonly searchWords?: string;
 }
 
 /**
@@ -79,6 +81,7 @@ const settingsSections = {
     icon: BotIcon,
     description: "Agents outside Zeke that act as you.",
     width: "wide",
+    searchWords: "MCP Claude Code Codex ChatGPT Cursor",
   },
   studio: {
     label: "Studio",
@@ -150,6 +153,21 @@ export const settingsSectionOf = (id: SettingsSection): SettingsSectionEntry =>
  */
 export const isWorkspaceSectionListed = (id: SettingsSection, role: WorkspaceRole): boolean =>
   (settingsSectionOf(id).listedFor ?? (() => true))(role);
+
+/**
+ * The sections there are to open, in the list's order: the app's, then
+ * the selected workspace's that `role` lists (none without a workspace).
+ * Settings' own list and the quick switcher both show these.
+ */
+export const listedSettingsSections = (
+  role: WorkspaceRole | undefined,
+  hasConnectedAgents: boolean,
+): ReadonlyArray<SettingsSection> =>
+  settingsSectionIds.filter((id) =>
+    settingsSectionOf(id).group === "workspace"
+      ? role !== undefined && isWorkspaceSectionListed(id, role)
+      : id !== "connected-agents" || hasConnectedAgents,
+  );
 
 /**
  * The first of the selected workspace's sections someone of `role` sees,

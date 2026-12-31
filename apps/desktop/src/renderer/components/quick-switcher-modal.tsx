@@ -22,6 +22,7 @@ import {
   recordRecentSearch,
   removeRecentSearch,
 } from "../lib/quickSwitcherRecents.ts";
+import { type SettingsSection, settingsSectionOf } from "../lib/settingsSections.ts";
 import { kindLabel } from "../lib/spaces.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
 import { ChannelMark } from "./channels.tsx";
@@ -68,6 +69,8 @@ export interface QuickSwitcherActions {
   readonly onBrowseChannels?: (() => void) | undefined;
   /** Opens a doc in Docs; the title bar closes the switcher. */
   readonly onOpenDoc: (docId: string) => void;
+  /** Opens a page of Settings; the title bar closes the switcher. */
+  readonly onOpenSettings: (section: SettingsSection) => void;
 }
 
 /**
@@ -75,8 +78,8 @@ export interface QuickSwitcherActions {
  * dialog with the search box, its operator hints, and one list. Empty, it
  * offers the channels and direct messages opened lately, with their
  * unread counts, and the searches run lately; typed into, it narrows the
- * workspace's channels, direct messages and people at once, with nothing
- * asked of the network, and offers to search all messages and files.
+ * workspace's channels, direct messages, people and docs, and the pages
+ * of Settings, at once, with nothing asked of the network, and offers to search all messages and files.
  *
  * The arrow keys move the highlight, Enter opens it, ⌘Enter (Ctrl+Enter
  * elsewhere) searches all messages and files, and Escape closes, with the
@@ -97,6 +100,7 @@ export function QuickSwitcherModal({
   badgeOf,
   docs,
   currentDocId,
+  settingsSections,
   ...actions
 }: QuickSwitcherActions & {
   open: boolean;
@@ -114,6 +118,8 @@ export function QuickSwitcherModal({
   /** The workspace's docs, a Space's among them, with their kind. */
   docs: ReadonlyArray<SwitcherDoc>;
   currentDocId: string | null;
+  /** The pages of Settings there are for the viewer. */
+  settingsSections: ReadonlyArray<SettingsSection>;
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -130,7 +136,8 @@ export function QuickSwitcherModal({
       >
         <DialogTitle className="sr-only">Search {workspaceName}</DialogTitle>
         <DialogDescription className="sr-only">
-          Jump to a channel, direct message or person, or search messages and files.
+          Jump to a channel, direct message, person, doc or settings page, or search messages and
+          files.
         </DialogDescription>
         <QuickSwitcher
           key={opening}
@@ -142,6 +149,7 @@ export function QuickSwitcherModal({
           badgeOf={badgeOf}
           docs={docs}
           currentDocId={currentDocId}
+          settingsSections={settingsSections}
           onClose={() => onOpenChange(false)}
           {...actions}
         />
@@ -159,6 +167,7 @@ function QuickSwitcher({
   badgeOf,
   docs,
   currentDocId,
+  settingsSections,
   onClose,
   onOpenChannel,
   onMessagePerson,
@@ -166,6 +175,7 @@ function QuickSwitcher({
   onSearchWorkspace,
   onBrowseChannels,
   onOpenDoc,
+  onOpenSettings,
 }: QuickSwitcherActions & {
   accountId: string;
   workspaceId: string;
@@ -175,6 +185,7 @@ function QuickSwitcher({
   badgeOf: (channel: ChannelEntry) => number;
   docs: ReadonlyArray<SwitcherDoc>;
   currentDocId: string | null;
+  settingsSections: ReadonlyArray<SettingsSection>;
   onClose: () => void;
 }) {
   const [query, setQuery] = useState("");
@@ -198,6 +209,7 @@ function QuickSwitcher({
       docs,
       recentDocIds: recents.docIds,
       currentDocId,
+      settingsSections,
     },
     query,
   );
@@ -239,6 +251,8 @@ function QuickSwitcher({
       searchWorkspace(item.query);
     } else if (item?.kind === "doc") {
       onOpenDoc(item.docId);
+    } else if (item?.kind === "settings") {
+      onOpenSettings(item.section);
     }
   };
 
@@ -457,6 +471,19 @@ function SwitcherRow({
         <span className="shrink-0 text-xs text-muted-foreground">
           {kindLabel(item.docKind)}
           {item.spaceName === null ? "" : ` · ${item.spaceName}`}
+        </span>
+      </CommandItem>
+    );
+  }
+  if (item.kind === "settings") {
+    const { icon: Icon } = settingsSectionOf(item.section);
+    return (
+      <CommandItem value={item.key} label={item.name} className="gap-2">
+        <span className="flex w-[18px] shrink-0 justify-center text-muted-foreground">
+          <Icon aria-hidden="true" className="size-3.5" />
+        </span>
+        <span className="min-w-0 flex-1 truncate">
+          <Highlighted segments={matchSegments(item.name, needle)} />
         </span>
       </CommandItem>
     );

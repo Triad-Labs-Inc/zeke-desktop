@@ -16,6 +16,7 @@ import { useMessagePerson } from "../lib/useMessagePerson.ts";
 import { useRecordChannelVisits, useRecordDocVisits } from "../lib/quickSwitcherRecents.ts";
 import { useQuickSwitcherRequests } from "../lib/quickSwitcherRequests.ts";
 import type { SwitcherDoc } from "../lib/quickSwitcher.ts";
+import { listedSettingsSections, type SettingsSection } from "../lib/settingsSections.ts";
 import { docKindOf } from "../lib/spaces.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import {
@@ -120,6 +121,8 @@ export function TitleBar({
   pages,
   docs,
   closeSettings,
+  onOpenSettings,
+  hasConnectedAgents,
   onSearchWorkspace,
   sidebarShown,
   onToggleSidebar,
@@ -132,6 +135,10 @@ export function TitleBar({
   docs: DocsController;
   /** Closes Settings; `null` while it is closed. */
   closeSettings: (() => void) | null;
+  /** Opens Settings at a page, for ⌘T's Settings. */
+  onOpenSettings: (section: SettingsSection) => void;
+  /** Whether the server has connected agents: without them ⌘T does not list their page. */
+  hasConnectedAgents: boolean;
   onSearchWorkspace: (query: string) => void;
   sidebarShown: boolean;
   /** `null` while the sidebar has to stay (Settings). */
@@ -160,6 +167,8 @@ export function TitleBar({
           pages={pages}
           docs={docs}
           closeSettings={closeSettings}
+          onOpenSettings={onOpenSettings}
+          hasConnectedAgents={hasConnectedAgents}
           onSearchWorkspace={onSearchWorkspace}
           sidebarToggle={sidebarToggle}
         />
@@ -201,6 +210,8 @@ function WorkspaceTitleBar({
   pages,
   docs,
   closeSettings,
+  onOpenSettings,
+  hasConnectedAgents,
   onSearchWorkspace,
   sidebarToggle,
 }: {
@@ -210,6 +221,10 @@ function WorkspaceTitleBar({
   pages: WorkspacePageController;
   docs: DocsController;
   closeSettings: (() => void) | null;
+  /** Opens Settings at a page, for ⌘T's Settings. */
+  onOpenSettings: (section: SettingsSection) => void;
+  /** Whether the server has connected agents: without them ⌘T does not list their page. */
+  hasConnectedAgents: boolean;
   onSearchWorkspace: (query: string) => void;
   sidebarToggle: ReactNode;
 }) {
@@ -352,6 +367,11 @@ function WorkspaceTitleBar({
         badgeOf={(channel) => badgeCountOf(channel, rowUnread(channel.id))}
         docs={switcherDocs}
         currentDocId={openDocId}
+        settingsSections={listedSettingsSections(selected.workspace.role, hasConnectedAgents)}
+        onOpenSettings={(section) => {
+          dismissSearch();
+          onOpenSettings(section);
+        }}
         onOpenDoc={(docId) => {
           dismissSearch();
           pages.go("docs");

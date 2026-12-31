@@ -592,6 +592,8 @@ function TitleBarOverDocs() {
         pages={pages}
         docs={docs}
         closeSettings={settingsOpen ? closeSettings : null}
+        onOpenSettings={() => setSettingsOpen(true)}
+        hasConnectedAgents={false}
         onSearchWorkspace={pages.openSearch}
         sidebarShown
         onToggleSidebar={null}

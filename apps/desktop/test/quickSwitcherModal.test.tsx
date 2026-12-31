@@ -22,6 +22,7 @@ import {
   installDialogShims,
   stubZeke,
 } from "./fakeZeke.tsx";
+import { done, fakeAgent, fakeAgentList } from "./fakeConnectedAgents.ts";
 
 /*
  * The quick switcher: how it opens (⌘T, ⌘K, the title bar's Search), its
@@ -174,7 +175,7 @@ const rememberVisits = (channelIds: ReadonlyArray<string>) =>
     JSON.stringify({ channelIds, searches: [] }),
   );
 
-function renderEngine() {
+function renderEngine(options: Parameters<typeof stubZeke>[0] = {}) {
   const zeke = stubZeke({
     view: { ...emptyView, accounts: [adaAccount] },
     workspaces,
@@ -182,6 +183,7 @@ function renderEngine() {
     members,
     unread,
     selectsListedChannels: true,
+    ...options,
   });
   render(<App />);
   return zeke;
@@ -714,6 +716,108 @@ describe("The quick switcher in the window", () => {
   });
 });
 
+const withConnectedAgents = {
+  connectedAgents: { listConnectedAgents: () => done(fakeAgentList([fakeAgent()])) },
+};
+const engineAs = (role: "owner" | "guest"): WorkspacesViewEncoded => ({
+  ...workspaces,
+  accounts: [
+    {
+      accountId: adaAccount.id,
+      status: "loaded",
+      workspaces: [{ id: engineId, name: "Analytical Engine", role }],
+    },
+  ],
+});
+
+describe("The quick switcher's pages of Settings", () => {
+  const openSwitcher = async (options: Parameters<typeof stubZeke>[0]) => {
+    const zeke = renderEngine(options);
+    await screen.findByRole("button", { name: dialogName });
+    await waitFor(() =>
+      expect(zeke.connectedAgentCalls.map((call) => call.name)).toContain("listConnectedAgents"),
+    );
+    const user = userEvent.setup();
+    await user.keyboard("{Control>}t{/Control}");
+    const dialog = await findDialog();
+    const box = searchBox(dialog);
+    await waitFor(() => expect(document.activeElement).toBe(box));
+    const typed = async (text: string) => {
+      await user.clear(box);
+      await user.type(box, text);
+      const settings = within(dialog).queryByRole("group", { name: "Settings" });
+      return settings === null ? [] : optionNames(settings);
+    };
+    return { user, dialog, typed };
+  };
+
+  it("finds Connected agents by its name and by the agents' names, and opens it", async () => {
+    const { user, dialog, typed } = await openSwitcher(withConnectedAgents);
+    for (const text of ["connected", "agents", "mcp", "claude code", "ChatGPT"]) {
+      expect(await typed(text), text).toEqual(["Connected agents"]);
+    }
+    await user.click(within(dialog).getByRole("option", { name: "Connected agents" }));
+    await waitClosed();
+    expect(await screen.findByRole("main", { name: "Connected agents" })).toBeTruthy();
+    // As when Settings opens any other way: its title has the focus.
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole("heading", { level: 1, name: "Connected agents" }),
+      ),
+    );
+  });
+
+  it("moves an open Settings to the page chosen", async () => {
+    const { user, dialog, typed } = await openSwitcher(withConnectedAgents);
+    await typed("appearance");
+    await user.click(within(dialog).getByRole("option", { name: "Appearance" }));
+    expect(await screen.findByRole("main", { name: "Appearance" })).toBeTruthy();
+    await waitClosed();
+    await user.keyboard("{Control>}t{/Control}");
+    const again = await findDialog();
+    await user.type(searchBox(again), "mcp");
+    await user.click(await within(again).findByRole("option", { name: "Connected agents" }));
+    expect(await screen.findByRole("main", { name: "Connected agents" })).toBeTruthy();
+  });
+
+  it("lists every page for “settings”, and none for a person, a channel or a letter inside a word", async () => {
+    const { typed } = await openSwitcher(withConnectedAgents);
+    expect(await typed("settings")).toEqual([
+      "General",
+      "Appearance",
+      "Notifications",
+      "Accounts",
+      "Connected agents",
+      "Studio",
+      "Updates",
+      "Workspace",
+      "Members",
+      "Slack",
+      "Messages",
+      "Emoji",
+      "Docs",
+    ]);
+    for (const text of ["@members", "#general", "ppearance"]) {
+      expect(await typed(text), text).toEqual([]);
+    }
+  });
+
+  it("leaves out what Settings does not list: a guest's pages, and connected agents turned off", async () => {
+    const { typed } = await openSwitcher({ workspaces: engineAs("guest") });
+    expect(await typed("settings")).toEqual([
+      "General",
+      "Appearance",
+      "Notifications",
+      "Accounts",
+      "Studio",
+      "Updates",
+      "Members",
+      "Slack",
+    ]);
+    expect(await typed("mcp")).toEqual([]);
+  });
+});
+
 /** The switcher on its own, with a button that opens it, and what each choice asked for. */
 function Harness({
   onSearch,
@@ -760,6 +864,8 @@ function Harness({
         docs={[]}
         currentDocId={null}
         onOpenDoc={close}
+        settingsSections={[]}
+        onOpenSettings={close}
       />
     </>
   );
