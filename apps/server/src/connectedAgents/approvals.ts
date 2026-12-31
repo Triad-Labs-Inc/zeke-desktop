@@ -287,6 +287,15 @@ export const makeApprovals = (deps: ApprovalsDeps) => {
       },
     });
 
+  /**
+   * The answer to an app that asked for more, whatever the person chose. The
+   * token gets every scope it asked for: they allow nothing, and one without
+   * them would have the app ask again on its next try (`mcpRoute.ts`). A no
+   * would make Claude Code forget its sign-in, reading included.
+   */
+  const wasAsked = (request: string, scopes: ReadonlyArray<string>, connection: AgentConnection) =>
+    deps.answer({ request, approved: { connectionId: connection.id, scopes } });
+
   const decide = (body: unknown) =>
     Effect.gen(function* () {
       const decoded = decodeChoice(body);
@@ -305,11 +314,15 @@ export const makeApprovals = (deps: ApprovalsDeps) => {
       }
       const userId = session.user.id;
 
-      if (choice.kind === "cancel") {
-        return goTo(yield* deps.answer({ request: signed }));
-      }
       const before = yield* findAgentConnectionToApp({ userId, clientId });
       const present = yield* listWorkspacesForAgent({ userId, connection: before });
+      if (choice.kind === "cancel") {
+        return goTo(
+          before !== undefined && askedMore(scopes, before, present) !== undefined
+            ? yield* wasAsked(signed, scopes, before)
+            : yield* deps.answer({ request: signed }),
+        );
+      }
       if (choice.seen !== agentAccessSeen(before, present)) {
         return refusals.changed;
       }
@@ -322,8 +335,7 @@ export const makeApprovals = (deps: ApprovalsDeps) => {
           ...(choice.send && scopes.includes(agentScopes.send) ? { canSend: true as const } : {}),
           ...(choice.edit && scopes.includes(agentScopes.edit) ? { canEdit: true as const } : {}),
         };
-        const { id, canSend, canEdit } = before;
-        const url = yield* approve(signed, scopes, { id, canSend, canEdit, ...more });
+        const url = yield* wasAsked(signed, scopes, before);
         if (url !== undefined) {
           yield* allowAgentMore(before, { more, seen: choice.seen });
         }

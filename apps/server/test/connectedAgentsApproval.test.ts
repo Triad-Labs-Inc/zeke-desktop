@@ -607,8 +607,10 @@ describe("asking for more", () => {
         const both = yield* text(yield* t.show(yield* t.ask(clientId, { scope: more })));
         assert.include(both, "Let Notes send messages and edit Spaces?");
 
-        const denied = yield* t.decide(sendOnly, { kind: "cancel" });
-        assert.strictEqual(denied.searchParams.get("error"), "access_denied");
+        // "Not now" changes nothing, and the app stays connected with what it had.
+        const notNow = yield* t.decide(sendOnly, { kind: "cancel" });
+        const kept = yield* t.tokensOf(yield* t.exchange(sendOnly, notNow));
+        assert.strictEqual((yield* t.agentOf(kept.access))?.connection.id, connection.id);
         assert.isFalse((yield* t.agentOf(first.access))?.connection.canSend);
 
         // The page cannot turn on what the app did not ask for.
