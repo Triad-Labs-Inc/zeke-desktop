@@ -164,9 +164,10 @@ export const appIdentityOf = (row: AppRow): AppIdentity => {
 const notVerified = " (not verified)";
 
 /**
- * The name a message carries as its `sentByAgent`. Everyone in the channel
- * reads it, also in apps from before connected agents, which can say nothing
- * more of the app: so the name itself says that it is not verified.
+ * The name a message carries as its `sentByAgent`, and a change in a Space as
+ * its agent. Everyone there reads it, also in apps from before connected
+ * agents, which can say nothing more of the app: so the name itself says that
+ * it is not verified.
  */
 export const agentLabelOf = (row: AppRow): string => {
   const { name, verified } = appIdentityOf(row);

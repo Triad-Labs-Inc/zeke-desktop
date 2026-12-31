@@ -28,7 +28,7 @@ import { tellDocsChanged } from "../tellRooms.ts";
 import { databaseFailures, queryTimeout } from "../Workspaces.ts";
 import type { AgentReads } from "./agentReads.ts";
 import { noWorkspace, readToolOf, refuseCall, writeRefusals } from "./agentTool.ts";
-import { appIdentityOf } from "./appIdentity.ts";
+import { agentLabelOf } from "./appIdentity.ts";
 
 /**
  * All that a tool may write in Spaces (`agentTool.ts` hands it over), as the
@@ -312,7 +312,7 @@ export const makeAgentSpaceWrites = (
               openDocCallAsAgent(workspace, access, {
                 callId: id,
                 runKey: `agent:${connection.id}:${turn}`,
-                agent: appIdentityOf(connection.app).name,
+                agent: agentLabelOf(connection.app),
                 spaceId,
                 waitAtMost,
               }),

@@ -284,7 +284,7 @@ describe("an edit", () => {
 
           const [run, ...others] = yield* runsOf(t, docId, t.bob);
           assert.deepStrictEqual(others, []);
-          assert.strictEqual(run?.agent, "Notes");
+          assert.strictEqual(run?.agent, "Notes (not verified)");
           assert.strictEqual(run?.person?.userId, t.adaId);
           // One undo for all it did within a while.
           const next = yield* toSay(t, kind, docId, 0);
@@ -734,7 +734,10 @@ describe("a new item", () => {
           done(yield* edit(t, kind, itemId, { ops: [filling[kind]] }));
           assert.include((yield* read(t, kind, itemId)).text, "Hello");
           const [run] = yield* runsOf(t, itemId, t.bob);
-          assert.deepStrictEqual([run?.agent, run?.person?.userId], ["Notes", t.adaId]);
+          assert.deepStrictEqual(
+            [run?.agent, run?.person?.userId],
+            ["Notes (not verified)", t.adaId],
+          );
           // The same again, late: the one made before, and not another.
           assert.deepStrictEqual(done(yield* t.call("create_item", input)), first);
           const inFolder = done(
