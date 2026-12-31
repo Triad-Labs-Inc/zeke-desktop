@@ -819,14 +819,29 @@
         "no-restricted-imports": [
           "error",
           {
+            "paths": [
+              {
+                "name": "@zeke/shared",
+                "message": "@zeke/shared's barrel brings desktop and Studio schemas into the Cloudflare Worker. Import from @zeke/shared/Server or an Effect-free subpath."
+              }
+            ],
             "patterns": [
               {
-                "regex": "^(?:\\.\\./\\.\\./|@[^z]|@zeke/db|node:|alchemy|better-auth|drizzle-orm)",
+                "regex": "^(?:@[^z]|@zeke/db|node:|alchemy|better-auth|drizzle-orm)",
                 "message": "A tool reaches the workspace only through what defineAgentTool (../agentTool.ts) hands it. Add a read that takes a checked capability to agentReads.ts."
               },
               {
-                "group": ["../*", "!../agentTool.ts"],
+                "regex": "^(?!\\.\\./agentTool\\.ts$)(?:.*/)?\\.\\.(?:/|$)",
                 "message": "A tool reaches the workspace only through what defineAgentTool (../agentTool.ts) hands it. Add a read that takes a checked capability to agentReads.ts."
+              },
+              {
+                "group": [
+                  "**/generatedUi/**",
+                  "!**/generatedUi/generated-question.tsx",
+                  "**/jsonRender*",
+                  "**/zodWithoutEval*"
+                ],
+                "message": "That file belongs to lib/generatedUi. Draw a question with its generated-question.tsx, and check one with @zeke/shared/generatedUi."
               },
               {
                 "group": ["@zeke/shared/generatedUi*"],
