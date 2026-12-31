@@ -5,6 +5,9 @@ import {
   deleteMessage,
   editMessage,
   endAgentConnection,
+  findAgentChannel,
+  findAgentWorkspace,
+  leaveChannel,
   leaveWorkspace,
   listChannelSequences,
   listMessagesBefore,
@@ -14,8 +17,10 @@ import {
   setConnectedAgentsEnabled,
   startConversation,
 } from "@zeke/db";
+import { holdMessageForTests } from "@zeke/db/testing";
 import { channelMessagesPath, localServerOrigin } from "@zeke/shared";
 import { Effect } from "effect";
+import { TestClock } from "effect/testing";
 import { answerMcp } from "../src/connectedAgents/agentMcpServer.ts";
 import {
   callTool,
@@ -117,6 +122,17 @@ describe("a message an agent sends", () => {
         assert.deepInclude(opened.data["to"], { id: dm, kind: "dm", name: "DM with Bob" });
         assert.strictEqual(opened.data["notifies"], "Everyone else in this DM.");
         assert.lengthOf(yield* agentsIn(t, dm), 1);
+        // In a thread of a DM too, only who is mentioned hears of it.
+        const thread = said.dm;
+        const quiet = yield* send(t, { thread }, dm);
+        assert.isUndefined(quiet.data["notifies"]);
+        assert.deepStrictEqual(quiet.data["mentionNotifies"], []);
+        const named = yield* send(t, { thread, text: `<@${t.bobId}>` }, dm);
+        assert.deepStrictEqual(named.data["mentionNotifies"], ["Bob"]);
+        const notes = (yield* t.db(startConversation(yield* t.memberOf(t.adaId), []))).conversation;
+        yield* t.setOpen(notes.id, true);
+        const noted = yield* send(t, {}, notes.id);
+        assert.strictEqual(noted.data["notifies"], "Nobody: these are the person's own notes.");
         yield* t.setOpen(dm, false);
         assert.deepStrictEqual(yield* send(t, {}, dm), noSuch);
 
@@ -394,6 +410,14 @@ describe("a call that is repeated", () => {
         const deleted = yield* send(t, { callId });
         assert.include(String(deleted.data["hint"]), "has been deleted since");
         assert.lengthOf(yield* agentsIn(t, t.ids.plans), 1);
+
+        // A reply that is deleted no longer says which thread it was in.
+        const reply = { callId: "launch-2", thread: t.said.plans };
+        const replied = String((yield* send(t, reply)).data["messageId"]);
+        yield* t.db(deleteMessage(ada, { messageId: replied }));
+        const gone = yield* send(t, reply);
+        assert.deepInclude(gone.data, { messageId: replied, alreadySent: true }, gone.text);
+        assert.include(String(gone.data["hint"]), "has been deleted since");
         yield* t.cleanUp;
       }),
     timeout,
@@ -446,6 +470,82 @@ describe("a call that is repeated", () => {
         }
         // One it was given comes back as it is.
         refusedWith(yield* attempt(() => Effect.never, { callId: "mine" }), 'callId "mine"');
+        yield* t.cleanUp;
+      }),
+    timeout,
+  );
+
+  it.live(
+    "is refused in the usual words when the person leaves during the call",
+    () =>
+      Effect.gen(function* () {
+        const t = yield* makeHarbor();
+        const deps = depsOf(t);
+        const ada = yield* t.memberOf(t.adaId);
+        yield* t.invite(t.ids.never);
+        const never = yield* t.accessOf(t.adaId, t.ids.never);
+        const leavings: ReadonlyArray<readonly [Effect.Effect<void, unknown>, string]> = [
+          [t.db(leaveChannel(never)), "The person is in no channel with that ID or name."],
+          [
+            t.db(leaveWorkspace(ada)).pipe(Effect.asVoid),
+            "There is no workspace with that ID, or the person is not in it.",
+          ],
+        ];
+        for (const [leaves, words] of leavings) {
+          const answer = yield* answerMcp({
+            ...deps,
+            connection: t.connection,
+            sending: {
+              ...deps.sending,
+              sendAsAgent: (...sent) =>
+                leaves.pipe(Effect.orDie, Effect.andThen(deps.sending.sendAsAgent(...sent))),
+            },
+            request: mcpRequest(),
+            body: toolCall("send_message", {
+              workspace: t.ids.harbor,
+              channel: words.includes("workspace") ? "plans" : "never",
+              text: "The check passed",
+            }),
+          });
+          const said =
+            answer === "ended"
+              ? assert.fail("The connection is live.")
+              : toolAnswerOf((yield* readJson(answer))["result"]);
+          refusedWith(said, words);
+        }
+        yield* t.cleanUp;
+      }),
+    timeout,
+  );
+
+  it.live(
+    "is answered and told however long the save takes once it began",
+    () =>
+      Effect.gen(function* () {
+        const t = yield* makeHarbor();
+        const workspace = yield* t.db(findAgentWorkspace(t.connection, t.ids.harbor));
+        const plans = yield* t.db(findAgentChannel(workspace, t.ids.plans));
+        t.pushes.jobs.splice(0);
+        // The reply is in, and waits to be counted on the message it answers.
+        const { inserted } = yield* t
+          .db(
+            Effect.gen(function* () {
+              const clock = yield* TestClock.testClockWith(Effect.succeed);
+              return yield* holdMessageForTests({
+                messageId: t.said.plans,
+                work: t.sending.sendAsAgent(workspace, plans, {
+                  clientMessageId: crypto.randomUUID(),
+                  text: "The check passed",
+                  reply: { parentMessageId: t.said.plans, alsoInChannel: false },
+                  sentByAgent: "Notes (not verified)",
+                }),
+                onceWaiting: clock.adjust("1 minute"),
+              });
+            }),
+          )
+          .pipe(Effect.provide(TestClock.layer()));
+        assert.isTrue(inserted);
+        assert.lengthOf(t.pushes.jobs, 1);
         yield* t.cleanUp;
       }),
     timeout,

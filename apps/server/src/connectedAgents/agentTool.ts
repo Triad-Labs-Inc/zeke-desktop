@@ -327,7 +327,7 @@ const noThread = () =>
 
 const sendFrom =
   (agent: CallingAgent, workspace: AgentWorkspace, callId: string) =>
-  (reached: ReachedChannel, message: TextToSend) =>
+  (reached: ReachedChannel, message: TextToSend): Effect.Effect<SentByAgent, ToolFailure> =>
     Effect.gen(function* () {
       const { connection } = workspace;
       if (!(yield* agent.sending.allowsSend(connection.id))) {
@@ -339,6 +339,8 @@ const sendFrom =
         Effect.catchTags({
           ...workspaceRefusals(connection),
           AgentMayNot: () => mayNot(connection, "send"),
+          // They left the workspace, or the channel, during the call.
+          WorkspaceNotFound: noWorkspace,
           ChannelNotFound: noChannel(connection),
           MessageNotFound: noThread,
           ReplyNotAllowed: noThread,

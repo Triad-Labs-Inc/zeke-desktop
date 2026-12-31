@@ -180,6 +180,7 @@ export const agentLabelOf = (row: AppRow): string => {
     }
     short += character;
   }
-  const label = `${short.trim()}${notVerified}`;
-  return isAgentName(label) ? label : unverifiedAppName;
+  short = short.trim();
+  // Of the name alone: the words after it could be seen whatever it is.
+  return isAgentName(short) ? `${short}${notVerified}` : unverifiedAppName;
 };

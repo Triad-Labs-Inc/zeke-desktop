@@ -107,10 +107,12 @@ export const sendMessage = defineAgentTool({
       const { message, alreadySent, mentioned } = yield* send(reached, { text, thread });
       const inThread = message.reply?.parentMessageId;
       if (alreadySent) {
-        // What the person changed or deleted since can't be compared any more.
+        // What the person changed since can't be compared any more. Of a deleted
+        // message nothing can, not even its thread.
         const isAnother =
-          inThread !== thread?.toLowerCase() ||
-          (message.editedAt === null && message.deletedAt === null && message.text !== text);
+          message.deletedAt === null &&
+          (inThread !== thread?.toLowerCase() ||
+            (message.editedAt === null && message.text !== text));
         if (isAnother) {
           return yield* refuseCall(
             "Not sent. You gave this `callId` to another message here before. Give each message a new one.",
@@ -134,9 +136,12 @@ export const sendMessage = defineAgentTool({
                   : "This message was sent by an earlier call with the same `callId`, and has been deleted since. Nothing new was posted.",
             }
           : {
-              ...(channel.kind === "conversation"
-                ? { notifies: "Everyone else in this DM." }
-                : { mentionNotifies: namesOf([...reachedByName]) }),
+              // As in `notificationRules.ts`: a reply in a thread only by its mentions.
+              ...(channel.kind === "conversation" && channel.conversation.isNotes
+                ? { notifies: "Nobody: these are the person's own notes." }
+                : channel.kind === "conversation" && inThread === undefined
+                  ? { notifies: "Everyone else in this DM." }
+                  : { mentionNotifies: namesOf([...reachedByName]) }),
               ...(mentioned?.channel === true ? { notifiesEveryoneInChannel: true } : {}),
               ...(mentioned?.here === true ? { notifiesEveryoneOnline: true } : {}),
               ...(missed.length === 0 ? {} : { mentionedButNotInChannel: namesOf(missed) }),

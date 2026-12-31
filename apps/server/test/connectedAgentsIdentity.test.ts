@@ -43,7 +43,7 @@ describe("the name a message carries", () => {
         redirectUris: [],
       }),
     ).toBe("Zed (not verified)");
-    for (const name of ["Claude Code", "Zeke", "Cоdex", null, "\u202e"]) {
+    for (const name of ["Claude Code", "Zeke", "Cоdex", null, "\u202e", "\u2800\u2800"]) {
       expect(agentLabelOf(registered(name))).toBe(unverifiedAppName);
     }
   });

@@ -77,7 +77,9 @@ export const makeMcpRoute = (deps: McpRouteDeps) => {
   /**
    * What makes an app take its person to the browser to allow more. Only once
    * for each sign-in: the token it comes back with has the scope whatever the
-   * person said (`approvals.ts`), and with it the plain answer is given.
+   * person said (`approvals.ts`), and with it the plain answer is given. That
+   * once may also be after they turned it off in Settings: the page allows
+   * nothing by itself.
    */
   const askForMore = (scopes: ReadonlyArray<string>, scope: string) =>
     refuse(403, -32001, "The person has to allow this in the browser first.", {
