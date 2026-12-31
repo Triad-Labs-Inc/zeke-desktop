@@ -281,6 +281,11 @@ Apps such as Claude Code and ChatGPT sign in for a person through OAuth
 - **An admin's switch forgets.** Turning connected agents off in a workspace takes it out of every
   member's connections there, "All my workspaces" included, and closes their opened DMs. Turning it on
   gives nothing back: each person allows the workspace again.
+  Admins learn how many people use one, never who, which apps, or what those read.
+- **A choice counts only for what the person was shown.** The approval page and Settings send back
+  what they showed (`agentAccessSeen`), and `lockAccessAsSeen` refuses the choice when it has changed
+  since. Without it, a screen left open would allow a workspace again that an admin has turned off
+  meanwhile, or bring back a connection that ended.
 - **An approval is bound to the session it was asked in.** The app's request travels in the page's
   address, signed by Better Auth and good for ten minutes. The page sends it back with the person's
   choices, and the server believes only the choices (`approvals.ts`).
