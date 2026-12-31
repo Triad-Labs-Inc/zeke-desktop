@@ -84,6 +84,8 @@ import {
   DocLinkPreviewNotFound,
   PublicDocLinkNotFound,
   PublicDocLinksDisabled,
+  ConnectedAgentNotFound,
+  ConnectedAgentWorkspaceChanged,
   SpaceActionNotAllowed,
   SpaceFolderNotFound,
   SpaceLastEditor,
@@ -330,6 +332,8 @@ const routeFailures = [
   routeFailure(SpaceFolderNotFound, refusalStatuses.SpaceFolderNotFound),
   routeFailure(SpaceLastEditor, refusalStatuses.SpaceLastEditor),
   routeFailure(SpaceMemberNotAddable, refusalStatuses.SpaceMemberNotAddable),
+  routeFailure(ConnectedAgentNotFound, refusalStatuses.ConnectedAgentNotFound),
+  routeFailure(ConnectedAgentWorkspaceChanged, refusalStatuses.ConnectedAgentWorkspaceChanged),
 ];
 
 type RouteFailure = InstanceType<(typeof routeFailures)[number]["errorClass"]>;

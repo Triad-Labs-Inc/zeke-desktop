@@ -21,7 +21,7 @@ import { UpdateDot } from "./update-dot.tsx";
  * The sidebar column while Settings is open, in place of the workspace's:
  * Back (to the workspace on screen), the "Settings" heading, and the list
  * of sections, which look like the sidebar's pages, in two groups: "App"
- * (General, Appearance, Notifications, Accounts, Updates), then, only while a
+ * (General, Appearance, Notifications, Accounts, Connected agents, Updates), then, only while a
  * workspace is selected, "Workspace settings": that workspace in a card
  * that switches to another (`SettingsWorkspaceSwitcher`), and its sections
  * its role lists (`workspacePermissions.ts`). Updates carries the ink dot
@@ -37,6 +37,7 @@ export function SettingsSidebar({
   accounts,
   workspaces,
   updates,
+  hasConnectedAgents,
 }: {
   ref: RefObject<HTMLElement | null>;
   /** The section on screen. */
@@ -46,6 +47,8 @@ export function SettingsSidebar({
   accounts: AccountsController;
   workspaces: WorkspacesController;
   updates: UpdatesController;
+  /** Whether the server has connected agents: without them their row is not listed. */
+  hasConnectedAgents: boolean;
 }) {
   const selected = findSelectedEntry(workspaces.view);
   const updateBadge = updateBadgeOf(updates.view);
@@ -76,7 +79,11 @@ export function SettingsSidebar({
         </h3>
         <ul aria-labelledby={appGroupId} className="flex flex-col gap-0.5">
           {settingsSectionIds
-            .filter((id) => settingsSectionOf(id).group === undefined)
+            .filter(
+              (id) =>
+                settingsSectionOf(id).group === undefined &&
+                (id !== "connected-agents" || hasConnectedAgents),
+            )
             .map((id) => (
               <SectionRow
                 key={id}

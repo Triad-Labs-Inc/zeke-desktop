@@ -301,7 +301,7 @@ describe("an agent's message", () => {
             memberRow(team),
             // As `apps/server` runs it: nothing but the wait for the locks can be stopped.
             sendFrom(team, team.plans).pipe(Effect.uninterruptible, Effect.timeout("200 millis")),
-            setAgentConnectionAccess(team.connection, { canSend: true }).pipe(
+            setAgentConnectionAccess(team.connection, { canEdit: false }).pipe(
               Effect.andThen(sendFrom(team, team.dm)),
               Effect.andThen(Effect.sleep("300 millis")),
             ),

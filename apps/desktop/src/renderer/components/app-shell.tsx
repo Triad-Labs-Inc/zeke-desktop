@@ -5,6 +5,7 @@ import {
   shownAccountOf,
   useAccounts,
 } from "../lib/useAccounts.ts";
+import { useConnectedAgents } from "../lib/useConnectedAgents.ts";
 import { CustomEmojiContext } from "../lib/customEmoji.ts";
 import { useCustomEmoji } from "../lib/useCustomEmoji.ts";
 import { useFollowedThreads } from "../lib/useFollowedThreads.ts";
@@ -135,8 +136,16 @@ export function AppShell() {
     () => openSettingsSection("notifications"),
     [openSettingsSection],
   );
+  const connectedAgents = useConnectedAgents(
+    shownAccountOf(accounts.view, workspaces.view),
+    settings.section !== undefined,
+  );
   // Narrowed through `settingsOpen` below, so the open section has its type.
-  const settingsSection = settings.section;
+  // Without the feature on the server its section does not exist.
+  const settingsSection =
+    settings.section === "connected-agents" && connectedAgents.status === "off"
+      ? "general"
+      : settings.section;
   const settingsOpen = settingsSection !== undefined;
   const studioScope = useMemo(
     () =>
@@ -381,6 +390,9 @@ export function AppShell() {
                       accounts={accounts}
                       workspaces={workspaces}
                       updates={updates}
+                      hasConnectedAgents={
+                        connectedAgents.status === "on" || settingsSection === "connected-agents"
+                      }
                     />
                   ) : null}
                   <SidebarFoot
@@ -457,6 +469,7 @@ export function AppShell() {
                     channels={channels}
                     customEmoji={customEmoji}
                     docs={docs}
+                    connectedAgents={connectedAgents}
                     pages={pages}
                     live={live}
                     notices={outlivedNotices}

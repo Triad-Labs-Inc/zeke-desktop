@@ -83,7 +83,7 @@ export function SettingsRow({
           {title}
         </p>
         {description === undefined ? null : (
-          <div id={descriptionId} className="text-detail text-muted-foreground">
+          <div id={descriptionId} className="wrap-anywhere text-detail text-muted-foreground">
             {description}
           </div>
         )}
