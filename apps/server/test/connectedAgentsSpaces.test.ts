@@ -23,7 +23,7 @@ import { applyWorkbookPatchOpsToYDoc } from "@zeke/doc-format/workbook";
 import { localServerOrigin } from "@zeke/shared";
 import { workspaceTextNotice } from "@zeke/shared/agentWorkspaceReading";
 import { docLinkOf } from "@zeke/shared/docPermalinks";
-import { canHaveDocAccessList, type DocKind, docKinds, publicDocPath } from "@zeke/shared/docRules";
+import { type DocKind, docKinds, publicDocPath } from "@zeke/shared/docRules";
 import { Effect } from "effect";
 import * as Y from "yjs";
 import { listOf } from "./testAgentCalls.ts";
@@ -114,7 +114,7 @@ describe("a document", () => {
             { kind: "channel", channelId: plans },
           ] as const) {
             // Of the other kinds, one outside a Space is its owner's alone.
-            if (!canHaveDocAccessList(kind)) break;
+            if (kind !== "doc") break;
             const docId = yield* outside(bob, kind);
             yield* t.db(shareDoc(yield* accessOf(bob, docId), { target, role: "edit" }));
             // She can open it herself.

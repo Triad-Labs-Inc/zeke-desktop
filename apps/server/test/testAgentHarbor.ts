@@ -22,7 +22,7 @@ import { emptyStudioBoardBody, studioBoardToYDoc } from "@zeke/doc-format/whiteb
 import { workbookToYjsUpdate } from "@zeke/doc-format/workbook";
 import type { DocAccessRole, DocKind } from "@zeke/shared/docRules";
 import { defaultStudioSlideTheme } from "@zeke/shared/studioSlides";
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
 import * as Y from "yjs";
 import type { DocRoomSnapshot } from "../src/docs/docRoomCore.ts";
 import { callTool, listOf } from "./testAgentCalls.ts";
@@ -98,19 +98,14 @@ export const boardOf = (...texts: ReadonlyArray<string>) =>
     }),
   );
 
-/** One of `kind` that says `text`. */
-export const saying = (kind: DocKind, text: string): Uint8Array => {
-  switch (kind) {
-    case "doc":
-      return proseOf(paragraph(text));
-    case "slides":
-      return deckOf(text);
-    case "sheets":
-      return workbookOf({ Costs: { A1: text } });
-    case "whiteboard":
-      return boardOf(text);
-  }
+const writers: Readonly<Record<DocKind, (text: string) => Uint8Array>> = {
+  doc: (text) => proseOf(paragraph(text)),
+  slides: (text) => deckOf(text),
+  sheets: (text) => workbookOf({ Costs: { A1: text } }),
+  whiteboard: (text) => boardOf(text),
 };
+/** One of `kind` that says `text`. */
+export const saying = (kind: DocKind, text: string) => writers[kind](text);
 
 /** A call of each tool that needs a workspace. A new tool has to be added here. */
 export const callsOf = (
@@ -221,7 +216,7 @@ export const makeHarbor = (role: "member" | "guest" = "member") =>
             Effect.flatMap((member) => db(findSpaceAccess(member, spaceId))),
             Effect.option,
           );
-          if (access._tag === "Some") return access.value;
+          if (Option.isSome(access)) return access.value;
         }
         return yield* Effect.die("They are not in that Space.");
       });

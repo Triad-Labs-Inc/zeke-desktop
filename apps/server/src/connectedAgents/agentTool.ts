@@ -194,14 +194,15 @@ const findChannel = ({ database }: CallingAgent, workspace: AgentWorkspace, idOr
   );
 };
 
+const noSuchSpace = () =>
+  refuse("The person is in no Space with that ID. list_spaces gives the ones you can read.");
+
 const findSpace = ({ database }: CallingAgent, { member }: AgentWorkspace, reference: string) => {
-  const notFound = () =>
-    refuse("The person is in no Space with that ID. list_spaces gives the ones you can read.");
   return runOn(database)(findSpaceAccess(member, referredTo(reference, ["space"]) ?? "")).pipe(
     Effect.catchTags({
       ...databaseFailures,
-      NoSpaceAccess: notFound,
-      NotAWorkspaceMember: notFound,
+      NoSpaceAccess: noSuchSpace,
+      NotAWorkspaceMember: noSuchSpace,
     }),
   );
 };

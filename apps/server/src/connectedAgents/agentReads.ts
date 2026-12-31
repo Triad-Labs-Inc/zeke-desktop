@@ -76,10 +76,11 @@ export interface AgentReadsDeps {
   readonly readSnapshot: DocRooms["Service"]["readSnapshot"];
 }
 
+/** Checked a moment ago in this call; trying again gives the plain refusal. */
+const lost = () => Effect.fail(workspacesUnavailable);
+
 export const makeAgentReads = ({ database, origin, readSnapshot }: AgentReadsDeps) => {
   const run = runOn(database);
-  // Checked a moment ago in this call; trying again gives the plain refusal.
-  const lost = () => Effect.fail(workspacesUnavailable);
   return {
     /** Those the agent may work in now, and whether the person has others. */
     workspaces: (connection: AgentConnection) =>
